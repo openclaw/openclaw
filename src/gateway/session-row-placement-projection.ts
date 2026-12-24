@@ -6,6 +6,7 @@ import {
 } from "../config/sessions/session-actor-storage-binding.js";
 import { captureSessionTranscriptStorageEnvironment } from "../config/sessions/transcript-target-binding.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { getMainThreadTaskName, runWithMainThreadTask } from "../infra/main-thread-stall.js";
 import {
   DEFAULT_WORKER_PENDING_BYTES,
   DEFAULT_WORKER_PENDING_TASKS,
@@ -14,7 +15,10 @@ import type { SessionRowChange } from "../sessions/session-row-changes.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { getSessionRepositoryWorkspaceStore } from "../state/session-repository-workspaces.js";
-import type { SessionRowPlacementFacts } from "./session-row-placement-projection.types.js";
+import type {
+  SessionRowPlacementFacts,
+  SessionDeviceFilter,
+} from "./session-row-placement-projection.types.js";
 import {
   privateSessionRowReadKey,
   readPreparedSessionRows,
@@ -28,21 +32,49 @@ import {
   type Row,
   type Lookup,
 } from "./session-row-projection-record.js";
+import { DEVICE_WORKER_PROVIDER_ID } from "./worker-environments/device-provider-identity.js";
+import { readWorkerPlacementIdentity } from "./worker-environments/placement-projector.js";
 import type { WorkerSessionPlacementProjection } from "./worker-environments/placement-read-projection.types.js";
 import type { WorkerSessionPlacementStore } from "./worker-environments/placement-store.js";
+import { isWorkerEnvironmentAttachedTo } from "./worker-environments/placement-target.js";
+
+function matchesSessionDevice(
+  environmentId: string,
+  execNode: string | undefined,
+  facts?: SessionRowPlacementFacts,
+) {
+  const placement = facts?.placement;
+  if (!placement || placement.state === "local") {
+    const node = execNode?.trim();
+    return environmentId === (node ? `node:${node}` : "gateway");
+  }
+  if (!placement.environmentId) {
+    return environmentId === "unassigned";
+  }
+  if (environmentId === placement.environmentId) {
+    return true;
+  }
+  const environment = facts.environment;
+  if (environment?.providerId !== DEVICE_WORKER_PROVIDER_ID || !environmentId.startsWith("node:")) {
+    return false;
+  }
+  const device = environmentId.slice(5);
+  return (
+    (placement.state === "active" &&
+      environment.nodeDeviceId === device &&
+      isWorkerEnvironmentAttachedTo(environment, placement)) ||
+    readWorkerPlacementIdentity(placement, undefined, environment)?.profileId === `device:${device}`
+  );
+}
 
 const MAX_CONCURRENT_PLACEMENT_READS = 2;
 const MAX_COALESCED_PLACEMENT_IDS = 256;
 const MAX_COALESCED_PLACEMENT_BYTES = 64 * 1024;
 type PlacementReadKind = "resident" | "exact";
-type PrivatePlacementTarget = Pick<Row, "storeTarget"> & { sessionId: string };
 type PlacementReadBatch = {
   kind: PlacementReadKind;
-  ids: Set<string>;
-  privateSessions: Map<string, PrivatePlacementTarget>;
+  ids: Map<string, SessionRowPlacementFacts | undefined>;
   inputBytes: number;
-  stale: Set<string>;
-  staleAll: boolean;
   started: boolean;
   settled: boolean;
   readers: number;
@@ -50,7 +82,6 @@ type PlacementReadBatch = {
   completion: Deferred<WorkerSessionPlacementProjection>;
 };
 
-/** Placement facts share the resident row lifecycle; private exact reads retain only their frame. */
 export function createSessionRowPlacementProjection(
   reader:
     | (Pick<WorkerSessionPlacementStore, "readProjection"> &
@@ -70,19 +101,6 @@ export function createSessionRowPlacementProjection(
   const queuedReads: PlacementReadBatch[] = [];
   const reads = new Set<PlacementReadBatch>();
   let retainedInputBytes = 0;
-  const invalidateReads = (id?: string) => {
-    for (const read of reads) {
-      // Queued reads capture state when dispatched, after these publications.
-      if (!read.started) {
-        continue;
-      }
-      if (id === undefined) {
-        read.staleAll = true;
-      } else if (read.ids.has(id)) {
-        read.stale.add(id);
-      }
-    }
-  };
   const releaseRead = (read: PlacementReadBatch) => {
     if (read.settled && read.readers === 0 && reads.delete(read)) {
       retainedInputBytes -= read.inputBytes;
@@ -101,7 +119,7 @@ export function createSessionRowPlacementProjection(
       if (disposed || !reader) {
         throw new Error("Session row projection is no longer active");
       }
-      batch.snapshot = await inOwnerContext(() => reader.readProjection([...batch.ids]));
+      batch.snapshot = await inOwnerContext(() => reader.readProjection([...batch.ids.keys()]));
       batch.completion.resolve(batch.snapshot);
     } catch (error) {
       batch.completion.reject(error);
@@ -109,31 +127,15 @@ export function createSessionRowPlacementProjection(
       batch.settled = true;
       activeReads.delete(batch);
       releaseRead(batch);
-      // Physical settlement frees capacity before consumers release their freshness leases.
       dispatchQueuedReads();
     }
   }
-  const acquireRead = (
-    ids: readonly string[],
-    kind: PlacementReadKind,
-    privateSessions: ReadonlyMap<string, PrivatePlacementTarget> = new Map(),
-  ) => {
+  const acquireRead = (ids: readonly string[], kind: PlacementReadKind) => {
     if (disposed) {
       throw new Error("Session row projection is no longer active");
     }
     const covers = (batch: PlacementReadBatch) =>
-      batch.kind === kind &&
-      !batch.staleAll &&
-      ids.every((id) => batch.ids.has(id) && !batch.stale.has(id)) &&
-      [...privateSessions].every(([key, target]) => {
-        const previous = batch.privateSessions.get(key);
-        return (
-          previous?.sessionId === target.sessionId &&
-          previous.storeTarget.agentId === target.storeTarget.agentId &&
-          previous.storeTarget.storePath === target.storeTarget.storePath
-        );
-      });
-    // Exact requests must not join broader resident preparation and wait for unrelated work.
+      batch.kind === kind && ids.every((id) => batch.ids.has(id));
     let read = [...activeReads].find(covers) ?? queuedReads.find(covers);
     let addedBytes = 0;
     if (!read) {
@@ -143,7 +145,6 @@ export function createSessionRowPlacementProjection(
         for (const id of ids) {
           if (!tail.ids.has(id)) {
             count++;
-            // Upper-bound JSON escaping without allocating another copy of each ID.
             addedBytes += 6 * id.length + 3;
           }
         }
@@ -156,7 +157,6 @@ export function createSessionRowPlacementProjection(
       }
     }
     if (!read) {
-      // A large caller keeps one snapshot. Capacity counts batches, never joined consumers.
       if (reads.size >= DEFAULT_WORKER_PENDING_TASKS) {
         throw new WorkerTaskError("Placement read capacity reached", "overloaded");
       }
@@ -174,11 +174,8 @@ export function createSessionRowPlacementProjection(
     if (!read) {
       const batch: PlacementReadBatch = {
         kind,
-        ids: new Set(),
-        privateSessions: new Map(),
+        ids: new Map(),
         inputBytes: 0,
-        stale: new Set(),
-        staleAll: false,
         started: false,
         settled: false,
         readers: 0,
@@ -191,18 +188,15 @@ export function createSessionRowPlacementProjection(
     }
     if (!read.started) {
       for (const id of ids) {
-        read.ids.add(id);
-      }
-      for (const [key, id] of privateSessions) {
-        read.privateSessions.set(key, id);
+        read.ids.set(id, undefined);
       }
       read.inputBytes += addedBytes;
       retainedInputBytes += addedBytes;
     }
     read.readers++;
     return {
+      ids: read.ids,
       result: read.completion.promise,
-      isCurrent: (id: string) => read.ids.has(id) && !read.staleAll && !read.stale.has(id),
       release() {
         read.readers--;
         releaseRead(read);
@@ -226,23 +220,81 @@ export function createSessionRowPlacementProjection(
   };
   const missing = (ids: readonly string[]) =>
     reader ? [...new Set(ids)].filter((id) => !resident.has(id)) : [];
+  const invalidateResidentPlacements = () => {
+    resident.clear();
+    for (const id of registered) {
+      dirty.add(id);
+    }
+  };
   const owner = {
-    getProjectionFacts: (id: string) => exact?.get(id) ?? resident.get(id),
+    async withDeviceFilter<T>(
+      environmentId: string,
+      consume: (filter: SessionDeviceFilter) => Promise<T>,
+    ): Promise<T> {
+      const pending = new Set<string>();
+      const held: ReturnType<typeof acquireRead>[] = [];
+      const retry = new Error("Session device facts require preparation");
+      const filter: SessionDeviceFilter = {
+        matches({ sessionId, execNode }) {
+          const facts =
+            resident.get(sessionId) ??
+            held.find((read) => read.ids.has(sessionId))?.ids.get(sessionId);
+          if (reader && !facts) {
+            pending.add(sessionId);
+            return false;
+          }
+          return matchesSessionDevice(environmentId, execNode, facts);
+        },
+        assertReady() {
+          if (pending.size) {
+            throw retry;
+          }
+        },
+      };
+      try {
+        for (;;) {
+          try {
+            return await consume(filter);
+          } catch (error) {
+            if (error !== retry) {
+              throw error;
+            }
+            getAsyncWorkSignal()?.throwIfAborted();
+            const read = acquireRead([...pending], "exact");
+            held.push(read);
+            const snapshot = await read.result;
+            for (const id of pending) {
+              if (read.ids.has(id) && !read.ids.get(id)) {
+                read.ids.set(id, select(snapshot, id));
+              }
+            }
+            pending.clear();
+          }
+        }
+      } finally {
+        for (const read of held) {
+          read.release();
+        }
+      }
+    },
+    getProjectionFacts: (id: string) => resident.get(id) ?? exact?.get(id),
     isPrepared: (id: string) => !reader || exact?.has(id) === true || resident.has(id),
     get needsPreparation() {
-      return !disposed && dirty.size > 0;
+      return (
+        !disposed &&
+        (dirty.size > 0 || [...reads].some((read) => read.kind === "resident" && !read.settled))
+      );
     },
     register(id: string) {
       if (!reader || registered.has(id)) {
         return;
       }
       registered.add(id);
-      let prepared = exact?.get(id);
+      let prepared = resident.get(id) ?? exact?.get(id);
       if (!prepared) {
-        // Row preparation can yield after its exact placement read has settled.
         for (const read of reads) {
-          if (read.snapshot && !read.staleAll && read.ids.has(id) && !read.stale.has(id)) {
-            prepared = select(read.snapshot, id);
+          if (read.snapshot && read.ids.has(id)) {
+            prepared = read.ids.get(id) ?? select(read.snapshot, id);
             break;
           }
         }
@@ -254,57 +306,58 @@ export function createSessionRowPlacementProjection(
       }
     },
     forget(id: string) {
-      invalidateReads(id);
       registered.delete(id);
       dirty.delete(id);
       resident.delete(id);
     },
     publish(id: string, change: SessionRowChange): boolean {
       const published = reader?.readPublishedProjection?.(change);
-      if (!published?.placements.has(id) || !registered.has(id)) {
+      if (!published) {
         return false;
       }
-      invalidateReads(id);
-      resident.set(id, select(published, id));
+      const placementId = id.trim();
+      if (!published.placements.has(placementId)) {
+        return false;
+      }
+      const facts = select(published, placementId);
+      for (const read of reads) {
+        if (read.started && read.ids.has(id)) {
+          read.ids.set(id, facts);
+        }
+      }
+      if (!registered.has(id)) {
+        return false;
+      }
+      resident.set(id, facts);
       dirty.delete(id);
       return true;
     },
     invalidate(id?: string) {
-      invalidateReads(id);
+      for (const read of reads) {
+        if (read.started) {
+          if (id) {
+            read.ids.delete(id);
+          } else {
+            read.ids.clear();
+          }
+        }
+      }
       if (id) {
         resident.delete(id);
         if (registered.has(id)) {
           dirty.add(id);
         }
       } else {
-        resident.clear();
-        for (const registeredId of registered) {
-          dirty.add(registeredId);
-        }
+        invalidateResidentPlacements();
       }
     },
     invalidateChange(change: SessionRowChange) {
-      if ("sessionKey" in change && change.scope === "acp") {
+      if (!("all" in change)) {
         return;
       }
-      if ("sessionKey" in change) {
-        for (const read of reads) {
-          const target = read.privateSessions.get(change.sessionKey);
-          if (
-            target &&
-            (!change.agentId || change.agentId === target.storeTarget.agentId) &&
-            (!change.storePath || change.storePath === target.storeTarget.storePath)
-          ) {
-            invalidateReads(target.sessionId);
-          }
-        }
-      }
-      if (
-        "all" in change &&
-        (change.scope === "worker-placements" ||
-          change.scope === "worker-environments" ||
-          change.scope === "stores")
-      ) {
+      if (change.scope === "stores") {
+        invalidateResidentPlacements();
+      } else if (change.scope === "worker-placements" || change.scope === "worker-environments") {
         owner.invalidate();
       }
     },
@@ -336,10 +389,15 @@ export function createSessionRowPlacementProjection(
       isActive: () => boolean,
       lookup: (query: Lookup) => Row | undefined,
       queries: (config: OpenClawConfig) => readonly Lookup[],
-      prepareRows: (queries: readonly Lookup[]) => Promise<void> | undefined,
+      prepareRows: (
+        queries: readonly Lookup[],
+        rows: readonly (Row | undefined)[],
+      ) => Promise<void> | undefined,
       consume: (read: SessionRowReadView, queries: readonly Lookup[]) => T,
       prepareSelection?: () => Promise<void> | undefined,
+      metadataOnly = false,
     ): Promise<T> {
+      const task = getMainThreadTaskName() ?? "gateway";
       const signal = getAsyncWorkSignal();
       const memory = getSessionActorStorageBinding({});
       const assertActive = () => {
@@ -350,9 +408,9 @@ export function createSessionRowPlacementProjection(
       };
       const prepareFacts = () => prepareReadFacts() ?? prepareSelection?.();
       let preparedQueries: readonly Lookup[] = [];
+      let selectedRows: (Row | undefined)[] = [];
       let hasPrivateQueries = false;
       let selectedIds: readonly string[] = [];
-      const privateTargets = new Map<string, PrivatePlacementTarget>();
       const privateRepositories = new Map<string, PreparedPrivateSessionRepository>();
       let privateSelections: Array<{ key: string; row: Row; workspaceId: string }> = [];
       let selectedConfig: OpenClawConfig | undefined;
@@ -363,12 +421,13 @@ export function createSessionRowPlacementProjection(
           selectedConfig = cfg;
         }
         privateSelections = [];
-        privateTargets.clear();
         preparedQueries = queries(cfg);
+        selectedRows = [];
         hasPrivateQueries = false;
         const ids: string[] = [];
         for (const query of preparedQueries) {
-          const key = privateSessionRowReadKey(cfg, query);
+          const key =
+            prepareSelection || metadataOnly ? undefined : privateSessionRowReadKey(cfg, query);
           hasPrivateQueries ||= key !== undefined;
           const privateMemory = key
             ? captureSessionActorStorageOwner(
@@ -392,23 +451,17 @@ export function createSessionRowPlacementProjection(
                   assertCurrent() {
                     assertActive();
                     assertSessionCurrent?.();
-                    privateMemory.binding?.actor.assertReadable();
                     privateMemory.authority.assertCurrent();
                   },
                 },
               })
-            : inOwnerContext(() => lookup(query));
+            : inOwnerContext(lookup, query);
+          selectedRows.push(row);
           if (key && row?.entry?.repositoryWorkspaceId) {
             privateSelections.push({ key, row, workspaceId: row.entry.repositoryWorkspaceId });
           }
-          if (row?.entry) {
+          if (!metadataOnly && row?.entry) {
             ids.push(row.entry.sessionId);
-            if (key) {
-              privateTargets.set(row.key, {
-                sessionId: row.entry.sessionId,
-                storeTarget: row.storeTarget,
-              });
-            }
           }
         }
         selectedIds = ids;
@@ -422,7 +475,7 @@ export function createSessionRowPlacementProjection(
         }
       };
       const prepareSelectedRows = () => {
-        let pending = inOwnerContext(() => prepareRows(preparedQueries));
+        let pending = inOwnerContext(() => prepareRows(preparedQueries, selectedRows));
         if (pending) {
           return pending;
         }
@@ -444,42 +497,45 @@ export function createSessionRowPlacementProjection(
         return pending;
       };
       const stalePrivatePreparation = Symbol("stale-private-row-preparation");
-      const consumeRows = (
-        placement?: ReadonlyMap<string, SessionRowPlacementFacts>,
-        placementCurrent: () => boolean = () => true,
-      ) => {
+      const consumeRows = (placement?: ReadonlyMap<string, SessionRowPlacementFacts>) => {
         const cfg = projection.state.cfg;
         const consumePrepared = (
           privateRows?: ReadonlyMap<string, Row | undefined>,
-        ): ReturnType<typeof readPreparedSessionRows<T>> | typeof stalePrivatePreparation => {
-          assertActive();
-          const privateIds = privateRows
-            ? [...privateRows.values()].flatMap((row) => (row?.entry ? [row.entry.sessionId] : []))
-            : [];
-          if (
-            !placementCurrent() ||
-            projection.state.cfg !== cfg ||
-            missing(privateIds).some((id) => !placement?.has(id))
-          ) {
-            return stalePrivatePreparation;
-          }
-          const previous = exact;
-          if (placement) {
-            exact = placement;
-          }
-          try {
-            return readPreparedSessionRows(
-              projection,
-              isActive,
-              () => preparedQueries,
-              (read) => consume(read, preparedQueries),
-              privateRepositories,
-              privateRows,
-            );
-          } finally {
-            exact = previous;
-          }
-        };
+        ): ReturnType<typeof readPreparedSessionRows<T>> | typeof stalePrivatePreparation =>
+          runWithMainThreadTask(
+            task,
+            () => {
+              assertActive();
+              const privateIds = privateRows
+                ? [...privateRows.values()].flatMap((row) =>
+                    row?.entry ? [row.entry.sessionId] : [],
+                  )
+                : [];
+              if (
+                projection.state.cfg !== cfg ||
+                missing(privateIds).some((id) => !placement?.has(id))
+              ) {
+                return stalePrivatePreparation;
+              }
+              const previous = exact;
+              if (placement) {
+                exact = placement;
+              }
+              try {
+                return readPreparedSessionRows(
+                  projection,
+                  isActive,
+                  () => (hasPrivateQueries ? preparedQueries : []),
+                  (read) => consume(read, preparedQueries),
+                  privateRepositories,
+                  privateRows,
+                );
+              } finally {
+                exact = previous;
+              }
+            },
+            "session-rows:consume",
+          );
         return hasPrivateQueries
           ? withBoundIncognitoSessionRows(cfg, preparedQueries, consumePrepared, env)
           : consumePrepared();
@@ -489,16 +545,15 @@ export function createSessionRowPlacementProjection(
         if (pending) {
           return pending;
         }
-        selectRows();
-        return prepareSelectedRows();
+        runWithMainThreadTask(task, selectRows, "session-rows:select");
+        return runWithMainThreadTask(task, prepareSelectedRows, "session-rows:prepare");
       };
-      const assertPublicationCurrent = (placementCurrent = true) => {
-        // Only actor-backed preparation retains resources past the synchronous consumer.
+      const assertPublicationCurrent = () => {
         if (!hasPrivateQueries) {
           return;
         }
         assertActive();
-        if (!placementCurrent || projection.state.cfg !== selectedConfig) {
+        if (projection.state.cfg !== selectedConfig) {
           throw new Error("Session row facts changed during cleanup");
         }
       };
@@ -508,10 +563,10 @@ export function createSessionRowPlacementProjection(
           await pending;
           assertActive();
         }
-        selectRows();
+        runWithMainThreadTask(task, selectRows, "session-rows:select");
         const requested = missing(selectedIds);
         if (!reader || requested.length === 0) {
-          const pending = prepareSelectedRows();
+          const pending = runWithMainThreadTask(task, prepareSelectedRows, "session-rows:prepare");
           if (pending) {
             await pending;
             continue;
@@ -523,20 +578,28 @@ export function createSessionRowPlacementProjection(
           assertPublicationCurrent();
           return result;
         }
-        const read = acquireRead(requested, "exact", privateTargets);
+        const read = acquireRead(requested, "exact");
         try {
-          const snapshot = await read.result;
+          const snapshot = prepareSelection
+            ? (
+                await Promise.all([
+                  read.result,
+                  (async () =>
+                    runWithMainThreadTask(task, prepareSelectedRows, "session-rows:prepare"))(),
+                ])
+              )[0]
+            : await read.result;
           assertActive();
-          // Caller facts can retire while the placement read yields.
           for (let pending = prepare(); pending; pending = prepare()) {
             await pending;
             assertActive();
           }
-          const prepared = new Map(requested.map((id) => [id, select(snapshot, id)]));
-          if (
-            requested.some((id) => !read.isCurrent(id)) ||
-            selectedIds.some((id) => !resident.has(id) && !prepared.has(id))
-          ) {
+          const prepared = new Map(
+            requested
+              .filter((id) => read.ids.has(id))
+              .map((id) => [id, resident.get(id) ?? read.ids.get(id) ?? select(snapshot, id)]),
+          );
+          if (selectedIds.some((id) => !resident.has(id) && !prepared.has(id))) {
             continue;
           }
           for (const [id, facts] of prepared) {
@@ -545,13 +608,11 @@ export function createSessionRowPlacementProjection(
               dirty.delete(id);
             }
           }
-          const result = await consumeRows(prepared, () =>
-            requested.every((id) => read.isCurrent(id)),
-          );
+          const result = await consumeRows(prepared);
           if (result === stalePrivatePreparation) {
             continue;
           }
-          assertPublicationCurrent(requested.every((id) => read.isCurrent(id)));
+          assertPublicationCurrent();
           return result;
         } finally {
           read.release();
@@ -565,23 +626,31 @@ export function createSessionRowPlacementProjection(
       }
       const read = acquireRead(requested, "resident");
       try {
+        for (const id of requested) {
+          dirty.delete(id);
+        }
         const snapshot = await read.result;
         if (disposed) {
           return;
         }
         for (const id of requested) {
-          if (registered.has(id) && read.isCurrent(id)) {
-            resident.set(id, select(snapshot, id));
-            dirty.delete(id);
+          if (read.ids.has(id) && registered.has(id) && !dirty.has(id)) {
+            resident.set(id, resident.get(id) ?? read.ids.get(id) ?? select(snapshot, id));
           }
         }
+      } catch (error) {
+        for (const id of requested) {
+          if (registered.has(id)) {
+            dirty.add(id);
+          }
+        }
+        throw error;
       } finally {
         read.release();
       }
     },
     dispose() {
       disposed = true;
-      invalidateReads();
       for (const read of queuedReads) {
         read.settled = true;
         read.completion.reject(new Error("Session row projection is no longer active"));

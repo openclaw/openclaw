@@ -1,20 +1,27 @@
 import fs from "node:fs";
 import { expectDefined } from "@openclaw/normalization-core";
 import { resolveRequiredHomeDir, resolveUserPath } from "../../infra/home-dir.js";
+import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { isDeeplyFrozenPlainData } from "../../shared/immutable-data.js";
 import { getAgentDatabaseStartupAdmission } from "../../state/agent-database-startup.js";
 import {
   createRetainedAgentDatabaseMatcher,
   createRetainedAgentDatabaseMatcherFromSnapshot,
 } from "../../state/agent-deletion-discovery.js";
+import { getPreparedAgentDeletionDiscovery } from "../../state/agent-deletion-journal-status.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../../state/openclaw-agent-db-contract.js";
-import { readOpenClawAgentDatabaseRegistryToken } from "../../state/openclaw-agent-db.js";
+import {
+  listOpenClawRegisteredAgentDatabases,
+  readOpenClawAgentDatabaseRegistryToken,
+} from "../../state/openclaw-agent-db.js";
 import { createOpenClawAgentDatabasePathMatcher } from "../../state/openclaw-agent-db.paths.js";
+import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { resolveSessionStoreCompatibilityAgentId } from "../legacy.default-agent-owner.js";
 import { resolveStateDir } from "../state-dir.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
 import type { GatewaySessionStoreDiscovery } from "./combined-store.types.js";
 import { resolveSessionStorePathCore } from "./paths.js";
+import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "./session-sqlite-target-paths.js";
 import { resolvePersistedSessionStoreOwner } from "./session-store-owner.js";
 import {
   resolveConfiguredAgentDatabaseCandidatePaths,
@@ -54,8 +61,6 @@ export function createGatewayConfiguredDatabaseMatcher(
   if (paths !== cached?.paths && isDeeplyFrozenPlainData(cfg)) {
     configuredAdmissionPaths.set(cfg, { admission, registryToken, context, paths });
   }
-  // Exact configured claims need no disk evidence. Alias evidence belongs to this read so
-  // replacing or retargeting a file cannot reuse an earlier filesystem observation.
   let physical: { key: (pathname: string) => string; paths: Set<string> } | undefined;
   const candidates = paths.values();
   return (pathname: string): boolean => {
@@ -83,9 +88,7 @@ export function createGatewayConfiguredDatabaseMatcher(
         if (candidateKey === requestedKey) {
           return true;
         }
-      } catch {
-        // Startup owns sibling inspection refusals; they cannot block a healthy alias.
-      }
+      } catch {}
     }
     return false;
   };
@@ -95,7 +98,6 @@ export function storeTargetKey(target: SessionStoreTarget): string {
   return `${target.agentId}\0${target.storePath}`;
 }
 
-// Template-backed stores need per-agent scans before they can be merged for Gateway views.
 export function isStorePathTemplate(store?: string): boolean {
   return typeof store === "string" && store.includes("{agentId}");
 }
@@ -123,16 +125,36 @@ export function resolveCombinedDatabasePath(
   return paths.length === 1 ? expectDefined(paths[0], "database path at 0") : "(multiple)";
 }
 
-export function discoveryReadOptions(discovery?: GatewaySessionStoreDiscovery) {
+function discoveryReadOptions(discovery?: GatewaySessionStoreDiscovery) {
   return discovery
     ? {
         env: discovery.env,
         readCandidates: discovery.readCandidates,
         registeredDatabases: (discovery.snapshot?.registeredAgentDatabases ?? []).filter(
-          (entry) => entry.schemaVersion === OPENCLAW_AGENT_SCHEMA_VERSION,
+          (entry) => entry.schemaVersion >= OPENCLAW_AGENT_SCHEMA_VERSION,
         ),
       }
     : {};
+}
+
+export function gatewayDiscoveryReadOptions(
+  cfg: OpenClawConfig,
+  discovery?: GatewaySessionStoreDiscovery,
+) {
+  const excluded = createGatewayRetainedStoreMatcher(cfg, discovery);
+  const unavailable = discovery?.recoveryExclusions;
+  return {
+    ...discoveryReadOptions(discovery),
+    excludeTarget: (target: SessionStoreTarget) => {
+      const databasePath = resolveUnsuffixedSqliteTargetFromSessionStorePath(target.storePath).path;
+      return (
+        unavailable?.agentIds.includes(target.agentId) === true ||
+        unavailable?.storePaths.includes(target.storePath) === true ||
+        unavailable?.databasePaths.includes(databasePath) === true ||
+        Boolean(excluded(databasePath, target.agentId))
+      );
+    },
+  };
 }
 
 export function resolveSharedStoreRowOwner(
@@ -145,8 +167,6 @@ export function resolveSharedStoreRowOwner(
     agentId: resolveSessionStoreCompatibilityAgentId(cfg),
     env,
   });
-  // Registry aliases do not turn legacy selectors into shared stores. Reuse the
-  // configured selector's own classification from the physical dedupe pass.
   if (!sharedStorePaths.has(configuredPath)) {
     return undefined;
   }
@@ -162,15 +182,44 @@ export function createGatewayRetainedStoreMatcher(
 ) {
   const readOptions = discoveryReadOptions(discovery);
   const env = readOptions.env ?? process.env;
-  const readConfiguredTargets = () =>
-    resolveConfiguredAgentDatabaseTargets(cfg, { env, ...readOptions });
-  return discovery
+  const readConfiguredTargets: Parameters<typeof createRetainedAgentDatabaseMatcher>[1] = (
+    excludeTarget,
+  ) =>
+    resolveConfiguredAgentDatabaseTargets(cfg, {
+      env,
+      ...readOptions,
+      excludeTarget: (target) =>
+        excludeTarget(
+          resolveUnsuffixedSqliteTargetFromSessionStorePath(target.storePath).path,
+          target.agentId,
+        ),
+    });
+  const prepared = discovery
+    ? undefined
+    : getPreparedAgentDeletionDiscovery(resolveOpenClawStateSqlitePath(env));
+  const snapshot =
+    discovery?.snapshot ??
+    (prepared && {
+      retainedDeletions: prepared,
+      registeredAgentDatabases: listOpenClawRegisteredAgentDatabases({ env }),
+    });
+  if (!discovery && !snapshot && getPluginRuntimeGatewayRequestScope()) {
+    throw new Error(
+      "Session discovery requires worker preparation; await the asynchronous session store loader.",
+    );
+  }
+  return discovery || snapshot
     ? createRetainedAgentDatabaseMatcherFromSnapshot(
         env,
         readConfiguredTargets,
-        discovery.snapshot,
+        snapshot,
         "database",
-        "runtime",
+        "runtime-discovery",
       )
-    : createRetainedAgentDatabaseMatcher(env, readConfiguredTargets, "database", "runtime");
+    : createRetainedAgentDatabaseMatcher(
+        env,
+        readConfiguredTargets,
+        "database",
+        "runtime-discovery",
+      );
 }

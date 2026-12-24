@@ -1,4 +1,5 @@
 import { filterStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { BROWSER_ACT_KIND_FACTS, isActKind } from "../act-kinds.js";
 import {
   ACT_MAX_BATCH_ACTIONS,
   ACT_MAX_BATCH_DEPTH,
@@ -10,7 +11,6 @@ import {
 import type { BrowserActRequest } from "../client-actions.types.js";
 import { normalizeBrowserFormFields } from "../form-fields.js";
 import { resolveTargetIdFromTabs } from "../target-id.js";
-import { isActKind } from "./agent.act.shared.js";
 import {
   readRouteFiniteNumber,
   readRouteInteger,
@@ -47,17 +47,10 @@ function readRequiredElementTarget(body: Record<string, unknown>, kind: string) 
   return { ref, selector };
 }
 
-/**
- * KeyboardEvent.key for Space is the literal " ". Map that exact whole value
- * before trim so Browser panel Space presses survive. Keep trim-first chord
- * splitting for every other input so whitespace-padded Plus (`" + "`, `"+ "`)
- * still normalizes to `"+"`; use named `Ctrl+Space` for Space chords.
- */
 function normalizePressKeyChord(raw: unknown): string {
   if (raw === " ") {
     return "Space";
   }
-  // Empty chord segments represent a literal plus key and must survive normalization.
   return toStringOrEmpty(raw)
     .split("+")
     .map((part) => KEY_ALIASES.get(part.toLowerCase()) ?? part)
@@ -75,7 +68,6 @@ function countBatchActions(actions: BrowserActRequest[]): number {
   return count;
 }
 
-/** Keep nested action overrides inside the route-selected tab. */
 export function canonicalizeActTargetIds(
   action: BrowserActRequest,
   tab: { targetId: string; suggestedTargetId?: string; tabId?: string; label?: string },
@@ -89,7 +81,6 @@ export function canonicalizeActTargetIds(
         ? "batched action targetId must match request targetId"
         : "action targetId must match request targetId";
     }
-    // The Playwright executor treats action.targetId as an exact override.
     action.targetId = tab.targetId;
   }
   if (action.kind === "batch") {
@@ -124,13 +115,9 @@ function readBoundedActionDurationMs(
 }
 
 function readResizeDimension(body: Record<string, unknown>, key: "width" | "height") {
-  const value = readRouteInteger(body[key], key, {
+  return readRouteInteger(body[key], key, {
     invalidMessage: "resize requires positive width and height",
   });
-  if (value === undefined && Object.hasOwn(body, key)) {
-    throw new Error("resize requires positive width and height");
-  }
-  return value;
 }
 
 export function normalizeActRequest(body: Record<string, unknown>, depth = 0): BrowserActRequest {
@@ -141,15 +128,8 @@ export function normalizeActRequest(body: Record<string, unknown>, depth = 0): B
   const targetId = toStringOrEmpty(body.targetId) || undefined;
   const finish = <T extends BrowserActRequest>(action: T): T => {
     action.targetId = targetId;
-    switch (action.kind) {
-      case "press":
-      case "insertText":
-      case "resize":
-      case "close":
-      case "batch":
-        break;
-      default:
-        action.timeoutMs = readRouteTimerTimeoutMs(body.timeoutMs);
+    if (BROWSER_ACT_KIND_FACTS[action.kind].timeout) {
+      Object.assign(action, { timeoutMs: readRouteTimerTimeoutMs(body.timeoutMs) });
     }
     for (const key in action) {
       if (action[key] === undefined) {
@@ -250,7 +230,6 @@ export function normalizeActRequest(body: Record<string, unknown>, depth = 0): B
     case "select": {
       const ref = toStringOrEmpty(body.ref) || undefined;
       const selector = toStringOrEmpty(body.selector) || undefined;
-      // Option values are content: empty strings and surrounding whitespace can identify a choice.
       const values = filterStringEntries(body.values);
       if ((!ref && !selector) || !values.length) {
         throw new Error("select requires ref/selector and values");
@@ -322,9 +301,6 @@ export function normalizeActRequest(body: Record<string, unknown>, depth = 0): B
       return finish({ kind });
     }
     case "batch": {
-      // Bound nesting before recursing: oversized bodies parse fine, but
-      // unbounded recursion overflows the stack before the count check runs.
-      // Matches the executor's ACT_MAX_BATCH_DEPTH enforcement.
       if (depth > ACT_MAX_BATCH_DEPTH) {
         throw new Error(`batch nesting exceeds maximum depth of ${ACT_MAX_BATCH_DEPTH}`);
       }

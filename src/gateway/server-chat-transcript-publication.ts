@@ -23,7 +23,6 @@ type PendingPublication = {
   terminal?: () => void;
 };
 
-/** Retire committed source bytes immediately, then hand their wire display to durable history. */
 export function createChatTranscriptPublication(params: {
   chatRunState: ChatRunState;
   agentRunSeq: Map<string, number>;
@@ -33,7 +32,7 @@ export function createChatTranscriptPublication(params: {
     clientRunId: string,
     sourceRunId: string,
     seq: number,
-    options: { controlUiVisible?: boolean; isHeartbeat?: boolean },
+    options: { controlUiVisible?: boolean },
   ) => void;
 }) {
   const { chatRunState, agentRunSeq } = params;
@@ -66,8 +65,6 @@ export function createChatTranscriptPublication(params: {
       if (!pending) {
         return false;
       }
-      // A terminal retains its complete snapshot past normal run cleanup and
-      // supersedes paced text. Each run retains at most these two callbacks.
       pending.terminal = publish;
       return true;
     },
@@ -79,8 +76,6 @@ export function createChatTranscriptPublication(params: {
       clientRunId: string,
       isCurrent: () => boolean,
     ) => {
-      // A detached worker may reuse its correlation id under a new claim.
-      // Retire its old occurrence capabilities with the old text buffer.
       if (chatRunState.runs.get(clientRunId)?.bufferIsCurrent?.() === false) {
         chatRunState.clearRun(clientRunId);
         agentRunSeq.delete(event.runId);
@@ -97,7 +92,6 @@ export function createChatTranscriptPublication(params: {
       const item = items.get(itemId) ?? {};
       const { runId, contextClaimId, lifecycleGeneration } = event;
       const { sessionKey, sessionId } = context;
-      // Capture first admission, never borrow a current claim when a delayed commit arrives.
       item.publishThinkingReceipt ??= (
         messageId: string,
         targetSessionKey?: string,
@@ -125,7 +119,7 @@ export function createChatTranscriptPublication(params: {
       };
       items.set(itemId, item);
     },
-    retireTranscript: (event: InternalSessionTranscriptUpdate, publication?: Promise<void>) => {
+    retireTranscript: (event: InternalSessionTranscriptUpdate, publication?: Promise<boolean>) => {
       const sourceRunId = readSessionTranscriptRunId(event.message);
       if (!sourceRunId || getTranscriptMessageRole(event.message) !== "assistant") {
         return;
@@ -143,8 +137,6 @@ export function createChatTranscriptPublication(params: {
         Array.isArray(content) &&
         content.some((block) => asNullableRecord(block)?.type === "thinking")
       ) {
-        // Claimed events retain the source run; shared events use its registered alias.
-        // Their captured authority and target, not unrelated alias buffers, own the receipt.
         for (const itemId of source?.itemId ? [source.itemId] : (event.assistantItemIds ?? [])) {
           const publish =
             chatRunState.runs.get(sourceRunId)?.assistantItems?.get(itemId)
@@ -161,7 +153,16 @@ export function createChatTranscriptPublication(params: {
       ) {
         return;
       }
+      const run = chatRunState.getOrCreate(clientRunId);
+      if (run.bufferIsCurrent?.() === false || isChatAbortMarkerCurrent(run.abortMarker, link)) {
+        return;
+      }
+      const changed = source
+        ? chatRunState.retireSource(clientRunId, source)
+        : chatRunState.retireBuffer(clientRunId, itemIds);
+      const publicationIds = source?.itemId ? [source.itemId] : itemIds;
       if (publication) {
+        const items = run.assistantItems;
         const pending: PendingPublication = currentPublication(clientRunId) ?? {
           pending: 0,
           isCurrent: () => {
@@ -172,9 +173,6 @@ export function createChatTranscriptPublication(params: {
               currentLink.clientRunId !== clientRunId &&
               currentLink.sessionKey === sessionKey &&
               (currentLink.agentId ?? currentContext?.agentId ?? event.agentId) === event.agentId;
-            // Completion removes these owners; replacement must leave the old
-            // gate before accepting its callbacks. A queued successor has its
-            // own wire run; shifting the head must not release the finishing run.
             return (
               (!currentContext ||
                 currentContext === context ||
@@ -187,7 +185,19 @@ export function createChatTranscriptPublication(params: {
         };
         pending.pending += 1;
         pendingByRun.set(clientRunId, pending);
-        const release = () => {
+        const release = (published: boolean) => {
+          for (const id of publicationIds) {
+            const item = items?.get(id);
+            if (item) {
+              item.published = published || item.published === true;
+            }
+          }
+          if (run.assistantItems === items && run.display) {
+            run.display.reset = true;
+            if (!published && publicationIds.some((id) => items?.get(id)?.published === false)) {
+              run.liveTextEpoch = {};
+            }
+          }
           pending.pending -= 1;
           if (pending.pending > 0 || pendingByRun.get(clientRunId) !== pending) {
             return;
@@ -202,31 +212,31 @@ export function createChatTranscriptPublication(params: {
             pending.delta?.();
           }
         };
-        const settled = publication.then(release, release).catch((error: unknown) => {
-          logError(`gateway: deferred chat publication failed: ${formatErrorMessage(error)}`);
-        });
+        const settled = publication
+          .then(release, () => release(false))
+          .catch((error: unknown) => {
+            logError(`gateway: deferred chat publication failed: ${formatErrorMessage(error)}`);
+          });
         publications.add(settled);
         void settled.then(() => publications.delete(settled));
       }
-      const run = chatRunState.getOrCreate(clientRunId);
-      if (run.bufferIsCurrent?.() === false || isChatAbortMarkerCurrent(run.abortMarker, link)) {
-        return;
-      }
       if (
-        !(source
-          ? chatRunState.retireSource(clientRunId, source)
-          : chatRunState.retireBuffer(clientRunId, itemIds))
+        !changed &&
+        !(
+          publication &&
+          publicationIds.some((id) => run.assistantItems?.get(id)?.published === false)
+        )
       ) {
         return;
       }
-      run.liveTextEpoch = {};
+      run.liveTextEpoch = { transcriptHandoff: true };
       params.flush(
         sessionKey,
         link?.agentId ?? context?.agentId,
         clientRunId,
         sourceRunId,
         agentRunSeq.get(sourceRunId) ?? 0,
-        { controlUiVisible: context?.isControlUiVisible, isHeartbeat: context?.isHeartbeat },
+        { controlUiVisible: context?.isControlUiVisible },
       );
     },
   };

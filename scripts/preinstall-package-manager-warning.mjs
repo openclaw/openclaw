@@ -1,12 +1,13 @@
 import { spawnSync } from "node:child_process";
 import { accessSync, constants, readFileSync, realpathSync, rmSync } from "node:fs";
 import { posix, win32 } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   isNodeVersionAtLeast,
   MINIMUM_BUN_VERSION,
   parseNodeReleaseVersion,
 } from "../node-version.mjs";
+import { createRuntimeProcessScriptFile } from "../runtime-process-scripts.generated.mjs";
 import { LEGACY_PACKAGE_INSTALL_GUARD_RELATIVE_PATH } from "./lib/package-lifecycle-marker.mjs";
 
 const allowedLifecyclePackageManagers = new Set(["pnpm", "npm", "yarn", "bun"]);
@@ -15,8 +16,6 @@ const lifecyclePackageManagerLauncherAliases = new Map([
   ["yarn-berry", "yarn"],
 ]);
 const NODE_ENGINE_CLAUSE_RE = /^\s*>=\s*v?(\d+\.\d+\.\d+)(?:\s+<\s*v?(\d+(?:\.\d+\.\d+)?))?\s*$/iu;
-const NODE_RUNTIME_PROBE_SOURCE =
-  "process.stdout.write(JSON.stringify({version:process.versions.node??null,bunVersion:process.versions.bun??null,execPath:process.execPath??null}))";
 const PACKAGE_CLI_NODE_PROBE_TIMEOUT_MS = 10_000;
 /**
  * @typedef {{
@@ -132,11 +131,11 @@ function isStableAbsolutePath(value, pathApi, platform) {
   return root !== "\\" && root !== "/";
 }
 
-function stripBunLifecyclePathPrefix(pathEntries, cwd, pathApi, platform) {
-  const expectedPrefix = [];
+function stripBunLifecyclePaths(pathEntries, cwd, pathApi, platform, dependencyLifecycle) {
+  const lifecyclePaths = [];
   let directory = pathApi.resolve(cwd);
   while (true) {
-    expectedPrefix.push(pathApi.join(directory, "node_modules", ".bin"));
+    lifecyclePaths.push(pathApi.join(directory, "node_modules", ".bin"));
     const parent = pathApi.dirname(directory);
     if (parent === directory) {
       break;
@@ -144,18 +143,33 @@ function stripBunLifecyclePathPrefix(pathEntries, cwd, pathApi, platform) {
     directory = parent;
   }
 
-  if (pathEntries.length < expectedPrefix.length) {
+  if (pathEntries.length < lifecyclePaths.length) {
     return null;
   }
-  for (const [index, expected] of expectedPrefix.entries()) {
+  const matches = (entry, expected) =>
+    normalizePathForComparison(entry, pathApi, platform) ===
+    normalizePathForComparison(expected, pathApi, platform);
+  for (
+    let prefixLength = dependencyLifecycle ? 1 : lifecyclePaths.length;
+    prefixLength <= lifecyclePaths.length;
+    prefixLength++
+  ) {
     if (
-      normalizePathForComparison(pathEntries[index], pathApi, platform) !==
-      normalizePathForComparison(expected, pathApi, platform)
+      !lifecyclePaths
+        .slice(0, prefixLength)
+        .every((expected, index) => matches(pathEntries[index], expected))
     ) {
       return null;
     }
+    const suffixStart = pathEntries.length - (lifecyclePaths.length - prefixLength);
+    const suffixMatches = lifecyclePaths
+      .slice(prefixLength)
+      .every((expected, index) => matches(pathEntries[suffixStart + index], expected));
+    if (suffixMatches) {
+      return pathEntries.slice(prefixLength, suffixStart);
+    }
   }
-  return pathEntries.slice(expectedPrefix.length);
+  return null;
 }
 
 /**
@@ -167,9 +181,11 @@ function stripBunLifecyclePathPrefix(pathEntries, cwd, pathApi, platform) {
  *   platform?: NodeJS.Platform;
  *   cwd?: string;
  *   execPath?: string;
+ *   bunVersion?: string | null;
  *   access?: (path: string, mode: number) => void;
  *   realpath?: (path: string) => string;
  *   run?: PackageCliNodeProbeRun;
+ *   allowUnavailableNodeFallback?: boolean;
  * }} [options]
  * @returns {PackageCliNodeRuntime | null}
  */
@@ -180,17 +196,36 @@ export function probePackageCliNodeRuntime(options = {}) {
     platform = process.platform,
     cwd = process.cwd(),
     execPath = process.execPath,
+    bunVersion = process.versions.bun ?? null,
     access = accessSync,
     realpath = realpathSync,
     run = spawnSync,
+    allowUnavailableNodeFallback = false,
   } = options;
   const pathApi = platform === "win32" ? win32 : posix;
   const delimiter = platform === "win32" ? ";" : ":";
   const executableName = platform === "win32" ? "node.exe" : "node";
   const seen = new Set();
-  // Bun prepends one cwd-to-root node_modules/.bin path per ancestor before
-  // the original PATH. Strip only that exact prefix; anything else persists.
-  const pathEntries = stripBunLifecyclePathPrefix(pathEnv.split(delimiter), cwd, pathApi, platform);
+  const reorderedLifecycle = isNodeVersionAtLeast(parseNodeReleaseVersion(bunVersion), {
+    major: 1,
+    minor: 4,
+    patch: 4,
+  });
+  const localPrefix = normalizeEnvValue(env.npm_config_local_prefix);
+  if (reorderedLifecycle && !isStableAbsolutePath(localPrefix, pathApi, platform)) {
+    return null;
+  }
+  const dependencyLifecycle =
+    reorderedLifecycle &&
+    normalizePathForComparison(localPrefix, pathApi, platform) !==
+      normalizePathForComparison(pathApi.resolve(cwd), pathApi, platform);
+  const pathEntries = stripBunLifecyclePaths(
+    pathEnv.split(delimiter),
+    cwd,
+    pathApi,
+    platform,
+    dependencyLifecycle,
+  );
   if (!pathEntries) {
     return null;
   }
@@ -201,20 +236,22 @@ export function probePackageCliNodeRuntime(options = {}) {
         delete childEnv[key];
       }
     }
-    return run(candidate, ["-e", NODE_RUNTIME_PROBE_SOURCE], {
-      cwd,
-      encoding: "utf8",
-      env: childEnv,
-      timeout: PACKAGE_CLI_NODE_PROBE_TIMEOUT_MS,
-      windowsHide: true,
-    });
+    const script = createRuntimeProcessScriptFile("packageCliNodeProbe");
+    try {
+      return run(candidate, [fileURLToPath(script.url)], {
+        cwd,
+        encoding: "utf8",
+        env: childEnv,
+        timeout: PACKAGE_CLI_NODE_PROBE_TIMEOUT_MS,
+        windowsHide: true,
+      });
+    } finally {
+      script.dispose();
+    }
   };
 
   for (const entry of pathEntries) {
     if (!entry || !isStableAbsolutePath(entry, pathApi, platform)) {
-      // Relative paths, including Windows root-relative paths, resolve against
-      // each future CLI invocation's cwd or drive.
-      // No preinstall probe can safely approve the Node they may select later.
       return null;
     }
     const candidate = pathApi.join(entry, executableName);
@@ -223,7 +260,6 @@ export function probePackageCliNodeRuntime(options = {}) {
     }
     seen.add(candidate);
     try {
-      // PATH lookup skips absent and nonexecutable files without launching them.
       access(candidate, constants.X_OK);
     } catch (error) {
       if (["EACCES", "ENOENT", "ENOTDIR"].includes(error?.code)) {
@@ -232,7 +268,6 @@ export function probePackageCliNodeRuntime(options = {}) {
       return null;
     }
     try {
-      // Skip stock/fork Bun lifecycle shims, never persistent node aliases.
       if (
         /^bun-node-(?:[0-9a-f]+|[0-9]+-(?:[0-9a-f]+|debug)(?:-[0-9a-f]{16})?)$/u.test(
           pathApi.basename(pathApi.dirname(candidate)),
@@ -241,9 +276,7 @@ export function probePackageCliNodeRuntime(options = {}) {
       ) {
         continue;
       }
-    } catch {
-      // Let the executable probe handle missing or inaccessible paths.
-    }
+    } catch {}
     const result = probe(candidate);
     if (
       result?.error?.code === "EACCES" ||
@@ -253,12 +286,13 @@ export function probePackageCliNodeRuntime(options = {}) {
       continue;
     }
     if (result?.status !== 0) {
+      if (allowUnavailableNodeFallback) {
+        continue;
+      }
       return null;
     }
 
     const runtime = parseNodeRuntimeProbeOutput(result.stdout);
-    // A Bun-backed candidate from the original PATH remains first after install.
-    // It cannot satisfy the package's Node engine contract, so fail closed.
     if (!runtime || runtime.bunVersion) {
       return null;
     }
@@ -306,7 +340,7 @@ export function enforceSupportedNodeRuntime(
       return true;
     }
     reportError(
-      `[openclaw] error: Bun launcher ${detectedRuntime.execPath ?? execPath} requires Bun 1.4.3+ (detected ${detectedRuntime.bunVersion}).`,
+      `[openclaw] error: Bun launcher ${detectedRuntime.execPath ?? execPath} requires Bun 1.4.4+ (detected ${detectedRuntime.bunVersion}).`,
     );
     return false;
   }
@@ -422,7 +456,10 @@ export function warnIfNonPnpmLifecycle(env = process.env, warn = console.warn) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
-  if (enforceSupportedNodeRuntime() && removeLegacyPackageInstallGuard()) {
+  if (
+    (enforceSupportedNodeRuntime() || process.env.npm_command === "exec") &&
+    removeLegacyPackageInstallGuard()
+  ) {
     warnIfNonPnpmLifecycle();
   } else {
     process.exitCode = 1;

@@ -1,3 +1,4 @@
+import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import {
   isJsonSchemaValueValid,
   type JsonSchemaValue,
@@ -7,6 +8,11 @@ import { t } from "../../i18n/index.ts";
 import type { CronFieldErrors, CronFormState } from "../../lib/cron/types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 
+const catalogRecoveryMessages = new Set([
+  "Enable the MCP Events plugin to browse event sources.",
+  "MCP event catalog unavailable. Check the server's Events support, your account connection, and current access.",
+]);
+
 export type McpEventDefinition = {
   name: string;
   description?: string;
@@ -14,7 +20,7 @@ export type McpEventDefinition = {
   inputSchema: JsonSchemaValue;
   payloadSchema: JsonSchemaValue;
 };
-export type McpEventSubscription = {
+type McpEventSubscription = {
   jobId: string;
   sourceIdentity: string;
   serverName: string;
@@ -26,9 +32,10 @@ export type McpEventSubscription = {
 };
 export type CronEventSourceView = {
   available: boolean;
-  servers: string[];
+  servers: string[] | null;
+  serversError: string | null;
   loading: boolean;
-  error: string | null;
+  error: { message: string; detail?: string } | null;
   events: McpEventDefinition[];
   subscriptions: McpEventSubscription[];
   statusError: string | null;
@@ -44,30 +51,33 @@ type Scope = {
   isCurrent: () => boolean;
 };
 
-// Discovery is editor-owned. Retiring an editor or changing its agent/server
-// invalidates both catalog pages and diagnostics before any late response publishes.
-export class CronEventSourceController {
-  loading = false;
-  error: string | null = null;
-  events: McpEventDefinition[] = [];
-  subscriptions: McpEventSubscription[] = [];
-  statusError: string | null = null;
-  private generation = 0;
-  constructor(private readonly notify: () => void) {}
-  reset() {
-    this.generation += 1;
-    this.loading = false;
-    this.error = null;
-    this.events = [];
-    this.subscriptions = [];
-    this.statusError = null;
+export function createCronEventSource(notify: () => void) {
+  const state: Pick<
+    CronEventSourceView,
+    "loading" | "error" | "events" | "subscriptions" | "statusError"
+  > = {
+    loading: false,
+    error: null,
+    events: [],
+    subscriptions: [],
+    statusError: null,
+  };
+  let generation = 0;
+  function reset() {
+    generation += 1;
+    state.loading = false;
+    state.error = null;
+    state.events = [];
+    state.subscriptions = [];
+    state.statusError = null;
   }
-  async load(scope: Scope) {
-    this.reset();
-    const generation = this.generation;
-    const current = () => this.generation === generation && scope.isCurrent();
-    this.loading = true;
-    this.notify();
+  async function load(scope: Scope) {
+    const request = ++generation;
+    const current = () => generation === request && scope.isCurrent();
+    state.loading = true;
+    state.error = null;
+    state.statusError = null;
+    notify();
     const catalog = async () => {
       if (!scope.serverName) {
         return;
@@ -103,14 +113,23 @@ export class CronEventSourceController {
           seen.add(cursor);
         }
       } while (cursor);
-      this.events = events;
+      state.events = events;
     };
     const loadCatalog = async () => {
       try {
         await catalog();
       } catch (error) {
         if (current()) {
-          this.error = formatUiError(error);
+          state.events = [];
+          const message = formatUiError(error);
+          if (error instanceof GatewayProtocolRequestError && error.gatewayCode === "UNAVAILABLE") {
+            state.error = {
+              message: t("cron.events.catalogUnavailable"),
+              detail: catalogRecoveryMessages.has(message) ? message : undefined,
+            };
+          } else {
+            state.error = message ? { message } : null;
+          }
         }
       }
     };
@@ -124,13 +143,14 @@ export class CronEventSourceController {
           {},
         );
         if (current()) {
-          this.subscriptions = result.subscriptions.filter(
+          state.subscriptions = result.subscriptions.filter(
             (entry) => entry.jobId === scope.jobId && entry.sourceIdentity === scope.sourceIdentity,
           );
         }
       } catch (error) {
         if (current()) {
-          this.statusError = formatUiError(error);
+          state.subscriptions = [];
+          state.statusError = formatUiError(error);
         }
       }
     };
@@ -138,11 +158,12 @@ export class CronEventSourceController {
       await Promise.all([loadCatalog(), diagnostics()]);
     } finally {
       if (current()) {
-        this.loading = false;
-        this.notify();
+        state.loading = false;
+        notify();
       }
     }
   }
+  return Object.assign(state, { reset, load });
 }
 
 export function resolveCronEventPatch(
@@ -168,13 +189,13 @@ export function validateCronEventSelection(
   if (!view.available) {
     return { eventName: "cron.events.unavailable" };
   }
-  if (view.loading) {
+  const definition = view.events.find((event) => event.name === form.eventName);
+  if (view.loading && !definition) {
     return { eventName: "cron.events.loading" };
   }
   if (view.error) {
     return { eventName: "cron.events.discoveryFailed" };
   }
-  const definition = view.events.find((event) => event.name === form.eventName);
   if (!definition) {
     return { eventName: "cron.events.eventNameRequired" };
   }

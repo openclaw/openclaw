@@ -19,6 +19,7 @@ import {
 import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db-contract.js";
 import { executeExistingOpenClawStateRead } from "../state/openclaw-state-db-readonly.js";
 import { captureOpenClawStateReadWorkerContext } from "../state/openclaw-state-worker-context.js";
+import { trajectoryFilesForDeletion } from "../trajectory/runtime-log.js";
 import { findOverlappingWorkspaceAgentIds } from "./agent-delete-safety.js";
 import { assertAgentSessionStoreDeletionBlocker } from "./agent-delete-session-store-safety.js";
 import {
@@ -38,14 +39,19 @@ import { closeAuthProfileReadPool } from "./auth-profiles/sqlite-read-pool.js";
 
 export { AgentSharedStoreOwnerError } from "./agent-delete-session-store-safety.js";
 
-export type AgentDeleteDatabasePlan = {
-  agentDirs: string[];
-  registrationPaths: string[];
-  // Stale registrations can name a survivor's database; path-only readers must exclude it.
-  readerPaths: string[];
-  fileGroups: string[][];
-  relocatedFileGroups: string[][];
-};
+function resolveAgentDeleteRuntimeDirs(
+  agentId: string,
+  agentDir: string,
+  registeredDatabases: readonly OpenClawRegisteredAgentDatabase[],
+): string[] {
+  const normalizedId = normalizeAgentId(agentId);
+  return [
+    agentDir,
+    ...registeredDatabases
+      .filter((entry) => normalizeAgentId(entry.agentId) === normalizedId)
+      .map((entry) => path.dirname(entry.path)),
+  ];
+}
 
 function resolveAgentDeleteDatabasePaths(
   agentId: string,
@@ -64,7 +70,6 @@ function resolveAgentDeleteDatabasePaths(
   ]);
 }
 
-/** Settle admitted usage cleanup before the journal retires native execution owners. */
 export async function drainAgentDeleteDatabaseWork(
   deletion: AgentDeletionOperation,
   options: OpenClawStateDatabaseOptions = {},
@@ -84,7 +89,7 @@ export async function drainAgentDeleteDatabaseWork(
 }
 
 export async function retireAgentDeleteRuntime(
-  deletion: AgentDeletionOperation,
+  deletion: Pick<AgentDeletionOperation, "entry" | "assertCurrentAsync">,
   agentDirs: readonly string[],
 ): Promise<void> {
   const agentId = deletion.entry.agentId;
@@ -110,7 +115,6 @@ export async function finishAgentDeleteDatabases(params: {
   await deletion.finish({ unregisterDatabases: deleteFiles });
 }
 
-/** Destructive planning includes every registered owner, regardless of runtime schema readiness. */
 export async function readAgentDeleteDatabaseRegistry(options: OpenClawStateDatabaseOptions = {}) {
   const read = await prepareOpenClawAgentDatabaseRegistrySnapshotRead({
     ...options,
@@ -122,6 +126,12 @@ export async function readAgentDeleteDatabaseRegistry(options: OpenClawStateData
     throw new Error("OpenClaw agent database registry is unavailable during deletion.");
   }
   return read.result.entries;
+}
+
+export async function readRegisteredAgentDatabasePaths(agentId: string): Promise<string[]> {
+  return (await readAgentDeleteDatabaseRegistry())
+    .filter((entry) => normalizeAgentId(entry.agentId) === agentId)
+    .map((entry) => entry.path);
 }
 
 export function prepareJournaledAgentDirOwnership(
@@ -136,11 +146,9 @@ export function prepareJournaledAgentDirOwnership(
   if (registeredOwner !== undefined) {
     return;
   }
-  // The durable journal retains ownership across restarts after the roster entry is gone.
   registerResolvedAgentDir({ agentId, agentDir });
 }
 
-/** Check before journaling: retaining the file alone would still fence its shared owner. */
 export async function assertAgentSessionStoreDeletionSafe(
   cfg: OpenClawConfig,
   agentId: string,
@@ -168,9 +176,6 @@ export async function assertAgentSessionStoreDeletionSafe(
   );
   context.admission.assertCurrent();
   assertAgentSessionStoreDeletionTargetsCurrent(input.targets);
-  if (reply && (!reply.ok || reply.type !== "agentDeletion.sessionStoreBlocker")) {
-    throw new Error("Unexpected agent session-store deletion safety result");
-  }
   let blocker = reply?.blocker;
   if (!reply) {
     const anchor = input.targets.candidates.find(({ identity }) =>
@@ -233,7 +238,7 @@ export async function prepareAgentDeleteDatabases(
   agentDir: string,
   options: OpenClawStateDatabaseOptions = {},
   deletion?: AgentDeletionOperation,
-): Promise<AgentDeleteDatabasePlan> {
+) {
   const registeredDatabases = await readAgentDeleteDatabaseRegistry(options);
   const survivingDatabaseFilePaths = resolveSurvivingDatabaseFilePaths(
     registeredDatabases,
@@ -248,15 +253,12 @@ export async function prepareAgentDeleteDatabases(
       .map((entry) => entry.path),
     options.env,
   );
-  // A surviving directory retains files, not the deleted agent's connection. Check the
-  // actual cached owner so stale registration cannot close a surviving agent's handle.
   for (const databasePath of registeredDatabasePaths) {
     if (deletion) {
       await deletion.assertCurrentAsync();
     }
     await closeOpenClawAgentDatabaseByPathAsync(databasePath, agentId);
   }
-  // Incognito has no registry row or files; deleting its agent discards the memory owner.
   if (deletion) {
     await deletion.assertCurrentAsync();
   }
@@ -294,11 +296,21 @@ export async function prepareAgentDeleteDatabases(
     const relative = path.relative(agentDir, fileGroup[0] ?? agentDir);
     return relative.startsWith("..") || path.isAbsolute(relative);
   });
+  if (deletion?.entry.deleteFiles && relocatedFileGroups.length) {
+    const logs: string[] = [];
+    for (const [databasePath] of relocatedFileGroups) {
+      if (databasePath) {
+        for (const file of await trajectoryFilesForDeletion(databasePath)) {
+          logs.push(file);
+        }
+      }
+    }
+    if (logs.length) {
+      await deletion.fenceDatabasePaths([...deletion.entry.databasePaths, ...logs]);
+    }
+  }
   return {
-    agentDirs: [
-      agentDir,
-      ...Array.from(registeredDatabasePaths, (databasePath) => path.dirname(databasePath)),
-    ],
+    agentDirs: resolveAgentDeleteRuntimeDirs(agentId, agentDir, registeredDatabases),
     registrationPaths: [...registeredDatabasePaths],
     readerPaths: databasePaths,
     fileGroups,

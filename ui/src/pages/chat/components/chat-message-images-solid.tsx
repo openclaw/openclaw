@@ -1,235 +1,312 @@
 import type { JSX } from "@solidjs/web";
-import { For, Show, createMemo, createSignal, onCleanup, untrack, useContext } from "solid-js";
-import type { ImageLightboxItem } from "../../../components/image-lightbox.types.ts";
-import {
-  reserveExternalWindowForDeferredNavigation,
-  resolveSafeExternalUrl,
-} from "../../../lib/open-external-url.ts";
-import { t } from "../../../lib/reactive/i18n.ts";
-import { showToast } from "../../../lib/toast.ts";
-import { SolidContentPresentation } from "../../../lit/solid-content.tsx";
+import { For, Show, createMemo, onCleanup, refresh, useContext } from "solid-js";
+import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
+import { registerChatMediaEnglish } from "../../../i18n/locales/en-chat-media.ts";
+import { isInlineImageSource } from "../../../lib/chat/message-extract.ts";
+import { chatImageDisplayKey, isChatThumbnail } from "../../../lib/chat/row-display-facts.ts";
+import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
+import { listen } from "../../../lib/reactive/listener.ts";
+import { ContentPresentation } from "../../../lib/solid/presentation.ts";
+import { payloads } from "../attachment-payload-lifecycle.ts";
 import { observeChatAttachmentViewport } from "./chat-attachment-viewport.ts";
-import { ChatImageActions } from "./chat-image-actions.tsx";
+import { ImageFrame, updateImagePreview, type ImagePresentation } from "./chat-image-frame.tsx";
 import {
-  MIN_CHAT_IMAGE_PREVIEW_WIDTH,
   resolveChatImagePreviewSize,
+  type ChatImagePreviewSize,
 } from "./chat-image-preview-size.ts";
+import { chatImageRenditionWidth } from "./chat-image-rendition.ts";
 import {
   isManagedOutgoingMediaSource,
   loadAssistantAttachmentAvailability,
+  reportAssistantImageFailure,
   resolveAssistantAttachmentAvailability,
   retryAssistantAttachmentAvailability,
   retainAssistantImage,
   takeRetainedAssistantImage,
 } from "./chat-message-attachment-availability.ts";
 import {
-  AssistantAttachmentStatusCard,
-  type AssistantAttachmentStatusCardProps,
-} from "./chat-message-attachment-status-solid.tsx";
-import {
-  loadManagedImageBlob,
+  managedImageInlineVariant,
   readCachedManagedImageUrl,
   resolveManagedImageResource,
 } from "./chat-message-image-loading.ts";
-import { openResolvedImage } from "./chat-message-image-open.ts";
+import { withMessageImageGallery } from "./chat-message-image-open.ts";
 import {
   buildAssistantAttachmentUrl,
   isCanonicalInboundMediaSource,
   isLocalAssistantAttachmentSource,
 } from "./chat-message-local-media.ts";
 import {
-  isChatMediaResourceCurrent,
   observeChatMediaResourceSubscriber,
-  releaseChatMediaResourceSubscriber,
-  retainManagedImageBlobUrl,
-  type ImageBlock,
-  type ImageRenderOptions,
+  releaseChatMediaResourceOwner,
+  readManagedImageBlob,
 } from "./chat-message-media.ts";
+import type { ImageBlock, ImageRenderOptions } from "./chat-message-media.ts";
+import { ChatRowDisplayContext } from "./chat-row-display-context.ts";
 import { TranscriptMediaDisconnect } from "./chat-transcript-media-lifecycle.ts";
 
-const CANONICAL_IMAGE_HANDOFF_TIMEOUT_MS = 30_000;
+registerEnglishCatalog(registerChatComposerEnglish);
+
+registerEnglishCatalog(registerChatMediaEnglish);
+
+export type MessageImageProps = {
+  image: ImageBlock;
+  options: ImageRenderOptions;
+  previewBounds?: ChatImagePreviewSize;
+};
+
+const IMAGE_HANDOFF_IDLE_MS = 30_000;
 
 type RetainedInlineImage = {
   status: "retaining";
   previewUrl: string;
+  previewBlob?: Blob;
+  controller?: AbortController;
   timeout?: ReturnType<typeof setTimeout>;
 };
 
-function isInlineImageSource(source: string | undefined): source is string {
-  return source?.startsWith("data:image/") === true || source?.startsWith("blob:") === true;
-}
-
-function imageTitle(image: ImageBlock): string {
-  return image.alt?.trim() || image.fileName?.trim() || t("chat.imageLightbox.untitled");
-}
-
-type ImagePresentation = {
-  image: ImageBlock;
-  key?: symbol;
-  managed: boolean;
-  previewUrl?: string;
-  state?: "loading" | "unavailable";
-  actions?: Pick<AssistantAttachmentStatusCardProps, "path" | "onAllow" | "onRetry">;
-  reason?: string;
-};
-
-class MessageImagePresentation {
-  private active = true;
-  constructor(private readonly notify: () => void) {}
-  private image: ImageBlock | undefined;
-  private options: ImageRenderOptions | undefined;
-  private element: HTMLImageElement | undefined;
-  private previewElement: HTMLImageElement | undefined;
-  private managed = false;
-  private pendingPreview: Promise<string | null> | undefined;
-  private presentationKey = Symbol("image-presentation");
-  private retained: RetainedInlineImage | { status: "unavailable" } | undefined;
-  private admitted = false;
-  private stopObserving: (() => void) | undefined;
-  readonly observeFrame = (element: Element | undefined) => {
-    this.stopObserving?.();
-    this.stopObserving = undefined;
-    if (!element || !this.active || this.admitted || isInlineImageSource(this.image?.url)) {
+export function createMessageImagePresentation(props: MessageImageProps) {
+  const display = useContext(ChatRowDisplayContext);
+  let active = true;
+  let loadedBlob: Blob | undefined;
+  let inlineBlob: Blob | undefined;
+  let thumbnail: { blob: Blob; url: string; scope: string } | undefined;
+  const displayKey = (image: ImageBlock) => chatImageDisplayKey(image, previewWidth);
+  let currentImage: ImageBlock | undefined;
+  let currentOptions: ImageRenderOptions | undefined;
+  let loadedElement: HTMLImageElement | undefined;
+  let previewElement: HTMLImageElement | undefined;
+  let previewEvents: { element: HTMLImageElement; stop: () => void } | undefined;
+  let managed = false;
+  const previewWidth = chatImageRenditionWidth("inline");
+  let pendingPreview: Promise<unknown> | undefined;
+  let imageKey = Symbol("image-presentation");
+  let frameSize: ReturnType<typeof resolveChatImagePreviewSize> | undefined;
+  let retainedImage:
+    | RetainedInlineImage
+    | { status: "downloaded"; previewUrl: string }
+    | { status: "unavailable" }
+    | undefined;
+  let admitted = false;
+  let stopObserving: (() => void) | undefined;
+  const observeFrame = (element: Element | undefined) => {
+    stopObserving?.();
+    stopObserving = undefined;
+    if (!element || !active || admitted || isInlineImageSource(currentImage?.url)) {
       return;
     }
-    const presentationKey = this.presentationKey;
-    this.stopObserving = observeChatAttachmentViewport(element, () => {
-      if (presentationKey === this.presentationKey) {
-        this.admit();
+    const presentationKey = imageKey;
+    stopObserving = observeChatAttachmentViewport(element, () => {
+      if (presentationKey === imageKey) {
+        admit();
       }
     });
   };
-  readonly admit = () => {
-    if (this.active && !this.admitted) {
-      this.admitted = true;
-      this.stopObserving?.();
-      this.stopObserving = undefined;
-      this.refreshImage();
+  const admit = () => {
+    if (active && !admitted) {
+      admitted = true;
+      stopObserving?.();
+      stopObserving = undefined;
+      refreshImage();
     }
   };
-  // Resource updates stay in this part; row ResizeObserver owns layout changes.
-  private readonly refreshImage = () => {
-    if (this.active && this.image) {
-      this.notify();
+  const refreshImage = () => {
+    if (active && currentImage) {
+      void refresh(model);
     }
   };
-  private readonly onSettled = (event: Event) => {
-    // A removed IMG may finish after denial; it no longer owns displayed pixels.
-    const element = event.currentTarget;
-    if (
-      !this.active ||
-      element !== this.previewElement ||
-      !(element instanceof HTMLImageElement) ||
-      !element.isConnected
-    ) {
+  const subscribedOptions = (options: ImageRenderOptions | undefined) =>
+    options?.mediaOwner !== undefined || options?.onMediaChange !== undefined
+      ? { ...options, onMediaChange: refreshImage }
+      : options;
+  const onSettled = (event: Event) => {
+    const element = previewElement;
+    if (!active || event.currentTarget !== element || !element?.isConnected) {
       return;
     }
-    this.element = event.type === "load" ? element : undefined;
-    if (
-      this.retained?.status === "retaining" &&
-      this.element?.getAttribute("src") !== this.retained.previewUrl
-    ) {
-      if (event.type === "error") {
-        this.failImage();
-      } else {
-        this.releaseRetainedImage();
+    loadedElement = event.type === "load" ? element : undefined;
+    const image = currentImage;
+    const key = image && displayKey(image);
+    const row = display?.();
+    if (event.type === "error" && thumbnail && element.getAttribute("src") === thumbnail.url) {
+      const saved = key && row?.read()?.facts?.images?.[key];
+      if (saved && row && key) {
+        const { thumbnail: _thumbnail, ...dimensions } = saved;
+        row.write({ images: { ...row.read()?.facts?.images, [key]: dimensions } });
       }
-    } else if (
+      URL.revokeObjectURL(thumbnail.url);
+      thumbnail = undefined;
+      previewElement = undefined;
+      refreshImage();
+      return;
+    }
+    if (
       event.type === "error" &&
-      !this.managed &&
-      this.image?.url &&
-      !isLocalAssistantAttachmentSource(this.image.url) &&
-      !isInlineImageSource(this.image.url)
+      !managed &&
+      currentImage?.url &&
+      !isInlineImageSource(currentImage.url)
     ) {
-      this.failImage();
+      failImage();
+    }
+    if (loadedElement && image && key && row) {
+      const canRetain = managedImageInlineVariant(image) === "thumbnail";
+      const record = (bytes = loadedBlob) => {
+        const { naturalWidth: width, naturalHeight: height } = element;
+        if (width <= 0 || height <= 0) {
+          return;
+        }
+        const previous = row.read()?.facts?.images?.[key];
+        const blob = canRetain && isChatThumbnail(bytes) ? bytes : previous?.thumbnail;
+        if (
+          previous?.width !== width ||
+          previous?.height !== height ||
+          previous?.thumbnail !== blob
+        ) {
+          row.write({
+            images: {
+              ...row.read()?.facts?.images,
+              [key]: { width, height, rendition: previewWidth, thumbnail: blob },
+            },
+          });
+        }
+      };
+      record();
+      const source =
+        !loadedBlob && image.url && isCanonicalInboundMediaSource(image.url) && canRetain
+          ? new URL(element.currentSrc || element.src, location.origin)
+          : undefined;
+      if (
+        source?.origin === location.origin &&
+        source.searchParams.get("variant") === "thumbnail"
+      ) {
+        void fetch(source.href, {
+          cache: "only-if-cached",
+          mode: "same-origin",
+          credentials: "same-origin",
+        })
+          .then((response) => (response.ok ? response.blob() : undefined))
+          .then((bytes) => {
+            if (
+              bytes &&
+              active &&
+              previewElement === element &&
+              currentImage &&
+              displayKey(currentImage) === key
+            ) {
+              record(bytes);
+            }
+          })
+          .catch(() => {});
+      }
+    }
+    if (loadedElement) {
+      refreshImage();
     }
   };
 
-  render(image: ImageBlock, options: ImageRenderOptions | undefined) {
-    const previous = this.image;
+  function readPresentation(
+    image: ImageBlock,
+    options: ImageRenderOptions | undefined,
+  ): Omit<ImagePresentation, "image" | "key" | "managed" | "previewSize"> {
+    const key = displayKey(image);
+    const row = display?.()?.read();
+    const saved = key ? row?.facts?.images?.[key] : undefined;
+    const previous = currentImage;
     if (previous?.url !== image.url || previous?.artifactId !== image.artifactId) {
-      this.managed = image.url === undefined || isManagedOutgoingMediaSource(image.url);
-      this.pendingPreview = undefined;
-      this.releaseRetainedImage();
-      // The gallery binds the exact submission/slot. Retain only pixels this
-      // mounted IMG has loaded, never another pane's cached preview.
-      this.retained =
+      managed = image.url === undefined || isManagedOutgoingMediaSource(image.url);
+      pendingPreview = undefined;
+      loadedBlob = undefined;
+      releaseRetainedImage();
+      retainedImage =
         image.factIndex !== undefined &&
         previous &&
         isInlineImageSource(previous.url) &&
         previous.artifactId === image.artifactId &&
         image.url !== undefined &&
         isCanonicalInboundMediaSource(image.url) &&
-        this.element?.getAttribute("src") === previous.url &&
-        this.element.naturalWidth > 0
-          ? { status: "retaining", previewUrl: previous.url }
+        loadedElement?.getAttribute("src") === previous.url &&
+        loadedElement.naturalWidth > 0
+          ? { status: "retaining", previewUrl: previous.url, previewBlob: inlineBlob }
           : undefined;
+      inlineBlob = image.url?.startsWith("blob:")
+        ? Array.from(payloads.values()).find((item) => item.previewUrl === image.url)?.blob
+        : undefined;
       const inlineReplacement =
         options?.localSubmission &&
         previous &&
         isInlineImageSource(previous.url) &&
         isInlineImageSource(image.url);
-      if (!this.retained && !inlineReplacement) {
-        this.element = undefined;
-        this.previewElement = undefined;
-        this.admitted = false;
-        this.presentationKey = Symbol("image-presentation");
+      if (!retainedImage && !inlineReplacement) {
+        loadedElement = undefined;
+        previewElement = undefined;
+        admitted = false;
+        imageKey = Symbol("image-presentation");
+        frameSize = undefined;
       }
-      releaseChatMediaResourceSubscriber(this.refreshImage);
+      releaseChatMediaResourceOwner(refreshImage);
     }
-    this.image = image;
-    this.options = options;
-    if (!this.active) {
-      this.releaseRetainedImage();
-      releaseChatMediaResourceSubscriber(this.refreshImage);
-      return this.renderImagePlaceholder(image);
-    }
-    // A warm preview needs no network admission. Native images retain their
-    // decoded node only within the existing metadata cache and ticket lifetime.
-    if (!this.admitted) {
-      if (this.managed) {
-        this.admitted = Boolean(readCachedManagedImageUrl(image.url, options, image.artifactId));
-      } else if (image.url && !this.element) {
-        this.element = takeRetainedAssistantImage(image.url, options);
-        this.previewElement = this.element;
-        this.admitted = Boolean(this.element);
-      }
-    }
-    // Admit network work before resolving metadata, artifact tickets, or blobs.
-    // Local bytes and a mounted decoded handoff never wait for the observer.
+    currentImage = image;
+    currentOptions = options;
     if (
-      !this.admitted &&
-      !isInlineImageSource(image.url) &&
-      !this.retained &&
-      typeof IntersectionObserver === "function"
+      active &&
+      row &&
+      saved?.thumbnail &&
+      (thumbnail || !previewElement || options?.mediaReadAllowed === false)
     ) {
-      return this.present(this.renderImagePlaceholder(image));
+      if (thumbnail?.blob !== saved.thumbnail || thumbnail?.scope !== row.scope) {
+        if (thumbnail) {
+          URL.revokeObjectURL(thumbnail.url);
+        }
+        thumbnail = {
+          blob: saved.thumbnail,
+          url: URL.createObjectURL(saved.thumbnail),
+          scope: row.scope,
+        };
+      }
+      releaseRetainedImage();
+      releaseChatMediaResourceOwner(refreshImage);
+      return { previewUrl: thumbnail.url };
     }
-    this.admitted = true;
-    const onRequestUpdate = options?.onRequestUpdate;
-
-    // The image component owns its resource subscription. Reparent its stable subscription when the pane
-    // callback changes without discarding its loaded resource.
-    if (onRequestUpdate) {
-      this.pendingPreview = undefined;
-      observeChatMediaResourceSubscriber(onRequestUpdate, this.refreshImage);
+    if (!active || (options?.mediaReadAllowed === false && !isInlineImageSource(image.url))) {
+      releaseRetainedImage();
+      releaseChatMediaResourceOwner(refreshImage);
+      return {};
+    }
+    if (!admitted) {
+      if (managed) {
+        admitted = Boolean(
+          readCachedManagedImageUrl(
+            image.url,
+            options,
+            image.artifactId,
+            managedImageInlineVariant(image),
+            previewWidth,
+          ),
+        );
+      } else if (image.url && !loadedElement) {
+        loadedElement = takeRetainedAssistantImage(image.url, options);
+        previewElement = loadedElement;
+        admitted = Boolean(loadedElement);
+      }
+    }
+    if (!admitted && !isInlineImageSource(image.url) && !retainedImage) {
+      return {};
+    }
+    admitted = true;
+    const subscriptionOptions = subscribedOptions(options);
+    if (subscriptionOptions !== options && !isInlineImageSource(image.url)) {
+      pendingPreview = undefined;
+      observeChatMediaResourceSubscriber(options?.mediaOwner, refreshImage);
     } else {
-      releaseChatMediaResourceSubscriber(this.refreshImage);
+      releaseChatMediaResourceOwner(refreshImage);
     }
-    const subscriptionOptions = onRequestUpdate
-      ? { ...options, onRequestUpdate: this.refreshImage }
-      : options;
     const source = image.url;
     if (source === undefined) {
-      return this.renderManagedImage(image, options, subscriptionOptions);
+      return renderManagedImage(image, subscriptionOptions);
     }
     const availability = resolveAssistantAttachmentAvailability(source, subscriptionOptions);
-    const decodeFailed = this.retained?.status === "unavailable";
-    // Tickets authorize new reads, not already decoded pixels. Only this
-    // mounted image can survive an unconfirmed renewal; denial still clears it.
-    const unconfirmed =
-      availability.status === "checking" ||
-      (availability.status === "unavailable" && availability.unconfirmed);
+    const retained = retainedImage;
+    const decodeFailed = retained?.status === "unavailable";
+    const failure = availability.status === "unavailable" ? availability : undefined;
     const displayUrl =
       availability.status === "available"
         ? buildAssistantAttachmentUrl(
@@ -238,319 +315,323 @@ class MessageImagePresentation {
             availability.mediaTicket,
             options,
             image.fileName,
+            managed ? undefined : "thumbnail",
+            previewWidth,
           )
-        : unconfirmed
-          ? this.element?.getAttribute("src")
+        : availability.status === "checking" || failure?.unconfirmed
+          ? retained?.status === "downloaded"
+            ? retained.previewUrl
+            : loadedElement?.getAttribute("src")
           : undefined;
     if (!displayUrl || decodeFailed) {
-      this.element = undefined;
-      this.previewElement = undefined;
+      loadedElement = undefined;
+      previewElement = undefined;
       if (!decodeFailed) {
-        this.releaseRetainedImage();
+        releaseRetainedImage();
       }
-      const reason =
-        availability.status === "unavailable"
-          ? availability.reason
-          : decodeFailed
-            ? t("chat.imageLightbox.loadFailed")
-            : undefined;
-      return this.present(
-        this.renderImagePlaceholder(image, reason, {
+      const reason = failure
+        ? failure.reason
+        : decodeFailed
+          ? t("chat.imageLightbox.loadFailed")
+          : undefined;
+      const retryAvailability = (allowImage = false) => {
+        retryAssistantAttachmentAvailability(source, subscriptionOptions, allowImage);
+        if (!subscriptionOptions?.onMediaChange) {
+          observeStandalonePreview(
+            loadAssistantAttachmentAvailability(source, subscriptionOptions),
+          );
+          refreshImage();
+        }
+      };
+      return {
+        reason,
+        actions: {
           path: isLocalAssistantAttachmentSource(source) ? source : undefined,
-          onAllow:
-            !decodeFailed && availability.status === "unavailable" && availability.canAllow
-              ? () => retryAssistantAttachmentAvailability(source, subscriptionOptions, true)
+          onAllow: !decodeFailed && failure?.canAllow ? () => retryAvailability(true) : undefined,
+          onRetry: decodeFailed
+            ? () => {
+                releaseRetainedImage();
+                refreshImage();
+              }
+            : failure?.recoverable
+              ? () => retryAvailability()
               : undefined,
-          onRetry:
-            !decodeFailed && availability.status === "unavailable" && availability.recoverable
-              ? () => retryAssistantAttachmentAvailability(source, subscriptionOptions)
-              : undefined,
-        }),
-      );
+        },
+        originalUnavailable: Boolean(failure && !failure.unconfirmed),
+      };
     }
-    if (!this.managed) {
-      const retained = this.retained;
+
+    if (!managed) {
       if (
-        availability.status === "available" &&
         retained?.status === "retaining" &&
-        retained.timeout === undefined
+        availability.status === "available" &&
+        !retained.controller
       ) {
-        // IMG keeps its current decoded request while the new src loads. One
-        // native load/error boundary replaces the detached decode preloader.
-        retained.timeout = setTimeout(() => this.failImage(), CANONICAL_IMAGE_HANDOFF_TIMEOUT_MS);
+        void downloadThumbnail(retained, displayUrl);
       }
-      return this.present(this.renderImageElement(image, displayUrl));
+      return {
+        previewUrl: retained?.previewUrl ?? displayUrl,
+        previewBlob: retained?.status === "retaining" ? retained.previewBlob : loadedBlob,
+      };
     }
-    return this.renderManagedImage(image, options, subscriptionOptions, displayUrl);
+    return renderManagedImage(image, subscriptionOptions, displayUrl);
   }
 
-  private renderManagedImage(
+  function renderManagedImage(
     image: ImageBlock,
-    options: ImageRenderOptions | undefined,
     subscriptionOptions: ImageRenderOptions | undefined,
     source = image.url,
+    retry = false,
   ) {
-    const resource = resolveManagedImageResource(source, subscriptionOptions, image.artifactId);
-    const pending = resource.pending;
-    // Standalone renders settle without opting into pane-owned automatic retries.
-    if (!options?.onRequestUpdate && pending && this.pendingPreview !== pending) {
-      this.pendingPreview = pending;
-      void pending.then(() => {
-        if (this.pendingPreview === pending && this.active && this.image) {
-          this.pendingPreview = undefined;
-          this.notify();
-        }
-      });
-    }
-    return this.present(
-      resource.value
-        ? this.renderImageElement(image, resource.value)
-        : this.renderImagePlaceholder(
-            image,
-            resource.value === null ? t("chat.imageLightbox.loadFailed") : undefined,
-          ),
+    const variant = managedImageInlineVariant(image);
+    const resource = resolveManagedImageResource(
+      source,
+      subscriptionOptions,
+      image.artifactId,
+      variant,
+      retry,
+      previewWidth,
     );
-  }
-
-  private renderImageElement(image: ImageBlock, previewUrl: string): ImagePresentation {
-    return { image, previewUrl, managed: this.managed };
-  }
-
-  renderPreviewElement(image: ImageBlock, url: string, title: string) {
-    const element = (this.previewElement ??= document.createElement("img"));
-    // Rebind to this presentation when a detached image is adopted by a new row.
-    element.addEventListener("load", this.onSettled);
-    element.addEventListener("error", this.onSettled);
-    element.alt = title;
-    element.className = "chat-message-image";
-    element.referrerPolicy = "no-referrer";
-    for (const name of ["width", "height"] as const) {
-      if (image[name] === undefined) {
-        element.removeAttribute(name);
-      } else {
-        element.setAttribute(name, String(image[name]));
-      }
+    loadedBlob = readManagedImageBlob(resource.cacheKey);
+    if (!subscriptionOptions?.onMediaChange && resource.pending) {
+      observeStandalonePreview(resource.pending);
     }
-    // Assigning even an unchanged src can restart a no-cache native request.
-    if (element.getAttribute("src") !== url) {
-      element.setAttribute("src", url);
+    return resource.value === null
+      ? { reason: t("chat.imageLightbox.loadFailed"), previewUnavailable: variant === "thumbnail" }
+      : { previewUrl: resource.value };
+  }
+
+  function observeStandalonePreview(pending: Promise<unknown>) {
+    if (pendingPreview === pending) {
+      return;
+    }
+    pendingPreview = pending;
+    void pending.then(() => {
+      if (pendingPreview === pending && active && currentImage) {
+        pendingPreview = undefined;
+        refreshImage();
+      }
+    });
+  }
+
+  function knownImageSize(image: ImageBlock) {
+    const key = image.width && image.height ? undefined : displayKey(image);
+    return (key ? display?.()?.read()?.facts?.images?.[key] : undefined) ?? image;
+  }
+
+  function renderPreviewElement(image: ImageBlock, url: string, title: string) {
+    if (!previewElement) {
+      previewElement = document.createElement("img");
+      previewElement.className = "chat-message-image";
+      previewElement.referrerPolicy = "no-referrer";
+      previewElement.decoding = "async";
+    }
+    const element = previewElement;
+    if (previewEvents?.element !== element) {
+      previewEvents?.stop();
+      const listeners = [listen(element, "load", onSettled), listen(element, "error", onSettled)];
+      previewEvents = {
+        element,
+        stop: () => listeners.forEach((stop) => stop()),
+      };
+    }
+    const changed = element.getAttribute("src") !== url;
+    updateImagePreview(
+      element,
+      url,
+      title,
+      knownImageSize(image),
+      retainedImage?.status === "retaining",
+    );
+    if (changed) {
+      element.style.visibility = "";
+      if (thumbnail?.url === url && element.decode) {
+        // Keep the reserved surface visible; only this preview waits for its pixels.
+        element.style.visibility = "hidden";
+        const reveal = () => {
+          if (element.getAttribute("src") === url) {
+            element.style.visibility = "";
+          }
+        };
+        void element.decode().then(reveal, reveal);
+      }
     }
     return element;
   }
 
-  private renderImagePlaceholder(
-    image: ImageBlock,
-    reason?: string,
-    actions?: Pick<AssistantAttachmentStatusCardProps, "path" | "onAllow" | "onRetry">,
-  ): ImagePresentation {
-    return {
-      image,
-      managed: this.managed,
-      state: reason === undefined ? "loading" : "unavailable",
-      reason,
-      actions: {
-        onRetry: this.managed
-          ? () => {
-              resolveManagedImageResource(
-                image.url,
-                this.options?.onRequestUpdate
-                  ? { ...this.options, onRequestUpdate: this.refreshImage }
-                  : this.options,
-                image.artifactId,
-                "thumbnail",
-                true,
-              );
-              this.refreshImage();
-            }
-          : undefined,
-        ...actions,
-      },
+  async function downloadThumbnail(retained: RetainedInlineImage, source: string) {
+    const controller = new AbortController();
+    retained.controller = controller;
+    const resetTimeout = () => {
+      clearTimeout(retained.timeout);
+      retained.timeout = setTimeout(failImage, IMAGE_HANDOFF_IDLE_MS);
     };
+    resetTimeout();
+    try {
+      const response = await fetch(source, {
+        mode: "same-origin",
+        referrerPolicy: "no-referrer",
+        signal: controller.signal,
+      });
+      if (retainedImage !== retained) {
+        return;
+      }
+      if (!response.ok || !response.body) {
+        failImage();
+        return;
+      }
+      const reader = response.body.getReader();
+      const chunks: BlobPart[] = [];
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (retainedImage !== retained) {
+          return;
+        }
+        if (done) {
+          clearTimeout(retained.timeout);
+          loadedElement = undefined;
+          loadedBlob = new Blob(chunks, { type: response.headers.get("content-type") ?? "" });
+          retainedImage = { status: "downloaded", previewUrl: URL.createObjectURL(loadedBlob) };
+          refreshImage();
+          return;
+        }
+        if (value.byteLength) {
+          chunks.push(value);
+          resetTimeout();
+        }
+      }
+    } catch {
+      if (retainedImage === retained) {
+        failImage();
+      }
+    }
   }
 
-  private releaseRetainedImage() {
-    const retained = this.retained;
-    this.retained = undefined;
+  function releaseRetainedImage() {
+    const retained = retainedImage;
+    retainedImage = undefined;
     if (retained?.status === "retaining") {
       clearTimeout(retained.timeout);
+      retained.controller?.abort();
+    } else if (retained?.status === "downloaded") {
+      URL.revokeObjectURL(retained.previewUrl);
+      loadedBlob = undefined;
     }
   }
 
-  private failImage() {
-    this.releaseRetainedImage();
-    this.retained = { status: "unavailable" };
-    this.refreshImage();
+  function failImage() {
+    releaseRetainedImage();
+    loadedElement = undefined;
+    if (currentImage?.url && isLocalAssistantAttachmentSource(currentImage.url)) {
+      reportAssistantImageFailure(currentImage.url, subscribedOptions(currentOptions));
+    } else {
+      retainedImage = { status: "unavailable" };
+    }
+    refreshImage();
   }
 
-  private present(value: ImagePresentation): ImagePresentation {
-    return { ...value, key: this.presentationKey };
-  }
-
-  readonly retireHandoff = () => {
-    if (this.retained?.status !== "retaining") {
+  const retireHandoff = () => {
+    if (
+      retainedImage?.status !== "retaining" &&
+      (retainedImage?.status !== "downloaded" || loadedElement)
+    ) {
       return;
     }
-    this.releaseRetainedImage();
-    this.retained = { status: "unavailable" };
-    this.previewElement?.removeEventListener("load", this.onSettled);
-    this.previewElement?.removeEventListener("error", this.onSettled);
-    this.previewElement?.remove();
-    this.previewElement = undefined;
-    this.element = undefined;
-    releaseChatMediaResourceSubscriber(this.refreshImage);
-    this.notify();
+    releaseRetainedImage();
+    retainedImage = { status: "unavailable" };
+    previewEvents?.stop();
+    previewEvents = undefined;
+    previewElement?.remove();
+    previewElement = undefined;
+    loadedElement = undefined;
+    releaseChatMediaResourceOwner(refreshImage);
+    queueMicrotask(refreshImage);
   };
 
-  dispose() {
-    this.active = false;
-    if (this.previewElement) {
-      this.previewElement.removeEventListener("load", this.onSettled);
-      this.previewElement.removeEventListener("error", this.onSettled);
-      // Do not retain the removed row through the image's parent or listeners.
-      this.previewElement.remove();
-    }
-    if (this.element && this.image?.url) {
-      retainAssistantImage(this.image.url, this.element, this.options, this.image.fileName);
-    }
-    this.previewElement = undefined;
-    this.stopObserving?.();
-    this.stopObserving = undefined;
-    this.admitted = false;
-    this.releaseRetainedImage();
-    this.element = undefined;
-    this.pendingPreview = undefined;
-    this.presentationKey = Symbol("image-presentation");
-    releaseChatMediaResourceSubscriber(this.refreshImage);
-  }
-}
-
-function openMessageImage(
-  img: ImageBlock,
-  previewUrl: string,
-  opts: ImageRenderOptions | undefined,
-) {
-  const title = imageTitle(img);
-  const requestVersion = opts?.onRequestOpenImage?.();
-  const images = opts?.galleryImages;
-  const index = images?.indexOf(img) ?? -1;
-  const onOpenImage = opts?.onOpenImage;
-  const open = (item: ImageLightboxItem) => {
-    const nextItem = { ...item, width: img.width, height: img.height };
-    if (images && images.length > 1 && index >= 0) {
-      nextItem.gallery = {
-        index,
-        items: images.map(
-          (image) =>
-            (retryFailed = false) =>
-              loadGalleryImage(image, opts, retryFailed),
-        ),
-      };
-    }
-    if (requestVersion === undefined) {
-      onOpenImage?.(nextItem);
-    } else {
-      onOpenImage?.(nextItem, requestVersion);
-    }
-  };
-  if (img.url !== undefined && !isManagedOutgoingMediaSource(img.url)) {
-    openResolvedImage(onOpenImage ? open : undefined, previewUrl, title);
-    return;
-  }
-
-  if (onOpenImage) {
-    const preview = resolveManagedImageResource(img.url, opts, img.artifactId);
-    open({
-      src: previewUrl,
-      title,
-      release: retainManagedImageBlobUrl(preview.cacheKey),
-      loadFullResolution: () => loadGalleryImage(img, opts, true),
-    });
-    return;
-  }
-
-  const resource = resolveManagedImageResource(img.url, opts, img.artifactId, "full", true);
-  if (resource.value) {
-    openResolvedImage(undefined, resource.value, title);
-    return;
-  }
-
-  const pendingWindow = reserveExternalWindowForDeferredNavigation();
-  const failed = () => {
-    pendingWindow?.close();
-    showToast({ message: t("chat.imageLightbox.loadFailed") });
-  };
-  const pending = resource.pending ?? Promise.resolve(null);
-  void pending
-    .then((freshUrl) => {
-      const safeUrl = freshUrl
-        ? resolveSafeExternalUrl(freshUrl, window.location.href, { allowDataImage: true })
-        : null;
-      if (!safeUrl) {
-        failed();
-      } else if (pendingWindow) {
-        pendingWindow.location.replace(safeUrl);
-      } else {
-        openResolvedImage(undefined, safeUrl, title);
-      }
-    })
-    .catch(failed);
-}
-
-async function loadGalleryImage(
-  image: ImageBlock,
-  opts: ImageRenderOptions | undefined,
-  retryFailed: boolean,
-): Promise<ImageLightboxItem | null> {
-  let src: string | null;
-  let release: (() => void) | undefined;
-  if (image.url === undefined || isManagedOutgoingMediaSource(image.url)) {
-    const resource = resolveManagedImageResource(
-      image.url,
-      opts,
-      image.artifactId,
-      "full",
-      retryFailed,
+  const model = createMemo<ImagePresentation>(() => {
+    const image = props.image;
+    const view = readPresentation(image, props.options);
+    const placeholder: Pick<ImagePresentation, "state" | "actions"> | undefined = view.previewUrl
+      ? undefined
+      : {
+          state: view.reason === undefined ? "loading" : "unavailable",
+          actions: {
+            onRetry:
+              view.reason !== undefined && managed && currentOptions?.mediaReadAllowed !== false
+                ? () => {
+                    renderManagedImage(image, subscribedOptions(currentOptions), image.url, true);
+                    refreshImage();
+                  }
+                : undefined,
+            ...view.actions,
+          },
+        };
+    const previewSize = resolveChatImagePreviewSize(
+      knownImageSize(image),
+      view.previewUrl && loadedElement
+        ? { width: loadedElement.naturalWidth, height: loadedElement.naturalHeight }
+        : undefined,
     );
-    src = resource.value ?? (await resource.pending) ?? null;
-    if (!src || !isChatMediaResourceCurrent(resource)) {
-      return null;
+    return {
+      image,
+      managed,
+      key: active ? imageKey : undefined,
+      previewSize: isInlineImageSource(image.url) ? previewSize : (frameSize ??= previewSize),
+      ...view,
+      ...placeholder,
+    };
+  });
+  const disconnect = useContext(TranscriptMediaDisconnect);
+  disconnect?.add(retireHandoff);
+  onCleanup(() => {
+    disconnect?.delete(retireHandoff);
+    active = false;
+    if (thumbnail) {
+      URL.revokeObjectURL(thumbnail.url);
+      thumbnail = undefined;
     }
-    release = retainManagedImageBlobUrl(resource.cacheKey);
-  } else {
-    const availability = await loadAssistantAttachmentAvailability(image.url, opts);
-    if (availability?.status !== "available") {
-      return null;
+    previewEvents?.stop();
+    previewEvents = undefined;
+    previewElement?.remove();
+    if (loadedElement && currentImage?.url) {
+      retainAssistantImage(
+        currentImage.url,
+        loadedElement,
+        currentOptions,
+        currentImage.fileName,
+        previewWidth,
+      );
     }
-    src = buildAssistantAttachmentUrl(
-      image.url,
-      opts?.resourceBasePath,
-      availability.mediaTicket,
-      opts,
-      image.fileName,
-    );
-  }
-  const safeSrc = resolveSafeExternalUrl(src, window.location.href, { allowDataImage: true });
-  if (!safeSrc) {
-    release?.();
-    return null;
-  }
-  return {
-    src: safeSrc,
-    title: imageTitle(image),
-    width: image.width,
-    height: image.height,
-    release,
-  };
+    previewElement = undefined;
+    stopObserving?.();
+    stopObserving = undefined;
+    admitted = false;
+    releaseRetainedImage();
+    loadedElement = undefined;
+    pendingPreview = undefined;
+    imageKey = Symbol("image-presentation");
+    releaseChatMediaResourceOwner(refreshImage);
+  });
+  return { model, observeFrame, admit, previewWidth, renderPreviewElement };
 }
 
 export type MessageImagesProps = {
   images: ImageBlock[];
+  previewBounds?: ChatImagePreviewSize;
   options?: ImageRenderOptions;
-  previews?: JSX.Element[];
+  previews?: Array<(gallery: () => boolean) => JSX.Element>;
 };
 
 export function MessageImages(props: MessageImagesProps): JSX.Element {
-  let slots: { image: ImageBlock; key: symbol; options: ImageRenderOptions }[] = [];
+  const display = useContext(ChatRowDisplayContext);
+  let slots: {
+    image: ImageBlock;
+    key: symbol;
+    options: ImageRenderOptions;
+    thumbnail?: Blob;
+    displayScope?: string;
+    displayKey?: string;
+  }[] = [];
   let scope = "";
   let policyKey: string | undefined;
   let canonicalMessageKey: string | undefined;
@@ -558,6 +639,7 @@ export function MessageImages(props: MessageImagesProps): JSX.Element {
   const projection = createMemo(() => {
     const images = props.images;
     const options = props.options;
+    const row = display?.()?.read();
     const nextScope = JSON.stringify([
       options?.connectionEpoch,
       options?.authToken?.trim(),
@@ -583,10 +665,17 @@ export function MessageImages(props: MessageImagesProps): JSX.Element {
     const previousSlots = new Map(
       previousImages.map((image, index) => [image.factIndex, slots[index]?.key]),
     );
-    // Publish options with the slot key so retiring images keep their previous policy.
-    const imageOptions = { ...options, galleryImages: options?.galleryImages ?? images };
+    const imageOptions = withMessageImageGallery(options, images);
     slots = images.map((image, index) => {
       const slot = slots[index];
+      const displayKey = row && chatImageDisplayKey(image, chatImageRenditionWidth("inline"));
+      const thumbnail = displayKey ? row?.facts?.images?.[displayKey]?.thumbnail : undefined;
+      const sameDisplay =
+        thumbnail &&
+        slot?.thumbnail === thumbnail &&
+        slot.displayScope === row?.scope &&
+        slot.displayKey === displayKey;
+      const sameScope = !slot?.thumbnail || slot.displayScope === row?.scope;
       const previous =
         image.factIndex !== undefined
           ? previousSlots.get(image.factIndex)
@@ -599,8 +688,13 @@ export function MessageImages(props: MessageImagesProps): JSX.Element {
         (image.url !== undefined && isCanonicalInboundMediaSource(image.url));
       return {
         image,
-        key: (continuing && preservePresentation && previous) || Symbol("image-slot"),
+        key:
+          (sameScope && ((continuing && preservePresentation) || sameDisplay) && previous) ||
+          Symbol("image-slot"),
         options: imageOptions,
+        thumbnail,
+        displayScope: thumbnail ? row?.scope : undefined,
+        displayKey: thumbnail ? displayKey : undefined,
       };
     });
     scope = nextScope;
@@ -612,130 +706,54 @@ export function MessageImages(props: MessageImagesProps): JSX.Element {
     return slots;
   });
   const count = () => props.images.length + (props.previews?.length ?? 0);
+  const gallery = () => count() > 1;
   return (
     <Show when={count()}>
       <div
         class={[
           "chat-message-images",
           {
-            "chat-message-images--single": count() === 1,
-            "chat-message-images--gallery": count() !== 1,
+            "chat-message-images--single": !gallery(),
+            "chat-message-images--gallery": gallery(),
             "chat-message-images--two-column": count() === 2 || count() === 4,
             "chat-message-images--five": count() === 5,
           },
         ]}
       >
         <For each={projection()} keyed={(slot) => slot.key}>
-          {(slot) => <MessageImage image={slot().image} options={slot().options} />}
+          {(slot) => (
+            <MessageImage
+              image={slot().image}
+              options={slot().options}
+              previewBounds={props.previewBounds}
+            />
+          )}
         </For>
-        {props.previews}
+        <For each={props.previews}>{(render) => render(gallery)}</For>
       </div>
     </Show>
   );
 }
 
-type MessageImageProps = { image: ImageBlock; options: ImageRenderOptions };
-
 function MessageImage(props: MessageImageProps): JSX.Element {
-  const presented = useContext(SolidContentPresentation);
-  // Parked Lit roots release active image subscriptions.
+  const presented = useContext(ContentPresentation);
   return (
-    <Show when={presented()}>
-      <MessageImageContent image={props.image} options={props.options} />
-    </Show>
-  );
-}
-
-function MessageImageContent(props: MessageImageProps): JSX.Element {
-  const [revision, setRevision] = createSignal(0, { ownedWrite: true });
-  const presentation = new MessageImagePresentation(() => setRevision((value) => value + 1));
-  const disconnect = useContext(TranscriptMediaDisconnect);
-  disconnect?.add(presentation.retireHandoff);
-  const model = createMemo(() => {
-    revision();
-    return presentation.render(props.image, props.options);
-  });
-  onCleanup(() => {
-    disconnect?.delete(presentation.retireHandoff);
-    presentation.dispose();
-  });
-  return (
-    <Show when={model().key} keyed>
-      {(_key) => <ImageFrame model={model()} presentation={presentation} options={props.options} />}
-    </Show>
-  );
-}
-
-function ImageFrame(props: {
-  model: ImagePresentation;
-  presentation: MessageImagePresentation;
-  options: ImageRenderOptions;
-}): JSX.Element {
-  const image = () => props.model.image;
-  const title = () => imageTitle(image());
-  const compact = () => props.model.state === "unavailable";
-  const pending = () => props.model.state === "loading";
-  const loadOriginal = () => loadManagedImageBlob(image().url, props.options, image().artifactId);
-  // A mounted preview keeps its initial frame when the upload receipt adds dimensions.
-  // Fresh history mounts use those durable dimensions; older facts retain a stable fallback.
-  const dimensions = untrack(() => resolveChatImagePreviewSize(props.model.image));
-  return (
-    <span
-      ref={props.presentation.observeFrame}
-      class={[
-        "chat-image-frame chat-image-frame--image",
-        {
-          "chat-image-frame--managed": props.model.managed && !compact(),
-          "chat-image-frame--compact": compact(),
-        },
-      ]}
-      style={{
-        "--chat-image-width": `${compact() ? Math.max(MIN_CHAT_IMAGE_PREVIEW_WIDTH, dimensions.width) : dimensions.width}px`,
-        "--chat-image-ratio": compact() ? "auto" : `${dimensions.width} / ${dimensions.height}`,
+    <Show when={presented() || isInlineImageSource(props.image.url)}>
+      {(_presented) => {
+        const view = createMessageImagePresentation(props);
+        return (
+          <Show when={view.model().key} keyed>
+            {(_key) => (
+              <ImageFrame
+                model={view.model()}
+                presentation={view}
+                options={props.options}
+                previewBounds={props.previewBounds}
+              />
+            )}
+          </Show>
+        );
       }}
-      aria-busy={pending() ? "true" : "false"}
-      role={pending() ? "status" : undefined}
-      aria-label={pending() ? t("common.loading") : undefined}
-    >
-      <Show
-        when={!compact()}
-        fallback={
-          <AssistantAttachmentStatusCard
-            label={image().fileName ?? image().alt ?? t("chat.imageLightbox.untitled")}
-            badge={t("chat.attachments.unavailable")}
-            reason={props.model.reason}
-            {...props.model.actions}
-          />
-        }
-      >
-        <span class="chat-image-surface">
-          <button
-            type="button"
-            class="chat-message-image-button"
-            aria-label={t("chat.imageLightbox.open", { title: title() })}
-            aria-disabled={props.model.previewUrl ? undefined : "true"}
-            onFocus={() => props.presentation.admit()}
-            onClick={(event) => {
-              event.stopPropagation();
-              if (props.model.previewUrl) {
-                openMessageImage(image(), props.model.previewUrl, props.options);
-              } else {
-                props.presentation.admit();
-              }
-            }}
-          >
-            <Show
-              when={props.model.previewUrl}
-              fallback={<span class="chat-image-skeleton skeleton" aria-hidden="true" />}
-            >
-              {(url) => <>{props.presentation.renderPreviewElement(image(), url(), title())}</>}
-            </Show>
-          </button>
-        </span>
-      </Show>
-      <Show when={props.model.managed && props.model.previewUrl && !compact()}>
-        <ChatImageActions title={title()} readOriginalBlob={loadOriginal} />
-      </Show>
-    </span>
+    </Show>
   );
 }

@@ -3,7 +3,8 @@ import type {
   SessionsPatchParams,
   SessionsPatchResult,
 } from "../../packages/gateway-protocol/src/index.js";
-import type { ChannelsAddOptions } from "../commands/channels/add.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
+import { materializeErrorStack } from "../infra/error-graph-internal.js";
 import {
   agentSessionKeysMatchByRequestKey,
   buildAgentMainSessionKey,
@@ -23,6 +24,10 @@ import type {
 import { SYSTEM_AGENT_ID } from "./agent-id.js";
 import { SystemAgentChatEngine, type SystemAgentChatEngineOptions } from "./chat-engine.js";
 import {
+  SYSTEM_AGENT_ERROR_HISTORY_TEXT,
+  systemAgentErrorPasteOffset,
+} from "./error-explanation.js";
+import {
   SystemAgentInferenceUnavailableError,
   isSystemAgentInferenceUnavailableError,
 } from "./inference-error.js";
@@ -31,7 +36,10 @@ import { buildOnboardingWelcome } from "./onboarding-welcome.js";
 import { loadOverviewForOperation } from "./operations-execution-helpers.js";
 import { executeSystemAgentOperation, type SystemAgentOperation } from "./operations.js";
 import { formatSystemAgentStartupMessage } from "./overview.js";
-import { resolveSystemAgentVerifiedInferenceState } from "./verified-inference.js";
+import {
+  resolveSystemAgentVerifiedInferenceState,
+  type SystemAgentVerifiedInferenceBinding,
+} from "./verified-inference.js";
 
 type RunTui = typeof import("../tui/tui.js").runTui;
 
@@ -43,30 +51,12 @@ async function loadHostedSetupForTui() {
   return { createClackPrompter, hostedSetup };
 }
 
-export type SystemAgentTuiOptions = Pick<
-  SystemAgentChatEngineOptions,
-  "yes" | "deps" | "verifiedInference"
-> & {
+export type SystemAgentTuiOptions = Pick<SystemAgentChatEngineOptions, "yes" | "deps"> & {
+  readonly verifiedInference: SystemAgentVerifiedInferenceBinding;
   runTui?: RunTui;
-  /** "onboarding" swaps the greeting for the first-run setup proposal. */
   welcomeVariant?: "onboarding";
-  /** Workspace override for the proposed first-run setup (from --workspace). */
   setupWorkspace?: string;
-  /** Selected first-agent name for the proposed onboarding setup. */
   setupAgentName?: string;
-  runChannelsAdd?: (
-    opts: ChannelsAddOptions,
-    runtime: RuntimeEnv,
-    params?: { hasFlags?: boolean; beforePersistentEffect?: () => Promise<void> },
-  ) => Promise<unknown>;
-  runSearchSetupHandoff?: (
-    runtime: RuntimeEnv,
-    beforePersistentEffect: () => Promise<void>,
-  ) => Promise<void>;
-  runGatewaySetupHandoff?: (
-    runtime: RuntimeEnv,
-    beforePersistentEffect: () => Promise<void>,
-  ) => Promise<void>;
 };
 
 type SystemAgentHistoryMessage = ReturnType<typeof message>;
@@ -138,16 +128,19 @@ class SystemAgentTuiBackend implements TuiBackend {
     });
   }
 
-  stop(): void {
-    // The enclosing TUI owns terminal shutdown; OpenClaw has no transport to close.
-  }
+  stop(): void {}
 
   async sendChat(opts: ChatSendOptions): Promise<{ runId: string }> {
     const runId = opts.runId ?? randomUUID();
     const text = opts.message.trim();
-    this.appendMessage(message("user", opts.message));
-    // Keep the backend queue ahead of the engine queue so a failed inference
-    // turn can retire the session before an already-submitted host command runs.
+    this.appendMessage(
+      message(
+        "user",
+        systemAgentErrorPasteOffset(text) === undefined
+          ? opts.message
+          : SYSTEM_AGENT_ERROR_HISTORY_TEXT,
+      ),
+    );
     const response = this.responseQueue.then(() => this.respond(runId, opts.sessionKey, text));
     this.responseQueue = response.catch(() => undefined);
     return { runId };
@@ -233,7 +226,6 @@ class SystemAgentTuiBackend implements TuiBackend {
     if (this.inferenceFailure) {
       throw this.inferenceFailure;
     }
-    // Reset drops in-flight approvals/wizards along with the transcript.
     await this.disposeEngine();
     this.engine = createChatEngine(this.opts);
     this.engineDisposal = null;
@@ -268,7 +260,6 @@ class SystemAgentTuiBackend implements TuiBackend {
       if (!this.inferenceFailure) {
         throw error;
       }
-      // Inference failure remains authoritative; retirement cleanup is best-effort.
     }
   }
 
@@ -289,7 +280,6 @@ class SystemAgentTuiBackend implements TuiBackend {
     if (!listener) {
       return;
     }
-    // A renderer failure must not reject the backend's fire-and-forget response path.
     notifyListeners([listener], {
       event,
       payload,
@@ -330,7 +320,6 @@ class SystemAgentTuiBackend implements TuiBackend {
     try {
       const reply = await this.engine.handle(text);
       if ((reply.action === "open-tui" || reply.action === "open-setup") && reply.handoff) {
-        // The outer loop owns interactive handoffs after the OpenClaw TUI exits.
         this.handoff = reply.handoff;
         queueMicrotask(() => this.requestExit?.());
       } else if (reply.action === "exit") {
@@ -339,16 +328,12 @@ class SystemAgentTuiBackend implements TuiBackend {
       this.emitFinal(runId, sessionKey, reply.text);
     } catch (error) {
       if (isSystemAgentInferenceUnavailableError(error)) {
-        // Match the Gateway session boundary: the failed conversation is dead.
-        // Clear handoffs and dispose before exit so no queued exact command can
-        // bypass the inference-first gate through this backend instance.
+        materializeErrorStack(error);
         this.inferenceFailure = error;
         this.handoff = null;
         try {
           await this.disposeEngine();
-        } catch {
-          // The inference error is authoritative; cleanup stays best-effort.
-        }
+        } catch {}
         this.emitError(runId, sessionKey, error);
         queueMicrotask(() => this.requestExit?.());
         return;
@@ -375,7 +360,7 @@ async function runSetupHandoff(
   }
   const beforePersistentEffect = async () => {
     await requireSystemAgentPersistentApplyInference(
-      { binding: opts?.verifiedInference, runtime, deps: opts.deps },
+      { binding: opts?.verifiedInference, runtime },
       (failures) => {
         if (isSystemAgentInferenceUnavailableError(failures[0])) {
           throw failures[0];
@@ -385,26 +370,21 @@ async function runSetupHandoff(
     );
   };
   if (handoff.target === "gateway" || handoff.target === "search") {
-    const run =
-      handoff.target === "gateway" ? opts.runGatewaySetupHandoff : opts.runSearchSetupHandoff;
-    if (run) {
-      await run(runtime, beforePersistentEffect);
-    } else {
-      const { createClackPrompter, hostedSetup } = await loadHostedSetupForTui();
-      const runHosted =
-        handoff.target === "gateway"
-          ? hostedSetup.runHostedGatewaySetup
-          : hostedSetup.runHostedSearchSetup;
-      await runHosted(createClackPrompter(), beforePersistentEffect, runtime);
-    }
+    const { createClackPrompter, hostedSetup } = await loadHostedSetupForTui();
+    const runHosted =
+      handoff.target === "gateway"
+        ? hostedSetup.runHostedGatewaySetup
+        : hostedSetup.runHostedSearchSetup;
+    await runHosted(createClackPrompter(), beforePersistentEffect, runtime);
     if (handoff.target === "gateway") {
-      runtime.log("Done — gateway settings saved. Run `openclaw gateway restart` to apply them.");
+      runtime.log(
+        `Done — gateway settings saved. Run \`${formatRecoveryCommand("openclaw gateway restart")}\` to apply them.`,
+      );
     }
     return;
   }
-  const runChannelsAdd =
-    opts.runChannelsAdd ?? (await import("../commands/channels/add.js")).channelsAddCommand;
-  await runChannelsAdd(handoff.channel ? { channel: handoff.channel } : {}, runtime, {
+  const { channelsAddCommand } = await import("../commands/channels/add.js");
+  await channelsAddCommand(handoff.channel ? { channel: handoff.channel } : {}, runtime, {
     hasFlags: false,
     beforePersistentEffect,
   });
@@ -418,20 +398,16 @@ export async function runSystemAgentTui(
   if (!binding) {
     throw new SystemAgentInferenceUnavailableError("conversation");
   }
-  // Snapshot the verified owner so an external options mutation cannot swap
-  // authority between the chat shell and a later host-owned wizard handoff.
   const boundOpts: SystemAgentTuiOptions = { ...opts, verifiedInference: binding };
   let nextInput: string | undefined;
   let welcomeVariant = boundOpts.welcomeVariant;
   for (;;) {
     const route = await requireTuiVerifiedInference(boundOpts);
-    // A returned agent request is single-use; a later wizard handoff must not
-    // replay it when OpenClaw re-enters the chat shell.
     const initialMessage = nextInput;
     const engine = createChatEngine(boundOpts);
     let welcome: string;
-    if (welcomeVariant === "onboarding") {
-      // The terminal renders prose only; the typed card question is web-only.
+    const onboarding = welcomeVariant === "onboarding";
+    if (onboarding) {
       welcome = (
         await buildOnboardingWelcome({
           engine,
@@ -444,8 +420,6 @@ export async function runSystemAgentTui(
       welcome = formatSystemAgentStartupMessage(await loadOverviewForOperation(boundOpts.deps));
       engine.noteAssistantMessage(welcome);
     }
-    // The onboarding greeting applies to the first shell only; re-entry after
-    // an agent handoff uses the normal repair-oriented startup message.
     welcomeVariant = undefined;
     const backend = new SystemAgentTuiBackend(boundOpts, welcome, engine, route);
     const runTui = boundOpts.runTui ?? (await import("../tui/tui.js")).runTui;
@@ -480,6 +454,7 @@ export async function runSystemAgentTui(
     const result = await executeSystemAgentOperation(handoff, runtime, {
       approved: true,
       deps: boundOpts.deps,
+      onboarding,
     });
     nextInput = result.nextInput;
     if (!nextInput?.trim() && !result.returnToShell) {
@@ -494,15 +469,13 @@ async function requireTuiVerifiedInference(opts: SystemAgentTuiOptions) {
     throw new SystemAgentInferenceUnavailableError("conversation");
   }
   try {
-    const verified = await resolveSystemAgentVerifiedInferenceState(binding, opts.deps);
+    const verified = await resolveSystemAgentVerifiedInferenceState(binding);
     if (verified) {
       const { config, route } = verified;
       const [{ getPreparedModelCatalogSnapshot }, { resolveThinkingDefault }] = await Promise.all([
         import("../agents/prepared-model-catalog.js"),
         import("../agents/model-thinking-default.js"),
       ]);
-      // Catalog metadata improves the label but must not become a new startup
-      // dependency after this exact inference route has already been verified.
       const catalog = getPreparedModelCatalogSnapshot({
         config,
         agentId: route.agentId,

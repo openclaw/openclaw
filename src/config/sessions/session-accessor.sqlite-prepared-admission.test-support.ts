@@ -2,15 +2,10 @@ import type { ChildProcess } from "node:child_process";
 import type { Worker } from "node:worker_threads";
 import { expect, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import * as sqlite from "../../infra/node-sqlite.js";
 import * as integrity from "../../infra/sqlite-integrity-worker.js";
-import type { OpenClawAgentReadOnlyDatabase } from "../../state/openclaw-agent-db-readonly.js";
-import { getOpenClawAgentDatabaseValidation } from "../../state/openclaw-agent-db-validation-cache.js";
-import {
-  closeOpenClawAgentDatabaseByPathAsync,
-  type OpenClawAgentDatabase,
-} from "../../state/openclaw-agent-db.js";
+import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
+import { observeNativeSqliteIntegrityChecks } from "./session-accessor.sqlite-native-integrity.test-support.js";
 import * as reclamationWorker from "./session-accessor.sqlite-reclamation-worker.js";
 
 export function holdReclamationAdmission(databasePath: string) {
@@ -39,13 +34,17 @@ export function holdReclamationAdmission(databasePath: string) {
             }
             return execute({
               ...params,
-              withWriteAdmission: async (performWrite, diagnostics) => {
-                return params.withWriteAdmission(async (...admissionArgs) => {
-                  if (!admissionArgs[0]) {
-                    await pause();
-                  }
-                  return performWrite(...admissionArgs);
-                }, diagnostics);
+              withWriteAdmission: async (performWrite, diagnostics, operation) => {
+                return params.withWriteAdmission(
+                  async (...admissionArgs) => {
+                    if (!admissionArgs[0]) {
+                      await pause();
+                    }
+                    return performWrite(...admissionArgs);
+                  },
+                  diagnostics,
+                  operation,
+                );
               },
             });
           });
@@ -97,7 +96,6 @@ type PreparedAdmissionContext = {
   releases: Array<() => void>;
   own: <T>(promise: Promise<T>) => Promise<T>;
 };
-const realOpen = sqlite.openNodeSqliteDatabase;
 const realIntegrity = integrity.assertSqliteIntegrityInWorker;
 
 export function observePreparedAdmission(
@@ -152,24 +150,8 @@ export function observePreparedAdmission(
       }),
     );
   };
-  vi.spyOn(sqlite, "openNodeSqliteDatabase").mockImplementation((pathname, options) => {
-    const database = realOpen(pathname, options);
-    if (pathname !== databasePath || options?.readOnly) {
-      return database;
-    }
-    const prepare = database.prepare.bind(database);
-    database.prepare = (sql) => {
-      const statement = prepare(sql);
-      if (sql === "PRAGMA integrity_check;" || sql === "PRAGMA integrity_check('sqlite_schema');") {
-        const all = statement.all.bind(statement);
-        statement.all = () => {
-          parentChecks += 1;
-          return all();
-        };
-      }
-      return statement;
-    };
-    return database;
+  observeNativeSqliteIntegrityChecks(databasePath, () => {
+    parentChecks += 1;
   });
   vi.spyOn(integrity, "assertSqliteIntegrityInWorker").mockImplementation(async (...args) => {
     if (args[0] !== databasePath) {
@@ -263,7 +245,6 @@ export function observePreparedWorkerAdmission({
     if (phase === "checking") {
       checking[owner] += 1;
       if (held) {
-        // The atomic claimant, not cross-worker message order, identifies the held check.
         heldWorker = worker;
         entered.resolve(owner);
       }
@@ -301,66 +282,6 @@ export function observePreparedWorkerAdmission({
       expect(heldCompleted).toBe(mode === "cold");
       expect(workers.length).toBeGreaterThan(0);
       expect(workers.every((worker) => worker.threadId === -1)).toBe(true);
-    },
-  };
-}
-
-export function observeRetainedMaintenanceFinalizer(databasePath: string) {
-  const finalizers: Array<{
-    database: OpenClawAgentReadOnlyDatabase | undefined;
-    current: boolean;
-    open: boolean;
-    expired: boolean;
-  }> = [];
-  let preparations = 0;
-  const withWorker = reclamationWorker.withSqliteReclamationWorker;
-  vi.spyOn(reclamationWorker, "withSqliteReclamationWorker").mockImplementation(
-    (options, claim, run, assertCurrent, signal) =>
-      withWorker(
-        options,
-        claim,
-        async (worker) => {
-          const prepare = worker.prepare.bind(worker);
-          const execute = worker.run.bind(worker);
-          const prepareSpy = vi.spyOn(worker, "prepare").mockImplementation((params) => {
-            preparations += 1;
-            return prepare(params);
-          });
-          const runSpy = vi.spyOn(worker, "run").mockImplementation((params) => {
-            if (
-              params.plan.databaseOptions.path === databasePath &&
-              params.plan.kind === "maintenance-finalize"
-            ) {
-              const owner = params.validationOwner;
-              const retained = owner && "database" in owner ? owner : undefined;
-              finalizers.push({
-                database: retained?.database,
-                current: retained?.isCurrent() ?? false,
-                open: retained?.database.db.isOpen ?? false,
-                expired:
-                  retained !== undefined &&
-                  getOpenClawAgentDatabaseValidation(retained.database) === undefined,
-              });
-            }
-            return execute(params);
-          });
-          try {
-            return await run(worker);
-          } finally {
-            prepareSpy.mockRestore();
-            runSpy.mockRestore();
-          }
-        },
-        assertCurrent,
-        signal,
-      ),
-  );
-  return {
-    expectExpired(database: OpenClawAgentDatabase) {
-      expect(preparations, "retained finalization must not use cold preparation").toBe(0);
-      expect(finalizers).toHaveLength(1);
-      expect(finalizers[0]?.database).toBe(database);
-      expect(finalizers[0]).toMatchObject({ current: true, open: true, expired: true });
     },
   };
 }

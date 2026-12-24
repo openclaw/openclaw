@@ -32,6 +32,7 @@ export type TelegramResolvedMedia = {
 export type PersistedTelegramMessageCacheValue = {
   version: typeof TELEGRAM_MESSAGE_CACHE_PERSISTED_VERSION;
   sourceMessage: Message;
+  editUpdateId?: number;
   botUserId?: number;
   promptContextProjection?: TelegramPromptContextProjection | TelegramPromptContextSource;
   resolvedMedia?: TelegramResolvedMedia;
@@ -42,7 +43,7 @@ export type PersistedTelegramMessageCacheValue = {
 
 const TELEGRAM_MEDIA_KINDS = new Set<string>(["audio", "document", "image", "sticker", "video"]);
 
-function isTelegramMediaKind(value: unknown): value is TelegramMediaKind {
+export function isTelegramMediaKind(value: unknown): value is TelegramMediaKind {
   return typeof value === "string" && TELEGRAM_MEDIA_KINDS.has(value);
 }
 

@@ -1,4 +1,3 @@
-/** Collects core config secret refs during runtime preparation. */
 import {
   findNormalizedProviderKey,
   normalizeProviderId,
@@ -10,7 +9,11 @@ import {
   resolveConfiguredTalkSpeechProviderId,
 } from "../config/talk.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { MediaUnderstandingModelConfig } from "../config/types.tools.js";
+import type {
+  GitHubToolIdentityConfig,
+  MediaUnderstandingModelConfig,
+} from "../config/types.tools.js";
+import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
 import {
   resolveConfiguredMediaEntryCapabilities,
   resolveEffectiveMediaEntryCapabilities,
@@ -52,6 +55,32 @@ type ConfigCollectorParams = {
   context: ResolverContext;
 };
 
+function collectGitHubAppAssignments(params: ConfigCollectorParams): void {
+  const collect = createConfigSecretInputCollector(params);
+  const collectIdentity = (identity: GitHubToolIdentityConfig | undefined, prefix: string) => {
+    if (identity?.kind !== "app-installation") {
+      return;
+    }
+    collect(identity.app, "privateKey", `${prefix}.app.privateKey`, {
+      owner: {
+        ownerKind: "capability",
+        ownerId: prefix,
+        requiredForGateway: false,
+        disposition: "isolate",
+        contract: identity,
+      },
+    });
+  };
+  collectIdentity(params.config.tools?.github, "tools.github");
+  for (const { entry, source } of listAgentEntriesWithSource(params.config)) {
+    const prefix =
+      source.kind === "entries"
+        ? `${appendConfigPathSegment("agents.entries", source.key)}.tools.github`
+        : `agents.list[${source.index}].tools.github`;
+    collectIdentity(entry.tools?.github, prefix);
+  }
+}
+
 function collectModelOrSkillAssignments(params: {
   entries: Record<string, ProviderLike>;
   kind: "model" | "skill";
@@ -69,7 +98,6 @@ function collectModelOrSkillAssignments(params: {
       inactiveReason: isModel ? "provider is disabled." : "skill entry is disabled.",
       owner: {
         ownerKind: isModel ? "provider" : "capability",
-        // Skill identity is also consumed by prompt filtering and env injection.
         ownerId: isModel ? (normalizeOptionalLowercaseString(id) ?? id) : `skill:${id}`,
         requiredForGateway: false,
         disposition: "isolate",
@@ -343,8 +371,6 @@ function collectMediaRequestAssignments(params: ConfigCollectorParams): void {
       }
       const entry = rawModel as MediaUnderstandingModelConfig;
       const configuredCapabilities = resolveConfiguredMediaEntryCapabilities(entry);
-      // Shared models are active only for enabled capabilities; explicit tags also
-      // keep provider metadata loading lazy when the config already has the answer.
       const capabilities =
         configuredCapabilities ??
         resolveEffectiveMediaEntryCapabilities({
@@ -445,7 +471,6 @@ function collectCronAssignments(params: ConfigCollectorParams): void {
   });
 }
 
-/** Collects SecretRef assignments from core non-plugin config surfaces. */
 export function collectCoreConfigAssignments(params: {
   config: OpenClawConfig;
   defaults: SecretDefaults | undefined;
@@ -459,8 +484,8 @@ export function collectCoreConfigAssignments(params: {
       "connection",
       "database.postgres.connection",
       {
-        active: database.engine === "postgres",
-        inactiveReason: "database.engine is not postgres.",
+        active: Object.values(resolveDatabaseFamilyEngines(params.config)).includes("postgres"),
+        inactiveReason: "No database family selects postgres.",
         owner: {
           ownerKind: "gateway",
           ownerId: "database",
@@ -492,6 +517,7 @@ export function collectCoreConfigAssignments(params: {
   }
 
   collectAgentMemorySearchAssignments(params);
+  collectGitHubAppAssignments(params);
   collectTalkAssignments(params);
   collectGatewayAssignments(params);
   collectAgentSandboxAssignments(params);

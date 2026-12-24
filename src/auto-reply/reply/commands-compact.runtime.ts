@@ -1,4 +1,3 @@
-/** Runtime facade for compact command dependencies. */
 import type { InternalSessionEntry as SessionEntry } from "../../config/sessions.js";
 import { loadSessionEntryReadOnly } from "../../config/sessions/session-accessor.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
@@ -64,12 +63,15 @@ export async function prepareCurrentSessionEntry(params: {
   );
 }
 
+export { compactEmbeddedAgentSession } from "../../agents/embedded-agent.js";
+export { resolveManualCompactionRunTarget } from "../../agents/sessions/manual-compaction-run-target.js";
 export {
-  abortEmbeddedAgentRun,
-  compactEmbeddedAgentSession,
-  isEmbeddedAgentRunAbortableForCompaction,
-  waitForEmbeddedAgentRunEnd,
-} from "../../agents/embedded-agent.js";
+  captureSessionTarget,
+  runSessionMutation,
+  SessionMutationPreemptTimeoutError,
+  waitForSessionControllerSettlement,
+} from "../../sessions/session-controller.lifecycle.js";
+export { isReplyOperationAbortable } from "../../sessions/session-controller.state.js";
 export { resolveFreshSessionTotalTokens } from "../../config/sessions.js";
 export { enqueueSystemEvent } from "../../infra/system-events.js";
 export { formatContextUsageShort, formatTokenCount } from "../status.js";

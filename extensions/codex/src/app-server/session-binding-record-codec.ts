@@ -1,4 +1,3 @@
-/** Canonical persisted binding codec; safe to load before worker transaction admission. */
 import { z } from "zod";
 import { CODEX_PLUGIN_MARKETPLACE_NAME_PATTERN } from "./config-contracts.shared.js";
 import type { CodexServiceTier } from "./protocol.js";
@@ -55,15 +54,25 @@ const contextEngineSchema = z
     projection: contextEngineProjectionSchema.optional().catch(undefined),
   })
   .strict();
+const readOnlyToolsSchema = z
+  .record(
+    z.string(),
+    z
+      .object({
+        enabled: z.boolean(),
+        approval_mode: z.enum(["auto", "prompt", "writes", "approve"]).optional(),
+      })
+      .strict(),
+  )
+  .optional();
 const destructiveApprovalModeSchema = z.enum(["allow", "deny", "auto", "ask"]).optional();
-// Account-connected apps are admitted without a plugin package; both entry
-// shapes must round-trip or stored policy context silently drops on read.
 const accountAppPolicyEntrySchema = z
   .object({
     source: z.literal("account"),
     appName: z.string(),
     allowDestructiveActions: z.boolean(),
     allowOpenWorld: z.boolean().optional(),
+    readOnlyTools: readOnlyToolsSchema,
     destructiveApprovalMode: destructiveApprovalModeSchema.catch(undefined),
     mcpServerNames: z.array(z.string()),
   })
@@ -76,6 +85,7 @@ const pluginAppPolicyEntrySchema = z
     pluginName: z.string(),
     allowDestructiveActions: z.boolean(),
     allowOpenWorld: z.boolean().optional(),
+    readOnlyTools: readOnlyToolsSchema,
     destructiveApprovalMode: destructiveApprovalModeSchema.catch(undefined),
     mcpServerNames: z.array(z.string()),
   })
@@ -105,32 +115,21 @@ const threadBindingSchema = z
     clientId: optionalStringSchema,
     cwd: z.string(),
     rolloutPath: optionalNonBlankStringSchema,
-    // Private runtime ownership. Only the supervision catalog creates this
-    // marker; public OpenClaw session metadata must never authorize user-home access.
     connectionScope: z.literal("supervision").optional(),
     supervisionSourceThreadId: z.string().trim().min(1).optional(),
     authProfileId: optionalStringSchema,
-    // Empty captures no workspace instructions; absence still permits first capture.
-    // Bootstrap refreshes must not mutate a captured native-thread snapshot.
     agentWorkspaceDeveloperInstructions: optionalStringSchema,
     model: optionalStringSchema,
-    // Codex App Server owns selection for supervised and adopted threads. Keep
-    // this marker across resumes so OpenClaw never substitutes a default or fallback.
     preserveNativeModel: z.literal(true).optional().catch(undefined),
-    // Continue creates the OpenClaw Chat before native execution. This closed
-    // snapshot state is materialized only inside the fully configured harness.
     pendingSupervisionBranch: pendingSupervisionBranchSchema.optional(),
-    // Manual attachment records intent; only the harness can attest its native
-    // tool catalog and observe a configured reload before admitting a turn.
     pendingResumeConfiguration: z.literal(true).optional(),
+    reasoningEffort: z.string().nullable().optional().catch(undefined),
     modelProvider: z
       .string()
       .transform((value) => value.trim())
       .pipe(z.string().min(1))
       .optional()
       .catch(undefined),
-    // Legacy rows may contain the retired two-field permission overlay. Keep
-    // parsing it so the rest of the binding survives; SessionEntry owns live policy.
     approvalPolicy: z
       .preprocess(
         (value) => (value === "on-failure" ? "on-request" : value),
@@ -159,8 +158,9 @@ const threadBindingSchema = z
     configuredMcpOwnershipVersion: z.literal(1).optional().catch(undefined),
     ringZeroConfigFingerprint: optionalStringSchema,
     ringZeroClientInstanceId: optionalStringSchema,
-    /** Durable fact preventing a later unrestricted turn from widening this thread. */
     nativeToolPolicyRestricted: z.literal(true).optional().catch(undefined),
+    restrictedThreadConfigFingerprint: optionalNonBlankStringSchema,
+    threadPolicyFingerprint: optionalNonBlankStringSchema,
     nativeHookRelayGeneration: optionalNonBlankStringSchema,
     appServerRuntimeFingerprint: optionalStringSchema,
     pluginAppsFingerprint: optionalStringSchema,
@@ -169,14 +169,9 @@ const threadBindingSchema = z
     contextEngine: contextEngineSchema.optional().catch(undefined),
     environmentSelectionFingerprint: optionalStringSchema,
     conversationStartId: optionalStringSchema,
-    // Source lifecycle recorded at creation; cleanup may outlive the private session owner.
     conversationIncognito: z.literal(true).optional(),
     conversationSourceTransferComplete: z.literal(true).optional().catch(undefined),
     historyCoveredThrough: optionalTimestampSchema,
-    // Observed density of the last completed turn on this thread: prompt chars
-    // actually sent vs provider-reported input tokens. Read by the no-engine
-    // continuity cap so the next projection is sized from this session's real
-    // content density instead of a fixed chars-per-token guess.
     continuityCalibration: z
       .object({
         promptChars: z.number().int().positive(),
@@ -221,9 +216,7 @@ const threadBindingSchema = z
     }
   });
 
-/** Durable Codex thread facts. Storage identity and schema stay outside this domain value. */
 export type CodexAppServerThreadBinding = z.infer<typeof threadBindingSchema>;
-/** Persisted source snapshot and orphan-cleanup state for a supervised native branch. */
 export type CodexAppServerPendingSupervisionBranch = z.infer<typeof pendingSupervisionBranchSchema>;
 
 export function matchesPendingSupervisionBranch(
@@ -244,7 +237,6 @@ export function matchesPendingSupervisionBranch(
 }
 
 export type CodexAppServerContextEngineBinding = z.infer<typeof contextEngineSchema>;
-/** Context-engine projection metadata used to guard resumed native threads. */
 export type CodexAppServerContextEngineProjectionBinding = z.infer<
   typeof contextEngineProjectionSchema
 >;
@@ -266,10 +258,9 @@ const storedBindingSchema = z.discriminatedUnion("state", [
     binding: threadBindingSchema,
     sessionId: storedSessionIdSchema,
     lease: bindingLeaseSchema.optional().catch(undefined),
-    // Keep unknown receipt versions opaque; ordinary binding writes must not erase them.
     nativeSubagentSubmissions: z.unknown().optional(),
-    // Independent vendor facts; never widen the strict V1 follow-up receipt codec.
     nativeSubagentAssignments: z.unknown().optional(),
+    nativeSubagentAcknowledgements: z.unknown().optional(),
     nativeSubagentTaskImport: z.unknown().optional(),
   }),
   z.object({
@@ -282,8 +273,6 @@ const storedBindingSchema = z.discriminatedUnion("state", [
   }),
 ]);
 
-// Session-key rows survive transcript/session-id rotation. The stored physical
-// id fences delayed lifecycle cleanup so an old generation cannot clear its successor.
 export type StoredCodexAppServerBinding = z.infer<typeof storedBindingSchema>;
 
 export function readStoredCodexAppServerBinding(
@@ -307,7 +296,6 @@ export function validateBindingForWrite(
   return stripUndefinedBinding(validated);
 }
 
-/** Parses stored or shipped sidecar data into the current domain value. */
 export function readCodexAppServerThreadBinding(
   value: unknown,
 ): CodexAppServerThreadBinding | undefined {

@@ -26,6 +26,7 @@ async function appearanceForm() {
   await page.getByRole("button", { name: "Custom emoji…", exact: true }).click();
   await picker.updateComplete;
   const input = page.getByRole("textbox", { name: "Custom emoji", exact: true });
+  await expect.element(input).toHaveFocus();
   return { picker, input, onChange, onSubmit };
 }
 
@@ -33,7 +34,6 @@ it("applies custom emoji with Enter without submitting the enclosing board form"
   const { picker, input, onChange, onSubmit } = await appearanceForm();
   await input.fill("🦉");
   await picker.updateComplete;
-  // An IME confirmation must not apply the unfinished composition.
   for (const composition of [{ isComposing: true }, { isComposing: false, keyCode: 229 }]) {
     const event = new KeyboardEvent("keydown", {
       key: "Enter",
@@ -49,6 +49,9 @@ it("applies custom emoji with Enter without submitting the enclosing board form"
   await picker.updateComplete;
   expect(onChange).toHaveBeenCalledExactlyOnceWith({ icon: "🦉", color: "blue" });
   expect(onSubmit).not.toHaveBeenCalled();
+  await expect
+    .element(page.getByRole("button", { name: "Custom emoji…", exact: true }))
+    .toHaveFocus();
   await page.getByRole("button", { name: "Save board", exact: true }).click();
   expect(onSubmit).toHaveBeenCalledOnce();
 });

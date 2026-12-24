@@ -10,9 +10,9 @@ import {
   setSetupChannelEnabled,
   type ChannelSetupWizard,
 } from "openclaw/plugin-sdk/setup";
-import { inspectMattermostAccount } from "./mattermost/accounts.js";
+import { inspectMattermostAccount, isMattermostConfigured } from "./mattermost/accounts.js";
 import { normalizeMattermostBaseUrl } from "./mattermost/client.js";
-import { applyMattermostSetupConfigPatch, isMattermostConfigured } from "./setup-core.js";
+import { applyMattermostSetupConfigPatch } from "./setup-core.js";
 
 const t = createSetupTranslator();
 
@@ -41,7 +41,7 @@ export const mattermostSetupWizard: ChannelSetupWizard = {
       t("wizard.mattermost.helpCreateBot"),
       t("wizard.mattermost.helpBaseUrl"),
       t("wizard.mattermost.helpBotMember"),
-      t("wizard.channels.docs", { link: formatDocsLink("/mattermost", "mattermost") }),
+      t("wizard.channels.docs", { link: formatDocsLink("/channels/mattermost", "mattermost") }),
     ],
     shouldShow: ({ cfg, accountId }) =>
       !isMattermostConfigured(inspectMattermostAccount({ cfg, accountId })),

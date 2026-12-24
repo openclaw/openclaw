@@ -4,7 +4,7 @@ import {
   resolveFetch,
 } from "openclaw/plugin-sdk/fetch-runtime";
 import { redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
-import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { MAX_TIMER_TIMEOUT_MS, resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readResponseTextLimited } from "openclaw/plugin-sdk/provider-http";
 import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
 import {
@@ -49,31 +49,16 @@ function parseDiscordApiErrorPayload(text: string): DiscordApiErrorPayload | nul
   }
 }
 
-function parseRetryAfterSeconds(text: string, response: Response): number | undefined {
-  const payload = parseDiscordApiErrorPayload(text);
-  const retryAfter = parseDiscordRetryAfterBodySeconds(payload?.retry_after);
-  if (retryAfter !== undefined) {
-    return retryAfter;
-  }
-  const header = response.headers.get("Retry-After");
-  return header ? parseRetryAfterHeaderSeconds(header) : undefined;
-}
-
-function formatRetryAfterSeconds(raw: unknown): string | undefined {
-  const value = parseDiscordRetryAfterBodySeconds(raw);
-  if (value === undefined) {
-    return undefined;
-  }
-  const rounded = value < 10 ? value.toFixed(1) : Math.round(value).toString();
-  return `${rounded}s`;
-}
-
-function formatDiscordApiErrorTextUntrusted(text: string, response: Response): string | undefined {
+function formatDiscordApiErrorTextUntrusted(
+  text: string,
+  response: Response,
+  payload: DiscordApiErrorPayload | null,
+  retryAfter: number | undefined,
+): string | undefined {
   const trimmed = text.trim();
   if (!trimmed) {
     return undefined;
   }
-  const payload = parseDiscordApiErrorPayload(trimmed);
   if (!payload) {
     const looksJson = trimmed.startsWith("{") && trimmed.endsWith("}");
     if (looksJson) {
@@ -92,8 +77,11 @@ function formatDiscordApiErrorTextUntrusted(text: string, response: Response): s
     typeof payload.message === "string" && payload.message.trim()
       ? payload.message.trim()
       : "unknown error";
-  const retryAfter = formatRetryAfterSeconds(payload.retry_after);
-  return retryAfter ? `${message} (retry after ${retryAfter})` : message;
+  if (retryAfter === undefined) {
+    return message;
+  }
+  const rounded = retryAfter < 10 ? retryAfter.toFixed(1) : Math.round(retryAfter).toString();
+  return `${message} (retry after ${rounded}s)`;
 }
 
 export class DiscordApiError extends Error {
@@ -146,7 +134,7 @@ function createDiscordRequestSignal(options: DiscordApiRequestOptions): {
   }
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), resolveTimerTimeoutMs(options.timeoutMs, 1));
-  timeout.unref?.();
+  timeout.unref();
   return {
     signal: options.signal
       ? AbortSignal.any([options.signal, controller.signal])
@@ -196,13 +184,21 @@ export async function requestDiscord<T>(
           const text = await readResponseTextLimited(res, DISCORD_API_ERROR_BODY_LIMIT_BYTES).catch(
             () => "",
           );
-          const untrustedDetail = formatDiscordApiErrorTextUntrusted(text, res);
-          // JSON and text errors can both reflect the request Authorization value.
+          const errorPayload = parseDiscordApiErrorPayload(text);
+          const bodyRetryAfter = parseDiscordRetryAfterBodySeconds(errorPayload?.retry_after);
+          const untrustedDetail = formatDiscordApiErrorTextUntrusted(
+            text,
+            res,
+            errorPayload,
+            bodyRetryAfter,
+          );
           const detail = untrustedDetail ? redactToolPayloadText(untrustedDetail) : untrustedDetail;
           const suffix = detail ? `: ${detail}` : "";
           const retryAfter =
             res.status === 429
-              ? (parseRetryAfterSeconds(text, res) ?? DISCORD_API_429_FALLBACK_RETRY_AFTER_SECONDS)
+              ? (bodyRetryAfter ??
+                parseRetryAfterHeaderSeconds(res.headers.get("Retry-After")) ??
+                DISCORD_API_429_FALLBACK_RETRY_AFTER_SECONDS)
               : undefined;
           throw new DiscordApiError(
             `Discord API ${path} failed (${res.status})${suffix}`,
@@ -239,10 +235,13 @@ export async function requestDiscord<T>(
       shouldRetry: (err) => err instanceof DiscordApiError && err.status === 429,
       retryAfterMs: (err) =>
         err instanceof DiscordApiError && typeof err.retryAfter === "number"
-          ? Math.min(Math.max(0, err.retryAfter * 1000), retryConfig.maxDelayMs)
+          ? err.retryAfter * 1000
           : undefined,
-      // 429 backoffs can run for minutes; keep them abortable like the fetch itself.
-      sleep: (ms) => sleepWithAbort(ms, options?.signal),
+      sleep: async (ms) => {
+        for (let remaining = ms; remaining > 0; remaining -= MAX_TIMER_TIMEOUT_MS) {
+          await sleepWithAbort(Math.min(remaining, MAX_TIMER_TIMEOUT_MS), options?.signal);
+        }
+      },
     },
   );
 }

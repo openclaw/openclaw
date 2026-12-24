@@ -2,46 +2,75 @@ import type { ChatAccountSelection } from "../../../../packages/gateway-protocol
 import type { SessionObserverDigest } from "../../../../packages/gateway-protocol/src/schema/sessions.js";
 import type {
   AgentsListResult,
+  CyberAccessProgram,
   ModelAuthStatusResult,
   ModelCatalogResult,
   SessionsListResult,
 } from "../../api/types.ts";
 import type { ImageLightboxItem } from "../../components/image-lightbox.types.ts";
+import type { EmbedSandboxMode } from "../../lib/chat/canvas-embed-policy.ts";
 import type {
   ChatComposerMemoryFallback,
   ChatGuardianNotice,
   HumanMention,
 } from "../../lib/chat/chat-types.ts";
-import type { EmbedSandboxMode } from "../../lib/chat/tool-display.ts";
+import type { SlashCommandDef } from "../../lib/chat/commands.ts";
+import type { DraftPreferenceState } from "../new-session/draft-preference-state.ts";
 import type { PendingChatAbort } from "./chat-abort-request.ts";
 import type { ChatErrorState } from "./chat-error-state.ts";
+import type { InlineCommandPresentation } from "./chat-inline-command-presentation.ts";
 import type { PullRequestRefreshHost } from "./chat-pull-request-refresh.ts";
 import type { ChatRealtimeState } from "./chat-realtime.ts";
-import type { ChatSendTimingEntry } from "./chat-send-ack.ts";
 import type { ChatHost, ChatSendSubmitOptions } from "./chat-send-contract.ts";
 import type { ChatProps } from "./chat-view.tsx";
 import type { SessionWorkspaceHost } from "./components/chat-session-workspace.ts";
-import type { SidebarSelection } from "./components/chat-sidebar-content-types.ts";
-import type { ChatInputHistoryKeyInput, ChatInputHistoryKeyResult } from "./input-history.ts";
+import type {
+  SidebarOpenResult,
+  SidebarSelection,
+} from "./components/chat-sidebar-content-types.ts";
+import type { ChatInputHistoryKeyInput } from "./input-history.ts";
 import type { handleAbortChat } from "./run-lifecycle.ts";
 import type { ChatMessageCache } from "./session-message-cache.ts";
 import type { SidebarLayout } from "./sidebar-layout.ts";
 import type {
   CompactionStatus,
+  ChatContextHandoff,
   FallbackStatus,
   WaitingApprovalStatus,
 } from "./tool-stream-contract.ts";
 
 export type { ChatComposerMemoryFallback } from "../../lib/chat/chat-types.ts";
 
+export type ChatPageElement = {
+  inlineCommandPresentation?: InlineCommandPresentation;
+  inlineCommandPreparationError?: string;
+  isCurrent?: () => boolean;
+  sessionKey?: string;
+  agentId?: string;
+  dispatchEvent: (event: Event) => boolean;
+  getBoundingClientRect?: () => DOMRect;
+  transcriptLoadingChanged?: () => void;
+};
+
 export type ChatPageHost = ChatHost &
   ChatErrorState &
   ChatRealtimeState &
   PullRequestRefreshHost &
-  SessionWorkspaceHost & {
+  Omit<SessionWorkspaceHost, "handleOpenSidebar"> & {
+    inlineCommandPresentation?: InlineCommandPresentation;
+    prepareInlineCommands: (isCurrent: () => boolean, onReady: () => void) => Promise<void>;
+    clearInlineCommandError: () => void;
+    handleOpenSidebar: (content: SidebarSelection | null) => SidebarOpenResult;
     reviewQueuedMessageEdit?: () => void;
     captureComposerRecoveryReload?: () => () => Promise<boolean>;
     chatMetadataIsPresented?: () => boolean;
+    chatSessionCommandCatalog?: { scope: string; commands: readonly SlashCommandDef[] };
+    accessPreferences?: DraftPreferenceState;
+    rememberAccessProgram?: (
+      agentId: string,
+      program: CyberAccessProgram,
+      isCurrent: () => boolean,
+    ) => Promise<void>;
     assistantName: string;
     assistantAvatar: string | null;
     assistantAvatarStatus: "none" | "local" | "remote" | "data" | null;
@@ -60,6 +89,7 @@ export type ChatPageHost = ChatHost &
     resourceBasePath: string;
     chatAvatarUrl: string | null;
     senderAgentAvatars?: ReadonlyMap<string, string | null>;
+    cacheChatAvatarSource?: (agentId: string, source: string | null) => void;
     chatAvatarStatus: "none" | "local" | "remote" | "data" | null;
     chatAvatarReason: string | null;
     chatModelSwitchPromises: Record<string, Promise<boolean>>;
@@ -68,12 +98,12 @@ export type ChatPageHost = ChatHost &
     chatModelCatalogError: string | null;
     chatModelCatalogRefreshFailed?: boolean;
     chatModelCatalogPendingProviders?: readonly string[];
+    chatModelRecording?: ModelCatalogResult["recording"];
     chatModelSelectionPolicy?: ModelCatalogResult["modelSelectionPolicy"];
     chatModelCatalogRetired?: boolean;
     chatAccountSelection?: ChatAccountSelection | null;
     modelAuthStatusRequestVersion: number;
     modelAuthStatusResult: ModelAuthStatusResult | null;
-    modelAuthStatusError: string | null;
     sessionsResult: SessionsListResult | null;
     sessionsResultAgentId: string | null;
     sessionsError: string | null;
@@ -81,13 +111,14 @@ export type ChatPageHost = ChatHost &
     selectedChatSessionArchived: boolean;
     selectedChatSessionIncognito: boolean;
     agentsList: AgentsListResult | null;
+    readChatAgentsList: () => AgentsListResult | null;
     agentsSelectedId: string | null;
     pendingAbort: PendingChatAbort | null;
     pendingSessionMessageReloadSessionKey: string | null;
     chatSubmitGuards: Set<string>;
-    chatSendTimingsByRun: Map<string, ChatSendTimingEntry>;
     compactionStatus: CompactionStatus | null;
     fallbackStatus: FallbackStatus | null;
+    chatContextHandoff: ChatContextHandoff | null;
     observerDigest: SessionObserverDigest | null;
     knownAgentRunIds: Set<string>;
     waitingApprovalStatuses: Map<string, WaitingApprovalStatus>;
@@ -98,27 +129,23 @@ export type ChatPageHost = ChatHost &
     chatStreamRenderFrame: number | null;
     chatLastScrollHeight: number;
     sidebarLayout: SidebarLayout;
-    sidebarContent: SidebarSelection | null;
-    sidebarFocusPanelId: string;
-    sidebarFocusVersion: number;
     updateSidebarActivePanel: (panelId: string) => void;
     imageLightbox: ImageLightboxItem | null;
     imageLightboxRequestVersion: number;
-    querySelector: (selectors: string) => Element | null;
     resetToolStream: () => void;
     resetChatInputHistoryNavigation: () => void;
     scrollToBottom: (opts?: { smooth?: boolean }) => void;
     loadAssistantIdentity: () => Promise<void>;
     handleChatScroll: (event: Event) => void;
     handleChatDraftChange: (next: string, mentions?: readonly HumanMention[]) => void;
-    handleChatInputHistoryKey: (input: ChatInputHistoryKeyInput) => ChatInputHistoryKeyResult;
+    handleChatInputHistoryKey: (input: ChatInputHistoryKeyInput) => boolean | Promise<boolean>;
     handleSendChat: (
       messageOverride?: string,
       options?: ChatSendSubmitOptions,
       submissionAction?: Event,
     ) => Promise<boolean | void>;
     handleAbortChat: (options?: Parameters<typeof handleAbortChat>[1]) => Promise<void>;
-    removeQueuedMessage: (id: string) => void;
+    removeQueuedMessage: (id: string, source?: "remove" | "discard") => void;
     retryQueuedChatMessage: (id: string) => Promise<void>;
     steerQueuedChatMessage: (id: string) => Promise<void>;
     moveQueuedChatMessage: (id: string, targetId: string) => void;
@@ -133,11 +160,11 @@ export type ChatPageHost = ChatHost &
         persist?: boolean;
         dashboardPresentation?: "personal";
         geometryOnly?: boolean;
-        automaticResource?: "desktop" | "browser";
+        automaticResource?: "desktop";
+        retireAutomaticResource?: "desktop";
       },
     ) => void;
     beginImageOpen: () => number;
     handleOpenImage: (item: ImageLightboxItem, requestVersion?: number) => void;
     handleCloseImage: () => void;
-    retireSessionCompanion?: (sessionKey: string, agentId?: string | null) => void;
   };

@@ -1,11 +1,10 @@
-// OC Path tests cover resolve plugin behavior.
 import { describe, expect, it } from "vitest";
 import { parseJsonc } from "../../jsonc/parse.js";
 import { resolveJsoncOcPath } from "../../jsonc/resolve.js";
 import { parseOcPath } from "../../oc-path.js";
 
 function rs(raw: string, ocPath: string) {
-  const { ast } = parseJsonc(raw);
+  const ast = parseJsonc(raw);
   const path = parseOcPath(ocPath);
   return resolveJsoncOcPath(ast, path);
 }
@@ -20,7 +19,7 @@ describe("resolveJsoncOcPath", () => {
       }
     }
   },
-  "limits": [10, 20, 30]
+  "limits": [99], "limits": [10, 20, 30]
 }`;
 
   it("resolves the root when no segments are given", () => {
@@ -28,7 +27,7 @@ describe("resolveJsoncOcPath", () => {
     expect(m?.kind).toBe("root");
   });
 
-  it("indexes into arrays via numeric segments", () => {
+  it("indexes into the effective array via numeric segments", () => {
     const m = rs(config, "oc://config/limits.1");
     expect(m?.kind).toBe("value");
     if (m?.kind === "value") {
@@ -52,7 +51,7 @@ describe("resolveJsoncOcPath", () => {
   });
 
   it("returns null on empty AST", () => {
-    const { ast } = parseJsonc("");
+    const ast = parseJsonc("");
     expect(resolveJsoncOcPath(ast, parseOcPath("oc://config/x"))).toBeNull();
   });
 });

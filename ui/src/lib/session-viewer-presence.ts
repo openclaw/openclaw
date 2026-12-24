@@ -1,8 +1,9 @@
-import { SESSION_VIEWER_PRESENCE_MAX_KEYS } from "../../../packages/gateway-protocol/src/schema/sessions-viewer-presence.js";
+import { SESSION_VIEWER_PRESENCE_MAX_KEYS } from "../../../packages/gateway-protocol/src/session-limits.js";
+import { pendingReconnectReply } from "../app/connection-bootstrap.ts";
 import type { ApplicationGateway } from "../app/gateway.ts";
 import { isGatewayMethodAdvertised } from "./gateway-methods.ts";
 import { createGatewaySetSyncLifecycle } from "./gateway-set-sync-lifecycle.ts";
-import { resolveSessionKey } from "./sessions/index.ts";
+import { resolveSessionKey } from "./sessions/navigation.ts";
 
 const SESSION_VIEWERS_SET_METHOD = "sessions.viewers.set";
 
@@ -22,6 +23,7 @@ export function sessionViewerPresenceForGateway(
   }
   const watchedByOwner = new Map<object, Set<string>>();
   let knownClient = gateway.snapshot.client;
+  let pending: Promise<boolean> | undefined;
   const isActive = () => watchedByOwner.size > 0;
 
   const visibleSessionKeys = (): string[] => {
@@ -45,13 +47,12 @@ export function sessionViewerPresenceForGateway(
       lifecycle.clearRequest();
     },
   });
-  const { retry } = lifecycle;
 
   function sync() {
     const snapshot = gateway.snapshot;
     const client = snapshot.client;
     if (client !== knownClient) {
-      retry.reset();
+      lifecycle.resetRetry();
       knownClient = client;
       lifecycle.clearRequest();
     }
@@ -64,6 +65,21 @@ export function sessionViewerPresenceForGateway(
       lifecycle.clearRequest();
       if (!isActive()) {
         lifecycle.detach();
+      }
+      return;
+    }
+    const reply = pendingReconnectReply(client);
+    if (reply && isActive() && lifecycle.requestHello !== snapshot.hello) {
+      if (pending !== reply) {
+        pending = reply;
+        void reply.then((resume) => {
+          if (pending === reply) {
+            pending = undefined;
+            if (resume && gateway.snapshot.hello === snapshot.hello) {
+              lifecycle.schedule();
+            }
+          }
+        });
       }
       return;
     }
@@ -88,11 +104,11 @@ export function sessionViewerPresenceForGateway(
       signature,
       {
         onSuccess: () => {
-          if (!isActive()) {
+          if (!isActive() && sessionKeys.length === 0) {
             lifecycle.detach();
           }
         },
-        onError: () => retry.schedule(lifecycle.schedule),
+        onError: () => lifecycle.scheduleRetry(lifecycle.schedule),
       },
     );
   }
@@ -112,13 +128,11 @@ export function sessionViewerPresenceForGateway(
     } else {
       watchedByOwner.set(owner, next);
     }
-    retry.reset();
+    lifecycle.resetRetry();
     if (isActive()) {
       lifecycle.attach();
-      lifecycle.schedule();
-    } else if (lifecycle.attached) {
-      lifecycle.sync();
     }
+    lifecycle.schedule();
   };
 
   const store: SessionViewerPresenceStore = { watch, unwatch: (owner) => watch(owner, []) };

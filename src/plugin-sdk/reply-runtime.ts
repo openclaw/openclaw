@@ -1,6 +1,3 @@
-// Shared agent/reply runtime helpers for channel plugins. Keep channel plugins
-// off direct src/auto-reply imports by routing common reply primitives here.
-
 export {
   chunkMarkdownText,
   chunkMarkdownTextWithMode,
@@ -21,17 +18,15 @@ export {
   normalizeGroupActivation,
   parseActivationCommand,
 } from "../auto-reply/group-activation.js";
-export {
-  HEARTBEAT_PROMPT,
-  DEFAULT_HEARTBEAT_ACK_MAX_CHARS,
-  resolveHeartbeatPromptCore,
-  stripHeartbeatToken,
-} from "../auto-reply/heartbeat.js";
-export { resolveHeartbeatReplyPayload } from "../auto-reply/heartbeat-reply-payload.js";
-export { HEARTBEAT_TOKEN, isSilentReplyText, SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
+export { isSilentReplyText, SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 export { isAbortRequestText } from "../auto-reply/reply/abort-primitives.js";
 export { isBtwRequestText } from "../auto-reply/reply/btw-command.js";
 export { resetInboundDedupe } from "../auto-reply/reply/inbound-dedupe.js";
+export { isReplySessionInitConflictError } from "../auto-reply/reply/session-init-conflict-retry.js";
+/**
+ * @deprecated Bundled channels build contexts through `runtime.channel.inbound.buildContext`.
+ * Third-party plugins should move to that host builder.
+ */
 export { finalizeInboundContextForSdk as finalizeInboundContext } from "../auto-reply/reply/inbound-context.js";
 export {
   createInboundDebouncer,
@@ -55,7 +50,7 @@ export type {
 export type {
   ReplyDispatcherOptions,
   ReplyDispatcherWithTypingOptions,
-} from "../auto-reply/reply/reply-dispatcher.js";
+} from "../auto-reply/reply/reply-dispatcher.types.js";
 export { createReplyReferencePlanner } from "../auto-reply/reply/reply-reference.js";
 export type {
   GetReplyOptions,

@@ -3,6 +3,7 @@ import type {
   AudioTranscriptionResult,
 } from "openclaw/plugin-sdk/media-understanding";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { setDeepgramQueryParam } from "./audio-query.js";
 
 export const DEFAULT_DEEPGRAM_AUDIO_BASE_URL = "https://api.deepgram.com/v1";
 export const DEFAULT_DEEPGRAM_AUDIO_MODEL = "nova-3";
@@ -33,8 +34,6 @@ function readDeepgramTranscript(payload: Record<string, unknown>): string | unde
     }
     transcripts.push(alternative.transcript.trim());
   }
-  // Multichannel results contain independent tracks, not alternative hypotheses.
-  // Retain the best transcript per track in provider order, including repeats.
   return transcripts.length ? transcripts.filter(Boolean).join("\n\n") : undefined;
 }
 
@@ -80,7 +79,7 @@ export async function transcribeDeepgramAudio(
       if (value === undefined) {
         continue;
       }
-      url.searchParams.set(key, String(value));
+      setDeepgramQueryParam(url.searchParams, key, value);
     }
   }
 
@@ -97,9 +96,11 @@ export async function transcribeDeepgramAudio(
   });
 
   try {
-    await assertOkOrThrowHttpError(res, "Audio transcription failed");
+    await assertOkOrThrowHttpError(res, "Audio transcription failed", { requestHeaders: headers });
 
-    const payload = await readProviderJsonObjectResponse(res, "Audio transcription failed");
+    const payload = await readProviderJsonObjectResponse(res, "Audio transcription failed", {
+      requestHeaders: headers,
+    });
     const transcript = requireTranscriptionText(
       readDeepgramTranscript(payload),
       "Audio transcription response missing transcript",

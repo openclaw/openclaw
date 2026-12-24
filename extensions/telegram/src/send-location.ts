@@ -6,19 +6,21 @@ import {
 import { buildInlineKeyboard } from "./inline-keyboard.js";
 import { withTelegramNativeQuoteFallback } from "./reply-parameters.js";
 import {
-  logTelegramOutboundSendOk,
   toAcceptedThreadScopedParams,
   withTelegramApiContext,
   type TelegramApiContext,
 } from "./send-context.js";
 import type { TelegramLocationSendOpts, TelegramSendResult } from "./send-message-types.js";
-import { finalizeTelegramOutbound, prepareTelegramOutbound } from "./send-outbound.js";
+import {
+  finalizeTelegramOutbound,
+  prepareTelegramOutbound,
+  resolveTelegramMessageEffectParams,
+} from "./send-outbound.js";
 import { resolveTelegramBotUserIdFromToken } from "./token-fingerprint.js";
 
 type TelegramSendLocationParams = Parameters<TelegramApiContext["api"]["sendLocation"]>[3];
 type TelegramSendVenueParams = Parameters<TelegramApiContext["api"]["sendVenue"]>[5];
 
-/** Send a standalone location pin or named venue through Telegram's native payload. */
 export async function sendLocationTelegram(
   to: string,
   input: OutboundLocation,
@@ -44,12 +46,15 @@ export async function sendLocationTelegram(
         messageThreadId: opts.messageThreadId,
         replyToMessageId: opts.replyToMessageId,
         replyQuoteText: opts.quoteText,
+        replyQuotePosition: opts.quotePosition,
+        replyQuoteEntities: opts.quoteEntities,
         useReplyIdAsQuoteSource: true,
       },
     });
     const replyMarkup = buildInlineKeyboard(opts.buttons);
     const commonParams = {
       ...prepared.threadParams,
+      ...resolveTelegramMessageEffectParams(prepared.chatId, opts.messageEffectId),
       ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
       ...(opts.silent === true ? { disable_notification: true } : {}),
     };
@@ -92,17 +97,6 @@ export async function sendLocationTelegram(
         : {}),
       promptContextProjectionPlan: opts.promptContextProjectionPlan,
       onDeliveryResult: opts.onDeliveryResult,
-      beforeActivity: ({ messageId, chatId }) =>
-        logTelegramOutboundSendOk({
-          accountId: account.accountId,
-          chatId,
-          messageId,
-          operation: hasName ? "sendVenue" : "sendLocation",
-          deliveryKind: label,
-          messageThreadId: acceptedParams?.message_thread_id,
-          replyToMessageId: opts.replyToMessageId,
-          silent: opts.silent,
-        }),
     });
   });
 }

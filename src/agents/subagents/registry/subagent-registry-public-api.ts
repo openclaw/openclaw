@@ -1,15 +1,12 @@
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
-import {
-  planAgentSteeringAcknowledgment,
-  preparePendingAgentSteeringLease,
-  planAgentSteeringRelease,
-} from "../../agent-steering-queue.js";
-import { captureGatewayToolCallerAssertion } from "../../tools/gateway-caller-context.js";
 import { prepareRequesterCronAuthority } from "../requester-cron-authority.js";
 import { resolveRecordedRequester } from "./subagent-child-owner-match.js";
 import type { SubagentLifecycleController } from "./subagent-registry-lifecycle.js";
-import { getSubagentRunsForChildSession } from "./subagent-registry-memory.js";
+import {
+  getSubagentRunsForChildSession,
+  getSubagentSessionReadLookup,
+} from "./subagent-registry-memory.js";
 import {
   assertSubagentRegistryWriteSourceCurrent,
   mutateSubagentRuns,
@@ -19,6 +16,8 @@ import {
 import {
   listSwarmRunsForGroupFromRuns,
   getLatestSubagentRunByChildSessionKeyFromRuns,
+  buildLatestSubagentRunReadIndexFromRuns,
+  listRunsForRequesterFromRuns,
 } from "./subagent-registry-queries.js";
 import type { PreparedSubagentRunsRead } from "./subagent-registry-read-snapshot.js";
 import type { SubagentRunReadRecord } from "./subagent-registry-read.types.js";
@@ -28,106 +27,43 @@ import {
   countActiveSubagentRunsForSession,
   getSubagentRunsSnapshotForRead,
   getSubagentSessionListRunsSnapshotForRead,
+  getSubagentSwarmRequesterRunsForRead,
   withSubagentRunReadSnapshot,
   prepareSubagentRunsSnapshotForRunIds,
 } from "./subagent-registry-state.js";
 import type { SubagentRunRecord, SwarmStructuredOutputState } from "./subagent-registry.types.js";
 import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
+import { isSubagentRunQueued } from "./subagent-run-liveness.js";
 
 export function createSubagentRegistryPublicApi(config: {
   runs: Map<string, SubagentRunRecord>;
   restoreOnce: (context?: OpenClawStateWorkerContext) => Promise<void>;
-  startAnnounceCleanup: (entry: SubagentRunRecord) => boolean;
   settleRequesterTurn: SubagentLifecycleController["settleRequesterTurnAfterSessionSpawns"];
   markRequesterYielded: SubagentLifecycleController["markRequesterTurnYielded"];
 }) {
-  const { runs, restoreOnce, startAnnounceCleanup, settleRequesterTurn } = config;
-  const readRuns = () => getSubagentRunsSnapshotForRead(runs);
-  const findRunById = (records: Map<string, SubagentRunRecord>, runId: string) =>
-    records.get(runId) ?? [...records.values()].find((entry) => entry.swarmRunId === runId);
-
-  async function leasePendingAgentSteeringItems(params: {
-    requesterSessionKey: string;
-    leaseId: string;
-    now?: number;
-  }) {
-    const context = captureOpenClawStateWorkerContext();
-    await restoreOnce(context);
-    const prepared = await preparePendingAgentSteeringLease({
-      ...params,
-      runs,
-      readResult: async (entry) => {
-        const { readSubagentRunAnnounceResult } =
-          await import("../announce/subagent-announce-output.js");
-        return readSubagentRunAnnounceResult(entry, (runId) => runs.get(runId));
-      },
-    });
-    if (!prepared) {
-      return undefined;
+  const { runs, restoreOnce, settleRequesterTurn } = config;
+  const findRunById = (records: Map<string, SubagentRunRecord>, runId: string) => {
+    const direct = records.get(runId);
+    if (direct) {
+      return direct;
     }
-    const assertCurrent = () => {
-      if (!prepared.isCurrent()) {
-        throw new SubagentRegistryMutationRejectedError(
-          "A queued child result changed while preparing the requester prompt.",
-        );
+    for (const key of getSubagentSessionReadLookup(records).selectRunIds(new Set([runId]))) {
+      const entry = records.get(key);
+      if (entry?.swarmRunId === runId) {
+        return entry;
       }
-    };
-    return mutateSubagentRuns(
-      prepared.runIds,
-      (rows) => {
-        const planned = prepared.plan(rows);
-        if (!planned) {
-          throw new SubagentRegistryMutationRejectedError(
-            "A queued child result is no longer available for requester steering.",
-          );
-        }
-        return planned;
-      },
-      { runs, context, assertCurrent },
-    );
-  }
-
-  function ackPendingAgentSteeringItems(params: {
-    runIds: readonly string[];
-    leaseId: string;
-    now?: number;
-  }): Promise<number> {
-    return mutateSubagentRuns(
-      params.runIds,
-      (rows) => planAgentSteeringAcknowledgment({ ...params, runs: rows }),
-      {
-        runs,
-        onPublished: (postimages) => {
-          for (const entry of postimages.values()) {
-            if (entry && typeof entry.cleanupCompletedAt !== "number") {
-              startAnnounceCleanup(entry);
-            }
-          }
-        },
-      },
-    );
-  }
-
-  function releasePendingAgentSteeringItems(params: {
-    runIds: readonly string[];
-    leaseId: string;
-    error?: string;
-  }): Promise<number> {
-    return mutateSubagentRuns(
-      params.runIds,
-      (rows) => planAgentSteeringRelease({ ...params, runs: rows }),
-      { runs },
-    );
-  }
+    }
+    return undefined;
+  };
 
   function getSubagentRunByRunId(runId: string): SubagentRunRecord | undefined {
-    return findRunById(readRuns(), runId.trim());
+    const key = runId.trim();
+    return findRunById(getSubagentRunsSnapshotForRead(runs, key), key);
   }
 
   async function prepareSubagentRunsByRunIds(
     runIds: readonly string[],
   ): Promise<PreparedSubagentRunsRead> {
-    // Waiters need only their targets; retained results must not expand every wake's maps.
     const prepared = await prepareSubagentRunsSnapshotForRunIds(runs, runIds);
     return {
       consume(consume) {
@@ -209,7 +145,6 @@ export function createSubagentRegistryPublicApi(config: {
     if (!entry?.collect || entry.collectorCompletion) {
       throw new Error("collector run is unavailable");
     }
-    const next = structuredClone(state);
     await mutateSubagentRuns(
       [entry.runId],
       (rows) => {
@@ -224,8 +159,8 @@ export function createSubagentRegistryPublicApi(config: {
         if (
           current.structuredOutput?.structured !== undefined ||
           (current.structuredOutput?.invalidAttempts ?? 0) >= 2 ||
-          (next.structured === undefined &&
-            next.invalidAttempts !== (current.structuredOutput?.invalidAttempts ?? 0) + 1)
+          (state.structured === undefined &&
+            state.invalidAttempts !== (current.structuredOutput?.invalidAttempts ?? 0) + 1)
         ) {
           throw new SubagentRegistryMutationRejectedError(
             "collector output changed before publication",
@@ -233,7 +168,7 @@ export function createSubagentRegistryPublicApi(config: {
         }
         return {
           value: undefined,
-          postimages: new Map([[current.runId, { ...current, structuredOutput: next }]]),
+          postimages: new Map([[current.runId, { ...current, structuredOutput: state }]]),
         };
       },
       { runs, assertCurrent },
@@ -245,24 +180,55 @@ export function createSubagentRegistryPublicApi(config: {
     requesterSessionKey?: string,
     requesterAgentId?: string,
   ): SubagentRunReadRecord[] {
+    const key = requesterSessionKey?.trim();
     return listSwarmRunsForGroupFromRuns(
-      getSubagentSessionListRunsSnapshotForRead(runs),
+      key
+        ? getSubagentSwarmRequesterRunsForRead(runs, key)
+        : getSubagentSessionListRunsSnapshotForRead(runs),
       groupId,
       requesterSessionKey,
       requesterAgentId,
     );
   }
 
-  /** Resolve a collector reserved by a replay-safe host bridge request. */
-  async function getSwarmRunByLaunchReplayKey(
+  async function listCollectorRunsForRequester(params: {
+    sessionKey: string;
+    agentId: string;
+  }): Promise<SubagentRunRecord[]> {
+    return withSubagentRunReadSnapshot(
+      runs,
+      (snapshot) => {
+        const latest = buildLatestSubagentRunReadIndexFromRuns(snapshot);
+        return {
+          runIds: [...snapshot.values()]
+            .filter(
+              (entry) =>
+                entry.collect === true &&
+                entry.requesterSessionKey === params.sessionKey &&
+                latest.getLatestSubagentRun(entry.childSessionKey, entry.childAgentId) === entry,
+            )
+            .map((entry) => entry.runId),
+          sessionKeys: [],
+        };
+      },
+      (_selection, selected) =>
+        listRunsForRequesterFromRuns(new Map(selected), params.sessionKey, {
+          requesterAgentId: params.agentId,
+        }),
+      { sessionKeys: [params.sessionKey], descendants: false },
+    );
+  }
+
+  async function resolveSwarmLaunchReplay(
     replayKey: string,
+    requestFingerprint: string,
     requesterSessionKey?: string,
     requesterAgentId?: string,
-  ): Promise<SubagentRunRecord | undefined> {
+  ) {
     const key = replayKey.trim();
     const requesterKey = requesterSessionKey?.trim();
     if (!key) {
-      return undefined;
+      return { status: "missing" } as const;
     }
     return withSubagentRunReadSnapshot(
       runs,
@@ -279,20 +245,35 @@ export function createSubagentRegistryPublicApi(config: {
           .map((entry) => entry.runId),
         sessionKeys: [],
       }),
-      (_selection, selected) => selected.values().next().value,
-      "all",
+      (_selection, selected) => {
+        const entry = selected.values().next().value;
+        if (!entry) {
+          return { status: "missing" } as const;
+        }
+        if (entry.swarmLaunchRequestFingerprint !== requestFingerprint) {
+          return { status: "mismatch" } as const;
+        }
+        if (entry.swarmLaunchPending && !isSubagentRunQueued(entry)) {
+          return { status: "inactive" } as const;
+        }
+        return {
+          status: "accepted" as const,
+          runId: entry.swarmRunId ?? entry.runId,
+          currentRunId: entry.runId,
+          childSessionKey: entry.childSessionKey,
+          ...(entry.label ? { label: entry.label } : {}),
+        };
+      },
+      requesterKey ? { swarmRequesterSessionKey: requesterKey } : "all",
     );
   }
 
-  /** Records sessions_yield before the active requester run is aborted. */
   async function markRequesterTurnYielded(
     params: Parameters<SubagentLifecycleController["markRequesterTurnYielded"]>[0],
   ): Promise<number> {
     const stateContext = params.stateContext ?? captureOpenClawStateWorkerContext();
-    const assertCallerCurrent = captureGatewayToolCallerAssertion();
     const assertCurrent = () => {
       assertSubagentRegistryWriteSourceCurrent(stateContext);
-      assertCallerCurrent?.();
       params.assertCurrent?.();
     };
     assertCurrent();
@@ -331,15 +312,12 @@ export function createSubagentRegistryPublicApi(config: {
     return result;
   }
 
-  /** Lists announcing children whose completion this requester session still awaits. */
   async function listUnsettledRequesterChildren(params: {
     requesterSessionKey: string;
     requesterAgentId?: string;
     excludeRequesterTurnRunId?: string;
   }) {
     await restoreOnce();
-    // Same live-map view as the yield claim: rows this turn just registered
-    // count, and rows the registry already retired do not.
     return listUnsettledRequesterChildrenInRuns({ ...params, runs });
   }
 
@@ -353,29 +331,30 @@ export function createSubagentRegistryPublicApi(config: {
       acknowledgment?: string;
     }) => {
       const stateContext = captureOpenClawStateWorkerContext();
-      const assertCallerCurrent = captureGatewayToolCallerAssertion();
-      const assertCurrent = () => {
-        assertSubagentRegistryWriteSourceCurrent(stateContext);
-        assertCallerCurrent?.();
-      };
+      const assertCurrent = () => assertSubagentRegistryWriteSourceCurrent(stateContext);
       assertCurrent();
       await restoreOnce(stateContext);
       return await claimSubagentYieldInRuns({
         ...params,
+        hasArmedEarlierChildren: () =>
+          listUnsettledRequesterChildrenInRuns({
+            requesterSessionKey: params.sessionKey,
+            requesterAgentId: params.agentId,
+            excludeRequesterTurnRunId: params.runId,
+            runs,
+          }).some((child) => child.wakeArmed && child.state !== "paused"),
         runs,
         context: stateContext,
         assertCurrent,
       });
     },
-    leasePendingAgentSteeringItems,
-    ackPendingAgentSteeringItems,
-    releasePendingAgentSteeringItems,
     getSubagentRunByRunId,
     prepareSubagentRunsByRunIds,
     completeCollectorLaunchCleanup,
     recordSwarmStructuredOutput,
     listSwarmRunsForGroup,
-    getSwarmRunByLaunchReplayKey,
+    resolveSwarmLaunchReplay,
+    listCollectorRunsForRequester,
     countActiveRunsForSession: countActiveSubagentRunsForSession.bind(null, runs),
     settleRequesterAfterSessionSpawns: settleRequesterTurn,
     markRequesterTurnYielded,

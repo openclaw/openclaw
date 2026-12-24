@@ -1,47 +1,81 @@
+import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import { sessionParticipationBlocked } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
+import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
+import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import { isChatControlCommand, isModelIndependentChatCommand } from "../../lib/chat/commands.ts";
 import {
   resolveControlUiFollowUpMode,
   resolveControlUiServerQueueMode,
 } from "../../lib/chat/follow-up-mode.ts";
 import { currentDisplayRuntimeConfig } from "../../lib/config/config-state-model.ts";
-import { getChatHistoryLoadState } from "./chat-history-state.ts";
+import type {
+  SessionCapability,
+  SessionRowObservation,
+} from "../../lib/sessions/session-capability.ts";
+import { chatGoalResumeBusy } from "./chat-goals.ts";
+import { getChatHistoryLoadState, isInitialChatHistoryUnavailable } from "./chat-history-state.ts";
+import { getChatPendingInputs } from "./chat-pending-inputs.ts";
 import { chatSendPendingReason } from "./chat-send-support.ts";
-import type { ChatState } from "./chat-state-contract.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import type { ChatProps } from "./chat-view.tsx";
+import { hasDirectSessionRun } from "./run-lifecycle.ts";
 
-export function createChatPaneRunRecoveryActions(
-  state: Pick<
-    ChatPageHost,
-    "sessionKey" | "connected" | "chatRunId" | "chatSending" | "handleSendChat"
-  >,
-  options: {
-    canSend: boolean;
-    isCurrent: () => boolean;
-    latestFailedRunId: () => string | undefined;
-  },
-): Pick<ChatProps, "onRetryRun"> {
-  const sessionKey = state.sessionKey;
-  const ownsFailure = (runId: string) =>
-    options.isCurrent() &&
-    state.sessionKey === sessionKey &&
-    state.connected &&
-    !state.chatRunId &&
-    !state.chatSending &&
-    options.latestFailedRunId() === runId;
-  return {
-    onRetryRun: options.canSend
-      ? (runId) => {
-          if (ownsFailure(runId)) {
-            // Continue with the existing history, rather than replaying a prompt
-            // whose tools may already have completed side effects.
-            void state.handleSendChat(t("chat.recovery.continuePrompt"));
-          }
+registerChatSessionEnglish();
+registerChatComposerEnglish();
+
+export function createSessionObservationRefresh(
+  sessions: Pick<SessionCapability, "describe" | "canonicalListRevision">,
+  target: { key: string; agentId: string },
+  client: GatewayBrowserClient,
+  current: () => boolean,
+  observation: () => SessionRowObservation | null,
+  retryAfterList = false,
+) {
+  let reading: Promise<void> | null = null;
+  let pending = false;
+  let failedListRevision: number | undefined;
+  const refresh = () => {
+    if (!current()) {
+      return;
+    }
+    pending = true;
+    const selected = observation();
+    if (reading || !selected?.isCurrent()) {
+      return;
+    }
+    pending = false;
+    failedListRevision = undefined;
+    const reconcile = selected.captureReconcile();
+    reading = sessions
+      .describe(target, { client })
+      .then(({ session }) => {
+        if (current()) {
+          reconcile(session ?? undefined);
         }
-      : undefined,
+      })
+      .catch(() => {
+        failedListRevision = sessions.canonicalListRevision;
+      })
+      .finally(() => {
+        reading = null;
+        if (pending) {
+          refresh();
+        }
+      });
+  };
+  return {
+    refresh,
+    retryFailedRead: () => {
+      if (
+        failedListRevision !== undefined &&
+        (!retryAfterList || sessions.canonicalListRevision > failedListRevision)
+      ) {
+        refresh();
+      }
+    },
   };
 }
 
@@ -82,15 +116,13 @@ export function createChatPaneSendActions(
   };
 }
 
-type SelectedSessionProjectionState = {
-  chatEffectiveQueueMode?: GatewaySessionRow["effectiveQueueMode"];
-  chatQueueModeOverride?: GatewaySessionRow["queueMode"];
-  selectedChatSessionArchived: boolean;
-  selectedChatSessionIncognito: boolean;
-};
-
 export function applySelectedSessionProjection(
-  state: SelectedSessionProjectionState,
+  state: {
+    chatEffectiveQueueMode?: GatewaySessionRow["effectiveQueueMode"];
+    chatQueueModeOverride?: GatewaySessionRow["queueMode"];
+    selectedChatSessionArchived: boolean;
+    selectedChatSessionIncognito: boolean;
+  },
   session: GatewaySessionRow | undefined,
 ): session is GatewaySessionRow {
   if (!session) {
@@ -116,18 +148,13 @@ export class SessionParticipationTracker {
     catalog: boolean;
     listLoading: boolean;
     sessionKey: string;
-    session: Pick<GatewaySessionRow, "sharingRole" | "visibility"> | undefined;
+    session: Pick<GatewaySessionRow, "sharingRole" | "visibility" | "invitedAccess"> | undefined;
   }): boolean {
     if (params.catalog) {
       return false;
     }
     if (params.session) {
-      const blocked =
-        params.session.visibility === "draft"
-          ? params.session.sharingRole !== "admin" && params.session.sharingRole !== "owner"
-          : params.session.visibility !== undefined &&
-            params.session.visibility !== "shared" &&
-            params.session.sharingRole === "viewer";
+      const blocked = sessionParticipationBlocked(params.session);
       this.lastBlocked.delete(params.sessionKey);
       this.lastBlocked.set(params.sessionKey, blocked);
       if (this.lastBlocked.size > MAX_TRACKED_SESSION_ROWS) {
@@ -138,14 +165,6 @@ export class SessionParticipationTracker {
       }
       return blocked;
     }
-    // The selected session has no row. Absence is NOT a revocation signal:
-    // filtering, search, pagination, and deletion all remove a row the caller
-    // can still write to, so inferring a block would wrongly disable a valid
-    // session. Block only on a positively observed restricted state above.
-    // During an in-flight refresh, hold the last known block so a restricted
-    // session does not flicker enabled; a completed absence never blocks. The
-    // redaction case (a session hidden from a non-owner) is handled once the
-    // explicit revocation signal lands (openclaw/openclaw#112760).
     return params.listLoading && this.lastBlocked.get(params.sessionKey) === true;
   }
 }
@@ -156,9 +175,10 @@ export function dismissChatError(state: { chatError?: string | null; lastError: 
 }
 
 export function chatSubmitState(
-  state: ChatState & Pick<ChatPageHost, "handleChatDraftChange">,
+  state: ChatPageHost,
   unavailable: boolean,
   nativeChat: boolean,
+  session?: GatewaySessionRow,
 ) {
   const historyLoad = getChatHistoryLoadState(state);
   const failure = unavailable && historyLoad.phase === "failed" ? historyLoad.message : null;
@@ -167,27 +187,39 @@ export function chatSubmitState(
     ? chatSendPendingReason({ client: state.client, connected: state.connected }, state.sessionKey)
     : null;
   const controlCommand = isChatControlCommand(state.chatMessage);
+  const routePending = state.isRouteSessionPending?.() === true;
+  const workspaceUnavailable = session?.worktreeState === "unavailable";
   return {
-    ...(connectionPendingReason && !controlCommand ? { canSend: false } : {}),
-    submitDisabledReason:
-      pendingReason ?? (unavailable ? (failure ?? t("chat.thread.loading")) : null),
-    submitPending: pendingReason !== null || (unavailable && historyLoad.phase !== "failed"),
+    initialSubmission:
+      nativeChat &&
+      state.chatMessages.length === 1 &&
+      Boolean(
+        state.chatSubmissions?.readInitial(state.sessionKey, state.client, state.currentSessionId),
+      ),
+    goalResumeBusy:
+      (session?.goal?.status === "active" && (!nativeChat || unavailable)) ||
+      chatGoalResumeBusy(state, session),
+    ...(workspaceUnavailable || routePending || (connectionPendingReason && !controlCommand)
+      ? { canSend: false }
+      : {}),
+    submitDisabledReason: workspaceUnavailable
+      ? t("chat.composer.workspaceRemoved")
+      : (pendingReason ??
+        (routePending || unavailable ? (failure ?? t("chat.thread.loading")) : null)),
+    submitPending:
+      routePending || pendingReason !== null || (unavailable && historyLoad.phase !== "failed"),
     onDraftChange: (...args: Parameters<ChatPageHost["handleChatDraftChange"]>) => {
       state.handleChatDraftChange(...args);
-      // Nonempty draft edits can skip a pane render, but this gate depends on command intent.
-      if (pendingReason && controlCommand !== isChatControlCommand(state.chatMessage)) {
-        state.requestUpdate?.();
-      }
     },
   };
 }
 
 export function resolveChatPaneFollowUpMode(
-  state: Pick<ChatPageHost, "settings" | "chatEffectiveQueueMode" | "chatQueueModeOverride">,
+  state: ChatPageHost,
   session: GatewaySessionRow | undefined,
   runtimeConfig: ApplicationContext["runtimeConfig"]["state"],
 ) {
-  return resolveControlUiFollowUpMode(
+  const mode = resolveControlUiFollowUpMode(
     state.settings.chatFollowUpMode,
     resolveControlUiServerQueueMode(currentDisplayRuntimeConfig(runtimeConfig), {
       configNeedsApply: runtimeConfig.configNeedsApply,
@@ -196,35 +228,14 @@ export function resolveChatPaneFollowUpMode(
       sessionMode: state.chatQueueModeOverride,
     }),
   );
-}
-
-// Catalog panes have no live run; stable empty inputs preserve their transcript cache.
-const emptyTranscriptItems: [] = [];
-
-export function projectChatPaneTranscript(
-  state: Pick<
-    ChatPageHost,
-    | "chatMessages"
-    | "chatToolMessages"
-    | "guardianNotices"
-    | "chatStreamSegments"
-    | "chatStream"
-    | "chatReasoning"
-    | "chatStreamStartedAt"
-    | "chatRunUsageById"
-  >,
-  catalogMessages: unknown[] | null,
-  runId: string | null,
-) {
-  return {
-    messages: catalogMessages ?? state.chatMessages,
-    toolMessages: catalogMessages ? emptyTranscriptItems : state.chatToolMessages,
-    guardianNotices: catalogMessages ? emptyTranscriptItems : state.guardianNotices,
-    streamSegments: catalogMessages ? emptyTranscriptItems : state.chatStreamSegments,
-    stream: catalogMessages ? null : state.chatStream,
-    reasoning: catalogMessages ? null : state.chatReasoning,
-    streamStartedAt: catalogMessages ? null : state.chatStreamStartedAt,
-    runId: catalogMessages ? null : runId,
-    runUsageById: catalogMessages ? undefined : state.chatRunUsageById,
-  };
+  if (mode !== "steer" || state.settings.chatFollowUpMode) {
+    return mode;
+  }
+  if (isInitialChatHistoryUnavailable(state) && !hasDirectSessionRun(state)) {
+    return undefined;
+  }
+  return state.chatQueue.some((item) => item.sendState !== "failed") ||
+    getChatPendingInputs(state)?.queuedCount
+    ? "followup"
+    : mode;
 }

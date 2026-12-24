@@ -1,12 +1,10 @@
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import type { SessionAbortTargetCutoff } from "../../config/sessions/session-accessor.types.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { MsgContext } from "../templating.js";
 
-export type AbortCutoff = {
-  messageSid?: string;
-  timestamp?: number;
-};
+export type AbortCutoff = SessionAbortTargetCutoff;
 
 type SessionAbortCutoffEntry = Pick<SessionEntry, "abortCutoffMessageSid" | "abortCutoffTimestamp">;
 
@@ -57,12 +55,21 @@ function toNumericMessageSid(value: string): bigint | undefined {
   }
 }
 
+function toTimestampMessageSid(value: string, timestamp: number): bigint | undefined {
+  if (!/^\d{10}\.\d{6}$/.test(value) || Math.round(Number(value) * 1000) !== timestamp) {
+    return undefined;
+  }
+  return toNumericMessageSid(value.replace(".", ""));
+}
+
 export function shouldSkipMessageByAbortCutoff(params: {
   cutoffMessageSid?: string;
   cutoffTimestamp?: number;
   messageSid?: string;
   timestamp?: number;
 }): boolean {
+  const cutoffTimestamp = asFiniteNumber(params.cutoffTimestamp);
+  const timestamp = asFiniteNumber(params.timestamp);
   const cutoffSid = normalizeOptionalString(params.cutoffMessageSid);
   const currentSid = normalizeOptionalString(params.messageSid);
   if (cutoffSid && currentSid) {
@@ -74,9 +81,14 @@ export function shouldSkipMessageByAbortCutoff(params: {
     if (currentSid === cutoffSid) {
       return true;
     }
+    if (cutoffTimestamp !== undefined && timestamp === cutoffTimestamp) {
+      const cutoffPrecise = toTimestampMessageSid(cutoffSid, cutoffTimestamp);
+      const currentPrecise = toTimestampMessageSid(currentSid, timestamp);
+      if (cutoffPrecise !== undefined && currentPrecise !== undefined) {
+        return currentPrecise <= cutoffPrecise;
+      }
+    }
   }
-  const cutoffTimestamp = asFiniteNumber(params.cutoffTimestamp);
-  const timestamp = asFiniteNumber(params.timestamp);
   return cutoffTimestamp !== undefined && timestamp !== undefined && timestamp <= cutoffTimestamp;
 }
 
@@ -89,8 +101,5 @@ export function shouldPersistAbortCutoff(params: {
   if (!commandSessionKey || !targetSessionKey) {
     return true;
   }
-  // Native targeted /stop can run from a slash/session-control key while the
-  // actual target session uses different message id/timestamp spaces.
-  // Persist cutoff only when command source and target are the same session.
   return commandSessionKey === targetSessionKey;
 }

@@ -1,21 +1,20 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asOptionalRecord as asMutableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalLowercaseString as normalizeString } from "@openclaw/normalization-core/string-coerce";
-import { DEFAULT_MODEL, DEFAULT_PROVIDER } from "../../../agents/defaults.js";
+import { DEFAULT_PROVIDER } from "../../../agents/defaults.js";
 import { splitTrailingAuthProfile } from "../../../agents/model-ref-profile.js";
-import { normalizeConfiguredProviderCatalogModelId } from "../../../agents/model-ref-shared.js";
+import { normalizeConfiguredProviderCatalogModelId } from "../../../agents/model-selection-normalize.js";
 import { resolveConfiguredPrimaryProviderFallback } from "../../../agents/model-selection-shared.js";
 import { configuredModelRouteNeedsCodex } from "../../../config/codex-plugin-diagnostics.js";
 import { isLegacyCodexProviderId } from "../../../config/legacy-codex-provider.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import { LEGACY_IMPLICIT_PRIMARY_MODEL_REF } from "../../../config/utility-model-separation-migration.js";
 import { normalizeAgentId } from "../../../routing/session-key.js";
 import { listMutableCodexRouteAgentEntries } from "./codex-route-agent-entries.js";
 import type { MutableRecord } from "./codex-route-types.js";
 
 export type LegacyCodexModelIdentity = string;
 
-// A namespace block ends at the separator; exact model blocks append the model id.
-// This lets one retained dynamic provider stop every downstream route rewrite.
 export function legacyCodexProviderIdentityKey(
   providerId: unknown,
 ): LegacyCodexModelIdentity | undefined {
@@ -90,7 +89,7 @@ export function isBlockedLegacyCodexModelPair(params: {
   );
 }
 
-function readLegacyCodexModelId(model: unknown): string | undefined {
+export function toOpenAIModelId(model: unknown): string | undefined {
   if (typeof model !== "string") {
     return undefined;
   }
@@ -104,7 +103,7 @@ function readLegacyCodexModelId(model: unknown): string | undefined {
 }
 
 export function isOpenAICodexModelRef(model: string | undefined): model is string {
-  return readLegacyCodexModelId(model) !== undefined;
+  return toOpenAIModelId(model) !== undefined;
 }
 
 export function isOpenAICodexAuthProfileRef(profile: unknown): boolean {
@@ -119,12 +118,8 @@ export function isProviderlessModelRef(model: unknown): model is string {
 }
 
 export function toCanonicalOpenAIModelRef(model: string): string | undefined {
-  const modelId = readLegacyCodexModelId(model);
+  const modelId = toOpenAIModelId(model);
   return modelId ? `openai/${modelId}` : undefined;
-}
-
-export function toOpenAIModelId(model: string): string | undefined {
-  return readLegacyCodexModelId(model);
 }
 
 export function readModelConfigPrimaryRef(value: unknown): string | undefined {
@@ -142,7 +137,7 @@ export function modelRefUsesCodexRuntime(params: {
   agentId?: string;
   env?: NodeJS.ProcessEnv;
 }): boolean {
-  const effectiveModelRef = params.modelRef?.trim() || `${DEFAULT_PROVIDER}/${DEFAULT_MODEL}`;
+  const effectiveModelRef = params.modelRef?.trim() || LEGACY_IMPLICIT_PRIMARY_MODEL_REF;
   if (isOpenAICodexModelRef(effectiveModelRef)) {
     return true;
   }
@@ -164,7 +159,7 @@ export function resolveRuntimeModelRef(params: {
   agentId?: string;
 }): string {
   const effectiveModelRef =
-    normalizeProviderModelRefAuthProfile(params.modelRef) ?? `${DEFAULT_PROVIDER}/${DEFAULT_MODEL}`;
+    normalizeProviderModelRefAuthProfile(params.modelRef) ?? LEGACY_IMPLICIT_PRIMARY_MODEL_REF;
   const legacyCodexModel = toCanonicalOpenAIModelRef(effectiveModelRef);
   if (legacyCodexModel) {
     return legacyCodexModel;
@@ -179,7 +174,6 @@ export function resolveRuntimeModelRef(params: {
     resolveConfiguredBareModelRef({
       cfg: params.cfg,
       modelRef: effectiveModelRef,
-      agentId: params.agentId,
     }) ??
     normalizeDefaultProviderModelRef(
       effectiveModelRef,
@@ -250,7 +244,6 @@ function resolveDefaultProviderForAliasContext(params: {
         resolveConfiguredBareModelRef({
           cfg: params.cfg,
           modelRef: effectivePrimaryModelRef,
-          agentId: params.agentId,
         }) ?? "",
       );
     return normalizeProviderId(parsed?.provider ?? DEFAULT_PROVIDER) || DEFAULT_PROVIDER;
@@ -296,7 +289,6 @@ function resolveAliasFromModelsMap(
 function resolveConfiguredBareModelRef(params: {
   cfg: OpenClawConfig;
   modelRef: string;
-  agentId?: string;
 }): string | undefined {
   const modelId = params.modelRef.trim();
   if (!modelId || modelId.includes("/")) {
@@ -335,7 +327,7 @@ function providerCatalogModelMatches(
   return normalizeString(normalizedId) === normalizeString(modelId);
 }
 
-export function normalizeDefaultProviderModelRef(
+function normalizeDefaultProviderModelRef(
   modelRef: string,
   defaultProvider = DEFAULT_PROVIDER,
 ): string {
@@ -361,28 +353,12 @@ export function resolveImplicitDefaultAgentModelRef(cfg: OpenClawConfig, agentId
     cfg,
     agentId,
     defaultProvider: DEFAULT_PROVIDER,
-    defaultModel: DEFAULT_MODEL,
     allowManifestNormalization: false,
     allowPluginNormalization: false,
   });
   return fallbackProvider
     ? normalizeProviderModelRef(fallbackProvider.provider, fallbackProvider.model)
-    : `${DEFAULT_PROVIDER}/${DEFAULT_MODEL}`;
-}
-
-export function agentUsesCodexRuntimeForCompaction(params: {
-  cfg: OpenClawConfig;
-  agent: unknown;
-  agentId?: string;
-  inheritedModelRef?: string;
-  env?: NodeJS.ProcessEnv;
-}): boolean {
-  return modelRefUsesCodexRuntime({
-    cfg: params.cfg,
-    modelRef: readAgentPrimaryModelRef(params.agent, params.inheritedModelRef),
-    agentId: params.agentId,
-    env: params.env,
-  });
+    : LEGACY_IMPLICIT_PRIMARY_MODEL_REF;
 }
 
 export function parseCodexRouteModelRef(

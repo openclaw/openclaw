@@ -1,10 +1,13 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import JSON5 from "json5";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
 import type { OpenClawConfigWithLegacyRoster } from "../config/legacy.roster.js";
 import type { AgentEntryConfig } from "../config/types.agents.js";
+import { coerceSecretRef } from "../config/types.secrets.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import { resolveDatabaseFamilyEngines } from "./database-engine/registry.js";
 import { resolveUserPath } from "./home-dir.js";
 import { tryListenOnPort } from "./ports-probe.js";
 import { SUPERVISOR_HINT_ENV_VARS } from "./supervisor-markers.js";
@@ -45,6 +48,7 @@ export type UpdateCandidateRehearsal = {
   snapshotWarnings?: string[];
   cleanupDirectories: string[];
   pluginCodeLinks?: UpdateCandidatePluginCodeLink[];
+  prepareRuntime: (assertCurrent: () => void) => Promise<void>;
   cleanup: (assertDirectoryCurrent?: (directory: string) => void) => Promise<void>;
 };
 
@@ -52,12 +56,14 @@ function isolatedConfig(
   config: OpenClawConfigWithLegacyRoster,
   sourceRoot: string,
   stateDir: string,
-  port: number,
   sourceEnv: NodeJS.ProcessEnv,
   pluginPaths: Record<string, string>,
   migrationPolicy?: "rehearse" | "startup-only",
 ): OpenClawConfigWithLegacyRoster {
   const copied = structuredClone(config);
+  if (Object.values(resolveDatabaseFamilyEngines(copied)).includes("postgres")) {
+    copied.database = { engine: "sqlite" };
+  }
   const projectPluginPath = (value: string) => {
     const projected = pluginPaths[resolveUserPath(value, sourceEnv)];
     if (!projected) {
@@ -84,7 +90,6 @@ function isolatedConfig(
       : Object.fromEntries((copied.agents?.list ?? []).map(({ id, ...agent }) => [id, agent])));
   const isolateAgent = (id: string, agent: AgentEntryConfig): AgentEntryConfig => ({
     ...agent,
-    // Pre-Doctor input can be malformed; validation reports non-string avatars.
     ...(typeof agent.identity?.avatar === "string"
       ? {
           identity: {
@@ -105,11 +110,10 @@ function isolatedConfig(
           resolveUserPath(agent.agentDir, sourceEnv),
         )
       : path.join(stateDir, "agents", id, "agent"),
-    heartbeat: { every: "0m" },
   });
   copied.agents = {
     ...copied.agents,
-    defaults: { ...copied.agents?.defaults, workspace, cwd: workspace, heartbeat: { every: "0m" } },
+    defaults: { ...copied.agents?.defaults, workspace, cwd: workspace },
     ...(entries
       ? {
           entries: Object.fromEntries(
@@ -124,18 +128,36 @@ function isolatedConfig(
   if (migrationPolicy !== "startup-only") {
     delete copied.agents.list;
   }
-  // Copy effective config, never its include graph or ambient shell overrides.
   delete copied.env;
-  delete copied.diagnostics;
   delete copied.session?.store;
+  const auth = copied.gateway?.auth;
+  for (const key of ["token", "password"] as const) {
+    if (auth?.[key] !== undefined && !coerceSecretRef(auth[key], copied.secrets?.defaults)) {
+      auth[key] = randomUUID();
+    }
+  }
+  const headers = copied.diagnostics?.otel?.headers;
+  for (const [key, value] of Object.entries(headers ?? {})) {
+    if (!coerceSecretRef(value, copied.secrets?.defaults)) {
+      headers![key] = randomUUID();
+    }
+  }
   copied.logging = { ...copied.logging, file: path.join(stateDir, "canary.log") };
-  copied.gateway = {
-    ...copied.gateway,
+  return copied;
+}
+
+function isolatedRuntimeConfig(
+  config: OpenClawConfigWithLegacyRoster,
+  port: number,
+): OpenClawConfigWithLegacyRoster {
+  delete config.diagnostics;
+  config.gateway = {
+    ...config.gateway,
     mode: "local",
     bind: "loopback",
     port,
     auth: {
-      ...copied.gateway?.auth,
+      ...config.gateway?.auth,
       mode: "token",
       token: randomUUID(),
       password: undefined,
@@ -145,17 +167,16 @@ function isolatedConfig(
     tailscale: { mode: "off" },
     controlUi: { enabled: false },
   };
-  copied.cron = { ...copied.cron, enabled: false, triggers: { enabled: false } };
-  copied.hooks = { enabled: false, internal: { enabled: false } };
-  copied.transcripts = { enabled: false, autoStart: [] };
-  copied.discovery = { mdns: { mode: "off" } };
-  if (copied.mcp?.apps) {
-    copied.mcp.apps.enabled = false;
+  config.cron = { ...config.cron, enabled: false, triggers: { enabled: false } };
+  config.hooks = { enabled: false, internal: { enabled: false } };
+  config.transcripts = { enabled: false, autoStart: [] };
+  config.discovery = { mdns: { mode: "off" } };
+  if (config.mcp?.apps) {
+    config.mcp.apps.enabled = false;
   }
-  return copied;
+  return config;
 }
 
-/** Prepare one disposable generation for candidate diagnostics. */
 export async function prepareUpdateCandidateRehearsal(params: {
   config: OpenClawConfigWithLegacyRoster;
   candidateRoot: string;
@@ -163,6 +184,7 @@ export async function prepareUpdateCandidateRehearsal(params: {
   stateDir: string;
   env?: NodeJS.ProcessEnv;
   nodeRunner?: string;
+  fullIntegrityCheck?: boolean;
   timeoutMs?: number;
   signal?: AbortSignal;
   assertCurrent?: () => void;
@@ -182,7 +204,6 @@ export async function prepareUpdateCandidateRehearsal(params: {
     const env: NodeJS.ProcessEnv = {
       ...sourceEnv,
       ...buildUpdateRehearsalPathEnv(tempDir),
-      // Validation must resolve the candidate SDK, not the source launcher's checkout.
       OPENCLAW_DEV_SOURCE_ROOT: params.candidateRoot,
       OPENCLAW_AGENT_DIR: copiedAgentDir(sourceEnv.OPENCLAW_AGENT_DIR),
       PI_CODING_AGENT_DIR: copiedAgentDir(sourceEnv.PI_CODING_AGENT_DIR),
@@ -203,8 +224,6 @@ export async function prepareUpdateCandidateRehearsal(params: {
         deferConfiguredPluginInstallRepair: true,
       }),
     };
-    // These selectors name the serving owner's service or files outside copied
-    // state. Rehearsal must never inherit its update continuation authority.
     for (const key of [
       ...SUPERVISOR_HINT_ENV_VARS,
       CONTROL_PLANE_UPDATE_SENTINEL_META_ENV,
@@ -244,10 +263,8 @@ export async function prepareUpdateCandidateRehearsal(params: {
     const { closeOpenClawStateDatabaseByPathAsync } =
       await import("../state/openclaw-state-db-cache.js");
     assertDirectoryCurrent?.(tempDir);
-    // Read-only inventory can retain a worker actor after its native reader closes.
     await closeOpenClawStateDatabaseByPathAsync(databasePath);
     for (const directory of cleanupDirectories) {
-      // Revalidate physical custody after worker drainage and before removal.
       assertDirectoryCurrent?.(directory);
       await fs.rm(directory, { recursive: true, force: true });
     }
@@ -258,14 +275,16 @@ export async function prepareUpdateCandidateRehearsal(params: {
     const port = await tryListenOnPort({
       port: 0,
       host: "127.0.0.1",
-      signal: params.signal ?? AbortSignal.timeout(params.timeoutMs ?? 300_000),
+      signal: AbortSignal.any([
+        AbortSignal.timeout(params.timeoutMs ?? 300_000),
+        ...(params.signal ? [params.signal] : []),
+      ]),
     });
     const serialized = JSON.stringify(
       isolatedConfig(
         params.config,
         path.resolve(params.stateDir),
         tempDir,
-        port,
         sourceEnv,
         pluginPaths,
         params.migrationPolicy,
@@ -277,6 +296,15 @@ export async function prepareUpdateCandidateRehearsal(params: {
     params.signal?.throwIfAborted();
     params.assertCurrent?.();
     await fs.mkdir(workspaceDir, { recursive: true, mode: 0o700 });
+    if (
+      Object.values(params.config.secrets?.providers ?? {}).some(
+        (provider) => provider.source === "exec",
+      )
+    ) {
+      snapshotWarnings.push(
+        "Update rehearsal leaves exec SecretRef providers cold; credential availability is not verified.",
+      );
+    }
     return {
       stateDir: tempDir,
       configPath,
@@ -288,6 +316,15 @@ export async function prepareUpdateCandidateRehearsal(params: {
       snapshotWarnings,
       cleanupDirectories,
       pluginCodeLinks,
+      prepareRuntime: async (assertCurrent) => {
+        const config: OpenClawConfigWithLegacyRoster = JSON5.parse(
+          await fs.readFile(configPath, "utf8"),
+        );
+        assertCurrent();
+        await fs.writeFile(configPath, JSON.stringify(isolatedRuntimeConfig(config, port)), {
+          mode: 0o600,
+        });
+      },
       cleanup,
     };
   } catch (error) {

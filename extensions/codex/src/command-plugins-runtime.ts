@@ -7,7 +7,10 @@ import {
   resolveCodexAppServerPreparedApiKeyCacheKey,
 } from "./app-server/auth-cache-key.js";
 import { resolveCodexAppServerAuthProfileStore } from "./app-server/auth-profile.js";
-import { resolveCodexAppServerRuntimeOptions } from "./app-server/config.js";
+import {
+  resolveCodexAppServerRuntimeOptions,
+  type CodexPluginConfig,
+} from "./app-server/config.js";
 import { buildCodexPluginAppCacheKey } from "./app-server/plugin-app-cache-key.js";
 import { withCodexAppServerJsonClient } from "./app-server/request.js";
 import { assertCodexHostOwnerCurrent } from "./command-authorization.js";
@@ -20,7 +23,6 @@ import { readCodexConversationBindingData } from "./conversation-binding-data.js
 const SCOPE_CHANGED_MESSAGE =
   "Codex account, conversation, or plugin policy changed. Run the command again.";
 
-/** One account and physical connection for plugin inspection or hosted app refresh. */
 export type CodexPluginCommandContext = {
   request: <T>(method: string, params?: unknown) => Promise<T>;
   workspaceDir: string;
@@ -33,12 +35,12 @@ export type CodexPluginCommandContext = {
 };
 
 export async function withCodexPluginCommandContext<T>(
-  params: { deps: CodexCommandDeps; ctx: PluginCommandContext; pluginConfig: unknown },
+  params: { deps: CodexCommandDeps; ctx: PluginCommandContext; pluginConfig?: CodexPluginConfig },
   run: (context: CodexPluginCommandContext) => Promise<T>,
 ): Promise<T> {
   const { deps, pluginConfig } = params;
   const ctx = { ...params.ctx, gatewayClientScopes: params.ctx.gatewayClientScopes?.slice() };
-  const current = (await deps.codexPluginsManagementIo?.readConfig()) ?? {};
+  const current = await deps.codexPluginsManagementIo.readConfig();
   const { scope, binding } = await resolveCommandAppServerContext(deps, ctx, pluginConfig);
   using _ = { [Symbol.dispose]: scope.release };
   const conversation = readCodexConversationBindingData(await ctx.getCurrentConversationBinding());
@@ -76,8 +78,6 @@ export async function withCodexPluginCommandContext<T>(
             config: ctx.config,
           })
         : Promise.resolve(undefined);
-    // Compare the prepared principal binding, not cache keys with email/profile fallbacks.
-    // A profile can change accounts while preparation awaits, before a client is leased.
     const authBinding =
       "authBindingFingerprint" in auth.clientOptions
         ? auth.clientOptions.authBindingFingerprint
@@ -120,16 +120,11 @@ export async function withCodexPluginCommandContext<T>(
           assertCurrent();
           const currentAuthBinding = await readAuthBinding();
           await assertCurrentAsync?.();
-          // Reads can outlive cancellation; never publish after the request scope ends.
           assertCurrent();
-          // Inspection and inventory refresh use the admitted context; mid-command UI/config
-          // edits take effect on the next command. Credentials still require live authority.
           if (currentAuthBinding !== authBinding) {
             throw new Error(SCOPE_CHANGED_MESSAGE);
           }
         };
-        // Codex serializes account/read after login's delayed account/updated.
-        // Drain startup before subscribing so the prepared login is not revoked.
         try {
           await request({
             method: "account/read",
@@ -170,7 +165,6 @@ export async function withCodexPluginCommandContext<T>(
             agentId: scope.agentId,
             current,
             ...(profileId ? { profileId } : {}),
-            // Persisted thread ids alone cannot attest a different physical client.
             ...(binding?.clientId === client.getInstanceId() ? { threadId: binding.threadId } : {}),
             appCacheKey: buildCodexPluginAppCacheKey({
               appServer,

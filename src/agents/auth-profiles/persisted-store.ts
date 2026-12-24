@@ -24,8 +24,7 @@ function parseCredentialEntry(
     return { ok: false, reason: "invalid_type" };
   }
   const provider =
-    typed.provider ||
-    (typeof fallbackProvider === "string" ? normalizeProviderId(fallbackProvider) : "");
+    typed.provider || (fallbackProvider ? normalizeProviderId(fallbackProvider) : "");
   if (!provider) {
     return { ok: false, reason: "missing_provider" };
   }
@@ -38,7 +37,6 @@ function parseCredentialEntry(
   };
 }
 
-/** Parses canonical credential fields without importing retired encodings. */
 export function parseAuthProfileCredential(
   raw: unknown,
   fallbackProvider?: string,
@@ -67,7 +65,6 @@ function warnRejectedCredentialEntries(source: string, rejected: RejectedCredent
   });
 }
 
-/** Coerces a persisted auth profile store payload into the current store shape. */
 export function coercePersistedAuthProfileStore(raw: unknown): AuthProfileStore | null {
   if (!isRecord(raw)) {
     return null;

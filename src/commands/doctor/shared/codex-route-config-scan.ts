@@ -90,9 +90,6 @@ function collectAgentModelRefs(params: {
   }
   collect("heartbeat.model", asMutableRecord(agent.heartbeat)?.model, true);
   collect("subagents.model", asMutableRecord(agent.subagents)?.model);
-  const compaction = asMutableRecord(agent.compaction);
-  collect("compaction.model", compaction?.model, true);
-  collect("compaction.memoryFlush.model", asMutableRecord(compaction?.memoryFlush)?.model, true);
   collectModelsMapRefs({
     ...params,
     path: `${params.path}.models`,
@@ -141,7 +138,6 @@ export function collectDisabledCodexPluginRouteHits(
   return isCodexPluginUnavailableByConfig(cfg) ? collectCodexRuntimeRouteHits(cfg, env) : [];
 }
 
-/** Find effective configured model routes that select the Codex runtime. */
 export function collectCodexRuntimeRouteHits(
   cfg: OpenClawConfig,
   env?: NodeJS.ProcessEnv,
@@ -247,7 +243,6 @@ export function collectCodexRuntimeRouteHits(
   return hits;
 }
 
-/** Find Codex-routed model refs that require the Codex plugin while it is disabled. */
 export function collectDisabledCodexPluginRouteIssues(
   cfg: OpenClawConfig,
   env?: NodeJS.ProcessEnv,
@@ -265,7 +260,6 @@ export function enableCodexPluginForRequiredRoutes(params: {
   cfg: OpenClawConfig;
   routeHits: CodexRuntimeRouteHit[];
 }): { cfg: OpenClawConfig; changes: string[] } {
-  // Explicit user opt-out wins over managed-harness repair; doctor warns instead.
   if (params.routeHits.length === 0 || codexPluginRepairIsBlocked(params.cfg)) {
     return { cfg: params.cfg, changes: [] };
   }

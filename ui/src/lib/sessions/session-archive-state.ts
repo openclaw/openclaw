@@ -1,9 +1,9 @@
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import type { SessionPatchResult } from "./patch.ts";
 import { mapSessionResultRows } from "./reconcile.ts";
-import type { SessionArchiveVisibility } from "./session-capability.ts";
 import type { SessionArchiveFields } from "./session-pending-rows.ts";
 import type { createSessionRowProvenance } from "./session-row-provenance.ts";
+import type { SessionArchiveVisibility } from "./session-types.ts";
 
 export const projectSessionArchiveFields = (
   archived: boolean,
@@ -54,7 +54,6 @@ export function createSessionArchiveState(
       return false;
     }
     const sameArchive = sameIncarnation?.archived ? sameIncarnation : undefined;
-    // Keep the restore receipt too: an older rowless acknowledgement must not recreate the archive.
     confirmed.set(key, {
       sessionId: row.sessionId,
       archived,
@@ -75,12 +74,8 @@ export function createSessionArchiveState(
     pending.delete(key.trim());
   };
   const applyRow = (row: GatewaySessionRow): GatewaySessionRow => {
-    const archive = confirmed.get(row.key);
-    if (!archive || !row.sessionId) {
-      return row;
-    }
     const current = confirmed.get(row.key);
-    if (!current || current.sessionId !== row.sessionId) {
+    if (!current || !row.sessionId || current.sessionId !== row.sessionId) {
       return row;
     }
     const fields = projectSessionArchiveFields(current.archived);
@@ -142,7 +137,6 @@ export function createSessionArchiveState(
       ) {
         return false;
       }
-      // Acknowledgements certify this incarnation; pending tokens keep their own lifetime.
       return record(normalizedKey, archived, row);
     },
     clearAll: () => {
@@ -156,6 +150,13 @@ export function createSessionArchiveState(
       }
     },
     applyRow,
+    /** Every fact visibility() reads besides the published row: pending and archived keys. */
+    facts: () => [
+      ...[...pending].map(([key, entry]) => `pending\0${key}\0${entry.sessionId ?? ""}`),
+      ...[...confirmed].flatMap(([key, entry]) =>
+        entry.archived ? [`archived\0${key}\0${entry.sessionId}`] : [],
+      ),
+    ],
     apply: (result: SessionsListResult | null): SessionsListResult | null => {
       if (!result || confirmed.size === 0) {
         return result;
@@ -166,8 +167,6 @@ export function createSessionArchiveState(
       const normalizedKey = key.trim();
       const pendingArchive = pending.get(normalizedKey);
       const archive = confirmed.get(normalizedKey);
-      // Ordinary rows and confirmed restores need no incarnation check. Avoid
-      // scanning the published roster for every visible sidebar row.
       if (!pendingArchive && !archive?.archived) {
         return undefined;
       }
@@ -178,8 +177,6 @@ export function createSessionArchiveState(
       if (!archive?.archived) {
         return undefined;
       }
-      // Share the archive confirmation with event-driven actions, but never
-      // hide a same-key replacement whose durable identity does not match.
       return row && archive.sessionId !== row.sessionId ? undefined : "archived";
     },
     beginPending: (key: string, sessionId: string | undefined): (() => void) | null => {
@@ -192,7 +189,6 @@ export function createSessionArchiveState(
       pending.set(normalizedKey, { sessionId, token });
       onChange();
       return () => {
-        // A reconnect or same-key replacement can begin a newer archive.
         if (pending.get(normalizedKey)?.token !== token) {
           return;
         }

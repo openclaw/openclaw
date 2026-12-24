@@ -1,16 +1,15 @@
-import type { OverlayHandle } from "@earendil-works/pi-tui";
-import type { Result } from "@openclaw/normalization-core/result";
 import { expect, vi } from "vitest";
 import type { SessionProjectionState } from "../../packages/gateway-client/src/session-projection.js";
 import type { TuiBackend } from "./tui-backend.js";
 import { createCommandHandlers } from "./tui-command-handlers.js";
+import { createOverlayHandle } from "./tui-overlay-handle.test-support.js";
 import type { TuiPendingSubmit } from "./tui-submit-state.js";
-import type { SessionInfo, TuiOptions } from "./tui-types.js";
+import type { SessionInfo, TuiOptions, TuiStateAccess } from "./tui-types.js";
 
 export type LoadHistoryMock = ReturnType<typeof vi.fn> & (() => Promise<void>);
 type RunAuthFlow = NonNullable<Parameters<typeof createCommandHandlers>[0]["runAuthFlow"]>;
 type AbortActiveMock = ReturnType<typeof vi.fn> &
-  ((params?: { preferActive?: boolean }) => Promise<void>);
+  ((params?: { wholeSession?: boolean }) => Promise<void>);
 export type SelectableOverlay = {
   items?: Array<{ value: string; label?: string; description?: string }>;
   onSelect?: (item: { value: string; label?: string; description?: string }) => void;
@@ -22,19 +21,7 @@ export type SetSessionMock = ReturnType<typeof vi.fn> &
   ((key: string, agentId?: string) => Promise<void>);
 export type ConsumeCompletedRunMock = ReturnType<typeof vi.fn> & ((runId: string) => boolean);
 type FlushPendingHistoryRefreshMock = ReturnType<typeof vi.fn> & (() => void);
-export type RefreshAgentsMock = ReturnType<typeof vi.fn> & (() => Promise<Result<void, string>>);
-
-function createOverlayHandle(): OverlayHandle {
-  return {
-    hide: vi.fn(),
-    setHidden: vi.fn(),
-    isHidden: vi.fn(() => false),
-    focus: vi.fn(),
-    unfocus: vi.fn(),
-    isFocused: vi.fn(() => true),
-    getBounds: () => undefined,
-  };
-}
+export type RefreshAgentsMock = ReturnType<typeof vi.fn> & (() => Promise<boolean>);
 
 export async function flushAsyncSelect() {
   await new Promise<void>((resolve) => {
@@ -80,6 +67,7 @@ export function firstMockArg(mock: MockWithCalls, label: string) {
 }
 
 export function createTuiCommandHandlersHarness(params?: {
+  state?: TuiStateAccess;
   sendChat?: ReturnType<typeof vi.fn>;
   getGatewayStatus?: ReturnType<typeof vi.fn>;
   listSessions?: ReturnType<typeof vi.fn>;
@@ -103,7 +91,13 @@ export function createTuiCommandHandlersHarness(params?: {
   activeChatRunId?: string | null;
   pendingSubmit?: TuiPendingSubmit | null;
   activityStatus?: string;
-  opts?: Pick<TuiOptions, "local" | "timeoutMs">;
+  opts?: Pick<TuiOptions, "local" | "timeoutMs" | "message">;
+  takePendingAttachments?: Parameters<typeof createCommandHandlers>[0]["takePendingAttachments"];
+  restorePendingAttachments?: Parameters<
+    typeof createCommandHandlers
+  >[0]["restorePendingAttachments"];
+  clearMessageQueue?: () => void;
+  pauseMessageQueue?: Parameters<typeof createCommandHandlers>[0]["pauseMessageQueue"];
   currentSessionId?: string | null;
   sessionGeneration?: number;
   currentAgentId?: string;
@@ -170,8 +164,7 @@ export function createTuiCommandHandlersHarness(params?: {
   const abortActive =
     params?.abortActive ?? (vi.fn().mockResolvedValue(undefined) as AbortActiveMock);
   const refreshAgents =
-    params?.refreshAgents ??
-    (vi.fn().mockResolvedValue({ ok: true, value: undefined }) as RefreshAgentsMock);
+    params?.refreshAgents ?? (vi.fn().mockResolvedValue(true) as RefreshAgentsMock);
   const runAuthFlow: RunAuthFlow | undefined =
     params?.runAuthFlow ??
     (params?.opts?.local
@@ -181,21 +174,23 @@ export function createTuiCommandHandlersHarness(params?: {
           commandArgv: '["codex","login"]',
         }) as unknown as RunAuthFlow)
       : undefined);
-  const state = {
-    agentDefaultId: params?.agentDefaultId ?? "main",
-    agents: params?.agents ?? [],
-    currentAgentId: params?.currentAgentId ?? "main",
-    currentSessionKey: params?.currentSessionKey ?? "agent:main:main",
-    currentSessionId: params?.currentSessionId ?? null,
-    sessionGeneration: params?.sessionGeneration ?? 0,
-    sessionProjection: params?.sessionProjection,
-    activeChatRunId: params?.activeChatRunId ?? null,
-    pendingSubmit: params?.pendingSubmit ?? null,
-    activityStatus: params?.activityStatus ?? "idle",
-    isConnected: params?.isConnected ?? true,
-    historyLoaded: params?.historyLoaded ?? true,
-    sessionInfo: params?.sessionInfo ?? {},
-  };
+  const state = params?.state
+    ? Object.assign(params.state, { sessionGeneration: params.state.sessionGeneration ?? 0 })
+    : {
+        agentDefaultId: params?.agentDefaultId ?? "main",
+        agents: params?.agents ?? [],
+        currentAgentId: params?.currentAgentId ?? "main",
+        currentSessionKey: params?.currentSessionKey ?? "agent:main:main",
+        currentSessionId: params?.currentSessionId ?? null,
+        sessionGeneration: params?.sessionGeneration ?? 0,
+        sessionProjection: params?.sessionProjection,
+        activeChatRunId: params?.activeChatRunId ?? null,
+        pendingSubmit: params?.pendingSubmit ?? null,
+        activityStatus: params?.activityStatus ?? "idle",
+        isConnected: params?.isConnected ?? true,
+        historyLoaded: params?.historyLoaded ?? true,
+        sessionInfo: params?.sessionInfo ?? {},
+      };
 
   const modelEvents: Pick<TuiBackend, "onModelsChanged"> = {};
   const client = {
@@ -214,6 +209,7 @@ export function createTuiCommandHandlersHarness(params?: {
   const {
     handleCommand,
     sendMessage,
+    sendInitialMessage,
     captureMessageAdmission,
     resolveMessageAdmission,
     reportBlockedMessageSubmit,
@@ -253,6 +249,10 @@ export function createTuiCommandHandlersHarness(params?: {
     runAuthFlow,
     localCli: params?.localCli,
     requestExit,
+    takePendingAttachments: params?.takePendingAttachments,
+    restorePendingAttachments: params?.restorePendingAttachments,
+    clearMessageQueue: params?.clearMessageQueue,
+    pauseMessageQueue: params?.pauseMessageQueue,
     reopenQuestion: params?.reopenQuestion,
   });
 
@@ -260,6 +260,7 @@ export function createTuiCommandHandlersHarness(params?: {
     client,
     handleCommand,
     sendMessage,
+    sendInitialMessage,
     captureMessageAdmission,
     resolveMessageAdmission,
     reportBlockedMessageSubmit,

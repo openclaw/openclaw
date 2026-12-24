@@ -3,7 +3,6 @@ import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { migrateVoiceCallLegacyConfigInput } from "./src/config-migration.js";
 
-/** Migrate voice-call plugin config inside the full OpenClaw config object. */
 function migrateVoiceCallPluginConfig(config: OpenClawConfig): {
   config: OpenClawConfig;
   changes: string[];
@@ -19,7 +18,7 @@ function migrateVoiceCallPluginConfig(config: OpenClawConfig): {
   if (migration.changes.length === 0) {
     return null;
   }
-  const plugins = structuredClone(config.plugins ?? {});
+  const plugins = { ...config.plugins };
   plugins.entries = {
     ...plugins.entries,
     "voice-call": { ...plugins.entries?.["voice-call"], config: migration.config },
@@ -33,7 +32,6 @@ function migrateVoiceCallPluginConfig(config: OpenClawConfig): {
   };
 }
 
-/** Setup plugin entry that registers voice-call config migrations. */
 export default definePluginEntry({
   id: "voice-call",
   name: "Voice Call Setup",

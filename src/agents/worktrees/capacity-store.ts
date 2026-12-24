@@ -35,7 +35,6 @@ export async function reserveWorktreeCapacity(params: {
   );
 }
 
-/** Exact-token release outlives caller cancellation, after the allocation owner joined native work. */
 export async function releaseWorktreeCapacity(params: {
   context: OpenClawStateWorkerContext;
   key: string;
@@ -59,6 +58,7 @@ export async function releaseWorktreeCapacity(params: {
     cleanupContext,
     params.assertCurrent,
     identity,
+    params.context.maintenanceScope,
   );
   if (!store) {
     throw new Error("Managed worktree reservation cleanup lost its original database");

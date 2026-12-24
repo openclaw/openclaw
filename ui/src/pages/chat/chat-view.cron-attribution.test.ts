@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 
 import { expectDefined } from "@openclaw/normalization-core";
-import { render } from "lit";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createComposerContainer } from "./chat-composer.test-support.ts";
-import { renderChat } from "./chat-view-render.test-support.ts";
-import { resetChatViewState } from "./chat-view-state.ts";
-import { createChatProps, renderChatPropsInto } from "./chat-view.test-helpers.ts";
+import { resetChatViewState } from "./chat-view-state.test-support.ts";
+import { createChatProps, disposeChatView, renderChatPropsInto } from "./chat-view.test-helpers.ts";
+import type { ChatProps } from "./chat-view.tsx";
 import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
@@ -14,13 +14,13 @@ import {
 
 beforeEach(installTranscriptDomMocks);
 
-function renderChatView(overrides: Partial<Parameters<typeof renderChat>[0]>) {
+function renderChatView(overrides: Partial<ChatProps>) {
   const container = createComposerContainer();
   const props = createChatProps(overrides);
   onTestFinished(async () => {
     await vi.dynamicImportSettled();
-    props.transcript.hostDisconnected();
-    render(null, container);
+    props.transcript.dispose();
+    disposeChatView(container);
     resetChatViewState();
     resetTranscriptTestDom();
   });
@@ -31,7 +31,7 @@ function renderChatView(overrides: Partial<Parameters<typeof renderChat>[0]>) {
 describe("recorded automation input attribution", () => {
   it.each(["agent:main:cron:daily:run:execution", "agent:main:main"])(
     "keeps compact automation input outside the completed run: %s",
-    (sourceSessionKey) => {
+    async (sourceSessionKey) => {
       const container = renderChatView({
         sessionKey: "agent:main:main",
         messages: [
@@ -64,17 +64,20 @@ describe("recorded automation input attribution", () => {
           },
         ],
       });
+      const forwarded = await waitForSolid(() => {
+        const activity = expectDefined(
+          container.querySelector(".chat-session-activity"),
+          "automation input",
+        );
+        expect(container.textContent).toContain("The queue is clear.");
+        return activity;
+      });
 
       expect(container.querySelectorAll(".chat-group--forwarded")).toHaveLength(0);
-      const forwarded = expectDefined(
-        container.querySelector(".chat-session-activity"),
-        "automation input",
-      );
       expect(forwarded.querySelector("summary")?.textContent).toContain("Daily report");
       expect(forwarded.closest(".chat-agent-run-frame")).toBeNull();
       expect(forwarded.textContent).not.toContain("Check the queue.");
       expect(forwarded.textContent).not.toContain("The queue is clear.");
-      expect(container.textContent).toContain("The queue is clear.");
     },
   );
 });

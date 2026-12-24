@@ -1,77 +1,111 @@
 ---
-summary: "Gateway singleton guard: file lock plus WebSocket/HTTP bind"
+summary: "Why a second Gateway refuses to start, and how to recover a stale lock"
 read_when:
-  - Running or debugging the gateway process
-  - Investigating single-instance enforcement
+  - The Gateway or Doctor reports that another process owns the state
+  - Recovering a lock after a crash or a container replacement
 title: "Gateway lock"
 ---
 
-## Why
+Only one Gateway can use a state directory at a time. A second one waits, then fails with an error. To run several Gateways on one host, give each its own state directory, config, and port. See [Multiple Gateways](/gateway/multiple-gateways).
 
-- Only one gateway process should own a state directory; run additional gateways with isolated profiles, state directories, configs, and ports.
-- Recover ownership after a crash or SIGKILL when the recorded process is confirmed dead.
-- Fail fast with a clear error when another gateway already owns the port.
+The lock clears by itself after a normal stop. After a crash, the next start takes it over once it can confirm that the old process is gone.
 
-## Three layers
+<a id="why" />
+<a id="three-layers" />
+<a id="socket-bind" />
+<a id="operational-notes" />
 
-Startup establishes state ownership before publishing compatibility metadata and binding its listener:
+## When startup fails
 
-Every server start uses the same admission, including the temporary Gateway started by container onboarding. Direct servers retain ownership until shutdown completes. Managed servers use the run loop's existing owner, which remains responsible for restart handoffs and release; closing one server generation does not release that owner.
+| Error                                                                                                | What to do                                                                                                                                                                 |
+| ---------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `failed to acquire gateway state ownership; waited <ms>ms for Gateway state ownership at <lockPath>` | Another OpenClaw process uses this state. Stop it, or let Doctor or the update finish, then retry. Startup waits up to five minutes before it fails.                       |
+| `another gateway instance is already listening on ws://127.0.0.1:<port>`                             | The port is in use, by a Gateway or by another program. Free it, or choose another port with `openclaw gateway --port <port>`. Startup retries for about 10 seconds first. |
+| `failed to bind gateway socket on ws://127.0.0.1:<port>: <cause>`                                    | Fix the cause in the message.                                                                                                                                              |
+| `openat2 beneath root: Function not implemented (os error 38) \| ENOSYS`                             | See [Hardened systemd units](#hardened-systemd-units).                                                                                                                     |
 
-1. **Process owner** exclusively creates one sidecar keyed by the resolved shared-state database path. Gateway startup, embedded agents, and offline maintenance compete for this same owner. `OPENCLAW_ALLOW_MULTI_GATEWAY=1` does not permit sharing mutable state.
-2. **Compatibility projection** publishes the owner's PID, process start identity, role, and runtime port in the historical state-local lock. Supported older Gateways use it to detect the current process. It is metadata under the process owner, not an independent lifecycle owner.
-3. **Socket bind** binds the HTTP/WebSocket listener (default `ws://127.0.0.1:18789`) as an exclusive TCP listener.
+<Warning>
+Do not delete lock files. If the old process is still running, two Gateways can write to the same data.
+</Warning>
 
-During startup or restart, the Gateway waits up to five minutes for another OpenClaw process to release state ownership. It logs when waiting starts and when ownership is acquired or the wait expires.
+Under a service supervisor, a new process first checks `/healthz` on the running one. If that Gateway is healthy, the new process leaves it alone. On systemd, it then exits with code `78`.
 
 ### State and config locks
 
-- On Linux and macOS, the process owner lives at `$OPENCLAW_STATE_DIR/tmp/openclaw-<uid>/state.<hash>.lock`. It uses the selected state storage without requiring write access to its parent or depending on the system temporary directory. On Windows it lives beneath the user's `AppData/Local/OpenClaw/locks/openclaw-state-owners` directory. The hash identifies the resolved shared-state database path. `TMPDIR` does not change this namespace.
-- Destructive cleanup preserves the process owner and compatibility projection while removing state contents, so new startup remains blocked until native database resources and destructive operations settle. Normal release removes the sidecars; no SQLite coordinator database accompanies them.
-- Cleanup refuses redirected database or runtime-lock paths before deleting state: removing an internal symlink could select a new owner while the original files remain locked. Select the actual state root and real internal directories before retrying. An alias for the entire state root remains supported.
-- Ownership uses exclusive file creation and fs-safe's existing checked release and stale-recovery protocol. A dead process or a verified changed process start identity permits recovery. Age alone never revokes a live owner, and unreadable ownership remains a refusal.
-- A dedicated worker renews the lock's mtime while the Gateway is busy. The worker and its parent measure the last successful renewal using the same wall-clock timestamp, including on Bun where worker-relative clocks have different origins. The owner refuses further work at a heartbeat age of 60 seconds, before foreign processes can reclaim a heartbeat older than 90 seconds. A clock adjustment that puts the last renewal in the future also refuses ownership; it cannot extend custody. The shared heartbeat never advances beyond the oldest timestamp supplied to its locks, including after a clock adjustment during renewal. Expired workers cannot resume renewal.
-- Ordinary reads reuse verified process-owner and compatibility-projection custody while the local Gateway or embedded owner accepts work. Owner loss, release, cleanup, and schema-maintenance transitions invalidate the retained paths; there is no per-read expiry timer. Reads without a serving local process owner retain fresh verification. A failed initial verification refuses the affected read; the next read retries.
-- Writes, schema and maintenance transitions, lease grants, and each generic SQLite worker job retain fresh ownership checks at admission. Repeated read-access checks within that admission reuse process custody. This does not replace physical database identity, caller authorization, native-resource custody, or transaction/commit admission.
-- Schema/bootstrap work borrows retained authority from a live local Gateway or maintenance owner. Without one, it briefly acquires the same process gate and historical projection, so a new CLI cannot migrate state beneath a supported older Gateway. Accepted work retains both until it settles, even after its root stops lending authority.
-- The compatibility projection is `$OPENCLAW_STATE_DIR/tmp/openclaw-<uid>/gateway.state.lock` (`openclaw` on platforms without a user ID). New runtimes do not create the historical per-config lock or any `.sqlite` lock companions. Discovery still reads historical config and state locks for supported older runtimes.
-- A live owner blocks another startup before either process binds its port. If the wait expires, startup reports:
+| Platform        | Lock location                                                            |
+| --------------- | ------------------------------------------------------------------------ |
+| Linux and macOS | `$OPENCLAW_STATE_DIR/tmp/openclaw-<uid>/`                                |
+| Windows         | `AppData/Local/OpenClaw/locks/openclaw-state-owners` in your user folder |
 
-  ```text
-  GatewayLockError("failed to acquire gateway state ownership; waited <ms>ms for Gateway state ownership")
-  ```
+- `TMPDIR` does not change the location.
+- `OPENCLAW_ALLOW_MULTI_GATEWAY=1` allows several Gateways, but each one still needs its own `OPENCLAW_STATE_DIR`.
+- Do not use symlinks for the database or lock directory inside the state directory. Cleanup refuses them. A symlink to the whole state directory is fine.
 
-### Socket bind
+<a id="recover-a-crashed-foreign-owner" />
 
-- On `EADDRINUSE`, startup retries the bind for up to 20 attempts at 500ms intervals (roughly 10 seconds total) to ride out a `TIME_WAIT` window after a recently exited process.
-- If the port is still in use after retries:
+## Container restarts and replacements
 
-  ```text
-  GatewayLockError("another gateway instance is already listening on ws://127.0.0.1:<port>")
-  ```
+- Restarting the same container takes over at once.
+- A replacement container, or one with a custom hostname, waits until the old one has been silent for more than 90 seconds. If the old one is still alive after about 95 seconds, the replacement exits and its restart policy can retry.
+- A graceful stop releases the lock at once.
 
-- Other bind failures:
+<Warning>
+Do not pause a Gateway container for more than 90 seconds while you start a replacement on the same state directory. If it resumes later, both run at the same time for a while.
+</Warning>
 
-  ```text
-  GatewayLockError("failed to bind gateway socket on ws://127.0.0.1:<port>: <cause>")
-  ```
+If the container stopped while Doctor was working, a `.gateway-restoration` reservation can still block the replacement. Check that the old container is stopped, then [recover the lock](#recovering-an-older-legacy-record) and rerun Doctor.
 
-On shutdown, the Gateway closes its server and settles owned work before releasing its process owner and compatibility projection. Offline maintenance closes admission and retains both sidecars through state, linked config/credential, and alias removal, then drains its remaining database resources before releasing ownership.
+### Supervisor-verified recovery
 
-In-process restarts run under the Gateway loop's lifetime, so closing the config reload or request that triggered a restart cannot cancel state-ownership reacquisition. Reacquisition failures include their underlying cause in the Gateway log. Contention with another owner retains the startup wait above.
+Your supervisor can prove that a container is stopped instead of waiting for the timeout. Set `OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF=1` on every process that uses the shared state, including the Gateway and Doctor. A timeout or matching hostname is then never enough to take over from another container.
 
-On Unix, destructive cleanup retains SQLite's native exclusion until the database is removed. On Windows, SQLite's open file handles prevent unlink; the cleanup command closes its own check before removal. Native cleanup must finish before process ownership is released.
+Capture the identity of the running container. After you verify that it stopped, run this before the new Gateway starts:
 
-Normal upgrades preserve mutual exclusion with older state-local-lock runtimes through the compatibility projection and historical-owner checks. After releasing both sidecars, destructive cleanup removes only empty directories whose filesystem identities still match the directories it owned. A replacement directory or a new owner's files remain intact, and cleanup reports an interrupted removal. The managed update path stops the old service before mutation. Binaries predating state-local ownership retain their existing supported-upgrade stop checks.
+```sh
+openclaw gateway recover-lock --terminated-namespace "$namespace_json" --json
+```
 
-## Operational notes
+The JSON object contains:
 
-- If the port is occupied by a different, non-gateway process, the error is the same; free the port or choose another with `openclaw gateway --port <port>`.
-- `OPENCLAW_ALLOW_MULTI_GATEWAY=1` permits multiple config/runtime instances, not shared mutable state. Each instance still needs a unique `OPENCLAW_STATE_DIR`.
-- Under a service supervisor, a new gateway process that hits either error above first checks `/healthz` on the existing process. If that process is healthy, the new process leaves it in control instead of failing. On systemd, it exits with code `78`; the unit's `RestartPreventExitStatus=78` stops `Restart=always` from looping on a lock or `EADDRINUSE` conflict. If the existing process never becomes healthy, the health-check retry is time-bounded and startup then fails with the lock error above instead of looping forever.
-- The macOS app keeps its own lightweight PID guard before spawning the gateway; the file lock and socket bind above are the actual runtime enforcement.
+| Field                 | Value                                          |
+| --------------------- | ---------------------------------------------- |
+| `platform`            | `linux`                                        |
+| `host`                | The hostname                                   |
+| `identity`            | The kernel boot ID                             |
+| `pidNsInode`          | The PID namespace inode, as a decimal string   |
+| `pidNsInitStartTicks` | The start time of PID 1, in kernel clock ticks |
+
+If the supervisor cannot verify the old container, recover the lock by hand.
+
+## Recovering an older legacy record
+
+Use this when OpenClaw cannot confirm that the old process stopped, for example with a lock from 2026.9.6 or earlier.
+
+1. Check that no Gateway uses this state directory, on the host or in any container that shares it.
+2. Inspect the lock with the same state directory and profile, as the account that runs the Gateway:
+
+   ```sh
+   openclaw gateway recover-lock --json
+   ```
+
+3. Confirm with the value it returns:
+
+   ```sh
+   openclaw gateway recover-lock --confirm <confirmation> --json
+   ```
+
+4. Rerun Doctor or start the Gateway.
+
+On Linux, the command also checks an old lock file in the system temporary directory, so use the same `TMPDIR` as the Doctor run that failed. If it reports a file as skipped, remove that file by hand after its process has stopped.
+
+## Hardened systemd units
+
+`RestrictSUIDSGID=true` can block the `openat2` system call that the lock uses. OpenClaw 2026.9.5 and 2026.9.6 then fail at startup with `ENOSYS`. Upgrade OpenClaw and keep the setting.
+
+If you cannot upgrade yet, remove the setting from the unit and its drop-ins, run `systemctl --user daemon-reload`, and restart the service. This weakens the service's protection, so put the setting back when you upgrade. See [Secure file operations](/gateway/security/secure-file-operations).
 
 ## Related
 
 - [Multiple Gateways](/gateway/multiple-gateways) - running multiple instances with unique ports
 - [Troubleshooting](/gateway/troubleshooting) - diagnosing `EADDRINUSE` and port conflicts
+- [Restart recovery](/gateway/restart-recovery)

@@ -1,4 +1,3 @@
-// Gateway run command option registration and lazy handoff to runtime startup.
 import { Option, type Command } from "commander";
 import type { StartupConfigPreflightOptions } from "../../commands/startup-config-preflight.js";
 import {
@@ -8,6 +7,7 @@ import {
 import type { RuntimeEnv } from "../../runtime.js";
 import type { resolveCliStartupPolicy } from "../command-startup-policy.js";
 import type { createGatewayDispatchStartupTrace } from "../startup-trace.js";
+import { toOptionString } from "./run-option-values.js";
 import type { GatewayRunOpts } from "./run-options.js";
 import { resolveGatewayRunOptions } from "./run-options.js";
 import { getGatewayRunRuntimeHooks } from "./runtime-hooks.js";
@@ -37,6 +37,15 @@ export async function bootstrapGatewayRun(params: {
   });
   if (!shouldBootstrap) {
     return;
+  }
+  if (process.platform === "linux" && process.env.OPENCLAW_SERVICE_KIND === "gateway") {
+    const { prepareSystemdGatewayActivation } = await import("./systemd-activation.js");
+    await startupTrace.measure("gateway-systemd-activation", () =>
+      prepareSystemdGatewayActivation({
+        runtime,
+        beforeStatePreparation: () => beforeStatePreparation?.() ?? Promise.resolve(true),
+      }),
+    );
   }
   await startupTrace.measure("gateway-run-bootstrap", async () => {
     const { ensureCliExecutionBootstrap } = await import("../command-execution-startup.js");
@@ -70,6 +79,12 @@ export function addGatewayRunCommand(cmd: Command, hooks: GatewayRunCommandHooks
     .option("--password-file <path>", "Read gateway password from file")
     .option("--tailscale <mode>", 'Tailscale exposure mode ("off"|"serve"|"funnel")')
     .addOption(new Option("--tailscale-reset-on-exit").hideHelp())
+    .addOption(
+      new Option(
+        "--dangerously-allow-worker-messages-as-user <agent-id>",
+        "Dangerous. Let this agent start workers with their own permissions and message them as you",
+      ).hideHelp(),
+    )
     .option(
       "--allow-unconfigured",
       "Allow gateway start without enforcing gateway.mode=local in config (does not repair config)",
@@ -106,20 +121,26 @@ export function addGatewayRunCommand(cmd: Command, hooks: GatewayRunCommandHooks
       const resolved = resolveGatewayRunOptions(opts, command);
       const { withAgentDatabaseStartupAdmission } =
         await import("../../state/agent-database-startup.js");
+      const { withLiveStateReads } = await import("../../state/artifact-preserving-state-reads.js");
       return withAgentDatabaseStartupAdmission(
-        async () => {
-          try {
-            await hooks.beforeRun?.(resolved);
-            const { runGatewayCommand } = await import("./run.js");
-            await runGatewayCommand(resolved, getGatewayRunRuntimeHooks());
-          } catch (error) {
-            const { handleGatewayStartupMaintenance } = await import("./startup-maintenance.js");
-            if (!(await handleGatewayStartupMaintenance(error))) {
-              throw error;
+        () =>
+          withLiveStateReads(async () => {
+            try {
+              await hooks.beforeRun?.(resolved);
+              const { runGatewayCommand } = await import("./run.js");
+              await runGatewayCommand(resolved, getGatewayRunRuntimeHooks());
+            } catch (error) {
+              const { handleGatewayStartupMaintenance } = await import("./startup-maintenance.js");
+              if (!(await handleGatewayStartupMaintenance(error))) {
+                throw error;
+              }
             }
-          }
+          }),
+        {
+          deferInspections: !resolved.updateCanary,
+          requiredAgentId: toOptionString(resolved.dangerouslyAllowWorkerMessagesAsUser),
+          updateCanary: resolved.updateCanary === true,
         },
-        { deferInspections: !resolved.updateCanary },
       );
     });
 }

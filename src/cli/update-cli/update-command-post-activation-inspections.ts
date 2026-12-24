@@ -1,3 +1,4 @@
+import { resolveOpenClawCliInvocation } from "../../../cli-invocation.mjs";
 import {
   UPDATE_IN_PROGRESS_ENV,
   UPDATE_PARENT_RUNS_POST_ACTIVATION_INSPECTIONS_ENV,
@@ -28,10 +29,6 @@ import {
 
 const POST_ACTIVATION_INSPECTIONS_STEP = "post-activation doctor inspections";
 
-/**
- * Runs the optional Doctor inspections that the update Doctor deferred out of the
- * stopped window. The Gateway is already serving; findings stay advisory.
- */
 export async function runPostActivationInspections(params: {
   root: string;
   gatewayReady: boolean;
@@ -56,11 +53,7 @@ export async function runPostActivationInspections(params: {
     defaultRuntime.error(step.advisory.message);
     return { ...params.result, steps: [...params.result.steps, step] };
   };
-  if (!params.gatewayReady) {
-    return incomplete("Gateway readiness was not verified");
-  }
   try {
-    // The last target Doctor owns this policy; the replaced parent graph does not.
     const inlineReceipt = params.result.postUpdate?.plugins?.doctorLint?.deferredInspectionCheckIds;
     const selectors = UpdateDoctorDeferredInspectionCheckIdsSchema.safeParse(
       inlineReceipt !== undefined
@@ -75,6 +68,9 @@ export async function runPostActivationInspections(params: {
     const checkIds = selectors.data;
     if (checkIds.length === 0) {
       return params.result;
+    }
+    if (!params.gatewayReady) {
+      return incomplete("Gateway readiness was not verified");
     }
     const args = [
       "doctor",
@@ -91,7 +87,6 @@ export async function runPostActivationInspections(params: {
       return incomplete("updated OpenClaw entrypoint not found");
     }
     const execution = await withOwnedManagedUpdateEnv(params.ownedManagedUpdateEnv, () => {
-      // An operator lint against the running install, not another update phase.
       const baseEnv = stripGatewayServiceMarkerEnv(
         disableUpdatedPackageCompileCacheEnv(process.env),
       );
@@ -104,20 +99,23 @@ export async function runPostActivationInspections(params: {
       ]) {
         delete baseEnv[key];
       }
-      return runUtf8CommandWithTimeout(
-        [params.nodeRunner ?? resolveNodeRunner(), entryPath, ...args],
-        {
-          cwd: params.root,
-          timeoutMs: params.timeoutMs,
-          killProcessTree: true,
-          requireProcessTreeExtinction: true,
-          input: "",
-          maxOutputBytes: 4 * 1024 * 1024,
-          outputCapture: "head",
-          terminateOnOutputLimit: true,
-          baseEnv,
-        },
-      );
+      const invocation = resolveOpenClawCliInvocation({
+        execPath: params.nodeRunner ?? resolveNodeRunner(),
+        entryPath,
+        execArgv: [],
+        args,
+      });
+      return runUtf8CommandWithTimeout([invocation.command, ...invocation.args], {
+        cwd: params.root,
+        timeoutMs: params.timeoutMs,
+        killProcessTree: true,
+        requireProcessTreeExtinction: true,
+        input: "",
+        maxOutputBytes: 4 * 1024 * 1024,
+        outputCapture: "head",
+        terminateOnOutputLimit: true,
+        baseEnv,
+      });
     });
     step.exitCode = execution.code;
     step.termination = execution.termination;
@@ -130,7 +128,6 @@ export async function runPostActivationInspections(params: {
       { maxLength: Number.MAX_SAFE_INTEGER },
     );
     step.stderrTail = formatCommandOutput(stderr, 2_000);
-    // Lint exits 1 when it reports a warning; any other outcome left checks unfinished.
     if (
       (execution.code !== 0 && execution.code !== 1) ||
       execution.termination !== "exit" ||
@@ -149,16 +146,18 @@ export async function runPostActivationInspections(params: {
     if (report.checksRun !== new Set(checkIds).size) {
       return incomplete("the target lint did not run every deferred inspection");
     }
+    step.deferredInspectionCheckIds = [];
     const warnings = report.doctorLintFindings
       .filter((finding) => finding.severity !== "info")
       .map((finding) => `${finding.checkId}: ${finding.message}`);
-    if (warnings.length > 0) {
-      step.warnings = warnings;
-    }
+    step.warnings = warnings;
     if (report.doctorLintFindings.length > 0) {
       step.advisory = {
         kind: "recoverable-maintenance",
-        message: `Deferred Doctor inspections reported ${report.doctorLintFindings.length} advisory finding${report.doctorLintFindings.length === 1 ? "" : "s"} after restart. Run \`openclaw doctor --lint --all --severity-min info\` to inspect them.`,
+        message:
+          warnings.length > 0
+            ? `Doctor inspections reported ${warnings.length} advisory finding${warnings.length === 1 ? "" : "s"} after restart. Run \`openclaw doctor --lint --all --severity-min info\` to inspect them.`
+            : "Doctor inspections completed with informational findings. Run `openclaw doctor --lint --all --severity-min info` to see them.",
       };
     }
     return { ...params.result, steps: [...params.result.steps, step] };

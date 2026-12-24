@@ -38,9 +38,6 @@ export async function resolveAcpBindingTargetBySessionKey(params: {
     if (!isAcpSessionKey(sessionKey)) {
       return null;
     }
-    // Bound ACP sessions can intentionally clear their ACP metadata after a
-    // reset. The native /reset path still needs to recognize the ACP session
-    // key as resettable while that metadata is absent.
     return {
       kind: "stateful",
       driverId: "acp",
@@ -76,7 +73,7 @@ export async function ensureConfiguredAcpBindingTargetReady(params: {
     cfg: params.cfg,
     spec: configuredBinding,
   });
-  return result.ok ? { ok: true } : { ok: false, error: result.error ?? "unknown error" };
+  return result.ok ? { ok: true } : { ok: false, error: result.error };
 }
 
 export async function resetConfiguredAcpBindingTargetInPlace(params: {

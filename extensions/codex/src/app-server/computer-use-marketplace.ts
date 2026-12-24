@@ -1,4 +1,3 @@
-/** Managed local wrapper for Codex's reserved bundled marketplace. */
 import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -19,7 +18,6 @@ import {
   type CodexUnifiedComputerUseRuntime,
 } from "./computer-use-unified.js";
 import {
-  resolveFirstExistingMacOSDesktopCodexBundledMarketplacePath,
   resolveMacOSDesktopCodexAppPathCandidates,
   type MacOSDesktopCodexAppPathCandidate,
 } from "./desktop-app-paths.js";
@@ -40,6 +38,8 @@ export async function ensureCodexManagedBundledMarketplace(params: {
   ownershipCandidates?: readonly MacOSDesktopCodexAppPathCandidate[];
   computerUsePluginName?: string;
   computerUseMcpServerName?: string;
+  desktopFingerprint?: string;
+  forceRefresh?: boolean;
   assertCurrent?: () => void;
 }): Promise<string | undefined> {
   const candidates = params.candidates ?? resolveMacOSDesktopCodexAppPathCandidates();
@@ -52,6 +52,7 @@ export async function ensureCodexManagedBundledMarketplace(params: {
     params.codexHome,
     params.computerUsePluginName,
     params.computerUseMcpServerName,
+    params.desktopFingerprint,
   );
   const parentPath = path.dirname(resolveCodexManagedBundledMarketplacePath(params.codexHome));
   const targetPath = path.join(parentPath, MARKETPLACE_NAME);
@@ -64,7 +65,6 @@ export async function ensureCodexManagedBundledMarketplace(params: {
   await assertNotSymlink(physicalTargetPath, "managed bundled marketplace");
   const active = activeInstalls.get(physicalTargetPath);
   if (active) {
-    // Source changes during publication are picked up by the next acquisition.
     return await active;
   }
   const install = publishManagedWrapper({
@@ -75,6 +75,7 @@ export async function ensureCodexManagedBundledMarketplace(params: {
     unifiedRuntime,
     ownershipCandidates: params.ownershipCandidates ?? candidates,
     assertCurrent: params.assertCurrent,
+    forceRefresh: params.forceRefresh,
   });
   activeInstalls.set(physicalTargetPath, install);
   try {
@@ -92,11 +93,13 @@ async function publishManagedWrapper(params: {
   unifiedRuntime?: CodexUnifiedComputerUseRuntime;
   ownershipCandidates: readonly MacOSDesktopCodexAppPathCandidate[];
   assertCurrent?: () => void;
+  forceRefresh?: boolean;
 }): Promise<string> {
   const { parent, physicalTargetPath, targetPath, source, ownershipCandidates, assertCurrent } =
     params;
   if (
-    await wrapperMatches(physicalTargetPath, source.bundledMarketplacePath, params.unifiedRuntime)
+    !params.forceRefresh &&
+    (await wrapperMatches(physicalTargetPath, source.bundledMarketplacePath, params.unifiedRuntime))
   ) {
     return targetPath;
   }
@@ -146,18 +149,16 @@ async function publishManagedWrapper(params: {
       );
     }
     if (existing) {
-      await assertDirectoryIdentityStable(parent, "managed bundled marketplace parent");
+      assertDirectoryIdentityStable(parent, "managed bundled marketplace parent");
       assertCurrent?.();
-      // The wrapper is generated from the desktop bundle. If publication fails
-      // after removal, the next acquisition rebuilds it without a rollback tree.
       await fs.rm(physicalTargetPath, { recursive: true });
     }
-    await assertDirectoryIdentityStable(parent, "managed bundled marketplace parent");
+    assertDirectoryIdentityStable(parent, "managed bundled marketplace parent");
     assertCurrent?.();
     await fs.rename(stagingPath, physicalTargetPath);
     return targetPath;
   } finally {
-    if (await directoryIdentityIsStable(parent)) {
+    if (directoryIdentityIsStable(parent)) {
       await fs.rm(stagingPath, { recursive: true, force: true });
     }
   }
@@ -306,21 +307,4 @@ export async function resolveClientManagedBundledMarketplacePath(
   }
   const managedPath = resolveCodexManagedBundledMarketplacePath(codexHome);
   return existsSync(managedPath) ? managedPath : undefined;
-}
-
-export function resolveBundledComputerUseMarketplacePath(params: {
-  defaultBundledMarketplacePath?: string;
-  defaultBundledMarketplacePathCandidates?: readonly string[];
-}): string | undefined {
-  if (params.defaultBundledMarketplacePath) {
-    return existsSync(params.defaultBundledMarketplacePath)
-      ? params.defaultBundledMarketplacePath
-      : undefined;
-  }
-  if (!params.defaultBundledMarketplacePathCandidates) {
-    return undefined;
-  }
-  return resolveFirstExistingMacOSDesktopCodexBundledMarketplacePath({
-    candidates: params.defaultBundledMarketplacePathCandidates,
-  });
 }

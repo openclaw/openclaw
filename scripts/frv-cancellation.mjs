@@ -7,10 +7,10 @@ import {
   validateReleaseChildRunProvenance,
   validateReleaseExecutionPlanArtifact,
 } from "./full-release-validation-policy.mjs";
+import { npmPreparationJobName } from "./lib/full-release-publication-inputs.mjs";
 import { authenticateOriginalExecutionPlanDigest } from "./release-ci-summary.mjs";
 
 const ARTIFACT_JOBS = [
-  ["Prepare release npm artifacts", "npm"],
   ["Prepare release Docker artifacts", "docker"],
   ["Acquire full release candidate", "candidate"],
   ["Prepare exact plugin npm artifacts", "plugin-npm"],
@@ -55,8 +55,18 @@ function assertParent(run, plan, repository) {
 
 function completedJob(jobs, name, attempt) {
   const matches = jobs.filter((job) => job.name === name && Number(job.run_attempt) === attempt);
-  const observed = matches.length
-    ? composeReleaseAttemptJobs([{ jobs: matches, runAttempt: attempt }], {
+  const completed = matches.filter(
+    (job) => job.status === "completed" && job.conclusion !== "skipped",
+  );
+  const observable =
+    completed.length === 1
+      ? matches.filter(
+          (job) =>
+            job === completed[0] || job.status !== "queued" || job.runner_id || job.runner_name,
+        )
+      : matches;
+  const observed = observable.length
+    ? composeReleaseAttemptJobs([{ jobs: observable, runAttempt: attempt }], {
         plannedRunAttempt: attempt,
         effectiveRunAttempt: attempt,
       }).jobs
@@ -66,12 +76,9 @@ function completedJob(jobs, name, attempt) {
       `${name} attempt ${attempt}: dispatch observation unavailable; repeat cancellation after it settles`,
     );
   }
-  // The evidence owner rejects real ambiguity but drops runnerless rerun copies.
-  // Keep the original executed row for its authenticated log ID and upload steps.
-  return matches.find((job) => job.status === "completed" && job.conclusion !== "skipped");
+  return completed[0];
 }
 
-/** Cancel only producer-authenticated descendants; a fresh observation makes repetition resumable. */
 export async function cancelReleaseTree(runId, client, options = {}) {
   const repository = client.repository ?? "openclaw/openclaw";
   const evidenceClient = client.getReleaseEvidenceClient();
@@ -86,7 +93,11 @@ export async function cancelReleaseTree(runId, client, options = {}) {
   assertParent(parent, plan, repository);
   const parentIdentity = identity(parent);
   const jobs = await client.getParentJobs(runId);
-  const sealer = completedJob(jobs, "Seal release execution plan", plan.parentRunAttempt);
+  const sealer = completedJob(
+    jobs,
+    "Seal release execution plan",
+    plan.sealParentRunAttempt ?? plan.parentRunAttempt,
+  );
   const uploads =
     sealer.steps?.filter((step) => step.name === "Upload immutable release execution plan") ?? [];
   const created = Date.parse(retained.artifact.created_at);
@@ -160,7 +171,10 @@ export async function cancelReleaseTree(runId, client, options = {}) {
       failures.push(error.message);
     }
   }
-  for (const [name, stage] of ARTIFACT_JOBS) {
+  for (const [name, stage] of [
+    [npmPreparationJobName(plan.qualificationInputs), "npm"],
+    ...ARTIFACT_JOBS,
+  ]) {
     const matches = jobs.filter(
       (job) => job.name === name && Number(job.run_attempt) === plan.parentRunAttempt,
     );
@@ -177,7 +191,6 @@ export async function cancelReleaseTree(runId, client, options = {}) {
           /(?:^|\n)(?:\d{4}-\d\d-\d\dT\S+ )?Dispatched ([\w.-]+\.ya?ml): https:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/actions\/runs\/([1-9][0-9]*) \(attempt ([1-9][0-9]*)\)\r?(?=\n|$)/gu,
         ),
       ];
-      // Reused artifacts have no dispatch in this parent's job and remain borrowed.
       if (!dispatches.length && log.includes("PUBLICATION_ARTIFACTS_REUSED: true")) {
         continue;
       }
@@ -298,8 +311,6 @@ export async function cancelReleaseTree(runId, client, options = {}) {
   const responseFailures = new Map();
   for (const target of targets) {
     try {
-      // Finish awaited target reads before refreshing its originating lineage.
-      // REST has no attempt-CAS cancellation; these fresh reads fence observed replacement.
       const current = await client.getRun(target.runId);
       target.validate(current);
       if (identity(current) !== identity(target.run)) {
@@ -321,7 +332,6 @@ export async function cancelReleaseTree(runId, client, options = {}) {
       if (current.status !== "completed") {
         state = options.dryRun ? "would-cancel" : "requested";
         if (!options.dryRun) {
-          // 202 is acknowledgment only; 409/transport failures are reconciled below, never retried.
           try {
             await client.cancelRun(target.runId, options.force === true);
           } catch (error) {

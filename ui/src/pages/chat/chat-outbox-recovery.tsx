@@ -1,469 +1,326 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
+import {
+  action,
+  createMemo,
+  createOptimistic,
+  createSignal,
+  For,
+  lazy,
+  onSettled,
+  Show,
+} from "solid-js";
 import { readOfflineStorageScope } from "../../app/boot-record.ts";
-import { showConfirmDialog } from "../../components/confirm-dialog.ts";
+import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
 import type { DurableComposerRecoveryEntry } from "../../lib/chat/composer-draft-store.runtime.ts";
 import {
-  captureChatOutboxRecoveryDestination,
-  discardChatOutboxRecovery,
-  readChatOutboxRecovery,
-  restoreChatOutboxRecovery,
-  retireDeliveredChatOutboxRecovery,
-  type ChatOutboxRecoveryEntry,
-} from "../../lib/chat/outbox-recovery.ts";
+  loadDurableComposerStore,
+  loadExistingComposerStore,
+} from "../../lib/chat/composer-draft-store.ts";
 import "../../styles/chat/outbox-recovery.css";
 import {
-  parseStoredChatOutboxScope,
+  readChatOutboxRecovery,
+  type ChatOutboxRecoveryEntry,
+} from "../../lib/chat/outbox-recovery.ts";
+import {
   storageTargetForGateway,
-  storedChatOutboxScopeKey,
   subscribeStoredChatOutboxChanges,
 } from "../../lib/chat/outbox-store.ts";
-import { formatDateTimeMs } from "../../lib/format.ts";
-import { t } from "../../lib/reactive/i18n.ts";
-import { resolveSessionDisplayName } from "../../lib/session-display.ts";
-import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
-import { defineSolidBridge, type SolidBridgeElement } from "../../lit/solid-bridge.ts";
-import type { ChatPageHost } from "./chat-state-host.ts";
+import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
+import type {
+  RecoveryEntry,
+  RecoveryHost,
+  RecoveryMutation,
+} from "./chat-outbox-recovery-contract.ts";
+import { chatRunPresentation } from "./chat-run-presentation.ts";
+import { ChatLazyBoundary } from "./components/chat-lazy-boundary.tsx";
 
-type RecoveryEntry = ChatOutboxRecoveryEntry | DurableComposerRecoveryEntry;
+registerEnglishCatalog(registerChatComposerEnglish);
 
-const draftStore = import("../../lib/chat/composer-draft-store.runtime.ts");
+const ChatOutboxRecoveryContent = lazy(() => import("./chat-outbox-recovery-content.tsx"), {
+  export: "ChatOutboxRecoveryContent",
+});
 
 type RecoveryProps = {
-  host: ChatPageHost | undefined;
+  host: RecoveryHost | undefined;
   identity: string;
-  messages: readonly unknown[];
+  onRestored?: () => void;
 };
 
-/** Recovery is owner-scoped and intentionally outside every automatic drain. */
-class ChatOutboxRecoveryController {
-  private entries: ChatOutboxRecoveryEntry[] = [];
-  private drafts: DurableComposerRecoveryEntry[] = [];
-  private error = "";
-  private busy = false;
-  private generation = 0;
-  private refreshQueued = false;
-
-  constructor(
-    private readonly props: RecoveryProps,
-    private readonly element: HTMLElement,
-    private readonly notify: () => void,
-  ) {}
-  private get host() {
-    return this.props.host;
-  }
-  private get identity() {
-    return this.props.identity;
-  }
-  private get isConnected() {
-    return this.element.isConnected;
-  }
-
-  subscribe() {
-    return subscribeStoredChatOutboxChanges(() => {
-      if (this.refreshQueued) {
+function createChatOutboxRecovery(props: RecoveryProps, element: () => HTMLElement) {
+  const [entries, setEntries] = createSignal<ChatOutboxRecoveryEntry[]>([]);
+  const [drafts, setDrafts] = createSignal<DurableComposerRecoveryEntry[]>([]);
+  const [failure, setError] = createSignal("");
+  const [busy, setBusy] = createOptimistic(false);
+  const error = () => (busy() ? "" : failure());
+  const rows = createMemo(() => [...entries(), ...drafts()]);
+  let generation = 0;
+  let refreshQueued = false;
+  let active = true;
+  let changeInFlight = false;
+  const isConnected = () => active && element().isConnected;
+  const readOwner = () => {
+    const host = props.host;
+    const recoveryScope = host && readOfflineStorageScope(host);
+    return host && !host.selectedChatSessionIncognito && recoveryScope
+      ? {
+          gatewayOwner: storageTargetForGateway(host.settings.gatewayUrl).gatewayOwner,
+          recoveryScope,
+        }
+      : null;
+  };
+  onSettled(() => {
+    const unsubscribe = subscribeStoredChatOutboxChanges(() => {
+      if (refreshQueued) {
         return;
       }
-      this.refreshQueued = true;
-      // Storage notifications can fire inside the owner's transfer fence.
+      refreshQueued = true;
       queueMicrotask(() => {
-        this.refreshQueued = false;
-        if (this.isConnected) {
-          void this.refresh();
+        refreshQueued = false;
+        if (isConnected()) {
+          void refresh();
         }
       });
     });
-  }
-  disconnect() {
-    this.generation++;
-  }
-  update(previous: RecoveryProps | undefined) {
-    const awaitsProof =
-      previous?.messages !== this.props.messages &&
-      this.entries.some((entry) => entry.session.queue?.some((item) => item.sendRunId));
-    if (
-      !previous ||
-      previous.identity !== this.identity ||
-      previous.host !== this.host ||
-      awaitsProof
-    ) {
-      void this.refresh();
-    }
-  }
-  private owner() {
-    const host = this.host;
-    if (!host || host.selectedChatSessionIncognito || !readOfflineStorageScope(host)) {
-      return null;
-    }
-    return {
-      gatewayOwner: storageTargetForGateway(host.settings.gatewayUrl).gatewayOwner,
-      recoveryScope: readOfflineStorageScope(host)!,
+    const host = props.host;
+    let messages = host?.chatMessages;
+    const stopReceipts =
+      host &&
+      chatRunPresentation(host).subscribe(() => {
+        if (messages === host.chatMessages) {
+          return;
+        }
+        messages = host.chatMessages;
+        if (entries().some((entry) => entry.session.queue?.some((item) => item.sendRunId))) {
+          void refresh();
+        }
+      });
+    void refresh();
+    return () => {
+      active = false;
+      unsubscribe();
+      stopReceipts?.();
     };
-  }
-  private async refresh() {
-    const generation = ++this.generation;
-    const host = this.host;
-    const owner = this.owner();
-    this.drafts = [];
-    if (!owner) {
-      this.entries = [];
-      this.error = "";
-      this.notify();
+  });
+  async function refresh() {
+    if (!active) {
       return;
     }
+    const request = ++generation;
+    const host = props.host;
+    const owner = readOwner();
+    const identity = props.identity;
+    const client = host?.client;
+    const connectionEpoch = host?.connectionEpoch;
+    const isCurrent = () =>
+      request === generation &&
+      isConnected() &&
+      props.host === host &&
+      props.identity === identity &&
+      host?.client === client &&
+      host?.connectionEpoch === connectionEpoch &&
+      JSON.stringify(readOwner()) === JSON.stringify(owner);
+    if (!owner) {
+      setDrafts([]);
+      setEntries([]);
+      setError("");
+      return;
+    }
+    let recovery: ReturnType<typeof readChatOutboxRecovery> | null = null;
+    let storageFailed = false;
+    let pendingSources = 2;
+    const settleSource = () => {
+      pendingSources -= 1;
+      // Keep an existing warning until every independent source has answered.
+      if (isCurrent() && (storageFailed || pendingSources === 0)) {
+        setError(
+          storageFailed
+            ? t("chat.outboxRecoveryStorageFailed")
+            : recovery?.blocked
+              ? t("chat.outboxRecoveryFull")
+              : "",
+        );
+      }
+    };
     try {
-      let recovery = host ? readChatOutboxRecovery(host) : null;
-      let retirementError = "";
-      if (host && recovery?.entries.length) {
+      recovery = host ? readChatOutboxRecovery(host) : null;
+      setEntries(recovery?.entries ?? []);
+    } catch {
+      storageFailed = true;
+    }
+    const preparingDrafts = (async () => {
+      try {
+        const store = await loadExistingComposerStore();
+        const result = await store?.prepareDurableComposerRecovery(owner);
+        if (!isCurrent()) {
+          return;
+        }
+        if (result?.status === "storage-failed") {
+          storageFailed = true;
+        } else {
+          setDrafts(result?.entries ?? []);
+        }
+      } catch {
+        storageFailed = true;
+      } finally {
+        settleSource();
+      }
+    })();
+    try {
+      if (
+        host &&
+        recovery?.entries.some((entry) => entry.session.queue?.some((item) => item.sendRunId))
+      ) {
+        // Receipt retirement must not wait for the optional recovery view to load.
+        const { retireDeliveredChatOutboxRecovery } =
+          await import("../../lib/chat/outbox-recovery-mutations.runtime.ts");
+        if (!isCurrent()) {
+          return;
+        }
         const result = retireDeliveredChatOutboxRecovery(host, recovery.entries);
         if (result !== "unchanged") {
           recovery = readChatOutboxRecovery(host);
         }
-        // A conflict means another writer moved first; the next refresh retries.
-        if (result === "storage-failed") {
-          retirementError = t("chat.outboxRecoveryStorageFailed");
-        }
+        storageFailed ||= result === "storage-failed";
+        setEntries(recovery.entries);
       }
-      this.entries = recovery?.entries ?? [];
-      this.error = retirementError || (recovery?.blocked ? t("chat.outboxRecoveryFull") : "");
-      const result = await (await draftStore).prepareDurableComposerRecovery(owner);
-      if (generation !== this.generation || !this.isConnected) {
-        return;
-      }
-      if (result.status === "storage-failed") {
-        throw new Error("storage-failed");
-      }
-      this.drafts = result.entries;
     } catch {
-      if (generation !== this.generation || !this.isConnected) {
-        return;
-      }
-      this.error = t("chat.outboxRecoveryStorageFailed");
+      storageFailed = true;
+    } finally {
+      settleSource();
     }
-    this.notify();
+    await preparingDrafts;
   }
-  private async changeRecovery(entry: RecoveryEntry, action: "restore" | "discard") {
-    const host = this.host;
-    const owner = this.owner();
-    if (!host || !owner || this.busy) {
-      return;
+
+  const commitRecovery = action(function* (
+    entry: RecoveryEntry,
+    operation: "restore" | "discard",
+    executeMutation: RecoveryMutation,
+  ): ReturnType<RecoveryMutation> {
+    const host = props.host;
+    const owner = readOwner();
+    if (!host || !owner || changeInFlight || !isConnected()) {
+      return undefined;
     }
-    const identity = this.identity;
+    const identity = props.identity;
     const client = host.client;
     const sessionId = host.currentSessionId;
     const connectionEpoch = host.connectionEpoch;
-    const restoring = action === "restore";
+    const restoring = operation === "restore";
     const isCurrent = () =>
-      this.isConnected &&
-      this.host === host &&
-      this.identity === identity &&
+      isConnected() &&
+      props.host === host &&
+      props.identity === identity &&
       host.client === client &&
       (!restoring || host.currentSessionId === sessionId) &&
       host.connectionEpoch === connectionEpoch &&
-      JSON.stringify(this.owner()) === JSON.stringify(owner) &&
+      JSON.stringify(readOwner()) === JSON.stringify(owner) &&
       (!restoring ||
         (!host.chatMessage &&
           !host.chatGoalDraftMode &&
           !host.chatReplyTarget &&
           !host.chatAttachments.length &&
           !host.chatQueue.length));
-    this.busy = true;
-    this.error = "";
-    this.notify();
+    changeInFlight = true;
+    setBusy(true);
+    setError("");
     try {
-      if (!restoring) {
-        const confirmed = await showConfirmDialog({
-          title: t("chat.outboxRecoveryDeleteTitle"),
-          message: t("chat.outboxRecoveryDeleteConfirm"),
-          details: this.details(entry),
-          confirmLabel: t("chat.outboxRecoveryDelete"),
-          danger: true,
-        });
-        if (!confirmed || !isCurrent()) {
-          return;
-        }
-        const result =
-          "id" in entry
-            ? discardChatOutboxRecovery(host, entry, isCurrent)
-            : (await (await draftStore).discardDurableComposerRecovery(owner, entry, isCurrent))
-                .status;
-        if (!isCurrent()) {
-          return;
-        }
-        if (result === "discarded") {
-          await this.refresh();
-        } else {
-          this.error = t(
-            result === "conflict"
-              ? "chat.outboxRecoveryDeleteConflict"
-              : "chat.outboxRecoveryStorageFailed",
-          );
-        }
-        return;
-      }
-      if (!isCurrent()) {
-        this.error = t("chat.outboxRecoveryConflict");
-        return;
-      }
-      const scope = resolveUiConversationIdentity(host, host.sessionKey);
-      const destination = captureChatOutboxRecoveryDestination(host, scope);
-      const durableScope = { ...owner, scopeKey: `chat:v3:${storedChatOutboxScopeKey(scope)}` };
-      const store = await draftStore;
-      const before = await store.readDurableComposerDraft(durableScope);
-      if (before.status === "storage-failed") {
-        this.error = t("chat.outboxRecoveryStorageFailed");
-        return;
-      }
-      if (!destination || before.status === "found" || !isCurrent()) {
-        this.error = t("chat.outboxRecoveryConflict");
-        return;
-      }
-      const confirmed = await showConfirmDialog({
-        title: t("chat.outboxRecoveryReviewTitle"),
-        message: t("chat.outboxRecoveryConfirm", { chat: this.chatName(scope.sessionKey) }),
-        details: this.details(entry),
-        confirmLabel: t("chat.outboxRecoveryRestore"),
+      // Keep admission and action lifetime here even when recovery controls load later.
+      return yield* executeMutation({
+        entry,
+        operation,
+        host,
+        owner,
+        isCurrent,
+        setError,
+        loadDraftStore: loadDurableComposerStore,
       });
-      if (!confirmed || !isCurrent()) {
-        return;
-      }
-      const currentDraft = await store.readDurableComposerDraft(durableScope);
-      if (!isCurrent() || JSON.stringify(currentDraft) !== JSON.stringify(before)) {
-        this.error = t("chat.outboxRecoveryConflict");
-        return;
-      }
-      const result =
-        "id" in entry
-          ? restoreChatOutboxRecovery(host, entry, destination, before.revision ?? 0)
-          : (
-              await store.restoreDurableComposerRecovery(
-                durableScope,
-                entry,
-                before.revision ?? 0,
-                before.writeId,
-                () =>
-                  isCurrent() &&
-                  JSON.stringify(captureChatOutboxRecoveryDestination(host, scope)) ===
-                    JSON.stringify(destination),
-                destination.revision,
-              )
-            ).status;
-      if (result === "restored" || result === "persisted") {
-        if (this.host === host && this.identity === identity) {
-          this.element.dispatchEvent(new CustomEvent("outbox-restored", { bubbles: true }));
-        }
-        await this.refresh();
-      } else {
-        this.error = t(
-          result === "conflict"
-            ? "chat.outboxRecoveryConflict"
-            : "chat.outboxRecoveryStorageFailed",
-        );
-      }
     } catch {
-      if (restoring || isCurrent()) {
-        this.error = t("chat.outboxRecoveryStorageFailed");
+      if (active && (restoring || isCurrent())) {
+        setError(t("chat.outboxRecoveryStorageFailed"));
       }
     } finally {
-      this.busy = false;
-      this.notify();
+      changeInFlight = false;
+    }
+    return undefined;
+  });
+  async function changeRecovery(
+    entry: RecoveryEntry,
+    operation: "restore" | "discard",
+    executeMutation: RecoveryMutation,
+  ) {
+    const host = props.host;
+    const identity = props.identity;
+    try {
+      const result = await commitRecovery(entry, operation, executeMutation);
+      if (!result || !isConnected() || props.host !== host || props.identity !== identity) {
+        return;
+      }
+      if (result === "restored") {
+        props.onRestored?.();
+      }
+      await refresh();
+    } catch {
+      if (isConnected() && props.host === host && props.identity === identity) {
+        setError(t("chat.outboxRecoveryStorageFailed"));
+      }
     }
   }
-  private chatName(sessionKey: string) {
-    const row = this.host?.sessionsResult?.sessions.find((session) => session.key === sessionKey);
-    return resolveSessionDisplayName(sessionKey, row);
-  }
-  private preview(entry: RecoveryEntry) {
-    const text =
-      "id" in entry
-        ? entry.session.draft || entry.session.queue?.find((item) => item.text.trim())?.text
-        : entry.text;
-    if (text?.trim()) {
-      return text.trim();
-    }
-    const attachments =
-      "id" in entry
-        ? (entry.session.queue ?? [])
-            .flatMap((item) => item.attachments ?? [])
-            .map((a) => a.fileName ?? a.mimeType)
-        : entry.attachmentNames;
-    if (attachments.length) {
-      return t("chat.outboxRecoveryAttachments", { files: attachments.join(", ") });
-    }
-    const { goalMode: goal, replyTarget: reply } = "id" in entry ? entry.session : entry;
-    if (goal) {
-      return t("chat.outboxRecoveryGoal");
-    }
-    if (reply) {
-      return t("chat.outboxRecoveryReply", { text: reply.text });
-    }
-    return t("chat.outboxRecoveryQueued");
-  }
-  private unconfirmed(entry: RecoveryEntry) {
-    return (
-      "id" in entry &&
-      entry.session.queue?.some(
-        (item) => (item.sendAttempts ?? 0) > 0 || item.sendState === "unconfirmed",
-      )
-    );
-  }
-  private details(entry: RecoveryEntry) {
-    const session = "id" in entry ? entry.session : null;
-    const text = "id" in entry ? entry.session.draft : entry.text;
-    const { goalMode: goal, replyTarget: reply } = "id" in entry ? entry.session : entry;
-    const attachmentNames = "id" in entry ? [] : entry.attachmentNames;
-    return [
-      text?.trim(),
-      goal ? t("chat.outboxRecoveryGoal") : "",
-      reply ? t("chat.outboxRecoveryReply", { text: reply.text }) : "",
-      attachmentNames.length
-        ? t("chat.outboxRecoveryAttachments", { files: attachmentNames.join(", ") })
-        : "",
-      ...(session?.queue ?? []).flatMap((item) => [
-        item.text.trim(),
-        item.attachments?.length
-          ? t("chat.outboxRecoveryAttachments", {
-              files: item.attachments
-                .map((attachment) => attachment.fileName ?? attachment.mimeType)
-                .join(", "),
-            })
-          : "",
-        item.attachmentStorageError ? t("chat.outboxRecoveryAttachmentMissing") : "",
-      ]),
-      this.unconfirmed(entry) ? t("chat.outboxRecoveryUnconfirmed") : "",
-    ]
-      .filter(Boolean)
-      .join("\n\n");
-  }
-  private renderEntry(readEntry: () => RecoveryEntry, busy: () => boolean) {
-    const view = createMemo(() => {
-      const entry = readEntry();
-      const scope = parseStoredChatOutboxScope(
-        "id" in entry ? entry.sourceScopeKey : entry.scopeKey,
-      );
-      const currentScope = this.host
-        ? resolveUiConversationIdentity(this.host, this.host.sessionKey)
-        : undefined;
-      // Old global/main buckets do not identify a conversation. Never use today's
-      // defaults to invent their source or show an inaccessible chat's raw key.
-      const source =
-        scope &&
-        !["global", "main"].includes(scope.sessionKey) &&
-        (!currentScope ||
-          storedChatOutboxScopeKey(scope) !== storedChatOutboxScopeKey(currentScope))
-          ? this.host?.sessionsResult?.sessions.find((row) => row.key === scope.sessionKey)
-          : undefined;
-      const updatedAt = "id" in entry ? entry.session.updatedAt : entry.updatedAt;
-      const queued = "id" in entry && Boolean(entry.session.queue?.length);
-      return {
-        source,
-        updatedAt,
-        queued,
-        sourceLabel: source ? resolveSessionDisplayName(source.key, source) : "",
-      };
-    });
-    return (
-      <div
-        class="chat-outbox-recovery-row"
-        title={
-          view().updatedAt > 0
-            ? t("chat.outboxRecoveryUpdated", {
-                time: formatDateTimeMs(view().updatedAt, {
-                  dateStyle: "medium",
-                  timeStyle: "short",
-                }),
-              })
-            : ""
-        }
-      >
-        <span class="chat-outbox-recovery__kind">
-          {t(view().queued ? "chat.outboxRecoveryQueued" : "chat.outboxRecoveryDraft")}
-        </span>
-        <span class="chat-outbox-recovery__preview">{this.preview(readEntry())}</span>
-        {this.unconfirmed(readEntry()) ? (
-          <span class="chat-outbox-recovery__warning" title={t("chat.outboxRecoveryUnconfirmed")}>
-            {t("chat.outboxRecoveryUnconfirmedLabel")}
-          </span>
-        ) : null}
-        {view().source ? (
-          <span class="chat-outbox-recovery__source">
-            {t("chat.outboxRecoverySource", {
-              chat: view().sourceLabel,
-            })}
-          </span>
-        ) : null}
-        <div class="chat-outbox-recovery__actions">
-          <button
-            class="btn btn--sm"
-            disabled={busy() || !this.owner()}
-            onClick={() => void this.changeRecovery(readEntry(), "restore")}
-          >
-            {t("chat.outboxRecoveryRestore")}
-          </button>
-          <button
-            class="btn btn--sm"
-            disabled={busy() || !this.owner()}
-            onClick={() => void this.changeRecovery(readEntry(), "discard")}
-          >
-            {t("chat.outboxRecoveryDelete")}
-          </button>
-        </div>
-      </div>
-    );
-  }
-  render(revision: () => number) {
-    const view = createMemo(() => {
-      revision();
-      return { rows: [...this.entries, ...this.drafts], error: this.error, busy: this.busy };
-    });
-    return (
-      <Show when={view().rows.length || view().error}>
-        <div class="chat-outbox-recovery">
-          <Show when={view().error}>
-            <div class="chat-outbox-recovery__error" role="alert" title={view().error}>
-              {view().error}
-            </div>
-          </Show>
-          <For
-            each={view().rows}
-            keyed={(entry) => ("id" in entry ? `outbox:${entry.id}` : `draft:${entry.scopeKey}`)}
-          >
-            {(entry) => <>{this.renderEntry(entry, () => view().busy)}</>}
-          </For>
-        </div>
-      </Show>
-    );
-  }
+  return { rows, error, busy, canRecover: () => readOwner() !== null, changeRecovery };
 }
 
-declare global {
-  interface HTMLElementTagNameMap {
-    "openclaw-chat-outbox-recovery": SolidBridgeElement<RecoveryProps>;
-  }
-}
-
-defineSolidBridge<RecoveryProps>(
-  "openclaw-chat-outbox-recovery",
-  (props, element) => {
-    const [revision, setRevision] = createSignal(0);
-    const controller = new ChatOutboxRecoveryController(props, element, () =>
-      setRevision((value) => value + 1),
-    );
-    const unsubscribe = controller.subscribe();
-    createEffect(
-      () => ({ host: props.host, identity: props.identity, messages: props.messages }),
-      (_current, previous) => untrack(() => controller.update(previous)),
-    );
-    onCleanup(() => {
-      unsubscribe();
-      controller.disconnect();
-    });
-    return untrack(() => controller.render(revision));
-  },
-  {
-    properties: {
-      host: { default: undefined, attribute: false },
-      identity: { default: "" },
-      messages: { default: [], attribute: false },
+export function PaneOutboxRecovery(props: {
+  state: RecoveryHost;
+  identity: string;
+  onRestored: () => void;
+}) {
+  let element!: HTMLElement;
+  const scope = createMemo(
+    () => ({ host: props.state, identity: props.identity, onRestored: () => props.onRestored() }),
+    {
+      equals: (previous, next) =>
+        previous.host === next.host && previous.identity === next.identity,
     },
-  },
-);
+  );
+  return (
+    <openclaw-chat-outbox-recovery
+      ref={(node) => {
+        element = node;
+      }}
+    >
+      <For each={[scope()]}>
+        {(current) => {
+          const recovery = createChatOutboxRecovery(current, () => element);
+          return (
+            <Show when={recovery.rows().length || recovery.error()}>
+              <div class="chat-outbox-recovery">
+                <Show when={recovery.error()}>
+                  <div class="chat-outbox-recovery__error" role="alert" title={recovery.error()}>
+                    {recovery.error()}
+                  </div>
+                </Show>
+                <Show when={recovery.rows().length > 0}>
+                  <ChatLazyBoundary>
+                    <ChatOutboxRecoveryContent
+                      rows={recovery.rows()}
+                      host={current.host}
+                      busy={recovery.busy()}
+                      canRecover={recovery.canRecover()}
+                      onChange={recovery.changeRecovery}
+                    />
+                  </ChatLazyBoundary>
+                </Show>
+              </div>
+            </Show>
+          );
+        }}
+      </For>
+    </openclaw-chat-outbox-recovery>
+  );
+}
+
+declare module "@solidjs/web" {
+  namespace JSX {
+    interface IntrinsicElements {
+      "openclaw-chat-outbox-recovery": HTMLAttributes<HTMLElement>;
+    }
+  }
+}

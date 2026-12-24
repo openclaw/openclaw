@@ -57,14 +57,12 @@ export type DiscordE2eNativeMessage = {
 
 type RecordedMessage = DiscordE2eNativeMessage & { deleted?: boolean };
 
-/** A fail-closed observation session, not an owner of the QA lease or SUT Gateway. */
 export function createDiscordE2eRecorder(params: {
   token: string;
   guildId: string;
   channelId: string;
   driverId: string;
   sutId: string;
-  signal?: AbortSignal;
   assertActive: () => void;
   record: (event: Record<string, unknown>) => void;
 }) {
@@ -85,7 +83,6 @@ export function createDiscordE2eRecorder(params: {
   const stop = () => {
     clearInterval(heartbeat);
     clearTimeout(timeout);
-    params.signal?.removeEventListener("abort", abort);
     socket?.terminate();
   };
   const fail = (error: unknown) => {
@@ -93,7 +90,6 @@ export function createDiscordE2eRecorder(params: {
     rejectReady?.(failure);
     stop();
   };
-  const abort = () => fail(new Error("Discord recorder cancelled"));
   const actor = (id?: string) =>
     id === params.sutId ? "sut" : id === params.driverId ? "driver" : "other";
 
@@ -112,7 +108,6 @@ export function createDiscordE2eRecorder(params: {
         : isDelete
           ? previous?.author?.id
           : data.user_id;
-      // Do not retain unrelated authors' message content from a shared guild channel.
       if (isMessage && actor(authorId) === "other") {
         continue;
       }
@@ -176,16 +171,13 @@ export function createDiscordE2eRecorder(params: {
   return {
     async connect() {
       params.assertActive();
-      params.signal?.throwIfAborted();
       if (!ready) {
         ready = new Promise<void>((resolve, reject) => {
           rejectReady = reject;
           socket = new WebSocket("wss://gateway.discord.gg/?v=10&encoding=json");
-          params.signal?.addEventListener("abort", abort, { once: true });
           timeout = setTimeout(() => fail(new Error("Discord recorder READY timed out")), 30_000);
           const send = (payload: unknown) => {
             params.assertActive();
-            params.signal?.throwIfAborted();
             if (socket?.readyState !== WebSocket.OPEN) {
               throw new Error("Discord recorder socket is not open");
             }
@@ -208,7 +200,6 @@ export function createDiscordE2eRecorder(params: {
             }
             try {
               params.assertActive();
-              params.signal?.throwIfAborted();
               const packet = dispatchSchema.parse(JSON.parse(rawDataToString(raw)));
               if (typeof packet.s === "number") {
                 sequence = packet.s;
@@ -219,7 +210,6 @@ export function createDiscordE2eRecorder(params: {
                   .parse(packet.d);
                 clearInterval(heartbeat);
                 heartbeat = setInterval(beat, hello.heartbeat_interval);
-                // GUILDS, GUILD_MESSAGES, REACTIONS, TYPING, MESSAGE_CONTENT.
                 send({
                   op: 2,
                   d: {
@@ -272,7 +262,6 @@ export function createDiscordE2eRecorder(params: {
       }
       await ready;
       params.assertActive();
-      params.signal?.throwIfAborted();
       if (failure) {
         throw failure;
       }

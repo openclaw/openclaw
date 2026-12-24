@@ -5,7 +5,6 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { isRecord } from "../packages/normalization-core/src/record-coerce.ts";
 
-// Fixed categories only: unknown or future labels cannot disclose user content.
 const operations = new Set(
   `direct worker ordered-read doctor-telegram-general-topic
 session-entry-target.patch session-entry.patch
@@ -38,7 +37,14 @@ const transactionOperations = new Set([
   "session.actor.deliverySettled",
   "session.actor.patch",
 ]);
-const phaseNames = ["prepareMs", "beginMs", "hostAdmissionWaitMs", "sqlMs", "commitMs"] as const;
+const phaseNames = [
+  "prepareMs",
+  "beginMs",
+  "hostAdmissionWaitMs",
+  "databaseAdmissionWaitMs",
+  "sqlMs",
+  "commitMs",
+] as const;
 const messages = new Set([
   "slow agent database reservation",
   "slow SQLite session write",
@@ -149,7 +155,6 @@ function parseTransaction(value: unknown) {
   };
 }
 
-/** Streams log input and retains only the numeric/category reservation observations. */
 export async function attributeWriterOccupancy(
   lines: AsyncIterable<string> | Iterable<string>,
   bounds: { from?: string; until?: string } = {},

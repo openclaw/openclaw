@@ -1,252 +1,171 @@
-import crypto, { type KeyObject } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import assert from "node:assert/strict";
+import { beforeEach, expect, it } from "vitest";
+import {
+  createSigningKey,
+  signCatalogEnvelope,
+  legacyCatalogEnvelope,
+} from "./official-external-catalog-signing.test-support.js";
 import { verifyOfficialExternalPluginCatalogSignedEnvelope } from "./official-external-plugin-catalog-envelope.js";
-import type { OfficialExternalPluginCatalogFeed } from "./official-external-plugin-catalog.js";
+import type { OfficialExternalPluginCatalogFeed } from "./official-external-plugin-catalog.types.js";
 
-const PAYLOAD_TYPE = "openclaw.official-external-plugin-catalog-feed.v1";
+type SigningKey = ReturnType<typeof createSigningKey>;
 
-type SigningKey = {
-  keyId: string;
-  privateKey: KeyObject;
-  publicKey: KeyObject;
+const feed: OfficialExternalPluginCatalogFeed = {
+  schemaVersion: 2,
+  id: "clawhub-official",
+  generatedAt: "2026-06-30T00:00:00.000Z",
+  sequence: 42,
+  entries: [],
 };
 
-function fixtureFeed(): OfficialExternalPluginCatalogFeed {
-  return {
-    schemaVersion: 2,
-    id: "clawhub-official",
-    generatedAt: "2026-06-30T00:00:00.000Z",
-    sequence: 42,
-    entries: [
-      {
-        type: "plugin",
-        id: "@openclaw/signed-feed-proof",
-        title: "Signed Feed Proof",
-        state: "available",
-        publisher: { id: "openclaw", trust: "official" },
-      },
-    ],
-  };
+function expectVerification(
+  envelope: unknown,
+  expected: object | string,
+  keys: SigningKey[] = [key],
+  options: { threshold?: number; allowLegacyBetaEnvelope?: boolean } = {},
+) {
+  expect(
+    verifyOfficialExternalPluginCatalogSignedEnvelope(envelope, {
+      trustedKeys: keys.map((key) => ({
+        keyId: key.keyId,
+        publicKey: key.publicKey.export({ type: "spki", format: "pem" }),
+      })),
+      ...options,
+    }),
+  ).toMatchObject(typeof expected === "string" ? { ok: false, error: expected } : expected);
 }
 
-function createSigningKey(keyId: string): SigningKey {
-  const { privateKey, publicKey } = crypto.generateKeyPairSync("ed25519");
-  return { keyId, privateKey, publicKey };
+const sign = (keys = [key], body: unknown = feed, type?: string) =>
+  signCatalogEnvelope(body, keys, type);
+
+let key: SigningKey;
+let envelope: ReturnType<typeof sign>;
+beforeEach(() => {
+  key = createSigningKey("catalog-root");
+  envelope = sign();
+});
+
+const trustedFirst = createSigningKey("trusted-first");
+const trustedSecond = createSigningKey("trusted-second");
+const untrusted = createSigningKey("untrusted");
+const signingKeys = [trustedFirst, trustedSecond, untrusted];
+const signerOrders: SigningKey[][] = [];
+for (const first of signingKeys) {
+  signerOrders.push([first]);
+  for (const second of signingKeys) {
+    if (first === second) {
+      continue;
+    }
+    signerOrders.push([first, second]);
+    const third = signingKeys.find((candidate) => candidate !== first && candidate !== second);
+    assert(third);
+    signerOrders.push([first, second, third]);
+  }
 }
 
-function exportPublicKey(key: SigningKey): string {
-  return key.publicKey.export({ type: "spki", format: "pem" });
-}
-
-function signingInput(payloadType: string, payloadBytes: Buffer): Buffer {
-  const payloadTypeBytes = Buffer.from(payloadType, "utf8");
-  return Buffer.concat([
-    Buffer.from(`DSSEv1 ${payloadTypeBytes.length} ${payloadType} ${payloadBytes.length} `, "utf8"),
-    payloadBytes,
-  ]);
-}
-
-function signedEnvelope(params: {
-  keys: readonly SigningKey[];
-  feed?: unknown;
-  payloadType?: string;
-  encoding?: "base64" | "base64url";
-}) {
-  const payloadType = params.payloadType ?? PAYLOAD_TYPE;
-  const payloadBytes = Buffer.from(JSON.stringify(params.feed ?? fixtureFeed()), "utf8");
-  const payload = payloadBytes.toString(params.encoding ?? "base64url");
-  const input = signingInput(payloadType, payloadBytes);
-  return {
-    payloadType,
-    payload,
-    signatures: params.keys.map((key) => ({
-      keyid: key.keyId,
-      sig: crypto.sign(null, input, key.privateKey).toString("base64url"),
+it.each(
+  signerOrders.flatMap((signers) =>
+    [1, 2].map((threshold) => ({
+      signers,
+      threshold,
+      order: signers.map(({ keyId }) => keyId).join(","),
     })),
-  };
-}
-
-describe("official external plugin catalog signed envelopes", () => {
-  it("enforces distinct trusted key material for signature thresholds", () => {
-    const first = createSigningKey("first");
-    const second = createSigningKey("second");
-    const result = verifyOfficialExternalPluginCatalogSignedEnvelope(
-      signedEnvelope({ keys: [first, second] }),
-      {
-        trustedKeys: [
-          { keyId: first.keyId, publicKey: exportPublicKey(first) },
-          { keyId: second.keyId, publicKey: exportPublicKey(second) },
-        ],
-        threshold: 2,
-      },
-    );
-
+  ),
+)("verifies standard DSSE signers $order at threshold $threshold", ({ signers, threshold }) => {
+  const signed = sign(signers);
+  const result = verifyOfficialExternalPluginCatalogSignedEnvelope(
+    {
+      ...signed,
+      extension: { publisher: "fixture" },
+      signatures: signed.signatures.map(({ keyid, sig }) => ({ keyid, sig, extension: "ignored" })),
+    },
+    {
+      trustedKeys: [trustedFirst, trustedSecond].map(({ keyId, publicKey }) => ({
+        keyId,
+        publicKey: publicKey.export({ type: "spki", format: "pem" }),
+      })),
+      threshold,
+    },
+  );
+  const trusted = signers.filter((signer) => signer !== untrusted);
+  if (trusted.length < threshold) {
     expect(result).toMatchObject({
-      ok: true,
-      signedByKeyIds: ["first", "second"],
-      signatureCount: 2,
-      threshold: 2,
-    });
-
-    const duplicateId = { ...first, keyId: "duplicate-material" };
-    const duplicateMaterial = verifyOfficialExternalPluginCatalogSignedEnvelope(
-      signedEnvelope({ keys: [first, duplicateId] }),
-      {
-        trustedKeys: [
-          { keyId: first.keyId, publicKey: exportPublicKey(first) },
-          { keyId: duplicateId.keyId, publicKey: exportPublicKey(first) },
-        ],
-        threshold: 2,
-      },
-    );
-    expect(duplicateMaterial).toMatchObject({ ok: false, error: "invalid-signature" });
-  });
-
-  it("rejects payload bytes changed after signing", () => {
-    const key = createSigningKey("catalog-root");
-    const envelope = signedEnvelope({ keys: [key] });
-    envelope.payload = Buffer.from(
-      JSON.stringify({ ...fixtureFeed(), sequence: 43 }),
-      "utf8",
-    ).toString("base64url");
-
-    expect(
-      verifyOfficialExternalPluginCatalogSignedEnvelope(envelope, {
-        trustedKeys: [{ keyId: key.keyId, publicKey: exportPublicKey(key) }],
-      }),
-    ).toMatchObject({ ok: false, error: "invalid-signature" });
-  });
-
-  it("distinguishes unknown keys from invalid trusted signatures", () => {
-    const signer = createSigningKey("signer");
-    const other = createSigningKey("other");
-    const envelope = signedEnvelope({ keys: [signer] });
-
-    expect(
-      verifyOfficialExternalPluginCatalogSignedEnvelope(envelope, {
-        trustedKeys: [{ keyId: other.keyId, publicKey: exportPublicKey(other) }],
-      }),
-    ).toMatchObject({ ok: false, error: "missing-trust-key" });
-    expect(
-      verifyOfficialExternalPluginCatalogSignedEnvelope(envelope, {
-        trustedKeys: [{ keyId: signer.keyId, publicKey: exportPublicKey(other) }],
-      }),
-    ).toMatchObject({ ok: false, error: "invalid-signature" });
-  });
-
-  it("rejects duplicate key ids and excessive signature lists", () => {
-    const key = createSigningKey("catalog-root");
-    const envelope = signedEnvelope({ keys: [key] });
-    const signature = envelope.signatures[0];
-    const trustedKeys = [{ keyId: key.keyId, publicKey: exportPublicKey(key) }];
-
-    expect(
-      verifyOfficialExternalPluginCatalogSignedEnvelope(
-        { ...envelope, signatures: [signature, signature] },
-        { trustedKeys },
-      ),
-    ).toMatchObject({ ok: false, error: "invalid-envelope" });
-    expect(
-      verifyOfficialExternalPluginCatalogSignedEnvelope(
-        {
-          ...envelope,
-          signatures: Array.from({ length: 17 }, (_, index) => ({
-            ...signature,
-            keyid: `key-${index}`,
-          })),
-        },
-        { trustedKeys },
-      ),
-    ).toMatchObject({ ok: false, error: "invalid-envelope" });
-  });
-
-  it("rejects unsupported payload types and signed invalid feeds", () => {
-    const key = createSigningKey("catalog-root");
-    const trustedKeys = [{ keyId: key.keyId, publicKey: exportPublicKey(key) }];
-
-    expect(
-      verifyOfficialExternalPluginCatalogSignedEnvelope(
-        signedEnvelope({ keys: [key], payloadType: "example.unsupported" }),
-        { trustedKeys },
-      ),
-    ).toMatchObject({ ok: false, error: "unsupported-payload" });
-    expect(
-      verifyOfficialExternalPluginCatalogSignedEnvelope(
-        signedEnvelope({ keys: [key], feed: { entries: [] } }),
-        { trustedKeys },
-      ),
-    ).toMatchObject({
       ok: false,
-      error: "invalid-payload",
-      authenticatedPayload: { entries: [] },
+      error: trusted.length === 0 ? "missing-trust-key" : "invalid-signature",
     });
+    return;
+  }
+  expect(result).toEqual({
+    ok: true,
+    feed,
+    signedBy: trusted[0]!.keyId,
+    ...(threshold > 1
+      ? {
+          signedByKeyIds: trusted.slice(0, threshold).map(({ keyId }) => keyId),
+          signatureCount: threshold,
+          threshold,
+        }
+      : {}),
   });
+});
 
-  it("rejects malformed envelopes before verification", () => {
-    const key = createSigningKey("catalog-root");
-    const envelope = signedEnvelope({ keys: [key] });
-    const signature = envelope.signatures[0];
-    expect(signature).toBeDefined();
-    if (!signature) {
-      throw new Error("expected a generated signature");
-    }
-    expect(
-      verifyOfficialExternalPluginCatalogSignedEnvelope(
-        { payloadType: PAYLOAD_TYPE, payload: "", signatures: [] },
-        { trustedKeys: [] },
-      ),
-    ).toMatchObject({ ok: false, error: "invalid-envelope" });
-    expect(
-      verifyOfficialExternalPluginCatalogSignedEnvelope(
-        { ...envelope, signatures: [{ sig: signature.sig }] },
-        { trustedKeys: [{ keyId: key.keyId, publicKey: exportPublicKey(key) }] },
-      ),
-    ).toMatchObject({ ok: false, error: "invalid-envelope" });
+it("does not count duplicate trusted key material toward a signature threshold", () => {
+  const first = createSigningKey("first");
+  const duplicate = { ...first, keyId: "duplicate-material" };
+  expectVerification(sign([first, duplicate]), "invalid-signature", [first, duplicate], {
+    threshold: 2,
   });
+});
 
-  it("accepts beta legacy field names only for persisted snapshots", () => {
-    const key = createSigningKey("catalog-root");
-    const envelope = signedEnvelope({ keys: [key] });
-    const signature = envelope.signatures[0];
-    expect(signature).toBeDefined();
-    if (!signature) {
-      throw new Error("expected a generated signature");
-    }
-    const legacySignature = {
-      keyId: signature.keyid,
-      algorithm: "ed25519",
-      signature: signature.sig,
-    };
-    const trustedKeys = [{ keyId: key.keyId, publicKey: exportPublicKey(key) }];
+it("rejects payload bytes changed after signing", () => {
+  envelope.payload = Buffer.from(JSON.stringify({ ...feed, sequence: 43 }), "utf8").toString(
+    "base64url",
+  );
+  expectVerification(envelope, "invalid-signature");
+});
 
-    const legacyEnvelope = {
-      ...envelope,
-      schemaVersion: 1,
-      signatures: [legacySignature],
-    };
+it("distinguishes unknown keys from invalid trusted signatures", () => {
+  const signer = createSigningKey("signer");
+  const other = createSigningKey("other");
+  const signed = sign([signer]);
+  expectVerification(signed, "missing-trust-key", [other]);
+  expectVerification(signed, "invalid-signature", [{ ...other, keyId: signer.keyId }]);
+});
 
-    expect(
-      verifyOfficialExternalPluginCatalogSignedEnvelope(legacyEnvelope, { trustedKeys }),
-    ).toMatchObject({ ok: false, error: "invalid-envelope" });
-    expect(
-      verifyOfficialExternalPluginCatalogSignedEnvelope(legacyEnvelope, {
-        trustedKeys,
-        allowLegacyBetaEnvelope: true,
-      }),
-    ).toMatchObject({ ok: true, signedBy: key.keyId });
-    const mixedEnvelope = {
-      ...envelope,
-      schemaVersion: 1,
-      signatures: [signature, legacySignature],
-    };
-    expect(
-      verifyOfficialExternalPluginCatalogSignedEnvelope(mixedEnvelope, { trustedKeys }),
-    ).toMatchObject({ ok: false, error: "invalid-envelope" });
-    expect(
-      verifyOfficialExternalPluginCatalogSignedEnvelope(mixedEnvelope, {
-        trustedKeys,
-        allowLegacyBetaEnvelope: true,
-      }),
-    ).toMatchObject({ ok: false, error: "invalid-envelope" });
+it.each([
+  ["duplicate keys", () => [envelope.signatures[0], envelope.signatures[0]]],
+  [
+    "excess signatures",
+    () => Array.from({ length: 17 }, (_, i) => ({ ...envelope.signatures[0], keyid: `key-${i}` })),
+  ],
+  ["missing key id", () => [{ sig: envelope.signatures[0]!.sig }]],
+  ["empty signatures", () => []],
+] as const)("rejects %s before verification", (_name, signatures) => {
+  expectVerification({ ...envelope, signatures: signatures() }, "invalid-envelope");
+});
+
+it("rejects unsupported payload types and signed invalid feeds", () => {
+  expectVerification(sign(undefined, feed, "example.unsupported"), "unsupported-payload");
+  expectVerification(sign(undefined, { entries: [] }), {
+    ok: false,
+    error: "invalid-payload",
+    authenticatedPayload: { entries: [] },
   });
+});
+
+it("accepts beta legacy field names only for persisted snapshots", () => {
+  const signature = envelope.signatures[0];
+  assert(signature);
+  const legacyEnvelope = legacyCatalogEnvelope(envelope);
+  expectVerification(legacyEnvelope, "invalid-envelope");
+  expectVerification(legacyEnvelope, { ok: true, signedBy: key.keyId }, [key], {
+    allowLegacyBetaEnvelope: true,
+  });
+  const mixedEnvelope = {
+    ...envelope,
+    schemaVersion: 1,
+    signatures: [signature, legacyEnvelope.signatures[0]],
+  };
+  expectVerification(mixedEnvelope, "invalid-envelope");
+  expectVerification(mixedEnvelope, "invalid-envelope", [key], { allowLegacyBetaEnvelope: true });
 });

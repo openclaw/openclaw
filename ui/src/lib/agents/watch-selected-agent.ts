@@ -4,7 +4,6 @@ export type SelectedAgentSource = {
   subscribe: (listener: () => void) => () => void;
 };
 
-/** Distinguish deliberate navigation from automatic default-agent reconciliation. */
 export function watchSelectedAgent(
   selection: SelectedAgentSource,
   changed: (agentId: string | null, foreground: boolean) => void,

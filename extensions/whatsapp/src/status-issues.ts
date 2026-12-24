@@ -3,26 +3,15 @@ import type {
   ChannelStatusIssue,
 } from "openclaw/plugin-sdk/channel-contract";
 import { formatCliCommand } from "openclaw/plugin-sdk/cli-runtime";
-import {
-  collectIssuesForEnabledAccounts,
-  isRecord,
-  readAccountStatusSnapshot,
-} from "openclaw/plugin-sdk/status-helpers";
+import { collectIssuesForEnabledAccounts, isRecord } from "openclaw/plugin-sdk/status-helpers";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
-
-const WHATSAPP_ACCOUNT_STATUS_FIELDS = [
-  "statusState",
-  "linked",
-  "reconnectAttempts",
-  "lastDisconnect",
-  "lastInboundAt",
-  "lastError",
-  "healthState",
-] as const;
+import { isWhatsApp5xx } from "./session-errors.js";
 
 const RECENT_DISCONNECT_WARNING_WINDOW_MS = 15 * 60 * 1000;
 
-function readLastDisconnect(value: unknown): { at: number | null; error?: string } | null {
+function readLastDisconnect(
+  value: unknown,
+): { at: number | null; error?: string; status?: number } | null {
   if (typeof value === "string") {
     const error = normalizeOptionalString(value);
     return error ? { at: null, error } : null;
@@ -33,6 +22,7 @@ function readLastDisconnect(value: unknown): { at: number | null; error?: string
   return {
     at: typeof value.at === "number" ? value.at : null,
     error: normalizeOptionalString(value.error),
+    status: typeof value.status === "number" ? value.status : undefined,
   };
 }
 
@@ -48,7 +38,7 @@ export function collectWhatsAppStatusIssues(
 ): ChannelStatusIssue[] {
   return collectIssuesForEnabledAccounts({
     accounts,
-    readAccount: (value) => readAccountStatusSnapshot(value, WHATSAPP_ACCOUNT_STATUS_FIELDS),
+    readAccount: (account) => account,
     collectIssues: ({ account, accountId, issues }) => {
       const linked = account.linked === true;
       const statusState = normalizeOptionalString(account.statusState);
@@ -65,7 +55,12 @@ export function collectWhatsAppStatusIssues(
         issues.push({ channel: "whatsapp", accountId, kind, message, fix });
       };
       const relink = `Run: ${formatCliCommand("openclaw channels login")} (scan QR on the gateway host).`;
-      const repair = `Run: ${formatCliCommand("openclaw doctor")} (or restart the gateway). If it persists, relink via channels login and check logs.`;
+      const repair =
+        linked &&
+        isWhatsApp5xx(lastDisconnect?.status) &&
+        (healthState === "stopped" || healthState === "reconnecting")
+          ? "If the channel has stopped, restart it. Check the disconnect reason if it fails again."
+          : `Run: ${formatCliCommand("openclaw doctor")} (or restart the gateway). If it persists, relink via channels login and check logs.`;
       const linkedRuntimePrefix = linked ? "Linked but " : "";
       const addRuntimeIssue = (label: string, includeReconnectAttempts = true) =>
         addIssue(
@@ -86,13 +81,10 @@ export function collectWhatsAppStatusIssues(
         addIssue("auth", "Not linked (no WhatsApp Web session).", relink);
       }
 
-      // Preserve the explicit logged-out diagnosis; unstable and unlinked
-      // states can still have a separate runtime problem worth reporting.
       if (healthState === "logged-out") {
         return;
       }
 
-      // Unlinked accounts default to stopped before a socket has ever run.
       if (
         !linked &&
         healthState === "stopped" &&

@@ -1,53 +1,85 @@
-import type { GatewayContextResolver } from "../../gateway/server-methods/types.js";
+import { isProxy } from "node:util/types";
+import type {
+  GatewayContextResolver,
+  GatewayRequestContext,
+} from "../../gateway/server-methods/types.js";
+import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import {
   getGatewayContextBindingSlot,
   prepareGatewayContextBindingOwner,
 } from "./gateway-context-binding-owner.js";
 
-const gatewayContextBindingKey = Symbol("gatewayContextBinding");
-const gatewayContextLifetimeKey = Symbol("gatewayContextLifetime");
+const {
+  gatewayContextBindingKey,
+  gatewayContextLifetimeKey,
+  GatewayContextBinding,
+  GatewayContextLifetime,
+  canonicalResolverCache,
+} = resolveGlobalSingleton(Symbol.for("openclaw.gatewayContextBindings"), () => {
+  const resolverCache = {
+    entries: new WeakMap<object, GatewayContextResolver | null>(),
+  };
+  class Binding {
+    readonly #owner: object;
+    #resolver: GatewayContextResolver | undefined;
 
-class GatewayContextBinding {
-  readonly #owner: object;
-  #resolver: GatewayContextResolver | undefined;
+    constructor(owner: object) {
+      this.#owner = owner;
+      Object.setPrototypeOf(this, null);
+    }
 
-  constructor(owner: object) {
-    this.#owner = owner;
-    Object.setPrototypeOf(this, null);
-    Object.freeze(this);
+    static read(value: unknown, owner: object): Binding | undefined {
+      return typeof value === "object" &&
+        value !== null &&
+        #owner in value &&
+        value.#owner === owner
+        ? value
+        : undefined;
+    }
+
+    static get(binding: Binding): GatewayContextResolver | undefined {
+      return binding.#resolver;
+    }
+
+    static set(binding: Binding, resolver: GatewayContextResolver | undefined): void {
+      if (
+        typeof binding.#owner === "function" &&
+        binding.#resolver !== resolver &&
+        resolverCache.entries.has(binding.#owner)
+      ) {
+        resolverCache.entries = new WeakMap();
+      }
+      binding.#resolver = resolver;
+    }
   }
 
-  static read(value: unknown, owner: object): GatewayContextBinding | undefined {
-    return typeof value === "object" && value !== null && #owner in value && value.#owner === owner
-      ? value
-      : undefined;
-  }
+  class Lifetime {
+    readonly #owner: GatewayContextResolver;
+    readonly #controller = new AbortController();
 
-  static get(binding: GatewayContextBinding): GatewayContextResolver | undefined {
-    return binding.#resolver;
-  }
+    constructor(owner: GatewayContextResolver) {
+      this.#owner = owner;
+      Object.setPrototypeOf(this, null);
+    }
 
-  static set(binding: GatewayContextBinding, resolver: GatewayContextResolver | undefined): void {
-    binding.#resolver = resolver;
+    static read(value: unknown, owner: GatewayContextResolver): AbortController | undefined {
+      return typeof value === "object" &&
+        value !== null &&
+        #owner in value &&
+        value.#owner === owner
+        ? value.#controller
+        : undefined;
+    }
   }
-}
-
-class GatewayContextLifetime {
-  readonly #owner: GatewayContextResolver;
-  readonly #controller = new AbortController();
-
-  constructor(owner: GatewayContextResolver) {
-    this.#owner = owner;
-    Object.setPrototypeOf(this, null);
-    Object.freeze(this);
-  }
-
-  static read(value: unknown, owner: GatewayContextResolver): AbortController | undefined {
-    return typeof value === "object" && value !== null && #owner in value && value.#owner === owner
-      ? value.#controller
-      : undefined;
-  }
-}
+  return {
+    gatewayContextBindingKey: Symbol("gatewayContextBinding"),
+    gatewayContextLifetimeKey: Symbol("gatewayContextLifetime"),
+    GatewayContextBinding: Binding,
+    GatewayContextLifetime: Lifetime,
+    canonicalResolverCache: resolverCache,
+  };
+});
+type GatewayContextBinding = InstanceType<typeof GatewayContextBinding>;
 
 function getGatewayContextBinding(owner: object): GatewayContextBinding | undefined {
   const slot = getGatewayContextBindingSlot(owner);
@@ -65,7 +97,6 @@ export function getGatewayContextLifetime(resolver: GatewayContextResolver): Abo
   if (existing) {
     return existing;
   }
-  // A closed resolver keeps its terminal lifetime even if a late loader borrows it again.
   const lifetime = new GatewayContextLifetime(resolver);
   Object.defineProperty(resolver, gatewayContextLifetimeKey, { value: lifetime });
   return GatewayContextLifetime.read(lifetime, resolver)!;
@@ -82,7 +113,6 @@ export function bindGatewayContextResolver(
       const slot = getGatewayContextBindingSlot(owner)!;
       binding = new GatewayContextBinding(owner);
       Object.defineProperty(slot, gatewayContextBindingKey, { value: binding });
-      Object.freeze(slot);
     }
     GatewayContextBinding.set(binding, resolver);
   }
@@ -93,33 +123,47 @@ export function getGatewayContextResolver(owner: object): GatewayContextResolver
   return binding ? GatewayContextBinding.get(binding) : undefined;
 }
 
-/** Follows explicit wrapper ownership without invoking any execution resolver. */
 export function getCanonicalGatewayContextResolver(
   resolver: GatewayContextResolver,
 ): GatewayContextResolver | undefined {
+  const cache = canonicalResolverCache?.entries;
+  const cached = cache?.get(resolver);
+  if (cached !== undefined) {
+    return cached ?? undefined;
+  }
   const seen = new Set<GatewayContextResolver>();
+  let cacheable = true;
   let current = resolver;
+  let canonical: GatewayContextResolver | null = null;
   while (!seen.has(current)) {
+    const cachedParent = cacheable ? cache?.get(current) : undefined;
+    if (cachedParent !== undefined) {
+      canonical = cachedParent;
+      break;
+    }
     seen.add(current);
+    cacheable &&= !isProxy(current);
     const parent = getGatewayContextResolver(current);
     if (!parent) {
-      return current;
+      canonical = current;
+      break;
     }
     current = parent;
   }
-  return undefined;
+  if (cache && cacheable) {
+    for (const visited of seen) {
+      cache.set(visited, canonical);
+    }
+  }
+  return canonical ?? undefined;
 }
 
-/** Match the host owner without invoking a possibly retired execution resolver. */
 export function hasGatewayContextOwner(
   owner: object,
   gatewayOwner: GatewayContextResolver,
 ): boolean {
   const resolver = getGatewayContextResolver(owner);
-  // A lifetime wrapper records one canonical host owner; it remains the execution binding.
-  return (
-    resolver !== undefined && (getGatewayContextResolver(resolver) ?? resolver) === gatewayOwner
-  );
+  return resolver !== undefined && getCanonicalGatewayContextResolver(resolver) === gatewayOwner;
 }
 
 export function clearGatewayContextResolver(owner: object): boolean {
@@ -138,7 +182,6 @@ export function getSharedGatewayContextResolver(
   if (resolvers.every((resolve) => !resolve)) {
     return undefined;
   }
-  // Recheck every captured fence; a current ambient resolver cannot replace a retired owner.
   const shared = () => {
     const contexts = resolvers.map((resolve) => {
       try {
@@ -166,4 +209,30 @@ export function getSharedGatewayContextResolver(
     bindGatewayContextResolver(shared, owner);
   }
   return shared;
+}
+
+export function captureGatewayContextResolver(
+  resolveGatewayContext: GatewayContextResolver | undefined,
+): GatewayContextResolver | undefined {
+  if (!resolveGatewayContext) {
+    return undefined;
+  }
+  let admittedContext: GatewayRequestContext | undefined;
+  try {
+    admittedContext = resolveGatewayContext();
+  } catch {
+    return () => undefined;
+  }
+  if (!admittedContext) {
+    return () => undefined;
+  }
+  const resolveAdmittedContext = () => {
+    try {
+      return resolveGatewayContext() === admittedContext ? admittedContext : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  bindGatewayContextResolver(resolveAdmittedContext, admittedContext.resolveGatewayContext);
+  return resolveAdmittedContext;
 }

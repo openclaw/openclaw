@@ -153,11 +153,11 @@ export async function deferPackageStateVerification(
   },
   error: unknown,
 ): Promise<UpdateStepResult> {
-  // Snapshot discovery wraps admission errors; typed outer refusals retain their meaning.
   const cause =
     error instanceof Error && error.constructor === Error ? (error.cause ?? error) : error;
   const candidateOwnsVerification =
-    params.migrationRecorded === true && isSqliteSchemaVersionError(cause);
+    (params.migrationRecorded === true || params.restart === false) &&
+    isSqliteSchemaVersionError(cause);
   if (
     !candidateOwnsVerification &&
     (params.restart !== false || !isOpenClawStateWriteContentionError(cause))
@@ -173,8 +173,8 @@ export async function deferPackageStateVerification(
     advisory: {
       kind: "recoverable-maintenance",
       message: candidateOwnsVerification
-        ? "Post-install state verification belongs to the candidate after its recorded candidate migration; this updater cannot reopen the newer schema. Keep the installed candidate and recovery backups, and run openclaw update status to check current Gateway health."
-        : "Post-install state verification deferred: another process holds the state database and --no-restart leaves activation to the operator. Restart the Gateway through its service owner, then run openclaw update status and openclaw doctor. Keep recovery backups until verification completes.",
+        ? "Post-install state verification deferred to the candidate after candidate migration; this updater cannot reopen the newer schema. Keep the installed candidate and recovery backups, and run openclaw update status and openclaw doctor after startup completes."
+        : "Post-install state verification deferred: another process holds the state database. With --no-restart, the package Gateway may restart itself after replacement. Run openclaw update status and openclaw doctor after it is ready. Keep recovery backups until verification completes.",
     },
   };
   params.results?.push(step);
@@ -202,18 +202,15 @@ export function failedPackageVerificationStep(
         ? [recorded.stderrTail, errorFact.message].filter(Boolean).join("\n")
         : recorded.stderrTail,
     ),
-    // Keep the thrown cause before applying the receipt fact bound.
     failureFacts: normalizeUpdateFailureFacts([
       errorFact,
       ...(recorded.failureFacts ?? []).filter((fact) => !isDeepStrictEqual(fact, errorFact)),
     ]),
   };
-  // A callback can fail after recording success or an advisory, including during attribution.
   delete failedStep.advisory;
   return failedStep;
 }
 
-/** The swap must retain a failed verification result while it restores the original package. */
 export async function runPackagePostInstallVerification(
   root: string,
   verify: PackagePostInstallVerifier,

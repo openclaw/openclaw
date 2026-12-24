@@ -1,11 +1,11 @@
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type {
   BackupRunRecord,
   BackupRunLocation,
   BackupRunRetention,
 } from "../../packages/gateway-protocol/src/schema/backup.js";
+import { truncateOptionalText } from "../shared/text-truncate.js";
 import type { DB as OpenClawStateDatabase } from "./openclaw-state-db.generated.js";
 
 export type {
@@ -13,7 +13,6 @@ export type {
   BackupRunLocation,
   BackupRunRetention,
 } from "../../packages/gateway-protocol/src/schema/backup.js";
-// Producers must fit multi-part diagnostics before persistence so later parts survive.
 export const BACKUP_RUN_ERROR_MAX_LENGTH = 1_200;
 export const BACKUP_RUN_WINDOW = 200;
 export type BackupRunManifest = Omit<
@@ -22,7 +21,6 @@ export type BackupRunManifest = Omit<
 >;
 
 export function resolveBackupRunTarget(run: BackupRunRecord): string | undefined {
-  // Git's historical target is a commit, while archivePath names its repository.
   return run.kind === "git" ? run.archivePath : run.target;
 }
 
@@ -30,10 +28,6 @@ export function resolveBackupRunNamespace(run: BackupRunManifest): string | unde
   return run.kind === "archive" ? (run.location?.namespace ?? run.namespace) : undefined;
 }
 
-function boundedText(value: string | undefined, maxLength: number): string | undefined {
-  const trimmed = value?.trim();
-  return trimmed ? truncateUtf16Safe(trimmed, maxLength) : undefined;
-}
 function isBytes(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
@@ -73,7 +67,6 @@ function parseRetention(value: unknown): BackupRunRetention | undefined {
     : undefined;
 }
 
-/** One codec for the additive manifest fields; legacy rows need no migration. */
 export function parseBackupRun(
   row: OpenClawStateDatabase["backup_runs"],
 ): BackupRunRecord | undefined {
@@ -114,9 +107,9 @@ export function parseBackupRun(
 export function serializeBackupRunManifest(manifest: BackupRunManifest): string {
   return JSON.stringify({
     kind: manifest.kind,
-    target: boundedText(manifest.target, 512),
-    namespace: boundedText(resolveBackupRunNamespace(manifest), 128),
-    error: boundedText(manifest.error, BACKUP_RUN_ERROR_MAX_LENGTH),
+    target: truncateOptionalText(manifest.target, 512),
+    namespace: truncateOptionalText(resolveBackupRunNamespace(manifest), 128),
+    error: truncateOptionalText(manifest.error, BACKUP_RUN_ERROR_MAX_LENGTH),
     ...(manifest.pushFailed ? { pushFailed: true } : {}),
     ...(isBytes(manifest.bytes) ? { bytes: manifest.bytes } : {}),
     ...(manifest.location ? { location: manifest.location } : {}),

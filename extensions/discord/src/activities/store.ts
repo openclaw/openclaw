@@ -35,40 +35,33 @@ type DiscordActivityPendingLaunch =
   | { state: "single"; widgetId: string; createdAt: number }
   | { state: "ambiguous"; createdAt: number };
 
-type AtomicPluginStateKeyedStore<T> = PluginStateKeyedStore<T> & {
-  observe: NonNullable<PluginStateKeyedStore<T>["observe"]>;
-  compareAndApply: NonNullable<PluginStateKeyedStore<T>["compareAndApply"]>;
-};
+type ActivityKeyedStore<T> = Pick<
+  PluginStateKeyedStore<T, 2>,
+  "register" | "observe" | "compareAndApply" | "lookup" | "consume" | "delete" | "entries"
+>;
 
 type DiscordActivityStores = {
-  widgets: AtomicPluginStateKeyedStore<DiscordActivityWidget>;
-  sessions: PluginStateKeyedStore<DiscordActivitySession>;
-  docTokens: PluginStateKeyedStore<DiscordActivityDocToken>;
-  launches: AtomicPluginStateKeyedStore<DiscordActivityPendingLaunch>;
+  widgets: ActivityKeyedStore<DiscordActivityWidget>;
+  sessions: ActivityKeyedStore<DiscordActivitySession>;
+  docTokens: ActivityKeyedStore<DiscordActivityDocToken>;
+  launches: ActivityKeyedStore<DiscordActivityPendingLaunch>;
 };
 
-function requireAtomicComparison<T>(
-  store: PluginStateKeyedStore<T>,
-): AtomicPluginStateKeyedStore<T> {
-  if (!store.observe || !store.compareAndApply) {
-    throw new Error("Discord Activities require atomic plugin state comparisons");
-  }
-  return store as AtomicPluginStateKeyedStore<T>;
-}
-
 export function openDiscordActivityStores(
-  openKeyedStore: PluginRuntime["state"]["openKeyedStore"],
+  openKeyedStore: <T>(
+    options: Parameters<PluginRuntime["state"]["openKeyedStoreV2"]>[0],
+  ) => ActivityKeyedStore<T>,
 ): DiscordActivityStores {
   const openStore = <T>(namespace: string, maxEntries: number, defaultTtlMs: number) =>
     openKeyedStore<T>({ namespace, maxEntries, overflowPolicy: "evict-oldest", defaultTtlMs });
   return {
-    widgets: requireAtomicComparison(
-      openStore<DiscordActivityWidget>("activities-widgets", 64, WIDGET_TTL_MS),
-    ),
+    widgets: openStore<DiscordActivityWidget>("activities-widgets", 64, WIDGET_TTL_MS),
     sessions: openStore<DiscordActivitySession>("activities-sessions", 256, SESSION_TTL_MS),
     docTokens: openStore<DiscordActivityDocToken>("activities-doc-tokens", 256, DOC_TOKEN_TTL_MS),
-    launches: requireAtomicComparison(
-      openStore<DiscordActivityPendingLaunch>("activities-launches", 256, PENDING_LAUNCH_TTL_MS),
+    launches: openStore<DiscordActivityPendingLaunch>(
+      "activities-launches",
+      256,
+      PENDING_LAUNCH_TTL_MS,
     ),
   };
 }
@@ -78,7 +71,7 @@ function pendingLaunchKey(accountId: string, channelId: string, discordUserId: s
 }
 
 async function applyActivityStoreIntent<T>(
-  store: AtomicPluginStateKeyedStore<T>,
+  store: ActivityKeyedStore<T>,
   key: string,
   intent: (current: T | undefined) => PluginStateCompareIntent<T>,
 ): Promise<"applied" | "unchanged"> {
@@ -93,15 +86,11 @@ async function applyActivityStoreIntent<T>(
 }
 
 export class DiscordActivityStore {
-  private lastWidgetCreatedAt = 0;
-
   constructor(private readonly stores: DiscordActivityStores) {}
 
   async createWidget(value: DiscordActivityWidget): Promise<string> {
     const id = randomBytes(16).toString("base64url");
-    const createdAt = Math.max(value.createdAt, this.lastWidgetCreatedAt + 1);
-    this.lastWidgetCreatedAt = createdAt;
-    await this.stores.widgets.register(id, { ...value, createdAt, deliveredMessageId: null });
+    await this.stores.widgets.register(id, { ...value, deliveredMessageId: null });
     return id;
   }
 
@@ -144,8 +133,6 @@ export class DiscordActivityStore {
       if (entry.value.accountId !== accountId || entry.value.channelId !== channelId) {
         continue;
       }
-      // Discord snowflakes preserve canonical message order even when API responses arrive out of
-      // order. Pre-tracking records fall back to their creation time; null marks a pending send.
       if (entry.value.deliveredMessageId === null) {
         continue;
       }
@@ -188,9 +175,6 @@ export class DiscordActivityStore {
   }): Promise<void> {
     const key = pendingLaunchKey(params.accountId, params.channelId, params.discordUserId);
     const { widgetId, createdAt } = params;
-    // Overlapping clicks on different widgets are ambiguous: which Activity queries first is
-    // unordered, so a single slot could hand widget B's record to widget A's shell. Poison the
-    // slot instead; consume then returns nothing and resolution falls through to the newest post.
     await applyActivityStoreIntent(this.stores.launches, key, (existing) => ({
       operation: "update",
       action: "set",
@@ -206,9 +190,6 @@ export class DiscordActivityStore {
     discordUserId: string,
     widgetId: string,
   ): Promise<void> {
-    // Close the launch lifecycle when custom_id resolution succeeds so a completed
-    // launch cannot poison the next click on a different widget for the whole TTL.
-    // Different-widget and ambiguous records stay: their Activities may still query.
     const key = pendingLaunchKey(accountId, channelId, discordUserId);
     await applyActivityStoreIntent(this.stores.launches, key, (existing) => ({
       operation: "delete",

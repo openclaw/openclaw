@@ -204,8 +204,6 @@ async function withAcceptanceFixture(
             );
           },
           writeLegacyArtifact: async () => {
-            // Named tagged-upgrade artifact contract: session_end may identify a
-            // still-existing legacy export, while live state remains canonical SQLite.
             const artifactDir = resolveSessionArtifactDirectory(target.storePath);
             const artifact = path.join(artifactDir, `${target.sessionId}.jsonl`);
             const events = await loadTranscriptEvents(target);
@@ -258,14 +256,14 @@ describe("acceptCompactionSuccessor", () => {
     "owns MCP predecessor cleanup after %s",
     async (kind) => {
       await withAcceptanceFixture({}, async (fixture) => {
-        const { getOrCreateSessionMcpRuntime, unopenedMcpConfig } =
+        const { getOrCreateSessionMcpRuntime, getSessionMcpRuntimeTestManager, unopenedMcpConfig } =
           await import("../agent-bundle-mcp-manager.test-support.js");
-        const { getSessionMcpRuntimeManagerForTesting, setSessionMcpRuntimeScheduler } =
+        const { setSessionMcpRuntimeScheduler } =
           await import("../agent-bundle-mcp-manager-api.js");
         const scheduler = createTestGatewayScheduler();
         onTestFinished(() => scheduler.stop());
         await setSessionMcpRuntimeScheduler(scheduler);
-        const manager = getSessionMcpRuntimeManagerForTesting();
+        const manager = getSessionMcpRuntimeTestManager();
         const create = (sessionId: string) =>
           getOrCreateSessionMcpRuntime({
             sessionId,

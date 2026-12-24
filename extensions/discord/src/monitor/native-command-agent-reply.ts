@@ -3,6 +3,7 @@ import {
   dispatchChannelInboundTurn,
   hasVisibleInboundReplyDispatch,
   isChannelPartialDeliveryError,
+  type BuiltChannelInboundEventContext,
 } from "openclaw/plugin-sdk/channel-inbound";
 import { resolveChannelStreamingBlockEnabled } from "openclaw/plugin-sdk/channel-outbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
@@ -16,7 +17,6 @@ import type { ResolvedAgentRoute } from "openclaw/plugin-sdk/routing";
 import { logVerbose, type createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import type { BaseComponentInteraction, CommandInteraction } from "../internal/discord.js";
 import type { DiscordChannelConfigResolved } from "./allow-list.js";
-import type { buildDiscordNativeCommandContext } from "./native-command-context.js";
 import {
   DISCORD_EMPTY_VISIBLE_REPLY_WARNING,
   deliverDiscordInteractionReply,
@@ -31,11 +31,10 @@ export async function dispatchDiscordNativeAgentReply(params: {
   discordConfig: DiscordConfig;
   accountId: string;
   interaction: CommandInteraction | BaseComponentInteraction;
-  ctxPayload: Awaited<ReturnType<typeof buildDiscordNativeCommandContext>>;
+  ctxPayload: BuiltChannelInboundEventContext;
   effectiveRoute: Pick<ResolvedAgentRoute, "accountId" | "agentId" | "sessionKey">;
   channelConfig: DiscordChannelConfigResolved | null;
   mediaLocalRoots: ReturnType<typeof getAgentScopedMediaLocalRoots>;
-  preferFollowUp: boolean;
   responseEphemeral?: boolean;
   suppressReplies?: boolean;
   dispatchReplyFromConfig?: DiscordDispatchReplyFromConfig;
@@ -76,7 +75,6 @@ export async function dispatchDiscordNativeAgentReply(params: {
           },
           mediaLocalRoots: params.mediaLocalRoots,
           ...resolveDiscordInteractionReplyOptions(params),
-          preferFollowUp: params.preferFollowUp || didReply,
           responseEphemeral: params.responseEphemeral,
         });
         didReply ||= payloadDelivered;
@@ -88,7 +86,6 @@ export async function dispatchDiscordNativeAgentReply(params: {
             };
       },
       onDelivered: (payload, info, result) => {
-        // Hidden picker dispatch reuses only a real core final suppressed by this adapter.
         if (
           params.suppressReplies &&
           info.kind === "final" &&
@@ -97,7 +94,6 @@ export async function dispatchDiscordNativeAgentReply(params: {
         ) {
           hiddenFinalReply = payload;
         }
-        // A failed final outweighs later suppression until Discord accepts a final.
         if (
           info.kind === "final" &&
           result?.visibleReplySent !== undefined &&
@@ -109,8 +105,6 @@ export async function dispatchDiscordNativeAgentReply(params: {
       onError: (err, info) => {
         const partialDelivery = isChannelPartialDeliveryError(err);
         if (partialDelivery) {
-          // Preserve failed delivery accounting while preventing an empty fallback from
-          // obscuring the prefix that Discord already accepted for this payload.
           didReply = true;
           logVerbose("discord: interaction reply partially delivered before expiry");
         }
@@ -150,7 +144,7 @@ export async function dispatchDiscordNativeAgentReply(params: {
     !(turnResult.dispatched && hasVisibleInboundReplyDispatch(turnResult.dispatchResult))
   ) {
     await safeDiscordInteractionCall("interaction empty fallback", () =>
-      params.interaction[params.preferFollowUp ? "followUp" : "reply"]({
+      params.interaction.followUp({
         content: DISCORD_EMPTY_VISIBLE_REPLY_WARNING,
         ephemeral: true,
       }),

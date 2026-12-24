@@ -10,6 +10,7 @@ import {
 import { loadBundledCapabilityRuntimeRegistry } from "./bundled-capability-runtime.js";
 import { withBundledPluginEnablementCompat } from "./bundled-compat.js";
 import { isBundledProviderCompatContract } from "./bundled-provider-compat.js";
+import { capabilityCatalogFamilies } from "./capability-catalog.js";
 import type { PluginCapabilityCatalog } from "./capability-catalog.types.js";
 import { normalizePluginsConfig, type NormalizedPluginsConfig } from "./config-state.js";
 import { getCurrentPluginMetadataSnapshot } from "./current-plugin-metadata-snapshot.js";
@@ -60,7 +61,6 @@ function projectCapabilityProviderEntries<K extends CapabilityProviderRegistryKe
   if (!project) {
     return entries;
   }
-  // The projector preserves the selected capability family and every registration field.
   return entries.map((entry) => ({
     ...entry,
     provider: project(entry.provider, entry.pluginId),
@@ -119,7 +119,6 @@ function prepareCapabilityPluginResolution(params: {
           normalizedConfig:
             params.cfg?.plugins &&
             (normalizedConfig ??= normalizePluginsConfig(params.cfg.plugins)),
-          // Legacy TTS remains available when the operator disables plugins globally.
           allowRestrictiveAllowlistBypass:
             key === "speechProviders" && params.cfg?.plugins?.enabled === false,
           allowBundledProviderCompat: isBundledProviderCompatContract(key),
@@ -136,8 +135,6 @@ function prepareCapabilityPluginResolution(params: {
       }
       return true;
     });
-    // Runtime aliases may be absent from manifests. Partial coverage needs all
-    // eligible owners; zero coverage stays empty so cold catalogs remain unfiltered.
     if (providerIds && matchedProviderIds?.size && matchedProviderIds.size < providerIds.size) {
       return resolve(key, providerId);
     }
@@ -152,25 +149,32 @@ function prepareCapabilityPluginResolution(params: {
   };
 }
 
-function createCapabilityProviderLoadOptions(params: {
-  cfg?: OpenClawConfig;
-  resolution: CapabilityPluginResolution;
-  loadContext?: PluginRuntimeLoadContext;
-}): PluginLoadOptions {
-  const pluginIds = params.resolution.bundledCompatPluginIds;
+function createCapabilityLoad<K extends CapabilityProviderRegistryKey>(
+  params: { key: K; cfg?: OpenClawConfig },
+  resolution: CapabilityPluginResolution,
+  loadContext: PluginRuntimeLoadContext | undefined,
+  requested: Set<string> | undefined,
+) {
+  const pluginIds = resolution.bundledCompatPluginIds;
   const config = withBundledPluginEnablementCompat({
     config: params.cfg,
     pluginIds,
-    ...(params.loadContext?.env ? { env: params.loadContext.env } : {}),
+    ...(loadContext?.env ? { env: loadContext.env } : {}),
   });
   const overrides: PluginLoadOptions = {
     ...(config === undefined ? {} : { config }),
-    onlyPluginIds: params.resolution.runtimePluginIds,
+    onlyPluginIds: resolution.runtimePluginIds,
     activate: false,
   };
-  return params.loadContext
-    ? buildPluginRuntimeLoadOptions(params.loadContext, overrides)
+  const loadOptions = loadContext
+    ? buildPluginRuntimeLoadOptions(loadContext, overrides)
     : overrides;
+  return {
+    key: params.key,
+    bundledCompatPluginIds: resolution.bundledCompatPluginIds,
+    loadOptions,
+    requested,
+  };
 }
 
 function resolveCapabilityLoadContext(
@@ -181,8 +185,6 @@ function resolveCapabilityLoadContext(
   if (!context?.metadataSnapshot || context.env !== process.env) {
     return undefined;
   }
-  // Validate the caller's original policy before speech compatibility derives an enabled config.
-  // A retained request must not borrow facts from a replaced or differently scoped generation.
   return getCurrentPluginMetadataSnapshot({
     config: cfg,
     workspaceDir: context.workspaceDir,
@@ -255,11 +257,7 @@ function collectRequestedCapabilityProviderIds(params: {
 function shouldScopeCapabilityLoadToRequestedProviders(
   key: CapabilityProviderRegistryKey,
 ): key is keyof PluginCapabilityCatalog {
-  return (
-    key === "speechProviders" ||
-    key === "realtimeTranscriptionProviders" ||
-    key === "realtimeVoiceProviders"
-  );
+  return capabilityCatalogFamilies.some((family) => family === key);
 }
 
 function* capabilityProviderIds(provider: { id: string; aliases?: unknown }) {
@@ -440,7 +438,6 @@ export function preparePluginCapabilityProviderLookup<K extends CapabilityProvid
     return { load: undefined, resolve: (_entries: PluginRegistry[K]) => undefined };
   }
 
-  // A targeted lookup retains only the canonical/alias winner, never competing providers.
   const projections = new WeakMap<object, () => CapabilityProviderFor<K>>();
   const selectRegistry: SelectedCapabilityRegistry<K> | undefined =
     onSelectedRegistry &&
@@ -477,26 +474,18 @@ export function preparePluginCapabilityProviderLookup<K extends CapabilityProvid
   });
   let pluginIds = resolvePluginIds(params.key, params.providerId);
   if (pluginIds.runtimePluginIds.length === 0) {
-    // Manifest contracts index canonical provider ids, while runtime providers
-    // may expose aliases. Fall back to the capability owners so a configured
-    // alias can still resolve when its provider is absent from the active registry.
     pluginIds = resolvePluginIds(params.key);
     if (pluginIds.runtimePluginIds.length === 0) {
       return { load: undefined, resolve: (_entries: PluginRegistry[K]) => undefined };
     }
   }
 
-  const loadOptions = createCapabilityProviderLoadOptions({
-    cfg: params.cfg,
-    resolution: pluginIds,
+  const load = createCapabilityLoad(
+    params,
+    pluginIds,
     loadContext,
-  });
-  const load = {
-    key: params.key,
-    bundledCompatPluginIds: pluginIds.bundledCompatPluginIds,
-    loadOptions,
-    requested: new Set([params.providerId.toLowerCase()]),
-  };
+    new Set([params.providerId.toLowerCase()]),
+  );
   return {
     load,
     prepareLoad: () => prepareCapabilityProviderLoad(load, selectRegistry),
@@ -530,8 +519,6 @@ export function preparePluginCapabilityProviderResolution<K extends CapabilityPr
       includeVoiceModel: activeProviders.length > 0,
     }) ?? new Set<string>();
   const mergeManifestProviders = shouldMergeManifestProvidersWhenActive(params.key);
-  // Media/generation catalogs include every eligible owner; their execution owners
-  // select models later. Additional ids must not narrow an unscoped catalog.
   if (requested.size > 0 || (activeProviders.length > 0 && !mergeManifestProviders)) {
     for (const providerId of params.additionalProviderIds ?? []) {
       addStringValue(requested, providerId);
@@ -567,17 +554,7 @@ export function preparePluginCapabilityProviderResolution<K extends CapabilityPr
   const pluginIds = requestedPluginIds?.runtimePluginIds.length
     ? requestedPluginIds
     : resolvePluginIds(params.key);
-  const loadOptions = createCapabilityProviderLoadOptions({
-    cfg: params.cfg,
-    resolution: pluginIds,
-    loadContext,
-  });
-  const load = {
-    key: params.key,
-    bundledCompatPluginIds: pluginIds.bundledCompatPluginIds,
-    loadOptions,
-    requested: requestedProviderFilter,
-  };
+  const load = createCapabilityLoad(params, pluginIds, loadContext, requestedProviderFilter);
   return {
     load,
     prepareLoad: () => prepareCapabilityProviderLoad(load, onSelectedRegistry),

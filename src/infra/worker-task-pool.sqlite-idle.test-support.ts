@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { AsyncResource } from "node:async_hooks";
-import type { DatabaseSync } from "node:sqlite";
 import { threadId } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawAgentDatabaseReadOnlyScope } from "../state/openclaw-agent-db-readonly-scope.js";
+import type { EngineConnection } from "./sql-connection.js";
 import { SQLITE_IDLE_HANDLE_TTL_MS } from "./sqlite-handle-lifecycle.js";
 import { serveOwnedWorkerTasks } from "./worker-task-server.js";
 
@@ -15,8 +15,6 @@ export type SqliteIdleReply = {
   reused?: boolean;
 };
 
-// Advance only the database idle clock, preserving the async context in which
-// Node creates each timer. Fake timer callbacks alone would hide stale task ALS.
 const timers = new Map<ReturnType<typeof setTimeout>, () => void>();
 const nativeSetTimeout = globalThis.setTimeout;
 const nativeClearTimeout = globalThis.clearTimeout;
@@ -36,13 +34,12 @@ globalThis.clearTimeout = (...args) => {
 };
 
 let scope: OpenClawAgentDatabaseReadOnlyScope | undefined;
-let connection: DatabaseSync | undefined;
+let connection: EngineConnection | undefined;
 serveOwnedWorkerTasks<SqliteIdleReply>(
   async (input) => {
     assert.ok(isRecord(input));
     let reused: boolean | undefined;
     if (input.expire) {
-      // Failed close rearms its timer; expire only this generation so failure cannot spin.
       const expiringTimers = [...timers];
       for (const [timer, expire] of expiringTimers) {
         clearTimeout(timer);
@@ -50,7 +47,6 @@ serveOwnedWorkerTasks<SqliteIdleReply>(
       }
     } else {
       assert.equal(typeof input.path, "string");
-      // Keep this cold import inside the first admitted task, as transcript readers do.
       const { OpenClawAgentDatabaseReadOnlyScope, withScopedOpenClawAgentDatabaseReadOnly } =
         await import("../state/openclaw-agent-db-readonly-scope.js");
       scope ??= new OpenClawAgentDatabaseReadOnlyScope();

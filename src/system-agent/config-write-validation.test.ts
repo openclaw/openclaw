@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createSystemAgentTool } from "../agents/tools/system-agent-tool.js";
 import * as configRuntime from "../config/config.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../config/config.js";
+import { clearRuntimeConfigSnapshot } from "../config/config.js";
 import { ConfigWritePostCommitError } from "../config/io.write-errors.js";
 import {
   setRuntimeConfigSnapshot,
@@ -15,7 +15,8 @@ import { writeSecretStoreEntryForConfigRefInDatabase } from "../secrets/store/se
 import * as secretStore from "../secrets/store/secret-store.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db-cache.js";
 import { SystemAgentOperationExitError } from "./operations-execution-helpers.js";
-import { executeSystemAgentOperation, type SystemAgentCommandDeps } from "./operations.js";
+import { executeSystemAgentOperation } from "./operations.js";
+import * as setupInference from "./setup-inference.js";
 import { createSystemAgentTestRuntime } from "./system-agent.runtime.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -24,7 +25,6 @@ afterEach(async () => {
   vi.restoreAllMocks();
   setRuntimeConfigSnapshotRefreshHandler(null);
   await closeOpenClawStateDatabaseAsync();
-  clearConfigCache();
   clearRuntimeConfigSnapshot();
   vi.unstubAllEnvs();
 });
@@ -74,15 +74,12 @@ describe("executeSystemAgentOperation approved config writes", () => {
         JSON.stringify({ agents: { defaults: { model: { primary: "fixture/primary" } } } }),
       );
       const { runtime, lines } = createSystemAgentTestRuntime();
-      const verifyInferenceConfig = vi.fn<
-        NonNullable<SystemAgentCommandDeps["verifyInferenceConfig"]>
-      >(async () => {
-        throw new Error("Unexpected config-write inference probe");
-      });
+      const verifyInferenceConfig = vi
+        .spyOn(setupInference, "verifySetupInferenceConfig")
+        .mockRejectedValue(new Error("Unexpected config-write inference probe"));
       await expect(
         executeSystemAgentOperation({ kind: "config-set", path: configKey, value }, runtime, {
           approved: true,
-          deps: { verifyInferenceConfig },
         }),
       ).resolves.toMatchObject({ applied: true });
       expect(JSON.parse(await fs.readFile(configPath, "utf8"))).toMatchObject(saved);
@@ -172,8 +169,6 @@ describe("executeSystemAgentOperation approved config writes", () => {
   );
 });
 
-// This unit lane has no worker broker. Keep the real insert-only SQLite kernel;
-// only transport admission is inline. The config CLI and postcommit writer are real.
 describe("chat secret config-write recovery", () => {
   const secret = "synthetic-chat-secret";
   const team = { kind: "team" } as const;
@@ -242,8 +237,6 @@ describe("chat secret config-write recovery", () => {
           committed = JSON.parse(await fs.readFile(configPath, "utf8")) as OpenClawConfig;
           expect(committed.gateway?.auth?.token).toMatchObject({ source: "store" });
           if (state !== "restored") {
-            // An external edit after commit prevents rollback from overwriting
-            // the newer owner, including a consumer adopting our new entry.
             const concurrent = structuredClone(committed);
             concurrent.gateway = { ...concurrent.gateway, port: 19002 };
             if (state === "shared") {

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import { createServer, type ServerResponse } from "node:http";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { zstdDecompressSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
@@ -9,6 +10,7 @@ import { isInternalRuntimeContextCarrierText } from "../../../../extensions/qa-l
 import { buildDeviceAuthPayloadV3 } from "../../../../packages/gateway-client/src/device-auth.js";
 import { rawDataToString } from "../../../../packages/gateway-client/src/websocket-data.js";
 import type { ResponseFrame } from "../../../../packages/gateway-protocol/src/schema/frames.js";
+import { isRetryableGatewayStartupUnavailableError } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { PROTOCOL_VERSION } from "../../../../packages/gateway-protocol/src/version.js";
 import {
   loadOrCreateDeviceIdentity,
@@ -66,13 +68,12 @@ function allUserTexts(body: ProviderRequest): string[] {
 }
 
 function userTexts(body: ProviderRequest): string[] {
-  // The HTTP payload has serialized carrier text, not the internal carrier marker.
   return allUserTexts(body).filter((text) => !isInternalRuntimeContextCarrierText(text));
 }
 
 async function connectOperator(gateway: OpenClawTestInstance, email: string, signal: AbortSignal) {
   const identity = loadOrCreateDeviceIdentity({
-    path: gateway.state.statePath("proof-identities", `${email}.sqlite`),
+    path: gateway.state.statePath("proof-identities", email, "client", "credentials.sqlite"),
   });
   const socket = new WebSocket(gateway.url, {
     headers: {
@@ -83,7 +84,6 @@ async function connectOperator(gateway: OpenClawTestInstance, email: string, sig
     },
   });
   const challenge = createDeferred<string>();
-  // Acquisition owns failures that can arrive before the socket opens.
   void challenge.promise.catch(() => {});
   const pending = new Map<string, ReturnType<typeof createDeferred<ResponseFrame>>>();
   const fail = (error: Error) => {
@@ -96,7 +96,11 @@ async function connectOperator(gateway: OpenClawTestInstance, email: string, sig
   const abort = () => fail(new Error("Provider review fixture canceled"));
   signal.addEventListener("abort", abort, { once: true });
   socket.on("error", fail);
-  socket.on("close", () => fail(new Error("Provider review Gateway connection closed")));
+  const closed = createDeferred<number>();
+  socket.on("close", (code) => {
+    closed.resolve(code);
+    fail(new Error("Provider review Gateway connection closed"));
+  });
   socket.on("message", (data) => {
     const frame = JSON.parse(rawDataToString(data)) as
       | ResponseFrame
@@ -117,11 +121,20 @@ async function connectOperator(gateway: OpenClawTestInstance, email: string, sig
     return result.promise;
   };
   const call = async (method: string, params: unknown): Promise<unknown> => {
-    const result = await request(method, params);
-    if (!result.ok) {
-      throw new Error(`${method}: ${JSON.stringify(result.error)}`);
+    for (;;) {
+      const result = await request(method, params);
+      if (result.ok) {
+        return result.payload;
+      }
+      const retryAfterMs = result.error?.retryAfterMs;
+      if (
+        !isRetryableGatewayStartupUnavailableError(result.error) ||
+        typeof retryAfterMs !== "number"
+      ) {
+        throw new Error(`${method}: ${JSON.stringify(result.error)}`);
+      }
+      await delay(retryAfterMs, undefined, { signal });
     }
-    return result.payload;
   };
   const close = async () => {
     signal.removeEventListener("abort", abort);
@@ -166,7 +179,7 @@ async function connectOperator(gateway: OpenClawTestInstance, email: string, sig
       })) as { auth: { scopes: string[] } };
       scopes = hello.auth.scopes;
     });
-    return { deviceId: identity.deviceId, scopes, call, request, close };
+    return { deviceId: identity.deviceId, scopes, call, request, close, closed: closed.promise };
   } catch (error) {
     await close();
     throw error;
@@ -554,18 +567,16 @@ describe("Gateway provider review product proof", () => {
         signal.throwIfAborted();
         mark("barrier-entered");
         await admin.call("device.pair.remove", { deviceId: owner.deviceId });
+        await expect(owner.closed).resolves.toBe(4001);
         mark("device-removed");
         releaseBarrier.resolve();
         mark("barrier-released");
-        await expect(terminal).resolves.toMatchObject({ status: "error" });
-        expect(requests).toHaveLength(3);
+        await expect(terminal).resolves.toMatchObject({ status: "ok" });
+        expect(requests).toHaveLength(4);
+        expect(userTexts(requests[3]!)).toEqual([...userTexts(requests[2]!), REVOKED_STEER]);
         expect(
           (await describeSession(admin, revoked.sessionKey)).session.providerReview,
-        ).toMatchObject({
-          id: revoked.reviewId,
-          continuationMessage: REVOKED_STEER,
-          canContinue: true,
-        });
+        ).toBeUndefined();
       },
       () => {
         context.signal.removeEventListener("abort", cancelBarrier);

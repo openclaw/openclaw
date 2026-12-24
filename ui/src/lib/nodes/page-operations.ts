@@ -1,24 +1,17 @@
-// Presentation-free by contract: confirmations and secret reveals belong to the owning
-// page, because native window.confirm/window.prompt silently answer in webviews with no
-// dialog bridge and would end the action with no outcome and no recorded reason.
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import type {
   ExecApprovalsNodeSnapshot as GatewayExecApprovalsNodeSnapshot,
   ExecApprovalsSnapshot as GatewayExecApprovalsSnapshot,
 } from "../../../../packages/gateway-protocol/src/schema/exec-approvals.js";
 import type { DevicePairingList } from "../../../../src/gateway/device-pairing-list.types.js";
 import type { NodeListNode } from "../../../../src/shared/node-list-types.js";
-import { removePathValue, setPathValue } from "../config-form-utils.ts";
+import { copyWithPathPatch, pruneEmptyConfigForm } from "../config-form-utils.ts";
 import { formatUiError } from "../format-error.ts";
 import { clearDeviceAuthToken, loadOrCreateDeviceIdentity, storeDeviceAuthToken } from "./index.ts";
 
 type GatewayRequestClient = {
   request<T = unknown>(method: string, params?: unknown): Promise<T>;
-};
-
-type NodesGatewaySnapshot = {
-  client: GatewayRequestClient | null;
-  connected: boolean;
 };
 
 type WireExecApprovalsFile = GatewayExecApprovalsSnapshot["file"];
@@ -29,16 +22,13 @@ export type ExecApprovalsResolvedDefaults = NonNullable<
 >;
 export type ExecSecurity = ExecApprovalsResolvedDefaults["security"];
 export type ExecAsk = ExecApprovalsResolvedDefaults["ask"];
-// Editor choices stay closed even though the wire accepts policy strings for host normalization.
 type ExecApprovalsDefaults = Partial<ExecApprovalsResolvedDefaults>;
-
-type ExecApprovalsAgent = ExecApprovalsDefaults & Pick<WireExecApprovalsAgent, "allowlist">;
 
 export type ExecApprovalsFile = {
   version?: number;
   socket?: Pick<NonNullable<WireExecApprovalsFile["socket"]>, "path">;
   defaults?: ExecApprovalsDefaults;
-  agents?: Record<string, ExecApprovalsAgent>;
+  agents?: Record<string, ExecApprovalsDefaults & Pick<WireExecApprovalsAgent, "allowlist">>;
 };
 
 type FileExecApprovalsSnapshot = Omit<GatewayExecApprovalsSnapshot, "file"> & {
@@ -65,8 +55,6 @@ export type ExecApprovalsTarget = { kind: "gateway" } | { kind: "node"; nodeId: 
 type NodesRequestState = {
   client: GatewayRequestClient | null;
   connected: boolean;
-  // Auto-reconnect keeps the same client; the page advances this generation
-  // whenever requests from the previous connection must become inert.
   requestGeneration: number;
 };
 
@@ -75,12 +63,15 @@ type QueuedRefresh = "none" | "quiet" | "visible";
 type InventoryState = NodesRequestState & {
   nodesLoading: boolean;
   nodesQueuedRefresh: QueuedRefresh;
-  nodes: Array<Record<string, unknown>>;
+  nodesLoadError: string | null;
+  nodes: NodeListNode[];
   lastError: string | null;
   devicesLoading: boolean;
   devicesQueuedRefresh: QueuedRefresh;
+  devicesLoadError: string | null;
   devicesError: string | null;
   devicesList: DevicePairingList | null;
+  devicesDeciding: readonly { requestId: string }[];
 };
 
 type ExecApprovalsState = NodesRequestState & {
@@ -88,15 +79,17 @@ type ExecApprovalsState = NodesRequestState & {
   execApprovalsSaving: boolean;
   execApprovalsDirty: boolean;
   execApprovalsSnapshot: ExecApprovalsSnapshot | null;
+  gatewayHostDefaults: ExecApprovalsResolvedDefaults | null;
   execApprovalsForm: ExecApprovalsFile | null;
-  execApprovalsSelectedAgent: string | null;
+  execApprovalsError: string | null;
+  execApprovalsSavedNotice: boolean;
   lastError: string | null;
 };
 
 export type DevicesPageDataState = InventoryState & ExecApprovalsState;
 
 export function createInitialDevicesState(
-  snapshot: Partial<NodesGatewaySnapshot> = {},
+  snapshot: Partial<{ client: GatewayRequestClient | null; connected: boolean }> = {},
 ): DevicesPageDataState {
   return {
     client: snapshot.client ?? null,
@@ -104,18 +97,23 @@ export function createInitialDevicesState(
     requestGeneration: 0,
     nodesLoading: false,
     nodesQueuedRefresh: "none",
+    nodesLoadError: null,
     nodes: [],
     lastError: null,
     devicesLoading: false,
     devicesQueuedRefresh: "none",
+    devicesLoadError: null,
     devicesError: null,
     devicesList: null,
+    devicesDeciding: [],
     execApprovalsLoading: false,
     execApprovalsSaving: false,
     execApprovalsDirty: false,
     execApprovalsSnapshot: null,
+    gatewayHostDefaults: null,
     execApprovalsForm: null,
-    execApprovalsSelectedAgent: null,
+    execApprovalsError: null,
+    execApprovalsSavedNotice: false,
   };
 }
 
@@ -125,10 +123,6 @@ function isCurrentNodesRequest(
   generation: number,
 ): boolean {
   return state.connected && state.client === client && state.requestGeneration === generation;
-}
-
-function queueRefresh(current: QueuedRefresh, quiet: boolean | undefined): QueuedRefresh {
-  return current === "visible" || quiet !== true ? "visible" : "quiet";
 }
 
 export function loadNodes(state: InventoryState, opts?: { quiet?: boolean }) {
@@ -150,34 +144,35 @@ async function loadInventory(
   }
   const loading = `${kind}Loading` as const;
   const queuedRefresh = `${kind}QueuedRefresh` as const;
-  const error = kind === "nodes" ? "lastError" : "devicesError";
+  const loadError = `${kind}LoadError` as const;
   if (state[loading]) {
-    state[queuedRefresh] = queueRefresh(state[queuedRefresh], opts?.quiet);
+    state[queuedRefresh] =
+      state[queuedRefresh] === "visible" || opts?.quiet !== true ? "visible" : "quiet";
     return;
   }
   state[loading] = true;
   if (!opts?.quiet) {
-    state[error] = null;
+    state[loadError] = null;
+    state[kind === "nodes" ? "lastError" : "devicesError"] = null;
   }
   const generation = state.requestGeneration;
   try {
     if (kind === "nodes") {
-      const res = await client.request<{ nodes?: NodeListNode[] }>("node.list", {});
+      const res = await client.request<{ nodes: NodeListNode[] }>("node.list", {});
       if (isCurrentNodesRequest(state, client, generation)) {
-        state.nodes = Array.isArray(res.nodes) ? res.nodes : [];
+        state.nodes = res.nodes;
+        state.nodesLoadError = null;
       }
     } else {
-      const res = await client.request<Partial<DevicePairingList>>("device.pair.list", {});
+      const res = await client.request<DevicePairingList>("device.pair.list", {});
       if (isCurrentNodesRequest(state, client, generation)) {
-        state.devicesList = {
-          pending: Array.isArray(res?.pending) ? res.pending : [],
-          paired: Array.isArray(res?.paired) ? res.paired : [],
-        };
+        state.devicesList = res;
+        state.devicesLoadError = null;
       }
     }
   } catch (err) {
     if (!opts?.quiet && isCurrentNodesRequest(state, client, generation)) {
-      state[error] = formatUiError(err);
+      state[loadError] = formatUiError(err);
     }
   } finally {
     if (isCurrentNodesRequest(state, client, generation)) {
@@ -191,7 +186,6 @@ async function loadInventory(
   }
 }
 
-// Persist accepted mutations before fencing their captured connection's view refresh.
 async function runDeviceMutation<T>(
   state: InventoryState,
   mutate: (client: GatewayRequestClient) => Promise<T>,
@@ -215,12 +209,33 @@ async function runDeviceMutation<T>(
   }
 }
 
+async function decidePairing(
+  state: InventoryState,
+  requestId: string,
+  decide: () => Promise<unknown>,
+) {
+  if (state.devicesDeciding.some((decision) => decision.requestId === requestId)) {
+    return;
+  }
+  const decision = { requestId };
+  state.devicesDeciding = [...state.devicesDeciding, decision];
+  try {
+    await decide();
+  } finally {
+    state.devicesDeciding = state.devicesDeciding.filter((pending) => pending !== decision);
+  }
+}
+
 export async function approveDevicePairing(state: InventoryState, requestId: string) {
-  await runDeviceMutation(state, (client) => client.request("device.pair.approve", { requestId }));
+  await decidePairing(state, requestId, () =>
+    runDeviceMutation(state, (client) => client.request("device.pair.approve", { requestId })),
+  );
 }
 
 export async function rejectDevicePairing(state: InventoryState, requestId: string) {
-  await runDeviceMutation(state, (client) => client.request("device.pair.reject", { requestId }));
+  await decidePairing(state, requestId, () =>
+    runDeviceMutation(state, (client) => client.request("device.pair.reject", { requestId })),
+  );
 }
 
 export type InventoryRemovalRequest = {
@@ -234,9 +249,6 @@ async function removeInventoryEntryRpc(
   client: GatewayRequestClient,
   entry: InventoryRemovalRequest,
 ) {
-  // Node removal first: it revokes the node role (deleting node-only device rows)
-  // and clears any legacy node pairing under the same id. A mixed-role record
-  // then loses its remaining roles via the device-level removal.
   if (entry.removeNode) {
     await client.request("node.pair.remove", { nodeId: entry.id });
   }
@@ -245,8 +257,6 @@ async function removeInventoryEntryRpc(
   }
 }
 
-// Reload quietly and assign the failure afterwards: a non-quiet loadDevices
-// clears devicesError first, which would erase the message before it renders.
 async function reloadInventory(state: InventoryState, opts?: { error?: string }) {
   const quiet = opts?.error !== undefined;
   await Promise.all([loadDevices(state, { quiet }), loadNodes(state, { quiet })]);
@@ -255,7 +265,6 @@ async function reloadInventory(state: InventoryState, opts?: { error?: string })
   }
 }
 
-// Inventory mutations refresh the current connection, including after failed partial removals.
 async function runInventoryMutation(
   state: InventoryState,
   mutate: (client: GatewayRequestClient) => Promise<unknown>,
@@ -296,13 +305,12 @@ export async function removeStaleInventoryEntries(
     state,
     failures.length > 0
       ? {
-          error: `Failed to remove ${failures.length} entr${failures.length === 1 ? "y" : "ies"}: ${failures[0]}`,
+          error: `Couldn’t remove ${failures.length} entr${failures.length === 1 ? "y" : "ies"}. Review the remaining entries before trying again. Details: ${failures[0]}`,
         }
       : undefined,
   );
 }
 
-/** Null closes the rename dialog; an error leaves the attempted alias retryable. */
 export async function renameDevice(
   state: InventoryState,
   params: { deviceId: string; label: string },
@@ -330,35 +338,25 @@ export async function renameDevice(
 }
 
 export function approveNodePairingRequest(state: InventoryState, requestId: string) {
-  return runInventoryMutation(state, (client) =>
-    client.request("node.pair.approve", { requestId }),
+  return decidePairing(state, requestId, () =>
+    runInventoryMutation(state, (client) => client.request("node.pair.approve", { requestId })),
   );
 }
 
 export function rejectNodePairingRequest(state: InventoryState, requestId: string) {
-  return runInventoryMutation(state, (client) => client.request("node.pair.reject", { requestId }));
+  return decidePairing(state, requestId, () =>
+    runInventoryMutation(state, (client) => client.request("node.pair.reject", { requestId })),
+  );
 }
 
-/**
- * How a rotation ended, for the owning page to report. The Gateway echoes the bearer
- * token only to a device rotating its own token, so a cross-device rotation is a real
- * outcome with no secret to show rather than a failure.
- */
-type RotatedDeviceTokenOutcome =
+export type RotatedDeviceTokenOutcome =
   | { delivery: "in-band"; token: string }
   | { delivery: "withheld-cross-device" };
 
-/**
- * The Gateway echoes back the raw request `deviceId` and the stored `role`, so a returned
- * grant is compared on the same trim normalization the device-auth store applies
- * (`normalizeDeviceAuthRole`) rather than by raw equality.
- */
 function matchesRequestedGrant(value: unknown, requested: string): boolean {
   return typeof value === "string" && value.trim().length > 0 && value.trim() === requested.trim();
 }
 
-// Browser RPC responses are unvalidated. Require the requested grant and a matching
-// delivery/secret pair before presenting either outcome: the old token is already dead.
 function classifyRotationOutcome(
   payload: unknown,
   requested: { deviceId: string; role: string },
@@ -374,7 +372,6 @@ function classifyRotationOutcome(
     typeof rotatedAtMs === "number" &&
     Number.isInteger(rotatedAtMs) &&
     rotatedAtMs >= 0;
-  // An empty token is malformed, not a withheld secret.
   const rawToken = result?.token;
   const token = typeof rawToken === "string" && rawToken.length > 0 ? rawToken : undefined;
   const tokenAbsent = rawToken === undefined;
@@ -408,8 +405,6 @@ export async function rotateDeviceToken(
     const outcome = classifyRotationOutcome(res, requestParams);
     if (outcome.delivery === "in-band") {
       const identity = await loadOrCreateDeviceIdentity();
-      // RPC success retires the old bearer and may immediately reconnect the page.
-      // Commit the exact captured credential scope before fencing render projections.
       if (res.deviceId === identity.deviceId || requestParams.deviceId === identity.deviceId) {
         storeDeviceAuthToken({
           deviceId: identity.deviceId,
@@ -432,8 +427,6 @@ export async function revokeDeviceToken(
     const { gatewayUrl, ...requestParams } = params;
     await client.request("device.token.revoke", requestParams);
     const identity = await loadOrCreateDeviceIdentity();
-    // Clearing the successfully revoked credential belongs to this captured scope,
-    // not to the page generation invalidated by the resulting reconnect.
     if (requestParams.deviceId === identity.deviceId) {
       clearDeviceAuthToken({
         deviceId: identity.deviceId,
@@ -468,21 +461,26 @@ export async function loadExecApprovals(
     return;
   }
   state.execApprovalsLoading = true;
-  state.lastError = null;
+  state.execApprovalsError = null;
   const generation = state.requestGeneration;
   try {
     const rpc = resolveExecApprovalsRpc(target);
     if (!rpc) {
-      state.lastError = "Select a node before loading exec approvals.";
+      state.execApprovalsError = "Select a device before loading exec approvals.";
       return;
     }
     const res = await client.request<ExecApprovalsSnapshot>(rpc.method, rpc.params);
     if (isCurrentNodesRequest(state, client, generation)) {
+      state.gatewayHostDefaults =
+        target?.kind !== "node" && !isNativeExecApprovalsSnapshot(res)
+          ? (res.resolvedDefaults ?? null)
+          : null;
       applyExecApprovalsSnapshot(state, res);
     }
   } catch (err) {
     if (isCurrentNodesRequest(state, client, generation)) {
-      state.lastError = formatUiError(err);
+      state.gatewayHostDefaults = null;
+      state.execApprovalsError = formatUiError(err);
     }
   } finally {
     if (isCurrentNodesRequest(state, client, generation)) {
@@ -492,15 +490,16 @@ export async function loadExecApprovals(
 }
 
 function applyExecApprovalsSnapshot(state: ExecApprovalsState, snapshot: ExecApprovalsSnapshot) {
+  if (state.execApprovalsDirty) {
+    return;
+  }
   state.execApprovalsSnapshot = snapshot;
   if (isNativeExecApprovalsSnapshot(snapshot)) {
     state.execApprovalsForm = null;
     state.execApprovalsDirty = false;
     return;
   }
-  if (!state.execApprovalsDirty) {
-    state.execApprovalsForm = structuredClone(snapshot.file);
-  }
+  state.execApprovalsForm = snapshot.file;
 }
 
 export function isNativeExecApprovalsSnapshot(
@@ -518,23 +517,24 @@ export async function saveExecApprovals(
     return;
   }
   state.execApprovalsSaving = true;
-  state.lastError = null;
+  state.execApprovalsSavedNotice = false;
+  state.execApprovalsError = null;
   const generation = state.requestGeneration;
   try {
     if (isNativeExecApprovalsSnapshot(state.execApprovalsSnapshot)) {
-      state.lastError =
-        "Host-native node approvals are read-only here; use the companion app or approvals set --node.";
+      state.execApprovalsError =
+        "Device approvals are read-only here. Use the companion app or approvals set --node.";
       return;
     }
     const baseHash = state.execApprovalsSnapshot?.hash;
     if (!baseHash) {
-      state.lastError = "Exec approvals hash missing; reload and retry.";
+      state.execApprovalsError = "Exec approvals hash missing; reload and retry.";
       return;
     }
     const file = state.execApprovalsForm ?? state.execApprovalsSnapshot?.file ?? {};
     const rpc = resolveExecApprovalsRpc(target, { file, baseHash });
     if (!rpc) {
-      state.lastError = "Select a node before saving exec approvals.";
+      state.execApprovalsError = "Select a device before saving exec approvals.";
       return;
     }
     await client.request(rpc.method, rpc.params);
@@ -542,10 +542,13 @@ export async function saveExecApprovals(
       return;
     }
     state.execApprovalsDirty = false;
+    state.execApprovalsSavedNotice = true;
+    state.gatewayHostDefaults = null;
     await loadExecApprovals(state, target);
   } catch (err) {
     if (isCurrentNodesRequest(state, client, generation)) {
-      state.lastError = formatUiError(err);
+      state.gatewayHostDefaults = null;
+      state.execApprovalsError = formatUiError(err);
     }
   } finally {
     if (isCurrentNodesRequest(state, client, generation)) {
@@ -556,16 +559,23 @@ export async function saveExecApprovals(
 
 function mutateExecApprovalsForm(
   state: ExecApprovalsState,
-  mutate: (form: ExecApprovalsFile) => void,
+  path: Array<string | number>,
+  value: unknown,
+  mode: "copy-set" | "copy-remove",
 ) {
   if (isNativeExecApprovalsSnapshot(state.execApprovalsSnapshot)) {
-    state.lastError = "Host-native node approvals are read-only here.";
+    state.execApprovalsError =
+      "Device approvals are read-only here. Use the companion app or approvals set --node.";
     return;
   }
-  const base = structuredClone(state.execApprovalsForm ?? state.execApprovalsSnapshot?.file ?? {});
-  mutate(base);
-  state.execApprovalsForm = base;
-  state.execApprovalsDirty = true;
+  const original = state.execApprovalsSnapshot?.file ?? {};
+  const base = state.execApprovalsForm ?? original;
+  const next = copyWithPathPatch(base, path, value, mode);
+  state.execApprovalsForm = (next.ok ? asOptionalRecord(next.value) : undefined) ?? base;
+  state.execApprovalsDirty =
+    stableStringify(pruneEmptyConfigForm(state.execApprovalsForm, original)) !==
+    stableStringify(original);
+  state.execApprovalsSavedNotice = false;
 }
 
 export function updateExecApprovalsFormValue(
@@ -573,12 +583,12 @@ export function updateExecApprovalsFormValue(
   path: Array<string | number>,
   value: unknown,
 ) {
-  mutateExecApprovalsForm(state, (form) => setPathValue(form, path, value));
+  mutateExecApprovalsForm(state, path, value, "copy-set");
 }
 
 export function removeExecApprovalsFormValue(
   state: ExecApprovalsState,
   path: Array<string | number>,
 ) {
-  mutateExecApprovalsForm(state, (form) => removePathValue(form, path));
+  mutateExecApprovalsForm(state, path, undefined, "copy-remove");
 }

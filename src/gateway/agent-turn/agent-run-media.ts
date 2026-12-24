@@ -1,33 +1,75 @@
+import { isRpcSourceRegistered } from "../../sessions/session-controller.rpc-sources.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import type { WebchatReplyMediaRequesterContext } from "../server-methods/chat-reply-media.js";
 import { resolveChatSendCallerContext } from "../server-methods/gateway-client-identity.js";
 import { dispatchAgentRunFromGateway } from "./agent-run-dispatch.js";
 import type { StartAgentRunExecutionParams } from "./agent-run-execution-types.js";
 
-/** Bind assistant media to the agent command before dispatch releases its run owner. */
 export function dispatchAgentRunWithMedia(
   dispatch: Parameters<typeof dispatchAgentRunFromGateway>[0],
-  params: Pick<StartAgentRunExecutionParams, "cfg" | "client" | "activeSessionAgentId"> & {
-    prepared: Pick<StartAgentRunExecutionParams["prepared"], "lifecycleStorePath">;
+  params: Pick<
+    StartAgentRunExecutionParams,
+    "cfg" | "client" | "activeSessionAgentId" | "sessionEntry"
+  > & {
+    prepared: Pick<
+      StartAgentRunExecutionParams["prepared"],
+      "lifecycleStorePath" | "imageUnderstandingModel" | "replyDispatchRuntime"
+    >;
   },
 ) {
   const { ingressOpts, admittedRunEntry, abortController } = dispatch;
   const sessionKey = ingressOpts.sessionKey;
-  if (!sessionKey) {
+  if (!sessionKey && !params.prepared.imageUnderstandingModel) {
     return dispatchAgentRunFromGateway(dispatch);
   }
   const caller: WebchatReplyMediaRequesterContext | undefined = params.client
     ? resolveChatSendCallerContext(params.client)
     : undefined;
   const runContext = ingressOpts.runContext;
-  // Preserve the dispatch object's execution-identity binding.
   dispatch.loadMedia = async () => {
+    const cfg = dispatch.commandRuntimeContext?.config ?? params.cfg;
+    if (params.prepared.imageUnderstandingModel) {
+      const { prepareAgentImageUnderstanding } = await import("./agent-image-understanding.js");
+      const runtime = params.prepared.replyDispatchRuntime;
+      dispatch.assertCurrent?.();
+      const input = await prepareAgentImageUnderstanding({
+        message: ingressOpts.message,
+        media: ingressOpts.media ?? [],
+        cfg,
+        agentId: params.activeSessionAgentId,
+        agentDir: runtime.agentDir,
+        workspaceDir: ingressOpts.workspaceDir ?? runtime.workspaceDir,
+        sessionKey,
+        channel: runContext?.messageChannel ?? ingressOpts.messageChannel,
+        chatType: params.sessionEntry?.chatType,
+        activeModel: params.prepared.imageUnderstandingModel,
+        inputProvenance: ingressOpts.inputProvenance,
+        execution: {
+          signal: abortController.signal,
+          assertCurrent: () => dispatch.assertCurrent?.(),
+        },
+      });
+      dispatch.assertCurrent?.();
+      Object.assign(ingressOpts, input, { imageOrder: [] });
+    }
+    if (!sessionKey) {
+      return undefined;
+    }
     const { createAssistantCommentaryMediaCustody } =
       await import("../server-methods/chat-send-commentary-media.js");
     const { createOutboundPayloadPlan } = await import("../../infra/outbound/payloads.js");
-    const cfg = dispatch.commandRuntimeContext?.config ?? params.cfg;
+    const worker = params.client?.internal?.agentToolCaller?.workerMessageOwner;
     const mediaParams = {
       options: ingressOpts,
+      // Media is set up before admission. The run owns its ceiling by the time it produces output.
+      get workerPermissions() {
+        return worker
+          ? {
+              permissionMode:
+                admittedRunEntry?.adapter.permissionCeiling ?? params.sessionEntry?.permissionMode,
+            }
+          : undefined;
+      },
       incognito: dispatch.isIncognito === true,
       session: {
         agentId: params.activeSessionAgentId,
@@ -39,6 +81,9 @@ export function dispatchAgentRunWithMedia(
       requesterContext: {
         ...caller,
         SenderId: runContext?.senderId ?? caller?.SenderId,
+        SenderName: runContext?.senderName ?? caller?.SenderName,
+        SenderUsername: runContext?.senderUsername ?? caller?.SenderUsername,
+        SenderE164: runContext?.senderE164 ?? caller?.SenderE164,
         GroupChannel: runContext?.groupChannel ?? ingressOpts.groupChannel ?? caller?.GroupChannel,
         GroupSpace: runContext?.groupSpace ?? ingressOpts.groupSpace ?? caller?.GroupSpace,
         Provider: runContext?.messageChannel ?? ingressOpts.messageChannel ?? caller?.Provider,
@@ -50,10 +95,10 @@ export function dispatchAgentRunWithMedia(
         try {
           dispatch.assertCurrent?.();
           return (
-            Boolean(admittedRunEntry) &&
-            dispatch.context.chatAbortControllers.get(dispatch.runId) === admittedRunEntry &&
-            admittedRunEntry?.controller === abortController &&
-            !admittedRunEntry.registrationCleanupRequested &&
+            admittedRunEntry !== undefined &&
+            isRpcSourceRegistered(admittedRunEntry) &&
+            admittedRunEntry.input.abortSignal === abortController.signal &&
+            !admittedRunEntry.input.retirementRequested &&
             !abortController.signal.aborted
           );
         } catch {
@@ -75,7 +120,6 @@ export function dispatchAgentRunWithMedia(
           ingressOpts.privateCompletion ||
           ingressOpts.sessionEffects === "internal" ||
           ingressOpts.deliver === true ||
-          ingressOpts.internalDeliveryMediaUrls !== undefined ||
           !isInternalMessageChannel(ingressOpts.channel ?? ingressOpts.messageChannel)
         ) {
           return;

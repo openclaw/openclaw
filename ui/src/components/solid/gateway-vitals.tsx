@@ -30,7 +30,7 @@ function formatMemory(bytes: number): string {
 }
 
 function formatDelay(value: number): string {
-  return formatDurationCompact(value) ?? t("common.na");
+  return formatDurationCompact(value) ?? "0ms";
 }
 
 function formatCpuReading(value: number | undefined): string {
@@ -41,7 +41,7 @@ function CpuDetailRow(props: { label: string; value: number | undefined; kind: s
   return (
     <div class="gateway-cpu-detail__thread">
       <dt>
-        <span class={`gateway-cpu-key gateway-cpu-key--${props.kind}`} aria-hidden="true" />
+        <span class={["gateway-cpu-key", `gateway-cpu-key--${props.kind}`]} aria-hidden="true" />
         {props.label}
       </dt>
       <dd>
@@ -74,13 +74,18 @@ export function GatewayCpuVital(props: GatewayVitalsProps) {
         secondary: t("debug.overlay.hostShort", {
           value: formatCpuReading(breakdown?.hostUtilization),
         }),
-        // Missing attribution is not zero work. Keep the total outline but leave a gap in the stack.
         stack: parts.every((part): part is number => typeof part === "number") ? parts : undefined,
       };
     }),
   );
   return (
-    <openclaw-tooltip class="gateway-cpu-tooltip" placement="top-start" open-on-click auto-size>
+    <openclaw-tooltip
+      class="gateway-cpu-tooltip"
+      placement="top-start"
+      open-on-click
+      auto-size
+      prop:pointerThrough={true}
+    >
       <button
         type="button"
         class="gateway-cpu-trigger"
@@ -160,29 +165,33 @@ export function GatewayMemoryVital(props: GatewayVitalsProps) {
   );
 }
 
-export function GatewayVitals(props: GatewayVitalsProps) {
-  const delaySamples = createMemo(() =>
+export function GatewayDelayVital(props: GatewayVitalsProps) {
+  const samples = createMemo(() =>
     collectGatewayStatusSamples(props.history, (sample) => sample.eventLoop?.delayP99Ms),
   );
+  return (
+    <openclaw-sparkline
+      class="gateway-vital gateway-vital--delay"
+      data-degraded={props.status.eventLoop?.reasons?.includes("event_loop_delay") ? "" : undefined}
+      prop:label={t("debug.overlay.delayP99")}
+      prop:sub={
+        typeof props.status.eventLoop?.delayMaxMs === "number"
+          ? t("debug.overlay.maxShort", { value: formatDelay(props.status.eventLoop.delayMaxMs) })
+          : ""
+      }
+      prop:samples={samples()}
+      prop:format={formatDelay}
+      prop:floorMax={20}
+    />
+  );
+}
+
+export function GatewayVitals(props: GatewayVitalsProps) {
   return (
     <div class="gateway-vitals">
       <GatewayCpuVital status={props.status} history={props.history} />
       <GatewayMemoryVital status={props.status} history={props.history} />
-      <openclaw-sparkline
-        class="gateway-vital gateway-vital--delay"
-        data-degraded={
-          props.status.eventLoop?.reasons?.includes("event_loop_delay") ? "" : undefined
-        }
-        prop:label={t("debug.overlay.delayP99")}
-        prop:sub={
-          typeof props.status.eventLoop?.delayMaxMs === "number"
-            ? t("debug.overlay.maxShort", { value: formatDelay(props.status.eventLoop.delayMaxMs) })
-            : ""
-        }
-        prop:samples={delaySamples()}
-        prop:format={formatDelay}
-        prop:floorMax={20}
-      />
+      <GatewayDelayVital status={props.status} history={props.history} />
     </div>
   );
 }

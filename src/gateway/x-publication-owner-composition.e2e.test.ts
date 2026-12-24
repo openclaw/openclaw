@@ -1,13 +1,3 @@
-/**
- * Dedicated E2E tier, outside default unit CI. Select this file explicitly:
- * pnpm test src/gateway/x-publication-owner-composition.e2e.test.ts --maxWorkers=1
- *
- * Real X client/parser/verifier/monitor -> registered host ingress/context ->
- * reply dispatch/run admission -> policy/visible spawn -> sessions.create/SQLite
- * -> anonymous HTTP reader. X HTTPS and the model runtime are deterministic.
- * No publication intent, public grant, session row, or read result is injected.
- * This is in-process source-composition evidence, not live deployment proof.
- */
 import "../test-utils/prepare-compiled-subprocesses.js";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -42,7 +32,11 @@ import { resolveSessionPublicShare } from "../config/sessions/session-public-sha
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as channelOutbound from "../plugin-sdk/channel-outbound.js";
 import * as ssrfRuntime from "../plugin-sdk/ssrf-runtime.js";
-import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
+import {
+  bindLegacyPluginSdkResourceHost,
+  LegacyPluginSdkResourceHost,
+} from "../plugins/legacy-sdk-resource-host.js";
+import { getPluginInstance, runPluginStreamConsumer } from "../plugins/plugin-instance-scope.js";
 import {
   getPluginRecordRegistry,
   isPluginRecordActive,
@@ -50,18 +44,21 @@ import {
   markPluginRegistryRetired,
 } from "../plugins/registry-lifecycle.js";
 import { createPluginRegistry } from "../plugins/registry.js";
+import { disposePluginRegistryInstances } from "../plugins/runtime.js";
 import { bindGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { createPluginRuntime } from "../plugins/runtime/index.js";
 import type { PluginRuntime } from "../plugins/runtime/types.js";
 import { createPluginServiceScheduler } from "../plugins/service-scheduler.js";
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
-import { getSessionWorkAdmissionRelease } from "../sessions/session-lifecycle-admission.js";
+import { captureSessionControllerSettlement } from "../sessions/session-controller.lifecycle.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { createRuntimeEnv } from "../test-utils/plugin-runtime-env.js";
+import { prepareAgentWaitForTurn } from "./agent-turn/agent-wait.js";
 import { isPublicSessionShareActive } from "./control-ui-public-session-read.js";
 import { createGatewayMethodRegistry } from "./methods/registry.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { AUTH_TOKEN, createTestGatewayServer, sendRequest } from "./server-http.test-harness.js";
+import { createMockGatewayLifecycleRuntime } from "./server-lifecycle-runtime.test-support.js";
 import { sessionCreateHandlers } from "./server-methods/sessions-create.js";
 import type { GatewayRequestHandlerOptions } from "./server-methods/types.js";
 import { bindSessionRowProjection } from "./session-row-projection-access.js";
@@ -100,14 +97,12 @@ let rejectIngress: ((error: unknown) => void) | undefined;
 const appToken = "synthetic-x-composition-app-token";
 const userToken = "synthetic-x-composition-user-token";
 const deniedWorkSessionReply =
-  "Work session creation was denied; no public work session was created.";
+  "[[x_failure]] Work session creation was denied; no public work session was created.";
 
-// Fail closed: never delegate to fetch, credentials, or the network.
 async function xResponse(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const current = expectDefined(networkCase, "active synthetic X transport");
   const url = new URL(input instanceof Request ? input.url : input);
   expect(url.origin).toBe("https://api.x.com");
-  console.info("[x-proof] X transport", init?.method, url.pathname);
   const headers = new Headers(init?.headers);
   if (url.pathname === "/2/oauth2/token") {
     expect(init?.method).toBe("POST");
@@ -152,8 +147,6 @@ async function xResponse(input: RequestInfo | URL, init?: RequestInit): Promise<
   throw new Error("Unexpected X request: " + init?.method + " " + url.pathname);
 }
 
-// The Vitest project aliases SDK imports to these source modules. Mock the
-// source boundary, not require.resolve's built package path (a distinct module).
 vi.mock("../plugin-sdk/ssrf-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../plugin-sdk/ssrf-runtime.js")>()),
   fetchWithSsrFGuard: async (params: Parameters<typeof ssrfRuntime.fetchWithSsrFGuard>[0]) => ({
@@ -165,8 +158,6 @@ vi.mock("../plugin-sdk/ssrf-runtime.js", async (importOriginal) => ({
     release: async () => {},
   }),
 }));
-// Observe the real delivery promise: retryable failures settle in the durable queue,
-// not the monitor logger. Do not replace admission, delivery, or its result.
 vi.mock("../plugin-sdk/channel-outbound.js", async (importOriginal) => {
   const original = await importOriginal<typeof channelOutbound>();
   const create: typeof original.createChannelIngressMonitor = (options) =>
@@ -176,7 +167,6 @@ vi.mock("../plugin-sdk/channel-outbound.js", async (importOriginal) => {
         try {
           return await options.deliver(...args);
         } catch (error) {
-          console.error("[x-proof] ingress delivery failed", error);
           rejectIngress?.(error);
           throw error;
         }
@@ -215,11 +205,18 @@ function post(id: string, root: string, author: string, text: string): Post {
   };
 }
 
+function observedDeferred<T>() {
+  const deferred = Promise.withResolvers<T>();
+  void deferred.promise.catch(() => {});
+  return deferred;
+}
+
 describe("X publication production-owner composition", () => {
   installGatewayTestHooks();
 
   it("renews stale X authority for public creation and rejects revocation before commit", async ({
     signal,
+    onTestFailed,
   }) => {
     const channels: OpenClawConfig["channels"] = {
       x: {
@@ -306,17 +303,20 @@ describe("X publication production-owner composition", () => {
       ],
     });
     gateway.resolveGatewayContext = () => gateway;
+    const sdkResources = new LegacyPluginSdkResourceHost();
+    bindLegacyPluginSdkResourceHost(gateway.resolveGatewayContext, sdkResources);
+    gateway.lifecycleRuntime = createMockGatewayLifecycleRuntime();
+    vi.mocked(gateway.lifecycleRuntime.waitForAgent).mockImplementation(
+      async (params) => (await prepareAgentWaitForTurn(gateway, params).wait()).result,
+    );
     gateway.readPreparedGatewayModelCatalog = async () => {
       const catalog = await gateway.loadGatewayModelCatalogSnapshot();
       return { entries: catalog.entries, routeVariants: catalog.routeVariants };
     };
     const runtime = createPluginRuntime();
-    bindGatewayContextResolver(runtime.subagent, () => gateway);
+    bindGatewayContextResolver(runtime.subagent, gateway.resolveGatewayContext);
     let rejectMonitor: ((error: Error) => void) | undefined;
-    const reportMonitorFailure = (message: string) => {
-      console.error("[x-proof] monitor failure", message);
-      rejectMonitor?.(new Error(message));
-    };
+    const reportMonitorFailure = (message: string) => rejectMonitor?.(new Error(message));
     const logger = {
       info() {},
       warn: reportMonitorFailure,
@@ -332,6 +332,13 @@ describe("X publication production-owner composition", () => {
     setTestPluginRegistry(builder.registry);
     const instance = expectDefined(getPluginInstance(record), "registered X instance");
     instance.run(() => setXRuntime(api.runtime));
+    const providerRecord = createPluginRecord({ id: "proof-provider", origin: "bundled" });
+    builder.createApi(providerRecord, { config: cfg(), registrationMode: "full" });
+    builder.registry.plugins.push(providerRecord);
+    const providerInstance = expectDefined(
+      getPluginInstance(providerRecord),
+      "registered provider instance",
+    );
     const allowlist = openXAllowlist(api.runtime);
     const allowlistEntry = (userId: string) => ({
       userId,
@@ -345,47 +352,58 @@ describe("X publication production-owner composition", () => {
       builder.registry.channels.find((entry) => entry.pluginId === "x"),
       "registered X channel",
     );
-    // Standard Gateway fixture defaults to a no-op reply; explicitly restore the owner.
     gatewayReplyMock.mockImplementation(getReplyFromConfig);
-    console.info("[x-proof] preparing model runtime");
     await prepareGatewayReplyRuntimeForTest({ config: cfg() });
-    console.info("[x-proof] model runtime prepared");
 
     let activeCase: Case = "allowed";
+    let interruptedWait: Error | undefined;
+    onTestFailed(() => {
+      if (interruptedWait) {
+        throw interruptedWait;
+      }
+    });
+    const waitFor = async <T>(description: string, work: PromiseLike<T>) => {
+      try {
+        return await withinTest(work, signal);
+      } catch (error) {
+        if (!signal.aborted) {
+          throw error;
+        }
+        interruptedWait ??= new Error(`X publication ${activeCase}: waiting for ${description}`, {
+          cause: error,
+        });
+        throw interruptedWait;
+      }
+    };
     let creating = false;
     let creationSettled = Promise.withResolvers<void>();
-    let revokedInCatalogWait = false;
-    let delegationRevokedInCatalogWait = false;
-    let authorRevokedInCatalogWait = false;
-    let ownerRetiredInCatalogWait = false;
+    const revokedInCatalogWait = new Set<Case>();
     const staleSnapshots = new Map<Case, AllowlistSnapshot>();
     const creationRequests: Array<{ kind: Case; parent: unknown }> = [];
     const catalog = gateway.loadGatewayModelCatalogSnapshot;
     gateway.loadGatewayModelCatalogSnapshot = async (request) => {
       const snapshot = await catalog(request);
-      // Awaited creation dependency, after visible spawn captured its live
-      // ingress capability and before the creation owner can commit any row.
-      if (creating && activeCase === "revoked" && !revokedInCatalogWait) {
-        revokedInCatalogWait = true;
+      if (
+        creating &&
+        !revokedInCatalogWait.has(activeCase) &&
+        (activeCase === "revoked" || activeCase === "delegation-revoked")
+      ) {
+        revokedInCatalogWait.add(activeCase);
         const next = structuredClone(cfg());
-        next.channels!.x!.autoPublishWorkSessions = false;
+        if (activeCase === "revoked") {
+          next.channels!.x!.autoPublishWorkSessions = false;
+        } else {
+          next.agents!.entries!.main!.subagents!.delegateToolsTo = [];
+        }
         setRuntimeConfigSnapshot(next);
       }
-      if (creating && activeCase === "delegation-revoked" && !delegationRevokedInCatalogWait) {
-        delegationRevokedInCatalogWait = true;
-        const next = structuredClone(cfg());
-        next.agents!.entries!.main!.subagents!.delegateToolsTo = [];
-        setRuntimeConfigSnapshot(next);
-      }
-      if (creating && activeCase === "author-revoked" && !authorRevokedInCatalogWait) {
-        authorRevokedInCatalogWait = true;
+      if (creating && activeCase === "author-revoked" && !revokedInCatalogWait.has(activeCase)) {
+        revokedInCatalogWait.add(activeCase);
         await allowlist.remove("default", "10");
         expect((await allowlist.readSnapshot("default")).allowFrom).not.toContain("10");
       }
-      if (creating && activeCase === "owner-retired" && !ownerRetiredInCatalogWait) {
-        ownerRetiredInCatalogWait = true;
-        // The Gateway fixture adopts this record into its retained registry.
-        // Retire that current owner, not the builder registry it no longer owns.
+      if (creating && activeCase === "owner-retired" && !revokedInCatalogWait.has(activeCase)) {
+        revokedInCatalogWait.add(activeCase);
         const ownerRegistry = getPluginRecordRegistry(builder.registry, record);
         expect(isPluginRecordActive(ownerRegistry, record), activeCase).toBe(true);
         markPluginRegistryRetired(ownerRegistry);
@@ -401,7 +419,6 @@ describe("X publication production-owner composition", () => {
             scope: "operator.write",
             owner: { kind: "core", area: "sessions" },
             handler: async (options: GatewayRequestHandlerOptions) => {
-              console.info("[x-proof] real sessions.create entered", activeCase);
               creationRequests.push({ kind: activeCase, parent: options.params.parentSessionKey });
               creating = true;
               try {
@@ -420,18 +437,57 @@ describe("X publication production-owner composition", () => {
       );
 
     const outcomes = new Map<Case, unknown>();
+    const expectedOutcomes: Record<Case, object> = {
+      allowed: { status: "accepted", publicRead: true },
+      guest: { status: "forbidden", error: expect.stringContaining("hidden helpers") },
+      "delegation-revoked": { error: expect.stringContaining("authorization changed") },
+      revoked: { error: expect.stringContaining("publication policy changed") },
+      "author-revoked": { error: expect.stringContaining("X allowlist changed") },
+      "owner-retired": {
+        error: expect.stringMatching(
+          /^Error: (Gateway instance unavailable for sessions\.create|Public ingress owner is no longer current\.)$/,
+        ),
+      },
+    };
+    const spawnErrors = new Map<Case, unknown>();
     const publications = new Map<Case, boolean>();
-    const childWritten = Promise.withResolvers<string>();
+    const childWritten = observedDeferred<string>();
     const childRuns = new Set<Promise<unknown>>();
-    const model = vi.spyOn(embeddedAgent, "runEmbeddedAgent").mockImplementation(async (params) => {
+    const runModel = async (params: Parameters<typeof embeddedAgent.runEmbeddedAgent>[0]) => {
       const admitted =
         params.admittedRunContext ??
         (await expectDefined(params.preparedRunAdmission, "production reply-owned admission").admit(
           "embedded",
         ));
       const key = expectDefined(params.sessionKey, "admitted session key");
-      console.info("[x-proof] model admitted", key);
       const child = key.includes(":dashboard:");
+      const createTools = () =>
+        createOpenClawCodingToolsAsync({
+          config: params.config,
+          agentId: child ? "coder" : "main",
+          sessionKey: key,
+          runId: params.runId,
+          sessionId: params.sessionId,
+          operationalRunInstance: admitted.operationalRunInstance,
+          workspaceDir: params.workspaceDir,
+          ...(child
+            ? { inputProvenance: params.inputProvenance }
+            : {
+                messageProvider: params.messageProvider,
+                agentAccountId: params.agentAccountId,
+                senderId: params.senderId,
+                senderIsOwner: params.senderIsOwner,
+                groupId: params.groupId,
+                conversationToolPolicy: params.conversationToolPolicy,
+              }),
+          toolConstructionPlan: {
+            includeBaseCodingTools: true,
+            includeShellTools: true,
+            includeChannelTools: false,
+            includeOpenClawTools: !child,
+            includePluginTools: false,
+          },
+        });
       const modelCaller = expectDefined(
         createAdmittedGatewayToolCallerIdentity({
           admittedRunContext: admitted,
@@ -440,9 +496,7 @@ describe("X publication production-owner composition", () => {
         }),
         "admitted model execution scope",
       );
-      // The deterministic model replaces the runner, including its admitted caller
-      // boundary. Child tools must not borrow the intake turn’s completed receipt.
-      const work = withGatewayToolCallerIdentity(modelCaller, async () => {
+      return withGatewayToolCallerIdentity(modelCaller, async () => {
         if (
           params.userTurnTranscriptRecorder &&
           !params.userTurnTranscriptRecorder.hasPersisted()
@@ -450,7 +504,7 @@ describe("X publication production-owner composition", () => {
           expect(await params.userTurnTranscriptRecorder.persistApproved()).toBeTruthy();
         }
         params.onExecutionPhase?.({ phase: "model_call_started" });
-        let text = "Synthetic X invocation settled.";
+        let text = "[[x_success]] Synthetic X invocation settled.";
         if (!child) {
           const publication = readChildSessionPublication(admitted.operationalRunInstance);
           publications.set(activeCase, publication !== undefined);
@@ -470,30 +524,7 @@ describe("X publication production-owner composition", () => {
           );
           try {
             const result = await withGatewayToolCallerIdentity(caller, async () => {
-              // Production assembly derives restrictions from the monitor context;
-              // this fixture never manufactures inheritedToolPolicySource.
-              const tools = await createOpenClawCodingToolsAsync({
-                config: params.config,
-                agentId: "main",
-                sessionKey: key,
-                runId: params.runId,
-                sessionId: params.sessionId,
-                operationalRunInstance: admitted.operationalRunInstance,
-                workspaceDir: params.workspaceDir,
-                messageProvider: params.messageProvider,
-                agentAccountId: params.agentAccountId,
-                senderId: params.senderId,
-                senderIsOwner: params.senderIsOwner,
-                groupId: params.groupId,
-                conversationToolPolicy: params.conversationToolPolicy,
-                toolConstructionPlan: {
-                  includeBaseCodingTools: true,
-                  includeShellTools: true,
-                  includeChannelTools: false,
-                  includeOpenClawTools: true,
-                  includePluginTools: false,
-                },
-              });
+              const tools = await createTools();
               for (const name of ["exec", "write", "edit"]) {
                 expect(
                   tools.some((tool) => tool.name === name),
@@ -504,44 +535,30 @@ describe("X publication production-owner composition", () => {
                 tools.find((tool) => tool.name === "sessions_spawn"),
                 "real sessions_spawn tool",
               );
-              return spawn.execute("x-proof-" + activeCase, {
-                task: "Persist the synthetic publication composition answer.",
-                label: "X publication " + activeCase,
-                runtime: "subagent",
-                agentId: "coder",
-                visible: true,
-                context: "isolated",
-                expectsCompletionMessage: false,
-              });
+              const providerStream = providerInstance.run(() => Promise.resolve({}));
+              return runPluginStreamConsumer(providerStream, () =>
+                spawn.execute("x-proof-" + activeCase, {
+                  task: "Persist the synthetic publication composition answer.",
+                  label: "X publication " + activeCase,
+                  runtime: "subagent",
+                  agentId: "coder",
+                  visible: true,
+                  context: "isolated",
+                  expectsCompletionMessage: false,
+                }),
+              );
             });
             outcomes.set(activeCase, result.details);
             if (isRecord(result.details) && typeof result.details.error === "string") {
               text = deniedWorkSessionReply;
             }
-            console.info("[x-proof] spawn result", activeCase, result.details);
           } catch (error) {
+            spawnErrors.set(activeCase, error);
             outcomes.set(activeCase, { error: String(error) });
             text = deniedWorkSessionReply;
-            console.info("[x-proof] spawn error", activeCase, String(error));
           }
         } else {
-          const tools = await createOpenClawCodingToolsAsync({
-            config: params.config,
-            agentId: "coder",
-            sessionKey: key,
-            runId: params.runId,
-            sessionId: params.sessionId,
-            operationalRunInstance: admitted.operationalRunInstance,
-            workspaceDir: params.workspaceDir,
-            inputProvenance: params.inputProvenance,
-            toolConstructionPlan: {
-              includeBaseCodingTools: true,
-              includeShellTools: true,
-              includeChannelTools: false,
-              includeOpenClawTools: false,
-              includePluginTools: false,
-            },
-          });
+          const tools = await createTools();
           for (const name of ["exec", "write", "edit"]) {
             expect(
               tools.some((tool) => tool.name === name),
@@ -564,10 +581,7 @@ describe("X publication production-owner composition", () => {
           );
           const executed = await executor.execute(
             "delegated-exec",
-            {
-              command: "echo coding-handoff-works",
-              workdir: params.workspaceDir,
-            },
+            { command: "echo coding-handoff-works", workdir: params.workspaceDir },
             signal,
           );
           expect(executed.details).toMatchObject({ status: "completed", exitCode: 0 });
@@ -600,15 +614,16 @@ describe("X publication production-owner composition", () => {
           acceptedSessionSpawns: mergeAcceptedSessionSpawnsForRun(admitted.operationalRunInstance),
         };
       });
-      if (child) {
+    };
+    const model = vi.spyOn(embeddedAgent, "runEmbeddedAgent").mockImplementation((params) => {
+      const work = runModel(params);
+      if (params.sessionKey?.includes(":dashboard:")) {
         childRuns.add(work);
-        void work.catch((error: unknown) => childWritten.reject(error));
+        void work.catch(childWritten.reject);
       }
       return work;
     });
-    console.info("[x-proof] preparing projection");
     const projection = await createSessionRowProjection({ cfg: cfg(), modelCatalog: [] });
-    console.info("[x-proof] projection prepared");
     bindSessionRowProjection(gateway, () => projection);
     const http = createTestGatewayServer({
       resolvedAuth: AUTH_TOKEN,
@@ -622,18 +637,14 @@ describe("X publication production-owner composition", () => {
     });
     const channel = api.runtime.channel;
     const originalDispatch = channel.inbound.dispatch;
-    let dispatched = Promise.withResolvers<void>();
-    // Pass-through observation only: no replacement result or ingress capability.
+    let dispatched = observedDeferred<void>();
     channel.inbound.dispatch = async (...args) => {
-      console.info("[x-proof] real dispatch entered", activeCase);
       try {
         if (
           activeCase === "allowed" ||
           activeCase === "author-revoked" ||
           activeCase === "owner-retired"
         ) {
-          // The monitor has already captured publication intent and built its
-          // host-bound context. Mutate real SQLite policy before run admission.
           const snapshot = await allowlist.readSnapshot("default");
           expect(snapshot.allowFrom).toContain("10");
           await allowlist.put("default", allowlistEntry("40"));
@@ -664,14 +675,12 @@ describe("X publication production-owner composition", () => {
           await allowlist.put("default", allowlistEntry("10"));
           const restored = structuredClone(cfg());
           restored.agents!.entries!.main!.subagents!.delegateToolsTo = ["coder"];
-          // The public grant deliberately retires on any config change. Use a
-          // private handoff to prove delegation itself rejects the deferred commit.
           restored.channels!.x!.autoPublishWorkSessions = kind !== "delegation-revoked";
           setRuntimeConfigSnapshot(restored);
         }
         activeCase = kind;
         creationSettled = Promise.withResolvers<void>();
-        dispatched = Promise.withResolvers<void>();
+        dispatched = observedDeferred<void>();
         rejectMonitor = dispatched.reject;
         rejectIngress = dispatched.reject;
         const rootId = String(500 + index * 100);
@@ -717,48 +726,55 @@ describe("X publication production-owner composition", () => {
                   monitor,
                   "X monitor ended before production reply dispatch",
                 );
-          await withinTest(
+          await waitFor(
+            "reply dispatch",
             dispatch.catch((error: unknown) => {
-              // Author removal forbids final delivery. Registry retirement may
-              // instead reject the monitor's last plugin-runtime callback.
-              if (kind === "author-revoked") {
-                expect(authorRevokedInCatalogWait).toBe(true);
-              } else if (kind === "owner-retired") {
-                expect(ownerRetiredInCatalogWait).toBe(true);
-              } else {
+              if (!creationRequests.some((request) => request.kind === kind)) {
                 throw error;
               }
+              if (kind !== "author-revoked" && kind !== "owner-retired") {
+                throw error;
+              }
+              expect(revokedInCatalogWait.has(kind)).toBe(true);
             }),
-            signal,
           );
           if (kind !== "guest") {
-            await withinTest(creationSettled.promise, signal);
+            if (!creationRequests.some((request) => request.kind === kind)) {
+              if (spawnErrors.has(kind)) {
+                throw spawnErrors.get(kind);
+              }
+              throw new Error(
+                `X ${kind} dispatch completed without sessions.create; outcome: ${JSON.stringify(outcomes.get(kind))}`,
+              );
+            }
+            await waitFor("sessions.create settlement", creationSettled.promise);
           }
         } finally {
           rejectMonitor = undefined;
           rejectIngress = undefined;
           abort.abort();
           try {
-            await monitor.catch((error: unknown) => {
-              if (kind !== "owner-retired" || !ownerRetiredInCatalogWait) {
-                throw error;
-              }
-              // Retirement can reject the monitor's last plugin-runtime callback.
-              expect(String(error)).toContain("reloaded or disabled");
-            });
+            await waitFor(
+              "monitor shutdown",
+              monitor.catch((error: unknown) => {
+                if (kind !== "owner-retired" || !revokedInCatalogWait.has(kind)) {
+                  throw error;
+                }
+                expect(String(error)).toContain("reloaded or disabled");
+              }),
+            );
           } finally {
-            await scheduling.close();
+            await waitFor("scheduler shutdown", Promise.resolve(scheduling.close()));
           }
         }
-        if (kind === "owner-retired") {
-          expect(ownerRetiredInCatalogWait, kind).toBe(true);
-          expect(
-            creationRequests.filter((request) => request.kind === kind),
+        expect(
+          rows(),
+          JSON.stringify({
             kind,
-          ).toHaveLength(1);
-        }
-        // Check the durable effect before delivery, so a reply failure cannot hide a grant.
-        expect(rows(), kind).toHaveLength(1);
+            outcome: outcomes.get(kind),
+            spawnError: spawnErrors.has(kind) ? String(spawnErrors.get(kind)) : undefined,
+          }),
+        ).toHaveLength(1);
         expect(
           rows().filter(({ entry }) => resolveSessionPublicShare(entry)),
           kind,
@@ -767,72 +783,75 @@ describe("X publication production-owner composition", () => {
           rows().filter(({ entry }) => entry.parentSessionKey === "agent:main:x:group:" + rootId),
           kind,
         ).toHaveLength(kind === "allowed" ? 1 : 0);
-        if (kind === "author-revoked") {
+        const outcome = outcomes.get(kind);
+        const succeeded =
+          publications.has(kind) &&
+          !spawnErrors.has(kind) &&
+          !(isRecord(outcome) && typeof outcome.error === "string");
+        if (!succeeded) {
           expect(networkCase.replies, kind).toEqual([]);
-        } else if (kind === "owner-retired") {
-          // Retirement may reject delivery or let the admitted invocation finish
-          // its harmless failure reply. Neither outcome may expose a public link.
-          expect([[], [deniedWorkSessionReply]], kind).toContainEqual(networkCase.replies);
-        } else {
+        } else if (kind !== "owner-retired") {
           expect(networkCase.replies, kind).toHaveLength(1);
         }
         const publicReads = networkCase.reads.filter((request) => request.appOnly);
-        if (kind === "guest") {
-          expect(publicReads).toEqual([]);
-          expect(publications.get(kind)).toBe(false);
-          expect(outcomes.get(kind)).toMatchObject({
-            status: "forbidden",
-            error: expect.stringContaining("hidden helpers"),
-          });
-          expect(creationRequests.filter((request) => request.kind === kind)).toEqual([]);
-        } else if (kind === "delegation-revoked") {
-          expect(publicReads).toEqual([]);
-          expect(publications.get(kind)).toBe(false);
-          expect(creationRequests.filter((request) => request.kind === kind)).toHaveLength(1);
-          expect(delegationRevokedInCatalogWait).toBe(true);
-          expect(outcomes.get(kind)).toMatchObject({
-            error: expect.stringContaining("authorization changed"),
-          });
-        } else {
-          expect(publicReads).toEqual([
-            { path: "/2/tweets", appOnly: true, ids: expect.arrayContaining([rootId, mention.id]) },
-          ]);
-          expect(publications.get(kind)).toBe(true);
-          expect(creationRequests.filter((request) => request.kind === kind)).toHaveLength(1);
-          if (kind === "allowed") {
-            expect(outcomes.get(kind)).toMatchObject({ status: "accepted", publicRead: true });
-            const key = await withinTest(childWritten.promise, signal);
-            const entry = expectDefined(
-              loadSessionEntry({ agentId: "coder", sessionKey: key, storePath: childStore }),
-              "committed child row",
-            );
-            const publication = expectDefined(
-              resolveSessionPublicShare(entry),
-              "committed child publication",
-            );
-            expect(publication.sessionId).toBe(entry.sessionId);
-            // The append checkpoint precedes the run's final session metadata writes.
-            const childReleased = getSessionWorkAdmissionRelease({
-              scope: childStore,
-              identities: [key, entry.sessionId],
-            });
-            if (childReleased) {
-              await withinTest(childReleased, signal);
-            }
-            await withinTest(projection.prepareMembership(), signal);
-            expect(
-              isPublicSessionShareActive(
-                cfg(),
+        const publishes = kind !== "guest" && kind !== "delegation-revoked";
+        expect(publicReads).toEqual(
+          publishes
+            ? [
                 {
-                  agentId: "coder",
-                  sessionKey: key,
-                  sessionId: publication.sessionId,
-                  shareId: publication.id,
+                  path: "/2/tweets",
+                  appOnly: true,
+                  ids: expect.arrayContaining([rootId, mention.id]),
                 },
-                projection,
-              ),
-            ).toBe(true);
-            const response = await sendRequest(http, {
+              ]
+            : [],
+        );
+        expect(publications.get(kind)).toBe(publishes);
+        expect(creationRequests.filter((request) => request.kind === kind)).toHaveLength(
+          kind === "guest" ? 0 : 1,
+        );
+        expect(outcomes.get(kind), kind).toMatchObject(expectedOutcomes[kind]);
+        if (kind !== "allowed" && kind !== "guest") {
+          expect(revokedInCatalogWait.has(kind)).toBe(true);
+        }
+        if (kind === "author-revoked" || kind === "owner-retired") {
+          expect(staleSnapshots.has(kind)).toBe(true);
+        }
+        if (kind === "allowed") {
+          const key = await waitFor("child transcript write", childWritten.promise);
+          const entry = expectDefined(
+            loadSessionEntry({ agentId: "coder", sessionKey: key, storePath: childStore }),
+            "committed child row",
+          );
+          const publication = expectDefined(
+            resolveSessionPublicShare(entry),
+            "committed child publication",
+          );
+          expect(publication.sessionId).toBe(entry.sessionId);
+          const childReleased = captureSessionControllerSettlement({
+            scope: childStore,
+            identities: [key, entry.sessionId],
+            agentId: "coder",
+          });
+          if (childReleased) {
+            await waitFor("child admission release", childReleased);
+          }
+          await waitFor("projection membership", projection.prepareMembership());
+          expect(
+            isPublicSessionShareActive(
+              cfg(),
+              {
+                agentId: "coder",
+                sessionKey: key,
+                sessionId: publication.sessionId,
+                shareId: publication.id,
+              },
+              projection,
+            ),
+          ).toBe(true);
+          const response = await waitFor(
+            "anonymous public read",
+            sendRequest(http, {
               path: new URL(
                 expectDefined(
                   resolveControlUiSessionUrl(cfg(), { sessionKey: key }),
@@ -841,51 +860,43 @@ describe("X publication production-owner composition", () => {
               ).pathname,
               host: "localhost",
               remoteAddress: "127.0.0.1",
-            });
-            expect(response.res.statusCode, response.getBody()).toBe(200);
-            expect(response.getBody()).toContain(
-              "X publication composition: durable child answer.",
-            );
-            expect(response.getBody()).not.toContain("openclaw-app");
-          } else if (kind === "revoked") {
-            expect(revokedInCatalogWait).toBe(true);
-            expect(outcomes.get(kind)).toMatchObject({
-              error: expect.stringContaining("publication policy changed"),
-            });
-          } else if (kind === "author-revoked") {
-            expect(staleSnapshots.has(kind)).toBe(true);
-            expect(authorRevokedInCatalogWait).toBe(true);
-            expect(outcomes.get(kind), kind).toMatchObject({
-              error: expect.stringContaining("X allowlist changed"),
-            });
-          } else {
-            expect(staleSnapshots.has(kind)).toBe(true);
-            expect(ownerRetiredInCatalogWait).toBe(true);
-            // The outer Gateway binding surfaces retirement before the inner publication error.
-            expect(outcomes.get(kind), kind).toMatchObject({
-              error: "Error: Gateway instance unavailable for sessions.create",
-            });
-          }
+            }),
+          );
+          expect(response.res.statusCode, response.getBody()).toBe(200);
+          expect(response.getBody()).toContain("X publication composition: durable child answer.");
+          expect(response.getBody()).not.toContain("openclaw-app");
         }
       }
     } finally {
       channel.inbound.dispatch = originalDispatch;
-      await Promise.allSettled(childRuns);
-      model.mockRestore();
-      http.emit("close");
-      projection.dispose();
-      const children = rows().filter(({ sessionKey }) => sessionKey.includes(":dashboard:"));
-      await Promise.all(
-        children.flatMap(({ sessionKey, entry }) => {
-          const drain = getSessionWorkAdmissionRelease({
-            scope: childStore,
-            identities: [sessionKey, entry.sessionId],
-          });
-          return drain ? [drain] : [];
-        }),
-      );
-      markPluginRegistryRetired(builder.registry);
-      networkCase = undefined;
+      try {
+        await waitFor("child model settlement", Promise.allSettled(childRuns));
+      } finally {
+        model.mockRestore();
+        http.emit("close");
+        projection.dispose();
+        try {
+          const children = rows().filter(({ sessionKey }) => sessionKey.includes(":dashboard:"));
+          await waitFor(
+            "child admission cleanup",
+            Promise.all(
+              children.flatMap(({ sessionKey, entry }) => {
+                const drain = captureSessionControllerSettlement({
+                  scope: childStore,
+                  identities: [sessionKey, entry.sessionId],
+                  agentId: "coder",
+                });
+                return drain ? [drain] : [];
+              }),
+            ),
+          );
+        } finally {
+          markPluginRegistryRetired(builder.registry);
+          networkCase = undefined;
+          await disposePluginRegistryInstances(builder.registry);
+          await sdkResources.close();
+        }
+      }
     }
   });
 });

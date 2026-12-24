@@ -1,23 +1,22 @@
 ---
-summary: "Perplexity web search provider setup (API key, search modes, filtering)"
+summary: "Set up Perplexity for web search and Decision models"
 title: "Perplexity"
 read_when:
   - You want to configure Perplexity as a web search provider
   - You need the Perplexity API key or OpenRouter proxy setup
 ---
 
-The Perplexity plugin registers a `web_search` provider with two transports: the
-native Perplexity Search API (structured results with filters) and Perplexity
-Sonar chat completions, direct or via OpenRouter (AI-synthesized answers with
-citations).
+The Perplexity plugin adds a `web_search` provider and a Decision model. Web search uses
+the Perplexity Search API (results with filters) or Sonar (written answers with
+citations), directly or through OpenRouter.
 
 <Note>
-This page covers the Perplexity **provider** setup. For the Perplexity **tool** (how the agent uses it), see [Perplexity search](/tools/perplexity-search).
+For how the agent uses the search tool, see [Perplexity search](/tools/perplexity-search).
 </Note>
 
 | Property    | Value                                                                  |
 | ----------- | ---------------------------------------------------------------------- |
-| Type        | Web search provider (not a model provider)                             |
+| Type        | Web search and Decision provider                                       |
 | Auth        | `PERPLEXITY_API_KEY` (native) or `OPENROUTER_API_KEY` (via OpenRouter) |
 | Config path | `plugins.entries.perplexity.config.webSearch.apiKey`                   |
 | Overrides   | `plugins.entries.perplexity.config.webSearch.baseUrl` / `.model`       |
@@ -51,8 +50,8 @@ on the next startup. See [Apply changes and inspect](/plugins/manage-plugins#app
 
   </Step>
   <Step title="Start searching">
-    `web_search` auto-detects Perplexity once its key is the available search
-    credential; no further setup is required. To pin the provider explicitly:
+    OpenClaw selects Perplexity when its key is the available search credential. To
+    always use it:
 
     ```bash
     openclaw config set tools.web.search.provider perplexity
@@ -63,33 +62,31 @@ on the next startup. See [Apply changes and inspect](/plugins/manage-plugins#app
 
 ## Search modes
 
-The plugin resolves transport in this order:
-
-1. `webSearch.baseUrl` or `webSearch.model` set: always routes through Sonar chat completions against that endpoint, regardless of key type.
-2. Otherwise, key source decides the endpoint: a configured key's prefix picks the transport (config beats environment variables); an environment key uses its matching endpoint directly.
+If you set `webSearch.baseUrl` or `webSearch.model`, searches always use Sonar,
+whatever key you have. Otherwise the key decides. A key in the config wins over environment variables.
 
 | Key prefix | Transport                                                  | Features                                         |
 | ---------- | ---------------------------------------------------------- | ------------------------------------------------ |
 | `pplx-`    | Native Perplexity Search API (`https://api.perplexity.ai`) | Structured results, domain/language/date filters |
 | `sk-or-`   | OpenRouter (`https://openrouter.ai/api/v1`), Sonar model   | AI-synthesized answers with citations            |
 
-A configured key with any other prefix also uses the native Search API. The
-chat-completions path defaults to the `perplexity/sonar-pro` model; override it
-with `plugins.entries.perplexity.config.webSearch.model`.
+A configured key with any other prefix uses the Search API. Sonar uses
+`perplexity/sonar-pro` by default; change it with
+`plugins.entries.perplexity.config.webSearch.model`.
 
 ## Native API filtering
 
-| Filter                               | Description                                                                             | Transport   |
-| ------------------------------------ | --------------------------------------------------------------------------------------- | ----------- |
-| `count`                              | Results per search, 1-10 (default 5); accepted but ignored on the chat-completions path | Both        |
-| `freshness`                          | Recency window: `day`, `week`, `month`, `year`                                          | Both        |
-| `country`                            | 2-letter country code (`us`, `de`, `jp`)                                                | Native only |
-| `language`                           | ISO 639-1 language code (`en`, `fr`, `zh`)                                              | Native only |
-| `date_after` / `date_before`         | Published-date range in `YYYY-MM-DD`                                                    | Native only |
-| `domain_filter`                      | Max 20 domains; allowlist or `-`-prefixed denylist, never mixed                         | Native only |
-| `max_tokens` / `max_tokens_per_page` | Content budget across all results / per page; `max_tokens` max 1000000                  | Native only |
+| Filter                               | Description                                                            | Transport   |
+| ------------------------------------ | ---------------------------------------------------------------------- | ----------- |
+| `count`                              | Results per search, 1-10 (default 5); ignored by Sonar                 | Both        |
+| `freshness`                          | Recency window: `day`, `week`, `month`, `year`                         | Both        |
+| `country`                            | 2-letter country code (`us`, `de`, `jp`)                               | Native only |
+| `language`                           | ISO 639-1 language code (`en`, `fr`, `zh`)                             | Native only |
+| `date_after` / `date_before`         | Published-date range in `YYYY-MM-DD`                                   | Native only |
+| `domain_filter`                      | Max 20 domains; allowlist or `-`-prefixed denylist, never mixed        | Native only |
+| `max_tokens` / `max_tokens_per_page` | Content budget across all results / per page; `max_tokens` max 1000000 | Native only |
 
-Native-only filters return a descriptive error on the chat-completions path.
+Native-only filters return an error with Sonar.
 `freshness` cannot be combined with `date_after`/`date_before`.
 
 ## Advanced configuration
@@ -97,28 +94,45 @@ Native-only filters return a descriptive error on the chat-completions path.
 <AccordionGroup>
   <Accordion title="Environment variable for daemon processes">
     <Warning>
-    A key exported only in an interactive shell is not visible to a
-    launchd/systemd Gateway daemon unless that environment is explicitly
-    imported. Set the key in `~/.openclaw/.env` or via `env.shellEnv` so the
-    Gateway process can read it. See [Environment variables](/help/environment)
-    for the full precedence order.
+    A Gateway running under launchd or systemd does not see a key you exported in a
+    shell. Set the key in `~/.openclaw/.env` or through `env.shellEnv`. See
+    [Environment variables](/help/environment).
     </Warning>
   </Accordion>
 
   <Accordion title="OpenRouter proxy setup">
-    To route Perplexity searches through OpenRouter, set an `OPENROUTER_API_KEY`
-    (prefix `sk-or-`) instead of a native Perplexity key. OpenClaw detects the
-    key and switches to the Sonar transport automatically. Useful if you already
-    have OpenRouter billing set up and want to consolidate providers there.
-  </Accordion>
-
-  <Accordion title="Integration header">
-    Requests to the Perplexity API (`api.perplexity.ai`) identify OpenClaw with
-    `X-Pplx-Integration: openclaw/<version>`. Searches routed through OpenRouter
-    send OpenRouter's app-attribution headers instead. A custom proxy `baseUrl`
-    gets neither.
+    To search through OpenRouter, set `OPENROUTER_API_KEY` (prefix `sk-or-`) instead of
+    a Perplexity key. OpenClaw then uses Sonar.
   </Accordion>
 </AccordionGroup>
+
+## Decision models
+
+The plugin also supports Perplexity's
+[Decisions API](https://docs.perplexity.ai/docs/decisions/quickstart) as a
+[Decision model](/concepts/decision-models). Connect it with an API key, or set
+`PERPLEXITY_API_KEY` for the Gateway:
+
+```bash
+openclaw models auth login --provider perplexity-decisions --method api-key
+```
+
+Decisions do not use the web-search key in the plugin config or `OPENROUTER_API_KEY`.
+
+Then select `perplexity-decisions/pplx-decider-v1.2` in the Decision picker, or set
+`agents.defaults.decisionModel` to it. Connecting the key does not select the model.
+
+| Limit        | Value                                  |
+| ------------ | -------------------------------------- |
+| Evidence     | Text and JSON; no images               |
+| Questions    | Up to 128 per request                  |
+| Choice       | 2–255 options                          |
+| Score        | 2–10 levels                            |
+| Request size | 256K tokens for evidence and questions |
+
+Confidence is not the probability of the chosen option, and it does not guarantee a
+correct answer. See
+[API prices](https://docs.perplexity.ai/docs/decisions/quickstart#pricing).
 
 ## Related
 

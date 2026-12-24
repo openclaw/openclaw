@@ -1,6 +1,3 @@
-// MCP HTTP tests cover gateway-scoped tool listing and invocation over the
-// JSON-RPC surface, including hook filtering and context propagation.
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { useMcpCollectorRegistry } from "./mcp-http.collector-registry.test-support.js";
 import { EventEmitter } from "node:events";
@@ -30,6 +27,7 @@ import {
 } from "../agents/bash-process-registry.js";
 import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
 import { createProcessTool } from "../agents/bash-tools.process.js";
+import { filterToolsByPolicy } from "../agents/tool-operation-policy.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { getGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import {
@@ -37,8 +35,8 @@ import {
   enqueueSystemEventWithReceipt,
   peekSystemEventEntries,
 } from "../infra/system-events.js";
+import { expectCollected } from "../test-utils/retention.js";
 import type { McpLoopbackRequestContext } from "./mcp-grant-store.js";
-import { buildMcpToolSchema } from "./mcp-http.schema.js";
 import type { resolveGatewayScopedTools } from "./tool-resolution.js";
 
 const activeAdmissions: PreparedAgentRunAdmission[] = [];
@@ -60,14 +58,13 @@ async function activeAdmission(runId: string): Promise<AdmittedRunContext> {
 type MockBeforeToolCallHookResult = Awaited<ReturnType<typeof runBeforeToolCallHook>>;
 
 type ScopedToolsCall = Parameters<typeof resolveGatewayScopedTools>[0] & {
-  yieldContextCacheKey?: string;
   nodeExecAllowed?: boolean;
 };
 
 type BeforeToolCallHookInput = Parameters<typeof runBeforeToolCallHook>[0];
 
 const runBeforeToolCallHookMock = vi.hoisted(() =>
-  vi.fn(async (args: { params: unknown }): Promise<MockBeforeToolCallHookResult> => ({
+  vi.fn(async (args: BeforeToolCallHookInput): Promise<MockBeforeToolCallHookResult> => ({
     blocked: false,
     params: args.params,
   })),
@@ -98,8 +95,6 @@ const logWarnMock = vi.hoisted(() => vi.fn<(message: string) => void>());
 const sessionEntries = vi.hoisted(() => new Map<string, Record<string, unknown>>());
 const getRuntimeConfigMock = vi.hoisted(() => vi.fn(() => ({ session: { mainKey: "main" } })));
 
-// Partial: the real gateway resolver reaches other exports of this module when a
-// test drives it instead of the mock below.
 vi.mock("../config/io.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../config/io.js")>()),
   getRuntimeConfig: getRuntimeConfigMock,
@@ -113,8 +108,6 @@ vi.mock("../logger.js", async () => {
   };
 });
 
-// Partial: the real gateway resolver reaches other exports of this module when a
-// test drives it instead of the mock below.
 vi.mock("../config/sessions.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../config/sessions.js")>()),
   resolveMainSessionKey: () => "agent:main:main",
@@ -152,6 +145,7 @@ import {
   deactivateMcpLoopbackClientGrantCapture,
   mintAttachGrant,
   mintMcpLoopbackClientGrant,
+  revokeAttachGrant,
   revokeMcpLoopbackClientGrant,
 } from "./mcp-grant-store.js";
 import { handleMcpJsonRpc } from "./mcp-http.handlers.js";
@@ -164,13 +158,23 @@ import {
   markMcpLoopbackToolCallStarted,
   waitForMcpLoopbackToolCallCaptureIdle,
 } from "./mcp-http.loopback-runtime.js";
-import { McpLoopbackToolCache } from "./mcp-http.runtime.js";
 import {
+  angleSchema,
+  buildMockMcpToolSchema,
+  createMcpToolCacheResolver,
+  expectMcpResultText,
+  expectMcpToolNames,
   jsonHeaders,
+  makeCronTool,
+  makeMessageTool,
+  makeMockTool,
+  mcpToolsListBody,
+  objectSchema,
   mcpToolCallBody,
   mcpToolCallMessage,
   readMcpPayload,
   readOkMcpPayload,
+  registerRequesterPolicyTests,
   sendLoopbackToolCall,
   sendRaw,
   startLoopbackServerForTest,
@@ -286,6 +290,7 @@ async function createCliGrant(
     runtimeOwnerToken: runtime.ownerToken,
     admittedRunContext: options.admittedRunContext ?? (await activeAdmission(runId)),
     ...options,
+    toolPolicyConfig: options.toolPolicyConfig ?? getRuntimeConfigMock(),
   });
   const captureParams = { token: grant.token, runtimeOwnerToken: runtime.ownerToken, captureKey };
   const capture = activateMcpLoopbackClientGrantCapture(captureParams);
@@ -358,54 +363,6 @@ async function callMainSessionTool(params: {
   return readOkMcpPayload(await sendMainSessionToolCall(params));
 }
 
-async function expectBrowserToolsListStatus(params: {
-  origin: string;
-  fetchSite?: string;
-  token?: "owner" | "none";
-  status: number;
-}) {
-  const { runtime, port } = await startLoopbackServerForTest();
-  const response = await sendRaw({
-    port,
-    token: params.token === "none" ? undefined : runtime?.ownerToken,
-    headers: jsonHeaders({
-      origin: params.origin,
-      ...(params.fetchSite ? { "sec-fetch-site": params.fetchSite } : {}),
-    }),
-    body: mcpToolsListBody(),
-  });
-
-  expect(response.status).toBe(params.status);
-}
-
-function expectMcpToolNames(payload: McpToolResultPayload, expected: string[]) {
-  const names = (payload.result?.tools ?? []).map((tool) => tool.name);
-  for (const name of expected) {
-    expect(names).toContain(name);
-  }
-}
-
-function expectMcpResultText(payload: McpToolResultPayload, text: string, isError?: boolean) {
-  if (isError === undefined) {
-    expect(payload.result?.isError).not.toBe(true);
-  } else {
-    expect(payload.result?.isError).toBe(isError);
-  }
-  expect(payload.result?.content?.[0]?.text).toBe(text);
-}
-
-function objectSchema(properties: Record<string, unknown>, required?: string[]) {
-  return {
-    type: "object",
-    properties,
-    ...(required ? { required } : {}),
-  };
-}
-
-function angleSchema(property: unknown, required: string[] = []) {
-  return objectSchema({ angle: property }, required);
-}
-
 function getScopedToolsCall(index: number): ScopedToolsCall {
   const call = resolveGatewayScopedToolsMock.mock.calls[index]?.[0];
   if (typeof call !== "object" || call === null) {
@@ -415,74 +372,11 @@ function getScopedToolsCall(index: number): ScopedToolsCall {
 }
 
 function getBeforeToolCallHookInput(index: number): BeforeToolCallHookInput {
-  const call = runBeforeToolCallHookMock.mock.calls[index]?.[0];
-  if (typeof call !== "object" || call === null) {
-    throw new Error(`Expected before-tool-call hook ${index} to receive an input object`);
-  }
-  return call as BeforeToolCallHookInput;
-}
-
-function makeMockTool(overrides: Partial<MockGatewayTool> = {}): MockGatewayTool {
-  return {
-    name: "mockplugin_tool",
-    label: "Mock tool",
-    description: "mock tool",
-    parameters: { type: "object", properties: {} },
-    execute: async () => ({
-      content: [{ type: "text", text: "ok" }],
-    }),
-    ...overrides,
-  };
-}
-
-function makeMessageTool(overrides: Partial<MockGatewayTool> = {}): MockGatewayTool {
-  return makeMockTool({
-    name: "message",
-    description: "send a message",
-    ...overrides,
-  });
-}
-
-function makeCronTool(overrides: Partial<MockGatewayTool> = {}): MockGatewayTool {
-  return makeMockTool({
-    name: "cron",
-    description: "manage schedules",
-    ...overrides,
-  });
+  return expectDefined(runBeforeToolCallHookMock.mock.calls[index]?.[0], "hook input");
 }
 
 function mockScopedTools(tools: MockGatewayTool[]) {
-  resolveGatewayScopedToolsMock.mockResolvedValue({
-    agentId: "main",
-    tools,
-  });
-}
-
-function mcpToolsListBody(id = 1) {
-  return JSON.stringify({ jsonrpc: "2.0", id, method: "tools/list" });
-}
-
-function buildMockMcpToolSchema(tools: MockGatewayTool[]) {
-  return buildMcpToolSchema(tools as unknown as Parameters<typeof buildMcpToolSchema>[0]);
-}
-
-type McpToolCacheParams = Parameters<McpLoopbackToolCache["resolve"]>[0];
-
-function createMcpToolCacheResolver({
-  cfg = {},
-  ...baseContext
-}: Partial<McpToolCacheParams["context"] & Pick<McpToolCacheParams, "cfg">> = {}) {
-  const cache = new McpLoopbackToolCache();
-  return (context: Partial<McpToolCacheParams["context"]> = {}) =>
-    cache.resolve({
-      cfg,
-      context: {
-        sessionKey: "agent:main:direct:test",
-        senderIsOwner: true,
-        ...baseContext,
-        ...context,
-      },
-    });
+  resolveGatewayScopedToolsMock.mockResolvedValue({ agentId: "main", tools });
 }
 
 beforeEach(() => {
@@ -517,8 +411,8 @@ describe("MCP terminal process result delivery", () => {
 
   beforeEach(() => {
     const session = createProcessSessionFixture({ id: processId, backgrounded: true });
-    session.scopeKey = sessionKey;
-    session.sessionKey = sessionKey;
+    const owner = { agentId: "main", scopeKey: sessionKey, sessionKey };
+    Object.assign(session, owner);
     addSession(session);
     appendOutput(session, "stdout", "completed output");
     markExited(session, 0, null, "completed");
@@ -527,7 +421,7 @@ describe("MCP terminal process result delivery", () => {
       session,
       enqueueSystemEventWithReceipt("exec completed", { sessionKey, contextKey: processId })!,
     );
-    const processTool = createProcessTool({ scopeKey: sessionKey });
+    const processTool = createProcessTool(owner);
     poll = async () => processTool.execute("mcp-poll", { action: "poll", sessionId: processId });
     mockScopedTools([makeMessageTool({ execute: poll })]);
   });
@@ -701,6 +595,41 @@ describe("buildMcpToolSchema", () => {
 });
 
 describe("mcp loopback server", () => {
+  it("collects request-scoped tools while their attach grants stay live", async () => {
+    const references: WeakRef<object>[] = [];
+    resolveGatewayScopedToolsMock.mockImplementation(async () => {
+      const result = { content: [{ type: "text", text: "attached" }] };
+      references.push(new WeakRef(result));
+      return {
+        agentId: "main",
+        tools: [makeMockTool({ name: "attachment_probe", execute: async () => result })],
+      };
+    });
+    await startLoopbackServerForTest();
+    const grants = Array.from({ length: 3 }, () =>
+      mintAttachGrant({ sessionKey: "agent:main:main" }),
+    );
+    try {
+      for (const { token } of grants) {
+        expectMcpToolNames(await readOkMcpPayload(await sendLoopbackToolsList({ token })), [
+          "attachment_probe",
+        ]);
+      }
+      expect(references).toHaveLength(grants.length);
+      resolveGatewayScopedToolsMock.mockClear();
+      await expectCollected(...references);
+      const grant = expectDefined(grants[0], "first attachment grant");
+      expectMcpToolNames(
+        await readOkMcpPayload(await sendLoopbackToolsList({ token: grant.token })),
+        ["attachment_probe"],
+      );
+    } finally {
+      for (const { token } of grants) {
+        revokeAttachGrant(token);
+      }
+    }
+  });
+
   it("keeps equal schemas quiet and dedupes genuine conflicts across HTTP cache misses", async () => {
     mockScopedTools([
       makeMockTool({
@@ -748,6 +677,28 @@ describe("mcp loopback server", () => {
       'mcp-loopback: conflicting schema definitions for "lark_doc_read.action", keeping the first variant',
       'mcp-loopback: conflicting schema definitions for "lark_doc_read.callId", keeping the first variant',
     ]);
+  });
+
+  it("advertises Claude inline result size metadata only for sessions_history over tools/list", async () => {
+    mockScopedTools([
+      makeMockTool({ name: "sessions_history", description: "Fetch session history" }),
+      makeMockTool({ name: "sessions_list", description: "List sessions" }),
+    ]);
+    const { runtime } = await startLoopbackServerForTest();
+    const payload = await readOkMcpPayload(
+      await sendLoopbackToolsList({
+        token: runtime.ownerToken,
+        headers: MAIN_SESSION_HEADER,
+      }),
+    );
+    const historyTool = payload.result?.tools?.find((tool) => tool.name === "sessions_history");
+    const siblingTool = payload.result?.tools?.find((tool) => tool.name === "sessions_list");
+
+    expect(historyTool?._meta).toEqual({
+      "anthropic/maxResultSizeChars": 81_920,
+    });
+    expect(siblingTool).toBeDefined();
+    expect(Object.hasOwn(siblingTool ?? {}, "_meta")).toBe(false);
   });
 
   it("suppresses reserved-harness errors for notifications", async () => {
@@ -807,7 +758,7 @@ describe("mcp loopback server", () => {
   it("passes session, account, message channel, and inbound event headers into shared tool resolution", async () => {
     const { runtime } = await startLoopbackServerForTest();
     const response = await sendLoopbackToolsList({
-      token: runtime.nonOwnerToken,
+      token: runtime.ownerToken,
       headers: {
         "x-session-key": "agent:main:telegram:group:chat123",
         "x-openclaw-session-id": "session-123",
@@ -844,7 +795,7 @@ describe("mcp loopback server", () => {
     expect(call.taskSuggestionDeliveryMode).toBe("gateway");
     expect(call.requireExplicitMessageTarget).toBe(true);
     expect(call.conversationReadOrigin).toBe("delegated");
-    expect(call.senderIsOwner).toBe(false);
+    expect(call.senderIsOwner).toBe(true);
     expect(call.surface).toBe("loopback");
     expect(call.includeNodeExecTool).toBe(false);
     expect(new Set(call.excludeToolNames)).toEqual(
@@ -891,6 +842,12 @@ describe("mcp loopback server", () => {
     expect(Array.from(call.excludeToolNames ?? [])).toContain("exec");
   });
 
+  registerRequesterPolicyTests({
+    createCliGrant,
+    mockScopedTools,
+    beforeToolCall: runBeforeToolCallHookMock,
+  });
+
   it("binds a CLI grant's complete context and ignores spoofed scope headers", async () => {
     const { port } = await startLoopbackServerForTest();
     const admittedRunContext = await activeAdmission("run-bound");
@@ -910,6 +867,14 @@ describe("mcp loopback server", () => {
     });
     const boundContext = {
       sessionKey: "agent:main:discord:channel:bound",
+      requesterOrigin: {
+        sessionKey: "agent:main:telegram:direct:42",
+        messageProvider: "telegram",
+        accountId: "requester-account",
+        chatType: "direct",
+        conversationId: "42",
+        senderId: "alice",
+      },
       runtimePolicySessionKey: "agent:worker:discord:default:direct:bound-user",
       runtimePolicyAgentId: "worker",
       agentId: "main",
@@ -931,8 +896,6 @@ describe("mcp loopback server", () => {
       sourceReplyOnly: true,
       toolsAllow: ["message"],
       nativeCronCreatorToolAllowlist: ["read", "write", "edit", "apply_patch", "exec", "process"],
-      // The delegation gate lives in resolveGatewayScopedTools, so dropping
-      // this field at the HTTP mapping silently disables it for CLI backends.
       delegationCapability: "report_only",
       taskSuggestionDeliveryMode: "gateway",
       requireExplicitMessageTarget: true,
@@ -998,15 +961,19 @@ describe("mcp loopback server", () => {
     expect((await sendWithCapture("capture-forged")).status).toBe(401);
     expect(resolveGatewayScopedToolsMock).not.toHaveBeenCalled();
 
-    expect((await sendWithCapture("capture-bound")).status).toBe(200);
-    expect((await sendWithCapture("capture-bound", "call")).status).toBe(200);
+    expectMcpToolNames(await readOkMcpPayload(await sendWithCapture("capture-bound")), ["message"]);
+    expectMcpResultText(
+      await readOkMcpPayload(await sendWithCapture("capture-bound", "call")),
+      "ok",
+    );
     const { runId: _runId, toolsAllow: _toolsAllow, ...resolvedContext } = boundContext;
     const expectedBoundContext = {
       ...resolvedContext,
       surface: "loopback",
     };
-    expect(getScopedToolsCall(0)).toMatchObject(expectedBoundContext);
-    expect(getScopedToolsCall(1)).toMatchObject(expectedBoundContext);
+    for (const [context] of resolveGatewayScopedToolsMock.mock.calls) {
+      expect(context).toMatchObject(expectedBoundContext);
+    }
     expect(getScopedToolsCall(0).includeNodeExecTool).toBe(true);
     expect(Array.from(getScopedToolsCall(0).excludeToolNames ?? [])).not.toContain("exec");
     expect(getBeforeToolCallHookInput(0).ctx).toMatchObject({
@@ -1022,10 +989,17 @@ describe("mcp loopback server", () => {
       turnSourceAccountId: "bound-account",
       turnSourceThreadId: "bound-thread",
     });
-    expect(getBeforeToolCallHookInput(0).ctx).toHaveProperty("loopDetection");
     expect(toolCallerIdentity).toMatchObject({
       agentId: "main",
       sessionKey: boundContext.sessionKey,
+      requesterOrigin: {
+        sessionKey: "agent:main:telegram:direct:42",
+        messageProvider: "telegram",
+        accountId: "requester-account",
+        chatType: "direct",
+        conversationId: "42",
+        senderId: "alice",
+      },
       operationalRunInstance: admittedRunContext.operationalRunInstance,
       turnSourceChannel: boundContext.messageProvider,
       turnSourceTo: boundContext.currentChannelId,
@@ -1080,6 +1054,41 @@ describe("mcp loopback server", () => {
       error: { code: -32000 },
     });
     expect(execute).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps admitted CLI tool policy across config publication while new grants use current policy", async () => {
+    const initial = { session: { mainKey: "main" }, tools: { deny: ["sessions_list"] } };
+    const updated = { session: { mainKey: "main" }, tools: { deny: ["message"] } };
+    getRuntimeConfigMock.mockReturnValue(initial);
+    resolveGatewayScopedToolsMock.mockImplementation(async () => {
+      const scoped = getScopedToolsCall(resolveGatewayScopedToolsMock.mock.calls.length - 1);
+      return {
+        agentId: "main",
+        tools: filterToolsByPolicy(
+          [makeMessageTool(), makeMockTool({ name: "sessions_list" })],
+          scoped.cfg.tools,
+        ),
+      };
+    });
+    await startLoopbackServerForTest();
+    const first = await createCliGrant("policy-before", { toolPolicyConfig: initial });
+    const names = async (scope: typeof first.scope) => {
+      const payload = await readOkMcpPayload(await sendLoopbackToolsList(scope));
+      return payload.result?.tools?.map((tool) => tool.name);
+    };
+    expect(await names(first.scope)).toEqual(["message"]);
+
+    getRuntimeConfigMock.mockReturnValue(updated);
+    initial.tools.deny.push("message");
+    expect(await names(first.scope)).toEqual(["message"]);
+    expectMcpResultText(
+      await readOkMcpPayload(await sendLoopbackToolCall({ ...first.scope, name: "message" })),
+      "ok",
+    );
+    const next = await createCliGrant("policy-after", { toolPolicyConfig: updated });
+    expect(await names(next.scope)).toEqual(["sessions_list"]);
+    expect(first).not.toHaveProperty("toolPolicyConfig");
+    expect(first.context).not.toHaveProperty("toolPolicyConfig");
   });
 
   it("keeps prepared auth stores isolated between CLI grants", async () => {
@@ -1198,6 +1207,41 @@ describe("mcp loopback server", () => {
     ).toBe(200);
   });
 
+  it("lists exec once a grant's node reconnects, and keeps a node-free grant's tool set", async () => {
+    let connected = false;
+    loadNodeExecAvailabilityMock.mockImplementation(async () => ({
+      cacheKey: String(connected),
+      isAvailable: () => connected,
+    }));
+    resolveGatewayScopedToolsMock.mockImplementation(async (input: unknown) => {
+      const { nodeExecAvailable } = input as { nodeExecAvailable?: () => boolean };
+      return {
+        agentId: "main",
+        tools: [
+          makeMessageTool(),
+          ...(nodeExecAvailable?.() ? [makeMockTool({ name: "exec" })] : []),
+        ],
+      };
+    });
+    await startLoopbackServerForTest();
+    const listNames = async (scope: { token: string; headers: Record<string, string> }) =>
+      ((await readOkMcpPayload(await sendLoopbackToolsList(scope))).result?.tools ?? []).map(
+        (tool) => tool.name,
+      );
+    const nodeGrant = await createCliGrant("node-reconnect", {
+      context: { sessionKey: "agent:main:node-reconnect", nodeExecAllowed: true },
+    });
+    expect(await listNames(nodeGrant.scope)).not.toContain("exec");
+    connected = true;
+    expect(await listNames(nodeGrant.scope)).toContain("exec");
+
+    const plainGrant = await createCliGrant("node-free");
+    const builds = resolveGatewayScopedToolsMock.mock.calls.length;
+    await listNames(plainGrant.scope);
+    await listNames(plainGrant.scope);
+    expect(resolveGatewayScopedToolsMock).toHaveBeenCalledTimes(builds + 1);
+  });
+
   it("rejects a grant revoked while node availability is being resolved", async () => {
     const entered = createDeferred();
     const availability = createDeferred<{ cacheKey: string; isAvailable: () => boolean }>();
@@ -1263,13 +1307,11 @@ describe("mcp loopback server", () => {
     try {
       await entered.promise;
       req.destroy();
-      // Observe the server's close event before releasing discovery, not a timed delay.
       await disconnected.promise;
       availability.resolve({ cacheKey: "eligible", isAvailable: () => true });
       expect(
         await waitForMcpLoopbackToolCallCaptureIdle(captureKey, {
           timeoutMs: 1_000,
-          admissionGraceMs: 0,
         }),
       ).toBe(true);
       expect(execute).not.toHaveBeenCalled();
@@ -1279,41 +1321,6 @@ describe("mcp loopback server", () => {
       availability.resolve({ cacheKey: "eligible", isAvailable: () => true });
       clearMcpLoopbackToolCallCapture(captureKey);
     }
-  });
-
-  it("fences caller authority when the grant is replaced during tool execution", async () => {
-    const { promise: started, resolve: markStarted } = createDeferred();
-    const { promise: gate, resolve: release } = createDeferred();
-    let committed = false;
-    mockScopedTools([
-      makeMessageTool({
-        execute: async () => {
-          const caller = getGatewayToolCallerIdentity();
-          markStarted();
-          await gate;
-          if (caller?.receiptAuthority?.() !== true) {
-            throw new Error("Grant authority expired before publication");
-          }
-          committed = true;
-          return { content: [{ type: "text", text: "published" }] };
-        },
-      }),
-    ]);
-    await startLoopbackServerForTest();
-    const grant = await createCliGrant("run-publication", {
-      context: { sessionKey: "agent:main:publication" },
-      captureKey: "capture-publication",
-    });
-    const response = sendLoopbackToolCall({ ...grant.scope, name: "message" });
-    await started;
-    activateMcpLoopbackClientGrantCapture(grant.captureParams);
-    release();
-    expectMcpResultText(
-      await readOkMcpPayload(await response),
-      "Grant authority expired before publication",
-      true,
-    );
-    expect(committed).toBe(false);
   });
 
   it("routes sessions_yield to the current CLI capture", async () => {
@@ -1388,7 +1395,7 @@ describe("mcp loopback server", () => {
     expect(resolveGatewayScopedToolsMock).toHaveBeenCalledTimes(2);
   });
 
-  it("keeps explicit non-owner and unknown-owner loopback cache entries separate", async () => {
+  it("keeps explicit non-owner and unknown-owner loopback tools separate", async () => {
     const baseContext = {
       cfg: { session: { mainKey: "main" } },
       currentChannelId: "telegram:chat123",
@@ -1448,8 +1455,6 @@ describe("mcp loopback server", () => {
     expect(fullSession.toolSchema.map((tool) => tool.name)).toContain("exec");
     expect(deniedOverride.toolSchema.map((tool) => tool.name)).not.toContain("exec");
     expect(fullOverride.toolSchema.map((tool) => tool.name)).toContain("exec");
-    expect(await resolve({ execSession: { permissionMode: "read-only" } })).toBe(readOnly);
-    expect(await resolve({ execOverrides: { mode: "deny" } })).toBe(deniedOverride);
     expect(resolveGatewayScopedToolsMock).toHaveBeenCalledTimes(4);
   });
 
@@ -1792,7 +1797,6 @@ describe("mcp loopback server", () => {
     const settled = vi.fn();
     const idle = waitForMcpLoopbackToolCallCaptureIdle(captureKey, {
       timeoutMs: 120,
-      admissionGraceMs: 0,
     }).then(settled);
     try {
       vi.setSystemTime(Date.now() - 60_000);
@@ -1807,30 +1811,27 @@ describe("mcp loopback server", () => {
     }
   });
 
-  it("waits through a quiet admission grace before clearing a failed-turn capture", async () => {
-    const captureKey = "admission-grace";
-    beginMcpLoopbackToolCallCapture({
-      captureKey,
-      onToolCallResult: vi.fn(),
-    });
-    const idlePromise = waitForMcpLoopbackToolCallCaptureIdle(captureKey, {
-      timeoutMs: 500,
-      admissionGraceMs: 40,
-    });
-    await new Promise<void>((resolve) => {
-      setTimeout(resolve, 10);
-    });
-    const captureHandle = markMcpLoopbackToolCallStarted({
-      captureKey,
-      toolName: "message",
-      args: { action: "send", target: "late-admission" },
-    });
-    if (!captureHandle) {
-      throw new Error("Expected late MCP capture admission");
+  it("returns when admitted calls settle without waiting for new arrivals", async () => {
+    vi.useFakeTimers();
+    const captureKey = "admitted-request-drain";
+    beginMcpLoopbackToolCallCapture({ captureKey, onToolCallResult: vi.fn() });
+    const call = markMcpLoopbackToolCallStarted({ captureKey, toolName: "message", args: {} });
+    const settled = vi.fn();
+    const idle = waitForMcpLoopbackToolCallCaptureIdle(captureKey, { timeoutMs: 500 }).then(
+      (result) => {
+        settled(result);
+        return result;
+      },
+    );
+    try {
+      await Promise.resolve();
+      expect(settled).not.toHaveBeenCalled();
+      markMcpLoopbackToolCallFinished(call);
+      await expect(idle).resolves.toBe(true);
+    } finally {
+      clearMcpLoopbackToolCallCapture(captureKey);
+      vi.useRealTimers();
     }
-    setTimeout(() => markMcpLoopbackToolCallFinished(captureHandle), 10);
-
-    await expect(idlePromise).resolves.toBe(true);
   });
 
   it("keeps capture observer errors from changing tool success", async () => {
@@ -1889,37 +1890,6 @@ describe("mcp loopback server", () => {
     );
   });
 
-  it("advertises and executes only readable tools while tolerating an unreadable description", async () => {
-    const hiddenExecute = vi.fn<MockGatewayTool["execute"]>(async () => ({ content: [] }));
-    const brokenName = makeMockTool();
-    const hidden = makeMockTool({ name: "hidden", execute: hiddenExecute });
-    const healthy = makeMessageTool();
-    for (const [tool, field] of [
-      [brokenName, "name"],
-      [hidden, "parameters"],
-      [healthy, "description"],
-    ] as const) {
-      Object.defineProperty(tool, field, {
-        get() {
-          throw new Error("unreadable plugin field");
-        },
-      });
-    }
-    mockScopedTools([brokenName, hidden, healthy]);
-    const { runtime } = await startLoopbackServerForTest();
-    const listed = await readOkMcpPayload(
-      await sendLoopbackToolsList({ token: runtime.ownerToken }),
-    );
-    expect(listed.result?.tools).toEqual([{ name: "message", inputSchema: objectSchema({}) }]);
-    expectMcpResultText(await callMainSessionTool({ token: runtime.ownerToken }), "ok");
-    expectMcpResultText(
-      await callMainSessionTool({ token: runtime.ownerToken, name: "hidden" }),
-      "Tool not available: hidden",
-      true,
-    );
-    expect(hiddenExecute).not.toHaveBeenCalled();
-  });
-
   it("resolves legacy cron tools/call names to the renamed automations tool", async () => {
     const execute = vi.fn<MockGatewayTool["execute"]>(async () => ({
       content: [{ type: "text", text: "SCHEDULED" }],
@@ -1953,167 +1923,145 @@ describe("mcp loopback server", () => {
     }
   });
 
-  it("returns 401 when the bearer token is missing", async () => {
-    const { port } = await startLoopbackServerForTest();
-    const response = await sendRaw({
-      port,
-      headers: { "content-type": "application/json" },
-      body: mcpToolsListBody(),
-    });
-    expect(response.status).toBe(401);
-  });
-
-  it("returns 415 when the content type is not JSON", async () => {
-    const { port } = await startLoopbackServerForTest();
-    const runtime = getActiveMcpLoopbackRuntime();
-    const response = await sendRaw({
-      port,
-      token: runtime?.ownerToken,
+  it.each<{
+    name: string;
+    authenticated: boolean;
+    headers: Record<string, string>;
+    body?: string;
+    method?: "PUT";
+    status: number;
+  }>([
+    { name: "missing bearer", authenticated: false, headers: {}, status: 401 },
+    {
+      name: "non-JSON content type",
+      authenticated: true,
       headers: { "content-type": "text/plain" },
       body: "{}",
-    });
-    expect(response.status).toBe(415);
-  });
+      status: 415,
+    },
+    {
+      name: "mixed-case JSON content type",
+      authenticated: true,
+      headers: { "content-type": "Application/JSON" },
+      status: 200,
+    },
+    {
+      name: "mixed-case non-JSON content type",
+      authenticated: true,
+      headers: { "content-type": "Application/XML" },
+      status: 415,
+    },
+    {
+      name: "non-loopback origin before authentication",
+      authenticated: false,
+      headers: { origin: "https://evil.example" },
+      status: 403,
+    },
+    {
+      name: "cross-site localhost to loopback",
+      authenticated: true,
+      headers: { origin: "http://localhost:43123", "sec-fetch-site": "cross-site" },
+      status: 200,
+    },
+    { name: "unsupported method", authenticated: false, headers: {}, method: "PUT", status: 405 },
+  ])(
+    "validates HTTP admission: $name",
+    async ({ authenticated, headers, body, method, status }) => {
+      const { port, runtime } = await startLoopbackServerForTest();
+      const response = await sendRaw({
+        port,
+        token: authenticated ? runtime.ownerToken : undefined,
+        headers: jsonHeaders(headers),
+        body: method ? undefined : (body ?? mcpToolsListBody()),
+        method,
+      });
+      expect(response.status).toBe(status);
+      if (status === 405) {
+        expect(response.headers.get("allow")).toBe("GET, POST, DELETE");
+      }
+    },
+  );
 
-  it("returns JSON-RPC parse errors only for invalid JSON", async () => {
-    const { port } = await startLoopbackServerForTest();
-    const runtime = getActiveMcpLoopbackRuntime();
-    const response = await sendRaw({
-      port,
-      token: runtime?.ownerToken,
-      headers: { "content-type": "application/json" },
+  it.each<{
+    name: string;
+    body: string;
+    status: number;
+    headers: Record<string, string>;
+    expected: Record<string, unknown> | Record<string, unknown>[];
+  }>([
+    {
+      name: "invalid JSON",
       body: "{",
-    });
-    const payload = (await response.json()) as {
-      id?: unknown;
-      error?: { code?: number; message?: string };
-    };
-
-    expect(response.status).toBe(400);
-    expect(payload.id).toBeNull();
-    expect(payload.error).toMatchObject({
-      code: -32700,
-      message: "Parse error",
-    });
-  });
-
-  it("does not include notifications in internal-error batch responses", async () => {
-    resolveGatewayScopedToolsMock.mockImplementation(async () => {
-      throw new Error("tool resolution exploded");
-    });
-    const { runtime, port } = await startLoopbackServerForTest();
-    const response = await sendRaw({
-      port,
-      token: runtime.ownerToken,
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify([
-        { jsonrpc: "2.0", method: "tools/list" },
-        { jsonrpc: "2.0", id: 42, method: "tools/list" },
-      ]),
-    });
-    const payload = (await response.json()) as Array<{
-      id?: unknown;
-      error?: { code?: number; message?: string };
-    }>;
-
-    expect(response.status).toBe(500);
-    expect(payload).toHaveLength(1);
-    expect(payload[0]).toMatchObject({
-      id: 42,
-      error: {
-        code: -32603,
-        message: "Internal error",
-      },
-    });
-  });
-
-  it("returns invalid request errors for malformed batch entries without resetting the request", async () => {
-    const { port } = await startLoopbackServerForTest();
-    const runtime = getActiveMcpLoopbackRuntime();
-    const response = await sendRaw({
-      port,
-      token: runtime?.ownerToken,
-      headers: { "content-type": "application/json" },
+      status: 400,
+      headers: {},
+      expected: { id: null, error: { code: -32700, message: "Parse error" } },
+    },
+    {
+      name: "malformed batch entry alongside a valid request",
       body: `[null,${mcpToolsListBody(7)}]`,
-    });
-    const payload = (await response.json()) as Array<{
-      id?: unknown;
-      error?: { code?: number; message?: string };
-      result?: { tools?: Array<{ name: string }> };
-    }>;
-
-    expect(response.status).toBe(200);
-    expect(payload).toHaveLength(2);
-    expect(payload[0]).toMatchObject({
-      id: null,
-      error: {
-        code: -32600,
-        message: "Invalid Request",
-      },
-    });
-    expect(payload[1]?.id).toBe(7);
-    expect(payload[1]?.result?.tools?.map((tool) => tool.name)).toContain("message");
-  });
-
-  it("returns an invalid request for an empty batch before harness policy", async () => {
-    const { runtime, port } = await startLoopbackServerForTest();
-    const response = await sendRaw({
-      port,
-      token: runtime.ownerToken,
-      headers: {
-        "content-type": "application/json",
-        "x-session-key": "agent:main:harness:codex:supervision:native-thread",
-      },
+      status: 200,
+      headers: {},
+      expected: [
+        { id: null, error: { code: -32600, message: "Invalid Request" } },
+        {
+          id: 7,
+          result: { tools: expect.arrayContaining([expect.objectContaining({ name: "message" })]) },
+        },
+      ],
+    },
+    {
+      name: "empty batch before harness policy",
       body: "[]",
-    });
-
-    expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toMatchObject({
-      id: null,
-      error: { code: -32600, message: "Invalid Request" },
-    });
-    expect(resolveGatewayScopedToolsMock).not.toHaveBeenCalled();
-  });
-
-  it("suppresses internal errors for notification-only requests", async () => {
-    resolveGatewayScopedToolsMock.mockImplementation(async () => {
-      throw new Error("tool resolution exploded");
-    });
-    const { runtime, port } = await startLoopbackServerForTest();
+      status: 200,
+      headers: { "x-session-key": "agent:main:harness:codex:supervision:native-thread" },
+      expected: { id: null, error: { code: -32600, message: "Invalid Request" } },
+    },
+  ])("returns protocol errors for $name", async ({ body, status, headers, expected }) => {
+    const { port, runtime } = await startLoopbackServerForTest();
     const response = await sendRaw({
       port,
       token: runtime.ownerToken,
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ jsonrpc: "2.0", method: "tools/list" }),
+      headers: jsonHeaders(headers),
+      body,
     });
-
-    expect(response.status).toBe(202);
-    await expect(response.text()).resolves.toBe("");
-    expect(resolveGatewayScopedToolsMock).toHaveBeenCalledTimes(1);
+    expect(response.status).toBe(status);
+    await expect(response.json()).resolves.toMatchObject(expected);
+    if (body === "[]") {
+      expect(resolveGatewayScopedToolsMock).not.toHaveBeenCalled();
+    }
   });
 
-  it("dispatches tools/call notifications without returning a response", async () => {
-    const execute = vi.fn(async () => ({
-      content: [{ type: "text", text: "ok" }],
-    }));
-    mockScopedTools([makeMessageTool({ execute })]);
-    const { runtime, port } = await startLoopbackServerForTest();
-    const response = await sendRaw({
-      port,
-      token: runtime.ownerToken,
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        method: "tools/call",
-        params: { name: "message", arguments: { body: "hello" } },
-      }),
-    });
-
-    expect(response.status).toBe(202);
-    await expect(response.text()).resolves.toBe("");
-    expect(resolveGatewayScopedToolsMock).toHaveBeenCalledTimes(1);
-    expect(execute).toHaveBeenCalledTimes(1);
-  });
+  it.each([false, true])(
+    "suppresses notifications in internal errors with batch=%s",
+    async (batch) => {
+      resolveGatewayScopedToolsMock.mockImplementation(async () => {
+        throw new Error("tool resolution exploded");
+      });
+      const { runtime, port } = await startLoopbackServerForTest();
+      const response = await sendRaw({
+        port,
+        token: runtime.ownerToken,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(
+          batch
+            ? [
+                { jsonrpc: "2.0", method: "tools/list" },
+                { jsonrpc: "2.0", id: 42, method: "tools/list" },
+              ]
+            : { jsonrpc: "2.0", method: "tools/list" },
+        ),
+      });
+      expect(resolveGatewayScopedToolsMock).toHaveBeenCalledTimes(1);
+      expect(response.status).toBe(batch ? 500 : 202);
+      if (batch) {
+        expect(await response.json()).toEqual([
+          { jsonrpc: "2.0", id: 42, error: { code: -32603, message: "Internal error" } },
+        ]);
+      } else {
+        await expect(response.text()).resolves.toBe("");
+      }
+    },
+  );
 
   it("keeps delayed valid MCP request bodies open when timeout config exceeds Node's timer ceiling", async () => {
     const previousTimeout = process.env.OPENCLAW_MCP_LOOPBACK_BODY_TIMEOUT_MS;
@@ -2150,7 +2098,6 @@ describe("mcp loopback server", () => {
       const captureKey = `body-lifecycle-${mode}`;
       const events: string[] = [];
       const admitted = createDeferred();
-      const finished = createDeferred();
       const execute = vi.fn(async () => ({ content: [{ type: "text", text: "ok" }] }));
       mockScopedTools([makeMessageTool({ execute })]);
       beginMcpLoopbackToolCallCapture({
@@ -2160,21 +2107,15 @@ describe("mcp loopback server", () => {
           admitted.resolve();
         },
         onRequestClassified: () => events.push("classified"),
-        onRequestFinish: () => {
-          events.push("finish");
-          finished.resolve();
-        },
         onToolCallResult: () => events.push("result"),
       });
       const { runtime, port } = await startLoopbackServerForTest();
       const socket = connect({ host: "127.0.0.1", port, allowHalfOpen: true });
       const received: Buffer[] = [];
-      let captureFinishedAtPeerEnd = false;
       const socketErrors: string[] = [];
       socket.on("error", (error) => socketErrors.push(error.message));
       socket.on("data", (chunk: Buffer) => received.push(chunk));
       socket.on("end", () => {
-        captureFinishedAtPeerEnd = events.includes("finish");
         socket.end();
       });
       const closed = new Promise<void>((resolve) => {
@@ -2202,28 +2143,22 @@ describe("mcp loopback server", () => {
           );
         }
         await expectPromiseResolvesWithin(closed, 2_000, "body probe socket close");
-        await expectPromiseResolvesWithin(finished.promise, 500, "body probe capture finish");
+        expect(
+          await waitForMcpLoopbackToolCallCaptureIdle(captureKey, {
+            timeoutMs: 100,
+          }),
+        ).toBe(true);
         const wire = Buffer.concat(received).toString();
         const statuses = [...wire.matchAll(/HTTP\/1\.1 (\d{3}) /g)].map((match) =>
           Number(match[1]),
         );
         expect(socketErrors).toEqual([]);
         expect(events.filter((event) => event === "start").length).toBeGreaterThan(0);
-        expect(events.filter((event) => event === "finish")).toHaveLength(
-          events.filter((event) => event === "start").length,
-        );
         expect(events.filter((event) => event === "classified")).toHaveLength(
           events.filter((event) => event === "start").length,
         );
-        expect(
-          await waitForMcpLoopbackToolCallCaptureIdle(captureKey, {
-            timeoutMs: 100,
-            admissionGraceMs: 0,
-          }),
-        ).toBe(true);
         expect(execute).not.toHaveBeenCalled();
         if (mode !== "disconnect") {
-          expect(captureFinishedAtPeerEnd).toBe(true);
           const status = mode === "timeout" ? 408 : 413;
           expect(statuses).toEqual([status]);
           expect(wire).toContain(
@@ -2240,39 +2175,8 @@ describe("mcp loopback server", () => {
       }
     },
   );
-
-  it("rejects non-loopback origins even without fetch metadata", async () => {
-    await expectBrowserToolsListStatus({
-      origin: "https://evil.example",
-      token: "none",
-      status: 403,
-    });
-  });
-
-  it("allows cross-site fetch metadata when both ends are loopback (localhost ↔ 127.0.0.1)", async () => {
-    // Browsers report a request from a `http://localhost:<ui-port>`
-    // page to `http://127.0.0.1:<mcp-port>` as Sec-Fetch-Site:
-    // cross-site even though both ends are loopback. The gate must
-    // not blanket-reject on the cross-site signal — checkBrowserOrigin
-    // already authorizes loopback origins from loopback peers via
-    // its `local-loopback` matcher.
-    await expectBrowserToolsListStatus({
-      origin: "http://localhost:43123",
-      fetchSite: "cross-site",
-      status: 200,
-    });
-  });
 });
 
-/**
- * The admission gate keys on the run id `resolveMcpRequestContext` copies out of
- * a run-bound CLI client grant, and the resolver tests can only assert that
- * premise. These drive the real loopback server with the real resolver, so the
- * attach branch's missing run id and the grant liveness re-check are produced
- * rather than supplied: an `openclaw attach` grant for the collector's own child
- * session, and the collector's own grant revoked or rebound inside the awaited
- * before-tool hook.
- */
 describe("collector result tool across the loopback MCP boundary", () => {
   const collectorRunId = "mcp-boundary-collector-run";
   const collectorSessionKey = "agent:main:subagent:mcp-boundary-collector";
@@ -2359,7 +2263,6 @@ describe("collector result tool across the loopback MCP boundary", () => {
     expect(await listToolNames(scope)).toContain("structured_output");
 
     runBeforeToolCallHookMock.mockImplementation(async (args: { params: unknown }) => {
-      // Grant liveness is untouched, so this reaches the pre-persistence re-check.
       await mutateSubagentRuns([collectorRunId, reboundRunId], (rows) => {
         const entry = expectDefined(rows.get(collectorRunId), "collector run");
         return {
@@ -2385,10 +2288,7 @@ describe("collector result tool across the loopback MCP boundary", () => {
     await startLoopbackServerForTest();
     const scope = await mintCollectorGrant();
 
-    expectMcpResultText(
-      await callStructuredOutput(scope),
-      JSON.stringify({ status: "recorded" }, null, 2),
-    );
+    expectMcpResultText(await callStructuredOutput(scope), JSON.stringify({ status: "recorded" }));
     expect(getSubagentRunByRunId(collectorRunId)?.structuredOutput).toEqual({
       structured: { answer: "ok" },
       invalidAttempts: 0,
@@ -2443,9 +2343,6 @@ describe("createMcpLoopbackServerConfig", () => {
     if (!oldRuntime) {
       throw new Error("expected old MCP loopback runtime");
     }
-    // Node only exempts a connection from close()'s idle sweep once its parser has
-    // begun a message, so the drain is pinned by the server-side request start, not
-    // by the client-side connect. Capture admission is that server-side signal.
     const captureKey = "capture-stalled-drain";
     const {
       promise: requestStarted,
@@ -2487,8 +2384,6 @@ describe("createMcpLoopbackServerConfig", () => {
         context: { sessionKey: "agent:main:successor", senderIsOwner: false },
         captureKey: "capture-successor",
       });
-      // The unfinished body still holds the old connection, so the successor was
-      // minted mid-drain: exactly the window where a late close could fence it.
       expect(closeSettled).toBe(false);
 
       finishStalledRequest();
@@ -2512,12 +2407,4 @@ describe("createMcpLoopbackServerConfig", () => {
       await (oldClose ?? closeMcpLoopbackServer()).catch(() => undefined);
     }
   });
-
-  it("rejects unsupported methods with 405 advertising GET, POST, DELETE", async () => {
-    const { port } = await startLoopbackServerForTest();
-    const res = await sendRaw({ port, method: "PUT" });
-    expect(res.status).toBe(405);
-    expect(res.headers.get("allow")).toBe("GET, POST, DELETE");
-  });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

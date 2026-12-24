@@ -1,8 +1,4 @@
 import { createDeepSeekTextFilter } from "@openclaw/ai/transports";
-/**
- * Regression coverage for DeepSeek DSML streamed text filtering.
- * Verifies complete, split, full-width, and unterminated DSML markup handling.
- */
 import { describe, expect, it } from "vitest";
 
 function filteredText(chunks: readonly string[]) {
@@ -70,7 +66,6 @@ describe("createDeepSeekTextFilter", () => {
   ])("drops DSML: $name", ({ chunks, expected }) => {
     const text = filteredText(chunks);
     expect(text).toBe(expected);
-    expect(text).not.toContain("DSML");
   });
 
   it("holds a partial open token until it can classify it", () => {

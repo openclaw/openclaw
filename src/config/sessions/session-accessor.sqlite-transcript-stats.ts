@@ -1,4 +1,3 @@
-import type { DatabaseSync } from "node:sqlite";
 import { sql, type AliasableExpression } from "kysely";
 import {
   createSqliteQueryCache,
@@ -6,11 +5,12 @@ import {
   prepareSqliteQuerySync,
   sqliteStringSetEntries,
 } from "../../infra/kysely-sync.js";
+import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { chunkItems } from "../../utils/chunk-items.js";
 import type { SessionTranscriptStats } from "./session-accessor.sqlite-contract.js";
-import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
-import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
+import { getSessionKysely } from "./session-accessor.sqlite-scope-helpers.js";
+import { transcriptEventHeaderReadBytesSql } from "./session-transcript-read-bytes.js";
 
 type TranscriptStatsRow = Omit<
   SessionTranscriptStats,
@@ -21,6 +21,7 @@ type TranscriptStatsRow = Omit<
   lastObservedMutationAtMs: number | null;
   generation: string | null;
   coldSessionId: string | null;
+  sessionKey: string | null;
 };
 
 function transcriptStatsFromRow(row: TranscriptStatsRow | undefined): SessionTranscriptStats {
@@ -35,7 +36,7 @@ function transcriptStatsFromRow(row: TranscriptStatsRow | undefined): SessionTra
   };
 }
 
-const transcriptStatsQuery = createSqliteQueryCache((database: DatabaseSync) => {
+const transcriptStatsQuery = createSqliteQueryCache((database: EngineConnection) => {
   const db = getSessionKysely(database);
   const prepare = (point: boolean, includeGeneration = false) =>
     prepareSqliteQuerySync<readonly string[], TranscriptStatsRow>(database, (parameter) => {
@@ -44,7 +45,11 @@ const transcriptStatsQuery = createSqliteQueryCache((database: DatabaseSync) => 
         point
           ? db.selectNoFrom([id.as("value"), sql.lit(0).as("key")])
           : sqliteStringSetEntries(parameter(encodeSqliteStringSet));
-      // Requested IDs, not session windows, own the result: diagnostics also read orphan raw/cold rows.
+      const hotIds = db
+        .selectFrom(requested().as("ids"))
+        .leftJoin("session_transcript_cold_archives as archive", "archive.session_id", "ids.value")
+        .where("archive.session_id", "is", null)
+        .select("ids.value");
       return db
         .selectFrom(requested().as("target"))
         .leftJoin(
@@ -52,23 +57,16 @@ const transcriptStatsQuery = createSqliteQueryCache((database: DatabaseSync) => 
             .selectFrom("transcript_events")
             .select((eb) => [
               "session_id",
-              eb.fn.count<number>("seq").as("event_count"),
+              eb.fn.countAll<number>().as("event_count"),
               eb.fn.max<number>("seq").as("max_seq"),
               // kysely-allow-raw: JSONL byte size includes newline separators without decoding payloads.
-              sql<number>`COALESCE(SUM(${transcriptEventReadBytesSql()}), 0) + COUNT(*) - 1`.as(
+              sql<number>`CAST(COALESCE(SUM(${transcriptEventHeaderReadBytesSql()}), 0) + COUNT(*) - 1 AS BIGINT)`.as(
                 "size_bytes",
               ),
             ])
-            .$call((query) =>
-              point
-                ? query.where("session_id", "=", id)
-                : query
-                    .where(
-                      "session_id",
-                      "in",
-                      db.selectFrom(requested().as("ids")).select("ids.value"),
-                    )
-                    .groupBy("session_id"),
+            .where("session_id", point ? "=" : "in", hotIds)
+            .$if(!point || isPostgresSqlConnection(database), (query) =>
+              query.groupBy("session_id"),
             )
             .as("events"),
           "events.session_id",
@@ -91,6 +89,7 @@ const transcriptStatsQuery = createSqliteQueryCache((database: DatabaseSync) => 
           "session.transcript_observed_at as lastObservedMutationAtMs",
           "session.transcript_updated_at as lastMutationAtMs",
           "cold.session_id as coldSessionId",
+          (includeGeneration ? eb.ref("session.session_key") : eb.val(null)).as("sessionKey"),
           (includeGeneration
             ? eb
                 .selectFrom("transcript_rewrite_watermarks as rewrite")
@@ -108,15 +107,31 @@ const transcriptStatsQuery = createSqliteQueryCache((database: DatabaseSync) => 
   };
 });
 
-/** Read ordered stats in bounded statements, preserving duplicate and missing session IDs. */
+export function readTranscriptStatsBatchFromDatabase(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  sessionIds: readonly string[],
+  options: { includeGeneration: true },
+): Array<
+  SessionTranscriptStats & { generation: string | null; cold: boolean; sessionKey: string | null }
+>;
+export function readTranscriptStatsBatchFromDatabase(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  sessionIds: readonly string[],
+  options?: { includeGeneration?: false },
+): SessionTranscriptStats[];
 export function readTranscriptStatsBatchFromDatabase(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionIds: readonly string[],
   options: { includeGeneration?: boolean } = {},
-): Array<SessionTranscriptStats & { generation?: string | null; cold?: boolean }> {
+): Array<
+  SessionTranscriptStats & {
+    generation?: string | null;
+    cold?: boolean;
+    sessionKey?: string | null;
+  }
+> {
   const queries = transcriptStatsQuery(database.db);
-  // Keep cheap indexed point reads for small requests; both shapes share projection and decoding.
-  const point = sessionIds.length <= 10;
+  const point = sessionIds.length <= (options.includeGeneration ? 1 : 10);
   const read = options.includeGeneration
     ? point
       ? queries.export
@@ -131,30 +146,20 @@ export function readTranscriptStatsBatchFromDatabase(
       return {
         ...transcriptStatsFromRow(row),
         ...(options.includeGeneration
-          ? { generation: row?.generation ?? null, cold: row?.coldSessionId != null }
+          ? {
+              generation: row?.generation ?? null,
+              cold: row?.coldSessionId != null,
+              sessionKey: row?.sessionKey ?? null,
+            }
           : {}),
       };
     });
   });
 }
 
-/** Reads transcript freshness and byte size without materializing event rows. */
 export function readTranscriptStatsFromDatabase(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
 ): SessionTranscriptStats {
   return readTranscriptStatsBatchFromDatabase(database, [sessionId])[0]!;
-}
-
-/** Export readers carry the rewrite identity in their existing statistics statement. */
-export function readTranscriptExportStatsFromDatabase(
-  database: Pick<OpenClawAgentDatabase, "db">,
-  sessionId: string,
-): { stats: SessionTranscriptStats; generation: string | null; cold: boolean } {
-  const row = transcriptStatsQuery(database.db).export([sessionId]).rows[0];
-  return {
-    generation: row?.generation ?? null,
-    cold: row?.coldSessionId != null,
-    stats: transcriptStatsFromRow(row),
-  };
 }

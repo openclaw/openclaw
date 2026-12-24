@@ -4,13 +4,12 @@ import {
   prepareSystemAgentRunAdmission,
   type AdmittedRunOperatorAuthority,
 } from "../admitted-run-context.js";
-import { createAgentHarnessHostCapabilities } from "./host-capability.js";
+import type { createAgentHarnessHostCapabilities } from "./host-capability.js";
 import type {
   AgentHarnessSessionPreparationV1,
   AgentHarnessSessionRuntimeParamsV1,
 } from "./types.js";
 
-/** Admit native session setup through the same host authority owner, without a prompt, transcript or model attempt. */
 export async function prepareAgentHarnessSessionRuntime(params: {
   ownerPluginId: string;
   nativeModelPolicySupport?: "exact";
@@ -41,6 +40,7 @@ export async function prepareAgentHarnessSessionRuntime(params: {
     admission.close();
   };
   try {
+    const { createAgentHarnessHostCapabilities } = await import("./host-capability.js");
     const admittedRunContext = await admission.admit("plugin-harness");
     params.assertCurrent();
     const authProfileStore =

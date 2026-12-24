@@ -1,5 +1,5 @@
-import type { DatabaseSync } from "node:sqlite";
 import { sql } from "kysely";
+import { getPostgresPhysicalFacts } from "../../infra/database-engine/physical-facts.js";
 import { registerNodeSqliteDisposeCallback } from "../../infra/kysely-sync-cache-state.js";
 import {
   createSqliteQueryCache,
@@ -8,7 +8,11 @@ import {
   iterateSqliteQuerySync,
   prepareSqliteQueryTakeFirstSync,
 } from "../../infra/kysely-sync.js";
-import { sqlPublicationAnchor } from "../../infra/sql-connection.js";
+import {
+  isPostgresSqlConnection,
+  sqlPublicationAnchor,
+  type EngineConnection,
+} from "../../infra/sql-connection.js";
 import {
   getSqliteDatabaseAdmission,
   readSqliteDatabaseWriteRevision,
@@ -26,19 +30,20 @@ import {
   getSqliteReadScopeRevision,
   type SqliteReadScopeRevision,
 } from "../../infra/sqlite-schema-facts.js";
-import { runSqliteDeferredTransactionSync } from "../../infra/sqlite-transaction.js";
+import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { readSqliteUserVersion } from "../../infra/sqlite-user-version.js";
-import {
-  normalizeAgentId,
-  normalizeMainKey,
-  parseAgentSessionKey,
-} from "../../routing/session-key.js";
+import { normalizeMainKey } from "../../routing/session-key.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
+import {
+  hasOpenClawAgentCanonicalValidationReceiptColumn,
+  loadOpenClawAgentCanonicalValidationReceipt,
+} from "../../state/openclaw-agent-canonical-validation-receipt.js";
 import { assertCanonicalSessionValidationSchema } from "../../state/openclaw-agent-canonical-validation-schema.js";
 import { CANONICAL_SESSION_VALIDATION_SCHEMA_VERSION } from "../../state/openclaw-agent-db-contract.js";
 import {
   findOpenClawAgentDatabaseIdentity,
   isOpenClawAgentDatabasePathCurrent,
+  isOpenClawAgentDatabasePathCurrentAsync,
 } from "../../state/openclaw-agent-db-identity.js";
 import {
   adoptOpenClawAgentDatabaseValidation,
@@ -54,12 +59,12 @@ import {
   projectSqliteSessionOwner,
 } from "./session-accessor.sqlite-owner-projection.js";
 import {
-  canonicalSessionKeyMigrationRequiredError,
-  validateCanonicalSessionRow,
+  assertCanonicalSessionKeyWrite,
+  validateCanonicalSessionRowEntry,
 } from "./session-canonical-row.js";
+import { parseCanonicalSqliteSessionEntry } from "./session-entry-json.js";
 import { attachSessionEntrySnapshots } from "./session-entry-snapshot-values.js";
 import { sessionEntrySnapshotColumns } from "./session-entry-snapshots.js";
-import { normalizeStoreSessionKey } from "./store-entry.js";
 import type { SessionEntry } from "./types.js";
 
 export { canonicalSessionKeyMigrationRequiredError } from "./session-canonical-row.js";
@@ -77,6 +82,16 @@ const mainKeyReader = createSqliteQueryCache((db) =>
       .selectFrom("session_key_contract")
       .select("main_key")
       .where("id", "=", 1),
+  ),
+);
+const startupContractReader = createSqliteQueryCache((db) =>
+  prepareSqliteQueryTakeFirstSync<void, { main_key: string; canonical_ready: string | null }>(
+    db,
+    () =>
+      getNodeSqliteKysely<CanonicalSessionDatabase>(db)
+        .selectFrom("session_key_contract")
+        .select(["main_key", "canonical_ready"])
+        .where("id", "=", 1),
   ),
 );
 const mainKeyAdmission = {
@@ -105,7 +120,7 @@ type ReaderAdmissionCell = {
 };
 const readerAdmissions = resolveGlobalSingleton(
   Symbol.for("openclaw.canonicalSessionReaderAdmissions"),
-  () => new WeakMap<DatabaseSync, ReaderAdmissionCell>(),
+  () => new WeakMap<EngineConnection, ReaderAdmissionCell>(),
 );
 export type CanonicalSessionReaderContinuation = {
   agentId: string;
@@ -117,7 +132,7 @@ export type CanonicalSessionReaderContinuation = {
   live: SharedArrayBuffer;
 };
 type CanonicalReadScope = {
-  database: DatabaseSync;
+  database: EngineConnection;
   snapshotRequired?: Error;
   continuation?: CanonicalSessionReaderContinuation;
   usedContinuation?: boolean;
@@ -132,9 +147,8 @@ function requireCanonicalReadSnapshot(scope: CanonicalReadScope): never {
   throw scope.snapshotRequired;
 }
 
-/** Only first admission needs a shared snapshot; warm materialized reads keep their existing cost. */
 export function readWithCanonicalSessionAdmission<T>(
-  database: { db: DatabaseSync },
+  database: { db: EngineConnection },
   read: () => T,
 ): T {
   if (database.db.isTransaction) {
@@ -152,20 +166,18 @@ export function readWithCanonicalSessionAdmission<T>(
   } finally {
     canonicalReadScope.current = previous;
   }
-  // The actual guard requested admission before validation or publication. Retry
-  // the materialized read under one snapshot, including policy/receipt changes.
   return withSqlitePostCommitPublications(sqlPublicationAnchor(database.db), () =>
-    runSqliteDeferredTransactionSync(database.db, read),
+    runSqliteReadSnapshotSync(database.db, read),
   );
 }
 
-function getReaderAdmissionCell(database: DatabaseSync): ReaderAdmissionCell {
+function getReaderAdmissionCell(database: EngineConnection): ReaderAdmissionCell {
   let cell = readerAdmissions.get(database);
   if (!cell) {
     cell = { committed: false, continuations: new Set() };
     readerAdmissions.set(database, cell);
     const owned = cell;
-    const unregister = registerNodeSqliteDisposeCallback(database, () => {
+    const unregister = registerNodeSqliteDisposeCallback(sqlPublicationAnchor(database), () => {
       revokeReaderContinuations(owned);
       readerAdmissions.delete(database);
       unregister();
@@ -174,7 +186,7 @@ function getReaderAdmissionCell(database: DatabaseSync): ReaderAdmissionCell {
   return cell;
 }
 
-function rememberReaderAdmission(database: DatabaseSync, proof: ReaderAdmission): void {
+function rememberReaderAdmission(database: EngineConnection, proof: ReaderAdmission): void {
   const owned = getReaderAdmissionCell(database);
   const previous = owned.proof;
   const previouslyCommitted = owned.committed;
@@ -199,7 +211,6 @@ function rememberReaderAdmission(database: DatabaseSync, proof: ReaderAdmission)
       },
     });
     if (!staged) {
-      // Without a transaction owner, neither commit nor rollback can retain this admission.
       revokeReaderContinuations(owned);
       owned.proof = undefined;
       owned.committed = false;
@@ -227,8 +238,8 @@ function isReaderContinuationLive(receipt: CanonicalSessionReaderContinuation): 
   );
 }
 
-function matchesReaderContinuationDatabase(
-  database: { agentId: string; db: DatabaseSync; path?: string },
+function matchesReaderContinuationIdentity(
+  database: { agentId: string; db: EngineConnection; path?: string },
   receipt: CanonicalSessionReaderContinuation,
 ): boolean {
   const identity = findOpenClawAgentDatabaseIdentity(database);
@@ -237,22 +248,35 @@ function matchesReaderContinuationDatabase(
     database.agentId === receipt.agentId &&
     identity?.identity === receipt.identity &&
     identity.birthtime === receipt.birthtime &&
-    isOpenClawAgentDatabasePathCurrent({
-      db: database.db,
-      path: database.path ?? identity.filename,
-    }) &&
     receipt.validation.agentId === receipt.agentId &&
     receipt.validation.identity === receipt.identity &&
     isReaderContinuationLive(receipt)
   );
 }
 
-/** Borrow only existing committed admission; capture never opens or queries SQLite. */
-export function captureCanonicalSessionReaderContinuation(database: {
-  agentId: string;
-  db: DatabaseSync;
-  path: string;
-}):
+function matchesReaderContinuationDatabase(
+  database: { agentId: string; db: EngineConnection; path?: string },
+  receipt: CanonicalSessionReaderContinuation,
+): boolean {
+  const identity = findOpenClawAgentDatabaseIdentity(database);
+  return (
+    identity !== undefined &&
+    matchesReaderContinuationIdentity(database, receipt) &&
+    isOpenClawAgentDatabasePathCurrent({
+      db: database.db,
+      path: database.path ?? identity.filename,
+    })
+  );
+}
+
+function captureCanonicalSessionReaderAdmission(
+  database: {
+    agentId: string;
+    db: EngineConnection;
+    path: string;
+  },
+  pathCheck: "sync" | "async",
+):
   | { receipt: CanonicalSessionReaderContinuation; assertCurrent: () => void; release: () => void }
   | undefined {
   const cell = readerAdmissions.get(database.db);
@@ -286,7 +310,8 @@ export function captureCanonicalSessionReaderContinuation(database: {
     cell.proof === proof &&
     cell.committed &&
     getOpenClawAgentDatabaseValidation(database) === validation &&
-    matchesReaderContinuationDatabase(database, receipt);
+    matchesReaderContinuationIdentity(database, receipt) &&
+    (pathCheck === "async" || isOpenClawAgentDatabasePathCurrent(database));
   if (!isCurrent()) {
     return undefined;
   }
@@ -305,9 +330,41 @@ export function captureCanonicalSessionReaderContinuation(database: {
   };
 }
 
-/** Continue one retained reader without admitting unrelated reads on a pooled handle. */
+export function captureCanonicalSessionReaderContinuation(
+  database: Parameters<typeof captureCanonicalSessionReaderAdmission>[0],
+) {
+  return captureCanonicalSessionReaderAdmission(database, "sync");
+}
+
+export async function prepareCanonicalSessionReaderContinuation(
+  database: Parameters<typeof captureCanonicalSessionReaderAdmission>[0],
+) {
+  const owner = captureCanonicalSessionReaderAdmission(database, "async");
+  if (!owner) {
+    return undefined;
+  }
+  const prepareCurrent = async () => {
+    owner.assertCurrent();
+    if (!(await isOpenClawAgentDatabasePathCurrentAsync(database))) {
+      throw new Error("Canonical session reader continuation is no longer current");
+    }
+    owner.assertCurrent();
+  };
+  try {
+    if (!(await isOpenClawAgentDatabasePathCurrentAsync(database))) {
+      owner.release();
+      return undefined;
+    }
+    owner.assertCurrent();
+    return { ...owner, prepareCurrent };
+  } catch (error) {
+    owner.release();
+    throw error;
+  }
+}
+
 export function readWithCanonicalSessionReaderContinuation<T>(
-  database: { agentId: string; db: DatabaseSync; path?: string },
+  database: { agentId: string; db: EngineConnection; path?: string },
   receipt: CanonicalSessionReaderContinuation | undefined,
   read: () => T,
 ): T {
@@ -331,7 +388,7 @@ export function readWithCanonicalSessionReaderContinuation<T>(
     }
   };
   const value = withSqlitePostCommitPublications(sqlPublicationAnchor(database.db), () =>
-    runSqliteDeferredTransactionSync(database.db, () => {
+    runSqliteReadSnapshotSync(database.db, () => {
       const previous = canonicalReadScope.current;
       canonicalReadScope.current = scope;
       try {
@@ -356,39 +413,14 @@ export type ValidatedSessionMetadata = CanonicalSessionMetadata & {
   writeRevision: number | undefined;
 };
 
-function isCanonicalSessionKey(sessionKey: string): boolean {
-  const trimmed = sessionKey.trim();
-  if (!trimmed || sessionKey !== trimmed) {
-    return false;
-  }
-  if (normalizeStoreSessionKey(sessionKey) !== sessionKey) {
-    return false;
-  }
-  const parsed = parseAgentSessionKey(trimmed);
-  return (
-    trimmed === "global" ||
-    trimmed === "unknown" ||
-    (parsed !== null && trimmed.startsWith(`agent:${parsed.agentId}:`))
-  );
-}
-
-export function assertCanonicalSessionKeyWrite(sessionKey: string, expectedAgentId?: string): void {
-  const parsed = parseAgentSessionKey(sessionKey);
-  if (
-    !isCanonicalSessionKey(sessionKey) ||
-    (expectedAgentId && parsed && parsed.agentId !== normalizeAgentId(expectedAgentId))
-  ) {
-    throw canonicalSessionKeyMigrationRequiredError(
-      `refusing non-canonical session key write ${sessionKey}`,
-    );
-  }
-}
-
-export function readCanonicalSessionMainKey(database: { db: DatabaseSync }): string {
+export function readCanonicalSessionMainKey(database: { db: EngineConnection }): string {
   return normalizeMainKey(readStoredCanonicalSessionMainKey(database) ?? undefined);
 }
 
-export function readStoredCanonicalSessionMainKey(database: { db: DatabaseSync }): string | null {
+export function readStoredCanonicalSessionMainKey(
+  database: { db: EngineConnection },
+  startupAgentId?: string,
+): string | null {
   const pending = readerAdmissions.get(database.db)?.pendingMainKey;
   if (database.db.isTransaction && pending !== undefined) {
     return pending.mainKey;
@@ -409,12 +441,23 @@ export function readStoredCanonicalSessionMainKey(database: { db: DatabaseSync }
   if (revision && policy?.revision === revision) {
     return policy.stored;
   }
-  const stored = mainKeyReader(database.db)()?.main_key ?? null;
-  // Schema repair can seed a missing row; only existing policy survives unrelated DDL.
+  let stored: string | null;
+  if (
+    startupAgentId !== undefined &&
+    hasOpenClawAgentCanonicalValidationReceiptColumn(database.db)
+  ) {
+    const contract = startupContractReader(database.db)();
+    loadOpenClawAgentCanonicalValidationReceipt(
+      { db: database.db, agentId: startupAgentId },
+      { canonicalReady: contract?.canonical_ready ?? null },
+    );
+    stored = contract?.main_key ?? null;
+  } else {
+    stored = mainKeyReader(database.db)()?.main_key ?? null;
+  }
   if (stored !== null) {
     publishSqliteDatabaseAdmission(database.db, mainKeyAdmission, stored);
   }
-  // A reader that finished after a config commit cannot replace its postimage.
   const committed = getSqliteDatabaseAdmission(database.db, mainKeyPublication);
   if (committed !== undefined) {
     return committed;
@@ -428,27 +471,27 @@ export function readStoredCanonicalSessionMainKey(database: { db: DatabaseSync }
   return stored;
 }
 
-export function assertCanonicalSessionEntryLineageWrite(entry: SessionEntry): void {
-  const sessionKeys = [
-    entry.parentSessionKey,
-    entry.spawnedBy,
-    entry.forkSource?.sessionKey,
-  ].filter((sessionKey): sessionKey is string => sessionKey !== undefined);
-  for (const sessionKey of sessionKeys) {
-    assertCanonicalSessionKeyWrite(sessionKey);
-  }
-}
-
-/** Query shape shared by complete inventories and bounded canonical validation. */
 export function canonicalSessionValidationQuery(
-  database: { db: DatabaseSync },
-  options: { metadata?: boolean } = {},
+  database: { db: EngineConnection },
+  options: { metadata?: boolean; placeholderWindowsOnly?: boolean } = {},
 ) {
+  const placeholdersOnly = options.placeholderWindowsOnly && !isPostgresSqlConnection(database.db);
   return getNodeSqliteKysely<CanonicalSessionDatabase>(database.db)
     .selectFrom("session_nodes")
     .leftJoin("session_windows as retained_window", (join) =>
       join
-        .onRef("retained_window.session_id", "=", "session_nodes.current_session_id")
+        .onRef(
+          "retained_window.session_id",
+          "=",
+          placeholdersOnly
+            ? (eb) =>
+                eb
+                  .case()
+                  .when("session_nodes.entry_valid", "=", -1)
+                  .then(eb.ref("session_nodes.current_session_id"))
+                  .end()
+            : "session_nodes.current_session_id",
+        )
         .onRef("retained_window.session_key", "=", "session_nodes.session_key"),
     )
     .select([
@@ -474,8 +517,15 @@ export function canonicalSessionValidationQuery(
     .orderBy("session_nodes.session_key");
 }
 
-/** Older supported maintenance readers keep their existing full-validation path. */
-export function hasCanonicalSessionValidationProjection(database: { db: DatabaseSync }): boolean {
+export function hasCanonicalSessionValidationProjection(database: {
+  db: EngineConnection;
+}): boolean {
+  if (isPostgresSqlConnection(database.db)) {
+    return (
+      (getPostgresPhysicalFacts(database.db)?.version ?? 0) >=
+      CANONICAL_SESSION_VALIDATION_SCHEMA_VERSION
+    );
+  }
   const version =
     getAdmittedSqliteSchemaFacts(database.db)?.userVersion ?? readSqliteUserVersion(database.db);
   if (version < CANONICAL_SESSION_VALIDATION_SCHEMA_VERSION) {
@@ -486,26 +536,33 @@ export function hasCanonicalSessionValidationProjection(database: { db: Database
 }
 
 export function scanCanonicalSqliteSessionEntries(
-  database: { agentId: string; db: DatabaseSync; path?: string },
+  database: { agentId: string; db: EngineConnection; path?: string },
   visit?: (summary: { entry: SessionEntry; sessionKey: string }) => void,
   metadata?: CanonicalSessionMetadata,
 ): number {
-  // Doctor visitors and full inventories retain complete validation and source JSON semantics.
   let count = 0;
   for (const row of iterateSqliteQuerySync(
     database.db,
     canonicalSessionValidationQuery(database, {
       metadata: Boolean(metadata),
+      // Only placeholders need window evidence here. Certification compares every window binding.
+      placeholderWindowsOnly: true,
     }).$if(Boolean(visit), (query) => query.select(sessionEntrySnapshotColumns)),
   )) {
-    // Retained windows have no entry, but their keys remain part of a listing snapshot.
     metadata?.keys.push(row.session_key);
-    const entry = validateCanonicalSessionRow(row);
+    const entry = validateCanonicalSessionRowEntry(
+      row,
+      row.entry_valid === 1
+        ? parseCanonicalSqliteSessionEntry({
+            entry_json: row.entry_json,
+            current_session_id: row.current_session_id,
+          })
+        : null,
+    );
     if (!entry) {
       continue;
     }
     if (metadata && entry.updatedAt === row.updated_at) {
-      // Raw repair rows can retain unsplit snapshots; metadata views still omit them.
       const {
         sessionDiffBaseline: _baseline,
         skillsSnapshot: _skills,
@@ -522,9 +579,8 @@ export function scanCanonicalSqliteSessionEntries(
   return count;
 }
 
-/** Validate the root's database and key together within its synchronous writer transaction. */
 export function assertCanonicalSqliteSessionRootWrite(
-  database: { agentId: string; db: DatabaseSync },
+  database: { agentId: string; db: EngineConnection },
   sessionKey: string,
 ): void {
   assertCanonicalSqliteSessionKeysCurrent(database);
@@ -532,7 +588,7 @@ export function assertCanonicalSqliteSessionRootWrite(
 }
 
 export function assertCanonicalSqliteSessionKeysCurrent(
-  database: { agentId: string; db: DatabaseSync; path?: string },
+  database: { agentId: string; db: EngineConnection; path?: string },
   collectMetadata = false,
 ): ValidatedSessionMetadata | undefined {
   const readScope = canonicalReadScope.current;
@@ -565,8 +621,6 @@ export function assertCanonicalSqliteSessionKeysCurrent(
     return undefined;
   }
   const admitted = readerAdmissions.get(database.db)?.proof;
-  // Preserve admitted-reader parsing for raw metadata edits; new handles and
-  // policy/owner changes must cross canonical admission again. Rows are never cached here.
   if (
     admitted?.mainKey === storedMainKey &&
     admitted.physicalValidation === physicalValidation &&
@@ -584,13 +638,11 @@ export function assertCanonicalSqliteSessionKeysCurrent(
       canonicalReady: hasOpenClawAgentCanonicalValidation(database),
     });
   if (incremental) {
-    // Canonical writers preserve readiness; offline imports revoke the shared proof.
     if (canonicalReady) {
       remember();
       return undefined;
     }
   }
-  // A list already needs the whole inventory; hand its parsed rows through once.
   const metadata: ValidatedSessionMetadata | undefined = collectMetadata
     ? { writeRevision: readSqliteDatabaseWriteRevision(database.db), entries: new Map(), keys: [] }
     : undefined;
@@ -602,9 +654,8 @@ export function assertCanonicalSqliteSessionKeysCurrent(
   return metadata;
 }
 
-/** Offline imports and repairs queue unvalidated rows before releasing their custody. */
 export function markCanonicalSessionValidationPending(
-  database: { agentId: string; db: DatabaseSync },
+  database: { agentId: string; db: EngineConnection },
   sessionKeys?: readonly string[],
 ): void {
   const db = getNodeSqliteKysely<CanonicalSessionDatabase>(database.db);
@@ -620,7 +671,7 @@ export function markCanonicalSessionValidationPending(
 }
 
 export function setCanonicalSqliteSessionMainKey(
-  database: { agentId: string; db: DatabaseSync },
+  database: { agentId: string; db: EngineConnection },
   mainKey: string | undefined,
 ): void {
   if (database.db.isTransaction && !hasSqlitePostCommitScope(sqlPublicationAnchor(database.db))) {
@@ -658,7 +709,7 @@ export function setCanonicalSqliteSessionMainKey(
     revokeReaderContinuations(admission);
     admission.proof = undefined;
     admission.committed = false;
-    revokeSqliteDatabaseAdmissions(database.db);
+    revokeSqliteDatabaseAdmissions(sqlPublicationAnchor(database.db));
   };
   if (
     !database.db.isTransaction ||

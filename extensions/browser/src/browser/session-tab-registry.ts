@@ -1,22 +1,25 @@
-/**
- * Session-owned browser tabs. Host-local durable ownership is canonical in
- * plugin SQLite; all other tabs remain process-local.
- */
 import {
+  browserLoginForTab,
   captureBrowserSessionTabAuthority,
   isBrowserStateRuntimeCurrent,
-  readCurrentBrowserState,
   type BrowserSessionTabAuthority,
 } from "../browser-runtime-state.js";
+import { BROWSER_TAB_UNREACHABLE_RETIRE_MS } from "./constants.js";
+import { BrowserControlUnavailableError } from "./errors.js";
 import {
   type CleanupKind,
   type CloseParams,
   closeDurableTab,
   isIgnorableTabCloseError,
 } from "./session-tab-cleanup-claim.js";
-import { resolveBrowserSessionKey } from "./session-tab-identity.js";
 import {
+  browserSessionTabNativeIdentity,
+  resolveBrowserSessionKey,
+} from "./session-tab-identity.js";
+import {
+  activeDurableStorageKeys,
   deleteVolatileRegistrations,
+  readColdNativeActivity,
   sameVolatileSessionTab,
   type VolatileSessionTab as VolatileTab,
   volatileRegistrationsForTarget,
@@ -29,10 +32,6 @@ import {
   withBrowserSessionTabOperation,
   type BrowserSessionTabRecord,
 } from "./session-tab-store.js";
-import {
-  selectStaleTrackedTabs,
-  selectTrackedTabsForSessions,
-} from "./session-tab-sweep-selection.js";
 import { readDurableTabs, resolveVolatile, type DurableTab } from "./session-tab-tracking.js";
 
 export {
@@ -43,6 +42,111 @@ export {
 } from "./session-tab-tracking.js";
 
 type TrackedTab = VolatileTab | DurableTab;
+
+function trackedTabIdentity(tab: TrackedTab): string {
+  return tab.kind === "durable"
+    ? `durable:${tab.storageKey}`
+    : `volatile:${tab.sessionKey}:${volatileSessionTabTargetKey(tab)}`;
+}
+
+function reservedForLogin(tab: TrackedTab, authority?: BrowserSessionTabAuthority) {
+  const localId =
+    tab.kind === "durable"
+      ? tab.nativeTargetId
+      : tab.route.kind === "browser-control" && !tab.route.baseUrl
+        ? tab.targetId
+        : undefined;
+  return localId && browserLoginForTab(localId, authority?.runtime);
+}
+
+function selectStaleTrackedTabs(params: {
+  authority: BrowserSessionTabAuthority;
+  tabs: TrackedTab[];
+  now: number;
+  idleMs?: number;
+  maxTabsPerSession?: number;
+  sessionFilter?: (sessionKey: string) => boolean;
+}): TrackedTab[] {
+  const selected = new Map<string, TrackedTab>();
+  const activeBySession = new Map<string, TrackedTab[]>();
+  const nativeIdentityCounts = new Map<string, number>();
+  const observedNativeActivity = new Map<string, number>();
+  for (const tab of params.tabs) {
+    if (tab.kind !== "durable" || tab.interactionTargetKind !== "native") {
+      continue;
+    }
+    const identity = browserSessionTabNativeIdentity(tab);
+    nativeIdentityCounts.set(identity, (nativeIdentityCounts.get(identity) ?? 0) + 1);
+    const observedAt = readColdNativeActivity(identity);
+    if (observedAt !== undefined) {
+      observedNativeActivity.set(tab.storageKey, observedAt);
+    }
+  }
+  const effectiveLastUsedAt = (tab: TrackedTab): number =>
+    tab.kind === "durable"
+      ? Math.max(tab.lastUsedAt, observedNativeActivity.get(tab.storageKey) ?? 0)
+      : tab.lastUsedAt;
+
+  for (const tab of params.tabs) {
+    if (tab.kind === "durable" && tab.dashboard) {
+      continue;
+    }
+    const observedAt =
+      tab.kind === "durable" ? observedNativeActivity.get(tab.storageKey) : undefined;
+    const isActiveDurable =
+      tab.kind === "durable" && activeDurableStorageKeys().has(tab.storageKey);
+    const isUnambiguousNative =
+      tab.kind === "durable" &&
+      tab.interactionTargetKind === "native" &&
+      nativeIdentityCounts.get(browserSessionTabNativeIdentity(tab)) === 1;
+    const activitySupersedesSweep =
+      tab.kind === "durable" &&
+      tab.cleanupKind === "sweep" &&
+      observedAt !== undefined &&
+      observedAt >= (tab.cleanupRequestedAt ?? 0);
+    if (tab.kind === "durable" && tab.cleanupAttemptToken && !activitySupersedesSweep) {
+      if (tab.cleanupKind === "lifecycle" || isActiveDurable || isUnambiguousNative) {
+        selected.set(trackedTabIdentity(tab), tab);
+      }
+      continue;
+    }
+    if (params.sessionFilter && !params.sessionFilter(tab.sessionKey)) {
+      continue;
+    }
+    if (
+      tab.kind === "durable" &&
+      !isActiveDurable &&
+      (tab.interactionTargetKind === "opaque" || !isUnambiguousNative)
+    ) {
+      continue;
+    }
+    const active = activeBySession.get(tab.sessionKey) ?? [];
+    active.push(tab);
+    activeBySession.set(tab.sessionKey, active);
+  }
+  for (const tabs of activeBySession.values()) {
+    tabs.sort(
+      (left, right) =>
+        effectiveLastUsedAt(left) - effectiveLastUsedAt(right) || left.trackedAt - right.trackedAt,
+    );
+    const limit = params.maxTabsPerSession;
+    let remaining = tabs.length;
+    for (const tab of tabs) {
+      const idle =
+        params.idleMs &&
+        params.idleMs > 0 &&
+        params.now - effectiveLastUsedAt(tab) >= params.idleMs;
+      if (!idle && !(limit && limit > 0 && remaining > limit)) {
+        break;
+      }
+      if (!reservedForLogin(tab, params.authority)) {
+        selected.set(trackedTabIdentity(tab), tab);
+        remaining--;
+      }
+    }
+  }
+  return [...selected.values()];
+}
 
 function readVolatileTabs(sessionKeys?: ReadonlySet<string>): Map<string, VolatileTab[]> {
   const current = volatileTabsBySession();
@@ -63,23 +167,29 @@ async function performVolatileCleanup(
   candidate: VolatileTab,
   params: CloseParams,
   cleanupKind: CleanupKind,
+  now: number,
 ): Promise<number> {
   const inFlight = volatileTabCleanupByTarget();
   const targetKey = volatileSessionTabTargetKey(candidate);
+  let cancelledByActivity = false;
   const resolveCurrent = () => {
     const current = resolveVolatile(candidate)?.tab;
-    return current?.registration === candidate.registration &&
-      (cleanupKind !== "sweep" || sameVolatileSessionTab(current, candidate))
-      ? current
-      : undefined;
+    if (current?.registration !== candidate.registration) {
+      return undefined;
+    }
+    if (cleanupKind === "sweep" && !sameVolatileSessionTab(current, candidate)) {
+      cancelledByActivity = true;
+      return undefined;
+    }
+    return current;
   };
-  const existing = inFlight.get(targetKey);
-  if (existing) {
-    await existing;
-    // A replaced registration is picked up by the next sweep, not handed off mid-close.
-    return 0;
+  for (let existing = inFlight.get(targetKey); existing; existing = inFlight.get(targetKey)) {
+    const result = await existing;
+    if (cleanupKind !== "lifecycle" || !result.cancelledByActivity || !resolveCurrent()) {
+      return 0;
+    }
   }
-  const cleanup = Promise.resolve().then(async () => {
+  const attempt = Promise.resolve().then(async () => {
     if (params.prepareCurrent && !(await params.prepareCurrent())) {
       return 0;
     }
@@ -136,6 +246,24 @@ async function performVolatileCleanup(
         return outcome.status === "closed" ? 1 : 0;
       }
     } catch (error) {
+      if (
+        tab.route.kind === "browser-control" &&
+        tab.route.baseUrl &&
+        error instanceof BrowserControlUnavailableError
+      ) {
+        const current = resolveCurrent();
+        if (current && now - current.lastUsedAt >= BROWSER_TAB_UNREACHABLE_RETIRE_MS) {
+          deleteVolatileRegistrations([current]);
+          params.onWarn?.(
+            `retired unreachable tracked browser tab ${tab.targetId}: browser control unavailable`,
+          );
+        } else if (current) {
+          params.onWarn?.(
+            `deferred tracked browser tab ${tab.targetId}: browser control unavailable`,
+          );
+        }
+        return 0;
+      }
       if (closeTab && tab.route.kind === "browser-control" && isIgnorableTabCloseError(error)) {
         deleteVolatileRegistrations(registrations);
         return 0;
@@ -146,12 +274,13 @@ async function performVolatileCleanup(
     deleteVolatileRegistrations(registrations);
     return 1;
   });
+  const cleanup = attempt
+    .then((closed) => ({ closed, cancelledByActivity }))
+    .finally(() => {
+      inFlight.delete(targetKey);
+    });
   inFlight.set(targetKey, cleanup);
-  try {
-    return await cleanup;
-  } finally {
-    inFlight.delete(targetKey);
-  }
+  return (await cleanup).closed;
 }
 
 async function closeTrackedTabs(
@@ -161,10 +290,13 @@ async function closeTrackedTabs(
   let closed = 0;
   const now = params.now ?? Date.now();
   for (const tab of tabs) {
+    if (params.cleanupKind === "sweep" && reservedForLogin(tab, params.authority)) {
+      continue;
+    }
     closed +=
       tab.kind === "durable"
         ? await closeDurableTab(tab, params, now, params.cleanupKind)
-        : await performVolatileCleanup(tab, params, params.cleanupKind);
+        : await performVolatileCleanup(tab, params, params.cleanupKind, now);
   }
   return closed;
 }
@@ -173,8 +305,6 @@ async function withTrackedTabCleanup<T>(
   authority: BrowserSessionTabAuthority,
   cleanup: () => Promise<T>,
 ): Promise<T> {
-  // Whole cleanup lifetimes remain drainable without becoming dependencies of
-  // their nested per-tab or dashboard admissions.
   return authority.runtime
     ? await withBrowserSessionTabOperation(Symbol("cleanup"), authority, cleanup)
     : await cleanup();
@@ -188,32 +318,17 @@ async function prepareTrackedTabCleanup(
   params: CloseParams & { sessionKeys?: Array<string | undefined> },
 ) {
   let dashboardClosed = 0;
-  const readDurable = () =>
-    readCurrentBrowserState(
-      params.authority?.runtime,
-      () => readDurableTabs(params.onWarn, params.authority),
-      params.isCurrent,
-    );
-  let durable = await readDurable();
-  if (!durable) {
-    return { dashboardClosed, durable };
-  }
+  let durable = await readDurableTabs(params.onWarn, params.authority);
   const hasDashboard =
     durable.some((tab) => tab.dashboard) ||
-    (
-      await readCurrentBrowserState(
-        params.authority?.runtime,
-        () => readBrowserDashboardStopIntents(params.authority),
-        params.isCurrent,
-      )
-    )?.length;
+    (await readBrowserDashboardStopIntents(params.authority)).length;
   if (hasDashboard) {
     const { reconcileBrowserDashboards } = await import("../browser-dashboard.js");
     if (!isCleanupCurrent(params)) {
       return { dashboardClosed, durable: undefined };
     }
     dashboardClosed = await reconcileBrowserDashboards(params);
-    durable = await readDurable();
+    durable = await readDurableTabs(params.onWarn, params.authority);
   }
   return { dashboardClosed, durable: isCleanupCurrent(params) ? durable : undefined };
 }
@@ -242,18 +357,17 @@ export async function closeTrackedBrowserTabsForSessions(
     if (params.isCurrent?.() === false) {
       return 0;
     }
-    // Without durable state, preserve immediate dispatch of the captured registration.
     const { dashboardClosed, durable } = params.authority.runtime
       ? await prepareTrackedTabCleanup({ ...params, sessionKeys: [...sessionKeys] })
       : { dashboardClosed: 0, durable: [] };
     if (!durable || !isCleanupCurrent(params)) {
       return dashboardClosed;
     }
-    const tabs = selectTrackedTabsForSessions({
-      durable,
-      volatile,
-      sessionKeys,
-    });
+    const volatileTabs: VolatileTab[] = [];
+    for (const sessionKey of sessionKeys) {
+      volatileTabs.push(...(volatile.get(sessionKey) ?? []));
+    }
+    const tabs = [...durable.filter((tab) => sessionKeys.has(tab.sessionKey)), ...volatileTabs];
     return (
       dashboardClosed +
       (await closeTrackedTabs(tabs, {
@@ -264,7 +378,6 @@ export async function closeTrackedBrowserTabsForSessions(
   });
 }
 
-/** Closes and untracks stale, pending, or excess browser tabs. */
 export async function sweepTrackedBrowserTabs(
   input: CloseParams & {
     now?: number;
@@ -293,6 +406,7 @@ export async function sweepTrackedBrowserTabs(
       ? durable.filter((tab) => !tab.dashboard && tab.cleanupKind === "lifecycle")
       : selectStaleTrackedTabs({
           tabs: [...durable, ...volatile],
+          authority: params.authority,
           now,
           idleMs: params.idleMs,
           maxTabsPerSession: params.maxTabsPerSession,
@@ -309,7 +423,6 @@ export async function sweepTrackedBrowserTabs(
   });
 }
 
-/** Browser dashboard lifetime changes reuse fingerprinted cleanup and its claim owner. */
 export async function closeBrowserDashboardTabs(
   tabs: Array<BrowserSessionTabRecord & { storageKey: string }>,
   params: CloseParams = {},

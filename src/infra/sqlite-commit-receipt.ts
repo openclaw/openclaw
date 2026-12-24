@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 
-/** A committed postimage describes one domain/key, never all writers of a database. */
 export type SqliteCommittedFact<T> =
   | { kind: "postimage"; value: T }
   | { kind: "absent" }
@@ -13,11 +12,6 @@ export type SqliteCommitSource = {
   incarnation: string;
 };
 
-/**
- * Private, process-lifetime evidence. The existing domain owner still supplies
- * currentness, supersession, foreign freshness, policy, and reconciliation.
- * Operation identity is not a durable idempotency key or permission to replay.
- */
 export type SqliteCommitReceipt<T, Source extends SqliteCommitSource = SqliteCommitSource> = {
   version: 1;
   operationId: string;
@@ -26,7 +20,6 @@ export type SqliteCommitReceipt<T, Source extends SqliteCommitSource = SqliteCom
   facts: ReadonlyMap<string, SqliteCommittedFact<T>>;
 };
 
-/** Capture from the transaction's postimages, without another database read. */
 export function createSqliteCommitReceipt<T, Source extends SqliteCommitSource>(params: {
   source: Source;
   domain: string;
@@ -42,10 +35,6 @@ export function createSqliteCommitReceipt<T, Source extends SqliteCommitSource>(
   };
 }
 
-/**
- * Coverage is exact: an omitted key is unknown, never absence. Connection-local
- * revisions and data_version are deliberately not compared across receipts.
- */
 export function hasSqliteCommitReceiptCoverage(
   receipt: unknown,
   expected: {
@@ -82,4 +71,36 @@ export function hasSqliteCommitReceiptCoverage(
       );
     })
   );
+}
+
+export function readSqliteCommitReceipt<T>(
+  value: unknown,
+  expected: {
+    domain: string;
+    isFact(this: void, key: string, fact: SqliteCommittedFact<unknown>): boolean;
+    source?: SqliteCommitSource;
+    keys?: readonly string[];
+    invalidReceiptMessage?: string;
+  },
+): SqliteCommitReceipt<T> {
+  if (
+    !isRecord(value) ||
+    !isRecord(value.source) ||
+    typeof value.source.identity !== "string" ||
+    typeof value.source.incarnation !== "string" ||
+    !(value.facts instanceof Map) ||
+    !hasSqliteCommitReceiptCoverage(value, {
+      source: expected.source ?? {
+        identity: value.source.identity,
+        incarnation: value.source.incarnation,
+      },
+      domain: expected.domain,
+      keys: expected.keys ?? [...value.facts.keys()],
+    }) ||
+    ![...value.facts].every(([key, fact]) => typeof key === "string" && expected.isFact(key, fact))
+  ) {
+    throw new Error(expected.invalidReceiptMessage ?? "State domain commit receipt is invalid");
+  }
+  // SAFETY: The envelope, exact coverage, and domain postimages were checked above.
+  return value as SqliteCommitReceipt<T>;
 }

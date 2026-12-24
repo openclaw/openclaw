@@ -4,12 +4,21 @@ import path from "node:path";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { resolveStateDir } from "../config/paths.js";
 import { formatErrorMessage, hasErrnoCode } from "../infra/errors.js";
-import { deleteSessionCostUsageRollupsExcept } from "../infra/session-cost-usage-cache.sqlite.js";
+import { hasRetiredSessionCostUsageCacheEntriesInDatabase } from "../infra/session-cost-usage-cache.kernel.js";
+import { retireLegacySessionCostUsageCache } from "../infra/session-cost-usage-cache.sqlite.js";
 import { openUsageCostRefreshFailures } from "../infra/session-cost-usage-refresh-health.js";
+import { readOnlyOpenWouldCreateSqliteSidecars } from "../infra/sqlite-files.js";
+import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import { listOpenClawRegisteredAgentDatabases } from "../state/openclaw-agent-db.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { shortenHomePath } from "../utils.js";
 import { runDoctorAgentDatabaseOperationAsync } from "./doctor-agent-database-operation.js";
-import { maybeScrubConfigAuditLog } from "./doctor-config-audit-scrub.js";
+import {
+  detectConfigAuditScrubIssue,
+  maybeScrubConfigAuditLog,
+} from "./doctor-config-audit-scrub.js";
+import { decideDoctorPendingFromLiveStores } from "./doctor-live-store-pending.js";
+import type { DoctorMaintenancePending } from "./doctor-maintenance-pending.js";
 
 const LEGACY_USAGE_COST_TEMP_GRACE_MS = 10_000;
 const LEGACY_USAGE_COST_TEMP_PATTERNS = [
@@ -121,26 +130,34 @@ async function maybeRemoveLegacyUsageCostCacheFiles(params: {
   );
 }
 
+const resolveLegacySkillUploadRoot = (env: NodeJS.ProcessEnv = process.env) =>
+  path.join(resolveStateDir(env, os.homedir), "tmp", "skill-uploads");
+
+const resolveObsoleteControlUiAssetCache = (env: NodeJS.ProcessEnv = process.env) =>
+  path.join(resolveStateDir(env, os.homedir), "cache", "control-ui-assets");
+
 async function maybeRemoveLegacySkillUploadTree(params: {
   shouldRepair: boolean;
   env?: NodeJS.ProcessEnv;
 }): Promise<void> {
-  const stateDir = resolveStateDir(params.env ?? process.env, os.homedir);
-  const uploadRoot = path.join(stateDir, "tmp", "skill-uploads");
-  if (!(await fs.lstat(uploadRoot).catch(() => null))) {
-    return;
-  }
-  if (!params.shouldRepair) {
-    note(
-      "Legacy skill-upload staging remains. Run `openclaw doctor --fix` to discard it; active uploads now live in SQLite and must be retried.",
-      "Skill uploads",
-    );
-    return;
-  }
+  const uploadRoot = resolveLegacySkillUploadRoot(params.env);
   try {
+    await fs.lstat(uploadRoot);
+    if (!params.shouldRepair) {
+      note(
+        "Legacy skill-upload staging remains. Run `openclaw doctor --fix` to discard it; active uploads now live in SQLite and must be retried.",
+        "Skill uploads",
+      );
+      return;
+    }
     await fs.rm(uploadRoot, { recursive: true, force: true });
   } catch (error) {
-    note(`Failed removing legacy skill-upload staging: ${String(error)}`, "Skill uploads");
+    if (!hasErrnoCode(error, "ENOENT")) {
+      note(
+        `Failed ${params.shouldRepair ? "removing" : "inspecting"} legacy skill-upload staging: ${String(error)}`,
+        "Skill uploads",
+      );
+    }
     return;
   }
   note(
@@ -149,16 +166,11 @@ async function maybeRemoveLegacySkillUploadTree(params: {
   );
 }
 
-// Installs from 2026.8 kept prior Control UI builds here; reload recovery replaced them.
 async function maybeRemoveObsoleteControlUiAssetCache(params: {
   shouldRepair: boolean;
   env?: NodeJS.ProcessEnv;
 }): Promise<string[]> {
-  const cacheRoot = path.join(
-    resolveStateDir(params.env ?? process.env, os.homedir),
-    "cache",
-    "control-ui-assets",
-  );
+  const cacheRoot = resolveObsoleteControlUiAssetCache(params.env);
   try {
     await fs.lstat(cacheRoot);
     if (!params.shouldRepair) {
@@ -181,6 +193,71 @@ async function maybeRemoveObsoleteControlUiAssetCache(params: {
     }
   }
   return [];
+}
+
+function inspectRetiredSessionCostUsageCacheEntries(
+  entry: { agentId: string; path: string },
+  env?: NodeJS.ProcessEnv,
+): DoctorMaintenancePending {
+  const inspected = withOpenClawAgentDatabaseReadOnly(
+    ({ db }) => hasRetiredSessionCostUsageCacheEntriesInDatabase(db),
+    { agentId: entry.agentId, env, path: entry.path },
+  );
+  if (inspected.found) {
+    return inspected.value ? "work" : "none";
+  }
+  return inspected.reason === "schema-missing" ? "work" : "undecidable";
+}
+
+function retiredUsageCacheEntriesMayExist(
+  entry: { agentId: string; path: string },
+  env?: NodeJS.ProcessEnv,
+): boolean {
+  try {
+    return (
+      readOnlyOpenWouldCreateSqliteSidecars(entry.path) ||
+      inspectRetiredSessionCostUsageCacheEntries(entry, env) !== "none"
+    );
+  } catch {
+    return true;
+  }
+}
+
+export async function checkLegacyRuntimeFilesPending(
+  env?: NodeJS.ProcessEnv,
+): Promise<DoctorMaintenancePending> {
+  if ((await detectConfigAuditScrubIssue({ env })).rewritten > 0) {
+    return "work";
+  }
+  if ((await detectLegacyUsageCostCacheFiles(env)).length > 0) {
+    return "work";
+  }
+  const retired = await decideDoctorPendingFromLiveStores(
+    [resolveOpenClawStateSqlitePath(env)],
+    async () => {
+      for (const entry of listOpenClawRegisteredAgentDatabases({ env })) {
+        const stats = await readFilesystemEntryOrMissing(entry.path, () => fs.stat(entry.path));
+        const pending = stats?.isFile()
+          ? await decideDoctorPendingFromLiveStores([entry.path], () =>
+              inspectRetiredSessionCostUsageCacheEntries(entry, env),
+            )
+          : "none";
+        if (pending !== "none") {
+          return pending;
+        }
+      }
+      return "none";
+    },
+  );
+  if (retired !== "none") {
+    return retired;
+  }
+  for (const root of [resolveLegacySkillUploadRoot(env), resolveObsoleteControlUiAssetCache(env)]) {
+    if (await readFilesystemEntryOrMissing(root, () => fs.lstat(root))) {
+      return "work";
+    }
+  }
+  return "none";
 }
 
 export async function maybeRepairLegacyRuntimeFiles(
@@ -208,21 +285,20 @@ export async function maybeRepairLegacyRuntimeFiles(
   await maybeRemoveLegacyUsageCostCacheFiles({ shouldRepair, env });
   if (shouldRepair) {
     for (const entry of listOpenClawRegisteredAgentDatabases({ env })) {
-      if ((await fs.stat(entry.path).catch(() => null))?.isFile()) {
-        await runDoctorAgentDatabaseOperationAsync({
-          agentId: entry.agentId,
-          path: entry.path,
-          run: () =>
-            deleteSessionCostUsageRollupsExcept({
+      await runDoctorAgentDatabaseOperationAsync({
+        agentId: entry.agentId,
+        path: entry.path,
+        run: async () => {
+          const stats = await readFilesystemEntryOrMissing(entry.path, () => fs.stat(entry.path));
+          if (stats?.isFile() && retiredUsageCacheEntriesMayExist(entry, env)) {
+            await retireLegacySessionCostUsageCache({
               agentId: entry.agentId,
               env,
               databasePath: entry.path,
-              liveKeys: new Set(),
-              // Doctor retires old scopes only; current rows are not prune candidates.
-              rows: [],
-            }),
-        });
-      }
+            });
+          }
+        },
+      });
     }
   }
   await maybeRemoveLegacySkillUploadTree({ shouldRepair, env });

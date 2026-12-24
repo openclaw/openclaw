@@ -1,12 +1,8 @@
 import type { Room } from "matrix-js-sdk/lib/models/room.js";
-import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { formatErrorMessage, materializeErrorStack } from "openclaw/plugin-sdk/error-runtime";
 import { normalizeStringEntries, uniqueStrings } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveMatrixRoomKeyBackupReadinessError } from "./backup-health.js";
 import { isMatrixNotFoundError } from "./errors.js";
-import {
-  listMatrixOwnDevices,
-  resolveMatrixCrossSigningPublicationStatus,
-} from "./sdk/client-device-info.js";
 import {
   emitMatrixMembershipForRoom,
   refreshMatrixDmRoomIds,
@@ -52,6 +48,15 @@ export type {
 } from "./sdk/types.js";
 
 export class MatrixClient extends MatrixClientVerification {
+  private async resolveCryptoControlPlane(): Promise<MatrixCryptoBootstrapApi | string> {
+    if (!this.encryptionEnabled) {
+      return "Matrix encryption is disabled for this client";
+    }
+    await this.ensureStartedForCryptoControlPlane();
+    const crypto = this.client.getCrypto() as MatrixCryptoBootstrapApi | undefined;
+    return crypto || "Matrix crypto is not available (start client with encryption enabled)";
+  }
+
   async verifyWithRecoveryKey(
     rawRecoveryKey: string,
   ): Promise<MatrixRecoveryKeyVerificationResult> {
@@ -67,15 +72,9 @@ export class MatrixClient extends MatrixClientVerification {
       };
     };
 
-    if (!this.encryptionEnabled) {
-      return await fail("Matrix encryption is disabled for this client");
-    }
-
-    await this.ensureStartedForCryptoControlPlane();
-    await this.ensureCryptoSupportInitialized();
-    const crypto = this.client.getCrypto() as MatrixCryptoBootstrapApi | undefined;
-    if (!crypto) {
-      return await fail("Matrix crypto is not available (start client with encryption enabled)");
+    const crypto = await this.resolveCryptoControlPlane();
+    if (typeof crypto === "string") {
+      return await fail(crypto);
     }
 
     const backupUsableBeforeStagedRecovery =
@@ -128,7 +127,6 @@ export class MatrixClient extends MatrixClientVerification {
       } else {
         await this.recoveryKeyStore.discardStagedRecoveryKey();
       }
-      // Reused keys already have durable diagnostics; new keys need a post-commit read.
       const committedStatus =
         commit && !reusingStoredKey ? await this.getOwnDeviceVerificationStatus() : status;
       return {
@@ -200,14 +198,9 @@ export class MatrixClient extends MatrixClientVerification {
       };
     };
 
-    if (!this.encryptionEnabled) {
-      return await fail("Matrix encryption is disabled for this client");
-    }
-
-    await this.ensureStartedForCryptoControlPlane();
-    const crypto = this.client.getCrypto() as MatrixCryptoBootstrapApi | undefined;
-    if (!crypto) {
-      return await fail("Matrix crypto is not available (start client with encryption enabled)");
+    const crypto = await this.resolveCryptoControlPlane();
+    if (typeof crypto === "string") {
+      return await fail(crypto);
     }
 
     try {
@@ -268,22 +261,14 @@ export class MatrixClient extends MatrixClientVerification {
       };
     };
 
-    if (!this.encryptionEnabled) {
-      return await fail("Matrix encryption is disabled for this client");
-    }
-
-    await this.ensureStartedForCryptoControlPlane();
-    const crypto = this.client.getCrypto() as MatrixCryptoBootstrapApi | undefined;
-    if (!crypto) {
-      return await fail("Matrix crypto is not available (start client with encryption enabled)");
+    const crypto = await this.resolveCryptoControlPlane();
+    if (typeof crypto === "string") {
+      return await fail(crypto);
     }
 
     await this.recoveryKeyStore.drainPendingPersistence();
     previousVersion = await this.resolveRoomKeyBackupVersion();
 
-    // Probe backup-secret access directly before reset. This keeps the reset preflight
-    // focused on durable secret-storage health instead of the broader backup status flow,
-    // and still catches stale SSSS/recovery-key state even when the server backup is gone.
     const forceNewSecretStorage =
       options.rotateRecoveryKey === true ||
       (await this.shouldForceSecretStorageRecreationForBackupReset(crypto));
@@ -305,12 +290,8 @@ export class MatrixClient extends MatrixClientVerification {
 
       await this.recoveryKeyStore.bootstrapSecretStorageWithRecoveryKey(crypto, {
         setupNewKeyBackup: true,
-        // Force SSSS recreation when the existing SSSS key is broken (bad MAC), so
-        // the new backup key is written into a fresh SSSS consistent with recovery_key.json.
         forceNewSecretStorage,
         forceNewRecoveryKey: options.rotateRecoveryKey === true,
-        // Also allow recreation if bootstrapSecretStorage itself surfaces a repairable
-        // error (e.g. bad MAC from a different SSSS entry).
         allowSecretStorageRecreateWithoutRecoveryKey: true,
       });
       await crypto.checkKeyBackupAndEnable();
@@ -355,18 +336,32 @@ export class MatrixClient extends MatrixClientVerification {
   }
 
   async getOwnCrossSigningPublicationStatus(): Promise<MatrixOwnCrossSigningPublicationStatus> {
-    const userId = this.client.getUserId() ?? this.selfUserId ?? null;
-    return await resolveMatrixCrossSigningPublicationStatus({
+    const requestedUserId = this.client.getUserId() ?? this.selfUserId ?? null;
+    const query = async () =>
+      (await this.doRequest("POST", "/_matrix/client/v3/keys/query", undefined, {
+        device_keys: requestedUserId ? { [requestedUserId]: [] as string[] } : {},
+      })) as {
+        master_keys?: Record<string, unknown>;
+        self_signing_keys?: Record<string, unknown>;
+        user_signing_keys?: Record<string, unknown>;
+      };
+    let response: Awaited<ReturnType<typeof query>> | undefined;
+    if (requestedUserId) {
+      try {
+        response = await query();
+      } catch {}
+    }
+    const userId = requestedUserId || null;
+    const masterKeyPublished = Boolean(userId && response?.master_keys?.[userId]);
+    const selfSigningKeyPublished = Boolean(userId && response?.self_signing_keys?.[userId]);
+    const userSigningKeyPublished = Boolean(userId && response?.user_signing_keys?.[userId]);
+    return {
       userId,
-      query: async () =>
-        (await this.doRequest("POST", "/_matrix/client/v3/keys/query", undefined, {
-          device_keys: userId ? { [userId]: [] as string[] } : {},
-        })) as {
-          master_keys?: Record<string, unknown>;
-          self_signing_keys?: Record<string, unknown>;
-          user_signing_keys?: Record<string, unknown>;
-        },
-    });
+      masterKeyPublished,
+      selfSigningKeyPublished,
+      userSigningKeyPublished,
+      published: masterKeyPublished && selfSigningKeyPublished && userSigningKeyPublished,
+    };
   }
 
   async bootstrapOwnDeviceVerification(params?: {
@@ -393,7 +388,6 @@ export class MatrixClient extends MatrixClientVerification {
     let rawRecoveryKey: string | undefined;
     try {
       await this.ensureStartedForCryptoControlPlane();
-      await this.ensureCryptoSupportInitialized();
       const crypto = this.client.getCrypto() as MatrixCryptoBootstrapApi | undefined;
       if (!crypto) {
         throw new Error("Matrix crypto is not available (start client with encryption enabled)");
@@ -462,7 +456,20 @@ export class MatrixClient extends MatrixClientVerification {
   }
 
   async listOwnDevices(): Promise<MatrixOwnDeviceInfo[]> {
-    return await listMatrixOwnDevices(this.client);
+    const client = this.client;
+    const currentDeviceId = client.getDeviceId()?.trim() || null;
+    const devices = await client.getDevices();
+    const entries = Array.isArray(devices?.devices) ? devices.devices : [];
+    return entries.map((device) => ({
+      deviceId: device.device_id,
+      displayName: device.display_name?.trim() || null,
+      lastSeenIp: device.last_seen_ip?.trim() || null,
+      lastSeenTs:
+        typeof device.last_seen_ts === "number" && Number.isFinite(device.last_seen_ts)
+          ? device.last_seen_ts
+          : null,
+      current: currentDeviceId !== null && device.device_id === currentDeviceId,
+    }));
   }
 
   async deleteOwnDevices(deviceIds: string[]): Promise<MatrixOwnDeviceDeleteResult> {
@@ -524,6 +531,7 @@ export class MatrixClient extends MatrixClientVerification {
       getSelfUserId: () => this.client.getUserId() ?? this.selfUserId ?? "",
       setCurrentSyncState: (state, error, fromCache) => {
         this.currentSyncState = state;
+        materializeErrorStack(error);
         this.currentSyncError = error;
         this.currentSyncFromCache = fromCache;
       },

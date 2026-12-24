@@ -1,7 +1,6 @@
 import { resolveDefaultAgentDir } from "../agents/agent-scope-config.js";
 import { externalCliDiscoveryForProviderAuth } from "../agents/auth-profiles/external-cli-discovery.js";
 import { resolveAuthProfileOrder } from "../agents/auth-profiles/order.js";
-import { listProfilesForProvider } from "../agents/auth-profiles/profile-list.js";
 import { resolveStoredCredentialReadOnlyAvailability } from "../agents/auth-profiles/read-only-availability.js";
 import type { createAuthProfileStoreRuntime } from "../agents/auth-profiles/store.js";
 import type { AuthProfileStore, AuthProfileCredential } from "../agents/auth-profiles/types.js";
@@ -17,24 +16,50 @@ import { resolveManagedSecretRefRuntimeProviderAuth } from "../agents/model-auth
 import { resolveDirectProviderCredentialMode } from "../agents/model-auth-runtime-shared.js";
 import { resolveMergedModelProviderConfig } from "../config/model-provider-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import {
+  resolvePluginOwnedProviderAuthWith,
+  resolveProviderAuthScope,
+} from "./provider-auth-scope.js";
 import { warnPluginSdkDeprecation } from "./sdk-deprecation.js";
 
 type ProviderAuthProfileLookup = {
-  /** Provider id whose usable auth profiles should be resolved. */
   provider: string;
-  /** Runtime config used to resolve profile order, secret refs, and the default agent dir. */
   cfg?: OpenClawConfig;
-  /** Agent directory containing auth profiles. */
   agentDir?: string;
-  /** Optional allowed profile credential types. */
   profileTypes?: readonly AuthProfileCredential["type"][];
-  /** Provider capability the credential must authorize. */
   capability?: string;
-  /** Whether profile store reads may prompt for keychain-backed credentials. */
   allowKeychainPrompt?: boolean;
-  /** Whether external CLI auth profiles may be discovered and included. */
   includeExternalCliAuth?: boolean;
 };
+
+type ProviderAuthProfileResolution = Omit<
+  ProviderAuthProfileLookup,
+  "profileTypes" | "capability"
+> & {
+  includePendingOAuthRefresh?: boolean;
+};
+
+function prepareProviderAuthProfileResolution(params: ProviderAuthProfileResolution) {
+  return {
+    agentDir: params.agentDir?.trim() || resolveDefaultAgentDir(params.cfg ?? {}),
+    externalCli: params.includeExternalCliAuth
+      ? externalCliDiscoveryForProviderAuth({
+          cfg: params.cfg,
+          provider: params.provider,
+          allowKeychainPrompt: params.allowKeychainPrompt,
+        })
+      : undefined,
+    select: (store: AuthProfileStore) => ({
+      store,
+      profileIds: resolveAuthProfileOrder({
+        cfg: params.cfg,
+        store,
+        provider: params.provider,
+        includePendingOAuthRefresh: params.includePendingOAuthRefresh,
+      }),
+    }),
+  };
+}
 
 export function createProviderAuthAvailability(
   authStore: Pick<
@@ -48,6 +73,7 @@ export function createProviderAuthAvailability(
     | "loadAuthProfileStoreForSecretsRuntime"
     | "loadAuthProfileStoreWithoutExternalProfiles"
   >,
+  resolveProviderRuntimePlugin?: Parameters<typeof resolvePluginOwnedProviderAuthWith>[1],
 ) {
   const {
     ensureAuthProfileStore,
@@ -60,20 +86,40 @@ export function createProviderAuthAvailability(
     loadAuthProfileStoreWithoutExternalProfiles,
   } = authStore;
 
-  /**
-   * Checks whether a provider has usable config/env auth or matching local auth profiles.
-   */
   function isProviderApiKeyConfiguredFromStore(
     params: Pick<
       ProviderAuthProfileLookup,
       "provider" | "cfg" | "agentDir" | "profileTypes" | "capability"
     > & {
-      /** Optional provider-owned acceptance predicate for a known selected credential. */
       acceptsApiKey?: (apiKey: string) => boolean;
       store?: AuthProfileStore;
     },
     persistedCredential?: AuthProfileCredential | null,
   ): boolean {
+    if (resolveProviderAuthScope({ provider: params.provider, config: params.cfg }) === "plugin") {
+      try {
+        if (!resolveProviderRuntimePlugin) {
+          return false;
+        }
+        const auth = resolvePluginOwnedProviderAuthWith(
+          { provider: params.provider, config: params.cfg },
+          resolveProviderRuntimePlugin,
+        );
+        const profileType = auth.mode === "api-key" ? "api_key" : auth.mode;
+        return (
+          !auth.nativeAuth &&
+          (!params.profileTypes || params.profileTypes.includes(profileType)) &&
+          isAuthModeAllowedForModel({
+            provider: params.provider,
+            mode: auth.mode,
+            capability: params.capability,
+          }) &&
+          (!params.acceptsApiKey || params.acceptsApiKey(auth.apiKey))
+        );
+      } catch {
+        return false;
+      }
+    }
     const agentDir = params.agentDir?.trim();
     if (params.acceptsApiKey) {
       const { acceptsApiKey, ...availability } = params;
@@ -108,7 +154,6 @@ export function createProviderAuthAvailability(
                 (profile.tokenRef?.source === "env" ? process.env[profile.tokenRef.id] : undefined))
               : (profile.key ??
                 (profile.keyRef?.source === "env" ? process.env[profile.keyRef.id] : undefined));
-        // Opaque managed profile refs are validated after canonical async auth resolution.
         return credential === undefined || acceptsApiKey(credential);
       }
 
@@ -125,8 +170,6 @@ export function createProviderAuthAvailability(
     }
 
     if (params.cfg) {
-      // Capability discovery must reject synthetic auth markers and unresolved
-      // SecretRefs that the provider's runtime cannot actually authenticate with.
       const allowsCredentialMode = (
         mode: ReturnType<typeof profileTypeToAuthMode>,
         authFlow?: string,
@@ -215,11 +258,16 @@ export function createProviderAuthAvailability(
       ensureAuthProfileStore(agentDir, {
         allowKeychainPrompt: false,
       });
-    const profileIds = listProfilesForProvider(store, params.provider);
+    const profileIds = resolveAuthProfileOrder({
+      cfg: params.cfg,
+      store,
+      provider: params.provider,
+      readinessMode: "read-only",
+    });
     return filterAuthProfileIds(store, profileIds, params).length > 0;
   }
 
-  /** @deprecated Use isProviderApiKeyConfiguredAsync. Final compatibility day: 2026-12-31. */
+  /** @deprecated Use isProviderApiKeyConfiguredAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
   function isProviderApiKeyConfigured(
     params: Parameters<typeof isProviderApiKeyConfiguredFromStore>[0],
   ): boolean {
@@ -234,6 +282,9 @@ export function createProviderAuthAvailability(
   async function isProviderApiKeyConfiguredAsync(
     params: Parameters<typeof isProviderApiKeyConfigured>[0],
   ): Promise<boolean> {
+    if (resolveProviderAuthScope({ provider: params.provider, config: params.cfg }) === "plugin") {
+      return isProviderApiKeyConfiguredFromStore(params);
+    }
     const agentDir = params.agentDir?.trim();
     const providerConfig = resolveMergedModelProviderConfig(params.cfg, params.provider);
     const apiKey = providerConfig?.apiKey;
@@ -243,7 +294,6 @@ export function createProviderAuthAvailability(
         ? ((await findPersistedAuthProfileCredentialAsync({ agentDir, profileId })) ?? null)
         : null;
     let store = params.store;
-    // A selected local profile takes precedence over env auth for key predicates.
     if (
       params.acceptsApiKey &&
       !store &&
@@ -253,7 +303,6 @@ export function createProviderAuthAvailability(
     ) {
       store = await ensureAuthProfileStoreAsync(agentDir, { allowKeychainPrompt: false });
     }
-    // Plain availability and explicit config credentials can still avoid full-store reads.
     const prepared = { ...params, store: store ?? { version: 1, profiles: {} } };
     const configured = isProviderApiKeyConfiguredFromStore(prepared, persistedCredential);
     if (configured || store || !agentDir || persistedCredential) {
@@ -263,7 +312,7 @@ export function createProviderAuthAvailability(
     return isProviderApiKeyConfiguredFromStore({ ...params, store }, persistedCredential);
   }
 
-  /** @deprecated Use listUsableProviderAuthProfileIdsAsync. Final compatibility day: 2026-12-31. */
+  /** @deprecated Use listUsableProviderAuthProfileIdsAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
   function listUsableProviderAuthProfileIds(params: ProviderAuthProfileLookup): {
     agentDir: string;
     profileIds: string[];
@@ -281,7 +330,7 @@ export function createProviderAuthAvailability(
     }
   }
 
-  /** @deprecated Use isProviderAuthProfileConfiguredAsync. Final compatibility day: 2026-12-31. */
+  /** @deprecated Use isProviderAuthProfileConfiguredAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
   function isProviderAuthProfileConfigured(params: ProviderAuthProfileLookup): boolean {
     warnPluginSdkDeprecation({
       family: "auth-profile-sync-operations",
@@ -309,9 +358,6 @@ export function createProviderAuthAvailability(
     }
   }
 
-  /**
-   * Resolves the first usable auth-profile API key for a provider in configured profile order.
-   */
   async function resolveProviderAuthProfileApiKey(
     params: ProviderAuthProfileLookup,
   ): Promise<string | undefined> {
@@ -341,86 +387,51 @@ export function createProviderAuthAvailability(
     return undefined;
   }
 
-  function resolveUsableProviderAuthProfiles(
-    params: Omit<ProviderAuthProfileLookup, "profileTypes" | "capability"> & {
-      includePendingOAuthRefresh?: boolean;
-    },
-  ): { agentDir: string; profileIds: string[]; store: AuthProfileStore } {
-    const agentDir = params.agentDir?.trim() || resolveDefaultAgentDir(params.cfg ?? {});
-    const externalCli = params.includeExternalCliAuth
-      ? externalCliDiscoveryForProviderAuth({
-          cfg: params.cfg,
-          provider: params.provider,
-          allowKeychainPrompt: params.allowKeychainPrompt,
-        })
-      : undefined;
-    const store = externalCli
-      ? loadAuthProfileStoreForSecretsRuntime(agentDir, { externalCli })
-      : loadAuthProfileStoreForSecretsRuntime(agentDir);
-    const profileIds = resolveAuthProfileOrder({
-      cfg: params.cfg,
-      store,
-      provider: params.provider,
-      includePendingOAuthRefresh: params.includePendingOAuthRefresh,
-    });
-    if (profileIds.length > 0) {
-      return { agentDir, profileIds, store };
+  function resolveUsableProviderAuthProfiles(params: ProviderAuthProfileResolution): {
+    agentDir: string;
+    profileIds: string[];
+    store: AuthProfileStore;
+  } {
+    const { agentDir, externalCli, select } = prepareProviderAuthProfileResolution(params);
+    const selected = select(
+      externalCli
+        ? loadAuthProfileStoreForSecretsRuntime(agentDir, { externalCli })
+        : loadAuthProfileStoreForSecretsRuntime(agentDir),
+    );
+    if (selected.profileIds.length > 0) {
+      return { agentDir, ...selected };
     }
-
-    const fallbackStore = loadAuthProfileStoreWithoutExternalProfiles(agentDir, {
-      allowKeychainPrompt: params.allowKeychainPrompt ?? false,
-    });
     return {
       agentDir,
-      profileIds: resolveAuthProfileOrder({
-        cfg: params.cfg,
-        store: fallbackStore,
-        provider: params.provider,
-        includePendingOAuthRefresh: params.includePendingOAuthRefresh,
-      }),
-      store: fallbackStore,
+      ...select(
+        loadAuthProfileStoreWithoutExternalProfiles(agentDir, {
+          allowKeychainPrompt: params.allowKeychainPrompt ?? false,
+        }),
+      ),
     };
   }
 
   async function resolveUsableProviderAuthProfilesAsync(
-    params: Omit<ProviderAuthProfileLookup, "profileTypes" | "capability"> & {
-      includePendingOAuthRefresh?: boolean;
-    },
+    params: ProviderAuthProfileResolution,
   ): Promise<{ agentDir: string; profileIds: string[]; store: AuthProfileStore }> {
-    const agentDir = params.agentDir?.trim() || resolveDefaultAgentDir(params.cfg ?? {});
-    const externalCli = params.includeExternalCliAuth
-      ? externalCliDiscoveryForProviderAuth({
-          cfg: params.cfg,
-          provider: params.provider,
-          allowKeychainPrompt: params.allowKeychainPrompt,
-        })
-      : undefined;
-    const store = await loadAuthProfileStoreForRuntimeAsync(agentDir, {
-      readOnly: true,
-      allowKeychainPrompt: false,
-      ...(externalCli ? { externalCli } : {}),
-    });
-    const profileIds = resolveAuthProfileOrder({
-      cfg: params.cfg,
-      store,
-      provider: params.provider,
-      includePendingOAuthRefresh: params.includePendingOAuthRefresh,
-    });
-    if (profileIds.length > 0) {
-      return { agentDir, profileIds, store };
+    const { agentDir, externalCli, select } = prepareProviderAuthProfileResolution(params);
+    const selected = select(
+      await loadAuthProfileStoreForRuntimeAsync(agentDir, {
+        readOnly: true,
+        allowKeychainPrompt: false,
+        ...(externalCli ? { externalCli } : {}),
+      }),
+    );
+    if (selected.profileIds.length > 0) {
+      return { agentDir, ...selected };
     }
-    const fallbackStore = await loadAuthProfileStoreWithoutExternalProfilesAsync(agentDir, {
-      allowKeychainPrompt: params.allowKeychainPrompt ?? false,
-    });
     return {
       agentDir,
-      profileIds: resolveAuthProfileOrder({
-        cfg: params.cfg,
-        store: fallbackStore,
-        provider: params.provider,
-        includePendingOAuthRefresh: params.includePendingOAuthRefresh,
-      }),
-      store: fallbackStore,
+      ...select(
+        await loadAuthProfileStoreWithoutExternalProfilesAsync(agentDir, {
+          allowKeychainPrompt: params.allowKeychainPrompt ?? false,
+        }),
+      ),
     };
   }
 

@@ -1,4 +1,5 @@
 import { attachErrorDiagnostic } from "../../infra/error-diagnostics.js";
+import { formatErrorStackWithMessage } from "../../infra/errors.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import { stageSqliteTransactionState } from "../../infra/sqlite-post-commit.js";
 import { assertTransactionUsable } from "../../infra/sqlite-transaction.js";
@@ -7,7 +8,7 @@ import type { SqliteWorkerOperationSettlement } from "../../infra/sqlite-worker-
 import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
 import { registerListener } from "../../shared/listeners.js";
 import { requireOpenClawStateDatabaseIdentity } from "../../state/openclaw-state-db-cache.js";
-import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
+import { captureOpenClawStateReadContext } from "../../state/openclaw-state-worker-context.js";
 import {
   closePlacementAuthorityOwner as closeOwner,
   notifyPlacementClaimRevoked as notifyRevoked,
@@ -15,11 +16,11 @@ import {
   placementAuthorityOwnerFor as ownerFor,
   placementAuthorityOwners as owners,
   preparePlacementChangeNotification,
+  withLocalPlacementTurn,
 } from "./placement-authority-owner.js";
 import { WorkerPlacementInventoryChangedError } from "./placement-inventory-changed-error.js";
 import {
   affectsPlacementObservation,
-  applyPlacementReadPublication,
   hasPendingPublication,
   prepareCachedPlacementPreservationRead,
   preparePlacementRead,
@@ -77,6 +78,7 @@ function commitChange(owner: PlacementAuthorityOwner, change: ClaimChange, seque
     owner.placements.delete(change.sessionId);
   } else if (!newerPlacement && change.kind === "claim") {
     if (change.retired) {
+      owner.localClaimSessions.delete(change.sessionId);
       owner.placements.set(change.sessionId, { placement: undefined, sequence });
     } else if (change.workspacePlacement) {
       owner.placements.set(change.sessionId, { placement: change.workspacePlacement, sequence });
@@ -84,12 +86,15 @@ function commitChange(owner: PlacementAuthorityOwner, change: ClaimChange, seque
   } else if (!newerPlacement && change.kind === "workspace-result" && change.facts) {
     owner.placements.set(change.sessionId, { placement: change.facts.placement, sequence });
   }
-  applyPlacementReadPublication(owner, change, sequence);
+  const state = owner.placements.get(change.sessionId)?.placement?.state;
+  if (state && state !== "local" && state !== "requested" && state !== "failed") {
+    owner.localClaimSessions.delete(change.sessionId);
+  }
   if (change.kind !== "tools" && (change.kind !== "claim" || !change.localOnly)) {
     owner.preservation = undefined;
+    owner.recoveryCandidatesEmpty = undefined;
   }
   if (change.kind !== "tools") {
-    owner.recoveryCandidatesEmpty = undefined;
     owner.projections.delete(change.sessionId);
     if (change.kind === "claim" && change.projection && !change.indeterminate) {
       retainProjection(owner, change.sessionId, change.projection);
@@ -109,47 +114,45 @@ function commitChange(owner: PlacementAuthorityOwner, change: ClaimChange, seque
   for (const sessionId of [change.sessionId, undefined]) {
     if (affectsPlacementObservation(change, sessionId)) {
       for (const observation of owner.observations.get(sessionId) ?? []) {
-        observation.revokedBy.add(change.sessionId);
+        observation.revoked = true;
         observation.indeterminate ||= change.indeterminate === true;
       }
     }
   }
   if (sequence > (owner.published.get(change.sessionId) ?? -1)) {
-    const result =
-      change.kind === "workspace-result"
-        ? change.facts
-        : change.kind === "claim"
-          ? change.workspaceResult
-          : undefined;
-    const placement = change.kind === "claim" ? change.workspacePlacement : undefined;
-    const retained = owner.workspaceResults.get(change.sessionId);
-    if (change.kind === "journal" && !change.uncertain) {
-      // Journal-only commits leave the exact placement and pending result unchanged.
-    } else if (result?.pendingResult) {
-      owner.workspaceResults.set(
-        change.sessionId,
-        Object.freeze({
-          placement: result.placement,
-          pendingResult: result.pendingResult,
-        }),
-      );
-    } else if (
-      !result &&
-      placement &&
-      retained &&
-      isCurrentWorkerWorkspacePendingResultOwner(placement, retained.pendingResult)
-    ) {
-      // Drain keeps exact result custody. Read at commit so earlier clears stay cleared.
-      owner.workspaceResults.set(
-        change.sessionId,
-        Object.freeze({
-          placement,
-          pendingResult: retained.pendingResult,
-        }),
-      );
-    } else {
-      // Native writers without a complete postimage cannot preserve prepared custody.
-      owner.workspaceResults.delete(change.sessionId);
+    if (change.kind !== "journal" || change.uncertain) {
+      const result =
+        change.kind === "workspace-result"
+          ? change.facts
+          : change.kind === "claim"
+            ? change.workspaceResult
+            : undefined;
+      const placement = change.kind === "claim" ? change.workspacePlacement : undefined;
+      const retained = owner.workspaceResults.get(change.sessionId);
+      if (result?.pendingResult) {
+        owner.workspaceResults.set(
+          change.sessionId,
+          Object.freeze({
+            placement: result.placement,
+            pendingResult: result.pendingResult,
+          }),
+        );
+      } else if (
+        !result &&
+        placement &&
+        retained &&
+        isCurrentWorkerWorkspacePendingResultOwner(placement, retained.pendingResult)
+      ) {
+        owner.workspaceResults.set(
+          change.sessionId,
+          Object.freeze({
+            placement,
+            pendingResult: retained.pendingResult,
+          }),
+        );
+      } else {
+        owner.workspaceResults.delete(change.sessionId);
+      }
     }
     owner.published.set(change.sessionId, sequence);
   }
@@ -180,17 +183,15 @@ function commitChange(owner: PlacementAuthorityOwner, change: ClaimChange, seque
       retained.facts = change.facts;
       retained.publicationSequence = sequence;
     }
-    // A delayed release still revokes its old incarnation, even after identical
-    // claim bytes were readmitted. It cannot revoke a later prepared incarnation.
     retained.revoked ||= !allows(change, retained.claim);
   }
   prunePublication(owner, change.sessionId);
 }
 
 function capturePlacementObservation(pathname: string, sessionId?: string) {
-  const context = captureOpenClawStateWorkerContext({ path: pathname });
+  const context = captureOpenClawStateReadContext(pathname);
   const owner = ownerFor(context.admission.identity);
-  const observation = { revokedBy: new Set<string>(), indeterminate: false };
+  const observation = { revoked: false, indeterminate: false };
   const observations = owner.observations.get(sessionId) ?? new Set<typeof observation>();
   observations.add(observation);
   owner.observations.set(sessionId, observations);
@@ -198,10 +199,10 @@ function capturePlacementObservation(pathname: string, sessionId?: string) {
   const changedMessage =
     sessionId === undefined
       ? "Worker placement inventory changed"
-      : `Session ${sessionId} placement authority changed`;
+      : `Session ${sessionId} placement changed. Retry.`;
   const changed = () => {
     const error = new Error(changedMessage);
-    return attachErrorDiagnostic(error, error.stack ?? changedMessage);
+    return attachErrorDiagnostic(error, formatErrorStackWithMessage(error));
   };
   const assertUsable = () => {
     context.admission.assertCurrent();
@@ -217,18 +218,10 @@ function capturePlacementObservation(pathname: string, sessionId?: string) {
   const authority = {
     assertCurrent(this: void) {
       assertUsable();
-      if (observation.revokedBy.size > 0 || hasPendingPublication(owner, sessionId)) {
-        if (sessionId === undefined) {
-          throw new WorkerPlacementInventoryChangedError(
-            new Set([
-              ...observation.revokedBy,
-              ...[...owner.pending]
-                .filter((change) => affectsPlacementObservation(change))
-                .map((change) => change.sessionId),
-            ]),
-          );
-        }
-        throw changed();
+      if (observation.revoked || hasPendingPublication(owner, sessionId)) {
+        throw sessionId === undefined
+          ? changed()
+          : new WorkerPlacementInventoryChangedError(changedMessage);
       }
     },
     release(this: void) {
@@ -247,7 +240,7 @@ function capturePlacementObservation(pathname: string, sessionId?: string) {
 
 export async function preparePlacementAuthorityRead<T>(
   pathname: string,
-  sessionId: string | undefined,
+  sessionId: string,
   read: () => Promise<T>,
 ) {
   return await preparePlacementRead(
@@ -293,7 +286,6 @@ export function readPlacementRecoveryCandidates(
   return readCachedPlacementRecoveryCandidates(capturePlacementObservation(pathname), read);
 }
 
-/** Retain writer postimages, rather than invalidating a destination on ordinary turn claims. */
 export async function prepareSessionPlacementRead(
   pathname: string,
   sessionId: string,
@@ -301,9 +293,9 @@ export async function prepareSessionPlacementRead(
 ) {
   const captured = capturePlacementObservation(pathname, sessionId);
   try {
-    const placement = await read();
+    await read();
     captured.assertUsable();
-    return retainSessionPlacementRead(sessionId, placement, captured);
+    return retainSessionPlacementRead(sessionId, captured);
   } catch (error) {
     captured.authority.release();
     throw error;
@@ -334,7 +326,6 @@ function stageChange(db: EngineConnection, change: ClaimChange): void {
         try {
           assertTransactionUsable(db);
         } catch {
-          // A lost commit/rollback cannot restore an earlier live claim.
           closeOwner(owner);
         }
       },
@@ -344,7 +335,6 @@ function stageChange(db: EngineConnection, change: ClaimChange): void {
   }
 }
 
-/** Fence before granting commit; null prior state proves absence, undefined stays fenced. */
 export function stagePlacementTurnClaimWorkerPublication(
   identity: DatabasePathIdentity,
   facts: WorkerSessionTurnClaimFacts,
@@ -368,7 +358,6 @@ export function stagePlacementTurnClaimWorkerPublication(
   });
 }
 
-/** Pending-result changes invalidate read observations without revoking turn authority. */
 export function stagePlacementWorkspaceResultWorkerPublication(
   identity: DatabasePathIdentity,
   sessionId: string,
@@ -402,7 +391,6 @@ export function stagePlacementRetirementWorkerPublication(
   });
 }
 
-/** A read can fill a cold replica but never overwrite a newer committed postimage. */
 export function capturePlacementReplicaRead(identity: DatabasePathIdentity) {
   const owner = ownerFor(identity);
   const sequence = owner.sequence;
@@ -412,24 +400,25 @@ export function capturePlacementReplicaRead(identity: DatabasePathIdentity) {
     }
     const byId = new Map(Array.from(records, (record) => [record.sessionId, record]));
     for (const sessionId of requestedIds ?? byId.keys()) {
-      if ((owner.placements.get(sessionId)?.sequence ?? -1) <= sequence) {
-        owner.placements.set(sessionId, { placement: byId.get(sessionId), sequence });
+      if ((owner.placements.get(sessionId)?.sequence ?? -1) < sequence) {
+        owner.placements.set(sessionId, {
+          placement: withLocalPlacementTurn(owner, sessionId, byId.get(sessionId)),
+          sequence,
+        });
       }
     }
   };
 }
 
-/** Synchronous SDK reads consume committed writer receipts; cold reads use the async API. */
 export function readPlacementReplica(identity: DatabasePathIdentity, sessionId: string) {
-  const owner = owners.get(identity.key);
-  const published = owner?.placements.get(sessionId);
-  if (!owner?.active || !published || hasPendingPublication(owner, sessionId)) {
+  const owner = ownerFor(identity);
+  const published = owner.placements.get(sessionId);
+  if (!owner.active || !published || hasPendingPublication(owner, sessionId)) {
     return undefined;
   }
   return { placement: published.placement };
 }
 
-/** Claim effects consult the single writer's postimage without reopening SQLite. */
 export function isPublishedPlacementTurnClaimCurrent(
   identity: DatabasePathIdentity,
   claim: WorkerSessionTurnClaim,
@@ -444,7 +433,6 @@ export function isPublishedPlacementTurnClaimCurrent(
   );
 }
 
-/** Current result custody is published by its writer; discovery snapshots grant no authority. */
 export function readPlacementWorkspaceResultAuthority(
   identity: DatabasePathIdentity,
   claim: WorkerSessionTurnClaim,
@@ -464,7 +452,6 @@ export function readPlacementWorkspaceResultAuthority(
   return facts;
 }
 
-/** Bind the worker read to the original store before yielding and reject obsolete snapshots. */
 export async function preparePlacementWorkspaceResultAuthority(
   pathname: string,
   requestedClaim: WorkerSessionTurnClaim,
@@ -473,7 +460,7 @@ export async function preparePlacementWorkspaceResultAuthority(
     pendingResults: ReadonlyMap<string, WorkerWorkspacePendingResult>;
   }>,
 ): Promise<void> {
-  const context = captureOpenClawStateWorkerContext({ path: pathname });
+  const context = captureOpenClawStateReadContext(pathname);
   const identity = context.admission.identity;
   const owner = ownerFor(identity);
   const claim = structuredClone(requestedClaim);
@@ -506,7 +493,7 @@ export async function preparePlacementWorkspaceResultAuthority(
       !pendingResult ||
       !matchesWorkspaceResultClaim(placement, pendingResult, claim)
     ) {
-      throw new Error(`Session ${claim.sessionId} workspace result authority changed`);
+      throw new Error(`Session ${claim.sessionId} workspace result changed. Retry.`);
     }
   } finally {
     observation.release();
@@ -587,11 +574,8 @@ function stageWorkerChange(identity: DatabasePathIdentity, input: ClaimChange) {
       }),
     invalidate: () =>
       settle(() => {
-        // Keep the refresh identity without publishing an uncertain postimage.
         const notify = preparePlacementChangeNotification(owner, change);
         change.indeterminate = true;
-        // Uncertain claim/tool writes revoke that incarnation. Workspace-only writes
-        // invalidate read observations while preserving the separate turn authority.
         if (change.kind === "tools") {
           change.authority = undefined;
         } else if (change.kind === "journal") {
@@ -609,7 +593,6 @@ function stageWorkerChange(identity: DatabasePathIdentity, input: ClaimChange) {
   };
 }
 
-/** Publish only an existing successful writer postimage; this performs no database read. */
 export function publishPlacementTurnClaimState(
   db: EngineConnection,
   record: WorkerSessionPlacementRecord,
@@ -629,13 +612,12 @@ export function publishPlacementTurnClaimCleared(
   db: EngineConnection,
   sessionId: string,
   previousState?: WorkerSessionTurnClaimFacts["state"] | null,
-  retired?: true,
 ): void {
   stageChange(db, {
     kind: "claim",
     sessionId,
     localOnly: previousState === null || previousState === "local",
-    retired,
+    retired: true,
   });
 }
 
@@ -655,7 +637,6 @@ export function publishPlacementWorkspaceJournalState(
   stageChange(db, { kind: "journal", sessionId, present });
 }
 
-/** Prepare once through the placement reader; subsequent checks use this retained incarnation. */
 export async function preparePlacementTurnClaimAuthority(
   pathname: string,
   requestedClaim: WorkerSessionTurnClaim,
@@ -663,7 +644,7 @@ export async function preparePlacementTurnClaimAuthority(
     sessionIds: readonly string[],
   ) => Promise<{ placements: ReadonlyMap<string, WorkerSessionTurnClaimFacts> }>,
 ): Promise<PlacementTurnClaimAuthority> {
-  const context = captureOpenClawStateWorkerContext({ path: pathname });
+  const context = captureOpenClawStateReadContext(pathname);
   const owner = ownerFor(context.admission.identity);
   const claim = structuredClone(requestedClaim);
   claim.sessionId = required(claim.sessionId, "session id");
@@ -718,11 +699,10 @@ export async function preparePlacementTurnClaimAuthority(
   try {
     const projection = await read([claim.sessionId]);
     context.admission.assertCurrent();
-    // Committed publications received during the read supersede its older snapshot.
     retained.facts ??= projection.placements.get(claim.sessionId);
     const facts = retained.facts;
     if (!facts || !isCurrent()) {
-      throw new Error(`Session ${claim.sessionId} turn claim authority changed`);
+      throw new Error(`Session ${claim.sessionId} turn ended. Start a new turn.`);
     }
     return {
       claim,

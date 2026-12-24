@@ -1,40 +1,38 @@
-/** Locked auth profile writes and attempt-scoped compensation. */
 import { isDeepStrictEqual } from "node:util";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
+import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { replaceAuthProfileAuthorization } from "./authorization-lifetime.js";
 import { normalizeAuthProfileCredential } from "./credential-normalize.js";
+import { readAuthProfileDatabaseIdentityAsync } from "./file-state.js";
 import { withOAuthProfileLock, withOAuthProfileLocks } from "./oauth-profile-lock.js";
 import { isOAuthRefreshFence, isSameOAuthRefreshGeneration } from "./oauth-refresh-marker.js";
+import { prepareSharedAuthStoreOwnership } from "./path-resolve.async.js";
+import { resolveSharedAuthStorePath } from "./path-resolve.js";
+import { mergePersistedAuthProfileState } from "./persisted.js";
+import { resolveSharedMainAuthAgentDir } from "./shared-main-dir.js";
+import { isSharedAuthProfileWrite } from "./shared-store-bootstrap.js";
+import { prepareAgentAuthProfileRowsRead, readSharedAuthProfileRows } from "./sqlite-read.js";
+import { prepareAuthProfileWriteEnvironment, resolveAuthProfileDatabasePath } from "./sqlite.js";
 import {
-  getPreparedSharedAuthStoreOwnership,
-  prepareSharedAuthStoreOwnership,
-} from "./path-resolve.js";
-import { loadPersistedAuthProfileStore, loadPersistedSharedAuthProfileStore } from "./persisted.js";
-import { updateAuthProfileStoreWithLock } from "./store-runtime.js";
+  findPersistedAuthProfileCredentialAsync,
+  updateAuthProfileStoreWithLock,
+} from "./store-runtime.js";
+import { watchAuthProfileNativeCommits } from "./store-update-commit.js";
 import { publishAuthProfileStoreUpdate } from "./store-update-publication.js";
-import { runAuthProfileStoreUpdate } from "./store-update.js";
-import { findPersistedAuthProfileCredential, getScopedAuthProfileEnv } from "./store.js";
+import {
+  createAuthProfileStoreUpdatePublisher,
+  runAuthProfileStoreUpdate,
+} from "./store-update.js";
+import { getScopedAuthProfileEnv, resolveRuntimeAuthProfileAgentDir } from "./store.js";
 import type {
   AuthProfileCredential,
   AuthProfileStore,
   OAuthCredential,
   PreparedAuthProfileStoreOwner,
 } from "./types.js";
+import { reserveAuthProfileUsagePreparation } from "./usage-lifecycle.js";
 import { resetAuthProfileFailureState } from "./usage-state.js";
-
-function loadAuthProfileWriteTarget(params: {
-  agentDir?: string;
-  stateDir?: string;
-}): AuthProfileStore | null {
-  if (params.agentDir || !params.stateDir) {
-    return loadPersistedAuthProfileStore(params.agentDir);
-  }
-  return loadPersistedSharedAuthProfileStore({
-    ...process.env,
-    OPENCLAW_STATE_DIR: params.stateDir,
-    OPENCLAW_AGENT_DIR: undefined,
-  });
-}
 
 function resolveAuthProfileWriteEnv(params: { stateDir?: string }): NodeJS.ProcessEnv {
   return params.stateDir
@@ -42,35 +40,99 @@ function resolveAuthProfileWriteEnv(params: { stateDir?: string }): NodeJS.Proce
     : (getScopedAuthProfileEnv() ?? process.env);
 }
 
-function loadAuthProfileWriteAuthorities(
+async function loadAuthProfileWriteAuthorities(
   params: { agentDir?: string; stateDir?: string },
   profileIds: readonly string[],
-): ReadonlyMap<string, AuthProfileCredential | undefined> {
+): Promise<ReadonlyMap<string, AuthProfileCredential | undefined>> {
   if (profileIds.length === 0) {
     return new Map();
   }
-  const target = loadAuthProfileWriteTarget(params);
-  const missingIds = profileIds.filter((profileId) => !target?.profiles[profileId]);
-  let inherited: ReadonlyMap<string, AuthProfileCredential | undefined> | undefined;
-  if (params.agentDir && missingIds.length > 0) {
-    if (params.stateDir) {
-      const shared = loadAuthProfileWriteTarget({ stateDir: params.stateDir });
-      inherited = new Map(missingIds.map((profileId) => [profileId, shared?.profiles[profileId]]));
-    } else {
-      inherited = new Map(
-        missingIds.map((profileId) => [
-          profileId,
-          findPersistedAuthProfileCredential({ agentDir: params.agentDir, profileId }),
-        ]),
-      );
-    }
-  }
-  return new Map(
-    profileIds.map((profileId) => [
-      profileId,
-      target?.profiles[profileId] ?? inherited?.get(profileId),
+  const env = prepareAuthProfileWriteEnvironment({
+    stateDir: params.stateDir,
+    env: params.stateDir ? undefined : getScopedAuthProfileEnv(),
+  });
+  const agentDir = isSharedAuthProfileWrite({
+    agentDir: params.agentDir,
+    allowExplicitMain: true,
+    env,
+  })
+    ? undefined
+    : params.agentDir;
+  const readDirs = !agentDir
+    ? []
+    : params.stateDir
+      ? [agentDir]
+      : [agentDir, resolveRuntimeAuthProfileAgentDir(agentDir) ?? agentDir];
+  const paths = [
+    ...new Set([
+      resolveOpenClawStateSqlitePath(env),
+      resolveAuthProfileDatabasePath(resolveSharedMainAuthAgentDir(env)),
+      ...readDirs.map((dir) => resolveAuthProfileDatabasePath(dir)),
     ]),
-  );
+  ];
+  const reservation = reserveAuthProfileUsagePreparation(paths);
+  const watches = paths.map((databasePath) => {
+    const watch = watchAuthProfileNativeCommits(
+      databasePath,
+      readAuthProfileDatabaseIdentityAsync(databasePath),
+    );
+    return { dispose: () => watch.dispose(), unchanged: watch.capture(), ready: watch.ready };
+  });
+  try {
+    await Promise.all(watches.flatMap((watch) => (watch.ready ? [watch.ready] : [])));
+    await reservation.ready;
+    await prepareSharedAuthStoreOwnership(env);
+    const readStore = async (dir?: string) => {
+      const databasePath = dir
+        ? resolveAuthProfileDatabasePath(dir)
+        : resolveSharedAuthStorePath(env);
+      const reader =
+        !dir && databasePath === resolveOpenClawStateSqlitePath(env)
+          ? undefined
+          : await prepareAgentAuthProfileRowsRead({
+              databasePath,
+              env,
+            });
+      try {
+        const rows = reader
+          ? await reader.read()
+          : await readSharedAuthProfileRows(captureOpenClawStateWorkerContext({ env }));
+        return mergePersistedAuthProfileState(
+          rows.store.status === "readable" ? rows.store.raw : null,
+          () => (rows.state.status === "readable" ? rows.state.raw : null),
+        );
+      } finally {
+        await reader?.dispose();
+      }
+    };
+    const target = await readStore(agentDir);
+    const observed = new Map(profileIds.map((id) => [id, target?.profiles[id]]));
+    const missingIds = profileIds.filter((id) => !observed.get(id));
+    if (agentDir && missingIds.length > 0) {
+      if (params.stateDir) {
+        const shared = await readStore();
+        for (const id of missingIds) {
+          observed.set(id, shared?.profiles[id]);
+        }
+      } else {
+        for (const profileId of missingIds) {
+          observed.set(
+            profileId,
+            await findPersistedAuthProfileCredentialAsync({
+              agentDir,
+              profileId,
+            }),
+          );
+        }
+      }
+    }
+    return watches.every((watch) => watch.unchanged()) ? observed : new Map();
+  } finally {
+    for (const watch of watches) {
+      watch.dispose();
+    }
+    reservation.release();
+  }
 }
 
 function needsOAuthRefreshAuthority(
@@ -131,9 +193,7 @@ function rejectsOAuthRefreshGenerationReplacement(params: {
 }
 
 type PersistAuthProfileBatchParams = {
-  /** Revalidate the calling operation after lock acquisition, at the write boundary. */
   beforeWrite?: () => void;
-  /** Revalidate a targeted profile identity under the same transaction as the write. */
   validateCurrentCredential?: (
     profileId: string,
     credential: AuthProfileCredential | undefined,
@@ -154,7 +214,6 @@ type AuthProfileBatchRollbackResult = {
   unrevertedProfileIds: ReadonlySet<string>;
 };
 
-/** Atomically persists a batch and returns conditional attempt-scoped compensation. */
 export async function persistAuthProfileBatch(
   params: PersistAuthProfileBatchParams,
 ): Promise<{ rollback: () => Promise<AuthProfileBatchRollbackResult> }> {
@@ -174,13 +233,10 @@ export async function persistAuthProfileBatch(
   const authorityProfileIds = [...profiles.entries()]
     .filter(([, entry]) => needsOAuthRefreshAuthority(entry.credential))
     .map(([profileId]) => profileId);
-  const env = resolveAuthProfileWriteEnv(params);
-  if (authorityProfileIds.length > 0 && !getPreparedSharedAuthStoreOwnership(env)) {
-    await prepareSharedAuthStoreOwnership(env);
-  }
-  const readAuthorities = () => loadAuthProfileWriteAuthorities(params, authorityProfileIds);
-  // Capture before the lock wait so a queued batch cannot restore a consumed OAuth generation.
-  const observedProfiles = readAuthorities();
+  const observedProfiles =
+    authorityProfileIds.length > 0
+      ? await loadAuthProfileWriteAuthorities(params, authorityProfileIds)
+      : new Map<string, AuthProfileCredential | undefined>();
 
   return await withOAuthProfileLocks(
     [...profiles.entries()].flatMap(([profileId, entry]) =>
@@ -295,8 +351,6 @@ export async function persistAuthProfileBatch(
                     continue;
                   }
                   const previous = previousProfiles.get(profileId);
-                  // Nonportable OAuth generations can be consumed after this batch
-                  // commits. A delayed rollback must never make one replayable.
                   if (previous?.type === "oauth" && previous.copyToAgents !== true) {
                     unrevertedProfileIds.add(profileId);
                     continue;
@@ -340,17 +394,7 @@ export async function persistAuthProfileBatch(
                   options: { filterExternalAuthProfiles: false, syncExternalCli: false },
                 };
               },
-              async publish(committed, owner, assertCurrent, nativeCommits, committedIsCurrent) {
-                if (committed) {
-                  await publishAuthProfileStoreUpdate(
-                    owner,
-                    committed,
-                    assertCurrent,
-                    nativeCommits,
-                    committedIsCurrent,
-                  );
-                }
-              },
+              publish: createAuthProfileStoreUpdatePublisher(),
             });
             return { unrevertedProfileIds };
           })().catch((error: unknown) => {
@@ -376,16 +420,17 @@ type AuthProfileUpsertParams = {
   stateDir?: string;
 };
 
-/** Upserts an auth profile under the store lock, returning null on store write failure. */
 export async function upsertAuthProfileWithLock(
   params: AuthProfileUpsertParams,
 ): Promise<AuthProfileStore | null> {
   const credential = normalizeAuthProfileCredential(params.credential);
-  if (needsOAuthRefreshAuthority(credential)) {
-    await prepareSharedAuthStoreOwnership(resolveAuthProfileWriteEnv(params));
-  }
   const observed = needsOAuthRefreshAuthority(credential)
-    ? loadAuthProfileWriteAuthorities(params, [params.profileId]).get(params.profileId)
+    ? (
+        await loadAuthProfileWriteAuthorities(
+          { ...params, agentDir: resolveRuntimeAuthProfileAgentDir(params.agentDir) },
+          [params.profileId],
+        )
+      ).get(params.profileId)
     : undefined;
   let rejectedFencedGeneration = false;
   const update = async () => {
@@ -404,7 +449,6 @@ export async function upsertAuthProfileWithLock(
           (owner && owner.databasePath !== owner.sharedDatabasePath
             ? sharedStore?.profiles[params.profileId]
             : undefined);
-        // Consumers can reject a changed profile kind under the same lock as the write.
         params.validateCurrentCredential?.(store.profiles[params.profileId]);
         if (
           rejectsOAuthRefreshGenerationReplacement({
@@ -453,7 +497,6 @@ export async function upsertAuthProfileWithLock(
   return rejectedFencedGeneration ? null : updated;
 }
 
-/** Upserts an auth profile under the store lock, failing when the store cannot be written. */
 export async function upsertAuthProfileWithLockOrThrow(
   params: Parameters<typeof upsertAuthProfileWithLock>[0],
 ): Promise<void> {

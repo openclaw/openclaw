@@ -1,10 +1,13 @@
 /* @vitest-environment jsdom */
 
 import { expectDefined } from "@openclaw/normalization-core";
+import { createRouter, definePage, type RouteLocation } from "@openclaw/uirouter";
+import { createComponent, createEffect, createSignal, Show } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import { i18n } from "../../i18n/index.ts";
 import type { PluginDiscoveryEntry } from "../../lib/plugins/index.ts";
+import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createModelSetupIconLoader } from "../model-setup/model-setup-icon-loader.tsx";
 import type { ModelSetupPageState } from "../model-setup/state.ts";
@@ -15,6 +18,7 @@ import {
   createInspectResult,
   createGateway,
   createPlugin,
+  createPluginCapabilities,
   createPluginsRouteData,
   createPluginsRouteLocation,
   createResult,
@@ -22,6 +26,8 @@ import {
   resetPluginsPageTestState,
   settlePlugins,
 } from "./plugins-page.test-support.ts";
+import { createPluginsPage } from "./plugins-page.ts";
+import { PluginArtTile } from "./presentation.tsx";
 
 function stubUrls(value: () => string = () => "blob:icon") {
   const create = vi.fn(value);
@@ -80,6 +86,121 @@ beforeEach(async () => {
   await i18n.setLocale("en");
 });
 
+it("does not republish the page when an iconless tile joins the rendered inventory", async () => {
+  const inventory = createResult([createPlugin({ id: "first" }), createPlugin({ id: "second" })]);
+  const { gateway } = iconGateway(async (method) =>
+    method === "plugins.list" ? inventory : requestResult(method),
+  );
+  const routeData = createPluginsRouteData(
+    gateway,
+    null,
+    createPluginsRouteLocation("/settings/plugins"),
+  );
+  const published = vi.fn();
+  let showSecond!: (visible: boolean) => void;
+  const host = document.createElement("div");
+  const mounted = mountSolid(
+    () => {
+      const [second, setSecond] = createSignal(false);
+      showSecond = setSecond;
+      const page = createPluginsPage({
+        context: createContext(gateway),
+        element: () => host,
+        routeData: () => routeData,
+        surface: () => "settings",
+      });
+      createEffect(() => page.read(), published);
+      return [
+        createComponent(PluginArtTile, {
+          slug: "first",
+          name: "First",
+          registerIcon: page.icons.register,
+        }),
+        createComponent(Show, {
+          get when() {
+            return second();
+          },
+          children: (_visible) => {
+            return createComponent(PluginArtTile, {
+              slug: "second",
+              name: "Second",
+              registerIcon: page.icons.register,
+            });
+          },
+        }),
+      ];
+    },
+    { container: host },
+  );
+  try {
+    await settlePlugins();
+    published.mockClear();
+    showSecond(true);
+    await settlePlugins();
+    expect(host.querySelectorAll(".plugins-tile")).toHaveLength(2);
+    expect(published).not.toHaveBeenCalled();
+  } finally {
+    mounted.unmount();
+  }
+});
+
+it("loads artwork when a retained tile changes identity without a page refresh", async () => {
+  let nextUrl = 0;
+  const { revoke } = stubUrls(() => `blob:icon-${++nextUrl}`);
+  const fetchMock = vi.fn(async (_url: string) => iconResponse());
+  vi.stubGlobal("fetch", fetchMock);
+  const inventory = createResult([
+    createPlugin({ id: "first", hasIcon: true }),
+    createPlugin({ id: "second", hasIcon: true }),
+  ]);
+  const { gateway } = iconGateway(async (method) =>
+    method === "plugins.list" ? inventory : requestResult(method),
+  );
+  const routeData = createPluginsRouteData(
+    gateway,
+    null,
+    createPluginsRouteLocation("/settings/plugins"),
+  );
+  let changeSlug!: (slug: string) => void;
+  const mounted = mountSolid(() => {
+    const [slug, setSlug] = createSignal("first");
+    changeSlug = setSlug;
+    const page = createPluginsPage({
+      context: createContext(gateway),
+      element: () => host,
+      routeData: () => routeData,
+      surface: () => "settings",
+    });
+    return createComponent(PluginArtTile, {
+      registerIcon: page.icons.register,
+      get slug() {
+        return slug();
+      },
+      get name() {
+        return slug();
+      },
+      get iconUrl() {
+        return page.state.iconUrls[slug()];
+      },
+    });
+  });
+  const host = mounted.container;
+  await waitForSolid(() =>
+    expect(host.querySelector("img")?.getAttribute("src")).toBe("blob:icon-1"),
+  );
+  changeSlug("second");
+  await waitForSolid(() =>
+    expect(host.querySelector("img")?.getAttribute("src")).toBe("blob:icon-2"),
+  );
+  expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+    "/__openclaw__/plugin-icon/first",
+    "/__openclaw__/plugin-icon/second",
+  ]);
+  expect(revoke).not.toHaveBeenCalled();
+  expect(() => mounted.unmount()).not.toThrow();
+  expect(revoke.mock.calls).toEqual([["blob:icon-1"], ["blob:icon-2"]]);
+});
+
 it("loads artwork for rendered category cards and expands without per-card metadata reads", async () => {
   stubUrls();
   const fetchMock = vi.fn(async () => iconResponse());
@@ -105,7 +226,20 @@ it("loads artwork for rendered category cards and expands without per-card metad
       ? { items, categories: [{ slug: "web", label: "Web", icon: "globe", order: 1 }] }
       : requestResult(method),
   );
-  const { page } = await mountIcons(gateway, createResult(), "/plugins");
+  const context = createContext(gateway);
+  const router = createRouter({
+    routes: [definePage({ id: "plugins", path: "/plugins", component: () => ({}) })],
+  });
+  Object.assign(context, {
+    router,
+    navigate: (routeId: "plugins", location: RouteLocation) =>
+      void router.navigate(routeId, context, {}, location),
+  });
+  await router.navigate("plugins", context);
+  const { page } = await mountPage(
+    context,
+    createPluginsRouteData(gateway, createResult(), createPluginsRouteLocation("/plugins")),
+  );
   const cards = () => page.querySelectorAll(".plugin-catalog-card");
   const images = () => page.querySelectorAll(".plugin-catalog-card img");
   await waitForSolid(() => expect(cards().length).toBeGreaterThan(0));
@@ -118,6 +252,7 @@ it("loads artwork for rendered category cards and expands without per-card metad
       '[data-catalog-section="web"] .plugin-catalog-section__view-all',
     )!
     .click();
+  expect(router.getState().location.search).toBe("?category=web");
   await waitForSolid(() => expect(cards()).toHaveLength(items.length));
   await waitForSolid(() => expect(images()).toHaveLength(items.length));
   expect(request.mock.calls.map(([method]) => method)).not.toContain("plugins.catalog.get");
@@ -362,7 +497,7 @@ it("reuses installed artwork across navigation and retires it on a new plugin ge
       }),
   );
   vi.stubGlobal("fetch", fetchMock);
-  const result = { ...createResult(createPlugin({ hasIcon: true })), generation: 1 };
+  let result = { ...createResult(createPlugin({ hasIcon: true })), generation: 1 };
   const { client } = createClient(async (method) =>
     method === "plugins.inspect" ? createInspectResult() : result,
   );
@@ -382,11 +517,8 @@ it("reuses installed artwork across navigation and retires it on a new plugin ge
   expect(page.querySelector(".plugin-catalog-detail__hero img")?.getAttribute("src")).toBe(
     "blob:icon-1",
   );
-  page.routeData = createPluginsRouteData(
-    harness.gateway,
-    { ...result, generation: 2 },
-    detailRoute,
-  );
+  result = { ...result, generation: 2 };
+  harness.emit(client, true, { pluginCapabilities: createPluginCapabilities(2) });
   await vi.advanceTimersByTimeAsync(0);
   expect(revokeObjectURL).toHaveBeenCalledWith("blob:icon-1");
   expect(fetchMock).toHaveBeenCalledTimes(2);

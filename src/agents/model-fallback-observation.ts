@@ -8,25 +8,22 @@ import type {
   ModelFallbackRouteOrigin,
   ModelFallbackRouteResolution,
 } from "./model-fallback.types.js";
+import { readAgentRunAbortCause, type ChatAbortDiagnosticReason } from "./run-termination.js";
 
 const decisionLog = createSubsystemLogger("model-fallback").child("decision");
 const AUTH_DECISION_LOG_COALESCE_WINDOW_MS = 30_000;
 const AUTH_DECISION_LOG_COALESCE_MAX_ENTRIES = 100;
 
-/** Return whether fallback decision logging is enabled for warn-level events. */
 export function isModelFallbackDecisionLogEnabled(): boolean {
   return decisionLog.isEnabled("warn");
 }
 
-function buildErrorObservationFields(error?: string) {
-  const observed = buildTextObservationFields(error);
+function buildErrorObservationFields(observed: ReturnType<typeof buildTextObservationFields>) {
   return {
-    errorPreview: observed.textPreview,
     errorHash: observed.textHash,
     errorFingerprint: observed.textFingerprint,
     httpCode: observed.httpCode,
     providerErrorType: observed.providerErrorType,
-    providerErrorMessagePreview: observed.providerErrorMessagePreview,
     requestIdHash: observed.requestIdHash,
   };
 }
@@ -134,8 +131,6 @@ function resolveAuthDecisionLogCoalescing(
   const suppressedDuplicateCount = recentAgeMs < staleWindowMs ? recent?.suppressed : undefined;
   if (recentAgeMs >= staleWindowMs) {
     authDecisionLogCoalesceEntries.delete(key);
-  }
-  if (!authDecisionLogCoalesceEntries.has(key)) {
     for (const [entryKey, entry] of authDecisionLogCoalesceEntries) {
       if (entry.lastLoggedAt < now - staleWindowMs) {
         authDecisionLogCoalesceEntries.delete(entryKey);
@@ -166,7 +161,6 @@ function buildFallbackStepFields(
   if (params.decision === "probe_cooldown_candidate") {
     return undefined;
   }
-  // Success links the previous failed attempt to the winning candidate.
   const succeeded = params.decision === "candidate_succeeded";
   const previous = succeeded ? params.previousAttempts?.at(-1) : undefined;
   if (succeeded && !previous) {
@@ -182,7 +176,7 @@ function buildFallbackStepFields(
     ...(to ? { fallbackStepToModel: formatModelRef(to) } : {}),
     ...(reason ? { fallbackStepFromFailureReason: reason } : {}),
     ...(detail ? { fallbackStepFromFailureDetail: detail } : {}),
-    ...(typeof params.attempt === "number" ? { fallbackStepChainPosition: params.attempt } : {}),
+    ...(params.attempt !== undefined ? { fallbackStepChainPosition: params.attempt } : {}),
     fallbackStepFinalOutcome: succeeded
       ? "succeeded"
       : params.nextCandidate
@@ -212,13 +206,13 @@ export function logModelFallbackDecision(
     ? `${sanitizeForLog(params.nextCandidate.provider)}/${sanitizeForLog(params.nextCandidate.model)}`
     : "none";
   const reasonText = params.reason ?? "unknown";
-  const observedError = buildErrorObservationFields(params.error);
-  const detailText = observedError.providerErrorMessagePreview ?? observedError.errorPreview;
+  const observed = buildTextObservationFields(params.error);
+  const observedError = buildErrorObservationFields(observed);
+  const detailText = observed.providerErrorMessagePreview ?? observed.textPreview;
   const fallbackStepFields = buildFallbackStepFields(params, detailText);
   const providerErrorTypeSuffix = observedError.providerErrorType
     ? ` providerErrorType=${sanitizeForLog(observedError.providerErrorType)}`
     : "";
-  const detailSuffix = detailText ? ` detail=${sanitizeForLog(detailText)}` : "";
   const logCoalescing = resolveAuthDecisionLogCoalescing(params, observedError);
   if (!logCoalescing.shouldLog) {
     return fallbackStepFields;
@@ -249,7 +243,16 @@ export function logModelFallbackDecision(
     status: params.status,
     code: params.code,
     ...observedError,
-    ...fallbackStepFields,
+    ...(fallbackStepFields
+      ? {
+          fallbackStepType: fallbackStepFields.fallbackStepType,
+          fallbackStepFromModel: fallbackStepFields.fallbackStepFromModel,
+          fallbackStepToModel: fallbackStepFields.fallbackStepToModel,
+          fallbackStepFromFailureReason: fallbackStepFields.fallbackStepFromFailureReason,
+          fallbackStepChainPosition: fallbackStepFields.fallbackStepChainPosition,
+          fallbackStepFinalOutcome: fallbackStepFields.fallbackStepFinalOutcome,
+        }
+      : {}),
     nextCandidateProvider: params.nextCandidate?.provider,
     nextCandidateModel: params.nextCandidate?.model,
     nextCandidateRouteOrigin: params.nextCandidate?.routeOrigin,
@@ -266,11 +269,11 @@ export function logModelFallbackDecision(
       reason: attempt.reason,
       status: attempt.status,
       code: attempt.code,
-      ...buildErrorObservationFields(attempt.error),
+      ...buildErrorObservationFields(buildTextObservationFields(attempt.error)),
     })),
     consoleMessage:
       `model fallback decision: decision=${params.decision} requested=${sanitizeForLog(params.requestedProvider)}/${sanitizeForLog(params.requestedModel)} ` +
-      `candidate=${sanitizeForLog(params.candidate.provider)}/${sanitizeForLog(params.candidate.model)} reason=${reasonText}${providerErrorTypeSuffix} next=${nextText}${detailSuffix}${suppressedSuffix}`,
+      `candidate=${sanitizeForLog(params.candidate.provider)}/${sanitizeForLog(params.candidate.model)} reason=${reasonText}${providerErrorTypeSuffix} next=${nextText}${suppressedSuffix}`,
   });
   return fallbackStepFields;
 }
@@ -287,9 +290,10 @@ export type ModelFallbackChainStopReason =
   | "agent_run_restart_abort"
   | "agent_run_superseded_abort"
   | "session_placement_settlement_closed"
-  | "terminal_abort_wrapper";
+  | "terminal_abort_wrapper"
+  | "local_runtime_coordination"
+  | "transcript_not_continuable";
 
-/** Record a local or terminal stop separately from provider-failure decisions. */
 export function logModelFallbackChainStopped(params: {
   reason: ModelFallbackChainStopReason;
   provider: string;
@@ -297,6 +301,7 @@ export function logModelFallbackChainStopped(params: {
   sessionId?: string;
   lane?: string;
   error?: unknown;
+  abortSignal?: AbortSignal;
 }): void {
   if (!decisionLog.isEnabled("warn")) {
     return;
@@ -305,21 +310,27 @@ export function logModelFallbackChainStopped(params: {
   try {
     const name: unknown = params.error instanceof Error ? params.error.name : undefined;
     errorName = typeof name === "string" && name ? name : undefined;
-  } catch {
-    // Optional diagnostic metadata must not replace the original stop error.
-  }
+  } catch {}
+  let abortCause: ChatAbortDiagnosticReason | undefined;
+  try {
+    if (params.abortSignal?.aborted) {
+      abortCause = readAgentRunAbortCause(params.abortSignal.reason);
+    }
+  } catch {}
   decisionLog.warn("model fallback chain stopped", {
     event: "model_fallback_chain_stopped",
     tags: ["error_handling", "model_fallback", "chain_stopped"],
     sessionId: params.sessionId,
     lane: params.lane,
     reason: params.reason,
+    ...(abortCause ? { abortCause } : {}),
     candidateProvider: params.provider,
     candidateModel: params.model,
     errorName,
     consoleMessage:
       `model fallback chain stopped: reason=${params.reason} ` +
       `candidate=${sanitizeForLog(params.provider)}/${sanitizeForLog(params.model)}` +
-      (errorName ? ` errorName=${sanitizeForLog(errorName)}` : ""),
+      (errorName ? ` errorName=${sanitizeForLog(errorName)}` : "") +
+      (abortCause ? ` abortCause=${abortCause}` : ""),
   });
 }

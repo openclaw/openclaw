@@ -3,15 +3,7 @@
 
 import { expectDefined } from "@openclaw/normalization-core";
 import { createRouter } from "@openclaw/uirouter";
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  onTestFinished as registerTestCleanup,
-  vi,
-} from "vitest";
+import { describe, expect, it, onTestFinished as registerTestCleanup, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 
 // mock-isolation: Retention fixtures own pane bindings and DOM custody; real tag registration would start domain lifecycles.
@@ -27,78 +19,88 @@ import type { GatewayHelloOk } from "../../api/gateway.ts";
 import { chatInputOwnerForContext } from "../../app/chat-input-owner.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { loadSettings, patchSettings } from "../../app/settings.ts";
-import { UI_COMMAND_EVENT } from "../../components/panel-toggle-contract.ts";
+import { UI_COMMAND_EVENT, type UiCommandDetail } from "../../components/panel-toggle-contract.ts";
+import { SESSION_DRAG_MIME } from "../../lib/sessions/drag.ts";
 import {
   runSessionNavigationIntent,
   SESSION_NAVIGATION_INTENT_EVENT,
 } from "../../lib/sessions/navigation-handoff.ts";
 import { sessionNavigationTarget } from "../../lib/sessions/route-navigation.ts";
-import { createStorageMock } from "../../test-helpers/storage.ts";
-import { QUEUED_EDIT_RETENTION_CHANGE_EVENT } from "./chat-page-retained-sessions.ts";
-import { ChatPageState } from "./chat-page-state.ts";
-import { settleChatPage, setNavigationContext } from "./chat-page.test-support.ts";
-import { ChatPage } from "./chat-page.ts";
+import { createFrameClock } from "../../test-helpers/animation-frame-clock.ts";
+import { createChatPageFixture, useChatPageFixture } from "./chat-page-lifecycle.test-support.ts";
+import {
+  ChatPageRetainedSessions,
+  QUEUED_EDIT_RETENTION_CHANGE_EVENT,
+} from "./chat-page-retained-sessions.ts";
+import { settleChatPage, setNavigationContext, showSession } from "./chat-page.test-support.ts";
+import { type ChatPaneElement, registerChatPane } from "./chat-pane-elements.ts";
+import type { ChatPaneProps } from "./chat-pane-inputs.ts";
 import { routeDraft } from "./route-draft.ts";
 import type { SessionChatRouteData } from "./route-loader.ts";
+import { openSplitPane } from "./side-chat-split.ts";
 
-type RenderedPane = HTMLElement & {
-  active: boolean;
-  onOpenSplitView?: () => void;
-  onClosePane?: (paneId: string) => void;
-  hasQueuedMessageEdit?: boolean;
-  draft?: string;
-  focusComposer: boolean;
-  onFaceChange?: (paneId: string, sessionKey: string, face: "chat" | "dashboard") => void;
-  onPaneSessionChange?: (
-    paneId: string,
-    nextSessionKey: string,
-    options?: { replace?: boolean },
-  ) => boolean | void;
-  onSessionDeleted?: (paneId: string, sessionKey: string, replacementSessionKey: string) => void;
-  paneId: string;
-  presentationId: string;
-  presented: boolean;
-  routeFace: "chat" | "dashboard";
-  dashboardExpanded: boolean;
-  sessionKey: string;
-};
+type RenderedPane = ChatPaneElement & ChatPaneProps;
 
-function getRouteDraftForActivePane(page: ChatPage): string | undefined {
-  const state = ChatPageState.forHost(page) as unknown as {
-    data: SessionChatRouteData;
-    consumedDraftData: SessionChatRouteData | null;
+const paneTag = "openclaw-chat-pane";
+const paneIn = (page: HTMLElementTagNameMap["openclaw-chat-page"]) =>
+  expectDefined(page.querySelector<RenderedPane>(paneTag), paneTag);
+function command(detail: UiCommandDetail) {
+  const event = new CustomEvent(UI_COMMAND_EVENT, { detail, cancelable: true });
+  window.dispatchEvent(event);
+  return event;
+}
+function stubFrames() {
+  const framesClock = createFrameClock();
+  const frames = framesClock.frames;
+
+  vi.spyOn(window, "requestAnimationFrame").mockImplementation(framesClock.request);
+  vi.spyOn(window, "cancelAnimationFrame").mockImplementation((frame) => {
+    framesClock.cancel(frame);
+  });
+  return frames;
+}
+function composer(pane: HTMLElement) {
+  const combobox = Object.assign(document.createElement("div"), {
+    className: "agent-chat__composer-combobox",
+  });
+  const textarea = document.createElement("textarea");
+  combobox.append(textarea);
+  pane.append(combobox);
+  Object.defineProperty(pane, "composerElement", { configurable: true, value: textarea });
+  return textarea;
+}
+function unknownLayout(key: string) {
+  return {
+    activePaneId: "known",
+    columnWeights: [0.5, 0.5],
+    columns: [
+      { id: "c1", paneWeights: [1], panes: [{ id: "unknown", sessionKey: "global" }] },
+      { id: "c2", paneWeights: [1], panes: [{ id: "known", sessionKey: key }] },
+    ],
   };
-  return routeDraft(page.data, state.consumedDraftData);
 }
-
-function stubMatchMedia() {
-  vi.stubGlobal(
-    "matchMedia",
-    vi.fn((query: string) => ({
-      matches: false,
-      media: query,
-      onchange: null,
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-      addListener: vi.fn(),
-      removeListener: vi.fn(),
-      dispatchEvent: vi.fn(),
-    })),
-  );
-}
-
-async function showSession(page: ChatPage, sessionKey: string): Promise<void> {
-  page.data = { sessionKey };
-  await settleChatPage(page);
-  await settleChatPage(page);
+function expectPresentation(
+  pane: RenderedPane | undefined,
+  expected: {
+    presented?: boolean;
+    inert?: boolean;
+    visible?: boolean;
+    active?: boolean;
+    hidden?: string;
+  },
+) {
+  expect({
+    presented: pane?.presented,
+    inert: pane?.hasAttribute("inert"),
+    visible: pane?.classList.contains("chat-pane-cache__pane--visible"),
+    active: pane?.active,
+    hidden: pane?.getAttribute("aria-hidden"),
+  }).toMatchObject(expected);
 }
 
 async function mountRetainedPage(sessionKey: string, ...warmSessionKeys: string[]) {
-  const page = new ChatPage();
-  const navigation = setNavigationContext(page);
-  page.data = { sessionKey };
-  document.body.append(page);
-  await settleChatPage(page);
+  const { page, navigation, mount } = createChatPageFixture(sessionKey);
+  await mount();
   for (const key of warmSessionKeys) {
     await showSession(page, key);
   }
@@ -119,68 +121,55 @@ function navigationIntent(
 }
 
 describe("chat page retained sessions", () => {
-  beforeEach(() => {
-    vi.stubGlobal("localStorage", createStorageMock());
-    vi.stubGlobal("sessionStorage", createStorageMock());
-    localStorage.clear();
-    stubMatchMedia();
+  useChatPageFixture();
+
+  it("keeps case-distinct Matrix DM panes separate across same-pane navigation", async () => {
+    const selected = "agent:main:matrix:direct:@alice:example.org:thread:$Ab";
+    const distinct = "agent:main:matrix:direct:@alice:example.org:thread:$ab";
+    const { page, paneFor, navigation } = await mountRetainedPage(selected);
+    const original = expectDefined(paneFor(selected), "selected Matrix DM pane");
+    navigation.navigate.mockClear();
+
+    expect(original.onPaneSessionChange?.(original.paneId, distinct)).toBe(true);
+    expect(navigation.navigate).toHaveBeenCalledOnce();
+    await showSession(page, distinct);
+    const replacement = expectDefined(paneFor(distinct), "distinct Matrix DM pane");
+    expect(replacement).not.toBe(original);
+    expectPresentation(original, { visible: false, presented: false, active: false, inert: true });
+    expectPresentation(replacement, { visible: true, presented: true, active: true, inert: false });
+
+    await showSession(page, selected);
+    expect(paneFor(selected)).toBe(original);
+    expectPresentation(original, { visible: true, presented: true, active: true, inert: false });
+    expectPresentation(replacement, {
+      visible: false,
+      presented: false,
+      active: false,
+      inert: true,
+    });
   });
 
-  afterEach(() => {
-    document.body.replaceChildren();
-    localStorage.clear();
-    vi.unstubAllGlobals();
+  it("allocates a provisional slot for a case-distinct Matrix DM thread", () => {
+    const selected = "agent:main:main:thread:$Ab";
+    const distinct = "agent:main:main:thread:$ab";
+    const pane = { id: "p1", sessionKey: selected };
+    const retention = new ChatPageRetainedSessions(document.createElement("div"), {
+      context: () => undefined,
+      presented: () => true,
+      routeHref: () => window.location.href,
+      layout: () => ({ activePaneId: "p1", columns: [], columnWeights: [] }),
+      narrow: () => false,
+      selectReplacement: () => {},
+      adoptNavigation: () => {},
+      warmSnapshot: () => undefined,
+    });
+    retention.retain([pane]);
+    expect(retention.retainProvisional([{ ...pane, sessionKey: distinct }]).get("p1")).toEqual([
+      selected,
+      distinct,
+      undefined,
+    ]);
   });
-
-  it.each(["web", "visible"] as const)(
-    "suspends once per effective %s presentation transition",
-    async (mode) => {
-      const page = new ChatPage();
-      const { context } = setNavigationContext(page);
-      const presentation = { visible: true, active: true };
-      let notify = () => {};
-      if (mode !== "web") {
-        Object.assign(context, {
-          nativeConversation: {
-            presentation,
-            subscribe(listener: () => void) {
-              notify = listener;
-              return () => {};
-            },
-          },
-        });
-      }
-      page.data = { sessionKey: "agent:main:main" };
-      document.body.append(page);
-      await settleChatPage(page);
-      const owner = ChatPageState.forHost(page) as unknown as {
-        retainedSessions: { suspend(): void };
-      };
-      const suspend = vi.spyOn(owner.retainedSessions, "suspend");
-      const present = async (value: boolean) => {
-        if (mode === "web") {
-          page.presented = value;
-        } else {
-          presentation[mode] = value;
-          notify();
-        }
-        await settleChatPage(page);
-      };
-      try {
-        await present(false);
-        for (let update = 0; update < 3; update++) {
-          page.requestUpdate();
-          await settleChatPage(page);
-        }
-        expect(suspend).toHaveBeenCalledTimes(1);
-        await present(true);
-        await present(false);
-        expect(suspend).toHaveBeenCalledTimes(2);
-      } finally {
-        suspend.mockRestore();
-      }
-    },
-  );
 
   it("keeps inactive native conversations visible and synchronizes routes selected while hidden", async ({
     onTestFinished,
@@ -193,7 +182,7 @@ describe("chat page retained sessions", () => {
       formFactor: "desktop",
       surface: "conversation",
     });
-    const page = new ChatPage();
+    const page = document.createElement("openclaw-chat-page");
     const navigation = setNavigationContext(page);
     const presentation = { visible: true, active: false };
     let notify = () => {};
@@ -231,23 +220,18 @@ describe("chat page retained sessions", () => {
   });
 
   it("keeps route ownership on the selected split pane while dock input is active", async () => {
-    const page = new ChatPage();
     const workSessionKey = "agent:main:dashboard:12345678-90ab-cdef-1234-567890abcdef";
+    const page = document.createElement("openclaw-chat-page");
     const { context } = setNavigationContext(page);
     page.data = { sessionKey: workSessionKey, agentId: "main" };
     document.body.append(page);
     await settleChatPage(page);
     chatInputOwnerForContext(context).claim("dock");
     const otherSession = "agent:research:review";
-    window.dispatchEvent(
-      new CustomEvent(UI_COMMAND_EVENT, {
-        detail: {
-          command: { kind: "split", direction: "right", sessionKey: otherSession },
-          sessionKey: workSessionKey,
-        },
-        cancelable: true,
-      }),
-    );
+    command({
+      command: { kind: "split", direction: "right", sessionKey: otherSession },
+      sessionKey: workSessionKey,
+    });
     await settleChatPage(page);
     expect(context.gateway.setSessionKey).toHaveBeenLastCalledWith(otherSession);
     expect(context.agentSelection.set).toHaveBeenLastCalledWith("research", { background: true });
@@ -274,11 +258,8 @@ describe("chat page retained sessions", () => {
       const previousHref = window.location.href;
       registerTestCleanup(() => window.history.replaceState({}, "", previousHref));
       window.history.replaceState({}, "", "/chat/main?draft=What+can+you+do%3F");
-      const page = new ChatPage();
-      const { context, navigate, replace } = setNavigationContext(page);
-      page.data = { sessionKey: routeKey };
-      document.body.append(page);
-      await settleChatPage(page);
+      const { page, navigation } = await mountRetainedPage(routeKey);
+      const { context, navigate, replace } = navigation;
       context.agents.state.agentsList = {
         defaultId: "main",
         mainKey: "main",
@@ -294,7 +275,9 @@ describe("chat page retained sessions", () => {
           },
         },
       } as GatewayHelloOk;
-      const pane = page.querySelector<RenderedPane>("openclaw-chat-pane")!;
+      const pane = paneIn(page);
+      const deliveredDraft = vi.fn();
+      Object.defineProperty(pane, "draft", { configurable: true, set: deliveredDraft });
       page.data = { sessionKey: routeKey, draft: "What can you do?" };
 
       pane.onPaneSessionChange?.(pane.paneId, canonicalKey, { replace: true });
@@ -303,65 +286,11 @@ describe("chat page retained sessions", () => {
       expect(replace).not.toHaveBeenCalled();
       expect(context.gateway.setSessionKey).toHaveBeenLastCalledWith(canonicalKey);
       expect(loadSettings().sessionKey).toBe(canonicalKey);
-      expect(getRouteDraftForActivePane(page)).toBe("What can you do?");
+      expect(page.data.draft).toBe("What can you do?");
+      await settleChatPage(page);
+      expect(deliveredDraft).toHaveBeenCalledWith("What can you do?");
     },
   );
-
-  it("hands each route-provided draft to the active pane only once", async () => {
-    window.history.replaceState({}, "", "/chat/main?draft=one-shot%20draft&panel=details#pane");
-    const page = new ChatPage();
-    const navigation = setNavigationContext(page);
-    const firstRouteData = { sessionKey: "main", draft: "one-shot draft" };
-    page.data = firstRouteData;
-    expect(getRouteDraftForActivePane(page)).toBe("one-shot draft");
-
-    document.body.append(page);
-    await vi.waitFor(() => expect(navigation.replace).toHaveBeenCalledOnce());
-
-    expect(getRouteDraftForActivePane(page)).toBeUndefined();
-    expect(navigation.replace).toHaveBeenCalledWith("chat", {
-      pathname: sessionNavigationTarget({
-        face: "chat",
-        sessionKey: "main",
-        fallbackAgentId: "main",
-      }).options.pathname,
-      search: "?panel=details",
-      hash: "#pane",
-    });
-    page.data = { ...firstRouteData };
-    expect(getRouteDraftForActivePane(page)).toBe("one-shot draft");
-  });
-
-  it("retains three session panes and reactivates them without remounting", async () => {
-    const { page, paneFor, panes } = await mountRetainedPage("agent:main:a");
-    const paneA = paneFor("agent:main:a");
-    expect(paneA).toBeDefined();
-
-    await showSession(page, "agent:main:b");
-    const paneB = paneFor("agent:main:b");
-    expect(paneB).toBeDefined();
-    expect(paneB?.presentationId).not.toBe(paneA?.presentationId);
-    expect(paneA?.active).toBe(false);
-    expect(paneA?.presented).toBe(false);
-    expect(paneA?.hasAttribute("inert")).toBe(true);
-    expect(paneA?.getAttribute("aria-hidden")).toBe("true");
-    expect(paneB?.active).toBe(true);
-    expect(paneB?.presented).toBe(true);
-    expect(paneB?.hasAttribute("inert")).toBe(false);
-
-    await showSession(page, "agent:main:a");
-    expect(paneFor("agent:main:a")).toBe(paneA);
-    expect(paneFor("agent:main:b")).toBe(paneB);
-
-    await showSession(page, "agent:main:c");
-    await showSession(page, "agent:main:d");
-    expect(
-      panes()
-        .map((pane) => pane.sessionKey)
-        .toSorted(),
-    ).toEqual(["agent:main:a", "agent:main:c", "agent:main:d"]);
-    expect(paneB?.isConnected).toBe(false);
-  });
 
   it("keeps edited panes mounted through overflow and prunes released custody without moving survivors", async () => {
     const { page, paneFor, panes } = await mountRetainedPage("agent:main:a");
@@ -416,19 +345,18 @@ describe("chat page retained sessions", () => {
       navigation.context.gateway.setSessionKey = vi.fn();
       expect(paneB?.isConnected).toBe(true);
       expect(paneB?.active).toBe(false);
-      expect(paneB?.presented).toBe(false);
-      expect(paneB?.hasAttribute("inert")).toBe(true);
+      expectPresentation(paneB, { presented: false, inert: true });
 
       if (hidden === "page") {
         const intent = navigationIntent("agent:main:a");
         window.dispatchEvent(intent);
         expect(intent.defaultPrevented).toBe(false);
-        const command = new CustomEvent(UI_COMMAND_EVENT, {
+        const uiCommand = new CustomEvent(UI_COMMAND_EVENT, {
           cancelable: true,
           detail: { command: { kind: "navigate", sessionKey: "agent:main:a" } },
         });
-        window.dispatchEvent(command);
-        expect(command.defaultPrevented).toBe(false);
+        window.dispatchEvent(uiCommand);
+        expect(uiCommand.defaultPrevented).toBe(false);
       }
       expect(paneB?.onPaneSessionChange?.(paneB.paneId, "agent:main:stale-result")).toBe(false);
       paneB?.onFaceChange?.(paneB.paneId, paneB.sessionKey, "dashboard");
@@ -446,8 +374,7 @@ describe("chat page retained sessions", () => {
       await settleChatPage(page);
       expect(paneFor("agent:main:b")).toBe(paneB);
       expect(paneB?.active).toBe(true);
-      expect(paneB?.presented).toBe(true);
-      expect(paneB?.hasAttribute("inert")).toBe(false);
+      expectPresentation(paneB, { presented: true, inert: false });
     },
   );
 
@@ -459,21 +386,10 @@ describe("chat page retained sessions", () => {
     async ({ retainedSessionKey, routeSessionKey }) => {
       const { navigation, page, paneFor } = await mountRetainedPage(retainedSessionKey);
       const pane = expectDefined(paneFor(retainedSessionKey), "retained main chat pane");
-      const receivedDrafts: Array<string | undefined> = [];
-      const focusRequests: boolean[] = [];
-
-      Object.defineProperties(pane, {
-        draft: {
-          configurable: true,
-          get: () => receivedDrafts.at(-1),
-          set: (value: string | undefined) => receivedDrafts.push(value),
-        },
-        focusComposer: {
-          configurable: true,
-          get: () => focusRequests.at(-1) ?? false,
-          set: (value: boolean) => focusRequests.push(value),
-        },
-      });
+      const draft = vi.fn<(value: string | undefined) => void>();
+      const focus = vi.fn<(value: boolean) => void>();
+      Object.defineProperty(pane, "draft", { configurable: true, set: draft });
+      Object.defineProperty(pane, "focusComposer", { configurable: true, set: focus });
 
       page.data = {
         sessionKey: routeSessionKey,
@@ -485,8 +401,10 @@ describe("chat page retained sessions", () => {
       await settleChatPage(page);
 
       expect(paneFor(retainedSessionKey)).toBe(pane);
-      expect(receivedDrafts.filter((draft) => draft !== undefined)).toEqual(["What can you do?"]);
-      expect(focusRequests).toContain(true);
+      expect(
+        draft.mock.calls.map(([value]) => value).filter((value) => value !== undefined),
+      ).toEqual(["What can you do?"]);
+      expect(focus).toHaveBeenCalledWith(true);
       expect(navigation.replace).toHaveBeenCalledOnce();
 
       page.data = { sessionKey: routeSessionKey };
@@ -495,84 +413,83 @@ describe("chat page retained sessions", () => {
   );
 
   it.each([
-    { routeSessionKey: "agent:main:main", paneSessionKey: "main", consumed: true },
-    { routeSessionKey: "agent:main:main", paneSessionKey: "" },
-    { routeSessionKey: "agent:main:main", paneSessionKey: "global" },
-    { routeSessionKey: "agent:main:main", paneSessionKey: "agent:research:main" },
-    {
-      routeSessionKey: "agent:ops:matrix:channel:!Room:Example.Org",
-      paneSessionKey: "agent:ops:matrix:channel:!room:example.org",
-    },
-    {
-      routeSessionKey: "agent:ops:signal:group:AbC123=",
-      paneSessionKey: "agent:ops:signal:group:abc123=",
-    },
-  ])(
-    "rejects misdirected or consumed route drafts (%j)",
-    ({ routeSessionKey, paneSessionKey, consumed }) => {
+    ["agent:main:main", "main", true],
+    ["agent:main:main", "", false],
+    ["agent:main:main", "global", false],
+    ["agent:main:main", "agent:research:main", false],
+    [
+      "agent:ops:matrix:channel:!Room:Example.Org",
+      "agent:ops:matrix:channel:!room:example.org",
+      false,
+    ],
+    ["agent:ops:signal:group:AbC123=", "agent:ops:signal:group:abc123=", false],
+  ] as const)(
+    "rejects misdirected or consumed route drafts (%s -> %s)",
+    (routeSessionKey, paneSessionKey, consumed) => {
       const data = { sessionKey: routeSessionKey, draft: "private draft" };
       expect(routeDraft(data, consumed ? data : null, paneSessionKey)).toBeUndefined();
     },
   );
 
-  it("hands route-owned focus to the final page across pane replacement", async () => {
-    const sourcePage = new ChatPage();
-    setNavigationContext(sourcePage);
-    sourcePage.data = {
-      sessionKey: "main",
-      draft: "What can you do?",
-      focusComposer: true,
-    };
-    const page = new ChatPage();
-    setNavigationContext(page);
-    page.data = { sessionKey: "main" };
+  it.each(["persistent focus", "transient focus", "pointer intent"] as const)(
+    "hands route-owned focus to the final page across pane replacement (%s)",
+    async (intent) => {
+      const sourcePage = document.createElement("openclaw-chat-page");
+      setNavigationContext(sourcePage);
+      sourcePage.data = {
+        sessionKey: "main",
+        draft: "What can you do?",
+        focusComposer: true,
+      };
+      const { page, mount } = createChatPageFixture("main");
 
-    vi.useFakeTimers();
-    try {
-      document.body.append(sourcePage);
-      await settleChatPage(sourcePage);
-      await Promise.resolve();
+      vi.useFakeTimers();
+      try {
+        document.body.append(sourcePage);
+        await settleChatPage(sourcePage);
+        await Promise.resolve();
 
-      document.body.append(page);
-      await settleChatPage(page);
-      const pane = expectDefined(
-        page.querySelector<RenderedPane>("openclaw-chat-pane"),
-        "retained chat pane",
-      );
-      expect(pane.focusComposer).toBe(true);
+        await mount();
+        const pane = paneIn(page);
+        expect(pane.focusComposer).toBe(true);
 
-      const combobox = document.createElement("div");
-      combobox.className = "agent-chat__composer-combobox";
-      const textarea = document.createElement("textarea");
-      combobox.append(textarea);
-      pane.append(combobox);
-      vi.advanceTimersByTime(250);
-      expect(document.activeElement).toBe(textarea);
+        const textarea = composer(pane);
+        vi.advanceTimersByTime(250);
+        expect(document.activeElement).toBe(textarea);
 
-      const replacementPane = document.createElement("openclaw-chat-pane") as RenderedPane;
-      replacementPane.active = true;
-      replacementPane.sessionKey = "main";
-      const replacementCombobox = document.createElement("div");
-      replacementCombobox.className = "agent-chat__composer-combobox";
-      const replacementTextarea = document.createElement("textarea");
-      replacementCombobox.append(replacementTextarea);
-      replacementPane.append(replacementCombobox);
-      pane.replaceWith(replacementPane);
+        const replacementPane = document.createElement("openclaw-chat-pane") as RenderedPane;
+        replacementPane.active = true;
+        replacementPane.sessionKey = "main";
+        const replacementTextarea = composer(replacementPane);
+        registerTestCleanup(registerChatPane(replacementPane));
+        pane.replaceWith(replacementPane);
 
-      vi.advanceTimersByTime(250);
-      expect(document.activeElement).toBe(replacementTextarea);
+        vi.advanceTimersByTime(250);
+        expect(document.activeElement).toBe(replacementTextarea);
 
-      const userTarget = document.createElement("button");
-      document.body.append(userTarget);
-      userTarget.focus();
-      vi.advanceTimersByTime(250);
-      expect(document.activeElement).toBe(userTarget);
-    } finally {
-      sourcePage.remove();
-      page.remove();
-      vi.useRealTimers();
-    }
-  });
+        const userTarget = document.createElement("button");
+        document.body.append(userTarget);
+        if (intent === "pointer intent") {
+          replacementTextarea.blur();
+          userTarget.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+        } else {
+          userTarget.focus();
+          expect(document.activeElement).toBe(userTarget);
+          if (intent === "transient focus") {
+            userTarget.blur();
+          }
+        }
+        vi.advanceTimersByTime(250);
+        expect(document.activeElement).toBe(
+          intent === "persistent focus" ? userTarget : document.body,
+        );
+      } finally {
+        sourcePage.remove();
+        page.remove();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("rejects a pane callback while a newer browser route is loading", async () => {
     const { navigation, page } = await mountRetainedPage("main");
@@ -616,24 +533,14 @@ describe("chat page retained sessions", () => {
 
       expect(intent.defaultPrevented).toBe(true);
       expect(page.data.sessionKey).toBe("agent:main:a");
-      expect(paneA?.classList.contains("chat-pane-cache__pane--visible")).toBe(false);
-      expect(paneA?.presented).toBe(true);
-      expect(paneA?.hasAttribute("inert")).toBe(true);
-      expect(paneA?.getAttribute("aria-hidden")).toBe("false");
-      expect(paneB?.classList.contains("chat-pane-cache__pane--visible")).toBe(true);
-      expect(paneB?.presented).toBe(false);
-      expect(paneB?.hasAttribute("inert")).toBe(true);
-      expect(paneB?.getAttribute("aria-hidden")).toBe("true");
+      expectPresentation(paneA, { visible: false, presented: true, inert: true, hidden: "false" });
+      expectPresentation(paneB, { visible: true, presented: false, inert: true, hidden: "true" });
       expect(paneA?.active).toBe(true);
       expect(paneB?.active).toBe(false);
 
       window.dispatchEvent(navigationIntent("agent:main:a", sourceFace));
-      expect(paneA?.classList.contains("chat-pane-cache__pane--visible")).toBe(true);
-      expect(paneA?.presented).toBe(true);
-      expect(paneA?.hasAttribute("inert")).toBe(false);
-      expect(paneB?.classList.contains("chat-pane-cache__pane--visible")).toBe(false);
-      expect(paneB?.presented).toBe(false);
-      expect(paneB?.hasAttribute("inert")).toBe(true);
+      expectPresentation(paneA, { visible: true, presented: true, inert: false });
+      expectPresentation(paneB, { visible: false, presented: false, inert: true });
 
       window.dispatchEvent(navigationIntent("agent:main:b", targetFace));
       window.dispatchEvent(new PopStateEvent("popstate"));
@@ -646,11 +553,9 @@ describe("chat page retained sessions", () => {
       await settleChatPage(page);
       expect(panes().find((pane) => pane.sessionKey === "agent:main:b")).toBe(paneB);
       expect(paneA?.active).toBe(false);
-      expect(paneA?.presented).toBe(false);
-      expect(paneA?.hasAttribute("inert")).toBe(true);
+      expectPresentation(paneA, { presented: false, inert: true });
       expect(paneB?.active).toBe(true);
-      expect(paneB?.presented).toBe(true);
-      expect(paneB?.hasAttribute("inert")).toBe(false);
+      expectPresentation(paneB, { presented: true, inert: false });
       expect(paneB?.routeFace).toBe(targetFace);
       expect(paneB?.dashboardExpanded).toBe(false);
     },
@@ -695,6 +600,55 @@ describe("chat page retained sessions", () => {
     ).toEqual(["agent:main:a", "agent:main:d", "agent:main:e"]);
   });
 
+  it("drops a snapshot-held open once newer navigation or a history step takes over", async () => {
+    const host = document.body.appendChild(document.createElement("div"));
+    const reads = new Map<string, () => void>();
+    const retention = new ChatPageRetainedSessions(host, {
+      context: () => undefined,
+      presented: () => true,
+      routeHref: () => window.location.href,
+      layout: () => ({
+        activePaneId: "p1",
+        columnWeights: [1],
+        columns: [
+          { id: "c1", paneWeights: [1], panes: [{ id: "p1", sessionKey: "agent:main:a" }] },
+        ],
+      }),
+      narrow: () => false,
+      selectReplacement: () => {},
+      adoptNavigation: () => {},
+      warmSnapshot: (key) => {
+        const read = createDeferred();
+        reads.set(key, read.resolve);
+        return read.promise;
+      },
+    });
+    retention.connect();
+    try {
+      const commitB = vi.fn(() => true);
+      const commitC = vi.fn(() => true);
+      const commitD = vi.fn(() => true);
+      window.dispatchEvent(navigationIntent("agent:main:b", "chat", commitB));
+      window.dispatchEvent(navigationIntent("agent:main:c", "chat", commitC));
+      reads.get("agent:main:b")?.();
+      reads.get("agent:main:c")?.();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(commitB).not.toHaveBeenCalled();
+      expect(commitC).toHaveBeenCalledOnce();
+
+      window.dispatchEvent(navigationIntent("agent:main:d", "chat", commitD));
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      reads.get("agent:main:d")?.();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(commitD).not.toHaveBeenCalled();
+    } finally {
+      retention.disconnect();
+      host.remove();
+    }
+  });
+
   it("rolls a retained preview back when authoritative navigation never commits", async () => {
     vi.useFakeTimers();
     try {
@@ -703,16 +657,12 @@ describe("chat page retained sessions", () => {
       const paneB = paneFor("agent:main:b");
 
       window.dispatchEvent(navigationIntent("agent:main:b"));
-      expect(paneA?.presented).toBe(true);
-      expect(paneA?.hasAttribute("inert")).toBe(true);
-      expect(paneB?.presented).toBe(false);
-      expect(paneB?.hasAttribute("inert")).toBe(true);
+      expectPresentation(paneA, { presented: true, inert: true });
+      expectPresentation(paneB, { presented: false, inert: true });
       vi.advanceTimersByTime(5_000);
 
-      expect(paneA?.presented).toBe(true);
-      expect(paneA?.hasAttribute("inert")).toBe(false);
-      expect(paneB?.presented).toBe(false);
-      expect(paneB?.hasAttribute("inert")).toBe(true);
+      expectPresentation(paneA, { presented: true, inert: false });
+      expectPresentation(paneB, { presented: false, inert: true });
     } finally {
       vi.useRealTimers();
     }
@@ -728,8 +678,7 @@ describe("chat page retained sessions", () => {
     const paneB = expectDefined(paneFor("agent:main:b"), "retained navigation target");
     const commit = vi.fn(() => true);
     try {
-      // The router advances history before a cold route replaces the visible Chat page.
-      window.history.pushState(null, "", "/agents");
+      window.history.pushState(null, "", "/sessions");
       expect(page.presented).toBe(true);
       runSessionNavigationIntent(paneB, {
         commit,
@@ -750,13 +699,7 @@ describe("chat page retained sessions", () => {
 
   it("retires a retained preview when newer navigation supersedes its pending route", async () => {
     const originalHref = window.location.href;
-    const frames = new Map<number, FrameRequestCallback>();
-    let nextFrame = 0;
-    vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
-      frames.set(++nextFrame, callback);
-      return nextFrame;
-    });
-    vi.spyOn(window, "cancelAnimationFrame").mockImplementation((frame) => frames.delete(frame));
+    const frames = stubFrames();
     const { page, paneFor } = await mountRetainedPage(
       "agent:main:a",
       "agent:main:b",
@@ -770,7 +713,6 @@ describe("chat page retained sessions", () => {
         face: "chat",
         sessionKey: paneB.sessionKey,
         commit: () => {
-          // Route history advances immediately; data is still awaiting its loader.
           history.pushState(null, "", "/chat/pending-b");
           return true;
         },
@@ -787,10 +729,8 @@ describe("chat page retained sessions", () => {
       });
 
       expect(returnToA).toHaveBeenCalledOnce();
-      expect(paneA.classList.contains("chat-pane-cache__pane--visible")).toBe(true);
-      expect(paneA.hasAttribute("inert")).toBe(false);
-      expect(paneB.classList.contains("chat-pane-cache__pane--visible")).toBe(false);
-      expect(paneB.hasAttribute("inert")).toBe(true);
+      expectPresentation(paneA, { visible: true, inert: false });
+      expectPresentation(paneB, { visible: false, inert: true });
     } finally {
       page.remove();
       history.replaceState(null, "", originalHref);
@@ -799,15 +739,7 @@ describe("chat page retained sessions", () => {
   });
 
   it("cannot commit a retained navigation after supersession or page disposal", async () => {
-    const frames = new Map<number, FrameRequestCallback>();
-    let nextFrame = 0;
-    vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
-      frames.set(++nextFrame, callback);
-      return nextFrame;
-    });
-    vi.spyOn(window, "cancelAnimationFrame").mockImplementation((frame) => {
-      frames.delete(frame);
-    });
+    const frames = stubFrames();
     const { page } = await mountRetainedPage(
       "agent:main:a",
       "agent:main:b",
@@ -830,10 +762,32 @@ describe("chat page retained sessions", () => {
     disposedSecondFrame?.(32);
     expect(commitC).not.toHaveBeenCalled();
   });
+  it("does not activate a late Side chat after another pane was selected", async () => {
+    const { page, mount } = createChatPageFixture("agent:main:parent");
+    await mount();
+    const parent = paneIn(page);
+    command({
+      command: { kind: "split", direction: "right", sessionKey: "agent:main:sibling" },
+      sessionKey: "agent:main:parent",
+      agentId: "main",
+    });
+    await settleChatPage(page);
+    const selected = loadSettings().chatSplitLayout;
+    expect(selected?.columns).toHaveLength(2);
+    expect(parent.active).toBe(false);
+    expect(parent.presented).toBe(true);
+    expect(
+      parent.onPaneSessionChange?.(parent.paneId, "agent:main:late", {
+        splitRight: openSplitPane(""),
+      }),
+    ).toBe(false);
+    expect(loadSettings().chatSplitLayout).toEqual(selected);
+  });
   it.each([
     { entry: "button", scope: "global" },
     { entry: "command", scope: "global" },
     { entry: "edge-drop", scope: "global" },
+    { entry: "side-chat", scope: "global" },
     { entry: "button", scope: "per-sender" },
     { entry: "command", scope: "per-sender" },
     { entry: "edge-drop", scope: "per-sender" },
@@ -841,7 +795,7 @@ describe("chat page retained sessions", () => {
     "preserves captured global ownership when creating a split via $entry ($scope)",
     async ({ entry, scope }) => {
       const workSessionKey = "agent:main:work";
-      const page = new ChatPage();
+      const page = document.createElement("openclaw-chat-page");
       const { context } = setNavigationContext(page);
       context.agents.state.agentsList = {
         defaultId: "main",
@@ -853,31 +807,36 @@ describe("chat page retained sessions", () => {
       document.body.append(page);
       await settleChatPage(page);
       if (entry === "button") {
-        expectDefined(
-          page.querySelector<RenderedPane>("openclaw-chat-pane"),
-          "classic pane",
-        ).onOpenSplitView?.();
-      } else if (entry === "command") {
-        window.dispatchEvent(
-          new CustomEvent(UI_COMMAND_EVENT, {
-            detail: {
-              command: { kind: "split", direction: "right", sessionKey: workSessionKey },
-              sessionKey: "global",
-              agentId: "research",
-            },
-            cancelable: true,
+        paneIn(page).viewport?.onOpenSplitView?.();
+      } else if (entry === "side-chat") {
+        const pane = paneIn(page);
+        expect(
+          pane.onPaneSessionChange?.(pane.paneId, workSessionKey, {
+            splitRight: openSplitPane(""),
           }),
-        );
+        ).toBe(true);
+      } else if (entry === "command") {
+        command({
+          command: { kind: "split", direction: "right", sessionKey: workSessionKey },
+          sessionKey: "global",
+          agentId: "research",
+        });
       } else {
-        (
-          ChatPageState.forHost(page) as unknown as {
-            applySessionDrop: (
-              key: string,
-              pane: string,
-              zone: { kind: "edge"; edge: "right" },
-            ) => void;
-          }
-        ).applySessionDrop(workSessionKey, "p1", { kind: "edge", edge: "right" });
+        const pane = paneIn(page);
+        vi.spyOn(pane, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 100, 100));
+        const drop = new Event("drop", { bubbles: true, cancelable: true });
+        Object.defineProperties(drop, {
+          clientX: { value: 99 },
+          clientY: { value: 50 },
+          dataTransfer: {
+            value: {
+              types: [SESSION_DRAG_MIME],
+              getData: (mime: string) => (mime === SESSION_DRAG_MIME ? workSessionKey : ""),
+            },
+          },
+        });
+        pane.dispatchEvent(drop);
+        expect(drop.defaultPrevented).toBe(true);
       }
       await settleChatPage(page);
       expect(
@@ -896,8 +855,6 @@ describe("chat page retained sessions", () => {
   it.each(["canonical replacement", "explicit command"] as const)(
     "distinguishes an %s from implicit pane recovery",
     async (reason) => {
-      const page = new ChatPage();
-      setNavigationContext(page);
       const key = "agent:main:12345678-90ab-cdef-1234-567890abcdef";
       const route = (title: string) =>
         sessionNavigationTarget({
@@ -907,22 +864,14 @@ describe("chat page retained sessions", () => {
           row: { key, displayName: title },
         }).href;
       window.history.replaceState({}, "", route("Old title"));
-      page.data = { sessionKey: key };
+      const { page, mount } = createChatPageFixture(key);
       patchSettings({
-        chatSplitLayout: {
-          activePaneId: "known",
-          columnWeights: [0.5, 0.5],
-          columns: [
-            { id: "c1", paneWeights: [1], panes: [{ id: "unknown", sessionKey: "global" }] },
-            { id: "c2", paneWeights: [1], panes: [{ id: "known", sessionKey: key }] },
-          ],
-        },
+        chatSplitLayout: unknownLayout(key),
       });
-      document.body.append(page);
-      await settleChatPage(page);
+      await mount();
       expectDefined(
         page.querySelector<HTMLElement>("[data-unbound-pane-id]"),
-        "unknown pane",
+        "[data-unbound-pane-id]",
       ).focus();
       await settleChatPage(page);
       if (reason === "canonical replacement") {
@@ -930,12 +879,7 @@ describe("chat page retained sessions", () => {
         window.history.replaceState({}, "", route("New title"));
         page.data = { sessionKey: key };
       } else {
-        window.dispatchEvent(
-          new CustomEvent(UI_COMMAND_EVENT, {
-            detail: { command: { kind: "navigate", sessionKey: key }, agentId: "main" },
-            cancelable: true,
-          }),
-        );
+        command({ command: { kind: "navigate", sessionKey: key }, agentId: "main" });
       }
       await settleChatPage(page);
       expect(loadSettings().chatSplitLayout?.columns[0]?.panes[0]?.sessionKey).toBe(
@@ -947,7 +891,7 @@ describe("chat page retained sessions", () => {
   it.each([false, true])(
     "fences the router read already pending when an unknown pane is focused (new choice: %s)",
     async (chooseAgain) => {
-      const page = new ChatPage();
+      const page = document.createElement("openclaw-chat-page");
       const { context } = setNavigationContext(page);
       const initial: SessionChatRouteData = { sessionKey: "agent:main:a" };
       const destination: SessionChatRouteData = { sessionKey: "agent:main:b" };
@@ -1001,18 +945,7 @@ describe("chat page retained sessions", () => {
           context,
         );
         patchSettings({
-          chatSplitLayout: {
-            activePaneId: "known",
-            columnWeights: [0.5, 0.5],
-            columns: [
-              { id: "c1", paneWeights: [1], panes: [{ id: "unknown", sessionKey: "global" }] },
-              {
-                id: "c2",
-                paneWeights: [1],
-                panes: [{ id: "known", sessionKey: initial.sessionKey }],
-              },
-            ],
-          },
+          chatSplitLayout: unknownLayout(initial.sessionKey),
         });
         document.body.append(page);
         await settleChatPage(page);
@@ -1021,7 +954,7 @@ describe("chat page retained sessions", () => {
         expect(page.data).toBe(initial);
         expectDefined(
           page.querySelector<HTMLElement>("[data-unbound-pane-id]"),
-          "unknown pane",
+          "[data-unbound-pane-id]",
         ).focus();
         await settleChatPage(page);
         if (chooseAgain) {

@@ -8,12 +8,12 @@ import {
 } from "@openclaw/model-catalog-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  assembleModelCatalogBundleV2,
+  assembleVersionedModelCatalogBundle,
   parsePublishModelCatalogArgs,
   projectRecommendedModels,
   runPublishModelCatalog,
   serializeModelCatalogBundle,
-  serializeModelCatalogBundleV2,
+  serializeVersionedModelCatalogBundle,
 } from "../../scripts/publish-model-catalog.mts";
 
 const roots: string[] = [];
@@ -24,7 +24,7 @@ afterEach(() => {
   }
 });
 
-function fixtureRoot() {
+function fixtureRoot(videoOnlySeeds = 0) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-catalog-v2-"));
   roots.push(root);
   const dir = path.join(root, "extensions", "fixture");
@@ -46,11 +46,23 @@ function fixtureRoot() {
         modelsDev: { "fixture-native": "upstream" },
         providers: {
           anthropic: {
-            // Retired manifest authoring field: ignored, never published.
+            defaultModel: "video-only",
+            defaultUtilityModel: "video-only",
             recommendedModels: ["seed-0"],
-            models: seeds.map((model, index) =>
-              index === 0 ? { ...model, cost: { input: 0.5 } } : model,
-            ),
+            models: [
+              ...seeds.map((model, index) =>
+                index < videoOnlySeeds
+                  ? { id: model.id, input: ["video"] }
+                  : index === 0
+                    ? {
+                        ...model,
+                        input: ["text", "image", "video", "document"],
+                        cost: { input: 0.5 },
+                      }
+                    : model,
+              ),
+              { id: "video-only", input: ["video"] },
+            ],
           },
           openai: {
             defaultModel: "seed-0",
@@ -68,12 +80,9 @@ function fixtureRoot() {
       modelPricing: {
         providers: {
           "fixture-native": { openCode: { provider: "upstream" } },
-          // Bills the vendor's rate (like Cloudflare Unified Billing): no list of its own.
           gateway: { modelsDev: { passthroughProviderModel: true }, liteLLM: false },
-          // Publishes its own price list (like Vercel or Kilo).
           mygate: { modelsDev: { provider: "mygate-md", passthroughProviderModel: true } },
           openrouter: { openRouter: { provider: "openrouter" }, modelsDev: false, liteLLM: false },
-          // models.dev names this vendor differently from its OpenClaw provider.
           moonshot: { modelsDev: { provider: "moonshotai" } },
         },
       },
@@ -82,7 +91,7 @@ function fixtureRoot() {
   fs.mkdirSync(path.join(root, "scripts", "lib"), { recursive: true });
   fs.writeFileSync(
     path.join(root, "scripts", "lib", "recommended-models.json"),
-    JSON.stringify(["seed-2", "paid", "seed-0"]),
+    JSON.stringify(["seed-2", "paid", "seed-0", "video-only"]),
   );
   return root;
 }
@@ -97,6 +106,13 @@ function fixtureFetch() {
             free: { id: "free", cost: { input: 0, output: 0 } },
             paid: { id: "paid", cost: { input: 2, output: 3 } },
             extra: { id: "extra", cost: { input: 5, output: 6 } },
+            "hydrated-video-only": {
+              id: "hydrated-video-only",
+              tool_call: true,
+              modalities: { input: ["video"], output: ["text"] },
+              limit: { context: 128000, output: 32000 },
+              cost: { input: 1, output: 2 },
+            },
           },
         },
         openai: {
@@ -114,7 +130,6 @@ function fixtureFetch() {
       });
     }
     if (url === "https://openrouter.ai/api/v1/models") {
-      // OpenRouter runs a 50% promotion on OpenAI's model.
       return Response.json({
         data: [
           { id: "vendorx/model-a", pricing: { prompt: "0.000002", completion: "0.000004" } },
@@ -183,7 +198,6 @@ describe("publish model catalog v2", () => {
         if (existing) {
           fs.renameSync(file, target);
         }
-        // A symlink/.. parent must resolve on disk, not collapse lexically.
         if (index === 0) {
           fs.mkdirSync(path.join(path.dirname(target), "nested"));
           fs.symlinkSync(path.join(path.dirname(target), "nested"), `${file}.parent`, "dir");
@@ -337,6 +351,9 @@ describe("publish model catalog v2", () => {
     expect(parsePublishModelCatalogArgs(["--out", "v1.json", "--out-v2", "v2.json"])).toEqual({
       dryRun: false,
       pricing: false,
+      skipOversizedV1: false,
+      allowShrink: false,
+      previous: {},
       out: "v1.json",
       outV2: "v2.json",
     });
@@ -370,7 +387,7 @@ describe("publish model catalog v2", () => {
       pricing: { "alpha/extra": { input: 9, output: 9 } },
     };
     const before = serializeModelCatalogBundle(bundle);
-    const v2 = await assembleModelCatalogBundleV2(bundle, new WeakMap());
+    const v2 = await assembleVersionedModelCatalogBundle(bundle, new WeakMap());
     expect(v2.models).toHaveLength(4);
     expect(v2.models[0]).toMatchObject({
       id: "vendor/model",
@@ -392,16 +409,55 @@ describe("publish model catalog v2", () => {
     expect(v2).not.toHaveProperty("pricing");
     expect(v2).not.toHaveProperty("minVersion");
     expect(serializeModelCatalogBundle(bundle)).toBe(before);
-    const serialized = serializeModelCatalogBundleV2(v2);
+    const serialized = serializeVersionedModelCatalogBundle(v2);
     const parsed = parseRemoteModelCatalogBundleV2(JSON.parse(serialized));
     expect(parsed.models).toHaveLength(4);
     expect(Object.keys(JSON.parse(serialized).models[0]).slice(0, 2)).toEqual(["id", "provider"]);
-    expect(serializeModelCatalogBundleV2({ ...v2, models: v2.models.toReversed() })).toBe(
+    expect(serializeVersionedModelCatalogBundle({ ...v2, models: v2.models.toReversed() })).toBe(
       serialized,
     );
   });
 
-  it("writes paired catalogs from one source snapshot, preserving authoritative zero and withdrawal", async () => {
+  it.each([
+    {
+      paired: false,
+      videoOnlySeeds: 5,
+      error: "catalog model count 198 is below required floor 200",
+    },
+    {
+      paired: true,
+      videoOnlySeeds: 5,
+      error: "catalog model count 198 is below required floor 200",
+    },
+    {
+      paired: true,
+      videoOnlySeeds: 100,
+      error: "catalog must include anthropic and openai providers",
+    },
+  ])(
+    "preserves published files when modality filtering breaks completeness: $paired/$videoOnlySeeds",
+    async ({ paired, videoOnlySeeds, error }) => {
+      const rootDir = fixtureRoot(videoOnlySeeds);
+      const outputs = paired ? ["v1.json", "v2.json"] : ["v1.json"];
+      for (const output of outputs) {
+        fs.writeFileSync(path.join(rootDir, output), "previous catalog");
+      }
+      await expect(
+        runPublishModelCatalog({
+          rootDir,
+          sourceCommit: "fixture",
+          now: () => 42,
+          fetchImpl: fixtureFetch(),
+          args: ["--out", "v1.json", ...(paired ? ["--out-v2", "v2.json"] : [])],
+        }),
+      ).rejects.toThrow(error);
+      for (const output of outputs) {
+        expect(fs.readFileSync(path.join(rootDir, output), "utf8")).toBe("previous catalog");
+      }
+    },
+  );
+
+  it("writes paired catalogs compatible with released input schemas, preserving prices", async () => {
     const rootDir = fixtureRoot();
     const fetchImpl = fixtureFetch();
     vi.spyOn(process.stdout, "write").mockImplementation(() => true);
@@ -422,6 +478,28 @@ describe("publish model catalog v2", () => {
     expect(v1.generatedAt).toBe(v2.generatedAt);
     expect(v1.sourceCommit).toBe(v2.sourceCommit);
     expect(v1.minVersion).toBe("2026.7.0");
+    expect(v1.providers.anthropic?.models[0]?.input).toEqual(["text", "image", "document"]);
+    expect(v1.providers.anthropic?.models.some((model) => model.id === "video-only")).toBe(false);
+    expect(v2.models.some((model) => model.id === "video-only")).toBe(false);
+    expect(
+      v1.providers["fixture-native"]?.models.some((model) => model.id === "hydrated-video-only"),
+    ).toBe(false);
+    expect(v2.models.some((model) => model.id === "hydrated-video-only")).toBe(false);
+    for (const provider of [v1.providers.anthropic, v2.providers.anthropic]) {
+      expect(provider).not.toHaveProperty("defaultModel");
+      expect(provider).not.toHaveProperty("defaultUtilityModel");
+    }
+    expect(
+      v2.models.find((model) => model.provider === "anthropic" && model.id === "seed-0")?.input,
+    ).toEqual(["text", "image", "document"]);
+    for (const model of [
+      ...Object.values(v1.providers).flatMap((provider) => provider.models),
+      ...v2.models,
+    ]) {
+      expect(
+        model.input?.every((input) => ["text", "image", "document"].includes(input)) ?? true,
+      ).toBe(true);
+    }
     expect(v2.models).toHaveLength(203);
     expect(v2.providers.openai?.defaultModel).toBe("seed-0");
     expect(v2.providers.openai?.recommendedModels).toEqual(["seed-2"]);
@@ -455,7 +533,6 @@ describe("publish model catalog v2", () => {
     });
     expect(v1.pricing?.["fixture-native/extra"]).toBeDefined();
     expect(v2.models.some((model) => model.id === "extra")).toBe(false);
-    // Each route is priced from the list of whoever bills it (OpenRouter's 50% promotion).
     expect(
       v2.models.find((model) => model.provider === "openai" && model.id === "seed-1")?.pricing,
     ).toMatchObject({ status: "known", input: 4, output: 20, source: "modelsDev" });
@@ -478,13 +555,11 @@ describe("publish model catalog v2", () => {
     expect(v1.pricing?.["gateway/openai/seed-1"]).toMatchObject({ input: 4, output: 20 });
     expect(v1.pricing?.["mygate/openai/seed-1"]).toMatchObject({ input: 3, output: 9 });
     expect(v1.pricing?.["openrouter/openai/seed-1"]).toMatchObject({ input: 2, output: 10 });
-    // Standalone v2 rates keep v1's resolvable prices without per-gateway copies.
     expect(v2.providerPricing?.["fixture-native/extra"]).toEqual({
       ...v1.pricing?.["fixture-native/extra"],
       source: "openCode",
     });
     expect(v2.upstreamPricing).not.toHaveProperty("vendorx/model-a");
-    // Gateways pass through the vendor's models.dev slug, not its OpenClaw provider ID.
     expect(v2.upstreamPricing?.["moonshotai/kimi-k3"]).toEqual({
       input: 3,
       output: 15,
@@ -604,15 +679,26 @@ describe("publish model catalog v2", () => {
       projectRecommendedModels(
         ["claude-opus-5.5", "claude-opus-5", "gpt-6.1-sol", "kimi-k3"],
         [
-          // A retired newer family member does not hide its served predecessor.
           { id: "claude-opus-5-5", status: "deprecated" },
           { id: "claude-opus-5" },
-          // A retired shorter alias does not win over a served dated id.
           { id: "gpt-6.1-sol", status: "disabled" },
           { id: "gpt-6.1-sol-20261001" },
           { id: "kimi-k3", replacedBy: "kimi-k3.1" },
         ],
       ),
     ).toEqual(["claude-opus-5", "gpt-6.1-sol-20261001"]);
+  });
+
+  it("recommends DeepSeek's canonical Flash id from the curated list", () => {
+    const curated = JSON.parse(
+      fs.readFileSync(path.join("scripts", "lib", "recommended-models.json"), "utf8"),
+    );
+    expect(
+      projectRecommendedModels(curated, [
+        { id: "deepseek-v4-flash", name: "DeepSeek V4.1 Flash (Legacy Alias)" },
+        { id: "deepseek-v4-pro", name: "DeepSeek V4 Pro" },
+        { id: "deepseek-flash", name: "DeepSeek V4.1 Flash" },
+      ]),
+    ).toEqual(["deepseek-flash", "deepseek-v4-pro"]);
   });
 });

@@ -1,9 +1,20 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { computeBackoff } from "../infra/backoff.js";
-import type { EngineConnection } from "../infra/sql-connection.js";
+import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
+import { isStateDatabaseMaintenanceContention } from "../infra/gateway-state-owner-record.js";
+import { captureStateDatabaseAccess } from "../infra/gateway-state-owner.js";
+import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
+import { prepareSqliteDatabaseScopedWriteRevisionForPath } from "../infra/sqlite-database-admission.js";
 import { isSqliteLockError } from "../infra/sqlite-error-diagnostics.js";
 import { extractSqliteTableSchema } from "../infra/sqlite-schema-sql.js";
 import type { SqliteTransactionOptions } from "../infra/sqlite-transaction.js";
+import type { DatabasePathIdentity } from "../infra/sqlite-worker-identity.js";
+import { retainOpenClawStateDatabaseForIdle } from "./openclaw-state-db-cache.js";
+import {
+  OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+  type OpenClawStateDatabase,
+} from "./openclaw-state-db-contract.js";
+import { isStatePostgres } from "./openclaw-state-db-engine.js";
 import { runExistingOpenClawStateWriteTransaction } from "./openclaw-state-db-existing-write.js";
 import { withOpenClawStateDatabaseReadOnly } from "./openclaw-state-db-readonly.js";
 import {
@@ -23,16 +34,25 @@ import {
 } from "./openclaw-state-lease-heartbeat-shared.js";
 import {
   readOpenClawStateLeaseExpiry,
+  readOpenClawStateLeaseLoss,
   releaseOpenClawStateLeaseInTransaction,
   renewOpenClawStateLeaseInTransaction,
+  stateLeaseWriteScope,
 } from "./openclaw-state-lease-store.js";
 import type { OpenClawStateLeaseIdentity } from "./openclaw-state-lease.types.js";
+import { getOpenClawDatabaseMaintenanceScope } from "./openclaw-state-maintenance-context.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
+import type { OpenClawStateWorkerContext } from "./openclaw-state-worker-context.types.js";
+
+export type OpenClawStateLeaseNativeSource = {
+  context: OpenClawStateWorkerContext;
+  identity: DatabasePathIdentity;
+  database?: OpenClawStateDatabase;
+};
 
 export type OpenClawStateLeaseDatabase = {
   scope: "shared";
   options?: OpenClawStateDatabaseOptions;
-  /** Storage compatibility only, never authority. Acquisition still claims the real lease. */
   schemaPolicy?: "existing";
 };
 const leaseSchema = ["schema_meta", "state_leases"]
@@ -69,6 +89,7 @@ export function withLeaseWriteTransaction<T>(
   operationLabel: string,
   operation: (db: EngineConnection) => T,
   busyTimeoutMs = 0,
+  singleStatement?: true,
 ): T {
   const transactionOptions = {
     operationLabel,
@@ -82,12 +103,18 @@ export function withLeaseWriteTransaction<T>(
       { ...transactionOptions, schemaSql: leaseSchema },
     );
   }
-  const stateDatabase = database.options?.database ?? openOpenClawStateDatabase(database.options);
-  return runOpenClawStateWriteTransaction(
-    ({ db }) => operation(db),
-    { ...database.options, database: stateDatabase },
-    transactionOptions,
-  );
+  return withEngineStoreAdmission(() => {
+    const stateDatabase = database.options?.database ?? openOpenClawStateDatabase(database.options);
+    return runOpenClawStateWriteTransaction(
+      ({ db }) => operation(db),
+      { ...database.options, database: stateDatabase },
+      {
+        ...transactionOptions,
+        singleStatement:
+          singleStatement && !isPostgresSqlConnection(stateDatabase.db) ? true : undefined,
+      },
+    );
+  });
 }
 
 export const STATE_LEASE_WRITE_BACKOFF = {
@@ -97,7 +124,20 @@ export const STATE_LEASE_WRITE_BACKOFF = {
   jitter: 0.25,
 } as const;
 
-export type OpenClawStateLeaseOwnerIdentity = OpenClawStateLeaseIdentity & { leaseLabel: string };
+export type OpenClawStateLeaseOwnerIdentity = OpenClawStateLeaseIdentity &
+  Parameters<typeof createOpenClawStateLeaseLostError>[0] & { leaseLabel: string };
+
+export function createOpenClawStateLeaseLostErrorFromDatabase(
+  identity: OpenClawStateLeaseOwnerIdentity,
+  database: OpenClawStateLeaseDatabase,
+  cause?: unknown,
+) {
+  let loss;
+  try {
+    loss = readLeaseDatabase(database, (db) => readOpenClawStateLeaseLoss(db, identity));
+  } catch {}
+  return createOpenClawStateLeaseLostError(identity, cause, loss);
+}
 
 export function renewOpenClawStateLease(
   params: OpenClawStateLeaseOwnerIdentity & {
@@ -112,11 +152,28 @@ export function renewOpenClawStateLease(
     (db) => {
       const expiresAt = renewOpenClawStateLeaseInTransaction(db, params, params.leaseMs);
       if (expiresAt === undefined) {
-        throw createOpenClawStateLeaseLostError(params);
+        throw createOpenClawStateLeaseLostError(
+          params,
+          undefined,
+          readOpenClawStateLeaseLoss(db, params),
+        );
       }
       return expiresAt;
     },
   );
+}
+
+export function renewOpenClawStateLeaseForHandoff(
+  params: Parameters<typeof renewOpenClawStateLease>[0],
+): number {
+  try {
+    return renewOpenClawStateLease(params);
+  } catch (error) {
+    if (!isSqliteLockError(error)) {
+      throw error;
+    }
+    return verifyOpenClawStateLeaseOwnership(params);
+  }
 }
 
 function assertOpenClawStateLeaseOwnedInDatabase(
@@ -125,7 +182,11 @@ function assertOpenClawStateLeaseOwnedInDatabase(
 ): number {
   const expiresAt = readOpenClawStateLeaseExpiry(database, params);
   if (expiresAt === undefined) {
-    throw createOpenClawStateLeaseLostError(params);
+    throw createOpenClawStateLeaseLostError(
+      params,
+      undefined,
+      readOpenClawStateLeaseLoss(database, params),
+    );
   }
   return expiresAt;
 }
@@ -140,14 +201,82 @@ export function verifyOpenClawStateLeaseOwnership(
     if (params.transaction) {
       return assertOpenClawStateLeaseOwnedInDatabase(params.transaction, params);
     }
-    if (!params.database) {
+    const database = params.database;
+    if (!database) {
       throw new Error("state lease ownership check requires a database");
     }
-    return readLeaseDatabase(params.database, (db) =>
-      assertOpenClawStateLeaseOwnedInDatabase(db, params),
-    );
+    const read = () =>
+      readLeaseDatabase(database, (db) => assertOpenClawStateLeaseOwnedInDatabase(db, params));
+    const maintenance = getOpenClawDatabaseMaintenanceScope();
+    if (isStatePostgres() && maintenance?.ownsSchemaMaintenance) {
+      maintenance.assertAdmission();
+    }
+    return withEngineStoreAdmission(read);
   } catch (error) {
     throw toOpenClawStateLeaseVerificationError(params, error);
+  }
+}
+
+export async function prepareOpenClawStateLeaseVerification(
+  native: OpenClawStateLeaseNativeSource | undefined,
+  identity: OpenClawStateLeaseOwnerIdentity,
+) {
+  const opened = native?.database;
+  if (!native || !opened || native.context.maintenanceScope || isPostgresSqlConnection(opened.db)) {
+    return undefined;
+  }
+  const database = opened.db;
+  const releaseIdle = retainOpenClawStateDatabaseForIdle(opened);
+  let retained = false;
+  try {
+    const source = native.context;
+    const access = await captureStateDatabaseAccess(source.admission.databasePath);
+    const owner = access.processOwner;
+    if (owner?.role !== "gateway") {
+      return undefined;
+    }
+    const assertAccess = await access.prepareAccess();
+    const revision = prepareSqliteDatabaseScopedWriteRevisionForPath(
+      source.admission.databasePath,
+      [stateLeaseWriteScope(identity)],
+    );
+    if (!revision) {
+      return undefined;
+    }
+    let epoch: number | undefined;
+    let expiresAt = 0;
+    retained = true;
+    return {
+      verify() {
+        source.admission.assertCurrent();
+        owner.assertCurrent();
+        assertAccess();
+        const before = !database.isOpen || database.isTransaction ? undefined : revision.read();
+        if (before !== undefined && before === epoch && Date.now() < expiresAt) {
+          return;
+        }
+        epoch = undefined;
+        const verifiedExpiry = verifyOpenClawStateLeaseOwnership({
+          ...identity,
+          transaction: database,
+        });
+        if (before !== undefined && before === revision.read()) {
+          epoch = before;
+          expiresAt = verifiedExpiry;
+        }
+      },
+      release() {
+        try {
+          revision.release();
+        } finally {
+          releaseIdle();
+        }
+      },
+    };
+  } finally {
+    if (!retained) {
+      releaseIdle();
+    }
   }
 }
 
@@ -161,6 +290,8 @@ export function releaseOpenClawStateLease(
     params.database,
     params.operationLabel === "state.lease" ? "state.lease.release" : params.operationLabel,
     (db) => releaseOpenClawStateLeaseInTransaction(db, params),
+    0,
+    true,
   );
 }
 
@@ -168,7 +299,7 @@ export async function releaseOpenClawStateLeaseBestEffort(
   params: Parameters<typeof releaseOpenClawStateLease>[0],
   execute?: () => Promise<void>,
 ): Promise<void> {
-  const deadline = performance.now() + LEASE_CONTENTION_RETRY_TIMEOUT_MS;
+  const startedAt = performance.now();
   let attempt = 0;
   while (true) {
     try {
@@ -180,15 +311,17 @@ export async function releaseOpenClawStateLeaseBestEffort(
       return;
     } catch (error) {
       const now = performance.now();
-      if (!isSqliteLockError(error) || now >= deadline) {
-        if (execute) {
-          // The async resource owner retains failed cleanup for exact-owner retry.
+      const lockContention = isSqliteLockError(error);
+      const deadline =
+        startedAt +
+        (lockContention ? OPENCLAW_SQLITE_BUSY_TIMEOUT_MS : LEASE_CONTENTION_RETRY_TIMEOUT_MS);
+      if ((!lockContention && !isStateDatabaseMaintenanceContention(error)) || now >= deadline) {
+        if (execute || isStateDatabaseMaintenanceContention(error)) {
           throw error;
         }
         return;
       }
       attempt += 1;
-      // Cleanup outlives caller scheduling; native timers let competing writers settle.
       await sleep(Math.min(deadline - now, computeBackoff(STATE_LEASE_WRITE_BACKOFF, attempt)));
     }
   }

@@ -4,13 +4,16 @@ import {
   readStringField,
 } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { containsAsciiControlCharacter } from "@openclaw/normalization-core/string-normalization";
 import { isChannelRunAuthorizationError } from "../channels/message-access/run-authorization-error.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { isSqliteTranscriptMutationConflict } from "../config/sessions/session-mutation-conflict-error.js";
+import { isSessionWorkStartInvalidatedError } from "../config/sessions/work-start-error.js";
 import { isAgentRunStaleLifecycleError } from "../infra/agent-lifecycle-error.js";
 import { copyErrorDiagnostic } from "../infra/error-diagnostics.js";
 import { collectErrorGraphCandidates, readErrorName } from "../infra/errors.js";
+import { isLocalStorageOutcomeError } from "../infra/sqlite-error-diagnostics.js";
+import { SkillResourceDeliveryLimitError } from "../skills/runtime/resource-delivery-error.js";
+import { readAgentTerminalSnapshot, withAgentTerminalSnapshot } from "./agent-terminal-snapshot.js";
 import { failoverReasonFromClassification } from "./failover/classification-rules.js";
 import {
   classifyFailoverSignal,
@@ -26,15 +29,20 @@ import {
   readDirectErrorMessage,
   type CliTimeoutContext,
 } from "./failover/error.js";
+import { findLocalWorkerTaskFailure } from "./failover/local-preparation-error.js";
 import { resolveExecutionApprovalFailureMessage } from "./failover/message-patterns.js";
+import { resolveRetryAfterMs } from "./failover/retry-evidence.js";
 import type { FailoverClassification, FailoverReason, FailoverSignal } from "./failover/signal.js";
 import { renderRateLimitRetryExhaustion } from "./failover/user-copy.js";
 import {
+  AgentHarnessModelRequestPolicyError,
   AgentHarnessSessionSupersededError,
   isAgentHarnessPreflightError,
 } from "./harness/errors.js";
+import { IsolatedCompletionError } from "./isolated-completion-error.js";
 import { isRecordedModelFallbackStop } from "./model-fallback-stop.js";
 import { PreparedModelRuntimeOwnerNotPublishedError } from "./prepared-model-runtime.errors.js";
+import { buildProviderReauthCommand } from "./provider-reauth-command.js";
 import {
   isSessionPlacementSettlementClosedError,
   isAgentRunSupersededAbortReason,
@@ -61,7 +69,15 @@ const RUNTIME_COORDINATION_ERROR_NAMES = new Set([
   "WorkerRunnerCapacityError",
   "WorkerWorkspaceReconciliationError",
   "ActiveTurnClaimError",
+  "CliHistoryOwnerChangedError",
+  "SessionEntryChangedDuringReadError",
+  "SessionTranscriptReadFenceError",
   "SqliteWorkerError",
+  "SqliteSessionMutationConflictError",
+  "SessionEntryLifecycleUpsertConflictError",
+  "SessionCapabilityMetadataChangedError",
+  "SessionDeliveryGenerationUnavailableError",
+  "SessionDeliveryGenerationRevokedError",
 ]);
 
 export { recordModelFallbackStop } from "./model-fallback-stop.js";
@@ -88,9 +104,7 @@ function resolveNestedErrors(candidate: Record<string, unknown>): unknown[] {
   const nested = [candidate.error, candidate.cause, ...(Array.isArray(errors) ? errors : [])];
   try {
     nested.push(candidate.suppressed);
-  } catch {
-    // An opaque disposal branch must not hide the other recorded CLI facts.
-  }
+  } catch {}
   return nested;
 }
 
@@ -106,8 +120,6 @@ function findCliFailoverError<T extends FailoverError>(
   if (!err || typeof err !== "object" || seen.has(err)) {
     return undefined;
   }
-  // Preserve depth-first error/cause/aggregate order for both CLI facts,
-  // including a terminal run wrapped by a fork-persistence failure.
   seen.add(err);
   for (const value of resolveNestedErrors(err as Record<string, unknown>)) {
     const found = findCliFailoverError(value, match, seen);
@@ -118,8 +130,6 @@ function findCliFailoverError<T extends FailoverError>(
   return undefined;
 }
 
-// Codes for turns the CLI backend ended itself. Their tool effects already ran,
-// so replay, model rotation, and generic failure copy must all defer to them.
 const CLI_TERMINAL_STOP_CODES = new Set(["cli_max_turns", "cli_turn_stopped"]);
 
 export function isCliTerminalStopCode(code: string | undefined): boolean {
@@ -161,7 +171,6 @@ export function findCliTimeoutError(
   );
 }
 
-/** Map a failover reason to the closest HTTP-like status code. */
 export function resolveFailoverStatus(reason: FailoverReason, code?: string): number | undefined {
   return normalizeFailoverStatus(FAILOVER_STATUS.get(reason), code);
 }
@@ -195,6 +204,10 @@ function readDirectStatusCode(err: unknown): number | undefined {
     return parseStrictNonNegativeInteger(candidate);
   }
   return undefined;
+}
+
+export function getFailoverHttpStatus(err: unknown): number | undefined {
+  return findErrorProperty(err, readDirectStatusCode);
 }
 
 function readStableProviderErrorType(raw: string): string | undefined {
@@ -299,11 +312,13 @@ function hasStaleAgentRunLifecycleFailure(err: unknown): boolean {
 }
 
 function hasRuntimeCoordinationFailure(err: unknown): boolean {
-  if (isChannelRunAuthorizationError(err)) {
+  if (isChannelRunAuthorizationError(err) || isLocalStorageOutcomeError(err)) {
     return true;
   }
   return collectErrorGraphCandidates(err, resolveNestedErrors).some(
     (candidate) =>
+      candidate instanceof SkillResourceDeliveryLimitError ||
+      isSessionWorkStartInvalidatedError(candidate) ||
       RUNTIME_COORDINATION_ERROR_NAMES.has(readErrorName(candidate)) ||
       resolveExecutionApprovalFailureMessage(readDirectErrorMessage(candidate)) !== undefined,
   );
@@ -315,28 +330,6 @@ function hasPreparedModelRuntimeOwnerNotPublished(err: unknown): boolean {
   );
 }
 
-/** A local worker-task deadline is runtime infrastructure failure, not a provider timeout. */
-export function hasLocalWorkerTaskTimeout(err: unknown): boolean {
-  let localTimeout = false;
-  for (const candidate of collectErrorGraphCandidates(err, resolveNestedErrors)) {
-    // Failover wrappers may synthesize HTTP-like statuses; original HTTP facts still win.
-    if (isFailoverError(candidate)) {
-      continue;
-    }
-    const record = asOptionalObjectRecord(candidate);
-    if (record?.status !== undefined || record?.statusCode !== undefined) {
-      return false;
-    }
-    if (
-      readErrorName(candidate) === "WorkerTaskError" &&
-      readStringField(record, "code") === "timeout"
-    ) {
-      localTimeout = true;
-    }
-  }
-  return localTimeout;
-}
-
 function hasDirectProviderFailureIdentity(err: unknown): boolean {
   if (isFailoverError(err)) {
     return true;
@@ -345,7 +338,6 @@ function hasDirectProviderFailureIdentity(err: unknown): boolean {
   return Boolean(signal.status || signal.code || signal.errorType || signal.provider);
 }
 
-/** Local coordination failures stop fallback because changing models cannot repair them. */
 export function isNonProviderRuntimeCoordinationError(err: unknown): boolean {
   return resolveModelFallbackError(err).kind === "coordination";
 }
@@ -355,6 +347,9 @@ function normalizeErrorSignal(
   providerHint?: string,
   scope: "direct" | "nested" = "nested",
 ): FailoverSignal {
+  if (scope === "nested" && err instanceof IsolatedCompletionError && err.cause) {
+    return { ...err.cause, message: err.cause.message ?? err.message };
+  }
   const read = <T>(reader: (candidate: unknown) => T | undefined) =>
     scope === "direct" ? reader(err) : findErrorProperty(err, reader);
   const message = read(readDirectErrorMessage);
@@ -438,12 +433,15 @@ function resolveFailoverClassificationFromErrorInternal(
       ...normalizeErrorSignal(err, providerHint),
       message: err.rawError ?? err.message,
     });
-    if (classification?.kind === "reason" && classification.sameModelRetry === false) {
-      return { kind: "reason", reason: err.reason, sameModelRetry: false };
-    }
     return {
       kind: "reason",
       reason: err.reason,
+      ...(classification?.kind === "reason"
+        ? {
+            sameModelRetry: classification.sameModelRetry,
+            retryDelaysMs: classification.retryDelaysMs,
+          }
+        : {}),
     };
   }
   const signal = normalizeErrorSignal(err, providerHint);
@@ -498,19 +496,21 @@ export function resolveFailoverClassificationFromError(
   err: unknown,
   providerHint?: string,
 ): FailoverClassification | null {
-  // A direct preflight owns the refusal; its cause is diagnostic, not a failed
-  // provider attempt that may rotate credentials or replay the turn.
-  if (isAgentHarnessPreflightError(err)) {
+  if (
+    isAgentHarnessPreflightError(err) ||
+    findLocalWorkerTaskFailure(err) ||
+    collectErrorGraphCandidates(err, resolveNestedErrors).some(
+      (candidate) => candidate instanceof AgentHarnessModelRequestPolicyError,
+    )
+  ) {
     return null;
   }
-  // Local coordination codes such as SQLite "overloaded" are not provider signals.
   if (!isFailoverError(err) && hasRuntimeCoordinationFailure(err)) {
     return null;
   }
   return resolveFailoverClassificationFromErrorInternal(err, new Set<object>(), 0, providerHint);
 }
 
-/** Resolve the failover reason represented by an unknown provider/runtime error. */
 export function resolveFailoverReasonFromError(
   err: unknown,
   providerHint?: string,
@@ -520,7 +520,6 @@ export function resolveFailoverReasonFromError(
   );
 }
 
-/** Build a copy-pasteable reauthentication hint for attributed auth failures. */
 export function buildFailoverRemediationHint(err: unknown): string | undefined {
   if (!isFailoverError(err) || err.code === "selected_auth_profile_unavailable") {
     return undefined;
@@ -539,30 +538,14 @@ export function buildFailoverRemediationHint(err: unknown): string | undefined {
   return command ? `Re-authenticate with: ${command}` : undefined;
 }
 
-function quotePosixShellArg(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`;
-}
-
-/** Build the operator command for reauthenticating one provider. */
-export function buildProviderReauthCommand(
-  provider: string,
-  env: Record<string, string | undefined> = process.env as Record<string, string | undefined>,
-): string | undefined {
-  const trimmed = provider.trim();
-  if (!trimmed || containsAsciiControlCharacter(trimmed)) {
-    return undefined;
-  }
-  return formatCliCommand(
-    `openclaw models auth login --provider ${quotePosixShellArg(trimmed)} --force`,
-    env,
-  );
-}
-
-/** Convert a failover or raw error into structured fields for logs/UI. */
 export function describeFailoverError(err: unknown): {
   message: string;
   rawError?: string;
+  timeout?: FailoverError["timeout"];
+  cliTimeout?: CliTimeoutContext;
   rateLimitRetriesExhausted?: number;
+  rateLimitResetAt?: number;
+  rateLimitAccounts?: FailoverError["rateLimitAccounts"];
   reason?: FailoverReason;
   status?: number;
   code?: string;
@@ -573,6 +556,10 @@ export function describeFailoverError(err: unknown): {
   sessionId?: string;
   lane?: string;
 } {
+  const localFailure = findLocalWorkerTaskFailure(err);
+  if (localFailure) {
+    return { message: localFailure.message };
+  }
   if (isAgentHarnessPreflightError(err)) {
     return { message: err.message };
   }
@@ -580,7 +567,11 @@ export function describeFailoverError(err: unknown): {
     return {
       message: err.message,
       rawError: err.rawError,
+      timeout: err.timeout,
+      cliTimeout: err.cliTimeout,
       rateLimitRetriesExhausted: err.rateLimitRetriesExhausted,
+      rateLimitResetAt: err.rateLimitResetAt,
+      rateLimitAccounts: err.rateLimitAccounts,
       reason: err.reason,
       status: normalizeFailoverStatus(err.status, err.code),
       code: err.code,
@@ -604,6 +595,7 @@ export function describeFailoverError(err: unknown): {
 }
 
 type FailoverErrorContext = {
+  rateLimitAccounts?: FailoverError["rateLimitAccounts"];
   rateLimitRetriesExhausted?: number;
   provider?: string;
   model?: string;
@@ -612,13 +604,6 @@ type FailoverErrorContext = {
   sessionId?: string;
   lane?: string;
   timeout?: FailoverError["timeout"];
-  /**
-   * When false, do not fabricate an HTTP status from the failover reason. Used
-   * for local worker-task deadlines, which are runtime infrastructure failure
-   * and must not surface as a provider HTTP status even though they advance the
-   * configured fallback chain.
-   */
-  synthesizeHttpStatus?: boolean;
 };
 
 type ModelFallbackErrorResolution =
@@ -627,17 +612,20 @@ type ModelFallbackErrorResolution =
   | { kind: "coordination"; error: unknown }
   | { kind: "unknown"; error: unknown };
 
-/** Convert a classified raw error into a FailoverError with optional request context. */
 export function coerceToFailoverError(
   err: unknown,
   context?: FailoverErrorContext,
 ): FailoverError | null {
   if (isFailoverError(err)) {
+    if (findLocalWorkerTaskFailure(err)) {
+      return null;
+    }
     const status = normalizeFailoverStatus(err.status, err.code);
     if (
       !Object.is(status, err.status) ||
       (context?.authMode && !err.authMode) ||
       (context?.timeout && !err.timeout) ||
+      context?.rateLimitAccounts ||
       context?.rateLimitRetriesExhausted !== undefined
     ) {
       const message = typeof err.message === "string" ? err.message : String(err);
@@ -651,6 +639,8 @@ export function coerceToFailoverError(
           authMode: err.authMode ?? context?.authMode,
           status,
           code: err.code,
+          userMessage: err.userMessage,
+          providerAuthoredUserMessage: err.providerAuthoredUserMessage,
           rawError:
             err.rawError ??
             (context?.rateLimitRetriesExhausted !== undefined ? message : undefined),
@@ -664,11 +654,14 @@ export function coerceToFailoverError(
           cliTimeout: err.cliTimeout,
           timeout: err.timeout ?? context?.timeout,
           attempts: err.attempts,
+          requested: err.requested,
           soonestCooldownExpiry: err.soonestCooldownExpiry,
+          rateLimitResetAt: err.rateLimitResetAt,
+          rateLimitAccounts: context?.rateLimitAccounts ?? err.rateLimitAccounts,
         },
       );
       copyErrorDiagnostic(err, enriched);
-      return enriched;
+      return withAgentTerminalSnapshot(enriched, readAgentTerminalSnapshot(err));
     }
     return err;
   }
@@ -680,37 +673,38 @@ export function coerceToFailoverError(
   const signal = normalizeErrorSignal(err);
   const message = signal.message ?? String(err);
   const code = signal.code;
-  const status =
-    context?.synthesizeHttpStatus === false
-      ? signal.status
-      : (signal.status ?? resolveFailoverStatus(reason, code));
+  const status = signal.status ?? resolveFailoverStatus(reason, code);
+  const retryAfterMs =
+    reason === "rate_limit" ? resolveRetryAfterMs(message, Date.now(), err) : undefined;
 
-  // Suspend when hitting rate limits or billing issues in an attributed session
   const shouldSuspend =
     Boolean(context?.sessionId) && (reason === "rate_limit" || reason === "billing");
 
-  return new FailoverError(
-    renderRateLimitRetryExhaustion(context?.rateLimitRetriesExhausted) ?? message,
-    {
-      reason,
-      rateLimitRetriesExhausted: context?.rateLimitRetriesExhausted,
-      provider: context?.provider ?? signal.provider,
-      model: context?.model,
-      profileId: context?.profileId,
-      authMode: context?.authMode,
-      sessionId: context?.sessionId,
-      lane: context?.lane,
-      status,
-      code,
-      rawError: message,
-      cause: err instanceof Error ? err : undefined,
-      timeout: context?.timeout,
-      suspend: shouldSuspend,
-    },
+  return withAgentTerminalSnapshot(
+    new FailoverError(
+      renderRateLimitRetryExhaustion(context?.rateLimitRetriesExhausted) ?? message,
+      {
+        reason,
+        rateLimitRetriesExhausted: context?.rateLimitRetriesExhausted,
+        rateLimitResetAt: retryAfterMs === undefined ? undefined : Date.now() + retryAfterMs,
+        provider: context?.provider ?? signal.provider,
+        model: context?.model,
+        profileId: context?.profileId,
+        authMode: context?.authMode,
+        sessionId: context?.sessionId,
+        lane: context?.lane,
+        status,
+        code,
+        rawError: message,
+        cause: err instanceof Error ? err : undefined,
+        timeout: context?.timeout,
+        suspend: shouldSuspend,
+      },
+    ),
+    readAgentTerminalSnapshot(err),
   );
 }
 
-/** Classify one candidate failure once so fallback routing and diagnostics share it. */
 export function resolveModelFallbackError(
   err: unknown,
   context?: FailoverErrorContext,
@@ -721,21 +715,12 @@ export function resolveModelFallbackError(
   ) {
     return { kind: "coordination", error: err };
   }
-  // Prepared-owner publication is an OpenClaw runtime fact, not a provider
-  // failure. Changing models cannot republish the current owner (#156975).
   if (hasPreparedModelRuntimeOwnerNotPublished(err)) {
     return { kind: "coordination", error: err };
   }
-  // Gateway admission can fail before any provider turn starts. Preserve that
-  // identity through wrappers and aggregates so fallback cannot blame a model.
-  if (hasRuntimeCoordinationFailure(err)) {
+  if (hasRuntimeCoordinationFailure(err) || findLocalWorkerTaskFailure(err)) {
     return { kind: "coordination", error: err };
   }
-  // A local worker-task deadline is runtime infrastructure failure, not a
-  // provider timeout. Attribution stays local (the reply renders the
-  // "local worker task timed out" copy), but routing deliberately preserves the
-  // configured fallback chain: a later candidate rebuilds its own context, so it
-  // can recover from an intermittent worker deadline.
   const staleLifecycleFailure = hasStaleAgentRunLifecycleFailure(err);
   if (
     staleLifecycleFailure &&
@@ -743,26 +728,16 @@ export function resolveModelFallbackError(
   ) {
     return { kind: "coordination", error: err };
   }
-  // The in-transaction transcript fence owns writer supersession. A rebound is
-  // local coordination failure even when provider-looking wrappers contain it.
   if (hasSessionTranscriptWriterClaimRebound(err)) {
     return { kind: "coordination", error: err };
   }
-  // Recorded terminal stops prohibit replay regardless of provider policy.
-  // Keep the wrapper identity before coercion can discard the terminal fact.
   if (hasModelFallbackStop(err)) {
     return { kind: "terminal", error: err };
   }
   if (isAgentHarnessPreflightError(err)) {
     return { kind: "coordination", error: err };
   }
-  const failoverError = coerceToFailoverError(err, {
-    ...context,
-    // A local worker-task deadline carries no HTTP fact; do not synthesize a
-    // provider HTTP status from its timeout reason. Routing still advances the
-    // configured chain, but attribution stays local.
-    synthesizeHttpStatus: hasLocalWorkerTaskTimeout(err) ? false : context?.synthesizeHttpStatus,
-  });
+  const failoverError = coerceToFailoverError(err, context);
   if (failoverError) {
     return { kind: "failover", error: failoverError };
   }

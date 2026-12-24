@@ -10,7 +10,6 @@ export function createRetiredStateInspectionError(
   filePath: string,
   cause: unknown,
 ): RetiredStateFormatError {
-  // Admission must refuse an uninspected source instead of falling back to the installed driver.
   return new RetiredStateFormatError(
     `Cannot inspect potentially retired state at ${filePath}: ${cause instanceof Error ? cause.message : String(cause)}. ` +
       "The files were left unchanged. Correct the source path or restore access, then retry the upgrade.",
@@ -18,10 +17,9 @@ export function createRetiredStateInspectionError(
   );
 }
 
-export function assertNoRetiredStateFiles(label: string, paths: readonly string[]): void {
-  const existing = paths.filter((filePath) => {
+export function listExistingRetiredStateFiles(paths: readonly string[]): string[] {
+  return paths.filter((filePath) => {
     try {
-      // A broken link still owns an operator-selected source; do not silently ignore it.
       fs.lstatSync(filePath);
       return true;
     } catch (error) {
@@ -31,11 +29,15 @@ export function assertNoRetiredStateFiles(label: string, paths: readonly string[
       throw createRetiredStateInspectionError(filePath, error);
     }
   });
+}
+
+export function assertNoRetiredStateFiles(label: string, paths: readonly string[]): void {
+  const existing = listExistingRetiredStateFiles(paths);
   if (existing.length === 0) {
     return;
   }
   throw new RetiredStateFormatError(
     `${label}: retired files whose last writer predates July 1, 2026: ${existing.join(", ")}. ` +
-      `The files were left unchanged. Upgrade through OpenClaw 2026.9.7, run "${formatCliCommand("openclaw doctor --fix")}" on the original host, then retry this upgrade.`,
+      `The files were left unchanged. Run "${formatCliCommand("openclaw doctor --fix")}" to migrate or archive them, then retry.`,
   );
 }

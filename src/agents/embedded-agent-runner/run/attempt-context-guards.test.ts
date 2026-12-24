@@ -1,15 +1,25 @@
-import { createHash } from "node:crypto";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import nodePath from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { createDiagnosticTraceContext } from "../../../infra/diagnostic-trace-context.js";
-import type { AssistantMessage, Model } from "../../../llm/types.js";
+import type { AssistantMessage } from "../../../llm/types.js";
 import { createAssistantMessageEventStream } from "../../../llm/utils/event-stream.js";
+import { forceFullGc } from "../../../test-utils/retention.js";
+import { clearBoundaryMaintenance, declineEngineCompaction } from "../../context-pressure.js";
+import { createCoreCodingTools } from "../../core-coding-tools.js";
 import type { AgentMessage } from "../../runtime/index.js";
-import { agentSessionDeferThresholdCompaction } from "../../sessions/agent-session-types.js";
-import type { AgentSession } from "../../sessions/index.js";
-import { makeZeroUsageSnapshot } from "../../usage.js";
+import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
+import { SessionManager, type AgentSession } from "../../sessions/index.js";
+import { boundSessionToolResult } from "../../sessions/session-tool-result-preparation.js";
+import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
+import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { createToolResultPromptProjectionState } from "../session-prompt-state.js";
 import { wrapStreamFnWithDiagnosticModelCallEvents } from "./attempt.model-diagnostic-events.js";
-import { MidTurnPrecheckSignal } from "./midturn-precheck.js";
 
 const hoisted = vi.hoisted(() => ({
   installContextEngineLoopHook: vi.fn(),
@@ -17,15 +27,24 @@ const hoisted = vi.hoisted(() => ({
   invalidateComputerFrameIfMissing: vi.fn(),
   isCacheTtlEligibleProvider: vi.fn(() => false),
   readLastCacheTtlTimestamp: vi.fn(() => null as number | null),
+  resolveContextEngineCapabilities: vi.fn(),
 }));
 
 vi.mock("../tool-result-context-guard.js", () => ({
   installContextEngineLoopHook: hoisted.installContextEngineLoopHook,
   installToolResultContextGuard: hoisted.installToolResultContextGuard,
 }));
-vi.mock("../../tools/computer-tool.js", () => ({
+vi.mock("../../tools/computer-tool-shared.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../tools/computer-tool-shared.js")>()),
   invalidateComputerFrameIfMissing: hoisted.invalidateComputerFrameIfMissing,
 }));
+vi.mock("../context-engine-capabilities.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../context-engine-capabilities.js")>();
+  hoisted.resolveContextEngineCapabilities.mockImplementation(
+    actual.resolveContextEngineCapabilities,
+  );
+  return { ...actual, resolveContextEngineCapabilities: hoisted.resolveContextEngineCapabilities };
+});
 vi.mock("../cache-ttl.js", () => ({
   readCacheTtlEntries: () => [],
   isCacheTtlEligibleProvider: hoisted.isCacheTtlEligibleProvider,
@@ -44,11 +63,8 @@ function createInput(overrides: Record<string, unknown> = {}) {
   } as unknown as AgentSession["settingsManager"];
   return {
     activeSession,
-    agentDir: "/tmp/agent",
     attempt: {
-      config: {
-        agents: { defaults: { compaction: { midTurnPrecheck: { enabled: true } } } },
-      },
+      config: {},
       contextTokenBudget: 1_024,
       model: { api: "anthropic-messages", contextWindow: 2_048 },
       modelId: "model-1",
@@ -57,59 +73,45 @@ function createInput(overrides: Record<string, unknown> = {}) {
     },
     computerContextEpoch: { value: 3 },
     dropThinkingBlocksForEstimate: false,
-    effectiveCwd: "/tmp/workspace",
     effectiveWorkspace: "/tmp/workspace",
-    getPrePromptMessageCount: () => 4,
-    getPromptCache: () => undefined,
-    getPromptCacheRetention: () => "short" as const,
-    getCompactionReplayEnabled: () => false,
     getServerToolClearingEnabled: () => false,
     toolResultPromptProjectionState: createToolResultPromptProjectionState(),
-    getSystemPrompt: () => "system prompt",
-    isOpenAIResponsesApi: false,
     repairToolUseResultPairing: false,
     sessionAgentId: "main",
-    sessionManager: {},
+    sessionManager: SessionManager.inMemory(),
     settingsManager,
     ...overrides,
   };
 }
 
-const cacheModel: Model = {
+const cacheModel = makeProviderModelFixture({
   id: "claude-sonnet-4-6",
-  name: "Synthetic cache model",
   api: "anthropic-messages",
   provider: "anthropic",
   baseUrl: "http://127.0.0.1:1",
-  reasoning: false,
-  input: ["text"],
-  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   contextWindow: 2_048,
   maxTokens: 1_024,
-};
+});
 
-function prunableHistory(): AgentMessage[] {
-  const assistant = (text: string): AssistantMessage => ({
-    role: "assistant",
+function assistant(
+  text: string,
+  stopReason: AssistantMessage["stopReason"] = "stop",
+): AssistantMessage {
+  return makeAgentAssistantMessage({
     content: [{ type: "text", text }],
     api: cacheModel.api,
     provider: cacheModel.provider,
     model: cacheModel.id,
-    usage: makeZeroUsageSnapshot(),
-    stopReason: "stop",
+    stopReason,
     timestamp: 1,
   });
+}
+
+function prunableHistory(): AgentMessage[] {
   return [
     { role: "user", content: "first", timestamp: 1 },
     assistant("a1"),
-    {
-      role: "toolResult",
-      toolCallId: "old-tool",
-      toolName: "read",
-      content: [{ type: "text", text: "x".repeat(5_000) }],
-      isError: false,
-      timestamp: 1,
-    },
+    makeTextToolResult("old-tool", "read", "x".repeat(5_000), false, 1),
     assistant("a2"),
     assistant("a3"),
     assistant("a4"),
@@ -126,51 +128,25 @@ describe("installEmbeddedAttemptContextGuards", () => {
     hoisted.readLastCacheTtlTimestamp.mockReturnValue(null);
   });
 
-  it("tracks mid-turn requests and restores attempt-local transforms", async () => {
-    const input = createInput();
-    const originalTransform = input.activeSession.agent.transformContext;
-    const guards = installEmbeddedAttemptContextGuards(input as never);
-    expect(() =>
-      guards.checkMidTurnPrecheck({
-        context: {
-          messages: [{ role: "user", content: "x".repeat(8_000), timestamp: 1 }],
-        },
-      }),
-    ).toThrow(MidTurnPrecheckSignal);
-    expect(guards.takePendingMidTurnPrecheckRequest()).toMatchObject({
-      route: "compact_only",
-      promptBudgetBeforeReserve: 960,
+  it("retained cache-touch callbacks do not keep completed attempt continuations", async () => {
+    const completed = Array.from({ length: 20 }, () => {
+      const input = createInput();
+      const continuation = { prompt: "continue", messages: prunableHistory() };
+      const guards = installEmbeddedAttemptContextGuards({
+        ...input,
+        attempt: { ...input.attempt, continuation },
+      } as never);
+      guards.remove();
+      return { callback: guards.recordCacheTouch, continuation: new WeakRef(continuation) };
     });
-    expect(guards.takePendingMidTurnPrecheckRequest()).toBeNull();
-
-    const messages: AgentMessage[] = [
-      { role: "user", content: [{ type: "text", text: "hello" }], timestamp: 1 },
-    ];
-    await input.activeSession.agent.transformContext?.(messages, new AbortController().signal);
-    expect(hoisted.invalidateComputerFrameIfMissing).toHaveBeenCalledWith({
-      contextEpoch: input.computerContextEpoch,
-      imagesBlocked: false,
-      messages,
-    });
-
-    const removeToolResultGuard = hoisted.installToolResultContextGuard.mock.results[0]?.value;
-    guards.remove();
-    expect(input.activeSession.agent.transformContext).toBe(originalTransform);
-    expect(removeToolResultGuard).toHaveBeenCalledOnce();
-  });
-
-  it("defers local pressure recovery while the provider request boundary owns compaction", () => {
-    const input = createInput();
-    input.activeSession[agentSessionDeferThresholdCompaction] = true;
-    const guards = installEmbeddedAttemptContextGuards(input as never);
-    const request = {
-      context: { messages: [{ role: "user" as const, content: "x".repeat(8_000), timestamp: 1 }] },
-    };
-    expect(() => guards.checkMidTurnPrecheck(request)).not.toThrow();
-    expect(guards.takePendingMidTurnPrecheckRequest()).toBeNull();
-    input.activeSession[agentSessionDeferThresholdCompaction] = false;
-    expect(() => guards.checkMidTurnPrecheck(request)).toThrow(MidTurnPrecheckSignal);
-    guards.remove();
+    const control = new WeakRef({});
+    await nextTurn();
+    forceFullGc();
+    expect(control.deref()).toBeUndefined();
+    expect(completed.filter(({ continuation }) => continuation.deref())).toHaveLength(0);
+    for (const { callback } of completed) {
+      callback(1);
+    }
   });
 
   it("hydrates current images and their failure notice before context transforms", async () => {
@@ -239,11 +215,9 @@ describe("installEmbeddedAttemptContextGuards", () => {
     loopOptions.onAfterTurnCheckpoint(17);
 
     expect(guards.getAfterTurnCheckpoint()).toBe(17);
-    expect(loopOptions).toMatchObject({
-      contextEngine: activeContextEngine,
-      modelId: "model-1",
-      repairAssembledMessages: expect.any(Function),
-    });
+    expect(loopOptions.modelId).toBe("model-1");
+    expect(loopOptions.contextEngine).toBe(activeContextEngine);
+    expect(loopOptions.repairAssembledMessages).toEqual(expect.any(Function));
 
     const removeLoopHook = hoisted.installContextEngineLoopHook.mock.results[0]?.value;
     const removeToolResultGuard = hoisted.installToolResultContextGuard.mock.results[0]?.value;
@@ -252,22 +226,141 @@ describe("installEmbeddedAttemptContextGuards", () => {
     expect(removeLoopHook).toHaveBeenCalledOnce();
   });
 
-  it.each([{ name: "attempt configuration is absent", config: undefined }])(
-    "does not inspect providers when $name",
-    ({ config }) => {
-      hoisted.isCacheTtlEligibleProvider.mockReturnValue(true);
-      const input = createInput();
-      input.attempt = { ...input.attempt, config: config as never };
+  it("passes the owning plugin id to mid-turn runtime context for LLM policy", () => {
+    installEmbeddedAttemptContextGuards(
+      createInput({
+        activeContextEngine: { info: { id: "test-engine", ownsCompaction: true } },
+        getPromptCache: () => undefined,
+        getPromptCacheRetention: () => "short",
+        resolveActiveContextEnginePluginId: () => "lossless-claw",
+      }) as never,
+    );
+    const loopOptions = hoisted.installContextEngineLoopHook.mock.calls[0]?.[0];
+    hoisted.resolveContextEngineCapabilities.mockClear();
 
-      const guards = installEmbeddedAttemptContextGuards(input as never);
+    const runtimeContext = loopOptions.getRuntimeContext({
+      messages: [],
+      prePromptMessageCount: 0,
+    });
 
-      expect(hoisted.isCacheTtlEligibleProvider).not.toHaveBeenCalled();
-      expect(hoisted.readLastCacheTtlTimestamp).not.toHaveBeenCalled();
-      guards.remove();
-    },
-  );
+    expect(runtimeContext.llm).toBeDefined();
+    expect(hoisted.resolveContextEngineCapabilities).toHaveBeenCalledWith(
+      expect.objectContaining({
+        contextEnginePluginId: "lossless-claw",
+        purpose: "context-engine.after-turn",
+      }),
+    );
+  });
 
-  it.each([undefined])("passes resolved route opt-in %s to pruning eligibility", (optIn) => {
+  it("prices tool-loop assembly from the provider-measured request and reports the engine's request", () => {
+    const activeSession = {
+      agent: { transformContext: undefined, state: { tools: [] } },
+    } as unknown as AgentSession;
+    const input = createInput({
+      activeContextEngine: { info: { id: "test-engine", ownsCompaction: true } },
+      activeSession,
+      getSystemPrompt: () => "system",
+    });
+    input.attempt = { ...input.attempt, runId: "guards-run", model: cacheModel } as never;
+    const guards = installEmbeddedAttemptContextGuards(input as never);
+    const loop = hoisted.installContextEngineLoopHook.mock.calls[0]?.[0];
+    const user = { role: "user" as const, content: "go", timestamp: 1 };
+    const reply = assistant("reply");
+    const measured = {
+      ...reply,
+      usage: {
+        ...reply.usage,
+        input: 900,
+        output: 100,
+        totalTokens: 1_000,
+        contextUsage: { state: "available" as const, promptTokens: 900, totalTokens: 1_000 },
+      },
+    };
+
+    expect(loop.getAssemblyBudget([user])).toMatchObject({
+      contextWindowTokens: 1_024,
+      reserveTokens: 64,
+      source: "transcript_estimate",
+      compactionDeclined: false,
+    });
+    const budget = loop.getAssemblyBudget([
+      user,
+      measured,
+      makeTextToolResult("t1", "read", "ok", false, 2),
+    ]);
+    expect(budget).toMatchObject({ source: "provider_context_usage", measuredTokens: 1_000 });
+    expect(budget.promptTokens).toBeGreaterThan(1_000);
+    declineEngineCompaction("guards-run");
+    try {
+      expect(loop.getAssemblyBudget([user]).compactionDeclined).toBe(true);
+    } finally {
+      clearBoundaryMaintenance("guards-run");
+    }
+
+    expect(guards.engineRequestedCompaction()).toBe(false);
+    loop.onCompactionRequest(true);
+    expect(guards.engineRequestedCompaction()).toBe(true);
+    loop.onCompactionRequest(false);
+    expect(guards.engineRequestedCompaction()).toBe(false);
+  });
+
+  it("spills bounded results where the attempt's read tool can open them", async () => {
+    const huge = `${"row\n".repeat(30_000)}LAST`;
+    const spillOwner = { agentId: "main", sessionId: randomUUID() };
+    const input = createInput({
+      spillOwner,
+      sessionManager: guardSessionManager(SessionManager.inMemory(), {
+        contextWindowTokens: 200_000,
+      }),
+    });
+
+    const guards = installEmbeddedAttemptContextGuards(input as never);
+    const bounded = await boundSessionToolResult(input.sessionManager, {
+      content: [{ type: "text", text: huge }],
+      details: {},
+    });
+    guards.remove();
+
+    const text = bounded.content[0]?.type === "text" ? bounded.content[0].text : "";
+    const spill = isRecord(bounded.details) ? bounded.details.spill : undefined;
+    const path = isRecord(spill) && typeof spill.path === "string" ? spill.path : "";
+    onTestFinished(() => rm(path, { force: true }));
+    expect(text.length).toBeLessThan(huge.length);
+    expect(text).toMatch(/LAST$/u);
+    expect(text).toContain(`Full output: ${path}`);
+    const root = await mkdtemp(nodePath.join(tmpdir(), "spill-hook-workspace-"));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const read = createCoreCodingTools({
+      codingRoot: root,
+      containmentRoot: root,
+      includeBaseCodingTools: true,
+      shellTools: "disabled",
+      workspaceOnly: true,
+      readOnly: true,
+      applyPatchEnabled: false,
+      applyPatchWorkspaceOnly: true,
+      execDefaults: {},
+      processDefaults: {},
+      spillOwner,
+    }).find((tool) => tool.name === "read")!;
+    const page = await read.execute("read-bounded-spill", { path, offset: 2, limit: 2 });
+    expect(JSON.stringify(page.content)).toContain("row");
+    expect(await boundSessionToolResult(input.sessionManager, page)).toBe(page);
+  });
+
+  it("does not inspect providers when attempt configuration is absent", () => {
+    hoisted.isCacheTtlEligibleProvider.mockReturnValue(true);
+    const input = createInput();
+    input.attempt = { ...input.attempt, config: undefined as never };
+
+    const guards = installEmbeddedAttemptContextGuards(input as never);
+
+    expect(hoisted.isCacheTtlEligibleProvider).not.toHaveBeenCalled();
+    expect(hoisted.readLastCacheTtlTimestamp).not.toHaveBeenCalled();
+    guards.remove();
+  });
+
+  it("passes absent route opt-in to pruning eligibility", () => {
     const input = createInput();
     const model = {
       ...cacheModel,
@@ -276,7 +369,7 @@ describe("installEmbeddedAttemptContextGuards", () => {
       id: "gpt-4o",
       api: "openai-responses" as const,
       baseUrl: "https://proxy.example/v1",
-      compat: { supportsPromptCacheKey: optIn },
+      compat: { supportsPromptCacheKey: undefined },
       headers: { "x-test-private": "not-for-provider-hooks" },
     };
     input.attempt = {
@@ -291,121 +384,63 @@ describe("installEmbeddedAttemptContextGuards", () => {
       "openai",
       "gpt-4o",
       "openai-responses",
-      { baseUrl: model.baseUrl, supportsPromptCacheKey: optIn },
+      { baseUrl: model.baseUrl, supportsPromptCacheKey: undefined },
     );
     guards.remove();
   });
 
-  it.each([
-    { scenario: "threshold crossing", age: 310_000, thresholdCrossing: true, outcome: "success" },
-    {
-      scenario: "failure before dispatch",
-      age: 290_000,
-      thresholdCrossing: false,
-      outcome: "throw",
-    },
-    { scenario: "provider error", age: 290_000, thresholdCrossing: false, outcome: "error" },
-    { scenario: "aborted request", age: 290_000, thresholdCrossing: false, outcome: "aborted" },
-  ] as const)(
-    "uses successful request start for pruning after $scenario",
-    async ({ age, thresholdCrossing, outcome }) => {
-      vi.useFakeTimers({ toFake: ["Date"] });
-      const requestStart = 1_000_000;
-      vi.setSystemTime(requestStart);
-      hoisted.isCacheTtlEligibleProvider.mockReturnValue(true);
-      hoisted.readLastCacheTtlTimestamp.mockReturnValue(requestStart - age);
-      const input = createInput();
-      input.attempt = {
-        ...input.attempt,
-        contextTokenBudget: thresholdCrossing ? 10_000 : 1_024,
-        config: { agents: { defaults: { contextPruning: { mode: "cache-ttl" } } } } as never,
-      };
-      const guards = installEmbeddedAttemptContextGuards(input as never);
-      const history = prunableHistory();
-      const project = (messages: AgentMessage[]) =>
-        input.activeSession.agent.transformContext!(messages, new AbortController().signal);
-      const first = await project(history);
-      expect(JSON.stringify(first)).toBe(JSON.stringify(history));
-      const response: AssistantMessage = {
-        role: "assistant",
-        content: [{ type: "text", text: "continue" }],
-        api: "anthropic-messages",
-        provider: "anthropic",
-        model: "claude-sonnet-4-6",
-        usage: makeZeroUsageSnapshot(),
-        stopReason: outcome === "error" || outcome === "aborted" ? outcome : "toolUse",
-        timestamp: requestStart,
-      };
-      const onSucceeded = vi.fn(guards.recordCacheTouch);
-      const wrapped = wrapStreamFnWithDiagnosticModelCallEvents(
-        () => {
-          if (outcome === "throw") {
-            throw new Error("failed before dispatch");
-          }
-          const stream = createAssistantMessageEventStream();
-          // Completion is deliberately later than request start; using completion time
-          // would incorrectly keep the cache warm past the final idle check below.
-          vi.setSystemTime(Date.now() + 10_000);
-          if (outcome === "error" || outcome === "aborted") {
-            stream.push({ type: "error", reason: outcome, error: response });
-          } else {
-            stream.push({ type: "done", reason: "toolUse", message: response });
-          }
-          return stream;
-        },
-        {
-          runId: "cache-ttl-clock",
-          provider: "anthropic",
-          model: "claude-sonnet-4-6",
-          trace: createDiagnosticTraceContext(),
-          nextCallId: () => "cache-ttl-request",
-          onSucceeded,
-        },
-      );
-      try {
-        if (outcome === "throw") {
-          expect(() => wrapped(cacheModel, { messages: [] })).toThrow("failed before dispatch");
-        } else {
-          const stream = await wrapped(cacheModel, { messages: [] });
-          await stream.result();
-        }
-        vi.setSystemTime(requestStart + 20_000);
-        const expanded = thresholdCrossing
-          ? [
-              ...history,
-              {
-                role: "toolResult" as const,
-                toolCallId: "new-tool",
-                toolName: "read",
-                content: [{ type: "text" as const, text: "y".repeat(10_000) }],
-                isError: false,
-                timestamp: Date.now(),
-              },
-            ]
-          : history;
-        const second = await project(expanded);
-        if (outcome === "success") {
-          expect(JSON.stringify(second)).toBe(JSON.stringify(expanded));
-          expect(onSucceeded).toHaveBeenCalledExactlyOnceWith(requestStart);
-          // A second successful request starts its own TTL window.
-          const nextStream = await wrapped(cacheModel, { messages: [] });
-          await nextStream.result();
-          expect(onSucceeded).toHaveBeenCalledTimes(2);
-          expect(onSucceeded).toHaveBeenLastCalledWith(requestStart + 20_000);
-          vi.setSystemTime(requestStart + 320_000);
-          const expired = await project(expanded);
-          expect(JSON.stringify(expired)).toContain("[Tool result trimmed:");
-          expect(JSON.stringify(expired)).not.toBe(JSON.stringify(expanded));
-        } else {
-          expect(onSucceeded).not.toHaveBeenCalled();
-          expect(JSON.stringify(second)).toContain("[Tool result trimmed:");
-        }
-        expect(JSON.stringify(history)).toContain("x".repeat(5_000));
-      } finally {
-        guards.remove();
-      }
-    },
-  );
+  it("refreshes pruning at successful request start, not stream completion", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const requestStart = 1_000_000;
+    vi.setSystemTime(requestStart);
+    hoisted.isCacheTtlEligibleProvider.mockReturnValue(true);
+    hoisted.readLastCacheTtlTimestamp.mockReturnValue(requestStart - 310_000);
+    const input = createInput();
+    input.attempt = {
+      ...input.attempt,
+      contextTokenBudget: 10_000,
+      config: { agents: { defaults: { contextPruning: { mode: "cache-ttl" } } } } as never,
+    };
+    const guards = installEmbeddedAttemptContextGuards(input as never);
+    onTestFinished(guards.remove);
+    const history = prunableHistory();
+    const project = (messages: AgentMessage[]) =>
+      input.activeSession.agent.transformContext!(messages, new AbortController().signal);
+    expect(await project(history)).toEqual(history);
+    const onSucceeded = vi.fn(guards.recordCacheTouch);
+    const wrapped = wrapStreamFnWithDiagnosticModelCallEvents(
+      () => {
+        const stream = createAssistantMessageEventStream();
+        vi.setSystemTime(Date.now() + 10_000);
+        stream.push({ type: "done", reason: "toolUse", message: assistant("continue", "toolUse") });
+        return stream;
+      },
+      {
+        runId: "cache-ttl-clock",
+        provider: cacheModel.provider,
+        model: cacheModel.id,
+        trace: createDiagnosticTraceContext(),
+        nextCallId: () => "cache-ttl-request",
+        onSucceeded,
+      },
+    );
+    await (await wrapped(cacheModel, { messages: [] })).result();
+    expect(onSucceeded).toHaveBeenCalledExactlyOnceWith(requestStart);
+    vi.setSystemTime(requestStart + 20_000);
+    const expanded = [
+      ...history,
+      makeTextToolResult("new-tool", "read", "y".repeat(10_000), false, Date.now()),
+    ];
+    expect(await project(expanded)).toEqual(expanded);
+    await (await wrapped(cacheModel, { messages: [] })).result();
+    expect(onSucceeded).toHaveBeenCalledTimes(2);
+    expect(onSucceeded).toHaveBeenLastCalledWith(requestStart + 20_000);
+    vi.setSystemTime(requestStart + 320_000);
+    const expired = await project(expanded);
+    expect(JSON.stringify(expired)).toContain("[Tool result trimmed:");
+    expect(expired).not.toEqual(expanded);
+    expect(JSON.stringify(history)).toContain("x".repeat(5_000));
+  });
 
   it.each([false, true])(
     "keeps cache-TTL tool-loop bytes stable with server clearing=%s",
@@ -419,8 +454,6 @@ describe("installEmbeddedAttemptContextGuards", () => {
       });
       const earlierProjection = "[trimmed by an earlier client-side prune]";
       if (serverClearing) {
-        // A projection made before this route took over (proxy/OAuth turn, or restored
-        // from the transcript marker) must keep replaying under server clearing.
         const key = "tool:old-tool:1";
         input.toolResultPromptProjectionState.replacements.set(key, {
           content: [{ type: "text", text: earlierProjection }],
@@ -458,19 +491,6 @@ describe("installEmbeddedAttemptContextGuards", () => {
       const messages = prunableHistory();
 
       const guards = installEmbeddedAttemptContextGuards(input as never);
-      expect(hoisted.isCacheTtlEligibleProvider).toHaveBeenCalledExactlyOnceWith(
-        "anthropic",
-        "claude-sonnet-4-6",
-        "anthropic-messages",
-        { baseUrl: undefined, supportsPromptCacheKey: undefined },
-      );
-      expect(hoisted.readLastCacheTtlTimestamp).toHaveBeenCalledExactlyOnceWith(
-        input.sessionManager,
-        {
-          provider: "anthropic",
-          modelId: "claude-sonnet-4-6",
-        },
-      );
       await input.activeSession.agent.transformContext?.(messages, new AbortController().signal);
       const firstTool = engineMessages?.find((message) => message.role === "toolResult");
       expect(firstTool?.content[0]).toMatchObject({
@@ -484,6 +504,57 @@ describe("installEmbeddedAttemptContextGuards", () => {
 
       guards.remove();
       expect(input.activeSession.agent.transformContext).toBe(originalTransform);
+    },
+  );
+
+  it.each([
+    { state: "warm", ageMs: 10_000, keepsOriginal: true },
+    { state: "expired", ageMs: 31 * 60_000, keepsOriginal: false },
+  ])(
+    "prunes a large old result on a priced model only after the cache TTL ($state)",
+    async ({ ageMs, keepsOriginal }) => {
+      hoisted.isCacheTtlEligibleProvider.mockReturnValue(true);
+      hoisted.readLastCacheTtlTimestamp.mockReturnValue(Date.now() - ageMs);
+      const model = makeProviderModelFixture({
+        id: "gpt-5.4-mini",
+        api: "openai-responses",
+        provider: "openai",
+        baseUrl: "http://127.0.0.1:1",
+        contextWindow: 200_000,
+        maxTokens: 16_384,
+        cost: { input: 2.5, output: 15, cacheRead: 0.25, cacheWrite: 0 },
+      });
+      const input = createInput({ getPromptCacheRetention: () => "short" });
+      input.attempt = {
+        ...input.attempt,
+        config: {
+          agents: { defaults: { contextPruning: { mode: "cache-ttl", ttl: "30m" } } },
+        } as never,
+        model: model as never,
+        modelId: model.id,
+        provider: model.provider,
+      };
+      const original = "x".repeat(52_000);
+      const messages: AgentMessage[] = [
+        { role: "user", content: "first", timestamp: 1 },
+        assistant("a1"),
+        makeTextToolResult("old-big", "read", original, false, 1),
+        assistant("a2"),
+        assistant("a3"),
+        assistant("a4"),
+      ];
+
+      const guards = installEmbeddedAttemptContextGuards(input as never);
+      const projected = await input.activeSession.agent.transformContext?.(
+        messages,
+        new AbortController().signal,
+      );
+      const result = projected?.find((message) => message.role === "toolResult");
+      const block = result?.content[0];
+      const text = block?.type === "text" ? block.text : undefined;
+      expect(text).toBeDefined();
+      expect(text === original).toBe(keepsOriginal);
+      guards.remove();
     },
   );
 });

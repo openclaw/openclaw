@@ -1,5 +1,8 @@
-import type { JSX } from "@solidjs/web";
-import type { ControlUiPluginFrameGrantAck } from "../../../../src/gateway/control-ui-bootstrap-contract.js";
+import { isValidAgentId } from "@openclaw/normalization-core/agent-id";
+import {
+  buildControlUiSessionPath,
+  parseAgentSessionKeyParts,
+} from "@openclaw/session-url-contract";
 import {
   CONTROL_UI_PLUGIN_AUTH_GRANT_TTL_MS,
   CONTROL_UI_PLUGIN_AUTH_PROBE_MESSAGE,
@@ -8,65 +11,46 @@ import {
   resolveControlUiPluginTabPathname,
 } from "../../../../src/gateway/control-ui-plugin-frame-contract.js";
 import type { GatewayBrowserClient, GatewayControlUiPluginTab } from "../../api/gateway.ts";
+import { pluginTabKey } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context.ts";
-import {
-  isStaleChunkImportError,
-  retryStaleChunkReloadWhenReachable,
-  scheduleStaleChunkReload,
-} from "../../app/stale-chunk-reload.ts";
+import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { uiDevGatewayResourceUrl } from "../../dev-gateway.ts";
+import { resolveEmbedSandbox } from "../../lib/chat/canvas-embed-policy.ts";
+import { isLoaderUncarriedFrame } from "../../lib/chat/loader-frame.ts";
+import { listen } from "../../lib/reactive/listener.ts";
+import { openPreferredApplicationSession } from "../../lib/sessions/route-navigation.ts";
 import { postWidgetTheme, registerWidgetThemeFrame } from "../../lib/widget-theme.ts";
-import type { LogbookProps } from "./logbook-view.tsx";
-import { openPluginFrameSession } from "./plugin-frame-session-navigation.ts";
-import { pluginTabKey } from "./route.ts";
 
-/**
- * Views shipped with the Control UI use this adapter. Native plugin entries
- * mount through the contribution runtime; descriptor paths use sandboxed frames.
- */
-type BundledPluginTabView = {
-  render: (props: LogbookProps) => JSX.Element;
-  stop: (host: object) => void;
+type ControlUiPluginSessionOpenMessage = {
+  type: "openclaw-plugin-session-open";
+  sessionKey: string;
+  agentId?: string;
 };
 
-type BundledPluginTabViewState =
-  | { status: "idle" }
-  | { status: "loading"; id: string }
-  | { status: "error"; id: string; error: unknown }
-  | { status: "ready"; id: string; view: BundledPluginTabView };
-
-function pluginFrameGrantCoversTab(
-  grant: ControlUiPluginFrameGrantAck,
-  info: GatewayControlUiPluginTab,
-): boolean {
-  if (!info.path || grant.pluginId !== info.pluginId) {
-    return false;
-  }
-  const tabPath = resolveControlUiPluginTabPathname(info.path);
-  if (!tabPath) {
+function isPluginSessionOpenMessage(value: unknown): value is ControlUiPluginSessionOpenMessage {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
     return false;
   }
   return (
-    tabPath === grant.path ||
-    (grant.match !== "exact" &&
-      tabPath.startsWith(grant.path) &&
-      (grant.path.endsWith("/") || tabPath.at(grant.path.length) === "/"))
+    "type" in value &&
+    value.type === "openclaw-plugin-session-open" &&
+    "sessionKey" in value &&
+    typeof value.sessionKey === "string" &&
+    value.sessionKey.length > 0 &&
+    value.sessionKey.length <= 512 &&
+    value.sessionKey.trim() === value.sessionKey &&
+    !/[\p{Cc}\p{Cs}]/u.test(value.sessionKey) &&
+    !/^(?:[a-z][a-z\d+.-]*:)?\/\//iu.test(value.sessionKey) &&
+    (!("agentId" in value) ||
+      (typeof value.agentId === "string" &&
+        value.agentId.trim() === value.agentId &&
+        isValidAgentId(value.agentId))) &&
+    Object.keys(value).every((key) => key === "type" || key === "sessionKey" || key === "agentId")
   );
 }
 
 const EXTERNAL_AUTH_REFRESH_TIMEOUT_MS = 10_000;
 const EXTERNAL_AUTH_PROBE_TIMEOUT_MS = 5_000;
-
-// Keyed by pluginId/tabId: tab ids are only unique within their plugin.
-export const BUNDLED_TAB_VIEWS: Record<string, () => Promise<BundledPluginTabView>> = {
-  "logbook/logbook": async () => {
-    const [{ Logbook }, { stopLogbookPolling }] = await Promise.all([
-      import("./logbook-view.tsx"),
-      import("./logbook-controller.ts"),
-    ]);
-    return { render: Logbook, stop: stopLogbookPolling };
-  },
-};
 
 export type PluginPageProps = {
   pluginId?: string;
@@ -74,14 +58,14 @@ export type PluginPageProps = {
   params?: Readonly<Record<string, string>>;
 };
 
-// Auth grants and retired frame epochs must change synchronously at the effect boundary.
-// Solid observes the lifecycle; its deferred signal writes never own these facts.
-export class PluginPageLifecycle {
+export class PluginPageOwner {
   private disposed = false;
-  bundledViewState: BundledPluginTabViewState = { status: "idle" };
   externalAuthReadyKey: string | null = null;
   externalAuthUnavailableKey: string | null = null;
   pluginFrameGeneration: object = {};
+
+  private readonly stopListeners: (() => void)[];
+  private actionLifetime = Promise.withResolvers<void>();
 
   constructor(
     readonly props: PluginPageProps,
@@ -89,8 +73,26 @@ export class PluginPageLifecycle {
     private readonly host: HTMLElement,
     private readonly notify: () => void,
   ) {
-    document.addEventListener("visibilitychange", this.handleVisibilityChange);
-    window.addEventListener("message", this.handlePluginSessionOpen);
+    let location = context.router.getState().location;
+    this.stopListeners = [
+      listen(document, "visibilitychange", this.handleVisibilityChange),
+      listen(window, "message", this.handlePluginSessionOpen),
+      context.router.subscribe((state) => {
+        if (state.location !== location) {
+          location = state.location;
+          this.retireActions();
+        }
+      }),
+    ];
+  }
+
+  get actionRetired() {
+    return this.actionLifetime.promise;
+  }
+
+  private retireActions() {
+    this.actionLifetime.resolve();
+    this.actionLifetime = Promise.withResolvers<void>();
   }
 
   bundledViewHost: object = {};
@@ -114,8 +116,6 @@ export class PluginPageLifecycle {
       return;
     }
     if (Date.now() - this.externalAuthRefreshedAt >= CONTROL_UI_PLUGIN_AUTH_GRANT_TTL_MS) {
-      // A suspended browser may miss renewal timers. Remove an expired frame
-      // until the parent refreshes its route-bound cookie on resume.
       this.externalAuthReadyKey = null;
       this.externalAuthRefreshedAt = 0;
       this.pluginFrameGeneration = {};
@@ -127,78 +127,32 @@ export class PluginPageLifecycle {
   };
 
   dispose() {
+    this.retireActions();
     this.disposed = true;
-    document.removeEventListener("visibilitychange", this.handleVisibilityChange);
-    window.removeEventListener("message", this.handlePluginSessionOpen);
+    this.stopListeners.forEach((stop) => stop());
     this.syncPluginThemeFrame(null);
     this.clearExternalTabAuth();
-    this.stopBundledView();
   }
 
   tabKey(): string {
     return pluginTabKey({ pluginId: this.props.pluginId ?? "", id: this.props.tabId ?? "" });
   }
 
-  private loadBundledView(key: string): Promise<BundledPluginTabView> {
-    const load = BUNDLED_TAB_VIEWS[key];
-    return load ? load() : Promise.reject(new Error(`Unknown bundled plugin tab: ${key}`));
+  hasBundledView(info = this.tabInfo()): boolean {
+    return info?.pluginId === "logbook" && info.id === "logbook";
   }
-
-  private hasCurrentBundledDescriptor(key: string): boolean {
-    return this.tabKey() === key && this.tabInfo() !== undefined && key in BUNDLED_TAB_VIEWS;
-  }
-
-  private startBundledViewLoad(key: string) {
-    const loading = { status: "loading", id: key } as const;
-    this.bundledViewState = loading;
-    this.notify();
-    const settle = (nextState: BundledPluginTabViewState) => {
-      if (this.bundledViewState !== loading || !this.hasCurrentBundledDescriptor(key)) {
-        return;
-      }
-      this.bundledViewState = nextState;
-      this.notify();
-      if (nextState.status === "error" && isStaleChunkImportError(nextState.error)) {
-        void scheduleStaleChunkReload();
-      }
-    };
-    void this.loadBundledView(key).then(
-      (view) => settle({ status: "ready", id: key, view }),
-      (error: unknown) => settle({ status: "error", id: key, error }),
-    );
-  }
-
-  readonly retryBundledView = () => {
-    const viewState = this.bundledViewState;
-    if (viewState.status !== "error" || !this.hasCurrentBundledDescriptor(viewState.id)) {
-      return;
-    }
-    if (isStaleChunkImportError(viewState.error)) {
-      void retryStaleChunkReloadWhenReachable();
-    } else {
-      this.startBundledViewLoad(viewState.id);
-    }
-  };
 
   readonly update = () => {
     this.updateGatewaySource(this.context.gateway);
     if (this.disposed) {
       return;
     }
-    const key = this.tabKey();
     const info = this.tabInfo();
-    const hasBundledDescriptor = info !== undefined && key in BUNDLED_TAB_VIEWS;
-    const viewState = this.bundledViewState;
-    // Switching between plugin tabs reuses this element; the previous bundled
-    // view must stop its background polling before the next one renders. A
-    // descriptor can also disappear in place after disablement or scope loss.
-    if (viewState.status !== "idle" && (viewState.id !== key || !hasBundledDescriptor)) {
-      this.stopBundledView();
+    const bundled = this.hasBundledView(info);
+    if (!bundled) {
+      this.retireActions();
     }
-    if (this.bundledViewState.status === "idle" && hasBundledDescriptor) {
-      this.startBundledViewLoad(key);
-    }
-    this.syncExternalTabAuth(info, hasBundledDescriptor);
+    this.syncExternalTabAuth(info, bundled);
     this.notify();
   };
 
@@ -233,27 +187,64 @@ export class PluginPageLifecycle {
     ) {
       return;
     }
-    openPluginFrameSession(event, {
-      context,
-      element: this.host,
-      frame: this.pluginThemeFrame,
-      descriptor,
-      authenticated:
-        this.externalAuthReadyKey !== null &&
-        this.externalAuthReadyKey === this.externalAuthTargetKey,
-      authenticatedAt: this.externalAuthRefreshedAt,
-    });
+    const frame = this.pluginThemeFrame;
+    const authenticated =
+      this.externalAuthReadyKey !== null &&
+      this.externalAuthReadyKey === this.externalAuthTargetKey;
+    const authenticatedAt = this.externalAuthRefreshedAt;
+    if (
+      !frame?.isConnected ||
+      !this.host.contains(frame) ||
+      event.source !== frame.contentWindow ||
+      (event.origin !== "null" && event.origin !== window.location.origin) ||
+      event.ports.length !== 0 ||
+      !isPluginSessionOpenMessage(event.data) ||
+      !descriptor?.path ||
+      descriptor.requiresGatewayAuth !== true ||
+      !resolveControlUiPluginTabPathname(descriptor.path) ||
+      frame.getAttribute("src") !== descriptor.path ||
+      context.gateway.snapshot.phase !== "connected" ||
+      !context.gateway.snapshot.client ||
+      !context.gateway.snapshot.hello?.auth ||
+      !hasOperatorReadAccess(context.gateway.snapshot.hello.auth) ||
+      !authenticated ||
+      Date.now() - authenticatedAt >= CONTROL_UI_PLUGIN_AUTH_GRANT_TTL_MS
+    ) {
+      return;
+    }
+    const { sessionKey, agentId } = event.data;
+    const sessionAgentId = parseAgentSessionKeyParts(sessionKey)?.agentId;
+    if (
+      (sessionAgentId &&
+        (!isValidAgentId(sessionAgentId) ||
+          (agentId && sessionAgentId.toLowerCase() !== agentId.toLowerCase()))) ||
+      !buildControlUiSessionPath({
+        namespace: "chat",
+        sessionKey,
+        fallbackAgentId: agentId ?? "main",
+        exactKey: true,
+      })
+    ) {
+      return;
+    }
+    openPreferredApplicationSession(context, sessionKey, agentId);
   };
+
+  loaderUncarriedFrame(info: GatewayControlUiPluginTab | undefined): boolean {
+    return isLoaderUncarriedFrame(
+      info?.path,
+      resolveEmbedSandbox(this.context.config.current.embedSandboxMode),
+    );
+  }
 
   externalTabAuthKey(
     info: GatewayControlUiPluginTab | undefined,
     hasBundledDescriptor: boolean,
   ): string | null {
-    // Secure cross-site cookies work on HTTPS and browser-trusted loopback.
-    // Insecure LAN HTTP must not fall back to an ambient bearer substitute.
     return info?.path &&
       info.requiresGatewayAuth === true &&
       !hasBundledDescriptor &&
+      !this.loaderUncarriedFrame(info) &&
       window.isSecureContext
       ? `${this.tabKey()}\n${info.path}`
       : null;
@@ -280,8 +271,8 @@ export class PluginPageLifecycle {
         if (timeout) {
           clearTimeout(timeout);
         }
-        window.removeEventListener("message", handleMessage);
-        signal.removeEventListener("abort", handleAbort);
+        stopMessage();
+        stopAbort();
         frame.remove();
         resolve(result);
       };
@@ -295,8 +286,8 @@ export class PluginPageLifecycle {
         }
       };
       const handleAbort = () => finish(false);
-      window.addEventListener("message", handleMessage);
-      signal.addEventListener("abort", handleAbort, { once: true });
+      const stopMessage = listen(window, "message", handleMessage);
+      const stopAbort = listen(signal, "abort", handleAbort, { once: true });
       timeout = setTimeout(() => finish(false), EXTERNAL_AUTH_PROBE_TIMEOUT_MS);
       frame.src = url.toString();
       document.body.append(frame);
@@ -367,7 +358,21 @@ export class PluginPageLifecycle {
           refreshed !== null &&
           info !== undefined &&
           path !== undefined &&
-          refreshed.pluginFrameGrants.some((grant) => pluginFrameGrantCoversTab(grant, info));
+          refreshed.pluginFrameGrants.some((grant) => {
+            if (!info.path || grant.pluginId !== info.pluginId) {
+              return false;
+            }
+            const tabPath = resolveControlUiPluginTabPathname(info.path);
+            if (!tabPath) {
+              return false;
+            }
+            return (
+              tabPath === grant.path ||
+              (grant.match !== "exact" &&
+                tabPath.startsWith(grant.path) &&
+                (grant.path.endsWith("/") || tabPath.at(grant.path.length) === "/"))
+            );
+          });
         if (granted) {
           this.startExternalTabAuthProbe(targetKey, path, refreshStartedAt);
         } else if (refreshed) {
@@ -444,8 +449,6 @@ export class PluginPageLifecycle {
       return;
     }
     if (this.externalAuthRefreshAbortController) {
-      // Wait for abort settlement before starting the replacement request so a
-      // stale response cannot overwrite its newer route cookie.
       this.externalAuthRestartKey = targetKey;
       this.externalAuthRefreshAbortController?.abort();
       return;
@@ -464,8 +467,6 @@ export class PluginPageLifecycle {
       if (this.externalAuthTargetKey !== targetKey || this.externalAuthReadyKey !== targetKey) {
         return;
       }
-      // Cookie expiry is independent of renewal completion. Unmount the frame,
-      // abandon any hung refresh, and obtain a fresh grant before remounting.
       this.externalAuthReadyKey = null;
       this.externalAuthRefreshedAt = 0;
       this.pluginFrameGeneration = {};
@@ -526,20 +527,6 @@ export class PluginPageLifecycle {
     }
   }
 
-  private stopBundledView() {
-    this.replaceBundledViewHost();
-    this.bundledViewState = { status: "idle" };
-  }
-
-  private replaceBundledViewHost() {
-    if (this.bundledViewState.status === "ready") {
-      this.bundledViewState.view.stop(this.bundledViewHost);
-    }
-    // Async controller work is keyed by host. A new host makes every completion
-    // from the retired connection epoch unreachable without coupling plugins to the renderer.
-    this.bundledViewHost = {};
-  }
-
   private updateGatewaySource(gateway: ApplicationContext["gateway"]) {
     const { client, hello } = gateway.snapshot;
     const connected = gateway.snapshot.phase === "connected";
@@ -553,7 +540,8 @@ export class PluginPageLifecycle {
       return;
     }
     const externalAuthTargetKey = this.externalAuthTargetKey;
-    this.replaceBundledViewHost();
+    this.retireActions();
+    this.bundledViewHost = {};
     this.gatewaySource = gateway;
     this.gatewayClient = client;
     this.gatewayHello = hello;

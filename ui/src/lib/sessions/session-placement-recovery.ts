@@ -1,23 +1,27 @@
-import {
-  SessionsCreateParamsSchema,
-  SessionPermissionModeSchema,
-  SessionToolOverridesSchema,
-} from "@openclaw/gateway-protocol";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { hasNonEmptyString as isNonEmptyString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { Value } from "typebox/value";
 import type { HumanMention } from "../chat/chat-types.ts";
 import { readHumanMentions } from "../chat/human-mentions.ts";
 import { formatUiError } from "../format-error.ts";
+import {
+  isSessionCyberAccessProgram,
+  isSessionDeviceFolder,
+  isSessionFastMode,
+  isSessionPermissionMode,
+  isSessionRepository,
+  isSessionTitleSource,
+  isSessionToolOverrides,
+  isSessionWorktreeSource,
+} from "../protocol-validators.generated/session-input.js";
 import type { SessionCreateParams } from "./create.ts";
 import {
-  listSessionPlacementRecoveryStorageKeys,
   sessionPlacementRecoveryExactStorageKey,
   sessionPlacementRecoveryExactStorageKeys,
 } from "./session-placement-recovery-storage-key.ts";
+import { listSessionPlacementRecoveryStorageKeys } from "./session-placement-recovery-storage-scope.ts";
 
-export type SessionPlacementStartMode = "dispatch" | "recover" | "retry";
+export type SessionPlacementStartMode = "dispatch" | "recover" | "retry" | "resend";
 
 export type SessionPlacementTarget =
   | { kind: "profile"; profileId: string; os?: string; machineClass?: string; required?: true }
@@ -46,6 +50,7 @@ export type SessionPlacementCreateParams = Omit<SessionCreateParams, "execNode">
 
 type SessionPlacementSubmission = {
   sessionKey: string;
+  sessionId?: string;
   messageId: string;
   message: string;
   mentions?: readonly HumanMention[];
@@ -62,7 +67,7 @@ export type SessionPlacementPendingRecovery = SessionPlacementSubmission & {
 };
 export type SessionPlacementPausedRecovery = SessionPlacementSubmission & {
   phase: "paused";
-  reason: "not-sent" | "rejected" | "unconfirmed";
+  reason: "not-sent" | "rejected";
   error: string;
 };
 export type SessionPlacementRecovery =
@@ -71,8 +76,6 @@ export type SessionPlacementRecovery =
 
 const SESSION_PLACEMENT_ERROR_MAX_LENGTH = 4096;
 
-// Keep the create -> dispatch -> first-send handoff recoverable across reloads,
-// while scoping it to this tab, Gateway, and authenticated credential.
 const PLACEMENT_CREATE_STRING_FIELDS = [
   "category",
   "displayName",
@@ -99,6 +102,7 @@ const PLACEMENT_CREATE_FIELDS = new Set<string>([
   "visibility",
   "permissionMode",
   "fastMode",
+  "cyberAccessProgram",
   "toolOverrides",
   ...PLACEMENT_CREATE_STRING_FIELDS,
 ]);
@@ -118,7 +122,7 @@ export function parseSessionPlacementCreateParams(
     record.agentId !== agentId ||
     record.message !== "" ||
     (record.worktreeSource !== undefined &&
-      (!Value.Check(SessionsCreateParamsSchema.properties.worktreeSource, record.worktreeSource) ||
+      (!isSessionWorktreeSource(record.worktreeSource) ||
         record.worktree !== true ||
         record.repository !== undefined ||
         record.projectId !== undefined ||
@@ -126,7 +130,7 @@ export function parseSessionPlacementCreateParams(
         record.worktreeBaseRef !== undefined ||
         record.catalogId !== undefined)) ||
     (record.deviceFolder !== undefined
-      ? !Value.Check(SessionsCreateParamsSchema.properties.deviceFolder, record.deviceFolder) ||
+      ? !isSessionDeviceFolder(record.deviceFolder) ||
         record.worktree !== undefined ||
         record.worktreeSource !== undefined ||
         record.repository !== undefined ||
@@ -137,7 +141,7 @@ export function parseSessionPlacementCreateParams(
         record.catalogId !== undefined
       : record.repository === undefined
         ? record.worktree !== true
-        : !Value.Check(SessionsCreateParamsSchema.properties.repository, record.repository) ||
+        : !isSessionRepository(record.repository) ||
           record.worktree !== undefined ||
           record.projectId !== undefined ||
           record.cwd !== undefined ||
@@ -146,14 +150,12 @@ export function parseSessionPlacementCreateParams(
           record.catalogId !== undefined) ||
     (record.incognito !== undefined && record.incognito !== true) ||
     (record.visibility !== undefined && record.visibility !== "draft") ||
-    (record.fastMode !== undefined &&
-      !Value.Check(SessionsCreateParamsSchema.properties.fastMode, record.fastMode)) ||
-    (record.permissionMode !== undefined &&
-      !Value.Check(SessionPermissionModeSchema, record.permissionMode)) ||
-    (record.toolOverrides !== undefined &&
-      !Value.Check(SessionToolOverridesSchema, record.toolOverrides)) ||
-    (record.titleSource !== undefined &&
-      !Value.Check(SessionsCreateParamsSchema.properties.titleSource, record.titleSource)) ||
+    (record.fastMode !== undefined && !isSessionFastMode(record.fastMode)) ||
+    (record.cyberAccessProgram !== undefined &&
+      !isSessionCyberAccessProgram(record.cyberAccessProgram)) ||
+    (record.permissionMode !== undefined && !isSessionPermissionMode(record.permissionMode)) ||
+    (record.toolOverrides !== undefined && !isSessionToolOverrides(record.toolOverrides)) ||
+    (record.titleSource !== undefined && !isSessionTitleSource(record.titleSource)) ||
     (record.projectId !== undefined && record.cwd !== undefined) ||
     PLACEMENT_CREATE_STRING_FIELDS.some(
       (key) => record[key] !== undefined && !isNonEmptyString(record[key]),
@@ -224,6 +226,7 @@ function validateSessionPlacementRecovery(
   if (
     value.createParams?.incognito === true ||
     !isNonEmptyString(value.sessionKey) ||
+    (value.sessionId !== undefined && !isNonEmptyString(value.sessionId)) ||
     (expectedSessionKey !== undefined && value.sessionKey !== expectedSessionKey) ||
     !isNonEmptyString(value.messageId) ||
     typeof value.message !== "string" ||
@@ -241,9 +244,7 @@ function validateSessionPlacementRecovery(
       value.phase !== "sending" &&
       value.phase !== "paused") ||
     (value.phase === "paused" &&
-      ((value.reason !== "not-sent" &&
-        value.reason !== "rejected" &&
-        value.reason !== "unconfirmed") ||
+      (!isNonEmptyString(value.reason) ||
         !isNonEmptyString(value.error) ||
         value.error.length > SESSION_PLACEMENT_ERROR_MAX_LENGTH)) ||
     (value.phase === "creating" &&
@@ -262,6 +263,9 @@ function validateSessionPlacementRecovery(
   return {
     ...recovery,
     target,
+    ...(value.phase === "paused"
+      ? { reason: value.reason === "rejected" ? "rejected" : "not-sent" }
+      : {}),
     ...(mentions ? { mentions } : {}),
   } as SessionPlacementRecovery; // SAFETY: every recovery field and target were validated.
 }
@@ -269,9 +273,8 @@ function validateSessionPlacementRecovery(
 function removeSessionPlacementRecoveryRow(storage: Storage, key: string): boolean {
   try {
     storage.removeItem(key);
-    return storage.getItem(key) === null;
+    return true;
   } catch {
-    // Recovery state is best-effort to remove after completion or validation failure.
     return false;
   }
 }
@@ -310,8 +313,6 @@ function readOwnedSessionPlacementRecovery(
           recovery.target.kind === "profile" && recovery.target.required === true,
         )
     ) {
-      // Every row below a framed scope prefix belongs to that exact scope.
-      // A bad row can therefore be removed without touching another namespace.
       removeSessionPlacementRecoveryRow(storage, key);
       return null;
     }
@@ -338,31 +339,14 @@ function relocateSessionPlacementRecoveryRow(
     if (storage.getItem(key) !== null) {
       return null;
     }
-    // Relocate instead of copying so a full store needs no duplicate capacity.
     storage.removeItem(sourceKey);
-    if (storage.getItem(sourceKey) !== null) {
-      return null;
-    }
     storage.setItem(key, serialized);
-    const relocated = readOwnedSessionPlacementRecovery(
-      storage,
-      key,
-      recovery.gatewayUrl,
-      recovery.recoveryScope,
-      recovery.sessionKey,
-    );
-    if (relocated) {
-      return relocated;
-    }
-  } catch {
-    // The original bytes are restored below so a later attempt can retry.
-  }
+    return recovery;
+  } catch {}
   removeSessionPlacementRecoveryRow(storage, key);
   try {
     storage.setItem(sourceKey, sourceRaw);
-  } catch {
-    // Fail closed if even the original bytes no longer fit.
-  }
+  } catch {}
   return null;
 }
 
@@ -497,9 +481,7 @@ export function writeSessionPlacementRecovery(recovery: SessionPlacementRecovery
       );
     }
     storage.setItem(key, JSON.stringify(normalized));
-    return Boolean(
-      readOwnedSessionPlacementRecovery(storage, key, gatewayUrl, recoveryScope, sessionKey),
-    );
+    return true;
   });
 }
 
@@ -578,8 +560,6 @@ export function clearSessionPlacementRecovery(
       ? sessionPlacementRecoveryExactStorageKeys(gatewayUrl, recoveryScope, expectedSessionKey)
       : listSessionPlacementRecoveryStorageKeys(gatewayUrl, recoveryScope);
     for (const key of keys) {
-      // Async completion may belong to an older submission at this session key.
-      // Unconditional session/scope retirement remains available to intentional deletion.
       if (
         expectedMessageId &&
         parseStoredSessionPlacementRecovery(storage.getItem(key) ?? "")?.messageId !==
@@ -592,16 +572,13 @@ export function clearSessionPlacementRecovery(
   });
 }
 
-/** Paused records cannot be executed by older readers, which reject unknown phases. */
 export function pauseSessionPlacementRecovery(
   recovery: SessionPlacementRecovery,
   error: string,
   persistent: boolean,
   reason: SessionPlacementPausedRecovery["reason"] = recovery.phase === "paused"
     ? recovery.reason
-    : recovery.phase === "sending"
-      ? "unconfirmed"
-      : "not-sent",
+    : "not-sent",
 ): { recovery: SessionPlacementPausedRecovery; persisted: boolean } {
   const paused: SessionPlacementPausedRecovery = {
     ...recovery,
@@ -611,8 +588,6 @@ export function pauseSessionPlacementRecovery(
   };
   const persisted = persistent && writeSessionPlacementRecoveryIfAvailable(paused);
   if (persistent && !persisted) {
-    // Preserve input in memory without leaving an executable pending row when
-    // storage refuses the paused replacement. Never retire a newer submission.
     const stored = readSessionPlacementRecovery(
       recovery.gatewayUrl,
       recovery.recoveryScope,

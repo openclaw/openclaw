@@ -4,16 +4,17 @@ import {
   SESSION_OBSERVER_HEALTH_VALUES,
   type SessionObserverDigest,
   type SessionObserverHealth,
-  type SessionObserverPlanProgress,
 } from "../../packages/gateway-protocol/src/schema/sessions.js";
+import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { normalizeAgentRunTerminalReplySnapshot } from "../agents/agent-run-terminal-reply.js";
-import type { runIsolatedCompletion } from "../agents/isolated-completion.js";
 import {
   terminalHealthFor,
   type SessionActivityNoteState,
 } from "../agents/session-activity-notes.js";
-import type { prepareUtilityCompletionForAgent } from "../agents/utility-completion.js";
-import type { resolveUtilityModelRefForAgent } from "../agents/utility-model.js";
+import type {
+  runUtilityCompletion,
+  prepareUtilityCompletionForAgent,
+} from "../agents/utility-completion.js";
 import { resolveSessionObserverDigestForLifecycle } from "../config/sessions/observer-digest.js";
 import {
   applySessionEntryOperation,
@@ -23,7 +24,7 @@ import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-ent
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { AgentEventPayload } from "../infra/agent-events.js";
-import { pruneMapToMaxSize } from "../infra/map-size.js";
+import { pruneMapToMaxSize, touchBoundedSet } from "../infra/map-size.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { safeParseJsonWithSchema } from "../utils/zod-parse.js";
@@ -33,6 +34,10 @@ import type {
 } from "./server-chat-state.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 import { resolveSessionSubscriptionKey } from "./session-subscription-keys.js";
+import type {
+  projectSessionUtilitySelection,
+  resolveSessionUtilityPrimary,
+} from "./session-utility-route.js";
 
 const HEADLINE_MAX_CHARS = 120;
 const ASSESSMENT_MAX_CHARS = 320;
@@ -53,7 +58,7 @@ export function sessionObserverScopeKey(sessionKey: string, agentId: string): st
     : `agent:${normalizeAgentId(agentId)}:${sessionKey}`;
 }
 type PrepareModel = typeof prepareUtilityCompletionForAgent;
-type CompleteModel = typeof runIsolatedCompletion;
+type CompleteModel = typeof runUtilityCompletion;
 type PreparedModel = Awaited<ReturnType<PrepareModel>>;
 
 type SessionObserverLifecycle = Pick<SessionObserverDigest, "sessionId" | "lifecycleRevision">;
@@ -72,6 +77,8 @@ export function isSameSessionObserverLifecycle(
 
 export type SessionObserverState = SessionActivityNoteState & {
   reader?: SessionObserverRead;
+  sessionPrimary?: ReturnType<typeof resolveSessionUtilityPrimary>;
+  sessionSelection?: ReturnType<typeof projectSessionUtilitySelection>;
   sessionKey: string;
   sessionId?: string;
   lifecycleRevision?: string;
@@ -86,10 +93,10 @@ export type SessionObserverState = SessionActivityNoteState & {
   digestCount: number;
   consecutiveFailures: number;
   lastDigestNoteSequence: number;
-  lastPreambleHeadline?: string;
-  lastPublishedPreambleHeadline?: string;
+  lastCompletedPreamble?: { itemId?: string; headline: string };
   previousDigest?: SessionObserverDigest;
   preparedPromise?: Promise<PreparedModel>;
+  ownerAuthority?: Promise<AdmittedRunOperatorAuthority | undefined>;
   activeController?: AbortController;
   timer?: ReturnType<typeof setTimeout>;
   inFlight: boolean;
@@ -105,13 +112,12 @@ export type DormantSessionObserverRun = Pick<
   | "lifecycleRevision"
   | "runId"
   | "agentId"
-  | "utilityModelRef"
   | "startedAt"
   | "lastPersistedAt"
   | "revision"
   | "digestCount"
   | "consecutiveFailures"
-  | "lastPreambleHeadline"
+  | "lastCompletedPreamble"
   | "planProgress"
   | "previousDigest"
 >;
@@ -162,7 +168,6 @@ export function rememberSessionObserverDormantRun(
     }
     const [runId, evicted] = oldest.value;
     runs.delete(runId);
-    // Retain revision continuity so a later resume cannot restart below a broadcast revision.
     rememberSessionObserverRevisionFloor(
       floors,
       resolveSessionSubscriptionKey(evicted.sessionKey, evicted.agentId),
@@ -172,15 +177,7 @@ export function rememberSessionObserverDormantRun(
 }
 
 export function rememberSessionObserverDisabledRun(runs: Set<string>, runId: string): void {
-  runs.delete(runId);
-  runs.add(runId);
-  while (runs.size > MAX_DISABLED_RUNS) {
-    const oldest = runs.values().next().value;
-    if (oldest === undefined) {
-      break;
-    }
-    runs.delete(oldest);
-  }
+  touchBoundedSet(runs, runId, MAX_DISABLED_RUNS);
 }
 
 export function markSessionObserverRunSuperseded(
@@ -203,21 +200,19 @@ export function createDormantSessionObserverRun(
     lifecycleRevision: state.lifecycleRevision,
     runId: state.runId,
     agentId: state.agentId,
-    ...(state.utilityModelRef ? { utilityModelRef: state.utilityModelRef } : {}),
     startedAt: state.startedAt,
     lastPersistedAt: state.lastPersistedAt,
     revision: state.revision,
     digestCount: state.digestCount,
     consecutiveFailures: state.consecutiveFailures,
-    ...(state.lastPublishedPreambleHeadline
-      ? { lastPreambleHeadline: state.lastPublishedPreambleHeadline }
-      : {}),
+    lastCompletedPreamble: state.lastCompletedPreamble,
     planProgress: state.planProgress,
     previousDigest: state.previousDigest,
   };
 }
 
 export type SessionObserverDeps = {
+  onChanged?: (target: { key: string; agentId: string; storePath: string }) => void;
   getConfig: () => OpenClawConfig;
   subscribers: SessionMessageSubscriberRegistry;
   sessionEventSubscribers?: SessionEventSubscriberRegistry;
@@ -227,7 +222,6 @@ export type SessionObserverDeps = {
     connIds: ReadonlySet<string>,
     opts?: { dropIfSlow?: boolean },
   ) => void;
-  resolveUtilityModelRef?: typeof resolveUtilityModelRefForAgent;
   prepareModel?: PrepareModel;
   completeModel?: CompleteModel;
   readSession?: (sessionKey: string, agentId: string) => SessionEntry | undefined;
@@ -238,13 +232,8 @@ export type SessionObserverDeps = {
     sessionId?: string;
     agentId: string;
     digest: SessionObserverDigest;
-    /** Evaluated inside the entry updater so run rollover cannot commit a
-     * digest from a replaced run between acceptance and the async write. */
     stillCurrent?: () => boolean;
   }) => Promise<boolean | null>;
-  now?: () => number;
-  setTimeoutFn?: typeof setTimeout;
-  clearTimeoutFn?: typeof clearTimeout;
 };
 
 export async function defaultPrepareModel(params: Parameters<PrepareModel>[0]) {
@@ -253,8 +242,8 @@ export async function defaultPrepareModel(params: Parameters<PrepareModel>[0]) {
 }
 
 export async function defaultCompleteModel(params: Parameters<CompleteModel>[0]) {
-  const { runIsolatedCompletion } = await import("../agents/isolated-completion.js");
-  return await runIsolatedCompletion(params);
+  const { runUtilityCompletion } = await import("../agents/utility-completion.js");
+  return await runUtilityCompletion(params);
 }
 
 export const SESSION_OBSERVER_SYSTEM_PROMPT = [
@@ -263,7 +252,7 @@ export const SESSION_OBSERVER_SYSTEM_PROMPT = [
   "Do not transcribe the activity log. Summarize what it is doing and how it is going.",
   "Use American English and present tense. Do not use markdown in string values.",
   'Set health to exactly one of "on-track", "grinding", "stuck", "waiting-on-user", "wrapping-up", "done", or "failed".',
-  'Return one raw JSON object only, without Markdown fences or surrounding text, for example: {"headline":"Checking the fix","assessment":"Tests are passing.","health":"on-track","planProgress":{"completed":2,"total":3}}. Omit optional fields instead of setting them to null.',
+  'Return one raw JSON object only, without Markdown fences or surrounding text, for example: {"headline":"Checking the fix","assessment":"Tests are passing.","health":"on-track"}. Omit optional fields instead of setting them to null.',
 ].join(" ");
 
 const ModelDigestSchema = z.strictObject({
@@ -281,7 +270,7 @@ const ModelDigestSchema = z.strictObject({
 
 export function sanitizeSessionObserverModelText(value: string, maxChars: number): string {
   const normalized = value.replace(/\s+/gu, " ").trim();
-  return truncateUtf16Safe(normalized, maxChars);
+  return Buffer.from(truncateUtf16Safe(normalized, maxChars), "utf16le").toString("utf16le");
 }
 
 export function defaultReadSession(
@@ -289,8 +278,6 @@ export function defaultReadSession(
   agentId: string,
   storePath?: string,
 ): Promise<SessionEntry | undefined> {
-  // Read-only: observation must never materialize agent state (dirs, agent DB
-  // registration) for agents that are not configured.
   return readSessionEntryReadOnlyInWorker({
     sessionKey,
     agentId,
@@ -310,7 +297,6 @@ export async function defaultPersistDigest(params: {
   if (params.stillCurrent?.() === false) {
     return false;
   }
-  // Rejected reducers return the existing row; only a commit receipt marks acceptance.
   let applied = false;
   const patchEntry = params.target
     ? applySessionEntryTargetOperation.bind(undefined, params.target)
@@ -346,9 +332,6 @@ export async function synthesizeSessionObserverTerminalDigest(params: {
     agentId: string,
   ) => SessionEntry | undefined | Promise<SessionEntry | undefined>;
   persistDigest: NonNullable<SessionObserverDeps["persistDigest"]>;
-  now: () => number;
-  /** Rechecked at persist time: rollover can admit a newer run between the
-   * synchronous synthesis start and the async write. */
   stillCurrent?: () => boolean;
 }): Promise<SessionObserverDigest | undefined> {
   const runId = params.source.event?.runId ?? params.source.state?.runId;
@@ -412,8 +395,6 @@ export async function synthesizeSessionObserverTerminalDigest(params: {
     );
   };
   if (previous.health === health) {
-    // The live broadcast already matched the terminal health; only the durable
-    // entry can lag behind the persist throttle. Catch it up without rebroadcast.
     if (previous.revision > (session?.observerDigest?.revision ?? 0)) {
       await persistBounded(previous);
     }
@@ -427,10 +408,8 @@ export async function synthesizeSessionObserverTerminalDigest(params: {
     health,
     ...(terminalHeadline ? { headline: terminalHeadline } : {}),
     revision: previous.revision + 1,
-    updatedAt: params.now(),
+    updatedAt: Date.now(),
   };
-  // A rejected write (reset session, newer stored revision) must not surface
-  // to watchers as a committed terminal status.
   return (await persistBounded(digest)) ? digest : undefined;
 }
 
@@ -438,24 +417,24 @@ export function buildSessionObserverPrompt(
   state: Pick<SessionObserverState, "previousDigest" | "planProgress">,
   notes: readonly string[],
 ): string {
-  const {
-    sessionId: _sessionId,
-    lifecycleRevision: _lifecycleRevision,
-    ...previousDigest
-  } = state.previousDigest ?? {};
+  const previous = state.previousDigest;
   return JSON.stringify({
-    previousDigest: state.previousDigest ? previousDigest : null,
+    previousDigest: previous
+      ? {
+          headline: previous.headline,
+          assessment: previous.assessment,
+          health: previous.health,
+        }
+      : null,
     newNotes: notes,
     planProgress: state.planProgress ?? null,
   });
 }
 
-/** Validates strict model JSON and applies the protocol's hard string caps. */
 export function normalizeSessionObserverModelOutput(text: string): {
   headline: string;
   assessment?: string;
   health: SessionObserverHealth;
-  planProgress?: SessionObserverPlanProgress;
 } | null {
   const trimmed = text.trim();
   const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/iu.exec(trimmed);
@@ -474,6 +453,5 @@ export function normalizeSessionObserverModelOutput(text: string): {
     headline,
     ...(assessment ? { assessment } : {}),
     health: digest.health,
-    ...(digest.planProgress ? { planProgress: digest.planProgress } : {}),
   };
 }

@@ -1,5 +1,8 @@
 import type { SkillStatusEntry } from "../api/types.ts";
 import { t } from "../i18n/index.ts";
+import { registerSkillLibraryEnglish } from "../i18n/locales/en-skill-library.ts";
+
+registerSkillLibraryEnglish();
 
 export type SkillGroup = {
   id: string;
@@ -16,19 +19,14 @@ const SKILL_SOURCE_GROUPS: Array<{ id: string; labelKey: string; sources: string
 ];
 
 export function groupSkills(skills: SkillStatusEntry[]): SkillGroup[] {
-  const groups: Array<{ sources: string[]; group: SkillGroup }> = SKILL_SOURCE_GROUPS.map(
-    ({ id, labelKey, sources }) => ({
-      sources,
-      group: { id, label: t(labelKey), skills: [] },
-    }),
+  const groups = SKILL_SOURCE_GROUPS.map(({ id, labelKey }) => ({ id, label: t(labelKey) }));
+  const other = { id: "other", label: t("skillGroups.other") };
+  const grouped = Map.groupBy(skills, (skill) =>
+    skill.bundled
+      ? "built-in"
+      : (SKILL_SOURCE_GROUPS.find(({ sources }) => sources.includes(skill.source))?.id ?? "other"),
   );
-  const builtInGroup = groups.find(({ group }) => group.id === "built-in");
-  const other: SkillGroup = { id: "other", label: t("skillGroups.other"), skills: [] };
-  for (const skill of skills) {
-    const match = skill.bundled
-      ? builtInGroup
-      : groups.find(({ sources }) => sources.includes(skill.source));
-    (match?.group ?? other).skills.push(skill);
-  }
-  return [...groups.map(({ group }) => group), other].filter((group) => group.skills.length > 0);
+  return [...groups, other]
+    .map(({ id, label }) => ({ id, label, skills: grouped.get(id) ?? [] }))
+    .filter((group) => group.skills.length > 0);
 }

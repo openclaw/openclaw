@@ -1,5 +1,6 @@
 import Foundation
 import OpenClawKit
+import os
 import OSLog
 
 private enum RealtimeRelayConfigurationError: LocalizedError {
@@ -43,6 +44,7 @@ extension TalkModeRuntime {
             self.realtimeRelayDeliveryGate.deliver(ifActive: projectionGeneration) {
                 self.controller()?.updateLevel(0)
                 self.controller()?.updatePartialTranscript("")
+                self.controller()?.updateActiveRoute(isRealtime: nil)
                 self.controller()?.updatePhase(.idle)
             }
         }
@@ -59,7 +61,6 @@ extension TalkModeRuntime {
 
     func start() async {
         let gen = lifecycleGeneration
-        guard self.dependencies.permissions.supported() else { return }
         let hasVoiceWakePermission = await self.dependencies.permissions.ensure(true)
         guard hasVoiceWakePermission else {
             logger.error("talk runtime not starting: permissions missing")
@@ -102,9 +103,7 @@ extension TalkModeRuntime {
                       realtimeSession == nil
                 else { return }
                 let fallbackConfig = await fetchTalkConfig()
-                if let locale = await MainActor.run(body: { self.state()?.voiceWakeLocaleID }) {
-                    self.commitTalkConfig(fallbackConfig, locale: locale)
-                }
+                await self.applyTalkConfig(fallbackConfig)
                 logger.error(
                     "talk realtime unavailable; using native fallback: " +
                         "\(error.localizedDescription, privacy: .public)")
@@ -124,7 +123,10 @@ extension TalkModeRuntime {
 
     private func startNativeFallback(generation: Int, status: String? = nil) async {
         let relayGeneration = realtimeRelayGeneration
-        let recognitionStarted = await startRecognition(lifecycleGeneration: generation)
+        let optedIn = await self.chimeEnabled(.wake)
+        let gate = optedIn ? OSAllocatedUnfairLock(initialState: true) : nil
+        defer { gate?.withLock { $0 = false } }
+        let recognitionStarted = await startRecognition(lifecycleGeneration: generation, chimeGate: gate)
         guard await self.commitNativeFallback(
             recognitionStarted: recognitionStarted,
             lifecycleGeneration: generation,
@@ -132,7 +134,11 @@ extension TalkModeRuntime {
             relayGeneration: relayGeneration,
             status: status)
         else { return }
-        guard recognitionStarted else { return }
+        guard recognitionStarted, self.isCurrent(generation), !self.isPaused else { return }
+        if let cue = self.chimeLifecycle.ready(enabled: optedIn) {
+            await self.playChime(cue)
+        }
+        guard self.isCurrent(generation), !self.isPaused else { return }
         startAudioInputObserver()
         startSilenceMonitor()
     }
@@ -151,13 +157,18 @@ extension TalkModeRuntime {
             self.realtimeRelayStartGeneration == nil, self.realtimeSession == nil
         else { return false }
         phase = recognitionStarted ? .listening : .idle
+        let startFailure = if self.macOSRealtimeRelayOptIn {
+            String(localized: "Realtime unavailable — native speech could not start")
+        } else {
+            String(localized: "Talk could not start — check microphone and speech recognition")
+        }
         return await self.projectRealtimeRelay(relayGeneration, nil) {
             if recognitionStarted, let status {
                 self.controller()?.updatePartialTranscript(status)
             } else if !recognitionStarted {
-                self.controller()?.updatePartialTranscript(
-                    String(localized: "Realtime unavailable — native speech could not start"))
+                self.controller()?.showFailure(startFailure)
             }
+            self.controller()?.updateActiveRoute(isRealtime: recognitionStarted ? false : nil)
             self.controller()?.updatePhase(recognitionStarted ? .listening : .idle)
         }
     }
@@ -188,7 +199,6 @@ extension TalkModeRuntime {
 
     func shouldAttemptRealtimeRelay() -> Bool {
         guard macOSRealtimeRelayOptIn else {
-            logger.debug("talk macOS realtime relay disabled locally; using native speech")
             return false
         }
         guard hasGatewayRealtimeRelayTuple else {
@@ -229,13 +239,24 @@ extension TalkModeRuntime {
             bootstrap: bootstrap,
             lifecycleGeneration: generation,
             relayGeneration: relayGeneration)
-        try await ownAndStartRealtimeSession(
+        let optedIn = await self.chimeEnabled(.wake)
+        try await self.ownAndStartRealtimeSession(
             session,
             lifecycleGeneration: generation,
-            relayGeneration: relayGeneration)
+            relayGeneration: relayGeneration,
+            gateChimeInput: optedIn)
+        let wakeCue = self.chimeLifecycle.ready(enabled: optedIn)
+        if let wakeCue {
+            await self.playChime(wakeCue)
+        }
+        await MainActor.run { session.setChimeInputGated(false) }
+        guard self.isCurrent(generation), self.ownsRealtimeRelay(relayGeneration, session) else {
+            throw CancellationError()
+        }
         realtimeSessionReadyAt = Date()
         phase = .listening
         _ = await self.projectRealtimeRelay(relayGeneration, session) {
+            self.controller()?.updateActiveRoute(isRealtime: true)
             self.controller()?.updatePartialTranscript("")
             self.controller()?.updatePhase(.listening)
         }
@@ -245,6 +266,16 @@ extension TalkModeRuntime {
     }
 
     func fallbackTalkConfig() -> TalkModeGatewayConfigState {
+        if let config = self.config {
+            return TalkModeGatewayConfigState(
+                snapshot: config.snapshot.withoutRealtime(),
+                voiceId: config.voiceId,
+                modelId: config.modelId,
+                outputFormat: config.outputFormat,
+                apiKey: config.apiKey,
+                referenceAudioPath: config.referenceAudioPath,
+                referenceText: config.referenceText)
+        }
         let env = ProcessInfo.processInfo.environment
         return TalkModeGatewayConfigParser.parse(
             defaultModelIdFallback: Self.defaultModelIdFallback,
@@ -287,9 +318,7 @@ extension TalkModeRuntime {
                 options: options,
                 audioCapture: audioCapture,
                 pcmPlayer: dependencies.pcmPlayer(),
-                onStatus: { [weak self] status in
-                    Task { await self?.handleRealtimeStatus(status, relayGeneration: relayGeneration) }
-                },
+                onStatus: { _ in },
                 onIssue: { [weak self] issue in
                     Task { await self?.handleRealtimeIssue(issue, relayGeneration: relayGeneration) }
                 },
@@ -326,7 +355,8 @@ extension TalkModeRuntime {
     private func ownAndStartRealtimeSession(
         _ session: RealtimeTalkRelaySession,
         lifecycleGeneration: Int,
-        relayGeneration: UInt64) async throws
+        relayGeneration: UInt64,
+        gateChimeInput: Bool) async throws
     {
         // Construction crosses executors. Claim ownership only after every lifecycle and
         // attempt fact is revalidated, then publish before start can suspend.
@@ -340,7 +370,15 @@ extension TalkModeRuntime {
         }
         realtimeSession = session
         do {
+            await MainActor.run { session.setChimeInputGated(gateChimeInput) }
+            guard self.isCurrent(lifecycleGeneration), self.ownsRealtimeRelay(relayGeneration, session) else {
+                throw CancellationError()
+            }
             try await session.start()
+            // A cancelled startup can return normally without a ready relay.
+            guard await MainActor.run(body: { session.isReady }) else {
+                throw CancellationError()
+            }
         } catch {
             await MainActor.run { session.stop() }
             if realtimeSession === session {
@@ -352,6 +390,8 @@ extension TalkModeRuntime {
             else {
                 throw CancellationError()
             }
+            // Only the current startup may reset the phase.
+            self.phase = .idle
             throw error
         }
         guard isCurrent(lifecycleGeneration), !isPaused,
@@ -364,13 +404,6 @@ extension TalkModeRuntime {
             }
             throw CancellationError()
         }
-    }
-
-    private func handleRealtimeStatus(_ status: String, relayGeneration: UInt64) {
-        guard let session = realtimeSession,
-              ownsRealtimeRelay(relayGeneration, session)
-        else { return }
-        logger.debug("talk realtime status=\(status, privacy: .public)")
     }
 
     private func handleRealtimeIssue(_ issue: RealtimeTalkRelayIssue, relayGeneration: UInt64) async {
@@ -442,9 +475,8 @@ extension TalkModeRuntime {
         let activeDuration = realtimeSessionReadyAt.map { Date().timeIntervalSince($0) } ?? 0
         realtimeRelayGeneration &+= 1
         let terminalGeneration = realtimeRelayGeneration
-        // Session-owned terminations close before signalling; runtime-initiated ones do not.
-        // stop() is idempotent, so closing here keeps a dead relay and its event subscription
-        // from outliving their owner while recovery starts a replacement session.
+        // Session-owned terminations already closed; a failed microphone restart leaves the relay
+        // open. Retire it before recovery while keeping accepted agent work detached.
         await MainActor.run { session.stop() }
         guard self.ownsRealtimeRelay(terminalGeneration, session) else { return }
         realtimeSession = nil
@@ -456,6 +488,7 @@ extension TalkModeRuntime {
             activeDuration: activeDuration)
         let delay = RealtimeTalkRecovery.restartDelayNanoseconds(attempt: attempt)
         guard await self.projectRealtimeRelay(terminalGeneration, nil, {
+            self.controller()?.updateActiveRoute(isRealtime: nil)
             self.controller()?.updateLevel(0)
             self.controller()?.updateSpeakingLevel(nil)
             self.controller()?.updatePhase(.idle)
@@ -481,6 +514,10 @@ extension TalkModeRuntime {
 
     func handleRealtimeSpeakingChanged(_ speaking: Bool, relayGeneration: UInt64) async {
         guard let session = self.activeRealtimeRelay(relayGeneration) else { return }
+        // Closing an unready startup reports speaking false without becoming ready.
+        guard await MainActor.run(body: { session.isReady }),
+              self.activeRealtimeRelay(relayGeneration) === session
+        else { return }
         let phase: TalkModePhase = speaking ? .speaking : .listening
         self.phase = phase
         _ = await self.projectRealtimeRelay(relayGeneration, session) {

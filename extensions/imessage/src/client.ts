@@ -5,17 +5,22 @@ import {
   captureChannelReadAuthority,
   captureEffectAuthority,
 } from "openclaw/plugin-sdk/fetch-runtime";
-import { logVerbose, type RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
-import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
+import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
+import {
+  isRecord,
+  normalizeLowercaseStringOrEmpty,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveUserPath } from "openclaw/plugin-sdk/text-utility-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { recoverIMessageBridge } from "./bridge-recovery.js";
 import { expandIMessageUserPath } from "./cli-path.js";
 import { DEFAULT_IMESSAGE_PROBE_TIMEOUT_MS } from "./constants.js";
 import { invalidateCachedIMessagePrivateApiStatus } from "./private-api-status.js";
+import {
+  describeIMessageAutomationFailure,
+  normalizeIMessageFullDiskAccessError,
+} from "./process-diagnostics.js";
 
-// Match only the documented Contacts reconciliation diagnostic; other Apple
-// framework messages must keep their error level.
 const IMSG_APPLE_FRAMEWORK_STDERR_PATTERN =
   /^(?:\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d+ imsg\[\d+:\d+\] )?Could not fetch group for change type \d+ with identifier [^:]+:ABGroup, making it a delete change type\.$/u;
 
@@ -58,9 +63,17 @@ export class IMessageRpcRequestError extends Error {
   }
 }
 
-// Only imsg's helper wait error proves a bridge stall; our client timeout can
-// also mean a slow wrapper and must not evict a healthy capability cache.
 function isIMessageBridgeStall(error: unknown): boolean {
+  if (error instanceof IMessageRpcRequestError && isRecord(error.data)) {
+    const { transport, detail } = error.data;
+    if (
+      transport === "bridge_v2" &&
+      typeof detail === "string" &&
+      detail.startsWith("The bridge response deadline expired.")
+    ) {
+      return true;
+    }
+  }
   return error instanceof Error && error.message.includes("Timed out waiting for response");
 }
 
@@ -68,8 +81,6 @@ const BRIDGE_STALL_GUIDANCE =
   "The imsg private API bridge stopped responding. Run `imsg launch` to re-inject the dylib, " +
   "then `openclaw channels status --probe` to refresh capability detection.";
 
-// Direct sends bypass the capability cache. Preserve the original error prefix,
-// class, code, and data so recovery guidance does not break send reconciliation.
 function describeIMessageBridgeStall(error: unknown): unknown {
   if (error instanceof IMessageRpcRequestError) {
     return new IMessageRpcRequestError(
@@ -89,8 +100,6 @@ type PendingRequest = {
   reject: (error: Error) => void;
 };
 
-const PUBLIC_IMESSAGE_FULL_DISK_ACCESS_ERROR =
-  "imsg cannot access ~/Library/Messages/chat.db. Grant Full Disk Access to the Gateway/launcher process and restart Gateway.";
 const IMESSAGE_RPC_CLOSE_GRACE_MS = 500;
 
 function isTestEnv(): boolean {
@@ -99,14 +108,6 @@ function isTestEnv(): boolean {
   }
   const vitest = normalizeLowercaseStringOrEmpty(process.env.VITEST);
   return Boolean(vitest);
-}
-
-function normalizeIMessageFullDiskAccessError(message: string): string | undefined {
-  const normalized = normalizeLowercaseStringOrEmpty(message);
-  if (!normalized.includes("full disk access") || !normalized.includes("chat.db")) {
-    return undefined;
-  }
-  return PUBLIC_IMESSAGE_FULL_DISK_ACCESS_ERROR;
 }
 
 function createLfLineFramer(onLine: (line: string) => void): {
@@ -140,12 +141,9 @@ function createLfLineFramer(onLine: (line: string) => void): {
 
 export class IMessageRpcClient {
   private readonly cliPath: string;
-  // The private-API cache is keyed by the *configured* cliPath (see
-  // actions.ts, which passes `account.config.cliPath` to both the probe and
-  // this client), so invalidation has to use the same unexpanded string. Using
-  // the expanded one silently misses for any `~`-relative cliPath.
   private readonly configuredCliPath: string;
   private readonly dbPath?: string;
+  private readonly remoteHost?: string;
   private readonly runtime?: RuntimeEnv;
   private readonly onNotification?: (msg: IMessageRpcNotification) => void;
   private readonly pending = new Map<string, PendingRequest>();
@@ -164,9 +162,8 @@ export class IMessageRpcClient {
     this.configuredCliPath = opts.cliPath?.trim() || "imsg";
     this.cliPath = expandIMessageUserPath(this.configuredCliPath);
     const dbPath = opts.dbPath?.trim();
-    // An explicitly remote database belongs to the Messages Mac. Only local
-    // database paths are relative to the Gateway user's home directory.
-    this.dbPath = dbPath ? (opts.remoteHost?.trim() ? dbPath : resolveUserPath(dbPath)) : undefined;
+    this.remoteHost = opts.remoteHost?.trim();
+    this.dbPath = dbPath ? (this.remoteHost ? dbPath : resolveUserPath(dbPath)) : undefined;
     this.runtime = opts.runtime;
     this.onNotification = opts.onNotification;
     this.terminal = new Promise((resolve) => {
@@ -204,15 +201,11 @@ export class IMessageRpcClient {
       });
     }
 
-    // Every process/stdio error is terminal for this RPC transport. Settle the
-    // client once and terminate a helper whose pipe failed; otherwise the
-    // monitor can wait forever on an unusable child. #75438 covered stdin only.
     const failFromProcessError = (err: unknown) => this.failTransport(err, child);
     child.on("error", failFromProcessError);
     for (const stream of [child.stdin, child.stdout, child.stderr]) {
       stream.on("error", failFromProcessError);
       stream.once("close", () => {
-        // Bun can close an errored stdio stream without emitting its error event.
         const error = stream.errored;
         if (error) {
           failFromProcessError(error);
@@ -222,14 +215,14 @@ export class IMessageRpcClient {
 
     child.on("close", (code, signal) => {
       if (this.child === child) {
-        // Complete both byte streams before selecting the terminal error so a
-        // final split diagnostic can still provide its public recovery guidance.
         this.stdoutFramer.flush();
         this.stderrFramer.flush();
         this.child = null;
       }
       this.finish(this.buildCloseError(code, signal));
-      this.markReaped();
+      const resolve = this.reapedResolve;
+      this.reapedResolve = null;
+      resolve?.();
     });
   }
 
@@ -301,8 +294,6 @@ export class IMessageRpcClient {
           })
         : pendingResponse;
 
-    // Reject the specific pending request on write error (e.g. EPIPE)
-    // instead of letting it hang until timeout. (#75438)
     try {
       this.child.stdin.write(line, (err) => {
         if (err) {
@@ -315,15 +306,14 @@ export class IMessageRpcClient {
     try {
       return await response;
     } catch (err) {
-      // Successful capability probes have no TTL; invalidate before recovery
-      // so later actions cannot reuse the stalled bridge's available verdict.
       if (isIMessageBridgeStall(err)) {
         invalidateCachedIMessagePrivateApiStatus(this.configuredCliPath);
         try {
           await recoverIMessageBridge(this.configuredCliPath);
         } catch (recoveryError) {
           this.runtime?.error?.(
-            `imessage: automatic bridge recovery failed: ${formatErrorMessage(recoveryError)}`,
+            normalizeIMessageFullDiskAccessError(formatErrorMessage(recoveryError)) ??
+              `imessage: automatic bridge recovery failed. ${BRIDGE_STALL_GUIDANCE}`,
           );
         }
         throw describeIMessageBridgeStall(err);
@@ -365,9 +355,7 @@ export class IMessageRpcClient {
   private signalChild(child: ChildProcessWithoutNullStreams, signal: NodeJS.Signals): void {
     try {
       child.kill(signal);
-    } catch {
-      // The helper may have exited between the grace timer and the signal.
-    }
+    } catch {}
   }
 
   private failTransport(err: unknown, child: ChildProcessWithoutNullStreams | null): void {
@@ -392,24 +380,22 @@ export class IMessageRpcClient {
     if (!trimmed) {
       return;
     }
-    // The Full Disk Access promotion below must still see every line, including
-    // the benign ones, so record before choosing the log level.
     this.recordProcessDiagnostic(trimmed);
     if (IMSG_APPLE_FRAMEWORK_STDERR_PATTERN.test(trimmed)) {
-      logVerbose(`imsg rpc: ${trimmed}`);
       return;
     }
-    this.runtime?.error?.(`imsg rpc: ${trimmed}`);
+    this.runtime?.error?.(
+      normalizeIMessageFullDiskAccessError(trimmed) ?? "imsg rpc: stderr diagnostic received",
+    );
   }
 
   private handleLine(line: string) {
     let parsed: IMessageRpcResponse<unknown>;
     try {
       parsed = JSON.parse(line) as IMessageRpcResponse<unknown>;
-    } catch (err) {
+    } catch {
       this.recordProcessDiagnostic(line);
-      const detail = formatErrorMessage(err);
-      this.runtime?.error?.(`imsg rpc: failed to parse ${line}: ${detail}`);
+      this.runtime?.error?.("imsg rpc: failed to parse JSON response");
       return;
     }
 
@@ -437,8 +423,13 @@ export class IMessageRpcClient {
           }
         }
         const msg = suffixes.length > 0 ? `${baseMessage}: ${suffixes.join(" ")}` : baseMessage;
+        const guidance = describeIMessageAutomationFailure(details, this.remoteHost);
         pending.reject(
-          new IMessageRpcRequestError(msg, typeof code === "number" ? code : undefined, details),
+          new IMessageRpcRequestError(
+            guidance ? `${msg} ${guidance}` : msg,
+            typeof code === "number" ? code : undefined,
+            details,
+          ),
         );
         return;
       }
@@ -469,28 +460,18 @@ export class IMessageRpcClient {
     return new Error("imsg rpc closed");
   }
 
-  private failAll(err: Error) {
-    for (const [key, pending] of this.pending.entries()) {
-      pending.reject(err);
-      this.pending.delete(key);
-    }
-  }
-
   private finish(err: Error): boolean {
     const resolve = this.terminalResolve;
     if (!resolve) {
       return false;
     }
     this.terminalResolve = null;
-    this.failAll(err);
+    for (const [key, pending] of this.pending.entries()) {
+      pending.reject(err);
+      this.pending.delete(key);
+    }
     resolve(err);
     return true;
-  }
-
-  private markReaped(): void {
-    const resolve = this.reapedResolve;
-    this.reapedResolve = null;
-    resolve?.();
   }
 }
 

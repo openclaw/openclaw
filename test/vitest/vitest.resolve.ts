@@ -3,54 +3,27 @@ import acpCorePackageJson from "../../packages/acp-core/package.json" with { typ
 import normalizationCorePackageJson from "../../packages/normalization-core/package.json" with { type: "json" };
 import { pluginSdkSubpaths } from "../../scripts/lib/plugin-sdk-entries.mts";
 import privateLocalOnlyPluginSdkSubpaths from "../../scripts/lib/plugin-sdk-private-local-only-subpaths.json" with { type: "json" };
+import { createVitestSourcePackageAliases } from "./vitest.source-package-alias.ts";
 
 const sourcePluginSdkSubpaths = [
   ...new Set([...pluginSdkSubpaths, ...privateLocalOnlyPluginSdkSubpaths]),
 ].toSorted((left, right) => left.localeCompare(right));
 
-// Native fixture configs need aliases without loading the test runner plugins.
 export function createVitestResolveConfig(repoRoot: string) {
-  function sourcePackageAlias(packageId: string, subpath?: string) {
-    return {
-      find: `@openclaw/${packageId}${subpath ? `/${subpath}` : ""}`,
-      replacement: path.join(
-        repoRoot,
-        "packages",
-        packageId,
-        "src",
-        ...(subpath ? subpath.split("/") : ["index"]).map((part, index, parts) =>
-          index === parts.length - 1 ? `${part}.ts` : part,
-        ),
-      ),
-    };
-  }
-
-  function sourcePackageAliasesFromExports(packageId: string, exports: Record<string, unknown>) {
-    return Object.keys(exports)
-      .map((exportKey) => (exportKey === "." ? undefined : exportKey.slice(2)))
-      .filter((subpath) => subpath === undefined || (subpath && !subpath.includes("..")))
-      .toSorted((a, b) => (a ?? "").localeCompare(b ?? ""))
-      .map((subpath) => sourcePackageAlias(packageId, subpath));
-  }
+  const { sourcePackageAlias, sourcePackageAliasesFromExports } =
+    createVitestSourcePackageAliases(repoRoot);
 
   return {
     alias: [
       {
-        // Route bare `zod` through a runtime shim (same pattern as the
-        // discord-api-types shims below): zod's own entry re-exports `z` as a
-        // namespace binding, which Bun's linker drops under Vitest's loader
-        // hooks. The shim exposes the identical surface on Node and Bun.
         find: /^zod$/u,
         replacement: path.join(repoRoot, "test", "vitest", "zod-runtime.ts"),
       },
       {
-        // Bypass Bun's bare-undici builtin (MockAgent is a stub) while keeping
-        // package resolution relative to the importer and its installed version.
         find: /^undici$/u,
         replacement: "undici/index.js",
       },
       {
-        // Keep the installed WebSocket package and its mocks on one module identity in Bun.
         find: /^ws$/u,
         replacement: path.join(repoRoot, "node_modules", "ws", "wrapper.mjs"),
       },
@@ -169,6 +142,16 @@ export function createVitestResolveConfig(repoRoot: string) {
         replacement: path.join(repoRoot, "packages", "gateway-protocol", "src", "schema.ts"),
       },
       {
+        find: "@openclaw/gateway-protocol/session-row-deltas",
+        replacement: path.join(
+          repoRoot,
+          "packages",
+          "gateway-protocol",
+          "src",
+          "session-row-deltas.ts",
+        ),
+      },
+      {
         find: "@openclaw/gateway-protocol/startup-unavailable",
         replacement: path.join(
           repoRoot,
@@ -195,6 +178,21 @@ export function createVitestResolveConfig(repoRoot: string) {
       {
         find: "@openclaw/gateway-protocol",
         replacement: path.join(repoRoot, "packages", "gateway-protocol", "src", "index.ts"),
+      },
+      {
+        find: "@openclaw/ai/internal/model-request-body",
+        replacement: path.join(
+          repoRoot,
+          "packages",
+          "ai",
+          "src",
+          "transports",
+          "model-request-body.ts",
+        ),
+      },
+      {
+        find: "@openclaw/ai/internal/session-resources",
+        replacement: path.join(repoRoot, "packages", "ai", "src", "session-resources.ts"),
       },
       {
         find: /^@openclaw\/ai\/internal\/(.+)$/,
@@ -277,6 +275,7 @@ export function createVitestResolveConfig(repoRoot: string) {
         ),
       },
       sourcePackageAlias("model-catalog-core", "model-catalog-pricing"),
+      sourcePackageAlias("model-catalog-core", "model-inference-capabilities"),
       {
         find: "@openclaw/model-catalog-core/model-catalog-types",
         replacement: path.join(
@@ -372,7 +371,13 @@ export function createVitestResolveConfig(repoRoot: string) {
       sourcePackageAlias("session-url-contract", "public-share"),
       sourcePackageAlias("session-url-contract"),
       sourcePackageAlias("workboard-contract"),
+      sourcePackageAlias("openclaw-id-protocol", "testing"),
+      sourcePackageAlias("openclaw-id-protocol"),
       ...sourcePackageAliasesFromExports("acp-core", acpCorePackageJson.exports),
+      {
+        find: "#test/session-transcript-lock-runtime",
+        replacement: path.join(repoRoot, "src", "plugin-sdk", "session-transcript-lock-runtime.ts"),
+      },
       ...sourcePluginSdkSubpaths.map((subpath) => ({
         find: `openclaw/plugin-sdk/${subpath}`,
         replacement: path.join(repoRoot, "src", "plugin-sdk", `${subpath}.ts`),

@@ -1,3 +1,4 @@
+import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { ProviderModelRouteSource } from "../../../plugin-sdk/provider-model-types.js";
 import {
   providerOwnsDynamicModelPreparation,
@@ -5,23 +6,26 @@ import {
 } from "../../../plugins/provider-runtime.js";
 import type { AuthProfileStore } from "../../auth-profiles.js";
 import { resolveExternalCliAuthOverlayScopeFromSelection } from "../../auth-profiles/external-cli-auth-selection.js";
-import type { AgentHarness } from "../../harness/types.js";
+import { resolveSharedNativeLoginRoute } from "../../harness/support.js";
+import type { AgentHarnessImplementation } from "../../harness/types.js";
+import { hasSyntheticLocalProviderAuthConfig } from "../../model-auth-provider-config.js";
 import {
   ensureAuthProfileStoreAsync,
   ensureAuthProfileStoreWithoutExternalProfilesAsync,
 } from "../../model-auth.js";
 import { OPENAI_PROVIDER_ID } from "../../openai-routing.js";
 import type { PreparedModelRuntimeSnapshot } from "../../prepared-model-runtime.js";
+import { isConfiguredKeyAuthSource } from "../../provider-model-auth-source-plan.js";
 import { buildAgentRuntimeAuthPlan } from "../../runtime-plan/auth.js";
 import {
   createPreparedRuntimeModelMaterializer,
   providerUsesCredentialScopedModelMetadata,
 } from "../../runtime-plan/credential-scoped-model.js";
-import {
-  prepareAgentRuntimeAuth,
-  type PreparedAgentRuntimeAuth,
-  type PreparedAgentRuntimeAuthAttempt,
-} from "../../runtime-plan/prepare-auth.js";
+import { prepareAgentRuntimeAuth } from "../../runtime-plan/prepare-auth.js";
+import type {
+  PreparedAgentRuntimeAuth,
+  PreparedAgentRuntimeAuthAttempt,
+} from "../../runtime-plan/types.js";
 import { resolveModelAsync } from "../model.js";
 import type { PreparedNativeSessionRuntime } from "./model-setup.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
@@ -29,54 +33,45 @@ import type { RunEmbeddedAgentParams } from "./params.js";
 type ModelResolution = Awaited<ReturnType<typeof resolveModelAsync>>;
 type RuntimeModel = NonNullable<ModelResolution["model"]>;
 
-export async function prepareEmbeddedRunAuthPlan(params: {
-  assertCurrent: () => void;
-  runParams: RunEmbeddedAgentParams;
+export async function loadRunAuthProfileStore(params: {
   provider: string;
-  /** Selected logical ID returned by the model resolver. */
   modelId: string;
-  model: RuntimeModel;
+  modelApi: RuntimeModel["api"];
+  config: OpenClawConfig | undefined;
+  agentId?: string;
   agentDir: string;
-  workspaceDir: string;
-  requestStreamTransportOverrides?: "present";
-  nativeModelOwned: boolean;
-  /** Picker routes for a native-owned model; its placeholder transport is not an observation. */
-  observedRoutes?: readonly ProviderModelRouteSource[];
-  nativeSessionRuntime?: PreparedNativeSessionRuntime;
-  authStorage: ModelResolution["authStorage"];
-  modelRegistry: ModelResolution["modelRegistry"];
-  preparedModelRuntime?: PreparedModelRuntimeSnapshot;
-  getAgentHarness: () => AgentHarness;
-  setAgentHarness: (harness: AgentHarness) => void;
-  getRuntimeModel: () => RuntimeModel;
-  getEffectiveModel: () => RuntimeModel;
-  applyResolvedRuntimeModel: (model: RuntimeModel) => void;
-  selectHarnessForPreparedAttempts: (
-    model: RuntimeModel,
-    attempts: readonly PreparedAgentRuntimeAuthAttempt[],
-  ) => AgentHarness;
-  markStage?: (stage: string) => void;
-}) {
-  const runParams = params.runParams;
+  workspaceDir?: string;
+  authProfileId?: string;
+  authProfileIdSource?: "auto" | "user";
+  inheritedAuthDir?: string;
+  pluginHarnessOwnsTransport: boolean;
+}): Promise<{
+  store: AuthProfileStore;
+  lockedProfileId?: string;
+  preferredProfileId?: string;
+}> {
+  const requestedProfileId = params.authProfileId?.trim() || undefined;
+  const lockedProfileId = params.authProfileIdSource === "user" ? requestedProfileId : undefined;
   const usesOpenAIAuthRouting = params.provider === OPENAI_PROVIDER_ID;
-  const initialHarness = params.getAgentHarness();
-  const initialPluginHarnessOwnsTransport = initialHarness.id !== "openclaw";
-  const openClawNativeCodexResponsesNeedsAuthBootstrap =
-    !initialPluginHarnessOwnsTransport &&
+  const canLoadOpenAIOverlayDirectly =
     usesOpenAIAuthRouting &&
-    params.getEffectiveModel().api === "openai-chatgpt-responses";
+    (params.modelApi === "openai-chatgpt-responses" ||
+      !requestedProfileId ||
+      lockedProfileId !== undefined);
   const resolveExternalCliAuthScope = (store?: AuthProfileStore) =>
     resolveExternalCliAuthOverlayScopeFromSelection({
-      ...params,
-      cfg: runParams.config,
-      agentId: runParams.agentId,
+      provider: params.provider,
+      modelId: params.modelId,
+      workspaceDir: params.workspaceDir,
+      cfg: params.config,
+      agentId: params.agentId,
       ...(store ? { store } : {}),
       userPinnedAuthProfileId:
-        runParams.authProfileIdSource === "user" ? runParams.authProfileId : undefined,
+        params.authProfileIdSource === "user" ? params.authProfileId : undefined,
     });
-  let externalCliAuthScope = initialPluginHarnessOwnsTransport
+  let externalCliAuthScope = params.pluginHarnessOwnsTransport
     ? { ignoreAutoPreferredProfile: false }
-    : openClawNativeCodexResponsesNeedsAuthBootstrap
+    : canLoadOpenAIOverlayDirectly
       ? {
           providerIds: [OPENAI_PROVIDER_ID],
           ignoreAutoPreferredProfile: false,
@@ -84,28 +79,26 @@ export async function prepareEmbeddedRunAuthPlan(params: {
       : resolveExternalCliAuthScope();
   const authStoreOptions = {
     migrationProvider: params.provider,
-    config: runParams.config,
-    profileId: runParams.authProfileId,
+    config: params.config,
+    inheritedAuthDir: params.inheritedAuthDir,
+    profileId: params.authProfileId,
     allowKeychainPrompt: false,
   };
   let noExternalAuthStore: AuthProfileStore | undefined;
-  if (!initialPluginHarnessOwnsTransport && !externalCliAuthScope.providerIds) {
+  if (!params.pluginHarnessOwnsTransport && !externalCliAuthScope.providerIds) {
     noExternalAuthStore = await ensureAuthProfileStoreWithoutExternalProfilesAsync(
       params.agentDir,
       authStoreOptions,
     );
     externalCliAuthScope = resolveExternalCliAuthScope(noExternalAuthStore);
   }
-  params.markStage?.("scope");
 
-  // Provider pins own ambient overlays at this loader seam. Stored profiles
-  // and explicit bindings remain available for the cross-class auth contracts.
   const externalCliProviderIds = usesOpenAIAuthRouting
     ? [OPENAI_PROVIDER_ID]
-    : initialPluginHarnessOwnsTransport
+    : params.pluginHarnessOwnsTransport
       ? undefined
       : externalCliAuthScope.providerIds;
-  const attemptAuthProfileStore = externalCliProviderIds
+  const store = externalCliProviderIds
     ? await ensureAuthProfileStoreAsync(params.agentDir, {
         ...authStoreOptions,
         externalCliProviderIds,
@@ -115,19 +108,107 @@ export async function prepareEmbeddedRunAuthPlan(params: {
         params.agentDir,
         authStoreOptions,
       )));
-  params.markStage?.("store");
 
-  const requestedProfileId = runParams.authProfileId?.trim() || undefined;
-  const lockedProfileId = runParams.authProfileIdSource === "user" ? requestedProfileId : undefined;
   const preferredProfileId =
     externalCliAuthScope.ignoreAutoPreferredProfile && !lockedProfileId
       ? undefined
       : requestedProfileId;
+  return { store, lockedProfileId, preferredProfileId };
+}
+
+export function prepareSharedNativeLoginAuth(params: {
+  harness: AgentHarnessImplementation;
+  provider: string;
+  modelId: string;
+  config?: RunEmbeddedAgentParams["config"];
+  agentId?: string;
+  workspaceDir: string;
+  metadataSnapshot?: PreparedModelRuntimeSnapshot["metadataSnapshot"];
+}): PreparedAgentRuntimeAuth | undefined {
+  const route = resolveSharedNativeLoginRoute(params);
+  if (!route) {
+    return undefined;
+  }
+  const plan = buildAgentRuntimeAuthPlan({
+    provider: params.provider,
+    modelId: params.modelId,
+    harnessId: params.harness.id,
+    ...(route.runtimePolicy && {
+      deferredRouteSupport: {
+        requestTransportOverrides: route.requestTransportOverrides ?? "none",
+        runtimePolicy: route.runtimePolicy,
+      },
+    }),
+    allowHarnessAuthProfileForwarding: false,
+    metadataSnapshot: params.metadataSnapshot,
+    config: params.config,
+    workspaceDir: params.workspaceDir,
+  });
+  return { plan, attempts: [{ kind: "implicit", plan }] };
+}
+
+export async function prepareEmbeddedRunAuthPlan(params: {
+  assertCurrent: () => void;
+  runParams: RunEmbeddedAgentParams;
+  provider: string;
+  modelId: string;
+  model: RuntimeModel;
+  agentDir: string;
+  workspaceDir: string;
+  requestStreamTransportOverrides?: "present";
+  nativeModelOwned: boolean;
+  observedRoutes?: readonly ProviderModelRouteSource[];
+  nativeSessionRuntime?: PreparedNativeSessionRuntime;
+  authStorage: ModelResolution["authStorage"];
+  modelRegistry: ModelResolution["modelRegistry"];
+  preparedModelRuntime?: PreparedModelRuntimeSnapshot;
+  requireConfiguredTransportAuth?: boolean;
+  getAgentHarness: () => AgentHarnessImplementation;
+  setAgentHarness: (harness: AgentHarnessImplementation) => void;
+  getRuntimeModel: () => RuntimeModel;
+  getEffectiveModel: () => RuntimeModel;
+  applyResolvedRuntimeModel: (model: RuntimeModel) => void;
+  selectHarnessForPreparedAttempts: (
+    model: RuntimeModel,
+    attempts: readonly PreparedAgentRuntimeAuthAttempt[],
+  ) => AgentHarnessImplementation;
+}) {
+  const runParams = params.runParams;
+  const {
+    store: attemptAuthProfileStore,
+    lockedProfileId,
+    preferredProfileId,
+  } = await loadRunAuthProfileStore({
+    provider: params.provider,
+    modelId: params.modelId,
+    modelApi: params.getEffectiveModel().api,
+    config: runParams.config,
+    agentId: runParams.agentId,
+    agentDir: params.agentDir,
+    workspaceDir: params.workspaceDir,
+    authProfileId: runParams.authProfileId,
+    authProfileIdSource: runParams.authProfileIdSource,
+    inheritedAuthDir: params.preparedModelRuntime?.inheritedAuthDir,
+    pluginHarnessOwnsTransport: params.getAgentHarness().id !== "openclaw",
+  });
   const createAuthPreparation = (): PreparedAgentRuntimeAuth => {
     const harness = params.getAgentHarness();
+    const shared =
+      params.nativeModelOwned && !lockedProfileId
+        ? prepareSharedNativeLoginAuth({
+            harness,
+            provider: params.provider,
+            modelId: params.modelId,
+            config: runParams.config,
+            agentId: runParams.agentId,
+            workspaceDir: params.workspaceDir,
+            metadataSnapshot: params.preparedModelRuntime?.metadataSnapshot,
+          })
+        : undefined;
+    if (shared) {
+      return shared;
+    }
     if (params.nativeSessionRuntime?.auth === "native") {
-      // Only the binding-owned connection bypasses host credentials and routes;
-      // preserving a native model alone still uses the normal auth planner below.
       const plan = buildAgentRuntimeAuthPlan({
         provider: params.provider,
         modelId: params.modelId,
@@ -139,7 +220,7 @@ export async function prepareEmbeddedRunAuthPlan(params: {
       });
       return { plan, attempts: [{ kind: "implicit", plan }] };
     }
-    return prepareAgentRuntimeAuth({
+    const prepared = prepareAgentRuntimeAuth({
       provider: params.provider,
       modelId: params.modelId,
       ...(params.observedRoutes
@@ -170,6 +251,31 @@ export async function prepareEmbeddedRunAuthPlan(params: {
           context,
         }),
     });
+    if (
+      params.requireConfiguredTransportAuth &&
+      prepared.attempts.some((attempt) => {
+        if (
+          attempt.kind === "implicit" &&
+          attempt.plan.credentialSource?.kind === "none" &&
+          attempt.plan.forwardedAuthProfileId === undefined &&
+          hasSyntheticLocalProviderAuthConfig({ cfg: runParams.config, provider: params.provider })
+        ) {
+          return false;
+        }
+        return (
+          attempt.kind !== "direct" ||
+          attempt.plan.forwardedAuthProfileId !== undefined ||
+          !isConfiguredKeyAuthSource(attempt.plan.credentialSource) ||
+          (attempt.plan.credentialSource?.kind === "direct" &&
+            attempt.plan.credentialSource.authorization !== "declared")
+        );
+      })
+    ) {
+      throw new Error(
+        "Connection recovery requires configured direct auth or a local no-auth transport.",
+      );
+    }
+    return prepared;
   };
   const providerUsesProfileScopedModelMetadata = providerUsesCredentialScopedModelMetadata({
     ...params,
@@ -209,9 +315,6 @@ export async function prepareEmbeddedRunAuthPlan(params: {
   let resolvedAuthPreparation = createAuthPreparation();
   for (let preparation = 0; ; preparation += 1) {
     params.applyResolvedRuntimeModel(await materializeAuthPlan(resolvedAuthPreparation.plan));
-    if (preparation === 0) {
-      params.markStage?.("prepare-plan");
-    }
     const selectedHarness = params.selectHarnessForPreparedAttempts(
       params.getEffectiveModel(),
       resolvedAuthPreparation.attempts,
@@ -227,7 +330,6 @@ export async function prepareEmbeddedRunAuthPlan(params: {
     params.setAgentHarness(selectedHarness);
     resolvedAuthPreparation = createAuthPreparation();
   }
-  params.markStage?.("harness");
 
   return {
     attemptAuthProfileStore,

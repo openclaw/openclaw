@@ -2,8 +2,8 @@ import "../styles/gateway-vitals.css";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { formatDurationCompact } from "../lib/format-duration.ts";
 import { i18nRevision } from "../lib/reactive/i18n.ts";
+import { defineSolidBridge } from "../lib/solid-bridge.ts";
 import type { SparklineSample } from "../lib/sparkline-types.ts";
-import { defineSolidBridge } from "../lit/solid-bridge.ts";
 
 export type { SparklineSample } from "../lib/sparkline-types.ts";
 
@@ -17,7 +17,6 @@ type SparklineProps = {
   autorange: boolean;
 };
 
-// Chart geometry in viewBox units; HTML markers use percentages as the SVG stretches.
 const CHART_WIDTH = 100;
 const CHART_HEIGHT = 40;
 const CHART_TOP_PAD = 4;
@@ -43,7 +42,6 @@ function SparklineContent(props: SparklineProps) {
     if (!props.autorange) {
       return { min: 0, span: max > 0 ? max : 1 };
     }
-    // Keep a steady metric's trend visible without implying a drop to zero.
     const spread = Math.max(max - min, max * 0.02, 1e-9);
     const base = Math.max(min - spread * 0.5, 0);
     return { min: base, span: Math.max(max - base, 1e-9) };
@@ -160,7 +158,10 @@ function SparklineContent(props: SparklineProps) {
             <div class="sparkline-tile__hairline" style={{ left: `${hoverLeft()}%` }} />
           </Show>
           <div
-            class={`sparkline-tile__dot sparkline-tile__dot--${hover() ? "hover" : "now"}`}
+            class={[
+              "sparkline-tile__dot",
+              hover() ? "sparkline-tile__dot--hover" : "sparkline-tile__dot--now",
+            ]}
             style={{
               left: hover() ? `${hoverLeft()}%` : "calc(100% - 3px)",
               top: `${(toY(shown()!.value) / CHART_HEIGHT) * 100}%`,

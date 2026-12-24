@@ -1,11 +1,14 @@
-import { Icon } from "../../../components/solid/icon.tsx";
+import { Portal, render } from "@solidjs/web";
+import { registerModalSurface } from "../../../components/overlay-registry.ts";
+import { Checkbox } from "../../../components/solid/checkbox.tsx";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import { listen } from "../../../lib/reactive/listener.ts";
 import { getSafeLocalStorage } from "../../../local-storage.ts";
+import { MessageActionButton } from "./chat-message-action-button.tsx";
 
 registerEnglishCatalog(registerChatMessageMetadataEnglish);
 
-// Persisted preference key: renaming it would reset users' "Don't ask again" choice.
 const SKIP_REWIND_CONFIRM_PREFERENCE = "openclaw:skip-rewind-confirm";
 const CONFIRMED_ACTION_VIEWPORT_MARGIN_PX = 8;
 const CONFIRMED_ACTION_TRIGGER_GAP_PX = 6;
@@ -45,8 +48,8 @@ function resolveViewportBounds() {
   const viewport = window.visualViewport;
   const left = viewport?.offsetLeft ?? 0;
   const top = viewport?.offsetTop ?? 0;
-  const width = viewport?.width ?? window.innerWidth ?? document.documentElement.clientWidth;
-  const height = viewport?.height ?? window.innerHeight ?? document.documentElement.clientHeight;
+  const width = viewport?.width ?? window.innerWidth;
+  const height = viewport?.height ?? window.innerHeight;
 
   return {
     bottom: top + height,
@@ -57,10 +60,7 @@ function resolveViewportBounds() {
 }
 
 function clampConfirmedActionPosition(value: number, min: number, max: number) {
-  if (max < min) {
-    return min;
-  }
-  return Math.min(Math.max(value, min), max);
+  return Math.max(min, Math.min(value, max));
 }
 
 function placeConfirmedActionPopover(trigger: HTMLElement, popover: HTMLElement) {
@@ -96,20 +96,15 @@ function placeConfirmedActionPopover(trigger: HTMLElement, popover: HTMLElement)
 
 export function RewindButton(props: { onRewind: () => void }) {
   const label = () => t("chat.messages.rewind");
+  const rewind = () => props.onRewind();
   return (
     <span class="chat-confirm-wrap chat-rewind-wrap">
-      <openclaw-tooltip prop:content={label()}>
-        <button
-          class="chat-group-rewind"
-          aria-label={label()}
-          onClick={(event: Event) =>
-            // SAFETY: This handler is registered on the native button rendered here.
-            openChatRewindConfirmation(event.currentTarget as HTMLElement, () => props.onRewind())
-          }
-        >
-          <Icon name="refresh" />
-        </button>
-      </openclaw-tooltip>
+      <MessageActionButton
+        class="chat-group-rewind"
+        label={label()}
+        icon="refresh"
+        onClick={(event) => openChatRewindConfirmation(event.currentTarget, rewind)}
+      />
     </span>
   );
 }
@@ -131,51 +126,81 @@ export function openChatRewindConfirmation(btn: HTMLElement, action: () => void)
     existing.dismiss({ restoreFocus: true });
     return;
   }
-  const popover = document.createElement("div");
-  popover.className = "chat-confirm-popover";
-  popover.setAttribute("role", "dialog");
-  popover.setAttribute("aria-modal", "true");
-  popover.setAttribute("aria-label", confirmText);
-  popover.innerHTML = `
-    <p class="chat-confirm-popover__text"></p>
-    <label class="chat-confirm-popover__remember">
-      <input type="checkbox" class="chat-confirm-popover__check" />
-      <span></span>
-    </label>
-    <div class="chat-confirm-popover__actions">
-      <button class="chat-confirm-popover__cancel" type="button"></button>
-      <button class="chat-confirm-popover__yes" type="button"></button>
-    </div>
-  `;
-  const cancel = popover.querySelector<HTMLButtonElement>(".chat-confirm-popover__cancel")!;
-  const yes = popover.querySelector<HTMLButtonElement>(".chat-confirm-popover__yes")!;
-  const check = popover.querySelector<HTMLInputElement>(".chat-confirm-popover__check")!;
-  popover.querySelector(".chat-confirm-popover__text")!.textContent = confirmText;
-  yes.textContent = confirmLabel;
-  popover.querySelector(".chat-confirm-popover__remember span")!.textContent = t(
-    "chat.messages.dontAskAgain",
+  let popover!: HTMLDivElement;
+  let cancel!: HTMLButtonElement;
+  let yes!: HTMLButtonElement;
+  let check!: HTMLInputElement;
+  const disposePopover = render(
+    () => (
+      <Portal mount={owner.ownerDocument.body}>
+        <div
+          ref={(element) => (popover = element)}
+          class="chat-confirm-popover"
+          role="dialog"
+          aria-modal="true"
+          aria-label={confirmText}
+          onClick={(event) => event.stopPropagation()}
+          onKeyDown={containKeyboardFocus}
+        >
+          <p class="chat-confirm-popover__text">{confirmText}</p>
+          <label class="chat-confirm-popover__remember">
+            <Checkbox ref={(element) => (check = element)} />
+            <span>{t("chat.messages.dontAskAgain")}</span>
+          </label>
+          <div class="chat-confirm-popover__actions">
+            <button
+              ref={(element) => (cancel = element)}
+              class="chat-confirm-popover__cancel"
+              type="button"
+              onClick={(event) => {
+                event.stopPropagation();
+                dismissPopover({ restoreFocus: true });
+              }}
+            >
+              {t("common.cancel")}
+            </button>
+            <button
+              ref={(element) => (yes = element)}
+              class="chat-confirm-popover__yes"
+              type="button"
+              onClick={(event) => {
+                event.stopPropagation();
+                if (check.checked) {
+                  try {
+                    getSafeLocalStorage()?.setItem(SKIP_REWIND_CONFIRM_PREFERENCE, "1");
+                  } catch {}
+                }
+                dismissPopover();
+                action();
+              }}
+            >
+              {confirmLabel}
+            </button>
+          </div>
+        </div>
+      </Portal>
+    ),
+    owner.ownerDocument.createDocumentFragment(),
   );
-  cancel.textContent = t("common.cancel");
-  // Virtual transcript rows use transforms for positioning, which makes fixed
-  // descendants relative to the row instead of the viewport. Portal the dialog
-  // so the viewport-clamped coordinates stay correct in web and native hosts.
-  owner.ownerDocument.body.appendChild(popover);
+  const releaseModalSurface = registerModalSurface(popover);
   confirmedActions.set(owner, { popover, dismiss: dismissPopover });
   placeConfirmedActionPopover(btn, popover);
 
   let dismissed = false;
   let ownerObserver: MutationObserver | null = null;
+  let stopOutsideClick: (() => void) | undefined;
   function dismissPopover(options?: ConfirmedActionDismissOptions) {
     if (dismissed) {
       return;
     }
     dismissed = true;
+    releaseModalSurface();
     ownerObserver?.disconnect();
-    document.removeEventListener("click", closeOnOutside, true);
-    document.removeEventListener("contextmenu", closeOnOutside, true);
-    window.removeEventListener("keydown", closeOnEscape, true);
+    stopOutsideClick?.();
+    stopContextMenu();
+    stopEscape();
     confirmedActions.delete(owner);
-    popover.remove();
+    disposePopover();
     if (options?.restoreFocus && btn.isConnected) {
       btn.focus({ preventScroll: true });
     }
@@ -209,21 +234,8 @@ export function openChatRewindConfirmation(btn: HTMLElement, action: () => void)
       to.focus();
     }
   }
-  cancel.addEventListener("click", () => dismissPopover({ restoreFocus: true }));
-  yes.addEventListener("click", () => {
-    if (check.checked) {
-      try {
-        getSafeLocalStorage()?.setItem(SKIP_REWIND_CONFIRM_PREFERENCE, "1");
-      } catch {}
-    }
-    dismissPopover();
-    action();
-  });
-  // Keep this portaled dialog's clicks from dismissing its owning context menu.
-  popover.addEventListener("click", (event) => event.stopPropagation());
-  popover.addEventListener("keydown", containKeyboardFocus);
-  document.addEventListener("contextmenu", closeOnOutside, true);
-  window.addEventListener("keydown", closeOnEscape, true);
+  const stopContextMenu = listen(document, "contextmenu", closeOnOutside, true);
+  const stopEscape = listen(window, "keydown", closeOnEscape, true);
   ownerObserver = new MutationObserver(() => {
     if (!owner.isConnected || !btn.isConnected) {
       dismissPopover();
@@ -234,7 +246,7 @@ export function openChatRewindConfirmation(btn: HTMLElement, action: () => void)
   requestAnimationFrame(() => {
     if (!dismissed && popover.isConnected) {
       placeConfirmedActionPopover(btn, popover);
-      document.addEventListener("click", closeOnOutside, true);
+      stopOutsideClick = listen(document, "click", closeOnOutside, true);
     }
   });
 }

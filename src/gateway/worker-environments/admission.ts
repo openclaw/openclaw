@@ -7,17 +7,12 @@ import {
 import { safeEqualSecret } from "../../security/secret-equal.js";
 import {
   sameWorkerProtocolFeatures,
-  supportsCurrentWorkerLaunch,
   type ExpectedWorkerBuild,
 } from "../../worker/worker-build-identity.js";
 import type { WorkerConnectionIdentity } from "./connection-identity.js";
 import { hashWorkerCredential } from "./credential.js";
-import type {
-  WorkerEnvironmentBootstrapReceipt,
-  WorkerEnvironmentRecord,
-} from "./environment-record.js";
 import type { WorkerSessionTurnClaim } from "./placement-record.js";
-import { isWorkerEnvironmentAttachedTo } from "./placement-target.js";
+import { isWorkerRetainedWindowOpen } from "./retained-work-window.js";
 import type { WorkerEnvironmentStore } from "./store.js";
 
 export type { WorkerConnectionIdentity } from "./connection-identity.js";
@@ -34,53 +29,16 @@ export class StaleWorkerBuildError extends Error {
   }
 }
 
-export function requireCurrentWorkerTurnEnvironment(params: {
-  environments: {
-    get(environmentId: string): (WorkerEnvironmentRecord & { error?: string }) | undefined;
-  };
-  placement: {
-    environmentId: string;
-    activeOwnerEpoch: number;
-    workerBundleHash: string;
-    sessionId: string;
-  };
-}): {
-  environment: WorkerEnvironmentRecord;
-  bootstrapReceipt: WorkerEnvironmentBootstrapReceipt;
-} {
-  const { placement } = params;
-  const environment = params.environments.get(placement.environmentId);
-  const bootstrapReceipt = environment?.bootstrapReceipt;
-  if (environment?.error === STALE_WORKER_BUILD_REASON) {
-    throw new StaleWorkerBuildError();
-  }
-  if (
-    !isWorkerEnvironmentAttachedTo(environment, placement) ||
-    !bootstrapReceipt ||
-    bootstrapReceipt.bundleHash !== placement.workerBundleHash
-  ) {
-    throw new Error("Active worker placement does not match its attached environment");
-  }
-  if (!supportsCurrentWorkerLaunch(bootstrapReceipt)) {
-    throw new Error(
-      "Active worker bundle lacks the current launch capability; reprovision the worker before launch",
-    );
-  }
-  return { environment, bootstrapReceipt };
-}
-
 type WorkerConnectionAdmissionResult =
   | { ok: true; identity: WorkerConnectionIdentity }
   | { ok: false; reason: WorkerAdmissionFailureReason };
 
-/** Validate an opaque credential and every server-owned worker admission binding. */
 export function admitWorkerConnection(params: {
   store: WorkerEnvironmentStore;
   admission: WorkerConnectParams["admission"];
   expectedBuild: ExpectedWorkerBuild;
   nowMs: number;
   turnClaim?: WorkerSessionTurnClaim;
-  /** Service-only: exact durable turn validation must follow before admission succeeds. */
   allowExpiredCredential?: boolean;
 }): WorkerConnectionAdmissionResult {
   const { admission, store } = params;
@@ -121,7 +79,8 @@ export function admitWorkerConnection(params: {
       environment.state !== "idle" &&
       environment.state !== "attached") ||
     environment.destroyRequestedAtMs !== null ||
-    !environment.bootstrapReceipt
+    !environment.bootstrapReceipt ||
+    !isWorkerRetainedWindowOpen(environment, params.nowMs)
   ) {
     return { ok: false, reason: "environment-unavailable" };
   }
@@ -182,7 +141,6 @@ export function admitWorkerConnection(params: {
   };
 }
 
-/** Revalidate live ownership on every worker RPC so rotation and expiry fence stale sockets. */
 export function validateWorkerConnectionIdentity(params: {
   store: WorkerEnvironmentStore;
   identity: WorkerConnectionIdentity;

@@ -1,8 +1,3 @@
-/**
- * Internal runtime event prompt formatting.
- * Sanitizes background task completion events into protected runtime-context
- * blocks or plain prompt text.
- */
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateWithMarker } from "@openclaw/normalization-core/utf16-slice";
 import { labelRuntimeContextText } from "../llm/types.js";
@@ -38,7 +33,6 @@ type AgentTaskCompletionInternalEvent = {
   status: AgentInternalEventStatus;
   statusLabel: string;
   result: string;
-  /** True only when the producer substituted placeholder text for an absent result. */
   noVisibleResult?: boolean;
   modelRouteChange?: string;
   attachments?: AgentGeneratedAttachment[];
@@ -49,19 +43,13 @@ type AgentTaskCompletionInternalEvent = {
 
 type TaskCompletionPromptMode = "plain" | "protected" | "data";
 
-// Status labels embed provider/lifecycle error text ("failed: <cause>",
-// "timed out: <cause>"), which is caller-supplied and unbounded. Keep the
-// single status line short so a large error cannot crowd out the child result
-// or the reply instruction in the parent's prompt.
 const MAX_TASK_COMPLETION_STATUS_LABEL_CHARS = 500;
 const TASK_COMPLETION_STATUS_LABEL_TRUNCATION_MARKER = "…[truncated]";
 
 const MEDIA_DIRECTIVE_CONTROL_CHARS = new RegExp(String.raw`[\u0000-\u001f\u007f]`, "g");
 
-/** Internal event variants that can be rendered into agent prompt context. */
 export type AgentInternalEvent = AgentTaskCompletionInternalEvent;
 
-/** Collect ordered media descriptors and per-reference trust from internal events. */
 export function collectAgentInternalEventMedia(events: AgentInternalEvent[] | undefined): {
   mediaUrls: string[];
   attachments: NonNullable<AgentInternalEvent["attachments"]>;
@@ -80,7 +68,7 @@ export function collectAgentInternalEventMedia(events: AgentInternalEvent[] | un
       }),
     );
     for (const mediaUrl of [
-      ...(Array.isArray(event.mediaUrls) ? event.mediaUrls : []),
+      ...(event.mediaUrls ?? []),
       ...mediaUrlsFromGeneratedAttachments(event.attachments),
     ]) {
       const normalized = normalizeOptionalString(mediaUrl);
@@ -126,6 +114,7 @@ function formatChildResultDataBlock(value: string): string {
     wrapPromptDataBlock({
       label: "Child result",
       text: value,
+      encoding: "verbatim",
     }) || "Child result: (no output)"
   );
 }
@@ -133,7 +122,6 @@ function formatChildResultDataBlock(value: string): string {
 function formatGeneratedMediaDirectiveLines(
   event: Pick<AgentTaskCompletionInternalEvent, "mediaUrls" | "attachments">,
   raw = false,
-  label = "Generated media:",
 ): string[] {
   const mediaUrls = Array.from(
     new Set(
@@ -146,14 +134,19 @@ function formatGeneratedMediaDirectiveLines(
     return [];
   }
   return [
-    label,
+    "Generated media:",
     ...mediaUrls.map((mediaUrl) => {
-      // Delimit literal quotes and suffixes that the unquoted parser treats as serialized output.
       const reference =
         mediaUrl.includes('"') || /[`'\\})\],]$/u.test(mediaUrl) ? `"${mediaUrl}"` : mediaUrl;
       return `MEDIA:${reference}`;
     }),
   ];
+}
+
+function backgroundTaskSummary(event: AgentTaskCompletionInternalEvent): string {
+  return event.source === "subagent" && event.status === "unknown"
+    ? "The Gateway could not confirm a background task's outcome."
+    : "A background task completed.";
 }
 
 function formatTaskCompletionEvent(
@@ -184,7 +177,7 @@ function formatTaskCompletionEvent(
     mode !== "plain"
       ? ["[Internal task completion event]"]
       : [
-          "A background task completed. Use this result to reply to the user in your normal assistant voice.",
+          `${backgroundTaskSummary(event)} Use this result to reply to the user in your normal assistant voice.`,
           "",
         ];
   lines.push(
@@ -219,7 +212,6 @@ function formatTaskCompletionEvent(
   return lines.join("\n");
 }
 
-/** Provenance comes from the producer event; child output and labels remain data. */
 export function buildAgentInternalEventContext(
   events?: AgentInternalEvent[],
   supplemental: readonly RuntimeContextFragment[] = [],
@@ -228,7 +220,7 @@ export function buildAgentInternalEventContext(
     ...(events ?? []).flatMap((event): RuntimeContextFragment[] => [
       {
         kind: "runtime-instruction",
-        text: "A background task completed. Keep internal details private and use its result to reply in your normal assistant voice.",
+        text: `${backgroundTaskSummary(event)} Keep internal details private and use its result to reply in your normal assistant voice.`,
       },
       { kind: "conversation-data", text: formatTaskCompletionEvent(event, "data") },
       { kind: "runtime-instruction", text: event.replyInstruction },
@@ -237,25 +229,6 @@ export function buildAgentInternalEventContext(
   ];
 }
 
-export function buildGeneratedMediaDeliveryContext(
-  mediaUrls: string[],
-  retry: boolean,
-): RuntimeContextFragment[] {
-  return [
-    {
-      kind: "runtime-instruction",
-      text: retry
-        ? "Deliver only the generated media listed below. Do not resend any other attachment."
-        : "Deliver the generated media listed below to the user.",
-    },
-    {
-      kind: "conversation-data",
-      text: formatGeneratedMediaDirectiveLines({ mediaUrls, attachments: [] }, true).join("\n"),
-    },
-  ];
-}
-
-/** Format internal runtime events for the protected runtime-context prompt block. */
 export function formatAgentInternalEventsForPrompt(events?: AgentInternalEvent[]): string {
   const blocks = (events ?? [])
     .filter((event) => event.type === "task_completion")
@@ -272,32 +245,23 @@ export function formatAgentInternalEventsForPrompt(events?: AgentInternalEvent[]
   );
 }
 
-/** Build a protected follow-up that can retry only media proven missing from a partial send. */
-export function formatGeneratedMediaDeliveryRetryForPrompt(mediaUrls: string[]): string {
-  const mediaDirectiveLines = formatGeneratedMediaDirectiveLines(
-    { mediaUrls },
-    false,
-    "Generated media still missing:",
-  );
-  if (mediaDirectiveLines.length === 0) {
-    return "";
-  }
+export function formatGeneratedMediaDeliveredForPrompt(mediaUrls: string[]): string {
   return labelRuntimeContextText(
     [
       "This context is runtime-generated, not user-authored. Keep internal details private.",
       "",
-      "[Generated media delivery retry]",
-      "A previous agent turn delivered only part of this generated-media result.",
+      "[Generated media delivered]",
+      "The host already sent this generated media to the original chat:",
+      ...mediaUrls.flatMap((mediaUrl) => {
+        const reference = sanitizeMediaDirectiveValue(mediaUrl);
+        return reference ? [`- ${reference}`] : [];
+      }),
       "",
-      ...mediaDirectiveLines,
-      "",
-      "Action:",
-      "Deliver only the generated media listed above. Do not resend any other attachment.",
+      "Do not send these files again. Your reply goes to the same chat after them.",
     ].join("\n"),
   );
 }
 
-/** Format internal runtime events for plain prompts that lack context delimiters. */
 function formatAgentInternalEventsForPlainPrompt(events?: AgentInternalEvent[]): string {
   return (events ?? [])
     .filter((event) => event.type === "task_completion")
@@ -305,7 +269,6 @@ function formatAgentInternalEventsForPlainPrompt(events?: AgentInternalEvent[]):
     .join("\n\n---\n\n");
 }
 
-/** Remove only the canonical duplicate carried by the existing internal-events API. */
 export function resolveInternalEventPromptBody(
   body: string,
   events: AgentInternalEvent[] | undefined,
@@ -328,7 +291,6 @@ export function resolveInternalEventPromptBody(
   return body;
 }
 
-/** Plain runtimes and transcripts retain the existing visible event representation. */
 export function resolveAcpPromptBody(
   body: string,
   events: AgentInternalEvent[] | undefined,

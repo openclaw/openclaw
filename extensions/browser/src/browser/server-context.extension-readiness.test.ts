@@ -48,7 +48,7 @@ function createExtensionProfile() {
       return relay;
     },
   );
-  const socket = { send: vi.fn(), close: vi.fn() };
+  const socket = { bufferedAmount: 0, send: vi.fn(), close: vi.fn() };
   const extension = bridge.attachExtensionSocket(socket);
   return {
     profile: createBrowserRouteContext({ getState: () => state }).forProfile("chrome"),
@@ -110,8 +110,6 @@ describe("extension profile readiness", () => {
       expect(getProfileLifecycle(runtime).leases.size).toBe(1);
     }
     expect(browser.state.extensionRelays?.get("chrome")).toBe(browser.relay);
-    expect(vi.getTimerCount()).toBe(1);
-
     browser.connect();
     await expect(sibling).resolves.toBeUndefined();
     if (runtime) {

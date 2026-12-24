@@ -2,6 +2,7 @@ import type { AnyAgentTool } from "../../agents/tools/common.js";
 import type { CloudWorkerSetupMutationAdmission } from "../../infra/device-bootstrap.worker-types.js";
 import type { GatewayScheduler } from "../../infra/gateway-scheduler.js";
 import type { WorkerExecutionMode, WorkerProfile } from "../../plugins/types.js";
+import type { QueuedOperatorRecoverySource } from "../operator-run-recovery-source.codec.js";
 import type { WorkerConnectionIdentity } from "./connection-identity.js";
 import type { WorkerEnvironmentNodeTunnel } from "./environment-access.js";
 import type { WorkerInferenceStore } from "./inference-store.js";
@@ -18,6 +19,7 @@ import type { WorkerTunnelManager } from "./tunnel.js";
 export type WorkerEnvironmentCreateRequest = {
   profileId: string;
   idempotencyKey: string;
+  retainedPolicy?: import("../../plugins/worker-retention.types.js").WorkerRetentionPolicy;
   machineClass?: string;
   executionMode?: WorkerExecutionMode;
   projectPath?: string;
@@ -26,6 +28,8 @@ export type WorkerEnvironmentCreateRequest = {
   runSetupScript?: boolean;
   inheritedProfile?: { providerId: string; profileSnapshot: WorkerProfile };
   admittedIntent?: WorkerProviderPreparedIntent;
+  beforeProvision?: () => void;
+  provisionSource?: QueuedOperatorRecoverySource;
 };
 
 export type WorkerEnvironmentServiceOptions = WorkerProviderLifecycleInputOptions &
@@ -51,7 +55,7 @@ export type WorkerEnvironmentServiceOptions = WorkerProviderLifecycleInputOption
     bootstrapCallTimeoutMs?: number;
     workerCredentialTtlMs?: number;
     generateWorkerCredential?: (bytes: number) => string;
-    logger?: { warn: (message: string) => void };
+    logger?: { info?: (message: string) => void; warn: (message: string) => void };
     applyTranscriptCommit?: WorkerTranscriptCommitApplication;
     liveEvents?: Pick<
       WorkerLiveEventReceiver,
@@ -63,17 +67,8 @@ export type WorkerEnvironmentServiceOptions = WorkerProviderLifecycleInputOption
       inheritedToolPolicySource?: "sender";
       inheritedToolDenylist?: string[];
       delegatedToolPolicyActive?: boolean;
-      skillWorkshop?: AnyAgentTool;
+      skillLibrary?: AnyAgentTool;
       portalAvailable?: boolean;
       prepareTools?: (adapters: AnyAgentTool[]) => AnyAgentTool[] | Promise<AnyAgentTool[]>;
     }) => Promise<AnyAgentTool[]>;
   };
-
-export type WorkerEnvironmentReconcileCore = (
-  signal?: AbortSignal,
-  retainProviderSettlement?: (settled: Promise<void>) => void,
-) => Promise<void>;
-export type WorkerEnvironmentReconcileGuard = (
-  environmentId: string,
-  reconcileCore: WorkerEnvironmentReconcileCore,
-) => Promise<void>;

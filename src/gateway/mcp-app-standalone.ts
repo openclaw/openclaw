@@ -16,11 +16,12 @@ import { readJsonBodyOrError, sendJson, watchClientDisconnect } from "./http-com
 import {
   executeMcpAppOperation,
   type McpAppActiveView,
+  type McpAppPolicyContext,
   parseMcpAppOperation,
-  requireMcpAppInteraction,
+  supportsMcpAppInteraction,
   withMcpAppActiveView,
 } from "./mcp-app-operations.js";
-import { runStandaloneMcpAppHost } from "./mcp-app-standalone-host.js";
+import { MCP_APP_STANDALONE_HOST_SOURCE } from "./mcp-app-standalone-host.generated.js";
 
 const MCP_APP_STANDALONE_TICKET_SCOPE = "mcp-app-standalone-view";
 const MCP_APP_STANDALONE_INITIAL_LOAD_TIMEOUT_MS = 30_000;
@@ -72,7 +73,6 @@ export function createMcpAppStandaloneTicket(params: {
   toolOperationsAuthorized: boolean;
   nowMs?: number;
 }): StandaloneTicket | undefined {
-  // A bearer-only window cannot establish a named requester’s live authority.
   if (params.view.requesterId) {
     return undefined;
   }
@@ -106,8 +106,6 @@ export function createMcpAppStandaloneTicket(params: {
   ) {
     return formatTicket(reusable);
   }
-  // Standalone issuance is additive to the existing authenticated view API.
-  // At capacity, omit the link rather than failing that pre-existing path.
   if (ticketBindings.size >= MCP_APP_STANDALONE_TICKET_MAX_ENTRIES) {
     return undefined;
   }
@@ -189,22 +187,11 @@ function ticketFromRequest(req: IncomingMessage): string | undefined {
 function supportsStandaloneToolOperations(
   active: Pick<StandaloneTicketActiveView, "toolOperationsAuthorized" | "view">,
 ): boolean {
-  // Tool authority is the intersection of the ticket issuer's Gateway scope and
-  // the originating run's live App-tool grant, revalidated on every request.
   return (
     active.toolOperationsAuthorized &&
     active.view.allowedAppToolNames !== undefined &&
     active.view.readOnly !== true
   );
-}
-
-async function supportsStandaloneResourceOperations(view: McpAppViewLease): Promise<boolean> {
-  try {
-    await requireMcpAppInteraction(view);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 function sendJsonRepresentation(
@@ -226,7 +213,7 @@ function standaloneHostHtml(): { html: string; scriptHash: string } {
     viewPath: MCP_APP_STANDALONE_VIEW_PATH,
     initialLoadTimeoutMs: MCP_APP_STANDALONE_INITIAL_LOAD_TIMEOUT_MS,
   });
-  const clientSource = `;(() => { const __name = (target) => target; (${runStandaloneMcpAppHost.toString()})(${serializedConfig}); })();`;
+  const clientSource = `;(${MCP_APP_STANDALONE_HOST_SOURCE})(${serializedConfig});`;
   const escapedSource = clientSource.replaceAll("</script", "<\\/script");
   return {
     html: `<!doctype html>
@@ -262,6 +249,7 @@ export async function handleMcpAppStandaloneHttpRequest(
     gatewayPort?: number;
     sandboxPort?: number;
     sandboxOrigin?: string;
+    policyContext?: McpAppPolicyContext;
   } = {},
 ): Promise<boolean> {
   const url = URL.parse(req.url ?? "/", "http://localhost");
@@ -340,8 +328,6 @@ export async function handleMcpAppStandaloneHttpRequest(
           sendJson(res, 400, { ok: false, error: "Invalid MCP App operation" });
           return;
         }
-        // Body parsing may consume meaningful ticket lifetime. Revalidate the
-        // authoritative runtime and view immediately before privileged work.
         const current = ticket ? resolveTicketActiveView(ticket, Date.now()) : undefined;
         if (!current) {
           res.setHeader("WWW-Authenticate", "MCP-App");
@@ -355,7 +341,9 @@ export async function handleMcpAppStandaloneHttpRequest(
           sendJson(res, 403, { ok: false, error: "MCP App tool bridge is unavailable" });
           return;
         }
-        const result = await executeMcpAppOperation(current, operation);
+        const result = await executeMcpAppOperation(current, operation, {
+          context: options.policyContext,
+        });
         controller.signal.throwIfAborted();
         sendJson(res, 200, { ok: true, result });
       });
@@ -373,7 +361,7 @@ export async function handleMcpAppStandaloneHttpRequest(
     return await withMcpAppActiveView(active, "read", async () => {
       const { runtime, view } = active;
       const serverResources =
-        runtime.readResource !== undefined && (await supportsStandaloneResourceOperations(view));
+        runtime.readResource !== undefined && (await supportsMcpAppInteraction(view));
       sendJsonRepresentation(req, res, 200, {
         sandboxUrl: buildMcpAppSandboxPath(view.csp),
         sandboxPort,

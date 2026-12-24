@@ -5,27 +5,11 @@ import {
 import { ssrfPolicyFromHttpBaseUrlAllowedOrigin } from "openclaw/plugin-sdk/ssrf-runtime";
 import { fetchConfiguredLocalOriginWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime-internal";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import type { LlamaServerAsset } from "./llama-server-assets.js";
-
-export type LlamaServerRuntimeFacts = {
-  engine: "llama.cpp";
-  state: "ready" | "failed";
-  backend?: LlamaServerAsset["backend"];
-  buildInfo?: string;
-  model?: { id: string; path?: string };
-  capabilities?: { vision: boolean; draft: boolean };
-  endpoints: {
-    health: "ready" | "unavailable";
-    models: "ready" | "unavailable";
-    props: "ready" | "unavailable";
-    metrics: "ready" | "unavailable";
-  };
-  loadError?: string;
-};
 
 async function fetchEndpoint(
   url: string,
   accept: "json" | "text",
+  signal?: AbortSignal,
 ): Promise<{ ok: boolean; value?: unknown }> {
   try {
     const configuredLocalOriginBaseUrl = new URL(url).origin;
@@ -33,6 +17,7 @@ async function fetchEndpoint(
       url,
       configuredLocalOriginBaseUrl,
       policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(configuredLocalOriginBaseUrl),
+      signal,
       timeoutMs: 2_500,
       auditContext: "llama-server-inspect",
     });
@@ -53,12 +38,28 @@ async function fetchEndpoint(
   }
 }
 
+function findModel(value: unknown, modelId: string) {
+  const rows = asOptionalRecord(value)?.data;
+  return Array.isArray(rows)
+    ? rows.map(asOptionalRecord).find((row) => row?.id === modelId)
+    : undefined;
+}
+
+export async function hasLlamaServerModelLoadFailed(
+  origin: string,
+  modelId: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const models = await fetchEndpoint(`${origin}/models`, "json", signal);
+  signal?.throwIfAborted();
+  return asOptionalRecord(findModel(models.value, modelId)?.status)?.failed === true;
+}
+
 export async function inspectLlamaServerRuntime(params: {
   baseUrl: string;
   modelId: string;
-  backend?: LlamaServerAsset["backend"];
   loadError?: string;
-}): Promise<LlamaServerRuntimeFacts> {
+}) {
   const root = params.baseUrl.replace(/\/v1\/?$/u, "").replace(/\/+$/u, "");
   const query = `model=${encodeURIComponent(params.modelId)}&autoload=false`;
   const [health, models, props, metrics] = await Promise.all([
@@ -69,11 +70,7 @@ export async function inspectLlamaServerRuntime(params: {
   ]);
   const propsRecord = asOptionalRecord(props.value);
   const modalities = asOptionalRecord(propsRecord?.modalities);
-  const modelsRecord = asOptionalRecord(models.value);
-  const modelRows = Array.isArray(modelsRecord?.data) ? modelsRecord.data : [];
-  const selected = modelRows
-    .map((row) => asOptionalRecord(row))
-    .find((row) => row?.id === params.modelId);
+  const selected = findModel(models.value, params.modelId);
   const pathValue =
     typeof propsRecord?.model_path === "string"
       ? propsRecord.model_path
@@ -81,21 +78,23 @@ export async function inspectLlamaServerRuntime(params: {
         ? selected.path
         : undefined;
   return {
-    engine: "llama.cpp",
-    state: health.ok && models.ok && props.ok && !params.loadError ? "ready" : "failed",
-    backend: params.backend,
+    engine: "llama.cpp" as const,
+    state:
+      health.ok && models.ok && props.ok && !params.loadError
+        ? ("ready" as const)
+        : ("failed" as const),
+    backend: undefined,
     buildInfo: typeof propsRecord?.build_info === "string" ? propsRecord.build_info : undefined,
     model: { id: params.modelId, ...(pathValue ? { path: pathValue } : {}) },
     capabilities: {
       vision: modalities?.vision === true,
-      // OpenClaw does not configure a draft model in the managed preset.
       draft: false,
     },
     endpoints: {
-      health: health.ok ? "ready" : "unavailable",
-      models: models.ok ? "ready" : "unavailable",
-      props: props.ok ? "ready" : "unavailable",
-      metrics: metrics.ok ? "ready" : "unavailable",
+      health: health.ok ? ("ready" as const) : ("unavailable" as const),
+      models: models.ok ? ("ready" as const) : ("unavailable" as const),
+      props: props.ok ? ("ready" as const) : ("unavailable" as const),
+      metrics: metrics.ok ? ("ready" as const) : ("unavailable" as const),
     },
     ...(params.loadError ? { loadError: params.loadError } : {}),
   };

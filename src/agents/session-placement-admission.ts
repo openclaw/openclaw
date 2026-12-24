@@ -1,27 +1,30 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { registerReplyOperationSuccessorBarrier } from "../auto-reply/reply/reply-run-registry.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { assertRequiredWorkerLocalExecution } from "../config/required-worker-profile.js";
+import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import type { SessionTranscriptRuntimeTarget } from "../config/sessions/session-accessor.js";
 import {
   composeSessionSourceAssertion,
   type SessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
-import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context.js";
+import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createAbortError } from "../infra/abort-signal.js";
 import {
   assertAgentRunLifecycleGenerationCurrent,
   captureAgentRunLifecycleGeneration,
 } from "../infra/agent-events.js";
-import { registerAgentRunCapacityWait } from "../infra/agent-run-capacity-wait.js";
 import { retainQueuedAgentRunContext } from "../infra/agent-run-registry.js";
-import { enqueueCommandInLane, isCommandLaneTaskMarkerCurrent } from "../process/command-queue.js";
-import { beginSessionWorkAdmission } from "../sessions/session-lifecycle-admission.js";
+import { withSessionTurn } from "../sessions/session-controller.admission.js";
+import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
+import { registerReplyOperationSuccessorBarrier } from "../sessions/session-controller.js";
+import {
+  assertSessionControllerOperation,
+  isCurrentSessionControllerOperation,
+} from "../sessions/session-controller.state.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { resolveAdmittedRunActiveAssertion } from "./admitted-run-context.js";
 import { resolveSessionAgentIds } from "./agent-scope.js";
-import { resolveSessionLane } from "./embedded-agent-runner/lanes.js";
 import type { RunEmbeddedAgentInternalParams } from "./embedded-agent-runner/run/internal-params.js";
 import { resolveEmbeddedRunSessionLanePolicy } from "./embedded-agent-runner/run/lane-runtime.js";
 import type { RunEmbeddedAgentParams } from "./embedded-agent-runner/run/params.js";
@@ -39,6 +42,7 @@ import {
   resolveSessionPlacementTurnSettlementAssertion,
   withoutSessionPlacementForcedTerminalSettlement,
 } from "./session-placement-forced-terminal-settlement.js";
+import { withSessionPlacementTurnInput } from "./session-placement-turn-input.js";
 import {
   getGatewayToolCallerIdentity,
   withoutGatewayToolCallerIdentity,
@@ -52,6 +56,7 @@ export type SessionPlacementSandboxParams = {
   sessionId: string;
   sessionKey?: string;
   workspaceDir: string;
+  nativeTools?: true;
 };
 
 export type PreparedSessionPlacementSandbox = Disposable & {
@@ -61,7 +66,6 @@ export type PreparedSessionPlacementSandbox = Disposable & {
 
 export type SessionPlacementAdmissionProvider = {
   withRequiredSession?: RequiredSessionPlacementAdmission;
-  usesWorkerInference?: (identity: Omit<LocalTurnPlacementClaim, "runId">) => Promise<boolean>;
   resolveRuntimeOverride?: (
     identity: Omit<LocalTurnPlacementClaim, "runId">,
   ) => Promise<string | undefined>;
@@ -70,7 +74,7 @@ export type SessionPlacementAdmissionProvider = {
     successorSessionId: string;
   }) => void;
   recoverTerminalTurn?: (
-    session: { sessionId: string; sessionKey?: string },
+    session: { sessionId: string; sessionKey?: string; operation?: ReplyOperation },
     assertCurrent?: () => void,
   ) => Promise<string | undefined>;
   executeLocalTurn: <T>(
@@ -97,8 +101,6 @@ type SessionPlacementAdmissionState = {
   provider?: PlacementSandboxAdmissionProvider;
 };
 
-// Runtime chunks share one provider. The identity guard keeps an older gateway
-// shutdown from clearing a newer lifecycle's admission gate.
 const state = resolveGlobalSingleton(
   Symbol.for("openclaw.sessionPlacementAdmissionState"),
   (): SessionPlacementAdmissionState => ({}),
@@ -113,17 +115,10 @@ export function installSessionPlacementAdmissionProvider(
     }
   };
 }
-
-/** Carries placement-owned runtime selection into candidate preparation and execution. */
 export async function resolveSessionPlacementRuntimeOverride(
   identity: Omit<LocalTurnPlacementClaim, "runId">,
 ): Promise<string | undefined> {
-  const provider = state.provider;
-  const runtime = await provider?.resolveRuntimeOverride?.(identity);
-  if (state.provider !== provider) {
-    throw createAbortError("session placement owner changed during runtime selection");
-  }
-  return runtime;
+  return state.provider?.resolveRuntimeOverride?.(identity);
 }
 
 const requiredPlacementScope = resolveGlobalSingleton(
@@ -136,7 +131,32 @@ const requiredPlacementScope = resolveGlobalSingleton(
     }>(),
 );
 
-/** Nested entry points consume this run's owner-held admission, never a cached permission. */
+export function withoutRequiredSessionPlacement<T>(task: () => T): T {
+  return requiredPlacementScope.exit(task);
+}
+
+function requiredPlacementScopeFor(sessionId: string) {
+  const admitted = requiredPlacementScope.getStore();
+  return admitted?.identity.sessionId === sessionId ? admitted : undefined;
+}
+
+function admittedRequiredPlacementAssertion(sessionId: string): SessionSourceAssertion | undefined {
+  const admitted = requiredPlacementScopeFor(sessionId);
+  return admitted && admitted.provider === state.provider
+    ? admitted.assertPlacementCurrent
+    : undefined;
+}
+
+export function assertRequiredPlacementSandbox(sessionId: string, placed: boolean): void {
+  const assertRequiredPlacementCurrent = placed
+    ? undefined
+    : admittedRequiredPlacementAssertion(sessionId);
+  if (assertRequiredPlacementCurrent) {
+    assertRequiredPlacementCurrent();
+    assertRequiredWorkerLocalExecution(getRuntimeConfig(), "Gateway");
+  }
+}
+
 export async function withRequiredSessionPlacement<T>(
   identity: Omit<LocalTurnPlacementClaim, "runId">,
   options: {
@@ -146,10 +166,9 @@ export async function withRequiredSessionPlacement<T>(
   },
   task: () => Promise<T>,
 ): Promise<T> {
-  const inherited = requiredPlacementScope.getStore();
+  const inherited = requiredPlacementScopeFor(identity.sessionId);
   if (
     inherited &&
-    inherited.identity.sessionId === identity.sessionId &&
     inherited.identity.agentId === identity.agentId &&
     inherited.identity.sessionKey === identity.sessionKey
   ) {
@@ -196,13 +215,6 @@ export async function withRequiredSessionPlacement<T>(
   );
 }
 
-export async function sessionPlacementUsesWorkerInference(
-  identity: Omit<LocalTurnPlacementClaim, "runId">,
-): Promise<boolean> {
-  return (await state.provider?.usesWorkerInference?.(identity)) === true;
-}
-
-/** Captures the exact placement owner, including standalone absence, before awaited work. */
 export function captureSessionPlacementCompactionSuccessorAssertion(): SessionPlacementAdmissionProvider["assertCompactionSuccessorAllowed"] {
   const provider = state.provider;
   return (params) => {
@@ -213,9 +225,6 @@ export function captureSessionPlacementCompactionSuccessorAssertion(): SessionPl
   };
 }
 
-// Placement can register a cancellation proxy before runtime/tool preparation.
-// Only an exact continuation retains caller fences; independently admitted work
-// must enter its own runtime scope instead of borrowing its launching tool's.
 function withPlacementTurnCallerScope<T>(
   params: Pick<RunEmbeddedAgentParams, "admittedRunContext" | "preparedRunAdmission">,
   task: () => T,
@@ -234,35 +243,34 @@ export async function withSessionPlacementTurnAdmission(
   task: (signal: AbortSignal) => Promise<EmbeddedAgentRunResult>,
   onAdmitted?: () => void,
 ): Promise<EmbeddedAgentRunResult> {
+  const config = params.config ?? getRuntimeConfig();
   const { sessionAgentId } = resolveSessionAgentIds({
-    config: params.config ?? getRuntimeConfig(),
+    config,
     sessionKey: claim.sessionKey,
     agentId: claim.agentId,
   });
-  const interrupted = new AbortController();
-  const signal = params.abortSignal
-    ? AbortSignal.any([params.abortSignal, interrupted.signal])
-    : interrupted.signal;
-  const admission = await beginSessionWorkAdmission({
-    agentId: sessionAgentId,
-    scope: `agent:${sessionAgentId}`,
-    identities: [claim.sessionKey, claim.sessionId, claim.runId],
-    signal,
-    assertAllowed: () => signal.throwIfAborted(),
-    onInterrupt: (reason) => interrupted.abort(reason),
-  });
-  try {
-    return await admission.run(() =>
-      executeAdmittedSessionPlacementTurn(
+  return await withSessionTurn(
+    {
+      ...claim,
+      agentId: sessionAgentId,
+      sessionTarget: params.sessionTarget,
+      storePath:
+        params.sessionTarget?.storePath ??
+        resolveSessionStorePathCore(config.session?.store, { agentId: sessionAgentId }),
+      replyOperation: params.replyOperation,
+      abortSignal: params.abortSignal,
+      detached: params.sessionPersistence === "detached",
+    },
+    async (operation, signal) => {
+      const admitted = { ...params, replyOperation: operation, abortSignal: signal };
+      return await executeAdmittedSessionPlacementTurn(
         claim,
-        { ...params, abortSignal: signal },
-        () => task(signal),
+        admitted,
+        () => withSessionPlacementTurnInput(params, admitted, () => task(signal)),
         onAdmitted,
-      ),
-    );
-  } finally {
-    admission.release();
-  }
+      );
+    },
+  );
 }
 
 async function executeAdmittedSessionPlacementTurn(
@@ -279,16 +287,17 @@ async function executeAdmittedSessionPlacementTurn(
     admitted = true;
     onAdmitted?.();
   };
-  // Providers may execute locally or remotely; both must release queue ownership
-  // only when their actual execution path has acquired its placement claim.
   const runAdmittedLocalTurn = async () => {
-    assertRequiredWorkerLocalExecution(getRuntimeConfig(), "Gateway");
-    assertRequiredWorkerLocalExecution(params.config ?? {}, "Gateway");
+    const assertRequiredPlacementCurrent = admittedRequiredPlacementAssertion(claim.sessionId);
+    if (assertRequiredPlacementCurrent) {
+      assertRequiredPlacementCurrent();
+    } else {
+      assertRequiredWorkerLocalExecution(getRuntimeConfig(), "Gateway");
+      assertRequiredWorkerLocalExecution(params.config ?? {}, "Gateway");
+    }
     const settle = resolveSessionPlacementForcedTerminalSettlement();
-    const assertCurrent = resolveSessionPlacementTurnSettlementAssertion();
+    const assertPlacementCurrent = resolveSessionPlacementTurnSettlementAssertion();
     if (params.replyOperation && settle) {
-      // Preflight can stall before an embedded handle exists. The exact reply
-      // owner must release and fence its admitted claim before waking a successor.
       registerReplyOperationSuccessorBarrier({
         operation: params.replyOperation,
         sessionId: claim.sessionId,
@@ -296,11 +305,15 @@ async function executeAdmittedSessionPlacementTurn(
         start: settle,
       });
     }
-    assertCurrent?.();
+    assertPlacementCurrent?.();
     admitTurn();
-    assertCurrent?.();
+    params.abortSignal?.throwIfAborted();
+    if (params.replyOperation) {
+      assertSessionControllerOperation(params.replyOperation);
+    }
+    assertPlacementCurrent?.();
     const result = await task();
-    assertCurrent?.();
+    assertPlacementCurrent?.();
     return result;
   };
   const provider = state.provider;
@@ -313,10 +326,9 @@ async function executeAdmittedSessionPlacementTurn(
     [params.preparedRunAdmission?.assertSourceCurrent, assertAdmittedRunCurrent],
     (assertSources) => {
       params.abortSignal?.throwIfAborted();
-      // Setup waits retain the ingress and execution owners through worker preparation.
       assertSources();
       if (params.admittedRunContext && !assertAdmittedRunCurrent) {
-        throw createAbortError("admitted run authority is no longer active");
+        throw createAbortError("This agent run is no longer active. Start a new turn to retry.");
       }
       assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
       if (state.provider !== provider) {
@@ -332,14 +344,11 @@ async function executeAdmittedSessionPlacementTurn(
     ),
   );
   if (result.meta.executionTrace?.runner === "cli" && params.isFinalFallbackAttempt === undefined) {
-    // Standalone CLI completion releases placement before admitting a successor;
-    // fallback candidates leave the handoff to their logical run entry.
     await settleRequesterRun({ ...params, ...claim }, result, assertCurrent);
   }
   return result;
 }
 
-/** Serializes direct CLI turns with every runtime before acquiring placement ownership. */
 export async function withLocalSessionPlacementTurnSettlement(
   claim: LocalTurnPlacementClaim,
   task: (assertSettlementCurrent: SessionSourceAssertion) => Promise<EmbeddedAgentRunResult>,
@@ -352,6 +361,8 @@ export async function withLocalSessionPlacementTurnSettlement(
     | "admittedRunContext"
     | "preparedRunAdmission"
     | "isFinalFallbackAttempt"
+    | "replyOperation"
+    | "sessionTarget"
   > = {},
 ): Promise<EmbeddedAgentRunResult> {
   const assertLocalAllowed = () => {
@@ -379,84 +390,89 @@ export async function withLocalSessionPlacementTurnSettlement(
     assertOwnerCurrent();
   };
   assertCurrent();
-  const releaseForeground =
-    resolveEmbeddedRunSessionLanePolicy(options.trigger, options.inputProvenance).priority ===
-    "foreground"
-      ? await beginForegroundSessionMaintenance(claim.sessionKey ?? claim.sessionId)
-      : undefined;
+  let releaseForeground: (() => void) | undefined;
   const releaseQueuedContext = retainQueuedAgentRunContext(claim.runId, lifecycleGeneration);
-  let releaseCapacityWait: (() => void) | undefined;
   try {
-    return await enqueueCommandInLane(
-      resolveSessionLane(claim.sessionKey?.trim() || claim.sessionId),
-      async (taskMarker) => {
-        assertCurrent();
+    return await withSessionTurn(
+      {
+        ...claim,
+        abortSignal: options.abortSignal,
+        replyOperation: options.replyOperation,
+        sessionTarget: options.sessionTarget,
+      },
+      async (operation, signal) => {
+        const assertAdmissionCurrent = () => {
+          signal.throwIfAborted();
+          assertCurrent();
+        };
+        assertAdmissionCurrent();
+        operation?.markWaitingForDeferredMaintenance();
+        try {
+          releaseForeground =
+            resolveEmbeddedRunSessionLanePolicy(options.trigger, options.inputProvenance)
+              .priority === "foreground"
+              ? await beginForegroundSessionMaintenance(claim.sessionKey ?? claim.sessionId)
+              : undefined;
+        } finally {
+          operation?.markDeferredMaintenanceWaitEnded();
+        }
         const runLocal = async () => {
           assertLocalAllowed();
-          // Placement admission can itself await work. A cancelled or replaced
-          // queue owner must never execute through the captured provider.
-          assertCurrent();
+          assertAdmissionCurrent();
           const assertClaimCurrent = resolveSessionPlacementTurnSettlementAssertion();
           let open = true;
           const assertSettlementCurrent = composeSessionSourceAssertion(
             [assertClaimCurrent],
             (assertSource) => {
-              // Queue reset closes this task even if its callback has not returned.
-              if (!open || !isCommandLaneTaskMarkerCurrent(taskMarker)) {
+              if (!open || (operation && !isCurrentSessionControllerOperation(operation))) {
                 throw createSessionPlacementSettlementClosedAbortError();
               }
               assertOwnerCurrent();
               assertSource();
             },
           );
+          const cleanup = resolveSessionPlacementForcedTerminalSettlement();
+          const releaseCleanup = cleanup && operation?.registerExecutionCleanup(cleanup);
           try {
             assertSettlementCurrent();
-            releaseCapacityWait?.();
             releaseQueuedContext?.("admitted");
             return await task(assertSettlementCurrent);
           } finally {
+            releaseCleanup?.();
             open = false;
           }
         };
         const result = await withPlacementTurnCallerScope(options, () =>
           withoutSessionPlacementForcedTerminalSettlement(() =>
-            provider ? provider.executeLocalTurn(claim, runLocal, assertCurrent) : runLocal(),
+            provider
+              ? provider.executeLocalTurn(claim, runLocal, assertAdmissionCurrent)
+              : runLocal(),
           ),
         );
         if (options.isFinalFallbackAttempt === undefined) {
-          // Candidate classification is provisional until the outer entry accepts it.
           await settleRequesterRun({ ...options, ...claim }, result, () => {
             assertCurrent();
             options.preparedRunAdmission?.assertSourceCurrent();
             if (options.admittedRunContext && !assertAdmittedRunCurrent) {
-              throw createAbortError("admitted run authority is no longer active");
+              throw createAbortError(
+                "This agent run is no longer active. Start a new turn to retry.",
+              );
             }
             assertAdmittedRunCurrent?.();
-            if (!isCommandLaneTaskMarkerCurrent(taskMarker)) {
-              throw createSessionPlacementSettlementClosedAbortError();
+            if (operation) {
+              assertSessionControllerOperation(operation);
             }
           });
         }
         return result;
       },
-      {
-        abortSignal: options.abortSignal,
-        sessionTarget: claim,
-        priority: resolveEmbeddedRunSessionLanePolicy(options.trigger, options.inputProvenance)
-          .priority,
-        onQueued: () => {
-          releaseCapacityWait = registerAgentRunCapacityWait(claim.runId, lifecycleGeneration);
-        },
-      },
     );
   } finally {
     releaseForeground?.();
-    releaseCapacityWait?.();
     releaseQueuedContext?.("abandoned");
   }
 }
 
-/** Retains the selected placement owner, including absence, until its consumer settles. */
 export async function prepareSessionPlacementSandbox(
   params: SessionPlacementSandboxParams,
 ): Promise<PreparedSessionPlacementSandbox> {
@@ -485,9 +501,8 @@ export async function prepareSessionPlacementSandbox(
   }
 }
 
-/** The current placement owner alone can settle a proven terminal worker turn. */
 export async function recoverTerminalSessionPlacementTurn(
-  session: { sessionId: string; sessionKey?: string },
+  session: { sessionId: string; sessionKey?: string; operation?: ReplyOperation },
   assertCurrent?: () => void,
 ): Promise<string | undefined> {
   const provider = state.provider;

@@ -1,12 +1,9 @@
 import { createPluginRuntimeStore, type PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 
-// Process-local runtime store used by voice-call persistence helpers.
-
-/** Runtime subset needed by voice-call state persistence. */
 export type VoiceCallStateRuntime = {
   state: Pick<
     PluginRuntime["state"],
-    "resolveStateDir" | "openKeyedStore" | "openChannelIngressQueue" | "openChannelIngressDrain"
+    "resolveStateDir" | "openKeyedStoreV2" | "openChannelIngressQueue" | "openChannelIngressDrain"
   >;
 };
 

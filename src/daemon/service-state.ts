@@ -1,6 +1,5 @@
-/** Shared native service-state inspection with one caller-owned deadline and binding. */
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
-import { resolveGatewayProfileSuffix } from "./constants.js";
+import { isGatewayServiceEnv } from "./constants.js";
 import { readScheduledTaskCommand } from "./schtasks-layout.js";
 import { readStartupEntryState } from "./schtasks-runtime.js";
 import { mergeGatewayServiceEnv } from "./service-env-merge.js";
@@ -14,6 +13,7 @@ import {
   ServiceInspectionError,
   ServiceOwnershipRefusalError,
   findServiceOwnershipRefusal,
+  SystemdInspectionTimeout,
 } from "./service-inspection-error.js";
 import { readGatewayServiceLoadState } from "./service-load-state.js";
 import { withSystemdServiceReadBinding } from "./service-operation-lock.js";
@@ -29,11 +29,13 @@ import type {
 import { getGatewayServiceUpdateNativeCommand } from "./service-update-authority.js";
 import { admitSystemdServiceReadBinding } from "./systemd-peer.js";
 import { findSystemdGatewayInstallation } from "./systemd-scope.js";
+import { isSystemdNotBooted } from "./systemd-unavailable.js";
 import { readSystemdServiceExecStart } from "./systemd.js";
 
-class ServiceInspectionDeadlineError extends Error {
-  constructor() {
-    super("Service inspection deadline expired.");
+class ServiceInspectionDeadlineError extends ServiceInspectionError {
+  constructor(check: string) {
+    super(undefined);
+    this.message = `Service inspection deadline expired. Stalled check: ${check}.`;
   }
 }
 
@@ -41,7 +43,6 @@ function deadlineLoadState(error: ServiceInspectionDeadlineError): GatewayServic
   return { status: "unknown", detail: String(error) };
 }
 
-/** Expired observations remain diagnostic, never positive liveness or absence evidence. */
 function deadlineDiagnosticState(
   state: GatewayServiceState,
   error: ServiceInspectionDeadlineError,
@@ -83,12 +84,13 @@ export async function readGatewayServiceState(
         (selected || service.readCommand === readSystemdServiceExecStart)
       ) {
         if (inspectionDeadline !== undefined && budget.now() >= inspectionDeadline) {
-          throw new ServiceInspectionDeadlineError();
+          throw new ServiceInspectionDeadlineError("systemd installation discovery");
         }
         const installation =
           selected ??
           (await findSystemdGatewayInstallation(baseEnv, {
             requireLoaded: args.requireLoadedCommand,
+            requireExclusiveState: args.requireExclusiveState,
             loadForInspection: args.loadForInspection,
             timeoutMs:
               inspectionDeadline === undefined ? undefined : inspectionDeadline - budget.now(),
@@ -105,7 +107,7 @@ export async function readGatewayServiceState(
         args = { ...args, systemdInstallation: installation, systemdReadTarget: target };
       }
       if (inspectionDeadline !== undefined && budget.now() >= inspectionDeadline) {
-        throw new ServiceInspectionDeadlineError();
+        throw new ServiceInspectionDeadlineError("service inspection admission");
       }
       if (
         service.readCommand === readSystemdServiceExecStart &&
@@ -121,7 +123,7 @@ export async function readGatewayServiceState(
           (binding) => {
             const remaining = deadline - budget.now();
             if (remaining <= 0) {
-              throw new ServiceInspectionError("systemd-inspection-deadline-exceeded");
+              throw new SystemdInspectionTimeout("service read binding admission");
             }
             return readGatewayServiceStateWithBinding(
               service,
@@ -134,6 +136,39 @@ export async function readGatewayServiceState(
       }
       return await readGatewayServiceStateWithBinding(service, args, inspectionDeadline);
     } catch (error) {
+      if (
+        service.readCommand === readSystemdServiceExecStart &&
+        args.requireEffective &&
+        args.requireLoadedCommand &&
+        !args.systemdReadBinding &&
+        error instanceof ServiceInspectionError &&
+        error.reason === "service-manager-unavailable" &&
+        !isGatewayServiceEnv(baseEnv) &&
+        !baseEnv.DBUS_SESSION_BUS_ADDRESS &&
+        !baseEnv.DBUS_SYSTEM_BUS_ADDRESS &&
+        !baseEnv.SUDO_USER
+      ) {
+        assertServiceInspectionFallbackAllowed(error);
+        if (await isSystemdNotBooted()) {
+          if (inspectionDeadline !== undefined && budget.now() >= inspectionDeadline) {
+            throw new ServiceInspectionDeadlineError("systemd boot probe");
+          }
+          runServiceInspectionGuard(() => args.validateEnvBeforeStatusRead?.(baseEnv));
+          return {
+            inspectionReason: "service-manager-unavailable",
+            installed: false,
+            loadState: { status: "not-loaded" },
+            running: false,
+            env: baseEnv,
+            command: null,
+            runtime: {
+              status: "stopped",
+              missingUnit: true,
+              inspectionReason: "service-manager-unavailable",
+            },
+          };
+        }
+      }
       if (args.requireEffective || !(error instanceof ServiceInspectionDeadlineError)) {
         throw error;
       }
@@ -160,13 +195,13 @@ async function readGatewayServiceStateWithBinding(
   const now = getServiceInspectionClock();
   const baseEnv = args.env ?? process.env;
   const { timeoutMs, systemdReadBinding, systemdReadTarget } = args;
-  const remainingTimeoutMs = () => {
+  const remainingTimeoutMs = (check: string) => {
     if (timeoutMs === undefined) {
       return undefined;
     }
     const remaining = deadline - now();
     if (remaining <= 0) {
-      throw new ServiceInspectionDeadlineError();
+      throw new ServiceInspectionDeadlineError(check);
     }
     return remaining;
   };
@@ -187,20 +222,23 @@ async function readGatewayServiceStateWithBinding(
   let absent = systemdReadTarget
     ? false
     : await service
-        .isAbsent?.({ env: baseEnv, timeoutMs: remainingTimeoutMs() })
+        .isAbsent?.({ env: baseEnv, timeoutMs: remainingTimeoutMs("manager absence") })
         .catch((error: unknown) => {
           assertServiceInspectionFallbackAllowed(error);
           return false;
         });
-  // Initial systemd absence proves no manager; strict absence below only proves no unit.
   const managerAbsent = absent && service.readCommand === readSystemdServiceExecStart;
   systemdReadBinding?.verify();
   let commandInspection: GatewayServiceCommandInspection | undefined;
+  let effectiveExecutable: string | undefined;
   let command: GatewayServiceCommandConfig | null = null;
   if (!absent) {
     const scheduledTask = service.readCommand === readScheduledTaskCommand;
     const readOptions = {
-      timeoutMs: remainingTimeoutMs(),
+      timeoutMs: remainingTimeoutMs("effective service command"),
+      onEffectiveExecutable: (executable: string) => {
+        effectiveExecutable = executable;
+      },
       ...(scheduledTask ? { requireLoaded: true } : {}),
       ...(systemdReadTarget ? { systemdReadTarget } : {}),
     };
@@ -223,19 +261,17 @@ async function readGatewayServiceStateWithBinding(
             return null;
           });
   }
-  const mergedEnv = mergeGatewayServiceEnv(
-    systemdReadTarget?.scope === "system" && !resolveGatewayProfileSuffix(baseEnv.OPENCLAW_PROFILE)
-      ? { ...baseEnv, OPENCLAW_SYSTEMD_UNIT: systemdReadTarget.unitName }
-      : baseEnv,
-    command,
-  );
+  const mergedEnv = mergeGatewayServiceEnv(baseEnv, command, systemdReadTarget);
   const env =
     process.platform === "win32" && args.requireLoadedCommand && command?.sourcePath
       ? { ...mergedEnv, OPENCLAW_TASK_SCRIPT: command.sourcePath }
       : mergedEnv;
-  // Reject persisted selector drift before invoking the native service manager.
-  runServiceInspectionGuard(() => args.validateEnvBeforeStatusRead?.(env));
-  // Strict user-unit absence still needs the platform owner's system-scope proof.
+  runServiceInspectionGuard(() =>
+    args.validateEnvBeforeStatusRead?.(env, {
+      systemdInstallation: args.systemdInstallation,
+      command,
+    }),
+  );
   if (
     !absent &&
     service.isAbsent &&
@@ -246,7 +282,7 @@ async function readGatewayServiceStateWithBinding(
     systemdReadBinding?.verify();
     const remaining = deadline - now();
     if (remaining <= 0) {
-      throw new ServiceInspectionError("systemd-inspection-deadline-exceeded");
+      throw new SystemdInspectionTimeout("strict service absence");
     }
     absent = await service
       .isAbsent({ env, timeoutMs: remaining, strictCommandAbsent: true })
@@ -256,11 +292,11 @@ async function readGatewayServiceStateWithBinding(
       });
     systemdReadBinding?.verify();
     if (now() >= deadline) {
-      throw new ServiceInspectionError("systemd-inspection-deadline-exceeded");
+      throw new SystemdInspectionTimeout("strict service absence");
     }
   }
   if (absent) {
-    remainingTimeoutMs();
+    remainingTimeoutMs("service absence");
     const inspectionReason = managerAbsent ? "service-manager-unavailable" : undefined;
     return {
       inspectionReason,
@@ -273,7 +309,6 @@ async function readGatewayServiceStateWithBinding(
     };
   }
   const statusBaseEnv = systemdReadBinding ? baseEnv : env;
-  // Reuse the selected unit for native status without changing the installation's selectors.
   const statusEnv = systemdReadTarget
     ? { ...statusBaseEnv, OPENCLAW_SYSTEMD_UNIT: systemdReadTarget.unitName }
     : statusBaseEnv;
@@ -281,9 +316,11 @@ async function readGatewayServiceStateWithBinding(
     command !== null
       ? true
       : (service
-          .hasInstalledDefinition?.({ env: statusEnv, timeoutMs: remainingTimeoutMs() })
+          .hasInstalledDefinition?.({
+            env: statusEnv,
+            timeoutMs: remainingTimeoutMs("installed definition"),
+          })
           .catch((error: unknown) => {
-            // Strict command absence cannot erase a failed installed-definition read.
             if (args.requireEffective) {
               throw error;
             }
@@ -293,13 +330,13 @@ async function readGatewayServiceStateWithBinding(
   const readLoadState = async () =>
     readGatewayServiceLoadState(service, {
       env: statusEnv,
-      timeoutMs: remainingTimeoutMs(),
+      timeoutMs: remainingTimeoutMs("service load state"),
       ...(args.requireEffective ? { requireEffective: true } : {}),
     });
   const readRuntime = async () =>
     service
       .readRuntime(env, {
-        timeoutMs: remainingTimeoutMs(),
+        timeoutMs: remainingTimeoutMs("service runtime"),
         ...(args.requireEffective ? { requireEffective: true } : {}),
         ...(systemdReadTarget ? { systemdReadTarget } : {}),
         ...(commandInspection ? { commandInspection } : {}),
@@ -308,14 +345,13 @@ async function readGatewayServiceStateWithBinding(
         ...(args.loadForInspection ? { loadForInspection: args.loadForInspection } : {}),
       })
       .catch((error: unknown) => createServiceRuntimeInspectionFailure(error));
-  // Update policy needs definition authority; ordinary status/start reads do not.
   const readDefinitionCapability = async () =>
     args.requireEffective
       ? service
           .readDefinitionMutationCapability?.({
             env: baseEnv,
             environment: env,
-            timeoutMs: remainingTimeoutMs(),
+            timeoutMs: remainingTimeoutMs("definition mutation capability"),
             ...(systemdReadTarget ? { systemdReadTarget } : {}),
             ...(systemdReadBinding ? { systemdReadBinding } : {}),
             ...(args.requireLoadedCommand ? { requireLoaded: true } : {}),
@@ -332,8 +368,6 @@ async function readGatewayServiceStateWithBinding(
       readDiagnostic(readRuntime, createServiceRuntimeInspectionFailure),
       readDefinitionCapability(),
     ] as const);
-    // Join every admitted read before leaving its authority scope. An unsettled
-    // native child must not be hidden by an earlier ordinary inspection failure.
     for (const result of results) {
       if (result.status === "rejected" && hasCommandProcessCleanupError(result.reason)) {
         throw result.reason;
@@ -355,8 +389,6 @@ async function readGatewayServiceStateWithBinding(
     };
     return [value(results[0]), value(results[1]), value(results[2]), value(results[3])] as const;
   };
-  // A delegated native child suspends the parent fence. Join each read before
-  // another can use the parent's direct native peer; ordinary reads stay parallel.
   const [installed, loadState, runtime, definitionMutationCapability] =
     getGatewayServiceUpdateNativeCommand()
       ? ([
@@ -381,11 +413,19 @@ async function readGatewayServiceStateWithBinding(
     runtime,
   };
   if (timeoutMs !== undefined && now() >= deadline) {
-    const error = new ServiceInspectionDeadlineError();
+    const error = new ServiceInspectionDeadlineError(
+      "service load state, runtime and definition capability",
+    );
     if (args.requireEffective) {
       throw error;
     }
     return deadlineDiagnosticState(state, error);
   }
-  return state;
+  return command &&
+    commandInspection?.kind !== "unavailable" &&
+    loadState.status !== "unknown" &&
+    runtime?.status !== "unknown" &&
+    effectiveExecutable
+    ? { ...state, effectiveExecutable }
+    : state;
 }

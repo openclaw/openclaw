@@ -1,4 +1,3 @@
-/** Cleanup helpers for failed ACP spawn flows. */
 import {
   callInProcessGatewayTool,
   getInProcessGatewayToolContext,
@@ -10,10 +9,9 @@ import { composeSessionSourceAssertion } from "../../config/sessions/session-sou
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
-import { runExclusiveSessionLifecycleMutation } from "../../sessions/session-lifecycle-admission.js";
+import { runSessionMutation } from "../../sessions/session-controller.lifecycle.js";
 import { isAcpOwnerRepairRequired } from "./manager.runtime-owner.js";
 
-/** Roll back only the provisional session owned by this failed spawn. */
 export async function cleanupFailedAcpSpawn(params: {
   cfg: OpenClawConfig;
   sessionKey: string;
@@ -68,8 +66,6 @@ export async function cleanupFailedAcpSpawn(params: {
           deleteTranscript: params.deleteTranscript,
           emitLifecycleHooks: false,
         },
-        // New /acp rows can have no revision yet. The private guard preserves
-        // exact absence as well as recorded revisions throughout deletion.
         {
           onExecution: (execution) => {
             deletionExecution = execution;
@@ -78,7 +74,6 @@ export async function cleanupFailedAcpSpawn(params: {
             [source!.source],
             (assertSource) => {
               assertCleanupCurrent(assertSource);
-              // The router calls this after lazy preparation, before handler entry.
               deletionStarted = true;
             },
             { preparedCheck: assertCleanupCurrent },
@@ -89,14 +84,12 @@ export async function cleanupFailedAcpSpawn(params: {
       );
     });
   } catch (error) {
-    // A retired owner cannot dispatch cleanup. Retain its existing local handle
-    // release, but never repeat a close after canonical deletion has started.
     if (!deletionStarted) {
-      // A timed-out preparation may still settle; fence its late handler entry.
       cancellation.abort(error);
     }
     if (!deletionStarted && params.closeRuntimeOnFailure) {
-      await runExclusiveSessionLifecycleMutation("acp-spawn-cleanup", {
+      await runSessionMutation({
+        diagnosticLabel: "acp-spawn-cleanup",
         scope: storePath,
         identities: [params.sessionKey, sessionId],
         run: async () => {
@@ -114,7 +107,6 @@ export async function cleanupFailedAcpSpawn(params: {
   } finally {
     try {
       if (deletionStarted) {
-        // The response deadline does not cancel an admitted session mutation.
         await deletionExecution;
       }
     } finally {

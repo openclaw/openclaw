@@ -1,4 +1,3 @@
-// Whatsapp socket shutdown confirms the underlying Baileys transport is closed.
 import type { WASocket } from "baileys";
 import { withTimeout } from "openclaw/plugin-sdk/time-runtime";
 
@@ -31,7 +30,6 @@ async function waitForTransportClose(
   }
 }
 
-/** Close Baileys and verify the transport state before connection ownership moves. */
 export async function closeWhatsAppSocketAndWait(
   sock: Pick<WASocket, "end" | "ws">,
   reason: string,

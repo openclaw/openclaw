@@ -1,31 +1,34 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import { createAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
+import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
 import { resolveModelRefFromString } from "../../agents/model-selection-shared.js";
 import type { PreparedReplyDispatchRuntime } from "../../agents/prepared-model-runtime.js";
-import type { ModelDefinitionConfig, OpenClawConfig } from "../../config/config.js";
+import type { OpenClawConfig } from "../../config/config.js";
 import { SessionWorkStartInvalidatedError } from "../../config/sessions/lifecycle.js";
 import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { createSessionDiffBaselineCaptureClaim } from "../../config/sessions/session-diff-baseline-capture.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
+import { registerPluginCommandInRegistry } from "../../plugins/command-registration.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
+import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
+import { hasExecutableCommand } from "../command-detection.js";
 import { withFastReplyConfig } from "./get-reply-fast-path.test-support.js";
 import {
-  buildGetReplyCtx,
+  buildGetReplyCtx as buildCtx,
   createGetReplyContinueDirectivesResult,
-  createGetReplySessionState,
+  createGetReplySessionState as sessionState,
   expectResolvedTelegramTimezone,
   registerGetReplyRuntimeOverrides,
 } from "./get-reply.test-fixtures.js";
 import "./get-reply.test-runtime-mocks.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { bindPreparedReplyDispatchRuntime } from "./prepared-reply-dispatch-context.js";
+import { beforeSettlement, expectCallCounts } from "./reply-contract.test-support.js";
 import {
   REPLY_OPERATION_RUN_STATE,
   type ReplyOperationRunState,
@@ -44,37 +47,47 @@ const mocks = vi.hoisted(() => ({
 }));
 registerGetReplyRuntimeOverrides(mocks);
 const { getReplyFromConfig } = await import("../../plugin-sdk/reply-runtime.js");
-const { getRuntimeConfig: loadConfigMock } = await import("../../config/config.js");
-const { runPreparedReply: runPreparedReplyMock } = await import("./get-reply-run.js");
-const { resolveDefaultModel: resolveDefaultModelMock } =
-  await import("./directive-handling.defaults.js");
-const { resolveModelRefFromString: resolveModelRefFromStringMock } =
+const { getRuntimeConfig } = await import("../../config/config.js");
+const loadConfig = vi.mocked(getRuntimeConfig);
+const { runPreparedReply } = await import("./get-reply-run.js");
+const runReply = vi.mocked(runPreparedReply);
+const { resolveDefaultModel } = await import("./directive-handling.defaults.js");
+const defaultModel = vi.mocked(resolveDefaultModel);
+const { resolveModelRefFromString: modelResolver } =
   await import("../../agents/model-selection.js");
-const defaultImplementation = vi.mocked(resolveDefaultModelMock).getMockImplementation();
+const resolveModel = vi.mocked(modelResolver);
+const defaultImplementation = defaultModel.getMockImplementation();
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const defaultSessionKey = "agent:main:telegram:123";
+const primary = { provider: "openai", model: "gpt-5.5" };
+const fallback = { provider: "anthropic", model: "claude-fallback" };
+const modelCatalog = [
+  { provider: primary.provider, id: primary.model, name: "GPT-5.5", reasoning: true },
+  { provider: fallback.provider, id: fallback.model, name: "Claude Fallback", reasoning: false },
+];
 const resolvedConfig: OpenClawConfig = {
   channels: { telegram: { botToken: "resolved-telegram-token" } },
   agents: { defaults: { userTimezone: "America/New_York" } },
 };
+const baseline = (sessionId: string): Awaited<ReturnType<CaptureSessionDiffBaseline>> => ({
+  version: 1,
+  sessionId,
+  root: "/workspace",
+  files: [],
+});
 
 beforeEach(() => {
   vi.unstubAllEnvs();
-  for (const mock of Object.values(mocks)) {
+  for (const mock of [...Object.values(mocks), loadConfig, runReply, resolveModel, defaultModel]) {
     mock.mockReset();
   }
-  vi.mocked(loadConfigMock).mockReset().mockReturnValue({});
-  vi.mocked(runPreparedReplyMock).mockReset();
-  vi.mocked(resolveModelRefFromStringMock).mockReset().mockReturnValue(null);
-  vi.mocked(resolveDefaultModelMock).mockReset();
+  loadConfig.mockReturnValue({});
+  resolveModel.mockReturnValue(null);
   if (defaultImplementation) {
-    vi.mocked(resolveDefaultModelMock).mockImplementation(defaultImplementation);
+    defaultModel.mockImplementation(defaultImplementation);
   }
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 async function seedSession(
   entry: InternalSessionEntry,
@@ -87,7 +100,7 @@ async function seedSession(
   const storePath = path.join(tempDirs.make("get-reply-session-"), "sessions.json");
   await replaceSessionEntry({ sessionKey, storePath }, entry);
   const sessionEntryHandle = createReplySessionEntryHandle({ sessionEntry: entry, sessionKey });
-  const fixture = createGetReplySessionState({
+  const fixture = sessionState({
     sessionKey,
     sessionEntry: entry,
     sessionStore: { [sessionKey]: entry },
@@ -99,18 +112,21 @@ async function seedSession(
   });
   return { fixture, sessionKey, storePath, sessionEntryHandle };
 }
-function continueDirectives(body: string, sessionKey: string, overrides: DirectiveOverrides = {}) {
-  return createGetReplyContinueDirectivesResult({
-    body,
-    abortKey: sessionKey,
-    from: "telegram:user:42",
-    to: "telegram:123",
-    senderId: "telegram:user:42",
-    commandSource: "text",
-    senderIsOwner: true,
-    resetHookTriggered: false,
-    ...overrides,
-  });
+function mockFallbackDirectiveResult(sessionKey: string, overrides: DirectiveOverrides = {}) {
+  mocks.resolveReplyDirectives.mockImplementation(async () =>
+    createGetReplyContinueDirectivesResult({
+      body: "hello",
+      abortKey: sessionKey,
+      from: "telegram:user:42",
+      to: "telegram:123",
+      senderId: "telegram:user:42",
+      commandSource: "text",
+      senderIsOwner: true,
+      resetHookTriggered: false,
+      ...fallback,
+      ...overrides,
+    }),
+  );
 }
 async function prepareBaselineClaimSession(sessionId: string) {
   const session = await seedSession(
@@ -123,7 +139,7 @@ async function prepareBaselineClaimSession(sessionId: string) {
     { sessionKey: `agent:main:telegram:${sessionId}`, snapshot: true },
   );
   mocks.initSessionState.mockResolvedValueOnce(session.fixture);
-  const ctx = buildGetReplyCtx({ SessionKey: session.sessionKey });
+  const ctx = buildCtx({ SessionKey: session.sessionKey });
   return { ...session, ctx };
 }
 function createPreparedDispatchRuntime(
@@ -133,10 +149,7 @@ function createPreparedDispatchRuntime(
     agentId: "main",
     agentDir: "/tmp/prepared-model-owner",
     workspaceDir: "/tmp/prepared-model-workspace",
-    config: {
-      ...resolvedConfig,
-      agents: { ...resolvedConfig.agents, entries: { main: {} } },
-    },
+    config: { ...resolvedConfig, agents: { ...resolvedConfig.agents, entries: { main: {} } } },
     modelCatalog: { entries: [], routeVariants: [] },
     inboundPluginRegistry: createEmptyPluginRegistry(),
     pluginGeneration: {} as never,
@@ -151,41 +164,36 @@ describe("getReplyFromConfig configOverride", () => {
     const commands = await import("./commands.js");
     vi.spyOn(sessionDiff, "captureSessionDiffBaseline").mockImplementation(mocks.captureBaseline);
     vi.spyOn(commands, "handleCommands").mockResolvedValue({ shouldContinue: true });
-    mocks.handleInlineActions.mockResolvedValue({ kind: "reply", reply: { text: "ok" } });
-    mocks.resolveReplyDirectives.mockResolvedValue({ kind: "reply", reply: { text: "ok" } });
+    for (const mock of [mocks.handleInlineActions, mocks.resolveReplyDirectives]) {
+      mock.mockResolvedValue({ kind: "reply", reply: { text: "ok" } });
+    }
     const session = await seedSession(
       { sessionId: "session-1", updatedAt: Date.now() },
       { snapshot: true },
     );
     mocks.initSessionState.mockResolvedValue(session.fixture);
-    mocks.captureBaseline.mockImplementation(async ({ sessionId }) => ({
-      version: 1,
-      sessionId,
-      root: "/workspace",
-      files: [],
-    }));
+    mocks.captureBaseline.mockImplementation(async ({ sessionId }) => baseline(sessionId));
   });
 
   it("rejects forged operator authority at the public SDK reply entry", async () => {
-    const assertCurrent = vi.fn();
-    const plain = { profileId: "guest", scopes: ["operator.admin"], assertCurrent };
-    const issued = createAdmittedRunOperatorAuthority(plain);
+    const plain = {
+      canonicalIdentity: null,
+      profileId: "guest",
+      scopes: ["operator.admin"],
+    };
+    const issued = createTestOperatorAuthority(plain);
     for (const operatorAuthority of [plain, { ...issued }]) {
       const options = { runId: "forged-operator", operatorAuthority };
-      await expect(getReplyFromConfig(buildGetReplyCtx(), options, {})).rejects.toThrow(
+      await expect(getReplyFromConfig(buildCtx(), options, {})).rejects.toThrow(
         "operator run authority must be issued by the host",
       );
     }
-    expect(assertCurrent).not.toHaveBeenCalled();
-    expect(loadConfigMock).not.toHaveBeenCalled();
-    expect(mocks.initSessionState).not.toHaveBeenCalled();
-    expect(runPreparedReplyMock).not.toHaveBeenCalled();
+    expectCallCounts(0, loadConfig, mocks.initSessionState, runReply);
   });
   it("pins the issued operator source once through public reply option copies", async () => {
-    const issued = createAdmittedRunOperatorAuthority({
+    const issued = createTestOperatorAuthority({
       profileId: "guest",
       scopes: ["operator.write"],
-      assertCurrent: () => {},
     });
     let reads = 0;
     const options = {
@@ -195,22 +203,18 @@ describe("getReplyFromConfig configOverride", () => {
         return reads === 1 ? issued : { ...issued, scopes: ["operator.admin"] };
       },
     };
-    await expect(getReplyFromConfig(buildGetReplyCtx(), options, {})).resolves.toEqual({
-      text: "ok",
-    });
+    await expect(getReplyFromConfig(buildCtx(), options, {})).resolves.toEqual({ text: "ok" });
     expect(reads).toBe(1);
     expect(mocks.resolveReplyDirectives).toHaveBeenCalledWith(
       expect.objectContaining({ opts: expect.objectContaining({ operatorAuthority: issued }) }),
     );
   });
   it("merges configOverride over fresh getRuntimeConfig()", async () => {
-    vi.mocked(loadConfigMock).mockReturnValue({
+    loadConfig.mockReturnValue({
       ...resolvedConfig,
       agents: { defaults: { userTimezone: "UTC" } },
     });
-    await getReplyFromConfig(buildGetReplyCtx(), undefined, {
-      agents: { defaults: { userTimezone: "America/New_York" } },
-    });
+    await getReplyFromConfig(buildCtx(), undefined, { agents: resolvedConfig.agents });
     expectResolvedTelegramTimezone(mocks.resolveReplyDirectives);
   });
   it("reports reset cleanup failure without starting the reply", async () => {
@@ -218,11 +222,9 @@ describe("getReplyFromConfig configOverride", () => {
     mocks.initSessionState.mockRejectedValueOnce(new SessionResetCleanupError(message));
     const runState: ReplyOperationRunState = {};
     const opts: InternalGetReplyOptions = { [REPLY_OPERATION_RUN_STATE]: runState };
-    await expect(getReplyFromConfig(buildGetReplyCtx(), opts, {})).resolves.toEqual({
-      text: message,
-    });
+    await expect(getReplyFromConfig(buildCtx(), opts, {})).resolves.toEqual({ text: message });
     expect(runState.preRunRejection).toBe("session-directive-rejected");
-    expect(runPreparedReplyMock).not.toHaveBeenCalled();
+    expect(runReply).not.toHaveBeenCalled();
   });
   it("rethrows baseline work-start invalidation before reply execution", async () => {
     const { ctx } = await prepareBaselineClaimSession("invalidated-get-reply");
@@ -232,11 +234,11 @@ describe("getReplyFromConfig configOverride", () => {
     await expect(getReplyFromConfig(ctx, undefined, {})).rejects.toBeInstanceOf(
       SessionWorkStartInvalidatedError,
     );
-    expect(runPreparedReplyMock).not.toHaveBeenCalled();
+    expect(runReply).not.toHaveBeenCalled();
   });
   it("uses the admitted catalog through the native SDK resolver", async () => {
     const preparedRuntime = createPreparedDispatchRuntime();
-    vi.mocked(loadConfigMock).mockImplementation(() => {
+    loadConfig.mockImplementation(() => {
       throw new Error("getRuntimeConfig should not be called for a prepared Gateway dispatch");
     });
     const body = "/model ollama/picker-secondary -s";
@@ -244,7 +246,7 @@ describe("getReplyFromConfig configOverride", () => {
       preparedRuntime,
       getReplyFromConfig,
     )(
-      buildGetReplyCtx({
+      buildCtx({
         Body: body,
         RawBody: body,
         CommandBody: body,
@@ -253,7 +255,7 @@ describe("getReplyFromConfig configOverride", () => {
         CommandTargetSessionKey: defaultSessionKey,
       }),
     );
-    expect(loadConfigMock).not.toHaveBeenCalled();
+    expect(loadConfig).not.toHaveBeenCalled();
     expectResolvedTelegramTimezone(mocks.resolveReplyDirectives);
     expect(mocks.resolveReplyDirectives).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -264,92 +266,114 @@ describe("getReplyFromConfig configOverride", () => {
       }),
     );
   });
+  it("recognizes normalized commands from the published workspace and registry without freezing paths", async () => {
+    const root = tempDirs.make("published-workspace-command-");
+    vi.stubEnv("OPENCLAW_STATE_DIR", root);
+    const workspaceDir = path.join(root, "workspace");
+    const skillDir = path.join(workspaceDir, "skills", "launchskill");
+    await fs.mkdir(skillDir, { recursive: true });
+    await fs.writeFile(
+      path.join(skillDir, "SKILL.md"),
+      "---\nname: launchskill\ndescription: Published workspace skill.\nuser-invocable: true\n---\nRead the request.\n",
+    );
+    const session = await seedSession({ sessionId: "published-workspace", updatedAt: Date.now() });
+    const cfg: OpenClawConfig = {
+      agents: {
+        ownership: "explicit",
+        defaults: { systemAgent: { agentId: "main" } },
+        entries: { main: {}, other: {} },
+      },
+      commands: { native: false, text: true },
+      session: { store: session.storePath },
+      skills: { allowBundled: [] },
+    };
+    const runtime = await import("../../agents/prepared-model-runtime.js");
+    const inboundPluginRegistry = createEmptyPluginRegistry();
+    const handler = vi.fn(async () => ({ text: "not executed" }));
+    expect(
+      registerPluginCommandInRegistry(inboundPluginRegistry, "published-command", {
+        name: "launchplugin",
+        description: "Published workspace command",
+        handler,
+      }),
+    ).toEqual({ ok: true });
+    vi.spyOn(runtime, "loadPublishedGatewayReplyDispatchRuntime").mockResolvedValue(
+      createPreparedDispatchRuntime({ config: cfg, workspaceDir, inboundPluginRegistry }),
+    );
+    const options = {
+      channel: "telegram",
+      agentId: "main",
+      skillContext: { sessionKey: session.sessionKey, storePath: session.storePath },
+    };
+    await withPluginRuntimeRegistryScope(createEmptyPluginRegistry(), async () => {
+      await expect(hasExecutableCommand("/help\\n", cfg, options)).resolves.toBe(true);
+      await expect(hasExecutableCommand("/launchplugin\\n", cfg, options)).resolves.toBe(true);
+      await expect(hasExecutableCommand("/launchskill", cfg, options)).resolves.toBe(true);
+      await expect(
+        hasExecutableCommand("/tmp\\nis the working directory", cfg, options),
+      ).resolves.toBe(false);
+      await expect(hasExecutableCommand("/tmp/cache\\n/status", cfg, options)).resolves.toBe(false);
+    });
+    expect(handler).not.toHaveBeenCalled();
+  });
   it("rejects a prepared dispatch runtime that crosses the admitted session agent", async () => {
     const preparedRuntime = createPreparedDispatchRuntime({
       agentId: "worker",
       config: { agents: { entries: { worker: {} } } },
     });
     await expect(
-      bindPreparedReplyDispatchRuntime(preparedRuntime, getReplyFromConfig)(buildGetReplyCtx()),
+      bindPreparedReplyDispatchRuntime(preparedRuntime, getReplyFromConfig)(buildCtx()),
     ).rejects.toThrow("reply model catalog owner changed from main to worker");
   });
 });
 
-function makeTestModel(id: string, name: string, reasoning: boolean): ModelDefinitionConfig {
-  return {
-    id,
-    name,
-    reasoning,
-    input: ["text"],
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: 128_000,
-    maxTokens: 8192,
-  };
-}
-function makeReasoningModelConfig(
-  thinking?: false | "high",
-  filterPrimary = false,
-): OpenClawConfig {
+function makeReasoningModelConfig(): OpenClawConfig {
   return withFastReplyConfig({
     agents: {
       defaults: {
         model: "openai/gpt-5.5",
         workspace: "/tmp/workspace",
-        ...(thinking === undefined
-          ? {}
-          : { models: { "openai/gpt-5.5": { params: { thinking } } } }),
-        ...(filterPrimary ? { modelPolicy: { allow: ["anthropic/*"] } } : {}),
       },
     },
     models: {
-      providers: {
-        openai: {
-          baseUrl: "https://api.openai.test/v1",
-          models: [makeTestModel("gpt-5.5", "GPT-5.5", true)],
-        },
-        anthropic: {
-          baseUrl: "https://api.anthropic.test/v1",
-          models: [makeTestModel("claude-fallback", "Claude Fallback", false)],
-        },
-      },
+      providers: Object.fromEntries(
+        modelCatalog.map(
+          ({ provider, ...model }) =>
+            [
+              provider,
+              {
+                baseUrl: `https://api.${provider}.test/v1`,
+                models: [modelDefinition(model.id, { ...model, contextWindow: 128_000 })],
+              },
+            ] as const,
+        ),
+      ),
     },
   });
 }
-async function mockAutoFallbackSession(modelSelectionLocked?: boolean) {
+async function mockAutoFallbackSession(
+  modelSelectionLocked?: boolean,
+  overrides: DirectiveOverrides = {},
+) {
   const session = await seedSession(
     {
       sessionId: "fallback-session",
       updatedAt: Date.now(),
-      providerOverride: "anthropic",
-      modelOverride: "claude-fallback",
+      providerOverride: fallback.provider,
+      modelOverride: fallback.model,
       modelOverrideSource: "auto",
-      modelOverrideFallbackOriginProvider: "openai",
-      modelOverrideFallbackOriginModel: "gpt-5.5",
+      modelOverrideFallbackOriginProvider: primary.provider,
+      modelOverrideFallbackOriginModel: primary.model,
       modelSelectionLocked,
     },
     { body: "hello" },
   );
   mocks.initSessionState.mockResolvedValue(session.fixture);
+  mockFallbackDirectiveResult(session.sessionKey, { resolvedThinkLevel: "off", ...overrides });
   return session;
 }
-function mockFallbackDirectiveResult(sessionKey: string, overrides: DirectiveOverrides = {}) {
-  mocks.resolveReplyDirectives.mockImplementation(async () =>
-    continueDirectives("hello", sessionKey, {
-      provider: "anthropic",
-      model: "claude-fallback",
-      ...overrides,
-    }),
-  );
-}
 function runParams() {
-  return vi.mocked(runPreparedReplyMock).mock.calls[0]?.[0];
-}
-async function expectPreparedReply(cfg: OpenClawConfig, options?: InternalGetReplyOptions) {
-  await expect(getReplyFromConfig(buildGetReplyCtx(), options, cfg)).resolves.toEqual({
-    text: "ok",
-  });
-  expect(runPreparedReplyMock).toHaveBeenCalledOnce();
-  return runParams();
+  return runReply.mock.calls[0]?.[0];
 }
 
 describe("getReplyFromConfig auto-fallback primary probes", () => {
@@ -362,12 +386,12 @@ describe("getReplyFromConfig auto-fallback primary probes", () => {
       routeVariants: [],
       authoritative: true,
     });
-    vi.mocked(resolveDefaultModelMock).mockReturnValue({
-      defaultProvider: "openai",
-      defaultModel: "gpt-5.5",
+    defaultModel.mockReturnValue({
+      defaultProvider: primary.provider,
+      defaultModel: primary.model,
       aliasIndex: { byAlias: new Map(), byKey: new Map() },
     });
-    vi.mocked(resolveModelRefFromStringMock).mockImplementation(resolveModelRefFromString);
+    resolveModel.mockImplementation(resolveModelRefFromString);
     mocks.handleInlineActions.mockImplementation(
       async (params: { directives?: unknown; cleanedBody?: string }) => ({
         kind: "continue",
@@ -376,7 +400,7 @@ describe("getReplyFromConfig auto-fallback primary probes", () => {
         abortedLastRun: false,
       }),
     );
-    vi.mocked(runPreparedReplyMock).mockResolvedValue({ text: "ok" });
+    runReply.mockResolvedValue({ text: "ok" });
   });
   it("starts the model before baseline capture and settles it before tools and cleanup", async ({
     signal,
@@ -389,7 +413,7 @@ describe("getReplyFromConfig auto-fallback primary probes", () => {
     const sessionDiff = await import("../../sessions/session-diff.js");
     vi.spyOn(sessionDiff, "captureSessionDiffBaseline").mockReturnValueOnce(capture.promise);
     mockFallbackDirectiveResult(sessionKey);
-    vi.mocked(runPreparedReplyMock).mockImplementationOnce(async (params) => {
+    runReply.mockImplementationOnce(async (params) => {
       events.push("model");
       const updated = {
         ...sessionEntryHandle.getCurrent()!,
@@ -399,23 +423,16 @@ describe("getReplyFromConfig auto-fallback primary probes", () => {
       modelStarted.resolve();
       expect(params.opts?.awaitSessionDiffBaseline).toBeTypeOf("function");
       await params.opts?.awaitSessionDiffBaseline?.();
+      expect(sessionEntryHandle.getCurrent()).toBe(updated);
       events.push("tool");
       return { text: "ok" };
     });
     const reply = getReplyFromConfig(ctx, undefined, makeReasoningModelConfig());
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(modelStarted.promise, reply, "model did not start"),
-        signal,
-      );
+      await beforeSettlement(modelStarted.promise, reply, signal, "model did not start");
       expect(events).toEqual(["model"]);
     } finally {
-      capture.resolve({
-        version: 1,
-        sessionId: "overlapping-baseline",
-        root: "/workspace",
-        files: [],
-      });
+      capture.resolve(baseline("overlapping-baseline"));
       await reply.catch(() => undefined);
     }
     await expect(reply).resolves.toEqual({ text: "ok" });
@@ -425,87 +442,31 @@ describe("getReplyFromConfig auto-fallback primary probes", () => {
       sessionDiffBaseline: { sessionId: "overlapping-baseline" },
     });
   });
-  it("suppresses heartbeat model overrides for a model-locked session", async () => {
-    const { sessionKey } = await mockAutoFallbackSession(true);
-    mockFallbackDirectiveResult(sessionKey, { resolvedThinkLevel: "off" });
-    await expectPreparedReply(makeReasoningModelConfig(), {
-      isHeartbeat: true,
-      heartbeatModelOverride: "openai/gpt-5.5@openai:metered",
-    });
-    expect(mocks.resolveReplyDirectives).toHaveBeenCalledOnce();
-    expect(mocks.resolveReplyDirectives.mock.calls[0]?.[0]).toMatchObject({
-      provider: "anthropic",
-      model: "claude-fallback",
-      hasResolvedHeartbeatModelOverride: false,
-    });
-    expect(runParams()).toMatchObject({ provider: "anthropic", model: "claude-fallback" });
-    expect(runParams()?.autoFallbackPrimaryProbe).toBeUndefined();
-    expect(runParams()).not.toHaveProperty("configuredProfileId", "openai:metered");
-  });
-  it("keeps an explicit heartbeat profile on its turn without persisting it into chat", async () => {
-    const { sessionKey, storePath } = await mockAutoFallbackSession();
-    mockFallbackDirectiveResult(sessionKey, { provider: "openai", model: "gpt-5.5" });
-    const cfg = makeReasoningModelConfig();
-    await getReplyFromConfig(
-      buildGetReplyCtx(),
-      { isHeartbeat: true, heartbeatModelOverride: "openai/gpt-5.5@openai:metered" },
-      cfg,
-    );
-    expect(runParams()).toMatchObject({
-      provider: "openai",
-      model: "gpt-5.5",
-      configuredProfileId: "openai:metered",
-    });
-    expect(loadSessionEntry({ storePath, sessionKey })?.authProfileOverride).toBeUndefined();
-    await getReplyFromConfig(buildGetReplyCtx(), undefined, cfg);
-    expect(vi.mocked(runPreparedReplyMock).mock.calls[1]?.[0]).not.toHaveProperty(
-      "configuredProfileId",
-      "openai:metered",
-    );
-  });
-  it.each([["turn override", undefined, "off"]] as const)(
-    "honors %s and clears fallback reasoning during primary probes",
-    async (_name, thinking, expected) => {
-      const { sessionKey } = await mockAutoFallbackSession();
-      mockFallbackDirectiveResult(sessionKey, {
-        resolvedThinkLevel: "off",
-        resolvedReasoningLevel: thinking === undefined ? undefined : "on",
-      });
-      const prepared = await expectPreparedReply(
-        makeReasoningModelConfig(thinking),
-        thinking === undefined ? { thinkingLevelOverride: "off" } : undefined,
+
+  it.for([false, true])(
+    "keeps a scheduled model override turn-local (locked=%s)",
+    async (locked) => {
+      const { sessionKey, storePath } = await mockAutoFallbackSession(
+        locked,
+        locked ? fallback : primary,
       );
-      expect(prepared).toMatchObject({
-        provider: "openai",
-        model: "gpt-5.5",
-        resolvedThinkLevel: expected,
-        resolvedReasoningLevel: "off",
+      const { getReplyFromConfig: getInternalReply } = await import("./get-reply.js");
+      const cfg = makeReasoningModelConfig();
+      await expect(
+        getInternalReply(buildCtx(), { modelOverride: "openai/gpt-5.5@openai:metered" }, cfg),
+      ).resolves.toEqual({ text: "ok" });
+      expect(runParams()).toMatchObject(
+        locked ? fallback : { ...primary, configuredProfileId: "openai:metered" },
+      );
+      expect(mocks.resolveReplyDirectives.mock.calls[0]?.[0]).toMatchObject({
+        hasResolvedTurnModelOverride: !locked,
       });
+      expect(loadSessionEntry({ storePath, sessionKey })?.authProfileOverride).toBeUndefined();
+      await getInternalReply(buildCtx(), undefined, cfg);
+      expect(runReply.mock.calls[1]?.[0]).not.toHaveProperty(
+        "configuredProfileId",
+        "openai:metered",
+      );
     },
   );
-  it("uses the policy-selected model defaults when the primary probe is filtered out", async () => {
-    const { sessionKey } = await mockAutoFallbackSession();
-    mockFallbackDirectiveResult(sessionKey, { resolvedThinkLevel: "off" });
-    const catalogRuntime = await import("../../agents/model-catalog.runtime.js");
-    const catalog = [
-      { provider: "openai", id: "gpt-5.5", name: "GPT-5.5", reasoning: true },
-      { provider: "anthropic", id: "claude-fallback", name: "Claude Fallback", reasoning: false },
-    ];
-    vi.mocked(catalogRuntime.loadPreparedModelCatalogSnapshot).mockResolvedValueOnce({
-      entries: catalog,
-      routeVariants: catalog,
-      authoritative: true,
-    });
-    const prepared = await expectPreparedReply(makeReasoningModelConfig("high", true));
-    expect(prepared?.modelState).toMatchObject({
-      provider: "anthropic",
-      model: "claude-fallback",
-    });
-    expect(prepared).toMatchObject({
-      provider: "openai",
-      model: "gpt-5.5",
-      resolvedThinkLevel: "off",
-      resolvedReasoningLevel: "off",
-    });
-  });
 });

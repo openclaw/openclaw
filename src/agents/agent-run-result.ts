@@ -1,14 +1,11 @@
-/** Agent-run result projections shared by execution owners and diagnostic probes. */
 import {
   getReplyPayloadMetadata,
   isReplyPayloadTerminalContent,
   type ReplyPayload,
 } from "../auto-reply/reply-payload.js";
-import { isSilentReplyPayloadText } from "../auto-reply/tokens.js";
 import { buildAgentRunTerminalOutcomeFromLifecycleEvent } from "./agent-run-terminal-outcome.js";
 import type { EmbeddedAgentRunResult } from "./embedded-agent-runner/types.js";
 
-/** Only the transcript owner's receipt makes a final CLI reply durable. */
 export function hasCommittedCliFinalReply(result: EmbeddedAgentRunResult): boolean {
   return (
     result.meta.executionTrace?.runner === "cli" &&
@@ -24,14 +21,11 @@ export function hasCommittedCliFinalReply(result: EmbeddedAgentRunResult): boole
   );
 }
 
-/** Adds an owner-bounded, redacted diagnostic without discarding returned work. */
 export function appendAgentRunFailure(
   result: EmbeddedAgentRunResult,
   diagnostic: string,
 ): EmbeddedAgentRunResult {
   const primaryError = result.meta.error;
-  // Preserve interruptions and delivery evidence. A replacement also owns a fresh
-  // fallback classification rather than mutating an already-classified result.
   return {
     ...result,
     payloads: [...(result.payloads ?? []), { text: diagnostic, isError: true }],
@@ -42,7 +36,6 @@ export function appendAgentRunFailure(
         ...primaryError,
         kind: primaryError?.kind ?? "incomplete_turn",
         message: primaryError ? `${primaryError.message}\n${diagnostic}` : diagnostic,
-        // Incomplete-turn fallbackSafe otherwise overrides replayInvalid.
         fallbackSafe: false,
       },
     },
@@ -52,11 +45,13 @@ export function appendAgentRunFailure(
 export type AgentRunResultView = {
   payloads?: Array<ReplyPayload & { visible?: boolean }>;
   meta?: {
+    terminalReply?: EmbeddedAgentRunResult["meta"]["terminalReply"];
     aborted?: boolean;
     stopReason?: string;
     timeoutPhase?: EmbeddedAgentRunResult["meta"]["timeoutPhase"];
     providerStarted?: boolean;
     executionTrace?: { winnerProvider?: string; winnerModel?: string };
+    agentMeta?: { contextTokens?: number };
     finalAssistantVisibleText?: string;
     finalAssistantRawText?: string;
     livenessState?: string;
@@ -65,9 +60,12 @@ export type AgentRunResultView = {
 };
 
 export function extractAgentRunText(result: AgentRunResultView): string | undefined {
-  const visibleText = result.meta?.finalAssistantVisibleText?.trim();
-  if (visibleText) {
-    return isSilentReplyPayloadText(visibleText) ? undefined : visibleText;
+  if (result.meta?.terminalReply?.disposition === "silent") {
+    return undefined;
+  }
+  const visibleText = result.meta?.finalAssistantVisibleText;
+  if (visibleText?.trim()) {
+    return visibleText;
   }
   return (
     result.payloads
@@ -77,8 +75,8 @@ export function extractAgentRunText(result: AgentRunResultView): string | undefi
           payload.isError !== true &&
           isReplyPayloadTerminalContent(payload),
       )
-      .map((payload) => payload.text?.trim())
-      .filter((text): text is string => Boolean(text) && !isSilentReplyPayloadText(text))
+      .map((payload) => payload.text)
+      .filter((text): text is string => Boolean(text?.trim()))
       .join("\n") || undefined
   );
 }

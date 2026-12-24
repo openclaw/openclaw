@@ -3,13 +3,10 @@ import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { fetchWithZaloSendContext } from "./send-context.js";
 import type { ZaloEventMessage } from "./types.js";
 
-type ZcaJsRuntime = Pick<typeof import("zca-js"), "Zalo">;
+type ZcaJsRuntime = { Zalo: ZaloCtor };
 
 const require = createRequire(import.meta.url);
 
-// Keep zca-js behind a runtime boundary so bundled metadata/contracts can load
-// without resolving its optional WebSocket dependency tree. Its CommonJS export
-// supports tough-cookie 6; the ESM export still imports the removed default.
 const loadZcaJsRuntime = createLazyRuntimeModule(async () => {
   const runtime: unknown = require("zca-js");
   return runtime as ZcaJsRuntime;
@@ -219,7 +216,6 @@ type ZaloCtor = new (options?: {
 };
 
 export async function createZalo(): Promise<InstanceType<ZaloCtor>> {
-  const zcaJs = await loadZcaJsRuntime();
-  const Zalo = zcaJs.Zalo as ZaloCtor;
+  const { Zalo } = await loadZcaJsRuntime();
   return new Zalo({ logging: false, selfListen: false, polyfill: fetchWithZaloSendContext });
 }

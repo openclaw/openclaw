@@ -4,6 +4,10 @@ import { getRuntimeConfigSnapshot } from "../config/config.js";
 import { resolveMergedModelProviderConfig } from "../config/model-provider-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
+  pluginProviderAuthUnavailable,
+  resolveProviderAuthScope,
+} from "../plugins/provider-auth-scope.js";
+import {
   prepareProviderSyntheticAuthWithPlugin,
   resolveProviderSyntheticAuthWithPlugin,
 } from "../plugins/provider-runtime.js";
@@ -16,13 +20,13 @@ import {
   CUSTOM_LOCAL_AUTH_MARKER,
   isNonSecretApiKeyMarker,
   isSecretRefHeaderValueMarker,
+  resolveExplicitProviderNoAuth,
 } from "./model-auth-markers.js";
 import { isAuthModeAllowedForModel } from "./model-auth-policy.js";
 import * as authConfig from "./model-auth-provider-config.js";
 import { resolveManagedSecretRefRuntimeProviderAuth } from "./model-auth-runtime-config.js";
 import type { ResolvedProviderAuth } from "./model-auth-runtime-shared.js";
 
-/** Precomputed provider-auth lookup tables reused during one runtime turn. */
 export type RuntimeProviderAuthLookup = {
   envApiKey: Pick<
     EnvApiKeyLookupOptions,
@@ -97,13 +101,9 @@ function resolveRuntimeEnvApiKeyLookupOptions(params: {
 function listProviderSyntheticAuthRefs(params: {
   cfg: OpenClawConfig | undefined;
   provider: string;
-  modelApi?: string;
 }): string[] {
   const refs = [params.provider];
   const providerConfig = resolveMergedModelProviderConfig(params.cfg, params.provider);
-  if (params.modelApi) {
-    refs.push(params.modelApi);
-  }
   if (providerConfig?.api) {
     refs.push(providerConfig.api);
   }
@@ -113,7 +113,6 @@ function listProviderSyntheticAuthRefs(params: {
 function shouldResolvePluginSyntheticAuth(params: {
   cfg: OpenClawConfig | undefined;
   provider: string;
-  modelApi?: string;
   runtimeLookup?: RuntimeProviderAuthLookup;
 }): boolean {
   const syntheticAuthProviderRefs = params.runtimeLookup?.syntheticAuthProviderRefs;
@@ -146,14 +145,17 @@ function resolveRuntimeAvailableProviderAuth<T>(
   resolveSyntheticAuth: (provider: string) => T,
 ): boolean | T {
   const provider = normalizeProviderId(params.provider);
+  if (resolveProviderAuthScope({ ...params, config: params.cfg }) === "plugin") {
+    return params.allowPluginSyntheticAuth === false ? false : resolveSyntheticAuth(provider);
+  }
   const authOverride = authConfig.resolveProviderAuthOverride(params.cfg, provider);
   if (authOverride === "aws-sdk") {
     return true;
   }
+  if (authOverride === "none") {
+    return authConfig.hasSyntheticLocalProviderAuthConfig({ ...params, cfg: params.cfg, provider });
+  }
 
-  // Callers that supply the auth store get inline provider keys hidden while
-  // their billing/auth cooldown is active, so browse and tool selection stop
-  // advertising a credential the resolver would refuse to hand back.
   const unusableUntil = params.store
     ? authConfig.resolveInlineProviderApiKeyCooldownUntil(params.store, provider)
     : null;
@@ -244,7 +246,6 @@ export function hasRuntimeAvailableProviderAuth(params: RuntimeProviderAuthParam
   );
 }
 
-/** Prepare external auth only after immediate credentials and discovery scope permit it. */
 export async function prepareRuntimeAvailableProviderAuth(
   params: RuntimeProviderAuthParams & { signal?: AbortSignal },
 ): Promise<boolean> {
@@ -291,15 +292,11 @@ function syntheticAuthLookup(
   };
 }
 
-/** A managed process owns auth only when its provider supplies a non-secret credential. */
-export function resolveManagedLocalProviderAuth(
+function resolveNonSecretSyntheticProviderAuth(
   params: SyntheticProviderAuthParams,
   resolveFromConfig: ResolveSyntheticProviderAuth = (config) =>
     resolveProviderSyntheticAuthWithPlugin(syntheticAuthLookup(params, config)),
 ): ResolvedProviderAuth | undefined {
-  if (!resolveMergedModelProviderConfig(params.cfg, params.provider)?.localService) {
-    return undefined;
-  }
   const auth = resolveFromConfig(params.cfg);
   return auth?.mode === "api-key" &&
     !auth.nativeAuth &&
@@ -309,11 +306,23 @@ export function resolveManagedLocalProviderAuth(
     : undefined;
 }
 
+export function resolveManagedLocalProviderAuth(
+  params: SyntheticProviderAuthParams,
+  resolveFromConfig?: ResolveSyntheticProviderAuth,
+): ResolvedProviderAuth | undefined {
+  return resolveMergedModelProviderConfig(params.cfg, params.provider)?.localService
+    ? resolveNonSecretSyntheticProviderAuth(params, resolveFromConfig)
+    : undefined;
+}
+
 function resolveProviderSyntheticRuntimeAuth(
   params: SyntheticProviderAuthParams,
   resolveFromConfig: ResolveSyntheticProviderAuth = (config) =>
     resolveProviderSyntheticAuthWithPlugin(syntheticAuthLookup(params, config)),
 ): SyntheticProviderAuthResolution {
+  if (resolveProviderAuthScope({ ...params, config: params.cfg }) === "plugin") {
+    return { auth: resolveFromConfig(params.cfg) };
+  }
   const managedLocalAuth = resolveManagedLocalProviderAuth(params, resolveFromConfig);
   if (managedLocalAuth) {
     return { auth: managedLocalAuth };
@@ -356,10 +365,21 @@ function resolveProviderSyntheticRuntimeAuth(
   };
 }
 
-/** Prepare native readiness without widening explicit managed-credential authority. */
 export async function prepareSyntheticLocalProviderAuth(
   params: SyntheticProviderAuthParams & { signal?: AbortSignal },
 ): Promise<ResolvedProviderAuth | null> {
+  params.signal?.throwIfAborted();
+  if (resolveProviderAuthScope({ ...params, config: params.cfg }) === "plugin") {
+    return resolveSyntheticLocalProviderAuth(params);
+  }
+  const noAuth = resolveExplicitProviderNoAuth({
+    provider: params.provider,
+    providerConfig: resolveMergedModelProviderConfig(params.cfg, params.provider),
+    modelApi: params.modelApi,
+  });
+  if (noAuth) {
+    return noAuth;
+  }
   if (
     params.allowPluginSyntheticAuth === false ||
     authConfig.hasSecretRefProviderApiKey(params.cfg, params.provider)
@@ -380,8 +400,6 @@ export async function prepareSyntheticLocalProviderAuth(
     runtimeConfig !== params.cfg
       ? await prepare(runtimeConfig)
       : undefined;
-  // Consume the exact completed results, including absence. A second lookup can
-  // change provider identity or repeat a pure hook; a replaced runtime config has no fact.
   return resolveSyntheticLocalProviderAuth(params, (config) =>
     config === params.cfg ? direct : config === runtimeConfig ? runtimeAuth : undefined,
   );
@@ -391,11 +409,24 @@ function resolveSyntheticLocalProviderAuth(
   params: SyntheticProviderAuthParams,
   resolveFromConfig?: ResolveSyntheticProviderAuth,
 ): ResolvedProviderAuth | null {
-  // Prepared direct attempts may use local no-auth config, but must not widen
-  // back into an unprepared plugin-owned credential source.
-  const syntheticProviderAuth =
+  if (
+    params.allowPluginSyntheticAuth === false &&
+    resolveProviderAuthScope({ ...params, config: params.cfg }) === "plugin"
+  ) {
+    throw pluginProviderAuthUnavailable(
+      params.provider,
+      "prepared route excludes plugin credentials",
+    );
+  }
+  if (
+    params.allowPluginSyntheticAuth === false &&
+    authConfig.hasSecretRefProviderApiKey(params.cfg, params.provider)
+  ) {
+    return null;
+  }
+  const syntheticProviderAuth: SyntheticProviderAuthResolution =
     params.allowPluginSyntheticAuth === false
-      ? {}
+      ? { auth: resolveNonSecretSyntheticProviderAuth(params, resolveFromConfig) }
       : resolveProviderSyntheticRuntimeAuth(params, resolveFromConfig);
   if (syntheticProviderAuth.auth) {
     return syntheticProviderAuth.auth;
@@ -404,9 +435,6 @@ function resolveSyntheticLocalProviderAuth(
     return null;
   }
 
-  // Custom providers pointing at a local server (e.g. llama.cpp, vLLM, LocalAI)
-  // typically don't require auth. Synthesize a local key so the auth resolver
-  // doesn't reject them when the user left the API key blank during setup.
   if (authConfig.hasSyntheticLocalProviderAuthConfig(params)) {
     return {
       apiKey: CUSTOM_LOCAL_AUTH_MARKER,

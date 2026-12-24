@@ -1,4 +1,5 @@
 import { resolveConfiguredGitHubToolIdentity } from "../../agents/github-tool-identity.js";
+import type { PreparedGitHubPublicationIdentity } from "../../agents/github-tool-identity.types.js";
 import { managedWorktrees } from "../../agents/worktrees/service.js";
 import {
   parseWorkerGitHubLaunchBinding,
@@ -10,15 +11,43 @@ import {
   prepareCurrentGitHubPublicationIdentity,
   prepareGitHubPublicationWorkspaceOwner,
   sameGitHubPublicationWorkspace,
-  type PublicationSessionIdentity,
 } from "../github-publication-availability.js";
+import type { PublicationSessionIdentity } from "../github-publication-session.types.js";
 import { parseGitHubRemoteUrl } from "../github-remote.js";
+
+function workspaceKey(
+  workspace: Awaited<ReturnType<typeof prepareGitHubPublicationWorkspaceOwner>>["initial"],
+): string {
+  return JSON.stringify(
+    workspace.kind === "repository"
+      ? [
+          workspace.kind,
+          workspace.workspace.workspaceId,
+          workspace.workspace.url,
+          workspace.workspace.branch,
+        ]
+      : [
+          workspace.kind,
+          workspace.worktree.id,
+          workspace.worktree.repoFingerprint,
+          workspace.worktree.branch,
+        ],
+  );
+}
 
 export async function prepareGitHubPublicationFact(
   params: PublicationSessionIdentity & {
     assertCurrent?: () => boolean;
   },
-): Promise<{ available: boolean; github?: WorkerGitHubLaunchBinding } | undefined> {
+): Promise<
+  | {
+      available: boolean;
+      github?: WorkerGitHubLaunchBinding;
+      identity?: PreparedGitHubPublicationIdentity;
+      workspaceKey?: string;
+    }
+  | undefined
+> {
   try {
     if (params.assertCurrent?.() === false) {
       return undefined;
@@ -65,7 +94,10 @@ export async function prepareGitHubPublicationFact(
       ...(remoteUrl ? { remoteUrl } : {}),
       ...(gitAuthor ? { gitAuthor } : {}),
     });
-    return { available: Boolean(identity.env.GH_TOKEN), ...(binding ? { github: binding } : {}) };
+    return {
+      available: Boolean(identity.env.GH_TOKEN),
+      ...(binding ? { github: binding, identity, workspaceKey: workspaceKey(workspace) } : {}),
+    };
   } catch {
     return undefined;
   }

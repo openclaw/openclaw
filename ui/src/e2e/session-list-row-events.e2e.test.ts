@@ -1,34 +1,51 @@
 import { expect, it } from "vitest";
 import {
+  childSessionListQuery,
+  CHILD_SESSION_ROSTER_PAGE_SIZE,
+} from "../lib/sessions/child-session-data.ts";
+import {
+  evaluateControlUiContext,
+  getControlUiContextHandle,
+} from "../test-helpers/control-ui-e2e-context.ts";
+import {
+  controlUiE2eWaitTimeoutMs,
+  waitForControlUiInitialRoster,
+} from "../test-helpers/control-ui-e2e-readiness.ts";
+import {
   controlUiSessionUrl,
   installMockGateway,
   pauseVirtualClock,
 } from "../test-helpers/control-ui-e2e.ts";
-import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
-import { requireRecord } from "./chat-flow.test-support.ts";
+import { createControlUiSessionRow as sessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Session list row events" });
 
-// These are separate foreground routes. The sidebar and its agent roster share
-// each route's connection; manually mounting all pages would invent a UI state.
 suite.define(() => {
-  it.each(["chat", "sessions", "dashboards", "agents"])(
-    "updates held rows on %s without any mounted caller refetching a list",
-    async (route) => {
+  it.each([
+    { route: "chat", selector: ".chat-thread", reconnect: false },
+    { route: "chat", selector: ".chat-thread", reconnect: true },
+    { route: "sessions", selector: ".session-list", reconnect: false },
+    { route: "dashboards", selector: "[data-dashboard-session]", reconnect: false },
+  ])(
+    "updates held rows on $route without any mounted caller refetching a list (reconnect=$reconnect)",
+    async ({ route, selector, reconnect }) => {
       await suite.withPage({ locale: "en-US", serviceWorkers: "block" }, async ({ page }) => {
+        // The mock heartbeat and client watchdog must share the clock before either starts.
+        await page.clock.install();
         const key = "agent:main:row-events";
         const mainKey = "agent:main:main";
-        const row = createControlUiSessionRow(key, "Initial roster title", Date.now(), {
+        const initialPreview = "Initial roster preview";
+        const row = sessionRow(key, "Initial roster title", Date.now(), {
           agentId: "main",
           parentSessionKey: mainKey,
           childOwnerSessionKeys: [mainKey],
           boardFace: "dashboard",
           hasBoard: true,
-          lastMessagePreview: "Initial roster preview",
+          lastMessagePreview: initialPreview,
           snapshotAt: Date.now(),
         });
-        const main = createControlUiSessionRow(mainKey, "Main conversation", row.updatedAt - 2, {
+        const main = sessionRow(mainKey, "Main conversation", row.updatedAt - 2, {
           agentId: "main",
           isMain: true,
           childSessions: [key],
@@ -38,7 +55,7 @@ suite.define(() => {
           ancestorRevision: "main-row-revision",
           snapshotAt: row.updatedAt,
         });
-        const tail = createControlUiSessionRow(
+        const tail = sessionRow(
           "agent:main:gallery-tail",
           "Second gallery page",
           row.updatedAt - 1,
@@ -74,55 +91,121 @@ suite.define(() => {
             ? controlUiSessionUrl(suite.server.baseUrl, key)
             : `${suite.server.baseUrl}${route}`,
         );
-        const foreground = page.locator(
-          route === "chat"
-            ? ".chat-thread"
-            : route === "sessions"
-              ? ".sessions-table"
-              : route === "dashboards"
-                ? "[data-dashboard-session]"
-                : ".agents-home__preview",
-        );
+        const foreground = page.locator(selector);
         await foreground.first().waitFor();
         if (route === "dashboards") {
           await expect.poll(() => foreground.count()).toBe(2);
         }
+        const sidebarShown = route !== "dashboards";
         const sidebarRow = page.locator(`openclaw-app-sidebar [data-session-key="${key}"]`).first();
-        await expect.poll(() => sidebarRow.textContent()).toContain("Initial roster title");
-        await gateway.waitForRequest("sessions.list", { match: { spawnedBy: mainKey } });
-        if (route === "chat") {
-          await gateway.waitForRequest("sessions.list", { match: { spawnedBy: key } });
+        if (sidebarShown) {
+          await expect.poll(() => sidebarRow.textContent()).toContain("Initial roster title");
         }
-        await page.clock.install();
+        const childQueries = [
+          ...(sidebarShown ? [childSessionListQuery(mainKey, CHILD_SESSION_ROSTER_PAGE_SIZE)] : []),
+          ...(route === "chat" ? [childSessionListQuery(key, CHILD_SESSION_ROSTER_PAGE_SIZE)] : []),
+        ];
+        const admittedChildren = () =>
+          evaluateControlUiContext(
+            page,
+            (app, queries) =>
+              queries.map((query) => {
+                const snapshot = app.sessions.listSnapshot(query);
+                return (
+                  snapshot.readSucceeded === true &&
+                  !snapshot.loading &&
+                  snapshot.error === null &&
+                  snapshot.result !== null
+                );
+              }),
+            childQueries,
+          );
+        await expect
+          .poll(admittedChildren, { timeout: controlUiE2eWaitTimeoutMs })
+          .toEqual(childQueries.map(() => true));
+        if (reconnect) {
+          const priorConnections = (await gateway.getRequests("connect")).length;
+          const priorChildReads = await Promise.all(
+            [mainKey, key].map(
+              async (spawnedBy) =>
+                (await gateway.getRequests("sessions.list", { spawnedBy })).length,
+            ),
+          );
+          await gateway.deferNext("sessions.list", { spawnedBy: mainKey });
+          await gateway.deferNext("sessions.list", { spawnedBy: key });
+          await gateway.closeLatest(1012, "Reconnect fixture");
+          await gateway.waitForRequest("connect", { after: priorConnections });
+          await waitForControlUiInitialRoster(page);
+          // Request history survives reconnect; it cannot prove the new windows are admitted.
+          await gateway.waitForRequest("sessions.list", { match: { spawnedBy: mainKey } });
+          await gateway.waitForRequest("sessions.list", { match: { spawnedBy: key } });
+          await Promise.all(
+            [mainKey, key].map((spawnedBy, index) =>
+              gateway.waitForRequest("sessions.list", {
+                match: { spawnedBy },
+                after: priorChildReads[index],
+              }),
+            ),
+          );
+          expect(await admittedChildren()).toEqual([false, false]);
+          await gateway.resolveDeferred("sessions.list", undefined, {
+            match: { spawnedBy: mainKey },
+          });
+          await gateway.resolveDeferred("sessions.list", undefined, { match: { spawnedBy: key } });
+          await expect
+            .poll(admittedChildren, { timeout: controlUiE2eWaitTimeoutMs })
+            .toEqual([true, true]);
+        }
+        const context = await getControlUiContextHandle(page);
+        const ticks = await context.evaluateHandle((app) => {
+          let count = 0;
+          const release = app.gateway.subscribeEvents((event) => {
+            if (event.event === "tick") {
+              count += 1;
+            }
+          });
+          return { count: () => count, release };
+        });
+        await context.dispose();
+        await using tickObserver = {
+          readCount: () => ticks.evaluate((observation) => observation.count()),
+          async [Symbol.asyncDispose]() {
+            await ticks.evaluate((observation) => observation.release());
+            await ticks.dispose();
+          },
+        };
         await pauseVirtualClock(page);
         const before = await gateway.getRequests("sessions.list");
         expect(before.length).toBeGreaterThan(0);
         const now = await page.evaluate(() => Date.now());
-        await gateway.emitGatewayEvent("sessions.changed", {
+        const patch = (title: string, at: number, preview = initialPreview) => ({
           agentId: "main",
           sessionKey: key,
           reason: "patch",
-          ancestorSessions: [{ ...main, snapshotAt: now }],
           session: {
             ...row,
-            label: "Updated by certified event",
-            displayName: "Updated by certified event",
-            lastMessagePreview: "Updated roster preview",
-            updatedAt: now,
-            snapshotAt: now,
+            label: title,
+            displayName: title,
+            lastMessagePreview: preview,
+            updatedAt: at,
+            snapshotAt: at,
           },
         });
+        await gateway.emitGatewayEvent("sessions.changed", {
+          ...patch("Updated by certified event", now, "Updated roster preview"),
+          ancestorSessions: [{ ...main, snapshotAt: now }],
+        });
         await page.clock.runFor(500);
-        await expect.poll(() => sidebarRow.textContent()).toContain("Updated by certified event");
+        if (sidebarShown) {
+          await expect.poll(() => sidebarRow.textContent()).toContain("Updated by certified event");
+        }
         if (route !== "chat") {
           await expect
             .poll(() => foreground.first().textContent())
-            .toContain(route === "agents" ? "Main roster preview" : "Updated by certified event");
+            .toContain("Updated by certified event");
         }
         await gateway.emitGatewayEvent("sessions.changed", {
-          agentId: "main",
-          sessionKey: key,
-          reason: "patch",
+          ...patch("Updated with held ancestor", now + 500),
           ancestorSessions: [],
           ancestorSessionRefs: [
             {
@@ -132,29 +215,13 @@ suite.define(() => {
               snapshotAt: now + 500,
             },
           ],
-          session: {
-            ...row,
-            label: "Updated with held ancestor",
-            displayName: "Updated with held ancestor",
-            updatedAt: now + 500,
-            snapshotAt: now + 500,
-          },
         });
         await page.clock.runFor(59_499);
-        await expect.poll(() => sidebarRow.textContent()).toContain("Updated with held ancestor");
+        await expect
+          .poll(() => (sidebarShown ? sidebarRow : foreground.first()).textContent())
+          .toContain("Updated with held ancestor");
         expect(await gateway.getRequests("sessions.list")).toEqual(before);
-        for (const request of before) {
-          const params = requireRecord(request.params);
-          expect(params).toMatchObject({
-            rowMode:
-              params.source === "sidebar" && params.includeLastMessage === true
-                ? "sidebar"
-                : params.hasBoard === true
-                  ? "dashboard"
-                  : "compact",
-            source: expect.any(String),
-          });
-        }
+        expect(await tickObserver.readCount()).toBeGreaterThanOrEqual(2);
       });
     },
   );

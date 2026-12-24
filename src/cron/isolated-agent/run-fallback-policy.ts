@@ -1,7 +1,7 @@
-/** Resolves model fallback chains for isolated cron runs and preflight. */
 import type { RunEntryModelResolve } from "../../agents/embedded-agent-runner/run-entry.types.js";
 import { resolveModelCandidateChain } from "../../agents/model-fallback-candidates.js";
 import type { ModelCandidate } from "../../agents/model-fallback.types.js";
+import type { ModelRef } from "../../agents/model-ref-shared.js";
 import { resolveAgentModelFallbackValues } from "../../config/model-input.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -19,11 +19,11 @@ const cronModelPreflightRuntimeLoader = createLazyImportLoader(
   () => import("./model-preflight.runtime.js"),
 );
 
-/** Prepare one channel projection for both model routing hooks and embedded execution. */
 export async function prepareCronModelResolveInput(
   params: Pick<RunEntryModelResolve, "cwd" | "prompt"> & {
     cronSession: { sessionEntry: Pick<SessionEntry, "modelSelectionLocked"> };
     job: Pick<CronJob, "id">;
+    trigger?: "cron" | "event";
     runSessionKey: string;
     resolvedDelivery: Pick<Parameters<typeof resolveCurrentChannelTarget>[0], "to" | "threadId"> & {
       accountId?: string;
@@ -41,7 +41,7 @@ export async function prepareCronModelResolveInput(
     cwd: params.cwd,
     modelSelectionLocked: params.cronSession.sessionEntry.modelSelectionLocked,
     context: {
-      trigger: "cron",
+      trigger: params.trigger === "event" ? "event" : "cron",
       jobId: params.job.id,
       ...buildAgentHookContextChannelFields({
         sessionKey: params.runSessionKey,
@@ -55,13 +55,14 @@ export async function prepareCronModelResolveInput(
   return { modelResolve, currentChannelId };
 }
 
-/** Resolves cron model fallbacks, giving explicit payload fallbacks precedence over subagent/default policy. */
 export function resolveCronFallbacksOverride(params: {
   cfg: OpenClawConfig;
   job: CronJob;
   agentId: string;
+  selectedModel?: ModelRef;
   useSubagentFallbacks?: boolean;
   inheritDefaultFallbacksForAgentStringModel?: boolean;
+  sessionModelOverrideSource?: "auto" | "user";
 }): string[] | undefined {
   const payload = params.job.payload.kind === "agentTurn" ? params.job.payload : undefined;
   const payloadFallbacks = Array.isArray(payload?.fallbacks) ? payload.fallbacks : undefined;
@@ -70,9 +71,16 @@ export function resolveCronFallbacksOverride(params: {
   if (payloadFallbacks !== undefined) {
     return payloadFallbacks;
   }
+  if (params.sessionModelOverrideSource === "user" && !hasCronPayloadModelOverride) {
+    return resolveEffectiveModelFallbacks({
+      cfg: params.cfg,
+      agentId: params.agentId,
+      selectedModel: params.selectedModel,
+      hasSessionModelOverride: true,
+      modelOverrideSource: "user",
+    });
+  }
   if (params.useSubagentFallbacks === true && !hasCronPayloadModelOverride) {
-    // A payload model override owns its full candidate chain; otherwise the
-    // selected subagent can contribute its configured fallback policy.
     const subagentFallbacksOverride = resolveSubagentModelFallbacksOverride(
       params.cfg,
       params.agentId,
@@ -90,12 +98,12 @@ export function resolveCronFallbacksOverride(params: {
   return resolveEffectiveModelFallbacks({
     cfg: params.cfg,
     agentId: params.agentId,
+    selectedModel: params.selectedModel,
     hasSessionModelOverride: hasCronPayloadModelOverride,
     modelOverrideSource: hasCronPayloadModelOverride ? "auto" : undefined,
   });
 }
 
-/** Builds the ordered model candidates used by cron preflight checks. */
 export function resolveCronPreflightCandidates(params: {
   cfg: OpenClawConfig;
   job: CronJob;
@@ -104,8 +112,12 @@ export function resolveCronPreflightCandidates(params: {
   model: string;
   useSubagentFallbacks?: boolean;
   inheritDefaultFallbacksForAgentStringModel?: boolean;
+  sessionModelOverrideSource?: "auto" | "user";
 }): ModelCandidate[] {
-  const fallbacksOverride = resolveCronFallbacksOverride(params);
+  const fallbacksOverride = resolveCronFallbacksOverride({
+    ...params,
+    selectedModel: { provider: params.provider, model: params.model },
+  });
   return resolveModelCandidateChain({
     cfg: params.cfg,
     agentId: params.agentId,
@@ -116,9 +128,8 @@ export function resolveCronPreflightCandidates(params: {
   });
 }
 
-/** Selects the reachable candidate and retains only its remaining fallback chain. */
 export async function resolveCronPreflight(
-  params: Parameters<typeof resolveCronPreflightCandidates>[0],
+  params: Parameters<typeof resolveCronPreflightCandidates>[0] & { manualRun?: boolean },
 ) {
   const modelPreflightRuntime = await cronModelPreflightRuntimeLoader.load();
   const preflightCandidates = resolveCronPreflightCandidates(params);
@@ -128,6 +139,7 @@ export async function resolveCronPreflight(
       cfg: params.cfg,
       provider: candidate.provider,
       model: candidate.model,
+      manualRun: params.manualRun,
     });
     if (candidatePreflight.status === "unavailable") {
       firstUnavailableReason ??= candidatePreflight.reason;

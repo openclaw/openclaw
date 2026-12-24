@@ -1,9 +1,4 @@
-/**
- * Merges bundled plugin MCP servers with user-configured MCP servers for agent
- * runtimes.
- */
-import fs from "node:fs";
-import { normalizeConfiguredMcpServers } from "../config/mcp-config-normalize.js";
+import fs from "node:fs/promises";
 import type { SessionToolOverrides } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -32,7 +27,6 @@ const OPENCLAW_TRANSPORT_TO_CLI_BUNDLE_TYPE: Record<string, string> = {
   stdio: "stdio",
 };
 
-/** Session-shared harness connections must exclude requester-owned credentials. */
 export function loadStaticBundleMcpConfig(
   params: Parameters<typeof loadMergedBundleMcpConfig>[0],
 ): MergedBundleMcpConfig & { requesterScopedServerNames: string[] } {
@@ -52,20 +46,18 @@ export function loadStaticBundleMcpConfig(
   };
 }
 
-export function prepareOwnedBundleMcpDataDirs(params: {
+export async function prepareOwnedBundleMcpDataDirs(params: {
   config: BundleMcpConfig;
   prepareDataDirsByServer: Record<string, BundleMcpDataDirOwnership>;
-}): MergedBundleMcpConfig {
+}) {
   const mcpServers = { ...params.config.mcpServers };
-  const prepareDataDirsByServer: Record<string, BundleMcpDataDirOwnership> = {};
   const diagnostics: BundleMcpDiagnostic[] = [];
   for (const [serverName, ownership] of Object.entries(params.prepareDataDirsByServer)) {
     if (!Object.hasOwn(mcpServers, serverName)) {
       continue;
     }
     try {
-      fs.mkdirSync(ownership.dataDir, { recursive: true });
-      prepareDataDirsByServer[serverName] = ownership;
+      await fs.mkdir(ownership.dataDir, { recursive: true });
     } catch (error) {
       delete mcpServers[serverName];
       diagnostics.push({
@@ -74,14 +66,9 @@ export function prepareOwnedBundleMcpDataDirs(params: {
       });
     }
   }
-  return { config: { mcpServers }, diagnostics, prepareDataDirsByServer };
+  return { config: { mcpServers }, diagnostics };
 }
 
-/**
- * User config stores OpenClaw MCP transport names, while CLI backends such as
- * Claude Code and Gemini expect a downstream `type` field. Keep this adapter
- * at the output boundary so OAuth and runtime policy keep canonical transport.
- */
 export function toCliBundleMcpServerConfig(server: BundleMcpServerConfig): BundleMcpServerConfig {
   const next = { ...server };
   const rawTransport = next.transport;
@@ -95,7 +82,6 @@ export function toCliBundleMcpServerConfig(server: BundleMcpServerConfig): Bundl
   return next;
 }
 
-/** Loads enabled bundled MCP servers and overlays user config by server name. */
 export function loadMergedBundleMcpConfig(params: {
   workspaceDir: string;
   cfg?: OpenClawConfig;
@@ -110,7 +96,6 @@ export function loadMergedBundleMcpConfig(params: {
   return mergeConfiguredBundleMcpServers(bundleMcp, params);
 }
 
-/** Apply the same operator overrides to prepared runtime and account-setup declarations. */
 export function mergeConfiguredBundleMcpServers(
   bundleMcp: EnabledBundleMcpConfigResult,
   params: {
@@ -118,9 +103,8 @@ export function mergeConfiguredBundleMcpServers(
     toolOverrides?: Pick<SessionToolOverrides, "mcpServers">;
   },
 ): MergedBundleMcpConfig {
-  const configuredMcp = normalizeConfiguredMcpServers(params.cfg?.mcp?.servers);
+  const configuredMcp = params.cfg?.mcp?.servers ?? {};
   const serverOverrides = params.toolOverrides?.mcpServers;
-  // Merge owner config first so a disabled override also tombstones its bundle default.
   const mcpServers = Object.fromEntries(
     Object.entries({ ...bundleMcp.config.mcpServers, ...configuredMcp }).filter(([name]) => {
       const override =

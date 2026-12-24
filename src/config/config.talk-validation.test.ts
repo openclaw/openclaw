@@ -1,16 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { loadConfig, clearRuntimeConfigSnapshot, getRuntimeConfigSnapshot } from "./config.js";
 import {
-  loadConfig,
-  clearConfigCache,
-  clearRuntimeConfigSnapshot,
-  getRuntimeConfigSnapshot,
-} from "./config.js";
+  resolveConfiguredTalkRealtimeProviderId,
+  resolveConfiguredTalkSpeechProviderId,
+} from "./talk.js";
 import { withTempHomeConfig } from "./test-helpers.js";
 
 describe("talk config validation fail-closed behavior", () => {
   beforeEach(() => {
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
     vi.restoreAllMocks();
   });
 
@@ -24,6 +22,27 @@ describe("talk config validation fail-closed behavior", () => {
       expect(getRuntimeConfigSnapshot()).toBe(pinned);
     });
   });
+
+  it.each(["speech", "realtime"] as const)(
+    "loads a %s provider whose key differs in case and surrounding whitespace",
+    async (scope) => {
+      const selection = {
+        provider: " ACME ",
+        providers: { " Acme ": { voiceId: "synthetic-voice" } },
+      };
+      const talk = scope === "speech" ? selection : { realtime: selection };
+      await withTempHomeConfig({ agents: { entries: { main: {} } }, talk }, async () => {
+        const config = loadConfig({ skipPluginValidation: true, pin: false });
+        const resolveProvider =
+          scope === "speech"
+            ? resolveConfiguredTalkSpeechProviderId
+            : resolveConfiguredTalkRealtimeProviderId;
+        expect(resolveProvider(config)).toBe("Acme");
+        const selected = scope === "speech" ? config.talk : config.talk?.realtime;
+        expect(selected?.providers?.Acme).toEqual({ voiceId: "synthetic-voice" });
+      });
+    },
+  );
 
   it.each([
     {

@@ -93,10 +93,6 @@ export async function updateAgentConfigEntry(
   params: AgentConfigUpdate & { assertCurrent?: () => void },
   writeOptions?: ConfigWriteOptions,
 ): Promise<void> {
-  const selectionError = validateAgentModelSelectionUpdate(params);
-  if (selectionError) {
-    throw new AgentModelSelectionError(selectionError);
-  }
   const selectionModules = params.agentRuntime
     ? await Promise.all([
         import("../../agents/model-runtime-choice.js"),
@@ -107,7 +103,6 @@ export async function updateAgentConfigEntry(
   let validateSelection: (() => string | undefined) | undefined;
   await mutateConfigFileWithRetry({
     afterWrite: { mode: "auto" },
-    // Identity replacement may intentionally reduce the configuration size.
     writeOptions: copyRuntimeConfigWriteApplication(writeOptions, {
       ...(params.identity ? { allowConfigSizeDrop: true } : {}),
       assertConfigPathForWrite: () => {
@@ -160,16 +155,12 @@ export async function updateAgentConfigEntry(
   });
 }
 
-/** Removes an agent entry and returns filesystem roots the caller should clean up. */
 export async function deleteAgentConfigEntry(params: {
   agentId: string;
   validate?: (agent: AgentConfig) => void;
-  validateConfig?: (config: OpenClawConfig) => void | Promise<void>;
   assertCurrent?: () => void;
   assertCurrentAsync?: () => Promise<void>;
   allowMissing?: boolean;
-  allowConfigSizeDrop?: boolean;
-  fallbackWorkspace?: string;
   writeOptions?: ConfigWriteOptions;
 }): Promise<{
   nextConfig: OpenClawConfig;
@@ -181,10 +172,9 @@ export async function deleteAgentConfigEntry(params: {
       allowedAgentRosterRemovals: [params.agentId],
       assertConfigPathForWrite: params.assertCurrent,
       beforeCommit: params.assertCurrentAsync,
-      ...(params.allowConfigSizeDrop ? { allowConfigSizeDrop: true } : {}),
+      allowConfigSizeDrop: true,
     }),
-    mutate: async (draft) => {
-      await params.validateConfig?.(draft);
+    mutate: (draft) => {
       params.assertCurrent?.();
       const configured = isConfiguredAgent(draft, params.agentId);
       if (!configured && !params.allowMissing) {
@@ -194,9 +184,7 @@ export async function deleteAgentConfigEntry(params: {
       if (agent) {
         params.validate?.(agent);
       }
-      const workspaceDir = agent
-        ? resolveAgentWorkspaceDir(draft, params.agentId)
-        : (params.fallbackWorkspace ?? "");
+      const workspaceDir = agent ? resolveAgentWorkspaceDir(draft, params.agentId) : "";
       const agentDir = resolveAgentDir(draft, params.agentId);
       const sessionsDir = resolveSessionTranscriptsDirForAgent(params.agentId);
       const result = pruneAgentConfig(draft, params.agentId);

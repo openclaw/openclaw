@@ -2,11 +2,13 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { attachModelProviderLocalServiceReconciler } from "../agents/provider-local-service-reconcile.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataRegistryView } from "./plugin-metadata-snapshot.types.js";
+import { pluginProviderAuthUnavailable, resolveProviderAuthScope } from "./provider-auth-scope.js";
 import {
   hasConfiguredModelProvider,
   resolveModelCatalogScope,
   resolveProviderConfigApiOwnerHint,
 } from "./provider-config-owner.js";
+import { projectRegisteredProvider } from "./provider-registration-projection.js";
 import { findProviderRuntimeRegistrationInRegistry } from "./provider-registry-selection.js";
 import { matchesProviderPluginRef } from "./provider-registry-shared.js";
 import type { createProviderRegistryResolver } from "./providers.runtime-core.js";
@@ -58,12 +60,10 @@ export function createProviderHookRuntime(
   providers: ReturnType<typeof createProviderRegistryResolver>,
 ) {
   const { resolvePluginProviderRegistryCore, resolvePluginProvidersCore } = providers;
-  /** Carries one attempt's prepared provider plugin through the model transport boundary. */
   function attachModelProviderRuntimePluginHandle<TModel extends object>(
     model: TModel,
     runtimeHandle: ProviderRuntimePluginHandle,
   ): TModel {
-    // Replacement must clear the previous owner's reconciler when the new provider has none.
     const preparedModel = attachModelProviderLocalServiceReconciler(
       model,
       runtimeHandle.plugin?.reconcileLocalService,
@@ -71,14 +71,11 @@ export function createProviderHookRuntime(
     return { ...preparedModel, [MODEL_PROVIDER_RUNTIME_PLUGIN_HANDLE_SYMBOL]: runtimeHandle };
   }
 
-  /** Reads the provider plugin handle attached to a prepared attempt model. */
   function getModelProviderRuntimePluginHandle(
     model: object | undefined,
   ): ProviderRuntimePluginHandle | undefined {
     return model
-      ? // Generic AI model types omit the attempt-local handle.
-        // SAFETY: Only attachModelProviderRuntimePluginHandle writes this optional in-process symbol.
-        (model as ModelWithProviderRuntimePluginHandle)[MODEL_PROVIDER_RUNTIME_PLUGIN_HANDLE_SYMBOL]
+      ? (model as ModelWithProviderRuntimePluginHandle)[MODEL_PROVIDER_RUNTIME_PLUGIN_HANDLE_SYMBOL] // SAFETY: Only attachModelProviderRuntimePluginHandle writes this optional in-process symbol.
       : undefined;
   }
 
@@ -137,14 +134,11 @@ export function createProviderHookRuntime(
         isOwnerEligible: (id) => selection.isProviderOwnerEligible(id, provider),
       });
     return registration
-      ? Object.assign({}, registration.provider, { pluginId: registration.pluginId })
+      ? projectRegisteredProvider(registration.provider, registration.pluginId)
       : undefined;
   }
 
-  function resolveProviderRuntimePluginLookup(
-    params: ProviderRuntimePluginLookupParams,
-    registryScope?: "loaded",
-  ): ProviderRuntimePluginHandle {
+  function prepareProviderRuntimePluginLookup(params: ProviderRuntimePluginLookupParams) {
     const apiOwnerHint = resolveProviderConfigApiOwnerHint(params);
     const ownerRefs = [
       ...new Set(
@@ -152,26 +146,62 @@ export function createProviderHookRuntime(
       ),
     ];
     const modelId = resolveProviderRuntimeLookupModelId(params);
-    const selection = resolvePluginProviderRegistryCore({
-      ...params,
-      providerRefs: [params.provider, ...ownerRefs],
-      modelRefs: modelId
-        ? resolveModelCatalogScope({
-            cfg: params.config,
-            provider: params.provider,
-            model: modelId,
-          }).modelRefs
-        : undefined,
-      registryScope,
-      activate: false,
-      skipIfLoadInFlight: true,
-    });
+    return {
+      ownerRefs,
+      options: {
+        ...params,
+        providerRefs: [params.provider, ...ownerRefs],
+        modelRefs: modelId
+          ? resolveModelCatalogScope({
+              cfg: params.config,
+              provider: params.provider,
+              model: modelId,
+            })
+          : undefined,
+        activate: false,
+        skipIfLoadInFlight: true,
+      },
+    };
+  }
+
+  function captureProviderRuntimePluginHandle(
+    params: ProviderRuntimePluginLookupParams,
+    selection: ReturnType<typeof resolvePluginProviderRegistryCore>,
+    ownerRefs: readonly string[],
+  ): ProviderRuntimePluginHandle {
     const plugin = resolveSelectedProvider(selection, params.provider, ownerRefs);
+    if (plugin && (plugin.authScope ?? "agent") !== resolveProviderAuthScope(params)) {
+      throw pluginProviderAuthUnavailable(
+        params.provider,
+        "runtime and static credential scope differ",
+      );
+    }
     return {
       ...params,
       ...(selection ? { workspaceDir: selection.workspaceDir } : {}),
       plugin,
     };
+  }
+
+  function resolveProviderRuntimePluginLookup(
+    params: ProviderRuntimePluginLookupParams,
+    registryScope?: "loaded",
+  ): ProviderRuntimePluginHandle {
+    const { options, ownerRefs } = prepareProviderRuntimePluginLookup(params);
+    const selection = resolvePluginProviderRegistryCore({ ...options, registryScope });
+    return captureProviderRuntimePluginHandle(params, selection, ownerRefs);
+  }
+
+  async function withProviderRuntimePlugin<T>(
+    params: ProviderRuntimePluginLookupParams,
+    run: (plugin: ProviderPlugin | undefined) => Promise<T>,
+  ): Promise<T> {
+    const { options, ownerRefs } = prepareProviderRuntimePluginLookup(params);
+    return providers.withPluginProviderRegistry(
+      { ...options, mode: "runtime" },
+      async (selection) =>
+        run(captureProviderRuntimePluginHandle(params, selection, ownerRefs).plugin),
+    );
   }
 
   function resolveProviderRuntimePlugin(
@@ -192,8 +222,9 @@ export function createProviderHookRuntime(
     config?: OpenClawConfig;
     workspaceDir?: string;
     env?: NodeJS.ProcessEnv;
+    runtimeHandle?: ProviderRuntimePluginHandle;
   }): ProviderPlugin | undefined {
-    const runtimePlugin = resolveProviderRuntimePlugin(params);
+    const runtimePlugin = ensureProviderRuntimePluginHandle(params).plugin;
     if (runtimePlugin) {
       return runtimePlugin;
     }
@@ -266,6 +297,7 @@ export function createProviderHookRuntime(
     resolveLoadedProviderPluginsForHooks,
     resolveProviderPluginsForHooks,
     resolveProviderRuntimePlugin,
+    withProviderRuntimePlugin,
     resolveLoadedProviderRuntimePlugin,
     resolveProviderHookPlugin,
     resolveProviderRuntimePluginHandle: resolveProviderRuntimePluginLookup,

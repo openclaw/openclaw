@@ -61,11 +61,94 @@ describe("parseConfigSetValue", () => {
   });
 });
 
-// Each subcommand may only be pointed at the flags it registers; `config patch` has no
-// --merge/--replace, so advice naming them strands the user.
+describe("protected entry maps", () => {
+  it.each([
+    {
+      label: "agents.entries.<id>.models",
+      path: ["agents", "entries", "main", "models"],
+      root: {
+        agents: { entries: { main: { models: { keep: {}, drop: {} } } } },
+      },
+    },
+    {
+      label: "agents.list[<index>].models",
+      path: ["agents", "list", "0", "models"],
+      root: {
+        agents: { list: [{ id: "main", models: { keep: {}, drop: {} } }] },
+      },
+    },
+    {
+      label: "channels.<id>.accounts",
+      path: ["channels", "matrix", "accounts"],
+      root: { channels: { matrix: { accounts: { keep: {}, drop: {} } } } },
+    },
+    {
+      label: "mcp.servers",
+      path: ["mcp", "servers"],
+      root: { mcp: { servers: { keep: {}, drop: {} } } },
+    },
+    {
+      label: "secrets.providers",
+      path: ["secrets", "providers"],
+      root: { secrets: { providers: { keep: {}, drop: {} } } },
+    },
+  ])("refuses a $label replacement that would drop a sibling entry", ({ path, root }) => {
+    expect(() =>
+      assertNonDestructiveReplacement({
+        root: root as Record<string, unknown>,
+        path,
+        value: { keep: {} },
+        command: "set",
+      }),
+    ).toThrow(
+      `Refusing to replace ${path.join(".")}; it would remove existing entries: drop. Use --merge to merge object values or --replace to replace intentionally.`,
+    );
+  });
+
+  it("allows intentional replacement and replacements that keep every entry", () => {
+    const root = { mcp: { servers: { keep: {}, drop: {} } } };
+    expect(() =>
+      assertNonDestructiveReplacement({
+        root,
+        path: ["mcp", "servers"],
+        value: { keep: {} },
+        allowReplace: true,
+        command: "set",
+      }),
+    ).not.toThrow();
+    expect(() =>
+      assertNonDestructiveReplacement({
+        root,
+        path: ["mcp", "servers"],
+        value: { keep: {}, drop: {}, added: {} },
+        command: "set",
+      }),
+    ).not.toThrow();
+    expect(() =>
+      assertNonDestructiveReplacement({
+        root: {},
+        path: ["mcp", "servers"],
+        value: { keep: {} },
+        command: "set",
+      }),
+    ).not.toThrow();
+  });
+
+  it("merging preserves sibling entries", () => {
+    const root: Record<string, unknown> = {
+      mcp: { servers: { keep: { url: "https://example.com/keep" }, drop: {} } },
+    };
+    mergeAtPath(root, ["mcp", "servers"], { added: {} });
+    expect(root).toEqual({
+      mcp: {
+        servers: { keep: { url: "https://example.com/keep" }, drop: {}, added: {} },
+      },
+    });
+  });
+});
+
 describe("replacement guard advice", () => {
   const root = {
-    agents: { defaults: { models: { "openai/gpt-5.4": { alias: "GPT" } } } },
     models: {
       providers: {
         ollama: { models: [{ id: "llama3.2" }, { id: "qwen3" }] },
@@ -90,7 +173,6 @@ describe("replacement guard advice", () => {
     return [...message.matchAll(/--replace-path (\S+)/g)].map((match) => match[1] ?? "");
   }
 
-  /** Delivers one argument the way a POSIX shell does: quoted spans are literal, `'\''` splices a quote. */
   function readShellArgument(token: string): string {
     let value = "";
     for (let index = 0; index < token.length; index += 1) {
@@ -112,7 +194,6 @@ describe("replacement guard advice", () => {
     return value;
   }
 
-  /** Delivers one argument the way PowerShell does: quoted spans are literal, `''` splices a quote. */
   function readPowerShellArgument(token: string): string {
     let value = "";
     let quoted = false;
@@ -129,40 +210,6 @@ describe("replacement guard advice", () => {
     }
     return value;
   }
-
-  it.each([
-    {
-      command: "patch",
-      path: ["models", "providers", "ollama", "models"],
-      value: [{ id: "llama3.2" }],
-      removed: "qwen3",
-      advice: "Use --replace-path models.providers.ollama.models to replace intentionally.",
-    },
-    {
-      command: "set",
-      path: ["models", "providers", "ollama", "models"],
-      value: [{ id: "llama3.2" }],
-      removed: "qwen3",
-      advice: "Use --merge to merge by id or --replace to replace intentionally.",
-    },
-    {
-      command: "patch",
-      path: ["agents", "defaults", "models"],
-      value: { "anthropic/claude-sonnet-4-6": {} },
-      removed: "openai/gpt-5.4",
-      advice: "Use --replace-path agents.defaults.models to replace intentionally.",
-    },
-  ] satisfies {
-    command: "set" | "patch";
-    path: string[];
-    value: unknown;
-    removed: string;
-    advice: string;
-  }[])("refuses $path for config $command", ({ command, path, value, removed, advice }) => {
-    expect(refusal(() => assertNonDestructiveReplacement({ root, path, value, command }))).toBe(
-      `Refusing to replace ${path.join(".")}; it would remove existing entries: ${removed}. ${advice}`,
-    );
-  });
 
   it.each([
     { command: "patch" as const, flag: "--replace-path models.providers.ollama.models" },
@@ -197,7 +244,6 @@ describe("replacement guard advice", () => {
       ),
     );
     expect(argumentsFromGuard).toEqual([token]);
-    // A quoted span with no apostrophe in it is literal in both conventions, so one token serves both.
     expect(readShellArgument(token)).toBe(argument);
     expect(readPowerShellArgument(token)).toBe(argument);
     expect(parseConfigSetPath(readShellArgument(token))).toEqual(path);
@@ -231,14 +277,11 @@ describe("replacement guard advice", () => {
     expect(readPowerShellArgument(powershell ?? "")).toBe(argument);
     expect(parseConfigSetPath(readShellArgument(posix ?? ""))).toEqual(path);
     expect(parseConfigSetPath(readPowerShellArgument(powershell ?? ""))).toEqual(path);
-    // Copying either form into the other shell is what the two spellings exist to prevent.
     expect(readPowerShellArgument(posix ?? "")).not.toBe(argument);
     expect(readShellArgument(powershell ?? "")).not.toBe(argument);
   });
 
   it("names both spellings for a key holding a typographic quote", () => {
-    // PowerShell ends a quoted span on its own delimiter class, not just on an ASCII apostrophe,
-    // so the divergence test reads both owners' output instead of looking for one character.
     const path = ["models", "providers", "it\u2018s", "models"];
     const advice = refusal(() =>
       assertNonDestructiveReplacement({

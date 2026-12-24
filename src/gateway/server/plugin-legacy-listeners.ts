@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createServer, type Server } from "node:http";
 import { runHttpConnectionRequest } from "../../infra/http-request-lifecycle.js";
 import { markPluginHttpLegacyListener } from "../../plugins/http-legacy-listener.js";
-import { onPluginHttpRoutesChanged } from "../../plugins/http-route-owner.js";
+import { pluginHttpRouteChanges } from "../../plugins/http-route-owner.js";
 import type { PluginHttpRouteRegistration, PluginRegistry } from "../../plugins/registry-types.js";
 
 type LegacyEndpoint = NonNullable<PluginHttpRouteRegistration["legacyListeners"]>[number];
@@ -14,7 +14,6 @@ type LegacyListener = {
 };
 const endpointKey = ({ host, port }: LegacyEndpoint) => `${host ?? "<unspecified>"}:${port}`;
 
-/** Compatibility ports share Gateway dispatch and the route owner's existing handoff leases. */
 export function startPluginLegacyListeners(params: {
   gatewayServer: Server;
   httpServers: Server[];
@@ -23,7 +22,6 @@ export function startPluginLegacyListeners(params: {
 }): () => void {
   const listeners = new Map<string, LegacyListener>();
   const ownedListeners = new Set<LegacyListener>();
-  // Channel publications cannot lend their account lifetime to a shared listener.
   const runInGatewayContext = AsyncLocalStorage.snapshot();
   let stopped = false;
   let queued = false;
@@ -76,7 +74,6 @@ export function startPluginLegacyListeners(params: {
           socket: server.timeout,
         },
       };
-      // Retired ports stop accepting connections, but retain their active responses.
       ownedListeners.add(listener);
       server.once("close", () => {
         ownedListeners.delete(listener);
@@ -93,7 +90,6 @@ export function startPluginLegacyListeners(params: {
         server.requestTimeout = endpoint.timeouts.request;
         server.setTimeout(endpoint.timeouts.socket);
       }
-      // Native Node expectations and Upgrade fallback match the shipped private servers.
       server.on("request", (req, res) => {
         const activeEndpoint = listener.endpoint;
         if (activeEndpoint.health && req.url === activeEndpoint.health.path) {
@@ -147,18 +143,18 @@ export function startPluginLegacyListeners(params: {
       }
     }
   };
-  const stopWatching = onPluginHttpRoutesChanged(() => {
+  pluginHttpRouteChanges.onChange = () => {
     if (!queued && !stopped) {
       queued = true;
       queueMicrotask(() => runInGatewayContext(reconcile));
     }
-  });
+  };
   const stop = () => {
     if (stopped) {
       return;
     }
     stopped = true;
-    stopWatching();
+    pluginHttpRouteChanges.onChange = undefined;
     params.gatewayServer.off("close", stop);
     for (const listener of ownedListeners) {
       close(listener, true);

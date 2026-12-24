@@ -1,4 +1,3 @@
-// Gateway request scope tracks request-local plugin runtime context across async work.
 import type {
   GatewayContextResolver,
   GatewayRequestContext,
@@ -7,7 +6,6 @@ import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { withAgentDatabasePreparationContext } from "../../state/agent-database-preparation-context.js";
 import {
   getPluginExecutionFrame,
-  pluginInstanceInvocation,
   runWithPluginExecutionFrame,
 } from "../plugin-instance-invocation.js";
 import type { PluginInstanceInvocation } from "../plugin-instance-invocation.types.js";
@@ -40,27 +38,22 @@ type PluginRuntimePluginScope = {
 function runWithPluginGatewayScope<T>(
   gatewayScope: PluginRuntimeGatewayRequestScope,
   run: () => T,
-  invocation = pluginInstanceInvocation.getStore(),
+  invocation?: PluginInstanceInvocation,
 ): T {
   const current = getPluginExecutionFrame();
+  const call = invocation ?? current?.invocation;
   const runtime = getPluginRuntimeExecutionFrame(current);
+  if (runtime?.gatewayScope === gatewayScope && runtime.invocation === call) {
+    return run();
+  }
   return runWithPluginExecutionFrame(
-    runtime?.gatewayScope === gatewayScope && runtime.invocation === invocation
-      ? runtime
-      : new PluginRuntimeExecutionFrame(
-          // Reuse prepared frame facts; the mutable Gateway view remains call-local.
-          current ?? {},
-          gatewayScope,
-          runtime?.generationRegistry,
-          invocation,
-        ),
+    new PluginRuntimeExecutionFrame(current ?? {}, gatewayScope, runtime?.generationRegistry, call),
     run,
   );
 }
 
 const isNotWebchatConnect = () => false;
 
-// Settled reactions may outlive the call; capture only its emptied custody holder.
 function settleRegistryScope(completion: Promise<unknown>, held: PluginRegistry[]) {
   return mapPluginReturnPromise(
     completion,
@@ -85,7 +78,8 @@ export const ExpiredPluginRegistryScopeError = resolveGlobalSingleton(
     },
 );
 
-// Native resources inherit these views; the registry's lifecycle owner keeps the graph alive.
+const borrowedRegistryProperty: PropertyDescriptor = { enumerable: true, configurable: true };
+
 function bindBorrowedRegistry(
   scope: PluginRuntimeGatewayRequestScope,
   registry: PluginRegistry | undefined,
@@ -93,21 +87,18 @@ function bindBorrowedRegistry(
 ): void {
   let expired = initiallyExpired;
   let reference = registry && new WeakRef(registry);
-  Object.defineProperty(scope, "pluginRegistry", {
-    enumerable: true,
-    configurable: true,
-    get() {
-      const current = reference?.deref();
-      if (expired || (reference && !current)) {
-        throw new ExpiredPluginRegistryScopeError();
-      }
-      return current;
-    },
-    set(next: PluginRegistry | undefined) {
-      reference = next && new WeakRef(next);
-      expired = false;
-    },
-  });
+  borrowedRegistryProperty.get = () => {
+    const current = reference?.deref();
+    if (expired || (reference && !current)) {
+      throw new ExpiredPluginRegistryScopeError();
+    }
+    return current;
+  };
+  borrowedRegistryProperty.set = (next: PluginRegistry | undefined) => {
+    reference = next && new WeakRef(next);
+    expired = false;
+  };
+  Object.defineProperty(scope, "pluginRegistry", borrowedRegistryProperty);
 }
 
 function copyGatewayScope(
@@ -118,18 +109,17 @@ function copyGatewayScope(
   if (!current) {
     return scoped;
   }
-  // Copy enumerable values like spread, but do not read a registry that the caller replaces.
-  for (const key of Reflect.ownKeys(current)) {
-    if (key !== "pluginRegistry" && Object.getOwnPropertyDescriptor(current, key)?.enumerable) {
-      Object.defineProperty(scoped, key, {
-        value: Reflect.get(current, key),
-        enumerable: true,
-        configurable: true,
-        writable: true,
-      });
+  for (const key of Object.keys(current)) {
+    if (key !== "pluginRegistry") {
+      Reflect.set(scoped, key, Reflect.get(current, key));
     }
   }
-  if (inheritRegistry && Object.getOwnPropertyDescriptor(current, "pluginRegistry")?.enumerable) {
+  for (const key of Object.getOwnPropertySymbols(current)) {
+    if (Object.prototype.propertyIsEnumerable.call(current, key)) {
+      Reflect.set(scoped, key, Reflect.get(current, key));
+    }
+  }
+  if (inheritRegistry && Object.prototype.propertyIsEnumerable.call(current, "pluginRegistry")) {
     try {
       bindBorrowedRegistry(scoped, current.pluginRegistry);
     } catch (error) {
@@ -142,7 +132,6 @@ function copyGatewayScope(
   return scoped;
 }
 
-/** Carry only closure-bound node authorities into a nested request scope. */
 export function getPluginRuntimeGatewayNodeAuthorities() {
   const scope = getPluginRuntimeGatewayRequestScope();
   return {
@@ -151,9 +140,6 @@ export function getPluginRuntimeGatewayNodeAuthorities() {
   };
 }
 
-/**
- * Runs plugin gateway handlers with request-scoped context that runtime helpers can read.
- */
 export function withPluginRuntimeGatewayRequestScope<T>(
   scope: PluginRuntimeGatewayRequestScope,
   run: () => T,
@@ -161,14 +147,11 @@ export function withPluginRuntimeGatewayRequestScope<T>(
   return runWithPluginGatewayScope(scope, run);
 }
 
-/** Runs detached work with its captured Gateway binding, including an explicitly unbound owner. */
 export function withPluginRuntimeGatewayContextResolver<T>(
   resolveGatewayContext: GatewayContextResolver | undefined,
   run: () => T,
   options?: { inheritRequestScope?: boolean },
 ): T {
-  // Scheduler-owned work must not retain the request-local client or context
-  // that happened to exist when its timer was armed.
   const current =
     options?.inheritRequestScope === false ? undefined : getPluginRuntimeGatewayRequestScope();
   const scoped = copyGatewayScope(current);
@@ -176,12 +159,31 @@ export function withPluginRuntimeGatewayContextResolver<T>(
   scoped.resolveGatewayContext = resolveGatewayContext;
   delete scoped.context;
   return withAgentDatabasePreparationContext(
-    () => resolveGatewayContext?.()?.agentDatabaseStartup,
+    resolveAgentDatabasePreparation(resolveGatewayContext),
     () => runWithPluginGatewayScope(scoped, run),
   );
 }
 
-/** Runs work against an owned registry handle while preserving any gateway request facts. */
+const resolveUnboundAgentDatabasePreparation = () => undefined;
+const agentDatabasePreparationResolvers = new WeakMap<
+  GatewayContextResolver,
+  () => GatewayRequestContext["agentDatabaseStartup"]
+>();
+
+function resolveAgentDatabasePreparation(
+  resolveGatewayContext: GatewayContextResolver | undefined,
+) {
+  if (!resolveGatewayContext) {
+    return resolveUnboundAgentDatabasePreparation;
+  }
+  let resolve = agentDatabasePreparationResolvers.get(resolveGatewayContext);
+  if (!resolve) {
+    resolve = () => resolveGatewayContext()?.agentDatabaseStartup;
+    agentDatabasePreparationResolvers.set(resolveGatewayContext, resolve);
+  }
+  return resolve;
+}
+
 export function withPluginRuntimeRegistryScope<T>(
   registry: PluginRegistry | undefined,
   run: () => T,
@@ -250,9 +252,6 @@ function applyPluginScope(
   }
 }
 
-/**
- * Runs work under the current gateway request scope while attaching plugin identity.
- */
 export function withPluginRuntimePluginScope<T>(
   scope: PluginRuntimePluginScope,
   run: () => T,
@@ -260,7 +259,6 @@ export function withPluginRuntimePluginScope<T>(
   invocation?: PluginInstanceInvocation,
 ): T {
   const current = getPluginRuntimeGatewayRequestScope();
-  // Instance calls combine registry and identity without adding a second async frame.
   const scoped: PluginRuntimeGatewayRequestScope = registry
     ? createRegistryScope(registry, current)
     : copyGatewayScope(current);
@@ -268,13 +266,11 @@ export function withPluginRuntimePluginScope<T>(
   return runWithPluginGatewayScope(scoped, run, invocation);
 }
 
-/** Drops only generation selection; authenticated Gateway caller and authority stay attached. */
 export function runOutsidePluginRuntimeRegistryScope<T>(run: () => T): T {
   const current = getPluginRuntimeGatewayRequestScope();
   if (!current) {
     return run();
   }
-  // Registry selection and its declared provider index belong to the same generation.
   const scoped = copyGatewayScope(current, false);
   scoped.pluginRegistry = undefined;
   scoped.declaredProviderOwners = undefined;
@@ -287,7 +283,6 @@ export function getPluginRuntimeGatewayRequestScope():
   return getPluginRuntimeExecutionFrame()?.gatewayScope;
 }
 
-/** Reads registration/request/active registry precedence without initializing a cold runtime. */
 export function getPluginRegistryForContext(): PluginRegistry | null {
   const state = getPluginRegistryState();
   return (
@@ -298,7 +293,6 @@ export function getPluginRegistryForContext(): PluginRegistry | null {
   );
 }
 
-/** Live request context for trusted built-in tools that need direct runtime state. */
 export function getInProcessGatewayRequestContext(
   resolveGatewayContext?: GatewayContextResolver,
 ): GatewayRequestContext | undefined {

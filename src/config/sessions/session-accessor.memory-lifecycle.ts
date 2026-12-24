@@ -8,10 +8,8 @@ import type {
   ResetSessionEntryLifecycleResult,
 } from "./session-accessor.sqlite-contract.js";
 import { withSqliteSessionDeletions } from "./session-accessor.sqlite-deletion.js";
-import {
-  captureSessionActorStorageOwner,
-  withSessionActorStorage,
-} from "./session-actor-storage-binding.js";
+import { withSessionActorStorage } from "./session-actor-storage-acquisition.js";
+import { captureSessionActorStorageOwner } from "./session-actor-storage-binding.js";
 import { readSessionActorStorageResult } from "./session-actor-storage-result.js";
 import { captureSessionTranscriptTargetBinding } from "./transcript-target-binding.js";
 
@@ -29,7 +27,6 @@ export function resetMemorySessionEntryLifecycle(
     {
       authority,
       lifetime: { assertCurrent, assertReadable: assertCurrent },
-      // The reset API also creates its replacement when the prior entry is absent.
       create: true,
     },
     async (memory) => {
@@ -48,7 +45,7 @@ export function resetMemorySessionEntryLifecycle(
             type: "session.lifecycle.reset",
             input: {
               expected,
-              nextEntry: structuredClone(nextEntry),
+              nextEntry,
               resetBoundary: params.resetBoundary,
             },
           },
@@ -113,6 +110,7 @@ export function deleteMemorySessionEntryLifecycle(
         return absent;
       }
       const owner = captured.owner!;
+      const { sessionKey } = memory.actor.target;
       const target = captureSessionTranscriptTargetBinding({
         agentId: memory.agentId,
         storePath: memory.path,
@@ -125,7 +123,7 @@ export function deleteMemorySessionEntryLifecycle(
           env: target.env,
           ownerStorePath: params.storePath,
         },
-        [{ sessionKey: scope.sessionKey, entry }],
+        [{ sessionKey, entry }],
         async (assertDeletionCurrent, capture, settleReceipts) => {
           let authorityError: unknown;
           const companions: { settlement?: ReturnType<typeof capture> } = {};
@@ -164,14 +162,15 @@ export function deleteMemorySessionEntryLifecycle(
               beforeCommit(receipt) {
                 if (receipt.value.deleted && receipt.value.deletedEntry) {
                   companions.settlement = capture([
-                    { sessionKey: scope.sessionKey, entry: receipt.value.deletedEntry },
+                    { sessionKey, entry: receipt.value.deletedEntry },
                   ]);
-                  companions.settlement.beforeCommit();
+                  return companions.settlement.beforeCommit();
                 }
+                return undefined;
               },
+              settled: (settledOutcome) => companions.settlement?.settle(settledOutcome.kind),
             },
           );
-          companions.settlement?.settle(outcome.kind);
           if (outcome.kind === "rolled-back") {
             if (authorityError) {
               throw toErrorObject(
@@ -190,7 +189,7 @@ export function deleteMemorySessionEntryLifecycle(
             generations: [
               {
                 agentId: memory.agentId,
-                sessionKey: scope.sessionKey,
+                sessionKey,
                 sessionId: entry.sessionId,
                 lifecycleRevision: entry.lifecycleRevision ?? null,
               },

@@ -7,7 +7,7 @@ import {
 } from "../config/sessions/session-transcript-projection-error.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { readSessionTranscriptTerminalModel } from "../sessions/transcript-terminal-model.js";
+import { readSessionTranscriptTerminalModelFromTail } from "../sessions/transcript-terminal-model.js";
 import { resolveActiveFallbackState } from "./fallback-notice-state.js";
 
 type SessionTerminalModel = { modelProvider: string; model: string };
@@ -66,7 +66,6 @@ function selectCompletedFallbackModel(
     : undefined;
 }
 
-/** Present prepared terminal facts without opening storage. */
 export function readSessionFallbackModel(
   params: SessionFallbackParams & { terminalModel: SessionTerminalModel | null },
 ): SessionTerminalModel | undefined {
@@ -76,7 +75,6 @@ export function readSessionFallbackModel(
     : undefined;
 }
 
-/** Read terminal facts through the retained asynchronous history owner. */
 export async function readSessionFallbackModelAsync(
   params: SessionFallbackParams,
 ): Promise<SessionTerminalModel | undefined> {
@@ -84,25 +82,19 @@ export async function readSessionFallbackModelAsync(
   if (!completed) {
     return undefined;
   }
-  const terminalModel = await readSessionTerminalFallbackModelAsync({
-    sessionEntry: completed.entry,
-    sessionScope: completed.scope,
-  });
-  return selectCompletedFallbackModel(params, completed.entry, terminalModel);
-}
-
-async function readSessionTerminalFallbackModelAsync(params: {
-  sessionEntry: InternalSessionEntry;
-  sessionScope: NonNullable<SessionFallbackSource["sessionScope"]>;
-}) {
+  let terminalModel: SessionTerminalModel | undefined;
   const { readSessionTranscriptBoundedMessageTailPageAsync } =
     await import("../gateway/session-transcript-readers.js");
   try {
     const page = await readSessionTranscriptBoundedMessageTailPageAsync(
-      { ...params.sessionScope, sessionId: params.sessionEntry.sessionId },
-      { maxBytes: 256 * 1024, maxMessages: 1, offset: 0, readOnly: true },
+      { ...completed.scope, sessionId: completed.entry.sessionId },
+      { maxBytes: 256 * 1024, maxMessages: 8, offset: 0, readOnly: true },
     );
-    return selectSessionTerminalFallbackModel(params.sessionEntry, page.events[0]?.event);
+    terminalModel = selectSessionTerminalFallbackModel(
+      completed.entry,
+      page.events,
+      page.newestContiguousEventCount,
+    );
   } catch (error) {
     if (
       !isSessionTranscriptProjectionUnavailableError(error) &&
@@ -111,15 +103,15 @@ async function readSessionTerminalFallbackModelAsync(params: {
       throw error;
     }
   }
-  return undefined;
+  return selectCompletedFallbackModel(params, completed.entry, terminalModel);
 }
 
-/** Durable and memory readers apply the same terminal-run selection to a bounded tail. */
 export function selectSessionTerminalFallbackModel(
   entry: InternalSessionEntry,
-  event: unknown,
+  events: readonly { event: unknown }[],
+  newestContiguousEventCount?: number,
 ): SessionTerminalModel | undefined {
-  const terminal = readSessionTranscriptTerminalModel(event);
+  const terminal = readSessionTranscriptTerminalModelFromTail(events, newestContiguousEventCount);
   return terminal && terminal.runId === entry.lastRunId
     ? { modelProvider: terminal.modelProvider, model: terminal.model }
     : undefined;

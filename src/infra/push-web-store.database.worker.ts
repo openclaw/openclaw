@@ -1,6 +1,6 @@
 import type { WebPushDevicePreferences } from "../../packages/gateway-protocol/src/schema/push.js";
 import { updateConfigMachineState } from "../state/config-machine-state-write.js";
-import { readConfigMachineState } from "../state/config-machine-state.js";
+import { ensureStatePostgresFragment } from "../state/openclaw-state-db-engine.js";
 import {
   runOpenClawStateWriteTransaction,
   type OpenClawStateDatabase,
@@ -29,10 +29,12 @@ import {
   type VapidKeyPair,
   type WebPushMutationProfiles,
   type WebPushMutationProfileFacts,
+  type WebPushSubscriptionBinding,
+  webPushPrincipalJson,
 } from "./push-web-store.records.js";
 import { ensureWebPushSubscriptionBindingColumns } from "./push-web-store.schema.js";
-// Canonical shared-SQLite store for Web Push subscriptions and VAPID identity.
 import type { EngineConnection } from "./sql-connection.js";
+import { isPostgresSqlConnection } from "./sql-connection.js";
 import {
   getSqliteDatabaseAdmission,
   publishSqliteDatabaseAdmission,
@@ -52,11 +54,20 @@ const ensureWebPushApprovalDeliveryStateSchema = createOpenClawStateSchemaEnsure
   operationLabel: "web-push.approval-delivery.schema.ensure",
 });
 
+const ensureWebPushOpenClawIdGrantStateSchema = createOpenClawStateSchemaEnsurer({
+  table: "web_push_subscription_openclaw_id_grants",
+  operationLabel: "web-push.openclaw-id-grant.schema.ensure",
+});
+
 function webPushDatabaseOptions(database: OpenClawStateDatabase): OpenClawStateDatabaseOptions {
   return { database, path: database.path, env: getSqliteWorkerStateContext().environment };
 }
 
 function ensureWebPushSubscriptionBindingSchema(database: OpenClawStateDatabase): void {
+  if (isPostgresSqlConnection(database.db)) {
+    ensureStatePostgresFragment(database.db, "web_push_subscriptions");
+    return;
+  }
   const schema = getAdmittedSqliteSchemaFacts(database.db);
   if (schema) {
     if (webPushBindingSchemas.has(schema)) {
@@ -88,6 +99,43 @@ function ensureWebPushSubscriptionBindingSchema(database: OpenClawStateDatabase)
 
 function ensureWebPushApprovalDeliverySchema(database: OpenClawStateDatabase): void {
   ensureWebPushApprovalDeliveryStateSchema(webPushDatabaseOptions(database));
+}
+
+function ensureWebPushSubscriptionSchemas(database: OpenClawStateDatabase): void {
+  ensureWebPushSubscriptionBindingSchema(database);
+  ensureWebPushOpenClawIdGrantStateSchema(webPushDatabaseOptions(database));
+}
+
+function readOpenClawIdGrantJson(
+  db: EngineConnection,
+  subscriptionIds: readonly string[],
+): Map<string, string> {
+  if (subscriptionIds.length === 0) {
+    return new Map();
+  }
+  return new Map(
+    executeSqliteQuerySync(
+      db,
+      getNodeSqliteKysely<WebPushDatabase>(db)
+        .selectFrom("web_push_subscription_openclaw_id_grants")
+        .select(["subscription_id", "principal_json"])
+        .where("subscription_id", "in", [...subscriptionIds]),
+    ).rows.map((row) => [row.subscription_id, row.principal_json]),
+  );
+}
+
+function boundRowsWithOpenClawIdGrants(
+  db: EngineConnection,
+  rows: readonly Parameters<typeof boundWebPushSubscriptionFromRow>[0][],
+): BoundWebPushSubscription[] {
+  const grants = readOpenClawIdGrantJson(
+    db,
+    rows.map((row) => row.subscription_id),
+  );
+  return rows.flatMap((row) => {
+    const subscription = boundWebPushSubscriptionFromRow(row, grants.get(row.subscription_id));
+    return subscription ? [subscription] : [];
+  });
 }
 
 type WebPushSubscriptionMutation = {
@@ -138,7 +186,7 @@ export function findBoundWebPushSubscriptionByEndpointInDatabase(params: {
   endpoint: string;
   database: OpenClawStateDatabase;
 }): BoundWebPushSubscription | null {
-  ensureWebPushSubscriptionBindingSchema(params.database);
+  ensureWebPushSubscriptionSchemas(params.database);
   const database = params.database;
   const row = executeSqliteQueryTakeFirstSync(
     database.db,
@@ -148,7 +196,7 @@ export function findBoundWebPushSubscriptionByEndpointInDatabase(params: {
       .where("endpoint_hash", "=", hashWebPushEndpoint(params.endpoint))
       .where("endpoint", "=", params.endpoint),
   );
-  return row ? boundWebPushSubscriptionFromRow(row) : null;
+  return row ? (boundRowsWithOpenClawIdGrants(database.db, [row])[0] ?? null) : null;
 }
 
 export function setWebPushSubscriptionPreferencesInDatabase(
@@ -218,11 +266,10 @@ export function hasBoundWebPushSubscriptionsInDatabase(database: OpenClawStateDa
   return hasBound;
 }
 
-/** Lists only subscriptions reconciled by an authenticated browser device. */
 export function listBoundWebPushSubscriptionsInDatabase(
   database: OpenClawStateDatabase,
 ): BoundWebPushSubscription[] {
-  ensureWebPushSubscriptionBindingSchema(database);
+  ensureWebPushSubscriptionSchemas(database);
   const rows = executeSqliteQuerySync(
     database.db,
     getNodeSqliteKysely<WebPushDatabase>(database.db)
@@ -232,17 +279,9 @@ export function listBoundWebPushSubscriptionsInDatabase(
       .orderBy("created_at_ms", "asc")
       .orderBy("subscription_id", "asc"),
   ).rows;
-  return rows.flatMap((row) => {
-    const subscription = boundWebPushSubscriptionFromRow(row);
-    return subscription ? [subscription] : [];
-  });
+  return boundRowsWithOpenClawIdGrants(database.db, rows);
 }
 
-/**
- * Record the subscriptions that may receive the request before network I/O.
- * Definite failures are removed after send; retaining the crash-ambiguous set
- * lets restart recovery replace any actionable notification that may exist.
- */
 export function prepareWebPushApprovalDeliveriesInDatabase(params: {
   approvalId: string;
   subscriptions: readonly BoundWebPushSubscription[];
@@ -309,12 +348,12 @@ export function prepareWebPushApprovalDeliveriesInDatabase(params: {
   }, options);
 }
 
-/** Load current targets and discard rows whose original browser ownership no longer matches. */
 export function listWebPushApprovalDeliveryTargetsInDatabase(params: {
   approvalId: string;
   database: OpenClawStateDatabase;
 }): BoundWebPushSubscription[] {
   ensureWebPushApprovalDeliverySchema(params.database);
+  ensureWebPushOpenClawIdGrantStateSchema(webPushDatabaseOptions(params.database));
   return runOpenClawStateWriteTransaction(({ db }) => {
     const stateDb = getNodeSqliteKysely<WebPushDatabase>(db);
     const rows = executeSqliteQuerySync(
@@ -353,17 +392,13 @@ export function listWebPushApprovalDeliveryTargetsInDatabase(params: {
           .where("subscription_id", "in", [...staleSubscriptionIds]),
       );
     }
-    return rows.flatMap((row) => {
-      if (staleSubscriptionIds.has(row.subscription_id)) {
-        return [];
-      }
-      const subscription = boundWebPushSubscriptionFromRow(row);
-      return subscription ? [subscription] : [];
-    });
+    return boundRowsWithOpenClawIdGrants(
+      db,
+      rows.filter((row) => !staleSubscriptionIds.has(row.subscription_id)),
+    );
   }, webPushDatabaseOptions(params.database));
 }
 
-/** Remove only targets whose terminal replacement was accepted. */
 export function deleteWebPushApprovalDeliveryTargetsInDatabase(params: {
   approvalId: string;
   subscriptionIds: readonly string[];
@@ -385,7 +420,6 @@ export function deleteWebPushApprovalDeliveryTargetsInDatabase(params: {
   }, webPushDatabaseOptions(params.database));
 }
 
-/** Page through a stable snapshot of terminal approvals that still need replacement. */
 export function listTerminalWebPushApprovalDeliveryIdsInDatabase(params: {
   database: OpenClawStateDatabase;
   afterApprovalId?: string;
@@ -447,17 +481,17 @@ export function listTerminalWebPushApprovalDeliveryIdsInDatabase(params: {
   };
 }
 
-/** Reread the endpoint row inside the write transaction before creating or updating it. */
 export function upsertWebPushSubscriptionInDatabase(
   params: WebPushSubscriptionMutation & {
     endpointHash: string;
     endpoint: string;
     keys: { p256dh: string; auth: string };
-    binding?: { deviceId: string; userProfileId: string | null };
+    binding?: WebPushSubscriptionBinding;
     candidateSubscriptionId: string;
     nowMs: number;
   },
 ): WebPushSubscription {
+  ensureWebPushOpenClawIdGrantStateSchema(webPushDatabaseOptions(params.database));
   return runWebPushSubscriptionMutation(params, params.binding?.userProfileId, (db) => {
     const stateDb = getNodeSqliteKysely<WebPushDatabase>(db);
     const existingRow = executeSqliteQueryTakeFirstSync(
@@ -482,15 +516,19 @@ export function upsertWebPushSubscriptionInDatabase(
       subscription,
       binding: params.binding,
     });
-    // Device preferences belong to the exact browser/profile binding. Key refreshes
-    // preserve them; ownership transfer resets them before the new owner can read.
-    const bindingChanged = Boolean(
+    const principalJson = webPushPrincipalJson(params.binding?.openclawIdPrincipal);
+    const existingPrincipalJson = existingRow
+      ? (readOpenClawIdGrantJson(db, [existingRow.subscription_id]).get(
+          existingRow.subscription_id,
+        ) ?? null)
+      : null;
+    const ownerChanged = Boolean(
       existingRow &&
       (existingRow.device_id !== row.device_id ||
         existingRow.user_profile_id !== row.user_profile_id),
     );
-    // Reconnect/profile handoff may rebind the same browser subscription, but
-    // knowing its endpoint alone must not permit replacing its owner or keys.
+    const bindingChanged =
+      ownerChanged || Boolean(existingRow && existingPrincipalJson !== principalJson);
     if (
       bindingChanged &&
       existingRow &&
@@ -513,10 +551,24 @@ export function upsertWebPushSubscriptionInDatabase(
             auth: row.auth,
             device_id: row.device_id,
             user_profile_id: row.user_profile_id,
-            preferences_json: bindingChanged ? null : (existingRow?.preferences_json ?? null),
+            preferences_json: ownerChanged ? null : (existingRow?.preferences_json ?? null),
             updated_at_ms: row.updated_at_ms,
           }),
         ),
+    );
+    const grants = getNodeSqliteKysely<WebPushDatabase>(db);
+    executeSqliteQuerySync(
+      db,
+      principalJson === null
+        ? grants
+            .deleteFrom("web_push_subscription_openclaw_id_grants")
+            .where("subscription_id", "=", subscription.subscriptionId)
+        : grants
+            .insertInto("web_push_subscription_openclaw_id_grants")
+            .values({ subscription_id: subscription.subscriptionId, principal_json: principalJson })
+            .onConflict((conflict) =>
+              conflict.column("subscription_id").doUpdateSet({ principal_json: principalJson }),
+            ),
     );
     publishSqliteDatabaseAdmission(
       db,
@@ -557,7 +609,6 @@ export function deleteBoundWebPushSubscriptionInDatabase(
   });
 }
 
-/** Delete an expired send target only if no newer registration replaced it in flight. */
 export function deleteWebPushSubscriptionIfCurrentInDatabase(params: {
   endpointHash: string;
   subscription: WebPushSubscription;
@@ -585,13 +636,6 @@ export function deleteWebPushSubscriptionIfCurrentInDatabase(params: {
   }, webPushDatabaseOptions(params.database));
 }
 
-export function readPersistedVapidKeyPairInDatabase(
-  options: OpenClawStateDatabaseOptions,
-): VapidKeyPair | null {
-  return readConfigMachineState<VapidKeyPair>(WEB_PUSH_VAPID_STATE_KEY, options) ?? null;
-}
-
-/** First committed keypair wins so concurrent gateway bootstraps share one signing identity. */
 export function insertVapidKeyPairIfAbsentInDatabase(params: {
   candidate: VapidKeyPair;
   database: OpenClawStateDatabase;

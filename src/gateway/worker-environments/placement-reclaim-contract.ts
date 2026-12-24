@@ -2,10 +2,10 @@ import type {
   WorkerSessionPlacementIdentity,
   WorkerSessionPlacementRecord,
 } from "./placement-record.js";
-import type { WorkerPlacementCancellationTarget } from "./placement-target.js";
 import type {
   WorkerPlacementAuthorization,
   WorkerPlacementReclaimRequest,
+  WorkerPlacementReclaimSource,
 } from "./service-contract.js";
 import type { WorkerSessionWorkspace } from "./session-workspace.js";
 import type {
@@ -18,6 +18,7 @@ export type PreparedWorkerWorkspaceRecovery = {
   assertCurrent: () => void;
   resolveConflict: () => Promise<WorkspaceResultConflictLookup>;
   reportConflict: (report: WorkerWorkspaceConflictReport) => Promise<void>;
+  reportNote: (note: string) => Promise<void>;
   reportFailure: (error: string) => Promise<void>;
 };
 
@@ -39,8 +40,8 @@ export type WorkerReclaimPlacement = Extract<
 export type WorkerPlacementPendingOperations = {
   isCurrent: () => boolean;
   hasPendingDispatch: () => boolean;
-  currentPlacement: () => WorkerPlacementCancellationTarget | undefined;
-  completedPlacement: () => WorkerPlacementCancellationTarget | undefined;
+  currentPlacement: () => WorkerPlacementReclaimSource | undefined;
+  completedPlacement: () => WorkerPlacementReclaimSource | undefined;
   settled: Promise<unknown>;
 };
 

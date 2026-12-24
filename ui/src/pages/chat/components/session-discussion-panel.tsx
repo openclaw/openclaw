@@ -1,19 +1,33 @@
-import { createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import {
+  Errored,
+  Loading,
+  Show,
+  action,
+  affects,
+  createMemo,
+  createOptimistic,
+  onSettled,
+  refresh,
+} from "solid-js";
 import type {
   SessionDiscussionInfo,
   SessionDiscussionState,
 } from "../../../../../packages/gateway-protocol/src/index.js";
 import { Icon } from "../../../components/solid/icon.tsx";
+import { InlineAlert } from "../../../components/solid/inline-alert.tsx";
 import { PanelEmptyState } from "../../../components/solid/panel-empty-state.tsx";
 import { PanelLoadingSkeleton } from "../../../components/solid/panel-loading-skeleton.tsx";
+import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
-import { t } from "../../../lib/reactive/i18n.ts";
+import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import { defineSolidBridge, type SolidBridgeElement } from "../../../lib/solid-bridge.ts";
 import {
   buildWidgetThemeMessage,
   postWidgetTheme,
   registerWidgetThemeFrame,
 } from "../../../lib/widget-theme.ts";
-import { defineSolidBridge, type SolidBridgeElement } from "../../../lit/solid-bridge.ts";
+
+registerEnglishCatalog(registerChatSessionEnglish);
 
 type SessionDiscussionInfoLoader = (sessionKey: string) => Promise<SessionDiscussionInfo>;
 type SessionDiscussionStateListener = (
@@ -36,21 +50,15 @@ type DiscussionProps = {
   onStateChange: SessionDiscussionStateListener | null;
   canOpen: boolean;
   sourceGeneration: number;
+  presentation?: "desktop" | "mobile";
 };
-type DiscussionState =
-  | { status: "empty" | "loading" | "opening" }
-  | { status: "complete"; info: SessionDiscussionInfo }
-  | { status: "error"; error: unknown };
+const retireDiscussion = new WeakMap<HTMLElement, () => void>();
 
 function resolveDiscussionUrl(value: string | undefined): string | null {
   const url = value ? URL.parse(value) : null;
   return url && (url.protocol === "https:" || url.protocol === "http:") ? url.href : null;
 }
 
-// The frame runs with allow-scripts + allow-same-origin (cookies must flow for
-// the discussion app's session). A same-origin src would therefore inherit THIS
-// app's origin and could reach the parent DOM and gateway credentials — reject
-// it; cross-origin same-site hosts (the supported topology) pass.
 function resolveDiscussionEmbedUrl(value: string | undefined): string | null {
   const resolved = resolveDiscussionUrl(value);
   if (!resolved) {
@@ -64,12 +72,8 @@ function resolveDiscussionEmbedUrl(value: string | undefined): string | null {
     url.searchParams.get("openclawHostTheme") !== "1" ||
     !/^\/embed\/(?:channel|thread)\/[^/]+\/[^/]+\/?$/u.test(url.pathname)
   ) {
-    // Provider-issued and signed discussion URLs are opaque. Only ClickClack's
-    // documented embed routes support the first-paint theme query contract.
     return url.href;
   }
-  // The initial URL protects the first paint; hostOrigin binds subsequent
-  // full-palette messages to this exact Control UI parent.
   url.searchParams.set(
     "theme",
     document.documentElement.dataset.themeMode === "light" ? "light" : "dark",
@@ -83,7 +87,6 @@ function resolveDiscussionEmbedUrl(value: string | undefined): string | null {
 }
 
 function DiscussionPanel(props: DiscussionProps, host: SolidBridgeElement<DiscussionProps>) {
-  const [state, setState] = createSignal<DiscussionState>({ status: "empty" });
   const request = createMemo(
     () =>
       [
@@ -95,58 +98,108 @@ function DiscussionPanel(props: DiscussionProps, host: SolidBridgeElement<Discus
       ] as const,
     { equals: (before, after) => before.every((value, index) => value === after[index]) },
   );
-  createEffect(request, ([sessionKey, loader, opener, generation, canOpen]) => {
-    let active = true;
-    const isCurrent = () =>
-      active &&
-      host.isConnected &&
-      sessionKey === host.sessionKey.trim() &&
-      loader === host.loadInfo &&
-      opener === host.openDiscussion &&
-      generation === host.sourceGeneration &&
-      canOpen === host.canOpen;
-    if (!loader || !sessionKey) {
-      setState({ status: "empty" });
-      return undefined;
+  const receipt = createMemo(() => ({
+    target: request(),
+    result: Promise.withResolvers<SessionDiscussionInfo | null>(),
+    retired: Promise.withResolvers<void>(),
+  }));
+  const info = createMemo(() => receipt().result.promise);
+  const [opening, setOpening] = createOptimistic(false);
+  let releaseTheme: (() => void) | undefined;
+  const presentOpening = action(function* (
+    current: ReturnType<typeof receipt>,
+    pending: Promise<SessionDiscussionInfo>,
+    isCurrent: () => boolean,
+  ) {
+    if (isCurrent()) {
+      setOpening(true);
+      affects(info);
     }
-    setState({ status: "loading" });
-    void (async () => {
-      try {
-        let info = await loader(sessionKey);
-        if (!isCurrent()) {
-          return;
+    yield Promise.race([pending.catch(() => undefined), current.retired.promise]);
+    if (isCurrent()) {
+      void refresh(info);
+    }
+  });
+  function RequestLifetime(input: { receipt: ReturnType<typeof receipt> }) {
+    onSettled(() => {
+      const current = input.receipt;
+      const [sessionKey, loader, opener, generation, canOpen] = current.target;
+      let active = true;
+      const isCurrent = () =>
+        active &&
+        host.isConnected &&
+        sessionKey === host.sessionKey.trim() &&
+        loader === host.loadInfo &&
+        opener === host.openDiscussion &&
+        generation === host.sourceGeneration &&
+        canOpen === host.canOpen;
+      const retire = () => {
+        active = false;
+        current.retired.resolve();
+        current.result.resolve(null);
+        if (retireDiscussion.get(host) === retireIfStale) {
+          releaseTheme?.();
+          releaseTheme = undefined;
         }
-        if (info.state === "available" && canOpen && opener) {
-          setState({ status: "opening" });
-          host.onStateChange?.(sessionKey, info.state, resolveDiscussionUrl(info.openUrl));
+      };
+      const retireIfStale = () => {
+        if (!isCurrent()) {
+          retire();
+        }
+      };
+      retireDiscussion.set(host, retireIfStale);
+      void (async () => {
+        try {
+          if (!loader || !sessionKey) {
+            current.result.resolve(null);
+            return;
+          }
+          let loadedInfo = await loader(sessionKey);
           if (!isCurrent()) {
             return;
           }
-          info = (await opener(sessionKey)) ?? info;
+          if (loadedInfo.state === "available" && canOpen && opener) {
+            host.onStateChange?.(
+              sessionKey,
+              loadedInfo.state,
+              resolveDiscussionUrl(loadedInfo.openUrl),
+            );
+            if (!isCurrent()) {
+              return;
+            }
+            const pending = opener(sessionKey);
+            void presentOpening(current, pending, isCurrent).catch(current.result.reject);
+            loadedInfo = (await pending) ?? loadedInfo;
+          }
+          if (!isCurrent()) {
+            return;
+          }
+          host.onStateChange?.(
+            sessionKey,
+            loadedInfo.state,
+            resolveDiscussionUrl(loadedInfo.openUrl),
+          );
+          if (isCurrent()) {
+            current.result.resolve(loadedInfo);
+          }
+        } catch (error) {
+          if (isCurrent()) {
+            current.result.reject(error);
+          }
         }
-        if (!isCurrent()) {
-          return;
+      })();
+      return () => {
+        retire();
+        if (retireDiscussion.get(host) === retireIfStale) {
+          retireDiscussion.delete(host);
         }
-        setState({ status: "complete", info });
-        host.onStateChange?.(sessionKey, info.state, resolveDiscussionUrl(info.openUrl));
-      } catch (error) {
-        if (isCurrent()) {
-          setState({ status: "error", error });
-        }
-      }
-    })();
-    return () => {
-      active = false;
-    };
-  });
-  let releaseTheme: (() => void) | undefined;
-  onCleanup(() => releaseTheme?.());
-  const postTheme = (frame: HTMLIFrameElement) => {
-    const origin = new URL(frame.src).origin;
-    postWidgetTheme(frame, origin);
-  };
+      };
+    });
+    return null;
+  }
   const empty = (description: string, openUrl?: string | null) => (
     <PanelEmptyState
+      presentation={props.presentation}
       icon={<Icon name="messageSquare" />}
       heading={t("chat.sidePanel.discussion")}
       description={description}
@@ -159,31 +212,11 @@ function DiscussionPanel(props: DiscussionProps, host: SolidBridgeElement<Discus
       }
     />
   );
-  const renderState = () => {
-    const current = state();
-    if (current.status === "loading" || current.status === "opening") {
-      return (
-        <PanelLoadingSkeleton
-          variant="discussion"
-          label={t(
-            state().status === "opening"
-              ? "chat.sessionDiscussion.opening"
-              : "chat.sessionDiscussion.loading",
-          )}
-        />
-      );
-    }
-    if (current.status === "error") {
-      return (
-        <div class="session-discussion__empty">
-          <div class="callout danger">{formatUiError(current.error)}</div>
-        </div>
-      );
-    }
-    if (current.status !== "complete" || current.info.state === "none") {
+  const renderInfo = (current: SessionDiscussionInfo) => {
+    if (current.state === "none") {
       return null;
     }
-    if (current.info.state === "available") {
+    if (current.state === "available") {
       return empty(
         t(
           props.canOpen
@@ -192,7 +225,7 @@ function DiscussionPanel(props: DiscussionProps, host: SolidBridgeElement<Discus
         ),
       );
     }
-    const embedUrl = resolveDiscussionEmbedUrl(current.info.embedUrl);
+    const embedUrl = resolveDiscussionEmbedUrl(current.embedUrl);
     return (
       <div class="session-discussion__open">
         {embedUrl ? (
@@ -205,21 +238,66 @@ function DiscussionPanel(props: DiscussionProps, host: SolidBridgeElement<Discus
             src={embedUrl}
             title={t("chat.sessionDiscussion.frameTitle")}
             sandbox="allow-forms allow-popups allow-popups-to-escape-sandbox allow-same-origin allow-scripts"
-            onLoad={(event) => postTheme(event.currentTarget)}
+            onLoad={(event) =>
+              postWidgetTheme(event.currentTarget, new URL(event.currentTarget.src).origin)
+            }
           />
         ) : (
-          empty(t("chat.sessionDiscussion.unavailable"), resolveDiscussionUrl(current.info.openUrl))
+          empty(t("chat.sessionDiscussion.unavailable"), resolveDiscussionUrl(current.openUrl))
         )}
       </div>
     );
   };
-  return <>{renderState()}</>;
+  return (
+    <>
+      <Show when={receipt()} keyed>
+        {(current) => <RequestLifetime receipt={current} />}
+      </Show>
+      <Errored
+        fallback={(error) => (
+          <div class="session-discussion__empty">
+            <InlineAlert tone="danger">{formatUiError(error())}</InlineAlert>
+          </div>
+        )}
+      >
+        <Loading
+          on={request()}
+          fallback={
+            <Show when={request()[0] && request()[1]}>
+              <PanelLoadingSkeleton
+                variant="discussion"
+                label={t(
+                  opening() ? "chat.sessionDiscussion.opening" : "chat.sessionDiscussion.loading",
+                )}
+              />
+            </Show>
+          }
+        >
+          <Show when={info()} keyed>
+            {(current) => <>{renderInfo(current)}</>}
+          </Show>
+        </Loading>
+      </Errored>
+    </>
+  );
 }
 
 export const SessionDiscussionPanel = defineSolidBridge<DiscussionProps>(
   "openclaw-session-discussion",
   DiscussionPanel,
   {
+    propertyChanged: (host, key) => {
+      if (key !== "presentation" && key !== "onStateChange") {
+        retireDiscussion.get(host)?.();
+      }
+    },
+    disconnected: (host) => {
+      queueMicrotask(() => {
+        if (!host.isConnected) {
+          retireDiscussion.get(host)?.();
+        }
+      });
+    },
     properties: {
       sessionKey: { default: "" },
       loadInfo: { default: null, attribute: false },
@@ -227,6 +305,7 @@ export const SessionDiscussionPanel = defineSolidBridge<DiscussionProps>(
       onStateChange: { default: null, attribute: false },
       canOpen: { default: true },
       sourceGeneration: { default: 0 },
+      presentation: { default: undefined },
     },
   },
 );

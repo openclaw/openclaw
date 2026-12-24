@@ -1,5 +1,3 @@
-// Gateway call tests cover connection detail resolution, local/remote URL choice,
-// auth token assembly, device identity, and client command metadata.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -18,10 +16,6 @@ import { registerGatewayCallDispatchPreparationTests } from "./call-dispatch-pre
 import { registerGatewayCallLocalBackendAuthTests } from "./call-local-backend-auth.test-support.js";
 import type { GatewayClientOptions, GatewayClientRequestOptions } from "./client.js";
 import { waitForFast } from "./client.test-support.js";
-import {
-  pickPrimaryLanIPv4Mock as pickPrimaryLanIPv4,
-  pickPrimaryTailnetIPv4Mock as pickPrimaryTailnetIPv4,
-} from "./gateway-connection.test-mocks.js";
 import { createExpectedBroadOperatorScopes } from "./scope-expectations.test-support.js";
 
 const TLS_FINGERPRINT = "ab".repeat(32);
@@ -29,12 +23,7 @@ const TLS_FINGERPRINT = "ab".repeat(32);
 const gatewayConfigMocks = vi.hoisted(() => ({
   getRuntimeConfig: vi.fn(),
   inspectGatewayTlsCertificate: vi.fn(),
-  resolveConfigPath: vi.fn(
-    (env: NodeJS.ProcessEnv, stateDir: string) =>
-      env.OPENCLAW_CONFIG_PATH ?? `${stateDir}/openclaw.json`,
-  ),
   resolveGatewayPort: vi.fn(),
-  resolveStateDir: vi.fn((env: NodeJS.ProcessEnv) => env.OPENCLAW_STATE_DIR ?? "/tmp/openclaw"),
   useActualDispatchConfig: false,
 }));
 const getRuntimeConfig = gatewayConfigMocks.getRuntimeConfig;
@@ -113,9 +102,7 @@ vi.mock("../config/paths.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../config/paths.js")>();
   return {
     ...actual,
-    resolveConfigPath: gatewayConfigMocks.resolveConfigPath,
     resolveGatewayPort: gatewayConfigMocks.resolveGatewayPort,
-    resolveStateDir: gatewayConfigMocks.resolveStateDir,
   };
 });
 
@@ -242,8 +229,8 @@ let gatewayClientRequest: GatewayClientRequestImpl = async (method, params, opts
 };
 let gatewayClientStopAndWait = async () => {};
 
-vi.mock("./client.js", () => ({
-  prepareGatewayClientDeviceAuth: vi.fn(async () => {}),
+vi.mock("./client.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./client.js")>()),
   isGatewayConnectAssemblyError: (value: unknown) => connectAssemblyErrorState.has(value),
   GatewayClient: class {
     constructor(opts: GatewayClientOptions) {
@@ -291,14 +278,10 @@ function deviceAuth(token = "paired-device-token", scopes = ["operator.read"]): 
 function resetGatewayCallMocks() {
   getRuntimeConfig.mockReset().mockReturnValue({});
   resolveGatewayPort.mockReset().mockReturnValue(18789);
-  gatewayConfigMocks.resolveConfigPath.mockClear();
-  gatewayConfigMocks.resolveStateDir.mockClear();
   gatewayConfigMocks.inspectGatewayTlsCertificate
     .mockReset()
     .mockResolvedValue({ ok: false, error: "gateway tls is disabled" });
   gatewayConfigMocks.useActualDispatchConfig = false;
-  pickPrimaryTailnetIPv4.mockClear();
-  pickPrimaryLanIPv4.mockClear();
   lastClientOptions = null;
   lastRequestOptions = null;
   eventLoopReadyState.calls = [];
@@ -336,7 +319,6 @@ function resetGatewayCallMocks() {
 
 function setGatewayNetworkDefaults(port = 18789) {
   resolveGatewayPort.mockReturnValue(port);
-  pickPrimaryTailnetIPv4.mockReturnValue(undefined);
 }
 
 function setGatewayConfig(gateway: NonNullable<OpenClawConfig["gateway"]>) {
@@ -398,60 +380,53 @@ afterEach(() => {
 });
 
 describe("callGateway url resolution", () => {
-  it.each(["local config"])(
-    "binds an observed %s endpoint without replacing its authentication",
-    async (source) => {
-      setGatewayNetworkDefaults();
-      const expected =
-        source === "local config" ? "ws://127.0.0.1:18789" : "wss://gateway.example/ws";
-      if (source === "local config") {
-        setGatewayConfig({ mode: "local", auth: { token: "fixture-local-token" } });
-      } else {
-        setGatewayConfig({
-          mode: "remote",
-          remote: { url: expected, token: "fixture-remote-token" },
-        });
-      }
-      if (source === "environment") {
-        process.env.OPENCLAW_GATEWAY_URL = expected;
-        process.env.OPENCLAW_GATEWAY_TOKEN = "fixture-env-token";
-      }
-      await callGateway({
-        method: "sessions.patch",
-        params: { key: "agent:main:observed", label: "observed destination" },
-        expectUrl: expected,
-      });
-      expect(lastClientOptions?.url).toBe(expected);
-      expect(lastClientOptions?.token).toBe(
-        source === "local config" ? "fixture-local-token" : "fixture-env-token",
-      );
+  it("rejects an in-process session target before opening a socket", async () => {
+    await expect(
+      callGateway({
+        method: "sessions.delete",
+        expectedSessionMutationTarget: {
+          agentId: "main",
+          sessionKey: "agent:main:subagent:bound",
+          sessionId: "bound-session",
+          storePath: "/state/agent.sqlite",
+        },
+      }),
+    ).rejects.toThrow("bound session mutation target requires in-process Gateway dispatch");
+    expect(lastClientOptions).toBeNull();
+    expect(lastRequestOptions).toBeNull();
+  });
 
-      // The user's snapshot names the first endpoint; a later CLI invocation
-      // reloads configuration before applying its selected-session edit.
-      if (source === "environment") {
-        process.env.OPENCLAW_GATEWAY_URL = "wss://replacement.example/ws";
-      } else {
-        setGatewayConfig({
-          mode: "remote",
-          remote: { url: "wss://replacement.example/ws", token: "fixture-replacement-token" },
-        });
-      }
-      startCalls = 0;
-      lastClientOptions = null;
-      lastRequestOptions = null;
-      await expect(
-        callGateway({
-          method: "sessions.patch",
-          mode: GATEWAY_CLIENT_MODES.CLI,
-          params: { key: "agent:main:observed", label: "must not retarget" },
-          expectUrl: expected,
-        }),
-      ).rejects.toThrow("Gateway destination changed");
-      expect(startCalls).toBe(0);
-      expect(lastClientOptions).toBeNull();
-      expect(lastRequestOptions).toBeNull();
-    },
-  );
+  it("binds an observed local endpoint without replacing its authentication", async () => {
+    setGatewayNetworkDefaults();
+    const expected = "ws://127.0.0.1:18789";
+    setGatewayConfig({ mode: "local", auth: { token: "fixture-local-token" } });
+    await callGateway({
+      method: "sessions.patch",
+      params: { key: "agent:main:observed", label: "observed destination" },
+      expectUrl: expected,
+    });
+    expect(lastClientOptions?.url).toBe(expected);
+    expect(lastClientOptions?.token).toBe("fixture-local-token");
+
+    setGatewayConfig({
+      mode: "remote",
+      remote: { url: "wss://replacement.example/ws", token: "fixture-replacement-token" },
+    });
+    startCalls = 0;
+    lastClientOptions = null;
+    lastRequestOptions = null;
+    await expect(
+      callGateway({
+        method: "sessions.patch",
+        mode: GATEWAY_CLIENT_MODES.CLI,
+        params: { key: "agent:main:observed", label: "must not retarget" },
+        expectUrl: expected,
+      }),
+    ).rejects.toThrow("Gateway destination changed");
+    expect(startCalls).toBe(0);
+    expect(lastClientOptions).toBeNull();
+    expect(lastRequestOptions).toBeNull();
+  });
 
   it("does not disable an explicitly empty expected endpoint", async () => {
     const expectUrl = "";
@@ -490,27 +465,24 @@ describe("callGateway url resolution", () => {
     expect(lastClientOptions?.deviceIdentity).toEqual(deviceIdentityState.value);
   });
 
-  it.each([
-    {
-      url: "wss://override.example/ws",
-      password: undefined,
-      token: "test-token",
-      readsConfig: true,
-    },
-  ])(
-    "connects to $url despite an unreadable config",
-    async ({ url, password, token, readsConfig }) => {
-      getRuntimeConfig.mockImplementation(() => {
-        throw new Error("invalid config");
-      });
-      await callGatewayCli({ method: "health", url, password, token });
-      expect(getRuntimeConfig.mock.calls.length > 0).toBe(readsConfig);
-      expect(lastClientOptions).toMatchObject({ url, password, token });
-      expect(lastClientOptions?.edgeAuthHeaders).toBeUndefined();
-    },
-  );
+  it("connects to an explicit URL despite an unreadable config", async () => {
+    const url = "wss://override.example/ws";
+    const token = "test-token";
+    getRuntimeConfig.mockImplementation(() => {
+      throw new Error("invalid config");
+    });
+    await callGatewayCli({ method: "health", url, token });
+    expect(getRuntimeConfig).toHaveBeenCalled();
+    expect(lastClientOptions).toMatchObject({ url, password: undefined, token });
+    expect(lastClientOptions?.edgeAuthHeaders).toBeUndefined();
+  });
 
-  it("reconnects with admin only after sessions.create cwd returns structured escalation", async () => {
+  it.each([
+    { method: "sessions.create", params: { cwd: "/outside/configured/workspaces" } },
+    { method: "cron.run" },
+    { method: "cron.update" },
+    { method: "cron.remove" },
+  ])("retries $method on missing admin scope", async ({ method, params }) => {
     const scopeAttempts: Array<readonly string[] | undefined> = [];
     gatewayClientRequest = async () => {
       scopeAttempts.push(lastClientOptions?.scopes);
@@ -530,12 +502,9 @@ describe("callGateway url resolution", () => {
     };
     setLocalLoopbackGatewayConfig();
 
-    await expect(
-      callGatewayCli({
-        method: "sessions.create",
-        params: { cwd: "/outside/configured/workspaces" },
-      }),
-    ).resolves.toEqual({ key: "agent:main:dashboard:created" });
+    await expect(callGatewayCli({ method, params })).resolves.toEqual({
+      key: "agent:main:dashboard:created",
+    });
 
     expect(scopeAttempts).toEqual([["operator.write"], ["operator.admin"]]);
   });
@@ -602,7 +571,6 @@ describe("callGateway url resolution", () => {
       remote: { url: "wss://gateway.example/ws", token: "remote-token" },
     });
     resolveGatewayPort.mockReturnValue(18789);
-    pickPrimaryTailnetIPv4.mockReturnValue(undefined);
 
     await callGateway({
       method: "health",
@@ -623,7 +591,6 @@ describe("callGateway url resolution", () => {
       },
     });
     setGatewayNetworkDefaults(18789);
-    pickPrimaryTailnetIPv4.mockReturnValue(undefined);
     process.env.OPENCLAW_GATEWAY_URL = "wss://gateway-in-container.internal:9443/ws";
     process.env.OPENCLAW_GATEWAY_TOKEN = "env-token";
 
@@ -703,6 +670,10 @@ describe("callGateway url resolution", () => {
         });
       }
       if (failure === "different origin") {
+        await expect(request).rejects.toThrow(
+          /on the gateway host.*`openclaw devices approve --latest`.*preview.*review.*`openclaw devices approve <requestId>`.*approve.*retry/isu,
+        );
+        await expect(request).rejects.toThrow("Control UI (Settings -> Devices)");
         expect(loadOriginDeviceTokenMock).toHaveBeenCalledWith({
           gatewayScope: "wss://second.example/rpc",
           deviceId: deviceIdentityState.value.deviceId,
@@ -762,46 +733,41 @@ describe("callGateway url resolution", () => {
     expect(lastClientOptions?.preauthHandshakeTimeoutMs).toBe(2_345);
   });
 
-  it("uses stored device auth for the exact normalized url override origin", async () => {
-    setLocalLoopbackGatewayConfig();
-    loadOriginDeviceTokenMock.mockImplementation((...args: unknown[]) =>
-      (args[0] as { gatewayScope: string }).gatewayScope === "wss://other.example/rpc"
-        ? deviceAuth("remote-device-token")
-        : null,
-    );
+  it.each([false, true])(
+    "binds URL auth to its normalized origin (explicit=%s)",
+    async (explicit) => {
+      setLocalLoopbackGatewayConfig();
+      loadOriginDeviceTokenMock.mockImplementation((...args: unknown[]) =>
+        (args[0] as { gatewayScope: string }).gatewayScope === "wss://other.example/rpc"
+          ? deviceAuth("remote-device-token")
+          : null,
+      );
 
-    await callGatewayCli({
-      method: "node.list",
-      url: "wss://other.example/rpc/?ignored=1",
-      useStoredDeviceAuth: true,
-    });
+      await callGatewayCli({
+        method: "node.list",
+        url: "wss://other.example/rpc/?ignored=1",
+        useStoredDeviceAuth: true,
+        token: explicit ? "explicit-token" : undefined,
+        requiredStoredDeviceAuthScopes: explicit
+          ? ["operator.read", "operator.pairing"]
+          : undefined,
+      });
 
-    expect(lastClientOptions?.token).toBeUndefined();
-    expect(lastClientOptions?.deviceAuthScope).toBe("wss://other.example/rpc");
-    expect(loadOriginDeviceTokenMock).toHaveBeenCalledWith({
-      gatewayScope: "wss://other.example/rpc",
-      deviceId: deviceIdentityState.value.deviceId,
-      role: "operator",
-      env: process.env,
-    });
-  });
-
-  it("lets explicit url auth win while binding issued tokens to that origin", async () => {
-    setLocalLoopbackGatewayConfig();
-
-    await callGatewayCli({
-      method: "node.list",
-      url: "wss://other.example/rpc/?ignored=1",
-      token: "explicit-token",
-      useStoredDeviceAuth: true,
-      requiredStoredDeviceAuthScopes: ["operator.read", "operator.pairing"],
-    });
-
-    expect(lastClientOptions?.token).toBe("explicit-token");
-    expect(lastClientOptions?.deviceAuthScope).toBe("wss://other.example/rpc");
-    expect(lastClientOptions?.scopes).toEqual(["operator.read", "operator.pairing"]);
-    expect(loadOriginDeviceTokenMock).not.toHaveBeenCalled();
-  });
+      expect(lastClientOptions?.token).toBe(explicit ? "explicit-token" : undefined);
+      expect(lastClientOptions?.deviceAuthScope).toBe("wss://other.example/rpc");
+      if (explicit) {
+        expect(lastClientOptions?.scopes).toEqual(["operator.read", "operator.pairing"]);
+        expect(loadOriginDeviceTokenMock).not.toHaveBeenCalled();
+      } else {
+        expect(loadOriginDeviceTokenMock).toHaveBeenCalledWith({
+          gatewayScope: "wss://other.example/rpc",
+          deviceId: deviceIdentityState.value.deviceId,
+          role: "operator",
+          env: process.env,
+        });
+      }
+    },
+  );
 
   registerGatewayCallLocalBackendAuthTests({
     callGateway,
@@ -910,29 +876,24 @@ describe("buildGatewayConnectionDetails", () => {
     expect(details.message).not.toContain("secret-token");
   });
 
-  it.each([false])("loads dispatch config with runtime snapshot=%s", async (runtimeSnapshot) => {
+  it("loads dispatch config without a runtime snapshot", async () => {
     const tempStateDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-gateway-call-"));
     const configPath = path.join(tempStateDir, "openclaw.json");
     fs.writeFileSync(
       configPath,
       JSON.stringify({
         gateway: { mode: "local", bind: "loopback", port: 18800, auth: { mode: "none" } },
-        ...(!runtimeSnapshot ? { channels: { telegram: { dmPolicy: 42 } } } : {}),
+        channels: { telegram: { dmPolicy: 42 } },
       }),
     );
     setTestEnvValue("OPENCLAW_STATE_DIR", tempStateDir);
     setTestEnvValue("OPENCLAW_CONFIG_PATH", configPath);
-    if (runtimeSnapshot) {
-      setRuntimeConfigSnapshot({
-        gateway: { mode: "local", bind: "loopback", port: 18801, auth: { mode: "none" } },
-      });
-    }
     try {
       gatewayConfigMocks.useActualDispatchConfig = true;
       loadDeviceAuthTokenMock.mockReturnValue(null);
       resolveGatewayPort.mockImplementation((config) => config?.gateway?.port ?? 18789);
       await expect(callGateway({ method: "health" })).resolves.toEqual({ ok: true });
-      expect(lastClientOptions?.url).toBe(`ws://127.0.0.1:${runtimeSnapshot ? 18801 : 18800}`);
+      expect(lastClientOptions?.url).toBe("ws://127.0.0.1:18800");
       expect(lastClientOptions?.deviceIdentity).toEqual(deviceIdentityState.value);
     } finally {
       resetConfigRuntimeState();
@@ -971,6 +932,8 @@ describe("buildGatewayConnectionDetails", () => {
       expect(error).toBeInstanceOf(Error);
       expect((error as Error).message).not.toContain("user:pass");
       expect((error as Error).message).not.toContain("secret-token");
+      expect((error as Error).message).toContain("Tailscale Serve for HTTPS remote access");
+      expect((error as Error).message).not.toContain("Funnel");
     }
   });
 });
@@ -1146,7 +1109,8 @@ describe("callGateway error details", () => {
               },
             )
           : Object.assign(new Error(`connect ${code} 127.0.0.1:18789`), { code });
-      const request = callGateway({ method: "health" });
+      const onDispatch = vi.fn();
+      const request = callGateway({ method: "health", onDispatch });
       await waitForFast(() => expect(lastClientOptions).not.toBeNull());
       lastClientOptions?.onClose?.(1006, "", {
         phase: "pre-hello",
@@ -1156,17 +1120,17 @@ describe("callGateway error details", () => {
         connectError: cause,
       });
       const error = await request.catch((caught: unknown) => caught);
+      expect(onDispatch).not.toHaveBeenCalled();
       if (failure === "upgrade rejection") {
         expect(error).toBe(cause);
       } else {
         expect(isGatewayTransportError(error)).toBe(true);
-        expect(error).toMatchObject({ kind: "closed" });
+        expect(error).toMatchObject({ kind: "closed", requestDispatched: false });
         expect(error).not.toHaveProperty("code");
         const message = (error as Error).message;
         expect(message).toContain(`Gateway not reachable at ws://127.0.0.1:18789 (${code}).`);
-        expect(message).toContain(
-          "Start it with `openclaw gateway run` or check `openclaw gateway status`.",
-        );
+        expect(message).toContain("openclaw gateway status");
+        expect(message).not.toContain("openclaw gateway run");
         expect(message).not.toContain(`connect ${code}`);
       }
     },
@@ -1204,7 +1168,7 @@ describe("callGateway error details", () => {
     },
   );
 
-  registerGatewayCallDeadlineTests(() => {
+  registerGatewayCallDeadlineTests(makeStubGatewayHello, () => {
     startMode = "silent";
     setLocalLoopbackGatewayConfig();
     return {
@@ -1217,7 +1181,7 @@ describe("callGateway error details", () => {
         gatewayClientStopAndWait = stop;
       },
       startCalls: () => startCalls,
-      hello: () => lastClientOptions?.onHelloOk?.(makeStubGatewayHello()),
+      client: () => lastClientOptions,
     };
   });
 
@@ -1654,4 +1618,3 @@ describe("callGateway password resolution", () => {
     expect(lastClientOptions).toMatchObject({ token, password });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

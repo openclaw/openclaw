@@ -1,3 +1,8 @@
+import { t } from "../i18n/index.ts";
+import { registerSessionOrganizationSharedEnglish } from "../i18n/locales/en-session-organization-shared.ts";
+import "../lib/sessions/session-mutation-operations.runtime.ts";
+import { isSessionDeferredPatch, type SessionPatchOptions } from "../lib/sessions/patch.ts";
+import { expectedSessionPlacement } from "../lib/sessions/placement-guards.ts";
 import { resolveUiSessionRowAgentId } from "../lib/sessions/session-key.ts";
 import type {
   SidebarSessionMutationResult,
@@ -8,21 +13,29 @@ import { requireSessionMutationAccess } from "./session-organizer-batch-mutation
 import type { SessionActionHost, SessionActionRow } from "./session-organizer-batch-mutations.ts";
 import { withSessionWorkspaceRecovery } from "./session-workspace-recovery.runtime.ts";
 
+registerSessionOrganizationSharedEnglish();
+
 export async function patchSession(
   host: SessionActionHost,
   session: SessionActionRow,
-  patch: SidebarSessionPatch,
+  requested: SidebarSessionPatch,
   scope: SidebarSessionMutationScope,
   refresh: {
     deferListRefresh?: boolean;
     sessionScope?: boolean;
-    /** Return true when the caller presents this attempt's rejection locally. */
+    previewSidebarRoot?: boolean;
+    onConfirmed?: SessionPatchOptions["onConfirmed"];
+    onDeferredSettled?: SessionPatchOptions["onDeferredSettled"];
     handleError?: (error: unknown) => boolean;
   } = {},
 ): Promise<SidebarSessionMutationResult> {
   if (!host.sessionData.isSessionMutationScopeCurrent(scope)) {
     return "stale";
   }
+  const patch =
+    requested.sidebarParentKey === undefined
+      ? requested
+      : { ...expectedSessionPlacement(session), ...requested };
   const agentId = resolveUiSessionRowAgentId(session, scope.selectedAgentId);
   const requestParams = {
     key: session.key,
@@ -36,7 +49,7 @@ export async function patchSession(
   ) {
     host.sessionData.publishSessionMutationError(
       scope,
-      "Session lifecycle action requires a durable session identity.",
+      t("sessionsView.lifecycleIdentityRequired"),
     );
     return "failed";
   }
@@ -44,6 +57,7 @@ export async function patchSession(
     !requireSessionMutationAccess(host, scope, {
       method: "sessions.patch",
       params: requestParams,
+      allowDeferred: isSessionDeferredPatch(patch),
       sessionScope: refresh.sessionScope,
       session,
     })
@@ -51,11 +65,29 @@ export async function patchSession(
     return "failed";
   }
   try {
+    const snapshot = scope.gateway.snapshot;
+    const queuedArchive =
+      patch.archived === true &&
+      (snapshot.phase !== "connected" ||
+        snapshot.deferredIntentCount ||
+        snapshot.deferredIntentDraining);
     const request = () =>
       scope.sessions.patch(session.key, patch, {
         agentId,
         ...(session.sessionId ? { expectedSessionId: session.sessionId } : {}),
         ...(refresh.deferListRefresh ? { deferListRefresh: true } : {}),
+        ...(refresh.previewSidebarRoot ? { previewSidebarRoot: true } : {}),
+        ...(queuedArchive || refresh.onConfirmed
+          ? {
+              onConfirmed: (result) => {
+                if (queuedArchive) {
+                  host.pruneSidebarSessionEntry(session.key);
+                }
+                refresh.onConfirmed?.(result);
+              },
+            }
+          : {}),
+        ...(refresh.onDeferredSettled ? { onDeferredSettled: refresh.onDeferredSettled } : {}),
       });
     const patched =
       patch.archived === true
@@ -76,11 +108,10 @@ export async function patchSession(
       }
       return "failed";
     }
-    // Unpin from any surface (menu, pin button, drag) retires the session's
-    // persisted zone slot; leaving it would resurrect stale synced entries.
-    // Archiving implicitly unpins server-side (sessions-patch clears
-    // pinnedAt), so it retires the slot too.
-    if (patch.pinned === false || (patch.archived === true && session.pinned)) {
+    if ("queued" in patched) {
+      return "completed";
+    }
+    if (patch.pinned === false || patch.archived === true) {
       host.pruneSidebarSessionEntry(session.key);
     }
     if (!refresh.deferListRefresh && host.sidebarSessionStatusFilter() !== "active") {

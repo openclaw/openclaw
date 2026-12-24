@@ -1,8 +1,11 @@
 import { createCipheriv, createHash, randomBytes } from "node:crypto";
 import type { Duplex } from "node:stream";
-import { parseRfbVersionBanner } from "./rfb-probe.js";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 
-const RFB_VERSION_BYTES = 12;
+export const RFB_VERSION_BYTES = 12;
+export const RFB_37_MINOR = 7;
+const RFB_33_VERSION = Buffer.from("RFB 003.003\n", "ascii");
+const RFB_37_VERSION = Buffer.from("RFB 003.007\n", "ascii");
 const RFB_3_8_VERSION = Buffer.from("RFB 003.008\n", "ascii");
 const RFB_SECURITY_NONE = 1;
 const RFB_SECURITY_VNC = 2;
@@ -34,6 +37,9 @@ export class RfbPreauthTimeoutError extends Error {
 }
 
 export class RfbAuthenticationRejectedError extends Error {
+  readonly status: number;
+  readonly reason: string;
+
   constructor(status: number, reason: string) {
     super(
       reason
@@ -41,7 +47,37 @@ export class RfbAuthenticationRejectedError extends Error {
         : `RFB authentication failed with status ${status}`,
     );
     this.name = "RfbAuthenticationRejectedError";
+    this.status = status;
+    this.reason = reason;
   }
+}
+
+export function parseRfbVersionBanner(buffer: Buffer):
+  | {
+      kind: "rfb";
+      minor: number;
+      reply: Buffer;
+    }
+  | { kind: "not-rfb"; banner: string } {
+  const banner = buffer.subarray(0, RFB_VERSION_BYTES).toString("ascii");
+  if (buffer.length < RFB_VERSION_BYTES) {
+    return { kind: "not-rfb", banner };
+  }
+  const match = /^RFB 003\.(\d{3})\n$/u.exec(banner);
+  if (!match) {
+    return { kind: "not-rfb", banner };
+  }
+  const minor = Number.parseInt(match[1] ?? "", 10);
+  return {
+    kind: "rfb",
+    minor,
+    reply:
+      minor > RFB_37_MINOR
+        ? RFB_3_8_VERSION
+        : minor === RFB_37_MINOR
+          ? RFB_37_VERSION
+          : RFB_33_VERSION,
+  };
 }
 
 function abortReason(signal: AbortSignal): Error {
@@ -54,25 +90,16 @@ export function writeRfbPreauthFrame(
   signal: AbortSignal,
   send: (done: (error?: Error | null) => void) => void,
 ): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
-    const cleanup = () => signal.removeEventListener("abort", onAbort);
-    const onAbort = () => {
-      cleanup();
-      reject(abortReason(signal));
-    };
-    signal.addEventListener("abort", onAbort, { once: true });
-    send((error) => {
-      cleanup();
-      if (error) {
-        reject(error);
-      } else {
-        resolve();
-      }
-    });
-  });
+  return racePromiseWithAbortSignal(
+    () =>
+      new Promise<void>((resolve, reject) => {
+        send((error) => (error ? reject(error) : resolve()));
+      }),
+    signal,
+    abortReason,
+  );
 }
 
-/** Exact-byte queue for each sequential stream or WebSocket handshake. */
 export class RfbPreauthBuffer {
   private buffered = Buffer.alloc(0);
   private failure: Error | undefined;
@@ -89,25 +116,18 @@ export class RfbPreauthBuffer {
   }
 
   private async waitForData(signal: AbortSignal): Promise<void> {
-    if (signal.aborted) {
-      throw abortReason(signal);
+    try {
+      await racePromiseWithAbortSignal(
+        () =>
+          new Promise<void>((resolve) => {
+            this.wake = resolve;
+          }),
+        signal,
+        abortReason,
+      );
+    } finally {
+      this.wake = undefined;
     }
-    await new Promise<void>((resolve, reject) => {
-      const cleanup = () => {
-        this.wake = undefined;
-        signal.removeEventListener("abort", onAbort);
-      };
-      const onWake = () => {
-        cleanup();
-        resolve();
-      };
-      const onAbort = () => {
-        cleanup();
-        reject(abortReason(signal));
-      };
-      this.wake = onWake;
-      signal.addEventListener("abort", onAbort, { once: true });
-    });
   }
 
   async readExactly(length: number, signal: AbortSignal): Promise<Buffer> {
@@ -159,6 +179,17 @@ class StreamRfbPreauthPeer extends RfbPreauthBuffer implements RfbPreauthPeer {
     this.stream.off("close", this.onEnd);
     this.stream.off("error", this.onError);
   }
+}
+
+export function attachRfbPreauthStream(stream: Duplex): {
+  peer: RfbPreauthPeer;
+  dispose(): void;
+} {
+  const peer = new StreamRfbPreauthPeer(stream);
+  return {
+    peer,
+    dispose: () => peer.dispose(),
+  };
 }
 
 async function readReason(peer: RfbPreauthPeer, signal: AbortSignal): Promise<string> {
@@ -271,7 +302,6 @@ async function negotiateArdAuth(params: {
   const privateKey = bufferToBigInt(randomBytes(keyLength));
   const clientPublic = modularExponentiation(generator, privateKey, modulus);
   const shared = modularExponentiation(serverPublic, privateKey, modulus);
-  // MD5 and AES-ECB are mandated by ARD/RFB wire compatibility; they do not protect stored data.
   const key = createHash("md5").update(leftPadBigInt(shared, keyLength)).digest();
   const encryptedCredentials = encryptAesEcb(
     key,
@@ -299,7 +329,6 @@ function buildVncAuthResponse(password: string, challenge: Buffer): Buffer {
   for (let index = 0; index < key.length; index += 1) {
     key[index] = reverseByteBits(key[index] ?? 0);
   }
-  // RFB mandates single DES. EDE with K1=K2 is the same primitive on OpenSSL builds without des-ecb.
   const cipher = createCipheriv("des-ede", Buffer.concat([key, key]), null);
   cipher.setAutoPadding(false);
   return Buffer.concat([cipher.update(challenge), cipher.final()]);
@@ -325,13 +354,11 @@ async function readSecurityResult(peer: RfbPreauthPeer, signal: AbortSignal): Pr
   let reason = "";
   try {
     reason = await readReason(peer, signal);
-  } catch {
-    // Older servers may close immediately after the status word.
-  }
+  } catch {}
   throw new RfbAuthenticationRejectedError(status, reason);
 }
 
-async function negotiateServer(params: {
+export async function negotiateServer(params: {
   peer: RfbPreauthPeer;
   preauth: RfbPreauthDescriptor;
   signal: AbortSignal;
@@ -384,12 +411,10 @@ async function negotiateBrowser(browser: RfbPreauthPeer, signal: AbortSignal): P
   }
 }
 
-/** Overlaps browser negotiation with upstream authentication, withholding browser success. */
 export async function preauthenticateRfb(params: {
   server: Duplex;
   browser: RfbPreauthPeer;
   preauth: RfbPreauthDescriptor;
-  timeoutMs?: number;
   signal?: AbortSignal;
   assertCurrent?: () => void;
 }): Promise<void> {
@@ -414,9 +439,8 @@ export async function preauthenticateRfb(params: {
   const browser = currentPeer(params.browser);
   const timeout = setTimeout(
     () => controller.abort(new RfbPreauthTimeoutError()),
-    params.timeoutMs ?? DEFAULT_PREAUTH_TIMEOUT_MS,
-  );
-  timeout.unref?.();
+    DEFAULT_PREAUTH_TIMEOUT_MS,
+  ).unref();
   try {
     await Promise.all([
       negotiateServer({ peer: currentPeer(server), preauth: params.preauth, signal }),

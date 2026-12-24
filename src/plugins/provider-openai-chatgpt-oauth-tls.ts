@@ -1,4 +1,3 @@
-/** TLS helpers for ChatGPT OAuth provider discovery in plugin runtime code. */
 import path from "node:path";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { formatCliCommand } from "../cli/command-format.js";
@@ -41,13 +40,6 @@ export function runOpenAIOAuthTlsPreflight(options?: {
 export function formatOpenAIOAuthTlsPreflightFix(
   result: Exclude<HttpTlsPreflightResult, { ok: true }>,
 ): string {
-  if (result.kind !== "tls-cert") {
-    return [
-      "OpenAI OAuth prerequisites check failed due to a network error before the browser flow.",
-      `Cause: ${result.message}`,
-      "Verify DNS/firewall/proxy access to auth.openai.com and retry.",
-    ].join("\n");
-  }
   const prefix = resolveHomebrewPrefixFromExecPath(process.execPath);
   const certBundlePath = prefix ? path.join(prefix, "etc", "openssl@3", "cert.pem") : null;
   const lines = [

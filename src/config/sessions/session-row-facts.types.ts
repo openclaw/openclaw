@@ -1,15 +1,17 @@
+import type { SessionRowAssistantMessageFact } from "../../gateway/session-row-transcript-preview.js";
 import type { SessionTranscriptTerminalModel } from "../../sessions/transcript-terminal-model.js";
 import type { SessionAccessScope, SessionEntrySummary } from "./session-accessor.types.js";
 import type { CanonicalSessionReaderContinuation } from "./session-canonical-key.js";
 import type { SessionTranscriptWatermark } from "./session-history-read.types.js";
 
-/** Exact database facts shared by durable row readers and the incognito actor. */
 export type SessionRowDatabaseFacts = SessionEntrySummary & {
   hasBoard: boolean;
   activitySummaryWatermark?: SessionTranscriptWatermark;
-  /** Undefined needs backfill; null is a completed, empty bounded projection. */
+  transcriptHasMessages?: boolean;
   transcriptPreview?: string | null;
+  transcriptAssistantMessage: SessionRowAssistantMessageFact;
   transcriptTerminalModel?: SessionTranscriptTerminalModel | null;
+  fallbackTitle?: string | null;
 };
 
 export type SessionRowFactsWorkerInput = {
@@ -18,6 +20,7 @@ export type SessionRowFactsWorkerInput = {
   env: NodeJS.ProcessEnv;
   sessionKeys: readonly string[];
   continuation?: CanonicalSessionReaderContinuation;
+  transcript?: true;
 };
 
 export type SessionRowFactsWorkerResult = {

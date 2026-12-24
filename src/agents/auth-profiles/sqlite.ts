@@ -1,18 +1,21 @@
-/**
- * SQLite persistence adapter for auth profile secrets and runtime state.
- * The public helpers expose raw JSON payloads so normalization stays in the
- * store/state layers that own compatibility rules.
- */
 import path from "node:path";
 import { safeParseJson } from "@openclaw/normalization-core";
 import { cloneEnvWithPlatformSemantics } from "../../config/config-env-vars.js";
 import { resolveStateDir } from "../../config/paths.js";
 import { sha256HexPrefixCore } from "../../infra/crypto-digest.js";
+import { assertEngineStoreExecutionAllowed } from "../../infra/database-engine/admission-scope.js";
+import { getDatabaseEngineInput } from "../../infra/database-engine/context.js";
+import { openNodeSqliteDatabase, resolveExistingSqliteFileUri } from "../../infra/node-sqlite.js";
+import type { EngineConnection } from "../../infra/sql-connection.js";
 import { resolveSqliteDatabaseFilePaths } from "../../infra/sqlite-files.js";
 import { stageSqliteTransactionState } from "../../infra/sqlite-post-commit.js";
+import { openSqliteReadOnlyDatabase } from "../../infra/sqlite-snapshot-source.js";
 import type { DatabaseFileIdentity } from "../../infra/sqlite-worker-identity.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
+import { openAgentEngineStore } from "../../state/openclaw-agent-db-engine.js";
+import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import { agentDatabaseLifecycle } from "../../state/openclaw-agent-db-lifecycle.js";
+import { openOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
 import {
   assertExistingAgentSchemaOwner,
   readExistingAgentSchemaMeta,
@@ -22,6 +25,7 @@ import {
   type OpenClawAgentDatabase,
 } from "../../state/openclaw-agent-db.js";
 import { openClawStateDatabaseCache } from "../../state/openclaw-state-db-cache.js";
+import { readTrackedStateDatabaseIdentity } from "../../state/openclaw-state-db-handle.js";
 import { withExistingOpenClawStateDatabaseReadOnly } from "../../state/openclaw-state-db-readonly.js";
 import {
   openOpenClawStateDatabase,
@@ -30,7 +34,10 @@ import {
 } from "../../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { resolveUserPath } from "../../utils.js";
-import { resolveRegisteredAgentIdForDir } from "../agent-dir-registry.js";
+import {
+  resolveRegisteredAgentIdForDir,
+  resolveRegisteredAgentIdForDirAsync,
+} from "../agent-dir-registry.js";
 import {
   prepareAuthProfileAuthorizationWrite,
   readAuthProfileAuthorizationLifetimes,
@@ -58,6 +65,8 @@ import {
   inspectAuthProfileJsonCell,
   inspectAgentAuthProfileJsonCellReadOnly,
   readAuthProfileJsonCellText,
+  readAuthProfileRows,
+  readAuthProfileRowsReadOnly,
 } from "./sqlite-json.js";
 import {
   acquireAuthProfileReadDatabase,
@@ -65,6 +74,7 @@ import {
   isMissingDatabasePath,
 } from "./sqlite-read-pool.js";
 import type {
+  AuthProfileRowRead,
   AuthProfileStoreOwner,
   PersistedAuthProfileStoreInspection,
   PreparedAuthProfileStoreOwner,
@@ -74,6 +84,18 @@ export { closeAuthProfileReadPool };
 
 export type AuthProfileDatabase = OpenClawAgentDatabase | OpenClawStateDatabase;
 
+function readNativeAuthProfileIdentity(database: AuthProfileDatabase) {
+  if (!("agentId" in database)) {
+    return readTrackedStateDatabaseIdentity(database.db);
+  }
+  const identity = readOpenClawAgentDatabaseIdentity(database);
+  return {
+    key: `file:${identity.identity}`,
+    canonicalPath: identity.canonicalPath,
+    birthtime: identity.birthtime,
+  };
+}
+
 export function resolveAuthProfileStoreOwner(
   database: AuthProfileDatabase,
   env: NodeJS.ProcessEnv = process.env,
@@ -82,14 +104,18 @@ export function resolveAuthProfileStoreOwner(
   if (prepared) {
     return prepared;
   }
-  // A supplied shared connection already names its owner; ambient discovery can
-  // select another database (or fail on it) before this connection is ever used.
   if (!("agentId" in database)) {
-    return { databasePath: database.path, sharedDatabasePath: database.path, location: "state-db" };
+    return {
+      databasePath: database.path,
+      sharedDatabasePath: database.path,
+      location: "state-db",
+      databaseIdentity: readNativeAuthProfileIdentity(database),
+    };
   }
   return {
     ...prepareAuthProfileSharedOwner(env),
     databasePath: database.path,
+    databaseIdentity: readNativeAuthProfileIdentity(database),
   };
 }
 
@@ -121,8 +147,6 @@ function inferAgentIdFromDir(agentDir: string): string {
   return `custom-${sha256HexPrefixCore(normalized, 12)}`;
 }
 
-// The auth database lives in the agent dir and shares the openclaw-agent schema
-// so auth store/state can move with the rest of agent-local durable state.
 function resolveAuthProfileDatabaseOptions(
   agentDir?: string,
   env: NodeJS.ProcessEnv = process.env,
@@ -145,14 +169,12 @@ function resolveAuthProfileDatabaseOptions(
   };
 }
 
-/** Filename-only consumers do not need reverse agent ownership discovery. */
 export function resolveAuthProfileDatabasePath(agentDir: string): string {
   return agentDir
     ? path.join(resolveUserPath(agentDir), "openclaw-agent.sqlite")
     : resolveSharedAuthStorePath();
 }
 
-/** Resolves the durable agent owner expected for an auth-profile database. */
 export function resolveAuthProfileDatabaseOwnerId(agentDir: string): string {
   const target = resolveAuthProfileDatabaseOptions(agentDir);
   if (target.kind !== "agent") {
@@ -161,13 +183,15 @@ export function resolveAuthProfileDatabaseOwnerId(agentDir: string): string {
   return target.agentId;
 }
 
-/** Resolves the SQLite database and sidecar paths used by auth profiles. */
+export async function resolveAuthProfileDatabaseOwnerIdAsync(agentDir: string): Promise<string> {
+  const directory = path.dirname(resolveAuthProfileDatabasePath(agentDir));
+  return (await resolveRegisteredAgentIdForDirAsync(directory)) ?? inferAgentIdFromDir(directory);
+}
+
 export function resolveAuthProfileDatabaseFilePaths(agentDir: string): string[] {
   return resolveSqliteDatabaseFilePaths(resolveAuthProfileDatabasePath(agentDir));
 }
 
-// Read-only probes must tolerate old/corrupt/missing rows. Coercion happens
-// above this layer; this layer only returns raw JSON-ish payloads.
 function parseJsonCell(raw: string | null | undefined): unknown {
   if (!raw) {
     return null;
@@ -188,10 +212,16 @@ function resolveAuthProfileDatabaseKind(
   return resolveAuthProfileDatabaseOptions(agentDir).kind;
 }
 
-/** Validate selected-agent ownership without requiring a current session schema. */
 export function assertAuthProfileStoreAgentOwner(agentDir: string, agentId: string): void {
   const pathname = resolveAuthProfileDatabasePath(agentDir);
-  const acquired = acquireAuthProfileReadDatabase(pathname);
+  if (getDatabaseEngineInput("agent")) {
+    const opened = openOpenClawAgentDatabaseReadOnly({ agentId, path: pathname });
+    if (opened.found) {
+      opened.database.close();
+    }
+    return;
+  }
+  const acquired = acquireAuthProfileReadDatabase(pathname, openSqliteReadOnlyDatabase);
   if (acquired.status === "missing") {
     return;
   }
@@ -205,28 +235,95 @@ export function assertAuthProfileStoreAgentOwner(agentDir: string, agentId: stri
   );
 }
 
+function readSelectedAgentAuthDatabase<T>(
+  target: { path: string; env?: NodeJS.ProcessEnv },
+  read: (db: EngineConnection) => T,
+): { value: T } | undefined {
+  assertEngineStoreExecutionAllowed();
+  if (isMissingDatabasePath(target.path)) {
+    return undefined;
+  }
+  const anchor = openNodeSqliteDatabase(resolveExistingSqliteFileUri(target.path));
+  let database: EngineConnection = anchor;
+  try {
+    database = openAgentEngineStore(anchor, undefined, target.path, true, (connection, error) => {
+      database = connection;
+      throw error;
+    });
+    return { value: read(database) };
+  } finally {
+    try {
+      database.close();
+    } finally {
+      if (database !== anchor && anchor.isOpen) {
+        anchor.close();
+      }
+    }
+  }
+}
+
+function readAuthProfileDatabaseReadOnly<T>(
+  databaseTarget: Pick<AuthProfileDatabaseTarget, "kind" | "path"> & { env?: NodeJS.ProcessEnv },
+  reader: {
+    read: (db: EngineConnection, kind: AuthProfileDatabaseTarget["kind"]) => T;
+    readNativeAgent: (databasePath: string) => T;
+    unavailable: (inspection: PersistedAuthProfileStoreInspection) => T;
+  },
+): T {
+  if (databaseTarget.kind === "shared-state") {
+    try {
+      return (
+        withExistingOpenClawStateDatabaseReadOnly(({ db }) => reader.read(db, "shared-state"), {
+          path: databaseTarget.path,
+          ...(databaseTarget.env ? { env: databaseTarget.env } : {}),
+        }) ?? reader.unavailable({ status: "missing", reason: "database" })
+      );
+    } catch {
+      return reader.unavailable(
+        isMissingDatabasePath(databaseTarget.path)
+          ? { status: "missing", reason: "database" }
+          : { status: "unreadable" },
+      );
+    }
+  }
+  if (getDatabaseEngineInput("agent")) {
+    try {
+      return (
+        readSelectedAgentAuthDatabase(databaseTarget, (db) => reader.read(db, "agent"))?.value ??
+        reader.unavailable({ status: "missing", reason: "database" })
+      );
+    } catch {
+      return reader.unavailable({ status: "unreadable" });
+    }
+  }
+  return reader.readNativeAgent(databaseTarget.path);
+}
+
 export function inspectAuthProfileJsonCellReadOnly(
   databaseTarget: Pick<AuthProfileDatabaseTarget, "kind" | "path"> & { env?: NodeJS.ProcessEnv },
   target: "store" | "state",
 ): PersistedAuthProfileStoreInspection {
-  if (databaseTarget.kind === "shared-state") {
-    try {
-      return (
-        withExistingOpenClawStateDatabaseReadOnly(
-          ({ db }) => inspectAuthProfileJsonCell(db, target, "shared-state"),
-          { path: databaseTarget.path, ...(databaseTarget.env ? { env: databaseTarget.env } : {}) },
-        ) ?? { status: "missing", reason: "database" }
-      );
-    } catch {
-      return isMissingDatabasePath(databaseTarget.path)
-        ? { status: "missing", reason: "database" }
-        : { status: "unreadable" };
-    }
-  }
-  return inspectAgentAuthProfileJsonCellReadOnly(databaseTarget.path, target);
+  return readAuthProfileDatabaseReadOnly(databaseTarget, {
+    read: (db, kind) => inspectAuthProfileJsonCell(db, target, kind),
+    readNativeAgent: (databasePath) =>
+      inspectAgentAuthProfileJsonCellReadOnly(databasePath, target, openSqliteReadOnlyDatabase),
+    unavailable: (inspection) => inspection,
+  });
 }
 
-/** Doctor retains opaque rotation-state bytes while repairing independently readable credentials. */
+export function readPersistedAuthProfileRows(
+  agentDir?: string,
+  env?: NodeJS.ProcessEnv,
+): AuthProfileRowRead {
+  const target = resolveAuthProfileDatabaseOptions(agentDir, env);
+  return readAuthProfileDatabaseReadOnly(target, {
+    read: (db, kind) => readAuthProfileRows(db, target.path, kind),
+    readNativeAgent: (databasePath) =>
+      readAuthProfileRowsReadOnly(databasePath, openSqliteReadOnlyDatabase),
+    unavailable: (inspection) => ({ store: inspection, state: inspection, cacheable: false }),
+  });
+}
+
 export function readAuthProfileStateJsonTextReadOnly(
   target: Pick<AuthProfileDatabaseTarget, "kind" | "path"> & { env?: NodeJS.ProcessEnv },
 ): string | undefined {
@@ -236,7 +333,16 @@ export function readAuthProfileStateJsonTextReadOnly(
       { path: target.path, ...(target.env ? { env: target.env } : {}) },
     );
   }
-  const acquired = acquireAuthProfileReadDatabase(target.path);
+  if (getDatabaseEngineInput("agent")) {
+    const result = readSelectedAgentAuthDatabase(target, (db) =>
+      readAuthProfileJsonCellText(db, "state", "agent"),
+    );
+    if (!result) {
+      throw new Error("Auth profile rotation-state source is unavailable; retry Doctor.");
+    }
+    return result.value;
+  }
+  const acquired = acquireAuthProfileReadDatabase(target.path, openSqliteReadOnlyDatabase);
   if (acquired.status !== "readable") {
     throw new Error("Auth profile rotation-state source is unavailable; retry Doctor.");
   }
@@ -258,7 +364,6 @@ function inspectPersistedAuthProfileCell(
   return inspectAuthProfileJsonCellReadOnly(resolveAuthProfileDatabaseOptions(agentDir), target);
 }
 
-/** Distinguishes an absent auth row from a present store that could not be read. */
 export function inspectPersistedAuthProfileStoreRaw(
   agentDir?: string,
   database?: Pick<AuthProfileDatabase, "db">,
@@ -266,7 +371,6 @@ export function inspectPersistedAuthProfileStoreRaw(
   return inspectPersistedAuthProfileCell("store", agentDir, database);
 }
 
-/** Distinguishes an absent auth-state row from state that could not be read. */
 export function inspectPersistedAuthProfileStateRaw(
   agentDir?: string,
   database?: Pick<AuthProfileDatabase, "db">,
@@ -274,7 +378,6 @@ export function inspectPersistedAuthProfileStateRaw(
   return inspectPersistedAuthProfileCell("state", agentDir, database);
 }
 
-/** Inspect the shared store for an explicit state root without projecting it to an agent dir. */
 export function inspectPersistedSharedAuthProfileStoreRaw(
   env: NodeJS.ProcessEnv,
 ): PersistedAuthProfileStoreInspection {
@@ -284,7 +387,6 @@ export function inspectPersistedSharedAuthProfileStoreRaw(
   );
 }
 
-/** Inspect shared runtime state for an explicit state root. */
 export function inspectPersistedSharedAuthProfileStateRaw(
   env: NodeJS.ProcessEnv,
 ): PersistedAuthProfileStoreInspection {
@@ -312,7 +414,6 @@ function readPersistedAuthProfileCell(
   return result.status === "readable" ? result.raw : null;
 }
 
-/** Reads the raw persisted secrets-store payload without coercing the schema. */
 export function readPersistedAuthProfileStoreRaw(
   agentDir?: string,
   database?: AuthProfileDatabase,
@@ -320,7 +421,6 @@ export function readPersistedAuthProfileStoreRaw(
   return readPersistedAuthProfileCell("store", agentDir, database);
 }
 
-/** Reads the raw persisted runtime-state payload without coercing the schema. */
 export function readPersistedAuthProfileStateRaw(
   agentDir?: string,
   database?: AuthProfileDatabase,
@@ -328,19 +428,16 @@ export function readPersistedAuthProfileStateRaw(
   return readPersistedAuthProfileCell("state", agentDir, database);
 }
 
-/** Read the shared credential row for an explicit state root. */
 export function readPersistedSharedAuthProfileStoreRaw(env: NodeJS.ProcessEnv): unknown {
   const result = inspectPersistedSharedAuthProfileStoreRaw(env);
   return result.status === "readable" ? result.raw : null;
 }
 
-/** Read the shared runtime-state row for an explicit state root. */
 export function readPersistedSharedAuthProfileStateRaw(env: NodeJS.ProcessEnv): unknown {
   const result = inspectPersistedSharedAuthProfileStateRaw(env);
   return result.status === "readable" ? result.raw : null;
 }
 
-/** Writes the raw persisted secrets-store payload inside the auth database. */
 export function writePersistedAuthProfileStoreRaw(
   payload: unknown,
   agentDir?: string,
@@ -349,7 +446,6 @@ export function writePersistedAuthProfileStoreRaw(
   mutateAuthProfileCell("store", payload, agentDir, database);
 }
 
-/** Deletes the persisted secrets-store row while leaving runtime state intact. */
 export function deletePersistedAuthProfileStoreRaw(
   agentDir?: string,
   database?: AuthProfileDatabase,
@@ -357,7 +453,6 @@ export function deletePersistedAuthProfileStoreRaw(
   mutateAuthProfileCell("store", undefined, agentDir, database, true);
 }
 
-/** Writes or deletes the persisted runtime-state payload. */
 export function writePersistedAuthProfileStateRaw(
   payload: unknown,
   agentDir?: string,
@@ -384,7 +479,6 @@ function mutateAuthProfileCell(
       }
       const raw = previous.status === "readable" ? previous.raw : undefined;
       if (remove && Object.keys(readAuthProfileAuthorizationLifetimes(raw)).length) {
-        // Preserve enrolled selection tombstones through credential removal.
         next = { version: AUTH_STORE_VERSION, profiles: {} };
         remove = false;
       }
@@ -396,7 +490,6 @@ function mutateAuthProfileCell(
     const fenceAuthorization = () => {
       settleAuthorization ??= fenceAuthProfileAuthorizationWrite(owner.path);
     };
-    // Autocommit has no later prepareCommit phase; fence before its native effect.
     if (target === "store" && !owner.db.isTransaction) {
       fenceAuthorization();
     }
@@ -411,8 +504,6 @@ function mutateAuthProfileCell(
           publishAuthProfileAuthorization(owner.path, remove ? undefined : next);
           settleAuthorization?.(true);
         };
-        // The supplied connection retains its outer transaction/savepoint owner. Unknown
-        // settlement must invalidate facts even when post-commit notifications are discarded.
         if (
           !stageSqliteTransactionState(owner.db, {
             stage() {},
@@ -468,7 +559,6 @@ export function prepareAuthProfileWriteEnvironment(
   return env;
 }
 
-/** Released synchronous SDK writes and Doctor one-shots retain their native preparation. */
 export function prepareAuthProfileWriteTransaction(
   agentDir: string | undefined,
   options: AuthProfileWriteOptions,
@@ -483,7 +573,6 @@ export function prepareAuthProfileWriteTransaction(
     sharedStoreWrite ? undefined : agentDir,
     env,
   );
-  // Shared-owner discovery may inspect another database; complete it before BEGIN.
   return { databaseTarget, sharedOwner: prepareAuthProfileSharedOwner(env) };
 }
 
@@ -491,6 +580,7 @@ export async function prepareAuthProfileWriteTransactionAsync(
   agentDir: string | undefined,
   options: AuthProfileWriteOptions,
   assertCurrent?: () => void,
+  existingDatabaseTarget?: AuthProfileDatabaseTarget,
 ) {
   const env = prepareAuthProfileWriteEnvironment(options);
   const capturedAgentDir = agentDir ? resolveUserPath(agentDir, env) : undefined;
@@ -502,14 +592,12 @@ export async function prepareAuthProfileWriteTransactionAsync(
   });
   options.assertEnvironment?.(env);
   assertCurrent?.();
-  const databaseTarget = resolveAuthProfileDatabaseOptions(
-    sharedStoreWrite ? undefined : capturedAgentDir,
-    env,
-  );
+  const databaseTarget =
+    existingDatabaseTarget ??
+    resolveAuthProfileDatabaseOptions(sharedStoreWrite ? undefined : capturedAgentDir, env);
   return { databaseTarget, sharedOwner: prepareAuthProfileSharedOwner(env) };
 }
 
-/** An open connection can retain custody beyond the preceding SDK call. */
 function getCachedAuthProfileWriteConnection(
   agentDir: string | undefined,
   options: AuthProfileWriteOptions,
@@ -528,7 +616,6 @@ function getCachedAuthProfileWriteConnection(
     })
   ) {
     const ownership = getPreparedSharedAuthStoreOwnership(env);
-    // A retained shared-root lease also admits cold ownership discovery.
     if (!ownership || ownership.location === "state-db") {
       return openClawStateDatabaseCache.peekOpenClawStateDatabaseConnection(
         resolveOpenClawStateSqlitePath(env),
@@ -543,7 +630,6 @@ function getCachedAuthProfileWriteConnection(
   )?.db;
 }
 
-/** Runs an auth-profile database write transaction for store/state updates. */
 export function runAuthProfileWriteTransaction<T>(
   agentDir: string | undefined,
   operation: (database: AuthProfileDatabase, owner: PreparedAuthProfileStoreOwner) => T,
@@ -561,7 +647,11 @@ export function runAuthProfileWriteTransaction<T>(
       const run = (database: AuthProfileDatabase) => {
         retain?.(database.db);
         const previous = authProfileTransactions.get(database);
-        const owner = previous ?? { ...sharedOwner, databasePath: database.path };
+        const owner = previous ?? {
+          ...sharedOwner,
+          databasePath: database.path,
+          databaseIdentity: readNativeAuthProfileIdentity(database),
+        };
         authProfileTransactions.set(database, owner);
         try {
           return operation(database, owner);
@@ -577,6 +667,7 @@ export function runAuthProfileWriteTransaction<T>(
           ...(existing
             ? {
                 repairAdmission: {
+                  integrityTables: ["auth_profile_store", "auth_profile_state"],
                   expectedIdentity: existing.identity,
                   assertCurrent: existing.assertCurrent,
                 },

@@ -11,8 +11,10 @@ import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
 } from "../../state/openclaw-state-db.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { createQueuedDeliveryOwner } from "./deliver-queue-state.js";
 import { failPendingDelivery } from "./delivery-queue-ack.js";
+import { awaitCustodyReply } from "./delivery-queue-custody.test-support.js";
 import {
   claimDeliveryPlatformSendAttempt,
   enqueueDelivery,
@@ -20,6 +22,7 @@ import {
 } from "./delivery-queue-storage.js";
 import { holdDeliveryQueueReply } from "./delivery-queue-worker-reply.test-support.js";
 import {
+  createQueueMedia,
   installDeliveryQueueTmpDirHooks,
   setQueuedEntryState,
 } from "./delivery-queue.test-helpers.js";
@@ -27,20 +30,11 @@ import { acceptedPreparedOutboundEntries } from "./prepared-batch.js";
 
 describe("pending delivery failure worker", () => {
   const { tmpDir } = installDeliveryQueueTmpDirHooks();
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreMocksAndEnvs);
 
   async function fixture() {
     const stateDir = tmpDir();
-    const artifact = path.join(
-      stateDir,
-      "delivery-queue-media",
-      "00000000-0000-4000-8000-000000000001.ogg",
-    );
-    await fs.mkdir(path.dirname(artifact), { recursive: true });
-    await fs.writeFile(artifact, "synthetic media");
+    const artifact = await createQueueMedia(stateDir, "000000000001", "synthetic media");
     const id = await enqueueDelivery(
       { channel: "directchat", to: "synthetic", payloads: [{ mediaUrl: artifact }] },
       stateDir,
@@ -150,12 +144,7 @@ describe("pending delivery failure worker", () => {
       (error: unknown) => error,
     );
     try {
-      await Promise.race([
-        reply.held,
-        outcome.then((error) => {
-          throw new Error("Retirement settled before its committed worker reply", { cause: error });
-        }),
-      ]);
+      await awaitCustodyReply(reply.held, outcome);
       await reply.lose();
       const failure = await outcome;
       expect(collectNestedErrorCandidates(failure).map(extractErrorCode)).toContain(

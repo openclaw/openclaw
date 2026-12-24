@@ -2,7 +2,7 @@ import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { DevicePairingStoreState } from "./device-pairing.types.js";
 import type { EngineConnection } from "./sql-connection.js";
 import { readSqliteDatabaseWriteRevision } from "./sqlite-database-admission.js";
-import { runSqliteDeferredTransactionSync } from "./sqlite-transaction.js";
+import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
 
 type DevicePairingStoreCache = {
   connection: EngineConnection;
@@ -13,7 +13,6 @@ type DevicePairingStoreCache = {
   deviceId?: string;
 };
 
-// Writer settlement invalidates snapshots across connections and worker isolates.
 const cache = resolveGlobalSingleton<{ value: DevicePairingStoreCache | undefined }>(
   Symbol.for("openclaw.devicePairingStoreCache"),
   () => ({ value: undefined }),
@@ -28,7 +27,6 @@ export function invalidateDevicePairingStoreCache(database: {
   }
 }
 
-/** Borrowed worker facts; projections must not mutate this revision's cached rows. */
 export function readCachedDevicePairingStoreSnapshot(
   db: EngineConnection,
   path: string,
@@ -51,12 +49,11 @@ export function readCachedDevicePairingStoreSnapshot(
   }
   const snapshot =
     deviceId === undefined
-      ? runSqliteDeferredTransactionSync(db, read, {
+      ? runSqliteReadSnapshotSync(db, read, {
           operationLabel: "devicePairing.snapshot",
         })
       : read();
   if (writeRevision !== undefined) {
-    // A commit during the read retires this captured revision on the next lookup.
     cache.value = { connection: db, path, ...snapshot, writeRevision, deviceId };
   }
   return snapshot;

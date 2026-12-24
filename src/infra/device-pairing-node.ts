@@ -1,4 +1,3 @@
-// Node surface policy runs in the pairing worker; reconnect claims belong to the live Gateway.
 import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { NodeHostStats } from "../shared/node-host-stats.js";
@@ -22,6 +21,7 @@ import {
   type RequestNodePairingResult,
 } from "./device-pairing-node.records.js";
 import type { DevicePairingCommitReceipt } from "./device-pairing-read.types.js";
+import { readCurrentPairedDevice } from "./device-pairing-store-readonly.js";
 import {
   DevicePairingAuthorityRefusedError,
   executeDevicePairingMutation,
@@ -106,31 +106,28 @@ export async function listNodePairing(
   );
 }
 
-/** Claim pending revisions in the same owner interval that acquires their current snapshot. */
 export async function beginNodePairingConnect(
   nodeId: string,
   baseDir?: string,
 ): Promise<{ pairedNode: PairedDeviceNode | null; cleanupClaim?: NodePairingCleanupClaim }> {
-  return expectDefined(
-    await withCurrentDevicePairingSnapshot(baseDir, (paired) => ({
-      start: () => {
-        const device = paired.find((entry) => entry.deviceId === nodeId.trim());
-        const pairedNode = device ? toPairedNode(device) : null;
-        const pending = device?.pendingNodeSurface;
-        if (!device || !pairedNode || !pending) {
-          return { pairedNode };
-        }
-        const claim: NodePairingCleanupClaim = {
-          baseDir,
-          generation: ++nextCleanupClaimGeneration,
-          nodeId: device.deviceId,
-          observed: toPendingSnapshot(device, pending),
-        };
-        addCleanupClaim(claim);
-        return { pairedNode, cleanupClaim: claim };
-      },
-    })),
-    "node reconnect snapshot",
+  return readCurrentPairedDevice(
+    nodeId,
+    (device) => {
+      const pairedNode = device ? toPairedNode(device) : null;
+      const pending = device?.pendingNodeSurface;
+      if (!device || !pairedNode || !pending) {
+        return { pairedNode };
+      }
+      const claim: NodePairingCleanupClaim = {
+        baseDir,
+        generation: ++nextCleanupClaimGeneration,
+        nodeId: device.deviceId,
+        observed: toPendingSnapshot(device, pending),
+      };
+      addCleanupClaim(claim);
+      return { pairedNode, cleanupClaim: claim };
+    },
+    baseDir,
   );
 }
 
@@ -177,16 +174,15 @@ export function requestNodePairing(
   );
 }
 
-/** An unchanged reconnect supersedes earlier cleanup ownership without writing the row. */
 export async function reusePendingNodePairingForReconnect(
   req: NodePairingRequestInput,
   cleanupClaim: NodePairingCleanupClaim | undefined,
   baseDir?: string,
 ): Promise<RequestNodePairingResult | null> {
-  const result = await withCurrentDevicePairingSnapshot(baseDir, (paired) => ({
-    start: () => {
+  return readCurrentPairedDevice(
+    req.nodeId,
+    (device) => {
       const nodeId = req.nodeId.trim();
-      const device = paired.find((entry) => entry.deviceId === nodeId);
       const pending = device?.pendingNodeSurface;
       if (
         !device ||
@@ -205,8 +201,8 @@ export async function reusePendingNodePairingForReconnect(
         created: false,
       };
     },
-  }));
-  return result ?? null;
+    baseDir,
+  );
 }
 
 export async function approveNodePairing(
@@ -233,7 +229,6 @@ export async function approveNodePairing(
       baseDir,
       onAuthorityRefused: () => null,
       onNodeApproved: options.onApproved,
-      // Automatic grants must retain their policy authority through lock and worker waits.
       assertCurrent: () => {
         if (options.isApprovalCurrent?.() === false) {
           throw new DevicePairingAuthorityRefusedError("node approval policy changed");
@@ -308,6 +303,7 @@ export async function recordPairedNodeDisconnection(params: {
   nodeId: string;
   connectedAtMs: number;
   disconnectedAtMs: number;
+  hostStats?: NodeHostStats;
   expectedPairingGeneration: NodePairingGeneration;
   baseDir?: string;
 }): Promise<{ recorded: boolean }> {

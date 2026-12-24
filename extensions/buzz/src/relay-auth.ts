@@ -4,21 +4,15 @@ import {
   fetchWithSsrFGuard,
   ssrfPolicyFromHttpBaseUrlAllowedOrigin,
 } from "openclaw/plugin-sdk/ssrf-runtime";
+import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 
 const AUTH_CHALLENGE_TIMEOUT_MS = 20_000;
 const AUTH_CHALLENGE_POLL_MS = 25;
 const RELAY_SESSION_SETUP_TIMEOUT_MS = 20_000;
 const HEX_PUBLIC_KEY_PATTERN = /^[0-9a-f]{64}$/u;
 const BUZZ_RELAY_SOFTWARE = "https://github.com/block/buzz";
-// Buzz `just dev` uses private key 1 when auth tokens are disabled, but omits
-// NIP-11 `self` because no production relay key was configured.
 const BUZZ_LOCAL_DEV_RELAY_PUBLIC_KEY =
   "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
-
-type AuthenticatedBuzzRelaySession = {
-  relay: Relay;
-  relayPublicKey: string;
-};
 
 export function parseBuzzAuthTag(raw: string): string[] | undefined {
   if (!raw.trim()) {
@@ -34,22 +28,6 @@ export function parseBuzzAuthTag(raw: string): string[] | undefined {
     throw new Error('Buzz authTag must be ["auth","<pubkey>","<conditions>","<signature>"]');
   }
   return parsed;
-}
-
-async function waitWithSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  signal.throwIfAborted();
-  return await new Promise<T>((resolve, reject) => {
-    const onAbort = () => {
-      const reason = signal.reason;
-      reject(
-        reason instanceof Error
-          ? reason
-          : new Error("Buzz relay authentication aborted", { cause: reason }),
-      );
-    };
-    signal.addEventListener("abort", onAbort, { once: true });
-    void promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
-  });
 }
 
 function isLoopbackRelayUrl(relayUrl: string): boolean {
@@ -134,7 +112,10 @@ export async function connectAuthenticatedBuzzRelaySession(params: {
   secretKey: Uint8Array;
   authTag?: string[];
   signal?: AbortSignal;
-}): Promise<AuthenticatedBuzzRelaySession> {
+}): Promise<{
+  relay: Relay;
+  relayPublicKey: string;
+}> {
   const relay = new Relay(params.relayUrl, { enableReconnect: false });
   const setupAbort = new AbortController();
   const signal = params.signal
@@ -178,8 +159,15 @@ async function authenticateBuzzRelay(params: {
   try {
     while (true) {
       signal.throwIfAborted();
+      if (!params.relay.connected) {
+        throw new Error("Buzz relay closed before NIP-42 authentication completed");
+      }
       try {
-        await waitWithSignal(params.relay.auth(params.signAuth), signal);
+        await racePromiseWithAbortSignal(
+          params.relay.auth(params.signAuth),
+          signal,
+          (abortedSignal) => abortedSignal.reason,
+        );
         return;
       } catch (error) {
         const awaitingChallenge =
@@ -188,11 +176,12 @@ async function authenticateBuzzRelay(params: {
         if (!awaitingChallenge) {
           throw error;
         }
-        await waitWithSignal(
+        await racePromiseWithAbortSignal(
           new Promise<void>((resolve) => {
             setTimeout(resolve, AUTH_CHALLENGE_POLL_MS);
           }),
           signal,
+          (abortedSignal) => abortedSignal.reason,
         );
       }
     }

@@ -3,13 +3,17 @@ import os from "node:os";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { setImmediate } from "node:timers/promises";
+import { readEngineAnchorIdentity } from "../infra/database-engine/physical-store-inspection.js";
 import { formatDiskSpaceBytes, tryReadDiskSpace } from "../infra/disk-space.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { openNodeSqliteDatabase, resolveImmutableSqliteFileUri } from "../infra/node-sqlite.js";
 import { resolveSqliteDatabaseFilePaths } from "../infra/sqlite-files.js";
+import { SqliteSnapshotCleanupError } from "../infra/sqlite-lifecycle-errors.js";
 import { readFiniteSqliteNumber } from "../infra/sqlite-number.js";
+import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
 import type { AgentDatabaseMigrationTarget } from "../infra/state-migrations.media-persistence-targets.js";
 import { DoctorMaintenanceRefusalError } from "../infra/update-doctor-result.js";
+import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import { invalidateOpenClawAgentDatabaseIntegrityBeforeMutation } from "../state/openclaw-agent-db-lease.js";
 import { assertOpenClawAgentDatabaseForMaintenance } from "../state/openclaw-agent-db-maintenance.js";
 import { assertOpenClawStateDatabaseForMaintenance } from "../state/openclaw-state-db.js";
@@ -31,12 +35,8 @@ function pragmaNumber(database: DatabaseSync, name: "auto_vacuum" | "page_count"
   return value;
 }
 
-/** VACUUM may place its temporary database on a different volume from its WAL. */
 function assertVacuumSpace(sqlitePath: string, bytes: number, env: NodeJS.ProcessEnv) {
   const databaseDirectory = path.dirname(sqlitePath);
-  // node:sqlite does not expose SQLITE_FCNTL_TEMPFILENAME. Unix SQLite caches
-  // environment choices at initialization; Windows uses native temp APIs.
-  // Check possible volumes conservatively rather than guessing the selected one.
   const candidates = new Set([
     databaseDirectory,
     ...[env.SQLITE_TMPDIR, env.TMPDIR, env.TMP, env.TEMP, os.tmpdir()].filter(
@@ -45,8 +45,6 @@ function assertVacuumSpace(sqlitePath: string, bytes: number, env: NodeJS.Proces
     ...(process.platform === "win32" ? [] : ["/var/tmp", "/usr/tmp", "/tmp", process.cwd()]),
   ]);
   const devices = new Set<bigint>();
-  // SQLite documents up to twice the original database size for VACUUM's
-  // temporary database and rollback journal/WAL. Keep the updater's metadata allowance.
   const required = bytes * 2 + 64 * 1024 * 1024;
   for (const candidate of candidates) {
     let stat: fs.BigIntStats;
@@ -78,7 +76,6 @@ function assertVacuumSpace(sqlitePath: string, bytes: number, env: NodeJS.Proces
   }
 }
 
-/** The existing Doctor owner calls this only after its readers and writers have drained. */
 export async function enableDoctorSqliteReclamation(params: {
   env: NodeJS.ProcessEnv;
   agents: readonly AgentDatabaseMigrationTarget[];
@@ -98,8 +95,6 @@ export async function enableDoctorSqliteReclamation(params: {
     params.assertCurrent();
   };
   for (const target of targets) {
-    // Native SQLite is synchronous. Deliver signals queued during the previous
-    // operation before admitting another file, without interrupting an admitted VACUUM.
     await setImmediate();
     assertAdmission();
     const sqlitePath = path.resolve(target.path);
@@ -143,23 +138,56 @@ export async function enableDoctorSqliteReclamation(params: {
     let verified = false;
     try {
       assertIdentity();
-      // A real read-only SQLite connection sees the current mode through WAL;
-      // reading only the main-file header can mistake an already-converted store.
-      const database = openNodeSqliteDatabase(sqlitePath, { readOnly: true });
-      let requiresConversion = false;
-      try {
-        requiresConversion = pragmaNumber(database, "auto_vacuum") === 0;
-        if (requiresConversion) {
-          validate(database);
-          const bytes = Math.max(
-            Number(identity.size),
-            pragmaNumber(database, "page_count") * pragmaNumber(database, "page_size"),
+      const requiresConversion = await withArtifactPreservingStateReads(
+        async () => {
+          const recoveryPending =
+            fs.existsSync(`${sqlitePath}-journal`) ||
+            (fs.statSync(`${sqlitePath}-wal`, { throwIfNoEntry: false })?.size ?? 0) > 0;
+          await using snapshot = {
+            prepared: recoveryPending
+              ? await prepareSqliteReadOnlyLocation(sqlitePath, {
+                  preserveSourceArtifacts: true,
+                  signal: params.signal,
+                  requireCleanup: true,
+                })
+              : undefined,
+            readerClosed: true,
+            async [Symbol.asyncDispose]() {
+              if (this.readerClosed && this.prepared && !(await this.prepared.cleanupAsync())) {
+                throw new SqliteSnapshotCleanupError(
+                  "SQLite reclamation inspection cleanup failed.",
+                );
+              }
+            },
+          };
+          assertAdmission();
+          assertIdentity();
+          const database = openNodeSqliteDatabase(
+            snapshot.prepared?.location ?? resolveImmutableSqliteFileUri(sqlitePath),
+            { readOnly: true },
           );
-          assertVacuumSpace(sqlitePath, bytes, params.env);
-        }
-      } finally {
-        database.close();
-      }
+          snapshot.readerClosed = false;
+          try {
+            if (readEngineAnchorIdentity(database, sqlitePath).engine === "postgres") {
+              return false;
+            }
+            const required = pragmaNumber(database, "auto_vacuum") === 0;
+            if (required) {
+              validate(database);
+              const bytes = Math.max(
+                Number(identity.size),
+                pragmaNumber(database, "page_count") * pragmaNumber(database, "page_size"),
+              );
+              assertVacuumSpace(sqlitePath, bytes, params.env);
+            }
+            return required;
+          } finally {
+            database.close();
+            snapshot.readerClosed = true;
+          }
+        },
+        { agentDatabases: true },
+      );
       assertAdmission();
       assertIdentity();
       if (!requiresConversion) {

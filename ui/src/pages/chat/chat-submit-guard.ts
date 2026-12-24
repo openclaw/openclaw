@@ -4,7 +4,8 @@ import {
   storedChatOutboxScopeKey,
   type StoredChatOutboxScope,
 } from "../../lib/chat/outbox-store-scope.ts";
-import { visibleSessionMatches } from "../../lib/sessions/index.ts";
+import { listen } from "../../lib/reactive/listener.ts";
+import { visibleStoredSessionMatches } from "../../lib/sessions/navigation.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { isInitialChatHistoryUnavailable } from "./chat-history-state.ts";
@@ -12,7 +13,7 @@ import type { QueuedChatSendResult } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { readQueuedMessageById } from "./chat-queue.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
-import { chatAttachmentDraftSignature } from "./durable-composer-persistence.ts";
+import { chatAttachmentDraftSignature } from "./composer-draft.ts";
 import { hasDirectSessionRun, isChatBusy } from "./run-lifecycle.ts";
 
 const submissionActionIds = new WeakMap<Event, string>();
@@ -28,18 +29,14 @@ export type ChatSubmitGuard = {
 };
 
 function yieldChatSubmitToInput(): Promise<void> {
-  // The supported browser floor supplies MessageChannel for this input yield.
   return new Promise<void>((resolve) => {
     const channel = new MessageChannel();
-    channel.port1.addEventListener(
-      "message",
-      () => {
-        channel.port1.close();
-        channel.port2.close();
-        resolve();
-      },
-      { once: true },
-    );
+    const stopListening = listen(channel.port1, "message", () => {
+      stopListening();
+      channel.port1.close();
+      channel.port2.close();
+      resolve();
+    });
     channel.port1.start();
     channel.port2.postMessage(undefined);
   });
@@ -71,8 +68,6 @@ export async function withChatSubmitHandoff(
         !hasDirectSessionRun(host) &&
         host.chatQueue.find((item) => item.sendState !== "failed" || item.localCommandName)?.id ===
           queued.id));
-  // Admission is durable, but delivery has not made a transport attempt yet.
-  // Present that handoff inline without flashing the waiting-message tray.
   const submission =
     options.yieldToInput && host.connected && options.isCurrent()
       ? chatOutboxOwner(host).beginSubmission(host, queued.id, {
@@ -82,15 +77,12 @@ export async function withChatSubmitHandoff(
       : undefined;
   try {
     let current = queued;
-    if (options.yieldToInput) {
-      // The shared outbox retains foreground custody while the browser accepts
-      // input, including when terminal history settles before this task resumes.
+    if (options.yieldToInput && !options.pendingSettings) {
       await yieldChatSubmitToInput();
       const pending =
-        options.isCurrent() && visibleSessionMatches(host, queued.sessionKey!, queued.agentId)
+        options.isCurrent() && visibleStoredSessionMatches(host, queued.sessionKey!, queued.agentId)
           ? readQueuedMessageById(host, queued.id)
           : null;
-      // Only position changes preserve the handoff; the drain owns ordering/edit holds.
       if (
         !pending ||
         !sameQueuedDeliveryVersion(queued, {

@@ -1,6 +1,6 @@
 import { createLlmRuntime, type LlmRuntime } from "@openclaw/ai";
+import { getEnvApiKey } from "@openclaw/ai/internal/env-api-keys";
 import type { OpenAICompletionsOptions } from "@openclaw/ai/internal/openai";
-import { getEnvApiKey } from "@openclaw/ai/internal/runtime";
 import { registerBuiltInApiProviders } from "@openclaw/ai/providers";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
@@ -19,9 +19,6 @@ import pMap from "p-map";
 import { Type } from "typebox";
 import { formatErrorMessage } from "../infra/errors.js";
 import { cancelUnreadResponseBody } from "../infra/http-body.js";
-/**
- * Scans remote provider model catalogs for configured providers.
- */
 import "../llm/ai-transport-host.js";
 import type { Context, Model, Tool } from "../llm/types.js";
 import { runAbortableTimeout } from "../node-host/with-timeout.js";
@@ -31,10 +28,6 @@ import { readProviderJsonArrayFieldResponse } from "./provider-http-errors.js";
 const OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models";
 const DEFAULT_TIMEOUT_MS = 12_000;
 const DEFAULT_CONCURRENCY = 3;
-// The OpenRouter /models catalog is a provider-controlled, runtime-fetched body
-// (already >100 KB and growing). Read it under a byte cap before JSON.parse so a
-// faulty or hostile provider cannot stream an unbounded document and exhaust
-// process memory. OpenRouter capability data is cached within its provider.
 const OPENROUTER_MODELS_BODY_MAX_BYTES = 16 * 1024 * 1024;
 
 const BASE_IMAGE_PNG =
@@ -87,7 +80,6 @@ export type ModelScanResult = {
 
 type OpenRouterScanOptions = {
   apiKey?: string;
-  fetchImpl?: typeof fetch;
   timeoutMs?: number;
   concurrency?: number;
   minParamB?: number;
@@ -150,17 +142,12 @@ function isFreeOpenRouterModel(entry: OpenRouterModelMeta): boolean {
   return entry.pricing.prompt === 0 && entry.pricing.completion === 0;
 }
 
-async function fetchOpenRouterModels(
-  fetchImpl: typeof fetch,
-  timeoutMs: number,
-): Promise<OpenRouterModelMeta[]> {
+async function fetchOpenRouterModels(timeoutMs: number): Promise<OpenRouterModelMeta[]> {
   let res: Response | undefined;
   try {
-    // fetch resolves after headers, so keep the shared timeout active until
-    // the provider-controlled catalog body has been consumed.
     return await runAbortableTimeout(
       async (signal) => {
-        res = await fetchImpl(OPENROUTER_MODELS_URL, {
+        res = await fetch(OPENROUTER_MODELS_URL, {
           headers: { Accept: "application/json" },
           signal,
         });
@@ -287,7 +274,6 @@ async function probeModel(
 export async function scanOpenRouterModels(
   options: OpenRouterScanOptions = {},
 ): Promise<ModelScanResult[]> {
-  const fetchImpl = options.fetchImpl ?? fetch;
   const probe = options.probe ?? true;
   const apiKey = options.apiKey?.trim() || getEnvApiKey("openrouter") || "";
   if (probe && !apiKey) {
@@ -302,7 +288,7 @@ export async function scanOpenRouterModels(
   const maxAgeDays = Math.max(0, Math.floor(options.maxAgeDays ?? 0));
   const providerFilter = normalizeProviderId(options.providerFilter ?? "");
 
-  const catalog = await fetchOpenRouterModels(fetchImpl, timeoutMs);
+  const catalog = await fetchOpenRouterModels(timeoutMs);
   const llmRuntime = createLlmRuntime();
   registerBuiltInApiProviders(llmRuntime.registry);
   const now = Date.now();

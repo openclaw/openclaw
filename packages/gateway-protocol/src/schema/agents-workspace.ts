@@ -2,20 +2,12 @@ import type { Static } from "typebox";
 import { Type } from "typebox";
 import { closedObject } from "./closed-object.js";
 import { NonEmptyString } from "./primitives.js";
-
-/**
- * Read-only agent workspace browsing schemas.
- *
- * These contracts back the workspace file browser in operator clients
- * (mobile apps, Control UI). The surface is intentionally read-only:
- * write/delete/upload stay out of this namespace until a separately
- * reviewed mutation contract exists.
- */
+import { stringLiteralUnion } from "./string-literal-union.js";
 
 export const AgentsWorkspaceEntrySchema = closedObject({
   path: NonEmptyString,
   name: NonEmptyString,
-  kind: Type.Union([Type.Literal("file"), Type.Literal("directory")]),
+  kind: stringLiteralUnion(["file", "directory"]),
   size: Type.Optional(Type.Integer({ minimum: 0 })),
   updatedAtMs: Type.Optional(Type.Integer({ minimum: 0 })),
 });
@@ -27,7 +19,6 @@ export const AgentsWorkspaceListParamsSchema = closedObject({
   limit: Type.Optional(Type.Integer({ minimum: 1 })),
 });
 
-/** Paginated directory listing rooted at the agent workspace. */
 export const AgentsWorkspaceListResultSchema = closedObject({
   agentId: NonEmptyString,
   path: Type.String(),
@@ -43,11 +34,10 @@ export const AgentsWorkspaceFileSchema = closedObject({
   size: Type.Integer({ minimum: 0 }),
   updatedAtMs: Type.Integer({ minimum: 0 }),
   mimeType: NonEmptyString,
-  encoding: Type.Union([Type.Literal("utf8"), Type.Literal("base64")]),
+  encoding: stringLiteralUnion(["utf8", "base64"]),
   content: Type.String(),
 });
 
-/** Reads one workspace file by workspace-relative path. */
 export const AgentsWorkspaceGetParamsSchema = closedObject({
   agentId: NonEmptyString,
   path: NonEmptyString,
@@ -58,8 +48,6 @@ export const AgentsWorkspaceGetResultSchema = closedObject({
   file: AgentsWorkspaceFileSchema,
 });
 
-// Wire types derive directly from local schema consts so public d.ts graphs never
-// pull in the ProtocolSchemas registry.
 export type AgentsWorkspaceEntry = Static<typeof AgentsWorkspaceEntrySchema>;
 export type AgentsWorkspaceFile = Static<typeof AgentsWorkspaceFileSchema>;
 export type AgentsWorkspaceListParams = Static<typeof AgentsWorkspaceListParamsSchema>;

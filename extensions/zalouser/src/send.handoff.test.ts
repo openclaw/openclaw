@@ -1,5 +1,6 @@
 import { loadOutboundMediaFromUrl } from "openclaw/plugin-sdk/outbound-media";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { waitForEffectPreparation } from "../../test-support/effect-preparation.test-support.js";
 import {
   createSendHarness,
   encryptResponse,
@@ -10,26 +11,13 @@ import {
 } from "./send.handoff.test-support.js";
 import { createZalouserTool } from "./tool.js";
 
-const effectGate = vi.hoisted(() => ({ prepare: undefined as (() => Promise<void>) | undefined }));
-vi.mock("openclaw/plugin-sdk/fetch-runtime", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("openclaw/plugin-sdk/fetch-runtime")>();
-  return {
-    ...actual,
-    captureEffectAuthority: () => {
-      const authority = actual.captureEffectAuthority();
-      const prepare = effectGate.prepare;
-      return prepare
-        ? {
-            ...authority,
-            initiate: async <T>(effect: () => T | Promise<T>) => {
-              await prepare();
-              return authority.initiate(effect);
-            },
-          }
-        : authority;
-    },
-  };
-});
+const effectGate = await vi.hoisted(async () =>
+  (
+    await import("../../test-support/effect-preparation.test-support.js")
+  ).createEffectPreparationGate(),
+);
+// mock-isolation: Share the export-preserving factory, but keep the preparation gate suite-local.
+vi.mock("openclaw/plugin-sdk/fetch-runtime", effectGate.mockRuntime);
 
 vi.mock("./session-state.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./session-state.js")>()),
@@ -54,6 +42,23 @@ afterEach(async () => {
 });
 
 describe("Zalouser registered send handoff", () => {
+  it("delivers marker padding and astral styles through the registered sender", async () => {
+    const result = await harness.send("message.text", { text: "> \t\r\n**🦊x**\r\n>\t" });
+    expect(harness.requests).toHaveLength(1);
+    expect(harness.requests[0]).toMatchObject({
+      path: "/api/message/sms",
+      params: { message: "\n🦊x\n" },
+    });
+    expect(JSON.parse(harness.requests[0]!.params.textProperties as string)).toEqual({
+      styles: [{ start: 1, len: 3, st: "b" }],
+      ver: 0,
+    });
+    expect(result).toMatchObject({
+      messageId: "message-1",
+      receipt: { platformMessageIds: ["message-1"] },
+    });
+  });
+
   it.each([false, true])(
     "rechecks the SDK fetch caller after effect preparation (retired=%s)",
     async (retired) => {
@@ -74,15 +79,11 @@ describe("Zalouser registered send handoff", () => {
         (error: unknown) => ({ error }),
       );
       try {
-        await Promise.race([
+        await waitForEffectPreparation(
           preparation.entered.promise,
-          response.entered.promise.then(() => {
-            throw new Error("dispatched before preparation");
-          }),
-          sending.then(() => {
-            throw new Error("settled before preparation");
-          }),
-        ]);
+          response.entered.promise,
+          sending,
+        );
         expect(harness.requests).toEqual([]);
         if (retired) {
           caller.abort(new Error("caller retired during effect preparation"));
@@ -148,6 +149,9 @@ describe("Zalouser registered send handoff", () => {
   it("sendPayload uploads and delivers an allowed group image", async () => {
     const result = await harness.send("sendPayload", { mediaUrl: imageUrl, to: "group:300" });
     expect(result.messageId).toBe("message-1");
+    expect(result.receipt).not.toHaveProperty("threadId");
+    expect(result.receipt?.parts[0]).toMatchObject({ raw: { conversationId: "300" } });
+    expect(result.receipt?.parts[0]).not.toHaveProperty("threadId");
     expect(harness.requests.map(({ path }) => path)).toEqual([
       "/api/group/photo_original/upload",
       "/api/group/photo_original/send",
@@ -256,9 +260,13 @@ describe("Zalouser registered send handoff", () => {
     }
   });
 
-  it.each(["image upload", "upload completion", "voice HEAD"] as const)(
+  it.each([
+    ["image upload", ["/api/message/photo_original/upload"]],
+    ["upload completion", ["/api/message/asyncfile/upload"]],
+    ["voice HEAD", ["/api/message/asyncfile/upload", "/voice.aac"]],
+  ] as const)(
     "does not mark %s as visible delivery or send after its wait",
-    async (stage) => {
+    async (stage, paths) => {
       if (stage !== "image upload") {
         useAudioFixture();
       }
@@ -290,13 +298,7 @@ describe("Zalouser registered send handoff", () => {
       caller.abort(new Error("caller canceled"));
       wait.release.resolve();
       await expect(send).rejects.toThrow("caller canceled");
-      expect(harness.requests.map(({ path }) => path)).toEqual(
-        stage === "image upload"
-          ? ["/api/message/photo_original/upload"]
-          : stage === "upload completion"
-            ? ["/api/message/asyncfile/upload"]
-            : ["/api/message/asyncfile/upload", "/voice.aac"],
-      );
+      expect(harness.requests.map(({ path }) => path)).toEqual(paths);
     },
   );
 
@@ -316,6 +318,9 @@ describe("Zalouser registered send handoff", () => {
     });
     expect(result.messageId).toBe("message-1");
     expect(result.receipt?.platformMessageIds).toEqual(["message-1"]);
+    expect(result.receipt).not.toHaveProperty("threadId");
+    expect(result.receipt?.parts[0]).toMatchObject({ raw: { conversationId: "200" } });
+    expect(result.receipt?.parts[0]).not.toHaveProperty("threadId");
     expect(dispatchAtRequest).toEqual([
       { path: "/api/message/asyncfile/upload", visibleDispatch: false },
       { path: "/voice.aac", visibleDispatch: false },
@@ -339,6 +344,7 @@ describe("Zalouser registered send handoff", () => {
       },
     });
     await expect(send).rejects.toThrow("503");
+    await expect(send).rejects.not.toHaveProperty("deliveryResult.receipt.threadId");
     await expect(send).rejects.toMatchObject({
       deliveryResult: {
         messageIds: [captionId],

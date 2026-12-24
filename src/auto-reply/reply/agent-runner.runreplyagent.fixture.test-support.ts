@@ -10,8 +10,8 @@ import {
 } from "../../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
+import { waitForReplyRunSuccessorAdmission } from "../../sessions/session-controller.wait.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
-import { waitForReplyRunSuccessorAdmission } from "./reply-run-registry.js";
 
 export function createReplyAgentSessionFixture() {
   beforeEach(() => setRuntimeConfigSnapshot({}));
@@ -19,8 +19,6 @@ export function createReplyAgentSessionFixture() {
   const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
     afterEach(async () => {
       try {
-        // Reply completion starts asynchronous recovery-owner release. Join it before
-        // deleting stores so late cleanup cannot recreate a previous case's database.
         await Promise.all(
           [...sessionKeys].map((sessionKey) => waitForReplyRunSuccessorAdmission(sessionKey, null)),
         );

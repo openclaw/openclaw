@@ -1,50 +1,83 @@
-import { Show, For, type Accessor } from "solid-js";
+import {
+  createMemo,
+  createSignal,
+  Errored,
+  For,
+  lazy,
+  Loading,
+  onSettled,
+  Show,
+  type Accessor,
+} from "solid-js";
 import { beginNativeWindowDrag } from "../app/native-window-drag.ts";
+import {
+  cancelStaleChunkRecovery,
+  isStaleChunkImportError,
+  retryStaleChunkReloadWhenReachable,
+} from "../app/stale-chunk-reload.ts";
+import { resolveAgentIdentity } from "../lib/agents/display.ts";
+import { handleNavigationClick } from "../lib/navigation-click.ts";
+import { projectAgentRowContext } from "../lib/reactive/agent-row-context.ts";
 import { t } from "../lib/reactive/i18n.ts";
-import type { CustodianSessionStore } from "../pages/custodian/custodian-session-store.ts";
+import { listen } from "../lib/reactive/listener.ts";
 import type { JSX } from "../types/solid-elements.d.ts";
-import type { AssistantPanelController } from "./assistant-panel-controller.ts";
-import { AssistantPanelLoading } from "./assistant-panel-loading.ts";
+import type { AssistantPanelOwner } from "./assistant-panel-controller.ts";
+import { AssistantPanelLoading } from "./assistant-panel-loading.tsx";
 import { Icon } from "./solid/icon.tsx";
-import { LazyElementStateView } from "./solid/lazy-view-error.tsx";
+import { AgentIdentityAvatar } from "./solid/identity-avatar.tsx";
+import { LazyViewError } from "./solid/lazy-view-error.tsx";
 import { askBrandLabel } from "./theme-brand-label.ts";
 
+const Content = lazy(() => import("./assistant-panel-content-solid.tsx"), {
+  export: "AssistantPanelContent",
+});
+
 export function AssistantPanelView(props: {
-  controller: AssistantPanelController;
-  revision: Accessor<number>;
+  state: Accessor<AssistantPanelOwner>;
+  onContentLoaded: () => void;
 }): JSX.Element {
-  const state = () => {
-    props.revision();
-    return props.controller;
-  };
-  const resizer = () => state().dockLayout.resizer;
-  const visible = () => state().available && state().dockLayout.open;
-  const dock = () => state().dockLayout.dock;
+  const state = () => props.state();
+  const visible = () => state().available() && state().dockLayout.open;
+  const frame = () => state().dockLayout.frame;
+  const dock = () => frame().dock;
+  const media = matchMedia("(max-width: 640px)");
+  const [phone, setPhone] = createSignal(media.matches);
+  onSettled(() => listen(media, "change", () => setPhone(media.matches)));
+  const waitingForHome = () => state().destination() === "home" && !state().homeStarted();
+  const homePage = createMemo(() =>
+    visible() && state().destination() === "home" ? state().homePage() : undefined,
+  );
+  const agentRows = createMemo(() => projectAgentRowContext(state().context()));
+  const homeAgent = createMemo(() => {
+    const page = homePage();
+    const context = agentRows().read();
+    return page && context ? resolveAgentIdentity(context, page.agentId) : undefined;
+  });
+  const contentActive = () => visible() && !waitingForHome();
   const session = () => {
-    const destination = state().destination;
+    const destination = state().destination();
     return typeof destination === "string" ? undefined : destination.params;
   };
-  const target = () => session() ?? state().homeTarget;
+  const target = () => session() ?? state().homeTarget();
   const destinationKind = () => {
-    const destination = state().destination;
+    const destination = state().destination();
     return typeof destination === "string" ? destination : "session";
   };
-  const contentDefined = () => state().contentDefined;
-  const contentState = () => state().contentLoader.visibleState;
-  const style = () =>
-    dock() === "bottom"
-      ? `height:${state().dockLayout.height}px`
-      : `width:${state().dockLayout.width}px`;
+  const style = () => `${dock() === "bottom" ? "height" : "width"}:${frame().size}`;
   return (
     <section
-      class={["assistant-panel", `assistant-panel--${dock()}`]}
+      class={[
+        "assistant-panel",
+        `assistant-panel--${dock()}`,
+        { "assistant-panel--home": state().destination() === "home" },
+      ]}
       style={style()}
       hidden={!visible()}
       aria-label={t("assistantPanel.title")}
       onPointerDown={() => state().claimInput("dock")}
       onFocusIn={() => state().claimInput("dock")}
     >
-      <Show when={resizer()}>
+      <Show when={!(phone() && frame().rightOnly) && state().dockLayout.resizer}>
         {(geometry) => (
           <resizable-divider
             class={["assistant-panel-resizer", `assistant-panel-resizer--${dock()}`]}
@@ -58,71 +91,99 @@ export function AssistantPanelView(props: {
             onResize={(event: CustomEvent<{ splitRatio: number }>) =>
               state().dockLayout.resize(event)
             }
-            onResize-end={() => state().dockLayout.persist()}
+            onResize-end={() => state().dockLayout.finishResize()}
           />
         )}
       </Show>
       <header class="rail-header assistant-panel-header" onMouseDown={beginNativeWindowDrag}>
         <div class="assistant-panel-title">
-          <openclaw-mascot
-            mood={
-              state().destination === "custodian" && state().props.store?.sending
-                ? "thinking"
-                : "idle"
-            }
-            prop:size={16}
-          />
-          {session() ? (
-            <button
-              type="button"
-              class="assistant-panel-tab rail-header__title"
-              aria-pressed="true"
-              title={session()?.label}
+          {state().destination() === "home" ? (
+            <a
+              class="assistant-panel-identity"
+              href={homePage()?.href}
+              aria-label={t("assistantPanel.openSessionChat", {
+                title: homeAgent()?.name ?? t("assistantPanel.home"),
+              })}
+              onClick={(event) => handleNavigationClick(event, () => state().openHomePage())}
             >
-              {session()?.label}
-            </button>
-          ) : undefined}
-          <For each={["home", "custodian"] as const}>
-            {(destination) => (
-              <>
-                {" "}
-                {state().availableFor(destination) ? (
-                  <button
-                    type="button"
-                    class="assistant-panel-tab"
-                    aria-pressed={state().destination === destination ? "true" : "false"}
-                    onClick={() => state().openDestination(destination)}
-                  >
-                    {destination === "home" ? t("assistantPanel.home") : askBrandLabel(t)}
-                  </button>
-                ) : undefined}{" "}
-              </>
-            )}
-          </For>
+              <Show when={homeAgent()}>
+                {(agent) => (
+                  <AgentIdentityAvatar class="assistant-panel-identity__avatar" agent={agent()} />
+                )}
+              </Show>
+              <span class="assistant-panel-identity__name">
+                {homeAgent()?.name ?? t("assistantPanel.home")}
+              </span>
+            </a>
+          ) : (
+            <>
+              <openclaw-mascot
+                mood={
+                  state().destination() === "custodian" && state().props.store?.sending
+                    ? "thinking"
+                    : "idle"
+                }
+                prop:size={16}
+              />
+              {session() ? (
+                <button
+                  type="button"
+                  class="assistant-panel-tab rail-header__title"
+                  aria-pressed="true"
+                  title={session()?.label}
+                >
+                  {session()?.label}
+                </button>
+              ) : undefined}
+              <For each={["home", "custodian"] as const}>
+                {(destination) => (
+                  <>
+                    {" "}
+                    {state().availableFor(destination) ? (
+                      <button
+                        type="button"
+                        class="assistant-panel-tab"
+                        aria-pressed={state().destination() === destination ? "true" : "false"}
+                        onClick={() => state().openDestination(destination)}
+                      >
+                        {destination === "home" ? t("assistantPanel.home") : askBrandLabel(t)}
+                      </button>
+                    ) : undefined}{" "}
+                  </>
+                )}
+              </For>
+            </>
+          )}
         </div>
         <div class="rail-header__actions assistant-panel-actions">
-          {state().destination === "home" ? (
+          <Show when={!frame().rightOnly}>
             <button
-              class="rail-header__action assistant-panel-icon"
+              class="oc-icon-button oc-icon-button--28 rail-header__action assistant-panel-icon"
               type="button"
-              aria-label={t("assistantPanel.openHome")}
-              onClick={() => state().openHomePage()}
+              aria-label={
+                phone()
+                  ? t(dock() === "bottom" ? "assistantPanel.expand" : "assistantPanel.collapse")
+                  : t(
+                      dock() === "bottom"
+                        ? "assistantPanel.dockRight"
+                        : "assistantPanel.dockBottom",
+                    )
+              }
+              onClick={() => state().dockLayout.setDock(dock() === "bottom" ? "right" : "bottom")}
             >
-              <Icon name="maximize" />
+              <Icon
+                name={
+                  dock() === "right"
+                    ? "panelBottomOpen"
+                    : phone()
+                      ? "panelBottomClose"
+                      : "panelRightOpen"
+                }
+              />
             </button>
-          ) : undefined}
+          </Show>
           <button
-            class="rail-header__action assistant-panel-icon"
-            type="button"
-            aria-label={
-              dock() === "bottom" ? t("assistantPanel.dockRight") : t("assistantPanel.dockBottom")
-            }
-            onClick={() => state().dockLayout.setDock(dock() === "bottom" ? "right" : "bottom")}
-          >
-            {dock() === "bottom" ? <Icon name="panelRightOpen" /> : <Icon name="panelBottomOpen" />}
-          </button>
-          <button
-            class="rail-header__action assistant-panel-icon"
+            class="oc-icon-button oc-icon-button--28 rail-header__action assistant-panel-icon"
             type="button"
             aria-label={t("assistantPanel.close")}
             onClick={() => state().setOpen(false)}
@@ -131,36 +192,77 @@ export function AssistantPanelView(props: {
           </button>
         </div>
       </header>
-      {contentDefined() ? (
-        <openclaw-assistant-panel-content
-          hidden={!visible() || (state().destination === "home" && !state().homeStarted)}
-          prop:active={visible() && (state().destination !== "home" || state().homeStarted)}
-          prop:destination={destinationKind()}
-          prop:sessionKey={target().sessionKey}
-          prop:agentId={target().agentId}
-          prop:sessionContext={session()?.context}
-          prop:context={state().context}
-          prop:pageRouteId={state().props.pageRouteId}
-          prop:pageSessionKey={state().props.pageSessionKey}
-          prop:pageAgentId={state().props.pageAgentId}
-          prop:store={state().props.store}
-          onAssistant-custodian-store={(event: CustomEvent<CustodianSessionStore>) => {
-            state().acceptStore(event.detail);
-          }}
-        />
-      ) : undefined}
-      {visible() &&
-      (!contentDefined() || (state().destination === "home" && !state().homeStarted)) ? (
-        contentState()?.status === "error" ? (
-          <LazyElementStateView
-            state={contentState()!}
-            onRetry={() => state().contentLoader.retry()}
-            onClose={() => state().setOpen(false)}
-          />
-        ) : (
-          <AssistantPanelLoading />
-        )
-      ) : undefined}
+      <Show when={state().contentDefined() || state().shouldLoadContent()}>
+        {(_shown) => {
+          void Content.preload().then(
+            () => props.onContentLoaded(),
+            () => {},
+          );
+          return (
+            <Errored
+              fallback={(error, reset) => {
+                let active = true;
+                const canRetry = () => active && state().shouldLoadContent();
+                async function retry() {
+                  if (!canRetry()) {
+                    return;
+                  }
+                  if (
+                    isStaleChunkImportError(error()) &&
+                    (await retryStaleChunkReloadWhenReachable({ canReload: canRetry }))
+                  ) {
+                    return;
+                  }
+                  if (canRetry()) {
+                    reset();
+                  }
+                }
+                onSettled(() => {
+                  const stale = isStaleChunkImportError(error());
+                  return () => {
+                    active = false;
+                    if (stale) {
+                      cancelStaleChunkRecovery();
+                    }
+                  };
+                });
+                return (
+                  <LazyViewError
+                    actionLabel={t("common.retry")}
+                    error={error()}
+                    stale={isStaleChunkImportError(error())}
+                    subtitle={t("assistantPanel.title")}
+                    onClose={() => state().setOpen(false)}
+                    onRetry={() => {
+                      void retry();
+                    }}
+                  />
+                );
+              }}
+            >
+              <Loading fallback={waitingForHome() ? undefined : <AssistantPanelLoading />}>
+                <Content
+                  hidden={!contentActive()}
+                  active={contentActive()}
+                  destination={destinationKind()}
+                  sessionKey={target().sessionKey}
+                  agentId={target().agentId}
+                  sessionContext={session()?.context}
+                  context={state().context()}
+                  pageRouteId={state().props.pageRouteId}
+                  pageSessionKey={state().props.pageSessionKey}
+                  pageAgentId={state().props.pageAgentId}
+                  store={state().props.store}
+                  onStore={(store) => state().acceptStore(store)}
+                />
+              </Loading>
+            </Errored>
+          );
+        }}
+      </Show>
+      <Show when={visible() && waitingForHome()}>
+        <AssistantPanelLoading />
+      </Show>
     </section>
   );
 }

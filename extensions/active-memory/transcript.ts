@@ -67,11 +67,9 @@ export async function streamActiveMemoryTranscriptRecords(params: {
     return;
   }
   for (const { event } of page.events) {
-    try {
-      if (params.onRecord(event)) {
-        break;
-      }
-    } catch {}
+    if (params.onRecord(event)) {
+      break;
+    }
   }
 }
 
@@ -158,10 +156,8 @@ export function createActiveMemoryHookDeadline(): ActiveMemoryHookDeadline {
   let deadlineAt = 0;
   const { promise, resolve: resolveTimeout } = createDeferred<symbol>();
   const stop = () => {
-    if (timeoutId) {
-      clearTimeout(timeoutId);
-      timeoutId = undefined;
-    }
+    clearTimeout(timeoutId);
+    timeoutId = undefined;
   };
   const arm = (timeoutMs: number, onTimeout: () => void) => {
     stop();
@@ -172,8 +168,6 @@ export function createActiveMemoryHookDeadline(): ActiveMemoryHookDeadline {
     }, timeoutMs);
     timeoutId.unref?.();
   };
-  // Remaining budget of the armed phase, so optional sub-steps can bound
-  // themselves inside the same deadline instead of racing a fresh timer.
   const remainingMs = () =>
     timeoutId ? Math.max(0, Math.floor(deadlineAt - performance.now())) : 0;
   return { arm, promise, remainingMs, stop };
@@ -196,8 +190,6 @@ function hasUsableMemoryResult(
     if (Array.isArray(details?.results)) {
       return details.results.length > 0;
     }
-    // Oversized details are capped before transcript persistence, while the
-    // leading model-visible JSON still preserves whether results were present.
     return /"results"\s*:\s*\[\s*([^\s\]])/.test(content);
   }
   if (toolName === "memory_recall") {
@@ -233,8 +225,5 @@ function hasUsableMemoryResult(
   const structuredEvidence = normalizedContent
     ? readStructuredMemoryEvidenceFromContent(rawContent)
     : undefined;
-  // Custom recall tools have a shipped native-output contract. Preserve
-  // non-empty model-visible results unless structured fields explicitly say
-  // the lookup was empty; explicit failures are rejected above.
   return Boolean(normalizedContent) && explicitEvidence !== false && structuredEvidence !== false;
 }

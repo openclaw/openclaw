@@ -6,8 +6,8 @@ import {
   setupCronRegressionFixtures,
 } from "../../../test/helpers/cron/service-regression-fixtures.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import {
-  clearCommandLane,
   enqueueCommandInLane,
   getTotalQueueSize,
   setCommandLaneConcurrency,
@@ -31,12 +31,12 @@ import {
   finishCronRunReceiptAsync,
   prepareCronRunReceiptClaim,
 } from "../store/run-receipt-store.test-support.js";
-import type { CronJob } from "../types.js";
+import type { CronEvent, CronJob } from "../types.js";
 import { stop } from "./ops-lifecycle.js";
 import { list } from "./ops-read.js";
 import { enqueueRun, run } from "./ops-run.js";
 import { skipCronJobsWithoutOwners } from "./run-owner.js";
-import type { CronEvent, CronServiceState } from "./state.js";
+import type { CronServiceState } from "./state.js";
 import { onTimer } from "./timer.test-support.js";
 
 const NOW = Date.parse("2026-09-06T20:24:00.000Z");
@@ -194,20 +194,16 @@ describe("ownerless reservation and manual completion", () => {
     const { state, storePath, finished, execute } = await setupOwnerlessJob(job);
     const revision = resolveCronJobConfigRevision(job);
     state.schedulingPaused = true;
-    const entered = createDeferred();
-    const release = createDeferred();
+    const enteredGate = createEnteredGate();
     setCommandLaneConcurrency(CommandLane.Cron, 1);
-    const blocker = enqueueCommandInLane(CommandLane.Cron, async () => {
-      entered.resolve();
-      await release.promise;
-    });
+    const blocker = enqueueCommandInLane(CommandLane.Cron, enteredGate.wait);
     try {
-      await entered.promise;
+      await enteredGate.entered;
       const ack = await enqueueRun(state, job.id, "force");
       expect(ack).toEqual({ ok: true, ran: false, reason: "ownerless" });
       expect(getTotalQueueSize()).toBe(1);
       vi.setSystemTime(scheduledAt + 1);
-      release.resolve();
+      enteredGate.release();
       await blocker;
       await finished.promise;
       await vi.waitFor(() => expect(getTotalQueueSize()).toBe(0));
@@ -224,28 +220,9 @@ describe("ownerless reservation and manual completion", () => {
       ]);
       expect(execute).not.toHaveBeenCalled();
     } finally {
-      release.resolve();
+      enteredGate.release();
       await blocker;
-      clearCommandLane(CommandLane.Cron);
     }
-  });
-
-  it("returns ownerless for a direct run without a terminal tracker", async () => {
-    const job = commandJob("ownerless-direct");
-    const { state, events, execute } = await setupOwnerlessJob(job);
-    await expect(run(state, job.id, "force")).resolves.toEqual({
-      ok: true,
-      ran: false,
-      reason: "ownerless",
-    });
-    expect(events.filter((event) => event.action === "finished")).toEqual([
-      expect.objectContaining({
-        jobId: job.id,
-        status: "skipped",
-        error: CRON_AGENT_SELECTION_REQUIRED_MESSAGE,
-      }),
-    ]);
-    expect(execute).not.toHaveBeenCalled();
   });
 });
 
@@ -343,17 +320,17 @@ describe("ownerless skip transaction guards", () => {
       expect.soft(records).toHaveLength(1);
       expect(records[0]?.agentId).toBeUndefined();
       if (testCase.configuredDefault) {
-        expect.soft(state.deps.enqueueSystemEvent).toHaveBeenCalledOnce();
+        expect.soft(state.deps.enqueueSessionEvent).toHaveBeenCalledOnce();
         expect
-          .soft(state.deps.enqueueSystemEvent)
+          .soft(state.deps.enqueueSessionEvent)
           .toHaveBeenCalledWith(
             expect.any(String),
             expect.objectContaining({ agentId: testCase.configuredDefault }),
           );
       } else {
-        expect(state.deps.enqueueSystemEvent).not.toHaveBeenCalled();
-        expect(state.deps.requestHeartbeat).not.toHaveBeenCalled();
+        expect(state.deps.enqueueSessionEvent).not.toHaveBeenCalled();
       }
+      expect(state.deps.enqueueSystemEvent).not.toHaveBeenCalled();
       expect(receipts(storePath, job.id)).toEqual([]);
       expect(execute).not.toHaveBeenCalled();
     } finally {
@@ -382,7 +359,6 @@ describe("ownerless skip transaction guards", () => {
     const job = commandJob("ownerless-restored-owner");
     const { state, storePath, events } = await setupOwnerlessJob(job);
     const before = await loadCronStore(storePath);
-    // Restore the owner between classification and the worker snapshot.
     state.deps.resolveDefaultAgentId = vi
       .fn<() => string | undefined>()
       .mockReturnValueOnce(undefined)
@@ -399,7 +375,6 @@ describe("ownerless skip transaction guards", () => {
     const job = commandJob("ownerless-live-receipt");
     const { state, storePath, events, execute } = await setupOwnerlessJob(job, () => owner);
     const prepared = prepareCronRunReceiptClaim({
-      observed: undefined,
       storePath,
       job,
       agentId: "ops",

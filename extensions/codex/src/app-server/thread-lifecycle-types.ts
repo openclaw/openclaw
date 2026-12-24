@@ -8,7 +8,8 @@ import type { CodexInferenceProxy } from "./inference-proxy.js";
 import type { CodexInferenceProviderRoutes } from "./inference-routing.js";
 import type { CodexNativeModelInputTools } from "./native-model-input-tools.js";
 import type { CodexPluginThreadConfig } from "./plugin-thread-config.js";
-import type { CodexDynamicToolSpec, CodexServiceTier, JsonObject } from "./protocol.js";
+import type { CodexConfigReadResponse } from "./protocol-control-plane.js";
+import type { CodexDynamicToolSpec, CodexServiceTier, JsonObject, JsonValue } from "./protocol.js";
 import type {
   CodexBindingAuthority,
   CodexAppServerBindingStore,
@@ -16,26 +17,29 @@ import type {
 } from "./session-binding.js";
 import type { CodexThreadConfigurationOptions } from "./thread-configuration-options.js";
 import type { CodexContextEngineThreadBootstrapProjection } from "./thread-context-engine.js";
-import type { CodexThreadLifecycleTimingOptions } from "./thread-lifecycle-timing.js";
 
 type CodexAppServerThreadLifecycle = {
   action: "started" | "resumed" | "forked";
-  /** This live thread leaves the durable binding unchanged and owns no submission store. */
   preserveExistingBinding?: true;
   rotatedContextEngineBinding?: boolean;
   activeTurnIds?: string[];
+  resumeInstructionSources?: readonly string[];
 };
 
 export type CodexAppServerThreadLifecycleBinding = CodexAppServerThreadBinding & {
   lifecycle: CodexAppServerThreadLifecycle;
   liveThreadConfigFingerprint?: string;
-  /** Policy a live ephemeral thread was told; never persisted in the binding. */
   liveThreadEphemeralPolicy?: CodexEphemeralThreadPolicy;
-  /** Process-local claim proof; never write this callback into durable binding state. */
   liveThreadOwnership?: CodexAppServerLiveThreadOwnership;
   clearInheritedServiceTier?: true;
-  /** Tier admitted with this attempt's native compaction configuration. */
   preparedServiceTier?: CodexServiceTier | null;
+  preparedOpenClawBaseInstructions?: string;
+  preparedInstructionSources?: CodexEphemeralThreadPolicy["instructionSources"];
+  preparedEffectiveConfig?: CodexConfigReadResponse;
+  preparedToolResultMaxBytes?: number;
+  // Native auth may omit the persisted provider. Keep the admitted response identity
+  // transient so diagnostics neither lose it nor infer it from the requested model.
+  admittedModelIdentity?: Pick<CodexAppServerThreadBinding, "model" | "modelProvider">;
 };
 
 export type CodexThreadFinalConfigPatchDecision = (
@@ -50,7 +54,6 @@ export type CodexThreadFinalConfigPatchResult = {
 
 export type CodexPluginThreadConfigProvider = {
   enabled: boolean;
-  /** Rebuild before reuse so live policy can narrow or revoke stored authority. */
   requiresCurrentPolicyCheck?: boolean;
   inputFingerprint?: string;
   enabledPluginConfigKeys?: readonly string[];
@@ -70,10 +73,10 @@ export type CodexStartOrResumeThreadParams = Omit<
   reserveResumeThread?: (threadId: string) => { release: () => void };
   bindingStore: CodexAppServerBindingStore;
   params: AgentHarnessSessionRuntimeParamsV1;
+  ephemeral?: true;
   authority?: CodexBindingAuthority;
-  /** Caller liveness; durable lineage is owned by authority. */
   assertCurrent?: () => void;
-  /** Private execution identity resolved by this harness's catalog generation. */
+  assertCurrentAsync?: () => Promise<void>;
   runtimeModelId?: string;
   agentId?: string;
   agentDir?: string;
@@ -81,30 +84,34 @@ export type CodexStartOrResumeThreadParams = Omit<
   dynamicTools: CodexDynamicToolSpec[];
   persistentWebSearchAllowed?: boolean;
   agentWorkspaceDeveloperInstructions?: string;
+  turnRefreshableInstructions?: string;
   buildFinalConfigPatch?: (
     decision: CodexThreadFinalConfigPatchDecision,
     client: CodexAppServerClient,
   ) => CodexThreadFinalConfigPatchResult | Promise<CodexThreadFinalConfigPatchResult>;
-  /** Session-layer PreToolUse hooks must survive authoritative managed hook requirements. */
   nativeHookRelayRequired?: boolean;
-  /** A retained operator source can keep legacy hooks off only while its model policy is absent. */
   nativeModelAdmission?: "required" | "optional" | "disabled";
   userMcpServersEnabled?: boolean;
   mcpServersFingerprint?: string;
   mcpServersFingerprintEvaluated?: boolean;
-  /** Versioned owner of configured MCP for scheduled dynamic-tool execution. */
   configuredMcpOwnershipVersion?: 1;
   appServerRuntimeFingerprint?: string;
   pluginThreadConfig?: CodexPluginThreadConfigProvider;
   contextEngineProjection?: CodexContextEngineThreadBootstrapProjection;
+  historyBootstrapItems?: JsonValue[] | ((assertCurrent: () => void) => Promise<JsonValue[]>);
+  historyDeltaItems?: JsonValue[];
   signal?: AbortSignal;
-  timing?: CodexThreadLifecycleTimingOptions;
+  onPrewriteHandoffWait?: (waiting: boolean) => void;
+  onPrewriteHandoffCancelled?: () => void;
 };
 
 export type CodexThreadResumePreparation = {
+  model?: string | null;
   modelProvider?: string | null;
   assertConfigured: () => void;
   assertCurrent: () => void;
   dispose: () => void;
   settledSystemError: boolean;
+  releaseFailedRemoteRuntime: (releasedOnCurrentClient: boolean) => Promise<void>;
+  waitForUnload: (requireClosed?: boolean) => Promise<boolean>;
 };

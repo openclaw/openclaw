@@ -21,8 +21,7 @@ import type {
 } from "./host-hook-cleanup.types.js";
 import {
   cleanupPluginSessionSchedulerJobs,
-  withPluginRunContextCleanup,
-  preparePluginRunContextCleanup,
+  clearPluginRunContext,
   makePluginSessionSchedulerJobKey,
 } from "./host-hook-runtime.js";
 import type { PluginHostCleanupReason } from "./host-hooks.js";
@@ -67,9 +66,7 @@ async function clearPluginSessionStores(params: {
   if (storeTargets.some((target) => !isConfiguredSessionStoreAgentId(params.cfg, target.agentId))) {
     try {
       retainedAgentIds = await listRetainedDeletedAgentIdsForCleanup(process.env);
-    } catch {
-      // A failed advisory read must not prevent per-store admission from cleaning healthy stores.
-    }
+    } catch {}
   }
   let cleared = 0;
   for (const target of storeTargets) {
@@ -100,7 +97,10 @@ async function clearPluginSessionStores(params: {
       params.failures.push({
         pluginId: params.pluginId ?? "plugin-host",
         hookId: "session-store",
-        error,
+        error: new Error(
+          `Cleanup incomplete for agent ${target.agentId}: ${formatErrorMessage(error)}`,
+          { cause: error },
+        ),
       });
     }
   }
@@ -142,62 +142,122 @@ function collectAgentHarnessIds(
   return harnessIds;
 }
 
-/** Release callbacks before module disposal, independently of persistent-state retirement. */
+export async function retirePluginBuilds(params: {
+  previous: PluginRegistry;
+  next?: PluginRegistry;
+  pluginIds: ReadonlySet<string>;
+}): Promise<PluginHostCleanupResult> {
+  const failures: PluginHostCleanupFailure[] = [];
+  let cleanupCount = 0;
+  for (const { pluginId, lifecycle } of (params.next ?? params.previous).runtimeLifecycles) {
+    if (!params.pluginIds.has(pluginId) || !lifecycle.retireBuild) {
+      continue;
+    }
+    const previous = params.previous.plugins.find(
+      (record) => record.id === pluginId && record.status === "loaded",
+    );
+    const packageVersion = previous?.packageVersion;
+    if (!packageVersion) {
+      continue;
+    }
+    if (params.next) {
+      const next = params.next.plugins.find(
+        (record) => record.id === pluginId && record.status === "loaded",
+      );
+      if (
+        !next?.packageVersion ||
+        !previous.packageName?.trim() ||
+        next.packageName !== previous.packageName ||
+        next.packageVersion === packageVersion
+      ) {
+        continue;
+      }
+    }
+    const retire = lifecycle.retireBuild;
+    const hookId = `build:${lifecycle.id}`;
+    const retirement: NonNullable<PluginHostCleanupFailure["retirement"]> = {
+      version: packageVersion,
+      state: "pending",
+    };
+    try {
+      await withPluginHostCleanupTimeout(hookId, async () => {
+        try {
+          await runPluginCleanup(retire, () => retire({ packageVersion }));
+          retirement.state = "retired";
+        } catch (error) {
+          retirement.state = "failed";
+          throw error;
+        }
+      });
+      cleanupCount++;
+    } catch (cause) {
+      const message =
+        retirement.state === "pending"
+          ? `Plugin ${pluginId} ${packageVersion} is still retiring. Retry the reload after cleanup finishes.`
+          : `Could not retire plugin ${pluginId} ${packageVersion}. Restart the Gateway before using this plugin. ${formatErrorMessage(cause)}`;
+      failures.push({ pluginId, hookId, error: new Error(message, { cause }), retirement });
+    }
+  }
+  return { cleanupCount, failures };
+}
+
 export async function runPluginHostLifecycleCleanup(params: {
   registry: PluginRegistry;
   pluginId?: string;
   reason: PluginHostCleanupReason;
   sessionKey?: string;
-  runId?: string;
   shouldCleanup?: () => boolean;
 }): Promise<PluginHostCleanupResult> {
-  return withPluginRunContextCleanup(params, async () => {
-    const failures: PluginHostCleanupFailure[] = [];
-    let cleanupCount = 0;
-    const context = { reason: params.reason, sessionKey: params.sessionKey };
-    // Session extensions release state before runtime teardown; one failed hook must not skip its siblings.
-    const cleanups = [
-      ...params.registry.sessionExtensions.map(({ pluginId, extension }) => ({
-        pluginId,
-        hookId: `session:${extension.namespace}`,
-        cleanup: extension.cleanup,
-        context,
-      })),
-      ...params.registry.runtimeLifecycles.map(({ pluginId, lifecycle }) => ({
-        pluginId,
-        hookId: `runtime:${lifecycle.id}`,
-        cleanup: lifecycle.cleanup,
-        context: { ...context, runId: params.runId },
-      })),
-    ];
-    for (const { pluginId, hookId, cleanup, context: cleanupContext } of cleanups) {
-      if (params.shouldCleanup?.() === false) {
-        break;
-      }
-      if (!cleanup || !shouldCleanPlugin(pluginId, params.pluginId)) {
-        continue;
-      }
-      try {
-        await withPluginHostCleanupTimeout(hookId, () =>
-          runPluginCleanup(cleanup, () => cleanup(cleanupContext)),
-        );
-        cleanupCount += 1;
-      } catch (error) {
-        failures.push({ pluginId, hookId, error });
-      }
+  const failures: PluginHostCleanupFailure[] = [];
+  let cleanupCount = 0;
+  const context = { reason: params.reason, sessionKey: params.sessionKey };
+  const cleanups = [
+    ...params.registry.sessionExtensions.map(({ pluginId, extension }) => ({
+      pluginId,
+      hookId: `session:${extension.namespace}`,
+      cleanup: extension.cleanup,
+      context,
+    })),
+    ...params.registry.runtimeLifecycles.map(({ pluginId, lifecycle }) => ({
+      pluginId,
+      hookId: `runtime:${lifecycle.id}`,
+      cleanup: lifecycle.cleanup,
+      context: { ...context, runId: undefined },
+    })),
+  ];
+  for (const { pluginId, hookId, cleanup, context: cleanupContext } of cleanups) {
+    if (params.shouldCleanup?.() === false) {
+      break;
     }
-    return { cleanupCount, failures };
-  });
+    if (!cleanup || !shouldCleanPlugin(pluginId, params.pluginId)) {
+      continue;
+    }
+    try {
+      await withPluginHostCleanupTimeout(hookId, () =>
+        runPluginCleanup(cleanup, () => cleanup(cleanupContext)),
+      );
+      cleanupCount += 1;
+    } catch (error) {
+      failures.push({ pluginId, hookId, error });
+    }
+  }
+  if (params.reason === "disable" && params.pluginId && params.shouldCleanup?.() !== false) {
+    const builds = await retirePluginBuilds({
+      previous: params.registry,
+      pluginIds: new Set([params.pluginId]),
+    });
+    cleanupCount += builds.cleanupCount;
+    failures.push(...builds.failures);
+  }
+  return { cleanupCount, failures };
 }
 
-/** Runs persistent and in-memory cleanup for a plugin, session, or host lifecycle event. */
 export async function runPluginHostCleanup(params: {
   cfg?: OpenClawConfig;
   registry?: PluginRegistry | null;
   pluginId?: string;
   reason: PluginHostCleanupReason;
   sessionKey?: string;
-  runId?: string;
   preserveSchedulerJobIds?: ReadonlySet<string>;
   shouldCleanup?: () => boolean;
   restartPromotedSessionEntrySlotKeys?: ReadonlySet<string>;
@@ -211,7 +271,7 @@ export async function runPluginHostCleanup(params: {
   if (!shouldCleanup()) {
     return { cleanupCount: 0, failures };
   }
-  return withPluginRunContextCleanup(params, async (clearRunContext) => {
+  const result = await (async () => {
     const registry = params.registry;
     const cleanupRegistry = registry ?? getActivePluginRegistry();
     const sessionEntrySlotKeys = collectSessionEntrySlotKeys(cleanupRegistry, params.pluginId);
@@ -283,15 +343,20 @@ export async function runPluginHostCleanup(params: {
       });
       failures.push(...runtimeSchedulerFailures);
     }
-    if (
-      shouldCleanup() &&
-      (params.pluginId || params.runId) &&
-      (params.reason !== "restart" || params.runId)
-    ) {
-      clearRunContext();
+    if (shouldCleanup() && params.pluginId && params.reason !== "restart") {
+      clearPluginRunContext(params);
     }
     return { cleanupCount, failures };
-  });
+  })();
+  if (params.reason === "reset" || params.reason === "delete") {
+    for (const { pluginId, hookId, error } of result.failures) {
+      log.warn(
+        `Plugin host cleanup failed during session ${params.reason}; check the reported cleanup error and retry.`,
+        { pluginId, hookId, error: String(error) },
+      );
+    }
+  }
+  return result;
 }
 
 function collectHostHookPluginIds(registry: PluginRegistry): string[] {
@@ -333,7 +398,6 @@ function collectRestartPromotedSessionEntrySlotKeys(
   return staleSlotKeys;
 }
 
-// Only the child waiters belong to the returned observer's lifetime.
 function createPluginHostRetirementObserver(
   waits: readonly PluginHostRegistryRetirement[],
 ): PluginHostRegistryRetirement {
@@ -348,7 +412,6 @@ function createPluginHostRetirementObserver(
   };
 }
 
-/** Prepares one retirement; each waiter keeps its caller's exact instance admission. */
 export function createPluginHostRegistryRetirement(params: {
   cfg?: OpenClawConfig;
   previousRegistry?: PluginRegistry | null;
@@ -361,14 +424,12 @@ export function createPluginHostRegistryRetirement(params: {
   if (!previousRegistry || previousRegistry === params.nextRegistry || !shouldCleanup()) {
     return async () => ({ cleanupCount: 0, failures: [] });
   }
-  // Cold CLI registries still own their load config; a later runtime snapshot may be a successor's.
   const cfg =
     params.cfg ??
     getPluginRuntimeLoadContext(previousRegistry)?.config ??
     getRuntimeConfigSnapshot() ??
     undefined;
   const readConfig = captureRuntimeConfigAsyncReader();
-  const runContextCleanup = preparePluginRunContextCleanup();
   const nextPluginIds = params.nextRegistry
     ? collectLoadedPluginIds(params.nextRegistry)
     : new Set();
@@ -381,13 +442,11 @@ export function createPluginHostRegistryRetirement(params: {
     ...hostPluginIds,
   ]);
   let sessionStoreTargets: Promise<readonly SessionStoreTarget[]> | undefined;
-  // Discover stores after admitted writes finish, using the retiring configuration.
   const resolveSessionStoreTargets = async () =>
     (sessionStoreTargets ??= resolveAllAgentSessionStoreTargetsAsync(cfg ?? (await readConfig())));
   const waits: PluginHostRegistryRetirement[] = [];
   for (const pluginId of previousPluginIds) {
     const record = previousRegistry.plugins.find((entry) => entry.id === pluginId);
-    // A delayed retirement cannot reclaim an instance already adopted by another registry.
     if (
       record &&
       (getPluginRecordRegistry(previousRegistry, record) !== previousRegistry ||
@@ -399,37 +458,37 @@ export function createPluginHostRegistryRetirement(params: {
     const restarted = params.skipPersistentSessionState || nextPluginIds.has(pluginId);
     let result: PluginHostCleanupResult = { cleanupCount: 0, failures: [] };
     const cleanup = hostPluginIds.has(pluginId)
-      ? () =>
-          runContextCleanup(async () => {
-            result = await runPluginHostCleanup({
-              cfg: params.skipPersistentSessionState ? cfg : (cfg ?? (await readConfig())),
-              registry: previousRegistry,
-              pluginId,
-              reason: restarted ? "restart" : "disable",
-              preserveSchedulerJobIds: restarted
-                ? collectSchedulerJobIds(params.nextRegistry, pluginId)
-                : undefined,
-              shouldCleanup,
-              restartPromotedSessionEntrySlotKeys: restarted
-                ? collectRestartPromotedSessionEntrySlotKeys(
-                    previousRegistry,
-                    params.nextRegistry,
-                    pluginId,
-                  )
-                : undefined,
-              preserveSchedulerOwnerRegistry: restarted ? params.nextRegistry : undefined,
-              resolveSessionStoreTargets,
-              skipPersistentSessionState: params.skipPersistentSessionState,
-            });
-            for (const failure of result.failures) {
-              log.warn(
-                `Plugin ${failure.pluginId} cleanup failed (${failure.hookId}): ${formatErrorMessage(failure.error)}`,
-              );
+      ? async () => {
+          result = await runPluginHostCleanup({
+            cfg: params.skipPersistentSessionState ? cfg : (cfg ?? (await readConfig())),
+            registry: previousRegistry,
+            pluginId,
+            reason: restarted ? "restart" : "disable",
+            preserveSchedulerJobIds: restarted
+              ? collectSchedulerJobIds(params.nextRegistry, pluginId)
+              : undefined,
+            shouldCleanup,
+            restartPromotedSessionEntrySlotKeys: restarted
+              ? collectRestartPromotedSessionEntrySlotKeys(
+                  previousRegistry,
+                  params.nextRegistry,
+                  pluginId,
+                )
+              : undefined,
+            preserveSchedulerOwnerRegistry: restarted ? params.nextRegistry : undefined,
+            resolveSessionStoreTargets,
+            skipPersistentSessionState: params.skipPersistentSessionState,
+          });
+          for (const failure of result.failures) {
+            const message = `Plugin ${failure.pluginId} cleanup failed (${failure.hookId}): ${formatErrorMessage(failure.error)}`;
+            if (failure.hookId === "session-store") {
+              log.error(message);
+            } else {
+              log.warn(message);
             }
-          })
+          }
+        }
       : undefined;
-    // Instance disposal retains its real completion even when this caller receives a self-ack.
-    // Rollback may already have started the exact instance disposal before registry retirement.
     const completion: Promise<PluginInstanceDisposalResult> = instance
       ? instance.dispose(instance.disposing ? undefined : cleanup)
       : Promise.resolve()
@@ -437,8 +496,6 @@ export function createPluginHostRegistryRetirement(params: {
           .then(() => ({ errors: [] }));
     void completion.catch(() => {});
     waits.push(async (options) => {
-      // Publication cannot await the turn requesting reload. The raw completion
-      // remains owned above; final shutdown still joins it without this option.
       if (options?.deferConsumers && instance?.hasRetainedConsumers) {
         return { ...result, deferredPluginIds: [pluginId] };
       }

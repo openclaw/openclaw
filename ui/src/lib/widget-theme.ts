@@ -4,6 +4,7 @@ import {
   type WidgetThemeMessage,
   type WidgetThemeToken,
 } from "../../../src/shared/widget-theme.ts";
+import { listen } from "./reactive/listener.ts";
 
 const HOST_TOKEN_SOURCES: Record<WidgetThemeToken, string> = {
   surface: "--bg",
@@ -53,7 +54,6 @@ function changesStylesheet(record: MutationRecord): boolean {
 export function buildWidgetThemeMessage(): WidgetThemeMessage {
   const root = document.documentElement;
   const state = widgetThemeState(root);
-  // Reads in the same task as a theme change precede MutationObserver delivery.
   const revision = JSON.stringify([
     root.dataset.theme,
     root.dataset.themeMode,
@@ -80,10 +80,11 @@ export function buildWidgetThemeMessage(): WidgetThemeMessage {
 }
 
 export function postWidgetTheme(frame: HTMLIFrameElement, targetOrigin = "*"): void {
-  frame.contentWindow?.postMessage(buildWidgetThemeMessage(), targetOrigin);
+  const message = buildWidgetThemeMessage();
+  frame.style.colorScheme = message.mode;
+  frame.contentWindow?.postMessage(message, targetOrigin);
 }
 
-/** Explicit registration also reaches widgets inside a chat component's shadow root. */
 export function registerWidgetThemeFrame(frame: HTMLIFrameElement, origin: string): () => void {
   const frames = widgetThemeState(document.documentElement).frames;
   frames.set(frame, origin);
@@ -98,19 +99,9 @@ function widgetThemeState(root: HTMLElement): WidgetThemeState {
   const state: WidgetThemeState = { frames: new Map() };
   widgetThemes.set(root, state);
   const publish = () => {
-    const registered = state.frames;
-    for (const frame of root.ownerDocument.querySelectorAll<HTMLIFrameElement>(
-      ".chat-tool-card__preview-frame, .board-widget__frame",
-    )) {
-      if (!registered.has(frame)) {
-        postWidgetTheme(frame);
-      }
-    }
-    for (const [frame, origin] of registered) {
+    for (const [frame, origin] of state.frames) {
       if (frame.isConnected) {
         postWidgetTheme(frame, origin);
-      } else {
-        registered.delete(frame);
       }
     }
   };
@@ -125,11 +116,8 @@ function widgetThemeState(root: HTMLElement): WidgetThemeState {
   });
   observer.observe(root, {
     attributes: true,
-    // "style" carries the accent override (inline custom properties on <html>);
-    // without it a user accent change would only reach frames incidentally.
     attributeFilter: ["data-theme", "data-theme-mode", "style"],
   });
-  // Custom palettes replace style text; plugin activation changes link media.
   const head = root.ownerDocument.head;
   observer.observe(head, {
     childList: true,
@@ -138,7 +126,8 @@ function widgetThemeState(root: HTMLElement): WidgetThemeState {
     attributes: true,
     attributeFilter: ["href", "rel", "media", "disabled"],
   });
-  head.addEventListener(
+  listen(
+    head,
     "load",
     (event) => {
       if (event.target instanceof HTMLLinkElement && isStylesheet(event.target)) {

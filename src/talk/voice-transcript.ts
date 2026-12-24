@@ -1,7 +1,6 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { BoundedSerialQueue } from "../shared/bounded-serial-queue.js";
 
-/** Transcript row identity shared by persistence and live relay captions. */
 export function voiceTranscriptEventId(voiceSessionId: string, entryId: string): string {
   return `voice:${voiceSessionId}:${entryId}`;
 }
@@ -11,6 +10,7 @@ export function buildPersistedVoiceMessage(params: {
   text: string;
   timestamp: number;
   provider: string;
+  providerOwned?: boolean;
 }): Record<string, unknown> {
   const provenance = { kind: "realtime_voice", sourceChannel: "talk" };
   if (params.role === "user") {
@@ -28,6 +28,7 @@ export function buildPersistedVoiceMessage(params: {
     provider: params.provider,
     model: "realtime-voice",
     stopReason: "stop",
+    ...(params.providerOwned ? { __openclaw: { voiceTranscript: "provider-owned" } } : {}),
     timestamp: params.timestamp,
     provenance,
   };
@@ -112,7 +113,6 @@ export class VoiceTranscriptOperationRegistry {
   async close(key: string, operation: () => Promise<void>): Promise<void> {
     const owner = this.getOrCreate(key);
     if (!owner.closePromise) {
-      // Seal synchronously so no transcript can enter behind the close barrier.
       owner.queue.seal();
       owner.closePromise = owner.queue.flush({ requireSuccess: true }).then(operation);
     }

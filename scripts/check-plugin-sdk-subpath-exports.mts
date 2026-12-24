@@ -2,8 +2,8 @@
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import * as ts from "typescript/unstable/ast";
-import { API } from "typescript/unstable/sync";
+import * as ts from "typescript/ast";
+import { API } from "typescript/sync";
 import { normalizeRepoPath } from "./lib/guard-inventory-utils.mjs";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
 import {
@@ -73,8 +73,6 @@ function isGeneratedBuildArtifact(filePath: string): boolean {
 }
 
 function isRuntimeModuleReference(node: ts.Node): boolean {
-  // With verbatimModuleSyntax, inline `type` specifiers emit an empty import/export and still
-  // resolve the module. Only declaration-level `import type` and `export type` are erased.
   if (ts.isImportDeclaration(node)) {
     return node.importClause?.phaseModifier !== ts.SyntaxKind.TypeKeyword;
   }
@@ -112,18 +110,17 @@ async function collectViolations(): Promise<PluginSdkViolation[]> {
 
   for (const filePath of files) {
     const sourceText = readFileSync(filePath, "utf8");
-    // Escaped module names need parsing even when the literal SDK prefix is absent.
     if (!sourceText.includes("plugin-sdk") && !sourceText.includes("\\")) {
       continue;
     }
     const repoPath = normalizeRepoPath(repoRoot, filePath);
-    // Workspace packages resolve private facades through TS paths; core runtime stays relative.
     const isCoreRuntimeFile =
       repoPath.startsWith("src/") && !isTestLikeTypeScriptFile(filePath, extraTestSuffixes);
-    const sourceFile = (parser.api ??= new API({ cwd: repoRoot })).createSourceFile(
+    using retainedSource = (parser.api ??= new API({ cwd: repoRoot })).createSourceFile(
       filePath,
       sourceText,
     );
+    const sourceFile = retainedSource.sourceFile;
 
     visitModuleSpecifiers(
       sourceFile,

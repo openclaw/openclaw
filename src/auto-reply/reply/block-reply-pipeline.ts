@@ -11,9 +11,10 @@ import {
   isReplyPayloadStatusNotice,
   isReplyPayloadTerminalContent,
   readReplyPayloadSourceOccurrence,
+  setReplyPayloadMetadata,
+  type ReplyPayloadMetadata,
 } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
-import { createBlockReplyCoalescer } from "./block-reply-coalescer.js";
 import { deliverBlockReply, hasBlockReplyDeliveryCustody } from "./block-reply-delivery.js";
 import type { BlockReplySource } from "./block-reply-source.types.js";
 import type { BlockStreamingCoalescing } from "./block-streaming.js";
@@ -25,8 +26,10 @@ export type BlockReplyPipeline = {
   stop: () => void;
   hasBuffered: () => boolean;
   didStream: () => boolean;
-  /** True only after a final-answer lane payload is sent. */
-  didStreamTerminalReply?: (minimumAssistantMessageIndex?: number) => boolean;
+  didStreamTerminalReply?: (
+    minimumAssistantMessageIndex?: number,
+    refusedAssistantMessageIndex?: number,
+  ) => boolean;
   isAborted: () => boolean;
   hasSentPayload: (payload: ReplyPayload) => boolean;
   getSourceRecovery?: (payload: ReplyPayload) => readonly BlockReplySource[] | undefined;
@@ -34,9 +37,203 @@ export type BlockReplyPipeline = {
   isFinalPayloadRetryBlocked?: (payload: ReplyPayload) => boolean;
   getSentMediaUrls: () => readonly string[];
   getRetryBlockedMediaUrls?: () => readonly string[];
-  hasRetryBlockedTerminalDelivery?: (minimumAssistantMessageIndex?: number) => boolean;
+  hasRetryBlockedTerminalDelivery?: (
+    minimumAssistantMessageIndex?: number,
+    refusedAssistantMessageIndex?: number,
+  ) => boolean;
   hasRetryBlockedDelivery: () => boolean;
 };
+
+function createBlockReplyCoalescer(params: {
+  config: BlockStreamingCoalescing;
+  shouldAbort: () => boolean;
+  onFlush: (payload: ReplyPayload) => Promise<void> | void;
+}) {
+  const { config, shouldAbort, onFlush } = params;
+  const { minChars, maxChars, idleMs, joiner } = config;
+
+  let bufferText = "";
+  let bufferSource: Pick<
+    ReplyPayloadMetadata,
+    "blockSourceText" | "blockSourceRange" | "streamedSourceBoundary"
+  > = {};
+  let bufferedPayload: ReplyPayload | undefined;
+  let idleTimer: NodeJS.Timeout | undefined;
+
+  const clearIdleTimer = () => {
+    clearTimeout(idleTimer);
+    idleTimer = undefined;
+  };
+
+  const resetBuffer = () => {
+    bufferText = "";
+    bufferSource = {};
+    bufferedPayload = undefined;
+  };
+
+  const scheduleIdleFlush = () => {
+    if (idleMs <= 0) {
+      return;
+    }
+    clearIdleTimer();
+    idleTimer = setTimeout(() => {
+      void flush({ force: false });
+    }, idleMs);
+  };
+
+  const flush = async (options?: { force?: boolean }) => {
+    clearIdleTimer();
+    if (shouldAbort()) {
+      resetBuffer();
+      return;
+    }
+    if (!bufferText || !bufferedPayload) {
+      return;
+    }
+    if (!options?.force && bufferText.length < minChars) {
+      scheduleIdleFlush();
+      return;
+    }
+    const payload = setReplyPayloadMetadata(
+      copyReplyPayloadMetadata(bufferedPayload, {
+        ...bufferedPayload,
+        text: bufferText,
+      }),
+      bufferSource,
+    );
+    resetBuffer();
+    await onFlush(payload);
+  };
+
+  const separatorFor = (text: string) =>
+    bufferText.endsWith("\n") || text.startsWith("\n") ? "" : joiner;
+
+  const canMergeBufferedTextWithMedia = (payload: ReplyPayload, text: string) =>
+    Boolean(bufferText) &&
+    (!text || bufferText.length + separatorFor(text).length + text.length <= maxChars) &&
+    bufferedPayload !== undefined &&
+    [bufferedPayload, payload].every(
+      (part) =>
+        !part.audioAsVoice &&
+        !part.isReasoning &&
+        !part.isCommentary &&
+        !isReplyPayloadStatusNotice(part),
+    ) &&
+    (!payload.replyToId || bufferedPayload.replyToId === payload.replyToId);
+
+  const mergeSource = (text: string, source: typeof bufferSource): typeof bufferSource => ({
+    streamedSourceBoundary: bufferText
+      ? bufferSource.streamedSourceBoundary
+      : source.streamedSourceBoundary,
+    blockSourceText:
+      bufferSource.blockSourceText !== undefined || source.blockSourceText !== undefined
+        ? (bufferSource.blockSourceText ?? bufferText) + (source.blockSourceText ?? text)
+        : undefined,
+    blockSourceRange:
+      bufferSource.blockSourceRange && source.blockSourceRange
+        ? [bufferSource.blockSourceRange[0], source.blockSourceRange[1]]
+        : (bufferSource.blockSourceRange ?? source.blockSourceRange),
+  });
+
+  const mergeBufferedTextWithMedia = (payload: ReplyPayload, text: string): ReplyPayload => {
+    const mergedText = text ? `${bufferText}${separatorFor(text)}${text}` : bufferText;
+    const mergedSource = mergeSource(text, text ? (getReplyPayloadMetadata(payload) ?? {}) : {});
+    const mergedPayload: ReplyPayload = {
+      ...bufferedPayload,
+      ...payload,
+      text: mergedText,
+      replyToId: payload.replyToId ?? bufferedPayload?.replyToId,
+      replyToCurrent: payload.replyToCurrent || bufferedPayload?.replyToCurrent,
+      replyToTag: payload.replyToTag || bufferedPayload?.replyToTag,
+    };
+    const metadataMergedPayload = copyReplyPayloadMetadata(
+      bufferedPayload ?? mergedPayload,
+      mergedPayload,
+    );
+    resetBuffer();
+    return setReplyPayloadMetadata(
+      copyReplyPayloadMetadata(payload, metadataMergedPayload),
+      mergedSource,
+    );
+  };
+
+  const enqueue = (payload: ReplyPayload) => {
+    if (shouldAbort()) {
+      return;
+    }
+    const reply = resolveSendableOutboundReplyParts(payload);
+    const text = reply.text;
+    const source = {
+      blockSourceText: getReplyPayloadMetadata(payload)?.blockSourceText,
+      blockSourceRange: getReplyPayloadMetadata(payload)?.blockSourceRange,
+      streamedSourceBoundary: getReplyPayloadMetadata(payload)?.streamedSourceBoundary,
+    };
+    if (reply.hasMedia) {
+      if (canMergeBufferedTextWithMedia(payload, text)) {
+        void onFlush(mergeBufferedTextWithMedia(payload, text));
+        return;
+      }
+      void flush({ force: true });
+      void onFlush(payload);
+      return;
+    }
+    if (!reply.hasText) {
+      return;
+    }
+
+    const replyToConflict = Boolean(
+      payload.replyToId && bufferedPayload?.replyToId !== payload.replyToId,
+    );
+    const visibilityConflict =
+      bufferedPayload &&
+      (bufferedPayload.isReasoning !== payload.isReasoning ||
+        bufferedPayload.isCommentary !== payload.isCommentary ||
+        bufferedPayload.isCompactionNotice !== payload.isCompactionNotice ||
+        bufferedPayload.isFallbackNotice !== payload.isFallbackNotice ||
+        isReplyPayloadStatusNotice(bufferedPayload) !== isReplyPayloadStatusNotice(payload));
+    if (
+      bufferText &&
+      (replyToConflict ||
+        bufferedPayload?.audioAsVoice !== payload.audioAsVoice ||
+        visibilityConflict)
+    ) {
+      void flush({ force: true });
+    }
+
+    if (!bufferText) {
+      bufferedPayload = payload;
+    }
+
+    let nextText = bufferText ? `${bufferText}${separatorFor(text)}${text}` : text;
+    const replaceSource = nextText.length > maxChars;
+    if (replaceSource) {
+      if (bufferText) {
+        void flush({ force: true });
+        bufferedPayload = payload;
+      }
+      if (text.length >= maxChars) {
+        void onFlush(payload);
+        return;
+      }
+      nextText = text;
+    }
+
+    bufferSource = replaceSource ? source : mergeSource(text, source);
+    bufferText = nextText;
+    if (bufferText.length >= maxChars) {
+      void flush({ force: true });
+      return;
+    }
+    scheduleIdleFlush();
+  };
+
+  return {
+    enqueue,
+    flush,
+    hasBuffered: () => Boolean(bufferText),
+    stop: clearIdleTimer,
+  };
+}
 
 function createBlockReplyContentIdentity(payload: ReplyPayload) {
   const reply = resolveSendableOutboundReplyParts(payload);
@@ -64,9 +261,6 @@ function createBlockReplyPayloadKey(payload: ReplyPayload): string {
 }
 
 export function createBlockReplyContentKey(payload: ReplyPayload): string {
-  // Content-only key used for final-payload suppression after block streaming.
-  // This intentionally ignores replyToId so a streamed threaded payload and the
-  // later final payload still collapse when they carry the same content.
   return JSON.stringify(createBlockReplyContentIdentity(payload));
 }
 
@@ -85,7 +279,6 @@ export function createBlockReplyPipeline(params: {
   ) => Promise<void> | void;
   timeoutMs: number;
   coalescing?: BlockStreamingCoalescing;
-  /** Buffer audio until its voice presentation metadata has arrived. */
   isAudioPayload?: (payload: ReplyPayload) => boolean;
 }): BlockReplyPipeline {
   const { onBlockReply, coalescing, isAudioPayload } = params;
@@ -130,7 +323,7 @@ export function createBlockReplyPipeline(params: {
     void coalescer?.flush({ force: true });
   };
 
-  const sendPayload = (payload: ReplyPayload, bypassSeenCheck = false) => {
+  const sendPayload = (payload: ReplyPayload, bypassSeenCheck: boolean) => {
     if (aborted) {
       return;
     }
@@ -166,8 +359,6 @@ export function createBlockReplyPipeline(params: {
     attempts.push(attempt);
     blockAttemptsByMessage.set(index, attempts);
 
-    // Preserve outbound order by chaining sends; abort after timeout to avoid stale blocks.
-    const fallbackAbortController = new AbortController();
     let timeoutSignal: AbortSignal | undefined;
     sendChain = sendChain
       .then(async () => {
@@ -181,7 +372,7 @@ export function createBlockReplyPipeline(params: {
             timeoutSignal = signal;
             return await deliverBlockReply(() =>
               onBlockReply(payload, {
-                abortSignal: signal ?? fallbackAbortController.signal,
+                abortSignal: signal,
                 timeoutMs,
               }),
             );
@@ -239,7 +430,7 @@ export function createBlockReplyPipeline(params: {
         shouldAbort: () => aborted,
         onFlush: (payload) => {
           bufferedAssistantMessageIndex = undefined;
-          sendPayload(payload, /* bypassSeenCheck */ true);
+          sendPayload(payload, true);
         },
       })
     : null;
@@ -263,7 +454,7 @@ export function createBlockReplyPipeline(params: {
       const finalPayload = seenAudioAsVoice
         ? copyReplyPayloadMetadata(payload, { ...payload, audioAsVoice: true })
         : payload;
-      sendPayload(finalPayload, /* bypassSeenCheck */ true);
+      sendPayload(finalPayload, true);
     }
     bufferedPayloads.length = 0;
   };
@@ -279,9 +470,6 @@ export function createBlockReplyPipeline(params: {
       assistantMessageIndex !== bufferedAssistantMessageIndex &&
       coalescer.hasBuffered()
     ) {
-      // Logical assistant blocks must not be merged together by the generic
-      // coalescer. Force-flush the previous buffered block before starting a
-      // new assistant-message block.
       flushBufferedAssistantBlock();
     }
     const payloadKey = createBlockReplyPayloadKey(payload);
@@ -307,7 +495,6 @@ export function createBlockReplyPipeline(params: {
       flushBufferedAssistantBlock();
       return;
     }
-    // Buffered audio is an ordering boundary, even when voice metadata arrives later.
     flushBuffered();
     const hasNonTextContent = hasOutboundReplyContent(
       { ...payload, text: undefined, mediaUrl: undefined, mediaUrls: undefined },
@@ -318,7 +505,7 @@ export function createBlockReplyPipeline(params: {
       return;
     }
     void coalescer?.flush({ force: true });
-    sendPayload(payload, /* bypassSeenCheck */ false);
+    sendPayload(payload, false);
   };
 
   const flush = async (options?: { force?: boolean }) => {
@@ -328,9 +515,6 @@ export function createBlockReplyPipeline(params: {
     await sendChain;
   };
 
-  // A final payload joins every text item of its physical assistant message, and each item
-  // streamed under its own index (hidden commentary items take indexes without blocks), so
-  // also match item runs back to the message start.
   const matchingTerminalAttempts = function* (payload: ReplyPayload) {
     const index = getReplyPayloadMetadata(payload)?.assistantMessageIndex;
     if (index === undefined) {
@@ -354,11 +538,13 @@ export function createBlockReplyPipeline(params: {
   const hasAttempt = (
     predicate: (attempt: BlockAttempt) => boolean,
     minimumAssistantMessageIndex?: number,
+    refusedAssistantMessageIndex = Infinity,
   ) => {
     for (const [index, attempts] of blockAttemptsByMessage) {
       if (
         (minimumAssistantMessageIndex === undefined ||
           (index ?? 0) >= minimumAssistantMessageIndex) &&
+        (index ?? 0) < refusedAssistantMessageIndex &&
         attempts.some(predicate)
       ) {
         return true;
@@ -373,10 +559,11 @@ export function createBlockReplyPipeline(params: {
     stop: () => coalescer?.stop(),
     hasBuffered: () => coalescer?.hasBuffered() || bufferedPayloads.length > 0,
     didStream: () => didStream,
-    didStreamTerminalReply: (minimumAssistantMessageIndex = 0) =>
+    didStreamTerminalReply: (minimumAssistantMessageIndex, refusedAssistantMessageIndex) =>
       hasAttempt(
         (attempt) => attempt.terminalDeliveryConfirmed === true,
         minimumAssistantMessageIndex,
+        refusedAssistantMessageIndex,
       ),
     isAborted: () => aborted,
     hasSentExactPayload: (payload) =>
@@ -442,10 +629,11 @@ export function createBlockReplyPipeline(params: {
     },
     getSentMediaUrls: () => Array.from(sentMediaUrls),
     hasRetryBlockedDelivery: () => hasAttempt(hasBlockReplyDeliveryCustody),
-    hasRetryBlockedTerminalDelivery: (minimumAssistantMessageIndex = 0) =>
+    hasRetryBlockedTerminalDelivery: (minimumAssistantMessageIndex, refusedAssistantMessageIndex) =>
       hasAttempt(
         (attempt) => attempt.terminal && hasBlockReplyDeliveryCustody(attempt),
         minimumAssistantMessageIndex,
+        refusedAssistantMessageIndex,
       ),
     getRetryBlockedMediaUrls: () =>
       Array.from(

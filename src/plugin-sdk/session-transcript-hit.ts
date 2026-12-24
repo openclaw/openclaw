@@ -1,8 +1,8 @@
 import path from "node:path";
 import { normalizeOptionalString } from "../../packages/normalization-core/src/string-coerce.js";
 import { parseUsageCountedSessionIdFromFileName } from "../config/sessions/artifacts.js";
-import { loadCombinedSessionStoreForGatewayCore as loadGatewaySessionStore } from "../config/sessions/combined-store-gateway.js";
 import type { GatewayCombinedSessionStore } from "../config/sessions/combined-store-gateway.js";
+import { loadCombinedSessionStoreForGatewayCore as loadGatewaySessionStore } from "../config/sessions/combined-store-gateway.native.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
@@ -21,7 +21,7 @@ export type {
   SessionTranscriptReadParams,
 } from "./session-transcript-memory-hit.js";
 
-/** @deprecated Await loadCombinedSessionStoreForGatewayAsync. Final compatibility day: 2026-12-31. */
+/** @deprecated Await loadCombinedSessionStoreForGatewayAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
 export function loadCombinedSessionStoreForGateway(
   cfg: OpenClawConfig,
   opts: { agentId?: string; configuredAgentsOnly?: boolean } = {},
@@ -32,7 +32,6 @@ export function loadCombinedSessionStoreForGateway(
     replacement: "loadCombinedSessionStoreForGatewayAsync",
     compatibility: "The synchronous loader retains its complete session-entry return value.",
   });
-  // This published view has no projection option; installed plugins receive complete entries.
   const result = loadGatewaySessionStore(cfg, {
     ...opts,
     includeIncognito: false,
@@ -41,7 +40,6 @@ export function loadCombinedSessionStoreForGateway(
   return projectPluginSessionStore(result);
 }
 
-/** Loads the complete cross-session plugin view through the existing database workers. */
 export async function loadCombinedSessionStoreForGatewayAsync(
   cfg: OpenClawConfig,
   opts: { agentId?: string; configuredAgentsOnly?: boolean } = {},
@@ -61,15 +59,12 @@ function projectPluginSessionStore(
 ) {
   return {
     storePath: result.storePath,
-    // Plugin search hits can be re-persisted into durable transcripts, so the
-    // SDK cross-session view must never expose incognito content.
     store: Object.fromEntries(
       Object.entries(result.store).filter(([sessionKey]) => !isIncognitoSessionKey(sessionKey)),
     ),
   };
 }
 
-/** Canonical session identity parsed from a transcript search-hit path. */
 export type SessionTranscriptHitIdentity = {
   stem: string;
   ownerAgentId?: string;
@@ -90,17 +85,10 @@ function parseSessionsPath(hitPath: string): { base: string; ownerAgentId?: stri
   return { base, ownerAgentId };
 }
 
-/**
- * Derive transcript stem `S` from a memory search hit path for `source === "sessions"`.
- * Builtin index uses `sessions/<basename>.jsonl`.
- * Archived transcripts (`.jsonl.reset.<iso>` / `.jsonl.deleted.<iso>`) resolve
- * to the same stem as the live `.jsonl` they were rotated from.
- */
 export function extractTranscriptStemFromSessionsMemoryHit(hitPath: string): string | null {
   return extractTranscriptIdentityFromSessionsMemoryHit(hitPath)?.stem ?? null;
 }
 
-/** Parse live/archive ownership metadata from a sessions-memory hit path. */
 export function extractTranscriptIdentityFromSessionsMemoryHit(
   hitPath: string,
 ): SessionTranscriptHitIdentity | null {
@@ -116,11 +104,6 @@ export function extractTranscriptIdentityFromSessionsMemoryHit(
   return null;
 }
 
-/**
- * Map transcript stem to canonical session store keys (all agents in the combined store).
- * Session tools visibility and agent-to-agent policy are enforced by the caller (e.g.
- * `createSessionVisibilityGuard`), including cross-agent cases.
- */
 export function resolveTranscriptStemToSessionKeys(params: {
   store: Record<string, SessionEntry>;
   stem: string;

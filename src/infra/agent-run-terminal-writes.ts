@@ -1,23 +1,16 @@
-import { composeSessionSourceAssertion } from "../config/sessions/session-source-authority.js";
 import type { AgentRunDelegatedAuthority } from "./agent-run-authority.types.js";
-import {
-  captureAgentRunDelegatedSourceAssertion,
-  getAgentRunContext,
-  validateAgentRunDelegatedAuthority,
-} from "./agent-run-registry.js";
+import { getAgentRunContext, getAgentRunLifecycleGeneration } from "./agent-run-registry.js";
 import type { AgentRunContext } from "./agent-run-registry.types.js";
 
 type OperationalRunInstance = AgentRunDelegatedAuthority["operationalRunInstance"];
 type TerminalWriteContext = { run: <T>(write: () => T) => T };
 type TerminalWrites = {
+  owner: AgentRunContext;
   instance: OperationalRunInstance;
-  authority?: AgentRunDelegatedAuthority;
-  context?: TerminalWriteContext;
   pending: Set<Promise<void>>;
 };
 
 const terminalWrites = new WeakMap<AgentRunContext, TerminalWrites>();
-// Registry cleanup revokes writers, but cannot discard work already accepted by them.
 const operationalTerminalWrites = new WeakMap<OperationalRunInstance, TerminalWrites>();
 
 function prepareTerminalWrites(owner: AgentRunContext, instance: OperationalRunInstance) {
@@ -30,14 +23,13 @@ function prepareTerminalWrites(owner: AgentRunContext, instance: OperationalRunI
     throw new Error("Terminal write settlement owner changed");
   }
   if (!current || current.instance !== instance) {
-    current = { instance, pending: new Set() };
+    current = { owner, instance, pending: new Set() };
     terminalWrites.set(owner, current);
   }
   operationalTerminalWrites.set(instance, current);
   return current;
 }
 
-/** Register settlement before a projected turn can fail prior to runtime admission. */
 export function bindAgentRunTerminalWriteSettlement(instance: OperationalRunInstance): void {
   const owner = getAgentRunContext(instance.runId);
   if (owner) {
@@ -51,10 +43,11 @@ function trackTerminalWrite(current: TerminalWrites, persistence: Promise<void>)
   void persistence.then(settled, settled);
 }
 
-/** Capture accepted-work settlement independently of permission to perform a write. */
-export function captureAgentRunTerminalPersistence(runId: string) {
-  const writeContext = captureAgentRunTerminalWriteContext(runId);
-  const owner = getAgentRunContext(runId);
+export function captureAgentRunTerminalPersistence(
+  runId: string,
+  owner = getAgentRunContext(runId),
+) {
+  const writeContext = captureAgentRunTerminalWriteContext(runId, owner);
   const current = owner ? terminalWrites.get(owner) : undefined;
   return {
     writeContext,
@@ -66,91 +59,61 @@ export function captureAgentRunTerminalPersistence(runId: string) {
   };
 }
 
-/** Bind a prepared runtime's write context to its exact live operational owner. */
-export function bindAgentRunTerminalWriteContext(
-  authority: AgentRunDelegatedAuthority,
-  context: TerminalWriteContext,
-): void {
-  const owner = getAgentRunContext(authority.operationalRunInstance.runId);
-  if (owner?.delegatedAuthority !== authority || !validateAgentRunDelegatedAuthority(authority)) {
-    throw new Error("Terminal write owner is no longer active");
-  }
-  const current = prepareTerminalWrites(owner, authority.operationalRunInstance);
-  current.authority = authority;
-  current.context = context;
-}
-
-/** A new fallback candidate cannot borrow the preceding runtime's account context. */
-export function clearAgentRunTerminalWriteContext(instance: OperationalRunInstance): void {
-  const owner = getAgentRunContext(instance.runId);
-  const current = owner ? terminalWrites.get(owner) : undefined;
-  if (current?.instance === instance) {
-    current.context = undefined;
-  }
-}
-
 export type CapturedAgentRunTerminalWriteContext = TerminalWriteContext & {
   assertCurrent: () => void;
   track: (persistence: Promise<void>) => void;
 };
 
-/** Capture before async session resolution; a replaced candidate revokes this exact capture. */
 function captureAgentRunTerminalWriteContext(
   runId: string,
+  owner: AgentRunContext | undefined,
 ): CapturedAgentRunTerminalWriteContext | undefined {
-  const owner = getAgentRunContext(runId);
-  const authority = owner?.delegatedAuthority;
-  if (!owner || !authority) {
+  if (!owner?.lifecycleGeneration) {
     return undefined;
   }
   const refuse = (): never => {
     throw new Error("Terminal write owner changed before commit");
   };
-  const source = captureAgentRunDelegatedSourceAssertion(authority, refuse);
-  if (!source) {
+  const authority = owner.delegatedAuthority;
+  const current = authority
+    ? prepareTerminalWrites(owner, authority.operationalRunInstance)
+    : terminalWrites.get(owner);
+  if (!current) {
     return undefined;
   }
-  // Embedded runtimes have no account-specific CLI context, but their accepted
-  // terminal writes must settle before the same operational admission closes.
-  const current = prepareTerminalWrites(owner, authority.operationalRunInstance);
-  current.authority ??= authority;
-  if (current.authority !== authority) {
-    return undefined;
-  }
+  const lifecycleGeneration = owner.lifecycleGeneration;
   const captured = current;
-  const context = captured.context;
-  const assertBinding = () => {
+  const assertCurrent = () => {
+    const currentOwner = getAgentRunContext(runId);
     if (
-      getAgentRunContext(runId) !== owner ||
+      getAgentRunLifecycleGeneration() !== lifecycleGeneration ||
+      (currentOwner && currentOwner !== owner) ||
       terminalWrites.get(owner) !== captured ||
-      captured.context !== context ||
-      owner.delegatedAuthority !== captured.authority ||
-      captured.authority !== authority
+      (owner.delegatedAuthority &&
+        owner.delegatedAuthority.operationalRunInstance !== captured.instance)
     ) {
       refuse();
     }
-    source.assertBinding();
   };
-  const assertCurrent = composeSessionSourceAssertion([source.assertCurrent], (assertSource) => {
-    assertBinding();
-    assertSource();
-  });
   return {
     assertCurrent,
     run: (write) => {
-      assertBinding();
-      return context ? context.run(write) : write();
+      assertCurrent();
+      return write();
     },
     track: (persistence) => trackTerminalWrite(captured, persistence),
   };
 }
 
-/** Normal completion joins accepted terminal writes; explicit authority close stays immediate. */
 export async function drainAgentRunTerminalWrites(instance: OperationalRunInstance): Promise<void> {
   const current = operationalTerminalWrites.get(instance);
   if (current) {
     while (current.pending.size > 0) {
       await Promise.allSettled(current.pending);
     }
+    if (terminalWrites.get(current.owner)?.instance === instance) {
+      terminalWrites.delete(current.owner);
+    }
+    operationalTerminalWrites.delete(instance);
   }
 }

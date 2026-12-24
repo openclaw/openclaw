@@ -1,11 +1,13 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AssistantDeliveryTtsFacts, AssistantMessage } from "../../llm/types.js";
-import { extractAssistantPhaseText } from "../../shared/chat-message-content.js";
+import {
+  extractAssistantPhaseText,
+  prepareAssistantTranscriptText,
+} from "../../shared/chat-message-content.js";
 import type { LatestTranscriptAssistantText } from "./session-accessor.types.js";
 
 type AssistantDeliveryFacts = NonNullable<AssistantMessage["openclawDelivery"]>;
 
-/** Decode only persisted delivery facts; transcript records cannot supply runtime authority. */
 function readAssistantDeliveryFacts(value: unknown): AssistantDeliveryFacts | undefined {
   if (!isRecord(value)) {
     return undefined;
@@ -18,6 +20,9 @@ function readAssistantDeliveryFacts(value: unknown): AssistantDeliveryFacts | un
     facts.replyToId = value.replyToId;
   } else if (value.replyToCurrent === true) {
     facts.replyToCurrent = true;
+  }
+  if (typeof value.sourceMessageId === "string" && /^[1-9]\d{0,19}$/.test(value.sourceMessageId)) {
+    facts.sourceMessageId = value.sourceMessageId;
   }
   if (Array.isArray(value.mediaUrls)) {
     const mediaUrls = value.mediaUrls.filter(
@@ -55,7 +60,6 @@ function readAssistantDeliveryFacts(value: unknown): AssistantDeliveryFacts | un
   return Object.keys(facts).length ? facts : undefined;
 }
 
-/** Mirror identity retains media references independently of filename-only display text. */
 export function projectAssistantTranscriptMirrorIdentity(message: unknown) {
   if (!isRecord(message) || message.role !== "assistant" || !Array.isArray(message.content)) {
     return undefined;
@@ -72,7 +76,6 @@ export function projectAssistantTranscriptMirrorIdentity(message: unknown) {
     : undefined;
 }
 
-/** SQLite and retained JSONL readers expose the same authored text and delivery facts. */
 export function projectAssistantTranscriptText(
   message: unknown,
   id?: unknown,
@@ -80,7 +83,7 @@ export function projectAssistantTranscriptText(
   if (!isRecord(message) || message.role !== "assistant") {
     return undefined;
   }
-  const text = extractAssistantPhaseText(message);
+  const text = prepareAssistantTranscriptText(message, extractAssistantPhaseText(message));
   if (!text?.trim()) {
     return undefined;
   }

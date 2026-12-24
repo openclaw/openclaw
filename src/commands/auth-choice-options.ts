@@ -1,4 +1,3 @@
-// Builds provider-aware auth-choice options and grouped onboarding menus.
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -19,18 +18,10 @@ function compareOptionLabels(a: AuthChoiceOption, b: AuthChoiceOption): number {
   return a.label.localeCompare(b.label);
 }
 
-/** Keep the first-tier provider list stable; every other group belongs under More. */
 export function isFeaturedAuthChoiceGroup(group: AuthChoiceGroup): boolean {
   return isFeaturedProviderAuthChoiceGroup(group.value);
 }
 
-function compareAssistantOptions(a: AuthChoiceOption, b: AuthChoiceOption): number {
-  const priorityA = a.assistantPriority ?? 0;
-  const priorityB = b.assistantPriority ?? 0;
-  return priorityA - priorityB || compareOptionLabels(a, b);
-}
-
-/** Sort auth-choice groups with featured providers first, then stable labels. */
 export function compareAuthChoiceGroups(a: AuthChoiceGroup, b: AuthChoiceGroup): number {
   return compareProviderAuthChoiceGroups(
     { id: a.value, label: a.label },
@@ -38,14 +29,6 @@ export function compareAuthChoiceGroups(a: AuthChoiceGroup, b: AuthChoiceGroup):
   );
 }
 
-/**
- * Format every accepted `--auth-choice` value for CLI help and validation.
- *
- * This is the single owner of that set: help text, onboard preflight, and the
- * non-interactive dispatcher all render it, so an advertised value is always an
- * accepted one. Deprecated aliases stay out; `auth-choice-legacy.ts` normalizes
- * them before any surface sees them.
- */
 export function formatAuthChoiceChoicesForCli(params?: {
   config?: OpenClawConfig;
   workspaceDir?: string;
@@ -61,7 +44,6 @@ export function formatAuthChoiceChoicesForCli(params?: {
   return uniqueStrings(values).join("|");
 }
 
-/** Build grouped auth choices, filtering manual-only methods by default. */
 export function buildAuthChoiceGroups(params: {
   includeSkip: boolean;
   assistantVisibleOnly?: boolean;
@@ -136,7 +118,11 @@ export function buildAuthChoiceGroups(params: {
     });
   }
   for (const group of groupsById.values()) {
-    group.options = group.options.toSorted(compareAssistantOptions);
+    group.options = group.options.toSorted((a, b) => {
+      const priorityA = a.assistantPriority ?? 0;
+      const priorityB = b.assistantPriority ?? 0;
+      return priorityA - priorityB || compareOptionLabels(a, b);
+    });
   }
   const groups = Array.from(groupsById.values()).toSorted(compareAuthChoiceGroups);
 

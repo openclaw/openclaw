@@ -1,26 +1,15 @@
-import { existsSync } from "node:fs";
 import { estimateStringChars } from "@openclaw/normalization-core/cjk-chars";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { iterateSessionContextEntries } from "../../../packages/agent-core/src/harness/session/session.js";
 import { parseDurationMs } from "../../cli/parse-duration.js";
 import type { AgentContextPruningConfig } from "../../config/types.agent-defaults.js";
-import { createDedupeCache } from "../../infra/dedupe.js";
-import { formatErrorMessage } from "../../infra/errors.js";
-import { emitSessionTranscriptUpdate } from "../../sessions/transcript-events.js";
+import { freezeTrustedJsonSnapshot } from "../../shared/immutable-data.js";
 import { compileGlobPatterns, matchesAnyGlobPattern } from "../glob-pattern.js";
 import type { AgentMessage } from "../runtime/index.js";
-import type { SessionManager } from "../sessions/index.js";
 import { formatFullOutputFooter } from "../sessions/tools/tool-contracts.js";
-import {
-  calculateMaxToolResultCharsWithCap,
-  resolveAutoLiveToolResultMaxChars,
-  resolveLiveToolResultMaxChars,
-} from "../tool-result-limits.js";
+import { resolveLiveToolResultMaxChars } from "../tool-result-limits.js";
 import { readCacheTtlCheckpoint } from "./cache-ttl-checkpoint.js";
-import { formatContextLimitTruncationNotice } from "./context-truncation-notice.js";
-import { log } from "./logger.js";
 import {
   recordToolResultPromptProjection,
   type ToolResultPromptProjectionState,
@@ -29,18 +18,22 @@ import { dropThinkingBlocks } from "./thinking.js";
 import {
   getToolResultProjectionBaseKey,
   getToolResultProjectionKeys,
-  getToolResultTextBlocks,
   hashToolResultText,
   TOOL_RESULT_PROJECTION_KEY,
 } from "./tool-result-projection-key.js";
+import { projectToolResultMessage } from "./tool-result-projection-message.js";
 import {
   estimateToolResultTextChars,
+  getToolResultHistoryTextBudget,
+  MIN_KEEP_CHARS,
+  resolveEffectiveMinKeepChars,
+  getToolResultTextBudget,
   isToolResultTextBlock,
-  readPreparedToolResultTextChars,
+  keepToolResultTextPrefix,
+  prepareToolResultTextChars,
   sliceToolResultTextTailToBudget,
   sliceToolResultTextToBudget,
 } from "./tool-result-text-budget.js";
-import { rewriteTranscriptEntriesInSessionManager } from "./transcript-rewrite.js";
 
 export {
   DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
@@ -69,9 +62,7 @@ export function resolveCacheTtlPruningSettings(
   let ttlMs = 5 * 60_000;
   try {
     ttlMs = config.ttl ? parseDurationMs(config.ttl, { defaultUnit: "m" }) : ttlMs;
-  } catch {
-    // Invalid durations retain the shipped five-minute default.
-  }
+  } catch {}
   const normalize = normalizeLowercaseStringOrEmpty;
   const deny = compileGlobPatterns({ raw: config.tools?.deny, normalize });
   const allow = compileGlobPatterns({ raw: config.tools?.allow, normalize });
@@ -165,15 +156,39 @@ function softPruneCacheTtlToolResult(
   if (!hasImage && text.length <= 4_000) {
     return message;
   }
+  const headAndTail =
+    text.length <= 4_000
+      ? text
+      : `${sliceUtf16Safe(text, 0, 1_500)}\n...\n${sliceUtf16Safe(text, -1_500)}`;
+  const spill = text.length > 4_000 ? resolveVisibleToolResultSpill(message) : undefined;
+  const spillFooter = spill ? formatFullOutputFooter(spill.path) : undefined;
+  const spillNote = spillFooter && !headAndTail.includes(spillFooter) ? ` ${spillFooter}.` : "";
   const projected =
     text.length <= 4_000
       ? text
-      : `${sliceUtf16Safe(text, 0, 1_500)}\n...\n${sliceUtf16Safe(text, -1_500)}\n\n` +
-        `[Tool result trimmed: kept first 1500 chars and last 1500 chars of ${text.length} chars.]`;
-  return { ...message, content: [{ type: "text", text: projected }] };
+      : `${headAndTail}\n\n` +
+        `[Tool result trimmed: kept first 1500 chars and last 1500 chars of ${text.length} chars.${spillNote}]`;
+  return { ...message, content: freezeTrustedJsonSnapshot([{ type: "text", text: projected }]) };
 }
 
-/** Projects expired cache-TTL history without mutating the transcript. */
+function formatHardClearCacheTtlText(
+  placeholder: string,
+  source: AgentMessage | undefined,
+): string {
+  if (source?.role !== "toolResult") {
+    return placeholder;
+  }
+  const spill = resolveVisibleToolResultSpill(source);
+  if (!spill) {
+    return placeholder;
+  }
+  const kind = spill.truncated ? "partial" : "full";
+  const count = spill.truncated
+    ? ` (${spill.chars === undefined ? "capped content" : `first ${spill.chars} chars`})`
+    : "";
+  return `${placeholder}\n[${kind} output preserved — ${formatFullOutputFooter(spill.path)}${count}; read it if the output is needed]`;
+}
+
 export function pruneExpiredCacheTtlToolResults(params: {
   messages: AgentMessage[];
   settings: CacheTtlPruningSettings;
@@ -182,18 +197,15 @@ export function pruneExpiredCacheTtlToolResults(params: {
   dropThinkingBlocksForEstimate: boolean;
   now: number;
   projectionState: ToolResultPromptProjectionState;
-  /** False replays existing projections only, when another owner (server clearing) prunes. */
   pruneNewRounds: boolean;
   onPruned?: () => void;
 }): AgentMessage[] {
   const { settings, projectionState } = params;
-  const projection = projectToolResultBranch({
-    branch: buildToolResultPlanningBranch(params.messages),
+  const projection = projectToolResultMessages({
+    messages: params.messages,
     projectionState,
   });
-  const messages = params.messages.map(
-    (message, index) => projection.branch[index]?.message ?? message,
-  );
+  const messages = projection.messages;
   const unchanged = messages.some((message, index) => message !== params.messages[index])
     ? messages
     : params.messages;
@@ -208,7 +220,6 @@ export function pruneExpiredCacheTtlToolResults(params: {
       ? Object.assign({}, message, { [TOOL_RESULT_PROJECTION_KEY]: key })
       : message;
     if (key) {
-      // TTL gates new edits only: replay these bytes until their source leaves the session.
       recordToolResultPromptProjection(projectionState, key, replacement, mode);
       projectionState.frozen.add(key);
     }
@@ -230,7 +241,6 @@ export function pruneExpiredCacheTtlToolResults(params: {
     return unchanged;
   }
   const estimate = params.dropThinkingBlocksForEstimate ? dropThinkingBlocks(messages) : messages;
-  // Thinking removal preserves positions; reuse costs only within this pruning pass.
   const messageChars = estimate.map(cacheTtlMessageChars);
   let totalChars = messageChars.reduce((sum, chars) => sum + chars, 0);
   const charWindow = params.contextWindowTokens * 4;
@@ -256,7 +266,6 @@ export function pruneExpiredCacheTtlToolResults(params: {
     if (previousMode === "soft") {
       continue;
     }
-    // Trim the canonical source, not the oversized projection, so a restart re-derives identical bytes.
     const source = params.messages[index];
     const projected = source?.role === "toolResult" ? softPruneCacheTtlToolResult(source) : source;
     if (projected && projected !== source && projected.role === "toolResult") {
@@ -281,7 +290,12 @@ export function pruneExpiredCacheTtlToolResults(params: {
       }
       const cleared = {
         ...message,
-        content: [{ type: "text" as const, text: settings.placeholder }],
+        content: freezeTrustedJsonSnapshot([
+          {
+            type: "text" as const,
+            text: formatHardClearCacheTtlText(settings.placeholder, params.messages[index]),
+          },
+        ]),
       };
       totalChars += cacheTtlMessageChars(cleared) - chars;
       recordProjection(index, cleared, "hard");
@@ -293,65 +307,22 @@ export function pruneExpiredCacheTtlToolResults(params: {
   return next ?? unchanged;
 }
 
-const MIN_KEEP_CHARS = 2_000;
 const RECOVERY_MIN_KEEP_CHARS = 0;
-const TOOL_RESULT_WARNING_DEDUPE_LIMIT = 1_024;
-export const toolResultWarningDedupe = {
-  promptPressure: createDedupeCache({ ttlMs: 0, maxSize: TOOL_RESULT_WARNING_DEDUPE_LIMIT }),
-  sessionRecovery: createDedupeCache({ ttlMs: 0, maxSize: TOOL_RESULT_WARNING_DEDUPE_LIMIT }),
-};
-
-type ToolResultTruncationOptions = {
+export type ToolResultTruncationOptions = {
   suffix?: (truncatedChars: number) => string;
   minKeepChars?: number;
   minimumRawWeight?: number;
 };
 
-const DEFAULT_SUFFIX = formatContextLimitTruncationNotice;
+export function formatOmittedCharsNotice(omittedChars: number): string {
+  return `[... ${Math.max(1, Math.floor(omittedChars))} chars omitted]`;
+}
+
+const DEFAULT_SUFFIX = formatOmittedCharsNotice;
 const COMPACT_RECOVERY_SUFFIX = (truncatedChars: number) =>
   `[... ${Math.max(1, Math.floor(truncatedChars))} chars truncated; narrow args]`;
 const AGGREGATE_ELISION_MARKER =
   "[tool result elided: aggregate tool-result budget exceeded; rerun the command if the output is needed]";
-
-function logToolResultSessionTruncation(params: {
-  rewrittenEntries: number;
-  contextWindowTokens: number;
-  maxChars: number;
-  aggregateBudgetChars: number;
-  oversizedReplacementCount: number;
-  aggregateReplacementCount: number;
-  sessionKey?: string;
-  sessionId?: string;
-}): void {
-  const sessionLogKey = params.sessionKey ?? params.sessionId ?? "unknown";
-  const message =
-    `[tool-result-truncation] Truncated ${params.rewrittenEntries} tool result(s) in session ` +
-    `(contextWindow=${params.contextWindowTokens} maxChars=${params.maxChars} ` +
-    `aggregateBudgetChars=${params.aggregateBudgetChars} ` +
-    `oversized=${params.oversizedReplacementCount} aggregate=${params.aggregateReplacementCount}) ` +
-    `sessionKey=${sessionLogKey}`;
-  if (
-    params.aggregateReplacementCount <= 0 ||
-    toolResultWarningDedupe.sessionRecovery.check(sessionLogKey)
-  ) {
-    log.info(message);
-    return;
-  }
-  log.warn(
-    `${message}; aggregate tool-result pressure detected; consider /compact or /new if pressure persists`,
-  );
-}
-
-function resolveEffectiveMinKeepChars(
-  maxChars: number,
-  options: ToolResultTruncationOptions,
-  suffixFactory: (truncatedChars: number) => string,
-): number {
-  const minKeepChars = options.minKeepChars ?? MIN_KEEP_CHARS;
-  const budgetOptions = { minimumRawWeight: options.minimumRawWeight };
-  const suffixFloor = estimateToolResultTextChars(suffixFactory(1), budgetOptions);
-  return Math.max(0, Math.min(minKeepChars, maxChars - suffixFloor));
-}
 
 function appendBoundedTruncationSuffix(params: {
   keptText: string;
@@ -388,19 +359,6 @@ function appendBoundedTruncationSuffix(params: {
   }
 }
 
-const MIDDLE_OMISSION_MARKER =
-  "\n\n⚠️ [... middle content omitted — showing head and tail ...]\n\n";
-
-function hasImportantTail(text: string): boolean {
-  const tail = normalizeLowercaseStringOrEmpty(sliceUtf16Safe(text, -2000));
-  return (
-    /\b(error|exception|failed|fatal|traceback|panic|stack trace|errno|exit code)\b/.test(tail) ||
-    /\}\s*$/.test(tail.trim()) ||
-    /\b(total|summary|result|complete|finished|done)\b/.test(tail)
-  );
-}
-
-/** Truncates text while preserving an important diagnostic tail when present. */
 export function truncateToolResultText(
   text: string,
   maxChars: number,
@@ -412,25 +370,15 @@ export function truncateToolResultText(
   if (text.length <= maxChars && estimateToolResultTextChars(text, budgetOptions) <= maxChars) {
     return text;
   }
-  const initialKeptText = sliceToolResultTextToBudget(text, maxChars, budgetOptions);
-  const defaultSuffix = suffixFactory(Math.max(1, text.length - initialKeptText.length));
+  const defaultSuffix = suffixFactory(text.length);
   const budget = Math.max(
     minKeepChars,
     maxChars - estimateToolResultTextChars(defaultSuffix, budgetOptions),
   );
 
-  const appendSuffix = (keptText: string) =>
-    appendBoundedTruncationSuffix({
-      keptText,
-      originalTextLength: text.length,
-      maxChars,
-      suffixFactory,
-      minimumRawWeight: options.minimumRawWeight,
-    });
-  if (hasImportantTail(text) && budget > minKeepChars * 2) {
-    const tailBudget = Math.min(Math.floor(budget * 0.3), 4_000);
-    const headBudget =
-      budget - tailBudget - estimateToolResultTextChars(MIDDLE_OMISSION_MARKER, budgetOptions);
+  if (budget > minKeepChars * 2) {
+    const tailBudget = Math.floor(budget * 0.3);
+    const headBudget = budget - tailBudget - estimateToolResultTextChars("\n\n\n\n", budgetOptions);
 
     if (headBudget > minKeepChars) {
       let headText = sliceToolResultTextToBudget(text, headBudget, budgetOptions);
@@ -446,7 +394,11 @@ export function truncateToolResultText(
       }
 
       if (headText.length + tailText.length < text.length) {
-        return appendSuffix(headText + MIDDLE_OMISSION_MARKER + tailText);
+        const notice = suffixFactory(text.length - headText.length - tailText.length);
+        const bounded = `${headText}\n\n${notice}\n\n${tailText}`;
+        if (estimateToolResultTextChars(bounded, budgetOptions) <= maxChars) {
+          return bounded;
+        }
       }
     }
   }
@@ -456,7 +408,13 @@ export function truncateToolResultText(
   if (lastNewline > keptText.length * 0.8) {
     keptText = sliceUtf16Safe(keptText, 0, lastNewline);
   }
-  return appendSuffix(keptText);
+  return appendBoundedTruncationSuffix({
+    keptText,
+    originalTextLength: text.length,
+    maxChars,
+    suffixFactory,
+    minimumRawWeight: options.minimumRawWeight,
+  });
 }
 
 export function resolveLiveToolResultAggregateMaxChars(params: {
@@ -475,7 +433,6 @@ export function resolveLiveToolResultAggregateMaxChars(params: {
   const contextWindowTokens = Number.isFinite(params.contextWindowTokens)
     ? Math.max(1, Math.floor(params.contextWindowTokens))
     : 1;
-  // Match the 0.5 safeguard/mid-turn pressure invariant so truncation cannot hide pressure.
   const contextShareChars = Math.floor(
     contextWindowTokens * 4 * AGGREGATE_TOOL_RESULT_CONTEXT_SHARE,
   );
@@ -485,56 +442,29 @@ export function resolveLiveToolResultAggregateMaxChars(params: {
   );
 }
 
-function getToolResultTextBudget(msg: AgentMessage): number {
-  if (!msg || msg.role !== "toolResult") {
-    return 0;
-  }
-  const content = (msg as { content?: unknown }).content;
-  return Array.isArray(content)
-    ? content.reduce(
-        (total, block) =>
-          total + (isToolResultTextBlock(block) ? estimateToolResultTextChars(block.text) : 0),
-        0,
-      )
-    : 0;
-}
-
-export function truncateToolResultMessage(
-  msg: Extract<AgentMessage, { role: "toolResult" }>,
-  maxChars: number,
-  options?: ToolResultTruncationOptions,
-): Extract<AgentMessage, { role: "toolResult" }>;
-export function truncateToolResultMessage(
-  msg: AgentMessage,
-  maxChars: number,
-  options?: ToolResultTruncationOptions,
-): AgentMessage;
-export function truncateToolResultMessage(
-  msg: AgentMessage,
+export function truncateToolResultMessage<T extends object>(
+  msg: T,
   maxChars: number,
   options: ToolResultTruncationOptions = {},
-): AgentMessage {
-  const suffixFactory = options.suffix ?? DEFAULT_SUFFIX;
+): T {
   const budgetOptions = { minimumRawWeight: options.minimumRawWeight };
-  const minKeepChars = resolveEffectiveMinKeepChars(maxChars, options, suffixFactory);
-  const content = (msg as { content?: unknown }).content;
+  const content = "content" in msg ? msg.content : undefined;
   if (!Array.isArray(content)) {
     return msg;
   }
 
   const blockTextChars = content.map((block) =>
     isToolResultTextBlock(block)
-      ? (readPreparedToolResultTextChars(block, block.text, budgetOptions.minimumRawWeight ?? 1) ??
-        estimateToolResultTextChars(block.text, budgetOptions))
+      ? prepareToolResultTextChars(block, block.text, budgetOptions.minimumRawWeight ?? 1)
       : 0,
   );
   const totalTextChars = blockTextChars.reduce((sum, chars) => sum + chars, 0);
   if (totalTextChars <= maxChars) {
     return msg;
   }
+  const suffixFactory = options.suffix ?? DEFAULT_SUFFIX;
+  const minKeepChars = resolveEffectiveMinKeepChars(maxChars, options, suffixFactory);
 
-  // A caller's raw-text safety floor changes cost, not which semantic blocks
-  // are short. Reserve their actual weighted cost before shrinking larger text.
   let smallBlockChars = 0;
   let largeBlockNoticeChars = 0;
   let totalNoticeChars = 0;
@@ -554,26 +484,27 @@ export function truncateToolResultMessage(
     totalNoticeChars += noticeChars;
     return { block, textChars, small, noticeChars };
   });
-  // Preserve short semantic blocks when larger ones can retain a complete truncation notice.
   const preserveSmallBlocks = smallBlockChars + largeBlockNoticeChars <= maxChars;
   const preservedChars = preserveSmallBlocks ? smallBlockChars : 0;
   const remainingBudget = Math.max(0, maxChars - preservedChars);
   const reducibleChars = totalTextChars - preservedChars;
   const reducibleNoticeChars = preserveSmallBlocks ? largeBlockNoticeChars : totalNoticeChars;
-  const noticeScale =
-    reducibleNoticeChars > 0 ? Math.min(1, remainingBudget / reducibleNoticeChars) : 0;
-  const distributableBudget = Math.max(0, remainingBudget - reducibleNoticeChars);
-
+  if (reducibleNoticeChars > remainingBudget || largeBlockNoticeChars === 0) {
+    return {
+      ...msg,
+      content: keepToolResultTextPrefix(blocks, maxChars, suffixFactory, budgetOptions),
+    };
+  }
+  const distributableBudget = remainingBudget - reducibleNoticeChars;
   const newContent = blocks.map(({ block, textChars, small, noticeChars }) => {
     if (!isToolResultTextBlock(block)) {
       return block;
     }
     const preserveBlock = preserveSmallBlocks && small;
     const blockShare = reducibleChars > 0 ? textChars / reducibleChars : 0;
-    const noticeBudget = noticeChars * noticeScale;
     const blockBudget = preserveBlock
       ? textChars
-      : Math.floor(noticeBudget + distributableBudget * blockShare);
+      : Math.floor(noticeChars + distributableBudget * blockShare);
     const blockMinKeepChars = preserveBlock ? textChars : Math.floor(minKeepChars * blockShare);
     const truncatedText = truncateToolResultText(block.text, blockBudget, {
       suffix: suffixFactory,
@@ -587,26 +518,23 @@ export function truncateToolResultMessage(
     return nextBlock;
   });
 
-  return { ...msg, content: newContent } as AgentMessage;
+  return { ...msg, content: newContent };
 }
 
-function getToolResultSpillDetails(message: AgentMessage) {
-  const details = (message as { details?: unknown }).details;
+export function getToolResultSpillDetails(message: object) {
+  const details = "details" in message ? message.details : undefined;
   if (!isRecord(details)) {
     return undefined;
   }
-  const nestedSpill = isRecord(details.spill) ? details.spill : undefined;
-  // web_fetch owns the nested contract. Exec tools still own the flat spill fields.
-  const path = nestedSpill?.path ?? details.fullOutputPath;
-  if (typeof path !== "string" || path.length === 0) {
+  const spill = isRecord(details.spill) ? details.spill : undefined;
+  if (typeof spill?.path !== "string" || spill.path.length === 0) {
     return undefined;
   }
-  const chars = nestedSpill?.chars ?? details.spilledChars;
   return {
-    path,
-    truncated: nestedSpill?.truncated === true || details.spillTruncated === true,
-    ...(typeof chars === "number" && Number.isFinite(chars)
-      ? { chars: Math.max(0, Math.floor(chars)) }
+    path: spill.path,
+    truncated: spill.truncated === true,
+    ...(typeof spill.chars === "number" && Number.isFinite(spill.chars)
+      ? { chars: Math.max(0, Math.floor(spill.chars)) }
       : {}),
   };
 }
@@ -617,9 +545,7 @@ type AggregateElisionMarkers = {
   truncationSuffix: (truncatedChars: number) => string;
 };
 
-function resolveAggregateElisionMarkers(
-  message: AgentMessage,
-): AggregateElisionMarkers | undefined {
+function resolveVisibleToolResultSpill(message: AgentMessage) {
   const spill = getToolResultSpillDetails(message);
   if (!spill) {
     return undefined;
@@ -627,7 +553,6 @@ function resolveAggregateElisionMarkers(
   const content = (message as { content?: unknown }).content;
   const footer = formatFullOutputFooter(spill.path);
   const escapedFooter = JSON.stringify(footer).slice(1, -1);
-  // Preserve only paths already visible in the original footer.
   if (
     !Array.isArray(content) ||
     !content.some(
@@ -638,11 +563,16 @@ function resolveAggregateElisionMarkers(
   ) {
     return undefined;
   }
-  // Avoid pointing recovery at already-deleted spill files.
-  if (!existsSync(spill.path)) {
+  return spill;
+}
+
+function resolveAggregateElisionMarkers(
+  message: AgentMessage,
+): AggregateElisionMarkers | undefined {
+  const spill = resolveVisibleToolResultSpill(message);
+  if (!spill) {
     return undefined;
   }
-  // The original footer already disclosed this path, so preserving it adds no disclosure.
   const kind = spill.truncated ? "partial" : "full";
   const count = spill.truncated
     ? ` (${spill.chars === undefined ? "capped content" : `first ${spill.chars} chars`})`
@@ -656,66 +586,68 @@ function resolveAggregateElisionMarkers(
   };
 }
 
-/** Projects bounded tool-result history without mutating the transcript. */
 export function truncateOversizedToolResultsInMessages(
   messages: AgentMessage[],
   contextWindowTokens: number,
   maxCharsOverride?: number,
   aggregateMaxCharsOverride?: number,
   projectionState?: ToolResultPromptProjectionState,
+  preview = false,
 ): {
   messages: AgentMessage[];
   truncatedCount: number;
   aggregateTruncatedCount: number;
   aggregatePressureEngaged: boolean;
-  aggregateBudgetChars: number;
 } {
   const { maxChars, aggregateBudgetChars } = resolveToolResultBudgets({
     contextWindowTokens,
     maxCharsOverride,
     aggregateMaxCharsOverride,
   });
-  const sourceBranch = buildToolResultPlanningBranch(messages);
   const projection = projectionState
-    ? projectToolResultBranch({
-        branch: sourceBranch,
+    ? projectToolResultMessages({
+        messages,
         projectionState,
       })
     : undefined;
   const plan = buildToolResultReplacementPlan({
-    branch: projection?.branch ?? sourceBranch,
+    messages: projection?.messages ?? messages,
+    aggregateEligible: projection?.aggregateEligible,
     maxChars,
     aggregateBudgetChars,
     protectTrailingToolResults: Boolean(projectionState),
   });
-  const replacedBranch = plan.branch;
-  if (projectionState) {
-    for (const [index, { message: originalMessage }] of sourceBranch.entries()) {
-      const projectedMessage = replacedBranch[index]?.message;
+  if (projectionState && !preview) {
+    for (const [index, originalMessage] of messages.entries()) {
+      const projectedMessage = plan.messages[index];
       const projectionKey = projection?.keys[index];
       if (projectionKey) {
         projectionState.frozen.add(projectionKey);
         if (
-          plan.replacements.length > 0 &&
+          plan.changedIndices.has(index) &&
           projectedMessage?.role === "toolResult" &&
           projectedMessage !== originalMessage
         ) {
-          recordToolResultPromptProjection(projectionState, projectionKey, projectedMessage);
+          plan.messages[index] = recordToolResultPromptProjection(
+            projectionState,
+            projectionKey,
+            projectedMessage,
+          );
         }
       }
     }
   }
-  const output = replacedBranch.map((entry) => entry.message as AgentMessage);
   return {
-    messages: output.some((message, index) => message !== messages[index]) ? output : messages,
-    truncatedCount: new Set(plan.replacements.map((replacement) => replacement.entryId)).size,
+    messages: plan.messages.some((message, index) => message !== messages[index])
+      ? plan.messages
+      : messages,
+    truncatedCount: plan.changedIndices.size,
     aggregateTruncatedCount: plan.aggregateReplacementCount,
     aggregatePressureEngaged: plan.aggregatePressureExceeded,
-    aggregateBudgetChars,
   };
 }
 
-function resolveToolResultBudgets(params: {
+export function resolveToolResultBudgets(params: {
   contextWindowTokens: number;
   maxCharsOverride?: number;
   aggregateMaxCharsOverride?: number;
@@ -723,10 +655,7 @@ function resolveToolResultBudgets(params: {
   const maxChars = Math.max(
     1,
     params.maxCharsOverride ??
-      calculateMaxToolResultCharsWithCap(
-        params.contextWindowTokens,
-        resolveAutoLiveToolResultMaxChars(params.contextWindowTokens),
-      ),
+      resolveLiveToolResultMaxChars({ contextWindowTokens: params.contextWindowTokens }),
   );
   return {
     maxChars,
@@ -741,37 +670,6 @@ function resolveToolResultBudgets(params: {
   };
 }
 
-type ToolResultBranchEntry = {
-  id: string;
-  type: string;
-  message?: AgentMessage;
-  aggregateEligible?: boolean;
-};
-
-type ToolResultMessageBranchEntry = ToolResultBranchEntry & { message: AgentMessage };
-// Non-tool messages cannot affect a plan; avoid allocating a full branch for that common path.
-function buildToolResultPlanningBranch(messages: AgentMessage[]): ToolResultMessageBranchEntry[] {
-  const sourceMessages = messages.some((message) => message.role === "toolResult") ? messages : [];
-  return sourceMessages.map((message, index) => ({
-    id: `message-${index}`,
-    type: "message",
-    message,
-  }));
-}
-
-type ToolResultReplacement = {
-  entryId: string;
-  message: AgentMessage;
-};
-
-type MeasuredToolResultBranchEntry = {
-  readonly entry: ToolResultBranchEntry;
-  readonly textLength: number;
-};
-
-type MeasuredToolResultReplacement = Readonly<ToolResultReplacement & { textLength: number }>;
-
-/** Reads pruned keys from the active transcript branch, never from a sibling branch. */
 export function restoreCacheTtlToolResultProjections(
   projectionState: ToolResultPromptProjectionState,
   entries: readonly { type?: unknown; customType?: unknown; data?: unknown }[],
@@ -785,16 +683,14 @@ export function restoreCacheTtlToolResultProjections(
     projectionState.ambiguousBaseKeys.add(key);
   }
   for (const { key, sourceHash, texts } of checkpoint.snapshot.frozenToolResults) {
-    // A live attempt can be ahead of its last marker; never roll it back.
     if (projectionState.sourceHashByKey.has(key)) {
       continue;
     }
     projectionState.sourceHashByKey.set(key, sourceHash);
     projectionState.frozen.add(key);
     if (texts) {
-      projectionState.replacements.set(key, {
-        content: texts.map((text) => ({ type: "text", text })),
-      });
+      Object.freeze(texts);
+      projectionState.replacements.set(key, { texts });
     }
   }
   for (const { key, ...mark } of checkpoint.snapshot.prunedToolResults) {
@@ -804,21 +700,19 @@ export function restoreCacheTtlToolResultProjections(
   }
 }
 
-/** Drops projections whose source messages were removed or rewritten in canonical history. */
 export function reconcileToolResultPromptProjectionState(
   messages: AgentMessage[],
   projectionState: ToolResultPromptProjectionState,
 ): void {
   const keys = getToolResultProjectionKeys(messages, projectionState);
-  const canonicalKeys = new Set(
-    messages.flatMap((message, index) => {
-      const key = keys[index];
-      const source = key ? projectionState.sourceHashByKey.get(key) : undefined;
-      return key && (!source || source === hashToolResultText(getToolResultTextBlocks(message)))
-        ? [key]
-        : [];
-    }),
-  );
+  const canonicalKeys = new Set<string>();
+  for (let index = 0; index < keys.length; index++) {
+    const key = keys[index];
+    const source = key ? projectionState.sourceHashByKey.get(key) : undefined;
+    if (key && (!source || source === hashToolResultText(messages[index]!))) {
+      canonicalKeys.add(key);
+    }
+  }
   for (const key of [
     ...projectionState.frozen,
     ...projectionState.replacements.keys(),
@@ -830,110 +724,51 @@ export function reconcileToolResultPromptProjectionState(
       projectionState.sourceHashByKey.delete(key);
     }
   }
-  const representedBaseKeys = new Set(messages.map(getToolResultProjectionBaseKey));
-  for (const baseKey of projectionState.ambiguousBaseKeys) {
-    if (!representedBaseKeys.has(baseKey)) {
-      projectionState.ambiguousBaseKeys.delete(baseKey);
+  if (projectionState.ambiguousBaseKeys.size) {
+    const representedBaseKeys = new Set(messages.map(getToolResultProjectionBaseKey));
+    for (const baseKey of projectionState.ambiguousBaseKeys) {
+      if (!representedBaseKeys.has(baseKey)) {
+        projectionState.ambiguousBaseKeys.delete(baseKey);
+      }
     }
   }
 }
 
-function mergeProjectedToolResultMessage(
-  message: AgentMessage,
-  projectedContent: CacheTtlToolResultMessage["content"],
-  sourceHash: string | undefined,
-  cacheTtl?: "soft" | "hard",
-): AgentMessage {
-  if (message.role !== "toolResult") {
-    return message;
-  }
-  const currentContent = message.content;
-  if (!Array.isArray(currentContent) || !Array.isArray(projectedContent)) {
-    return { ...message, content: projectedContent };
-  }
-  const projectedText = projectedContent.flatMap((block) =>
-    isRecord(block) && block.type === "text" && typeof block.text === "string" ? [block.text] : [],
-  );
-  const currentText = getToolResultTextBlocks(message);
-  if (sourceHash && hashToolResultText(currentText) !== sourceHash) {
-    return message;
-  }
-  if (cacheTtl) {
-    return { ...message, content: projectedContent };
-  }
-  if (currentText.length !== projectedText.length) {
-    return message;
-  }
-  let textIndex = 0;
-  const mergedContent = currentContent.map((block) => {
-    if (!isRecord(block) || block.type !== "text") {
-      return block;
-    }
-    return Object.assign({}, block, { text: projectedText[textIndex++] });
-  });
-  return { ...message, content: mergedContent };
-}
-
-function projectToolResultBranch(params: {
-  branch: ToolResultBranchEntry[];
+export function projectToolResultMessages(params: {
+  messages: AgentMessage[];
   projectionState: ToolResultPromptProjectionState;
   recovering?: true;
-}): { branch: ToolResultBranchEntry[]; keys: Array<string | undefined> } {
-  const messageEntries = params.branch.filter(
-    (entry): entry is ToolResultBranchEntry & { message: AgentMessage } =>
-      entry.type === "message" && entry.message !== undefined,
-  );
-  const messages = messageEntries.map((entry) => entry.message);
-  const keys = getToolResultProjectionKeys(messages, params.projectionState);
-  materializeRestoredCacheTtl(messages, keys, params.projectionState);
-  let messageIndex = 0;
+}) {
+  const keys = getToolResultProjectionKeys(params.messages, params.projectionState);
+  materializeRestoredCacheTtl(params.messages, keys, params.projectionState);
+  const aggregateEligible: boolean[] = [];
   return {
     keys,
-    branch: params.branch.map((entry) => {
-      if (entry.type !== "message" || !entry.message) {
-        return entry;
-      }
-      const key = keys[messageIndex++];
+    aggregateEligible,
+    messages: params.messages.map((source, index) => {
+      const key = keys[index];
       const frozen = key !== undefined && params.projectionState.frozen.has(key);
       const projected =
         key && (!params.recovering || frozen)
           ? params.projectionState.replacements.get(key)
           : undefined;
       if (key && !params.recovering && !params.projectionState.sourceHashByKey.has(key)) {
-        params.projectionState.sourceHashByKey.set(
-          key,
-          hashToolResultText(getToolResultTextBlocks(entry.message)),
-        );
+        params.projectionState.sourceHashByKey.set(key, hashToolResultText(source));
       }
-      let message = projected
-        ? mergeProjectedToolResultMessage(
-            entry.message,
-            projected.content,
+      const message = projected
+        ? projectToolResultMessage(
+            source,
+            projected,
+            key,
             key ? params.projectionState.sourceHashByKey.get(key) : undefined,
-            projected.cacheTtl,
           )
-        : entry.message;
-      if (key && projected?.cacheTtl && message !== entry.message) {
-        // Carry canonical identity through content edits, including duplicate or absent tool ids.
-        message = Object.assign({}, message, { [TOOL_RESULT_PROJECTION_KEY]: key });
-      }
-      return {
-        ...entry,
-        message,
-        // Frozen bytes are immutable on dispatch projections; eliding them would
-        // rewrite provider-sent prompt bytes. Recovery projections
-        // run after a provider context failure, so the cached prefix is already
-        // forfeit and frozen history must stay reducible.
-        aggregateEligible: params.recovering || !key || !frozen,
-      };
+        : source;
+      aggregateEligible.push(params.recovering || !key || !frozen);
+      return message;
     }),
   };
 }
 
-/**
- * Restored marker keys become replacements here, at the owner every replay path
- * uses, so the pruned bytes are sent whether or not cache-TTL pruning is still on.
- */
 function materializeRestoredCacheTtl(
   messages: AgentMessage[],
   keys: Array<string | undefined>,
@@ -954,136 +789,22 @@ function materializeRestoredCacheTtl(
       continue;
     }
     if (!exact && baseKey) {
-      // A key persisted before its tool id became ambiguous belongs to the earliest occurrence.
       state.restoredCacheTtl.delete(baseKey);
     }
     const projected =
       mark.mode === "hard"
-        ? { ...message, content: [{ type: "text" as const, text: mark.placeholder }] }
+        ? {
+            ...message,
+            content: freezeTrustedJsonSnapshot([{ type: "text" as const, text: mark.placeholder }]),
+          }
         : softPruneCacheTtlToolResult(message);
     recordToolResultPromptProjection(state, key, projected, mark.mode);
     state.frozen.add(key);
     if (!state.sourceHashByKey.has(key)) {
-      state.sourceHashByKey.set(key, hashToolResultText(getToolResultTextBlocks(message)));
+      state.sourceHashByKey.set(key, hashToolResultText(message));
     }
   }
-  // Marks whose source left the branch (compaction, reset) are dropped with this pass.
   state.restoredCacheTtl.clear();
-}
-
-function buildAggregateToolResultReplacements(params: {
-  branch: MeasuredToolResultBranchEntry[];
-  spillSourceBranch: ToolResultBranchEntry[];
-  aggregateBudgetChars: number;
-  protectedEntryIds?: Set<string>;
-}): { replacements: MeasuredToolResultReplacement[]; pressureExceeded: boolean } {
-  const candidates = params.branch.flatMap(({ entry, textLength }, index) => {
-    const message = entry.message;
-    return entry.type === "message" && message?.role === "toolResult" && textLength > 0
-      ? [
-          {
-            entryId: entry.id,
-            message,
-            spillSourceMessage: params.spillSourceBranch[index]?.message ?? message,
-            textLength,
-            aggregateEligible: entry.aggregateEligible !== false,
-            protectedByTrailingBatch: params.protectedEntryIds?.has(entry.id) ?? false,
-          },
-        ]
-      : [];
-  });
-
-  if (candidates.length < 2) {
-    return { replacements: [], pressureExceeded: false };
-  }
-
-  const suffixFactory =
-    params.aggregateBudgetChars < candidates.length * estimateToolResultTextChars(DEFAULT_SUFFIX(1))
-      ? COMPACT_RECOVERY_SUFFIX
-      : DEFAULT_SUFFIX;
-  const minTruncatedTextChars = estimateToolResultTextChars(suffixFactory(1));
-
-  const totalChars = candidates.reduce((sum, item) => sum + item.textLength, 0);
-  if (totalChars <= params.aggregateBudgetChars) {
-    return { replacements: [], pressureExceeded: false };
-  }
-
-  let remainingReduction = totalChars - params.aggregateBudgetChars;
-  const replacements = new Map<string, MeasuredToolResultReplacement>();
-  // Frozen prompt bytes are immutable. Recover only from unsent tail results;
-  // allow budget overflow when frozen history alone exceeds the aggregate cap.
-  const recoveryCandidates = candidates.filter(
-    (candidate) => candidate.aggregateEligible && !candidate.protectedByTrailingBatch,
-  );
-
-  // Trim all older entries before clearing any, so fresh output and spill pointers stay recoverable.
-  for (const clear of [false, true]) {
-    for (const candidate of recoveryCandidates) {
-      if (remainingReduction <= 0) {
-        break;
-      }
-      const baseTextLength =
-        replacements.get(candidate.entryId)?.textLength ?? candidate.textLength;
-      if (!clear && baseTextLength <= minTruncatedTextChars) {
-        continue;
-      }
-      const spillMarkers = resolveAggregateElisionMarkers(candidate.spillSourceMessage);
-      let message: AgentMessage;
-      if (clear) {
-        // Cleared fresh results keep a visible elision notice on projection
-        // paths; an empty tool result reads as failure and loses rerun guidance.
-        const noticeFloor = params.protectedEntryIds
-          ? estimateToolResultTextChars(spillMarkers?.compact ?? AGGREGATE_ELISION_MARKER)
-          : 0;
-        message = clearToolResultText(
-          candidate.message,
-          Math.max(noticeFloor, baseTextLength - remainingReduction),
-          spillMarkers,
-        );
-      } else {
-        const suffix = spillMarkers?.truncationSuffix ?? suffixFactory;
-        const targetChars = Math.max(
-          minTruncatedTextChars,
-          baseTextLength - remainingReduction,
-          estimateToolResultTextChars(suffix(1)),
-        );
-        message = truncateToolResultMessage(candidate.message, targetChars, {
-          minKeepChars: RECOVERY_MIN_KEEP_CHARS,
-          suffix,
-        });
-      }
-      const textLength =
-        message === candidate.message ? candidate.textLength : getToolResultTextBudget(message);
-      const actualReduction = Math.max(0, baseTextLength - textLength);
-      if (actualReduction <= 0 && (!clear || !spillMarkers)) {
-        continue;
-      }
-      replacements.set(candidate.entryId, {
-        entryId: candidate.entryId,
-        message,
-        textLength,
-      });
-      remainingReduction -= actualReduction;
-    }
-  }
-
-  return { replacements: [...replacements.values()], pressureExceeded: true };
-}
-
-function getTrailingToolResultEntryIds(branch: ToolResultBranchEntry[]): Set<string> {
-  const ids = new Set<string>();
-  for (let index = branch.length - 1; index >= 0; index--) {
-    const entry = branch[index];
-    // Only an assistant response consumes tool results. Runtime context and
-    // queued steering must not make the pending batch eligible for elision.
-    if (entry?.type === "message" && entry.message?.role === "assistant") {
-      break;
-    }
-    if (entry?.type === "message" && entry.message?.role === "toolResult") {
-      ids.add(entry.id);
-    }
-  }
-  return ids;
 }
 
 function clearToolResultText(
@@ -1098,7 +819,6 @@ function clearToolResultText(
   let remainingTextBudget = Math.max(0, Math.floor(maxTextChars));
   const spillMarkers = resolvedSpillMarkers ?? resolveAggregateElisionMarkers(message);
   if (spillMarkers) {
-    // Keep recoverable pointers; their ~130 chars are negligible against the 64k+ floor.
     remainingTextBudget = Math.max(
       remainingTextBudget,
       estimateToolResultTextChars(spillMarkers.compact),
@@ -1128,147 +848,159 @@ function clearToolResultText(
   } as AgentMessage;
 }
 
-function buildToolResultReplacementPlan(params: {
-  branch: ToolResultBranchEntry[];
+export function buildToolResultReplacementPlan(params: {
+  messages: AgentMessage[];
+  aggregateEligible?: boolean[];
   maxChars: number;
   aggregateBudgetChars: number;
   protectTrailingToolResults?: boolean;
+  preserveSentToolResults?: boolean;
 }) {
-  const protectedEntryIds = params.protectTrailingToolResults
-    ? getTrailingToolResultEntryIds(params.branch)
-    : undefined;
-  let toolResultCount = 0;
-  let totalToolResultChars = 0;
-  // Measurements belong to this synchronous plan, never to mutable messages or
-  // session projection state. Replacement producers supply the next measurement.
-  const measuredBranch = params.branch.map((entry): MeasuredToolResultBranchEntry => {
-    const textLength =
-      entry.type === "message" && entry.message ? getToolResultTextBudget(entry.message) : 0;
-    if (textLength > 0) {
-      toolResultCount += 1;
-      totalToolResultChars += textLength;
-    }
-    return { entry, textLength };
+  const { textLengths, totalChars, largestChars } = getToolResultHistoryTextBudget(params.messages);
+  if (largestChars <= params.maxChars && totalChars <= params.aggregateBudgetChars) {
+    return {
+      messages: params.messages,
+      changedIndices: new Set<number>(),
+      oversizedReplacementCount: 0,
+      aggregateReplacementCount: 0,
+      aggregatePressureExceeded: false,
+      oversizedReducibleChars: 0,
+      aggregateReducibleChars: 0,
+    };
+  }
+  const lastAssistant =
+    params.protectTrailingToolResults || params.preserveSentToolResults
+      ? params.messages.findLastIndex((message) => message.role === "assistant")
+      : -1;
+  const trailingStart = params.protectTrailingToolResults
+    ? lastAssistant + 1
+    : params.messages.length;
+  const eligibleStart = params.preserveSentToolResults
+    ? lastAssistant < 0
+      ? params.messages.length
+      : lastAssistant + 1
+    : 0;
+  const candidates = params.messages.flatMap((message, index) => {
+    const textLength = textLengths[index]!;
+    return index >= eligibleStart && message.role === "toolResult" && textLength > 0
+      ? [{ index, source: message, message, textLength, aggregateTextLength: textLength }]
+      : [];
   });
-  let currentBranch = measuredBranch;
-  const applyReplacements = (replacements: MeasuredToolResultReplacement[]): number => {
-    if (replacements.length === 0) {
-      return 0;
+  const changedIndices = new Set<number>();
+  let messages = params.messages;
+  const replace = (
+    candidate: (typeof candidates)[number],
+    message: AgentMessage,
+    textLength: number,
+  ) => {
+    const reduction = Math.max(0, candidate.textLength - textLength);
+    if (messages === params.messages) {
+      messages = messages.slice();
     }
-    const replacementsById = new Map(replacements.map((item) => [item.entryId, item]));
-    let reducedChars = 0;
-    currentBranch = currentBranch.map((measured) => {
-      const { entry, textLength } = measured;
-      const replacement = replacementsById.get(entry.id);
-      if (!replacement || entry.type !== "message" || !entry.message) {
-        return measured;
-      }
-      reducedChars += Math.max(0, textLength - replacement.textLength);
-      return {
-        entry: { ...entry, message: replacement.message },
-        textLength: replacement.textLength,
-      };
-    });
-    return reducedChars;
+    messages[candidate.index] = message;
+    changedIndices.add(candidate.index);
+    candidate.textLength = textLength;
+    return reduction;
   };
-  const oversizedReplacements = measuredBranch.flatMap(
-    ({ entry, textLength }): MeasuredToolResultReplacement[] => {
-      const message = entry.message;
-      if (
-        entry.type !== "message" ||
-        message?.role !== "toolResult" ||
-        textLength <= params.maxChars
-      ) {
-        return [];
-      }
-      const suffix = resolveAggregateElisionMarkers(message)?.truncationSuffix;
-      const maxChars = Math.max(
+  let oversizedReplacementCount = 0;
+  let oversizedReducibleChars = 0;
+  for (const candidate of candidates) {
+    if (candidate.textLength <= params.maxChars) {
+      continue;
+    }
+    const suffix = resolveAggregateElisionMarkers(candidate.source)?.truncationSuffix;
+    candidate.message = truncateToolResultMessage(
+      candidate.message,
+      Math.max(
         params.maxChars,
-        suffix ? estimateToolResultTextChars(suffix(1)) : 0,
-      );
-      const replacementMessage = truncateToolResultMessage(message, maxChars, {
-        minKeepChars: protectedEntryIds?.has(entry.id) ? MIN_KEEP_CHARS : RECOVERY_MIN_KEEP_CHARS,
+        suffix ? estimateToolResultTextChars(suffix(candidate.textLength)) : 0,
+      ),
+      {
+        minKeepChars: candidate.index >= trailingStart ? MIN_KEEP_CHARS : RECOVERY_MIN_KEEP_CHARS,
         ...(suffix ? { suffix } : {}),
-      });
-      return [
-        {
-          entryId: entry.id,
-          message: replacementMessage,
-          textLength:
-            replacementMessage === message
-              ? textLength
-              : getToolResultTextBudget(replacementMessage),
-        },
-      ];
-    },
-  );
-  const oversizedReducibleChars = applyReplacements(oversizedReplacements);
-  const aggregatePlan = buildAggregateToolResultReplacements({
-    branch: currentBranch,
-    spillSourceBranch: params.branch,
-    aggregateBudgetChars: params.aggregateBudgetChars,
-    protectedEntryIds,
-  });
-  const aggregateReducibleChars = applyReplacements(aggregatePlan.replacements);
-
+      },
+    );
+    oversizedReducibleChars += replace(
+      candidate,
+      candidate.message,
+      candidate.message === candidate.source
+        ? candidate.textLength
+        : getToolResultTextBudget(candidate.message),
+    );
+    candidate.aggregateTextLength = candidate.textLength;
+    oversizedReplacementCount++;
+  }
+  const aggregateCandidates = candidates.filter((candidate) => candidate.textLength > 0);
+  const remainingChars = aggregateCandidates.reduce((sum, item) => sum + item.textLength, 0);
+  const aggregatePressureExceeded =
+    aggregateCandidates.length >= 2 && remainingChars > params.aggregateBudgetChars;
+  const suffixFactory =
+    params.aggregateBudgetChars <
+    aggregateCandidates.length * estimateToolResultTextChars(DEFAULT_SUFFIX(1))
+      ? COMPACT_RECOVERY_SUFFIX
+      : DEFAULT_SUFFIX;
+  const aggregateIndices = new Set<number>();
+  let remainingReduction = aggregatePressureExceeded
+    ? remainingChars - params.aggregateBudgetChars
+    : 0;
+  for (const clear of [false, true]) {
+    for (const candidate of aggregateCandidates) {
+      if (remainingReduction <= 0) {
+        break;
+      }
+      if (
+        params.aggregateEligible?.[candidate.index] === false ||
+        candidate.index >= trailingStart
+      ) {
+        continue;
+      }
+      const spillMarkers = resolveAggregateElisionMarkers(candidate.source);
+      const suffix = spillMarkers?.truncationSuffix ?? suffixFactory;
+      const suffixChars = estimateToolResultTextChars(suffix(candidate.textLength));
+      if (!clear && candidate.textLength <= suffixChars) {
+        continue;
+      }
+      const message = clear
+        ? clearToolResultText(
+            candidate.message,
+            Math.max(
+              params.protectTrailingToolResults
+                ? estimateToolResultTextChars(spillMarkers?.compact ?? AGGREGATE_ELISION_MARKER)
+                : 0,
+              candidate.textLength - remainingReduction,
+            ),
+            spillMarkers,
+          )
+        : truncateToolResultMessage(
+            candidate.message,
+            Math.max(suffixChars, candidate.textLength - remainingReduction),
+            { minKeepChars: RECOVERY_MIN_KEEP_CHARS, suffix },
+          );
+      const textLength =
+        message === candidate.message
+          ? candidate.aggregateTextLength
+          : getToolResultTextBudget(message);
+      const reduction = Math.max(0, candidate.textLength - textLength);
+      if (reduction <= 0 && (!clear || !spillMarkers)) {
+        continue;
+      }
+      remainingReduction -= replace(candidate, message, textLength);
+      aggregateIndices.add(candidate.index);
+    }
+  }
+  const aggregateReducibleChars = candidates.reduce((sum, candidate) => {
+    return aggregateIndices.has(candidate.index)
+      ? sum + Math.max(0, candidate.aggregateTextLength - candidate.textLength)
+      : sum;
+  }, 0);
   return {
-    branch:
-      currentBranch === measuredBranch ? params.branch : currentBranch.map(({ entry }) => entry),
-    replacements: [...oversizedReplacements, ...aggregatePlan.replacements].map(
-      ({ entryId, message }) => ({ entryId, message }),
-    ),
-    oversizedReplacementCount: oversizedReplacements.length,
-    aggregateReplacementCount: aggregatePlan.replacements.length,
-    aggregatePressureExceeded: aggregatePlan.pressureExceeded,
+    messages,
+    changedIndices,
+    oversizedReplacementCount,
+    aggregateReplacementCount: aggregateIndices.size,
+    aggregatePressureExceeded,
     oversizedReducibleChars,
     aggregateReducibleChars,
-    toolResultCount,
-    totalToolResultChars,
-  };
-}
-
-function buildRecoveryToolResultReplacementPlan(params: {
-  branch: ToolResultBranchEntry[];
-  contextWindowTokens: number;
-  maxCharsOverride?: number;
-  aggregateMaxCharsOverride?: number;
-  protectTrailingToolResults?: boolean;
-  projectionState?: ToolResultPromptProjectionState;
-}) {
-  const { maxChars, aggregateBudgetChars } = resolveToolResultBudgets(params);
-  const projectedBranch = params.projectionState
-    ? projectToolResultBranch({
-        branch: params.branch,
-        projectionState: params.projectionState,
-        recovering: true,
-      }).branch
-    : params.branch;
-  const plan = buildToolResultReplacementPlan({
-    ...params,
-    branch: projectedBranch,
-    maxChars,
-    aggregateBudgetChars,
-  });
-  const replacements = params.branch.flatMap((entry, index) => {
-    const finalEntry = plan.branch[index];
-    if (
-      entry.type !== "message" ||
-      !entry.message ||
-      !finalEntry?.message ||
-      entry.message === finalEntry.message ||
-      JSON.stringify(entry.message) === JSON.stringify(finalEntry.message)
-    ) {
-      return [];
-    }
-    return [{ entryId: entry.id, message: finalEntry.message }];
-  });
-  return {
-    maxChars,
-    aggregateBudgetChars,
-    plan: {
-      ...plan,
-      replacements,
-    },
   };
 }
 
@@ -1277,126 +1009,29 @@ export function estimateToolResultReductionPotential(params: {
   contextWindowTokens: number;
   maxCharsOverride?: number;
   aggregateMaxCharsOverride?: number;
+  preserveSentToolResults?: boolean;
 }) {
   const { maxChars, aggregateBudgetChars } = resolveToolResultBudgets(params);
-  const branch = buildToolResultPlanningBranch(params.messages);
-
   const plan = buildToolResultReplacementPlan({
-    branch,
+    ...params,
     maxChars,
     aggregateBudgetChars,
   });
   const maxReducibleChars = plan.oversizedReducibleChars + plan.aggregateReducibleChars;
 
   return {
-    maxChars,
-    aggregateBudgetChars,
-    toolResultCount: plan.toolResultCount,
-    totalToolResultChars: plan.totalToolResultChars,
     oversizedCount: plan.oversizedReplacementCount,
-    oversizedReducibleChars: plan.oversizedReducibleChars,
     aggregateReducibleChars: plan.aggregateReducibleChars,
     maxReducibleChars,
   };
-}
-
-export async function truncateOversizedToolResultsInSessionManager(params: {
-  sessionManager: SessionManager;
-  contextWindowTokens: number;
-  maxCharsOverride?: number;
-  aggregateMaxCharsOverride?: number;
-  protectTrailingToolResults?: boolean;
-  projectionState?: ToolResultPromptProjectionState;
-  sessionFile?: string;
-  sessionId?: string;
-  sessionKey?: string;
-  agentId?: string;
-  storePath?: string;
-}): Promise<{ truncated: boolean; truncatedCount: number; reason?: string }> {
-  try {
-    const { sessionManager, contextWindowTokens } = params;
-    const branch = Array.from(
-      iterateSessionContextEntries(sessionManager.getBranch()),
-      ({ entry }) => entry,
-    );
-
-    if (branch.length === 0) {
-      return { truncated: false, truncatedCount: 0, reason: "empty session" };
-    }
-
-    const { maxChars, aggregateBudgetChars, plan } = buildRecoveryToolResultReplacementPlan({
-      ...params,
-      branch,
-    });
-    if (plan.replacements.length === 0) {
-      return {
-        truncated: false,
-        truncatedCount: 0,
-        reason: "no oversized or aggregate tool results",
-      };
-    }
-    const rewriteResult = await rewriteTranscriptEntriesInSessionManager({
-      sessionManager,
-      replacements: plan.replacements,
-    });
-    if (rewriteResult.changed && params.projectionState) {
-      // Recovery changed canonical bytes; keeping their former source would undo the next TTL edit.
-      reconcileToolResultPromptProjectionState(
-        sessionManager.buildSessionContext().messages,
-        params.projectionState,
-      );
-    }
-    const target =
-      sessionManager.getSessionTarget() ??
-      (params.sessionId && params.sessionKey && params.agentId && params.storePath
-        ? {
-            agentId: params.agentId,
-            sessionId: params.sessionId,
-            sessionKey: params.sessionKey,
-            storePath: params.storePath,
-          }
-        : undefined);
-    if (rewriteResult.changed && (params.sessionFile || target)) {
-      emitSessionTranscriptUpdate({
-        ...(params.sessionFile ? { sessionFile: params.sessionFile } : {}),
-        ...(target
-          ? { target }
-          : {
-              sessionKey: params.sessionKey,
-              ...(params.agentId ? { agentId: params.agentId } : {}),
-            }),
-      });
-    }
-
-    logToolResultSessionTruncation({
-      rewrittenEntries: rewriteResult.rewrittenEntries,
-      contextWindowTokens,
-      maxChars,
-      aggregateBudgetChars,
-      oversizedReplacementCount: plan.oversizedReplacementCount,
-      aggregateReplacementCount: plan.aggregateReplacementCount,
-      sessionKey: params.sessionKey,
-      sessionId: params.sessionId,
-    });
-
-    return {
-      truncated: rewriteResult.changed,
-      truncatedCount: rewriteResult.rewrittenEntries,
-      reason: rewriteResult.reason,
-    };
-  } catch (err) {
-    const errMsg = formatErrorMessage(err);
-    log.warn(`[tool-result-truncation] Failed to truncate: ${errMsg}`);
-    return { truncated: false, truncatedCount: 0, reason: errMsg };
-  }
 }
 
 export function sessionLikelyHasOversizedToolResults(params: {
   messages: AgentMessage[];
   contextWindowTokens: number;
   maxCharsOverride?: number;
+  preserveSentToolResults?: boolean;
 }): boolean {
   const estimate = estimateToolResultReductionPotential(params);
   return estimate.oversizedCount > 0 || estimate.aggregateReducibleChars > 0;
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

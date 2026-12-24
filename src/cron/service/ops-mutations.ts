@@ -2,6 +2,8 @@ import crypto from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { AgentDeletionCommitUncertainError } from "../../agents/agent-lifecycle-registry.js";
+import { sameScheduleLineage } from "../../gateway/openclaw-id/schedule-lineage.js";
+import { scheduleLineageSchema } from "../../gateway/openclaw-id/tunnel-principal-schema.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import {
   type CronActiveJobMarker,
@@ -10,16 +12,26 @@ import {
   requestActiveCronJobCancellation,
 } from "../active-jobs.js";
 import { resolveCronJobEffectiveAgentId, tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
-import { resolveCronJobConfigRevision } from "../config-revision.js";
+import {
+  CronJobConfigRevisionConflictError,
+  resolveCronJobConfigRevision,
+} from "../config-revision.js";
+import { resolveCronDeliveryDefaultsScope } from "../delivery-defaults.js";
+import {
+  resolveCronDeliveryAccountRoute,
+  resolveCronDeliveryPlan,
+  usesLastCronChannel,
+  withKnownLastChannel,
+} from "../delivery-plan.js";
 import { normalizeCronRunJobId } from "../run-history.js";
 import { removeCronJobBaseSession } from "../session-reaper.js";
-import { removeStaleCronJobFamilyRows } from "../store.js";
+import { resolveCronDeliverySessionKey } from "../session-target.js";
+import { removeStaleCronJobFamilyRowsByKey } from "../store.js";
 import type { CronJobMutation } from "../store/job-mutations.types.js";
-import {
-  isSystemMonitorDeclaration,
-  systemOwnedDeclarationKeyNamespace,
-} from "../system-owned-declaration.js";
-import type { CronJobCreate, CronJobPatch } from "../types.js";
+import { systemOwnedDeclarationKeyNamespace } from "../system-owned-declaration.js";
+import type { CronJobCreate, CronJobPatch, CronStoredJob } from "../types.js";
+import { clearRetargetedCronDeliveryAccount } from "./delivery-merge.js";
+import { prepareDeclaredFailureAlert, retargetFailureDelivery } from "./failure-alerts.js";
 import { declarativeFields } from "./jobs-declarative.js";
 import { persistUpdatedJob } from "./jobs-mutation-persistence.js";
 import { findJobOrThrow } from "./jobs-scheduling.js";
@@ -37,16 +49,19 @@ import {
   registerPendingCronSessionCleanup,
 } from "./locked.js";
 import { normalizeOptionalAgentId } from "./normalize.js";
+import type { OpenClawIdScheduleLineage } from "./openclaw-id-impact.js";
 import { resolveCurrentDefaultAgentId } from "./ops-shared.js";
+import { refreshCronScheduler } from "./scheduler-actor.js";
 import { captureCronSchedulerSnapshot } from "./scheduler-config.js";
 import type {
   CronAddOptions,
   CronAddResult,
+  CronRemoveOptions,
   CronServiceState,
   CronUpdateOptions,
   CronUpdatePrecondition,
 } from "./state.js";
-import { emit } from "./state.js";
+import { discardCommittedJobNotices, emit, prepareCronServiceStore } from "./state.js";
 import {
   captureCronJobMutationSource,
   captureCronServiceMutationSource,
@@ -59,11 +74,78 @@ import {
 
 const RETRY_ADD_AFTER_SESSION_CLEANUP = new Error("retry add after session cleanup");
 
-/** Cancels only caller-corroborated definitions while the durable lifecycle fence holds. */
+export async function suspendOpenClawIdJobs(
+  state: CronServiceState,
+  input: OpenClawIdScheduleLineage,
+  assertCurrent: () => void,
+) {
+  const lineage = scheduleLineageSchema.parse(input);
+  assertCurrent();
+  const { stopWorkStartedBy } = await import("../../gateway/chat-abort-stop-work.js");
+  const preparation = prepareCronServiceStore(state);
+  if (preparation) {
+    await preparation;
+  }
+  const source = captureCronServiceMutationSource(state);
+  const result = { enabled: 0, disabled: 0, stopRequested: 0 };
+  const jobs = await locked(state, async () => {
+    const check = () => {
+      if (state.stopped) {
+        throw new Error("The automation scheduler has stopped.");
+      }
+      assertCurrent();
+    };
+    check();
+    source.assertCurrent();
+    const affected: CronStoredJob[] = [];
+    await persistCronJobMutation({
+      state,
+      source,
+      method: "cron.update",
+      assertCurrent: check,
+      jobMutation: { kind: "suspend-openclaw-id", lineage },
+      jobMutationSnapshot: {
+        nowMs: state.deps.nowMs(),
+        scheduler: await captureCronSchedulerSnapshot(state),
+      },
+      afterCommit() {
+        for (const job of state.store!.jobs) {
+          const suspended = job.openClawIdSuspension;
+          if (!suspended || !sameScheduleLineage(suspended, lineage)) {
+            continue;
+          }
+          affected.push(job);
+          result[suspended.wasEnabled ? "enabled" : "disabled"]++;
+        }
+        result.stopRequested = stopWorkStartedBy({
+          stateIdentityKey: source.context.admission.identity.key,
+          storeKey: source.storeKey,
+          scheduledJobs: affected,
+          reason: "OpenClaw ID reset.",
+        }).stopRequested;
+      },
+      afterPublish() {
+        for (const job of affected) {
+          emit(state, { jobId: job.id, action: "updated", job });
+        }
+        refreshCronScheduler(state);
+      },
+    });
+    return affected;
+  });
+  await Promise.all(
+    jobs.map(async (job) => {
+      await state.deps.stopSuspendedWatcher?.(job);
+      await discardCommittedJobNotices(state, job.id);
+    }),
+  );
+  return result;
+}
+
 export async function quiesceJobs(
   state: CronServiceState,
   jobs: readonly { id: string; revision: string }[],
-  commitGuard: () => void,
+  commitGuard: (cancel: () => void) => void | Promise<void>,
 ): Promise<void> {
   await locked(state, async () => {
     await ensureLoadedForOperation(state);
@@ -73,27 +155,35 @@ export async function quiesceJobs(
         throw new Error(`Cron job ${expected.id} changed before cancellation.`);
       }
     }
-    commitGuard();
-    for (const job of jobs) {
-      requestActiveCronJobCancellation(job.id, "Claw agent removal.");
-    }
+    let cancelled = false;
+    const cancel = () => {
+      if (cancelled) {
+        return;
+      }
+      cancelled = true;
+      for (const job of jobs) {
+        requestActiveCronJobCancellation(job.id, "Template agent removal.");
+      }
+    };
+    await commitGuard(cancel);
+    cancel();
   });
 }
 
-/** Adds or converges a declaration-keyed cron job inside one store lock and write transaction. */
 export async function add(
   state: CronServiceState,
   input: CronJobCreate,
   opts?: CronAddOptions,
 ): Promise<CronAddResult> {
+  const preparation = prepareCronServiceStore(state);
+  if (preparation) {
+    await preparation;
+  }
   const source = captureCronJobMutationSource(state);
   let pendingSessionCleanup: Promise<void> | undefined;
   return await locked(state, async () => {
     source.assertCurrent();
     warnIfDisabled(state, "add");
-    if (input.payload.kind === "heartbeat" && opts?.systemOwned !== true) {
-      throw new Error("system-owned payloads cannot be created by cron clients");
-    }
     const declarationKey = normalizeOptionalString(input.declarationKey);
     const systemOwnedDeclarationNamespace = systemOwnedDeclarationKeyNamespace(declarationKey);
     if (systemOwnedDeclarationNamespace && opts?.systemOwned !== true) {
@@ -119,15 +209,23 @@ export async function add(
     source.assertCurrent();
     const mutation: CronJobMutation = {
       kind: "add",
+      createdAtMs: opts?.streamExecApproval?.createdAtMs,
       input: { ...normalizedInput, id: normalizedId ?? crypto.randomUUID() },
       matchingJobIds: opts?.matchesExisting
         ? (state.store?.jobs.filter(opts.matchesExisting).map((job) => job.id) ?? [])
         : undefined,
       options: {
+        pluginCommand: opts?.pluginCommand,
+        pluginCommandSourceDigest: opts?.pluginCommandSourceDigest,
+        streamSandbox: opts?.streamSandbox,
+        streamOperatorSource: opts?.streamOperatorSource,
         enabledExplicit: opts?.enabledExplicit,
+        keepDeclarationFor: opts?.keepDeclarationFor,
         systemOwned: opts?.systemOwned,
         createdActor: opts?.createdActor,
         sourceConversation: opts?.sourceConversation,
+        operatorSource: opts?.operatorSource,
+        directGatewayCapture: opts?.directGatewayCapture,
         skillLibrarySelections: opts?.skillLibrarySelections,
         scheduledToolPolicy: opts?.scheduledToolPolicy,
         toolsAllowProvenance: opts?.toolsAllowProvenance,
@@ -139,19 +237,44 @@ export async function add(
       nowMs: state.deps.nowMs(),
       scheduler: await captureCronSchedulerSnapshot(state, configuredChannels, source),
     };
-    const plan = await prepareCronJobMutation(state, source, mutation, mutationSnapshot);
+    const plan = await prepareCronJobMutation(
+      state,
+      source,
+      mutation,
+      mutationSnapshot,
+      (previousJob, nextJob) => {
+        mutation.options.declaredAlert = prepareDeclaredFailureAlert(state, previousJob, nextJob);
+      },
+    )
+      .then((prepared) => {
+        if (prepared.job) {
+          opts?.validateJob?.(prepared.job);
+        }
+        return prepared;
+      })
+      .catch((error: unknown) => {
+        opts?.onPlanRejected?.();
+        throw error;
+      });
     if (!plan.job) {
       throw new Error("Cron add produced no job");
     }
     const job = plan.job;
     const existing = plan.previous.jobs.find((entry) => entry.id === job.id);
+    if (existing && opts?.keepDeclarationFor) {
+      source.assertCurrent();
+      opts.commitGuard?.();
+      return { ...existing, created: false, updated: false, job: existing };
+    }
     const captured = consumeRuntimeAuthorityMutationOptions(opts);
     Object.assign(mutation.options, captured);
-    reconcileRuntimeAuthority({
-      job,
-      ...captured,
-      explicitlyMutatesToolsAllow: normalizedInput.payload.toolsAllow !== undefined,
-    });
+    if (!existing?.pluginCommand) {
+      reconcileRuntimeAuthority({
+        job,
+        ...captured,
+        explicitlyMutatesToolsAllow: normalizedInput.payload.toolsAllow !== undefined,
+      });
+    }
     plan.updated =
       existing !== undefined &&
       !isDeepStrictEqual(
@@ -165,6 +288,7 @@ export async function add(
         previousJob: existing,
         nextJob: job,
         commitGuard: opts?.commitGuard,
+        streamAuthority: opts,
         agentId,
         mutationMethod: "cron.add",
         jobMutation: mutation,
@@ -177,6 +301,7 @@ export async function add(
       source,
       method: "cron.add",
       assertCurrent: opts?.commitGuard,
+      streamAuthority: opts,
       agentId,
       expectedJob: existing
         ? { id: existing.id, configRevision: resolveCronJobConfigRevision(existing) }
@@ -225,7 +350,6 @@ export async function add(
   });
 }
 
-/** Prunes an owned job family from obsolete store partitions after active-store convergence. */
 export async function removeStaleJobFamily(
   state: CronServiceState,
   family: { declarationKey: string; name: string; ownerPluginTag: string },
@@ -233,8 +357,33 @@ export async function removeStaleJobFamily(
 ): Promise<number> {
   return await locked(state, async () => {
     await ensureLoadedForOperation(state);
-    return await removeStaleCronJobFamilyRows(state.deps.storePath, family, opts);
+    return await removeStaleCronJobFamilyRowsByKey(state.deps.storeKey, family, opts);
   });
+}
+
+export async function resolveLastCronChannel(
+  state: CronServiceState,
+  job: CronStoredJob,
+  patch: CronJobPatch,
+): Promise<string | undefined> {
+  const defaultAgentId = state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId;
+  const defaults = resolveCronDeliveryDefaultsScope(state.deps.cronConfig, job, defaultAgentId);
+  if (
+    !patch.delivery ||
+    !usesLastCronChannel(job) ||
+    resolveCronDeliveryPlan(job, defaults).channel !== "last"
+  ) {
+    return undefined;
+  }
+  const route = {
+    agentId: tryResolveCronJobEffectiveAgentId(job, defaultAgentId),
+    sessionKey: resolveCronDeliverySessionKey(job),
+  };
+  try {
+    return (await state.deps.resolveOriginDeliveryContext?.(route))?.channel;
+  } catch {
+    return undefined;
+  }
 }
 
 async function updateLoadedJob(params: {
@@ -248,31 +397,38 @@ async function updateLoadedJob(params: {
   const { state, source, id, patch, precondition, opts } = params;
   source.assertCurrent();
   warnIfDisabled(state, "update");
-  if (patch.payload?.kind === "heartbeat") {
-    throw new Error("system-owned payloads cannot be patched by cron clients");
-  }
   await ensureLoadedForOperation(state);
   const job = findJobOrThrow(state, id);
-  // Existing monitors are config-driven: any patch (disable, reschedule,
-  // repurpose) would silently diverge from its owner until the next reconcile,
-  // so updates are rejected outright. Removal stays allowed only to the owner.
-  if (isSystemMonitorDeclaration(job.declarationKey)) {
-    throw new Error("system-owned monitor jobs cannot be edited by cron clients");
-  }
   const now = state.deps.nowMs();
   const configuredChannels = cronPatchTouchesDeliveryResolution(patch)
     ? await resolveConfiguredChannelsForValidation(state)
     : undefined;
   await precondition?.(structuredClone(job), now);
+  const lastChannel = await resolveLastCronChannel(state, job, patch);
   source.assertCurrent();
   const mutation: CronJobMutation = {
     kind: "update",
     id,
     patch,
     options: {
+      streamSandbox: opts?.streamSandbox,
+      streamOperatorSource: opts?.streamOperatorSource,
+      operatorSource: opts?.operatorSource,
+      directGatewayCapture: opts?.directGatewayCapture,
+      operatorSourceExecutionRevision: opts?.operatorSourceExecutionRevision,
+      sourceConversation: opts?.sourceConversation,
+      inferenceBinding: opts?.inferenceBinding,
       scheduledToolPolicy: opts?.scheduledToolPolicy,
       toolsAllowProvenance: opts?.toolsAllowProvenance,
       toolsAllowExecTarget: opts?.toolsAllowExecTarget,
+      bindSourceConversation: opts?.bindSourceConversation,
+      watchedCommandExited: opts?.watchedCommandExited,
+      offerOwnerProfileId: opts?.offerOwnerProfileId,
+      expectedOfferedOwner: opts?.expectedOfferedOwner,
+      requireOwnerReauthorization: opts?.requireOwnerReauthorization,
+      reauthorizeOpenClawId: opts?.reauthorizeOpenClawId,
+      operatorSourceCaptured: opts?.operatorSourceCaptured,
+      adoptPersonalOwner: opts?.adoptPersonalOwner,
       captured: false,
     },
   };
@@ -280,7 +436,28 @@ async function updateLoadedJob(params: {
     nowMs: now,
     scheduler: await captureCronSchedulerSnapshot(state, configuredChannels, source),
   };
-  const plan = await prepareCronJobMutation(state, source, mutation, mutationSnapshot);
+  const plan = await prepareCronJobMutation(
+    state,
+    source,
+    mutation,
+    mutationSnapshot,
+    (storedJob, nextJob) => {
+      const previousJob = withKnownLastChannel(storedJob, nextJob, lastChannel);
+      if (
+        patch.delivery &&
+        nextJob.delivery?.accountId &&
+        clearRetargetedCronDeliveryAccount(
+          nextJob.delivery,
+          patch.delivery,
+          resolveCronDeliveryAccountRoute(previousJob),
+          resolveCronDeliveryAccountRoute(nextJob),
+        )
+      ) {
+        mutation.patch = { ...mutation.patch, delivery: { ...patch.delivery, accountId: null } };
+      }
+      mutation.patch = retargetFailureDelivery(state, previousJob, nextJob, mutation.patch);
+    },
+  );
   const nextJob = plan.job;
   const previousJob = plan.previous.jobs.find((entry) => entry.id === id);
   if (!nextJob || !previousJob) {
@@ -288,19 +465,23 @@ async function updateLoadedJob(params: {
   }
   const captured = consumeRuntimeAuthorityMutationOptions(opts);
   Object.assign(mutation.options, captured);
-  reconcileRuntimeAuthority({
-    job: nextJob,
-    ...captured,
-    explicitlyMutatesToolsAllow:
-      patch.payload !== undefined && Object.hasOwn(patch.payload, "toolsAllow"),
-  });
+  if (!previousJob.pluginCommand) {
+    reconcileRuntimeAuthority({
+      job: nextJob,
+      ...captured,
+      explicitlyMutatesToolsAllow:
+        patch.payload !== undefined && Object.hasOwn(patch.payload, "toolsAllow"),
+    });
+  }
   source.assertCurrent();
-  return await persistUpdatedJob({
+  const committedJob = await persistUpdatedJob({
     state,
     previousJob,
     nextJob,
+    editorProfileId: opts?.editorProfileId,
     source,
     commitGuard: opts?.commitGuard,
+    streamAuthority: opts,
     agentId:
       patch.agentId !== undefined
         ? resolveCronJobEffectiveAgentId(nextJob, resolveCurrentDefaultAgentId(state))
@@ -310,20 +491,24 @@ async function updateLoadedJob(params: {
     jobMutation: mutation,
     jobMutationSnapshot: mutationSnapshot,
   });
+  const warning = await state.deps.deferredNoticeWarning?.(previousJob, committedJob);
+  return warning ? { ...committedJob, warning } : committedJob;
 }
 
-/** Updates a cron job patch in-place, recomputes affected schedule state, and persists it. */
 export async function update(
   state: CronServiceState,
   id: string,
   patch: CronJobPatch,
   opts?: CronUpdateOptions,
 ) {
+  const preparation = prepareCronServiceStore(state);
+  if (preparation) {
+    await preparation;
+  }
   const source = captureCronJobMutationSource(state);
   return await locked(state, async () => await updateLoadedJob({ state, source, id, patch, opts }));
 }
 
-/** Updates a cron job only after a store-locked caller precondition passes. */
 export async function updateWithPrecondition(
   state: CronServiceState,
   id: string,
@@ -331,6 +516,10 @@ export async function updateWithPrecondition(
   precondition: CronUpdatePrecondition,
   opts?: CronUpdateOptions,
 ) {
+  const preparation = prepareCronServiceStore(state);
+  if (preparation) {
+    await preparation;
+  }
   const source = captureCronJobMutationSource(state);
   return await locked(
     state,
@@ -338,12 +527,11 @@ export async function updateWithPrecondition(
   );
 }
 
-/** Removes a cron job through its worker owner before canceling and cleaning up host work. */
-export async function remove(
-  state: CronServiceState,
-  id: string,
-  opts?: { systemOwned?: boolean; commitGuard?: () => void },
-) {
+export async function remove(state: CronServiceState, id: string, opts?: CronRemoveOptions) {
+  const preparation = prepareCronServiceStore(state);
+  if (preparation) {
+    await preparation;
+  }
   const source = captureCronJobMutationSource(state);
   let sessionCleanup:
     | {
@@ -365,11 +553,14 @@ export async function remove(
     if (!removedJob) {
       return { ok: true, removed: false } as const;
     }
-    // Config is the monitor's source of truth: ad-hoc deletion would disable
-    // the feature until an unrelated reload, so only gateway reconciliation
-    // (stale-monitor cleanup) may remove one.
-    if (isSystemMonitorDeclaration(removedJob.declarationKey) && opts?.systemOwned !== true) {
-      throw new Error("system-owned monitor jobs cannot be removed by cron clients");
+    if (opts?.expectedConfigRevision !== undefined) {
+      const actualConfigRevision = resolveCronJobConfigRevision(removedJob);
+      if (actualConfigRevision !== opts.expectedConfigRevision) {
+        throw new CronJobConfigRevisionConflictError(
+          opts.expectedConfigRevision,
+          actualConfigRevision,
+        );
+      }
     }
     source.assertCurrent();
     opts?.commitGuard?.();
@@ -383,6 +574,9 @@ export async function remove(
       source,
       method: "cron.remove",
       assertCurrent: opts?.commitGuard,
+      ...(opts?.expectedConfigRevision !== undefined
+        ? { expectedJob: { id, configRevision: opts.expectedConfigRevision } }
+        : {}),
       jobMutation: { kind: "remove", ids: [id], systemOwned: opts?.systemOwned },
       jobMutationSnapshot: {
         nowMs: state.deps.nowMs(),
@@ -471,12 +665,15 @@ export async function remove(
   return outcome.value;
 }
 
-/** The caller retains its agent-deletion fence while the cron lock joins roster and row writes. */
 export async function removeAgentJobsTransactional<T>(
   state: CronServiceState,
   agentId: string,
   commit: () => Promise<T>,
 ): Promise<T> {
+  const preparation = prepareCronServiceStore(state);
+  if (preparation) {
+    await preparation;
+  }
   const source = captureCronServiceMutationSource(state);
   return await locked(state, async () => {
     source.assertCurrent();
@@ -503,8 +700,6 @@ export async function removeAgentJobsTransactional<T>(
       }
       roster = { error };
     }
-    // Retain the original rows through roster failure. Atomic removal owns scratch and grant
-    // revocation too, so failed or uncertain cleanup leaves a complete source for retry.
     const removedJobIds = new Set(removedJobs.map((job) => job.id));
     try {
       await persistCronJobMutation({

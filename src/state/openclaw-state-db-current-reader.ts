@@ -8,9 +8,11 @@ import {
 import { runSqliteReadOperationSync } from "../infra/sqlite-schema-facts.js";
 import { assertTransactionUsable, runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import { assertExistingDatabaseIdentity } from "../infra/sqlite-worker-identity.js";
+import { hasUpdateDoctorMigrationCapture } from "../infra/update-doctor-migration-context.js";
 import {
   getOpenClawDatabaseMaintenanceResourceScope,
   getOpenClawDatabaseMaintenanceScope,
+  isStateDatabaseReadAdmissionInvalidatedError,
 } from "./openclaw-state-db-async-lifecycle.js";
 import {
   captureOpenClawStateDatabaseReadAdmission,
@@ -35,23 +37,27 @@ import { admitStateSchemaFacts } from "./openclaw-state-db-schema-version.js";
 import { allowsMaintenanceLiveAuthorityReads } from "./openclaw-state-maintenance-context.js";
 import type { OpenClawStateReadOnlyDatabase } from "./openclaw-state-read.types.js";
 
-/** Mutating maintenance can retain an independent current reader under its exact source lifetime. */
+type CurrentWarmReadResult<T> = { available: false } | { available: true; value: T };
+
 export function createOpenClawStateCurrentWarmReader<T>(
   operation: (database: OpenClawStateReadOnlyDatabase) => T,
   options: OpenClawStateDatabaseOptions,
   openStateSchemaReadAdmission?: OpenClawStateSchemaReadAdmission,
-): () => { available: false } | { available: true; value: T } {
+): () => CurrentWarmReadResult<T> {
   let bound:
     | {
         path: string;
         scope: ReturnType<typeof getOpenClawDatabaseMaintenanceScope>;
-        read(): T;
+        read(): CurrentWarmReadResult<T>;
       }
     | undefined;
   return () => {
     return withCurrentOpenClawStateReadScope(options, (pathname) => {
       const scope = getOpenClawDatabaseMaintenanceScope();
       if (!scope?.ownsSchemaMaintenance || (bound && bound.scope !== scope)) {
+        return { available: false };
+      }
+      if (!isStatePostgres() && hasUpdateDoctorMigrationCapture()) {
         return { available: false };
       }
       if (isStatePostgres()) {
@@ -80,8 +86,6 @@ export function createOpenClawStateCurrentWarmReader<T>(
         ) {
           return { available: false };
         }
-        // Doctor's post-backup live source belongs to this scope even without a
-        // cached writer; private pre-backup inspection still needs source retention.
         const retained = native
           ? retainOpenClawStateDatabaseForIndependentRead(pathname, "cached-read")
           : undefined;
@@ -109,26 +113,51 @@ export function createOpenClawStateCurrentWarmReader<T>(
             throw new Error("Current shared-state reader is closed");
           }
           scope?.assertReadAdmission();
-          admission.assertCurrent();
+          try {
+            admission.assertCurrent();
+          } catch (error) {
+            if (!isStateDatabaseReadAdmissionInvalidatedError(error)) {
+              throw error;
+            }
+            close();
+            return false;
+          }
           retained?.assertCurrent();
           assertExistingDatabaseIdentity(pathname, identity.key);
           openClawStateDatabaseCache.assertOpenClawStateDatabaseFreshOpenAllowedAtPath(
             pathname,
             options.env ?? process.env,
           );
+          return true;
+        };
+        const close = () => {
+          if (!active) {
+            return;
+          }
+          if (!connection.close()) {
+            throw new Error("Current shared-state reader cleanup is incomplete");
+          }
+          retained?.release();
+          active = false;
+          if (bound === reader) {
+            bound = undefined;
+          }
+          unregister();
         };
         const reader = {
           path: pathname,
           scope,
-          read() {
-            assertCurrent();
+          read(): CurrentWarmReadResult<T> {
+            if (!assertCurrent()) {
+              return { available: false };
+            }
             const result = runOpenClawStateCurrentReadConnection(
               connection,
               operation,
               openStateSchemaReadAdmission,
             );
             retained?.observe();
-            return result;
+            return { available: true, value: result };
           },
         };
         const resource = {
@@ -141,25 +170,18 @@ export function createOpenClawStateCurrentWarmReader<T>(
             ) {
               return;
             }
-            connection.close();
-            retained?.release();
-            active = false;
-            if (bound === reader) {
-              bound = undefined;
-            }
-            unregister();
+            close();
           },
         };
         unregister = registerOpenClawStateDatabaseAsyncResource(resource);
         scope?.own(resource, "shared-resources", () => resource.close());
         bound = reader;
       }
-      return { available: true, value: bound.read() };
+      return bound.read();
     });
   };
 }
 
-/** An independent current reader keeps composite policy rows in one bounded snapshot. */
 function runOpenClawStateCurrentReadConnection<T>(
   connection: OpenClawStateReadConnection,
   operation: (database: OpenClawStateReadOnlyDatabase) => T,
@@ -173,12 +195,11 @@ function runOpenClawStateCurrentReadConnection<T>(
     if (isPostgresSqlConnection(db)) {
       requireNativeDatabaseFile("postgres", "repair");
     }
-    // Explicit Doctor inspection retains its checks; ordinary runtime reads have no callback.
     closeAdmission = openStateSchemaReadAdmission?.(db);
+    const context = openStateSchemaReadAdmission ? "doctor-maintenance" : "runtime";
     runSqliteReadOperationSync(db, () => {
-      // The schema owner already retains validation for this physical database.
-      admitStateSchemaFacts(db, pathname);
-      assertStateReadSchema(db, pathname);
+      admitStateSchemaFacts(db, pathname, context);
+      assertStateReadSchema(db, pathname, undefined, context);
     });
     result = runSqliteReadSnapshotSync(db, () => {
       const value = operation(connection.database);

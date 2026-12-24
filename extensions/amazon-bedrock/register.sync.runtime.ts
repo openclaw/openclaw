@@ -2,22 +2,21 @@ import type { BedrockClient } from "@aws-sdk/client-bedrock";
 import type { CachePointBlock } from "@aws-sdk/client-bedrock-runtime";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { hasRuntimeContextMarker, type Context } from "openclaw/plugin-sdk/llm";
+import { hasRuntimeContextMarker, type Context, type Model } from "openclaw/plugin-sdk/llm";
 import { resolvePluginConfigObject } from "openclaw/plugin-sdk/plugin-config-runtime";
-import type {
-  OpenClawPluginApi,
-  ProviderNormalizeResolvedModelContext,
-} from "openclaw/plugin-sdk/plugin-entry";
+import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { resolveAwsSdkEnvVarName } from "openclaw/plugin-sdk/provider-auth-runtime";
 import { runLiveProviderCatalog } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import {
   buildProviderReplayFamilyHooks,
   normalizeProviderId,
   resolveClaudeFable5ModelIdentity,
+  isReleasedAdaptiveClaudeGeneration,
   resolveClaudeModelIdentity,
   resolveClaudeMythos5ModelIdentity,
   resolveClaudeOpus5ModelIdentity,
   resolveClaudeSonnet5ModelIdentity,
+  requiresClaudeDefaultSampling,
   type BedrockDiscoveryConfig,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import { createPayloadPatchStreamWrapper } from "openclaw/plugin-sdk/provider-stream-shared";
@@ -26,16 +25,17 @@ import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   resolveBedrockPromptCachePolicy,
   resolveBedrockCachePoint,
+  resolveBedrockCacheRetention,
+  resolveModelProfileClasses,
   type BedrockPromptCachePolicy,
 } from "./bedrock-options.js";
 import { loadBedrockControlPlaneSdk, runBedrockControlPlaneRequest } from "./control-plane.js";
 import { bedrockMemoryEmbeddingProviderAdapter } from "./memory-embedding-adapter.js";
-import { streamSimpleBedrock } from "./stream.runtime.js";
+import { resolveBedrockOptions, streamSimpleBedrock } from "./stream.runtime.js";
 import {
-  isLatestAdaptiveBedrockModelRef,
-  isOpus47OrNewerBedrockModelRef,
+  isAmazonErgoModel,
   resolveBedrockNativeThinkingLevelMap,
-  resolveBedrockClaudeThinkingProfile,
+  resolveBedrockThinkingProfile,
   supportsBedrockNativeMaxEffort,
 } from "./thinking-policy.js";
 
@@ -50,31 +50,6 @@ type AmazonBedrockPluginConfig = {
   discovery?: BedrockDiscoveryConfig;
   guardrail?: GuardrailConfig;
 };
-
-function normalizeBedrockResolvedModel({ modelId, model }: ProviderNormalizeResolvedModelContext) {
-  const thinkingLevelMap = resolveBedrockNativeThinkingLevelMap(modelId, model.params);
-  if (!thinkingLevelMap) {
-    return undefined;
-  }
-  const reasoning =
-    model.reasoning ||
-    resolveClaudeFable5ModelIdentity({ id: modelId, params: model.params }) !== undefined ||
-    resolveClaudeMythos5ModelIdentity({ id: modelId, params: model.params }) !== undefined ||
-    resolveClaudeOpus5ModelIdentity({ id: modelId, params: model.params }) !== undefined;
-  const current = model.thinkingLevelMap;
-  const currentEfforts = current as Record<string, string | null | undefined> | undefined;
-  if (
-    reasoning === model.reasoning &&
-    Object.entries(thinkingLevelMap).every(([level, effort]) => currentEfforts?.[level] === effort)
-  ) {
-    return undefined;
-  }
-  return {
-    ...model,
-    reasoning,
-    thinkingLevelMap: { ...thinkingLevelMap, ...current },
-  };
-}
 
 const BEDROCK_SERVICE_TIER_VALUES = ["flex", "priority", "default", "reserved"] as const;
 type BedrockServiceTier = (typeof BEDROCK_SERVICE_TIER_VALUES)[number];
@@ -98,7 +73,6 @@ const bedrockStreamFn: StreamFn = (model, context, options) => {
   if (model.api !== "bedrock-converse-stream") {
     throw new Error(`Amazon Bedrock stream received unsupported API: ${model.api}`);
   }
-  // The API check narrows the generic host model to the transport contract.
   return streamSimpleBedrock(model as Parameters<typeof streamSimpleBedrock>[0], context, options);
 };
 
@@ -111,58 +85,6 @@ function createBedrockNoCacheWrapper(baseStreamFn: StreamFn | undefined): Stream
     });
 }
 
-function resolveBedrockServiceTier(
-  extraParams: Record<string, unknown> | undefined,
-  warn: (message: string) => void,
-): BedrockServiceTier | undefined {
-  const raw = extraParams?.serviceTier ?? extraParams?.service_tier;
-  if (typeof raw !== "string") {
-    return undefined;
-  }
-  const normalized = raw.trim().toLowerCase();
-  const tier = BEDROCK_SERVICE_TIER_VALUES.find((candidate) => candidate === normalized);
-  if (tier) {
-    return tier;
-  }
-  warn(`ignoring invalid Bedrock service_tier param: ${raw}`);
-  return undefined;
-}
-
-function createBedrockServiceTierWrapper(
-  underlying: StreamFn,
-  serviceTier: BedrockServiceTier,
-): StreamFn {
-  return createPayloadPatchStreamWrapper(
-    underlying,
-    ({ payload }) => {
-      payload.serviceTier ??= { type: serviceTier };
-    },
-    { shouldPatch: ({ model }) => model.api === "bedrock-converse-stream" },
-  );
-}
-
-function createGuardrailStreamWrapper(
-  streamFn: StreamFn,
-  guardrailConfig: GuardrailConfig,
-): StreamFn {
-  return createPayloadPatchStreamWrapper(streamFn, ({ payload }) => {
-    payload.guardrailConfig = {
-      guardrailIdentifier: guardrailConfig.guardrailIdentifier,
-      guardrailVersion: guardrailConfig.guardrailVersion,
-      ...(guardrailConfig.streamProcessingMode
-        ? { streamProcessingMode: guardrailConfig.streamProcessingMode }
-        : {}),
-      ...(guardrailConfig.trace ? { trace: guardrailConfig.trace } : {}),
-    };
-  });
-}
-
-/**
- * Detect Bedrock application inference profile ARNs — these are the only IDs
- * where model-name-based checks fail because the ARN is opaque.
- * System-defined profiles (us., eu., global.) and base model IDs always
- * contain the model name and are handled by the shared model runtime natively.
- */
 const BEDROCK_APP_INFERENCE_PROFILE_RE =
   /^arn:aws(-cn|-us-gov)?:bedrock:.*:application-inference-profile\//i;
 
@@ -170,18 +92,10 @@ function isBedrockAppInferenceProfile(modelId: string): boolean {
   return BEDROCK_APP_INFERENCE_PROFILE_RE.test(modelId);
 }
 
-/**
- * Resolve the underlying foundation model for an application inference profile
- * via GetInferenceProfile. Results are cached so we only call the API once per
- * profile ARN. Returns traits needed for request shaping when the model id is
- * otherwise opaque.
- *
- * Region is extracted from the profile ARN itself to avoid mismatches when
- * the OpenClaw config region differs from the profile's home region.
- */
 type BedrockAppProfileTraits = {
   cachePolicy: BedrockPromptCachePolicy | undefined;
   omitTemperature: boolean;
+  canonicalModelId?: string;
 };
 
 const appProfileTraitsCache = new Map<string, BedrockAppProfileTraits>();
@@ -190,6 +104,7 @@ async function resolveAppProfileTraits(
   modelId: string,
   fallbackRegion: string | undefined,
   signal: AbortSignal | undefined,
+  profileName: string | undefined,
 ): Promise<BedrockAppProfileTraits> {
   const cached = appProfileTraitsCache.get(modelId);
   if (cached) {
@@ -220,18 +135,26 @@ async function resolveAppProfileTraits(
             ? "claude-short"
             : "claude"
           : undefined,
-      omitTemperature: modelArns.some(isOpus47OrNewerBedrockModelRef),
+      omitTemperature: modelArns.some((id) => requiresClaudeDefaultSampling({ id })),
     };
+    const canonicalModelIds = new Set(
+      modelArns.map((arn) => resolveClaudeModelIdentity({ id: arn.split("/").pop() ?? arn })),
+    );
+    const [canonicalModelId] = canonicalModelIds;
+    if (canonicalModelIds.size === 1 && canonicalModelId?.startsWith("claude-")) {
+      traits.canonicalModelId = canonicalModelId;
+    }
     appProfileTraitsCache.set(modelId, traits);
     return traits;
   } catch {
-    // Caller cancellation is terminal; only provider/control-plane failures use heuristics.
     signal?.throwIfAborted();
-    // Transient failures (throttling, network, IAM) should not be cached —
-    // return the heuristic fallback but allow retry on the next request.
+    const nameRef = { id: profileName ?? "" };
     return {
       cachePolicy: isAnthropicBedrockModel(modelId) ? "claude-short" : undefined,
-      omitTemperature: isOpus47OrNewerBedrockModelRef(modelId),
+      omitTemperature: requiresClaudeDefaultSampling({ id: modelId }),
+      ...(isReleasedAdaptiveClaudeGeneration(nameRef)
+        ? { canonicalModelId: resolveClaudeModelIdentity(nameRef) }
+        : {}),
     };
   } finally {
     client?.destroy();
@@ -245,10 +168,6 @@ function hasCachePoint(blocks: BedrockContentBlock[] | undefined): boolean {
   return blocks?.some((b) => b.cachePoint != null) === true;
 }
 
-/**
- * Inject Bedrock Converse cache points into the payload when the shared runtime skipped them
- * because it didn't recognize the model ID (application inference profiles).
- */
 function injectBedrockCachePoints(
   payload: Record<string, unknown>,
   cachePoint: CachePointBlock | undefined,
@@ -267,13 +186,10 @@ function injectBedrockCachePoints(
     }
   }
 
-  // Unresolved profiles use transient carriers. Conversion has removed their
-  // flags, so fallback injection cannot safely select a conversation anchor.
   if (context.messages.some(hasRuntimeContextMarker)) {
     return;
   }
 
-  // Bedrock Converse uses lowercase roles ("user" / "assistant").
   const messages = payload.messages as BedrockMessage[] | undefined;
   if (Array.isArray(messages)) {
     let remaining = 2;
@@ -291,20 +207,8 @@ function injectBedrockCachePoints(
   }
 }
 
-function patchMaxThinkingEffort(payload: Record<string, unknown>): void {
-  const fields = asOptionalRecord(payload.additionalModelRequestFields) ?? {};
-  const outputConfig = asOptionalRecord(fields.output_config) ?? {};
-  outputConfig.effort = "max";
-  fields.output_config = outputConfig;
-  payload.additionalModelRequestFields = fields;
-}
-
 export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
-  // Keep registration-local constants inside the function so partial module
-  // initialization during test bootstrap cannot trip TDZ reads.
   const providerId = "amazon-bedrock";
-  // Match region from bedrock-runtime (Converse API) URLs.
-  // e.g. https://bedrock-runtime.us-east-1.amazonaws.com
   const bedrockRegionRe = /bedrock-runtime\.([a-z0-9-]+)\.amazonaws\./;
   const bedrockContextOverflowPatterns = [
     /ValidationException.*(?:input is too long|max input token|input token.*exceed)/i,
@@ -329,23 +233,6 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
   }
 
   api.registerEmbeddingProvider(bedrockMemoryEmbeddingProviderAdapter);
-
-  function omitUnsupportedClaudeTemperature<TOptions extends object>(
-    modelRef: { id: string; params?: Record<string, unknown> },
-    options: TOptions,
-  ): TOptions {
-    const canonicalModelId = resolveClaudeModelIdentity(modelRef);
-    const omitsTemperature =
-      isOpus47OrNewerBedrockModelRef(modelRef.id) ||
-      isOpus47OrNewerBedrockModelRef(canonicalModelId) ||
-      resolveClaudeFable5ModelIdentity(modelRef) !== undefined;
-    if (!omitsTemperature || !("temperature" in options)) {
-      return options;
-    }
-    const next = { ...options } as typeof options & { temperature?: unknown };
-    delete next.temperature;
-    return next;
-  }
 
   function omitUnsupportedClaudePayloadTemperature(payload: Record<string, unknown>): void {
     const inferenceConfig = payload.inferenceConfig;
@@ -372,7 +259,6 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
     if (exactRegion) {
       return exactRegion;
     }
-    // Exact provider configuration takes precedence over aliases such as "bedrock".
     for (const [key, value] of Object.entries(providers)) {
       if (
         key === selectedProvider ||
@@ -412,8 +298,42 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
         }),
     },
     resolveConfigApiKey: ({ env }) => resolveAwsSdkEnvVarName(env),
-    normalizeResolvedModel: normalizeBedrockResolvedModel,
+    normalizeResolvedModel: ({ modelId, model }) => {
+      const thinkingLevelMap = resolveBedrockNativeThinkingLevelMap(modelId, model.params);
+      if (!thinkingLevelMap) {
+        return undefined;
+      }
+      const reasoning =
+        model.reasoning ||
+        isAmazonErgoModel({ id: modelId, params: model.params }) ||
+        resolveClaudeFable5ModelIdentity({ id: modelId, params: model.params }) !== undefined ||
+        resolveClaudeMythos5ModelIdentity({ id: modelId, params: model.params }) !== undefined ||
+        resolveClaudeOpus5ModelIdentity({ id: modelId, params: model.params }) !== undefined;
+      const current = model.thinkingLevelMap;
+      const currentEfforts = current as Record<string, string | null | undefined> | undefined;
+      if (
+        reasoning === model.reasoning &&
+        Object.entries(thinkingLevelMap).every(
+          ([level, effort]) => currentEfforts?.[level] === effort,
+        )
+      ) {
+        return undefined;
+      }
+      return {
+        ...model,
+        reasoning,
+        thinkingLevelMap: { ...thinkingLevelMap, ...current },
+      };
+    },
     supportsSystemPromptCacheBoundary: true,
+    resolveRequestOutputTokens: (model, options) =>
+      model.api === "bedrock-converse-stream"
+        ? resolveBedrockOptions(
+            // SAFETY: The API guard selects the same Converse model used by bedrockStreamFn.
+            model as Parameters<typeof streamSimpleBedrock>[0],
+            options,
+          ).maxTokens
+        : undefined,
     createStreamFn: ({ model }) =>
       model.api === "bedrock-converse-stream" ? bedrockStreamFn : undefined,
     ...anthropicByModelReplayHooks,
@@ -425,11 +345,8 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
       const opus5 = resolveClaudeOpus5ModelIdentity(modelRef) !== undefined;
       const sonnet5 = resolveClaudeSonnet5ModelIdentity(modelRef) !== undefined;
       const canonicalModelId = resolveClaudeModelIdentity(modelRef);
-      const opus47OrNewer =
-        isOpus47OrNewerBedrockModelRef(modelId) || isOpus47OrNewerBedrockModelRef(canonicalModelId);
       const supportsNativeMax = supportsBedrockNativeMaxEffort(modelId, model?.params);
       const heuristicMatch = isAnthropicBedrockModel(modelId);
-      // Opaque application profiles may resolve to Claude through GetInferenceProfile.
       let wrapped =
         resolveBedrockPromptCachePolicy(modelRef) === "nova" ||
         heuristicMatch ||
@@ -438,12 +355,27 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
           ? streamFn
           : createBedrockNoCacheWrapper(streamFn);
       if (wrapped && currentGuardrail?.guardrailIdentifier && currentGuardrail.guardrailVersion) {
-        wrapped = createGuardrailStreamWrapper(wrapped, currentGuardrail);
+        wrapped = createPayloadPatchStreamWrapper(wrapped, ({ payload }) => {
+          payload.guardrailConfig = {
+            guardrailIdentifier: currentGuardrail.guardrailIdentifier,
+            guardrailVersion: currentGuardrail.guardrailVersion,
+            ...(currentGuardrail.streamProcessingMode
+              ? { streamProcessingMode: currentGuardrail.streamProcessingMode }
+              : {}),
+            ...(currentGuardrail.trace ? { trace: currentGuardrail.trace } : {}),
+          };
+        });
       }
 
-      const serviceTier = resolveBedrockServiceTier(extraParams, (message) =>
-        api.logger.warn(message),
-      );
+      let serviceTier: BedrockServiceTier | undefined;
+      const rawServiceTier = extraParams?.serviceTier ?? extraParams?.service_tier;
+      if (typeof rawServiceTier === "string") {
+        const normalized = rawServiceTier.trim().toLowerCase();
+        serviceTier = BEDROCK_SERVICE_TIER_VALUES.find((candidate) => candidate === normalized);
+        if (!serviceTier) {
+          api.logger.warn(`ignoring invalid Bedrock service_tier param: ${rawServiceTier}`);
+        }
+      }
       if (serviceTier && wrapped) {
         if ((fable5 || opus5 || sonnet5) && serviceTier !== "default") {
           const modelLabel = fable5 ? "Fable 5" : opus5 ? "Opus 5" : "Sonnet 5";
@@ -451,7 +383,16 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
             `ignoring unsupported ${modelLabel} Bedrock service tier: ${serviceTier}`,
           );
         } else {
-          wrapped = createBedrockServiceTierWrapper(wrapped, serviceTier);
+          wrapped = createPayloadPatchStreamWrapper(
+            wrapped,
+            ({ payload }) => {
+              payload.serviceTier ??= { type: serviceTier };
+            },
+            {
+              shouldPatch: ({ model: payloadModel }) =>
+                payloadModel.api === "bedrock-converse-stream",
+            },
+          );
         }
       }
 
@@ -461,12 +402,19 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
         currentPluginConfig?.discovery?.region;
       const mayNeedCacheInjection =
         isBedrockAppInferenceProfile(modelId) && !resolveBedrockPromptCachePolicy(modelRef);
-      const shouldOmitTemperature =
-        opus47OrNewer || fable5 || isLatestAdaptiveBedrockModelRef(modelId, model?.params);
+      const shouldOmitTemperature = requiresClaudeDefaultSampling(modelRef);
       const shouldPatchMaxThinking = supportsNativeMax && thinkingLevel === "max";
       const shouldPatchPayload = shouldOmitTemperature || shouldPatchMaxThinking;
+      const needsProfileIdentity =
+        isBedrockAppInferenceProfile(modelId) && !canonicalModelId.startsWith("claude-");
 
-      if (!region && !mayNeedCacheInjection && !shouldOmitTemperature && !shouldPatchMaxThinking) {
+      if (
+        !region &&
+        !mayNeedCacheInjection &&
+        !needsProfileIdentity &&
+        !shouldOmitTemperature &&
+        !shouldPatchMaxThinking
+      ) {
         return wrapped;
       }
 
@@ -475,60 +423,75 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
         return wrapped;
       }
       return (streamModel, context, options) => {
-        const merged = omitUnsupportedClaudeTemperature(
-          modelRef,
-          Object.assign({}, options, region ? { region } : {}),
-        );
-
-        const originalOnPayload = merged.onPayload as
-          | ((payload: unknown, model: unknown) => unknown)
-          | undefined;
-
-        if (!mayNeedCacheInjection) {
-          return underlying(streamModel, context, {
-            ...merged,
-            ...(shouldPatchPayload
-              ? {
-                  onPayload: (payload: unknown, payloadModel: unknown) => {
-                    if (payload && typeof payload === "object") {
-                      const payloadRecord = payload as Record<string, unknown>;
-                      if (shouldPatchMaxThinking) {
-                        patchMaxThinkingEffort(payloadRecord);
-                      }
-                      if (shouldOmitTemperature) {
-                        omitUnsupportedClaudePayloadTemperature(payloadRecord);
-                      }
-                    }
-                    return originalOnPayload?.(payload, payloadModel);
-                  },
-                }
-              : {}),
-          });
+        const merged = { ...options, ...(region ? { region } : {}) };
+        if (shouldOmitTemperature) {
+          delete merged.temperature;
         }
 
-        // Unresolved profiles retain the shared runtime's short-cache default.
-        const cacheRetention = merged.cacheRetention ?? "short";
-        return underlying(streamModel, context, {
-          ...merged,
-          onPayload: async (payload: unknown, payloadModel: unknown) => {
-            const traits = await resolveAppProfileTraits(modelId, region, merged.signal);
-            if (payload && typeof payload === "object") {
-              const payloadRecord = payload as Record<string, unknown>;
+        const originalOnPayload = merged.onPayload;
+        const patchPayload = (
+          payload: unknown,
+          payloadModel: Model,
+          traits?: BedrockAppProfileTraits,
+        ) => {
+          if (payload && typeof payload === "object") {
+            const payloadRecord = payload as Record<string, unknown>;
+            if (traits) {
               injectBedrockCachePoints(
                 payloadRecord,
-                resolveBedrockCachePoint(traits.cachePolicy, cacheRetention),
+                resolveBedrockCachePoint(
+                  traits.cachePolicy,
+                  resolveBedrockCacheRetention(traits.cachePolicy, merged),
+                ),
                 context,
               );
-              if (shouldPatchMaxThinking) {
-                patchMaxThinkingEffort(payloadRecord);
-              }
-              if (shouldOmitTemperature || traits.omitTemperature) {
-                omitUnsupportedClaudePayloadTemperature(payloadRecord);
-              }
             }
-            return originalOnPayload?.(payload, payloadModel);
-          },
-        });
+            if (shouldPatchMaxThinking) {
+              const fields = asOptionalRecord(payloadRecord.additionalModelRequestFields) ?? {};
+              const outputConfig = asOptionalRecord(fields.output_config) ?? {};
+              outputConfig.effort = "max";
+              fields.output_config = outputConfig;
+              payloadRecord.additionalModelRequestFields = fields;
+            }
+            if (shouldOmitTemperature || traits?.omitTemperature) {
+              omitUnsupportedClaudePayloadTemperature(payloadRecord);
+            }
+          }
+          return originalOnPayload?.(payload, payloadModel);
+        };
+        if (needsProfileIdentity) {
+          return resolveAppProfileTraits(modelId, region, merged.signal, streamModel.name).then(
+            (traits) => {
+              if (mayNeedCacheInjection || traits.omitTemperature) {
+                merged.onPayload = (payload, payloadModel) =>
+                  patchPayload(payload, payloadModel, traits);
+              } else if (shouldPatchPayload) {
+                merged.onPayload = patchPayload;
+              }
+              return underlying(
+                traits.canonicalModelId
+                  ? {
+                      ...streamModel,
+                      params: { ...streamModel.params, canonicalModelId: traits.canonicalModelId },
+                    }
+                  : streamModel,
+                context,
+                merged,
+              );
+            },
+          );
+        }
+        if (mayNeedCacheInjection) {
+          merged.onPayload = async (payload, payloadModel) =>
+            patchPayload(
+              payload,
+              payloadModel,
+              await resolveAppProfileTraits(modelId, region, merged.signal, streamModel.name),
+            );
+        } else if (shouldPatchPayload) {
+          merged.onPayload = patchPayload;
+        }
+        return underlying(streamModel, context, merged);
       };
     },
     matchesContextOverflowError: ({ errorMessage }) =>
@@ -545,7 +508,7 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
       }
       return undefined;
     },
-    resolveThinkingProfile: ({ modelId, params }) =>
-      resolveBedrockClaudeThinkingProfile(modelId, params),
+    resolveModelProfileClasses,
+    resolveThinkingProfile: resolveBedrockThinkingProfile,
   });
 }

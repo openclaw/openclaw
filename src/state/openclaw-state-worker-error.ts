@@ -3,6 +3,11 @@ import {
   isSqliteNativeOpenFailure,
   markSqliteNativeOpenFailure,
 } from "../infra/sqlite-error-diagnostics.js";
+import {
+  hasSqliteWorkerErrorCode,
+  retainSqliteWorkerErrorCode,
+  SqliteWorkerError,
+} from "../infra/sqlite-worker-error.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import {
   DATABASE_QUARANTINE_READ_CLEANUP_ERROR_NAME,
@@ -35,7 +40,6 @@ type ErrorNode = ErrorIdentity & {
   errors?: ErrorValue[];
 };
 
-/** A closed error graph; references preserve shared causes and cyclic aggregates. */
 export type OpenClawStateWorkerErrorPayload = {
   version: 1;
   root: number;
@@ -57,6 +61,10 @@ function isNativeErrorCode(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 0x7fff_ffff;
 }
 
+function isWorkerOutcomeCode(value: unknown): value is "outcome-unknown" | "unavailable" {
+  return value === "outcome-unknown" || value === "unavailable";
+}
+
 export function encodeOpenClawStateWorkerError(
   error: unknown,
   options: ErrorGraphOptions = {},
@@ -70,7 +78,6 @@ export function encodeOpenClawStateWorkerError(
   let canonical = false;
   const encodeValue = (value: unknown): ErrorValue => {
     if (!(value instanceof Error)) {
-      // Arbitrary thrown objects may contain credentials or unrelated runtime state.
       return isScalar(value) ? { value } : { undefined: true };
     }
     const known = references.get(value);
@@ -90,12 +97,13 @@ export function encodeOpenClawStateWorkerError(
         return undefined;
       }
       const identity = identifyError(current);
-      // Only the typed identity's known nested fields may carry objects. Keep
-      // hostile diagnostic values and JSON hooks out of the transport at its source.
       if (
         Object.entries(identity).some(([key, value]) => {
           const fields =
-            key === "owner" || key === "blockedByRun" || key === "refusal"
+            key === "owner" ||
+            key === "blockedByRun" ||
+            key === "refusal" ||
+            (key === "leaseLoss" && value !== undefined)
               ? Object.values(value)
               : key === "missingTables" && Array.isArray(value)
                 ? value
@@ -106,9 +114,13 @@ export function encodeOpenClawStateWorkerError(
         return undefined;
       }
       const nativeOpen = isSqliteNativeOpenFailure(current);
+      const workerOutcome =
+        hasSqliteWorkerErrorCode(current, "outcome-unknown") ||
+        hasSqliteWorkerErrorCode(current, "unavailable");
       const stateDatabasePath = readOpenClawStateDatabaseFailurePath(current);
       const errcode = "errcode" in current ? current.errcode : undefined;
       canonical ||=
+        workerOutcome ||
         stateDatabasePath !== undefined ||
         nativeOpen ||
         isNativeErrorCode(errcode) ||
@@ -119,7 +131,11 @@ export function encodeOpenClawStateWorkerError(
       const errno = "errno" in current ? current.errno : undefined;
       nodes.push({
         ...identity,
-        name,
+        name: workerOutcome
+          ? "SqliteWorkerError"
+          : name === "SqliteWorkerError" && isWorkerOutcomeCode(code)
+            ? "Error"
+            : name,
         message,
         ...(typeof code === "string" || (typeof code === "number" && Number.isFinite(code))
           ? { code }
@@ -158,6 +174,7 @@ function decodeErrorGraph(
         (node) =>
           node.stateDatabasePath !== undefined ||
           node.nativeOpen === true ||
+          (node.name === "SqliteWorkerError" && isWorkerOutcomeCode(node.code)) ||
           isNativeErrorCode(node.errcode) ||
           isSqliteLockError(node) ||
           (node.type === "aggregate" &&
@@ -167,7 +184,15 @@ function decodeErrorGraph(
     ) {
       return undefined;
     }
-    const errors = nodes.map(createError);
+    const errors = nodes.map((node) => {
+      if (node.name === "SqliteWorkerError" && isWorkerOutcomeCode(node.code)) {
+        const canonical = new SqliteWorkerError(node.message, node.code);
+        return node.type === "error"
+          ? canonical
+          : retainSqliteWorkerErrorCode(createError(node), canonical);
+      }
+      return createError(node);
+    });
     const decodeValue = (entry: ErrorValue): unknown =>
       "ref" in entry ? errors[entry.ref] : "value" in entry ? entry.value : undefined;
     for (const [index, node] of nodes.entries()) {
@@ -207,7 +232,6 @@ const retainedPayloads = resolveGlobalSingleton(
   () => new WeakMap<Error, OpenClawStateWorkerErrorPayload>(),
 );
 
-/** Keep the closed wire graph until the receiving caller hydrates it. */
 export function retainOpenClawStateWorkerErrorPayload(
   error: Error,
   payload: OpenClawStateWorkerErrorPayload | undefined,
@@ -217,7 +241,6 @@ export function retainOpenClawStateWorkerErrorPayload(
   }
 }
 
-/** Hydrate each caller independently; never rewrite a cached opening rejection. */
 export function hydrateOpenClawStateWorkerError(value: Error, options?: ErrorGraphOptions): Error;
 export function hydrateOpenClawStateWorkerError(
   value: unknown,
@@ -241,7 +264,6 @@ export function hydrateOpenClawStateWorkerError(
       if (replacements.has(error)) {
         continue;
       }
-      // A circular local cause stays on its original object; wire graphs keep their aliases.
       replacements.set(error, error);
       const payload = retainedPayloads.get(error);
       const graph = payload === undefined ? undefined : decodeErrorGraph(payload, options);

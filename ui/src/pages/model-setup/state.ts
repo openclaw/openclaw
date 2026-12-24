@@ -9,7 +9,6 @@ import type {
 import { formatUiExternalText } from "../../lib/format-error.ts";
 
 export const MODEL_SETUP_DETECT_TIMEOUT_MS = 40_000;
-// Match native setup: the Gateway's 90-second inference probe also needs startup allowance.
 export const MODEL_SETUP_VERIFY_TIMEOUT_MS = 150_000;
 const MODEL_SETUP_ACTIVATE_TIMEOUT_MS = 480_000;
 export const MODEL_SETUP_AUTH_START_TIMEOUT_MS = 30_000;
@@ -18,13 +17,12 @@ export const MODEL_SETUP_WIZARD_NEXT_TIMEOUT_MS = null;
 export type ModelSetupPageState =
   | { phase: "loading" }
   | { phase: "ready"; result: SystemAgentSetupDetectResult }
-  | { phase: "detect-error"; message: string };
+  | { phase: "detect-error" };
 
 export function preparedModelPageState(
   result: SystemAgentSetupDetectResult,
   modelTarget?: "utility",
 ): ModelSetupPageState {
-  // Preparation may persist an unverified model; hide only the prepared role.
   return {
     phase: "ready",
     result:
@@ -59,6 +57,14 @@ export type ModelSetupVerifyState =
   | { phase: "ok"; modelRef: string; modelTarget?: "utility"; latencyMs?: number }
   | { phase: "failed"; status: ModelSetupVerifyFailure["status"]; error: string };
 
+export type ModelSetupWizardStartMethod =
+  | "mcp.authLogin"
+  | "models.authLogin"
+  | "openclaw.setup.auth.start"
+  | "openclaw.setup.prepare.start"
+  | "openclaw.setup.activate.start"
+  | "openclaw.setup.runtime.start";
+
 export type ModelSetupWizardResult =
   | WizardNextResult
   | { done: true; status: "not-admitted"; error: string };
@@ -67,6 +73,7 @@ export type ModelSetupWizardRecovery = {
   sessionId: string;
   authChoice: string;
   authKind?: ProviderLoginOption["kind"];
+  selectModel?: boolean;
 };
 
 type ModelSetupWizardPhase =
@@ -82,9 +89,12 @@ type ModelSetupWizardPhase =
     }
   | { phase: "done" }
   | { phase: "cancelled"; message: string }
-  | { phase: "error"; message: string };
+  | { phase: "error"; message: string; reason?: string };
 
-export type ModelSetupWizardState = ModelSetupWizardPhase & { authLabel?: string };
+export type ModelSetupWizardState = ModelSetupWizardPhase & {
+  authLabel?: string;
+  authBrandId?: string;
+};
 export type ModelSetupWizardDraft = { stepId: string | null; value: unknown };
 
 export type ModelSetupState = {
@@ -98,10 +108,8 @@ export type ModelSetupState = {
   manualApiKey: string;
   manualError: string | null;
   moreSignInOpen: boolean;
-  nativeSessionCatalogsEnabled: boolean;
   iconUrls: Record<string, string>;
   setupRefreshWarning: string | null;
-  detectionError: string | null;
   detectionRequest: object | null;
   cancellationNotice: string | null;
 };
@@ -118,10 +126,8 @@ export function createModelSetupState(): ModelSetupState {
     manualApiKey: "",
     manualError: null,
     moreSignInOpen: false,
-    nativeSessionCatalogsEnabled: false,
     iconUrls: {},
     setupRefreshWarning: null,
-    detectionError: null,
     detectionRequest: null,
     cancellationNotice: null,
   };
@@ -141,8 +147,7 @@ export function updateModelSetupWizardDraft(
 }
 
 export function activationTimeoutForKind(kind: string): number {
-  // Match the Gateway-owned provider-auth wizard lifetime, including user sign-in.
-  if (kind === "provider-auth") {
+  if (kind === "provider-auth" || kind === "provider-login") {
     return 25 * 60 * 1000;
   }
   return MODEL_SETUP_ACTIVATE_TIMEOUT_MS;
@@ -171,7 +176,7 @@ export function mapActivationResult(params: {
       phase: "success",
       modelRef: result.modelRef,
       ...(result.modelTarget ? { modelTarget: result.modelTarget } : {}),
-      ...(typeof result.latencyMs === "number" ? { latencyMs: result.latencyMs } : {}),
+      ...(result.latencyMs !== undefined ? { latencyMs: result.latencyMs } : {}),
       ...(warning ? { warning } : {}),
     };
   }
@@ -189,7 +194,7 @@ export function mapVerifyResult(result: SystemAgentSetupVerifyResult): ModelSetu
       phase: "ok",
       modelRef: result.modelRef,
       ...(result.modelTarget ? { modelTarget: result.modelTarget } : {}),
-      ...(typeof result.latencyMs === "number" ? { latencyMs: result.latencyMs } : {}),
+      ...(result.latencyMs !== undefined ? { latencyMs: result.latencyMs } : {}),
     };
   }
   return { phase: "failed", status: result.status, error: formatUiExternalText(result.error) };
@@ -212,10 +217,16 @@ export function wizardStateFromResult(
   if (result.done && result.status === "done") {
     return { phase: "done" };
   }
-  return {
-    phase: result.status === "cancelled" ? "cancelled" : "error",
-    message: formatUiExternalText(result.error, fallbackError),
-  };
+  const cancelled = result.status === "cancelled";
+  const error = cancelled && result.error?.trim().toLowerCase() === "cancelled" ? "" : result.error;
+  const message = formatUiExternalText(error, fallbackError);
+  return cancelled
+    ? { phase: "cancelled", message }
+    : {
+        phase: "error",
+        message,
+        ...("reason" in result && result.reason ? { reason: result.reason } : {}),
+      };
 }
 
 export function initialWizardValue(step: WizardStep): unknown {

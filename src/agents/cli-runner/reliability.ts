@@ -23,12 +23,10 @@ export function resolveCliNoOutputTimeoutMs(params: {
   runTimeoutOverrideMs?: number;
 }): number {
   if (params.expectedQuiet) {
-    // Expected-quiet controls have no earlier liveness signal; the caller's
-    // overall operation timeout remains their authoritative execution budget.
     return params.timeoutMs;
   }
   const hasExplicitRunTimeout =
-    typeof params.runTimeoutOverrideMs === "number" &&
+    params.runTimeoutOverrideMs !== undefined &&
     Number.isFinite(params.runTimeoutOverrideMs) &&
     params.runTimeoutOverrideMs > 0;
   const configured = params.useResume
@@ -49,7 +47,6 @@ export function resolveCliNoOutputTimeoutMs(params: {
   const maxMs =
     resolveOptionalIntegerOption(configured?.maxMs, { min: CLI_WATCHDOG_MIN_TIMEOUT_MS }) ??
     defaults.maxMs;
-  // Keep watchdog below global timeout in normal cases.
   const cap = Math.max(CLI_WATCHDOG_MIN_TIMEOUT_MS, params.timeoutMs - 1_000);
   const computed = Math.floor(params.timeoutMs * noOutputTimeoutRatio);
   const bounded = Math.min(Math.max(minMs, maxMs), Math.max(Math.min(minMs, maxMs), computed));
@@ -68,8 +65,7 @@ export function resolveCliRunTimeoutOverrideMs(params: {
   const configuredTimeoutSeconds = params.config?.agents?.defaults?.timeoutSeconds;
   const hasConfiguredTimeout =
     params.lane !== AGENT_LANE_SUBAGENT &&
-    typeof configuredTimeoutSeconds === "number" &&
-    Number.isFinite(configuredTimeoutSeconds) &&
+    configuredTimeoutSeconds !== undefined &&
     configuredTimeoutSeconds > 0;
   return hasConfiguredTimeout ? params.timeoutMs : undefined;
 }

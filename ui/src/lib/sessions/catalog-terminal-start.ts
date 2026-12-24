@@ -16,12 +16,8 @@ type PreparedTerminal = {
   expiry: ReturnType<typeof setTimeout>;
 };
 
-// Starts can emit output or exit before navigation mounts the terminal. Keep the
-// existing stream alive until its page takes ownership, without persisting input.
 const prepared = new Set<PreparedTerminal>();
 
-// An unclaimed start has no UI owner, so close the PTY instead of leaving the
-// native CLI running headless on the Gateway.
 function discard(terminal: PreparedTerminal): void {
   prepared.delete(terminal);
   clearTimeout(terminal.expiry);
@@ -64,7 +60,6 @@ export async function prepareCatalogTerminal(
       void connection.close(result.sessionId);
       throw new Error(t("terminal.startCancelled"));
     }
-    // Bound abandoned starts even if navigation fails or its owner disappears.
     if (prepared.size >= 8) {
       const oldest = prepared.values().next().value;
       if (oldest) {

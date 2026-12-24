@@ -2,7 +2,7 @@ import fs from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import { enableNodeSqliteKyselyStatementCache } from "./kysely-sync-cache-state.js";
 import { openNodeSqliteDatabase, resolveExistingSqliteFileUri } from "./node-sqlite.js";
-import { runWithSqliteBusyTimeout, setSqliteBusyTimeout } from "./sqlite-busy-timeout.js";
+import { runWithSqliteBusyTimeout } from "./sqlite-busy-timeout.js";
 import {
   runSqliteImmediateTransactionSync,
   type SqliteTransactionOptions,
@@ -24,7 +24,6 @@ type ExistingSqliteOperation<T> = (
 ) => T;
 type RetainedReader = { database?: DatabaseSync };
 
-/** Reuse an admitted handle; every operation still owns its read snapshot. */
 export function createExistingSqliteRollbackReader(
   pathname: string,
   options: ExistingSqliteReadOptions,
@@ -64,7 +63,6 @@ export function createExistingSqliteRollbackReader(
   );
 }
 
-/** Keep a SQLite-owned read lock until the existing writer has acquired its lock. */
 export function withExistingSqliteRollbackDatabase<T>(
   pathname: string,
   options: ExistingSqliteReadOptions & { write: boolean },
@@ -72,13 +70,13 @@ export function withExistingSqliteRollbackDatabase<T>(
   retained?: RetainedReader,
 ): T {
   options.assertIdentity();
-  // SQLite may discard an orphan journal for a zero-page database. An existing
-  // owner requires populated storage and must not perform that cleanup.
   if (fs.statSync(pathname).size === 0) {
     throw new Error("Existing SQLite storage is empty.");
   }
   const existing = retained?.database;
-  const reader = existing ?? openNodeSqliteDatabase(pathname, { readOnly: true });
+  const reader =
+    existing ??
+    openNodeSqliteDatabase(pathname, { readOnly: true, timeout: options.busyTimeoutMs });
   if (retained && !retained.database) {
     enableNodeSqliteKyselyStatementCache(reader);
     retained.database = reader;
@@ -93,11 +91,6 @@ export function withExistingSqliteRollbackDatabase<T>(
     try {
       if (snapshotOpen && reader.isTransaction) {
         reader.exec("ROLLBACK"); // sqlite-allow-raw -- End our read-only snapshot before closing.
-        // NORMAL locking applies at the next file access, so ROLLBACK alone keeps
-        // the SHARED lock taken in EXCLUSIVE mode until close. Bun's close_v2
-        // defers that while statements remain, which left this process's own
-        // writer unable to commit. Only verified rollback stores reach NORMAL, so
-        // this autocommit read cannot create WAL sidecars; earlier failures close.
         if (normalLocking) {
           reader.exec("PRAGMA page_count"); // sqlite-allow-raw -- Drop the lock retained from EXCLUSIVE mode.
         }
@@ -110,18 +103,9 @@ export function withExistingSqliteRollbackDatabase<T>(
     }
   };
   try {
-    if (!existing) {
-      setSqliteBusyTimeout(reader, options.busyTimeoutMs);
-    }
-    // Disable WAL shared-memory admission before the first pager read. A foreign
-    // WAL database cannot acquire an exclusive writer lock through a read-only
-    // connection, so SQLite refuses without creating WAL/SHM coordination files.
-    // This is connection-local, not a journal-mode change or an immutable snapshot.
     reader.exec("PRAGMA locking_mode = EXCLUSIVE"); // sqlite-allow-raw -- Refuse foreign WAL without creating sidecars.
     reader.exec("BEGIN"); // sqlite-allow-raw -- Hold the read lock across writer admission.
     snapshotOpen = true;
-    // These stores use rollback journals. SQLite itself distinguishes a healthy
-    // writer's journal from a hot journal; readOnly refuses hot-journal playback.
     const mode = reader.prepare("PRAGMA journal_mode").get()?.journal_mode; // sqlite-allow-raw -- Observe, never change, the native journaling mode.
     if (!["delete", "truncate", "persist"].includes(String(mode))) {
       throw new Error("Existing SQLite storage requires rollback journal mode.");
@@ -136,12 +120,11 @@ export function withExistingSqliteRollbackDatabase<T>(
         throw new Error("Read-only SQLite observation cannot admit a writer.");
       });
     }
-    writer = openNodeSqliteDatabase(resolveExistingSqliteFileUri(pathname));
-    setSqliteBusyTimeout(writer, options.busyTimeoutMs);
+    writer = openNodeSqliteDatabase(resolveExistingSqliteFileUri(pathname), {
+      timeout: options.busyTimeoutMs,
+    });
     const database = writer;
     return operation(database, (write, transactionOptions) => {
-      // Waiting while our reader blocks another writer's commit would deadlock.
-      // Try once, then release the snapshot on BUSY; no recovery is attempted.
       return runWithSqliteBusyTimeout(database, 0, (restore) =>
         runSqliteImmediateTransactionSync(
           database,

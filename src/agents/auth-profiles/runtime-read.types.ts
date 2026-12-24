@@ -5,11 +5,10 @@ import type { AuthProfileDatabase } from "./sqlite.js";
 import type { AuthProfileCredential, AuthProfileStore } from "./types.js";
 
 export type LoadAuthProfileStoreOptions = {
-  /** Limit a credential-read refusal to the provider being resolved; writes stay owner-wide. */
   migrationProvider?: string;
   deferScopedMigrationRefusals?: boolean;
   onReadOwner?: (owner: AuthProfileReadOwner) => void;
-  /** Materialize only this explicitly selected personal account into the returned view. */
+  onReadSource?: (source: { databasePath: string; hasStore: boolean }) => void;
   profileId?: string;
   allowKeychainPrompt?: boolean;
   config?: OpenClawConfig;
@@ -35,10 +34,13 @@ export type PreparedAuthProfileStoreReads = {
   options: LoadAuthProfileStoreOptions;
   runInCapturedScope: <T>(operation: () => T) => T;
   sharedPath: () => Promise<string>;
+  /** Database path of the owner this read inherits from: the captured inherited agent dir, else the shared store. */
+  inheritedPath: () => Promise<string>;
   readStore: (
     ownerAgentDir: string | undefined,
     options: LoadAuthProfileStoreOptions,
   ) => Promise<AuthProfileStore>;
   assertCurrent: () => void;
   materializePersonalProfile: (store: AuthProfileStore) => Promise<AuthProfileStore>;
+  readFreshStore: () => Promise<AuthProfileStore>;
 };

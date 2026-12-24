@@ -1,21 +1,20 @@
-// Disposable migration spool: never registered, resumed, or read by the runtime.
 import { hash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { isIndexedSessionEntry } from "../../agents/sessions/session-manager-codec.js";
-import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
+import { openPrivateNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import { createPrivateSqliteTempDirectorySync } from "../../infra/sqlite-private-directory.js";
 import {
   normalizeLegacyOpenAICodexTranscriptMetadata,
   transcriptRepairUserKey,
 } from "./legacy-transcript-repair.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
+import { equivalentLegacySessionHeaders, isIndexedSessionEntry } from "./session-entry-codec.js";
 import { projectTranscriptNavigationFields } from "./transcript-navigation-fields.js";
 import {
+  getTranscriptControlParent,
   scanSessionTranscriptNavigation,
   isSessionTranscriptLeafControl,
   isCanonicalSessionTranscriptEntry,
@@ -30,9 +29,7 @@ export function withSqliteSessionImportStage<T>(run: (stage: SqliteSessionImport
   try {
     const filename = path.join(directory, "transcripts.sqlite");
     fs.closeSync(fs.openSync(filename, "wx", 0o600));
-    database = openNodeSqliteDatabase(filename);
-    // The spool is discarded even on failure. Keep SQLite's page cache and temporary
-    // work on disk; transcript bytes must not move from a JS array to a native heap.
+    database = openPrivateNodeSqliteDatabase(filename);
     database.exec(`
       PRAGMA cache_size = -2048;
       PRAGMA temp_store = FILE;
@@ -51,11 +48,8 @@ export function withSqliteSessionImportStage<T>(run: (stage: SqliteSessionImport
     `);
     return run(new SqliteSessionImportStage(database));
   } finally {
-    try {
-      database?.close();
-    } finally {
-      fs.rmSync(directory, { recursive: true, force: true });
-    }
+    database?.close();
+    fs.rmSync(directory, { recursive: true, force: true });
   }
 }
 
@@ -94,13 +88,11 @@ export class SqliteSessionImportStage {
   *iterateUnseenEvents(source: number): Generator<TranscriptEvent, void, boolean> {
     for (const row of this.rows(source)) {
       const eventHash = hash("sha256", row.eventJson, "buffer");
-      // Hash narrows the lookup; exact bytes decide equality even under a hash collision.
       if (this.findSeen.get(eventHash, row.eventJson) !== undefined) {
         continue;
       }
       // SAFETY: staging serialized the caller's TranscriptEvent without transforming its contents.
       const inserted = yield JSON.parse(row.eventJson) as TranscriptEvent;
-      // Rejected identities stay unseen so later attempts retain their window recency writes.
       if (inserted) {
         this.insertSeen.run(eventHash, row.eventJson);
       } else {
@@ -117,12 +109,17 @@ export class SqliteSessionImportStage {
     return !this.rejected;
   }
 
-  addSeen(eventJson: string): void {
-    this.insertSeen.run(hash("sha256", eventJson, "buffer"), eventJson);
+  addSeen(eventJson: string, repairLegacyTranscript = false): unknown {
+    const event: unknown = repairLegacyTranscript ? JSON.parse(eventJson) : undefined;
+    const normalizedJson =
+      isRecord(event) && normalizeLegacyOpenAICodexTranscriptMetadata([event]) > 0
+        ? JSON.stringify(event)
+        : eventJson;
+    this.insertSeen.run(hash("sha256", normalizedJson, "buffer"), normalizedJson);
+    return event;
   }
 
-  /** Plan repair on disk; headers-only verification preserves every other payload. */
-  repairLegacyTranscript(source: number, headersOnly = false) {
+  repairLegacyTranscript(source: number) {
     this.database.exec(
       "DELETE FROM tree; DELETE FROM tree_sets; DELETE FROM selected; DELETE FROM user_keys;",
     );
@@ -154,10 +151,6 @@ export class SqliteSessionImportStage {
     const update = this.database.prepare(
       "UPDATE rows SET event_json = ? WHERE source = ? AND seq = ?",
     );
-    // Rewriting `rows` while its cursor is open re-delivers the row, and the replay guard
-    // would then discard the re-delivered copy as a duplicate. Rows that need normalized
-    // provider metadata are recorded here and rewritten once the scan has finished; until
-    // then their stored bytes are still legacy, so readers normalize on the way out.
     const normalizedRows = diskSet("normalized");
     const storedEventJson = (seq: number): string | undefined => {
       const row = readRow.get(source, seq);
@@ -191,13 +184,7 @@ export class SqliteSessionImportStage {
           continue;
         }
         if (entry.type === "session") {
-          if (
-            header &&
-            isDeepStrictEqual(
-              { ...header, timestamp: undefined },
-              { ...entry, timestamp: undefined },
-            )
-          ) {
+          if (header && equivalentLegacySessionHeaders(header, entry)) {
             repeatedRows.add(String(row.seq));
             changed = true;
             continue;
@@ -207,9 +194,6 @@ export class SqliteSessionImportStage {
           }
           headerSeq ??= row.seq;
           header ??= entry;
-          continue;
-        }
-        if (headersOnly) {
           continue;
         }
         if (normalizeLegacyOpenAICodexTranscriptMetadata([entry]) > 0) {
@@ -228,7 +212,6 @@ export class SqliteSessionImportStage {
         }
         const indexed = isIndexedSessionEntry(entry);
         const leafControl = isSessionTranscriptLeafControl(entry);
-        // Unknown payload stays in the original, never silently declared complete.
         if (!indexed && !leafControl) {
           recognized = false;
         }
@@ -249,10 +232,9 @@ export class SqliteSessionImportStage {
     }
     const navigation = scanSessionTranscriptNavigation<Record<string, unknown>>(entries(), {
       byId: {
-        get: lookup,
+        controlParent: (id) => getTranscriptControlParent(lookup(id)),
         has: (id) => get.get(id) !== undefined,
         set: (id, node) => {
-          // A later duplicate can hide a different original payload during branch selection.
           if (get.get(id)) {
             recognized = false;
           }
@@ -348,7 +330,6 @@ export class SqliteSessionImportStage {
           recognized = false;
         }
       }
-      // Retain the exact header and selected physical rows; rewrite only normalized parent links.
       const chosen = this.database.prepare("SELECT seq, parent_id FROM selected ORDER BY seq");
       for (const selectedRow of chosen.iterate()) {
         const row = readRow.get(source, selectedRow.seq!);
@@ -396,6 +377,6 @@ export class SqliteSessionImportStage {
     const count = this.database
       .prepare("SELECT COUNT(*) AS count FROM rows WHERE source = ?")
       .get(source);
-    return { repaired: changed, events: Number(count!.count), recognized };
+    return { repaired: changed, branchRepaired: broken, events: Number(count!.count), recognized };
   }
 }

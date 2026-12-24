@@ -1,14 +1,21 @@
+import { getAgentRunContext } from "../../infra/agent-run-registry.js";
+import { labelRuntimeContextText } from "../../llm/types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import type { PluginHookPromptContinuity } from "../../plugins/hook-before-agent-start.types.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
-import type { PersistedUserTurnMessage } from "../../sessions/user-turn-transcript.types.js";
+import { projectMemoryBudgetForRun } from "../../plugins/project-memory-budget.js";
+import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import { joinPresentTextSegments } from "../../shared/text/join-segments.js";
 import type { BootstrapContextRunKind } from "../bootstrap-mode.js";
 import type { CurrentInboundPromptContext } from "../embedded-agent-runner/run/params.js";
 import { buildCurrentInboundPrompt } from "../embedded-agent-runner/run/runtime-context-prompt.js";
+import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
 import { wrapPluginSystemContextSection } from "../hook-system-context-boundary.js";
 import { resolvePluginTurnContext } from "../plugin-turn-context.js";
+import { pendingUpdateExecHint } from "../runtime-facts-prompt.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { buildAgentHookContext, type AgentHarnessHookContext } from "./hook-context.js";
+import { settlePromptToolNarrowing } from "./prompt-tool-narrowing.js";
 
 const log = createSubsystemLogger("agents/harness");
 
@@ -17,13 +24,13 @@ const warnHookFailure = (hook: string) => (error: unknown) => {
   return undefined;
 };
 
-/** Prompt/developer-instruction pair after harness prompt-build hooks run. */
 type AgentHarnessPromptBuildResult = {
   prompt: string;
   developerInstructions: string;
-  /** Optional per-turn tool restriction requested by before_prompt_build hooks. */
+  systemPromptReplaced?: true;
+  threadDeveloperInstructions?: string;
+  turnDeveloperInstructions?: string;
   toolsAllow?: string[];
-  /** Span within prompt containing the original prompt input. */
   promptInputRange?: { start: number; end: number };
 };
 
@@ -31,7 +38,6 @@ type AgentHarnessDeveloperInstructionBuilder = {
   build: (params: { toolsAllow?: string[]; hasToolRestrictions: boolean }) => string | undefined;
 };
 
-/** Runs before-prompt hooks and returns the adjusted prompt fields. */
 export async function resolveAgentHarnessBeforePromptBuildResult(params: {
   prompt: string;
   currentInboundContext?: CurrentInboundPromptContext;
@@ -46,17 +52,22 @@ export async function resolveAgentHarnessBeforePromptBuildResult(params: {
     activeToolNames: () => readonly string[];
     assertActive: () => void;
   };
+  continuity?: PluginHookPromptContinuity;
+  /** The turn's callable tool names and exec inputs, for per-turn exec guidance. */
+  execContext?: Pick<EmbeddedRunAttemptParams, "execOverrides" | "bashElevated"> & {
+    toolNames: () => readonly string[];
+  };
 }): Promise<AgentHarnessPromptBuildResult> {
   const inputPrompt = buildCurrentInboundPrompt({
     context: params.currentInboundContext,
     prompt: params.prompt,
   });
   const hookRunner = getGlobalHookRunner();
-  const isHeartbeatTurn = params.ctx.trigger === "heartbeat";
-  const hasHeartbeatContribution =
-    isHeartbeatTurn && Boolean(hookRunner?.hasHooks("heartbeat_prompt_contribution"));
   const hasPromptBuildHooks = Boolean(hookRunner?.hasHooks("before_prompt_build"));
   const hookCtx = buildAgentHookContext(params.ctx);
+  const projectMemoryBudget = projectMemoryBudgetForRun(
+    hookCtx.runId ? getAgentRunContext(hookCtx.runId) : undefined,
+  );
   const currentUserMessage = params.currentUserMessage;
   const currentUserMessageText =
     typeof currentUserMessage === "string"
@@ -73,10 +84,8 @@ export async function resolveAgentHarnessBeforePromptBuildResult(params: {
     (typeof currentUserMessage === "object" ? currentUserMessage.idempotencyKey : undefined);
   const promptEvent = {
     prompt: inputPrompt,
-    ...(typeof currentUserMessageText === "string"
-      ? { currentUserMessage: currentUserMessageText }
-      : {}),
-    ...(typeof currentUserMessageId === "string" ? { currentUserMessageId } : {}),
+    ...(currentUserMessageText !== undefined ? { currentUserMessage: currentUserMessageText } : {}),
+    ...(currentUserMessageId !== undefined ? { currentUserMessageId } : {}),
     messages:
       hasPromptBuildHooks || hookRunner?.hasHooks("agent_turn_prepare")
         ? typeof params.messages === "function"
@@ -92,26 +101,13 @@ export async function resolveAgentHarnessBeforePromptBuildResult(params: {
     hookCtx,
     hookRunner,
   });
-  const heartbeatResult =
-    hasHeartbeatContribution && hookRunner
-      ? await hookRunner
-          .runHeartbeatPromptContribution(
-            {
-              sessionKey: params.ctx.sessionKey,
-              agentId: params.ctx.agentId,
-              heartbeatName: "heartbeat",
-            },
-            hookCtx,
-          )
-          .catch(warnHookFailure("heartbeat_prompt_contribution"))
-      : undefined;
-
   const promptBuildResult =
     hookRunner && hasPromptBuildHooks
       ? await hookRunner
-          .runBeforePromptBuild(promptEvent, hookCtx)
+          .runBeforePromptBuild(promptEvent, hookCtx, projectMemoryBudget)
           .catch(warnHookFailure("before_prompt_build"))
       : undefined;
+  settlePromptToolNarrowing(promptBuildResult?.toolsAllow);
   const developerInstructions = resolveDeveloperInstructions(
     params.developerInstructions,
     promptBuildResult?.toolsAllow,
@@ -121,28 +117,44 @@ export async function resolveAgentHarnessBeforePromptBuildResult(params: {
   const authorizedPromptBuildResult =
     hookRunner && toolAuthorityFingerprint && toolAuthority
       ? await hookRunner
-          .runAuthorizedPromptBuild(promptEvent, hookCtx, {
-            toolAuthorityFingerprint,
-            activeToolNames: toolAuthority.activeToolNames(),
-            assertHostActive: toolAuthority.assertActive,
-          })
+          .runAuthorizedPromptBuild(
+            { ...promptEvent, ...(params.continuity ? { continuity: params.continuity } : {}) },
+            hookCtx,
+            {
+              toolAuthorityFingerprint,
+              activeToolNames: toolAuthority.activeToolNames(),
+              assertHostActive: toolAuthority.assertActive,
+              projectMemoryBudget,
+            },
+          )
           .catch(warnHookFailure("authorized before_prompt_build"))
       : undefined;
-  const systemPrompt =
-    typeof promptBuildResult?.systemPrompt === "string"
-      ? promptBuildResult.systemPrompt
-      : developerInstructions;
+  const exec = params.execContext;
+  const pendingUpdateHint =
+    exec && params.ctx.agentId && params.ctx.sessionKey
+      ? await pendingUpdateExecHint({
+          cfg: params.ctx.config,
+          agentId: params.ctx.agentId,
+          sessionKey: params.ctx.sessionKey,
+          sandboxAvailable: params.ctx.sandboxed,
+          execOverrides: exec.execOverrides,
+          bashElevated: exec.bashElevated,
+          capabilityToolNames: new Set(exec.toolNames()),
+        }).catch(warnHookFailure("pending-update hint"))
+      : undefined;
+  const replacementSystemPrompt = promptBuildResult?.systemPrompt;
+  const systemPromptReplaced = typeof replacementSystemPrompt === "string";
+  const systemPrompt = systemPromptReplaced ? replacementSystemPrompt : developerInstructions;
   const promptPrefix = joinPresentTextSegments([
     turnContext.prependContext,
-    heartbeatResult?.prependContext,
     promptBuildResult?.prependContext,
     authorizedPromptBuildResult?.prependContext,
   ]);
   const promptSuffix = joinPresentTextSegments([
     turnContext.appendContext,
-    heartbeatResult?.appendContext,
     promptBuildResult?.appendContext,
     authorizedPromptBuildResult?.appendContext,
+    pendingUpdateHint ? labelRuntimeContextText(pendingUpdateHint) : undefined,
   ]);
   const prompt = joinPresentTextSegments([promptPrefix, inputPrompt, promptSuffix]) ?? inputPrompt;
   const promptInputStart =
@@ -151,17 +163,28 @@ export async function resolveAgentHarnessBeforePromptBuildResult(params: {
       : promptPrefix
         ? promptPrefix.length + 2
         : 0;
+  const prependSystemContext = wrapPluginSystemContextSection(
+    promptBuildResult?.prependSystemContext,
+  );
+  const appendSystemContext = wrapPluginSystemContextSection(
+    promptBuildResult?.appendSystemContext,
+  );
+  const turnDeveloperInstructions = joinPresentTextSegments([
+    prependSystemContext,
+    appendSystemContext,
+  ]);
   return {
     prompt,
     ...(promptBuildResult?.toolsAllow !== undefined
       ? { toolsAllow: promptBuildResult.toolsAllow }
       : {}),
     developerInstructions:
-      joinPresentTextSegments([
-        wrapPluginSystemContextSection(promptBuildResult?.prependSystemContext),
-        systemPrompt,
-        wrapPluginSystemContextSection(promptBuildResult?.appendSystemContext),
-      ]) ?? systemPrompt,
+      joinPresentTextSegments([prependSystemContext, systemPrompt, appendSystemContext]) ??
+      systemPrompt,
+    ...(systemPromptReplaced ? { systemPromptReplaced: true as const } : {}),
+    ...(turnDeveloperInstructions
+      ? { threadDeveloperInstructions: systemPrompt, turnDeveloperInstructions }
+      : {}),
     promptInputRange: {
       start: promptInputStart,
       end: promptInputStart + inputPrompt.length,
@@ -182,7 +205,6 @@ function resolveDeveloperInstructions(
       }) ?? "");
 }
 
-/** Runs best-effort before-compaction hooks for a harness session. */
 export async function runAgentHarnessBeforeCompactionHook(params: {
   sessionFile: string;
   messages?: AgentMessage[];
@@ -206,7 +228,6 @@ export async function runAgentHarnessBeforeCompactionHook(params: {
   }
 }
 
-/** Runs best-effort after-compaction hooks for a harness session. */
 export async function runAgentHarnessAfterCompactionHook(params: {
   sessionFile: string;
   messages?: AgentMessage[];

@@ -1,6 +1,9 @@
 import { writeSync } from "node:fs";
 import { serialize } from "node:v8";
-import { collectNestedErrorCandidates } from "../infra/error-graph-internal.js";
+import {
+  collectNestedErrorCandidates,
+  throwSettledAggregate,
+} from "../infra/error-graph-internal.js";
 import { SqliteWorkerError } from "../infra/sqlite-worker-contract.js";
 import { reserveSqliteWorkerInputPreparation } from "../infra/sqlite-worker-store.js";
 import { redactRegisteredSecretValues } from "../logging/secret-redaction-registry.js";
@@ -144,7 +147,6 @@ type GlobalFetchPatchTarget = typeof globalThis & {
 
 const globalFetchPatches = new WeakMap<typeof globalThis.fetch, GlobalFetchPatchedState>();
 
-/** Guarded requests own capture admission, including when given a saved patch. */
 export function resolveDebugProxyFetchTransport(
   fetchImpl: typeof globalThis.fetch,
 ): typeof globalThis.fetch {
@@ -158,7 +160,6 @@ export function hasDebugProxyFetchPatch(
   return fetchTarget[DEBUG_PROXY_FETCH_PATCH_KEY]?.admission === admission;
 }
 
-/** Keep wrapper identity and its admission together for matching-owner teardown. */
 export function registerDebugProxyFetchPatch(
   fetchTarget: GlobalFetchPatchTarget,
   originalFetch: typeof globalThis.fetch,
@@ -190,8 +191,6 @@ export function isDebugProxyGlobalFetchPatchInstalled(): boolean {
 }
 
 function captureOwnerKey(settings: DebugProxySettings): string {
-  // dbPath is the root-derived capture locator, not the shared database route.
-  // Implicit session IDs survive state-root changes, so both identify an owner.
   return JSON.stringify([settings.dbPath, settings.sessionId]);
 }
 
@@ -204,17 +203,13 @@ export function reportCapturePersistenceFailure(
 }
 
 function reportCaptureError(error: unknown): void {
-  // The earlier SQLite exit hook swallows close errors. Report synchronously
-  // here before it closes the store; diagnostics must not interrupt settlement.
   try {
     const message = redactRegisteredSecretValues(
       error instanceof Error ? error.message : String(error),
       () => REDACTED_CAPTURE_HEADER_VALUE,
     );
     writeSync(2, `[proxy-capture] Capture persistence failed: ${message}\n`);
-  } catch {
-    // Preserve the original failure even if the diagnostic sink is unavailable.
-  }
+  } catch {}
 }
 
 function finishCaptureOwner(owner: CaptureOwner): void {
@@ -248,8 +243,6 @@ export function resolveCaptureOwner(
   const key = captureOwnerKey(settings);
   let session = registry?.owners.get(key);
   if (!session) {
-    // Explicit settings own their lifetime; ambient capture observes current
-    // configuration. Keep only its current marker, not retired IDs or stores.
     const prior = options.explicit
       ? registry?.resolved.get(settings)
       : registry?.ambient?.sessionId === settings.sessionId &&
@@ -300,8 +293,6 @@ export function resolveCaptureOwner(
   );
   if (!owner) {
     const unregister: Array<() => void> = [];
-    // The session retains its route; each new claim captures only its caller's
-    // lexical maintenance authority, without rebinding any existing lease.
     const state: CaptureStateContext =
       "context" in session.state
         ? { context: { ...session.state.context, maintenanceScope } }
@@ -383,7 +374,6 @@ export function resolveCaptureOwner(
   return owner;
 }
 
-/** A session-wide fetch patch admits the original caller before awaiting transport. */
 export function resolveSessionCaptureOwner(
   admission: CaptureSession["admission"],
 ): CaptureOwner | undefined {
@@ -396,8 +386,6 @@ export function resolveSessionCaptureOwner(
     asynchronous: session.usedAsync,
   });
   if (owner && session.usedAsync && !owner.asyncLease) {
-    // Reserve the admitted claim's terminal capability before transport can
-    // outlive another claim. Readiness must not delay the original fetch.
     void observeCaptureWrite(
       owner,
       getAsyncCaptureStore(owner).then(() => undefined),
@@ -431,16 +419,13 @@ export function resolveCaptureOwnerForTransport(
     if (session) {
       reportCapturePersistenceFailure(session, error);
     } else {
-      // A refusal before admission has no capture claim or store to finalize.
       reportCaptureError(error);
     }
     return undefined;
   }
 }
 
-// Legacy finalization settles legacy work synchronously. Worker-backed claims
-// retain their lifecycle owner and end the shared session when they also close.
-/** @deprecated Use finalizeDebugProxyCaptureAsync to drain asynchronous capture work. Final compatibility day: 2026-12-31. */
+/** @deprecated Use finalizeDebugProxyCaptureAsync to drain asynchronous capture work. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
 export function finalizeDebugProxyCapture(
   resolved?: DebugProxySettings,
   deps: DebugProxyCaptureRuntimeDeps = {},
@@ -527,7 +512,6 @@ function releaseCaptureClaim(owner: CaptureOwner): boolean {
   return true;
 }
 
-/** Observe callback-owned work without converting its rejection into success. */
 export function observeCaptureWrite<T>(owner: CaptureOwner, operation: Promise<T>): Promise<T> {
   owner.writes.add(operation);
   void operation.then(
@@ -551,7 +535,6 @@ function ensureAsyncCaptureLease(owner: CaptureOwner) {
     const unregister = registerAsyncCaptureStoreFinalizer(lease.store, (finalizingStore) => {
       owner.asyncStore = finalizingStore;
       const finishing = finishCaptureOwnerAsync(owner);
-      // Observe the memoized owning close without awaiting it from its finalizer.
       const forgetAfterStoreClose = () => {
         if (!owner.closing) {
           forgetCaptureOwner(owner);
@@ -584,7 +567,6 @@ export function runCaptureOperation<T>(
   return ensureAsyncCaptureLease(owner).runOperation(operation);
 }
 
-/** Reserve retained input before copying facts or waiting for FIFO admission. */
 export async function recordCaptureEventAsync(
   owner: CaptureOwner,
   event: CaptureEventRecord,
@@ -630,8 +612,6 @@ export function sequenceCaptureWrite<T>(
   store: AsyncDebugProxyCaptureWriter,
   write: (store: AsyncDebugProxyCaptureWriter) => Promise<T>,
 ): Promise<T> {
-  // The invocation's private capability survives its body read or cold lease
-  // wait. Only finite commands enter maintenance's pending-operation drain.
   const operation = owner.session.writes.then(() => write(store));
   owner.session.writes = operation.then(
     () => undefined,
@@ -693,8 +673,6 @@ function closeCaptureOwnerAsync(owner: CaptureOwner): Promise<void> {
       errors.push(error);
     }
     try {
-      // Retiring a lease skips its store finalizer. The capture owner still
-      // settles accepted callbacks and reports diagnostics without reopening it.
       await finishCaptureOwnerAsync(owner);
     } catch (error) {
       if (!errors.some((previous) => collectNestedErrorCandidates(previous).includes(error))) {
@@ -747,12 +725,7 @@ export function finalizeDebugProxyCaptureAsync(
   }
   return (session.finishing = Promise.allSettled(owners.map(closeCaptureOwnerAsync)).then(
     (results) => {
-      const errors = results.flatMap((result) =>
-        result.status === "rejected" ? [result.reason] : [],
-      );
-      if (errors.length) {
-        throw new AggregateError(errors, "Capture finalization failed.");
-      }
+      throwSettledAggregate(results, "Capture finalization failed.");
     },
   ));
 }

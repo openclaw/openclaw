@@ -1,7 +1,10 @@
 import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
 import { GATEWAY_SERVICE_RUNTIME_PID_ENV, isGatewayServiceEnv } from "../../daemon/constants.js";
 import { resolveGatewayInstallEntrypoint } from "../../daemon/gateway-entrypoint.js";
-import { inspectServiceProcessMembershipSync } from "../../daemon/service-process-membership.js";
+import {
+  inspectServiceProcessMembershipSync,
+  resolveServiceProcessMembershipBlock,
+} from "../../daemon/service-process-membership.js";
 import {
   resolveManagedGatewayServiceCommand,
   type GatewayServiceState,
@@ -47,7 +50,6 @@ function parsePositivePid(value: unknown): number | null {
   return /^\d+$/u.test(trimmed) ? (parseStrictPositiveInteger(trimmed) ?? null) : null;
 }
 
-/** EX_TEMPFAIL: ownership transferred successfully, but the update is not terminal yet. */
 const UPDATE_HANDOFF_IN_PROGRESS_EXIT_CODE = 75;
 
 const GATEWAY_ANCESTRY_SHELL_GUIDANCE =
@@ -65,7 +67,6 @@ export function gatewayServiceMembershipBlock(
 ) {
   const gatewayPid = parsePositivePid(pid);
   if (gatewayPid === null) {
-    // Scheduled Tasks retain the ancestry fallback until their owner exposes Job membership.
     return process.platform === "win32"
       ? undefined
       : servicePreflightFailure("service-membership-unverified");
@@ -75,25 +76,18 @@ export function gatewayServiceMembershipBlock(
       process.platform === "win32"
         ? "outside"
         : inspectServiceProcessMembershipSync(gatewayPid, process.platform, systemdControlGroup);
-    if (membership === "inside") {
-      return servicePreflightFailure("inside-gateway-service");
-    }
-    if (membership === "unknown") {
-      return servicePreflightFailure("service-membership-unverified");
-    }
     const unverified =
       !ancestry.complete &&
       (process.platform !== "win32" ||
         (isGatewayServiceEnv(process.env) &&
           parsePositivePid(process.env[GATEWAY_SERVICE_RUNTIME_PID_ENV]) === gatewayPid &&
           isPidAlive(gatewayPid)));
-    if (!unverified && membership === "absent") {
+    const block = resolveServiceProcessMembershipBlock(membership, !unverified);
+    if (!block && membership === "absent") {
       onAbsentSource?.();
     }
-    return unverified ? servicePreflightFailure("service-ancestry-unverified") : undefined;
+    return block ? servicePreflightFailure(block) : undefined;
   }
-  // Shared by doctor and update: never advise stopping the service from here,
-  // because the stop would kill the caller and nothing restarts the gateway.
   return {
     ...servicePreflightFailure("inside-gateway-process-tree"),
     message: `This command is running inside the gateway process tree (gateway PID ${gatewayPid}).
@@ -106,7 +100,6 @@ const ANCESTRY_BLOCK_MARKER = "inside the gateway process tree";
 const UPDATE_CHAT_HANDOFF_GUIDANCE =
   "From chat, the OpenClaw owner can start the update with the gateway update action or /update, which hands it to a managed helper.";
 
-/** Update-specific follow-up for an ancestry block: the chat path hands off to the managed helper. */
 export function formatUpdateAncestryBlockMessage(blockMessage: string): string {
   if (!blockMessage.includes(ANCESTRY_BLOCK_MARKER)) {
     return blockMessage;
@@ -130,9 +123,6 @@ export function gatewayMaintenanceBlock(
   const store = createManagedHandoffLeaseStore();
   const claim = store.read(resolveUpdateInstallRoot(root));
   const lease = claim.kind === "current" ? claim.lease : undefined;
-  // PartOf makes a primary stop terminal for its separately supervised fixer.
-  // A current lease plus exact live ancestry only refuses self-stop; copied
-  // environment or claims never grant maintenance or cancellation exemptions.
   if (
     lease?.action.kind === "triage" &&
     lease.action.phase === "running" &&
@@ -202,6 +192,7 @@ export async function handoffUpdateFromGateway(params: {
       "Cannot locate the installed updater; run `openclaw doctor` before retrying.",
     );
   }
+  await params.opts.run?.captureOriginal?.();
   if (params.opts.run?.executorFence) {
     releaseUpdateCommandPreflightForHandoff(params.opts.run.executorFence);
     delete params.opts.run.executorFence;
@@ -221,15 +212,13 @@ export async function handoffUpdateFromGateway(params: {
     tag: params.tag,
     devTarget: params.devTarget,
     acceptCapabilities: params.opts.acceptCapabilities,
+    fullIntegrityCheck: params.opts.fullIntegrityCheck,
     admission: params.opts.admission,
     reapplyLocalOverrides: params.opts.reapplyLocalOverrides,
     meta: { runId: params.opts.run?.runId },
   });
   if (started.status === "joined") {
-    throw new UpdatePreMutationError(
-      "managed-service-handoff-already-running",
-      "Another managed update is already running. Check progress with `openclaw update status`.",
-    );
+    throw new UpdatePreMutationError("managed-service-handoff-already-running", started.message);
   }
   const identity = {
     kind: "managed-update-handoff" as const,
@@ -285,12 +274,16 @@ export async function handoffUpdateFromGateway(params: {
     recordUpdateRunStep(
       params.opts.run.runId,
       { step: "managed-service update handoff", status: "completed", endedAtMs: Date.now() },
-      { env: params.opts.run.env },
+      params.opts.run,
     );
   }
   await printResult(result, params.opts, { nextAction: guidance });
   process.exitCode = UPDATE_HANDOFF_IN_PROGRESS_EXIT_CODE;
   return true;
+}
+
+export function parksForegroundUpdateBeforeActivation(run: UpdateCommandOptions["run"]): boolean {
+  return run?.completionOwner === "gateway-restart" && !run.gatewayRestartRequired;
 }
 
 export async function parkForegroundUpdateForActivation(
@@ -299,13 +292,12 @@ export async function parkForegroundUpdateForActivation(
 ): Promise<void> {
   assertCurrent();
   const run = params.opts.run;
-  if (run?.completionOwner === "gateway-restart" && !run.gatewayRestartRequired) {
+  if (run && parksForegroundUpdateBeforeActivation(run)) {
     await parkForegroundUpdateHandoff({ root: params.root, run });
     assertCurrent();
   }
 }
 
-/** Invalid handoff metadata may not fall back to another native owner. */
 export async function resolveForegroundUpdateAdmission(params: {
   root: string | undefined;
   env?: NodeJS.ProcessEnv;

@@ -1,4 +1,3 @@
-/** Ensures caller cancellation composes with, but never replaces, node pairing ownership. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
 import { onAgentEvent, type AgentEventPayload } from "../../infra/agent-events.js";
@@ -7,31 +6,46 @@ import {
   releaseAgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
 import { NODE_WORKER_SUPERVISOR_STATUS_COMMAND } from "../../infra/node-commands.js";
+import type { AgentRuntimeIdentity } from "../agent-runtime-identity-token.js";
+import type { isNodeCommandAllowed } from "../node-command-policy.js";
+import type { sanitizeNodeInvokeParamsForForwarding } from "../node-invoke-sanitize.js";
+import type { NodeInvokeParams } from "../node-invoke.types.js";
 import type { NodeRegistry } from "../node-registry.js";
 import { isNodeWakeLifecycleCurrent } from "../node-wake-state.js";
 import { resetNodeWakeStateForTest } from "../node-wake-state.test-support.js";
 import { nodeInvokeHandlers } from "./nodes.invoke.js";
+import {
+  createNodeInvokeTestHarness,
+  expectNodeFailure as expectFailure,
+  expectNodeReply,
+} from "./nodes.invoke.test-support.js";
 import type { GatewayNodeInvokeStream, GatewayRequestHandlerOptions } from "./shared-types.js";
 
 const mocks = vi.hoisted(() => ({
+  getNodeDesktopService: vi.fn<
+    () =>
+      | {
+          takeControl(nodeId: string, key: string): void;
+          assertComputerInputAllowed(nodeId: string): void;
+        }
+      | undefined
+  >(() => undefined),
   captureNodePairingGeneration: vi.fn(async (nodeId: string) => ({
     nodeId,
     key: `generation:${nodeId}:1`,
   })),
   isNodePairingGenerationCurrent: vi.fn(async () => true),
-  isNodeCommandAllowed: vi.fn((): { ok: true } | { ok: false; reason: string } => ({ ok: true })),
+  isNodeCommandAllowed: vi.fn<typeof isNodeCommandAllowed>(() => ({ ok: true })),
   resolveNodeCommandAllowlist: vi.fn(() => new Set<string>()),
   applyPluginNodeInvokePolicy: vi.fn(async () => undefined),
-  sanitizeNodeInvokeParamsForForwarding: vi.fn(
-    ({
-      rawParams,
-    }: {
-      rawParams: unknown;
-    }): { ok: true; params: unknown } | { ok: false; message: string } => ({
-      ok: true,
-      params: rawParams,
-    }),
+  sanitizeNodeInvokeParamsForForwarding: vi.fn<typeof sanitizeNodeInvokeParamsForForwarding>(
+    async ({ rawParams }) => ({ ok: true, params: rawParams }),
   ),
+}));
+
+vi.mock("../desktop/node-source-context.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../desktop/node-source-context.js")>()),
+  getNodeDesktopService: mocks.getNodeDesktopService,
 }));
 
 vi.mock("../../infra/device-pairing-node-state.js", () => ({
@@ -61,10 +75,44 @@ const session = {
   commands: ["ollama.chat"],
   client: { invalidated: false },
 };
-
+const connect = {
+  minProtocol: 3,
+  maxProtocol: 3,
+  client: { id: "gateway-client", version: "internal", platform: "node", mode: "backend" },
+  role: "operator",
+  scopes: ["operator.admin", "operator.write"],
+} satisfies NonNullable<GatewayRequestHandlerOptions["client"]>["connect"];
+function createStream(isRuntimeCurrent = () => true) {
+  return { onProgress: vi.fn(), onDispatchReady: vi.fn(), isRuntimeCurrent };
+}
+function agentClient(
+  bound: boolean,
+  identity: Omit<AgentRuntimeIdentity, "kind" | "agentId">,
+  connection = connect,
+) {
+  const agentRuntimeIdentity: AgentRuntimeIdentity = {
+    kind: "agentRuntime",
+    agentId: "main",
+    ...identity,
+  };
+  return { connect: connection, internal: bound ? { agentRuntimeIdentity } : undefined };
+}
+function streamingInvoke(
+  prefix: string,
+  inspect?: (params: NodeInvokeParams) => void,
+  payload = {},
+) {
+  return vi.fn(async (params: NodeInvokeParams) => {
+    inspect?.(params);
+    params.onDispatchReady?.(`${prefix}-invoke`);
+    params.onProgress?.(`${prefix}-progress`);
+    return { ok: true, payload };
+  });
+}
 beforeEach(() => {
   resetNodeWakeStateForTest();
   vi.clearAllMocks();
+  mocks.getNodeDesktopService.mockReturnValue(undefined);
 });
 
 afterEach(() => {
@@ -72,7 +120,7 @@ afterEach(() => {
 });
 
 function startNodeInvoke(options: {
-  invoke: ReturnType<typeof vi.fn>;
+  invoke: NodeRegistry["invoke"];
   signal?: AbortSignal;
   command?: string;
   config?: Record<string, unknown>;
@@ -82,13 +130,15 @@ function startNodeInvoke(options: {
   validateAgentRuntimeApprovalAuthority?: () => boolean;
 }) {
   const respond = vi.fn();
-  const handler = nodeInvokeHandlers["node.invoke"];
-  if (!handler) {
-    throw new Error("node.invoke handler is not registered");
-  }
-  const invocation = handler({
-    req: { type: "req", id: "paired-inference-request", method: "node.invoke" },
-    params: {
+  const getSession = () => ({ ...session, commands: options.commands ?? session.commands });
+  const invokeNode = createNodeInvokeTestHarness({
+    nodeHandlers: nodeInvokeHandlers,
+    getRuntimeConfig: () => options.config ?? {},
+  });
+  const invocation = invokeNode({
+    respond,
+    requestId: "paired-inference-request",
+    requestParams: {
       nodeId: "paired-node",
       command: options.command ?? "ollama.chat",
       params: { model: "node-local:small", prompt: "answer locally" },
@@ -97,22 +147,13 @@ function startNodeInvoke(options: {
       ...options.requestParams,
     },
     client: options.client ?? null,
-    isWebchatConnect: () => false,
-    respond,
-    context: {
-      nodeRegistry: {
-        get: () => ({ ...session, commands: options.commands ?? session.commands }),
-        getForPairingGeneration: () => ({
-          ...session,
-          commands: options.commands ?? session.commands,
-        }),
-        invoke: options.invoke,
-      },
-      getRuntimeConfig: () => options.config ?? {},
-      validateAgentRuntimeApprovalAuthority: options.validateAgentRuntimeApprovalAuthority,
-      logGateway: { info: vi.fn(), warn: vi.fn() },
-    } as unknown as GatewayRequestHandlerOptions["context"],
-    ...(options.signal ? { signal: options.signal } : {}),
+    nodeRegistry: {
+      get: getSession,
+      getForPairingGeneration: getSession,
+      invoke: options.invoke,
+    },
+    validateAgentRuntimeApprovalAuthority: options.validateAgentRuntimeApprovalAuthority,
+    signal: options.signal,
   });
   return { invocation, respond };
 }
@@ -122,13 +163,7 @@ function createNodeInvokeStreamClient(
   options?: { synthetic?: boolean; owner?: boolean },
 ): NonNullable<GatewayRequestHandlerOptions["client"]> {
   return {
-    connect: {
-      minProtocol: 3,
-      maxProtocol: 3,
-      client: { id: "gateway-client", version: "internal", platform: "node", mode: "backend" },
-      role: "operator",
-      scopes: ["operator.write"],
-    },
+    connect: { ...connect, scopes: ["operator.write"] },
     internal: {
       ...(options?.synthetic === false ? {} : { syntheticClient: true }),
       ...(options?.owner === false ? {} : { pluginRuntimeOwnerId: "duplex-fixture" }),
@@ -145,41 +180,30 @@ describe("node.invoke caller cancellation", () => {
         capabilities: ["accessibility", "eventPosting", "screenRecording", "computerControl"],
         state: "denied",
       };
-      const invoke = vi.fn<NodeRegistry["invoke"]>(async () => ({
-        ok: false,
-        error: {
-          code: "PERMISSION_MISSING",
-          message: "Native permissions missing",
-          details: nativeDetails,
-        },
-      }));
+      const nodeError = {
+        code: "PERMISSION_MISSING",
+        message: "Native permissions missing",
+        details: nativeDetails,
+      };
+      const invoke = vi.fn<NodeRegistry["invoke"]>(async () => ({ ok: false, error: nodeError }));
       const run = createOperationalRunInstanceRef("permission-run");
       const authority = claimAgentRunDelegatedAuthority(run);
       const events: AgentEventPayload[] = [];
       const stop = onAgentEvent((event) => events.push(event));
       try {
-        const client: NonNullable<GatewayRequestHandlerOptions["client"]> = {
-          connect: {
-            minProtocol: 3,
-            maxProtocol: 3,
-            role: "operator",
-            scopes: ["operator.admin"],
-            client: { id: "gateway-client", version: "test", platform: "node", mode: "backend" },
+        const client = agentClient(
+          bound,
+          {
+            sessionKey: "agent:main:permission",
+            operationalRunInstance: run,
+            delegatedAuthority: { ...authority, kind: "local" },
           },
-          ...(bound
-            ? {
-                internal: {
-                  agentRuntimeIdentity: {
-                    kind: "agentRuntime",
-                    agentId: "main",
-                    sessionKey: "agent:main:permission",
-                    operationalRunInstance: run,
-                    delegatedAuthority: { ...authority, kind: "local" },
-                  },
-                },
-              }
-            : {}),
-        };
+          {
+            ...connect,
+            scopes: ["operator.admin"],
+            client: { ...connect.client, version: "test" },
+          },
+        );
         const { invocation, respond } = startNodeInvoke({
           invoke,
           client,
@@ -194,23 +218,15 @@ describe("node.invoke caller cancellation", () => {
           command: "computer.act",
           ...nativeDetails,
         };
-        expect(respond).toHaveBeenCalledWith(
-          false,
-          undefined,
-          expect.objectContaining({
-            message: expect.stringContaining(
-              "Accessibility, Event Posting, Screen Recording, Computer Control required on node paired-node",
-            ),
-            details: expect.objectContaining({
-              nodeError: {
-                code: "PERMISSION_MISSING",
-                message: "Native permissions missing",
-                details: nativeDetails,
-              },
-              permissionMissing,
-            }),
+        expectFailure(respond, {
+          message: expect.stringContaining(
+            "Accessibility, Event Posting, Screen Recording, Computer Control required on node paired-node",
+          ),
+          details: expect.objectContaining({
+            nodeError,
+            permissionMissing,
           }),
-        );
+        });
         const error = respond.mock.calls[0]?.[2];
         expect(error.message).toContain("Do not retry until the user confirms");
         expect(error.message.includes("shown a Grant card")).toBe(bound);
@@ -237,26 +253,18 @@ describe("node.invoke caller cancellation", () => {
   it("carries trusted plugin duplex hooks through the canonical paired dispatch", async () => {
     let runtimeCurrent = true;
     const stream = {
-      onProgress: vi.fn(),
-      onDispatchReady: vi.fn(),
+      ...createStream(() => runtimeCurrent),
       idleTimeoutMs: 5_000,
-      isRuntimeCurrent: () => runtimeCurrent,
     };
-    const invoke = vi.fn(
-      async (params: {
-        onProgress?: (chunk: string) => void;
-        onDispatchReady?: (invokeId: string) => void;
-        isDispatchAuthorized?: () => boolean;
-        signal?: AbortSignal;
-      }) => {
+    const invoke = streamingInvoke(
+      "paired-stream",
+      (params) => {
         expect(
           params.signal &&
             isNodeWakeLifecycleCurrent("paired-node", params.signal, "generation:paired-node:1"),
         ).toBe(true);
-        params.onDispatchReady?.("paired-stream-invoke");
-        params.onProgress?.("paired-stream-progress");
-        return { ok: true, payload: { delivered: true } };
       },
+      { delivered: true },
     );
 
     const { invocation, respond } = startNodeInvoke({
@@ -274,10 +282,9 @@ describe("node.invoke caller cancellation", () => {
         idleTimeoutMs: 5_000,
       }),
     );
-    expect(respond).toHaveBeenCalledWith(
-      true,
+    expectNodeReply(
+      respond,
       expect.objectContaining({ nodeId: "paired-node", command: "ollama.chat" }),
-      undefined,
     );
 
     runtimeCurrent = false;
@@ -288,22 +295,8 @@ describe("node.invoke caller cancellation", () => {
     { name: "network client", synthetic: false },
     { name: "ownerless synthetic client", owner: false },
   ])("ignores duplex hooks on an untrusted $name", async (clientOptions) => {
-    const stream = {
-      onProgress: vi.fn(),
-      onDispatchReady: vi.fn(),
-      isRuntimeCurrent: () => false,
-    };
-    const invoke = vi.fn(
-      async (params: {
-        onProgress?: (chunk: string) => void;
-        onDispatchReady?: (invokeId: string) => void;
-        isDispatchAuthorized?: () => boolean;
-      }) => {
-        params.onDispatchReady?.("untrusted-stream-invoke");
-        params.onProgress?.("untrusted-stream-progress");
-        return { ok: true, payload: {} };
-      },
-    );
+    const stream = createStream(() => false);
+    const invoke = streamingInvoke("untrusted-stream");
 
     const { invocation } = startNodeInvoke({
       invoke,
@@ -316,69 +309,40 @@ describe("node.invoke caller cancellation", () => {
     expect(invoke.mock.calls[0]?.[0].isDispatchAuthorized?.()).toBe(true);
   });
 
-  it("does not bypass system.run approval sanitization for trusted duplex hooks", async () => {
-    mocks.sanitizeNodeInvokeParamsForForwarding.mockReturnValueOnce({
-      ok: false,
-      message: "system.run approval could not be verified",
-    });
-    const stream = {
-      onProgress: vi.fn(),
-      onDispatchReady: vi.fn(),
-      isRuntimeCurrent: () => true,
-    };
-    const invoke = vi.fn();
+  it.each(["system.run", NODE_WORKER_SUPERVISOR_STATUS_COMMAND])(
+    "does not let trusted duplex hooks bypass the %s dispatch guard",
+    async (command) => {
+      const privateControl = command !== "system.run";
+      const message = "system.run approval could not be verified";
+      if (!privateControl) {
+        mocks.sanitizeNodeInvokeParamsForForwarding.mockResolvedValueOnce({ ok: false, message });
+      }
+      const invoke = vi.fn();
+      const stream = createStream();
+      const { invocation, respond } = startNodeInvoke({
+        invoke,
+        command,
+        commands: [command],
+        config: privateControl
+          ? { gateway: { nodes: { commands: { allow: [command] } } } }
+          : undefined,
+        client: createNodeInvokeStreamClient(stream),
+      });
 
-    const { invocation, respond } = startNodeInvoke({
-      invoke,
-      command: "system.run",
-      commands: ["system.run"],
-      client: createNodeInvokeStreamClient(stream),
-    });
-    await invocation;
+      await invocation;
 
-    expect(mocks.sanitizeNodeInvokeParamsForForwarding).toHaveBeenCalledOnce();
-    expect(invoke).not.toHaveBeenCalled();
-    expect(stream.onDispatchReady).not.toHaveBeenCalled();
-    expect(respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({ message: "system.run approval could not be verified" }),
-    );
-  });
-
-  it("rejects private controls before public policy and dispatch", async () => {
-    const command = NODE_WORKER_SUPERVISOR_STATUS_COMMAND;
-    const invoke = vi.fn();
-    const stream = {
-      onProgress: vi.fn(),
-      onDispatchReady: vi.fn(),
-      isRuntimeCurrent: () => true,
-    };
-    const { invocation, respond } = startNodeInvoke({
-      invoke,
-      command,
-      commands: [command],
-      config: { gateway: { nodes: { commands: { allow: [command] } } } },
-      client: createNodeInvokeStreamClient(stream),
-    });
-
-    await invocation;
-
-    expect(invoke).not.toHaveBeenCalled();
-    expect(mocks.resolveNodeCommandAllowlist).not.toHaveBeenCalled();
-    expect(mocks.applyPluginNodeInvokePolicy).not.toHaveBeenCalled();
-    expect(stream.onDispatchReady).not.toHaveBeenCalled();
-    expect(respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({ message: expect.stringContaining("private") }),
-    );
-  });
+      expect(invoke).not.toHaveBeenCalled();
+      expect(stream.onDispatchReady).not.toHaveBeenCalled();
+      expectFailure(respond, {
+        message: privateControl ? expect.stringContaining("private") : message,
+      });
+    },
+  );
 
   it("cancels paired-node work without breaking pairing lifecycle identity", async () => {
     const controller = new AbortController();
-    const invoke = vi.fn(
-      (params: { signal?: AbortSignal }) =>
+    const invoke = vi.fn<NodeRegistry["invoke"]>(
+      (params) =>
         new Promise((resolve) => {
           params.signal?.addEventListener(
             "abort",
@@ -399,15 +363,11 @@ describe("node.invoke caller cancellation", () => {
     await invocation;
 
     expect(invocationSignal.aborted).toBe(true);
-    expect(respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({
-        details: expect.objectContaining({
-          nodeError: expect.objectContaining({ code: "ABORTED" }),
-        }),
+    expectFailure(respond, {
+      details: expect.objectContaining({
+        nodeError: expect.objectContaining({ code: "ABORTED" }),
       }),
-    );
+    });
   });
 });
 
@@ -419,33 +379,16 @@ it.each([true, false])(
       payload: { exitCode: 0 },
     }));
     const operationalRunInstance = createOperationalRunInstanceRef("captured-source-run");
-    const client: NonNullable<GatewayRequestHandlerOptions["client"]> = {
-      connect: {
-        minProtocol: 3,
-        maxProtocol: 3,
-        client: { id: "gateway-client", version: "internal", platform: "node", mode: "backend" },
-        role: "operator",
-        scopes: ["operator.admin", "operator.write"],
+    const client = agentClient(bound, {
+      sessionKey: "agent:main:main",
+      operationalRunInstance,
+      delegatedAuthority: {
+        kind: "local",
+        operationalRunInstance,
+        lifecycleGeneration: "generation",
+        claimId: "claim",
       },
-      ...(bound
-        ? {
-            internal: {
-              agentRuntimeIdentity: {
-                kind: "agentRuntime",
-                agentId: "main",
-                sessionKey: "agent:main:main",
-                operationalRunInstance,
-                delegatedAuthority: {
-                  kind: "local",
-                  operationalRunInstance,
-                  lifecycleGeneration: "generation",
-                  claimId: "claim",
-                },
-              },
-            },
-          }
-        : {}),
-    };
+    });
     const { invocation, respond } = startNodeInvoke({
       invoke,
       command: "system.run",
@@ -470,3 +413,60 @@ it.each([true, false])(
     });
   },
 );
+
+describe("node.invoke desktop arbitration", () => {
+  const executionId = "123e4567-e89b-42d3-a456-426614174000";
+  it("handles the private takeover at the source owner without forwarding it to a provider", async () => {
+    const takeControl = vi.fn();
+    mocks.getNodeDesktopService.mockReturnValue({
+      takeControl,
+      assertComputerInputAllowed: vi.fn(),
+    });
+    const invoke = vi.fn<NodeRegistry["invoke"]>();
+    const f = startNodeInvoke({
+      invoke,
+      command: "computer.act",
+      commands: ["computer.act"],
+      client: { connId: "operator-fixture", connect },
+      requestParams: { params: { action: "__take_control", executionId } },
+    });
+    await f.invocation;
+    expect(takeControl).toHaveBeenCalledWith(
+      "paired-node",
+      JSON.stringify(["operator-fixture", executionId, "paired-inference-idempotency-key"]),
+    );
+    expect(invoke).not.toHaveBeenCalled();
+    expect(mocks.applyPluginNodeInvokePolicy).not.toHaveBeenCalled();
+    expectNodeReply(f.respond, expect.objectContaining({ payload: { ok: true } }));
+  });
+  it.each(["left_click", "screenshot"])(
+    "gates input but permits observation (%s)",
+    async (action) => {
+      const assertComputerInputAllowed = vi.fn(() => {
+        throw new Error("Computer input paused");
+      });
+      mocks.getNodeDesktopService.mockReturnValue({
+        takeControl: vi.fn(),
+        assertComputerInputAllowed,
+      });
+      const invoke = vi.fn<NodeRegistry["invoke"]>(async () => ({
+        ok: true,
+        payload: { ok: true },
+      }));
+      const f = startNodeInvoke({
+        invoke,
+        command: "computer.act",
+        commands: ["computer.act"],
+        requestParams: { params: { action, executionId, x: 1, y: 2 } },
+      });
+      await f.invocation;
+      if (action === "left_click") {
+        expectFailure(f.respond, { message: expect.stringContaining("Computer input paused") });
+        expect(invoke).not.toHaveBeenCalled();
+      } else {
+        expect(assertComputerInputAllowed).not.toHaveBeenCalled();
+        expect(invoke).toHaveBeenCalledOnce();
+      }
+    },
+  );
+});

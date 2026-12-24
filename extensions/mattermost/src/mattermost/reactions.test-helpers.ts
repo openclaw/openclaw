@@ -1,7 +1,6 @@
 import { requestUrl } from "openclaw/plugin-sdk/test-env";
 import { expect, vi } from "vitest";
 import type { OpenClawConfig } from "../../runtime-api.js";
-import type { MattermostFetch } from "./client.js";
 
 let testConfigSequence = 0;
 
@@ -35,7 +34,6 @@ export function createMattermostReactionFetchMock(params: {
   const allowAdd = mode === "add" || mode === "both";
   const allowRemove = mode === "remove" || mode === "both";
   const addStatus = params.status ?? 201;
-  // Mattermost answers reaction removal with 200 {"status":"OK"}, not 204.
   const removeStatus = params.status ?? 200;
   const removePath = `/api/v4/users/${userId}/posts/${params.postId}/reactions/${encodeURIComponent(params.emojiName)}`;
 
@@ -82,7 +80,7 @@ export function createMattermostReactionFetchMock(params: {
 }
 
 export async function withMockedGlobalFetch<T>(
-  fetchImpl: MattermostFetch,
+  fetchImpl: typeof fetch,
   run: () => Promise<T>,
 ): Promise<T> {
   const prevFetch = globalThis.fetch;

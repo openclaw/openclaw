@@ -1,94 +1,92 @@
-import {
-  readSessionMessageIdentity,
-  readSessionProjectionFinalMessageIdentity,
-} from "@openclaw/gateway-client/browser";
+import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import type { SessionObserverDigest } from "../../../../packages/gateway-protocol/src/schema/sessions.js";
-import { pruneMapToMaxSize } from "../../../../src/infra/map-size.ts";
-import { projectAssistantDisplayContent } from "../../../../src/shared/assistant-display-content.js";
 import type { GatewayEventFrame } from "../../api/gateway.ts";
-import { extractText } from "../../lib/chat/message-extract.ts";
-import {
-  isHiddenAssistantStreamText,
-  shouldHideAssistantChatMessage,
-} from "../../lib/chat/message-visibility.ts";
-import { pickFreshestObserverDigest } from "../../lib/observer-digest.ts";
-import { isSessionRunActive } from "../../lib/session-run-state.ts";
-import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
+import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import { readSessionChangedEvent } from "../../lib/sessions/reconcile.ts";
 import {
-  resolveUiConversationIdentity,
   areUiSessionKeysEquivalent,
   isUiGlobalSessionKey,
-  normalizeAgentId,
-  resolveUiDefaultAgentId,
+  uiConversationMatches,
   resolveUiGlobalAliasAgentId,
   resolveUiSelectedGlobalAgentId,
 } from "../../lib/sessions/session-key.ts";
 import type { SessionChangedRowResult } from "../../lib/sessions/session-row-reconcile.ts";
-import { handleChatGatewayEvent, type ChatEventPayload } from "./chat-gateway.ts";
-import { invalidateChatBranches, loadChatBranches } from "./chat-history-branches.ts";
-import { getChatHistoryLoadState } from "./chat-history-state.ts";
+import { selectedGlobalEventAgentId } from "./chat-agent-id.ts";
+import { invalidateChatBranches, refreshChatBranches } from "./chat-history-branches.ts";
+import {
+  getAcceptedChatHistorySession,
+  getChatHistoryLoadState,
+  invalidateChatInputHistory,
+} from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import {
-  pullRequestLinksIn,
-  refreshPullRequestsForFinalReply,
-  refreshPullRequestsForStreamedLinks,
-  retirePullRequestRefreshes,
-} from "./chat-pull-request-refresh.ts";
-import { clearPendingQueueItemsForRun, readDeliveredQueuedChatSendForRun } from "./chat-queue.ts";
+  dispatchChatLiveEvent,
+  isChatLiveEvent,
+  retirePendingChatLiveEvents,
+} from "./chat-live-events.ts";
+import { getChatPendingInputs, readChatInputRunIds } from "./chat-pending-inputs.ts";
+import { retirePullRequestRefreshes } from "./chat-pull-request-refresh.ts";
+import { clearPendingQueueItemsForRun } from "./chat-queue.ts";
+import { clearRetainedReconnectReply } from "./chat-reconnect-reply.ts";
+import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { flushChatQueueForEvent, resumeStoredChatOutboxes } from "./chat-send-actions.ts";
-import {
-  requiresChatInputConsumption,
-  retireDeliveredQueuedUserTurn,
-} from "./chat-send-support.ts";
-import { recordChatSendServerTiming } from "./chat-send-timing.ts";
+import { setSelectedChatSessionArchived } from "./chat-session-archive.ts";
 import { refreshCurrentChatSessionList } from "./chat-session.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { applyChatModelCatalogSnapshot } from "./chat-state-refresh.ts";
-import { requestChatPageUpdate } from "./chat-state-render.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
+import { retireSessionWorkspaceCheckout } from "./components/chat-session-workspace.ts";
 import {
-  refreshSessionWorkspace,
-  retireSessionWorkspaceCheckout,
-} from "./components/chat-session-workspace.ts";
-import {
-  getChatSessionProjection,
+  advanceProjectedInputLeaf,
   readChatSessionProjectionScope,
   reduceChatSessionProjection,
   retireChatSubmissionDisplay,
 } from "./history-merge.ts";
-import { captureOutboxPayloadOwner } from "./outbox-payloads.ts";
 import {
   reconcileChatRunFromCurrentSessionRow,
   reconcileChatRunFromSessionRow,
   reconcileChatRunAfterSessionStatePublication,
 } from "./run-lifecycle.ts";
-import { reconcileSessionApprovalEvent } from "./session-approval-projection.ts";
+import { applySessionApprovalEvent } from "./session-approval-projection.ts";
 import { applySessionMessagePayload } from "./session-message-apply.ts";
-import { isSidebarSlotVisible } from "./sidebar-layout.ts";
+import { readChatHistoryCursor } from "./session-message-cache.ts";
+import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
 import { rememberAuthoritativeTerminal } from "./terminal-message-identity.ts";
-import { handleSessionOperationEvent } from "./tool-stream-status.ts";
-import { handleAgentEvent } from "./tool-stream.ts";
 
 const BRANCH_TOPOLOGY_REASONS = new Set(["rewind", "branch-switch", "fork", "reset", "new"]);
-const PENDING_INPUT_REASONS = new Set(["send", "agent.run.started", "agent.input.settled"]);
-const MAX_REMEMBERED_TERMINAL_RECOVERY_CLAIMS = 64;
+const PENDING_INPUT_REASONS = new Set([
+  "send",
+  "agent.run.started",
+  "agent.input.queued",
+  "agent.input.steering",
+  "agent.input.queue-status",
+  "agent.input.settled",
+]);
 type ChatPanePresentation = () => boolean;
 
 function refreshChatEventHistory(
   state: ChatPageHost,
   presented: boolean,
-  supersedeInFlight?: true,
+  supersedeInFlight?: true | "append",
+  reconcileBeforeSend = true,
 ): void {
   void loadChatHistory(state, {
     deferBranches: !presented,
-    ...(supersedeInFlight ? { supersedeInFlight } : {}),
-  }).finally(() => state.requestUpdate?.());
+    supersedeInFlight,
+    reconcileBeforeSend,
+  });
 }
 
-function selectedGlobalEventAgentId(state: ChatPageHost, agentId: string | null): string {
-  return agentId ? normalizeAgentId(agentId) : resolveUiDefaultAgentId(state);
+export function reconcileChatRunAfterSessionPublication(
+  state: ChatPageHost,
+  presented: boolean,
+): boolean {
+  const runId = state.chatRunId;
+  const reconciled = reconcileChatRunAfterSessionStatePublication(state);
+  if (runId && reconciled) {
+    refreshChatEventHistory(state, presented, true);
+  }
+  return reconciled;
 }
 
 function globalSessionEventMatchesChat(
@@ -118,7 +116,7 @@ function finishSessionMessageRunReconcile(
     : reconcileChatRunFromCurrentSessionRow(state, { publishRunStatus: true });
   const session = row ?? selectedChatSessionRow(state);
   const needsRunObservation = Boolean(
-    state.chatRunId && session?.hasActiveRun === false && !isSessionRunActive(session),
+    state.chatRunId && session?.hasActiveRun === false && !isSessionRunStateActive(session),
   );
   if (!cleared && !needsRunObservation) {
     return false;
@@ -126,20 +124,91 @@ function finishSessionMessageRunReconcile(
   if (cleared) {
     clearPendingQueueItemsForRun(state, runId ?? undefined);
   }
-  // A different completed run cannot settle local ownership without a fresh read.
   void loadChatHistory(state, {
     deferBranches: !presentation(),
     supersedeInFlight: needsRunObservation,
+    reconcileBeforeSend: true,
   })
     .finally(() => {
       if (!areUiSessionKeysEquivalent(state.sessionKey, sessionKey)) {
         return;
       }
       void flushChatQueueForEvent(state);
-      state.requestUpdate?.();
     })
     .catch(() => undefined);
   return true;
+}
+
+function reconcileProjectedInput(
+  state: ChatPageHost,
+  event: NonNullable<ReturnType<typeof readSessionChangedEvent>>,
+  incoming?: NonNullable<ReturnType<typeof readSessionMessageIdentity>>,
+): boolean {
+  const runId = state.chatRunId;
+  if (
+    !runId ||
+    event.hasActiveRun !== true ||
+    event.activeRunIds?.length !== 1 ||
+    event.activeRunIds[0] !== runId ||
+    (event.runId && event.runId !== runId) ||
+    (event.clientRunId && event.clientRunId !== runId) ||
+    state.pendingSessionMessageReloadSessionKey !== event.key ||
+    state.chatQueue.length
+  ) {
+    return false;
+  }
+  const load = getChatHistoryLoadState(state);
+  const accepted = getAcceptedChatHistorySession(state);
+  const pending = getChatPendingInputs(state);
+  if (
+    load.phase !== "committed" ||
+    !load.deltaCursor ||
+    readChatHistoryCursor(state) !== load.deltaCursor ||
+    !accepted ||
+    accepted.sessionId !== event.sessionId ||
+    !pending ||
+    pending.ownOnly ||
+    pending.request ||
+    pending.error ||
+    pending.page.total ||
+    pending.queuedCount ||
+    pending.before !== undefined ||
+    readChatInputRunIds(state).length
+  ) {
+    return false;
+  }
+  const tail = state.chatMessages.at(-1);
+  const input = readSessionMessageIdentity(tail);
+  if (
+    input?.role !== "user" ||
+    !input.id ||
+    !input.sequence ||
+    input.isImported ||
+    input.runId !== runId ||
+    input.idempotencyKey !== runId + ":user" ||
+    persistedSteerTargetRunId(tail) ||
+    (incoming &&
+      (incoming.id !== input.id ||
+        incoming.sequence !== input.sequence ||
+        incoming.idempotencyKey !== input.idempotencyKey ||
+        incoming.runId !== runId ||
+        incoming.isImported))
+  ) {
+    return false;
+  }
+  if (state.chatDisplayedLeafEntryId === input.id) {
+    return true;
+  }
+  const leaf = accepted.activeLeafEntryId;
+  if (!incoming || leaf !== state.chatDisplayedLeafEntryId) {
+    return false;
+  }
+  const previous = readSessionMessageIdentity(state.chatMessages.at(-2));
+  const followsLeaf =
+    leaf === null
+      ? input.sequence === 1
+      : Boolean(leaf && previous?.id === leaf && previous.sequence === input.sequence - 1);
+  return followsLeaf && advanceProjectedInputLeaf(state, input.id);
 }
 
 function handleSessionMessageEvent(
@@ -152,38 +221,64 @@ function handleSessionMessageEvent(
   if (!event || !globalSessionEventMatchesChat(state, event)) {
     return false;
   }
-  const matchesChat = visibleSessionMatches(state, event.key, event.agentId ?? undefined);
-  const isUserMessage =
-    readSessionMessageIdentity(asNullableRecord(payload)?.message)?.role === "user";
+  const matchesChat = uiConversationMatches(
+    state,
+    state.sessionKey,
+    event.key,
+    event.agentId ?? undefined,
+  );
+  const message = readSessionMessageIdentity(asNullableRecord(payload)?.message);
+  const load = matchesChat ? getChatHistoryLoadState(state) : undefined;
+  const previous = matchesChat ? readSessionMessageIdentity(state.chatMessages.at(-1)) : null;
+  const previousSequence =
+    (load?.phase === "in-flight" ? load.idleAppendSequence : undefined) ??
+    (previous?.id && previous.id === state.chatDisplayedLeafEntryId
+      ? previous.sequence
+      : undefined);
+  const idleAppend = Boolean(
+    event.hasActiveRun === false &&
+    !state.chatRunId &&
+    previousSequence &&
+    message?.id &&
+    !message.isImported &&
+    message.sequence === previousSequence + 1 &&
+    !message.runId &&
+    !event.runId &&
+    !event.clientRunId &&
+    event.sessionId &&
+    event.sessionId === state.currentSessionId,
+  );
   if (matchesChat) {
     invalidateChatBranches(state);
-    // A pre-commit snapshot can erase even an admitted live reply when its leaf advances.
-    // Fence it before run settlement, while retaining the loader's single queued refresh.
-    if (getChatHistoryLoadState(state).phase === "in-flight") {
-      refreshChatEventHistory(state, presentation(), true);
+    if (load?.phase === "in-flight") {
+      refreshChatEventHistory(state, presentation(), "append", !idleAppend);
     }
-    // A previous run can persist its final after the next local run starts.
-    // Admit that sequenced row now so the later unsequenced chat.final replay
-    // replaces it in place instead of appending below the newer user turn.
     applySessionMessagePayload(state, payload, event.hasActiveRun ?? undefined, {
       kind: "live",
       activeRunId: state.chatRunId,
     });
   }
   if (matchesChat && event.archived !== null) {
-    state.selectedChatSessionArchived = event.archived;
+    setSelectedChatSessionArchived(state, event.archived);
   }
   const runIdBeforeApply = state.chatRunId;
   rememberAuthoritativeTerminal({ event, host: state, matchesChat, payload, runIdBeforeApply });
   if (result.applied) {
-    reconcileChatRunAfterSessionStatePublication(state);
+    if (
+      matchesChat &&
+      result.row?.lastRunId &&
+      result.row.hasActiveRun === false &&
+      !isSessionRunStateActive(result.row)
+    ) {
+      retirePendingChatLiveEvents(state, result.row.lastRunId);
+    }
+    reconcileChatRunAfterSessionPublication(state, presentation());
   }
   if (runIdBeforeApply && matchesChat) {
     const runId = event.clientRunId ?? event.runId ?? runIdBeforeApply;
     state.pendingSessionMessageReloadSessionKey = event.key;
     if (event.hasActiveRun === true) {
-      if (isUserMessage) {
-        // Promotion changes pending custody even while the next turn is active.
+      if (message?.role === "user" && !reconcileProjectedInput(state, event, message)) {
         refreshChatEventHistory(state, presentation(), true);
       }
       return true;
@@ -212,46 +307,15 @@ function handleSessionMessageEvent(
   }
   if (matchesChat) {
     state.pendingSessionMessageReloadSessionKey = null;
-    refreshChatEventHistory(state, presentation());
+    refreshChatEventHistory(state, presentation(), undefined, !idleAppend);
+    if (idleAppend && message?.sequence) {
+      const current = getChatHistoryLoadState(state);
+      if (current.phase === "in-flight") {
+        current.idleAppendSequence = message.sequence;
+      }
+    }
   }
   return matchesChat;
-}
-
-function replayPendingSessionMessageReload(
-  state: ChatPageHost,
-  payload: ChatEventPayload | undefined,
-  presentation: ChatPanePresentation,
-): boolean {
-  const pendingSessionKey = state.pendingSessionMessageReloadSessionKey;
-  const payloadSessionKey = payload?.sessionKey?.trim();
-  if (
-    !pendingSessionKey ||
-    !payloadSessionKey ||
-    !areUiSessionKeysEquivalent(pendingSessionKey, payloadSessionKey) ||
-    !areUiSessionKeysEquivalent(payloadSessionKey, state.sessionKey) ||
-    state.chatRunId
-  ) {
-    return false;
-  }
-  state.pendingSessionMessageReloadSessionKey = null;
-  refreshChatEventHistory(state, presentation());
-  return true;
-}
-
-const terminalRecoveryClaimsByPane = new WeakMap<object, Map<string, true>>();
-
-function claimTerminalRecovery(state: ChatPageHost, runId: string): boolean {
-  let claims = terminalRecoveryClaimsByPane.get(state);
-  if (!claims) {
-    claims = new Map();
-    terminalRecoveryClaimsByPane.set(state, claims);
-  }
-  if (claims.has(runId)) {
-    return false;
-  }
-  claims.set(runId, true);
-  pruneMapToMaxSize(claims, MAX_REMEMBERED_TERMINAL_RECOVERY_CLAIMS);
-  return true;
 }
 
 function handleSessionsChangedEvent(
@@ -266,13 +330,18 @@ function handleSessionsChangedEvent(
   const matchesChat = Boolean(
     event &&
     globalSessionEventMatchesChat(state, event) &&
-    visibleSessionMatches(state, event.key, event.agentId ?? undefined),
+    uiConversationMatches(state, state.sessionKey, event.key, event.agentId ?? undefined),
   );
   const source = asNullableRecord(payload);
-  const resetsSession = source?.reason === "reset" || source?.phase === "reset";
-  if (event && (resetsSession || source?.reason === "new")) {
-    state.retireSessionCompanion?.(event.key, event.agentId);
+  const sharingRole = selectedChatSessionRow(state)?.sharingRole;
+  if (
+    source?.reason === "sharing" &&
+    (sharingRole === "member" || sharingRole === "viewer") &&
+    (matchesChat || !source.sessionKey)
+  ) {
+    refreshChatEventHistory(state, presented, true);
   }
+  const resetsSession = source?.reason === "reset" || source?.phase === "reset";
   const resetsSelectedSession = matchesChat && resetsSession;
   if (matchesChat && (resetsSession || source?.reason === "new")) {
     const initial = state.chatSubmissions?.readInitial(state.sessionKey, state.client ?? null);
@@ -283,6 +352,9 @@ function handleSessionsChangedEvent(
   const changesBranchTopology =
     matchesChat && typeof source?.reason === "string" && BRANCH_TOPOLOGY_REASONS.has(source.reason);
   if (resetsSelectedSession || changesBranchTopology) {
+    clearRetainedReconnectReply(state);
+    invalidateChatInputHistory(state, source?.reason !== "fork");
+    retirePendingChatLiveEvents(state);
     retirePullRequestRefreshes(state);
   }
   if (matchesChat && source?.reason === "project") {
@@ -290,27 +362,37 @@ function handleSessionsChangedEvent(
   }
   if (resetsSelectedSession) {
     const scope = readChatSessionProjectionScope(state, { agentId: resolveChatAgentId(state) });
-    // Reset keeps the public session ID; the explicit reducer event is the
-    // only proof that its old live and pending transcript no longer exists.
     reduceChatSessionProjection(state, { type: "sessionReset" }, { scope });
   }
   if (changesBranchTopology) {
     invalidateChatBranches(state);
     state.chatBranches = [];
-    state.chatBranchesSessionKey = null;
-    state.chatBranchesConnectionEpoch = null;
     retireSessionWorkspaceCheckout(state);
     if (presented) {
-      void loadChatBranches(state);
+      void refreshChatBranches(state);
     }
   }
   if (event && matchesChat && event.archived !== null) {
-    state.selectedChatSessionArchived = event.archived;
+    setSelectedChatSessionArchived(state, event.archived);
   }
   if (result.applied) {
-    reconcileChatRunAfterSessionStatePublication(state);
+    if (
+      matchesChat &&
+      result.row?.lastRunId &&
+      result.row.hasActiveRun === false &&
+      !isSessionRunStateActive(result.row)
+    ) {
+      retirePendingChatLiveEvents(state, result.row.lastRunId);
+    }
+    reconcileChatRunAfterSessionPublication(state, presentation());
   }
-  if (resetsSelectedSession || (matchesChat && source?.reason === "compact")) {
+  if (resetsSelectedSession || changesBranchTopology) {
+    refreshChatEventHistory(state, presented, true);
+  }
+  if (resetsSelectedSession) {
+    return true;
+  }
+  if (matchesChat && source?.reason === "compact") {
     refreshChatEventHistory(state, presented);
     return true;
   }
@@ -322,22 +404,17 @@ function handleSessionsChangedEvent(
     source.messageSeq === undefined
   ) {
     invalidateChatBranches(state);
-    // Legacy multi-message writes cannot prove individual message cursors.
-    // A snapshot begun before this invalidation cannot recover the committed rows.
     refreshChatEventHistory(state, presented, true);
     return true;
   }
   if (
     matchesChat &&
     typeof source?.reason === "string" &&
-    PENDING_INPUT_REASONS.has(source.reason)
+    PENDING_INPUT_REASONS.has(source.reason) &&
+    !(source.reason === "agent.run.started" && event && reconcileProjectedInput(state, event))
   ) {
-    // Custody can change without a transcript append. A read begun before this
-    // event must not hide accepted input until the active run ends.
     refreshChatEventHistory(state, presented, true);
   }
-  // The session capability owns roster invalidation, including unapplied events.
-  // A pane refresh here bypasses its debounce and multiplies reads across split panes.
   if (result.applied && event && runIdBeforeApply && matchesChat) {
     finishSessionMessageRunReconcile(
       state,
@@ -350,231 +427,42 @@ function handleSessionsChangedEvent(
   return matchesChat;
 }
 
-function finalAssistantReplyHasPullRequestLink(
-  state: ChatPageHost,
-  payload: ChatEventPayload | undefined,
-): boolean {
-  if (
-    payload?.state !== "final" ||
-    !visibleSessionMatches(state, payload.sessionKey, payload.agentId)
-  ) {
-    return false;
-  }
-  const finalText = extractText(payload.message);
-  const streamTexts =
-    typeof payload.runId === "string" && payload.runId === state.chatRunId
-      ? [state.chatStream, ...(state.chatStreamSegments ?? []).map((segment) => segment.text)]
-      : [];
-  const isVisible = (text: string | null | undefined) =>
-    typeof text === "string" && text.trim().length > 0 && !isHiddenAssistantStreamText(text);
-  return (
-    ((isVisible(finalText) && !shouldHideAssistantChatMessage(payload.message)) ||
-      streamTexts.some(isVisible)) &&
-    [finalText, ...streamTexts].some((text) => pullRequestLinksIn(text).length > 0)
-  );
-}
-
-function observerDigestMatchesAuthoritativeRun(
-  state: ChatPageHost,
-  digest: SessionObserverDigest,
-): boolean {
-  if (state.chatRunId) {
-    return digest.runId === state.chatRunId;
-  }
-  const session = selectedChatSessionRow(state);
-  return Boolean(
-    session?.hasActiveRun && digest.runId && session.activeRunIds?.includes(digest.runId),
-  );
-}
-
 export function handlePageGatewayEvent(
   state: ChatPageHost,
   event: GatewayEventFrame,
   isPresented: ChatPanePresentation = () => true,
   sessionResult: SessionChangedRowResult = { applied: false },
 ): void {
-  if (event.event === "models.snapshot") {
-    applyChatModelCatalogSnapshot(state);
+  if (isChatLiveEvent(event)) {
+    dispatchChatLiveEvent(state, event, isPresented);
     return;
   }
-  if (event.event === "session.approval") {
-    const payload = asNullableRecord(event.payload);
-    if (!payload || typeof payload.sessionKey !== "string") {
-      return;
-    }
-    const queue = reconcileSessionApprovalEvent(
-      state.chatSessionApprovalQueue ?? [],
-      payload,
-      state.sessionKey,
-      resolveChatAgentId(state),
-    );
-    if (queue) {
-      state.chatSessionApprovalQueue = queue;
-      requestChatPageUpdate(state);
-    }
-    return;
-  }
-  if (event.event === "chat") {
-    const payload = event.payload as ChatEventPayload | undefined;
-    const terminalPayload =
-      payload &&
-      (payload.state === "final" || payload.state === "aborted" || payload.state === "error")
-        ? payload
-        : undefined;
-    const apply = () => {
-      const sessionMatches = Boolean(
-        payload && visibleSessionMatches(state, payload.sessionKey, payload.agentId),
-      );
-      const finalMessage = payload?.state === "final" ? asNullableRecord(payload.message) : null;
-      // Retired source text can remain on the wire with an empty display projection.
-      // Like an omitted final, it still needs the durable reply if publication was missed.
-      const recoveryRunId =
-        (payload?.state === "error" ||
-          (payload?.state === "final" &&
-            (!finalMessage ||
-              !readSessionProjectionFinalMessageIdentity(
-                projectAssistantDisplayContent(finalMessage),
-              )))) &&
-        sessionMatches &&
-        typeof payload.runId === "string" &&
-        (!state.chatRunId || state.chatRunId === payload.runId)
-          ? payload.runId
-          : null;
-      const recoveryScope = recoveryRunId ? readChatSessionProjectionScope(state) : null;
-      if (
-        payload?.state === "delta" &&
-        typeof payload.runId === "string" &&
-        sessionMatches &&
-        // Same-session background streams cannot clear the foreground run's status.
-        (!state.chatRunId || state.chatRunId === payload.runId) &&
-        state.observerDigest &&
-        state.observerDigest.runId !== payload.runId
-      ) {
-        state.observerDigest = null;
-      }
-      if (payload?.state === "delta" && typeof payload.deltaText === "string" && sessionMatches) {
-        refreshPullRequestsForStreamedLinks(state, payload.runId, payload.deltaText);
-      }
-      const shouldRefreshPullRequests = finalAssistantReplyHasPullRequestLink(state, payload);
-      if (handleChatGatewayEvent(state, payload) === "injected") {
-        requestChatPageUpdate(state);
+  chatRunPresentation(state).batch(
+    () => {
+      if (event.event === "models.snapshot") {
+        applyChatModelCatalogSnapshot(state);
         return;
       }
-      if (terminalPayload && sessionMatches) {
-        clearPendingQueueItemsForRun(state, terminalPayload.runId);
+      if (event.event === "session.approval") {
+        if (applySessionApprovalEvent(state, event.payload, resolveChatAgentId(state))) {
+          chatRunPresentation(state).publish();
+        }
+        return;
       }
-      if (shouldRefreshPullRequests && payload) {
-        refreshPullRequestsForFinalReply(state, payload.runId, payload.message);
-      }
-      const shouldRecoverMissingTerminal = Boolean(
-        recoveryRunId &&
-        recoveryScope &&
-        (payload?.state === "error"
-          ? state.chatRunError?.runId === recoveryRunId
-          : getChatSessionProjection(state, recoveryScope).runs[recoveryRunId]?.status ===
-            "completed"),
-      );
-      if (
-        shouldRecoverMissingTerminal &&
-        recoveryRunId &&
-        claimTerminalRecovery(state, recoveryRunId)
-      ) {
-        state.pendingSessionMessageReloadSessionKey = null;
-        // A final persisted after this read catches up through session events or Refresh.
-        // The history owner already rejects results for a replaced connection/session.
-        refreshChatEventHistory(state, isPresented(), true);
-      } else {
-        replayPendingSessionMessageReload(state, payload, isPresented);
-      }
-      if (terminalPayload) {
+      if (event.event === "session.message" || event.event === "sessions.changed") {
+        const handle =
+          event.event === "session.message"
+            ? handleSessionMessageEvent
+            : handleSessionsChangedEvent;
+        const scopedChange = handle(state, event.payload, isPresented, sessionResult);
         void resumeStoredChatOutboxes(state, event);
-        if (sessionMatches) {
-          if (isPresented()) {
-            refreshSessionWorkspace(state, isSidebarSlotVisible(state.sidebarLayout, "workspace"));
-          } else {
-            retireSessionWorkspaceCheckout(state);
-          }
+        if (scopedChange) {
+          chatRunPresentation(state).publish("animation-frame");
         }
       }
-      if (sessionMatches) {
-        requestChatPageUpdate(state, payload?.state === "delta" ? "animation-frame" : "immediate");
-      }
-    };
-    if (!terminalPayload) {
-      apply();
-      return;
-    }
-    // A cold Blob read may finish after another connection or retry takes over.
-    // Apply the terminal only after its complete user turn owns independent bytes.
-    const scope = resolveUiConversationIdentity(
-      state,
-      terminalPayload.sessionKey,
-      isUiGlobalSessionKey(terminalPayload.sessionKey)
-        ? selectedGlobalEventAgentId(state, terminalPayload.agentId ?? null)
-        : terminalPayload.agentId,
-    );
-    const connectionEpoch = state.connectionEpoch;
-    const queued = readDeliveredQueuedChatSendForRun(state, terminalPayload.runId, scope);
-    const ownerIsCurrent = captureOutboxPayloadOwner(state);
-    // Keep the complete user display pinned before applying the terminal, but
-    // ordinary input retains its durable retry bytes until consumption is proven.
-    const retirement = retireDeliveredQueuedUserTurn(state, terminalPayload.runId, scope, {
-      retainUntilConsumed: Boolean(queued && requiresChatInputConsumption(queued)),
-    });
-    const finish = (outcome: Awaited<typeof retirement>) => {
-      if (outcome !== "stale" && state.connectionEpoch === connectionEpoch && ownerIsCurrent()) {
-        apply();
-      }
-    };
-    if (retirement instanceof Promise) {
-      void retirement.then(finish);
-      return;
-    }
-    finish(retirement);
-    return;
-  }
-  if (event.event === "session.observer") {
-    const payload = event.payload as SessionObserverDigest | undefined;
-    if (
-      !payload ||
-      !visibleSessionMatches(state, payload.sessionKey, payload.agentId) ||
-      !observerDigestMatchesAuthoritativeRun(state, payload)
-    ) {
-      return;
-    }
-    const previous = state.observerDigest;
-    if (
-      previous?.runId === payload.runId &&
-      pickFreshestObserverDigest(previous, payload) === previous
-    ) {
-      return;
-    }
-    state.observerDigest = payload;
-    requestChatPageUpdate(state);
-    return;
-  }
-  if (event.event === "agent" || event.event === "session.tool") {
-    if (handleAgentEvent(state as never, event.payload as never)) {
-      requestChatPageUpdate(state, "animation-frame");
-    }
-    return;
-  }
-  if (event.event === "session.operation") {
-    handleSessionOperationEvent(state as never, event.payload as never);
-    requestChatPageUpdate(state, "animation-frame");
-    return;
-  }
-  if (event.event === "chat.send_timing") {
-    recordChatSendServerTiming(state, event.payload);
-    return;
-  }
-  if (event.event === "session.message" || event.event === "sessions.changed") {
-    const handle =
-      event.event === "session.message" ? handleSessionMessageEvent : handleSessionsChangedEvent;
-    const scopedChange = handle(state, event.payload, isPresented, sessionResult);
-    void resumeStoredChatOutboxes(state, event);
-    if (scopedChange) {
-      requestChatPageUpdate(state, "animation-frame");
-    }
-  }
+    },
+    event.event === "session.message" || event.event === "sessions.changed"
+      ? "animation-frame"
+      : "immediate",
+  );
 }

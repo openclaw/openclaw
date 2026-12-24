@@ -128,7 +128,7 @@ export function canonicalizeLegacyAuthProfileEntries(
   const profileIdMap = new Map<string, string>();
   let changed = false;
 
-  for (const [profileId, rawProfile] of Object.entries({ ...profiles })) {
+  for (const [profileId, rawProfile] of Object.entries(profiles)) {
     if (!isRecord(rawProfile)) {
       continue;
     }
@@ -157,7 +157,6 @@ export function canonicalizeLegacyAuthProfileEntries(
         : legacyId
           ? allocateLegacyAuthProfileId(profileId, new Set([...occupied, ...reservedMappedIds]))
           : profileId;
-    // Keep ids deterministic across config and store rewrites so references can be updated once.
     occupied.add(nextProfileId);
     const nextProfile = {
       ...rawProfile,
@@ -183,7 +182,7 @@ export function canonicalizeLegacyAuthOrder(
     return false;
   }
   const order = auth.order;
-  const before = structuredClone(order);
+  const before = { ...order };
   const occupied = new Set([
     ...Object.values(order).flatMap((entries) =>
       Array.isArray(entries)
@@ -267,7 +266,7 @@ function canonicalizeLegacyAuthLastGood(
   profileIdMap: Map<string, string>,
   options?: { preserveUnmappedLegacyIds?: boolean },
 ): boolean {
-  const before = structuredClone(record);
+  const before = { ...record };
   for (const [provider, value] of Object.entries(before)) {
     const canonical = canonicalLegacyAuthProvider(provider);
     const mapped = typeof value === "string" ? profileIdMap.get(value) : undefined;
@@ -300,7 +299,6 @@ export function canonicalizeLegacyAuthStore(
     profileIdMap,
     preserveUnmappedLegacyIds: true,
   });
-  // Config-only and store-only profiles must keep the collision decision made before import.
   const effectiveProfileIdMap = new Map([...profileIdMap, ...rewrite.profileIdMap]);
   const rotation = canonicalizeLegacyAuthRotationState(raw, effectiveProfileIdMap);
   if (isRecord(stateRaw)) {
@@ -313,14 +311,12 @@ function canonicalizeLegacyAuthRotationState(
   auth: Record<string, unknown>,
   profileIdMap: Map<string, string>,
 ): boolean {
-  // Rotation state has no credential identity of its own. Keep unpaired legacy references
-  // unresolved instead of associating them with a canonical credential that shares the suffix.
   const options = { preserveUnmappedLegacyIds: true };
   const orderChanged = canonicalizeLegacyAuthOrder(auth, profileIdMap, options);
   let usageChanged = false;
   if (isRecord(auth.usageStats)) {
     const usage = auth.usageStats;
-    for (const [key, value] of Object.entries({ ...usage })) {
+    for (const [key, value] of Object.entries(usage)) {
       const nextKey = profileIdMap.get(key);
       if (nextKey && nextKey !== key) {
         delete usage[key];

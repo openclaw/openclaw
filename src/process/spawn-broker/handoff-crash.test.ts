@@ -1,19 +1,17 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import {
   fixtureReceiptClientSource,
   openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
 } from "../../../test/helpers/fixture-receipts.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { hasErrnoCode } from "../../infra/errno.js";
 import { isPidDefinitelyDead } from "../../shared/pid-alive.js";
+import { createProcessSupervisor } from "../supervisor/supervisor.js";
+import { signalFixturePid } from "./broker-fixture.test-support.js";
+import { runWithSpawnBroker } from "./context.js";
 import { createSpawnBrokerHost } from "./host.js";
 import { supportsSpawnBrokerCommandTransport } from "./pipe.js";
 
@@ -21,26 +19,39 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 const skipBrokerTests = !supportsSpawnBrokerCommandTransport();
 
-describe.skipIf(skipBrokerTests)("spawn broker admission custody", () => {
-  let receipts: FixtureReceiptChannel;
-  beforeAll(async () => {
-    receipts = await openFixtureReceiptChannel();
-  });
-  afterAll(async () => {
-    await receipts.close();
-  });
-
-  it("cleans a command when the broker dies before its pipes are ready", async ({ signal }) => {
+it.skipIf(skipBrokerTests).for(["cancel before grant", "timeout", "broker death"] as const)(
+  "settles scheduled argv during broker handoff (%s)",
+  { timeout: 15_000 },
+  async (interruption, { signal }) => {
+    const wait = <T>(work: PromiseLike<T>) => withinTest(work, signal);
+    const receipts = await openFixtureReceiptChannel();
+    onTestFinished(() => receipts.close());
     const host = createSpawnBrokerHost();
     const marker = path.join(tempDirs.make("openclaw-broker-handoff-"), "pid");
-    let pid: number | undefined;
+    let pid: number | undefined = undefined;
     let stoppedBroker: number | undefined;
-    let closeOutcome: Promise<unknown> | undefined;
-    try {
-      await withinTest(host.ready(), signal);
-      const child = host.spawn(
-        "/bin/sh",
-        [
+    let closeOutcome: Promise<unknown> | undefined = undefined;
+    onTestFinished(async () => {
+      [stoppedBroker, pid].forEach((candidate) => signalFixturePid(candidate));
+      await (closeOutcome ?? host.close());
+    });
+    await wait(host.ready());
+    const spawn = host.spawn;
+    const started = Promise.withResolvers<ReturnType<typeof spawn>>();
+    using intercepted = vi.spyOn(host, "spawn").mockImplementationOnce((...args) => {
+      args[2] = { ...args[2], stdio: Array.from({ length: 32 }, () => "pipe" as const) };
+      const child = spawn(...args);
+      started.resolve(child);
+      return child;
+    });
+    const onInputSubmitted = vi.fn();
+    const supervisor = createProcessSupervisor();
+    const startup = runWithSpawnBroker(host, () =>
+      supervisor.spawn({
+        mode: "child",
+        runId: "handoff",
+        argv: [
+          "/bin/sh",
           "-c",
           'printf "%s" "$$" > "$1"; "$2" --input-type=module -e "$3"; exec sleep 30',
           "fixture",
@@ -51,89 +62,97 @@ sendReceipt(${JSON.stringify(marker)}, "ready");
 fixtureReceiptSocket.ref();
 fixtureReceiptSocket.end();`,
         ],
-        {
-          stdio: Array.from({ length: 32 }, () => "pipe" as const),
-          detached: true,
+        input: "",
+        onInputSubmitted,
+      }),
+    );
+    void startup.catch(() => {});
+    const child = await wait(started.promise);
+    intercepted.mockRestore();
+    if (interruption === "cancel before grant") {
+      supervisor.cancel("handoff", "manual-cancel");
+      const run = await wait(startup);
+      await wait(child.waitForClose());
+      await wait(supervisor.shutdown());
+      expect((await run.wait()).reason).toBe("manual-cancel");
+      expect.soft(child.pid).toBeUndefined();
+      expect(onInputSubmitted).not.toHaveBeenCalled();
+      return;
+    }
+    const readiness = child.ready().catch((error: unknown) => error);
+    const pipeReady = Promise.withResolvers<void>();
+    const attachPipe = child.attachPipe.bind(child);
+    const attached = vi.spyOn(child, "attachPipe").mockImplementation((fd, socket) => {
+      attachPipe(fd, socket);
+      if (fd === 0) {
+        pipeReady.resolve();
+      }
+    });
+    onTestFinished(() => attached.mockRestore());
+    await wait(
+      awaitGateBeforeSettlement(
+        pipeReady.promise,
+        readiness,
+        "Broker settled before stdin attached",
+      ),
+    );
+    attached.mockRestore();
+    expect(child.stdin).not.toBeNull();
+    stoppedBroker = host.pid;
+    process.kill(stoppedBroker!, "SIGSTOP");
+    const readPid = () =>
+      readFile(marker, "utf8").then(
+        (content) => Number(content) || undefined,
+        (error: unknown) => {
+          if (!hasErrnoCode(error, "ENOENT")) {
+            throw error;
+          }
+          return undefined;
         },
       );
-      const readiness = child.ready().catch((error: unknown) => error);
-      const pipeReady = createDeferred();
-      const attachPipe = child.attachPipe.bind(child);
-      const attached = vi.spyOn(child, "attachPipe").mockImplementation((fd, socket) => {
-        attachPipe(fd, socket);
-        if (fd === 0) {
-          pipeReady.resolve();
-        }
-      });
-      try {
-        await withinTest(
-          awaitGateBeforeSettlement(
-            pipeReady.promise,
-            readiness,
-            "Broker settled before stdin attached",
-          ),
-          signal,
-        );
-      } finally {
-        attached.mockRestore();
-      }
-      expect(child.stdin).not.toBeNull();
-      stoppedBroker = host.pid;
-      process.kill(stoppedBroker!, "SIGSTOP");
-      const readPid = async () => {
-        const content = await readFile(marker, "utf8").catch((error: unknown) => {
-          if (hasErrnoCode(error, "ENOENT")) {
-            return "";
+    await wait(
+      Promise.race([
+        receipts.waitFor(marker, "ready"),
+        readiness.then(async () => {
+          if (!(await readPid())) {
+            throw new Error("Broker settled before shell PID was recorded");
           }
-          throw error;
-        });
-        return Number(content) || undefined;
-      };
-      // The shell records its PID before reporting on the independent receipt channel.
-      await withinTest(
-        Promise.race([
-          receipts.waitFor(marker, "ready"),
-          readiness.then(async () => {
-            if (!(await readPid())) {
-              throw new Error("Broker settled before shell PID was recorded");
-            }
-          }),
-        ]),
-        signal,
-      );
-      pid = await readPid();
-      expect(pid).toBeTypeOf("number");
-      expect(child.pid).toBeUndefined();
-      process.kill(stoppedBroker!, "SIGKILL");
-      // Begin the join before yielding to the broker exit callback: its intentional
-      // SIGKILL must be reported as failed shutdown, not race with close admission.
-      closeOutcome = host.close().catch((error: unknown) => error);
-      stoppedBroker = undefined;
-      await expect(withinTest(readiness, signal)).resolves.toMatchObject({
-        code: "ERR_SPAWN_BROKER_UNAVAILABLE",
+        }),
+      ]),
+    );
+    pid = await readPid();
+    expect(pid).toBeTypeOf("number");
+    expect(child.pid).toBeUndefined();
+    if (interruption === "timeout") {
+      supervisor.cancel("handoff", "overall-timeout");
+      await expect((await wait(startup)).wait()).resolves.toMatchObject({
+        reason: "overall-timeout",
       });
-      await expect(withinTest(closeOutcome, signal)).resolves.toMatchObject({
-        name: "AggregateError",
-        errors: [
-          {
-            code: "ERR_SPAWN_BROKER_UNAVAILABLE",
-            message: "Spawn broker shutdown failed",
-            cause: { message: "exited with code=null signal=SIGKILL" },
-          },
-        ],
-      });
-      await withinTest(child.waitForClose(), signal);
-      expect(child.stdin?.destroyed).toBe(true);
-      expect(isPidDefinitelyDead(pid!)).toBe(true);
-    } finally {
-      for (const candidate of [stoppedBroker, pid]) {
-        if (candidate) {
-          try {
-            process.kill(candidate, "SIGKILL");
-          } catch {}
-        }
-      }
-      await (closeOutcome ?? host.close());
+      expect.soft(onInputSubmitted).toHaveBeenCalledOnce();
     }
-  }, 15_000);
-});
+    process.kill(stoppedBroker!, "SIGKILL");
+    closeOutcome = host.close().catch((error: unknown) => error);
+    stoppedBroker = undefined;
+    await expect(wait(readiness)).resolves.toMatchObject({
+      code: "ERR_SPAWN_BROKER_UNAVAILABLE",
+    });
+    await expect(wait(closeOutcome)).resolves.toMatchObject({
+      name: "AggregateError",
+      errors: [
+        {
+          code: "ERR_SPAWN_BROKER_UNAVAILABLE",
+          message: "Spawn broker shutdown failed",
+          cause: { message: "exited with code=null signal=SIGKILL" },
+        },
+      ],
+    });
+    await wait(child.waitForClose());
+    expect(child.stdin?.destroyed).toBe(true);
+    expect(isPidDefinitelyDead(pid!)).toBe(true);
+    if (interruption === "broker death") {
+      await expect(wait(startup)).rejects.toMatchObject({ code: "ERR_SPAWN_BROKER_UNAVAILABLE" });
+    }
+    await wait(supervisor.shutdown());
+    expect(onInputSubmitted).toHaveBeenCalledOnce();
+  },
+);

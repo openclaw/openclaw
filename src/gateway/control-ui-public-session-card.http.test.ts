@@ -6,7 +6,8 @@ import {
   buildControlUiPublicSessionSharePath,
 } from "@openclaw/session-url-contract/public-share";
 import { expect, it, vi, type MockInstance } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
   patchSessionEntryCore,
@@ -14,6 +15,7 @@ import {
 } from "../config/sessions/session-accessor.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { encodePngRgb } from "../media/png-encode.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import { loadPublicSessionShareTokenCodec } from "./control-ui-public-session-token.js";
@@ -28,45 +30,44 @@ const renderer = vi.hoisted(() => ({
   beforeReturn: undefined as (() => Promise<void>) | undefined,
 }));
 
-// Only the rendering boundary is paused; publication, history, and tokens stay real.
 vi.mock(import("./control-ui-public-session-card.js"), async (importOriginal) => {
-  const { renderPublicSessionCardPng } = await import("./control-ui-public-session-card-render.js");
+  const original = await importOriginal();
   return {
-    ...(await importOriginal()),
-    createPublicSessionCardRenderer: () => ({
-      async render(card: Parameters<typeof renderPublicSessionCardPng>[0]) {
-        const png = renderPublicSessionCardPng(card);
+    ...original,
+    createPublicSessionCardRenderer: () => {
+      const worker = original.createPublicSessionCardRenderer();
+      const render = worker.render.bind(worker);
+      worker.render = async (card) => {
+        const png = await render(card);
         renderer.calls++;
         await renderer.beforeReturn?.();
         return png;
-      },
-      async dispose() {},
-    }),
+      };
+      return worker;
+    },
   };
 });
 
-// An independent, valid 1x1 PNG distinguishes the static fallback from rendered cards.
 const FALLBACK = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jL1sAAAAASUVORK5CYII=",
   "base64",
 );
 
-it("serves real publication documents and PNGs once, and withholds closed publications", async ({
-  signal,
-}) => {
+it.for([false, true])("serves and revokes cards (custom: %s)", async (custom, { signal }) => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
-    setRuntimeConfigSnapshot(cfg);
-    const targets = {
-      published: { name: "published", shareId: "a".repeat(48) },
-      private: { name: "private", shareId: "b".repeat(48) },
-      unpublished: { name: "unpublished", shareId: "c".repeat(48) },
-      replaced: { name: "replaced", shareId: "d".repeat(48) },
-      pending: { name: "pending", shareId: "e".repeat(48) },
+    const artwork = `data:image/png;base64,${encodePngRgb(Buffer.from([19, 110, 166]), 1, 1).toString("base64")}`;
+    const publicCard = custom ? { artwork } : undefined;
+    const cfg: OpenClawConfig = {
+      agents: {
+        entries: { main: { identity: { name: "Scout", avatar: "private.png" }, publicCard } },
+      },
     };
+    setRuntimeConfigSnapshot(cfg);
+    const targets = ["published", "private", "unpublished", "replaced", "pending"] as const;
     const codec = await loadPublicSessionShareTokenCodec();
     const publications = await Promise.all(
-      Object.values(targets).map(async ({ name, shareId }) => {
+      targets.map(async (name, index) => {
+        const shareId = String.fromCharCode(97 + index).repeat(48);
         const locator = {
           agentId: "main",
           sessionKey: `agent:main:public-card-${name}`,
@@ -84,18 +85,15 @@ it("serves real publication documents and PNGs once, and withholds closed public
         });
         await replaceTranscriptEvents(locator, [
           { type: "session", version: 3, id: locator.sessionId },
-          {
+          ...[
+            { role: "user", content: "Show the synthetic public card." },
+            { role: "assistant", content: "The published response is visible." },
+          ].map((message, messageIndex) => ({
             type: "message",
-            id: "question",
-            parentId: null,
-            message: { role: "user", content: "Show the synthetic public card." },
-          },
-          {
-            type: "message",
-            id: "answer",
-            parentId: "question",
-            message: { role: "assistant", content: "The published response is visible." },
-          },
+            id: messageIndex === 0 ? "question" : "answer",
+            parentId: messageIndex === 0 ? null : "question",
+            message,
+          })),
         ]);
         const token = codec.mint(locator);
         return {
@@ -106,7 +104,7 @@ it("serves real publication documents and PNGs once, and withholds closed public
         };
       }),
     );
-    const publication = (name: keyof typeof targets) => {
+    const publication = (name: (typeof targets)[number]) => {
       const found = publications.find((entry) => entry.name === name);
       if (!found) {
         throw new Error(`Missing synthetic publication: ${name}`);
@@ -173,6 +171,20 @@ it("serves real publication documents and PNGs once, and withholds closed public
       expect(png.subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
       expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([1200, 630]);
       expect(png).not.toEqual(FALLBACK);
+      const { renderPublicSessionCardPng } =
+        await import("./control-ui-public-session-card-render.js");
+      const facts = {
+        title: "Synthetic public card",
+        agentName: "Scout",
+        quote: "Show the synthetic public card.",
+        messageCount: 2,
+        host: new URL(origin).host,
+      };
+      const expected = renderPublicSessionCardPng({ ...facts, publicCard });
+      expect(png.equals(expected)).toBe(true);
+      if (custom) {
+        expect(png.equals(renderPublicSessionCardPng(facts))).toBe(false);
+      }
       const cached = await request(published.cardPath);
       expect(Buffer.from(await cached.arrayBuffer())).toEqual(png);
       expect(renderer.calls).toBe(1);
@@ -191,26 +203,21 @@ it("serves real publication documents and PNGs once, and withholds closed public
       expect(await revoked.text()).toBe("This public session is unavailable.");
       expect(renderer.calls).toBe(1);
 
-      const entered = Promise.withResolvers<void>();
-      const release = Promise.withResolvers<void>();
+      const gate = createEnteredGate();
       renderer.beforeReturn = async () => {
-        entered.resolve();
-        await withinTest(release.promise, signal);
+        await withinTest(gate.hold(), signal);
       };
       const pending = publication("pending");
       const rendering = request(pending.cardPath);
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(
-            entered.promise,
-            rendering,
-            "Public card returned before reaching the renderer",
-          ),
+        await gate.waitForEntry(
+          rendering,
+          "Public card returned before reaching the renderer",
           signal,
         );
         await patchSessionEntryCore(pending.locator, () => ({ publicShare: undefined }));
       } finally {
-        release.resolve();
+        gate.release();
       }
       await expectFallback(await rendering);
       expect(renderer.calls).toBe(2);
@@ -218,10 +225,6 @@ it("serves real publication documents and PNGs once, and withholds closed public
       for (const end of responseEnds) {
         expect(end).toHaveBeenCalledTimes(1);
       }
-      console.info(
-        "public-card HTTP proof: document=200/304 PNG=1200x630 cached-render=1 " +
-          "private/unpublished/replaced/revoked/pending-revoked=exact-static-fallback responses=10 single-end",
-      );
     } finally {
       renderer.beforeReturn = undefined;
       server.closeAllConnections();

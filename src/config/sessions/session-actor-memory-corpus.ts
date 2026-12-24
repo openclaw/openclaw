@@ -1,5 +1,6 @@
 import { projectSessionEntryRecord } from "../../../packages/memory-host-sdk/src/host/session-entry-projection.js";
 import { resolveSessionResetRecallCutoff } from "../../../packages/memory-host-sdk/src/host/session-reset-recall.js";
+import { prepareAssistantTranscriptText } from "../../shared/chat-message-content.js";
 import type {
   SessionActorMemoryCorpusQuery,
   SessionActorMemoryCorpusReads,
@@ -7,7 +8,6 @@ import type {
 import type { SessionActorMemoryStorageContext } from "./session-actor-memory-storage-context.js";
 import { readSessionActorMemoryTranscriptStats } from "./session-actor-memory-usage.js";
 
-/** Select once from owned windows, retaining only the Memory projection requested by the caller. */
 export function readSessionActorMemoryCorpus(
   context: SessionActorMemoryStorageContext,
   query: SessionActorMemoryCorpusQuery,
@@ -35,7 +35,9 @@ export function readSessionActorMemoryCorpus(
       sessionKey,
       stats: readSessionActorMemoryTranscriptStats(window),
       events: window.events.map(({ event }) =>
-        query.input.includeMessages ? event : projectSessionEntryRecord(event),
+        query.input.includeMessages
+          ? event
+          : projectSessionEntryRecord(event, prepareAssistantTranscriptText),
       ),
     };
   }

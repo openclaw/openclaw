@@ -1,4 +1,9 @@
 import * as crypto from "node:crypto";
+import { isIncognitoSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
+import {
+  resolveCodexThreadFingerprintConfig,
+  type CodexThreadFingerprintInference,
+} from "./inference-provider-config.js";
 import {
   isJsonObject,
   type CodexTurn,
@@ -7,7 +12,6 @@ import {
   type JsonValue,
 } from "./protocol.js";
 import { hashCodexAppServerBindingFingerprint } from "./session-binding.js";
-import { resolveCodexGpt56MultiAgentVersion } from "./thread-binding-policy.js";
 
 export function codexDynamicToolsFingerprint(dynamicTools: readonly JsonValue[]): string {
   return hashCodexAppServerBindingFingerprint(codexLegacyDynamicToolsFingerprint(dynamicTools));
@@ -24,9 +28,8 @@ export function areCodexDynamicToolFingerprintsCompatible(params: {
 }
 
 export function codexLegacyDynamicToolsFingerprint(dynamicTools: readonly JsonValue[]): string {
-  // Codex persists the complete model-visible schema at thread/start; resume
-  // cannot refresh changed tool or nested input descriptions.
-  return JSON.stringify(dynamicTools.map(stabilizeJsonValue).toSorted(compareJsonFingerprint));
+  const tools = dynamicTools.map((tool) => JSON.stringify(stabilizeJsonValue(tool)));
+  return `[${tools.toSorted((left, right) => left.localeCompare(right)).join(",")}]`;
 }
 
 export function legacyFingerprintUserMcpServersConfigPatch(
@@ -55,7 +58,6 @@ export function fingerprintJsonObject(value: JsonObject): string {
   return JSON.stringify(stabilizeJsonValue(value));
 }
 
-/** Hash thread-creation identity; settings already applied by turn/start must not restart Codex. */
 export function fingerprintCodexThreadConfig(
   initialRequest: JsonObject,
   authProfileId?: string,
@@ -65,15 +67,12 @@ export function fingerprintCodexThreadConfig(
     modelProvider?: string | null;
     preserveNativeModel?: boolean;
   },
+  inference?: CodexThreadFingerprintInference & { refreshableInstructions?: string },
 ): string {
-  let { model, requestedModel, modelProvider, requestedModelProvider } = initialRequest;
+  let { modelProvider, requestedModelProvider } = initialRequest;
   if (selection) {
     const preserve = selection.preserveNativeModel;
-    requestedModel = preserve ? null : (model ?? null);
-    model = preserve ? null : (selection.model ?? model ?? null);
     requestedModelProvider = preserve ? null : (modelProvider ?? selection.modelProvider ?? null);
-    // A normalized native-auth provider is explicitly null; an absent warm
-    // observation falls back to the requested provider.
     modelProvider = preserve
       ? null
       : selection.modelProvider === undefined
@@ -84,25 +83,80 @@ export function fingerprintCodexThreadConfig(
     fingerprintJsonObject({
       authProfileId: authProfileId ?? null,
       dynamicToolsFingerprint: dynamicToolsFingerprint ?? null,
-      // Codex fixes its model-selected native multi-agent generation for the
-      // whole session; only same-generation model changes are turn-mutable.
-      nativeMultiAgentVersion:
-        resolveCodexGpt56MultiAgentVersion(
-          typeof requestedModel === "string"
-            ? requestedModel
-            : typeof model === "string"
-              ? model
-              : undefined,
-        ) ?? null,
+      nativeMultiAgentVersion: null,
       modelProvider: modelProvider ?? null,
       requestedModelProvider:
         requestedModelProvider === undefined ? (modelProvider ?? null) : requestedModelProvider,
-      // Named permission profiles are not currently forwarded by turn/start,
-      // so changing one still requires recreating the native thread.
       permissions: initialRequest.permissions ?? null,
       baseInstructions: initialRequest.baseInstructions ?? null,
-      developerInstructions: initialRequest.developerInstructions ?? null,
-      config: initialRequest.config ?? {},
+      developerInstructions:
+        withoutRefreshableSection(
+          initialRequest.developerInstructions,
+          inference?.refreshableInstructions,
+        ) ?? null,
+      config: resolveCodexThreadFingerprintConfig(
+        isJsonObject(initialRequest.config) ? initialRequest.config : {},
+        inference,
+      ),
+    }),
+  );
+}
+
+function withoutRefreshableSection(
+  developerInstructions: JsonValue | undefined,
+  refreshableInstructions: string | undefined,
+): JsonValue | undefined {
+  const section = `\n\n${refreshableInstructions}\n</thread_policy>`;
+  return typeof developerInstructions === "string" &&
+    refreshableInstructions?.trim() &&
+    developerInstructions.endsWith(section)
+    ? `${developerInstructions.slice(0, -section.length)}\n</thread_policy>`
+    : developerInstructions;
+}
+
+export function fingerprintRestrictedThreadConfig(
+  request: JsonObject,
+  authProfileId: string | undefined,
+  dynamicToolsFingerprint: string,
+  attempt: {
+    sessionKey?: string;
+    toolsAllow?: readonly string[];
+    disableTools?: boolean;
+    delegationCapability?: string;
+    pluginHarnessToolPolicyRestricted?: boolean;
+    pluginHarnessToolPolicyScope?: "conversation" | "turn";
+    pluginHarnessToolPolicySafeDeniedTools?: readonly string[];
+  },
+  hostSystemAgentActive: boolean,
+  selection?: Parameters<typeof fingerprintCodexThreadConfig>[3],
+  inference?: Parameters<typeof fingerprintCodexThreadConfig>[4],
+): string {
+  return hashCodexAppServerBindingFingerprint(
+    fingerprintJsonObject({
+      authProfileId: authProfileId ?? null,
+      threadConfigFingerprint: fingerprintCodexThreadConfig(
+        isIncognitoSessionKey(attempt.sessionKey)
+          ? { ...request, developerInstructions: null }
+          : request,
+        authProfileId,
+        dynamicToolsFingerprint,
+        selection,
+        inference,
+      ),
+      hostSystemAgentActive,
+      toolsAllow:
+        attempt.pluginHarnessToolPolicyScope === "conversation" &&
+        attempt.toolsAllow?.some((entry) => entry.trim() === "*")
+          ? null
+          : attempt.toolsAllow
+            ? [...attempt.toolsAllow]
+            : null,
+      disableTools: attempt.disableTools === true,
+      delegationCapability: attempt.delegationCapability ?? null,
+      pluginHarnessToolPolicyRestricted: attempt.pluginHarnessToolPolicyRestricted === true,
+      pluginHarnessToolPolicySafeDeniedTools: [
+        ...(attempt.pluginHarnessToolPolicySafeDeniedTools ?? []),
+      ].toSorted(),
     }),
   );
 }
@@ -124,7 +178,6 @@ function stabilizeFingerprintValue(value: JsonValue, redactMcpHeaders: boolean):
   if (!isJsonObject(value)) {
     return value;
   }
-  // Indexed assignment would lose literal __proto__ schema, server, and policy keys.
   return Object.fromEntries(
     Object.entries(value)
       .toSorted(([left], [right]) => left.localeCompare(right))
@@ -138,7 +191,6 @@ function stabilizeFingerprintValue(value: JsonValue, redactMcpHeaders: boolean):
                 : headerValue,
             ]),
           );
-          // Header values are opaque to redaction; only canonicalize their contents.
           return [key, stabilizeFingerprintValue(headers, false)];
         }
         return [key, stabilizeFingerprintValue(child, redactMcpHeaders)];
@@ -165,8 +217,6 @@ export function areUserMcpServersFingerprintsCompatible(params: {
   next?: string;
   nextLegacy?: string;
 }): boolean {
-  // Beta 5 stored raw stabilized JSON, while doctor hashes those exact bytes.
-  // A successful resume rewrites either legacy form to the current redacted hash.
   return (
     params.previous === params.next ||
     params.previous === params.nextLegacy ||
@@ -185,8 +235,4 @@ export function shouldStartTransientNoToolThread(params: {
     params.previous !== LEGACY_EMPTY_DYNAMIC_TOOLS_FINGERPRINT &&
     !params.nextHasDynamicTools,
   );
-}
-
-function compareJsonFingerprint(left: JsonValue, right: JsonValue): number {
-  return JSON.stringify(left).localeCompare(JSON.stringify(right));
 }

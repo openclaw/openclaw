@@ -22,7 +22,6 @@ import {
   resolveMessageReceiptPrimaryId,
 } from "openclaw/plugin-sdk/channel-outbound";
 import { retryAsync } from "openclaw/plugin-sdk/retry-runtime";
-import { normalizeAccountId } from "openclaw/plugin-sdk/routing";
 import {
   normalizeStringifiedOptionalString,
   normalizeUniqueStringEntries,
@@ -49,7 +48,6 @@ import {
 import { resolveMatrixTargetIdentity } from "./matrix/target-ids.js";
 import type { CoreConfig } from "./types.js";
 
-// OpenClaw Matrix custom event content for capable clients; body and reactions remain fallback.
 const MATRIX_APPROVAL_METADATA_KEY = "com.openclaw.approval" as const;
 
 type PendingMessage = {
@@ -59,7 +57,6 @@ type PendingMessage = {
 };
 type PreparedMatrixTarget = {
   to: string;
-  roomId: string;
   threadId?: string;
 };
 type PendingApprovalContent = {
@@ -70,27 +67,12 @@ type PendingApprovalContent = {
     [MATRIX_APPROVAL_METADATA_KEY]: ReturnType<typeof buildMatrixApprovalMetadata>;
   };
 };
-type ReactionTargetRef = {
-  accountId: string;
-  roomId: string;
-  eventId: string;
-};
+type ReactionTargetRef = Parameters<typeof unregisterMatrixApprovalReactionTarget>[0];
 const MATRIX_APPROVAL_DELIVERY_ATTEMPTS = 3;
 const MATRIX_APPROVAL_DELIVERY_RETRY_DELAY_MS = 250;
 
-type MatrixApprovalHandlerDeps = {
-  nowMs?: () => number;
-  sendMessage?: typeof sendMessageMatrix;
-  sendSingleTextMessage?: typeof sendSingleTextMessageMatrix;
-  reactMessage?: typeof reactMatrixMessage;
-  editMessage?: typeof editMatrixMessage;
-  deleteMessage?: typeof deleteMatrixMessage;
-  repairDirectRooms?: typeof repairMatrixDirectRooms;
-};
-
 type MatrixApprovalHandlerContext = {
   client: MatrixClient;
-  deps?: MatrixApprovalHandlerDeps;
 };
 
 function resolveHandlerContext(params: ChannelApprovalCapabilityHandlerContext) {
@@ -106,27 +88,17 @@ function resolveHandlerContext(params: ChannelApprovalCapabilityHandlerContext) 
   };
 }
 
-function normalizeReactionTargetRef(params: ReactionTargetRef): ReactionTargetRef | null {
-  const accountId = normalizeAccountId(params.accountId);
-  const roomId = params.roomId.trim();
-  const eventId = params.eventId.trim();
-  if (!accountId || !roomId || !eventId) {
-    return null;
-  }
-  return { accountId, roomId, eventId };
-}
-
 function resolveEntryReactionTarget(params: {
   accountId?: string | null;
   entry: PendingMessage;
 }): ReactionTargetRef | null {
   const accountId = params.accountId?.trim();
   return accountId
-    ? normalizeReactionTargetRef({
+    ? {
         accountId,
         roomId: params.entry.roomId,
         eventId: params.entry.reactionEventId,
-      })
+      }
     : null;
 }
 
@@ -140,13 +112,9 @@ async function retryMatrixApprovalDelivery<T>(
   operation: () => Promise<T>,
   params: { shouldRetry?: (error: unknown) => boolean } = {},
 ): Promise<T> {
-  // With a 3-attempt budget the core exponential schedule (250ms, 500ms)
-  // matches the previous linear attempt*250ms backoff exactly; revisit the
-  // delay curve if MATRIX_APPROVAL_DELIVERY_ATTEMPTS grows.
   return await retryAsync(operation, {
     attempts: MATRIX_APPROVAL_DELIVERY_ATTEMPTS,
     minDelayMs: MATRIX_APPROVAL_DELIVERY_RETRY_DELAY_MS,
-    // Deliveries default to retryable; callers opt out per error class.
     shouldRetry: (error) => params.shouldRetry?.(error) !== false,
   });
 }
@@ -362,10 +330,8 @@ export const matrixApprovalNativeRuntime = createChannelApprovalNativeRuntimeAda
       let roomId = target.id;
       if (target.kind === "user") {
         const accountConfig = resolveMatrixAccountConfig({ cfg, accountId: resolved.accountId });
-        const repairDirectRooms =
-          resolved.context.deps?.repairDirectRooms ?? repairMatrixDirectRooms;
         const repaired = await retryMatrixApprovalDelivery(() =>
-          repairDirectRooms({
+          repairMatrixDirectRooms({
             client: resolved.context.client,
             remoteUserId: target.id,
             encrypted: accountConfig.encryption === true,
@@ -378,7 +344,7 @@ export const matrixApprovalNativeRuntime = createChannelApprovalNativeRuntimeAda
       }
       return {
         dedupeKey: buildChannelApprovalNativeTargetKey({ to: roomId, threadId }),
-        target: { to: `room:${roomId}`, roomId, threadId },
+        target: { to: `room:${roomId}`, threadId },
       };
     },
     deliverPending: async ({ cfg, accountId, context, preparedTarget, pendingPayload, view }) => {
@@ -386,9 +352,6 @@ export const matrixApprovalNativeRuntime = createChannelApprovalNativeRuntimeAda
       if (!resolved) {
         return null;
       }
-      const sendSingleTextMessage =
-        resolved.context.deps?.sendSingleTextMessage ?? sendSingleTextMessageMatrix;
-      const reactMessage = resolved.context.deps?.reactMessage ?? reactMatrixMessage;
       const sendOptions = {
         ...resolved.clientOptions,
         threadId: preparedTarget.threadId,
@@ -397,16 +360,15 @@ export const matrixApprovalNativeRuntime = createChannelApprovalNativeRuntimeAda
       let result;
       try {
         result = await retryMatrixApprovalDelivery(
-          () => sendSingleTextMessage(preparedTarget.to, pendingPayload.text, sendOptions),
+          () => sendSingleTextMessageMatrix(preparedTarget.to, pendingPayload.text, sendOptions),
           { shouldRetry: (error) => !isSingleMatrixMessageLimitError(error) },
         );
       } catch (error) {
         if (!isSingleMatrixMessageLimitError(error)) {
           throw error;
         }
-        const sendMessage = resolved.context.deps?.sendMessage ?? sendMessageMatrix;
         result = await retryMatrixApprovalDelivery(() =>
-          sendMessage(preparedTarget.to, pendingPayload.text, sendOptions),
+          sendMessageMatrix(preparedTarget.to, pendingPayload.text, sendOptions),
         );
       }
       const receiptMessageIds = listMessageReceiptPlatformIds(result.receipt);
@@ -430,7 +392,7 @@ export const matrixApprovalNativeRuntime = createChannelApprovalNativeRuntimeAda
       await Promise.allSettled(
         listMatrixApprovalReactionBindings(pendingPayload.allowedDecisions).map(
           async ({ emoji }) => {
-            await reactMessage(result.roomId, reactionEventId, emoji, resolved.clientOptions);
+            await reactMatrixMessage(result.roomId, reactionEventId, emoji, resolved.clientOptions);
           },
         ),
       );
@@ -445,8 +407,6 @@ export const matrixApprovalNativeRuntime = createChannelApprovalNativeRuntimeAda
       if (!resolved) {
         return;
       }
-      const editMessage = resolved.context.deps?.editMessage ?? editMatrixMessage;
-      const deleteMessage = resolved.context.deps?.deleteMessage ?? deleteMatrixMessage;
       const [primaryMessageId, ...staleMessageIds] = normalizeUniqueStringEntries(
         entry.platformMessageIds,
       );
@@ -454,9 +414,9 @@ export const matrixApprovalNativeRuntime = createChannelApprovalNativeRuntimeAda
         return;
       }
       await Promise.allSettled([
-        editMessage(entry.roomId, primaryMessageId, payload, resolved.clientOptions),
+        editMatrixMessage(entry.roomId, primaryMessageId, payload, resolved.clientOptions),
         ...staleMessageIds.map(async (messageId) => {
-          await deleteMessage(entry.roomId, messageId, {
+          await deleteMatrixMessage(entry.roomId, messageId, {
             ...resolved.clientOptions,
             reason: "approval resolved",
           });
@@ -468,10 +428,9 @@ export const matrixApprovalNativeRuntime = createChannelApprovalNativeRuntimeAda
       if (!resolved) {
         return;
       }
-      const deleteMessage = resolved.context.deps?.deleteMessage ?? deleteMatrixMessage;
       await Promise.allSettled(
         normalizeUniqueStringEntries(entry.platformMessageIds).map(async (messageId) => {
-          await deleteMessage(entry.roomId, messageId, {
+          await deleteMatrixMessage(entry.roomId, messageId, {
             ...resolved.clientOptions,
             reason: phase === "expired" ? "approval expired" : "approval resolved",
           });
@@ -480,28 +439,9 @@ export const matrixApprovalNativeRuntime = createChannelApprovalNativeRuntimeAda
     },
   },
   interactions: {
-    bindPending: async (params) => {
-      const target = resolveEntryReactionTarget(params);
-      if (!target) {
-        return null;
-      }
-      await registerMatrixApprovalReactionTarget({
-        accountId: target.accountId,
-        roomId: target.roomId,
-        eventId: target.eventId,
-        approvalId: params.pendingPayload.approvalId,
-        approvalKind: params.view.approvalKind,
-        allowedDecisions: params.pendingPayload.allowedDecisions,
-        ttlMs: params.view.expiresAtMs - Date.now(),
-      });
-      return target;
-    },
+    bindPending: (params) => resolveEntryReactionTarget(params),
     unbindPending: async (params) => {
-      const target = normalizeReactionTargetRef(params.binding);
-      if (!target) {
-        return;
-      }
-      await unregisterMatrixApprovalReactionTarget(target);
+      await unregisterMatrixApprovalReactionTarget(params.binding);
     },
     cancelDelivered: async (params) => {
       const target = resolveEntryReactionTarget(params);

@@ -5,15 +5,8 @@ import { extractSqliteTableSchema } from "../infra/sqlite-schema-sql.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
 import { tableExists, tableHasColumn } from "./openclaw-state-db-schema-helpers.js";
 
-/** Historical admission and migration witnesses retain the pre-sequence contract. */
-export function withoutOutboxEnqueueSequence(schema: string): string {
-  return schema.replace(
-    "  enqueue_sequence INTEGER PRIMARY KEY,\n  advancement_key TEXT NOT NULL UNIQUE,",
-    "  advancement_key TEXT NOT NULL PRIMARY KEY,",
-  );
-}
+export { withoutOutboxEnqueueSequence } from "./openclaw-agent-schema-history.js";
 
-/** Rebuild within the schema owner's exclusive migration transaction. */
 export function migrateOutboxEnqueueSequenceInTransaction(database: DatabaseSync): number | null {
   if (
     !tableExists(database, "context_engine_turn_outbox") ||
@@ -22,7 +15,6 @@ export function migrateOutboxEnqueueSequenceInTransaction(database: DatabaseSync
     return null;
   }
   const started = performance.now();
-  // Preserve original SQL for witnesses; the contract reader normalizes it.
   const facts = getAdmittedSqliteSchemaFacts(database) ?? captureSqliteSchemaFacts(database);
   const objects = [...facts.indexDefinitions.values(), ...facts.triggers.values()].filter(
     ({ table }) => table === "context_engine_turn_outbox",
@@ -40,7 +32,6 @@ export function migrateOutboxEnqueueSequenceInTransaction(database: DatabaseSync
     ALTER TABLE context_engine_turn_outbox_sequence_migration RENAME TO context_engine_turn_outbox;
   `);
   for (const object of objects) {
-    // Recreate after copying, so triggers cannot replay effects.
     if (object.sql !== null) {
       database.exec(object.sql);
     }

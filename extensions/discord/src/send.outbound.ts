@@ -1,17 +1,17 @@
 import type { APIChannel, APIGuildForumChannel, APIGuildMediaChannel } from "discord-api-types/v10";
 import { ChannelType } from "discord-api-types/v10";
 import { recordChannelActivity } from "openclaw/plugin-sdk/channel-activity-runtime";
+import { createChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import type { MarkdownTableMode } from "openclaw/plugin-sdk/config-contracts";
 import type { PollInput } from "openclaw/plugin-sdk/media-runtime";
 import { requireRuntimeConfig } from "openclaw/plugin-sdk/plugin-config-runtime";
 import { resolveChunkMode, type ChunkMode } from "openclaw/plugin-sdk/reply-chunking";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
-import { createChannelMessage, createThread } from "./internal/discord.js";
+import { createChannelMessage, createThread } from "./internal/api.messages.js";
 import { withDiscordRequestAuthority } from "./internal/request-authority.js";
 import { rewriteDiscordKnownMentions } from "./mentions.js";
 import { prepareDiscordOutboundText } from "./outbound-text.js";
-import { parseAndResolveChannelRecipient } from "./recipient-resolution.js";
 import {
   createReusableDiscordReplyReference,
   type DiscordReplyReference,
@@ -42,7 +42,8 @@ import type {
   DiscordReactOpts,
   DiscordSendResult,
 } from "./send.types.js";
-type DiscordSendOpts = Omit<DiscordReactOpts, "signal" | "timeoutMs"> &
+import { parseAndResolveDiscordTarget } from "./target-resolver.js";
+type DiscordSendOpts = Omit<DiscordReactOpts, "timeoutMs"> &
   DiscordOutboundMediaOpts & {
     mediaUrl?: string;
     filename?: string;
@@ -57,7 +58,6 @@ type DiscordSendOpts = Omit<DiscordReactOpts, "signal" | "timeoutMs"> &
     threadId?: string | number;
     suppressEmbeds?: boolean;
     allowedMentions?: DiscordAllowedMentions;
-    /** Persist each concrete platform send before any later chunk can fail. */
     onDeliveryResult?: (result: DiscordSendResult) => Promise<void> | void;
     /** @internal Refresh durable custody immediately before Discord REST I/O. */
     onPlatformSendDispatch?: () => Promise<void>;
@@ -66,13 +66,10 @@ type DiscordSendOpts = Omit<DiscordReactOpts, "signal" | "timeoutMs"> &
   };
 
 const DEFAULT_DISCORD_MEDIA_MAX_MB = 100;
-/** Discord's ChannelFlags.RequireTag is bit 4 on forum/media parent channels. */
 const DISCORD_FORUM_REQUIRE_TAG_FLAG = 1 << 4;
 
-/** Discord thread names are capped at 100 characters. */
 const DISCORD_THREAD_NAME_LIMIT = 100;
 
-/** Derive a thread title from the first non-empty line of the message text. */
 function deriveForumThreadName(text: string): string {
   const firstLine =
     normalizeOptionalString(text.split("\n").find((line) => normalizeOptionalString(line))) ?? "";
@@ -81,7 +78,6 @@ function deriveForumThreadName(text: string): string {
   );
 }
 
-/** Forum/Media channels cannot receive regular messages; detect them here. */
 function isForumLikeChannel(
   channel?: APIChannel,
 ): channel is APIGuildForumChannel | APIGuildMediaChannel {
@@ -93,7 +89,6 @@ export async function sendMessageDiscord(
   text: string,
   opts: DiscordSendOpts,
 ): Promise<DiscordSendResult> {
-  // The REST scheduler can retry after this sender's last handoff check.
   return await withDiscordRequestAuthority(opts.assertPlatformSendAuthorized, async () => {
     const cfg = requireRuntimeConfig(opts.cfg, "Discord send");
     const { token, rest, request, account: accountInfo } = createDiscordClient({ ...opts, cfg });
@@ -113,13 +108,21 @@ export async function sendMessageDiscord(
       tableMode: opts.tableMode,
       textLimit: opts.textLimit,
     });
-    const recipient = await parseAndResolveChannelRecipient(to, cfg, accountInfo.accountId);
+    const recipient = await parseAndResolveDiscordTarget(
+      to,
+      { cfg, accountId: accountInfo.accountId },
+      { defaultKind: "channel" },
+    );
     const { channelId } = await resolveChannelId(rest, recipient, request);
 
-    // Forum/Media channels reject POST /messages; auto-create a thread post instead.
     const channel = await resolveDiscordChannel(rest, channelId);
     const deliveredResults: DiscordSendResult[] = [];
     let deliveryThreadId: string | undefined;
+    const deliveryReceipt = () =>
+      createDiscordSendReceiptFromResults({
+        results: deliveredResults,
+        threadId: deliveryThreadId,
+      });
     const reportResult: DiscordSendProgress = async (progressResult, kind, replyToId) => {
       const deliveredResult = createDiscordSendResult({
         result: progressResult,
@@ -152,6 +155,39 @@ export async function sendMessageDiscord(
       mediaReadFile: opts.mediaReadFile,
       maxBytes: mediaMaxBytes,
     };
+
+    async function sendMissingFileText(error: Error, chunks: readonly string[]): Promise<never> {
+      if (!textWithMentions.trim()) {
+        throw error;
+      }
+      const notice = "File not found. Send a working link or attach the file directly.";
+      const pending = [...chunks];
+      const last = pending.pop();
+      pending.push(last ? `${last}\n\n[${notice}]` : `[${notice}]`);
+      let cause: unknown = new Error(notice);
+      try {
+        for (const chunk of pending) {
+          await sendDiscordText({
+            ...textSendOptions,
+            channelId: deliveryThreadId ?? channelId,
+            reply: deliveryThreadId ? undefined : opts.reply,
+            text: chunk,
+          });
+        }
+      } catch (sendError) {
+        cause = sendError;
+      }
+      const receipt = deliveryReceipt();
+      if (!receipt.platformMessageIds.length) {
+        throw cause;
+      }
+      throw createChannelPartialDeliveryError(cause, {
+        messageIds: receipt.platformMessageIds,
+        threadId: receipt.threadId,
+        receipt,
+        visibleReplySent: true,
+      });
+    }
 
     async function sendWithError<T>(targetChannelId: string, send: () => Promise<T>): Promise<T> {
       try {
@@ -209,8 +245,6 @@ export async function sendMessageDiscord(
               {
                 body: {
                   name: threadName,
-                  // Discord clients preselect the parent default; the REST endpoint otherwise
-                  // falls back to 4320 minutes, so carry the fetched parent value explicitly.
                   ...(channel.default_auto_archive_duration === undefined
                     ? {}
                     : { auto_archive_duration: channel.default_auto_archive_duration }),
@@ -251,6 +285,7 @@ export async function sendMessageDiscord(
             channelId: threadId,
             text: mediaCaption ?? "",
             mediaUrl: opts.mediaUrl,
+            onMissingFile: (error) => sendMissingFileText(error, remainingChunks),
           });
           textChunks = afterMediaChunks;
         }
@@ -264,10 +299,7 @@ export async function sendMessageDiscord(
         accountId: accountInfo.accountId,
         direction: "outbound",
       });
-      return {
-        ...starterResult,
-        receipt: createDiscordSendReceiptFromResults({ results: deliveredResults, threadId }),
-      };
+      return { ...starterResult, receipt: deliveryReceipt() };
     }
 
     const result = await sendWithError(channelId, async () => {
@@ -280,7 +312,12 @@ export async function sendMessageDiscord(
         embeds: opts.embeds,
       };
       return opts.mediaUrl
-        ? await sendDiscordMedia({ ...message, ...mediaSendOptions, mediaUrl: opts.mediaUrl })
+        ? await sendDiscordMedia({
+            ...message,
+            ...mediaSendOptions,
+            mediaUrl: opts.mediaUrl,
+            onMissingFile: (error) => sendMissingFileText(error, [textWithMentions]),
+          })
         : await sendDiscordText(message);
     });
 
@@ -291,7 +328,7 @@ export async function sendMessageDiscord(
     });
     return {
       ...createDiscordSendResult({ result, fallbackChannelId: channelId, kind: "text" }),
-      receipt: createDiscordSendReceiptFromResults({ results: deliveredResults }),
+      receipt: deliveryReceipt(),
     };
   });
 }
@@ -328,7 +365,11 @@ async function sendDiscordStructuredMessage(
   return withDiscordRequestAuthority(opts.assertPlatformSendAuthorized, async () => {
     const cfg = requireRuntimeConfig(opts.cfg, "Discord structured send");
     const { rest, request, account } = createDiscordClient({ ...opts, cfg });
-    const recipient = await parseAndResolveChannelRecipient(to, cfg, account.accountId);
+    const recipient = await parseAndResolveDiscordTarget(
+      to,
+      { cfg, accountId: account.accountId },
+      { defaultKind: "channel" },
+    );
     const { channelId } = await resolveChannelId(rest, recipient, request);
     const content = opts.content?.trim()
       ? rewriteDiscordKnownMentions(opts.content, {

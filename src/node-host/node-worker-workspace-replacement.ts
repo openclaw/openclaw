@@ -72,17 +72,14 @@ export async function replaceNodeWorkerDirectory(
     }
   }
   try {
-    // Cancellation after the first rename uses the same rollback as a failed publication.
     signal?.throwIfAborted();
     await fsp.rename(staging, destination);
   } catch (error) {
-    if (movedOld && kind === "bundle") {
-      await fsp.rename(backup, destination).catch(() => undefined);
-    } else if (movedOld) {
+    if (movedOld) {
       try {
         await fsp.rename(backup, destination);
       } catch (rollbackError) {
-        const recoveryError = new Error(`workspace transfer rollback failed; recover ${backup}`, {
+        const recoveryError = new Error(`${kind} transfer rollback failed; recover ${backup}`, {
           cause: error,
         });
         Object.defineProperty(recoveryError, "rollbackError", {
@@ -94,7 +91,6 @@ export async function replaceNodeWorkerDirectory(
     throw error;
   }
   if (movedOld) {
-    // The second rename is the commit point; cleanup failure cannot roll back the new directory.
     await (
       kind === "workspace"
         ? removeTransferArtifact(backup)

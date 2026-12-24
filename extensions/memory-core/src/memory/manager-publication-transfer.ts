@@ -11,10 +11,8 @@ import type {
 
 const FRAGMENT_CHARS = 16 * 1024;
 const BATCH_BYTES = 512 * 1024;
-// Numeric JSON uses fewer than 32 characters per item, including its separator.
 const NUMERIC_PART_ITEMS = 512;
 
-/** Bound the direct command before serializing; oversized vectors retain streamed staging. */
 export function memoryEmbeddingCacheFitsInline(
   header: MemoryEmbeddingCacheHeader,
   entries: readonly MemoryEmbeddingCacheEntry[],
@@ -33,12 +31,9 @@ export function memoryEmbeddingCacheFitsInline(
       return false;
     }
   }
-  // The staged JSON path normalizes invalid numeric values; keep that legacy behavior.
   return bytes <= BATCH_BYTES && entries.every((entry) => entry.embedding.every(Number.isFinite));
 }
 
-// Encode at most one bounded string slice at a time. A single oversized record
-// must not turn v8.serialize/JSON.stringify into a source-sized host operation.
 function* jsonParts(value: unknown, preserveNegativeZero: boolean): Generator<string> {
   if (typeof value === "string") {
     yield '"';
@@ -60,7 +55,6 @@ function* jsonParts(value: unknown, preserveNegativeZero: boolean): Generator<st
           end++;
         }
         const numbers = value.slice(index, end);
-        // Cache vectors preserve their binary values; source rows retain JSON normalization.
         yield preserveNegativeZero
           ? numbers
               .map((number) => (Object.is(number, -0) ? "-0" : JSON.stringify(number)))
@@ -101,8 +95,6 @@ function* rowFragments(
     pending += part;
     while (pending.length >= FRAGMENT_CHARS) {
       let end = FRAGMENT_CHARS;
-      // SQLite TEXT encodes each fragment as UTF-8. Never split a surrogate
-      // pair across rows, where each lone half would become a replacement char.
       const last = pending.charCodeAt(end - 1);
       const next = pending.charCodeAt(end);
       if (last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
@@ -120,28 +112,53 @@ function* rowFragments(
 export function memoryPublicationHeader(
   replacement: MemorySourceIndexReplacement,
 ): MemorySourceIndexHeader {
-  const { chunks: _chunks, embeddings: _embeddings, ...fields } = replacement;
-  if (fields.source !== "sessions") {
-    return fields;
-  }
-  // Retained rows travel in the bounded transfer, never the header.
-  const { retained: _retained, removedIds, ...header } = fields;
+  const {
+    chunks: _chunks,
+    embeddings: _embeddings,
+    retained: _retained,
+    removedIds,
+    ...header
+  } = replacement;
   return { ...header, delta: removedIds !== undefined };
+}
+
+type PublicationProbe = {
+  fragments?: MemoryPublicationFragment[];
+  staged?: { head: MemoryPublicationFragment[][]; rest: Generator<MemoryPublicationFragment[]> };
+};
+const publicationProbes = new WeakMap<MemorySourceIndexReplacement["chunks"], PublicationProbe>();
+
+export function releaseMemoryPublication(
+  replacement: MemorySourceIndexReplacement | readonly MemorySourceIndexReplacement[],
+) {
+  for (const item of Array.isArray(replacement) ? replacement : [replacement]) {
+    publicationProbes.delete(item.chunks);
+  }
 }
 
 export function* memoryPublicationBatches(
   replacement: MemorySourceIndexReplacement,
 ): Generator<MemoryPublicationFragment[]> {
+  const probe = publicationProbes.get(replacement.chunks);
+  if (!probe?.staged) {
+    yield* printPublicationBatches(replacement);
+    return;
+  }
+  const { head, rest } = probe.staged;
+  probe.staged = undefined;
+  yield* head;
+  yield* rest;
+}
+
+function* printPublicationBatches(
+  replacement: MemorySourceIndexReplacement,
+): Generator<MemoryPublicationFragment[]> {
   function* rows(): Generator<MemorySourceIndexRow> {
-    if (replacement.source === "sessions") {
-      for (const removedId of replacement.removedIds ?? []) {
-        yield { removedId };
-      }
+    for (const removedId of replacement.removedIds ?? []) {
+      yield { removedId };
     }
-    const retained = replacement.source === "sessions" ? (replacement.retained ?? []) : [];
-    for (const chunk of retained) {
+    for (const chunk of replacement.retained ?? []) {
       yield {
-        // Retained rows keep their stored text; identity and provenance suffice.
         chunk: { ...row(chunk), text: "" },
         embedding: [],
         retained: true,
@@ -166,17 +183,26 @@ export function* memoryPublicationBatches(
   yield* publicationBatches(rows());
 }
 
-/** Ordinary sources fit one bounded command; larger sources retain chunked transfer. */
 export function memoryPublicationInline(replacement: MemorySourceIndexReplacement) {
-  const batches = memoryPublicationBatches(replacement);
-  const first = batches.next();
-  if (!batches.next().done) {
-    return undefined;
+  let probe = publicationProbes.get(replacement.chunks);
+  if (!probe) {
+    const rest = printPublicationBatches(replacement);
+    const head: MemoryPublicationFragment[][] = [];
+    while (head.length < 2) {
+      const batch = rest.next();
+      if (batch.done) {
+        break;
+      }
+      head.push(batch.value);
+    }
+    probe = head.length < 2 ? { fragments: head[0] ?? [] } : { staged: { head, rest } };
+    publicationProbes.set(replacement.chunks, probe);
   }
-  return { header: memoryPublicationHeader(replacement), fragments: first.value ?? [] };
+  return probe.fragments
+    ? { header: memoryPublicationHeader(replacement), fragments: probe.fragments }
+    : undefined;
 }
 
-/** A group shares one bounded worker request and one native transaction. */
 export function memoryPublicationGroup(replacements: readonly MemorySourceIndexReplacement[]) {
   const sources = [];
   let bytes = 0;
@@ -185,7 +211,9 @@ export function memoryPublicationGroup(replacements: readonly MemorySourceIndexR
     if (!source) {
       return undefined;
     }
-    bytes += JSON.stringify(source.header).length * 2;
+    const { header } = source;
+    const planned = header.verifiedFile ? { ...header, verifiedFile: undefined } : header;
+    bytes += JSON.stringify(planned).length * 2 + (header.source === "memory" ? 256 : 0);
     for (const fragment of source.fragments) {
       bytes += Math.max(Buffer.byteLength(fragment.json), fragment.json.length * 2) + 128;
     }

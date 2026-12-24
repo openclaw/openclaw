@@ -20,17 +20,18 @@ type CoreSemanticRunProgressMetadata = DiagnosticEventMetadata &
     [CORE_SEMANTIC_RUN_PROGRESS_METADATA_KEY]?: CoreSemanticRunProgressProvenance;
   }>;
 
-/** Emits semantic run progress from the core boundary that validated useful work. */
 export function emitCoreSemanticRunProgressDiagnosticEvent(
   event: CoreSemanticRunProgressEventInput,
   owner?: DiagnosticEmbeddedRunOwner,
 ): void {
+  if (owner?.watchdogAttempt && !owner.watchdogAttempt.progress("semantic", event.reason)) {
+    return;
+  }
   emitTrustedDiagnosticEvent(
     markCoreSemanticRunProgressDiagnosticEvent({ ...event, type: "run.progress" }, owner),
   );
 }
 
-/** Returns the private provenance attached by the core progress emitter. */
 export function resolveCoreSemanticRunProgressDiagnosticMetadata(
   metadata: DiagnosticEventMetadata,
 ): CoreSemanticRunProgressProvenance | undefined {

@@ -9,33 +9,32 @@ import type { FinalizedMsgContext } from "../../auto-reply/templating.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isProvenDeliveryNotSentError } from "../../infra/delivery-recovery.shared.js";
 import { normalizeDeliverableOutboundChannel } from "../../infra/outbound/channel-resolution.js";
+import { isOutboundDeliveryError } from "../../infra/outbound/deliver-types.js";
 import {
   type DurableFinalDeliveryRequirement,
   resolveOutboundDurableFinalDeliverySupport,
 } from "../../infra/outbound/deliver.js";
 import type { OutboundPayloadPlan } from "../../infra/outbound/reply-payload-parts.js";
 import { buildOutboundSessionContext } from "../../infra/outbound/session-context.js";
+import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { deriveDurableFinalDeliveryRequirements } from "../message/capabilities.js";
 import {
   durableMessageBatchMayHaveReachedRecipient,
   sendDurableMessageBatchCore,
   sendStructuredDurableMessageBatchCore,
 } from "../message/send.js";
+import { runAdmittingGatewayDelivery } from "./admitting-gateway-delivery.js";
 import {
   createChannelDeliveryResultFromReceipt,
   createChannelPartialDeliveryError,
 } from "./delivery-result.js";
-import { withDurableDeliveryRuntime } from "./durable-delivery-runtime.js";
 import type {
   ChannelDeliveryInfo,
   ChannelDeliveryResult,
   ChannelTurnDurableDeliveryOptions,
 } from "./types.js";
 
-export type DurableInboundReplyDeliveryOptions = ChannelTurnDurableDeliveryOptions & {
-  /** Optional: validate the admitted sender and pin its resolved credential before a registry handoff. */
-  prepareRuntimeHandoff?: (cfg: OpenClawConfig) => OpenClawConfig;
-};
+export type DurableInboundReplyDeliveryOptions = ChannelTurnDurableDeliveryOptions;
 
 export type DurableInboundReplyDeliveryParams = DurableInboundReplyDeliveryOptions & {
   cfg: OpenClawConfig;
@@ -70,8 +69,8 @@ type DurableInboundReplyDeliveryResult =
   | {
       status: "failed";
       error: unknown;
-      /** False requires affirmative no-dispatch proof; omission preserves ambiguity. */
       sentBeforeError?: boolean;
+      retainedForRecovery?: true;
     };
 
 function resolveDurableInboundReplyToId(
@@ -80,7 +79,6 @@ function resolveDurableInboundReplyToId(
   if (isReplyPayloadTargetSuppressed(params.payload)) {
     return null;
   }
-  // Explicit null means "do not reply to a source message"; do not fall back to context ids.
   if (params.replyToId === null || params.payload.replyToId === null) {
     return null;
   }
@@ -128,7 +126,6 @@ export async function deliverInboundReplyWithMessageSendContextCore(
   return await deliverInboundReplyWithMessageSendContext(params, sendDurableMessageBatchCore);
 }
 
-/** Delivers a prepared final reply through the same durable owner without parsing its text. */
 export async function deliverStructuredInboundReplyWithMessageSendContextCore(
   params: StructuredDurableInboundReplyDeliveryParams,
 ): Promise<DurableInboundReplyDeliveryResult> {
@@ -149,8 +146,20 @@ async function deliverInboundReplyWithMessageSendContext(
   }
 
   try {
-    return await withDurableDeliveryRuntime(input, (cfg, assertCurrent) =>
-      deliverAdmittedInboundReply({ ...input, cfg }, sendBatch, assertCurrent),
+    const deliver = (cfg: OpenClawConfig, assertCurrent?: () => void) =>
+      deliverAdmittedInboundReply({ ...input, cfg }, sendBatch, assertCurrent);
+    const registry = getPluginRuntimeGatewayRequestScope()?.pluginRegistry;
+    if (!registry) {
+      return await deliver(input.cfg);
+    }
+    return await runAdmittingGatewayDelivery(
+      {
+        registry,
+        cfg: input.cfg,
+        channel: input.channel,
+        prepareRuntimeHandoff: input.prepareRuntimeHandoff,
+      },
+      deliver,
     );
   } catch (error) {
     return { status: "failed", error };
@@ -231,7 +240,7 @@ async function deliverAdmittedInboundReply(
     to,
     accountId: params.accountId,
     payloads: [params.payload],
-    retryAmbiguousFinalText: params.retryAmbiguousFinalText,
+    retryAmbiguousFinalText: true,
     ...((params.runId ?? params.executionIdentityToken?.runId)
       ? { runId: params.runId ?? params.executionIdentityToken?.runId }
       : {}),
@@ -256,12 +265,14 @@ async function deliverAdmittedInboundReply(
     gatewayClientScopes: params.ctxPayload.GatewayClientScopes ?? [],
   });
   if (send.status === "failed") {
+    const provenNotSent =
+      !durableMessageBatchMayHaveReachedRecipient(send) && isProvenDeliveryNotSentError(send.error);
     return {
       status: "failed" as const,
       error: send.error,
-      ...(!durableMessageBatchMayHaveReachedRecipient(send) &&
-      isProvenDeliveryNotSentError(send.error)
-        ? { sentBeforeError: false }
+      ...(provenNotSent ? { sentBeforeError: false } : {}),
+      ...(provenNotSent && isOutboundDeliveryError(send.error) && send.error.queueCustody === "held"
+        ? { retainedForRecovery: true as const }
         : {}),
     };
   }

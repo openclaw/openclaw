@@ -1,22 +1,26 @@
-import {
-  readCodexPluginConfig,
-  resolveCodexAppServerHomeScope,
-  resolveCodexAppServerRuntimeOptions,
-} from "./config.js";
+import { resolveCodexAppServerRuntimeOptions, type CodexPluginConfig } from "./config.js";
 import { isCodexAppServerProxyLaunch } from "./launch-args.js";
 
 export type CodexBoundedTurnIsolation = "configured-transport" | "private-stdio";
 
-export function resolveCodexBoundedTurnIsolation(options: {
-  pluginConfig?: unknown;
+type BoundedTurnOptions = {
+  pluginConfig?: CodexPluginConfig;
   requireIsolatedAuth?: boolean;
-}): CodexBoundedTurnIsolation {
-  const pluginConfig = readCodexPluginConfig(options.pluginConfig);
-  const homeScope = resolveCodexAppServerHomeScope({ appServer: pluginConfig.appServer });
+};
+
+export function resolveCodexBoundedTurnIsolation(
+  options: BoundedTurnOptions,
+): CodexBoundedTurnIsolation {
+  return resolveCodexBoundedTurnLaunch(options).isolation;
+}
+
+export function resolveCodexBoundedTurnLaunch(options: BoundedTurnOptions) {
   const { start } = resolveCodexAppServerRuntimeOptions({ pluginConfig: options.pluginConfig });
-  return start.transport === "stdio" &&
-    (homeScope === "agent" || options.requireIsolatedAuth === true) &&
+  const isolation: CodexBoundedTurnIsolation =
+    start.transport === "stdio" &&
+    (start.homeScope === "agent" || options.requireIsolatedAuth === true) &&
     !isCodexAppServerProxyLaunch(start.args)
-    ? "private-stdio"
-    : "configured-transport";
+      ? "private-stdio"
+      : "configured-transport";
+  return { isolation, commandSource: start.commandSource };
 }

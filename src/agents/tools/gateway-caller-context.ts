@@ -1,9 +1,9 @@
-// Ambient trusted caller context for model-mediated Gateway tool calls.
-import { AsyncLocalStorage } from "node:async_hooks";
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ExecutionIdentityAdmissionToken } from "../../audit/execution-identity-admission.js";
-import type { ReplyTurnParticipants } from "../../auto-reply/reply/reply-run-registry.contracts.js";
-import { narrowSessionEventSettings } from "../../auto-reply/reply/session-event-policy.js";
+import {
+  inheritSessionEventToolPolicy,
+  narrowSessionEventSettings,
+} from "../../auto-reply/reply/session-event-policy-inheritance.js";
 import type { SessionEntriesCurrentCheck } from "../../config/sessions/session-entry-current.types.js";
 import {
   composeSessionSourceAssertion,
@@ -14,7 +14,7 @@ import type { AgentRuntimeIdentity } from "../../gateway/agent-runtime-identity-
 import type { CronCreatorAuthorityGrant } from "../../gateway/cron-creator-authority-grant.types.js";
 import type {
   GatewayContextResolver,
-  GatewayRequestContext,
+  TrustedAgentToolCaller,
 } from "../../gateway/server-methods/types.js";
 import type { GatewayUiCommandTarget } from "../../gateway/ui-command-target.types.js";
 import type { WorkerSessionTurnClaim } from "../../gateway/worker-environments/placement-record.js";
@@ -24,86 +24,97 @@ import {
   type AgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
 import {
-  bindGatewayContextResolver,
+  captureGatewayContextResolver,
   getGatewayContextResolver,
-} from "../../plugins/runtime/gateway-request-scope.js";
+} from "../../plugins/runtime/gateway-context-binding.js";
+import { assertParticipationToolUser } from "../../security/dangerous-tools.js";
+import type { ReplyTurnParticipants } from "../../sessions/session-controller.contracts.js";
+import type { SessionControllerWatchdogAttempt } from "../../sessions/session-controller.watchdog.js";
+import { AsyncContext } from "../../shared/async-context.js";
+import { runWithAsyncStore } from "../../shared/async-store.js";
+import type { ToolGrant } from "../../shared/tool-grant.js";
 import {
-  captureAdmittedRunActiveAssertion,
+  resolveAdmittedRunActiveAssertion,
   getAdmittedRunDelegatedAuthority,
   readAdmittedRunOperatorAuthority,
   type AdmittedRunOperatorAuthority,
   type AdmittedRunContext,
   type OperationalRunInstanceRef,
 } from "../admitted-run-context.js";
-import { copyAgentToolMetadata } from "../agent-tool-metadata.js";
+import { runOutsideSessionMcpToolCallAuthority } from "../agent-bundle-mcp-request-context.js";
+import type { WebchatMcpRequester } from "../agent-bundle-mcp-webchat-requester.types.js";
+import { wrapAgentToolExecutionContext } from "../agent-tool-metadata.js";
 import {
   captureActiveEmbeddedRunPersonalToolParticipants,
   type EmbeddedRunToolAuthorityBinding,
 } from "../embedded-agent-runner/run-state.js";
+import type { ModelRef } from "../model-ref-shared.js";
 import {
-  attachInternalToolExecutionPreparer,
-  getInternalToolExecutionPreparer,
-} from "../runtime/internal-hooks.js";
+  captureRequesterOrigin,
+  requesterCreatorProfileId,
+  type RequesterOrigin,
+} from "../requester-origin.js";
 import { readToolStringParam, type AnyAgentTool } from "./common.js";
+import { createGatewayToolCallerStorage } from "./gateway-caller-context-state.js";
+import type { GatewayToolCallerSource } from "./gateway-caller-context.types.js";
 import type { GatewayToolCallerReceiptAdmission } from "./gateway-caller-receipt.types.js";
 
-type ReceiptAuthority = (() => boolean | void) &
-  Pick<SessionSourceAssertion, keyof SessionSourceAssertion>;
-
 type GatewayToolCallerIdentity = {
+  readOnly?: boolean;
+  webchatMcpRequester?: WebchatMcpRequester;
+  watchdogAttempt?: SessionControllerWatchdogAttempt;
   personalToolParticipants?: ReplyTurnParticipants;
   personalToolUser?: string;
   personalToolIdentityScoped?: true;
   personalToolSelection?: GatewayToolOperatorSelection;
   agentId: string;
   sessionKey: string;
-  /** Restrict-only executable surface captured for internal follow-ups. */
-  sessionEventToolsAllow?: readonly string[];
-  /** An object with no mode retains the producer's default permission posture. */
+  runtimePolicySessionKey?: string;
+  userTurnEntryId?: string | (() => string | undefined);
+  requesterOrigin?: RequesterOrigin;
+  sessionEventToolsAllow?: ToolGrant<readonly string[]>;
+  sessionEventToolsAllowSessionScoped?: true;
+  sessionEventToolsAllowHostPrepared?: true;
+  sessionEventSteerEligible?: true | (() => boolean);
+  sessionEventSteerNarrowed?: true | (() => boolean);
   sessionEventSettings?: Readonly<Pick<SessionEntry, "permissionMode" | "toolOverrides">>;
-  /** Follow-ups cannot add automatic delivery to a message-tool-only source. */
   sessionEventDelivery?: false;
+  sessionEventModel?: ModelRef;
+  sessionEventCwd?: string;
   gatewayUiCommandTarget?: GatewayUiCommandTarget;
-  /** Prepared requesting-tool posture; absent authority never bypasses approvals. */
   fullPermission?: boolean;
+  sessionFullAccessConsent?: boolean;
+  permissionSelectionSessionId?: string;
+  assertAutoApproveChangesCurrent?: () => void | Promise<void>;
   operationalRunInstance?: OperationalRunInstanceRef;
   embeddedRunToolAuthorityBinding?: EmbeddedRunToolAuthorityBinding;
-  /** Exact run authority used to fence delegated system-agent approvals. */
   approvalAuthority?: AgentRunDelegatedAuthority;
-  /** Original operator restriction, separate from this tool/turn's execution lifetime. */
   operatorAuthority?: AdmittedRunOperatorAuthority;
-  approvalAuthorityCheck?: () => boolean | void;
-  /** Exact host-resolved owner of this individual approval request. */
   approvalOwnerPluginId?: string;
-  /** Host-owned tool/turn lifetimes; every same-run wrapper preserves earlier fences. */
   approvalSignals?: readonly AbortSignal[];
-  /** Opaque already-signed identity used only by isolated worker transports. */
   signedAgentRuntimeIdentityToken?: string;
   executionIdentityToken?: ExecutionIdentityAdmissionToken;
-  /** Synchronous host-owned fence for tool effects and decision receipts. */
-  receiptAuthority?: ReceiptAuthority;
+  receiptAuthority?: SessionSourceAssertion;
   receiptAdmissions?: readonly GatewayToolCallerReceiptAdmission[];
-  /** Captured conversation policy for tools delegated through another tool's transport. */
   assertToolAllowed?: (toolName: string) => void;
-  /** Exact Gateway-owned worker claim; never sourced from model or RPC arguments. */
   workerTurnClaim?: WorkerSessionTurnClaim;
-  /** Closure-bound Gateway capability; revalidates both owners at child admission. */
+  workspaceBaseRefreshSandbox?: import("../sandbox/types.js").SandboxContext;
+  workspacePrAdoptionSessionId?: string;
+  workspacePublicationRunId?: string;
+  workspacePublicationPolicy?: {
+    allow: string[];
+    deny: string[];
+    permissionMode?: SessionEntry["permissionMode"];
+  };
+  workspaceEvidenceSandbox?: import("../sandbox/types.js").SandboxContext;
   workerTurnExecutionIdentityCapability?: WorkerTurnExecutionIdentityCapability;
-  /** Instance-bound routing only; delegated authority is revalidated separately. */
   gatewayContextResolver?: GatewayContextResolver;
-  /** Host-signed capability for the scheduled run's existing self-management surface. */
   cronSelfManagementJobId?: string;
   cronToolsAllowCapture?: "final-executable-surface";
-  /** Restrict-only policy enforced by exec on the captured creator surface. */
   cronExecToolTarget?: { host: "gateway"; ask?: "always" };
-  /** One-shot Gateway-owned proof for a freshly resolved configured-MCP cap. */
   cronCreatorAuthorityGrant?: CronCreatorAuthorityGrant;
-  /** Host-only native issuer retained by the current MCP grant; never serialized. */
   mintCronRequesterGrant?: (signal?: AbortSignal) => CronCreatorAuthorityGrant;
   cronManagementGrant?: CronCreatorAuthorityGrant;
-  /** Cron permission can end while the admitted run retains its other tools. */
-  cronAuthorityCheck?: () => boolean;
-  // Trusted run context, carried separately from model-authored tool arguments.
   turnSourceChannel?: string;
   turnSourceLocal?: true;
   turnSourceTo?: string;
@@ -111,75 +122,37 @@ type GatewayToolCallerIdentity = {
   turnSourceThreadId?: string | number;
 };
 
-type GatewayToolCallerSource = {
-  agentSessionKey?: string;
-  gatewayUiCommandTarget?: GatewayUiCommandTarget;
-  agentChannel?: string;
-  currentMessagingTarget?: string;
-  currentChannelId?: string;
-  agentTo?: string;
-  agentAccountId?: string;
-  currentThreadTs?: string;
-  agentThreadId?: string | number;
-};
+const gatewayToolCallerStorage = createGatewayToolCallerStorage<GatewayToolCallerIdentity>();
 
-const gatewayToolCallerStorage = new AsyncLocalStorage<GatewayToolCallerIdentity>();
-
-const receiptAdmissionStorage = new AsyncLocalStorage<
+const receiptAdmissionStorage = new AsyncContext<
   ReadonlyMap<GatewayToolCallerReceiptAdmission, () => boolean>
->();
+>(Symbol("gatewayToolReceiptAdmission"));
 
 export function evaluateGatewayToolCallerReceiptAdmission(
   admission: GatewayToolCallerReceiptAdmission,
   otherwise: () => boolean,
 ): boolean {
-  const prepared = receiptAdmissionStorage.getStore()?.get(admission);
-  return prepared ? prepared() : otherwise();
+  return (receiptAdmissionStorage.getStore()?.get(admission) ?? otherwise)();
 }
 
 export type GatewayToolOperatorSelection = Readonly<{
-  /** Raw host-issued source; custody transfers must not retain the turn-bound assertion. */
   operatorAuthority?: AdmittedRunOperatorAuthority;
+  requesterOrigin?: RequesterOrigin;
   assertCurrent: () => void;
 }>;
 
-// Freeze the admitted instance: a later resolver result is a replacement,
-// which retires this caller's routing authority instead of transferring it.
-function bindGatewayToolContextResolver(
-  resolveGatewayContext: GatewayContextResolver | undefined,
-): GatewayContextResolver | undefined {
-  if (!resolveGatewayContext) {
-    return undefined;
-  }
-  let admittedContext: GatewayRequestContext | undefined;
-  try {
-    admittedContext = resolveGatewayContext();
-  } catch {
-    return () => undefined;
-  }
-  if (!admittedContext) {
-    return () => undefined;
-  }
-  const resolveAdmittedContext = () => {
-    try {
-      return resolveGatewayContext() === admittedContext ? admittedContext : undefined;
-    } catch {
-      return undefined;
-    }
-  };
-  bindGatewayContextResolver(resolveAdmittedContext, admittedContext.resolveGatewayContext);
-  return resolveAdmittedContext;
-}
-
 type AdmittedGatewayToolCallerParams = {
   admittedRunContext: AdmittedRunContext;
-  receiptAuthority?: ReceiptAuthority;
+  requesterOrigin?: RequesterOrigin;
+  receiptAuthority?: SessionSourceAssertion;
   receiptAdmission?: GatewayToolCallerReceiptAdmission;
-  cronAuthorityCheck?: () => boolean;
   mintCronRequesterGrant?: GatewayToolCallerIdentity["mintCronRequesterGrant"];
   approvalSignals?: readonly AbortSignal[];
   agentId?: string;
+  sessionEventModel?: ModelRef;
   sessionKey?: string;
+  userTurnEntryId?: GatewayToolCallerIdentity["userTurnEntryId"];
+  runtimePolicySessionKey?: string;
   turnSourceChannel?: string;
   turnSourceLocal?: true;
   turnSourceTo?: string;
@@ -187,73 +160,19 @@ type AdmittedGatewayToolCallerParams = {
   turnSourceThreadId?: string | number;
 };
 
-function composeReceiptAuthority(
-  ...predicates: Array<ReceiptAuthority | undefined>
-): ((() => boolean) & ReceiptAuthority) | undefined {
-  const checks = predicates.filter(
-    (predicate, index): predicate is ReceiptAuthority =>
-      predicate !== undefined && predicates.indexOf(predicate) === index,
-  );
-  return checks.length === 0
-    ? undefined
-    : Object.assign(
-        () => {
-          let active = true;
-          for (const check of checks) {
-            try {
-              active = check() !== false && active;
-            } catch {
-              active = false;
-            }
+function composeReceiptAuthority(...sources: Array<SessionSourceAssertion | undefined>) {
+  const unique = [...new Set(sources.filter((source) => source !== undefined))];
+  return unique.length
+    ? Object.assign(composeSessionSourceAssertion(unique), {
+        assertScopeCurrent: () => {
+          for (const source of unique) {
+            (source.assertScopeCurrent ?? source)();
           }
-          return active;
         },
-        composeSessionSourceAssertion(
-          checks.map((check) => captureGatewayToolReceiptAssertion(check)),
-        ),
-      );
+      })
+    : undefined;
 }
 
-/** Preserve boolean refusal across the receipt owner's prepared assertion. */
-export function captureGatewayToolReceiptAssertion(
-  receipt: ReceiptAuthority,
-  message = "agent tool caller authority is no longer active",
-): SessionSourceAssertion {
-  const assertAllowed = (result: boolean | void) => {
-    if (result === false) {
-      throw new Error(message);
-    }
-  };
-  const prepare = receipt.prepareSessionSource?.bind(receipt);
-  return Object.assign(() => assertAllowed(receipt()), {
-    nativeSource: receipt.nativeSource,
-    opaqueCommitGuard: receipt.opaqueCommitGuard,
-    assertScopeCurrent: receipt.assertScopeCurrent?.bind(receipt),
-    prepareSessionSourceScope: receipt.prepareSessionSourceScope?.bind(receipt),
-    ...(prepare
-      ? {
-          async prepareSessionSource() {
-            const prepared = await prepare();
-            const release = prepared.release?.bind(prepared);
-            const assertPrepared = prepared.assertPreparedCurrent?.bind(prepared);
-            return {
-              ...prepared,
-              nativeSource: prepared.nativeSource,
-              opaqueCommitGuard: prepared.opaqueCommitGuard,
-              checks: prepared.checks,
-              assertCurrent: () => assertAllowed(prepared.assertCurrent()),
-              ...(assertPrepared
-                ? { assertPreparedCurrent: () => assertAllowed(assertPrepared()) }
-                : {}),
-              ...(release ? { release } : {}),
-            };
-          },
-        }
-      : {}),
-  });
-}
-
-/** Builds host-owned Gateway authority from the exact admitted execution. */
 export function createAdmittedGatewayToolCallerIdentity(
   params: AdmittedGatewayToolCallerParams,
 ): GatewayToolCallerIdentity | undefined {
@@ -267,22 +186,25 @@ export function createAdmittedGatewayToolCallerIdentity(
   return {
     agentId,
     sessionKey,
+    userTurnEntryId: params.userTurnEntryId,
+    runtimePolicySessionKey: params.runtimePolicySessionKey,
+    requesterOrigin: captureRequesterOrigin({ requesterOrigin: params.requesterOrigin }),
     operationalRunInstance: params.admittedRunContext.operationalRunInstance,
     ...(delegatedAuthority ? { approvalAuthority: delegatedAuthority } : {}),
     ...(operatorAuthority ? { operatorAuthority } : {}),
-    ...(params.receiptAuthority ? { approvalAuthorityCheck: params.receiptAuthority } : {}),
-    ...(params.cronAuthorityCheck ? { cronAuthorityCheck: params.cronAuthorityCheck } : {}),
     executionIdentityToken: params.admittedRunContext.executionIdentityToken,
-    gatewayContextResolver: bindGatewayToolContextResolver(
+    gatewayContextResolver: captureGatewayContextResolver(
       getGatewayContextResolver(params.admittedRunContext),
     ),
     receiptAuthority: composeReceiptAuthority(
-      (delegatedAuthority &&
-        captureAdmittedRunActiveAssertion(params.admittedRunContext, delegatedAuthority)) ??
-        (() => false),
+      resolveAdmittedRunActiveAssertion(params.admittedRunContext) ??
+        (() => {
+          throw new Error("The agent run ended. Start a new turn to retry.");
+        }),
       params.receiptAuthority,
     ),
     ...(params.receiptAdmission ? { receiptAdmissions: [params.receiptAdmission] } : {}),
+    ...(params.sessionEventModel ? { sessionEventModel: params.sessionEventModel } : {}),
     ...(params.approvalSignals?.length ? { approvalSignals: params.approvalSignals } : {}),
     ...(params.mintCronRequesterGrant
       ? { mintCronRequesterGrant: params.mintCronRequesterGrant }
@@ -295,11 +217,54 @@ export function createAdmittedGatewayToolCallerIdentity(
   };
 }
 
+export function resolveGatewayToolCallerSteerEligible(
+  caller?: Pick<GatewayToolCallerIdentity, "sessionEventSteerEligible">,
+): true | undefined {
+  const eligible = caller?.sessionEventSteerEligible;
+  return (typeof eligible === "function" ? eligible() : eligible) ? true : undefined;
+}
+
+export function resolveGatewayToolCallerSteerNarrowed(
+  caller?: Pick<GatewayToolCallerIdentity, "sessionEventSteerNarrowed">,
+): true | undefined {
+  const narrowed = caller?.sessionEventSteerNarrowed;
+  return (typeof narrowed === "function" ? narrowed() : narrowed) ? true : undefined;
+}
+
 export function getGatewayToolCallerIdentity(): GatewayToolCallerIdentity | undefined {
   return gatewayToolCallerStorage.getStore();
 }
 
-/** Selection is model input; only the turn's host-owned participants grant a target. */
+export function captureGatewayForkRequester(sessionKey: string, agentId: string) {
+  const caller = getGatewayToolCallerIdentity();
+  if (caller?.sessionKey !== sessionKey) {
+    return undefined;
+  }
+  const entry = caller.userTurnEntryId;
+  const userEntryId = typeof entry === "function" ? entry() : entry;
+  if (!userEntryId) {
+    return undefined;
+  }
+  return {
+    userEntryId,
+    run: caller.agentId === agentId ? caller.operationalRunInstance : undefined,
+  };
+}
+
+export function readRetainedRequesterToolCaller(): TrustedAgentToolCaller | undefined {
+  const caller = getGatewayToolCallerIdentity();
+  const selection = caller?.personalToolIdentityScoped ? caller.personalToolSelection : undefined;
+  return caller && selection
+    ? {
+        agentId: caller.agentId,
+        sessionKey: caller.sessionKey,
+        runtimePolicySessionKey: caller.runtimePolicySessionKey,
+        requesterOrigin: selection.requesterOrigin,
+        assertCurrent: selection.assertCurrent,
+      }
+    : undefined;
+}
+
 export async function withGatewayPersonalToolUser<T>(
   user: string | undefined,
   run: () => Promise<T> | T,
@@ -311,7 +276,8 @@ export async function withGatewayPersonalToolUser<T>(
     }
     return await run();
   }
-  return await gatewayToolCallerStorage.run(
+  return await runWithAsyncStore(
+    gatewayToolCallerStorage,
     {
       ...caller,
       personalToolUser: user,
@@ -322,51 +288,68 @@ export async function withGatewayPersonalToolUser<T>(
   );
 }
 
-/** One prepared identity per tool call; execution, approvals and receipts stay turn-owned. */
-export function resolveGatewayToolOperatorSelection(): GatewayToolOperatorSelection {
+export function resolveGatewayToolOperatorSelection(options?: {
+  requireRequesterOrigin?: boolean;
+}): GatewayToolOperatorSelection {
   const caller = getGatewayToolCallerIdentity();
-  if (caller?.personalToolSelection) {
-    return caller.personalToolSelection;
+  let selection = caller?.personalToolSelection;
+  if (!selection) {
+    const participant =
+      caller?.personalToolUser !== undefined ? resolveGatewayPersonalToolParticipant() : undefined;
+    assertParticipationToolUser(participant?.profileId, caller?.operatorAuthority);
+    const selectedParticipant =
+      participant?.profileId !== caller?.operatorAuthority?.profileId ? participant : undefined;
+    const operatorAuthority = selectedParticipant?.operatorAuthority ?? caller?.operatorAuthority;
+    selection = Object.freeze({
+      operatorAuthority,
+      requesterOrigin: selectedParticipant?.requesterOrigin
+        ? captureRequesterOrigin({
+            requesterOrigin: {
+              ...selectedParticipant.requesterOrigin,
+              delegatedCreatorProfileId: requesterCreatorProfileId(caller?.requesterOrigin) ?? null,
+            },
+          })
+        : selectedParticipant
+          ? undefined
+          : caller?.requesterOrigin,
+      assertCurrent: composeSessionSourceAssertion([participant?.assertCurrent]),
+    });
+    if (caller?.personalToolIdentityScoped) {
+      caller.personalToolSelection = selection;
+    }
   }
-  const participant = caller?.personalToolIdentityScoped
-    ? resolveGatewayPersonalToolParticipant()
-    : undefined;
-  const operatorAuthority =
-    participant && participant.profileId !== caller?.operatorAuthority?.profileId
-      ? participant.operatorAuthority
-      : caller?.operatorAuthority;
-  const selection = Object.freeze({
-    operatorAuthority,
-    assertCurrent: composeSessionSourceAssertion([
-      participant?.assertCurrent,
-      operatorAuthority?.assertCurrent,
-    ]),
-  });
-  if (caller?.personalToolIdentityScoped) {
-    caller.personalToolSelection = selection;
+  if (
+    options?.requireRequesterOrigin &&
+    selection.operatorAuthority &&
+    selection.operatorAuthority.profileId !== caller?.operatorAuthority?.profileId &&
+    selection.requesterOrigin?.operatorProfileId !== selection.operatorAuthority.profileId
+  ) {
+    throw new Error("Selected user's requester identity is unavailable; ask them in a new turn.");
   }
   return selection;
 }
 
-/** The accepting collector already holds this source independently of the spawning turn. */
 export function withGatewayToolOperatorContinuation<T>(
-  operatorAuthority: AdmittedRunOperatorAuthority | undefined,
+  selection: Pick<GatewayToolOperatorSelection, "operatorAuthority" | "requesterOrigin">,
   run: () => T,
 ): T {
   const caller = getGatewayToolCallerIdentity();
   if (!caller) {
     return run();
   }
-  operatorAuthority?.assertCurrent();
-  return gatewayToolCallerStorage.run(
+  const { operatorAuthority, requesterOrigin } = selection;
+  return runWithAsyncStore(
+    gatewayToolCallerStorage,
     {
       ...caller,
       personalToolParticipants: undefined,
+      webchatMcpRequester: undefined,
       personalToolUser: undefined,
       personalToolIdentityScoped: true,
       personalToolSelection: Object.freeze({
         operatorAuthority,
-        assertCurrent: composeSessionSourceAssertion([operatorAuthority?.assertCurrent]),
+        requesterOrigin,
+        assertCurrent: composeSessionSourceAssertion([]),
       }),
     },
     run,
@@ -375,28 +358,23 @@ export function withGatewayToolOperatorContinuation<T>(
 
 export function resolveGatewayPersonalToolParticipant(
   runtimeIdentity?: AgentRuntimeIdentity,
-  options?: {
-    requireSingleParticipant?: boolean;
-    allowTurnOwner?: () => boolean;
-    allowMissingRegistry?: boolean;
-  },
+  options?: { requireSingleParticipant?: boolean },
 ) {
   const caller = getGatewayToolCallerIdentity();
   if (caller?.personalToolParticipants) {
     return caller.personalToolParticipants.resolve(
       options?.requireSingleParticipant ? undefined : caller.personalToolUser,
-      options,
     );
   }
   if (caller?.personalToolUser !== undefined) {
     throw new Error("Selecting user requires an active personal-tool turn.");
   }
   if (runtimeIdentity) {
-    const registered = captureActiveEmbeddedRunPersonalToolParticipants(runtimeIdentity, options);
+    const registered = captureActiveEmbeddedRunPersonalToolParticipants(runtimeIdentity);
     if (!registered) {
       return undefined;
     }
-    const participant = registered.participants?.resolve(undefined, options);
+    const participant = registered.participants?.resolve();
     return (
       participant && {
         ...participant,
@@ -410,63 +388,13 @@ export function resolveGatewayPersonalToolParticipant(
   return undefined;
 }
 
-/** Capture the admitted run and worker owner, independently of optional audit collection. */
-export function captureGatewayToolCallerAssertion(
-  boundMethod?: string,
-): ((method?: string) => void) | undefined {
-  const caller = getGatewayToolCallerIdentity();
-  if (!caller?.operationalRunInstance) {
-    return undefined;
-  }
-  const isCurrent = caller.receiptAuthority;
-  const signals = caller.approvalSignals ?? [];
-  const selection = caller.personalToolIdentityScoped
-    ? resolveGatewayToolOperatorSelection()
-    : undefined;
-  const assertMethod = (method?: string) => {
-    if (method?.startsWith("cron.") && caller.cronAuthorityCheck?.() === false) {
-      throw new Error("Automation caller authority is no longer active.");
-    }
-  };
-  const assertCurrent = composeSessionSourceAssertion(
-    [
-      selection?.assertCurrent,
-      caller.operatorAuthority?.assertCurrent,
-      composeSessionSourceAssertion(
-        isCurrent ? [captureGatewayToolReceiptAssertion(isCurrent)] : [],
-        (assertReceipt) => {
-          try {
-            if (!isCurrent || signals.some((signal) => signal.aborted)) {
-              throw new Error("agent tool caller authority is no longer active");
-            }
-            assertReceipt();
-          } catch {
-            throw new Error("agent tool caller authority is no longer active");
-          }
-        },
-      ),
-    ],
-    (assertSources) => {
-      assertSources();
-      assertMethod(boundMethod);
-    },
-  );
-  return Object.assign((method = boundMethod) => {
-    assertCurrent();
-    if (method !== boundMethod) {
-      assertMethod(method);
-    }
-  }, assertCurrent);
-}
-
-/** Watch admission preserves opaque lifecycle assertions while moving registered row predicates. */
 export async function prepareGatewayToolCallerAssertion(): Promise<{
   assertCurrent?: () => void;
   sessionEntriesCurrent?: SessionEntriesCurrentCheck;
   release(): void;
 }> {
   const caller = getGatewayToolCallerIdentity();
-  const assertion = captureGatewayToolCallerAssertion();
+  const stopSignals = caller?.operationalRunInstance ? caller.approvalSignals : undefined;
   const admissions = [...new Set(caller?.receiptAdmissions ?? [])];
   const prepared = await Promise.all(admissions.map((admission) => admission.prepare()));
   const predicates = new Map(
@@ -477,7 +405,9 @@ export async function prepareGatewayToolCallerAssertion(): Promise<{
     if (!active) {
       throw new Error("agent tool caller admission is no longer active");
     }
-    receiptAdmissionStorage.run(predicates, () => assertion?.());
+    runWithAsyncStore(receiptAdmissionStorage, predicates, () =>
+      stopSignals?.forEach((signal) => signal.throwIfAborted()),
+    );
   };
   assertCurrent();
   return {
@@ -506,9 +436,8 @@ export async function prepareGatewayToolCallerAssertion(): Promise<{
   };
 }
 
-/** Process-owned work must not retain the turn that authorized its launch. */
 export function withoutGatewayToolCallerIdentity<T>(run: () => T): T {
-  return gatewayToolCallerStorage.exit(run);
+  return gatewayToolCallerStorage.exit(() => runOutsideSessionMcpToolCallAuthority(run));
 }
 
 export async function withGatewayToolCallerIdentity<T>(
@@ -521,19 +450,9 @@ export async function withGatewayToolCallerIdentity<T>(
   const inherited = gatewayToolCallerStorage.getStore();
   const suppliedRun = identity.operationalRunInstance;
   const inheritedRun = inherited?.operationalRunInstance;
-  // Wrappers without a run inherit the admitted owner. A distinct admitted run
-  // starts a new root; retaining the outer run would let child work outlive its owner.
   const inheritedOwner = !suppliedRun || inheritedRun === suppliedRun ? inherited : undefined;
   const inheritedValue = <K extends keyof GatewayToolCallerIdentity>(key: K) =>
     inheritedOwner?.[key] ?? identity[key];
-  const operationalRunInstance = inheritedValue("operationalRunInstance");
-  const embeddedRunToolAuthorityBinding =
-    identity.embeddedRunToolAuthorityBinding ?? inheritedOwner?.embeddedRunToolAuthorityBinding;
-  // Same-run wrappers can narrow a prepared posture, never erase a restriction.
-  const fullPermission =
-    inheritedOwner?.fullPermission === false || identity.fullPermission === false
-      ? false
-      : (inheritedOwner?.fullPermission ?? identity.fullPermission);
   let approvalAuthority = inheritedOwner?.approvalAuthority ?? identity.approvalAuthority;
   if (
     inheritedOwner?.approvalAuthority &&
@@ -556,70 +475,35 @@ export async function withGatewayToolCallerIdentity<T>(
       throw new Error("agent tool caller approval scopes do not retain the same source");
     }
   }
-  const operatorAuthority = inheritedValue("operatorAuthority");
-  const approvalAuthorityCheck = inheritedValue("approvalAuthorityCheck");
-  const signedAgentRuntimeIdentityToken =
-    inheritedOwner?.signedAgentRuntimeIdentityToken ??
-    identity.signedAgentRuntimeIdentityToken?.trim();
-  const executionIdentityToken = inheritedValue("executionIdentityToken");
-  const receiptAuthority = composeReceiptAuthority(
-    inheritedOwner?.receiptAuthority,
-    identity.receiptAuthority,
-  );
   const receiptAdmissions = [
     ...new Set([
       ...(inheritedOwner?.receiptAdmissions ?? []),
       ...(identity.receiptAdmissions ?? []),
     ]),
   ];
-  const toolPolicyAssertions = [
-    ...new Set(
-      [inheritedOwner?.assertToolAllowed, identity.assertToolAllowed].filter(
-        (assertion): assertion is (toolName: string) => void => assertion !== undefined,
-      ),
-    ),
-  ];
-  const assertToolAllowed = toolPolicyAssertions.length
-    ? (toolName: string) => {
-        for (const assertion of toolPolicyAssertions) {
-          assertion(toolName);
+  const inheritedToolAssertion = inheritedOwner?.assertToolAllowed;
+  const suppliedToolAssertion = identity.assertToolAllowed;
+  const assertToolAllowed =
+    inheritedToolAssertion &&
+    suppliedToolAssertion &&
+    inheritedToolAssertion !== suppliedToolAssertion
+      ? (toolName: string) => {
+          inheritedToolAssertion(toolName);
+          suppliedToolAssertion(toolName);
         }
-      }
-    : undefined;
+      : (inheritedToolAssertion ?? suppliedToolAssertion);
   const approvalSignals = [
     ...new Set([...(inheritedOwner?.approvalSignals ?? []), ...(identity.approvalSignals ?? [])]),
   ];
-  const workerTurnClaim = inheritedValue("workerTurnClaim");
-  const workerTurnExecutionIdentityCapability = inheritedValue(
-    "workerTurnExecutionIdentityCapability",
-  );
-  const gatewayContextResolver =
-    inheritedOwner?.gatewayContextResolver ??
-    bindGatewayToolContextResolver(identity.gatewayContextResolver);
-  const cronSelfManagementJobId =
-    identity.cronSelfManagementJobId?.trim() ?? inheritedOwner?.cronSelfManagementJobId;
-  const cronToolsAllowCapture =
-    identity.cronToolsAllowCapture ?? inheritedOwner?.cronToolsAllowCapture;
-  const cronExecToolTarget = identity.cronExecToolTarget ?? inheritedOwner?.cronExecToolTarget;
-  const cronCreatorAuthorityGrant =
-    identity.cronCreatorAuthorityGrant ?? inheritedOwner?.cronCreatorAuthorityGrant;
-  const mintCronRequesterGrant = inheritedValue("mintCronRequesterGrant");
-  const cronManagementGrant = identity.cronManagementGrant ?? inheritedOwner?.cronManagementGrant;
-  const cronAuthorityCheck = composeReceiptAuthority(
-    inheritedOwner?.cronAuthorityCheck,
-    identity.cronAuthorityCheck,
-  );
-  const turnSourceChannel = inheritedOwner?.turnSourceChannel ?? identity.turnSourceChannel?.trim();
-  const turnSourceLocal = inheritedValue("turnSourceLocal");
-  const turnSourceTo = inheritedOwner?.turnSourceTo ?? identity.turnSourceTo?.trim();
-  const turnSourceAccountId =
-    inheritedOwner?.turnSourceAccountId ?? identity.turnSourceAccountId?.trim();
-  const turnSourceThreadId = inheritedValue("turnSourceThreadId");
-  const gatewayUiCommandTarget = inheritedValue("gatewayUiCommandTarget");
-  return await gatewayToolCallerStorage.run(
+  return await runWithAsyncStore(
+    gatewayToolCallerStorage,
     {
       agentId: inheritedOwner?.agentId ?? identity.agentId.trim(),
       sessionKey: inheritedOwner?.sessionKey ?? identity.sessionKey.trim(),
+      runtimePolicySessionKey: inheritedValue("runtimePolicySessionKey"),
+      userTurnEntryId: inheritedValue("userTurnEntryId"),
+      watchdogAttempt: identity.watchdogAttempt ?? inheritedOwner?.watchdogAttempt,
+      requesterOrigin: inheritedOwner?.requesterOrigin ?? identity.requesterOrigin,
       sessionEventDelivery:
         inheritedOwner?.sessionEventDelivery === false || identity.sessionEventDelivery === false
           ? false
@@ -631,55 +515,101 @@ export async function withGatewayToolCallerIdentity<T>(
               identity.sessionEventSettings,
             )
           : (identity.sessionEventSettings ?? inheritedOwner?.sessionEventSettings),
-      sessionEventToolsAllow:
-        identity.sessionEventToolsAllow && inheritedOwner?.sessionEventToolsAllow
-          ? identity.sessionEventToolsAllow.filter((name) =>
-              inheritedOwner.sessionEventToolsAllow!.includes(name),
-            )
-          : (identity.sessionEventToolsAllow ?? inheritedOwner?.sessionEventToolsAllow),
+      readOnly: inheritedOwner?.readOnly === true || identity.readOnly === true ? true : undefined,
+      sessionEventModel: inheritedValue("sessionEventModel"),
+      sessionEventCwd: inheritedValue("sessionEventCwd"),
+      ...inheritSessionEventToolPolicy(
+        { ...identity, sessionEventSteerEligible: resolveGatewayToolCallerSteerEligible(identity) },
+        inheritedOwner && {
+          ...inheritedOwner,
+          sessionEventSteerEligible: resolveGatewayToolCallerSteerEligible(inheritedOwner),
+        },
+      ),
+      sessionEventSteerNarrowed:
+        resolveGatewayToolCallerSteerNarrowed(identity) ??
+        resolveGatewayToolCallerSteerNarrowed(inheritedOwner),
+      workspaceBaseRefreshSandbox: inheritedValue("workspaceBaseRefreshSandbox"),
+      workspacePrAdoptionSessionId: inheritedValue("workspacePrAdoptionSessionId"),
+      workspacePublicationRunId: inheritedValue("workspacePublicationRunId"),
+      workspacePublicationPolicy: inheritedValue("workspacePublicationPolicy"),
+      workspaceEvidenceSandbox: inheritedValue("workspaceEvidenceSandbox"),
       personalToolParticipants: inheritedValue("personalToolParticipants"),
+      webchatMcpRequester: Object.hasOwn(identity, "webchatMcpRequester")
+        ? identity.webchatMcpRequester
+        : inheritedOwner?.webchatMcpRequester,
       personalToolUser: inheritedValue("personalToolUser"),
       personalToolIdentityScoped: inheritedValue("personalToolIdentityScoped"),
       personalToolSelection: inheritedValue("personalToolSelection"),
-      ...(fullPermission !== undefined ? { fullPermission } : {}),
-      ...(operationalRunInstance ? { operationalRunInstance } : {}),
-      ...(embeddedRunToolAuthorityBinding ? { embeddedRunToolAuthorityBinding } : {}),
-      ...(approvalAuthority ? { approvalAuthority } : {}),
-      ...(operatorAuthority ? { operatorAuthority } : {}),
-      ...(approvalAuthorityCheck ? { approvalAuthorityCheck } : {}),
-      ...(identity.approvalOwnerPluginId?.trim()
-        ? { approvalOwnerPluginId: identity.approvalOwnerPluginId.trim() }
-        : inheritedOwner?.approvalOwnerPluginId
-          ? { approvalOwnerPluginId: inheritedOwner.approvalOwnerPluginId }
-          : {}),
-      ...(signedAgentRuntimeIdentityToken ? { signedAgentRuntimeIdentityToken } : {}),
-      ...(cronSelfManagementJobId ? { cronSelfManagementJobId } : {}),
-      ...(cronToolsAllowCapture ? { cronToolsAllowCapture } : {}),
-      ...(cronExecToolTarget ? { cronExecToolTarget } : {}),
-      ...(cronCreatorAuthorityGrant ? { cronCreatorAuthorityGrant } : {}),
-      ...(mintCronRequesterGrant ? { mintCronRequesterGrant } : {}),
-      ...(cronManagementGrant ? { cronManagementGrant } : {}),
-      ...(cronAuthorityCheck ? { cronAuthorityCheck } : {}),
-      ...(executionIdentityToken ? { executionIdentityToken } : {}),
-      ...(receiptAuthority ? { receiptAuthority } : {}),
-      ...(receiptAdmissions.length ? { receiptAdmissions } : {}),
-      ...(assertToolAllowed ? { assertToolAllowed } : {}),
-      ...(approvalSignals.length ? { approvalSignals } : {}),
-      ...(workerTurnClaim ? { workerTurnClaim } : {}),
-      ...(workerTurnExecutionIdentityCapability ? { workerTurnExecutionIdentityCapability } : {}),
-      ...(gatewayContextResolver ? { gatewayContextResolver } : {}),
-      ...(gatewayUiCommandTarget ? { gatewayUiCommandTarget } : {}),
-      ...(turnSourceChannel ? { turnSourceChannel } : {}),
-      ...(turnSourceLocal === true ? { turnSourceLocal: true } : {}),
-      ...(turnSourceTo ? { turnSourceTo } : {}),
-      ...(turnSourceAccountId ? { turnSourceAccountId } : {}),
-      ...(turnSourceThreadId !== undefined ? { turnSourceThreadId } : {}),
+      fullPermission:
+        inheritedOwner?.fullPermission === false || identity.fullPermission === false
+          ? false
+          : inheritedValue("fullPermission"),
+      sessionFullAccessConsent:
+        inheritedOwner?.sessionFullAccessConsent === false ||
+        identity.sessionFullAccessConsent === false
+          ? false
+          : inheritedValue("sessionFullAccessConsent"),
+      permissionSelectionSessionId: inheritedValue("permissionSelectionSessionId"),
+      assertAutoApproveChangesCurrent:
+        inheritedOwner?.assertAutoApproveChangesCurrent || identity.assertAutoApproveChangesCurrent
+          ? () => {
+              const inheritedApproval = inheritedOwner?.assertAutoApproveChangesCurrent?.();
+              return inheritedApproval instanceof Promise
+                ? inheritedApproval.then(() => identity.assertAutoApproveChangesCurrent?.())
+                : identity.assertAutoApproveChangesCurrent?.();
+            }
+          : undefined,
+      operationalRunInstance: inheritedValue("operationalRunInstance"),
+      embeddedRunToolAuthorityBinding:
+        identity.embeddedRunToolAuthorityBinding ?? inheritedOwner?.embeddedRunToolAuthorityBinding,
+      approvalAuthority,
+      operatorAuthority: inheritedValue("operatorAuthority"),
+      approvalOwnerPluginId:
+        identity.approvalOwnerPluginId?.trim() ||
+        inheritedOwner?.approvalOwnerPluginId ||
+        undefined,
+      signedAgentRuntimeIdentityToken:
+        (inheritedOwner?.signedAgentRuntimeIdentityToken ??
+          identity.signedAgentRuntimeIdentityToken?.trim()) ||
+        undefined,
+      cronSelfManagementJobId:
+        (identity.cronSelfManagementJobId?.trim() ?? inheritedOwner?.cronSelfManagementJobId) ||
+        undefined,
+      cronToolsAllowCapture:
+        identity.cronToolsAllowCapture ?? inheritedOwner?.cronToolsAllowCapture,
+      cronExecToolTarget: identity.cronExecToolTarget ?? inheritedOwner?.cronExecToolTarget,
+      cronCreatorAuthorityGrant:
+        identity.cronCreatorAuthorityGrant ?? inheritedOwner?.cronCreatorAuthorityGrant,
+      mintCronRequesterGrant: inheritedValue("mintCronRequesterGrant"),
+      cronManagementGrant: identity.cronManagementGrant ?? inheritedOwner?.cronManagementGrant,
+      executionIdentityToken: inheritedValue("executionIdentityToken"),
+      receiptAuthority: composeReceiptAuthority(
+        inheritedOwner?.receiptAuthority,
+        identity.receiptAuthority,
+      ),
+      receiptAdmissions: receiptAdmissions.length ? receiptAdmissions : undefined,
+      assertToolAllowed,
+      approvalSignals: approvalSignals.length ? approvalSignals : undefined,
+      workerTurnClaim: inheritedValue("workerTurnClaim"),
+      workerTurnExecutionIdentityCapability: inheritedValue(
+        "workerTurnExecutionIdentityCapability",
+      ),
+      gatewayContextResolver:
+        inheritedOwner?.gatewayContextResolver ??
+        captureGatewayContextResolver(identity.gatewayContextResolver),
+      gatewayUiCommandTarget: inheritedValue("gatewayUiCommandTarget"),
+      turnSourceChannel:
+        (inheritedOwner?.turnSourceChannel ?? identity.turnSourceChannel?.trim()) || undefined,
+      turnSourceLocal: inheritedValue("turnSourceLocal"),
+      turnSourceTo: (inheritedOwner?.turnSourceTo ?? identity.turnSourceTo?.trim()) || undefined,
+      turnSourceAccountId:
+        (inheritedOwner?.turnSourceAccountId ?? identity.turnSourceAccountId?.trim()) || undefined,
+      turnSourceThreadId: inheritedValue("turnSourceThreadId"),
     },
     run,
   );
 }
 
-/** Narrows one host-owned approval call to the exact registered policy/harness owner. */
 export async function withGatewayToolApprovalOwner<T>(
   pluginId: string | undefined,
   run: () => Promise<T> | T,
@@ -699,27 +629,12 @@ export function wrapToolWithGatewayCallerIdentity(
   if (!identity?.agentId?.trim() || !identity.sessionKey?.trim() || !tool.execute) {
     return tool;
   }
-  const wrapped: AnyAgentTool = {
-    ...tool,
-    execute: (...args) => withGatewayToolCallerIdentity(identity, () => tool.execute?.(...args)),
-  };
-  copyAgentToolMetadata(tool, wrapped, (source) =>
-    wrapToolWithGatewayCallerIdentity(source, identity),
+  return wrapAgentToolExecutionContext(
+    tool,
+    (...args) => withGatewayToolCallerIdentity(identity, () => tool.execute?.(...args)),
+    (operation) => withGatewayToolCallerIdentity(identity, operation),
+    (source) => wrapToolWithGatewayCallerIdentity(source, identity),
   );
-  const sourcePreparer = getInternalToolExecutionPreparer(tool);
-  if (sourcePreparer) {
-    attachInternalToolExecutionPreparer(wrapped, async (params) => {
-      const prepared = await withGatewayToolCallerIdentity(identity, () => sourcePreparer(params));
-      return prepared.kind === "ready"
-        ? {
-            ...prepared,
-            execute: (start) =>
-              withGatewayToolCallerIdentity(identity, () => prepared.execute(start)),
-          }
-        : prepared;
-    });
-  }
-  return wrapped;
 }
 
 export function createGatewayToolCallerWrapper(
@@ -731,6 +646,7 @@ export function createGatewayToolCallerWrapper(
       ? {
           agentId,
           sessionKey: source.agentSessionKey.trim(),
+          readOnly: source.fsPolicy?.readOnly,
           gatewayUiCommandTarget: source.gatewayUiCommandTarget,
           turnSourceChannel: source.agentChannel,
           turnSourceTo: source.currentMessagingTarget ?? source.currentChannelId ?? source.agentTo,
@@ -741,7 +657,6 @@ export function createGatewayToolCallerWrapper(
   return (tool) => wrapToolWithGatewayCallerIdentity(tool, identity);
 }
 
-/** Opt an identity-scoped tool into participant selection, including unnamed calls. */
 export function wrapGatewayPersonalToolExecution(
   execute: AnyAgentTool["execute"],
 ): AnyAgentTool["execute"] {
@@ -753,7 +668,6 @@ export function wrapGatewayPersonalToolExecution(
         const selection = resolveGatewayToolOperatorSelection();
         selection.assertCurrent();
         const result = await execute(...args);
-        // Existing no-registry tools own their handled failure and cleanup receipts.
         if (caller?.personalToolParticipants) {
           selection.assertCurrent();
         }

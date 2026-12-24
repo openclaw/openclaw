@@ -9,8 +9,6 @@ import { createPluginStateErrorReporter } from "openclaw/plugin-sdk/plugin-state
 import { normalizeAccountId, normalizeOptionalAccountId } from "openclaw/plugin-sdk/routing";
 import { getOptionalMatrixRuntime } from "./runtime.js";
 
-// Matrix keeps its own reaction emoji set (checkmark/cross render reliably across
-// Matrix clients), so decision resolution stays local instead of using the SDK bindings.
 const MATRIX_APPROVAL_REACTION_BINDINGS: readonly ApprovalReactionDecisionBinding[] = [
   { decision: "allow-once", emoji: "✅", label: "Allow once" },
   { decision: "allow-always", emoji: "♾️", label: "Allow always" },
@@ -27,12 +25,9 @@ type MatrixApprovalReactionResolution = {
   decision: ExecApprovalReplyDecision;
 };
 
-type MatrixApprovalReactionTarget = {
-  accountId: string;
+type MatrixApprovalReactionTarget = MatrixApprovalReactionTargetRef & {
   approvalId: string;
   approvalKind: ChannelApprovalKind;
-  roomId: string;
-  eventId: string;
   allowedDecisions: readonly ExecApprovalReplyDecision[];
 };
 
@@ -133,9 +128,7 @@ export function listMatrixApprovalReactionBindings(
   allowedDecisions: readonly ExecApprovalReplyDecision[],
 ): ApprovalReactionDecisionBinding[] {
   const allowed = new Set(allowedDecisions);
-  return MATRIX_APPROVAL_REACTION_BINDINGS.filter(({ decision }) => allowed.has(decision)).map(
-    (binding) => Object.assign({}, binding),
-  );
+  return MATRIX_APPROVAL_REACTION_BINDINGS.filter(({ decision }) => allowed.has(decision));
 }
 
 export function buildMatrixApprovalReactionHint(
@@ -163,15 +156,9 @@ function resolveMatrixApprovalReactionDecision(
   );
 }
 
-export async function registerMatrixApprovalReactionTarget(params: {
-  accountId: string;
-  roomId: string;
-  eventId: string;
-  approvalId: string;
-  approvalKind: ChannelApprovalKind;
-  allowedDecisions: readonly ExecApprovalReplyDecision[];
-  ttlMs?: number;
-}): Promise<void> {
+export async function registerMatrixApprovalReactionTarget(
+  params: MatrixApprovalReactionTarget & { ttlMs?: number },
+): Promise<void> {
   const accountId = normalizeAccountId(params.accountId);
   const key = buildReactionTargetKey(accountId, params.roomId, params.eventId);
   const approvalId = params.approvalId.trim();
@@ -211,11 +198,9 @@ export async function registerMatrixApprovalReactionTarget(params: {
   await matrixApprovalReactionTargets.register(key, target, { ttlMs });
 }
 
-export async function unregisterMatrixApprovalReactionTarget(params: {
-  accountId: string;
-  roomId: string;
-  eventId: string;
-}): Promise<void> {
+export async function unregisterMatrixApprovalReactionTarget(
+  params: MatrixApprovalReactionTargetRef,
+): Promise<void> {
   const key = buildReactionTargetKey(params.accountId, params.roomId, params.eventId);
   if (!key) {
     return;
@@ -224,7 +209,6 @@ export async function unregisterMatrixApprovalReactionTarget(params: {
   await matrixApprovalReactionTargets.delete(key);
 }
 
-/** Retires every Matrix reaction anchor bound to one canonical approval. */
 export async function unregisterMatrixApprovalReactionTargetsForApproval(params: {
   accountId: string;
   approvalId: string;
@@ -306,12 +290,9 @@ function resolveTarget(params: {
   };
 }
 
-export async function resolveMatrixApprovalReactionTargetWithPersistence(params: {
-  accountId: string;
-  roomId: string;
-  eventId: string;
-  reactionKey: string;
-}): Promise<MatrixApprovalReactionResolution | null> {
+export async function resolveMatrixApprovalReactionTargetWithPersistence(
+  params: MatrixApprovalReactionTargetRef & { reactionKey: string },
+): Promise<MatrixApprovalReactionResolution | null> {
   const accountId = normalizeAccountId(params.accountId);
   const key = buildReactionTargetKey(accountId, params.roomId, params.eventId);
   if (!key) {

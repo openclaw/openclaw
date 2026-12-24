@@ -2,7 +2,7 @@ import {
   withSessionEntryReadOnlyInWorker,
   type SessionEntryReadWorkerOwner,
 } from "../../config/sessions/session-entry-read-runtime.js";
-import type { SessionAcpMeta } from "../../config/sessions/types.js";
+import type { SessionAcpMeta, SessionEntry } from "../../config/sessions/types.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { prepareMemoryAcpSessionEntryRead } from "./session-meta-memory.js";
 import { captureAcpSessionReadContext } from "./session-meta-read-context.js";
@@ -19,14 +19,12 @@ export type {
   PreparedAcpSessionEntryRead,
 } from "./session-meta-read.types.js";
 
-/** Retain the canonical session source through its lifecycle-bound ACP metadata join. */
 export async function readAcpSessionEntryAsync(
   params: AcpSessionEntryReadInput,
 ): Promise<AcpSessionStoreEntry | null> {
   return withAcpSessionEntryRead(params, (entry) => entry);
 }
 
-/** Retain a private source through the caller's asynchronous cleanup operation. */
 export function prepareAcpSessionEntryRead(
   params: AcpSessionEntryReadInput,
 ): Promise<PreparedAcpSessionEntryRead> | undefined {
@@ -35,14 +33,16 @@ export function prepareAcpSessionEntryRead(
     : undefined;
 }
 
-/** The consuming owner can verify the exact selected physical source before custody ends. */
 export async function withAcpSessionEntryRead<T>(
   params: AcpSessionEntryReadInput,
   consume: (
     entry: AcpSessionStoreEntry | null,
     owner: SessionEntryReadWorkerOwner | undefined,
   ) => T | Promise<T>,
-  options: { currentMetadata?: true } = {},
+  options: {
+    currentMetadata?: true;
+    includeMetadata?: (entry: SessionEntry | undefined) => boolean;
+  } = {},
 ): Promise<T> {
   const input = { ...params };
   const sessionKey = input.sessionKey.trim();
@@ -69,15 +69,18 @@ export async function withAcpSessionEntryRead<T>(
     assertCurrent,
     async (read, owner) => {
       const entry = read.ok ? read.value : undefined;
-      const [acp] = await readAcpSessionMetaForEntries(
-        {
-          entries: [{ sessionKey: storeSessionKey, agentId: target.agentId, entry }],
-          cfg,
-          env,
-          databasePath,
-        },
-        { current: options.currentMetadata },
-      );
+      const [acp] =
+        options.includeMetadata?.(entry) === false
+          ? []
+          : await readAcpSessionMetaForEntries(
+              {
+                entries: [{ sessionKey: storeSessionKey, agentId: target.agentId, entry }],
+                cfg,
+                env,
+                databasePath,
+              },
+              { current: options.currentMetadata },
+            );
       assertCurrent();
       return consume(
         {

@@ -13,7 +13,12 @@ import {
   readStringValue,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
-import { type ClientOptions, type RawData, WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
+import {
+  type ClientOptions,
+  type RawData,
+  startWebSocketKeepalive,
+  WebSocket,
+} from "openclaw/plugin-sdk/websocket-runtime";
 import { formatSlackError } from "../errors.js";
 import type { SlackSendIdentity } from "../send.js";
 import { parseSlackMessageEvent, type SlackMessageEvent } from "../types.js";
@@ -51,11 +56,13 @@ export async function monitorSlackRelaySource(params: {
   setIdentity?: (identity: SlackSendIdentity | undefined) => void;
 }): Promise<void> {
   let reconnectAttempts = 0;
+  let disconnectedAt: number | undefined;
   while (!params.abortSignal?.aborted) {
     let connection: WebSocket | undefined;
     try {
       connection = await openRelayWebSocket(params.config, params.abortSignal);
       reconnectAttempts = 0;
+      disconnectedAt = undefined;
       params.setStatus?.({
         connected: true,
         lastConnectedAt: Date.now(),
@@ -79,7 +86,7 @@ export async function monitorSlackRelaySource(params: {
       params.setStatus?.({
         connected: false,
         lifecycle: "recovering",
-        lastDisconnect: { at: Date.now(), error: formatSlackError(err) },
+        lastDisconnect: { at: (disconnectedAt ??= Date.now()), error: formatSlackError(err) },
         lastError: formatSlackError(err),
       });
       params.runtime.log?.(
@@ -128,7 +135,6 @@ function openRelayWebSocket(
       reject(new Error(formatRelayClose(code, reason)));
     };
     const onAbort = () => {
-      // Keep terminal listeners until ws emits the error from closing a connecting socket.
       closeRelayWebSocket(ws);
       reject(new Error("Slack relay websocket aborted during connect"));
     };
@@ -151,7 +157,12 @@ function runRelayWebSocket(params: {
   const ws = params.connection;
   let pending = Promise.resolve();
   return new Promise((resolve, reject) => {
+    const stopKeepalive = startWebSocketKeepalive(ws, () => {
+      ws.terminate();
+      settleReject(new Error("Slack relay websocket heartbeat timed out"));
+    });
     const cleanup = () => {
+      stopKeepalive();
       ws.off("message", onMessage);
       ws.off("error", onError);
       ws.off("close", onClose);
@@ -182,8 +193,6 @@ function runRelayWebSocket(params: {
           const now = Date.now();
           params.setStatus?.({ lastEventAt: now, lastInboundAt: now });
           params.setStatus?.({ relayRoute: event.route });
-          // Durable-before-ack: dispatch runs through the SQLite queue, and
-          // the router redelivers frames whose durable admission failed.
           await params.acceptRelayEvent({ deliveryId: event.deliveryId, message: event.message });
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: "ack", delivery_id: event.deliveryId }));
@@ -194,8 +203,7 @@ function runRelayWebSocket(params: {
         });
     };
     const onError = (error: Error) => {
-      cleanup();
-      reject(error);
+      settleReject(error);
     };
     const onClose = (code: number, reason: Buffer) => {
       const closeReason = formatRelayClose(code, reason);
@@ -220,7 +228,6 @@ function runRelayWebSocket(params: {
 }
 
 export function buildRelayWebSocketOptions(authToken: string, url: string): ClientOptions {
-  // ws supplies createConnection, bypassing Node's global proxy agent.
   const agent = url.startsWith("wss:")
     ? createNodeProxyAgent({ mode: "env", targetUrl: url, protocol: "https" })
     : undefined;

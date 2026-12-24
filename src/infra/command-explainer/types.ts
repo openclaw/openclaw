@@ -1,4 +1,3 @@
-/** Where a parsed command step appeared in the shell source. */
 export type CommandContext =
   | "top-level"
   | "command-substitution"
@@ -7,6 +6,7 @@ export type CommandContext =
   | "wrapper-payload";
 
 export type CommandShape =
+  | "top-level-special-assignment"
   | "pipeline"
   | "and"
   | "or"
@@ -26,6 +26,8 @@ export type SourceSpan = {
   endPosition: { row: number; column: number };
 };
 
+type AssignmentKind = "inert" | "effect" | "opaque";
+
 export type CommandStep = {
   id?: string;
   parentCommandId?: string;
@@ -36,6 +38,15 @@ export type CommandStep = {
   span: SourceSpan;
   executableSpan: SourceSpan;
   argvSpans?: SourceSpan[];
+  argvSource?: string[];
+  assignment?: AssignmentKind;
+  functionInvoked?: boolean;
+  pipeInput?: boolean;
+  zshEquals?: boolean;
+  changedAwkPath?: boolean;
+  dynamicShellPayload?: boolean;
+  unresolvedHandler?: boolean;
+  assignmentContext?: { kind: AssignmentKind; path?: boolean; home?: boolean };
 };
 
 export type CommandOperatorKind =
@@ -48,16 +59,12 @@ export type CommandOperatorKind =
   | "background";
 
 export type CommandOperator = {
-  id: string;
   kind: CommandOperatorKind;
-  text: string;
-  span: SourceSpan;
   fromCommandId: string;
-  toCommandId: string;
   parentCommandId?: string;
 };
 
-export type CommandRisk = { text: string; span: SourceSpan } & (
+export type CommandRisk = { span: SourceSpan } & (
   | { kind: "inline-eval"; command: string; flag: string }
   | {
       kind: "shell-wrapper";
@@ -65,21 +72,23 @@ export type CommandRisk = { text: string; span: SourceSpan } & (
       flag: string;
       payload: string;
     }
-  | { kind: "shell-wrapper-through-carrier"; command: string }
+  | { kind: "shell-wrapper-through-carrier" }
   | { kind: "command-carrier"; command: string; flag?: string }
   | { kind: "command-substitution" }
   | { kind: "process-substitution" }
   | { kind: "dynamic-executable" }
+  | { kind: "dynamic-assignment" }
   | {
       kind: "dynamic-argument";
       command: string;
-      argumentIndex: number;
+      text: string;
     }
   | { kind: "eval" }
   | { kind: "source"; command: string }
   | { kind: "alias" }
   | { kind: "function-definition"; name: string }
   | { kind: "line-continuation" }
+  | { kind: "ambiguous-token-separator" }
   | { kind: "heredoc" }
   | { kind: "here-string" }
   | { kind: "redirect" }
@@ -88,7 +97,6 @@ export type CommandRisk = { text: string; span: SourceSpan } & (
 
 export type CommandExplanation = {
   ok: boolean;
-  source: string;
   shapes: CommandShape[];
   topLevelCommands: CommandStep[];
   nestedCommands: CommandStep[];

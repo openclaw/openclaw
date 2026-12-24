@@ -1,11 +1,11 @@
-import type { Tool as SdkTool, ToolInvocation } from "@github/copilot-sdk";
+import type { Tool as SdkTool, ToolInvocation } from "@microsoft/copilot-sdk";
 import { expectDefined } from "@openclaw/normalization-core";
 import { createOpenClawCodingTools as createRealOpenClawCodingTools } from "openclaw/plugin-sdk/agent-harness";
 import type { AnyAgentTool } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createCopilotTestHostCapabilities } from "./host-capability.test-support.js";
 import { createCopilotToolBridge as createCopilotToolBridgeImpl } from "./tool-bridge.js";
 
-export type CopilotToolBridgeInput = Parameters<typeof createCopilotToolBridgeImpl>[0];
+type CopilotToolBridgeInput = Parameters<typeof createCopilotToolBridgeImpl>[0];
 type CopilotToolBridgeAttemptParams = NonNullable<CopilotToolBridgeInput["attemptParams"]>;
 type CopilotToolBridgeTestInput = Omit<
   CopilotToolBridgeInput,
@@ -63,7 +63,6 @@ export async function convertOpenClawToolToSdkToolForTest(
     abortSignal: options.abortSignal,
     allowModelTools: true,
     attemptParams: {
-      // Conversion targets the direct SDK handler; default Tool Search would catalog the tool.
       config: { tools: { toolSearch: false } },
       ...(options.onAgentToolResult ? { onAgentToolResult: options.onAgentToolResult } : {}),
       ...(options.observeToolTerminal ? { observeToolTerminal: options.observeToolTerminal } : {}),

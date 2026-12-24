@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import type { ChannelGatewayContextV2 } from "../channels/plugins/types.adapters.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { registerPluginHttpRoute } from "../plugins/http-registry.js";
@@ -10,11 +11,16 @@ import {
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
 import {
+  captureThawRestartTargets,
+  restartRunningChannelAccounts,
+} from "./channel-thaw-restart.js";
+import {
   createTestPlugin,
   createTestChannelRegistry,
   createTestChannelManager,
   waitForAbort,
   flushMicrotasks,
+  waitForMicrotaskCondition,
   type TestAccount,
 } from "./server-channels.test-support.js";
 
@@ -29,13 +35,216 @@ describe("channel account scheduling lifetime", () => {
     resetGatewayWorkAdmission();
   });
 
-  it("retains timed-out idle cleanup after the account is disabled", async () => {
-    const entered = createDeferred();
-    const release = createDeferred();
-    const stopAccount = vi.fn(async () => {
-      entered.resolve();
-      await release.promise;
+  it("stops thaw restarts once admission closes mid-pass", async () => {
+    const starts: string[] = [];
+    const stops: string[] = [];
+    const plugin = createTestPlugin({
+      listAccountIds: () => ["first", "second"],
+      startAccount: async (context) => {
+        starts.push(context.accountId);
+        await waitForAbort(context.abortSignal);
+      },
+      stopAccount: async (context) => {
+        stops.push(context.accountId);
+      },
     });
+    const registry = createTestChannelRegistry(plugin);
+    const manager = createTestChannelManager({ getPluginRegistry: () => registry });
+    try {
+      await manager.startChannels();
+      await vi.waitFor(() => expect(starts).toHaveLength(2));
+      starts.length = 0;
+      stops.length = 0;
+
+      let open = true;
+      const pending = await restartRunningChannelAccounts(captureThawRestartTargets(manager), {
+        shouldContinue: () => {
+          if (stops.length > 0) {
+            open = false;
+          }
+          return open;
+        },
+        onError: () => {},
+      });
+
+      expect(stops).toEqual(["first"]);
+      expect(starts).toEqual([]);
+      expect(
+        await restartRunningChannelAccounts(pending, {
+          shouldContinue: () => true,
+          onError: () => {},
+        }),
+      ).toEqual([]);
+      expect(starts).toEqual(["first", "second"]);
+      expect(stops).toEqual(["first", "second"]);
+    } finally {
+      await manager.stopChannel("discord");
+    }
+  });
+
+  it("logs the account retry reason when another stop overtakes thaw replacement", async () => {
+    const releaseStop = createDeferred();
+    let stopCount = 0;
+    const startAccount = vi.fn(async (context: ChannelGatewayContextV2<TestAccount>) => {
+      context.setStatus({ accountId: context.accountId, lastError: "transport disconnected" });
+      await waitForAbort(context.abortSignal);
+    });
+    const plugin = createTestPlugin({
+      startAccount,
+      stopAccount: async () => {
+        if (++stopCount === 2) {
+          await releaseStop.promise;
+        }
+      },
+    });
+    const registry = createTestChannelRegistry(plugin);
+    const manager = createTestChannelManager({ getPluginRegistry: () => registry });
+    await manager.startChannels();
+    const warn = vi.spyOn(startAccount.mock.calls[0]![0].log!, "warn");
+    const restart = manager.captureAccountRestart("discord", DEFAULT_ACCOUNT_ID, "host-thaw");
+    let checks = 0;
+    let overtakingStop: Promise<void> | undefined;
+    try {
+      expect(
+        await restart!(() => {
+          if (++checks === 2) {
+            overtakingStop = manager.stopChannel("discord", DEFAULT_ACCOUNT_ID, { manual: false });
+          }
+          return true;
+        }),
+      ).toBe(false);
+      expect(warn).toHaveBeenCalledWith(
+        "[default] host-thaw restart failed: replacement was not handed off (stop-in-flight): transport disconnected",
+      );
+      expect(startAccount).toHaveBeenCalledOnce();
+    } finally {
+      releaseStop.resolve();
+      await overtakingStop;
+      warn.mockRestore();
+      await manager.stopChannel("discord");
+    }
+  });
+
+  it.each([false, true])(
+    "retains thaw recovery after late task cleanup with foreign replacement=%s",
+    async (replaced) => {
+      const releaseTask = createDeferred();
+      const signals: AbortSignal[] = [];
+      const stopAccount = vi.fn(async () => {});
+      const plugin = createTestPlugin({
+        startAccount: async ({ abortSignal }) => {
+          signals.push(abortSignal);
+          await (signals.length === 1 ? releaseTask.promise : waitForAbort(abortSignal));
+        },
+        stopAccount,
+      });
+      const registry = createTestChannelRegistry(plugin);
+      const manager = createTestChannelManager({ getPluginRegistry: () => registry });
+      let restarting: Promise<boolean> | undefined;
+      try {
+        await manager.startChannels();
+        const restart = manager.captureAccountRestart("discord", DEFAULT_ACCOUNT_ID, "host-thaw")!;
+        let checks = 0;
+        restarting = restart(() => ++checks === 1);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(await restarting).toBe(false);
+        expect(stopAccount).toHaveBeenCalledOnce();
+        expect(signals[0]?.aborted).toBe(true);
+
+        releaseTask.resolve();
+        await waitForMicrotaskCondition(
+          () =>
+            manager.captureAccountRestart("discord", DEFAULT_ACCOUNT_ID, "host-thaw") === undefined,
+          "expected late timeout cleanup to release the stopped lifetime",
+        );
+        expect(signals).toHaveLength(1);
+        if (replaced) {
+          await manager.startChannel("discord", DEFAULT_ACCOUNT_ID, { reason: "health-monitor" });
+        }
+
+        expect(await restart(() => true)).toBe(true);
+        expect(signals).toHaveLength(2);
+        expect(signals[1]?.aborted).toBe(false);
+        expect(stopAccount).toHaveBeenCalledOnce();
+      } finally {
+        releaseTask.resolve();
+        await restarting;
+        await manager.stopChannel("discord");
+      }
+    },
+  );
+
+  it.each(["accounts", "channels"] as const)(
+    "starts healthy %s independently of pending database preparation",
+    async (scope) => {
+      const preparation = createDeferred();
+      const started: string[] = [];
+      const makePlugin = (id: string, order: number, accountIds: string[]) => {
+        const plugin = createTestPlugin({
+          id,
+          order,
+          listAccountIds: () => accountIds,
+          startAccount: async ({ accountId, abortSignal }) => {
+            started.push(`${id}/${accountId}`);
+            await waitForAbort(abortSignal);
+          },
+        });
+        plugin.config.resolveAccountAsync = async (_cfg, accountId) => {
+          if (accountId !== "ready") {
+            await preparation.promise;
+          }
+          return { enabled: true, configured: true };
+        };
+        return plugin;
+      };
+      const plugins =
+        scope === "accounts"
+          ? [
+              makePlugin("discord", 0, [
+                "pending-1",
+                "pending-2",
+                "pending-3",
+                "pending-4",
+                "ready",
+              ]),
+            ]
+          : [
+              ...Array.from({ length: 4 }, (_, index) =>
+                makePlugin(`pending-${index}`, index, ["pending"]),
+              ),
+              makePlugin("discord", 4, ["ready"]),
+            ];
+      const registry = createTestChannelRegistry(...plugins);
+      const manager = createTestChannelManager({
+        getPluginRegistry: () => registry,
+        startupTrace: { measure: async (_name, run) => await run() },
+      });
+      const starting = manager.startChannels();
+      try {
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+        expect(started).toEqual(["discord/ready"]);
+        preparation.resolve();
+        await starting;
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+        expect(started).toHaveLength(5);
+      } finally {
+        preparation.resolve();
+        await starting;
+        await Promise.all(plugins.map((plugin) => manager.stopChannel(plugin.id)));
+      }
+    },
+  );
+
+  it("retains timed-out idle cleanup after the account is disabled", async () => {
+    const enteredGate = createEnteredGate();
+    const stopAccount = vi.fn(enteredGate.wait);
     let config: OpenClawConfig = { channels: { discord: { enabled: true } } };
     const registry = createTestChannelRegistry(
       createTestPlugin({
@@ -52,7 +261,7 @@ describe("channel account scheduling lifetime", () => {
       .catch((error: unknown) => error);
     let secondStop: Promise<void> | undefined;
     try {
-      await entered.promise;
+      await enteredGate.entered;
       await vi.advanceTimersByTimeAsync(5_000);
       expect(await firstStop).toBeInstanceOf(Error);
       config = { channels: { discord: { enabled: false } } };
@@ -67,12 +276,12 @@ describe("channel account scheduling lifetime", () => {
       expect(await manager.startChannel("discord", DEFAULT_ACCOUNT_ID)).toEqual(
         new Map([[DEFAULT_ACCOUNT_ID, { status: "retry", reason: "stop-in-flight" }]]),
       );
-      release.resolve();
+      enteredGate.release();
       await secondStop;
       expect(settled).toBe(true);
       expect(stopAccount).toHaveBeenCalledOnce();
     } finally {
-      release.resolve();
+      enteredGate.release();
       await firstStop;
       await secondStop;
       await manager.stopChannel("discord");
@@ -229,15 +438,11 @@ describe("channel account scheduling lifetime", () => {
   });
 
   it.each([true, false])("retains timed-out ordinary cleanup with manual=%s", async (manual) => {
-    const entered = createDeferred();
-    const release = createDeferred();
+    const enteredGate = createEnteredGate();
     const startAccount = vi.fn(({ abortSignal }: ChannelGatewayContextV2<TestAccount>) =>
       waitForAbort(abortSignal),
     );
-    const stopAccount = vi.fn(async () => {
-      entered.resolve();
-      await release.promise;
-    });
+    const stopAccount = vi.fn(enteredGate.wait);
     const registry = createTestChannelRegistry(createTestPlugin({ startAccount, stopAccount }));
     const manager = createTestChannelManager({ getPluginRegistry: () => registry });
     let firstStop: Promise<unknown> | undefined;
@@ -248,7 +453,7 @@ describe("channel account scheduling lifetime", () => {
       firstStop = manager
         .stopChannel("discord", DEFAULT_ACCOUNT_ID, { manual })
         .catch((error: unknown) => error);
-      await entered.promise;
+      await enteredGate.entered;
       await vi.advanceTimersByTimeAsync(5_000);
       expect(await firstStop).toBeInstanceOf(Error);
       expect(
@@ -265,14 +470,14 @@ describe("channel account scheduling lifetime", () => {
       expect(secondSettled).toBe(false);
       expect(stopAccount).toHaveBeenCalledOnce();
       expect(startAccount).toHaveBeenCalledOnce();
-      release.resolve();
+      enteredGate.release();
       await secondStop;
       await manager.startChannel("discord", DEFAULT_ACCOUNT_ID);
       await flushMicrotasks();
       expect(startAccount).toHaveBeenCalledTimes(2);
       expect(stopAccount).toHaveBeenCalledOnce();
     } finally {
-      release.resolve();
+      enteredGate.release();
       await firstStop;
       await secondStop;
       await manager.stopChannel("discord");

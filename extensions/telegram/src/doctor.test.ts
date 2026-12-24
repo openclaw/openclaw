@@ -1,4 +1,3 @@
-// Telegram tests cover doctor plugin behavior.
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mergeTelegramAccountConfig } from "./account-config.js";
@@ -9,6 +8,17 @@ const listTelegramAccountIdsMock = vi.hoisted(() => vi.fn());
 const inspectTelegramAccountMock = vi.hoisted(() => vi.fn());
 const lookupTelegramChatIdMock = vi.hoisted(() => vi.fn());
 const DOCTOR_FIX_COMMAND = "openclaw doctor --fix";
+
+function telegramConfig<T extends object>(telegram: T) {
+  return { channels: { telegram } };
+}
+
+function telegramAccessGroupConfig(allowFrom: string[], member = "111"): OpenClawConfig {
+  return {
+    ...telegramConfig({ botToken: "123:abc", allowFrom }),
+    accessGroups: { owners: { type: "message.senders", members: { telegram: [member] } } },
+  };
+}
 
 async function collectPreviewWarnings(cfg: OpenClawConfig, env?: NodeJS.ProcessEnv) {
   const collect = telegramDoctor.collectPreviewWarnings;
@@ -97,18 +107,14 @@ describe("telegram doctor", () => {
 
   it("migrates explicit webhook ports and explains how to move the callback", async () => {
     const normalized = telegramDoctor.normalizeCompatibilityConfig!({
-      cfg: {
-        channels: {
-          telegram: {
-            botToken: "tok",
-            webhookUrl: "https://example.test/hook",
-            webhookSecret: "secret",
-            webhookPath: "/hook",
-            webhookPort: 8787,
-            webhookHost: "127.0.0.1",
-          },
-        },
-      } satisfies OpenClawConfig,
+      cfg: telegramConfig({
+        botToken: "tok",
+        webhookUrl: "https://example.test/hook",
+        webhookSecret: "secret",
+        webhookPath: "/hook",
+        webhookPort: 8787,
+        webhookHost: "127.0.0.1",
+      }) satisfies OpenClawConfig,
     });
     expect(normalized.config.channels?.telegram).toMatchObject({
       legacyWebhook: { port: 8787, host: "127.0.0.1" },
@@ -220,15 +226,13 @@ describe("telegram doctor", () => {
   });
 
   it("describes raw SecretRef-backed webhook config without resolving credentials", async () => {
-    const notes = await collectWebhookNotes({
-      channels: {
-        telegram: {
-          botToken: { source: "file", provider: "fixture", id: "/bot-token" },
-          webhookSecret: "synthetic-webhook-secret",
-          webhookUrl: "https://example.test/hook",
-        },
-      },
-    });
+    const notes = await collectWebhookNotes(
+      telegramConfig({
+        botToken: { source: "file" as const, provider: "fixture", id: "/bot-token" },
+        webhookSecret: "synthetic-webhook-secret",
+        webhookUrl: "https://example.test/hook",
+      }),
+    );
     expect(notes.infoNotes).toContainEqual(
       expect.stringContaining("no legacy listener is configured"),
     );
@@ -253,41 +257,6 @@ describe("telegram doctor", () => {
     });
   });
 
-  it("strips retired tuning knobs at root, account, group, and topic scope", () => {
-    const normalize = telegramDoctor.normalizeCompatibilityConfig;
-    if (!normalize) {
-      throw new Error("expected telegram compatibility normalizer");
-    }
-    const result = normalize({
-      cfg: {
-        channels: {
-          telegram: {
-            timeoutSeconds: 1,
-            mediaGroupFlushMs: 2,
-            pollingStallThresholdMs: 3,
-            retry: { attempts: 4 },
-            errorCooldownMs: 5,
-            accounts: {
-              work: { timeoutSeconds: 6, retry: { attempts: 7 } },
-            },
-            groups: {
-              "-100": {
-                errorCooldownMs: 8,
-                topics: { "1": { errorCooldownMs: 9, requireMention: true } },
-              },
-            },
-          },
-        },
-      } as never,
-    });
-
-    expect(result.config.channels?.telegram).toEqual({
-      accounts: { work: {} },
-      groups: { "-100": { topics: { "1": { requireMention: true } } } },
-    });
-    expect(result.changes).toContain("Removed retired Telegram tuning knobs.");
-  });
-
   it("preserves account identifiers while removing retired tuning only at config scopes", () => {
     const normalize = telegramDoctor.normalizeCompatibilityConfig!;
     const accountIds = [
@@ -299,6 +268,10 @@ describe("telegram doctor", () => {
     ];
     const account = {
       botToken: "123:synthetic",
+      timeoutSeconds: 1,
+      mediaGroupFlushMs: 2,
+      pollingStallThresholdMs: 3,
+      errorCooldownMs: 4,
       retry: { attempts: 2 },
       groups: {
         "-100": {
@@ -314,14 +287,10 @@ describe("telegram doctor", () => {
         },
       },
     };
-    const cfg = {
-      channels: {
-        telegram: {
-          ...account,
-          accounts: Object.fromEntries(accountIds.map((id) => [id, account])),
-        },
-      },
-    } as unknown as OpenClawConfig;
+    const cfg = telegramConfig({
+      ...account,
+      accounts: Object.fromEntries(accountIds.map((id) => [id, account])),
+    }) as unknown as OpenClawConfig;
     const before = structuredClone(cfg);
     const expected = {
       botToken: "123:synthetic",
@@ -375,23 +344,19 @@ describe("telegram doctor", () => {
     }
 
     const result = normalize({
-      cfg: {
-        channels: {
-          telegram: {
+      cfg: telegramConfig({
+        includeGroupHistoryContext: "none",
+        historyLimit: 12,
+        accounts: {
+          work: {
             includeGroupHistoryContext: "none",
-            historyLimit: 12,
-            accounts: {
-              work: {
-                includeGroupHistoryContext: "none",
-                historyLimit: 4,
-              },
-              ops: {
-                includeGroupHistoryContext: "recent",
-              },
-            },
+            historyLimit: 4,
+          },
+          ops: {
+            includeGroupHistoryContext: "recent",
           },
         },
-      } as never,
+      }) as never,
     });
 
     const telegram = result.config.channels?.telegram;
@@ -409,24 +374,74 @@ describe("telegram doctor", () => {
   });
 
   it("finds invalid allowFrom entries across scopes", async () => {
-    const warnings = await collectPreviewWarnings({
-      channels: {
-        telegram: {
-          allowFrom: ["@top"],
-          accounts: {
-            work: {
-              allowFrom: ["tg:@work", -1001234567890],
-              groups: { "-100123": { topics: { "99": { allowFrom: ["@topic"] } } } },
-            },
+    const warnings = await collectPreviewWarnings(
+      telegramConfig({
+        allowFrom: ["@top"],
+        accounts: {
+          work: {
+            allowFrom: ["tg:@work", -1001234567890],
+            groups: { "-100123": { topics: { "99": { allowFrom: ["@topic"] } } } },
           },
         },
-      },
-    } as unknown as OpenClawConfig);
+      }) as unknown as OpenClawConfig,
+    );
 
     expect(warnings).toContain(
       "- Telegram allowFrom contains 4 invalid sender entries (e.g. @top); Telegram authorization requires positive numeric sender user IDs.",
     );
     expect(warnings[1]).toContain(DOCTOR_FIX_COMMAND);
+  });
+
+  it("reports access group members separately from invalid literal entries", async () => {
+    const accessGroups = {
+      owners: {
+        type: "message.senders",
+        members: { "*": ["111"], telegram: ["222", "alice", "tg:*", "tg: 333"] },
+      },
+      aud: { type: "discord.channelAudience", guildId: "guild", channelId: "channel" },
+      dc: { type: "message.senders", members: { discord: ["111"] } },
+    } satisfies OpenClawConfig["accessGroups"];
+    Object.assign(accessGroups, {
+      bad: { type: "message.senders" },
+      obj: { type: "message.senders", members: { telegram: [{ toString: 1 }] } },
+    });
+    const warnings = await collectPreviewWarnings({
+      ...telegramConfig({
+        allowFrom: [
+          "accessGroup:owners",
+          "tg:accessGroup:owners",
+          ...["ghost", "aud", "bad", "obj", "dc"].map((name) => `accessGroup:${name}`),
+        ],
+      }),
+      accessGroups,
+    });
+    expect(warnings).toEqual([
+      expect.stringContaining("1 invalid sender entry (e.g. tg:accessGroup:owners)"),
+      expect.stringContaining(DOCTOR_FIX_COMMAND),
+      expect.stringContaining("4 invalid sender groups"),
+      expect.stringMatching(/accessGroups\.owners\.members\.telegram .*\(e\.g\. alice\)/),
+    ]);
+    expect(warnings.slice(2).join(" ")).not.toContain("--fix");
+  });
+
+  it("accepts numeric Telegram access group members", async () => {
+    const cfg = telegramAccessGroupConfig(["accessGroup:owners"]);
+    Object.assign(cfg, {
+      accessGroups: { owners: { type: "message.senders", members: { telegram: [111] } } },
+    });
+    expect(await collectPreviewWarnings(cfg)).toEqual([]);
+  });
+
+  it.each([
+    { name: "absent" },
+    { name: "null", accessGroups: null },
+    { name: "an array", accessGroups: [{ type: "message.senders", members: {} }] },
+  ])("warns about a group reference when accessGroups is $name", async ({ accessGroups }) => {
+    const cfg: OpenClawConfig = telegramConfig({ allowFrom: ["accessGroup:0"] });
+    Object.assign(cfg, accessGroups === undefined ? {} : { accessGroups });
+    expect(await collectPreviewWarnings(cfg)).toEqual([
+      expect.stringContaining("invalid sender group (accessGroup:0)"),
+    ]);
   });
 
   it("formats group-policy and empty-allowlist warnings", () => {
@@ -445,18 +460,14 @@ describe("telegram doctor", () => {
   });
 
   it("warns when Telegram groups use a non-object shape", async () => {
-    const cfg = {
-      channels: {
-        telegram: {
-          groups: ["-1001234567890"],
-          accounts: {
-            work: {
-              groups: null,
-            },
-          },
+    const cfg = telegramConfig({
+      groups: ["-1001234567890"],
+      accounts: {
+        work: {
+          groups: null,
         },
       },
-    } as unknown as OpenClawConfig;
+    }) as unknown as OpenClawConfig;
 
     const warnings = await collectPreviewWarnings(cfg);
     expect(warnings[0]).toContain("object map keyed by Telegram group/chat id");
@@ -464,30 +475,101 @@ describe("telegram doctor", () => {
     expect(warnings[1]).toContain(DOCTOR_FIX_COMMAND);
   });
 
+  it.each(["accessGroup:ghost", "accessGroup: "])(
+    "does not request a bot token to repair %s",
+    async (reference) => {
+      const cfg = telegramConfig({ allowFrom: [reference] });
+      const warnings = await collectPreviewWarnings(cfg);
+      expect(warnings).toEqual([expect.stringContaining(reference.trim())]);
+      expect(warnings[0]).toContain("accessGroups");
+      expect(warnings[0]).not.toContain(DOCTOR_FIX_COMMAND);
+      const result = await repairConfig(cfg);
+      expect(result.warnings).toEqual(warnings);
+      expect(resolveCommandSecretRefsViaGatewayMock).not.toHaveBeenCalled();
+      expect(lookupTelegramChatIdMock).not.toHaveBeenCalled();
+      expect(result.config).toBe(cfg);
+      expect(result.changes).toEqual([]);
+    },
+  );
+
+  it("repairs only the username alongside a missing group", async () => {
+    lookupTelegramChatIdMock.mockResolvedValue("222");
+    const cfg = telegramConfig({
+      botToken: "123:abc",
+      allowFrom: ["accessGroup:ghost", "accessGroup:", "@bob"],
+    });
+    const warnings = await collectPreviewWarnings(cfg);
+    expect(warnings).toContainEqual(expect.stringContaining("accessGroup:ghost"));
+    expect(warnings).toContainEqual(expect.stringContaining(DOCTOR_FIX_COMMAND));
+    const result = await repairConfig(cfg);
+    expect(result.warnings).toEqual([expect.stringContaining("2 invalid sender groups")]);
+    expect(lookupTelegramChatIdMock.mock.calls).toEqual([
+      [expect.objectContaining({ chatId: "@bob" })],
+    ]);
+    expect(result.config.channels?.telegram?.allowFrom).toEqual([
+      "accessGroup:ghost",
+      "accessGroup:",
+      "222",
+    ]);
+  });
+
   it("repairs @username entries to numeric ids", async () => {
     lookupTelegramChatIdMock.mockResolvedValue("111");
 
-    const result = await repairConfig({
-      channels: {
-        telegram: {
-          botToken: "123:abc",
-          allowFrom: ["@testuser"],
-        },
-      },
-    } as unknown as OpenClawConfig);
+    const result = await repairConfig(
+      telegramConfig({
+        botToken: "123:abc",
+        allowFrom: ["@testuser"],
+      }) as unknown as OpenClawConfig,
+    );
 
     expect(result.config.channels?.telegram?.allowFrom).toEqual(["111"]);
     expect(result.changes[0]).toContain("@testuser");
   });
 
+  it("leaves invalid group members for preview without resolving credentials", async () => {
+    const cfg = telegramAccessGroupConfig(["accessGroup:owners"], "alice");
+    const result = await repairConfig(cfg);
+    expect(resolveCommandSecretRefsViaGatewayMock).not.toHaveBeenCalled();
+    expect(lookupTelegramChatIdMock).not.toHaveBeenCalled();
+    expect(result.config).toBe(cfg);
+    expect(result.changes).toEqual([]);
+  });
+
+  it("resolves a username while preserving and deduplicating group references", async () => {
+    lookupTelegramChatIdMock.mockImplementation(async ({ chatId }) =>
+      chatId === "@bob" ? "222" : null,
+    );
+    const cfg = telegramAccessGroupConfig(["accessGroup:owners", " accessGroup:owners ", "@bob"]);
+    const result = await repairConfig(cfg);
+    expect(lookupTelegramChatIdMock.mock.calls).toEqual([
+      [expect.objectContaining({ chatId: "@bob" })],
+    ]);
+    expect(result.config.channels?.telegram?.allowFrom).toEqual(["accessGroup:owners", "222"]);
+    expect(result.config.accessGroups).toEqual(cfg.accessGroups);
+  });
+
+  it("looks up a prefixed group-like entry as a literal sender", async () => {
+    await repairConfig(telegramAccessGroupConfig(["tg:accessGroup:owners"]));
+    expect(lookupTelegramChatIdMock.mock.calls).toEqual([
+      [expect.objectContaining({ chatId: "@accessGroup:owners" })],
+    ]);
+  });
+
+  it("reports a negative sender ID beside a valid group like a direct numeric sender", async () => {
+    const result = await repairConfig(telegramAccessGroupConfig(["accessGroup:owners", "-100123"]));
+    expect(lookupTelegramChatIdMock).not.toHaveBeenCalled();
+    expect(result.changes).toEqual([
+      "- channels.telegram.allowFrom: invalid sender entry -100123; allowFrom requires positive numeric Telegram user IDs. Move group chat IDs under channels.telegram.groups.",
+    ]);
+  });
+
   it("surfaces negative chat ids as invalid allowFrom sender entries", async () => {
-    const result = await repairConfig({
-      channels: {
-        telegram: {
-          allowFrom: [-1001234567890],
-        },
-      },
-    } as unknown as OpenClawConfig);
+    const result = await repairConfig(
+      telegramConfig({
+        allowFrom: [-1001234567890],
+      }) as unknown as OpenClawConfig,
+    );
 
     expect(result.config.channels?.telegram?.allowFrom).toEqual([-1001234567890]);
     expect(result.changes).toEqual([
@@ -497,17 +579,13 @@ describe("telegram doctor", () => {
 
   it("warns when @username entries cannot be resolved because configured tokens are unavailable", async () => {
     resolveCommandSecretRefsViaGatewayMock.mockResolvedValueOnce({
-      resolvedConfig: {
-        channels: {
-          telegram: {
-            accounts: {
-              inactive: {
-                allowFrom: ["@testuser"],
-              },
-            },
+      resolvedConfig: telegramConfig({
+        accounts: {
+          inactive: {
+            allowFrom: ["@testuser"],
           },
         },
-      },
+      }),
       diagnostics: [],
       targetStatesByPath: {},
       hadUnresolvedTargets: false,
@@ -521,18 +599,16 @@ describe("telegram doctor", () => {
       config: {},
     });
 
-    const result = await repairConfig({
-      channels: {
-        telegram: {
-          accounts: {
-            inactive: {
-              botToken: { source: "env", provider: "default", id: "TELEGRAM_BOT_TOKEN" },
-              allowFrom: ["@testuser"],
-            },
+    const result = await repairConfig(
+      telegramConfig({
+        accounts: {
+          inactive: {
+            botToken: { source: "env", provider: "default", id: "TELEGRAM_BOT_TOKEN" },
+            allowFrom: ["@testuser"],
           },
         },
-      },
-    } as unknown as OpenClawConfig);
+      }) as unknown as OpenClawConfig,
+    );
 
     expect(result.config.channels?.telegram?.accounts?.inactive?.allowFrom).toEqual(["@testuser"]);
     expect(result.changes).toEqual([
@@ -612,16 +688,14 @@ describe("telegram doctor", () => {
   );
 
   it("keeps Doctor notes available for a malformed webhook path", async () => {
-    const notes = await collectWebhookNotes({
-      channels: {
-        telegram: {
-          botToken: "tok",
-          webhookUrl: "https://example.test/hook",
-          webhookPath: "http://[",
-          webhookSecret: "secret",
-        },
-      },
-    });
+    const notes = await collectWebhookNotes(
+      telegramConfig({
+        botToken: "tok",
+        webhookUrl: "https://example.test/hook",
+        webhookPath: "http://[",
+        webhookSecret: "secret",
+      }),
+    );
     expect(notes.infoNotes).toContainEqual(
       expect.stringContaining("no legacy listener is configured"),
     );
@@ -654,19 +728,14 @@ describe("telegram doctor", () => {
   });
 
   it("warns and repairs Telegram apiRoot values that include the bot endpoint", async () => {
-    const cfg = {
-      channels: {
-        telegram: {
-          apiRoot: "https://api.telegram.org/bot123456:ABC",
-          accounts: {
-            work: {
-              apiRoot:
-                "https://proxy.example.test/custom/%62ot234567%3ADEF/?query=ignored#fragment",
-            },
-          },
+    const cfg = telegramConfig({
+      apiRoot: "https://api.telegram.org/bot123456:ABC",
+      accounts: {
+        work: {
+          apiRoot: "https://proxy.example.test/custom/%62ot234567%3ADEF/?query=ignored#fragment",
         },
       },
-    } as unknown as OpenClawConfig;
+    }) as unknown as OpenClawConfig;
 
     expect(await collectPreviewWarnings(cfg)).toContain(
       "- channels.telegram.apiRoot points at a full Telegram bot endpoint; apiRoot must be the Bot API root only. Telegram refuses this value until it is repaired.",
@@ -684,13 +753,9 @@ describe("telegram doctor", () => {
   });
 
   it("warns when default env fallback token is missing after migration", async () => {
-    const cfg = {
-      channels: {
-        telegram: {
-          allowFrom: ["123"],
-        },
-      },
-    } as unknown as OpenClawConfig;
+    const cfg = telegramConfig({
+      allowFrom: ["123"],
+    }) as unknown as OpenClawConfig;
 
     inspectTelegramAccountMock.mockReturnValueOnce({
       enabled: true,

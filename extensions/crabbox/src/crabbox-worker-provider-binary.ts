@@ -2,29 +2,31 @@ import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { resolveCrabboxBinary } from "./crabbox-binary.js";
 import { ensureManagedCrabboxBinary, type CrabboxBinary } from "./crabbox-managed-binary.js";
-import type { CrabboxCommandRunner } from "./crabbox-worker-command.js";
 
 export function createCrabboxWorkerBinaryResolver(dependencies: {
-  isExecutable?: (candidate: string) => boolean;
   openclawRoot: string;
-  pathEnv?: string;
-  platform?: NodeJS.Platform;
-  runCommand: CrabboxCommandRunner;
   signal: AbortSignal;
+  warn: (message: string) => void;
 }) {
+  const pathEnv = process.env.PATH;
   const binaries = new Map<string, Promise<CrabboxBinary>>();
+  const reportedFallbacks = new Set<string>();
   let defaultCandidate: string | undefined;
+  const discoverDefault = () =>
+    (defaultCandidate ??= resolveCrabboxBinary({
+      openclawRoot: dependencies.openclawRoot,
+      pathEnv,
+    }));
   return {
     async resolve(this: void, explicit?: string, signal?: AbortSignal): Promise<CrabboxBinary> {
       signal?.throwIfAborted();
-      const candidate = explicit ?? (defaultCandidate ??= resolveCrabboxBinary(dependencies));
-      // Completed acquisition remains usable by cleanup after provider disposal.
+      const candidate = explicit ?? discoverDefault();
       let resolution = binaries.get(candidate);
       if (!resolution) {
         dependencies.signal.throwIfAborted();
         resolution = ensureManagedCrabboxBinary({
           binary: candidate,
-          runCommand: dependencies.runCommand,
+          ...(explicit ? { fallbackBinary: discoverDefault() } : {}),
           signal: dependencies.signal,
         })
           .then((resolved) => {
@@ -37,11 +39,14 @@ export function createCrabboxWorkerBinaryResolver(dependencies: {
           });
         binaries.set(candidate, resolution);
       }
-      // Cancelling one waiter must not cancel provider-owned acquisition.
       const resolved = await racePromiseWithAbortSignal(resolution, signal, ({ reason }) =>
         toErrorObject(reason, "Crabbox acquisition aborted"),
       );
       signal?.throwIfAborted();
+      if (explicit && resolved.rejected && !reportedFallbacks.has(candidate)) {
+        reportedFallbacks.add(candidate);
+        dependencies.warn(resolved.rejected);
+      }
       return resolved;
     },
     async settle() {

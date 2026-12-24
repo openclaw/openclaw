@@ -1,108 +1,163 @@
 import { isDeepStrictEqual } from "node:util";
+import { subagentCompletionForOutcome } from "../../../shared/subagent-completion.js";
 import { buildAnnounceIdempotencyKey } from "../../announce-idempotency.js";
-import type { SubagentRunRecord } from "./subagent-registry.types.js";
+import { isSubagentCompletionCancelled } from "./subagent-control-kill-intent.js";
+import { isTerminalDiscardedSubagentRun } from "./subagent-delivery-state.js";
+import {
+  SUBAGENT_ENDED_REASON_KILLED,
+  subagentWorkerOutcomeStatus,
+} from "./subagent-lifecycle-events.js";
+import type { RequesterSettleWakeState, SubagentRunRecord } from "./subagent-registry.types.js";
+import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 import {
   compareSubagentRunGeneration,
   isSameSubagentRun,
   isSameSubagentRunOwner,
 } from "./subagent-run-generation.js";
 
-export function buildRequesterSettleWakeIdentity(params: {
+type RequesterSettleWakeBatch = {
   requesterSessionKey: string;
-  requesterAgentId?: string;
   batchRunIds: readonly string[];
   rearmGeneration?: number;
-  attemptIndex?: number;
-  /**
-   * Private completion turns reuse one key across attempts: a retry must not republish
-   * private input under a new identity. Deliverable turns suffix each retry so a
-   * cached terminal failure cannot replay in place of a new delivery attempt.
-   * Pause notices also use fresh attempts, even when their completion stays private.
-   */
-  sharedAttemptKey?: boolean;
   pause?: boolean;
-}): { batchKey: string; runId: string } {
-  const batchKey = [
-    `requester-settle:${params.requesterAgentId ?? "unknown"}:${params.requesterSessionKey}:${params.batchRunIds.toSorted().join(",")}`,
+};
+
+export function prepareRequesterSettleWakeBatchKey(params: RequesterSettleWakeBatch) {
+  const suffix = [
+    `${params.requesterSessionKey}:${params.batchRunIds.toSorted().join(",")}`,
     params.rearmGeneration === undefined ? undefined : `yield-${params.rearmGeneration}`,
     params.pause ? "pause" : undefined,
   ]
     .filter(Boolean)
     .join(":");
-  const attemptIndex = params.attemptIndex ?? 0;
-  return {
-    batchKey,
-    runId: buildAnnounceIdempotencyKey(
-      (params.sharedAttemptKey && !params.pause) || attemptIndex === 0
-        ? batchKey
-        : `${batchKey}:retry-${attemptIndex}`,
-    ),
-  };
+  return (agentId?: string) => `requester-settle:${agentId ?? "unknown"}:${suffix}`;
 }
 
-export function isRequesterSettleWakeForRun(params: {
-  entry: SubagentRunRecord;
-  runId: string;
+export function buildRequesterSettleWakeIdentity(
+  params: RequesterSettleWakeBatch & {
+    requesterAgentId?: string;
+    retainedWake?: Pick<RequesterSettleWakeState, "attemptCount" | "yieldedFinalDeliverable"> &
+      Partial<Pick<RequesterSettleWakeState, "status" | "nextAttemptAt">>;
+    hasPrivateCompletion?: boolean;
+  },
+): { batchKey: string; runId: string; retainedRunId?: string } {
+  const batchKey = prepareRequesterSettleWakeBatchKey(params)(params.requesterAgentId);
+  const previousAttempt = Math.max(0, (params.retainedWake?.attemptCount ?? 0) - 1);
+  const nextAttempt =
+    params.retainedWake?.status === "pending" && params.retainedWake.nextAttemptAt !== undefined;
+  const separateAttempts =
+    params.pause ||
+    !params.hasPrivateCompletion ||
+    params.retainedWake?.yieldedFinalDeliverable === true;
+  const attemptRunId = (attempt: number) =>
+    buildAnnounceIdempotencyKey(
+      separateAttempts && attempt > 0 ? `${batchKey}:retry-${attempt}` : batchKey,
+    );
+  const runId = attemptRunId(
+    nextAttempt ? (params.retainedWake?.attemptCount ?? 0) : previousAttempt,
+  );
+  const previousRunId = nextAttempt && separateAttempts ? attemptRunId(previousAttempt) : runId;
+  const retainedRunId = nextAttempt && previousRunId !== runId ? previousRunId : undefined;
+  return { batchKey, runId, retainedRunId };
+}
+
+type RequesterSettleWakeScope = {
   requesterSessionKey: string;
   requesterAgentId?: string;
   runsById: ReadonlyMap<string, SubagentRunRecord>;
-}): boolean {
-  const { entry, requesterSessionKey, requesterAgentId } = params;
-  const wake = entry.requesterSettleWake;
-  if (!wake) {
-    return false;
-  }
-  const pauseNotice = entry.pauseReason === "sessions_yield" && wake.pauseNotice;
-  // Dispatch selects the surviving members of its frozen generation. Retired
-  // rows no longer contribute to the admitted wake's identity.
-  const batchRunIds = pauseNotice
-    ? [entry.runId]
-    : wake.batchRunIds?.filter((id) => {
-        const member = params.runsById.get(id);
-        return (
-          member?.requesterSettleWake !== undefined &&
-          member.requesterSettleWake.rearmGeneration === wake.rearmGeneration
-        );
+};
+
+export function isRequesterSettleWakeForRun(
+  params: RequesterSettleWakeScope & {
+    entry: SubagentRunRecord;
+    runId: string;
+  },
+): boolean {
+  return createRequesterSettleWakeMatcher(params)(params.entry, params.runId);
+}
+
+export function createRequesterSettleWakeMatcher(params: RequesterSettleWakeScope) {
+  const { requesterSessionKey, requesterAgentId, runsById } = params;
+  const batches = new Map<
+    string,
+    {
+      batchRunIds: string[];
+      wake: RequesterSettleWakeState;
+      admitted: string;
+    }
+  >();
+  return (entry: SubagentRunRecord, runId: string): boolean => {
+    const wake = entry.requesterSettleWake;
+    if (
+      !wake ||
+      entry.requesterSessionKey !== requesterSessionKey ||
+      (entry.requesterAgentId && entry.requesterAgentId !== requesterAgentId) ||
+      !isSameSubagentRun(runsById.get(entry.runId), entry)
+    ) {
+      return false;
+    }
+    const pauseNotice = isSubagentPausedByYield(entry) && wake.pauseNotice;
+    const batchRunIds = pauseNotice
+      ? [entry.runId]
+      : wake.batchRunIds?.filter((id) => {
+          const member = runsById.get(id);
+          return (
+            member?.requesterSettleWake !== undefined &&
+            member.requesterSessionKey === entry.requesterSessionKey &&
+            member.requesterAgentId === entry.requesterAgentId &&
+            member.requesterStorePath === entry.requesterStorePath &&
+            member.requesterSettleWake.rearmGeneration === wake.rearmGeneration
+          );
+        });
+    if (!batchRunIds?.includes(entry.runId)) {
+      return false;
+    }
+    const firstRunId = batchRunIds[0]!;
+    const previous = !pauseNotice ? batches.get(firstRunId) : undefined;
+    let admitted: string;
+    if (
+      previous &&
+      previous.wake.attemptCount === wake.attemptCount &&
+      previous.wake.status === wake.status &&
+      (previous.wake.nextAttemptAt !== undefined) === (wake.nextAttemptAt !== undefined) &&
+      previous.wake.yieldedFinalDeliverable === wake.yieldedFinalDeliverable &&
+      previous.wake.rearmGeneration === wake.rearmGeneration &&
+      isDeepStrictEqual(previous.batchRunIds, batchRunIds)
+    ) {
+      admitted = previous.admitted;
+    } else {
+      const identity = buildRequesterSettleWakeIdentity({
+        requesterSessionKey,
+        requesterAgentId,
+        batchRunIds,
+        rearmGeneration: wake.rearmGeneration,
+        pause: Boolean(pauseNotice),
+        retainedWake: wake,
+        hasPrivateCompletion: batchRunIds.some(
+          (id) => runsById.get(id)?.completionTarget === "parent",
+        ),
       });
-  if (
-    entry.requesterSessionKey !== requesterSessionKey ||
-    (entry.requesterAgentId && entry.requesterAgentId !== requesterAgentId) ||
-    wake.attemptCount < 1 ||
-    !isSameSubagentRun(params.runsById.get(entry.runId), entry) ||
-    !batchRunIds?.includes(entry.runId)
-  ) {
-    return false;
-  }
-  // Mirrors the frozen admission policy: a yielded private batch that was
-  // admitted as deliverable retries under fresh keys like any public batch.
-  const sharedAttemptKey =
-    wake.yieldedFinalDeliverable !== true &&
-    batchRunIds.some((runId) => {
-      const member = params.runsById.get(runId);
-      return (
-        member?.requesterSessionKey === requesterSessionKey &&
-        (!member.requesterAgentId || member.requesterAgentId === requesterAgentId) &&
-        member.requesterSettleWake !== undefined &&
-        member.requesterSettleWake.rearmGeneration === wake.rearmGeneration &&
-        member.completionTarget === "parent"
-      );
-    });
-  // Pending backoff still belongs to the last admitted attempt, not its next retry.
+      admitted = identity.retainedRunId ?? identity.runId;
+      if (!pauseNotice) {
+        batches.set(firstRunId, { batchRunIds, wake, admitted });
+      }
+    }
+    return runId === admitted;
+  };
+}
+
+export function isSubagentObligationRetired(entry: SubagentRunRecord): boolean {
+  return isSubagentCompletionCancelled(entry) || entry.endedReason === SUBAGENT_ENDED_REASON_KILLED;
+}
+
+export function owesRequesterCompletion(entry: SubagentRunRecord): boolean {
   return (
-    params.runId ===
-    buildRequesterSettleWakeIdentity({
-      requesterSessionKey,
-      requesterAgentId,
-      batchRunIds,
-      rearmGeneration: wake.rearmGeneration,
-      attemptIndex: wake.attemptCount - 1,
-      sharedAttemptKey,
-      pause: Boolean(pauseNotice),
-    }).runId
+    entry.expectsCompletionMessage === true &&
+    !isTerminalDiscardedSubagentRun(entry) &&
+    !isSubagentObligationRetired(entry)
   );
 }
 
-/** Run, requester, and frozen delivery-policy bindings, distinct from wake progress. */
 export function captureRequesterSettleRunIdentity(entry: SubagentRunRecord) {
   return {
     runId: entry.runId,
@@ -118,8 +173,6 @@ export function captureRequesterSettleRunIdentity(entry: SubagentRunRecord) {
     controllerSessionKey: entry.controllerSessionKey,
     controllerStorePath: entry.controllerStorePath,
     requesterTurnRunId: entry.requesterTurnRunId,
-    completionRequesterSessionId: entry.completionRequesterSessionId,
-    completionRequesterLifecycleRevision: entry.completionRequesterLifecycleRevision,
   };
 }
 
@@ -133,20 +186,19 @@ export function sameRequesterSettleRunIdentity(
   );
 }
 
-/** Wake decisions retain their observed progress; retirement/presentation metadata is carried forward. */
 export function captureRequesterSettleWakeProgress(entry: SubagentRunRecord) {
   const wake = entry.requesterSettleWake;
   return (
     wake && {
       status: wake.status,
       attemptCount: wake.attemptCount,
-      replayCount: wake.replayCount ?? 0,
-      deferralCount: wake.deferralCount ?? 0,
       nextAttemptAt: wake.nextAttemptAt,
+      privateInput: wake.privateInput,
       lastError: wake.lastError,
       batchRunIds: wake.batchRunIds?.toSorted(),
       rearmGeneration: wake.rearmGeneration,
       requesterYieldBatch: wake.requesterYieldBatch === true,
+      requesterRunId: wake.requesterRunId,
       afterRequesterYield: wake.afterRequesterYield === true,
       yieldedFinalDeliverable: wake.yieldedFinalDeliverable === true,
       pauseNotice: wake.pauseNotice,
@@ -154,7 +206,6 @@ export function captureRequesterSettleWakeProgress(entry: SubagentRunRecord) {
   );
 }
 
-/** Completion custody can outlive a requester that finished without explicitly yielding. */
 export function hasRequesterCompletionCohort(entry: SubagentRunRecord): boolean {
   const wake = entry.requesterSettleWake;
   return (
@@ -163,13 +214,6 @@ export function hasRequesterCompletionCohort(entry: SubagentRunRecord): boolean 
   );
 }
 
-/**
- * A newer task cannot revoke another task's exact completion custody. A
- * yield-paused run holds no result, only its continuation: a newer execution of
- * its session without its own completion audience continues it, so the pause
- * notice no longer owes a wake. A sibling that owes its own delivery is
- * independent and leaves the paused task resumable.
- */
 export function isRequesterCompletionCohortCurrent(
   entry: SubagentRunRecord,
   latestForSession: (
@@ -179,7 +223,7 @@ export function isRequesterCompletionCohortCurrent(
   ) => SubagentRunRecord | null,
 ): boolean {
   const taskRunId = entry.taskRunId ?? entry.runId;
-  const paused = entry.pauseReason === "sessions_yield";
+  const paused = isSubagentPausedByYield(entry);
   const owner = latestForSession(
     entry.childSessionKey,
     (candidate) =>
@@ -197,7 +241,7 @@ const requesterRetirementCustody = (current: SubagentRunRecord) => ({
   requester: captureRequesterSettleRunIdentity(current),
   expectsCompletionMessage: current.expectsCompletionMessage === true,
   suppressCompletionDelivery: current.suppressCompletionDelivery === true,
-  retireAfterRequesterTurn: current.retireAfterRequesterTurn === true,
+  retireAfterSettle: current.retireAfterSettle === true,
   hasRequesterSettleWake: current.requesterSettleWake !== undefined,
   killIntent: current.killIntent && {
     requestedAt: current.killIntent.requestedAt,
@@ -214,12 +258,12 @@ const requesterRetirementCustody = (current: SubagentRunRecord) => ({
     suppressTaskDelivery: current.killReconciliation.suppressTaskDelivery === true,
   },
   batchRunIds: current.requesterSettleWake?.batchRunIds?.toSorted(),
+  requesterRunId: current.requesterSettleWake?.requesterRunId,
   rearmGeneration: current.requesterSettleWake?.rearmGeneration,
   requesterYieldBatch: current.requesterSettleWake?.requesterYieldBatch === true,
   yieldedFinalDeliverable: current.requesterSettleWake?.yieldedFinalDeliverable === true,
 });
 
-/** Async retirement cannot consume a newly rebound requester or cancellation obligation. */
 export function isRequesterRetirementCustodyCurrent(
   current: SubagentRunRecord,
   expected: SubagentRunRecord,
@@ -230,7 +274,6 @@ export function isRequesterRetirementCustodyCurrent(
   );
 }
 
-/** Runtime cohort custody survives only its own immutable row publications. */
 export function sameRequesterSettleBatch(
   left: readonly SubagentRunRecord[],
   right: readonly SubagentRunRecord[],
@@ -256,13 +299,12 @@ export function resolveCurrentRequesterSettleBatch(
   return batch;
 }
 
-/** Retry preparation may refresh progress; retained delivery keeps its observed decision. */
 export function resolveCurrentRequesterSettleWakeBatch(params: {
   observed: readonly SubagentRunRecord[];
   currentRuns: readonly SubagentRunRecord[];
   rearmGeneration: number | undefined;
   pause: boolean;
-  requireUnchangedProgress: boolean;
+  isClaimedByLiveRequesterTurn: (entry: SubagentRunRecord) => boolean;
 }): SubagentRunRecord[] | undefined {
   const batch: SubagentRunRecord[] = [];
   for (const observed of params.observed) {
@@ -272,20 +314,15 @@ export function resolveCurrentRequesterSettleWakeBatch(params: {
     const wake = entry?.requesterSettleWake;
     if (
       !entry ||
-      (entry.expectsCompletionMessage === true && entry.requesterTurnRunId) ||
+      params.isClaimedByLiveRequesterTurn(entry) ||
       !sameRequesterSettleRunIdentity(entry, observed) ||
       (wake?.yieldedFinalDeliverable === true) !==
         (observed.requesterSettleWake?.yieldedFinalDeliverable === true) ||
       !wake ||
       wake.rearmGeneration !== params.rearmGeneration ||
       (params.pause
-        ? entry.pauseReason !== "sessions_yield" || !wake.pauseNotice
-        : entry.pauseReason === "sessions_yield") ||
-      (params.requireUnchangedProgress &&
-        !isDeepStrictEqual(
-          captureRequesterSettleWakeProgress(entry),
-          captureRequesterSettleWakeProgress(observed),
-        ))
+        ? !isSubagentPausedByYield(entry) || !wake.pauseNotice
+        : isSubagentPausedByYield(entry))
     ) {
       return undefined;
     }
@@ -294,17 +331,12 @@ export function resolveCurrentRequesterSettleWakeBatch(params: {
   return batch;
 }
 
-/** A yielded cohort owns exactly one rearm generation and its recorded membership. */
-export function isRequesterYieldCohortMember(
-  entry: SubagentRunRecord,
-  batchRunIds: readonly string[],
-  rearmGeneration: number | undefined,
-): boolean {
-  const wake = entry.requesterSettleWake;
-  return (
-    wake?.requesterYieldBatch === true &&
-    wake.rearmGeneration === rearmGeneration &&
-    wake.batchRunIds?.length === batchRunIds.length &&
-    wake.batchRunIds.every((runId, index) => runId === batchRunIds[index])
-  );
+export function settledCompletions(rows: readonly SubagentRunRecord[]) {
+  return rows.flatMap((entry) => {
+    const completion = subagentCompletionForOutcome(
+      { runId: entry.runId, sessionKey: entry.childSessionKey, label: entry.label },
+      subagentWorkerOutcomeStatus(entry.endedReason, entry.execution.outcome),
+    );
+    return completion ? [completion] : [];
+  });
 }

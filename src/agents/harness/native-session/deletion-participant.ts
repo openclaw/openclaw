@@ -6,9 +6,11 @@ import type { AgentHarnessSessionDeletionMutation } from "../types.js";
 export type NativeSessionDeletionParticipant = {
   binding?: PluginStateNativeBindingPlan;
   source?: DatabasePathIdentity;
-  /** Selected before execution only when the host requires native transaction atomicity. */
-  nativeMutation?: AgentHarnessSessionDeletionMutation & { prepare(): Promise<void> };
-  assertCurrent(): void;
+  memoryMutation?: {
+    commit(assertCurrent: () => void): Promise<void>;
+    rollback(assertCurrent: () => void): Promise<void>;
+  };
+  assertCurrent(this: void): void;
   renewalPending(): boolean;
   joinRenewal(): Promise<void>;
   quiesce(): void;
@@ -34,7 +36,6 @@ export function getNativeSessionDeletionParticipant(mutation: AgentHarnessSessio
   return participants.get(mutation);
 }
 
-/** Preserve the audited participant when a harness adds live authority and commit-only facts. */
 export function wrapNativeSessionDeletionMutation(
   mutation: AgentHarnessSessionDeletionMutation,
   hooks: { assertCurrent(): void; committed(): void; rolledBack(): void },
@@ -56,16 +57,23 @@ export function wrapNativeSessionDeletionMutation(
   const wrapped = wrap(mutation);
   const participant = participants.get(mutation);
   if (participant) {
-    const nativeMutation = participant.nativeMutation;
-    // An unresolved binding must keep the outer exact-client cleanup owner reachable.
+    const memoryMutation = participant.memoryMutation;
     participant.retain(hooks);
     participants.set(wrapped, {
       ...participant,
-      ...(nativeMutation
+      ...(memoryMutation
         ? {
-            nativeMutation: {
-              ...wrap(nativeMutation),
-              prepare: () => nativeMutation.prepare(),
+            memoryMutation: {
+              async commit(assertCurrent) {
+                await memoryMutation.commit(assertCurrent);
+                hooks.committed();
+              },
+              async rollback(assertCurrent) {
+                await memoryMutation.rollback(assertCurrent);
+                if (!participant.unknown) {
+                  hooks.rolledBack();
+                }
+              },
             },
           }
         : {}),
@@ -90,7 +98,6 @@ export function wrapNativeSessionDeletionMutation(
   return wrapped;
 }
 
-/** ACP has no reversible storage effect; its finalizer becomes eligible only after A COMMIT. */
 export function createNativeSessionCommitFinalizer(mutation: AgentHarnessSessionDeletionMutation) {
   const custody = new Set<object>();
   return bindNativeSessionDeletionParticipant(mutation, {

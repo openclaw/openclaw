@@ -1,4 +1,3 @@
-// Resolves extension Vitest configs, costs, and batch shards for plugin test runs.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -32,12 +31,14 @@ import { isWhatsAppExtensionRoot } from "../../test/vitest/vitest.extension-what
 import { isZaloExtensionRoot } from "../../test/vitest/vitest.extension-zalo-paths.mjs";
 import { isSharedVitestExcludedPath } from "../../test/vitest/vitest.pattern-file.ts";
 import { isPluginControlUiPath } from "../../test/vitest/vitest.ui-paths.mjs";
+import { isGitWorktreeRoot } from "../check-file-utils.ts";
 import { BUNDLED_PLUGIN_PATH_PREFIX, BUNDLED_PLUGIN_ROOT_DIR } from "./bundled-plugin-paths.mjs";
 import { hasExtensionMetadata, listAvailableExtensionIds } from "./changed-extensions.mts";
 import { isRuntimePlacementIncludePatterns } from "./ci-test-timings-schema.mts";
 import { readCompactGroupTimings } from "./ci-test-timings.mts";
 import { GIT_LS_FILES_MAX_BUFFER_BYTES } from "./list-test-files.mts";
 import { parsePositiveInt } from "./numeric-options.mjs";
+import { splitTestTargetChunks } from "./test-target-chunks.mts";
 import { resolveVitestPretestBuildMode } from "./vitest-build-prerequisites.mts";
 import { createCompactSplitTimingGeneration } from "./vitest-shard-metadata.mts";
 
@@ -46,8 +47,7 @@ const TRACKED_EXTENSION_TEST_PATHSPECS = [
   `:(glob)${BUNDLED_PLUGIN_ROOT_DIR}/**/*.test.ts`,
   `:(glob)${BUNDLED_PLUGIN_ROOT_DIR}/**/*.test.tsx`,
 ];
-/** Default number of shards for broad bundled extension test batches. */
-export const DEFAULT_EXTENSION_TEST_SHARD_COUNT = 8;
+export const DEFAULT_EXTENSION_TEST_SHARD_COUNT = 10;
 export type ExtensionTestPlanGroup = {
   config: string;
   estimatedCost: number;
@@ -69,15 +69,10 @@ export type ExtensionBatchPlan = {
 type ExtensionTestShard = ExtensionBatchPlan & { checkName: string };
 
 const EXTENSION_TEST_COST_MULTIPLIERS: Record<string, number> = {
-  // Median wrapper seconds per counting file from PR runs 35490342736,
-  // 35490482496, 35490609684 and 35491344005 (two CPUs, two workers).
   // oxlint-disable-next-line oxc/approx-constant -- measured seconds per file, not Euler's constant.
   "test/vitest/vitest.extension-acpx.config.ts": 2.718,
   "test/vitest/vitest.extension-browser.config.ts": 0.478,
-  // Refreshed after #153539: median wrapper seconds/file in successful PR runs
-  // 35537834254, 35537743091 and 35537672782 (two CPUs, two-worker budget).
   "test/vitest/vitest.extension-codex.config.ts": 2.49,
-  // Same refreshed cohort: 114 envelopes, including the Codex native fixtures.
   "test/vitest/vitest.extension-database-workers.config.ts": 7.599,
   "test/vitest/vitest.extension-diffs.config.ts": 0.734,
   "test/vitest/vitest.extension-discord.config.ts": 0.55,
@@ -101,46 +96,25 @@ const EXTENSION_TEST_COST_MULTIPLIERS: Record<string, number> = {
   "test/vitest/vitest.extension-zalo.config.ts": 0.523,
   "test/vitest/vitest.extensions.config.ts": 0.642,
 };
-// Retain the pre-parallel PR rates as serial references. Future parallel samples
-// belong in EXTENSION_TEST_COST_MULTIPLIERS and must not be discounted again.
 const EXTENSION_TEST_SERIAL_REFERENCE_COST_MULTIPLIERS: Record<string, number> = {
   "test/vitest/vitest.extension-slack.config.ts": 1.375,
   "test/vitest/vitest.extension-telegram.config.ts": 5.061,
 };
-// Two-worker Slack measured 171.941 -> 134.990s; matched two-CPU Telegram measured
-// 41.447 -> 31.686s. Use a conservative 1.2x estimate only for multi-file work.
 const CONSERVATIVE_EXTENSION_PARALLEL_SPEEDUP = 1.2;
-// Isolated Codex workers retire each mocked graph instead of accumulating it (#125839).
-// Bound cold imports per envelope while sharing startup across parallel files.
 const CODEX_EXTENSION_TEST_PROCESS_FILE_LIMIT = 24;
-// Native app-server files already run in isolated forks. Preserve their measured
-// 12-file envelope boundary independently of the ordinary Codex lane.
 const CODEX_DATABASE_WORKER_TEST_PROCESS_FILE_LIMIT = 12;
 const MATRIX_EXTENSION_TEST_PROCESS_FILE_LIMIT = 40;
 const TELEGRAM_EXTENSION_TEST_PROCESS_FILE_LIMIT = 10;
 const TELEGRAM_EXTENSION_TEST_JOB_FILE_LIMIT = 10;
 const EXTENSION_TEST_PROCESS_FILE_LIMITS = new Map<string, number>([
   ["test/vitest/vitest.extension-codex.config.ts", CODEX_EXTENSION_TEST_PROCESS_FILE_LIMIT],
-  // The non-isolated Matrix suite intentionally shares module state within a process.
-  // Bound its lifetime so Vite's transformed module graph cannot grow across the whole suite.
   ["test/vitest/vitest.extension-matrix.config.ts", MATRIX_EXTENSION_TEST_PROCESS_FILE_LIMIT],
-  [
-    "test/vitest/vitest.extension-telegram.config.ts",
-    // Isolated thread workers retire each mocked graph. Keep one existing job
-    // envelope per process so its files can share the configured worker pool.
-    TELEGRAM_EXTENSION_TEST_PROCESS_FILE_LIMIT,
-  ],
+  ["test/vitest/vitest.extension-telegram.config.ts", TELEGRAM_EXTENSION_TEST_PROCESS_FILE_LIMIT],
 ]);
 const EXTENSION_TEST_JOB_FILE_LIMITS = new Map<string, number>([
-  // The 468-file catch-all took 528–829s on two detected CPUs. Six jobs leave
-  // room for checkout/setup without changing its non-isolated worker lifecycle.
   ["test/vitest/vitest.extensions.config.ts", 90],
-  // Run 33449014227: QA took 203s and isolated providers 271s on two detected
-  // CPUs. Reuse the job-only bound; Vitest keeps each config's file lifecycle.
   ["test/vitest/vitest.extension-qa.config.ts", 90],
   ["test/vitest/vitest.extension-providers.config.ts", 90],
-  // Retain the existing Telegram job inventory while its isolated thread files
-  // share one process. Native database-worker files keep their separate lifecycle.
   ["test/vitest/vitest.extension-telegram.config.ts", TELEGRAM_EXTENSION_TEST_JOB_FILE_LIMIT],
 ]);
 const EXTENSION_TEST_CONFIG_ROUTES: Array<[(root: string) => boolean, string]> = [
@@ -185,8 +159,9 @@ function isSkippedTrackedTestFile(relativePath: string) {
 
 let trackedRepoTestFiles: string[] | null | undefined;
 export function listTrackedTestPlanFiles(cwd: string, pathspecs: readonly string[]) {
-  // Query only the planner-owned tree: a full-repo inventory can overflow
-  // spawnSync's buffer and either truncate the plan or force directory walks.
+  if (!isGitWorktreeRoot(cwd)) {
+    return null;
+  }
   const result = spawnSync("git", ["ls-files", "-z", "--", ...pathspecs], {
     cwd,
     encoding: "utf8",
@@ -200,8 +175,6 @@ export function listTrackedTestPlanFiles(cwd: string, pathspecs: readonly string
 }
 
 function loadTrackedRepoTestFiles() {
-  // Tracked repository metadata is immutable during one planner invocation.
-  // Reuse one inventory so broad extension plans do not fork Git per plugin.
   if (trackedRepoTestFiles === undefined) {
     trackedRepoTestFiles =
       listTrackedTestPlanFiles(repoRoot, TRACKED_EXTENSION_TEST_PATHSPECS)?.filter(
@@ -261,7 +234,6 @@ function listFilesystemTestFiles(rootPath: string, cwd = repoRoot) {
   return files.toSorted((left, right) => left.localeCompare(right));
 }
 
-/** List working-tree test files for extension roots, including new untracked tests. */
 export function listExtensionTestFilesForRoots(roots: string[], cwd = repoRoot) {
   const files = roots.flatMap((root) => {
     const rootPath = path.join(cwd, root);
@@ -285,23 +257,10 @@ function splitTargetsByFileLimit(targets: string[], maxFilesPerChunk: number) {
     return [orderedTargets];
   }
 
-  const chunkCount = Math.ceil(orderedTargets.length / maxFilesPerChunk);
-  const baseSize = Math.floor(orderedTargets.length / chunkCount);
-  const remainder = orderedTargets.length % chunkCount;
-  const chunks = [];
-  let offset = 0;
-  for (let index = 0; index < chunkCount; index += 1) {
-    const chunkSize = baseSize + (index < remainder ? 1 : 0);
-    chunks.push(orderedTargets.slice(offset, offset + chunkSize));
-    offset += chunkSize;
-  }
-  return chunks;
+  return splitTestTargetChunks(orderedTargets, Math.ceil(orderedTargets.length / maxFilesPerChunk));
 }
 
 export const DATABASE_WORKER_CONFIG = "test/vitest/vitest.extension-database-workers.config.ts";
-// The 185-file native worker envelope was still running after 58 minutes in
-// run 35176277297. Include migrated files too: run 35477485803 packed 149
-// database-worker files into one serial job that took 27 minutes.
 export const DATABASE_WORKER_TEST_JOB_FILE_LIMIT = 20;
 
 function splitWorkerTargetsByOriginalConfig(
@@ -329,14 +288,11 @@ function resolveExtensionTestJobFileLimit(config: string) {
   );
 }
 
-/** Split an extension config's test files across bounded process lifetimes when required. */
 export function splitExtensionTestProcessTargets(config: string, targets: string[]): string[][] {
   if (config === DATABASE_WORKER_CONFIG) {
     return splitWorkerTargetsByOriginalConfig(
       targets.filter((file) => !isSharedVitestExcludedPath(file, BUNDLED_PLUGIN_ROOT_DIR)),
       (originalConfig, files) =>
-        // The Telegram thread proof does not cover its native fork-owned files.
-        // Retain their one-file process lifetime from #123576.
         originalConfig === "test/vitest/vitest.extension-telegram.config.ts"
           ? files.map((file) => [file])
           : splitExtensionTestProcessTargets(originalConfig, files),
@@ -351,7 +307,6 @@ export function splitExtensionTestProcessTargets(config: string, targets: string
     : [uniqueSortedTargets(targets)];
 }
 
-/** Only the qualified Telegram native-worker cohort may overlap singleton processes. */
 export function canOverlapTelegramSingletonProcesses(
   config: string,
   files: readonly string[] | null | undefined,
@@ -369,7 +324,6 @@ export function canOverlapTelegramSingletonProcesses(
   return processes.length === files.length && processes.every((process) => process.length === 1);
 }
 
-/** Split an extension config's test files into CI envelopes without changing process lifetime. */
 export function splitExtensionTestJobTargets(config: string, targets: string[]) {
   if (config === DATABASE_WORKER_CONFIG) {
     return splitWorkerTargetsByOriginalConfig(
@@ -386,13 +340,46 @@ export function splitExtensionTestJobTargets(config: string, targets: string[]) 
     : [uniqueSortedTargets(targets)];
 }
 
-/** Whether a Vitest invocation can safely be split into independent one-shot processes. */
+export function groupScheduledExtensionRuntimeTargets(
+  chunks: string[][],
+  protectedPrefix: number,
+): string[][] {
+  const movable = chunks.slice(protectedPrefix);
+  const modes = new Map(
+    movable
+      .flat()
+      .map((file) => [file, resolveVitestPretestBuildMode([{ includePatterns: [file] }])]),
+  );
+  const runtimeChunks = new Set(
+    movable.filter(
+      (files) =>
+        files.some((file) => modes.get(file) === "runtime") &&
+        files.every((file) => modes.get(file) !== "private-qa"),
+    ),
+  );
+  if (runtimeChunks.size < 2) {
+    return chunks;
+  }
+  const files = [...runtimeChunks].flat();
+  const runtimeFirst = [
+    ...files.filter((file) => modes.get(file) === "runtime"),
+    ...files.filter((file) => modes.get(file) !== "runtime"),
+  ];
+  let offset = 0;
+  return chunks.map((chunk) => {
+    if (!runtimeChunks.has(chunk)) {
+      return chunk;
+    }
+    const next = uniqueSortedTargets(runtimeFirst.slice(offset, offset + chunk.length));
+    offset += chunk.length;
+    return next;
+  });
+}
+
 export function shouldSplitExtensionTestProcesses(config: string, vitestArgs: string[] = []) {
   if (config !== DATABASE_WORKER_CONFIG && !EXTENSION_TEST_PROCESS_FILE_LIMITS.has(config)) {
     return false;
   }
-  // Per-test retries and exact file exclusions preserve independent process scopes.
-  // Other options may own suite-wide bail, watch, sharding, or report state.
   for (let index = 0; index < vitestArgs.length; index++) {
     const option = /^(--retry|--exclude)(?:=(.+))?$/u.exec(vitestArgs[index]!);
     if (!option) {
@@ -409,7 +396,6 @@ export function shouldSplitExtensionTestProcesses(config: string, vitestArgs: st
   return true;
 }
 
-/** Resolve process targets for an extension config, expanding roots only when it is bounded. */
 export function createExtensionTestProcessTargetChunks(
   config: string,
   roots: string[],
@@ -419,8 +405,6 @@ export function createExtensionTestProcessTargetChunks(
   if (!shouldSplitExtensionTestProcesses(config, vitestArgs)) {
     return [roots];
   }
-  // Explicit file targets replace Vitest's root discovery, so inventory the working tree.
-  // Otherwise a newly authored untracked test would silently disappear from a broad run.
   const discoveredFiles = listExtensionTestFilesForRoots(roots, cwd);
   if (discoveredFiles.length === 0) {
     return [roots];
@@ -440,7 +424,6 @@ function countTestFiles(rootPath: string) {
   return listFilesystemTestFiles(rootPath).length;
 }
 
-/** Exact envelope identity survives ordinal renumbering without crossing worker policies. */
 export function createExtensionTestTimingKey(
   config: string,
   files: readonly string[],
@@ -482,7 +465,6 @@ export function estimateExtensionTestCost(
     if (measured !== undefined) {
       return Math.max(1, Math.ceil(measured));
     }
-    // Retain the serial estimate until this policy has an exact measurement.
     const { OPENCLAW_TEST_PROJECTS_PARALLEL: _parallel, ...serialEnv } = env;
     return estimateExtensionTestCost(config, testFileCount, files, serialEnv);
   }
@@ -494,9 +476,6 @@ export function estimateExtensionTestCost(
         (serialReference === undefined
           ? 1
           : serialReference / CONSERVATIVE_EXTENSION_PARALLEL_SPEEDUP));
-  // After #153539, the slowest pure app-server envelope in PR runs 35537834254,
-  // 35537743091 and 35537672782 took 190.394s / 11 files on two workers.
-  // Preserve its rounded-up wrapper wall/file floor over the mixed config median.
   const appServerFiles =
     config === DATABASE_WORKER_CONFIG
       ? files.filter((file) => file.startsWith("extensions/codex/src/app-server/")).length
@@ -533,7 +512,6 @@ export function estimateExtensionTestCost(
   );
 }
 
-/** Resolve the dedicated Vitest config for an extension root or test file. */
 export function resolveExtensionTestConfig(target: string) {
   if (databaseWorkerExtensionTestFiles.includes(target)) {
     return "test/vitest/vitest.extension-database-workers.config.ts";
@@ -586,7 +564,6 @@ function resolveExtensionDirectory(targetArg: string | undefined, cwd = process.
   );
 }
 
-/** Resolve the Vitest configs, files, and estimated cost for one extension target. */
 export function resolveExtensionTestPlan(params: { cwd?: string; targetArg?: string } = {}) {
   const cwd = params.cwd ?? process.cwd();
   const targetArg = params.targetArg;
@@ -684,7 +661,6 @@ export function mergeExtensionTestPlans(plans: ResolvedExtensionTestPlan[]): Ext
   };
 }
 
-/** Resolve a combined extension test plan for explicit or all available extension ids. */
 export function resolveExtensionBatchPlan(params: { cwd?: string; extensionIds?: string[] } = {}) {
   const cwd = params.cwd ?? process.cwd();
   const hasExplicitExtensionIds = params.extensionIds !== undefined;
@@ -716,7 +692,6 @@ function pickLeastLoadedShard(shards: PendingExtensionTestShard[]) {
   });
 }
 
-/** Create balanced extension test shards from per-extension plans. */
 export function createExtensionTestShards(
   params: { cwd?: string; extensionIds?: string[]; shardCount?: number | string } = {},
 ): ExtensionTestShard[] {

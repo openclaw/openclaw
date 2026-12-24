@@ -1,5 +1,6 @@
 import { AbortController as TelegramAbortController } from "abort-controller";
 import type { Bot } from "grammy";
+import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveTelegramMediaRuntimeOptions } from "./accounts.js";
 import { resolveMedia } from "./bot/delivery.resolve-media.js";
@@ -10,7 +11,6 @@ const AVATAR_TTL_MS = 5 * 60_000;
 const AVATAR_MAX_ENTRIES = 128;
 const AVATAR_MAX_BYTES = 256 * 1024;
 
-/** One resolver belongs to one bot account, never to the viewer's profile. */
 export function createTelegramDirectAvatarResolver(params: {
   api: Pick<Bot["api"], "getUserProfilePhotos" | "getFile">;
   accountId: string;
@@ -26,7 +26,6 @@ export function createTelegramDirectAvatarResolver(params: {
   ): string | undefined => {
     const message = ctx.message;
     const senderId = message.from?.id;
-    // A private chat portrait describes its peer, not a group, channel, or forwarded author.
     if (
       params.abortSignal?.aborted ||
       message.chat.type !== "private" ||
@@ -48,7 +47,6 @@ export function createTelegramDirectAvatarResolver(params: {
         (signal): signal is AbortSignal => signal !== undefined,
       );
       const abortSignal = AbortSignal.any(signals);
-      // grammY requires its declared abort-controller signal; media fetches use the native signal.
       const apiAbort = new TelegramAbortController();
       const abort = () => apiAbort.abort();
       if (abortSignal.aborted) {
@@ -67,7 +65,6 @@ export function createTelegramDirectAvatarResolver(params: {
         }
         const photo = photos.photos[0]?.[0];
         if (!photo) {
-          // A successful empty response clears a prior portrait; failures leave it unchanged.
           return "";
         }
         const media = await resolveMedia({
@@ -83,18 +80,16 @@ export function createTelegramDirectAvatarResolver(params: {
             getFile: (signal) => params.api.getFile(photo.file_id, signal),
           },
           maxBytes: AVATAR_MAX_BYTES,
-          abortSignal,
+          budget: abortSignal,
         });
         return abortSignal.aborted ? undefined : media?.path;
       } catch {
-        // Missing/private photos and transient API failures must not reject the message.
         return undefined;
       } finally {
         abortSignal.removeEventListener("abort", abort);
       }
     };
     pending.add(senderId);
-    // Portrait acquisition belongs to the bot account and must never delay an inbound turn.
     void load()
       .then((path) => {
         if (params.abortSignal?.aborted) {
@@ -102,12 +97,7 @@ export function createTelegramDirectAvatarResolver(params: {
         }
         cache.delete(senderId);
         cache.set(senderId, { path: path ?? cached?.path, expiresAt: Date.now() + AVATAR_TTL_MS });
-        if (cache.size > AVATAR_MAX_ENTRIES) {
-          const oldest = cache.keys().next().value;
-          if (oldest !== undefined) {
-            cache.delete(oldest);
-          }
-        }
+        pruneMapToMaxSize(cache, AVATAR_MAX_ENTRIES);
       })
       .finally(() => pending.delete(senderId));
     return cached?.path;

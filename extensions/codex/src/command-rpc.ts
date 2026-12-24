@@ -36,6 +36,7 @@ import {
   resolveCodexAppServerRuntimeOptions,
   resolveCodexSupervisionAppServerRuntimeOptions,
   type CodexAppServerStartOptions,
+  type CodexPluginConfig,
 } from "./app-server/config.js";
 import { listCodexAppServerModels } from "./app-server/models.js";
 import type {
@@ -57,13 +58,6 @@ import type { CodexCatalogPreviewCache } from "./session-catalog-native-projecti
 
 export type SafeValue<T> = { ok: true; value: T } | { ok: false; error: string };
 
-export type SafeCodexControlRequestFn = (
-  pluginConfig: unknown,
-  method: CodexControlMethod,
-  requestParams: JsonValue | undefined,
-  options?: CodexControlRequestOptions,
-) => Promise<SafeValue<JsonValue | undefined>>;
-
 type AuthProfileOrderConfig = Parameters<
   typeof resolveCodexAppServerAuthProfileIdForAgent
 >[0]["config"];
@@ -81,7 +75,7 @@ export type CodexControlRequestOptions = {
   timeoutMs?: number;
   assertCurrent?: () => void;
   assertCurrentAsync?: () => Promise<void>;
-  /** Owner authority applies before dispatch; accepted responses still settle. */
+  assertDispatchCurrentAsync?: () => Promise<void>;
   assertOwnerCurrent?: () => void;
   catalogPreview?: true;
   catalogPreviewCache?: CodexCatalogPreviewCache;
@@ -92,7 +86,6 @@ export type CodexControlRequestOptions = {
     client: CodexAppServerClient,
     scope: { assertCurrent: () => void },
   ) => Promise<void>;
-  /** Settles ownership while leased, including final authority checks before committing. */
   onResponse?: (
     response: unknown,
     client: CodexAppServerClient,
@@ -105,7 +98,6 @@ export type CodexControlRequestOptions = {
   ) => Promise<void>;
 };
 
-/** Selects the same prepared auth partition as an admitted session turn. */
 export async function prepareCodexControlSessionAuth(
   options: CodexControlRequestOptions,
   startOptions: CodexAppServerStartOptions,
@@ -172,6 +164,9 @@ export async function prepareCodexControlSessionAuth(
       };
     }
     const model = resolveSessionModelRef(config, entry, sessionAgentId);
+    if (!model) {
+      throw new Error("This session has no model. Choose a model before using Codex commands.");
+    }
     const authProfileId = entry?.authProfileOverride ?? options.authProfileId;
     const store = await resolveCodexAppServerAuthProfileStore({ agentDir, config, authProfileId });
     const { plan, attempts } = prepareAgentRuntimeAuth({
@@ -187,9 +182,6 @@ export async function prepareCodexControlSessionAuth(
       harnessAuthBootstrap: "harness",
     });
     const route = plan.modelRoute;
-    // A control subscription must use the same prepared auth partition as a turn.
-    // Unsubscribe leaves Codex's native writer loaded for 30 minutes; another
-    // process cannot resume that thread, even after its OpenClaw binding is gone.
     const resolvedAuth = route
       ? await resolveApiKeyForProvider({
           provider: route.provider,
@@ -257,7 +249,7 @@ export async function prepareCodexControlSessionAuth(
 }
 
 export function requestOptions(
-  pluginConfig: unknown,
+  pluginConfig: CodexPluginConfig | undefined,
   limit: number,
   config?: AuthProfileOrderConfig,
   agentDir?: string,
@@ -275,36 +267,30 @@ export function requestOptions(
 type CodexControlRequestMethod = CodexControlMethod & CodexAppServerRequestMethod;
 
 export function codexControlRequest<M extends CodexControlRequestMethod>(
-  pluginConfig: unknown,
+  pluginConfig: CodexPluginConfig | undefined,
   method: M,
   requestParams: CodexAppServerRequestParams<M>,
   options?: CodexControlRequestOptions,
 ): Promise<CodexAppServerRequestResult<M>>;
 export function codexControlRequest(
-  pluginConfig: unknown,
+  pluginConfig: CodexPluginConfig | undefined,
   method: CodexControlMethod,
   requestParams?: JsonValue,
   options?: CodexControlRequestOptions,
 ): Promise<JsonValue | undefined>;
 export async function codexControlRequest(
-  pluginConfig: unknown,
+  pluginConfig: CodexPluginConfig | undefined,
   method: CodexControlMethod,
   requestParams?: unknown,
-  inputOptions: CodexControlRequestOptions = {},
+  options: CodexControlRequestOptions = {},
 ): Promise<unknown> {
-  const options = { ...inputOptions };
   try {
     options.controlObservation?.phase("prepare");
-  } catch {
-    // Diagnostic callbacks cannot change control-request behavior.
-  }
-  // Explicit control options own the connection; harness defaults would reject user-home Unix.
+  } catch {}
   const runtime = options.startOptions
     ? resolveCodexSupervisionAppServerRuntimeOptions({ pluginConfig })
     : resolveCodexAppServerRuntimeOptions({ pluginConfig });
   const startOptions = options.startOptions ?? runtime.start;
-  // Native-auth forks also settle detached subscriptions on their selected
-  // local or remote connection without acquiring an OpenClaw session login.
   const nativeAuthFork =
     method === "thread/fork" &&
     options.startOptions !== undefined &&
@@ -320,9 +306,11 @@ export async function codexControlRequest(
         };
   try {
     const controlRequestOptions = {
+      pluginConfig,
       timeoutMs: options.timeoutMs ?? runtime.requestTimeoutMs,
       assertCurrent: options.assertCurrent,
       assertCurrentAsync: options.assertCurrentAsync,
+      assertDispatchCurrentAsync: options.assertDispatchCurrentAsync,
       startOptions,
       config: options.config,
       agentId: options.agentId,
@@ -374,15 +362,12 @@ export async function codexControlRequest(
                   (error instanceof CodexAppServerRpcError &&
                     !isCodexAppServerOverloadError(error)))
               ) {
-                // Codex can subscribe before response assembly fails. Without the
-                // new thread id, only the exact client can settle that subscription.
                 await closeCodexStartupClientBestEffort(client);
               }
               throw error;
             }
           }
           if (options.onResponse) {
-            // Settlement fences its commit; a later guard cannot turn that committed result into failure.
             await options.onResponse(response, client, {
               authProfileId: auth.authProfileId,
               assertCurrent: scope.assertCurrent,
@@ -415,19 +400,19 @@ export async function codexControlRequest(
 }
 
 export function safeCodexControlRequest<M extends CodexControlRequestMethod>(
-  pluginConfig: unknown,
+  pluginConfig: CodexPluginConfig | undefined,
   method: M,
   requestParams: CodexAppServerRequestParams<M>,
   options?: CodexControlRequestOptions,
 ): Promise<SafeValue<CodexAppServerRequestResult<M>>>;
 export function safeCodexControlRequest(
-  pluginConfig: unknown,
+  pluginConfig: CodexPluginConfig | undefined,
   method: CodexControlMethod,
   requestParams?: JsonValue,
   options?: CodexControlRequestOptions,
 ): Promise<SafeValue<JsonValue | undefined>>;
 export async function safeCodexControlRequest(
-  pluginConfig: unknown,
+  pluginConfig: CodexPluginConfig | undefined,
   method: CodexControlMethod,
   requestParams?: unknown,
   options: CodexControlRequestOptions = {},
@@ -439,7 +424,7 @@ export async function safeCodexControlRequest(
 }
 
 export async function readCodexStatusProbes(
-  pluginConfig: unknown,
+  pluginConfig: CodexPluginConfig | undefined,
   config?: AuthProfileOrderConfig,
   agentDir?: string,
 ) {

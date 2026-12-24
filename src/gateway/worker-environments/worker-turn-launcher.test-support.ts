@@ -1,21 +1,13 @@
 import path from "node:path";
-import { expectDefined } from "@openclaw/normalization-core/expect";
 import { vi } from "vitest";
-import {
-  WORKER_EXECUTION_AUTHORITY_PROTOCOL_FEATURE,
-  WORKER_EXECUTION_CONTEXT_PROTOCOL_FEATURE,
-} from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
-import { WORKER_GATEWAY_TOOLS_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import {
   createOperationalRunInstanceRef,
   prepareAgentRunAdmission,
 } from "../../agents/admitted-run-context.js";
-import { waitForEmbeddedAgentRunEnd } from "../../agents/embedded-agent-runner/runs.js";
 import type { SessionPlacementTurnParams } from "../../agents/session-placement-admission.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
-import { CORE_WORKER_LAUNCH_TOOL_NAMES } from "../../agents/tool-catalog.js";
+import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/io.js";
-import { captureRuntimeConfigAsyncReader } from "../../config/io.runtime.js";
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { readTranscriptStorageRows } from "../../config/sessions/session-accessor.sqlite-read.js";
 import {
@@ -23,7 +15,7 @@ import {
   toDatabaseOptions,
 } from "../../config/sessions/session-accessor.sqlite-scope.js";
 import { resetAgentEventsForTest } from "../../infra/agent-events.js";
-import type { SpawnResult } from "../../process/exec.js";
+import { waitForSessionRunEnd } from "../../sessions/session-controller.native-runtime.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -32,6 +24,7 @@ import {
   openOpenClawStateDatabase,
   type OpenClawStateDatabase,
 } from "../../state/openclaw-state-db.js";
+import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
@@ -40,11 +33,11 @@ import type { WorkerComputerLaunchDescriptor } from "../../worker/launch-descrip
 import { resolveGatewaySessionStoreTargetInWorker } from "../session-utils-store-worker.js";
 import { resolveCanonicalSessionEntryFromStoreKeys } from "../session-utils-store.js";
 import type { MintedWorkerCredential } from "./credential.js";
-import { measureNodeWorkerLaunchBytes } from "./node-launch-adapter.js";
+import { createDispatchEnvironmentFixtures } from "./placement-dispatch-test-fixtures.js";
 import type {
   WorkerSessionPlacementDispatchIdentity,
+  WorkerSessionPlacementIdentity,
   WorkerSessionPlacementRecord,
-  WorkerSessionTurnClaim,
 } from "./placement-record.js";
 import {
   createWorkerSessionPlacementStore,
@@ -54,8 +47,7 @@ import {
   advancePlacementFixtureToActive,
   seedAttachedPlacementEnvironment,
 } from "./placement-test-fixtures.js";
-import { createWorkerSessionPlacementGate } from "./placement-worker-gate.js";
-import type { WorkerTurnTunnelHandle } from "./tunnel-contract.js";
+import type { WorkerTunnelHandle } from "./tunnel-contract.js";
 import { createWorkerSessionTurnPlacementProvider as createRawWorkerSessionTurnPlacementProvider } from "./worker-turn-launcher.js";
 import { createWorkerWorkspaceOperationCoordinator } from "./workspace-operation-coordinator.js";
 
@@ -74,103 +66,36 @@ export const ENVIRONMENT_ID = "environment-worker-turn";
 export const OWNER_EPOCH = 3;
 const BUNDLE_HASH = "a".repeat(64);
 export const MANIFEST_REF = `sha256:${"b".repeat(64)}`;
-const HOST_KEY = [["ssh", "ed25519"].join("-"), "AAAA"].join(" ");
 
-export const readLaunchToolNames: WorkerTurnTunnelHandle["readLaunchToolNames"] = async () =>
-  CORE_WORKER_LAUNCH_TOOL_NAMES;
-
-export const measureLaunchTurn: WorkerTurnTunnelHandle["measureLaunchTurn"] = (plan, claim) =>
-  measureNodeWorkerLaunchBytes("fixture-node", {
-    environmentSession: 1,
-    launchId: plan.assignment.turnId,
-    gatewayNamespace: "fixture-gateway",
-    expectedBundleHash: plan.admission.handshake.bundleHash,
-    placementGeneration: claim.placementGeneration,
-    descriptor: plan,
-  });
-
-export function createWorkerTurnTunnel<
-  Overrides extends Pick<WorkerTurnTunnelHandle, "launchTurn" | "reconcileWorkspace"> &
-    Partial<WorkerTurnTunnelHandle>,
->(overrides: Overrides): WorkerTurnTunnelHandle & Overrides {
+export const reconcileUnchangedLocalWorkspace: WorkerTunnelHandle["reconcileWorkspace"] = async (
+  request,
+) => {
+  if (request.source.kind !== "local") {
+    throw new Error("expected a local workspace source");
+  }
+  await request.source.journal.commit(MANIFEST_REF);
   return {
-    environmentId: ENVIRONMENT_ID,
-    ownerEpoch: OWNER_EPOCH,
-    runWorkspaceCommand: vi.fn(),
-    quiesceWorkspace: vi.fn(async () => ({
-      assertActive: vi.fn(async () => {}),
-      resume: vi.fn(async () => {}),
-    })),
-    measureLaunchTurn,
-    readLaunchToolNames,
-    syncWorkspace: vi.fn(async () => {
-      throw new Error("unexpected workspace sync");
-    }),
-    stop: vi.fn(async () => {}),
-    ...overrides,
+    manifestRef: MANIFEST_REF,
+    changed: false,
+    verifyStable: async () => {},
+    verifyLocalStable: async () => {},
+    publishStagedResult: async () => {},
+    discardPreparedStagedResult: async () => {},
   };
-}
-
-export const reconcileUnchangedLocalWorkspace: WorkerTurnTunnelHandle["reconcileWorkspace"] =
-  async (request) => {
-    if (request.source.kind !== "local") {
-      throw new Error("expected a local workspace source");
-    }
-    await request.source.journal.commit(MANIFEST_REF);
-    return {
-      manifestRef: MANIFEST_REF,
-      changed: false,
-      verifyStable: async () => {},
-      verifyLocalStable: async () => {},
-      publishStagedResult: async () => {},
-      discardPreparedStagedResult: async () => {},
-    };
-  };
-
-export async function acknowledgeCompletedWorkerTurn(
-  claim: WorkerSessionTurnClaim,
-  transcriptLeafId: string | undefined,
-): Promise<SpawnResult> {
-  const leafId = expectDefined(transcriptLeafId, "persisted worker transcript leaf");
-  await createWorkerSessionPlacementGate(placements).updateAckCursors({
-    claim,
-    transcriptSeq: 2,
-    liveSeq: 1,
-  });
-  return {
-    stdout: JSON.stringify({
-      status: "completed",
-      transcriptLeafId: leafId,
-      transcriptNextSeq: (placements.get(SESSION_ID)?.lastTranscriptAckCursor ?? 0) + 1,
-    }),
-    stderr: "",
-    code: 0,
-    signal: null,
-    killed: false,
-    termination: "exit",
-  };
-}
+};
 
 let testState: OpenClawTestState;
 export let database: OpenClawStateDatabase;
-let cleanupAdmissionSink: (() => void) | undefined;
-
 export let root: string;
 export let placements: WorkerSessionPlacementStore;
 export let sessionFile: string;
-export let sessionTarget: {
-  agentId: string;
-  sessionId: string;
-  sessionKey: string;
-  storePath: string;
-};
+export let sessionTarget: WorkerSessionPlacementIdentity & { storePath: string };
 
 export async function setupWorkerTurnLauncherTest(): Promise<void> {
   testState = await createOpenClawTestState({
     label: "worker-turn",
     layout: "state-only",
   });
-  await captureRuntimeConfigAsyncReader()();
   root = testState.root;
   database = openOpenClawStateDatabase({ env: testState.env });
   placements = createWorkerSessionPlacementStore({ database });
@@ -180,17 +105,15 @@ export async function setupWorkerTurnLauncherTest(): Promise<void> {
     sessionKey: SESSION_KEY,
     storePath: path.join(root, "sessions.json"),
   };
+  setRuntimeConfigSnapshot({ session: { store: sessionTarget.storePath } });
   const entry = {
     sessionId: SESSION_ID,
     updatedAt: Date.now(),
   };
-  // Placement fixtures do not own the automatic retention scheduler.
   await patchSessionEntryCore(sessionTarget, () => entry, {
     fallbackEntry: entry,
     skipMaintenance: true,
   });
-  await SessionManager.openAsync(sessionTarget);
-  setRuntimeConfigSnapshot({ session: { store: sessionTarget.storePath } });
   sessionFile = SESSION_KEY;
 }
 
@@ -201,12 +124,9 @@ export function cleanupWorkerTurnLauncherTest(options: {
 export async function cleanupWorkerTurnLauncherTest(
   options: { reuseReadWorkers?: boolean } = {},
 ): Promise<void> {
-  await waitForEmbeddedAgentRunEnd(SESSION_ID, null);
-  cleanupAdmissionSink?.();
-  cleanupAdmissionSink = undefined;
+  await waitForSessionRunEnd(SESSION_ID, null);
   clearRuntimeConfigSnapshot();
   if (options.reuseReadWorkers) {
-    // Retain reader execution only; this case's native handles and admission still close.
     await closeOpenClawStateDatabaseByPathAsync(database.path);
   } else {
     await closeOpenClawStateDatabaseAsync();
@@ -214,10 +134,6 @@ export async function cleanupWorkerTurnLauncherTest(
   closeOpenClawStateDatabaseForTest();
   resetAgentEventsForTest();
   await testState.cleanup();
-}
-
-export function setWorkerTurnAdmissionCleanup(cleanup: () => void): void {
-  cleanupAdmissionSink = cleanup;
 }
 
 export async function createWorkerTurnSessionRuntimeLoader() {
@@ -289,6 +205,29 @@ export async function openSessionManager(): Promise<SessionManager> {
   return await SessionManager.openAsync(sessionTarget);
 }
 
+export async function appendWorkerReply(text: string, timestamp: number) {
+  return (await openSessionManager()).appendMessageAsync(
+    makeAgentAssistantMessage({ content: [{ type: "text", text }], timestamp }),
+  );
+}
+
+export function workerTurnRequest(runId: string) {
+  return { sessionId: SESSION_ID, sessionKey: SESSION_KEY, agentId: "main", runId };
+}
+
+export function workerTurnEnvironments(
+  tunnel: WorkerTunnelHandle,
+  overrides: Partial<WorkerTurnEnvironmentService> = {},
+): WorkerTurnEnvironmentService {
+  return {
+    ...unusedEnvironments(),
+    get: attachedEnvironment,
+    acquireTurnCredential: async () => credential(),
+    startTunnel: async () => tunnel,
+    ...overrides,
+  };
+}
+
 export function readWorkerTurnTranscriptStorageRows() {
   const transcriptDatabase = openOpenClawAgentDatabase(
     toDatabaseOptions(resolveSqliteReadScope(sessionTarget)),
@@ -337,7 +276,7 @@ export async function dispatchInitialWorkerPlacement(params: {
 }
 
 export async function seedActivePlacement(
-  executionMode: "worker-turn" | "remote-exec" = "worker-turn",
+  executionMode: "worker-turn" | "remote-exec" = "remote-exec",
   remoteWorkspaceDir = "/worker/workspace",
   workspaceBaseManifestRef = MANIFEST_REF,
 ): Promise<void> {
@@ -360,8 +299,10 @@ export async function seedActivePlacement(
   );
 }
 
-export async function seedReclaimedPlacement() {
-  await seedActivePlacement();
+export async function seedReclaimedPlacement(
+  executionMode: "worker-turn" | "remote-exec" = "remote-exec",
+) {
+  await seedActivePlacement(executionMode);
   const active = placements.get(SESSION_ID);
   if (active?.state !== "active") {
     throw new Error("expected active placement to reclaim");
@@ -391,48 +332,21 @@ export async function seedReclaimedPlacement() {
 }
 
 export function attachedEnvironment(): WorkerTurnEnvironmentRecord {
+  const { attached } = createDispatchEnvironmentFixtures();
   return {
+    ...attached,
     environmentId: ENVIRONMENT_ID,
-    providerId: "fake",
-    profileId: "development",
-    profileSnapshot: { settings: { region: "test" } },
     provisionOperationId: "provision-worker-turn",
-    nodeSetupId: null,
-    nodeDeviceId: null,
-    sharedHost: false,
+    ownerEpoch: OWNER_EPOCH,
+    attachedSessionIds: [SESSION_ID],
+    leaseId: "lease-worker-turn",
     bootstrapReceipt: {
-      bundleHash: BUNDLE_HASH,
-      openclawVersion: "2026.7.2",
-      protocolFeatures: [
-        WORKER_EXECUTION_CONTEXT_PROTOCOL_FEATURE,
-        WORKER_EXECUTION_AUTHORITY_PROTOCOL_FEATURE,
-        WORKER_GATEWAY_TOOLS_PROTOCOL_FEATURE,
-      ],
+      ...attached.bootstrapReceipt,
       installKind: "bundle",
     },
-    ownerEpoch: OWNER_EPOCH,
-    teardownTerminalState: null,
-    attachedSessionIds: [SESSION_ID],
-    lastError: null,
-    createdAtMs: 1,
-    updatedAtMs: 1,
-    stateChangedAtMs: 1,
-    idleSinceAtMs: null,
-    lastActivatedAtMs: null,
-    preparation: null,
-    destroyRequestedAtMs: null,
-    tunnelStatus: "connected",
-    state: "attached",
-    desktop: null,
-    desktopAvailable: false,
-    desktopApps: [],
-    leaseId: "lease-worker-turn",
     sshEndpoint: {
-      host: "worker.example.test",
-      port: 22,
-      user: "worker",
-      hostKey: HOST_KEY,
-      keyRef: { source: "file", provider: "worker-keys", id: "/worker/key" },
+      ...attached.sshEndpoint,
+      keyRef: { ...attached.sshEndpoint.keyRef, id: "/worker/key" },
     },
   };
 }
@@ -485,36 +399,33 @@ export function credential(deliveryId = "c".repeat(43)): MintedWorkerCredential 
 }
 
 export function unusedEnvironments(): WorkerTurnEnvironmentService {
-  const unexpected = () => new Error("unexpected worker environment call");
+  const unexpected = (): never => {
+    throw new Error("unexpected worker environment call");
+  };
+  const unexpectedAsync = async () => unexpected();
   return {
     get: vi.fn(() => undefined),
+    ensureRetainedRunning: vi.fn(unexpectedAsync),
+    inspectTurnLease: vi.fn(async () => {}),
     createGatewayTools: prepareGatewayTools,
-    resolveSshIdentity: vi.fn(async () => {
-      throw unexpected();
-    }),
-    acquireTurnCredential: vi.fn(async () => {
-      throw unexpected();
-    }),
-    acknowledgeCredentialDelivery: vi.fn(() => {
-      throw unexpected();
-    }),
-    startTunnel: vi.fn(async () => {
-      throw unexpected();
-    }),
-    stopTunnel: vi.fn(async () => {
-      throw unexpected();
-    }),
-    destroy: vi.fn(async () => {
-      throw unexpected();
-    }),
+    resolveSshIdentity: vi.fn(unexpectedAsync),
+    acquireTurnCredential: vi.fn(unexpectedAsync),
+    acknowledgeCredentialDelivery: vi.fn(unexpected),
+    startTunnel: vi.fn(unexpectedAsync),
+    stopTunnel: vi.fn(unexpectedAsync),
+    destroy: vi.fn(unexpectedAsync),
   };
 }
 
-export function turn(runId = "run-worker-turn", executionIdentity = false) {
+export function turn(
+  runId = "run-worker-turn",
+  options: { executionIdentity?: boolean; extraPlugins?: readonly string[] } = {},
+) {
   const config = {
-    ...(executionIdentity
+    ...(options.executionIdentity
       ? { logging: { audit: { enabled: true, executionIdentity: true } } }
       : {}),
+    plugins: { allow: ["openai", ...(options.extraPlugins ?? [])], slots: { memory: "none" } },
     models: {
       providers: {
         openai: {
@@ -640,4 +551,56 @@ export function hasLoneSurrogate(value: string): boolean {
     const codePoint = char.codePointAt(0) ?? 0;
     return codePoint >= 0xd800 && codePoint <= 0xdfff;
   });
+}
+
+// Remote-exec helpers (nsb-launcher-b).
+import { runCommandWithTimeout as runRemoteExecFixtureCommand } from "../../process/exec.js";
+
+export function runWorkspaceCommandIn(
+  directory: string,
+): WorkerTunnelHandle["runWorkspaceCommand"] {
+  return async (command) => {
+    command.assertCurrent?.();
+    return await runRemoteExecFixtureCommand([...command.argv], {
+      cwd: directory,
+      input: command.input,
+      timeoutMs: 10_000,
+      signal: command.signal,
+    });
+  };
+}
+
+const discoverNoSkillResources: WorkerTunnelHandle["runWorkspaceCommand"] = async (command) => {
+  command.assertCurrent?.();
+  if (command.input !== JSON.stringify({ op: "discover" })) {
+    throw new Error("unexpected remote-exec workspace command");
+  }
+  return createCommandResult();
+};
+
+export function createRemoteExecTunnel<Overrides extends Partial<WorkerTunnelHandle>>(
+  overrides: Overrides = {} as Overrides,
+): WorkerTunnelHandle & Overrides {
+  return {
+    environmentId: ENVIRONMENT_ID,
+    ownerEpoch: OWNER_EPOCH,
+    runWorkspaceCommand: vi.fn(discoverNoSkillResources),
+    quiesceWorkspace: vi.fn(async () => ({
+      assertActive: vi.fn(async () => {}),
+      resume: vi.fn(async () => {}),
+    })),
+    syncWorkspace: vi.fn(async () => {
+      throw new Error("unexpected workspace sync");
+    }),
+    reconcileWorkspace: vi.fn(reconcileUnchangedLocalWorkspace),
+    stop: vi.fn(async () => {}),
+    ...overrides,
+  };
+}
+
+export function localReply(text: string, timestamp = Date.now()) {
+  return async () => {
+    await appendWorkerReply(text, timestamp);
+    return { payloads: [{ text }], meta: { durationMs: 1 } };
+  };
 }

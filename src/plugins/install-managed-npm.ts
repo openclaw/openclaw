@@ -1,6 +1,8 @@
 import fs from "node:fs/promises";
 import { tempWorkspace, type TempWorkspace } from "@openclaw/fs-safe/temp";
 import { clean as cleanSemver } from "semver";
+import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { runInstallCommand } from "../infra/install-command.js";
 import { resolveInstallWorkTimeoutMs } from "../infra/install-mode-options.js";
 import {
   installPackageDir,
@@ -8,12 +10,7 @@ import {
   resolvePackageDirInstallTransaction,
 } from "../infra/install-package-dir.js";
 import { withInstallActivity } from "../infra/install-progress.js";
-import {
-  buildNpmResolutionFields,
-  formatNpmCommandFailureOutput,
-  type NpmIntegrityDrift,
-  type NpmSpecResolution,
-} from "../infra/install-source-utils.js";
+import { formatNpmCommandFailureOutput } from "../infra/install-source-utils.js";
 import { resolveNpmCommand } from "../infra/npm-command.js";
 import {
   listMissingRequiredPlatformPackages,
@@ -24,12 +21,12 @@ import {
   upsertManagedNpmRootDependency,
   type ManagedNpmRootInstalledDependency,
 } from "../infra/npm-managed-root.js";
+import { buildNpmResolutionFields, type NpmSpecResolution } from "../infra/npm-registry-spec.js";
 import {
   createSafeNpmInstallArgs,
   createSafeNpmInstallEnv,
 } from "../infra/safe-package-install.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
-import { runCommandWithTimeout } from "../process/exec.js";
 import { resolveUserPath } from "../utils.js";
 import { installPluginFromInstalledPackageDir } from "./install-installed-package.js";
 import {
@@ -40,11 +37,9 @@ import {
   listManagedNpmRootPackageNames,
   quarantineManagedNpmProjectRebuildArtifacts,
   resolveManagedNpmInstallPlan,
-  resolveManagedNpmRootDependencySpecForInstall,
   resolveManagedNpmRootPackageDir,
   resolveRequiredPlatformPackageNames,
   type ManagedNpmProjectQuarantine,
-  type ManagedNpmRootDependencySpecPreparation,
 } from "./install-managed-npm-state.js";
 import { resolveDefaultPluginNpmDir } from "./install-paths.js";
 import { preflightPluginNpmInstallPolicy } from "./install-security-scan.js";
@@ -72,7 +67,7 @@ import {
   relinkOpenClawPeerDependenciesInManagedNpmRoot,
 } from "./plugin-peer-link.js";
 import {
-  findMissingRequiredPluginDependencies,
+  buildManagedPluginDependencyStatus,
   normalizePluginDependencySpecs,
 } from "./status-dependencies-core.js";
 
@@ -122,15 +117,13 @@ export async function installPluginFromManagedNpmRoot(
     "requirePluginManifest" | "allowSourceTypeScriptEntries"
   > & {
     packageName: string;
-    dependencySpec?: string;
-    prepareDependencySpec?: ManagedNpmRootDependencySpecPreparation;
+    prepareDependencySpec: (params: { npmRoot: string }) => Promise<string>;
     displaySpec: string;
     installPolicyRequest: PluginInstallPolicyRequest;
     npmResolution: NpmSpecResolution;
     policyPreflightSourcePath?: string;
     signal?: AbortSignal;
     expectedReplacementPluginId?: string;
-    integrityDrift?: NpmIntegrityDrift;
   },
 ): Promise<InstallPluginResult> {
   const runtime = await loadPluginInstallRuntime();
@@ -139,6 +132,7 @@ export async function installPluginFromManagedNpmRoot(
     defaultLogger,
   );
   const expectedPluginId = params.expectedPluginId;
+  const transactionRequest = resolvePluginInstallTransactionRequest(params);
   const npmBaseDir = params.npmDir ? resolveUserPath(params.npmDir) : resolveDefaultPluginNpmDir();
   const {
     npmRoot: targetNpmRoot,
@@ -151,6 +145,7 @@ export async function installPluginFromManagedNpmRoot(
     packageName: params.packageName,
     requestedMode: mode,
     npmResolution: params.npmResolution,
+    forceFreshGeneration: transactionRequest?.cohort?.forceFreshGeneration,
   });
   const availability = await ensureInstallTargetAvailableForMode({
     runtime,
@@ -179,7 +174,6 @@ export async function installPluginFromManagedNpmRoot(
           requestedSpecifier: params.installPolicyRequest.requestedSpecifier ?? params.displaySpec,
           source: params.installPolicyRequest.source,
           sourcePath: policyPreflightSourcePath,
-          sourcePathKind: "file",
         }),
     });
     if (preflightPolicyResult) {
@@ -194,7 +188,6 @@ export async function installPluginFromManagedNpmRoot(
       targetDir: targetPackageDir,
       extensions: [],
       npmResolution: params.npmResolution,
-      ...(params.integrityDrift ? { integrityDrift: params.integrityDrift } : {}),
     };
   }
   params.signal?.throwIfAborted();
@@ -207,16 +200,13 @@ export async function installPluginFromManagedNpmRoot(
     | undefined;
   const runManagedNpmInstall = async (npmRoot: string): Promise<InstallPluginResult> => {
     const installRoot = resolveManagedNpmRootPackageDir(npmRoot, params.packageName);
-    const prepared = await resolveManagedNpmRootDependencySpecForInstall({
-      npmRoot,
-      packageName: params.packageName,
-      dependencySpec: params.dependencySpec,
-      prepareDependencySpec: params.prepareDependencySpec,
-    });
-    if (!prepared.ok) {
-      return prepared;
+    let dependencySpec: string;
+    try {
+      dependencySpec = await params.prepareDependencySpec({ npmRoot });
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
-    logger.info?.(`Installing ${params.displaySpec} into ${npmRoot}…`);
+    logger.info?.(terminalText`Installing ${params.displaySpec} into ${npmRoot}…`);
     const repairOpenClawPeer = async (phase: "" | " after npm install") => {
       if (params.packageName === "openclaw") {
         return;
@@ -229,7 +219,7 @@ export async function installPluginFromManagedNpmRoot(
         logger,
       });
       if (repairedOpenClawPeer) {
-        logger.info?.(`Repaired stale openclaw peer dependency in ${npmRoot}${phase}`);
+        logger.info?.(terminalText`Repaired stale openclaw peer dependency in ${npmRoot}${phase}`);
       }
     };
     await repairOpenClawPeer("");
@@ -247,7 +237,7 @@ export async function installPluginFromManagedNpmRoot(
         };
       }
       logger.warn?.(
-        `${cause.error}; quarantined ${formatManagedNpmProjectQuarantineArtifacts(recovery.quarantine.movedArtifactNames)} at ${recovery.quarantine.quarantineDir} and rebuilding once before retrying.`,
+        terminalText`${cause.error}; quarantined ${formatManagedNpmProjectQuarantineArtifacts(recovery.quarantine.movedArtifactNames)} at ${recovery.quarantine.quarantineDir} and rebuilding once before retrying.`,
       );
       return null;
     };
@@ -278,7 +268,7 @@ export async function installPluginFromManagedNpmRoot(
       await upsertManagedNpmRootDependency({
         npmRoot,
         packageName: params.packageName,
-        dependencySpec: prepared.dependencySpec,
+        dependencySpec,
         managedOverrides,
         omitNpmAliasOverrides,
       });
@@ -300,7 +290,6 @@ export async function installPluginFromManagedNpmRoot(
       cwd: npmRoot,
       timeoutMs: resolveInstallWorkTimeoutMs(workTimeoutMs, Math.max(timeoutMs, 300_000)),
       signal: params.signal,
-      killProcessTree: true,
       env: createSafeNpmInstallEnv(process.env, {
         legacyPeerDeps: true,
         npmConfigCwd: npmRoot,
@@ -308,7 +297,7 @@ export async function installPluginFromManagedNpmRoot(
         quiet: true,
       }),
     };
-    let install = await runCommandWithTimeout(npmInstallArgs, npmInstallOptions);
+    let install = await runInstallCommand(npmInstallArgs, npmInstallOptions);
     if (install.code !== 0 && isNpmAliasOverrideCompatibilityError(install)) {
       logger.warn?.(
         "npm rejected managed npm overrides; retrying plugin install without npm-incompatible overrides for this npm version.",
@@ -318,7 +307,7 @@ export async function installPluginFromManagedNpmRoot(
       if (!aliasRetryPeerSync.ok) {
         return aliasRetryPeerSync;
       }
-      install = await runCommandWithTimeout(npmInstallArgs, npmInstallOptions);
+      install = await runInstallCommand(npmInstallArgs, npmInstallOptions);
     }
     if (!recovery && install.code !== 0 && isManagedNpmProjectCorruptionInstallFailure(install)) {
       const originalError = formatNpmCommandFailureOutput(install);
@@ -355,7 +344,7 @@ export async function installPluginFromManagedNpmRoot(
             "npm install could not settle managed peer dependencies after 10 sync passes; refusing to leave a partially reconciled plugin dependency tree.",
         };
       }
-      install = await runCommandWithTimeout(npmInstallArgs, npmInstallOptions);
+      install = await runInstallCommand(npmInstallArgs, npmInstallOptions);
       if (install.code !== 0) {
         return {
           ok: false,
@@ -393,7 +382,7 @@ export async function installPluginFromManagedNpmRoot(
     if (incompletePlatformPackages.length > 0) {
       const incompletePlatformPackageNames = incompletePlatformPackages.map((entry) => entry.name);
       logger.warn?.(
-        `npm left current-platform package(s) ${incompletePlatformPackageNames.join(", ")} missing or incomplete; retrying once with a fresh cache.`,
+        terminalText`npm left current-platform package(s) ${incompletePlatformPackageNames.join(", ")} missing or incomplete; retrying once with a fresh cache.`,
       );
       let freshCache: TempWorkspace | undefined;
       try {
@@ -406,7 +395,7 @@ export async function installPluginFromManagedNpmRoot(
           rootDir: resolvePreferredOpenClawTmpDir(),
           prefix: "openclaw-npm-cache-",
         });
-        install = await runCommandWithTimeout(npmInstallArgs, {
+        install = await runInstallCommand(npmInstallArgs, {
           ...npmInstallOptions,
           env: {
             ...npmInstallOptions.env,
@@ -422,7 +411,7 @@ export async function installPluginFromManagedNpmRoot(
       } finally {
         await freshCache?.cleanup().catch((error: unknown) => {
           logger.warn?.(
-            `Failed to remove temporary npm cache ${freshCache?.dir}: ${String(error)}`,
+            terminalText`Failed to remove temporary npm cache ${freshCache?.dir}: ${String(error)}`,
           );
         });
       }
@@ -510,7 +499,7 @@ export async function installPluginFromManagedNpmRoot(
       };
     }
 
-    const missingRequired = await findMissingRequiredPluginDependencies({
+    const { missing: missingRequired } = buildManagedPluginDependencyStatus({
       rootDir: installRoot,
       dependencyRootDir: npmRoot,
       ...normalizePluginDependencySpecs(packageManifestResult.manifest ?? {}),
@@ -542,8 +531,6 @@ export async function installPluginFromManagedNpmRoot(
             expectedReplacementPluginId: params.expectedReplacementPluginId,
           }))
       ) {
-        // Only managed npm updates may replace an expected id, after the downloaded
-        // official manifest corroborates the catalog-declared migration.
         installedExpectedPluginId = params.expectedReplacementPluginId;
       }
     }
@@ -571,7 +558,6 @@ export async function installPluginFromManagedNpmRoot(
     }
     const expectedVersion = params.npmResolution.version;
     if (expectedVersion && result.version !== expectedVersion) {
-      // npm normalizes registry versions without rewriting the packed manifest.
       const installedVersion = result.version ? cleanSemver(result.version, { loose: true }) : null;
       if (!installedVersion || installedVersion !== cleanSemver(expectedVersion, { loose: true })) {
         return {
@@ -598,12 +584,10 @@ export async function installPluginFromManagedNpmRoot(
     return {
       ...result,
       npmResolution: params.npmResolution,
-      ...(params.integrityDrift ? { integrityDrift: params.integrityDrift } : {}),
     };
   };
 
   const staged: { result?: InstallPluginResult; failure?: { cause: unknown } } = {};
-  const transactionRequest = resolvePluginInstallTransactionRequest(params);
   const published = await installPackageDir(
     requestDeferredPackageDirInstall(
       {
@@ -625,15 +609,25 @@ export async function installPluginFromManagedNpmRoot(
             staged.result = await withInstallActivity(logger, "dependencies", () =>
               runManagedNpmInstall(stageDir),
             );
+            if (staged.result.ok) {
+              await transactionRequest?.cohort?.beforeManagedNpmPublish({
+                pluginId: staged.result.pluginId,
+                packageName: params.packageName,
+                targetNpmRoot,
+                targetPackageDir,
+                stagedNpmRoot: stageDir,
+                stagedPackageDir: resolveManagedNpmRootPackageDir(stageDir, params.packageName),
+              });
+            }
             return staged.result;
           } catch (error) {
-            // The directory owner cleans its stage before the original consent/policy error escapes.
             staged.failure = { cause: error };
             return { ok: false, error: String(error) };
           }
         },
       },
       transactionRequest?.assertOwned,
+      transactionRequest?.prepareSettlement,
     ),
   );
   if (staged.failure) {

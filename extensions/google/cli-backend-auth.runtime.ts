@@ -33,8 +33,6 @@ const VERCEL_AI_GATEWAY_PROVIDER_ID = "vercel-ai-gateway";
 const GEMINI_CLI_CREDENTIALS_FILENAME = "gemini-credentials.json";
 const GEMINI_CLI_GCA_AUTH_ENV = [
   "GOOGLE_GENAI_USE_GCA",
-  // Gemini CLI consumes this token only in its Code Assist branch. Keep it
-  // coupled to the rejected/cleared GCA selector so Vertex cannot inherit it.
   "GOOGLE_CLOUD_ACCESS_TOKEN",
   "GOOGLE_APPLICATION_CREDENTIALS",
   "GEMINI_FORCE_ENCRYPTED_FILE_STORAGE",
@@ -55,7 +53,7 @@ const GEMINI_CLI_API_KEY_AUTH_ENV = [
 const GEMINI_CLI_PROFILE_AUTH_ENV = [...GEMINI_CLI_API_KEY_AUTH_ENV, "GEMINI_API_KEY"];
 const GEMINI_CLI_PROFILE_SETTINGS_ENV = ["GEMINI_CLI_SYSTEM_SETTINGS_PATH"];
 const GEMINI_CLI_SUPPORTED_AUTH_GUIDANCE =
-  "Open Models settings and connect Google with an AI Studio API key, then select that profile for this model.";
+  "Open Models settings and connect Google with a Gemini API key, then select that profile for this model.";
 
 type GeminiAuthProfileCredential = {
   type: "api_key" | "oauth" | "token";
@@ -91,15 +89,11 @@ type GeminiCliAuthHomeContext = GeminiCliRestrictedAuthContext & {
   isolatedCompletionModelId?: string;
 };
 
-type GeminiCliAuthSelectedType = "oauth-personal" | "gemini-api-key";
-
 type GeminiCliPreparedExecution = CliBackendPreparedExecution & {
   isolatedCompletionEnforced?: true;
 };
 
 function throwUnsupportedGeminiCredential(credential: GeminiAuthProfileCredential): never {
-  // Route compatibility is not credential-health evidence. Keep this local so
-  // a profile that is valid for its owner is not quarantined across providers.
   if (credential.provider === VERCEL_AI_GATEWAY_PROVIDER_ID) {
     throw new Error(
       "Gemini CLI execution cannot use a vercel-ai-gateway auth profile. Use the OpenClaw vercel-ai-gateway provider instead.",
@@ -124,10 +118,8 @@ function throwUnstageableSelectedGeminiProfile(
   if (credential.provider !== GEMINI_CLI_PROVIDER_ID) {
     throwUnsupportedGeminiCredential(credential);
   }
-  // A materialized token can be healthy even though Gemini CLI cannot use its
-  // type. Only missing or malformed credential material gets the typed signal.
   throw new Error(
-    `Gemini CLI execution requires a Google AI Studio API-key profile or a previously configured valid Gemini CLI OAuth profile. ${GEMINI_CLI_SUPPORTED_AUTH_GUIDANCE}`,
+    `Gemini CLI execution requires a Gemini API key profile or a previously configured valid Gemini CLI OAuth profile. ${GEMINI_CLI_SUPPORTED_AUTH_GUIDANCE}`,
   );
 }
 
@@ -295,9 +287,6 @@ function applyGeminiCliIsolatedCompletionSettings(
       gemmaModelRouter: { enabled: false },
     },
     modelConfigs: {
-      // Gemini CLI model aliases, overrides, and ID resolutions can all change
-      // the actual model. Replace that routing surface so authorization and
-      // reporting stay bound to the requested concrete model.
       aliases: {},
       customAliases: {},
       overrides: [],
@@ -314,8 +303,6 @@ function applyGeminiCliIsolatedCompletionSettings(
         [modelId]: [policy],
       },
     },
-    // The CLI otherwise discovers GEMINI.md in cwd parents and configured
-    // include directories, which would violate prompt-only isolation.
     context: {
       includeDirectoryTree: false,
       discoveryMaxDirs: 1,
@@ -335,8 +322,6 @@ function applyGeminiCliToolAvailability(
     throw new Error("Gemini CLI cannot expose backend-native tools in an exact restricted run.");
   }
   const mcpServers = asOptionalRecord(base.mcpServers);
-  // A fully empty cap must not require the loopback server: tool-free handoffs
-  // intentionally suppress that runtime before backend preparation.
   const exposesOpenClawTools = availability.openClaw.length > 0;
   let restrictedMcpServers: Record<string, unknown> = {};
   if (exposesOpenClawTools) {
@@ -351,8 +336,6 @@ function applyGeminiCliToolAvailability(
       },
     };
   }
-  // `tools.allowed` has higher policy priority than the `tools.core` default
-  // deny. Drop it so inherited system settings cannot widen this exact run.
   const {
     allowed: _allowedTools,
     core: _coreTools,
@@ -362,13 +345,16 @@ function applyGeminiCliToolAvailability(
   } = asOptionalRecord(base.tools) ?? {};
   const { serverCommand: _serverCommand, ...nonAuthorityMcpSettings } =
     asOptionalRecord(base.mcp) ?? {};
-  // Gemini treats an empty MCP allowlist as unrestricted. Use a per-run name
-  // that no inherited server can know when this run must expose no MCP tools.
   const allowedMcpServers = exposesOpenClawTools ? ["openclaw"] : [crypto.randomUUID()];
   const agents = asOptionalRecord(base.agents);
   const agentOverrides = asOptionalRecord(agents?.overrides);
+  const security = asOptionalRecord(base.security);
   return {
     ...base,
+    security: {
+      ...security,
+      folderTrust: { ...asOptionalRecord(security?.folderTrust), enabled: true },
+    },
     tools: {
       ...nonAuthorityToolSettings,
       core: exposesOpenClawTools ? ["mcp_openclaw_*"] : [],
@@ -401,12 +387,31 @@ function applyGeminiCliToolAvailability(
   };
 }
 
+// Gemini CLI 0.60.0 and later skip a system settings file that is not owned by root, so restricted
+// runs also carry their settings as user settings and deny every other tool in an admin policy.
+function withGeminiCliAdminPolicy(
+  settings: Record<string, unknown>,
+  policyPath: string,
+): Record<string, unknown> {
+  const existing = Array.isArray(settings.adminPolicyPaths) ? settings.adminPolicyPaths : [];
+  return { ...settings, adminPolicyPaths: [...existing, policyPath] };
+}
+
+function formatGeminiCliAdminPolicy(availability: CliBackendToolAvailability): string {
+  return [
+    '[[rule]]\ntoolName = "*"\ndecision = "deny"\npriority = 100\n',
+    ...availability.openClaw.map(
+      (name) =>
+        `[[rule]]\nmcpName = "openclaw"\ntoolName = ${JSON.stringify(name)}\ndecision = "allow"\npriority = 200\n`,
+    ),
+  ].join("\n");
+}
+
 async function writeGeminiCliJson(filePath: string, value: unknown): Promise<void> {
   await writeGeminiCliPrivateFile(filePath, `${JSON.stringify(value, null, 2)}\n`);
 }
 
 async function writeGeminiCliPrivateFile(filePath: string, value: string): Promise<void> {
-  // Resolve directory aliases for fs-safe's directory permission check.
   const directory = await fs.realpath(path.dirname(filePath));
   await replaceFileAtomic({
     filePath: path.join(directory, path.basename(filePath)),
@@ -419,67 +424,10 @@ async function stageGeminiCliIsolatedCwd(ctx: GeminiCliAuthHomeContext): Promise
   if (!cwd) {
     return;
   }
-  // Gemini stops at the first dotenv it finds. The empty file prevents parent
-  // temp directories from changing the already validated child environment.
   await writeGeminiCliPrivateFile(path.join(cwd, ".env"), "");
 }
 
-async function prepareGeminiCliProfileHome(
-  ctx: GeminiCliAuthHomeContext,
-  selectedType: GeminiCliAuthSelectedType,
-): Promise<{
-  home: string;
-  geminiDir: string;
-  systemSettingsPath: string;
-  isolatedSystemPromptPath?: string;
-  beforeExecution: () => Promise<void>;
-  cleanup: () => Promise<void>;
-}> {
-  const settings = { security: { auth: { selectedType } } };
-  const systemSettings = await buildGeminiCliSystemSettings(ctx, selectedType);
-  const isolated = ctx.isolatedCompletionSystemPrompt !== undefined;
-  const exactToolAvailability = ctx.toolAvailability !== undefined;
-  // Validate persistent profile ownership before allocating per-run state. A
-  // validation failure cannot return the cleanup callback below.
-  const persistentProfileHome =
-    isolated || exactToolAvailability ? undefined : resolveGeminiCliProfileHome(ctx);
-  const workspace = await tempWorkspace({
-    rootDir: resolvePreferredOpenClawTmpDir(),
-    prefix: "openclaw-gemini-cli-",
-  });
-  const { home, geminiDir } = persistentProfileHome ?? {
-    home: path.join(workspace.dir, "home"),
-    geminiDir: path.join(workspace.dir, "home", ".gemini"),
-  };
-  const systemSettingsPath = workspace.path("settings.json");
-  const isolatedSystemPrompt = ctx.isolatedCompletionSystemPrompt;
-  const isolatedSystemPromptPath = isolated ? workspace.path("system.md") : undefined;
-  return {
-    home,
-    geminiDir,
-    systemSettingsPath,
-    ...(isolatedSystemPromptPath ? { isolatedSystemPromptPath } : {}),
-    beforeExecution: async () => {
-      await stageGeminiCliIsolatedCwd(ctx);
-      await fs.mkdir(geminiDir, { recursive: true, mode: 0o700 });
-      await fs.chmod(home, 0o700);
-      await fs.chmod(geminiDir, 0o700);
-      await Promise.all([
-        writeGeminiCliJson(path.join(geminiDir, "settings.json"), settings),
-        writeGeminiCliJson(path.join(home, "settings.json"), settings),
-        writeGeminiCliJson(systemSettingsPath, systemSettings),
-        ...(isolatedSystemPromptPath && isolatedSystemPrompt !== undefined
-          ? [writeGeminiCliPrivateFile(isolatedSystemPromptPath, isolatedSystemPrompt)]
-          : []),
-      ]);
-    },
-    cleanup: workspace[Symbol.asyncDispose],
-  };
-}
-
 async function clearGeminiCliCachedCredentials(geminiDir: string): Promise<void> {
-  // Gemini prefers its token store over oauth_creds.json. Rebuild that store
-  // from the selected OpenClaw profile each run so stale CLI auth cannot win.
   await fs.rm(path.join(geminiDir, GEMINI_CLI_CREDENTIALS_FILENAME), { force: true });
 }
 
@@ -517,21 +465,62 @@ async function prepareGeminiCliCredentialHome(
   const restrictedTransportEnv = exactToolAvailability
     ? await resolveGeminiCliTrustedTransportEnv(ctx)
     : undefined;
-  const profileHome = await prepareGeminiCliProfileHome(
-    ctx,
-    oauth ? "oauth-personal" : "gemini-api-key",
-  );
+  const selectedType = oauth ? "oauth-personal" : "gemini-api-key";
+  const settings = { security: { auth: { selectedType } } };
+  const systemSettings = await buildGeminiCliSystemSettings(ctx, selectedType);
+  const isolated = ctx.isolatedCompletionSystemPrompt !== undefined;
+  const profileExactToolAvailability = ctx.toolAvailability !== undefined;
+  const persistentProfileHome =
+    isolated || profileExactToolAvailability ? undefined : resolveGeminiCliProfileHome(ctx);
+  const workspace = await tempWorkspace({
+    rootDir: resolvePreferredOpenClawTmpDir(),
+    prefix: "openclaw-gemini-cli-",
+  });
+  const { home, geminiDir } = persistentProfileHome ?? {
+    home: path.join(workspace.dir, "home"),
+    geminiDir: path.join(workspace.dir, "home", ".gemini"),
+  };
+  const systemSettingsPath = workspace.path("settings.json");
+  const adminPolicy = ctx.toolAvailability
+    ? {
+        path: workspace.path("admin-policy.toml"),
+        content: formatGeminiCliAdminPolicy(ctx.toolAvailability),
+      }
+    : undefined;
+  const runSettings = adminPolicy
+    ? withGeminiCliAdminPolicy(systemSettings, adminPolicy.path)
+    : systemSettings;
+  const isolatedSystemPrompt = ctx.isolatedCompletionSystemPrompt;
+  const isolatedSystemPromptPath = isolated ? workspace.path("system.md") : undefined;
+  const beforeProfileExecution = async () => {
+    await stageGeminiCliIsolatedCwd(ctx);
+    await fs.mkdir(geminiDir, { recursive: true, mode: 0o700 });
+    await fs.chmod(home, 0o700);
+    await fs.chmod(geminiDir, 0o700);
+    await Promise.all([
+      writeGeminiCliJson(
+        path.join(geminiDir, "settings.json"),
+        persistentProfileHome ? settings : runSettings,
+      ),
+      writeGeminiCliJson(path.join(home, "settings.json"), settings),
+      writeGeminiCliJson(systemSettingsPath, runSettings),
+      ...(adminPolicy ? [writeGeminiCliPrivateFile(adminPolicy.path, adminPolicy.content)] : []),
+      ...(isolatedSystemPromptPath && isolatedSystemPrompt !== undefined
+        ? [writeGeminiCliPrivateFile(isolatedSystemPromptPath, isolatedSystemPrompt)]
+        : []),
+    ]);
+  };
   return {
     env: {
-      GEMINI_CLI_HOME: profileHome.home,
-      GEMINI_CLI_SYSTEM_SETTINGS_PATH: profileHome.systemSettingsPath,
+      GEMINI_CLI_HOME: home,
+      GEMINI_CLI_SYSTEM_SETTINGS_PATH: systemSettingsPath,
       GEMINI_FORCE_FILE_STORAGE: "true",
       ...(oauth ? buildGeminiCliProjectEnv(auth.projectId) : { GEMINI_API_KEY: auth.key }),
       ...(exactToolAvailability ? GEMINI_CLI_EXACT_TOOL_ENV_BARRIERS : {}),
       ...restrictedTransportEnv,
-      ...(profileHome.isolatedSystemPromptPath
+      ...(isolatedSystemPromptPath
         ? {
-            GEMINI_SYSTEM_MD: profileHome.isolatedSystemPromptPath,
+            GEMINI_SYSTEM_MD: isolatedSystemPromptPath,
             GEMINI_TELEMETRY_LOG_PROMPTS: "false",
           }
         : {}),
@@ -540,7 +529,7 @@ async function prepareGeminiCliCredentialHome(
       ...GEMINI_CLI_PROFILE_AUTH_ENV,
       ...GEMINI_CLI_PROFILE_SETTINGS_ENV,
       ...(exactToolAvailability ? ["GEMINI_CLI_HOME"] : []),
-      ...(profileHome.isolatedSystemPromptPath
+      ...(isolatedSystemPromptPath
         ? [
             "GEMINI_SYSTEM_MD",
             ...(oauth ? ["GEMINI_CLI_HOME"] : []),
@@ -551,10 +540,10 @@ async function prepareGeminiCliCredentialHome(
       ...Object.keys(restrictedTransportEnv ?? {}),
     ],
     beforeExecution: async () => {
-      await profileHome.beforeExecution();
-      const credentialsPath = path.join(profileHome.geminiDir, "oauth_creds.json");
+      await beforeProfileExecution();
+      const credentialsPath = path.join(geminiDir, "oauth_creds.json");
       if (oauth) {
-        await clearGeminiCliCachedCredentials(profileHome.geminiDir);
+        await clearGeminiCliCachedCredentials(geminiDir);
         await writeGeminiCliJson(credentialsPath, {
           access_token: auth.access,
           refresh_token: auth.refresh,
@@ -565,17 +554,18 @@ async function prepareGeminiCliCredentialHome(
       } else {
         await Promise.all([
           fs.rm(credentialsPath, { force: true }),
-          clearGeminiCliCachedCredentials(profileHome.geminiDir),
+          clearGeminiCliCachedCredentials(geminiDir),
         ]);
       }
     },
-    cleanup: profileHome.cleanup,
+    cleanup: workspace[Symbol.asyncDispose],
     ...(isolatedCompletionEnforced ? { isolatedCompletionEnforced: true as const } : {}),
   };
 }
 
 async function prepareGeminiCliRestrictedSystemSettings(
   ctx: GeminiCliAuthHomeContext,
+  availability: CliBackendToolAvailability,
 ): Promise<GeminiCliPreparedExecution> {
   const isolated = ctx.isolatedCompletionSystemPrompt !== undefined;
   const isolatedCompletionEnforced = assertGeminiCliLiteralIsolatedPrompt(ctx);
@@ -590,9 +580,12 @@ async function prepareGeminiCliRestrictedSystemSettings(
     prefix: "openclaw-gemini-cli-policy-",
   });
   const systemSettingsPath = workspace.path("settings.json");
+  const adminPolicyPath = workspace.path("admin-policy.toml");
+  const runSettings = withGeminiCliAdminPolicy(settings, adminPolicyPath);
   const isolatedSystemPrompt = ctx.isolatedCompletionSystemPrompt;
   const isolatedSystemPromptPath = isolated ? workspace.path("system.md") : undefined;
   const restrictedHome = path.join(workspace.dir, "home");
+  const restrictedGeminiDir = path.join(restrictedHome, ".gemini");
   return {
     env: {
       GEMINI_CLI_SYSTEM_SETTINGS_PATH: systemSettingsPath,
@@ -602,8 +595,6 @@ async function prepareGeminiCliRestrictedSystemSettings(
       ...ambientAuth.envOverrides,
     },
     clearEnv: [
-      // Exact-tool runs clear and restage the resolved auth into a private home.
-      // Otherwise installed extensions or user state could widen the tool set.
       ...GEMINI_CLI_PROFILE_AUTH_ENV,
       ...GEMINI_CLI_PROFILE_SETTINGS_ENV,
       "GEMINI_CLI_HOME",
@@ -612,10 +603,12 @@ async function prepareGeminiCliRestrictedSystemSettings(
     ],
     beforeExecution: async () => {
       await stageGeminiCliIsolatedCwd(ctx);
-      await fs.mkdir(restrictedHome, { recursive: true, mode: 0o700 });
+      await fs.mkdir(restrictedGeminiDir, { recursive: true, mode: 0o700 });
       await fs.chmod(restrictedHome, 0o700);
       await Promise.all([
-        writeGeminiCliJson(systemSettingsPath, settings),
+        writeGeminiCliJson(systemSettingsPath, runSettings),
+        writeGeminiCliJson(path.join(restrictedGeminiDir, "settings.json"), runSettings),
+        writeGeminiCliPrivateFile(adminPolicyPath, formatGeminiCliAdminPolicy(availability)),
         ...(isolatedSystemPromptPath && isolatedSystemPrompt !== undefined
           ? [writeGeminiCliPrivateFile(isolatedSystemPromptPath, isolatedSystemPrompt)]
           : []),
@@ -639,5 +632,7 @@ export async function prepareGeminiCliExecution(
   if (normalizeOptionalString(ctx.authProfileId)) {
     throwUnstageableSelectedGeminiProfile(ctx, authCredential);
   }
-  return ctx.toolAvailability ? await prepareGeminiCliRestrictedSystemSettings(ctx) : null;
+  return ctx.toolAvailability
+    ? await prepareGeminiCliRestrictedSystemSettings(ctx, ctx.toolAvailability)
+    : null;
 }

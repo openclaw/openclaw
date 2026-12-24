@@ -11,9 +11,10 @@ import {
 } from "@codemirror/view";
 import { classHighlighter } from "@lezer/highlight";
 import { loadCodeLanguage } from "../../../components/code-language.ts";
+import { observeFileScroll } from "./chat-file-scroll.ts";
 import { detectLineSeparator } from "./file-line-separator.ts";
 
-export type FileEditorDecorations = {
+type FileEditorDecorations = {
   targetLine?: number | null;
   matches?: readonly number[];
   currentMatch?: number | null;
@@ -39,17 +40,28 @@ export async function createFileEditorView(params: {
   parent: HTMLElement;
   content: string;
   name: string;
+  language?: string;
+  isCurrent?: () => boolean;
   editable?: boolean;
   wrap?: boolean;
+  highlight?: boolean;
+  scrollFades?: boolean;
+  onScrollPortRef?: (element: HTMLElement) => void | (() => void);
+  onSelectContent?: () => void;
   onSave: () => void;
 }) {
   const editable = new Compartment();
   const wrapping = new Compartment();
-  const language = await loadCodeLanguage(params.name);
+  const highlighting = new Compartment();
+  const language = await loadCodeLanguage(params.name, params.language);
+  if (params.isCurrent && !params.isCurrent()) {
+    throw new DOMException("Editor selection changed", "AbortError");
+  }
   let docChanged: ((content: string) => void) | null = null;
   let destroyed = false;
   let isEditable = params.editable === true;
   let isWrapped = params.wrap === true;
+  let isHighlighted = params.highlight !== false;
   let separator = detectLineSeparator(params.content);
   let sourceContent = params.content;
   const readContent = (state: EditorState) =>
@@ -61,8 +73,6 @@ export async function createFileEditorView(params: {
     EditorState.create({
       doc: content,
       extensions: [
-        // Keep default newline parsing for typing and paste. The file's
-        // separator belongs to serialization, not incoming text interpretation.
         lineNumbers(),
         highlightSpecialChars(),
         history(),
@@ -78,13 +88,16 @@ export async function createFileEditorView(params: {
             },
           },
         ]),
-        syntaxHighlighting(classHighlighter),
+        highlighting.of(isHighlighted ? syntaxHighlighting(classHighlighter) : []),
         ...(language ? [language] : []),
         EditorView.contentAttributes.of({ "aria-label": params.name, tabindex: "0" }),
         editable.of([EditorState.readOnly.of(!isEditable), EditorView.editable.of(isEditable)]),
         wrapping.of(isWrapped ? EditorView.lineWrapping : []),
         lineDecorations,
         EditorView.updateListener.of((update) => {
+          if (update.selectionSet && !update.state.selection.main.empty) {
+            params.onSelectContent?.();
+          }
           if (update.docChanged) {
             docChanged?.(readContent(update.state));
           }
@@ -97,21 +110,31 @@ export async function createFileEditorView(params: {
   params.parent.replaceChildren();
   const view = new EditorView({
     parent: params.parent,
-    // The app shell is slotted through the tooltip provider's shadow root, so
-    // CodeMirror's default root detection lands there and mounts its base
-    // theme where slotted light-DOM content can't see it. The panel lives in
-    // the document's light DOM, so the document is the correct style root.
     root: document,
     state: initialState,
   });
+
+  const releaseScrollPort = params.onScrollPortRef?.(view.scrollDOM);
+  const scrollFades = observeFileScroll(
+    view.scrollDOM,
+    view.contentDOM,
+    params.scrollFades === true,
+  );
+
+  let previousDecorations:
+    | (FileEditorDecorations & { document: EditorState["doc"]; matches: readonly number[] })
+    | undefined;
 
   return {
     destroy: () => {
       if (!destroyed) {
         destroyed = true;
+        scrollFades.destroy();
+        releaseScrollPort?.();
         view.destroy();
       }
     },
+    setScrollFades: (enabled: boolean) => scrollFades.setEnabled(enabled),
     setContent: (content: string) => {
       if (destroyed) {
         return;
@@ -129,13 +152,11 @@ export async function createFileEditorView(params: {
       }
       view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: content } });
     },
-    // Compare logical lines without treating a read-only mixed-ending preview as an edit.
     contentEquals: (content: string) => view.state.toText(content).eq(view.state.doc),
     setEditable: (nextEditable: boolean) => {
-      if (destroyed) {
+      if (destroyed || nextEditable === isEditable) {
         return;
       }
-      // Tracked so a setContent state rebuild keeps the current edit mode.
       isEditable = nextEditable;
       view.dispatch({
         effects: editable.reconfigure([
@@ -148,14 +169,52 @@ export async function createFileEditorView(params: {
       if (destroyed || wrap === isWrapped) {
         return;
       }
-      // Tracked so a setContent state rebuild keeps the current wrap mode.
       isWrapped = wrap;
       view.dispatch({ effects: wrapping.reconfigure(wrap ? EditorView.lineWrapping : []) });
+    },
+    setSyntaxHighlighting: (highlight: boolean) => {
+      if (destroyed || highlight === isHighlighted) {
+        return;
+      }
+      const domSelection = view.dom.ownerDocument.getSelection();
+      const restoreSelection =
+        !isEditable &&
+        !view.hasFocus &&
+        domSelection?.anchorNode != null &&
+        domSelection.focusNode != null &&
+        view.contentDOM.contains(domSelection.anchorNode) &&
+        view.contentDOM.contains(domSelection.focusNode);
+      isHighlighted = highlight;
+      view.dispatch({
+        effects: highlighting.reconfigure(highlight ? syntaxHighlighting(classHighlighter) : []),
+      });
+      if (restoreSelection && domSelection) {
+        const { anchor, head } = view.state.selection.main;
+        const anchorDOM = view.domAtPos(anchor);
+        const headDOM = view.domAtPos(head);
+        domSelection.setBaseAndExtent(
+          anchorDOM.node,
+          anchorDOM.offset,
+          headDOM.node,
+          headDOM.offset,
+        );
+      }
     },
     setDecorations: ({ targetLine, matches = [], currentMatch }: FileEditorDecorations) => {
       if (destroyed) {
         return;
       }
+      const previous = previousDecorations;
+      if (
+        previous?.document === view.state.doc &&
+        previous.targetLine === targetLine &&
+        previous.currentMatch === currentMatch &&
+        previous.matches.length === matches.length &&
+        matches.every((line, index) => line === previous.matches[index])
+      ) {
+        return;
+      }
+      previousDecorations = { document: view.state.doc, targetLine, matches, currentMatch };
       const matchingLines = new Set(matches);
       const decorations = [...new Set([...matches, targetLine, currentMatch])]
         .filter(
@@ -192,8 +251,6 @@ export async function createFileEditorView(params: {
         }),
       });
     },
-    // Preserve exact source bytes before edits and after undo; changed text
-    // adopts the loaded file's separator, including pasted multiline input.
     getContent: () => readContent(view.state),
     onDocChanged: (callback: (content: string) => void) => {
       docChanged = callback;

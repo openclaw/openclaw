@@ -10,6 +10,7 @@ import {
   type ChannelDmPolicy,
 } from "openclaw/plugin-sdk/channel-config-helpers";
 import type { SlackAccountConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveMarkdownTableMode } from "openclaw/plugin-sdk/markdown-table-runtime";
 import { resolveAccountEntry } from "openclaw/plugin-sdk/routing";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { hasSlackAccountCredentialsFromConfig } from "./account-configured.js";
@@ -47,8 +48,6 @@ export function resolveSlackOperationToken(
   operation: "read" | "write",
 ): string | undefined {
   if (account.identity === "user") {
-    // User identity acts as the authorizing human through the xoxp user token;
-    // the companion Slack app carries events through the selected transport.
     return normalizeOptionalString(account.userToken);
   }
   const userToken = normalizeOptionalString(account.userToken);
@@ -73,6 +72,19 @@ const {
 });
 export const listSlackAccountIds = listAccountIds;
 export const resolveDefaultSlackAccountId = resolveDefaultAccountId;
+
+export function resolveSlackMarkdownOptions(params: {
+  cfg: OpenClawConfig;
+  accountId?: string | null;
+}) {
+  return {
+    tableMode: resolveMarkdownTableMode({
+      cfg: params.cfg,
+      channel: "slack",
+      accountId: params.accountId ?? resolveDefaultSlackAccountId(params.cfg),
+    }),
+  };
+}
 
 function resolveSlackAccountConfig(
   cfg: OpenClawConfig,

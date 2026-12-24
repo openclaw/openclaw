@@ -20,17 +20,14 @@ import {
 import type { PluginManifestRecord } from "../../../plugins/manifest-registry.js";
 import { loadPluginManifestRegistryForPluginRegistry } from "../../../plugins/plugin-registry.js";
 import { isSafeChannelEnvVarTriggerName } from "../../../secrets/channel-env-var-names.js";
+import { normalizeLowercaseStringSet } from "../../../shared/normalized-string-set.js";
 
 const CHANNEL_PLUGIN_BLOCKERS_CHECK_ID = "core/doctor/channel-plugin-blockers";
 
 type ChannelPluginBlockerHit = {
-  /** Normalized configured channel id whose backing plugin is unavailable. */
   channelId: string;
-  /** Plugin id that would provide the configured channel. */
   pluginId: string;
-  /** Another owner can still serve this channel despite this owner-specific blocker. */
   channelAvailable?: boolean;
-  /** Effective activation reason preventing the plugin from loading. */
   reason:
     | "disabled in config"
     | "blocked by denylist"
@@ -46,7 +43,6 @@ type ScanConfiguredChannelPluginBlockerOptions = {
   ambientEnvTriggers?: AmbientEnvTriggerPolicy;
 };
 
-/** Find configured channel ids whose backing plugins cannot activate. */
 export function scanConfiguredChannelPluginBlockers(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv = process.env,
@@ -77,8 +73,6 @@ export function scanConfiguredChannelPluginBlockers(
     ambientEnvTriggers: options.ambientEnvTriggers,
     manifestRecords,
   });
-  // A package env match identifies one owner. Do not widen the same ambient env signal to
-  // sibling owners that cannot consume that credential.
   const policyChannelIds = policyEntries
     .filter(
       (entry) =>
@@ -140,16 +134,73 @@ export function scanConfiguredChannelPluginBlockers(
           (rawChannelId) => normalizeOptionalLowercaseString(rawChannelId) === channelId,
         ),
       )
-      .map((plugin) =>
-        resolveConfiguredChannelOwnerState({
-          plugin,
-          channelId,
-          sourceConfig: activationSourceConfig,
-          sourcePluginsConfig,
-          effectiveConfig: cfg,
-          effectivePluginsConfig,
-        }),
-      );
+      .map((plugin): ChannelOwnerState => {
+        const resolveBase = (
+          config: OpenClawConfig,
+          normalizedConfig: ReturnType<typeof normalizePluginsConfig>,
+        ) => {
+          const bundledChannelConfigured =
+            plugin.origin === "bundled" && hasExplicitChannelConfig({ config, channelId });
+          const workspaceSlot =
+            plugin.origin === "workspace" && normalizedConfig.slots.contextEngine === plugin.id;
+          return {
+            bundledChannelConfigured,
+            workspaceSlot,
+            block: resolveManifestOwnerBasePolicyBlock({
+              plugin,
+              normalizedConfig,
+              allowRestrictiveAllowlistBypass: bundledChannelConfigured || workspaceSlot,
+            }),
+          };
+        };
+        const source = resolveBase(activationSourceConfig, sourcePluginsConfig);
+        const sourceBaseBlock = source.block;
+        const sourceExternalTrusted =
+          plugin.origin === "bundled" ||
+          hasExplicitManifestOwnerTrust({ plugin, normalizedConfig: sourcePluginsConfig }) ||
+          source.workspaceSlot;
+        const sourceBundledActivated =
+          plugin.origin === "bundled" &&
+          (source.bundledChannelConfigured ||
+            isActivatedManifestOwner({
+              plugin,
+              normalizedConfig: sourcePluginsConfig,
+              rootConfig: activationSourceConfig,
+            }));
+        const sourceBundledNeedsExplicitEnablement =
+          plugin.origin === "bundled" &&
+          !isPluginEnabledByDefaultForPlatform(plugin) &&
+          sourcePluginsConfig.entries[plugin.id]?.enabled !== true;
+
+        const effective = resolveBase(cfg, effectivePluginsConfig);
+        const available =
+          effective.block === null &&
+          sourceExternalTrusted &&
+          (effective.bundledChannelConfigured ||
+            isActivatedManifestOwner({
+              plugin,
+              normalizedConfig: effectivePluginsConfig,
+              rootConfig: cfg,
+            }));
+        return {
+          pluginId: plugin.id,
+          available,
+          reason: available
+            ? undefined
+            : plugin.origin === "bundled" &&
+                sourceBaseBlock === "not-in-allowlist" &&
+                sourceBundledNeedsExplicitEnablement
+              ? "not enabled and not in allowlist"
+              : (mapManifestOwnerBlockerReason(sourceBaseBlock) ??
+                (!sourceExternalTrusted && sourceBaseBlock === null
+                  ? "missing explicit enablement"
+                  : plugin.origin === "bundled" &&
+                      sourceBaseBlock === null &&
+                      !sourceBundledActivated
+                    ? "not enabled"
+                    : undefined)),
+        };
+      });
 
   for (const channelId of genericChannelIds) {
     const ownerStates = resolveChannelOwnerStates(channelId);
@@ -180,11 +231,7 @@ function listPackageEnvConfiguredChannelTriggers(
 ): Map<string, Map<string, Set<string>>> {
   const triggersByChannelId = new Map<string, Map<string, Set<string>>>();
   for (const plugin of plugins) {
-    const ownedChannelIds = new Set(
-      plugin.channels
-        .map((channelId) => normalizeOptionalLowercaseString(channelId))
-        .filter((channelId): channelId is string => Boolean(channelId)),
-    );
+    const ownedChannelIds = normalizeLowercaseStringSet(plugin.channels.values());
     const channelId = normalizeOptionalLowercaseString(plugin.packageChannel?.id);
     if (!channelId || !ownedChannelIds.has(channelId)) {
       continue;
@@ -229,86 +276,6 @@ type ChannelOwnerState = {
   reason?: ChannelPluginBlockerHit["reason"];
 };
 
-function resolveConfiguredChannelOwnerState(params: {
-  plugin: PluginManifestRecord;
-  channelId: string;
-  sourceConfig: OpenClawConfig;
-  sourcePluginsConfig: ReturnType<typeof normalizePluginsConfig>;
-  effectiveConfig: OpenClawConfig;
-  effectivePluginsConfig: ReturnType<typeof normalizePluginsConfig>;
-}): ChannelOwnerState {
-  const resolveBase = (
-    config: OpenClawConfig,
-    normalizedConfig: ReturnType<typeof normalizePluginsConfig>,
-  ) => {
-    const bundledChannelConfigured =
-      params.plugin.origin === "bundled" &&
-      hasExplicitChannelConfig({ config, channelId: params.channelId });
-    const workspaceSlot =
-      params.plugin.origin === "workspace" &&
-      normalizedConfig.slots.contextEngine === params.plugin.id;
-    return {
-      bundledChannelConfigured,
-      workspaceSlot,
-      block: resolveManifestOwnerBasePolicyBlock({
-        plugin: params.plugin,
-        normalizedConfig,
-        allowRestrictiveAllowlistBypass: bundledChannelConfigured || workspaceSlot,
-      }),
-    };
-  };
-  const source = resolveBase(params.sourceConfig, params.sourcePluginsConfig);
-  const sourceBaseBlock = source.block;
-  const sourceExternalTrusted =
-    params.plugin.origin === "bundled" ||
-    hasExplicitManifestOwnerTrust({
-      plugin: params.plugin,
-      normalizedConfig: params.sourcePluginsConfig,
-    }) ||
-    source.workspaceSlot;
-  const sourceBundledActivated =
-    params.plugin.origin === "bundled" &&
-    (source.bundledChannelConfigured ||
-      isActivatedManifestOwner({
-        plugin: params.plugin,
-        normalizedConfig: params.sourcePluginsConfig,
-        rootConfig: params.sourceConfig,
-      }));
-  const sourceBundledNeedsExplicitEnablement =
-    params.plugin.origin === "bundled" &&
-    !isPluginEnabledByDefaultForPlatform(params.plugin) &&
-    params.sourcePluginsConfig.entries[params.plugin.id]?.enabled !== true;
-
-  const effective = resolveBase(params.effectiveConfig, params.effectivePluginsConfig);
-  const available =
-    effective.block === null &&
-    sourceExternalTrusted &&
-    (effective.bundledChannelConfigured ||
-      isActivatedManifestOwner({
-        plugin: params.plugin,
-        normalizedConfig: params.effectivePluginsConfig,
-        rootConfig: params.effectiveConfig,
-      }));
-  return {
-    pluginId: params.plugin.id,
-    available,
-    reason: available
-      ? undefined
-      : params.plugin.origin === "bundled" &&
-          sourceBaseBlock === "not-in-allowlist" &&
-          sourceBundledNeedsExplicitEnablement
-        ? "not enabled and not in allowlist"
-        : (mapManifestOwnerBlockerReason(sourceBaseBlock) ??
-          (!sourceExternalTrusted && sourceBaseBlock === null
-            ? "missing explicit enablement"
-            : params.plugin.origin === "bundled" &&
-                sourceBaseBlock === null &&
-                !sourceBundledActivated
-              ? "not enabled"
-              : undefined)),
-  };
-}
-
 function mapManifestOwnerBlockerReason(
   reason: ManifestOwnerBasePolicyBlockReason | null,
 ): ChannelPluginBlockerHit["reason"] | undefined {
@@ -347,14 +314,12 @@ function formatChannelPluginBlocker(hit: ChannelPluginBlockerHit): string {
   return `channels.${sanitizeForLog(hit.channelId)}: channel is configured, but ${formatReason(hit)} Fix plugin enablement before relying on setup guidance for this channel.`;
 }
 
-/** Format doctor warnings for configured channels blocked by plugin activation state. */
 export function collectConfiguredChannelPluginBlockerWarnings(
   hits: ChannelPluginBlockerHit[],
 ): string[] {
   return hits.map((hit) => `- ${formatChannelPluginBlocker(hit)}`);
 }
 
-/** Convert a configured channel plugin blocker into a structured Doctor finding. */
 export function channelPluginBlockerHitToHealthFinding(
   hit: ChannelPluginBlockerHit,
 ): HealthFinding {
@@ -369,7 +334,6 @@ export function channelPluginBlockerHitToHealthFinding(
   };
 }
 
-/** Return true when a setup warning targets a channel already explained by plugin blockers. */
 export function isWarningBlockedByChannelPlugin(
   warning: string,
   hits: ChannelPluginBlockerHit[],

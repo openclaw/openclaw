@@ -1,5 +1,5 @@
 import { clearAccountFieldsFromConfigSection } from "openclaw/plugin-sdk/channel-config-helpers";
-import type { ChannelPlugin, PluginRuntime } from "openclaw/plugin-sdk/channel-core";
+import type { ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
 import { createAccountStatusSink } from "openclaw/plugin-sdk/channel-outbound";
 import { resolveLineAccount } from "./accounts.js";
 import { getLineRuntime } from "./runtime.js";
@@ -29,14 +29,11 @@ export const lineGatewayAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>[
 
     let lineBotLabel = "";
     try {
-      const probe = await (await import("./probe.runtime.js")).probeLineBot(token, 2500);
+      const probe = await (await import("./probe.js")).probeLineBot(token, 2500);
       const displayName = probe.ok ? probe.bot?.displayName?.trim() : null;
       if (displayName) {
         lineBotLabel = ` (${displayName})`;
       }
-      // Startup is where an operator is actually watching, and reaching the same
-      // report through status costs them a flag they have no reason to try when
-      // nothing looks wrong. The probe already has the answer here.
       const delivery = describeLineWebhookDelivery({
         webhook: probe.ok ? probe.webhook : undefined,
       });
@@ -51,7 +48,7 @@ export const lineGatewayAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>[
 
     ctx.log?.info(`[${account.accountId}] starting LINE provider${lineBotLabel}`);
 
-    const { monitorLineProvider } = await import("./monitor.runtime.js");
+    const { monitorLineProvider } = await import("./monitor.js");
 
     return await monitorLineProvider({
       channelAccessToken: token,
@@ -59,8 +56,6 @@ export const lineGatewayAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>[
       accountId: account.accountId,
       config: ctx.cfg,
       runtime: ctx.runtime,
-      buildContext: (ctx.channelRuntime as PluginRuntime["channel"] | undefined)?.inbound
-        .buildContext,
       abortSignal: ctx.abortSignal,
       webhookPath: account.config.webhookPath,
       statusSink,

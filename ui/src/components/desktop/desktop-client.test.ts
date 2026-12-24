@@ -1,12 +1,12 @@
 /* @vitest-environment jsdom */
+/* eslint-disable no-underscore-dangle -- This external RFB mock reproduces the pinned noVNC 1.7.0 private instance contract. */
 
-import { describe, expect, it, vi } from "vitest";
+import { createRoot, flush } from "solid-js";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { DesktopClient } from "./desktop-client.ts";
-import { DesktopMobileKeyboard } from "./desktop-mobile-keyboard.ts";
-
-type RfbConstructor = NonNullable<ConstructorParameters<typeof DesktopClient>[0]>;
-type RfbClient = InstanceType<RfbConstructor>;
+import { createDesktopMobileKeyboard } from "./desktop-mobile-keyboard.ts";
+import type { NoVncFirstImageHost } from "./novnc-first-image.ts";
 
 class FakeSocket extends EventTarget {
   readonly url: string;
@@ -19,13 +19,60 @@ class FakeSocket extends EventTarget {
 
 function createFakeRfb() {
   const instances: FakeRfb[] = [];
-  class FakeRfb extends EventTarget implements RfbClient {
+  class FakeRfb extends EventTarget {
     background = "";
     viewOnly = false;
     scaleViewport = false;
     resizeSession = false;
     readonly disconnect = vi.fn();
     readonly sendKey = vi.fn();
+    autoFirstImage = true;
+    _display: NoVncFirstImageHost["_display"] = {
+      width: 2,
+      height: 2,
+      _viewportLoc: { x: 0, y: 0, w: 2, h: 2 },
+      _damageBounds: { left: 65535, top: 65535, right: 0, bottom: 0 },
+      _damage(x, y, width, height) {
+        this._damageBounds.left = Math.min(this._damageBounds.left, x);
+        this._damageBounds.top = Math.min(this._damageBounds.top, y);
+        this._damageBounds.right = Math.max(this._damageBounds.right, x + width);
+        this._damageBounds.bottom = Math.max(this._damageBounds.bottom, y + height);
+      },
+      _scanRenderQ() {},
+      pending: () => false,
+      resize(width, height) {
+        this.width = this._viewportLoc.w = width;
+        this.height = this._viewportLoc.h = height;
+        this._damage(0, 0, width, height);
+        this.flip();
+      },
+      flip() {
+        this._damageBounds = { left: 65535, top: 65535, right: 0, bottom: 0 };
+      },
+    };
+    _handleDataRect() {
+      this._display._damage(0, 0, 2, 2);
+      return true;
+    }
+    readonly originals = {
+      data: Object.getOwnPropertyDescriptor(FakeRfb.prototype, "_handleDataRect"),
+      damage: Object.getOwnPropertyDescriptor(this._display, "_damage"),
+      scan: Object.getOwnPropertyDescriptor(this._display, "_scanRenderQ"),
+      resize: Object.getOwnPropertyDescriptor(this._display, "resize"),
+      flip: Object.getOwnPropertyDescriptor(this._display, "flip"),
+    };
+    override dispatchEvent(event: Event): boolean {
+      const result = super.dispatchEvent(event);
+      if (event.type === "connect" && this.autoFirstImage) {
+        this._handleDataRect();
+        this._display.flip();
+      }
+      return result;
+    }
+
+    override addEventListener(type: string, callback: EventListenerOrEventListenerObject | null) {
+      super.addEventListener(type, callback);
+    }
 
     constructor(
       readonly target: HTMLElement,
@@ -36,10 +83,199 @@ function createFakeRfb() {
       instances.push(this);
     }
   }
-  return { Rfb: FakeRfb as RfbConstructor, instances };
+  return { Rfb: FakeRfb, instances };
 }
 
+function mockDesktopClient(
+  rfb: ReturnType<typeof createFakeRfb>["Rfb"] | Promise<ReturnType<typeof createFakeRfb>["Rfb"]>,
+  createSocket: (url: string) => FakeSocket = (url) => new FakeSocket(url),
+) {
+  // mock-isolation: Replace the external RFB module, including its pending lazy initialization.
+  vi.doMock("@novnc/novnc", async () => ({ default: await rfb }));
+  vi.stubGlobal(
+    "WebSocket",
+    vi.fn(function (url: string) {
+      return createSocket(url);
+    }),
+  );
+  return new DesktopClient();
+}
+
+function setupClient() {
+  const { Rfb, instances } = createFakeRfb();
+  const client = mockDesktopClient(Rfb);
+  const target = document.createElement("div");
+  const canvas = document.createElement("canvas");
+  target.append(canvas);
+  const connect = (options: Partial<Parameters<DesktopClient["connect"]>[0]> = {}) =>
+    client.connect({
+      target,
+      wsUrl: "ws://control.example.test/desktop/observe",
+      viewOnly: false,
+      isCurrent: () => true,
+      ...options,
+    });
+  return { instances, target, canvas, connect };
+}
+
+afterEach(() => {
+  vi.doUnmock("@novnc/novnc");
+  vi.unstubAllGlobals();
+});
+
 describe("DesktopClient", () => {
+  it("receives clipboard text only after primary paint and never while hidden", async () => {
+    const { connect, instances } = setupClient();
+    const onClipboardChange = vi.fn();
+    const handle = await connect({ onClipboardChange });
+    const rfb = instances[0]!;
+    rfb.autoFirstImage = false;
+    rfb.dispatchEvent(new Event("connect"));
+    const clipboard = () =>
+      rfb.dispatchEvent(new CustomEvent("clipboard", { detail: { text: "from guest" } }));
+    clipboard();
+    expect(handle.clipboardText).toBeUndefined();
+    expect(onClipboardChange).not.toHaveBeenCalled();
+    rfb._handleDataRect();
+    rfb._display.flip();
+    clipboard();
+    expect(handle.clipboardText).toBe("from guest");
+    handle.setPresented(false);
+    clipboard();
+    handle.setPresented(true);
+    expect(handle.clipboardText).toBeUndefined();
+    handle.disconnect();
+  });
+
+  it("hands noVNC the remote-access loader's socket and sends only each view's bytes", async () => {
+    const root = document.documentElement;
+    root.setAttribute("data-openclaw-id-enabled", "true");
+    root.setAttribute("data-openclaw-control-ui-base-path", "");
+    const send = vi.fn();
+    const carried = Object.assign(new FakeSocket("ws://claw.example.test/desktop/observe"), {
+      send,
+    });
+    const createWebSocket = vi.fn(() => carried);
+    try {
+      const { connect, instances } = setupClient();
+      vi.stubGlobal("__openclawTransport", { createWebSocket });
+      await connect({ wsUrl: "ws://claw.example.test/desktop/observe" });
+      expect(createWebSocket).toHaveBeenCalledExactlyOnceWith(
+        "ws://claw.example.test/desktop/observe",
+      );
+      expect(instances[0]?.channel).toBe(carried);
+      const queue = new Uint8Array([9, 1, 2, 9, 9, 9, 9, 9]);
+      (instances[0]!.channel as WebSocket).send(new Uint8Array(queue.buffer, 1, 2));
+      expect(send).toHaveBeenCalledExactlyOnceWith(new Uint8Array([1, 2]));
+      expect(send.mock.calls[0]).toEqual([
+        expect.objectContaining({ byteOffset: 0, byteLength: 2 }),
+      ]);
+      expect((send.mock.calls[0] as [Uint8Array])[0].buffer.byteLength).toBe(2);
+    } finally {
+      root.removeAttribute("data-openclaw-id-enabled");
+      root.removeAttribute("data-openclaw-control-ui-base-path");
+    }
+  });
+
+  it("retires noVNC callbacks after its permanent disconnect", async () => {
+    const { instances, connect } = setupClient();
+    const onConnect = vi.fn();
+    const onDisconnect = vi.fn();
+    const onSecurityFailure = vi.fn();
+    await connect({ onConnect, onDisconnect, onSecurityFailure });
+    const rfb = instances[0]!;
+    rfb.dispatchEvent(new Event("connect"));
+    rfb.dispatchEvent(new CustomEvent("disconnect", { detail: { clean: true } }));
+    rfb.dispatchEvent(new Event("connect"));
+    rfb.dispatchEvent(new CustomEvent("securityfailure", { detail: { status: 1 } }));
+    rfb.dispatchEvent(new CustomEvent("disconnect", { detail: { clean: true } }));
+    expect(onConnect).toHaveBeenCalledTimes(1);
+    expect(onDisconnect).toHaveBeenCalledExactlyOnceWith({ clean: true });
+    expect(onSecurityFailure).not.toHaveBeenCalled();
+  });
+
+  it.each(["handshake", "first image"])(
+    "expires stalled %s once and leaves a ready replacement connected",
+    async (stage) => {
+      vi.useFakeTimers();
+      const { instances, connect } = setupClient();
+      const onConnect = vi.fn();
+      const onDisconnect = vi.fn();
+      try {
+        const stalled = await connect({ onConnect, onDisconnect });
+        instances[0]!.autoFirstImage = false;
+        if (stage === "first image") {
+          instances[0]!.dispatchEvent(new Event("connect"));
+        }
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(onDisconnect).toHaveBeenCalledExactlyOnceWith({ clean: false });
+        expect(instances[0]!.disconnect).toHaveBeenCalledOnce();
+        instances[0]!.dispatchEvent(new Event("connect"));
+        instances[0]!.dispatchEvent(new CustomEvent("disconnect", { detail: { clean: true } }));
+        expect(onConnect).not.toHaveBeenCalled();
+        expect(onDisconnect).toHaveBeenCalledTimes(1);
+        stalled.disconnect();
+
+        const replacement = await connect({ onConnect, onDisconnect });
+        instances[1]!.dispatchEvent(new Event("connect"));
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(onConnect).toHaveBeenCalledOnce();
+        expect(onDisconnect).toHaveBeenCalledTimes(1);
+        expect(instances[1]!.disconnect).not.toHaveBeenCalled();
+        replacement.disconnect();
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(onDisconnect).toHaveBeenCalledTimes(1);
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each(["paint", "disconnect", "stale"])(
+    "gates input until primary pixels and restores first-image hooks after %s",
+    async (ending) => {
+      const { instances, canvas, connect } = setupClient();
+      const onConnect = vi.fn();
+      const keys = vi.fn();
+      canvas.addEventListener("keydown", keys);
+      let current = true;
+      const handle = await connect({ onConnect, isCurrent: () => current });
+      const rfb = instances[0]!;
+      rfb.autoFirstImage = false;
+      rfb.dispatchEvent(new Event("connect"));
+      rfb._display.resize(3, 3);
+      handle.sendText("hidden");
+      handle.sendBackspace();
+      expect([
+        rfb.viewOnly,
+        onConnect.mock.calls.length,
+        keys.mock.calls.length,
+        rfb.sendKey.mock.calls.length,
+      ]).toEqual([true, 0, 0, 0]);
+      if (ending === "disconnect") {
+        handle.disconnect();
+      }
+      if (ending === "stale") {
+        current = false;
+      }
+      rfb._handleDataRect();
+      rfb._display.flip();
+      expect(onConnect).toHaveBeenCalledTimes(ending === "paint" ? 1 : 0);
+      expect(
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(rfb), "_handleDataRect"),
+      ).toEqual(rfb.originals.data);
+      expect(Object.hasOwn(rfb, "_handleDataRect")).toBe(false);
+      for (const key of ["damage", "scan", "resize", "flip"] as const) {
+        const method = key === "damage" ? "_damage" : key === "scan" ? "_scanRenderQ" : key;
+        expect(Object.getOwnPropertyDescriptor(rfb._display, method)).toEqual(rfb.originals[key]);
+      }
+      handle.sendText("visible");
+      expect(keys).toHaveBeenCalledTimes(ending === "paint" ? 7 : 0);
+      handle.disconnect();
+    },
+  );
+
   it.each([
     { trusted: true, held: false },
     { trusted: true, held: true },
@@ -47,23 +283,15 @@ describe("DesktopClient", () => {
   ])(
     "reconciles keyboard focus snapshots only when trusted=$trusted, held=$held",
     async ({ trusted, held }) => {
-      const { Rfb } = createFakeRfb();
-      const client = new DesktopClient(Rfb, (url) => new FakeSocket(url) as unknown as WebSocket);
-      const target = document.createElement("div");
-      const canvas = document.createElement("canvas");
-      target.append(canvas);
-      const handle = await client.connect({
-        target,
-        wsUrl: "ws://control.example.test/desktop/observe",
-        viewOnly: false,
-        isCurrent: () => true,
-      });
+      const { instances, canvas, connect } = setupClient();
+      const handle = await connect();
+      instances[0]!.dispatchEvent(new Event("connect"));
       const input = document.createElement("textarea");
-      const keyboard = new DesktopMobileKeyboard({
-        connection: () => handle,
-        controlling: () => true,
-        input: () => input,
-      });
+      const [keyboard, dispose] = createRoot(
+        (disposeRoot) => [createDesktopMobileKeyboard(() => handle), disposeRoot] as const,
+      );
+      flush();
+      keyboard.inputRef(input);
       input.addEventListener("input", (event) => keyboard.handleInput(event as InputEvent));
       const events: string[] = [];
       for (const type of ["keydown", "keyup"]) {
@@ -92,7 +320,6 @@ describe("DesktopClient", () => {
         );
         input.value += "p";
         input.dispatchEvent(new InputEvent("input", { inputType: "insertFromPaste", data: "p" }));
-        // noVNC turns the Unidentified text keydown into a balanced wire press.
         expect(events).toEqual([
           "keydown:Shift",
           "keyup:Shift",
@@ -100,7 +327,7 @@ describe("DesktopClient", () => {
           ...(trusted && !held ? [] : ["keydown:Shift"]),
         ]);
       } finally {
-        keyboard.reset();
+        dispose();
         handle.disconnect();
       }
     },
@@ -109,27 +336,18 @@ describe("DesktopClient", () => {
   it.each(["blur", "reset", "replacement", "view-only"])(
     "does not restore old keyboard modifiers after %s",
     async (transition) => {
-      const { Rfb } = createFakeRfb();
-      const client = new DesktopClient(Rfb, (url) => new FakeSocket(url) as unknown as WebSocket);
-      const target = document.createElement("div");
-      const canvas = document.createElement("canvas");
-      target.append(canvas);
-      const connect = () =>
-        client.connect({
-          target,
-          wsUrl: "ws://control.example.test/desktop/observe",
-          viewOnly: false,
-          isCurrent: () => true,
-        });
+      const { instances, canvas, connect } = setupClient();
       const original = await connect();
+      instances[0]!.dispatchEvent(new Event("connect"));
       let handle = original;
       let controlling = true;
       const input = document.createElement("textarea");
-      const keyboard = new DesktopMobileKeyboard({
-        connection: () => handle,
-        controlling: () => controlling,
-        input: () => input,
-      });
+      const [keyboard, dispose] = createRoot(
+        (disposeRoot) =>
+          [createDesktopMobileKeyboard(() => (controlling ? handle : null)), disposeRoot] as const,
+      );
+      flush();
+      keyboard.inputRef(input);
       input.addEventListener("input", (event) => keyboard.handleInput(event as InputEvent));
       const keys: string[] = [];
       canvas.addEventListener("keydown", (event) => keys.push(event.key));
@@ -150,6 +368,7 @@ describe("DesktopClient", () => {
         } else if (transition === "replacement") {
           original.disconnect();
           handle = await connect();
+          instances[1]!.dispatchEvent(new Event("connect"));
         } else {
           controlling = false;
         }
@@ -157,7 +376,7 @@ describe("DesktopClient", () => {
         input.dispatchEvent(new InputEvent("input", { inputType: "insertFromPaste", data: "p" }));
         expect(keys).toEqual(transition === "view-only" ? ["Control"] : ["Control", "p"]);
       } finally {
-        keyboard.reset();
+        dispose();
         handle.disconnect();
       }
     },
@@ -167,9 +386,9 @@ describe("DesktopClient", () => {
     "opens a socket after the RFB loader only while the operation remains current (%s)",
     async (remainsCurrent) => {
       const { Rfb, instances } = createFakeRfb();
-      const loaded = createDeferred<RfbConstructor>();
-      const createSocket = vi.fn((url: string) => new FakeSocket(url) as unknown as WebSocket);
-      const client = new DesktopClient(undefined, createSocket, () => loaded.promise);
+      const loaded = createDeferred<typeof Rfb>();
+      const createSocket = vi.fn((url: string) => new FakeSocket(url));
+      const client = mockDesktopClient(loaded.promise, createSocket);
       let current = true;
       const pending = client.connect({
         wsUrl: "ws://control.example.test/desktop/observe",
@@ -207,10 +426,10 @@ describe("DesktopClient", () => {
   ])("resolves relative observer URLs against %s", async (gatewayUrl, expectedUrl) => {
     const { Rfb, instances } = createFakeRfb();
     const sockets: FakeSocket[] = [];
-    const client = new DesktopClient(Rfb, (url) => {
+    const client = mockDesktopClient(Rfb, (url) => {
       const socket = new FakeSocket(url);
       sockets.push(socket);
-      return socket as unknown as WebSocket;
+      return socket;
     });
     const target = document.createElement("div");
 
@@ -224,38 +443,33 @@ describe("DesktopClient", () => {
     });
 
     expect(sockets[0]?.url).toBe(expectedUrl);
-    expect(instances[0]?.target).toBe(target);
+    expect(target.contains(instances[0]!.target)).toBe(true);
     expect(instances[0]?.channel).toBe(sockets[0]);
   });
 
   it("propagates RFB options and disconnects through the returned handle", async () => {
-    const { Rfb, instances } = createFakeRfb();
-    const socket = new FakeSocket("ws://control.example.test/desktop/observe");
-    const client = new DesktopClient(Rfb, () => socket as unknown as WebSocket);
-    const target = document.createElement("div");
-    const canvas = document.createElement("canvas");
+    const { instances, canvas, connect } = setupClient();
     const onKeyDown = vi.fn();
     canvas.addEventListener("keydown", onKeyDown);
-    target.append(canvas);
-
-    const handle = await client.connect({
+    const handle = await connect({
       gatewayUrl: "ws://control.example.test",
-      isCurrent: () => true,
       wsUrl: "/desktop/observe",
       credentials: { username: "operator", password: "secret" },
       background: "rgb(8, 8, 8)",
-      viewOnly: false,
       sizingMode: "actual",
-      target,
     });
 
-    expect(instances[0]?.background).toBe("rgb(8, 8, 8)");
-    expect(instances[0]?.viewOnly).toBe(false);
-    expect(instances[0]?.scaleViewport).toBe(false);
+    expect(instances[0]).toMatchObject({
+      background: "rgb(8, 8, 8)",
+      viewOnly: true,
+      scaleViewport: false,
+    });
     expect(instances[0]?.options).toEqual({
       credentials: { username: "operator", password: "secret" },
     });
 
+    instances[0]!.dispatchEvent(new Event("connect"));
+    expect(instances[0]?.viewOnly).toBe(false);
     handle.setSizingMode("fit");
     expect(instances[0]?.scaleViewport).toBe(true);
     handle.sendKeyboardEvent(new KeyboardEvent("keydown", { key: "k", code: "KeyK" }));
@@ -283,12 +497,15 @@ describe("DesktopClient", () => {
   ])(
     "gates Match at the authenticated controller boundary ($canResize/$viewOnly)",
     async ({ canResize, viewOnly, resizes }) => {
-      const { Rfb, instances } = createFakeRfb();
-      const client = new DesktopClient(Rfb, (url) => new FakeSocket(url) as unknown as WebSocket);
-      const handle = await client.connect({
-        target: document.createElement("div"),
-        wsUrl: "ws://control.example.test/desktop/observe",
-        isCurrent: () => true,
+      vi.stubGlobal(
+        "ResizeObserver",
+        class {
+          observe() {}
+          disconnect() {}
+        },
+      );
+      const { instances, connect } = setupClient();
+      const handle = await connect({
         canResize,
         viewOnly,
         sizingMode: "match",
@@ -306,6 +523,10 @@ describe("DesktopClient", () => {
       expect([rfb.viewOnly, rfb.resizeSession]).toEqual([viewOnly, resizes]);
       handle.setSizingMode("actual");
       expect([rfb.scaleViewport, rfb.resizeSession]).toEqual([false, false]);
+      for (const mode of ["fit-height", "fit-width"] as const) {
+        handle.setSizingMode(mode);
+        expect([rfb.scaleViewport, rfb.resizeSession]).toEqual([true, false]);
+      }
       handle.setSizingMode("match");
       expect([rfb.scaleViewport, rfb.resizeSession]).toEqual([true, resizes]);
       handle.setSizingMode("fit");
@@ -317,15 +538,11 @@ describe("DesktopClient", () => {
   it.each(["disableInput", "disconnect", "securityfailure", "stale", "onConnect"] as const)(
     "never re-enables resizing after %s",
     async (transition) => {
-      const { Rfb, instances } = createFakeRfb();
-      const client = new DesktopClient(Rfb, (url) => new FakeSocket(url) as unknown as WebSocket);
+      const { instances, connect } = setupClient();
       let current = true;
-      const handle = await client.connect({
-        target: document.createElement("div"),
-        wsUrl: "ws://control.example.test/desktop/observe",
+      const handle = await connect({
         isCurrent: () => current,
         canResize: true,
-        viewOnly: false,
         sizingMode: "match",
         onConnect: transition === "onConnect" ? () => handle.disconnect() : undefined,
       });
@@ -355,7 +572,7 @@ describe("DesktopClient", () => {
     const { Rfb, instances } = createFakeRfb();
     const socket = new FakeSocket("ws://control.example.test/desktop/observe");
     const onDisconnect = vi.fn();
-    const client = new DesktopClient(Rfb, () => socket as unknown as WebSocket);
+    const client = mockDesktopClient(Rfb, () => socket);
 
     const handle = await client.connect({
       wsUrl: "ws://control.example.test/desktop/observe",
@@ -385,22 +602,13 @@ describe("DesktopClient", () => {
     ["CR", "é\rΩ", ["é", "Enter", "Ω"]],
     ["blank lines", "\n\r\n\r", ["Enter", "Enter", "Enter"]],
   ] as const)("sends %s text line breaks as single Enter presses", async (_name, text, keys) => {
-    const { Rfb } = createFakeRfb();
-    const socket = new FakeSocket("ws://control.example.test/desktop/observe");
-    const client = new DesktopClient(Rfb, () => socket as unknown as WebSocket);
-    const target = document.createElement("div");
-    const canvas = document.createElement("canvas");
+    const { instances, canvas, connect } = setupClient();
     const events: KeyboardEvent[] = [];
     const onKey = (event: KeyboardEvent) => events.push(event);
     canvas.addEventListener("keydown", onKey);
     canvas.addEventListener("keyup", onKey);
-    target.append(canvas);
-    const handle = await client.connect({
-      wsUrl: "ws://control.example.test/desktop/observe",
-      isCurrent: () => true,
-      viewOnly: false,
-      target,
-    });
+    const handle = await connect();
+    instances[0]!.dispatchEvent(new Event("connect"));
 
     handle.sendText(text);
 

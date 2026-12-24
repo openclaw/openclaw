@@ -1,117 +1,136 @@
 ---
-summary: "The none, ro, and rw workspace access modes, the role-required cap, and skill mirroring"
+summary: "The none, ro, and rw workspace access modes, managed project checkouts, media, and skills in a sandbox"
 title: "Workspace access"
 read_when: "You are deciding what the sandbox can see of the agent workspace."
 ---
 
-What `workspaceAccess` exposes to the sandbox, how a role-required sandbox caps it, and how skills are mirrored into the sandbox workspace.
+Decide which files a sandboxed agent can use, and learn how its changes reach your project.
 
 ## Workspace access
 
-`agents.defaults.sandbox.workspaceAccess` controls what the sandbox can see:
+Set `agents.defaults.sandbox.workspaceAccess`:
 
-| Value            | Behavior                                                                                                                  |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `none` (default) | Tools can read and write an isolated sandbox workspace under `~/.openclaw/sandboxes`; the agent workspace is not exposed. |
-| `ro`             | Mounts the agent workspace read-only at `/agent` (disables `write`/`edit`/`apply_patch`).                                 |
-| `rw`             | Mounts the agent workspace read/write at `/workspace`.                                                                    |
+| Value            | Behavior                                                                                                     |
+| ---------------- | ------------------------------------------------------------------------------------------------------------ |
+| `none` (default) | The sandbox has its own writable workspace under `~/.openclaw/sandboxes`. It cannot see the agent workspace. |
+| `ro`             | The agent workspace is at `/agent`, read-only. `write`, `edit`, and `apply_patch` are off.                   |
+| `rw`             | The agent workspace is at `/workspace`, read-write.                                                          |
 
-For a role-required sandbox, OpenClaw caps configured `rw` workspace access at
-`ro` and logs an `agent/sandbox` warning. The guest keeps a separate sandbox
-workspace, while the shared agent workspace is available only as a read-only
-mount. This prevents guests from sharing the writable agent workspace; `none`
-and `ro` remain unchanged. Sessions without a role-required sandbox retain their
-configured workspace access.
+When a role requires the sandbox, `rw` becomes `ro` and a warning is logged, so guests never
+change the shared workspace.
+
+<Warning>
+With SSH and OpenShell, `workspaceAccess` alone does not make files read-only for shell commands. That depends on the remote host or the OpenShell policy.
+</Warning>
+
+### Files and Changes
+
+- **Files** shows the session's own workspace, also when you view someone else's shared session. If your role requires a sandbox, you cannot browse a session that runs on the host.
+- **Changes** needs a Git repository. Otherwise it returns `not_git`. If the `.git` directory is outside the sandbox, set `GIT_DIR` and `GIT_WORK_TREE` in the Gateway environment, or `core.worktree` in the repository.
+- If a file link in chat stops working after its container is gone, use a path relative to the workspace.
 
 ## Managed project workspaces
 
-A sandboxed session with a session-owned managed worktree uses a private Git
-checkout on Docker and Podman. A registered project may be outside the agent's
-configured workspace when it is selected with `worktree: true`. This authorizes
-source preparation, not direct access to that host directory. Arbitrary external
-`cwd` values and direct project bindings remain restricted.
+When a sandboxed session uses a managed worktree (`worktree: true`), the agent works in a
+private copy of the repository. After each command, OpenClaw saves the changes to the worktree
+on the host. This works with Docker and Podman; other backends show an error. The private copy
+is writable unless `workspaceAccess` is `ro`.
 
-Visible child sessions keep their managed worktree as the sandbox workspace on
-later turns, including sessions created before an update.
+### What enters the sandbox
 
-The private checkout contains the selected source commit, not the host's shared
-Git configuration, credential helpers, other branches, or ignored files selected
-by `.worktreeinclude`. Guest preparation does not run the repository's host setup
-script. Source-only checkout, snapshot, and restore operations use a
-command-scoped trusted Git configuration view, so repository, worktree, global,
-and included filter programs cannot execute on the Gateway—even if configuration
-changes while preparation is waiting. Private-checkout packing uses that same
-configuration boundary and does not lazily fetch missing Git objects. If the
-source is incomplete, fetch its objects through the trusted host workflow and
-retry preparation. Git still owns the registered worktree,
-index, HEAD, and snapshot refs; ordinary trusted maintainer checkouts are unchanged.
-The guest’s Git commands operate on private metadata. Initial non-ignored source
-paths are admitted before guest execution and retained in the projection binding.
-Later host-created paths enter an existing projection only after the host stages
-them in the host Git index (`git add`); changing an ignore rule alone does
-not admit host files, including newly provisioned files. Existing admitted source
-edits and guest-created files continue to reconcile, including guest-created
-ignored files. Source filenames must be valid UTF-8; rename invalid Git paths
-before retrying preparation. Publication uses the same admission boundary.
-Host recovery snapshots retain host data under their existing rules, but
-restoration does not admit that data to the guest. Use the
-session's managed GitHub publication action to publish accepted changes; host credentials are not
-copied into the sandbox. The runtime-owned `.openclaw/sandbox-skills` subtree
-is excluded from workspace reconciliation and publication; other project content
-under `.openclaw` is retained. Its empty mount targets are created by the host
-workspace owner before container allocation, while the skill mounts remain
-read-only. This also keeps normal retention cleanup independent of container
-user-namespace ownership.
+- Only the selected commit. Your Git configuration, credentials, other branches, and files listed in `.worktreeinclude` stay out, and the repository's setup script does not run.
+- Files that you add on the host later enter only after `git add`.
+- Changes in submodules cannot be staged on the host. Publish them from inside the sandbox or from another checkout.
+- File names must be valid UTF-8. Rename others, then retry.
+- If the source is incomplete, fetch the missing objects on the host, then retry.
 
-The private checkout is writable with `none` or `rw` workspace access; explicit
-`ro` remains read-only. This does not make the shared agent workspace writable.
-Other sandbox backends cannot use this local managed-project projection and
-fail with an explanation rather than falling back to host execution.
+To publish, use the session's managed GitHub action. Host credentials never enter the sandbox.
 
-The managed worktree remains the source of truth for files, snapshots, and
-publication. OpenClaw pauses the exact execution and browser runtimes that mount
-this checkout while capturing or applying changes, records pending results and
-rollback journals in SQLite, and resumes
-only after settlement. New shell calls and command preparation wait for an active
-checkpoint to release the workspace before proceeding; background commands do not
-hold that preparation lease for their entire lifetime. Captured workspace authority is checked again after
-filesystem and engine preparation, immediately before filesystem commands,
-container creation/start/setup, and late browser restarts. Closing the owner
-during preparation prevents those effects rather than rejecting only afterward.
-Conflicts preserve both versions and block further
-settlement until resolved. A retry or restart recovers the same pending result.
-Archive, reset, and deletion settle changes before retiring their runtimes;
-projection cleanup follows the existing managed-worktree snapshot retention.
-Accepted guest-created ignored files (including symlinks) and empty directories
-survive archive and restore through the same pending-result recovery owner. This
-does not force ignored paths into Git publication or import unrelated ignored host
-files. Older versions leave that recovery receipt intact but do not apply it;
-return to a supporting version before continuing guest work.
+### What is saved back
 
-With the OpenShell backend, `mirror` mode still uses the local workspace as the source of truth between exec turns, and `remote` mode uses the remote OpenShell workspace as the source of truth after the initial seed. The same access rules apply: `none` permits private workspace writes, while `ro` disables writes.
+Edits and new files are saved, including ignored reports. These paths stay in the sandbox and
+are lost with it:
 
-Inbound media is copied into the active sandbox workspace (`media/inbound/*`).
+- `.git` directories
+- ignored files in `dist/` and `.cache/openclaw-bun/`
+- `.openclaw/tmp/`, `.openclaw/tools/`, `.openclaw/.pnpm-store/`, `.openclaw/sandbox-skills`
+- `.cache/vitest/`, `.cache/bun-transpiler/`, `.cache/openclaw/bun/`, `.cache/ms-playwright/`
+- `.local/share/pnpm/store/`, `artifacts/task-environment/local/share/pnpm/store/`
+- `.artifacts/vitest-workers/`, `.artifacts/vitest-worker-cache/`, `.artifacts/vitest-shard-timings.json`, `.artifacts/dist-artifacts.lock/`, `.artifacts/build-all-cache/`, `.artifacts/build-cache-inputs/`
+- [package caches and build output](/gateway/sandboxing/docker-backend#shell-environment)
 
-`image_generate`, `video_generate`, and `music_generate` also copy locally saved
-outputs into a private, Git-ignored directory under `media/inbound/` in the
-requesting sandbox. The tool result and asynchronous completion report a
-`Sandbox file` path for follow-up reads, edits, and shell processing. Channel
-delivery still uses the managed original. Each copy is limited to the smaller
-of the configured media size limit and 50 MiB. Remote-only video URLs are not
-downloaded for staging. If the workspace is read-only or staging fails, the
-result reports that the sandbox copy is unavailable; generation and delivery
-still succeed. Resetting or deleting the requesting session stops further sandbox
-copies and prevents completion delivery to a replacement session. If a configuration
-reload changes sandbox policy, workspace selection, or the media size limit before
-a copy, staging stops with the same warning while the original remains available.
+Use `.openclaw/tmp/` for temporary files. Do not change `TMPDIR`, `TMP`, or `TEMP`.
 
-<Note>
-**Skills**: the `read` tool is sandbox-rooted. With `workspaceAccess: "none"`, OpenClaw mirrors eligible skills into the sandbox workspace (`.../skills`) as read-only instruction roots; other private workspace files remain writable. With `"rw"`, workspace skills are readable from `/workspace/skills`, and eligible managed, bundled, or plugin skills are materialized into the generated read-only path `/workspace/.openclaw/sandbox-skills/skills`.
+<Warning>
+A changed file larger than 64 MiB is not saved. A notice lists it. Download it from **Files**, or make it smaller. The limit for all changes together is 768 MiB. On remote workers, and when you publish to GitHub, large files cause an error instead.
+</Warning>
 
-Local container mounts and sandbox file tools enforce these read-only roots.
-The Gateway refreshes its own mirrored copies even when an earlier copy inherited
-read-only directory permissions; no manual permission repair is needed.
-SSH and OpenShell shell execution relies on the remote host or OpenShell policy
-for filesystem restrictions; `workspaceAccess` alone does not make remote shell
-paths read-only.
-</Note>
+A workspace with unsaved changes is not removed. An administrator can rescue a new file with
+[`openclaw sandbox recover`](/cli/sandbox#openclaw-sandbox-recover). For node and SSH
+workspaces, see
+[synchronize workspace files](/gateway/cloud-workers/session-lifecycle#synchronize-workspace-files).
+
+### Git history in private checkouts
+
+Private copies have a short history: fetches use `--depth=64`, and GitHub fetches also use
+`--filter=blob:none`. File contents and `git diff <base> <branch>` are complete, but
+`git log <base>..<branch>` can be wrong. For the full history, fetch the base from `origin` and
+deepen both branches. Your own `--depth`, `--filter`, and similar options take precedence.
+
+To continue a pull request, use `github_publish` with `action: "prepare_pr"`.
+
+### Update from the target branch
+
+A guest can ask the agent:
+
+> Bring this workspace up to date with the latest project changes, keeping my
+> edits. Resolve any conflicts, rerun the relevant checks and Auto Review, and
+> update the same PR. Do not merge it.
+
+The agent uses `github_publish` with `action: "refresh_base"`. This merges the pull request's
+target branch into the workspace. It does not change the pull request.
+
+1. Commit staged changes to files that also have unstaged edits, and finish any `prepare_pr`.
+2. Run `refresh_base`. It returns `baseCommit` and the changed and conflicting files.
+3. Resolve any conflicts, then run it again with `conflictsResolved: true` and that `baseCommit`.
+4. Run tests, and run Auto Review with the returned `review` target.
+5. Publish. Publishing is refused until the refresh is finished.
+
+<Warning>
+Finish the refresh before you downgrade OpenClaw. Older versions cannot complete it.
+</Warning>
+
+### Waiting, conflicts, and recovery
+
+| What you see                                        | What to do                                                                                            |
+| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| Busy-file error after three minutes                 | Retry later or work on another file. If it stays busy, restart the Gateway.                           |
+| Workspace wait timeout after 60 seconds             | Retry.                                                                                                |
+| Conflicting edits                                   | Both versions are kept. Resolve the conflict to continue saving and publishing.                       |
+| Checkpoint failure for a file name with a backslash | Rename the file in the same session.                                                                  |
+| Preparation expired during cleanup                  | Retry the session.                                                                                    |
+| Error naming two preserved paths                    | Keep both directories and ask an administrator to recover them. Recreating the sandbox does not help. |
+| Retry message while preparing or refreshing a PR    | The workspace changed. Retry.                                                                         |
+
+If you stop a run, changes it already made are still saved. Archive, reset, and delete save
+changes first. Older OpenClaw versions do not restore ignored files from an archived session.
+
+The sandbox can pause briefly while changes are saved. To see why, look for
+`sandbox/quiescence` in the logs.
+
+## Media
+
+Files that you send go to `media/inbound/` in the sandbox workspace. If an earlier image is no
+longer available, send it again.
+
+Generated images, videos, and music are also copied there, up to 50 MiB each or your media size
+limit if it is lower. If a copy fails, the file is still delivered to you.
+
+## Skills
+
+Sandboxes get read-only copies of the skills the agent can use:
+
+| Access | Location                                                                                                    |
+| ------ | ----------------------------------------------------------------------------------------------------------- |
+| `none` | `skills` in the sandbox workspace                                                                           |
+| `rw`   | `/workspace/skills` for workspace skills, and `/workspace/.openclaw/sandbox-skills/skills` for other skills |

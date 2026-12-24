@@ -2,13 +2,16 @@ import { execSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import {
   asDateTimestampMs,
   resolveExpiresAtMsFromDurationMs,
 } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveOsHomeRelativePath } from "../infra/home-dir.js";
 import { loadJsonFileThroughSymlink } from "../infra/json-file.js";
+import { attestClaudeNativeLoginOwner } from "../plugin-sdk/provider-auth-claude-compat.js";
 import type { OAuthProvider } from "./auth-profiles/types.js";
 
 const CODEX_CLI_AUTH_FILENAME = "auth.json";
@@ -63,8 +66,6 @@ type ExecSyncFn = typeof execSync;
 
 export function resolveCodexCliHomePath(codexHome?: string, env: NodeJS.ProcessEnv = process.env) {
   const configured = codexHome ?? env.CODEX_HOME;
-  // External CLI state belongs to the OS user, not OpenClaw's relocatable
-  // home. Otherwise an isolated OPENCLAW_HOME hides an already logged-in CLI.
   const home = resolveOsHomeRelativePath(configured || "~/.codex", { env });
   try {
     return fs.realpathSync.native(home);
@@ -78,15 +79,18 @@ function readCodexAuthMode(data: Record<string, unknown>): string {
   return authMode || (typeof data.OPENAI_API_KEY === "string" ? "api_key" : "chatgpt");
 }
 
-/** Presence is only a discovery hint; Codex verifies the login without exporting its tokens. */
 export function hasCodexCliAuthFile(codexHome?: string): boolean {
   try {
     const file = fs.statSync(
       path.join(resolveCodexCliHomePath(codexHome), CODEX_CLI_AUTH_FILENAME),
     );
     return file.isFile() && file.size > 0;
-  } catch {
-    return false;
+  } catch (error) {
+    const code = extractErrorCode(error);
+    if (code === "ENOENT" || code === "ENOTDIR") {
+      return false;
+    }
+    throw error;
   }
 }
 
@@ -291,8 +295,6 @@ function readGeminiCliCredentials(credPath: string): GeminiCliCredential | null 
     return null;
   }
 
-  // Non-secret Google identity changes the auth epoch when another account signs in,
-  // retiring stale session bindings.
   const idTokenRaw = data.id_token;
   const identity =
     typeof idTokenRaw === "string" && idTokenRaw ? decodeJwtPayload(idTokenRaw) : undefined;
@@ -310,7 +312,6 @@ function formatCodexApiKeyForLoginStatus(key: string): string {
   return key.length <= 13 ? "***" : `${key.slice(0, 8)}***${key.slice(-5)}`;
 }
 
-/** Reads an API key only when Codex confirms that exact credential is active. */
 export function readCodexCliActiveApiKey(options?: {
   codexHome?: string;
   allowKeychainPrompt?: boolean;
@@ -473,4 +474,26 @@ export function readGeminiCliCredentialsCached(
   options?: CliFileCredentialOptions,
 ): GeminiCliCredential | null {
   return readCachedGemini(options);
+}
+
+export type NativeCliLoginAttestation = {
+  owner?: string;
+};
+
+export function isNativeCliLoginAttestationEnabled(
+  backendId: string,
+  config: OpenClawConfig | undefined,
+): boolean {
+  const pluginConfig = asOptionalRecord(config?.plugins?.entries?.anthropic?.config);
+  return (
+    backendId === "claude-cli" &&
+    asOptionalRecord(pluginConfig?.historyRecovery)?.attestNativeLogin === true
+  );
+}
+
+export async function resolveNativeCliLoginOwner(
+  backendId: string,
+  env: NodeJS.ProcessEnv,
+): Promise<NativeCliLoginAttestation> {
+  return backendId === "claude-cli" ? await attestClaudeNativeLoginOwner({ env }) : {};
 }

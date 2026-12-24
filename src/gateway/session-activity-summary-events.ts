@@ -5,6 +5,7 @@ import { prepareSessionEventProjection } from "./session-event-projection.js";
 import type { SessionRowReadView } from "./session-row-prepared-read.js";
 import { identity, type Row } from "./session-row-projection-record.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
+import { resolveSessionSubscriptionKey } from "./session-subscription-keys.js";
 
 type PendingSummary = { captured: Row; work: Promise<void> };
 const pendingSummaries = new WeakMap<SessionRowProjection, Map<string, PendingSummary>>();
@@ -26,7 +27,6 @@ export async function broadcastSessionActivitySummary(
   }
   let release: (() => void) | undefined;
   const publish = (read?: SessionRowReadView) => {
-    // A new summary during delivery must not join the snapshot already being sent.
     release?.();
     if (projection && (!captured || !projection.isCurrent(captured))) {
       return;
@@ -42,15 +42,19 @@ export async function broadcastSessionActivitySummary(
         ...buildGatewaySessionSnapshot({
           sessionRow: row,
           agentId: target.agentId,
-          includeSession: true,
         }),
       },
       {
         sessionKeys: [target.key],
+        sessionEventSubscriptionKeys: [resolveSessionSubscriptionKey(target.key, target.agentId)],
         agentId: target.agentId,
         dropIfSlow: true,
         ...(read && projection
-          ? { prepareSessionProjection: prepareSessionEventProjection(projection, read) }
+          ? {
+              prepareSessionProjection: prepareSessionEventProjection(projection, read, {
+                reuseEnvelope: true,
+              }),
+            }
           : {}),
       },
     );
@@ -58,9 +62,9 @@ export async function broadcastSessionActivitySummary(
   if (projection) {
     const publications = sessionEventPublicationRows(projection);
     const work = publications.track(
-      Promise.resolve().then(() =>
-        publications.withReadyRows(() => [query], publish, { includeAncestors: true }),
-      ),
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, 750);
+      }).then(() => publications.withReadyRows(() => [query], publish, { includeAncestors: true })),
     );
     if (captured && key) {
       const owner = pendingSummaries.get(projection) ?? new Map<string, PendingSummary>();

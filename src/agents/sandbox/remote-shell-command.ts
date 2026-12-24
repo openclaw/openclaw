@@ -1,9 +1,7 @@
-/** Shared remote-shell quoting, workdir validation, and directory contracts. */
-export function shellEscape(value: string): string {
-  return `'${value.replaceAll("'", `'"'"'`)}'`;
-}
+import { shellEscape } from "../../shared/shell-quote.js";
 
-/** Build a remote shell command from literal argv entries. */
+export { shellEscape };
+
 export function buildRemoteCommand(argv: string[]): string {
   return argv.map(shellEscape).join(" ");
 }
@@ -27,8 +25,6 @@ type PendingHeredoc = HeredocMarker & {
 };
 
 function assertValidExecRemoteCommand(command: string): void {
-  // The SSH backend wraps model-provided shell text in `/bin/sh -c`. This parser
-  // catches unbalanced syntax and unresolved placeholders before quoting it.
   const frames: ExecCommandFrame[] = [
     { kind: "root", quote: "plain", escaping: false, parenDepth: 0 },
   ];
@@ -103,8 +99,6 @@ function assertValidExecRemoteCommand(command: string): void {
         (pending) => pending.frameDepth === frames.length,
       );
       if (frameHeredocs.length > 0) {
-        // Here-doc bodies are opaque shell payloads; skip them so placeholder
-        // and quote checks only inspect executable syntax.
         index = skipHeredocBodies(command, index + 1, frameHeredocs) - 1;
         for (const pending of frameHeredocs) {
           pendingHeredocs.splice(pendingHeredocs.indexOf(pending), 1);
@@ -168,7 +162,6 @@ function assertValidExecRemoteCommand(command: string): void {
   }
 }
 
-/** Build the wrapped remote `/bin/sh -c` command for sandbox exec. */
 export function buildExecRemoteCommand(params: {
   command: string;
   workdir?: string;
@@ -185,7 +178,6 @@ export function buildExecRemoteCommand(params: {
   return buildRemoteCommand(["/bin/sh", "-c", body]);
 }
 
-/** Validate and build a remote exec command for untrusted model input. */
 export function buildValidatedExecRemoteCommand(
   params: Parameters<typeof buildExecRemoteCommand>[0],
 ): string {

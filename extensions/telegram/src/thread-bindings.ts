@@ -12,8 +12,11 @@ import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runti
 import {
   createAccountScopedBindingAdapterV2,
   registerSessionBindingAdapterV2,
+  resolveThreadBindingTargetKind,
   warnPluginSdkDeprecation,
 } from "openclaw/plugin-sdk/thread-bindings-session-runtime";
+import { getTelegramRuntime } from "./runtime.js";
+import type { TelegramRuntime } from "./runtime.types.js";
 import { loadTelegramSendModule } from "./send-runtime.js";
 import {
   loadBindingsFromStore,
@@ -40,6 +43,7 @@ import {
   type TelegramThreadBindingRecord,
 } from "./thread-bindings-store.js";
 import { resolveTelegramToken } from "./token.js";
+import { buildTelegramConversationId } from "./topic-conversation.js";
 
 const DEFAULT_THREAD_BINDING_IDLE_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_THREAD_BINDING_MAX_AGE_MS = 0;
@@ -82,6 +86,7 @@ async function initializeThreadBindingManager(
     return existing;
   }
 
+  const runtime = getTelegramRuntime();
   const persist = params.persist ?? true;
   const idleTimeoutMs = resolveNonNegativeIntegerOption(
     params.idleTimeoutMs,
@@ -92,7 +97,7 @@ async function initializeThreadBindingManager(
     DEFAULT_THREAD_BINDING_MAX_AGE_MS,
   );
 
-  for (const entry of await loadBindingsFromStore(accountId)) {
+  for (const entry of await loadBindingsFromStore(runtime, accountId)) {
     const key = resolveBindingKey(entry);
     getThreadBindingsState().bindingsByAccountConversation.set(key, {
       ...entry,
@@ -101,6 +106,7 @@ async function initializeThreadBindingManager(
   }
 
   await reconcileTelegramAcpBindingsOnStartup({
+    runtime,
     accountId,
     persist,
     prepareSession: params.prepareAcpSession,
@@ -129,7 +135,7 @@ async function initializeThreadBindingManager(
 
   const captureConversationMutation = (raw: string) => {
     const conversationId = normalizeOptionalString(raw);
-    return conversationId ? captureBindingMutation(manager, conversationId) : undefined;
+    return conversationId ? captureBindingMutation(manager, runtime, conversationId) : undefined;
   };
 
   const manager: TelegramThreadBindingManager = {
@@ -197,6 +203,7 @@ async function initializeThreadBindingManager(
       mutate(() =>
         updateTelegramBindingsBySessionKey({
           manager,
+          runtime,
           targetSessionKey: targetSessionKeyRaw,
           mutationOptions: {
             remove: true,
@@ -209,6 +216,7 @@ async function initializeThreadBindingManager(
       mutate(() =>
         updateTelegramBindingsBySessionKey({
           manager,
+          runtime,
           targetSessionKey,
           update,
           mutationOptions: { reason: "session-lifecycle-update" },
@@ -229,6 +237,7 @@ async function initializeThreadBindingManager(
         return null;
       }
       const next = updateStoredBindingSync({
+        runtime,
         binding,
         persist,
         update,
@@ -263,7 +272,6 @@ async function initializeThreadBindingManager(
         const existingManager = state.managersByAccountId.get(accountId);
         if (existingManager === manager) {
           state.managersByAccountId.delete(accountId);
-          // Live bindings belong to this manager generation; persisted rows reload on restart.
           for (const binding of listBindingsForAccount(accountId)) {
             state.bindingsByAccountConversation.delete(
               resolveBindingKey({ accountId, conversationId: binding.conversationId }),
@@ -296,12 +304,34 @@ async function initializeThreadBindingManager(
           return null;
         }
         const targetSessionKey = prepared.targetSessionKey.trim();
-        const targetKind = prepared.targetKind;
         if (!targetSessionKey) {
           return null;
         }
         const placement = prepared.placement === "child" ? "child" : "current";
         const metadata = { ...prepared.metadata };
+        const existingBinding =
+          placement === "current"
+            ? manager.getByConversationId(prepared.conversation.conversationId)
+            : undefined;
+        const previous =
+          existingBinding?.targetSessionKey === targetSessionKey &&
+          (existingBinding.targetKind === "subagent") === (prepared.targetKind === "subagent")
+            ? existingBinding
+            : undefined;
+        const targetKind = await resolveThreadBindingTargetKind({
+          cfg: params.cfg,
+          targetSessionKey,
+          targetKind: prepared.targetKind,
+          metadata: { ...previous?.metadata, ...metadata },
+          agentId: normalizeOptionalString(metadata.agentId) ?? previous?.agentId,
+          channel: "Telegram",
+          assertCurrent: () => {
+            assertManagerCurrent();
+            assertCurrent?.();
+          },
+        });
+        assertManagerCurrent();
+        assertCurrent?.();
         let conversationId: string | undefined;
         let nativeTopicCreated = false;
 
@@ -337,7 +367,10 @@ async function initializeThreadBindingManager(
               accountId,
               ...(assertCurrent ? { assertPlatformSendAuthorized: assertCurrent } : {}),
             });
-            conversationId = `${result.chatId}:topic:${result.topicId}`;
+            conversationId = buildTelegramConversationId({
+              chatId: result.chatId,
+              thread: { scope: "forum", id: result.topicId },
+            });
             nativeTopicCreated = true;
           } catch (err) {
             logVerbose(
@@ -352,7 +385,7 @@ async function initializeThreadBindingManager(
         if (!conversationId) {
           return null;
         }
-        const mutation = captureBindingMutation(manager, conversationId);
+        const mutation = captureBindingMutation(manager, runtime, conversationId);
         const record = fromSessionBindingInput({
           accountId,
           existing: mutation.previous,
@@ -367,10 +400,10 @@ async function initializeThreadBindingManager(
           assertCurrent?.();
         }
         mutation.prepare(record);
-        // Memory-only publication must not yield after checking command authority.
         const committed =
           manager.shouldPersistMutations() &&
           (await persistBindingMutation({
+            runtime,
             accountId,
             persist: true,
             binding: record,
@@ -397,7 +430,6 @@ async function initializeThreadBindingManager(
       });
     },
     project: projectSessionBinding,
-    // Reads consume only facts published by this manager after worker commits.
     listBySessionKeyAsync: async (key) => manager.listBySessionKey(key),
     getByConversationAsync: async (ref) => manager.getByConversationId(ref.conversationId),
     inspectByConversationAsync: async (ref) => manager.getByConversationId(ref.conversationId),
@@ -453,7 +485,7 @@ async function initializeThreadBindingManager(
       void mutate(async () => {
         const now = Date.now();
         for (const candidate of listBindingsForAccount(accountId)) {
-          const mutation = captureBindingMutation(manager, candidate.conversationId);
+          const mutation = captureBindingMutation(manager, runtime, candidate.conversationId);
           const record = mutation.previous;
           if (!record) {
             continue;
@@ -494,6 +526,7 @@ export function getTelegramThreadBindingManager(
 
 async function updateTelegramBindingsBySessionKey(params: {
   manager: TelegramThreadBindingManager;
+  runtime: TelegramRuntime;
   targetSessionKey: string;
   update?: (entry: TelegramThreadBindingRecord, now: number) => TelegramThreadBindingRecord;
   mutationOptions: { reason: string; remove?: boolean; throwOnError?: boolean };
@@ -511,7 +544,7 @@ async function updateTelegramBindingsBySessionKey(params: {
     if (!params.update && entry.targetSessionKey !== targetSessionKey) {
       continue;
     }
-    const mutation = captureBindingMutation(params.manager, entry.conversationId);
+    const mutation = captureBindingMutation(params.manager, params.runtime, entry.conversationId);
     const current = mutation.previous;
     if (!current || current.targetSessionKey !== targetSessionKey) {
       continue;

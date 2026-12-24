@@ -1,5 +1,3 @@
-// Operator approvals client tests cover connect lifecycle, request framing,
-// scope-upgrade errors, and graceful shutdown behavior for approval operations.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { resolveGatewayClientBootstrap } from "./client-bootstrap.js";
 
@@ -80,6 +78,12 @@ vi.mock("./client.js", () => ({
   GatewayClient: MockGatewayClient,
 }));
 
+// mock-isolation: This transport fixture has no native credential worker broker.
+vi.mock("../infra/exec-approvals-socket.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/exec-approvals-socket.js")>()),
+  readExecApprovalsSocket: vi.fn(async () => null),
+}));
+
 const { withOperatorApprovalsGatewayClient } = await import("./operator-approvals-client.js");
 
 const DEFAULT_APPROVAL_CLIENT_DISPLAY_NAME = "Matrix approval (@owner:example.org)";
@@ -126,7 +130,7 @@ describe("withOperatorApprovalsGatewayClient", () => {
     });
 
     expect(clientState.options?.scopes).toEqual(["operator.approvals"]);
-    expect(clientState.options?.caps).toEqual(["approvals"]);
+    expect(clientState.options?.caps).toEqual(["approvals", "session-scoped-events"]);
     expect(typeof clientState.options?.approvalRuntimeToken).toBe("string");
     expect(clientState.options?.deviceIdentity).toBeNull();
     expect(clientState.requestSpy).toHaveBeenCalledWith("exec.approval.resolve", {

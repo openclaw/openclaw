@@ -25,8 +25,6 @@ import {
 } from "./telegram-ingress-worker.js";
 import { createTelegramStatusPublisher } from "./transport-status.js";
 
-// Surfaced in logs and channel status when getUpdates returns 409; the only
-// user-fixable causes are a second poller on the same token or a stale webhook.
 const TELEGRAM_GET_UPDATES_CONFLICT_HINT =
   " Another OpenClaw gateway, script, or Telegram poller may be using this bot token; stop the duplicate poller or switch this account to webhook mode.";
 
@@ -63,7 +61,7 @@ type TelegramPollingSessionOpts = {
   accountId: string;
   ownerAgentId?: string;
   runtime: Parameters<typeof createTelegramBot>[0]["runtime"];
-  buildContext?: Parameters<typeof createTelegramBot>[0]["buildContext"];
+  buildContext: Parameters<typeof createTelegramBot>[0]["buildContext"];
   dispatchReplyFromConfig?: Parameters<typeof createTelegramBot>[0]["dispatchReplyFromConfig"];
   proxyFetch: Parameters<typeof createTelegramBot>[0]["proxyFetch"];
   botInfo?: Parameters<typeof createTelegramBot>[0]["botInfo"];
@@ -71,11 +69,8 @@ type TelegramPollingSessionOpts = {
   getCommittedUpdateId: () => number | null;
   persistUpdateId: (updateId: number) => void | Promise<void>;
   log: (line: string) => void;
-  /** Pre-resolved Telegram transport to reuse across bot instances */
   telegramTransport?: TelegramTransport;
-  /** Rebuild Telegram transport after stall/network recovery when marked dirty. */
   createTelegramTransport?: () => TelegramTransport;
-  /** Stall detection threshold in ms. Defaults to 120_000 (2 min). */
   stallThresholdMs?: number;
   setStatus?: (patch: Omit<ChannelAccountSnapshot, "accountId">) => void;
   ingress: {
@@ -126,19 +121,25 @@ export class TelegramPollingSession {
           continue;
         }
 
-        if ((await this.#ensureWebhookCleanup(bot)) === "exit") {
-          return;
-        }
+        try {
+          if ((await this.#ensureWebhookCleanup(bot)) === "exit") {
+            return;
+          }
 
-        const state = await this.#runPollingCycle(bot, cycleAbortController);
-        if (state === "exit") {
-          return;
+          const state = await this.#runPollingCycle(bot, cycleAbortController);
+          if (state === "exit") {
+            return;
+          }
+        } finally {
+          cycleAbortController.abort();
+          await waitForGracefulStop(() =>
+            Promise.resolve(bot.stop())
+              .then(() => undefined)
+              .catch(() => undefined),
+          );
         }
       }
     } finally {
-      // Release the transport's dispatchers on session shutdown. Without
-      // this, the undici keep-alive sockets survive beyond the session and
-      // leak to api.telegram.org; see openclaw#68128.
       await this.#transportState.dispose();
       this.#status.noteStop();
     }
@@ -173,7 +174,7 @@ export class TelegramPollingSession {
     if (this.opts.abortSignal?.aborted) {
       return "exit";
     }
-    if (!isRecoverableTelegramNetworkError(err, { context: "unknown" })) {
+    if (!isRecoverableTelegramNetworkError(err)) {
       throw err;
     }
     return this.#waitBeforeRestart(
@@ -185,7 +186,6 @@ export class TelegramPollingSession {
     if (finishedAt < this.#nextDeliveryDrainAt) {
       return;
     }
-    // Match the queue's first retry window, including while an earlier drain is still active.
     this.#nextDeliveryDrainAt = finishedAt + TELEGRAM_DELIVERY_DRAIN_INTERVAL_MS;
     if (this.#deliveryDrainInFlight) {
       return;
@@ -220,8 +220,6 @@ export class TelegramPollingSession {
     const cycleAbortSignal = this.opts.abortSignal
       ? AbortSignal.any([this.opts.abortSignal, cycleAbortController.signal])
       : cycleAbortController.signal;
-    // Isolated turns can outlive their polling worker after adoption. Keep their
-    // Bot API client session-owned while media remains cycle-owned and retryable.
     const telegramTransport = this.#transportState.acquireForNextCycle();
     const committedUpdateId = this.opts.getCommittedUpdateId();
     const updateOffset = {
@@ -264,7 +262,7 @@ export class TelegramPollingSession {
       this.#webhookCleared = true;
       return "ready";
     } catch (err) {
-      if (isRecoverableTelegramNetworkError(err, { context: "unknown" })) {
+      if (isRecoverableTelegramNetworkError(err)) {
         this.opts.log(
           `[telegram] deleteWebhook failed with a recoverable network error; continuing to polling so getUpdates can confirm webhook state: ${formatErrorMessage(err)}`,
         );
@@ -286,13 +284,15 @@ export class TelegramPollingSession {
       cycleAbortController.abort();
     };
     try {
-      await bot.init();
+      // SAFETY: grammY types a legacy signal; init only uses aborted and abort event listeners.
+      await bot.init(this.opts.abortSignal as Parameters<(typeof bot)["init"]>[0]);
     } catch (err) {
       abortMedia();
       return await this.#waitBeforeRetryOnRecoverableSetupError(err, "Telegram bot init failed");
     }
-    // A pre-probed or cached bot may already be initialized; admission and replay
-    // must share grammY's actual capability snapshot instead of a second source.
+    if (this.opts.abortSignal?.aborted) {
+      return "exit";
+    }
     const botInfo = bot.botInfo;
     const drainIntervalMs = Math.max(100, Math.floor(ingress.drainIntervalMs ?? 500));
     const ingressAbortSignal = this.opts.abortSignal
@@ -329,8 +329,6 @@ export class TelegramPollingSession {
         .catch(() => undefined);
       return stopWorkerPromise;
     };
-    // Readiness contract: test/e2e/qa-lab telegram-bot-token-runtime waits for
-    // this marker on the injected runtime log; do not demote it to verbose.
     this.opts.log(
       `[telegram][diag] isolated polling ingress started account=${this.opts.accountId}`,
     );
@@ -351,7 +349,7 @@ export class TelegramPollingSession {
     let stopTimedOut = false;
     let forceCycleTimer: ReturnType<typeof setTimeout> | undefined;
     const { promise: forceCyclePromise, resolve: forceCycleResolve } = createDeferred();
-    const unsubscribe = worker.onMessage((message) => {
+    worker.onMessage = (message) => {
       const ackSpooledUpdate: NonNullable<typeof worker.ackSpooledUpdate> = (requestId, result) => {
         try {
           worker.ackSpooledUpdate?.(requestId, result);
@@ -397,29 +395,29 @@ export class TelegramPollingSession {
         pollState.errorCode = message.errorCode ?? null;
         return;
       }
-      if (message.type === "update") {
-        const updateIdHint = resolveTelegramUpdateId(message.update) ?? "unknown";
+      if (message.type === "updates") {
         this.opts.log(
-          `[telegram][diag] isolated polling worker update received updateId=${updateIdHint} queued=${message.queued}`,
+          `[telegram][diag] isolated polling worker batch received queued=${message.queued}`,
         );
-        // The worker waits for this request's ACK before emitting the next update.
-        // The committed spool enqueue is the ACK boundary; offset persistence is
-        // monotonic catch-up and must not stall intake during a state-store outage.
         void (async () => {
-          const updateId = resolveTelegramUpdateId(message.update);
-          if (updateId === null) {
-            ackSpooledUpdate(message.requestId, {
-              ok: false,
-              message: "Telegram update missing numeric update_id.",
-            });
-            return;
+          let updateId = -1;
+          for (const update of message.updates) {
+            const id = resolveTelegramUpdateId(update);
+            if (id === null) {
+              ackSpooledUpdate(message.requestId, {
+                ok: false,
+                message: "Telegram update missing numeric update_id.",
+              });
+              return;
+            }
+            updateId = Math.max(updateId, id);
           }
           try {
-            await ingressMonitor.admit(message.update);
-            this.opts.log(`[telegram][diag] isolated polling update spooled updateId=${updateId}`);
+            await ingressMonitor.admitBatch(message.updates);
+            this.opts.log(`[telegram][diag] isolated polling batch spooled updateId=${updateId}`);
           } catch (err: unknown) {
             this.opts.log(
-              `[telegram] isolated polling update spool failed updateId=${updateIdHint}: ${formatErrorMessage(err)}`,
+              `[telegram] isolated polling batch spool failed updateId=${updateId}: ${formatErrorMessage(err)}`,
             );
             ackSpooledUpdate(message.requestId, {
               ok: false,
@@ -445,7 +443,7 @@ export class TelegramPollingSession {
         liveness.noteGetUpdatesActivity();
         ingressMonitor.requestDrain();
       }
-    });
+    };
     const stopOnAbort = () => {
       abortMedia();
       void stopWorker();
@@ -505,17 +503,13 @@ export class TelegramPollingSession {
           return "exit";
         }
         abortMedia();
-        // The worker only issues getUpdates, so a 409 is always a duplicate
-        // poller (or stale webhook) conflict. Re-clear the webhook, rotate
-        // the transport (#69787), and
-        // restart with backoff instead of crashing the whole account.
         const isConflict = pollState.errorCode === 409;
         if (isConflict) {
           this.#webhookCleared = false;
           this.#transportState.markDirty();
         } else if (
           pollState.error &&
-          !isRecoverableTelegramNetworkError(new Error(pollState.error), { context: "polling" })
+          !isRecoverableTelegramNetworkError(new Error(pollState.error))
         ) {
           this.#status.noteError(
             pollState.error,
@@ -538,7 +532,7 @@ export class TelegramPollingSession {
       }
       if (restartRequested) {
         this.opts.log(
-          `[telegram][diag] isolated polling ingress finished reason=polling stall detected ${liveness.formatDiagnosticFields("error")}`,
+          `[telegram][diag] isolated polling ingress finished reason=polling stall detected ${liveness.formatDiagnosticFields()}`,
         );
         return await this.#waitBeforeRestart(
           (delay) => `Telegram isolated polling ingress restart requested; restarting in ${delay}.`,
@@ -555,21 +549,12 @@ export class TelegramPollingSession {
     } finally {
       clearInterval(watchdog);
       clearForceCycleTimer();
-      unsubscribe();
+      worker.onMessage = undefined;
       this.opts.abortSignal?.removeEventListener("abort", stopOnAbort);
-      // End media work before waiting for durable handlers so every interrupted claim can retry.
       abortMedia();
       await stopWorker();
       await waitForGracefulStop(() => ingressMonitor.stop());
-      // Accepted replay writes and introductions keep ownership after transport grace expires.
       await ingressMonitor.waitForDeferredClaims();
-      // Fail closed when the spool stops making progress: keeping any claim live would
-      // prevent a healthy process from recovering a wedged drain.
-      await waitForGracefulStop(() =>
-        Promise.resolve(bot.stop())
-          .then(() => undefined)
-          .catch(() => undefined),
-      );
     }
   }
 }

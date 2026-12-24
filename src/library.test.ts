@@ -1,4 +1,3 @@
-// Tests library entrypoint exports and package boundary behavior.
 import { readFileSync } from "node:fs";
 import { transformSync } from "esbuild";
 import { describe, expect, it } from "vitest";
@@ -7,7 +6,7 @@ import { createNativeTypeScriptParser } from "../scripts/lib/native-typescript.m
 
 const libraryPath = new URL("./library.ts", import.meta.url);
 const lazyRuntimeSpecifiers = [
-  "./auto-reply/reply.runtime.js",
+  "./auto-reply/reply/get-reply.js",
   "./cli/prompt.js",
   "./infra/binaries.js",
   "./process/exec.js",

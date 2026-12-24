@@ -1,26 +1,22 @@
 import {
   createPluginSetupWizardStatus,
   createQueuedWizardPrompter,
-  runSetupWizardFinalize,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
-import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { DEFAULT_ACCOUNT_ID, type OpenClawConfig } from "openclaw/plugin-sdk/setup";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createRuntimeSpies } from "../../test-support/runtime-spies.js";
+import { whatsappSetupPlugin } from "./channel.setup.js";
 import { whatsappSetupWizard } from "./setup-surface.js";
 import {
+  createSeparatePhoneHarness,
   createWhatsAppLinkingHarness,
   createWhatsAppOwnerAllowlistHarness,
-  createWhatsAppPersonalPhoneHarness,
-  createWhatsAppRootAllowFromConfig,
-  createWhatsAppWorkAccountConfig,
   expectNoWhatsAppLoginFollowup,
   expectWhatsAppLoginFollowup,
-  expectWhatsAppOpenPolicySetup,
   expectWhatsAppOwnerAllowlistSetup,
-  expectWhatsAppPersonalPhoneSetup,
-  expectWhatsAppWorkAccountAccessNote,
-  expectWhatsAppWorkAccountOpenAccess,
+  runFinalizeWithHarness,
+  whatsappConfig,
+  workConfig,
 } from "./setup-test-helpers.js";
 
 const hoisted = vi.hoisted(() => ({
@@ -52,129 +48,67 @@ vi.mock("./creds-files.js", async () => {
 
 vi.mock("./accounts.js", async () => {
   const actual = await vi.importActual<typeof import("./accounts.js")>("./accounts.js");
-  return Object.assign({}, actual, {
-    resolveWhatsAppAuthDir: hoisted.resolveWhatsAppAuthDir,
-  });
+  return { ...actual, resolveWhatsAppAuthDir: hoisted.resolveWhatsAppAuthDir };
 });
 
 vi.mock("./auth-store.js", async () => {
   const actual = await vi.importActual<typeof import("./auth-store.js")>("./auth-store.js");
-  return Object.assign({}, actual, {
-    readWebAuthState: hoisted.readWebAuthState,
-  });
+  return { ...actual, readWebAuthState: hoisted.readWebAuthState };
 });
 
 const whatsappGetStatus = createPluginSetupWizardStatus({
   id: "whatsapp",
-  meta: {
-    label: "WhatsApp",
-  },
+  meta: { label: "WhatsApp" },
   setupWizard: whatsappSetupWizard,
 } as never);
 
-async function runFinalizeWithHarness(params: {
-  harness: ReturnType<typeof createQueuedWizardPrompter>;
-  cfg?: Parameters<NonNullable<typeof whatsappSetupWizard.finalize>>[0]["cfg"];
-  runtime?: RuntimeEnv;
-  forceAllowFrom?: boolean;
-  accountId?: string;
-  options?: Parameters<NonNullable<typeof whatsappSetupWizard.finalize>>[0]["options"];
-}) {
-  return await runSetupWizardFinalize({
-    finalize: whatsappSetupWizard.finalize,
-    cfg: params.cfg ?? {},
-    accountId: params.accountId ?? DEFAULT_ACCOUNT_ID,
-    runtime: params.runtime ?? createRuntimeSpies(),
-    prompter: params.harness.prompter,
-    options: params.options,
-    forceAllowFrom: params.forceAllowFrom ?? false,
-  });
-}
-
-function createSeparatePhoneHarness(params: { selectValues: string[]; textValues?: string[] }) {
-  return createQueuedWizardPrompter({
-    confirmValues: [false],
-    selectValues: params.selectValues,
-    textValues: params.textValues,
-  });
-}
-
-function expectFinalizeResult(result: Awaited<ReturnType<typeof runFinalizeWithHarness>>): {
-  cfg: OpenClawConfig;
-} {
-  if (!result || typeof result !== "object" || !("cfg" in result) || !result.cfg) {
-    throw new Error("Expected WhatsApp finalize result with cfg");
-  }
-  return result as { cfg: OpenClawConfig };
-}
-
 describe("whatsapp setup wizard", () => {
   beforeEach(() => {
-    hoisted.hasWebCredsSync.mockReset();
-    hoisted.hasWebCredsSync.mockReturnValue(false);
+    hoisted.hasWebCredsSync.mockReset().mockReturnValue(false);
     hoisted.loginWeb.mockReset().mockImplementation(async (...args: unknown[]) => {
       const loginOptions = args[4] as
         | { beforeCredentialPersistence?: () => Promise<void> }
         | undefined;
       await loginOptions?.beforeCredentialPersistence?.();
     });
-    hoisted.readWebAuthState.mockReset();
-    hoisted.readWebAuthState.mockResolvedValue("not-linked");
-    hoisted.resolveWhatsAppAuthDir.mockReset();
-    hoisted.resolveWhatsAppAuthDir.mockReturnValue({ authDir: "/tmp/openclaw-whatsapp-test" });
+    hoisted.readWebAuthState.mockReset().mockResolvedValue("not-linked");
+    hoisted.resolveWhatsAppAuthDir
+      .mockReset()
+      .mockReturnValue({ authDir: "/tmp/openclaw-whatsapp-test" });
   });
 
   it("applies owner allowlist when forceAllowFrom is enabled", async () => {
-    const harness = createWhatsAppOwnerAllowlistHarness(createQueuedWizardPrompter);
+    const harness = createWhatsAppOwnerAllowlistHarness();
 
-    const result = expectFinalizeResult(
-      await runFinalizeWithHarness({
-        harness,
-        forceAllowFrom: true,
-      }),
-    );
+    const result = await runFinalizeWithHarness({ harness, forceAllowFrom: true });
 
     expect(hoisted.loginWeb).not.toHaveBeenCalled();
     expectWhatsAppOwnerAllowlistSetup(result.cfg, harness);
+    const prompt = harness.text.mock.calls.at(0)?.[0] as
+      | { validate?: (value: string) => string | undefined }
+      | undefined;
+    if (!prompt?.validate) {
+      throw new Error("expected owner number validator");
+    }
+    expect(prompt.validate("abc")).toBe("Invalid number: abc");
+    expect(prompt.validate("whatsapp:")).toBe("Invalid number: whatsapp:");
+    expect(prompt.validate("+1 (555) 555-0123")).toBeUndefined();
   });
 
-  it("writes named-account DM policy and allowFrom instead of the channel root", async () => {
-    const harness = createSeparatePhoneHarness({
-      selectValues: ["separate", "open"],
-    });
-
-    const named = expectFinalizeResult(
-      await runFinalizeWithHarness({
-        harness,
-        accountId: "work",
-        cfg: createWhatsAppWorkAccountConfig() as OpenClawConfig,
-      }),
-    );
-
-    expectWhatsAppWorkAccountOpenAccess(named.cfg);
-    expectWhatsAppWorkAccountAccessNote(harness);
-  });
-
-  it("labels the selected named account in setup status even when not linked", async () => {
+  it.each([
+    ["not-linked", "not linked"],
+    ["unstable", "auth stabilizing"],
+  ] as const)("labels the selected account when %s", async (state, label) => {
+    hoisted.readWebAuthState.mockResolvedValue(state);
+    if (state === "unstable") {
+      hoisted.resolveWhatsAppAuthDir.mockReturnValue({ authDir: "/tmp/work" });
+    }
     const status = await whatsappGetStatus({
-      cfg: {
-        channels: {
-          whatsapp: {
-            accounts: {
-              work: {
-                authDir: "/tmp/work",
-              },
-            },
-          },
-        },
-      } as OpenClawConfig,
-      accountOverrides: {
-        whatsapp: "work",
-      },
+      cfg: workConfig(),
+      accountOverrides: { whatsapp: "work" },
     });
 
-    expect(status.configured).toBe(false);
-    expect(status.statusLines).toEqual(["WhatsApp (work): not linked"]);
+    expect(status).toMatchObject({ configured: false, statusLines: [`WhatsApp (work): ${label}`] });
   });
 
   it("uses configured defaultAccount for omitted-account setup status", async () => {
@@ -186,101 +120,23 @@ describe("whatsapp setup wizard", () => {
     );
 
     const status = await whatsappGetStatus({
-      cfg: {
-        channels: {
-          whatsapp: {
-            defaultAccount: "work",
-            accounts: {
-              default: {
-                authDir: "/tmp/default",
-              },
-              work: {
-                authDir: "/tmp/work",
-              },
-            },
-          },
+      cfg: workConfig({
+        defaultAccount: "work",
+        accounts: {
+          default: { authDir: "/tmp/default" },
+          work: { authDir: "/tmp/work" },
         },
-      } as OpenClawConfig,
+      }),
       accountOverrides: {},
     });
 
-    expect(status.configured).toBe(true);
-    expect(status.statusLines).toEqual(["WhatsApp (work): linked"]);
+    expect(status).toMatchObject({ configured: true, statusLines: ["WhatsApp (work): linked"] });
     expect(hoisted.readWebAuthState).toHaveBeenCalledWith("/tmp/default");
     expect(hoisted.readWebAuthState).toHaveBeenCalledWith("/tmp/work");
   });
 
-  it("shows auth stabilizing when auth reads time out", async () => {
-    hoisted.resolveWhatsAppAuthDir.mockReturnValue({ authDir: "/tmp/work" });
-    hoisted.readWebAuthState.mockResolvedValue("unstable");
-
-    const status = await whatsappGetStatus({
-      cfg: {
-        channels: {
-          whatsapp: {
-            accounts: {
-              work: {
-                authDir: "/tmp/work",
-              },
-            },
-          },
-        },
-      } as OpenClawConfig,
-      accountOverrides: {
-        whatsapp: "work",
-      },
-    });
-
-    expect(status.configured).toBe(false);
-    expect(status.statusLines).toEqual(["WhatsApp (work): auth stabilizing"]);
-  });
-
-  it("uses configured defaultAccount for omitted-account finalize writes", async () => {
-    const harness = createSeparatePhoneHarness({
-      selectValues: ["separate", "open"],
-    });
-
-    const result = expectFinalizeResult(
-      await runFinalizeWithHarness({
-        harness,
-        accountId: "",
-        cfg: createWhatsAppWorkAccountConfig({ defaultAccount: "work" }) as OpenClawConfig,
-      }),
-    );
-
-    expectWhatsAppWorkAccountOpenAccess(result.cfg);
-    expectWhatsAppWorkAccountAccessNote(harness);
-  });
-
-  it("enables allowlist self-chat mode for personal-phone setup", async () => {
-    const harness = createWhatsAppPersonalPhoneHarness(createQueuedWizardPrompter);
-
-    const result = expectFinalizeResult(
-      await runFinalizeWithHarness({
-        harness,
-      }),
-    );
-
-    expectWhatsAppPersonalPhoneSetup(result.cfg);
-  });
-
-  it("forces wildcard allowFrom for open policy without allowFrom follow-up prompts", async () => {
-    const harness = createSeparatePhoneHarness({
-      selectValues: ["separate", "open"],
-    });
-
-    const result = expectFinalizeResult(
-      await runFinalizeWithHarness({
-        harness,
-        cfg: createWhatsAppRootAllowFromConfig() as OpenClawConfig,
-      }),
-    );
-
-    expectWhatsAppOpenPolicySetup(result.cfg, harness);
-  });
-
   it("runs WhatsApp login when not linked and user confirms linking", async () => {
-    const harness = createWhatsAppLinkingHarness(createQueuedWizardPrompter);
+    const harness = createWhatsAppLinkingHarness();
     const runtime = createRuntimeSpies();
     expect(hoisted.loginModuleState.loaded).toBe(false);
     const beforePersistentEffect = vi.fn(async () => {
@@ -300,7 +156,7 @@ describe("whatsapp setup wizard", () => {
   });
 
   it("propagates the persistent-effect guard before WhatsApp login persists state", async () => {
-    const harness = createWhatsAppLinkingHarness(createQueuedWizardPrompter);
+    const harness = createWhatsAppLinkingHarness();
     const runtime = createRuntimeSpies();
     const guardError = new Error("verified inference changed");
     const beforePersistentEffect = vi.fn(async () => {
@@ -321,7 +177,7 @@ describe("whatsapp setup wizard", () => {
   });
 
   it("rejects delayed credential persistence when the inference route changes during login", async () => {
-    const harness = createWhatsAppLinkingHarness(createQueuedWizardPrompter);
+    const harness = createWhatsAppLinkingHarness();
     const runtime = createRuntimeSpies();
     const guardError = new Error("verified inference route changed");
     let routeOwner = "original";
@@ -351,29 +207,86 @@ describe("whatsapp setup wizard", () => {
     expect(runtime.error).not.toHaveBeenCalled();
   });
 
-  it("skips relink note when already linked and relink is declined", async () => {
-    hoisted.hasWebCredsSync.mockReturnValue(true);
-    const harness = createSeparatePhoneHarness({
-      selectValues: ["separate", "disabled"],
-    });
+  it.each([true, false])("shows login followup only when unlinked (linked: %s)", async (linked) => {
+    hoisted.hasWebCredsSync.mockReturnValue(linked);
+    const harness = createSeparatePhoneHarness(["separate", "disabled"]);
 
-    await runFinalizeWithHarness({
+    await runFinalizeWithHarness({ harness });
+
+    expect(hoisted.loginWeb).not.toHaveBeenCalled();
+    if (linked) {
+      expectNoWhatsAppLoginFollowup(harness);
+    } else {
+      expectWhatsAppLoginFollowup(harness);
+    }
+  });
+
+  it.each([
+    {
+      name: "personal phone admits only the linked number",
+      phone: "personal",
+      cfg: {},
+      expected: { selfChatMode: true, dmPolicy: "allowlist", allowFrom: undefined },
+    },
+    {
+      name: "personal phone keeps named people but drops everyone",
+      phone: "personal",
+      cfg: whatsappConfig({ dmPolicy: "open", allowFrom: ["*", "15555550123"] }),
+      expected: { selfChatMode: true, dmPolicy: "allowlist", allowFrom: ["15555550123"] },
+    },
+    {
+      name: "separate number pairs new people",
+      phone: "separate",
+      cfg: {},
+      expected: { selfChatMode: false, dmPolicy: "pairing", allowFrom: undefined },
+    },
+    {
+      name: "separate number leaves no owner behind an empty allowlist",
+      phone: "separate",
+      cfg: whatsappConfig({ selfChatMode: true, dmPolicy: "allowlist" }),
+      expected: { selfChatMode: false, dmPolicy: "pairing", allowFrom: undefined },
+    },
+    {
+      name: "separate number keeps direct messages disabled",
+      phone: "separate",
+      cfg: whatsappConfig({ dmPolicy: "disabled" }),
+      expected: { selfChatMode: false, dmPolicy: "disabled", allowFrom: undefined },
+    },
+    {
+      name: "separate number keeps an allowlist that names people",
+      phone: "separate",
+      cfg: whatsappConfig({ dmPolicy: "allowlist", allowFrom: ["15555550123"] }),
+      expected: { selfChatMode: false, dmPolicy: "allowlist", allowFrom: ["15555550123"] },
+    },
+  ])("asks a linking client only whose phone it is: $name", async ({ phone, cfg, expected }) => {
+    const harness = createQueuedWizardPrompter({ selectValues: [phone] });
+
+    const result = await runFinalizeWithHarness({
       harness,
+      cfg,
+      options: { deferDeviceLinkToClient: true },
     });
 
     expect(hoisted.loginWeb).not.toHaveBeenCalled();
-    expectNoWhatsAppLoginFollowup(harness);
+    expect(harness.select).toHaveBeenCalledOnce();
+    for (const prompt of [harness.confirm, harness.text, harness.note]) {
+      expect(prompt).not.toHaveBeenCalled();
+    }
+    const whatsapp = result.cfg.channels?.whatsapp;
+    expect([whatsapp?.selfChatMode, whatsapp?.dmPolicy, whatsapp?.allowFrom]).toEqual([
+      expected.selfChatMode,
+      expected.dmPolicy,
+      expected.allowFrom,
+    ]);
   });
 
-  it("shows follow-up login command note when not linked and linking is skipped", async () => {
-    const harness = createSeparatePhoneHarness({
-      selectValues: ["separate", "disabled"],
-    });
+  it("keeps config distinct from indeterminate linkage", async () => {
+    hoisted.readWebAuthState.mockResolvedValueOnce("unstable");
+    const account = { authDir: "/tmp/work" } as never;
 
-    await runFinalizeWithHarness({
-      harness,
-    });
-
-    expectWhatsAppLoginFollowup(harness);
+    expect(whatsappSetupPlugin.config.isConfigured?.(account, {} as never)).toBe(true);
+    await expect(whatsappSetupPlugin.config.isLinked?.(account, {} as never)).resolves.toBe(
+      "unknown",
+    );
   });
 });

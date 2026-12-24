@@ -1,4 +1,3 @@
-// Deprecation compatibility tests cover doctor warnings and repairs for deprecated config.
 import fs from "node:fs";
 import { describe, expect, it } from "vitest";
 import { listDoctorDeprecationCompatRecords } from "./deprecation-compat.js";
@@ -61,10 +60,6 @@ describe("doctor deprecation compatibility inventory", () => {
       expect(record.replacement, record.code).toMatch(/\S/u);
       expect(record.docsPath, record.code).toMatch(/^\//u);
       expect(fs.existsSync(record.migration), `${record.code}: ${record.migration}`).toBe(true);
-      expect(record.tests.length, record.code).toBeGreaterThan(0);
-      for (const testPath of record.tests) {
-        expect(fs.existsSync(testPath), `${record.code}: ${testPath}`).toBe(true);
-      }
     }
   });
 });

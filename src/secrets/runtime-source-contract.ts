@@ -1,7 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
+import { compareCatalogInputs } from "../config/model-runtime-inputs.js";
 import { serializeConfigResolutionFacts } from "../config/resolution-facts.js";
+import { projectSetupConfigChanges } from "../config/source-value-projection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { parseSecretRef, type SecretRef } from "../config/types.secrets.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
@@ -11,6 +13,29 @@ type LocatedSecretRef = {
   path: Array<string | number>;
   ref: SecretRef;
 };
+
+export function hasSameSecretProviderDefinition(
+  ref: SecretRef,
+  configs: OpenClawConfig[],
+): boolean {
+  const definition = configs[0]?.secrets?.providers?.[ref.provider];
+  if (
+    !configs.every((config) =>
+      isDeepStrictEqual(config.secrets?.providers?.[ref.provider], definition),
+    )
+  ) {
+    return false;
+  }
+  if (!definition || !("pluginIntegration" in definition)) {
+    return true;
+  }
+  const dependency = (config: OpenClawConfig) => ({
+    plugins: config.plugins,
+    channels: config.channels,
+  });
+  const previous = dependency(configs[0]!);
+  return configs.every((config) => isDeepStrictEqual(dependency(config), previous));
+}
 
 function listLocatedSecretRefs(
   value: unknown,
@@ -37,7 +62,6 @@ function listLocatedSecretRefs(
   return refs;
 }
 
-/** Canonical store refs across config and auth profiles for one mutated team entry. */
 export function collectSecretStoreRefKeysInSnapshot(
   snapshot: {
     sourceConfig: OpenClawConfig;
@@ -53,7 +77,6 @@ export function collectSecretStoreRefKeysInSnapshot(
   );
 }
 
-/** Whether two configs resolve the same SecretRefs through the same provider contracts. */
 export function hasSameSecretReloadContract(left: OpenClawConfig, right: OpenClawConfig): boolean {
   const contract = (config: OpenClawConfig) => ({
     refs: listLocatedSecretRefs(config, config.secrets?.defaults),
@@ -63,8 +86,78 @@ export function hasSameSecretReloadContract(left: OpenClawConfig, right: OpenCla
   return isDeepStrictEqual(contract(left), contract(right));
 }
 
-/** Compare display inputs after the state owner verifies its live credential revisions. */
-export function isSecretsRuntimeDisplayChange(params: {
+function credentialInputs({ agents, ui: _ui, meta, ...rest }: OpenClawConfig) {
+  const { lastTouchedVersion: _version, ...runtimeMeta } = meta ?? {};
+  const { defaults, entries, ...roster } = agents ?? {};
+  return {
+    ...rest,
+    meta: runtimeMeta,
+    roster,
+    agentRefs: listLocatedSecretRefs(agents, rest.secrets?.defaults),
+    defaults: {
+      cwd: defaults?.cwd,
+      sandbox: defaults?.sandbox,
+      voiceModel: defaults?.voiceModel,
+    },
+    entries:
+      entries &&
+      Object.entries(entries).map(([id, { cwd, tools, sandbox, memory, tts }]) => ({
+        id,
+        cwd,
+        tools,
+        sandbox,
+        memory,
+        tts,
+      })),
+  };
+}
+
+export function hasSameCredentialInputs(before: OpenClawConfig, after: OpenClawConfig): boolean {
+  return (
+    isDeepStrictEqual(credentialInputs(before), credentialInputs(after)) &&
+    compareCatalogInputs(before, after).sameCatalogInputs
+  );
+}
+
+export function isCredentialNeutralConfigChange(
+  before: OpenClawConfig,
+  after: OpenClawConfig,
+): boolean {
+  return (
+    (!isDeepStrictEqual(before.ui, after.ui) || !isDeepStrictEqual(before.agents, after.agents)) &&
+    isDeepStrictEqual(
+      serializeConfigResolutionFacts(before),
+      serializeConfigResolutionFacts(after),
+    ) &&
+    hasSameCredentialInputs(before, after)
+  );
+}
+
+export function projectCredentialNeutralChange(
+  runtime: OpenClawConfig,
+  before: OpenClawConfig,
+  after: OpenClawConfig,
+): void {
+  if (!isDeepStrictEqual(before.agents, after.agents)) {
+    runtime.agents = projectSetupConfigChanges(
+      { agents: runtime.agents },
+      { agents: before.agents },
+      { agents: after.agents },
+    ).agents;
+  }
+  if (after.ui === undefined) {
+    delete runtime.ui;
+  } else {
+    runtime.ui = after.ui;
+  }
+  if (after.meta === undefined) {
+    delete runtime.meta;
+  } else {
+    runtime.meta = after.meta;
+  }
+}
+
+export function canReusePreparedCredentials(params: {
   config: OpenClawConfig;
   env?: Record<string, string | undefined>;
   includeAuthStoreRefs?: boolean;
@@ -81,20 +174,12 @@ export function isSecretsRuntimeDisplayChange(params: {
   if (
     !refreshContext.includeConfigRefs ||
     (params.includeAuthStoreRefs === true && !refreshContext.includeAuthStoreRefs) ||
-    isDeepStrictEqual(sourceConfig.ui, params.config.ui) ||
+    !isCredentialNeutralConfigChange(sourceConfig, params.config) ||
     (params.env && !isDeepStrictEqual(refreshContext.env, params.env)) ||
     (params.manifestRegistry &&
-      !isDeepStrictEqual(refreshContext.manifestRegistry, params.manifestRegistry)) ||
-    !isDeepStrictEqual(
-      serializeConfigResolutionFacts(sourceConfig),
-      serializeConfigResolutionFacts(params.config),
-    )
+      !isDeepStrictEqual(refreshContext.manifestRegistry, params.manifestRegistry))
   ) {
     return false;
   }
-  const runtimeInputs = ({ ui: _ui, meta, ...config }: OpenClawConfig) => {
-    const { lastTouchedVersion: _lastTouchedVersion, ...runtimeMeta } = meta ?? {};
-    return { ...config, meta: runtimeMeta };
-  };
-  return isDeepStrictEqual(runtimeInputs(sourceConfig), runtimeInputs(params.config));
+  return true;
 }

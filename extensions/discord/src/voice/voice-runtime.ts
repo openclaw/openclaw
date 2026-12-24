@@ -1,12 +1,12 @@
 import type { DiscordAccountConfig, OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { enqueueKeyedTask } from "openclaw/plugin-sdk/keyed-async-queue";
 import type { PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
 import { createSubsystemLogger, type RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import type { APIVoiceState, Client } from "../internal/discord.js";
-import { formatMention } from "../mentions.js";
 import type { DiscordLivePolicyReader } from "../monitor/live-policy.js";
+import { formatMention } from "../target-parsing.js";
 import { resolveDiscordVoiceEnabled } from "./config.js";
-import type { DiscordVoiceListenerManager } from "./listener-contract.js";
 import { DiscordVoiceMembershipTracker } from "./membership.js";
 import { resolveDiscordVoiceAccess, resolveDiscordVoiceAccessTarget } from "./owner-access.js";
 import {
@@ -57,15 +57,15 @@ type CaptureJoinOrigin = {
   isResidencyUnchanged: () => boolean;
 };
 
-export class DiscordVoiceManager implements DiscordVoiceListenerManager {
-  private sessions = new Map<string, VoiceSessionEntry>();
+export class DiscordVoiceManager {
+  private readonly sessions = new Map<string, VoiceSessionEntry>();
   private readonly guildLifecycles = new Map<string, VoiceGuildLifecycle>();
   private nextGuildGeneration = 0;
   private readonly joinTasks = new Map<string, Promise<void>>();
   private readonly botUserId?: string;
   private readonly client: Client;
   private readonly voiceEnabled: boolean;
-  private readonly autoJoinTasks = new Map<string, Promise<VoiceOperationResult | undefined>>();
+  private readonly autoJoinTasks = new Map<string, Promise<void>>();
   private readonly fatalAutoJoinFailures = new Map<
     string,
     { message: string; skipLogged: boolean }
@@ -81,7 +81,6 @@ export class DiscordVoiceManager implements DiscordVoiceListenerManager {
     guildId: string;
     channelId: string;
   }) => ReturnType<typeof resolveDiscordTranscriptsCapture>;
-  // Room watchers outlive individual bot sessions; only unsubscribe/destroy retires them.
   private readonly occupancyWatchers = new Set<{ guildId: string; refresh: () => void }>();
   private destroyed = false;
   private readonly abort = new AbortController();
@@ -90,7 +89,7 @@ export class DiscordVoiceManager implements DiscordVoiceListenerManager {
     scheduler: PluginServiceSchedulerV1;
     readPolicy?: DiscordLivePolicyReader;
     client: Client;
-    cfg: OpenClawConfig;
+    readConfig: () => OpenClawConfig;
     discordConfig: DiscordAccountConfig;
     accountId: string;
     runtime: RuntimeEnv;
@@ -107,7 +106,10 @@ export class DiscordVoiceManager implements DiscordVoiceListenerManager {
             { guildId, channelId, accountId: params.accountId },
             this,
           );
-    const { admissionAllowFrom, ownerAllowFrom } = resolveDiscordVoiceAccess(params);
+    const { admissionAllowFrom, ownerAllowFrom } = resolveDiscordVoiceAccess({
+      ...params,
+      cfg: params.readConfig(),
+    });
     this.allowedChannels =
       params.discordConfig.voice?.allowedChannels === undefined
         ? null
@@ -128,8 +130,7 @@ export class DiscordVoiceManager implements DiscordVoiceListenerManager {
         bindDiscordCaptureReceipts({ accountId: params.accountId, guildId, channelId }, this),
       readPolicy: this.readPolicy,
       admissionAllowFrom,
-      botUserId: () => this.botUserId,
-      getSession: (guildId) => this.sessions.get(guildId),
+      sessions: this.sessions,
       isEntryCurrent: (entry) => this.isEntryCurrent(entry),
       isFollowOwnedGuild: (guildId) => this.following.isFollowOwnedGuild(guildId),
       join: (entry, options) => this.join(entry, options),
@@ -141,11 +142,9 @@ export class DiscordVoiceManager implements DiscordVoiceListenerManager {
       ...params,
       allowedChannels: this.allowedChannels,
       autoJoinChannels: this.autoJoinChannels,
-      botUserId: () => this.botUserId,
-      deleteRecoveryAttempt: (guildId) => this.receive.daveRecoveryAttempts.delete(guildId),
+      daveRecoveryAttempts: this.receive.daveRecoveryAttempts,
       stopTransport: (guildId) => this.voiceSessions.stopTransport(guildId),
-      getRecoveryAttempt: (guildId) => this.receive.daveRecoveryAttempts.get(guildId),
-      getSession: (guildId) => this.sessions.get(guildId),
+      sessions: this.sessions,
       hasVoiceLifecycle: (guildId) => {
         const lifecycle = this.guildLifecycles.get(guildId);
         return lifecycle?.status === "starting" || lifecycle?.status === "active";
@@ -153,7 +152,6 @@ export class DiscordVoiceManager implements DiscordVoiceListenerManager {
       isAllowedVoiceChannel: (entry) => this.isAllowedVoiceChannel(entry),
       join: (entry, options) => this.join(entry, options),
       leave: (entry, options) => this.leave(entry, options),
-      listSessions: () => this.sessions.values(),
       voiceEnabled: this.voiceEnabled,
     });
     this.voiceSessions = new DiscordVoiceSessions({
@@ -161,19 +159,30 @@ export class DiscordVoiceManager implements DiscordVoiceListenerManager {
       signal: this.abort.signal,
       isSessionGenerationCurrent: (entry) =>
         this.guildLifecycles.get(entry.guildId)?.generation === entry.generation,
-      botUserId: () => this.botUserId,
       destroyed: () => this.destroyed,
       getTranscripts: this.getTranscripts,
       membership: this.membership,
       onLeaveFollowState: (guildId) => this.following.clearFollowedGuild(guildId),
-      onSessionStopped: (entry, reason) => {
+      onSessionStopped: (entry, reason, selfStopped) => {
         const lifecycle = this.guildLifecycles.get(entry.guildId);
-        if (lifecycle?.status === "active" && lifecycle.instance === entry) {
-          this.guildLifecycles.set(entry.guildId, {
-            status: "stopped",
-            generation: lifecycle.generation,
-            reason,
-          });
+        if (lifecycle?.status !== "active" || lifecycle.instance !== entry) {
+          return;
+        }
+        this.guildLifecycles.set(entry.guildId, {
+          status: "stopped",
+          generation: lifecycle.generation,
+          reason,
+        });
+        if (!selfStopped || this.destroyed) {
+          return;
+        }
+        const autoJoin = this.resolveAutoJoinTarget(entry.guildId);
+        const rejoin = autoJoin?.channelId === entry.channelId;
+        logger.warn(
+          `discord voice: session ended guild=${entry.guildId} channel=${entry.channelId}: ${reason}${rejoin ? "; rejoining autoJoin channel" : ""}`,
+        );
+        if (rejoin) {
+          void this.enqueueAutoJoin(autoJoin);
         }
       },
       receive: this.receive,
@@ -310,8 +319,6 @@ export class DiscordVoiceManager implements DiscordVoiceListenerManager {
     const target = { guildId: params.guildId.trim(), channelId: params.channelId.trim() };
     const capture = options?.captureOnly ? this.getTranscripts(target) : undefined;
     const residency = this.guildLifecycles.get(target.guildId);
-    // Configured conversation handoffs retain this source subscription and residency,
-    // rather than borrowing a fresh subscription or a newer join's transport ownership.
     return this.joinOwned(
       params,
       options,
@@ -319,7 +326,6 @@ export class DiscordVoiceManager implements DiscordVoiceListenerManager {
         ? {
             isCurrent: () =>
               capture !== undefined &&
-              // A recording handoff retains pending transport work for this admitted source.
               this.getTranscripts(target)?.subscriptionToken === capture.subscriptionToken &&
               (capture.started || residency?.status !== "starting" || !residency.cancelled),
             isResidencyUnchanged: () => this.guildLifecycles.get(target.guildId) === residency,
@@ -373,7 +379,6 @@ export class DiscordVoiceManager implements DiscordVoiceListenerManager {
       if (this.destroyed) {
         return { ok: false, message: "Discord voice manager is stopped.", guildId, channelId };
       }
-      // A queued recovery must not invalidate the manual join it just waited behind.
       if (!captureIsCurrent()) {
         return { ok: false, message: "Discord voice join was cancelled.", guildId, channelId };
       }
@@ -388,8 +393,6 @@ export class DiscordVoiceManager implements DiscordVoiceListenerManager {
           if (!resolved.ok) {
             return resolved.error;
           }
-          // Validation claims no residency. Reread joins and entries after the lookup;
-          // never scan an old entry or displace a newer transport with this capture.
           deferredTargetValidated = true;
           continue;
         }
@@ -399,9 +402,6 @@ export class DiscordVoiceManager implements DiscordVoiceListenerManager {
     if (captureOrigin) {
       const entry = this.sessions.get(guildId);
       const autoJoin = this.resolveAutoJoinTarget(guildId);
-      // Recheck after queued joins, before claiming a generation: a valid capture
-      // never displaces existing or configured residency, including during recovery.
-      // A transport left during validation does not turn a dormant start into a join.
       if (
         entry ||
         (autoJoin && (autoJoin.channelId !== channelId || !captureOrigin.isResidencyUnchanged())) ||
@@ -463,7 +463,6 @@ export class DiscordVoiceManager implements DiscordVoiceListenerManager {
         captureIsCurrent()
       );
     };
-    // Reserve before provider callbacks, and hold through the owner's physical cleanup.
     const joinCompletion = createDeferred<void>();
     this.joinTasks.set(guildId, joinCompletion.promise);
     try {
@@ -478,7 +477,6 @@ export class DiscordVoiceManager implements DiscordVoiceListenerManager {
         !isCurrent() ||
         (!result.ok && entry.captureOnly && !entry.transcripts)
       ) {
-        // Stop only this attempt's transport; cancellation or failed promotion can leave no owner.
         if (entry?.generation === generation) {
           await entry.stop("voice join ended without an owner");
         }
@@ -489,8 +487,6 @@ export class DiscordVoiceManager implements DiscordVoiceListenerManager {
           ? { ...result, ok: false, message: "Discord voice join was cancelled." }
           : result;
       }
-      // Starting owns a pending normal join. Commit residency only on success; a failed
-      // promotion keeps the previous owner active so capture, stop, and occupancy still work.
       if (result.ok && !options?.captureOnly) {
         entry.captureOnly = false;
         entry.autoJoinWhenOccupied = options?.autoJoinWhenOccupied === true;
@@ -498,12 +494,10 @@ export class DiscordVoiceManager implements DiscordVoiceListenerManager {
       this.guildLifecycles.set(guildId, { status: "active", generation, instance: entry });
       if (result.ok) {
         this.fatalAutoJoinFailures.delete(`${guildId}:${channelId}`);
-        // Recovery can finish after the last human leaves. Keep capture registered, not presence.
         if (waitingForOccupancy()) {
           await this.leave({ guildId, channelId });
           return waitingResult;
         }
-        // Speech can begin before readiness installs listeners; continuous packets emit no new start.
         if (entry.transcripts) {
           this.receive.captureCurrentSpeakers(entry);
         }
@@ -511,9 +505,7 @@ export class DiscordVoiceManager implements DiscordVoiceListenerManager {
       }
       return result;
     } finally {
-      if (this.joinTasks.get(guildId) === joinCompletion.promise) {
-        this.joinTasks.delete(guildId);
-      }
+      this.joinTasks.delete(guildId);
       joinCompletion.resolve();
     }
   }
@@ -525,8 +517,6 @@ export class DiscordVoiceManager implements DiscordVoiceListenerManager {
     const guildId = params.guildId.trim();
     const lifecycle = this.guildLifecycles.get(guildId);
     if (lifecycle?.status === "starting") {
-      // Queued initial captures retain this join owner after cleanup. Explicit
-      // leave cancels that intent; retiring another capture does not cancel it.
       lifecycle.cancelled = !options?.captureRetirement;
       this.guildLifecycles.set(guildId, {
         status: "stopped",
@@ -616,13 +606,11 @@ export class DiscordVoiceManager implements DiscordVoiceListenerManager {
     ) {
       return false;
     }
-    // Conversation promotion must not pause an already-ready recorder. A starting
-    // generation may receive only through its exact existing same-channel transport.
     return lifecycle.status === "active"
       ? lifecycle.instance === entry
       : lifecycle.status === "starting" &&
           lifecycle.instance.channelId === entry.channelId &&
-          this.sessions.get(entry.guildId) === entry;
+          (this.sessions.get(entry.guildId) === entry || entry.pendingRealtime !== undefined);
   }
 
   private resolveAutoJoinTarget(guildId: string): VoiceChannelResidency | undefined {
@@ -640,17 +628,11 @@ export class DiscordVoiceManager implements DiscordVoiceListenerManager {
     entry: VoiceChannelResidency,
     captureOrigin?: CaptureJoinOrigin,
   ): Promise<VoiceOperationResult | undefined> {
-    const previous = this.autoJoinTasks.get(entry.guildId) ?? Promise.resolve();
-    const task = previous
-      .catch(() => undefined)
-      .then(async () => await this.reconcileAutoJoinEntry(entry, captureOrigin))
-      .finally(() => {
-        if (this.autoJoinTasks.get(entry.guildId) === task) {
-          this.autoJoinTasks.delete(entry.guildId);
-        }
-      });
-    this.autoJoinTasks.set(entry.guildId, task);
-    return task;
+    return enqueueKeyedTask({
+      tails: this.autoJoinTasks,
+      key: entry.guildId,
+      task: () => this.reconcileAutoJoinEntry(entry, captureOrigin),
+    });
   }
 
   private async reconcileAutoJoinEntry(
@@ -675,8 +657,6 @@ export class DiscordVoiceManager implements DiscordVoiceListenerManager {
       return { ok: false, message: fatalFailure.message };
     }
 
-    // Capture-triggered work keeps its original source/residency guards through
-    // joinOwned. Ordinary reconciliation alone owns leaving an empty channel.
     if (entry.whenOccupied && !captureOrigin) {
       const humanCount = this.countHumanParticipants(entry);
       if (humanCount === null) {
@@ -717,7 +697,6 @@ export class DiscordVoiceManager implements DiscordVoiceListenerManager {
       { autoJoinWhenOccupied: entry.whenOccupied === true },
       captureOrigin,
     );
-    // A retired capture's late provider failure must not suppress ordinary autoJoin.
     if (captureOrigin && !captureOrigin.isCurrent()) {
       return { ok: false, message: "Discord voice join was cancelled." };
     }
@@ -735,10 +714,3 @@ export class DiscordVoiceManager implements DiscordVoiceListenerManager {
     return result;
   }
 }
-
-export {
-  DiscordVoiceGuildCreateListener,
-  DiscordVoiceReadyListener,
-  DiscordVoiceResumedListener,
-  DiscordVoiceStateUpdateListener,
-} from "./listeners.js";

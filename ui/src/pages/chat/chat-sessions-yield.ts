@@ -1,5 +1,9 @@
+import { extractBalancedJsonPrefix } from "@openclaw/normalization-core";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
+import { readNodePermissionRequest } from "../../../../packages/gateway-protocol/src/node-permissions.js";
+import { readMcpConnectAction } from "../../../../src/agents/mcp-connect-action.js";
+import { stripOpenClawMcpToolPrefix } from "../../../../src/agents/tool-display-call.js";
 import {
   isToolCallContentType,
   isToolResultContentType,
@@ -21,26 +25,123 @@ import {
 } from "./chat-thread-items.ts";
 import { transcriptRunId } from "./chat-thread-run-identity.ts";
 import { coalesceToolActivityMessages } from "./chat-tool-activity-coalesce.ts";
-import { chatItemStartsUserTurn } from "./chat-turn-boundary.ts";
+import {
+  chatItemStartsUserTurn,
+  projectedContinuationBoundary,
+  readProjectedContinuation,
+} from "./chat-turn-boundary.ts";
+
+function readYieldReceipt(card: ToolCard): Record<string, unknown> | null {
+  const details = asRecord(card.details);
+  if (details && Object.hasOwn(details, "status")) {
+    return details;
+  }
+  const receipt = extractBalancedJsonPrefix((card.outputText ?? "").trimStart(), {
+    openers: ["{"],
+  });
+  return receipt?.startIndex === 0 ? (safeParseJsonRecord(receipt.json) ?? null) : null;
+}
+
+function handoffToolName(name: unknown): unknown {
+  return typeof name === "string" ? stripOpenClawMcpToolPrefix(name) : name;
+}
+
+function isSessionsYieldTool(name: unknown): boolean {
+  return handoffToolName(name) === "sessions_yield";
+}
 
 function isConfirmedYield(card: ToolCard): boolean {
   return (
-    card.name === "sessions_yield" &&
+    isSessionsYieldTool(card.name) &&
     Object.hasOwn(card, "args") &&
     card.completed === true &&
     card.isError !== true &&
-    (asRecord(card.details)?.status === "yielded" ||
-      safeParseJsonRecord(card.outputText ?? "")?.status === "yielded")
+    readYieldReceipt(card)?.status === "yielded"
   );
 }
 
-/** A handoff's private continuation is never a tool detail, whatever the disclosure preference. */
-export function hasSessionsYieldCall(message: unknown): boolean {
-  return extractToolCardsCached(message).some((card) => card.name === "sessions_yield");
+function isPublicHandoffTool(name: unknown): boolean {
+  const tool = handoffToolName(name);
+  return (
+    tool === "github_publish" ||
+    tool === "image_generate" ||
+    tool === "video_generate" ||
+    tool === "music_generate"
+  );
 }
 
-/** The latest confirmed handoff that nothing has resumed yet. */
-export type PendingSessionsYield = {
+function isConfirmedPublicHandoff(card: ToolCard): boolean {
+  if (
+    !isPublicHandoffTool(card.name) ||
+    !Object.hasOwn(card, "args") ||
+    card.completed !== true ||
+    card.isError === true
+  ) {
+    return false;
+  }
+  const receipt = readYieldReceipt(card);
+  return (
+    receipt?.status === "started" &&
+    receipt.async === true &&
+    (handoffToolName(card.name) === "github_publish"
+      ? receipt.yielded === true
+      : typeof receipt.taskId === "string" && receipt.taskId.length > 0)
+  );
+}
+
+export function hasHandoffToolCall(message: unknown): boolean {
+  return extractToolCardsCached(message).some(
+    (card) => isSessionsYieldTool(card.name) || isPublicHandoffTool(card.name),
+  );
+}
+
+export function isHandoffBoundaryItem(item: { kind: string; handoffBoundary?: boolean }): boolean {
+  return item.kind === "notice" && item.handoffBoundary === true;
+}
+
+export type HandoffDisplay = { yieldedAt: number; resumedAt?: number };
+
+export function readHandoffDisplay(message: unknown): HandoffDisplay | undefined {
+  const handoff = asRecord(asRecord(message)?.openclawHandoff);
+  return typeof handoff?.yieldedAt === "number"
+    ? {
+        yieldedAt: handoff.yieldedAt,
+        ...(typeof handoff.resumedAt === "number" ? { resumedAt: handoff.resumedAt } : {}),
+      }
+    : undefined;
+}
+
+const spokenAcknowledgments = new WeakMap<
+  ToolCard,
+  { text: string; handoff: HandoffDisplay; message: Record<string, unknown> }
+>();
+
+function spokenAcknowledgment(
+  card: ToolCard,
+  text: string,
+  handoff: HandoffDisplay,
+  runId: string | undefined,
+) {
+  const cached = spokenAcknowledgments.get(card);
+  if (
+    cached?.text === text &&
+    cached.handoff.yieldedAt === handoff.yieldedAt &&
+    cached.handoff.resumedAt === handoff.resumedAt
+  ) {
+    return cached.message;
+  }
+  const message = {
+    role: "assistant",
+    content: [{ type: "text", text }],
+    timestamp: handoff.yieldedAt,
+    ...(runId ? { runId } : {}),
+    openclawHandoff: handoff,
+  };
+  spokenAcknowledgments.set(card, { text, handoff, message });
+  return message;
+}
+
+type PendingSessionsYield = {
   timestamp: number | null;
   runId?: string;
 };
@@ -58,9 +159,8 @@ function scanSessionsYieldItems(
   const projected: ChatItem[][] = [];
   let pending: PendingSessionsYield | null = null;
   let laterActivity = false;
+  let laterActivityAt: number | undefined;
   const laterRuns = new Set<string>();
-  // The working status and, while the scan is still inside its turn, the runs
-  // and handoffs between it and the message that asked.
   let working: { slot: ChatItem[]; item: WorkingStatusItem; askedAt?: number } | undefined;
   let insideWorkingTurn = false;
   const turnRuns = new Set<string>();
@@ -69,15 +169,22 @@ function scanSessionsYieldItems(
     const item = items[index]!;
     const message = item.kind === "message" ? asRecord(item.message) : null;
     const cards = message ? extractToolCardsCached(message) : [];
-    const yieldCards = cards.filter((card) => card.name === "sessions_yield");
+    const yieldCards = cards.filter((card) => isSessionsYieldTool(card.name));
     const yields = yieldCards.filter(isConfirmedYield);
     const lastYield = yields.at(-1);
     const boundary: ChatItem[] = [];
+    const handoff = lastYield ?? cards.findLast(isConfirmedPublicHandoff);
+    if (handoff) {
+      boundary.push({
+        kind: "notice",
+        key: `yield:${item.key}:${handoff.id}`,
+        handoffBoundary: true,
+        text: "",
+        timestamp: (message && rawMessageTimestamp(message)) ?? 0,
+      });
+    }
     if (lastYield) {
       const timestamp = message ? rawMessageTimestamp(message) : null;
-      // Later output, or output from another run, means the parent already
-      // resumed. So does a working status whose run the pane cannot name yet:
-      // after a confirmed handoff, only what continues it can be working.
       const resumed =
         laterActivity ||
         [...laterRuns].some(
@@ -87,16 +194,6 @@ function scanSessionsYieldItems(
           working !== undefined &&
           !working.item.waitingOn &&
           !working.item.runId);
-      // Nothing is drawn here. The boundary keeps the handed-off turn's rows in
-      // place, also between the wait ending and the resume, and keeps a resumed
-      // run's rows from pooling or rolling up with the run that handed off.
-      boundary.push({
-        kind: "notice",
-        key: `yield:${item.key}:${lastYield.id}`,
-        handoffBoundary: true,
-        text: "",
-        timestamp: timestamp ?? 0,
-      });
       const handoffRunId = lastYield.runId ?? transcriptRunId(message);
       if (
         insideWorkingTurn &&
@@ -105,6 +202,27 @@ function scanSessionsYieldItems(
         !handoffRunIds.includes(handoffRunId)
       ) {
         handoffRunIds.unshift(handoffRunId);
+      }
+      const facts = readYieldReceipt(lastYield);
+      const acknowledgment =
+        typeof facts?.acknowledgment === "string" ? facts.acknowledgment.trim() : "";
+      if (acknowledgment) {
+        const resumedAt = resumed
+          ? (laterActivityAt ?? (insideWorkingTurn ? working?.item.startedAt : undefined))
+          : undefined;
+        boundary.unshift({
+          kind: "message",
+          key: `yield-ack:${item.key}:${lastYield.id}`,
+          message: spokenAcknowledgment(
+            lastYield,
+            acknowledgment,
+            {
+              yieldedAt: timestamp ?? 0,
+              ...(resumedAt !== undefined ? { resumedAt } : {}),
+            },
+            handoffRunId,
+          ),
+        });
       }
       if (!resumed) {
         pending = {
@@ -115,31 +233,45 @@ function scanSessionsYieldItems(
       laterActivity = true;
     }
     let remaining: ChatItem[] = [item];
+    const hiddenPublicCards = showToolCalls
+      ? []
+      : cards.filter(
+          (card) =>
+            isPublicHandoffTool(card.name) &&
+            !readNodePermissionRequest(asRecord(card.details)?.permissionMissing),
+        );
+    const filterTools = yieldCards.length > 0 || hiddenPublicCards.length > 0;
     if (
       message &&
-      yieldCards.length > 0 &&
+      filterTools &&
       !showToolCalls &&
-      isStandaloneToolMessageForDisplay(message)
+      isStandaloneToolMessageForDisplay(message) &&
+      (yieldCards.length > 0 || hiddenPublicCards.length === cards.length)
     ) {
       remaining = [];
-    } else if (message && yieldCards.length > 0 && Array.isArray(message.content)) {
+    } else if (message && filterTools && Array.isArray(message.content)) {
       const yieldIds = new Set(yieldCards.map((card) => card.callId));
       const ids = new Set(yields.map((card) => card.callId));
+      const hiddenPublicIds = new Set(hiddenPublicCards.map((card) => card.callId));
       const content = message.content.filter((block: unknown) => {
         const raw = asRecord(block);
         if (!raw || (!isToolCallContentType(raw.type) && !isToolResultContentType(raw.type))) {
           return true;
         }
         const id = resolveToolBlockId(raw, message);
-        // Live inputs can precede the sanitized history row. Yield context is never a tool detail.
+        if (!showToolCalls) {
+          return (
+            yieldCards.length === 0 &&
+            (id ? !hiddenPublicIds.has(id) : !isPublicHandoffTool(raw.name))
+          );
+        }
         if (
-          !showToolCalls ||
-          (isToolCallContentType(raw.type) &&
-            (id ? yieldIds.has(id) : raw.name === "sessions_yield"))
+          isToolCallContentType(raw.type) &&
+          (id ? yieldIds.has(id) : isSessionsYieldTool(raw.name))
         ) {
           return false;
         }
-        return id ? !ids.has(id) : !(yields.length > 0 && raw.name === "sessions_yield");
+        return id ? !ids.has(id) : !(yields.length > 0 && isSessionsYieldTool(raw.name));
       });
       remaining = content.length
         ? [
@@ -149,9 +281,11 @@ function scanSessionsYieldItems(
               message: {
                 ...message,
                 content,
-                activity: readPreparedActivity(message).filter(
-                  (activity) =>
-                    showToolCalls && !yieldIds.has(activity.toolCallId ?? activity.itemId),
+                activity: readPreparedActivity(message).filter((activity) =>
+                  showToolCalls
+                    ? !yieldIds.has(activity.toolCallId ?? activity.itemId)
+                    : yieldCards.length === 0 &&
+                      !hiddenPublicIds.has(activity.toolCallId ?? activity.itemId),
                 ),
               },
             },
@@ -181,18 +315,23 @@ function scanSessionsYieldItems(
         turnRuns.add(runId);
       }
     }
-    laterActivity ||=
+    if (
       chatItemStartsUserTurn(item) ||
       item.kind === "stream" ||
       (message !== null &&
         normalizeRoleForGrouping(resolveMessageRole(message)) === "assistant" &&
-        hasRenderableNormalizedMessage(message));
+        hasRenderableNormalizedMessage(message))
+    ) {
+      laterActivity = true;
+      laterActivityAt = chatItemStartsUserTurn(item)
+        ? undefined
+        : ((message
+            ? rawMessageTimestamp(message)
+            : item.kind === "stream"
+              ? item.startedAt
+              : null) ?? laterActivityAt);
+    }
   }
-  // Waiting on or resuming a handoff continues the same answer: its status counts
-  // from the request and names the runs before it. That needs the loaded turn
-  // to be exactly that chain, from the message that asked. A turn that also
-  // holds another run, or starts outside the window, keeps the run's own status
-  // so its time and tokens never describe different sets of runs.
   const status = working;
   if (
     status?.askedAt !== undefined &&
@@ -204,7 +343,6 @@ function scanSessionsYieldItems(
       startedAt: Math.min(status.item.startedAt, status.askedAt),
       request: {
         askedAt: status.askedAt,
-        // Usage consumers add the status run itself, including while it waits.
         runIds: handoffRunIds.filter((runId) => runId !== status.item.runId),
       },
     };
@@ -212,29 +350,74 @@ function scanSessionsYieldItems(
   return { items: projected.toReversed().flat(), pending };
 }
 
-/**
- * Keeps handoff calls out of tool details and separates a resumed run from the
- * run that handed off. The working indicator shows the wait itself.
- *
- * `complete` is this projection of the same transcript before search hid any
- * rows. A resumed run's request and handoffs are facts of the whole transcript,
- * so its working status is taken from there, not from the matching rows.
- */
+export function toolCardNeedsUserAction(card: ToolCard): boolean {
+  return Boolean(
+    readNodePermissionRequest(asRecord(card.details)?.permissionMissing) ||
+    readMcpConnectAction(card),
+  );
+}
+
+function keepsRowWithToolsHidden(item: ChatItem): boolean {
+  if (item.kind !== "message") {
+    return true;
+  }
+  const cards = extractToolCardsCached(item.message);
+  const message = asRecord(item.message);
+  const hasContent =
+    (message?.role === "assistant" || message?.role === "user") &&
+    (typeof message.content === "string"
+      ? Boolean(message.content.trim())
+      : Array.isArray(message.content) &&
+        message.content.some((block) => {
+          const type = asRecord(block)?.type;
+          return !isToolCallContentType(type) && !isToolResultContentType(type);
+        }));
+  return (
+    cards.length === 0 ||
+    hasContent ||
+    hasHandoffToolCall(item.message) ||
+    readProjectedContinuation(item.message) !== undefined ||
+    cards.some(toolCardNeedsUserAction)
+  );
+}
+
+function projectContinuations(items: ChatItem[]): ChatItem[] {
+  let continued: string | undefined | null = null;
+  return items.flatMap<ChatItem>((item) => {
+    if (item.kind !== "message") {
+      return [item];
+    }
+    const runId = transcriptRunId(item.message);
+    const marked = readProjectedContinuation(item.message) !== undefined;
+    const opens = marked && continued !== runId;
+    continued = marked ? runId : null;
+    return opens
+      ? [projectedContinuationBoundary(item.key, rawMessageTimestamp(item.message) ?? 0), item]
+      : [item];
+  });
+}
+
 export function projectSessionsYieldItems(
   items: ChatItem[],
   showToolCalls = true,
   complete?: readonly ChatItem[],
 ): ChatItem[] {
-  const projected = scanSessionsYieldItems(items, showToolCalls).items;
+  const shown = showToolCalls ? items : items.filter(keepsRowWithToolsHidden);
+  const projected = scanSessionsYieldItems(projectContinuations(shown), showToolCalls).items;
   const status = complete?.find(isTurnStatus);
-  return status
-    ? projected.map((item) => (isTurnStatus(item) && item.key === status.key ? status : item))
+  const completeKeys = complete && new Set(complete.map((item) => item.key));
+  const visible = completeKeys
+    ? projected.filter(
+        (item) => !item.key.startsWith("yield-status:") || completeKeys.has(item.key),
+      )
     : projected;
+  return status
+    ? visible.map((item) => (isTurnStatus(item) && item.key === status.key ? status : item))
+    : visible;
 }
 
 const pendingYieldByHistory = new WeakMap<readonly unknown[], PendingSessionsYield | null>();
 
-/** Reuse the tool pairing owner for separate results and bundled nested calls. */
 export function pendingSessionsYield(messages: readonly unknown[]): PendingSessionsYield | null {
   if (pendingYieldByHistory.has(messages)) {
     return pendingYieldByHistory.get(messages) ?? null;

@@ -1,4 +1,3 @@
-/** Public TTS runtime barrel exposed to core callers and plugin SDK facades. */
 import { assertSecretOwnerAvailable } from "../secrets/runtime-degraded-state.js";
 import {
   setSpeechRuntimeAvailabilityGuard,
@@ -24,6 +23,7 @@ export function maybeApplyTtsToPayload(params: Parameters<typeof maybeApplyTtsTo
 }
 
 export {
+  buildTtsSystemPromptHintAsync,
   getLastTtsAttempt,
   getTtsMaxLength,
   getTtsPersona,
@@ -40,12 +40,9 @@ export {
   resolveTtsPrefsPathAsync,
   resolveTtsProviderOrder,
   setLastTtsAttempt,
-  setSummarizationEnabled,
-  setTtsEnabled,
-  setTtsMaxLength,
-  setTtsPersona,
-  setTtsProvider,
   synthesizeSpeech,
+  textToSpeechStream,
+  textToSpeechTelephony,
   type ResolvedTtsConfig,
   type TtsDirectiveOverrides,
 } from "./runtime-api.js";

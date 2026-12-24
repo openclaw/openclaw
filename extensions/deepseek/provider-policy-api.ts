@@ -1,36 +1,18 @@
 import type { ModelDefinitionConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-types";
 import { DEEPSEEK_MODEL_CATALOG } from "./models.js";
-import { resolveDeepSeekV4ThinkingProfile } from "./thinking.js";
 
-type CatalogMetadataSnapshot = Pick<ModelDefinitionConfig, "contextWindow" | "cost" | "maxTokens">;
-
-// Onboarding wrote these catalog-owned values into user config in prior releases.
-// Refresh only exact matches; any other values remain explicit user overrides.
-const PREVIOUS_BUNDLED_METADATA: Record<string, CatalogMetadataSnapshot> = {
-  "deepseek-v4-flash": {
-    contextWindow: 1_000_000,
-    maxTokens: 384_000,
-    cost: { input: 0.14, output: 0.28, cacheRead: 0.028, cacheWrite: 0 },
-  },
-  "deepseek-v4-pro": {
-    contextWindow: 1_000_000,
-    maxTokens: 384_000,
-    cost: { input: 1.74, output: 3.48, cacheRead: 0.145, cacheWrite: 0 },
-  },
-  "deepseek-chat": {
-    contextWindow: 131_072,
-    maxTokens: 8_192,
-    cost: { input: 0.28, output: 0.42, cacheRead: 0.028, cacheWrite: 0 },
-  },
-  "deepseek-reasoner": {
-    contextWindow: 131_072,
-    maxTokens: 65_536,
-    cost: { input: 0.28, output: 0.42, cacheRead: 0.028, cacheWrite: 0 },
-  },
+const PREVIOUS_BUNDLED_COSTS: Record<string, ModelDefinitionConfig["cost"][]> = {
+  "deepseek-v4-flash": [
+    { input: 0.14, output: 0.28, cacheRead: 0.028, cacheWrite: 0 },
+    { input: 0.14, output: 0.28, cacheRead: 0.0028, cacheWrite: 0 },
+  ],
+  "deepseek-v4-pro": [
+    { input: 1.74, output: 3.48, cacheRead: 0.145, cacheWrite: 0 },
+    { input: 0.435, output: 0.87, cacheRead: 0.003625, cacheWrite: 0 },
+  ],
+  "deepseek-v4-flash-vision-exp": [{ input: 0.44, output: 1.32, cacheRead: 0.014, cacheWrite: 0 }],
 };
-
-const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 
 function isPositiveNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value > 0;
@@ -65,38 +47,14 @@ function hasSameCost(left: unknown, right: ModelDefinitionConfig["cost"] | undef
   );
 }
 
-function isShippedZeroCostAliasSnapshot(
-  raw: ModelDefinitionConfig,
-  previous: CatalogMetadataSnapshot | undefined,
-): boolean {
+function isPreviousBundledMetadataSnapshot(raw: ModelDefinitionConfig): boolean {
   return (
-    (raw.id === "deepseek-chat" || raw.id === "deepseek-reasoner") &&
-    raw.contextWindow === previous?.contextWindow &&
-    raw.maxTokens === previous?.maxTokens &&
-    hasSameCost(raw.cost, ZERO_COST)
+    raw.contextWindow === 1_000_000 &&
+    raw.maxTokens === 384_000 &&
+    (PREVIOUS_BUNDLED_COSTS[raw.id]?.some((cost) => hasSameCost(raw.cost, cost)) ?? false)
   );
 }
 
-function isPreviousBundledMetadataSnapshot(
-  raw: ModelDefinitionConfig,
-  previous: CatalogMetadataSnapshot | undefined,
-): boolean {
-  if (!previous) {
-    return false;
-  }
-  return (
-    raw.contextWindow === previous.contextWindow &&
-    raw.maxTokens === previous.maxTokens &&
-    (hasSameCost(raw.cost, previous.cost) || isShippedZeroCostAliasSnapshot(raw, previous))
-  );
-}
-
-/**
- * Provider policy surface for DeepSeek.
- *
- * Hydrates missing `contextWindow`, `cost`, and `maxTokens` from the bundled
- * catalog for matching model ids. Explicit user overrides are preserved.
- */
 export function normalizeConfig(params: {
   provider: string;
   providerConfig: ModelProviderConfig;
@@ -114,14 +72,9 @@ export function normalizeConfig(params: {
     if (!catalogEntry) {
       return model;
     }
-    const hasPreviousBundledMetadata = isPreviousBundledMetadataSnapshot(
-      model,
-      PREVIOUS_BUNDLED_METADATA[model.id],
-    );
+    const hasPreviousBundledMetadata = isPreviousBundledMetadataSnapshot(model);
     const patched: Partial<ModelDefinitionConfig> = {};
 
-    // Refresh only whole snapshots written by prior releases. A partial match can
-    // be an intentional user cap, so per-field refresh would silently erase it.
     for (const key of ["contextWindow", "maxTokens"] as const) {
       if (
         (!isPositiveNumber(model[key]) ||
@@ -153,10 +106,4 @@ export function normalizeConfig(params: {
   }
 
   return { ...providerConfig, models: nextModels };
-}
-
-export function resolveThinkingProfile(params: { provider: string; modelId: string }) {
-  return params.provider.trim().toLowerCase() === "deepseek"
-    ? resolveDeepSeekV4ThinkingProfile(params.modelId)
-    : null;
 }

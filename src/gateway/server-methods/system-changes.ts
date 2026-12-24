@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { parseDateStringTimestampMs } from "@openclaw/normalization-core/number-coercion";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   ErrorCodes,
   errorShape,
@@ -9,11 +11,21 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { CONFIG_AUDIT_SCOPE, type ConfigAuditRecord } from "../../config/io.audit.js";
 import { consumeRootOptionToken, FLAG_TERMINATOR } from "../../infra/cli-root-options.js";
-import { createSqliteAuditRecordReader } from "../../infra/sqlite-audit-record-store.async.js";
+import { formatErrorMessage } from "../../infra/errors.js";
+import {
+  createSqliteAuditRecordReader,
+  createSqliteAuditRecordWriter,
+} from "../../infra/sqlite-audit-record-store.async.js";
 import type { SequencedSqliteAuditRecordEntry } from "../../infra/sqlite-audit-record.kernel.js";
-import { SYSTEM_AGENT_AUDIT_SCOPE, type SystemAgentAuditEntry } from "../../system-agent/audit.js";
+import type { SubsystemLogger } from "../../logging/subsystem.js";
+import type { UserProfileRoleChange } from "../../state/user-profile-writes.js";
+import {
+  appendSystemAgentAuditEntry,
+  SYSTEM_AGENT_AUDIT_SCOPE,
+  type SystemAgentAuditEntry,
+} from "../../system-agent/audit.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
-import type { GatewayRequestHandlers } from "./types.js";
+import type { GatewayClient, GatewayRequestHandlers } from "./types.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
 
 const DEFAULT_CHANGE_LIMIT = 50;
@@ -30,6 +42,70 @@ const CONFIG_WRITE_PREFIXES = new Map<SystemChangeEntry["source"], string>([
   ["cli", "CLI updated configuration"],
 ]);
 
+const ROLE_ASSIGNMENT_OPERATION = "users.setRole";
+const DISPLAY_NAME_CHANGE_OPERATION = "users.setDisplayName";
+export const PROFILE_CHANGE_AUDIT_SCOPE = "profile-change-audit";
+const PROFILE_CHANGE_AUDIT_MAX_ENTRIES = 50_000;
+
+type ProfileChangeAuditEntry = {
+  operation: typeof DISPLAY_NAME_CHANGE_OPERATION;
+  profileId: string;
+  actorProfileId?: string;
+};
+
+export async function recordRoleAssignmentChange(
+  change: UserProfileRoleChange,
+  client: GatewayClient | null,
+  log: Pick<SubsystemLogger, "warn">,
+): Promise<void> {
+  const profileId =
+    client?.internal?.operatorRunAuthority?.profileId ??
+    client?.authenticatedUserProfile?.profileId;
+  const deviceId = client?.connect?.device?.id;
+  const actor = profileId
+    ? { kind: "profile", id: profileId }
+    : deviceId
+      ? { kind: "device", id: deviceId }
+      : { kind: "client", id: client?.connect?.client?.id ?? "unknown" };
+  const by = `${actor.kind} ${actor.id}`;
+  const from = change.previousRole === null ? "no role" : JSON.stringify(change.previousRole);
+  try {
+    await appendSystemAgentAuditEntry({
+      operation: ROLE_ASSIGNMENT_OPERATION,
+      summary:
+        change.role === null
+          ? `Role for profile ${change.profileId} cleared (was ${from}) by ${by}`
+          : `Role for profile ${change.profileId} changed from ${from} to ${JSON.stringify(change.role)} by ${by}`,
+      details: { ...change, actor },
+    });
+  } catch (error) {
+    log.warn(
+      `users.setRole committed, but its change-history record failed: ${formatErrorMessage(error)}`,
+    );
+  }
+}
+
+export async function recordProfileDisplayNameChange(
+  profileId: string,
+  actorProfileId: string | undefined,
+  log: Pick<SubsystemLogger, "warn">,
+): Promise<void> {
+  try {
+    await createSqliteAuditRecordWriter<ProfileChangeAuditEntry>({
+      scope: PROFILE_CHANGE_AUDIT_SCOPE,
+      maxEntries: PROFILE_CHANGE_AUDIT_MAX_ENTRIES,
+    }).register(randomUUID(), {
+      operation: DISPLAY_NAME_CHANGE_OPERATION,
+      profileId,
+      actorProfileId,
+    });
+  } catch (error) {
+    log.warn(
+      `users.setDisplayName committed, but its change-history record failed: ${formatErrorMessage(error)}`,
+    );
+  }
+}
+
 type PendingCollapse = {
   transition: string;
   maxConfigSequence: number;
@@ -40,10 +116,14 @@ type ChangeCursor = {
   version: 1;
   systemAgentBefore: number;
   configBefore: number;
+  profileBefore?: number;
   pendingCollapse?: PendingCollapse[];
 };
 
-type ChangeScope = typeof SYSTEM_AGENT_AUDIT_SCOPE | typeof CONFIG_AUDIT_SCOPE;
+type ChangeScope =
+  | typeof SYSTEM_AGENT_AUDIT_SCOPE
+  | typeof CONFIG_AUDIT_SCOPE
+  | typeof PROFILE_CHANGE_AUDIT_SCOPE;
 
 type ChangeCandidate = {
   entry: SystemChangeEntry;
@@ -77,17 +157,21 @@ function decodeCursor(value: string): ChangeCursor {
   } catch {
     throw new Error("invalid change-history cursor");
   }
-  if (
-    !parsed ||
-    typeof parsed !== "object" ||
-    (parsed as { version?: unknown }).version !== 1 ||
-    !Number.isSafeInteger((parsed as { systemAgentBefore?: unknown }).systemAgentBefore) ||
-    !Number.isSafeInteger((parsed as { configBefore?: unknown }).configBefore) ||
-    !isValidPendingCollapses((parsed as { pendingCollapse?: unknown }).pendingCollapse)
-  ) {
+  if (!isChangeCursor(parsed)) {
     throw new Error("invalid change-history cursor");
   }
-  return parsed as ChangeCursor;
+  return parsed;
+}
+
+function isChangeCursor(value: unknown): value is ChangeCursor {
+  return (
+    isRecord(value) &&
+    value.version === 1 &&
+    Number.isSafeInteger(value.systemAgentBefore) &&
+    Number.isSafeInteger(value.configBefore) &&
+    (value.profileBefore === undefined || Number.isSafeInteger(value.profileBefore)) &&
+    isValidPendingCollapses(value.pendingCollapse)
+  );
 }
 
 function isValidPendingCollapses(value: unknown): value is PendingCollapse[] | undefined {
@@ -163,12 +247,30 @@ function toSystemAgentCandidate(
       id: `${SYSTEM_AGENT_AUDIT_SCOPE}:${record.sequence}`,
       at: parseDateStringTimestampMs(record.value.timestamp) ?? record.createdAt,
       kind: "operation",
-      source: "system-agent",
+      source: record.value.operation === ROLE_ASSIGNMENT_OPERATION ? "config-rpc" : "system-agent",
       summary: record.value.summary,
     },
     transition: transitionKey(record.value.configHashBefore, record.value.configHashAfter),
     recordedAt: record.createdAt,
     position: { scope: SYSTEM_AGENT_AUDIT_SCOPE, sequence: record.sequence },
+  };
+}
+
+function toProfileCandidate(
+  record: SequencedSqliteAuditRecordEntry<ProfileChangeAuditEntry>,
+): ChangeCandidate {
+  const { profileId, actorProfileId } = record.value;
+  const by = actorProfileId ? `profile ${actorProfileId}` : "an unidentified requester";
+  return {
+    entry: {
+      id: `${PROFILE_CHANGE_AUDIT_SCOPE}:${record.sequence}`,
+      at: record.createdAt,
+      kind: "operation",
+      source: "config-rpc",
+      summary: `Display name for profile ${profileId} changed by ${by}`,
+    },
+    recordedAt: record.createdAt,
+    position: { scope: PROFILE_CHANGE_AUDIT_SCOPE, sequence: record.sequence },
   };
 }
 
@@ -218,7 +320,6 @@ async function scanCandidates<T>(params: {
   let beforeSequence = params.beforeSequence;
   let exhausted = false;
   let loadedRawEntries = 0;
-  // Bound each scope even when most rows are observations or failed writes.
   while (
     entries.length < params.target &&
     loadedRawEntries < SYSTEM_CHANGE_MAX_RAW_SCAN_PER_SCOPE
@@ -238,7 +339,6 @@ async function scanCandidates<T>(params: {
     loadedRawEntries += page.length;
     for (let index = 0; index < page.length; index += 1) {
       const entry = page[index]!;
-      // The cursor tracks every scanned raw row, including filtered records.
       beforeSequence = entry.sequence;
       const candidate = params.project(entry);
       if (candidate) {
@@ -260,7 +360,7 @@ async function scanCandidates<T>(params: {
   return {
     entries,
     exhausted,
-    nextBeforeSequence: entries.at(-1)?.position.sequence ?? beforeSequence,
+    nextBeforeSequence: beforeSequence,
   };
 }
 
@@ -308,7 +408,6 @@ function planConfigMatches(
 }
 
 function compareCandidates(left: ChangeCandidate, right: ChangeCandidate): number {
-  // History is insertion-ordered; display time may differ if a producer's clock skewed.
   if (left.recordedAt !== right.recordedAt) {
     return right.recordedAt - left.recordedAt;
   }
@@ -324,26 +423,13 @@ function isWithinCollapseWindow(operationAt: number, configAt: number): boolean 
   return delay >= 0 && delay <= COLLAPSE_MAX_DELAY_MS;
 }
 
-function appendPendingCollapse(
-  pending: readonly PendingCollapse[],
-  marker: PendingCollapse,
-): PendingCollapse[] {
-  const next = [...pending, marker];
-  // Keep the cursor bounded. A dropped marker can reveal a rare duplicate
-  // config-write row, but never hides a newer visible history entry.
-  return next.length <= MAX_PENDING_COLLAPSES ? next : next.slice(-MAX_PENDING_COLLAPSES);
-}
-
-function consumePendingCollapse(
-  pending: readonly PendingCollapse[],
-  candidate: ChangeCandidate,
-): { pending: PendingCollapse[]; suppressed: boolean } {
+function consumePendingCollapse(pending: PendingCollapse[], candidate: ChangeCandidate): boolean {
   if (
     candidate.entry.kind !== "config-write" ||
     candidate.entry.source !== "system-agent" ||
     !candidate.transition
   ) {
-    return { pending: [...pending], suppressed: false };
+    return false;
   }
   const sequence = candidate.position.sequence;
   let markerIndex = -1;
@@ -361,81 +447,15 @@ function consumePendingCollapse(
     }
   }
   if (markerIndex < 0) {
-    return { pending: [...pending], suppressed: false };
+    return false;
   }
-  return {
-    pending: pending.filter((_, index) => index !== markerIndex),
-    suppressed: true,
-  };
+  pending.splice(markerIndex, 1);
+  return true;
 }
 
-function mergeCandidates(params: {
-  systemCandidates: ChangeCandidate[];
-  configCandidates: ChangeCandidate[];
-  pendingCollapse: readonly PendingCollapse[];
-  limit: number;
-}): {
-  entries: ChangeCandidate[];
-  systemBefore?: number;
-  configBefore?: number;
-  pendingCollapse: PendingCollapse[];
-  hasBufferedSystemEntries: boolean;
-  hasBufferedConfigEntries: boolean;
-} {
-  let systemIndex = 0;
-  let configIndex = 0;
-  let systemBefore: number | undefined;
-  let configBefore: number | undefined;
-  let pendingCollapse = [...params.pendingCollapse];
-  const entries: ChangeCandidate[] = [];
-
-  while (true) {
-    const system = params.systemCandidates[systemIndex];
-    const config = params.configCandidates[configIndex];
-    const next =
-      system && config
-        ? compareCandidates(system, config) <= 0
-          ? system
-          : config
-        : (system ?? config);
-    if (!next) {
-      break;
-    }
-
-    if (next === config) {
-      const collapse = consumePendingCollapse(pendingCollapse, config);
-      pendingCollapse = collapse.pending;
-      if (collapse.suppressed) {
-        configBefore = config.position.sequence;
-        configIndex += 1;
-        continue;
-      }
-    }
-    if (entries.length >= params.limit) {
-      break;
-    }
-
-    entries.push(next);
-    if (next === system) {
-      systemBefore = system.position.sequence;
-      systemIndex += 1;
-      if (system.pendingCollapse) {
-        pendingCollapse = appendPendingCollapse(pendingCollapse, system.pendingCollapse);
-      }
-    } else {
-      configBefore = config!.position.sequence;
-      configIndex += 1;
-    }
-  }
-
-  return {
-    entries,
-    systemBefore,
-    configBefore,
-    pendingCollapse,
-    hasBufferedSystemEntries: systemIndex < params.systemCandidates.length,
-    hasBufferedConfigEntries: configIndex < params.configCandidates.length,
-  };
+function openChangeStore<T>(scope: ChangeScope): AuditStore<T> {
+  const store = createSqliteAuditRecordReader<T>({ scope, env: process.env });
+  return { latest: store.latest.bind(store) };
 }
 
 async function initialBefore<T>(latest: AuditStore<T>["latest"]): Promise<number> {
@@ -445,33 +465,17 @@ async function initialBefore<T>(latest: AuditStore<T>["latest"]): Promise<number
 
 export async function listSystemChanges(
   params: SystemChangesListParams,
-  options: {
-    env?: NodeJS.ProcessEnv;
-    systemStore?: AuditStore<SystemAgentAuditEntry>;
-    configStore?: AuditStore<ConfigAuditRecord>;
-  } = {},
 ): Promise<SystemChangesListResult> {
-  const env = options.env ?? process.env;
-  const systemStore =
-    options.systemStore ??
-    createSqliteAuditRecordReader<SystemAgentAuditEntry>({
-      scope: SYSTEM_AGENT_AUDIT_SCOPE,
-      env,
-    });
-  const configStore =
-    options.configStore ??
-    createSqliteAuditRecordReader<ConfigAuditRecord>({
-      scope: CONFIG_AUDIT_SCOPE,
-      env,
-    });
+  const systemStore = openChangeStore<SystemAgentAuditEntry>(SYSTEM_AGENT_AUDIT_SCOPE);
+  const configStore = openChangeStore<ConfigAuditRecord>(CONFIG_AUDIT_SCOPE);
+  const profileStore = openChangeStore<ProfileChangeAuditEntry>(PROFILE_CHANGE_AUDIT_SCOPE);
   const cursor = params.beforeCursor
     ? decodeCursor(params.beforeCursor)
     : {
         version: 1 as const,
-        // Freeze both journal heads before scanning so page two cannot admit a
-        // record inserted into the untouched scope after page one was read.
         systemAgentBefore: await initialBefore(systemStore.latest),
         configBefore: await initialBefore(configStore.latest),
+        profileBefore: await initialBefore(profileStore.latest),
       };
   const limit = Math.min(MAX_CHANGE_LIMIT, Math.max(1, params.limit ?? DEFAULT_CHANGE_LIMIT));
   const target = limit + 1;
@@ -487,10 +491,15 @@ export async function listSystemChanges(
     latest: configStore.latest,
     project: toConfigCandidate,
   });
+  const profileCursorBefore = cursor.profileBefore ?? 0;
+  const profileCandidates =
+    profileCursorBefore > 0
+      ? (await profileStore.latest({ limit: target, beforeSequence: profileCursorBefore })).map(
+          toProfileCandidate,
+        )
+      : [];
   const systemCandidates = systemScan.entries;
   const configCandidates = configScan.entries;
-  // A visible write can enrich the operation immediately. Its cursor position
-  // stays in the config stream and is suppressed only when that stream reaches it.
   const plannedMatches = planConfigMatches(systemCandidates, configCandidates);
   const unseenConfigMaxSequence = configScan.exhausted
     ? undefined
@@ -512,24 +521,77 @@ export async function listSystemChanges(
       operation.entry.changedPaths = [...write.entry.changedPaths];
     }
   }
-  const merged = mergeCandidates({
-    systemCandidates,
-    configCandidates,
-    pendingCollapse: cursor.pendingCollapse ?? [],
-    limit,
-  });
-  // Payload timestamps can move backwards, so only discard markers after every
-  // remaining config record has passed the cursor and none was a partner.
-  const pendingCollapse =
-    configScan.exhausted && !merged.hasBufferedConfigEntries ? [] : merged.pendingCollapse;
+  let systemIndex = 0;
+  let configIndex = 0;
+  let profileIndex = 0;
+  let systemBefore: number | undefined;
+  let configBefore: number | undefined;
+  const collapseMarkers = [...(cursor.pendingCollapse ?? [])];
+  const entries: ChangeCandidate[] = [];
+
+  while (true) {
+    const system = systemCandidates[systemIndex];
+    const config = configCandidates[configIndex];
+    if ((!system && !systemScan.exhausted) || (!config && !configScan.exhausted)) {
+      break;
+    }
+    const profile = profileCandidates[profileIndex];
+    const systemOrConfig =
+      system && config
+        ? compareCandidates(system, config) <= 0
+          ? system
+          : config
+        : (system ?? config);
+    const next =
+      profile && (!systemOrConfig || compareCandidates(profile, systemOrConfig) < 0)
+        ? profile
+        : systemOrConfig;
+    if (!next) {
+      break;
+    }
+
+    if (next === config && consumePendingCollapse(collapseMarkers, config)) {
+      configBefore = config.position.sequence;
+      configIndex += 1;
+      continue;
+    }
+    if (entries.length >= limit) {
+      break;
+    }
+
+    entries.push(next);
+    if (next === system) {
+      systemBefore = system.position.sequence;
+      systemIndex += 1;
+      if (system.pendingCollapse) {
+        collapseMarkers.push(system.pendingCollapse);
+        if (collapseMarkers.length > MAX_PENDING_COLLAPSES) {
+          collapseMarkers.shift();
+        }
+      }
+    } else if (next === profile) {
+      profileIndex += 1;
+    } else {
+      configBefore = config!.position.sequence;
+      configIndex += 1;
+    }
+  }
+
+  const hasBufferedProfileEntries = profileIndex < profileCandidates.length;
+  const hasBufferedSystemEntries = systemIndex < systemCandidates.length;
+  const hasBufferedConfigEntries = configIndex < configCandidates.length;
+  const pendingCollapse = configScan.exhausted && !hasBufferedConfigEntries ? [] : collapseMarkers;
   const next = {
     ...cursor,
-    systemAgentBefore: merged.hasBufferedSystemEntries
-      ? (merged.systemBefore ?? cursor.systemAgentBefore)
+    systemAgentBefore: hasBufferedSystemEntries
+      ? (systemBefore ?? cursor.systemAgentBefore)
       : systemScan.nextBeforeSequence,
-    configBefore: merged.hasBufferedConfigEntries
-      ? (merged.configBefore ?? cursor.configBefore)
+    configBefore: hasBufferedConfigEntries
+      ? (configBefore ?? cursor.configBefore)
       : configScan.nextBeforeSequence,
+    profileBefore: hasBufferedProfileEntries
+      ? (profileCandidates[profileIndex - 1]?.position.sequence ?? profileCursorBefore)
+      : 0,
   };
   if (pendingCollapse.length > 0) {
     next.pendingCollapse = pendingCollapse;
@@ -537,8 +599,9 @@ export async function listSystemChanges(
     delete next.pendingCollapse;
   }
   const hasMore =
-    merged.hasBufferedSystemEntries ||
-    merged.hasBufferedConfigEntries ||
+    hasBufferedSystemEntries ||
+    hasBufferedConfigEntries ||
+    hasBufferedProfileEntries ||
     pendingCollapse.length > 0 ||
     !systemScan.exhausted ||
     !configScan.exhausted;
@@ -546,10 +609,8 @@ export async function listSystemChanges(
     next.systemAgentBefore !== cursor.systemAgentBefore ||
     next.configBefore !== cursor.configBefore;
   return {
-    entries: merged.entries.map((candidate) => candidate.entry),
-    ...(hasMore && (merged.entries.length > 0 || scanAdvanced)
-      ? { nextCursor: encodeCursor(next) }
-      : {}),
+    entries: entries.map((candidate) => candidate.entry),
+    ...(hasMore && (entries.length > 0 || scanAdvanced) ? { nextCursor: encodeCursor(next) } : {}),
   };
 }
 

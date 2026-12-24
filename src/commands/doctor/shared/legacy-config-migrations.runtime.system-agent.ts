@@ -1,4 +1,3 @@
-// Restores legacy ambient ownership and removes the retired system-agent alias.
 import { parseLegacyAgentRoster } from "../../../config/legacy.roster.js";
 import {
   ensureRecord,
@@ -33,7 +32,6 @@ function resolveMissingLegacySystemAgent(raw: Record<string, unknown>) {
     return config && id.trim() ? [{ id: normalizeAgentId(id), config }] : [];
   });
   const marked = entries.filter((entry) => entry.config.default === true);
-  // The runtime already resolves sole agents and honored legacy default markers.
   if (
     entries.length < 2 ||
     marked.length > 1 ||
@@ -45,13 +43,9 @@ function resolveMissingLegacySystemAgent(raw: Record<string, unknown>) {
   if (!selected) {
     return undefined;
   }
-  // Shared defaults and per-agent heartbeat blocks already enroll agents explicitly.
-  const heartbeatUnresolved =
-    defaults?.heartbeat === undefined && !entries.some((entry) => entry.config.heartbeat);
-  return { agentId: selected.id, heartbeatUnresolved };
+  return { agentId: selected.id };
 }
 
-// Missing optional ownership is Doctor advice, not a runtime validation issue.
 export function findLegacySystemAgentOwnerIssue(raw: unknown) {
   const root = getRecord(raw);
   return root && resolveMissingLegacySystemAgent(root)
@@ -88,16 +82,12 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_SYSTEM_AGENT: LegacyConfigMigratio
       if (!owner) {
         return;
       }
-      const { agentId, heartbeatUnresolved } = owner;
+      const { agentId } = owner;
       const defaults = ensureRecord(ensureRecord(raw, "agents"), "defaults");
       ensureRecord(defaults, "systemAgent").agentId = agentId;
       changes.push(
         `Set agents.defaults.systemAgent.agentId to ${agentId} for legacy ambient operations.`,
       );
-      if (heartbeatUnresolved) {
-        ensureRecord(defaults, "heartbeat").agentId = agentId;
-        changes.push(`Set agents.defaults.heartbeat.agentId to ${agentId} for legacy heartbeats.`);
-      }
     },
   },
 ];

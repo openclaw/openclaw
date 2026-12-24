@@ -1,14 +1,26 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import type { MediaImageLayout } from "../../agents/embedded-agent-runner/run/prompt-image-metadata.js";
 import type { EmbeddedFullAccessBlockedReason } from "../../agents/embedded-agent-runner/types.js";
 import { updateAmbientTranscriptWatermark } from "../../config/sessions/ambient-transcript-watermark.js";
 import { isImageMediaFact, type MediaFact } from "../../media/media-facts.js";
-import type { UserTurnInput } from "../../sessions/user-turn-transcript.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
+import { isInternalMessageChannel } from "../../utils/message-channel.js";
+import type { CommandAuthorization } from "../command-auth.js";
 import type { MsgContext, TemplateContext } from "../templating.js";
 import type { ElevatedLevel } from "../thinking.js";
 import type { ReplyPayload } from "../types.js";
 import type { ReplyExecOverrides } from "./get-reply-exec-overrides.js";
 import type { TypingController } from "./typing.js";
+
+export function resolveProviderFailureAudience(
+  command: Pick<CommandAuthorization, "ownerList" | "senderId" | "senderIsOwner">,
+  channel: string | undefined,
+): "owner" | "member" | undefined {
+  if (!channel || isInternalMessageChannel(channel) || !command.ownerList.length) {
+    return undefined;
+  }
+  return command.senderIsOwner ? "owner" : command.senderId ? "member" : undefined;
+}
 
 export function buildPersistedMediaImageLayout(params: {
   ctx: MsgContext;
@@ -16,7 +28,7 @@ export function buildPersistedMediaImageLayout(params: {
   ctxMediaCount: number;
   imageOrder?: readonly ("inline" | "offloaded")[];
   imageSourceIndexes?: readonly (number | undefined)[];
-}): NonNullable<UserTurnInput["mediaImageLayout"]> | undefined {
+}): MediaImageLayout | undefined {
   const describedAttachmentIndexes = new Set(
     params.ctx.MediaUnderstanding?.flatMap((output) =>
       output.kind === "image.description" ? [output.attachmentIndex] : [],
@@ -60,24 +72,18 @@ export function buildPersistedMediaImageLayout(params: {
   };
 }
 
-/**
- * Marks prompt-media facts whose original ctx positions are unresolved so every
- * downstream runner skips them instead of attempting (and failing) hydration.
- * Uses position identity, not path/URL, so distinct facts sharing the same path
- * are not conflated.
- */
 export function suppressUnresolvedPromptMedia(params: {
-  promptMedia: readonly MediaFact[];
+  promptMedia: MediaFact[];
   inboundMediaIndexes: readonly number[];
   unresolvedSourceIndexes: ReadonlySet<number>;
 }): MediaFact[] {
   if (params.unresolvedSourceIndexes.size === 0) {
-    return [...params.promptMedia];
+    return params.promptMedia;
   }
   return params.promptMedia.map((fact, promptIndex) =>
     params.inboundMediaIndexes[promptIndex] !== undefined &&
     params.unresolvedSourceIndexes.has(params.inboundMediaIndexes[promptIndex])
-      ? { ...fact, hydrationSuppressed: true }
+      ? { ...fact, hydrationSuppressed: true, unresolvedThisTurn: true }
       : fact,
   );
 }
@@ -103,8 +109,6 @@ export async function updateRoomEventAmbientTranscriptWatermark(params: {
   if (!params.storePath || !params.sessionKey || !key || !messageId) {
     return;
   }
-  // Advance only after the transcript row exists; Telegram windows exclude
-  // everything at or before this durable boundary on later turns.
   await updateAmbientTranscriptWatermark({
     storePath: params.storePath,
     sessionKey: params.sessionKey,
@@ -169,10 +173,21 @@ export const loadEmbeddedAgentRuntime = embeddedAgentRuntimeLoader.load;
 export const loadAgentRunnerRuntime = agentRunnerRuntimeLoader.load;
 export const loadSessionUpdatesRuntime = sessionUpdatesRuntimeLoader.load;
 
+export function formatRoomEventLine(context: TemplateContext, body: string): string {
+  const messageId =
+    normalizeOptionalString(context.MessageSid) ?? normalizeOptionalString(context.MessageSidFull);
+  const sender =
+    normalizeOptionalString(context.SenderName) ??
+    normalizeOptionalString(context.SenderUsername) ??
+    normalizeOptionalString(context.SenderId);
+  const prefix = [messageId ? `#${messageId}` : undefined, sender].filter(Boolean).join(" ");
+  return prefix ? `${prefix}: ${body}` : body;
+}
+
 export function hasInboundHistoryBody(ctx: TemplateContext): boolean {
   return (
-    Array.isArray(ctx.InboundHistory) &&
-    ctx.InboundHistory.some((entry) => entry.body.replaceAll("\u0000", "").trim().length > 0)
+    ctx.InboundHistory?.some((entry) => entry.body.replaceAll("\u0000", "").trim().length > 0) ??
+    false
   );
 }
 
@@ -180,8 +195,7 @@ export function hasReplyTargetContext(ctx: MsgContext | TemplateContext): boolea
   if (normalizeOptionalString(ctx.ReplyToBody)) {
     return true;
   }
-  const replyChain = ctx.ReplyChain;
-  return Array.isArray(replyChain) && replyChain.length > 0;
+  return (ctx.ReplyChain?.length ?? 0) > 0;
 }
 
 export function finishReplyPreparation(typing: TypingController, createReply?: () => ReplyPayload) {

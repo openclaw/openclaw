@@ -25,7 +25,6 @@ export const NATIVE_HOOK_BRIDGE_REPLACEMENT_RECORD_GRACE_MS = 250;
 export const NATIVE_HOOK_RELAY_BRIDGE_STALE_REGISTRATION_ERROR =
   "native hook relay bridge stale registration";
 
-/** Invoke a registered native relay through its read-only SQLite locator. */
 export async function invokeNativeHookRelayBridge(
   params: InvokeNativeHookRelayBridgeParams,
 ): Promise<NativeHookRelayProcessResponse> {
@@ -130,7 +129,6 @@ function postNativeHookRelayBridgeRecord(params: {
         method: "POST",
         path: "/invoke",
         port: params.record.port,
-        // A relay owns one request, not an idle pooled socket beyond completion.
         agent: false,
         signal: params.signal,
         headers: {
@@ -143,14 +141,13 @@ function postNativeHookRelayBridgeRecord(params: {
         let responseText = "";
         let responseBytes = 0;
         res.setEncoding("utf8");
-        res.on("data", (chunk) => {
-          const chunkText = typeof chunk === "string" ? chunk : String(chunk);
-          responseBytes += Buffer.byteLength(chunkText);
+        res.on("data", (chunk: string) => {
+          responseBytes += Buffer.byteLength(chunk);
           if (responseBytes > MAX_NATIVE_HOOK_BRIDGE_RESPONSE_BYTES) {
             fail(new Error("native hook relay bridge response too large"));
             return;
           }
-          responseText += chunkText;
+          responseText += chunk;
         });
         res.on("error", fail);
         res.on("end", () => {
@@ -173,8 +170,6 @@ function postNativeHookRelayBridgeRecord(params: {
       },
     );
     req.on("error", fail);
-    // Abort/error delivery precedes physical socket closure. Do not let the CLI
-    // emit its terminal response or start a fallback while this transport lives.
     req.once("close", () => {
       if (outcome?.ok) {
         resolve(outcome.value);
@@ -197,7 +192,7 @@ function isRetryableNativeHookRelayBridgeError(error: unknown): boolean {
   );
 }
 
-export function isRetryableNativeHookRelayBridgeLookupError(params: {
+function isRetryableNativeHookRelayBridgeLookupError(params: {
   error: unknown;
   elapsedMs: number;
 }): boolean {
@@ -208,14 +203,12 @@ export function isRetryableNativeHookRelayBridgeLookupError(params: {
   );
 }
 
-/** Detect a stale locator response that must not fall back to the Gateway. */
 export function isNativeHookRelayBridgeStaleRegistrationError(error: unknown): boolean {
   return (
     error instanceof Error && error.message === NATIVE_HOOK_RELAY_BRIDGE_STALE_REGISTRATION_ERROR
   );
 }
 
-/** Render the provider response used when both relay transports are unavailable. */
 export function renderNativeHookRelayUnavailableResponse(params: {
   provider: unknown;
   event: unknown;
@@ -226,8 +219,6 @@ export function renderNativeHookRelayUnavailableResponse(params: {
   const event = readNativeHookRelayEvent(params.event);
   const message = params.message?.trim() || "Native hook relay unavailable";
   if (event === "pre_tool_use") {
-    // The cold CLI cannot reconstruct relay policy after lookup fails. Fail
-    // closed unless the generated command recorded that no local policy exists.
     if (params.preToolUseUnavailable === "noop") {
       return codexNativeHookRelayResponseCodec.renderNoopResponse();
     }

@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it } from "vitest";
-import { canonicalLobsterLook, lobsterLookStyle, renderLobsterSvg } from "./lobster-pet-look.ts";
+import { canonicalLobsterLook, lobsterLookStyle } from "./lobster-pet-identity.ts";
+import { renderLobsterSvg } from "./lobster-pet-look.tsx";
 import { LOBSTER_PET_PALETTES } from "./lobster-pet-palettes.ts";
 
 const container = document.createElement("div");
@@ -40,7 +41,6 @@ it("wraps Clawnstantine's sash to the shell edge with the highlight inset", () =
   const distanceToShell = (point: DOMPoint) =>
     Math.min(...shellOutline.map((edge) => Math.hypot(point.x - edge.x, point.y - edge.y)));
   const sashOutline = sampleOutline(sash, 128);
-  // Allow subpixel error from sampling the curved boundary, not a floating tip.
   for (const point of sashOutline) {
     expect(dome.isPointInFill(point) || distanceToShell(point) < 0.65).toBe(true);
   }
@@ -67,6 +67,9 @@ it.each([
   ["shellvis", ".lob-microphone"],
   ["leonardodepinchy", ".lob-leonardodepinchy__brush"],
   ["alexandergrahamshell", ".lob-telephone-receiver"],
+  ["santaclaws", ".lob-candy-cane"],
+  ["clawnadian", ".lob-hockey-stick"],
+  ["clawlombian", ".lob-maraca"],
 ] as const)("keeps %s’s prop attached through claw sizes and wave poses", (id, propSelector) => {
   const palette = expectDefined(
     LOBSTER_PET_PALETTES.find((entry) => entry.id === id),

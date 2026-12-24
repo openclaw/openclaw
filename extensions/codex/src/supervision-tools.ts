@@ -1,14 +1,6 @@
 import { resolveDefaultAgentDir } from "openclaw/plugin-sdk/agent-harness-registration";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { AnyAgentTool } from "openclaw/plugin-sdk/core";
-/**
- * Compatibility tools for the retired Codex Supervisor plugin.
- *
- * Read operations and active-turn controls use the Codex plugin's canonical
- * shared app-server client. Idle threads are never resumed or started here:
- * continuation belongs to the Codex harness, which installs approval and tool
- * handlers before it starts or resumes the harness-owned Codex thread.
- */
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { readStringParam } from "openclaw/plugin-sdk/param-readers";
@@ -19,7 +11,7 @@ import { resolveCodexAppServerFallbackApiKeyCacheKey } from "./app-server/auth-c
 import type { createCodexAuthProfileSelection } from "./app-server/auth-profile-selection.js";
 import type {
   CodexAppServerStartOptions,
-  CodexSupervisionEndpoint,
+  CodexPluginConfig,
 } from "./app-server/config-contracts.js";
 import {
   codexAppServerStartOptionsKey,
@@ -27,12 +19,12 @@ import {
 } from "./app-server/config-options.js";
 import { readCodexPluginConfig } from "./app-server/config-parsing.js";
 import { assertCodexAppServerConnectionSecurity } from "./app-server/config-security.js";
-import { requestCodexAppServerJson } from "./app-server/request.js";
+import type { CodexThread } from "./app-server/protocol.js";
+import { requestCodexAppServerJson, withCodexAppServerJsonRequest } from "./app-server/request.js";
+import { readCodexThreadForTool } from "./app-server/thread-history.js";
+import { normalizeEndpoints, type NormalizedSupervisionEndpoint } from "./supervision-endpoints.js";
 
 class CodexSupervisionPolicyError extends Error {}
-
-/** Legacy endpoint env retained for the shipped Supervisor tool contract. */
-const LEGACY_CODEX_SUPERVISOR_ENDPOINTS_ENV = "OPENCLAW_CODEX_SUPERVISOR_ENDPOINTS";
 
 export const CODEX_SUPERVISION_COMPAT_TOOL_NAMES = [
   "codex_endpoint_probe",
@@ -99,19 +91,13 @@ const PAGE_LIMIT = 100;
 const MAX_COMPAT_PAGINATION_PAGES = 100;
 const MAX_COMPAT_CURSOR_LENGTH = 4096;
 const MAX_COMPAT_THREAD_ID_LENGTH = 4096;
-const ENDPOINT_URL_PREFIX = /^(?:wss?|unix):\/\//;
 
 type CodexSupervisorTurnMode = "auto" | "start" | "steer";
 type CodexSupervisionRequestPolicy = "enabled" | "raw-transcripts" | "write-controls";
 
-type NormalizedSupervisionEndpoint = {
-  id: string;
-  label?: string;
-  configured?: CodexSupervisionEndpoint;
-};
-
 type ResolvedSupervisionEndpoint = NormalizedSupervisionEndpoint & {
   connectionKey: string;
+  authProfileId?: string;
 };
 
 type CodexSupervisorSession = NonNullable<ReturnType<typeof toSession>>;
@@ -138,18 +124,16 @@ type CodexSupervisionToolsOptions = {
   resolveAuthProfileId: ReturnType<
     typeof createCodexAuthProfileSelection
   >["resolveCodexAppServerAuthProfileIdForAgent"];
-  resolveAuthProfileIdAtEffect: ReturnType<
+  withAuthProfileIdAtEffect: ReturnType<
     typeof createCodexAuthProfileSelection
-  >["resolveCodexAppServerAuthProfileIdAtEffect"];
+  >["withCodexAppServerAuthProfileIdAtEffect"];
   resolveRuntimeOptions: ReturnType<
     typeof createCodexAppServerConfig
   >["resolveCodexSupervisionAppServerRuntimeOptions"];
   getRuntimeConfig?: () => OpenClawConfig | undefined;
-  /** Trusted owner bit supplied by the plugin tool context. */
   senderIsOwner: boolean;
   assertInvocationCurrent?: () => void;
   env?: NodeJS.ProcessEnv;
-  /** Test seam; production omits this to use the canonical shared client. */
   request?: EndpointRequest;
 };
 
@@ -157,26 +141,22 @@ function asRecordArray(value: unknown): Record<string, unknown>[] {
   return Array.isArray(value) ? value.filter(isRecord) : [];
 }
 
+function isCompatString(value: unknown, maxLength: number): value is string {
+  return typeof value === "string" && value.trim().length > 0 && value.length <= maxLength;
+}
+
 function readCompatNextCursor(value: unknown, method: string): string | undefined {
   if (value === null || value === undefined) {
     return undefined;
   }
-  if (
-    typeof value !== "string" ||
-    value.trim().length === 0 ||
-    value.length > MAX_COMPAT_CURSOR_LENGTH
-  ) {
+  if (!isCompatString(value, MAX_COMPAT_CURSOR_LENGTH)) {
     throw new Error(`Codex ${method} returned an invalid nextCursor`);
   }
   return value;
 }
 
 function readCompatThreadId(value: unknown, method: string, index: number): string {
-  if (
-    typeof value !== "string" ||
-    value.trim().length === 0 ||
-    value.length > MAX_COMPAT_THREAD_ID_LENGTH
-  ) {
+  if (!isCompatString(value, MAX_COMPAT_THREAD_ID_LENGTH)) {
     throw new Error(`Codex ${method} returned an invalid thread id at data[${index}]`);
   }
   return value;
@@ -227,112 +207,8 @@ function readModeParam(params: Record<string, unknown>): CodexSupervisorTurnMode
   throw new Error("mode must be auto, start, or steer");
 }
 
-function normalizeEndpointId(value: string, index: number): string {
-  const trimmed = value.trim();
-  return trimmed ? trimmed.replace(/[^a-zA-Z0-9_.:-]/g, "-") : `endpoint-${index + 1}`;
-}
-
-function parseEndpointRecord(value: unknown): CodexSupervisionEndpoint | undefined {
-  if (!isRecord(value)) {
-    return undefined;
-  }
-  const transport = typeof value.transport === "string" ? value.transport : undefined;
-  const common = {
-    ...(typeof value.id === "string" ? { id: value.id } : {}),
-    ...(typeof value.label === "string" ? { label: value.label } : {}),
-  };
-  if (transport === "websocket" && typeof value.url === "string") {
-    return {
-      ...common,
-      transport,
-      url: value.url,
-      ...(typeof value.authTokenEnv === "string" ? { authTokenEnv: value.authTokenEnv } : {}),
-    };
-  }
-  if (transport === "stdio-proxy" || transport === undefined) {
-    const args = Array.isArray(value.args)
-      ? value.args.filter((entry): entry is string => typeof entry === "string")
-      : undefined;
-    return {
-      ...common,
-      transport: "stdio-proxy",
-      ...(typeof value.command === "string" ? { command: value.command } : {}),
-      ...(args && args.length > 0 ? { args } : {}),
-      ...(typeof value.cwd === "string" ? { cwd: value.cwd } : {}),
-    };
-  }
-  return undefined;
-}
-
-function endpointFromToken(token: string, index: number): CodexSupervisionEndpoint | undefined {
-  const trimmed = token.trim();
-  if (trimmed === "local" || trimmed === "proxy" || trimmed === "stdio") {
-    return {
-      id: "local",
-      label: "local Codex app-server",
-      transport: "stdio-proxy",
-    };
-  }
-  const separatorIndex = ENDPOINT_URL_PREFIX.test(trimmed) ? -1 : trimmed.indexOf("=");
-  const id = separatorIndex >= 0 ? trimmed.slice(0, separatorIndex) : "";
-  const url = separatorIndex >= 0 ? trimmed.slice(separatorIndex + 1) : trimmed;
-  if (ENDPOINT_URL_PREFIX.test(url)) {
-    return { id: normalizeEndpointId(id, index), transport: "websocket", url };
-  }
-  return undefined;
-}
-
-function readLegacyEnvEndpoints(env: NodeJS.ProcessEnv): CodexSupervisionEndpoint[] | undefined {
-  const raw = env[LEGACY_CODEX_SUPERVISOR_ENDPOINTS_ENV]?.trim();
-  if (!raw) {
-    return undefined;
-  }
-  if (raw.startsWith("[")) {
-    const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) {
-      throw new Error(`${LEGACY_CODEX_SUPERVISOR_ENDPOINTS_ENV} must be a JSON array`);
-    }
-    return parsed
-      .map((entry) => parseEndpointRecord(entry))
-      .filter((entry): entry is CodexSupervisionEndpoint => Boolean(entry));
-  }
-  return raw
-    .split(",")
-    .map(endpointFromToken)
-    .filter((entry): entry is CodexSupervisionEndpoint => Boolean(entry));
-}
-
-function normalizeEndpoints(
-  pluginConfig: unknown,
-  options: CodexSupervisionToolsOptions,
-): NormalizedSupervisionEndpoint[] {
-  const env = options.env ?? process.env;
-  const configured = readCodexPluginConfig(pluginConfig).supervision?.endpoints;
-  const endpoints = configured?.length ? configured : readLegacyEnvEndpoints(env);
-  const normalized: NormalizedSupervisionEndpoint[] = endpoints
-    ? endpoints.map((endpoint, index) => {
-        const entry: NormalizedSupervisionEndpoint = {
-          id: normalizeEndpointId(endpoint.id ?? endpoint.label ?? "", index),
-        };
-        if (endpoint.label?.trim()) {
-          entry.label = endpoint.label.trim();
-        }
-        entry.configured = endpoint;
-        return entry;
-      })
-    : [{ id: "local", label: "local Codex app-server" }];
-  const seen = new Set<string>();
-  for (const endpoint of normalized) {
-    if (seen.has(endpoint.id)) {
-      throw new Error(`duplicate Codex supervisor endpoint id: ${endpoint.id}`);
-    }
-    seen.add(endpoint.id);
-  }
-  return normalized;
-}
-
 async function resolveEndpoints(
-  pluginConfig: unknown,
+  pluginConfig: CodexPluginConfig,
   options: CodexSupervisionToolsOptions,
 ): Promise<ResolvedSupervisionEndpoint[]> {
   const env = options.env ?? process.env;
@@ -340,8 +216,10 @@ async function resolveEndpoints(
   const { resolveAuthProfileId, resolveRuntimeOptions } = options;
   return await Promise.all(
     normalizeEndpoints(pluginConfig, options).map(async (endpoint) =>
-      Object.assign({}, endpoint, {
-        connectionKey: await supervisionEndpointConnectionKey({
+      Object.assign(
+        {},
+        endpoint,
+        await resolveSupervisionEndpointConnection({
           endpoint,
           pluginConfig,
           env,
@@ -349,14 +227,14 @@ async function resolveEndpoints(
           resolveAuthProfileId,
           resolveRuntimeOptions,
         }),
-      }),
+      ),
     ),
   );
 }
 
 function resolveEndpointStartOptions(params: {
   endpoint: NormalizedSupervisionEndpoint;
-  pluginConfig: unknown;
+  pluginConfig: CodexPluginConfig;
   env: NodeJS.ProcessEnv;
   resolveRuntimeOptions: CodexSupervisionToolsOptions["resolveRuntimeOptions"];
   validateSecurity?: boolean;
@@ -403,7 +281,7 @@ function resolveEndpointStartOptions(params: {
 
 type EndpointConnectionParams = {
   endpoint: NormalizedSupervisionEndpoint;
-  pluginConfig: unknown;
+  pluginConfig: CodexPluginConfig;
   env: NodeJS.ProcessEnv;
   runtimeConfig: OpenClawConfig | undefined;
   resolveAuthProfileId: CodexSupervisionToolsOptions["resolveAuthProfileId"];
@@ -411,8 +289,6 @@ type EndpointConnectionParams = {
 };
 
 function endpointConnectionContext(params: EndpointConnectionParams) {
-  // Endpoint probes report unsafe connections as unhealthy; the actual request path still
-  // validates security before connecting, while this path only fingerprints live ownership.
   const startOptions = resolveEndpointStartOptions({ ...params, validateSecurity: false });
   const usesNativeAuth =
     params.endpoint.configured !== undefined || startOptions.homeScope === "user";
@@ -420,12 +296,15 @@ function endpointConnectionContext(params: EndpointConnectionParams) {
   return { startOptions, usesNativeAuth, agentDir };
 }
 
-async function supervisionEndpointConnectionKey(params: EndpointConnectionParams): Promise<string> {
+async function resolveSupervisionEndpointConnection(params: EndpointConnectionParams) {
   const { startOptions, usesNativeAuth, agentDir } = endpointConnectionContext(params);
   const authProfileId = usesNativeAuth
     ? undefined
     : await params.resolveAuthProfileId({ agentDir, config: params.runtimeConfig });
-  return encodeEndpointConnectionKey(startOptions, agentDir, authProfileId);
+  return {
+    connectionKey: encodeEndpointConnectionKey(startOptions, agentDir, authProfileId),
+    authProfileId,
+  };
 }
 
 function encodeEndpointConnectionKey(
@@ -446,6 +325,30 @@ function encodeEndpointConnectionKey(
   });
 }
 
+function endpointRequestOptions(
+  options: CodexSupervisionToolsOptions,
+  currentEndpoint: ResolvedSupervisionEndpoint,
+) {
+  const pluginConfig = readCodexPluginConfig(options.getPluginConfig());
+  const env = options.env ?? process.env;
+  const runtime = options.resolveRuntimeOptions({ pluginConfig, env });
+  const config = options.getRuntimeConfig?.();
+  const startOptions = resolveEndpointStartOptions({
+    endpoint: currentEndpoint,
+    pluginConfig,
+    env,
+    resolveRuntimeOptions: options.resolveRuntimeOptions,
+  });
+  return {
+    timeoutMs: runtime.requestTimeoutMs,
+    startOptions,
+    ...(currentEndpoint.configured || startOptions.homeScope === "user"
+      ? { authProfileId: null }
+      : {}),
+    ...(config ? { config } : {}),
+  };
+}
+
 function createPolicyGuardedRequest(
   options: CodexSupervisionToolsOptions,
   policy: CodexSupervisionRequestPolicy,
@@ -459,28 +362,10 @@ function createPolicyGuardedRequest(
     if (options.request) {
       return await options.request<T>(currentEndpoint, method, requestParams);
     }
-    const pluginConfig = options.getPluginConfig();
-    const env = options.env ?? process.env;
-    const runtime = options.resolveRuntimeOptions({ pluginConfig, env });
-    const config = options.getRuntimeConfig?.();
-    const startOptions = resolveEndpointStartOptions({
-      endpoint: currentEndpoint,
-      pluginConfig,
-      env,
-      resolveRuntimeOptions: options.resolveRuntimeOptions,
-    });
-    return await requestCodexAppServerJson<T>({
-      method,
-      requestParams,
-      timeoutMs: runtime.requestTimeoutMs,
-      startOptions,
-      // Client acquisition and queued writes can outlive the policy that admitted this request.
-      assertCurrent: () => {
-        assertCurrentEndpointAtEffect(options, policy, currentEndpoint);
-      },
-      ...(endpoint.configured || startOptions.homeScope === "user" ? { authProfileId: null } : {}),
-      ...(config ? { config } : {}),
-    });
+    const clientOptions = endpointRequestOptions(options, currentEndpoint);
+    return withCurrentEndpointAtEffect(options, policy, currentEndpoint, (guards) =>
+      requestCodexAppServerJson<T>({ method, requestParams, ...clientOptions, ...guards }),
+    );
   };
 }
 
@@ -526,6 +411,10 @@ function isLoadedThreadReadMiss(error: unknown): boolean {
   return message.includes("thread not found") || message.includes("thread not loaded");
 }
 
+function sessionReadResult(threadId: string, thread: Record<string, unknown>) {
+  return { summary: `codex session: ${threadId}`, response: { thread } };
+}
+
 async function readThread(params: {
   request: EndpointRequest;
   endpoint: ResolvedSupervisionEndpoint;
@@ -533,23 +422,31 @@ async function readThread(params: {
   includeTurns: boolean;
 }): Promise<Record<string, unknown>> {
   const read = async (includeTurns: boolean, errorOptions?: ErrorOptions) => {
-    const response = await params.request(params.endpoint, "thread/read", {
+    const response = await params.request<{ thread: CodexThread }>(params.endpoint, "thread/read", {
       threadId: params.threadId,
       includeTurns,
     });
     if (!isRecord(response) || !isRecord(response.thread)) {
       throw new Error("Codex thread/read returned an invalid response", errorOptions);
     }
-    return response.thread;
+    return response;
   };
-  try {
-    return await read(params.includeTurns);
-  } catch (error) {
-    if (!params.includeTurns || !String(error).includes("not materialized yet")) {
-      throw error;
-    }
-    return await read(false, { cause: error });
-  }
+  const response = await readCodexThreadForTool(params.threadId, params.includeTurns, {
+    resultEnvelope: (thread) => sessionReadResult(params.threadId, thread),
+    readThread: async (includeTurns) => {
+      try {
+        return await read(includeTurns);
+      } catch (error) {
+        if (!includeTurns || !String(error).includes("not materialized yet")) {
+          throw error;
+        }
+        return await read(false, { cause: error });
+      }
+    },
+    listTurnPage: (input) => params.request(params.endpoint, "thread/turns/list", input),
+    listItemPage: (input) => params.request(params.endpoint, "thread/items/list", input),
+  });
+  return response.thread;
 }
 
 async function listSessions(
@@ -713,9 +610,8 @@ async function resolveEndpointForThread(params: {
   throw new Error(`Codex thread not found: ${params.threadId}`);
 }
 
-function findInProgressTurnId(thread: Record<string, unknown>): string | undefined {
-  const turns = asRecordArray(thread.turns);
-  for (const turn of turns.toReversed()) {
+function findInProgressTurnId(newestFirst: Record<string, unknown>[]): string | undefined {
+  for (const turn of newestFirst) {
     if (turn.status === "inProgress" && typeof turn.id === "string") {
       return turn.id;
     }
@@ -729,7 +625,7 @@ async function resolveInProgressTurnId(params: {
   thread: Record<string, unknown>;
   threadId: string;
 }): Promise<string | undefined> {
-  const inline = findInProgressTurnId(params.thread);
+  const inline = findInProgressTurnId(asRecordArray(params.thread.turns).toReversed());
   if (inline) {
     return inline;
   }
@@ -738,9 +634,9 @@ async function resolveInProgressTurnId(params: {
       threadId: params.threadId,
       limit: 10,
       sortDirection: "desc",
-      itemsView: "summary",
+      itemsView: "notLoaded",
     });
-    return isRecord(response) ? findInProgressTurnId({ turns: response.data }) : undefined;
+    return isRecord(response) ? findInProgressTurnId(asRecordArray(response.data)) : undefined;
   } catch (error) {
     if (error instanceof CodexSupervisionPolicyError) {
       throw error;
@@ -767,7 +663,7 @@ function redactEndpointUrl(value: string): string {
 
 function endpointResult(
   endpoint: ResolvedSupervisionEndpoint,
-  pluginConfig: unknown,
+  pluginConfig: CodexPluginConfig,
   env: NodeJS.ProcessEnv,
   resolveRuntimeOptions: CodexSupervisionToolsOptions["resolveRuntimeOptions"],
 ): Record<string, unknown> {
@@ -802,7 +698,7 @@ function projectSessionListResult(
 async function requireLiveToolPolicy(
   options: CodexSupervisionToolsOptions,
   policy: CodexSupervisionRequestPolicy,
-): Promise<{ pluginConfig: unknown; endpoints: ResolvedSupervisionEndpoint[] }> {
+): Promise<{ pluginConfig: CodexPluginConfig; endpoints: ResolvedSupervisionEndpoint[] }> {
   const pluginConfig = requireLiveToolPolicyConfig(options, policy);
   return { pluginConfig, endpoints: await resolveEndpoints(pluginConfig, options) };
 }
@@ -810,20 +706,15 @@ async function requireLiveToolPolicy(
 function requireLiveToolPolicyConfig(
   options: CodexSupervisionToolsOptions,
   policy: CodexSupervisionRequestPolicy,
-): unknown {
+): CodexPluginConfig {
   options.assertInvocationCurrent?.();
   if (!options.senderIsOwner) {
     throw new CodexSupervisionPolicyError(
       "Codex supervision compatibility tools require an owner-authorized sender.",
     );
   }
-  const pluginConfig = options.getPluginConfig();
-  requireToolPolicy(pluginConfig, policy);
-  return pluginConfig;
-}
-
-function requireToolPolicy(pluginConfig: unknown, policy: CodexSupervisionRequestPolicy): void {
-  const config = readCodexPluginConfig(pluginConfig).supervision;
+  const pluginConfig = readCodexPluginConfig(options.getPluginConfig());
+  const config = pluginConfig.supervision;
   const error =
     config?.enabled !== true
       ? "Codex supervision is disabled in the codex plugin config."
@@ -835,6 +726,7 @@ function requireToolPolicy(pluginConfig: unknown, policy: CodexSupervisionReques
   if (error) {
     throw new CodexSupervisionPolicyError(error);
   }
+  return pluginConfig;
 }
 
 async function requireCurrentEndpoint(
@@ -852,11 +744,11 @@ async function requireCurrentEndpoint(
   return currentEndpoint;
 }
 
-function assertCurrentEndpointAtEffect(
+function currentEndpointConnection(
   options: CodexSupervisionToolsOptions,
   policy: CodexSupervisionRequestPolicy,
   endpoint: ResolvedSupervisionEndpoint,
-): void {
+) {
   const pluginConfig = requireLiveToolPolicyConfig(options, policy);
   const current = normalizeEndpoints(pluginConfig, options).find(
     (candidate) => candidate.id === endpoint.id,
@@ -867,45 +759,96 @@ function assertCurrentEndpointAtEffect(
     );
   }
   const runtimeConfig = options.getRuntimeConfig?.();
-  const { startOptions, usesNativeAuth, agentDir } = endpointConnectionContext({
-    endpoint: current,
-    pluginConfig,
-    env: options.env ?? process.env,
+  return {
     runtimeConfig,
-    resolveAuthProfileId: options.resolveAuthProfileId,
-    resolveRuntimeOptions: options.resolveRuntimeOptions,
-  });
-  // A queued external request must recheck its current account synchronously at dispatch.
-  const authProfileId = usesNativeAuth
-    ? undefined
-    : options.resolveAuthProfileIdAtEffect({ agentDir, config: runtimeConfig });
-  if (
-    encodeEndpointConnectionKey(startOptions, agentDir, authProfileId) !== endpoint.connectionKey
-  ) {
-    throw new CodexSupervisionPolicyError(
-      `Codex supervision endpoint ${endpoint.id} was removed or changed during the request.`,
-    );
-  }
+    ...endpointConnectionContext({
+      endpoint: current,
+      pluginConfig,
+      env: options.env ?? process.env,
+      runtimeConfig,
+      resolveAuthProfileId: options.resolveAuthProfileId,
+      resolveRuntimeOptions: options.resolveRuntimeOptions,
+    }),
+  };
 }
 
-function requireCurrentEndpointSet(
+type EndpointEffectGuards = { assertCurrent(): void; assertDispatchCurrentAsync(): Promise<void> };
+
+async function withCurrentEndpointAtEffect<T>(
+  options: CodexSupervisionToolsOptions,
+  policy: CodexSupervisionRequestPolicy,
+  endpoint: ResolvedSupervisionEndpoint,
+  consume: (guards: EndpointEffectGuards) => Promise<T>,
+): Promise<T> {
+  const captured = currentEndpointConnection(options, policy, endpoint);
+  const run = async (reader?: { read(): Promise<string | undefined>; assertCurrent(): void }) => {
+    let authProfileId = endpoint.authProfileId;
+    const assertCurrent = () => {
+      const current = currentEndpointConnection(options, policy, endpoint);
+      reader?.assertCurrent();
+      if (
+        current.runtimeConfig !== captured.runtimeConfig ||
+        encodeEndpointConnectionKey(current.startOptions, current.agentDir, authProfileId) !==
+          endpoint.connectionKey
+      ) {
+        throw new CodexSupervisionPolicyError(
+          `Codex supervision endpoint ${endpoint.id} was removed or changed during the request.`,
+        );
+      }
+    };
+    assertCurrent();
+    return consume({
+      assertCurrent,
+      assertDispatchCurrentAsync: async () => {
+        if (reader) {
+          authProfileId = await reader.read();
+        }
+        assertCurrent();
+      },
+    });
+  };
+  return captured.usesNativeAuth
+    ? run()
+    : options.withAuthProfileIdAtEffect(
+        {
+          agentDir: captured.agentDir,
+          config: captured.runtimeConfig,
+        },
+        run,
+      );
+}
+
+function withCurrentEndpointSet<T>(
   options: CodexSupervisionToolsOptions,
   expected: ResolvedSupervisionEndpoint[],
-): { pluginConfig: unknown } {
-  const pluginConfig = requireLiveToolPolicyConfig(options, "enabled");
-  const current = normalizeEndpoints(pluginConfig, options);
-  const unchanged =
-    current.length === expected.length &&
-    expected.every((endpoint) => current.some((candidate) => candidate.id === endpoint.id));
-  if (!unchanged) {
-    throw new CodexSupervisionPolicyError(
-      "Codex supervision endpoint configuration changed during the request.",
-    );
-  }
-  for (const endpoint of expected) {
-    assertCurrentEndpointAtEffect(options, "enabled", endpoint);
-  }
-  return { pluginConfig };
+  consume: (pluginConfig: CodexPluginConfig) => T,
+): Promise<T> {
+  const guards: EndpointEffectGuards[] = [];
+  const visit = async (index: number): Promise<T> => {
+    const endpoint = expected[index];
+    if (endpoint) {
+      return withCurrentEndpointAtEffect(options, "enabled", endpoint, async (guard) => {
+        await guard.assertDispatchCurrentAsync();
+        guards.push(guard);
+        return visit(index + 1);
+      });
+    }
+    const pluginConfig = requireLiveToolPolicyConfig(options, "enabled");
+    const current = normalizeEndpoints(pluginConfig, options);
+    if (
+      current.length !== expected.length ||
+      expected.some((item) => !current.some((candidate) => candidate.id === item.id))
+    ) {
+      throw new CodexSupervisionPolicyError(
+        "Codex supervision endpoint configuration changed during the request.",
+      );
+    }
+    for (const guard of guards) {
+      guard.assertCurrent();
+    }
+    return consume(pluginConfig);
+  };
+  return visit(0);
 }
 
 function idleContinuationError(threadId: string): Error {
@@ -918,11 +861,8 @@ export function createCodexSupervisionTools(options: CodexSupervisionToolsOption
   const request = createPolicyGuardedRequest(options, "enabled");
   const rawTranscriptRequest = createPolicyGuardedRequest(options, "raw-transcripts");
   const writeRequest = createPolicyGuardedRequest(options, "write-controls");
-  // Recheck owner authorization when directly constructed tools execute.
-  const current = () => requireLiveToolPolicy(options, "enabled");
   const controlActiveTurn = async (rawParams: unknown, action: "steer" | "interrupt") => {
-    const { endpoints, pluginConfig } = await current();
-    requireToolPolicy(pluginConfig, "write-controls");
+    const { endpoints } = await requireLiveToolPolicy(options, "write-controls");
     const params = isRecord(rawParams) ? rawParams : {};
     const threadId = readStringParam(params, "thread_id", { required: true });
     const input =
@@ -948,7 +888,7 @@ export function createCodexSupervisionTools(options: CodexSupervisionToolsOption
       request: writeRequest,
       endpoint,
       threadId,
-      includeTurns: true,
+      includeTurns: false,
     });
     await requireCurrentEndpoint(options, "write-controls", endpoint);
     if (statusType(thread) !== "active") {
@@ -987,7 +927,7 @@ export function createCodexSupervisionTools(options: CodexSupervisionToolsOption
       description: "Check configured Codex app-server endpoints.",
       parameters: EmptyParamsSchema,
       execute: async () => {
-        const { endpoints } = await current();
+        const { endpoints } = await requireLiveToolPolicy(options, "enabled");
         const health: CodexSupervisorEndpointHealth[] = [];
         for (const endpoint of endpoints) {
           try {
@@ -1000,19 +940,20 @@ export function createCodexSupervisionTools(options: CodexSupervisionToolsOption
             health.push({ endpointId: endpoint.id, ok: false });
           }
         }
-        const { pluginConfig } = requireCurrentEndpointSet(options, endpoints);
-        return jsonResult({
-          summary: `codex endpoints: ${health.filter((entry) => entry.ok).length}/${health.length} ok`,
-          endpoints: endpoints.map((endpoint) =>
-            endpointResult(
-              endpoint,
-              pluginConfig,
-              options.env ?? process.env,
-              options.resolveRuntimeOptions,
+        return withCurrentEndpointSet(options, endpoints, (pluginConfig) =>
+          jsonResult({
+            summary: `codex endpoints: ${health.filter((entry) => entry.ok).length}/${health.length} ok`,
+            endpoints: endpoints.map((endpoint) =>
+              endpointResult(
+                endpoint,
+                pluginConfig,
+                options.env ?? process.env,
+                options.resolveRuntimeOptions,
+              ),
             ),
-          ),
-          health,
-        });
+            health,
+          }),
+        );
       },
     },
     {
@@ -1022,21 +963,22 @@ export function createCodexSupervisionTools(options: CodexSupervisionToolsOption
       parameters: SessionsListParamsSchema,
       execute: async (_toolCallId, rawParams) => {
         const params = isRecord(rawParams) ? rawParams : {};
-        const { endpoints } = await current();
+        const { endpoints } = await requireLiveToolPolicy(options, "enabled");
         const result = await listSessionSnapshot({
           endpoints,
           request,
           includeStored: params.include_stored === true,
           maxStoredSessions: readIntegerParam(params, "max_stored_sessions"),
         });
-        const { pluginConfig } = requireCurrentEndpointSet(options, endpoints);
-        return jsonResult({
-          summary: `codex sessions: ${result.sessions.length}`,
-          ...projectSessionListResult(
-            result,
-            readCodexPluginConfig(pluginConfig).supervision?.allowRawTranscripts === true,
-          ),
-        });
+        return withCurrentEndpointSet(options, endpoints, (pluginConfig) =>
+          jsonResult({
+            summary: `codex sessions: ${result.sessions.length}`,
+            ...projectSessionListResult(
+              result,
+              pluginConfig.supervision?.allowRawTranscripts === true,
+            ),
+          }),
+        );
       },
     },
     {
@@ -1045,8 +987,7 @@ export function createCodexSupervisionTools(options: CodexSupervisionToolsOption
       description: "Read one Codex session transcript from app-server.",
       parameters: SessionReadParamsSchema,
       execute: async (_toolCallId, rawParams) => {
-        const { endpoints, pluginConfig } = await current();
-        requireToolPolicy(pluginConfig, "raw-transcripts");
+        const { endpoints } = await requireLiveToolPolicy(options, "raw-transcripts");
         const params = isRecord(rawParams) ? rawParams : {};
         const threadId = readStringParam(params, "thread_id", { required: true });
         const endpoint = await resolveEndpointForThread({
@@ -1055,16 +996,36 @@ export function createCodexSupervisionTools(options: CodexSupervisionToolsOption
           endpointId: readStringParam(params, "endpoint_id"),
           threadId,
         });
-        const thread = await readThread({
-          request: rawTranscriptRequest,
-          endpoint,
-          threadId,
-          includeTurns: params.include_turns === true,
-        });
-        assertCurrentEndpointAtEffect(options, "raw-transcripts", endpoint);
-        return jsonResult({
-          summary: `codex session: ${threadId}`,
-          response: { thread },
+        const includeTurns = params.include_turns === true;
+        const read = (sendRequest: EndpointRequest) =>
+          readThread({ request: sendRequest, endpoint, threadId, includeTurns });
+        let thread;
+        if (!includeTurns || options.request) {
+          thread = await read(rawTranscriptRequest);
+        } else {
+          const current = await requireCurrentEndpoint(options, "raw-transcripts", endpoint);
+          const clientOptions = endpointRequestOptions(options, current);
+          thread = await withCurrentEndpointAtEffect(
+            options,
+            "raw-transcripts",
+            current,
+            (guards) =>
+              withCodexAppServerJsonRequest(
+                {
+                  ...clientOptions,
+                  ...guards,
+                  method: "thread/read",
+                  requestParams: { threadId, includeTurns: false },
+                },
+                (send) =>
+                  read((_endpoint, method, requestParams) => send({ method, requestParams })),
+              ),
+          );
+        }
+        return withCurrentEndpointAtEffect(options, "raw-transcripts", endpoint, async (guard) => {
+          await guard.assertDispatchCurrentAsync();
+          guard.assertCurrent();
+          return jsonResult(sessionReadResult(threadId, thread));
         });
       },
     },
@@ -1085,4 +1046,3 @@ export function createCodexSupervisionTools(options: CodexSupervisionToolsOption
     },
   ];
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

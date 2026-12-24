@@ -15,15 +15,22 @@ import {
 } from "../../../infra/session-delivery-queue.records.js";
 import type { EngineConnection } from "../../../infra/sql-connection.js";
 import {
+  deferCapturedSqliteWorkerCommitReceipt,
   deferSqliteWorkerCommitReceipt,
   requestSqliteWorkerOperationAdmission,
 } from "../../../infra/sqlite-worker-operation-admission.js";
+import { captureSqliteWorkerCommitReceipt } from "../../../infra/sqlite-worker-operation-settlement.js";
 import { getSqliteWorkerStateContext } from "../../../infra/sqlite-worker-state-context.js";
+import { createSqliteWorkerTransferOwner } from "../../../infra/sqlite-worker-transfer.js";
 import type { DB } from "../../../state/openclaw-state-db.generated.js";
 import {
   runOpenClawStateWriteTransaction,
   type OpenClawStateDatabase,
 } from "../../../state/openclaw-state-db.js";
+import type {
+  WorkerOperationHandlers,
+  WorkerWriteOperationContext,
+} from "../../../state/worker-operation-registry.js";
 import {
   bindSubagentRunRecord,
   rowToSubagentRunRecord,
@@ -31,7 +38,10 @@ import {
 import { writeSubagentRunValuesInDatabase } from "../registry/subagent-registry.store.kernel.js";
 import { readSubagentRunRow } from "../registry/subagent-registry.store.sqlite.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
-import { compareSubagentRunGeneration } from "../registry/subagent-run-generation.js";
+import {
+  compareSubagentRunGeneration,
+  isSubagentRunGenerationCandidate,
+} from "../registry/subagent-run-generation.js";
 import {
   decodeSubagentCompletionRecord,
   mutateSubagentCompletionInDatabase,
@@ -44,19 +54,58 @@ import type {
 
 const query = (db: EngineConnection) => getNodeSqliteKysely<Pick<DB, "subagent_runs">>(db);
 
-function commitCompletionWrite<T extends object>(
+function transferRequesterReceipt(
+  database: OpenClawStateDatabase,
+  writeId: string,
+  serialized: Uint8Array,
+): undefined {
+  const transfer = createSqliteWorkerTransferOwner();
+  const kind = "requester-completion";
+  const handle = transfer.start([{ kind, serialized }].values(), { kinds: [kind] });
+  try {
+    for (;;) {
+      const frame = transfer.next(handle.id);
+      if (frame.done) {
+        deferSqliteWorkerCommitReceipt(database.db, { kind, writeId, transferId: handle.id });
+      }
+      requestSqliteWorkerOperationAdmission(
+        {
+          stage: frame.done ? "commit" : "transaction",
+          facts: { kind, writeId, transfer: { handle, frames: [frame] } },
+        },
+        !frame.done && frame.bytes.buffer instanceof ArrayBuffer ? [frame.bytes.buffer] : [],
+      );
+      if (frame.done) {
+        return;
+      }
+    }
+  } finally {
+    transfer.cancel();
+  }
+}
+
+function commitCompletionWrite<T extends object, Transferred = never>(
   input: { writeId: string },
   database: OpenClawStateDatabase,
   operationLabel: string,
   mutate: () => T,
-): T & { writeId: string } {
+  transfer?: (serialized: Uint8Array) => Transferred,
+): (T & { writeId: string }) | Transferred {
   const { writeId } = input;
   return runOpenClawStateWriteTransaction(
     () => {
       requestSqliteWorkerOperationAdmission({ stage: "transaction", facts: writeId });
       const receipt = { writeId, ...mutate() };
+      const captured = transfer && captureSqliteWorkerCommitReceipt(receipt);
+      if (transfer && captured?.kind === "oversized") {
+        return transfer(captured.serialized);
+      }
       requestSqliteWorkerOperationAdmission({ stage: "commit", facts: writeId });
-      deferSqliteWorkerCommitReceipt(database.db, receipt);
+      if (captured?.kind === "inline") {
+        deferCapturedSqliteWorkerCommitReceipt(database.db, captured);
+      } else {
+        deferSqliteWorkerCommitReceipt(database.db, receipt);
+      }
       return receipt;
     },
     { database, path: database.path, env: getSqliteWorkerStateContext().environment },
@@ -64,8 +113,7 @@ function commitCompletionWrite<T extends object>(
   );
 }
 
-/** The shared-state worker owns queue insertion and its exact native completion owner. */
-export function admitSubagentCompletionInWorker(
+function admitSubagentCompletionInWorker(
   input: {
     writeId: string;
     queueEntry: QueuedSessionDelivery;
@@ -121,7 +169,15 @@ export function admitSubagentCompletionInWorker(
     ).rows;
     for (const row of siblings) {
       const candidate = rowToSubagentRunRecord(row);
-      if (!candidate || compareSubagentRunGeneration(candidate, expected) > 0) {
+      if (
+        !candidate ||
+        (isSubagentRunGenerationCandidate(
+          candidate,
+          expected.childSessionKey,
+          expected.childAgentId,
+        ) &&
+          compareSubagentRunGeneration(candidate, expected) > 0)
+      ) {
         throw new Error("subagent completion owner was replaced before admission");
       }
     }
@@ -136,7 +192,6 @@ export function admitSubagentCompletionInWorker(
     if (claimed) {
       writeSubagentRunValuesInDatabase(database, [boundSubagent], []);
     } else {
-      // The namespace owns this payload; a duplicate may acknowledge only its original generation.
       const existing = loadDeliveryQueueEntryInDatabase(
         database,
         SESSION_DELIVERY_QUEUE_NAME,
@@ -171,14 +226,31 @@ export function admitSubagentCompletionInWorker(
   });
 }
 
-export function mutateSubagentCompletionInWorker(
+function mutateSubagentCompletionInWorker(
   input: {
     writeId: string;
     mutation: SubagentCompletionMutation;
   },
   database: OpenClawStateDatabase,
-): SubagentCompletionMutationResult & { writeId: string } {
-  return commitCompletionWrite(input, database, "subagent completion " + input.mutation.kind, () =>
-    mutateSubagentCompletionInDatabase(database, input.mutation),
+): (SubagentCompletionMutationResult & { writeId: string }) | undefined {
+  return commitCompletionWrite(
+    input,
+    database,
+    "subagent completion " + input.mutation.kind,
+    () => mutateSubagentCompletionInDatabase(database, input.mutation),
+    input.mutation.kind === "requesterBatch" || input.mutation.kind === "requesterWake"
+      ? (serialized) => transferRequesterReceipt(database, input.writeId, serialized)
+      : undefined,
   );
 }
+
+export const subagentCompletionDeliveryOperations = {
+  "sessionDelivery.mutateSubagentCompletion": (
+    input: Parameters<typeof mutateSubagentCompletionInWorker>[0],
+    { open },
+  ) => mutateSubagentCompletionInWorker(input, open()),
+  "sessionDelivery.admitSubagentCompletion": (
+    input: Parameters<typeof admitSubagentCompletionInWorker>[0],
+    { open },
+  ) => admitSubagentCompletionInWorker(input, open()),
+} satisfies WorkerOperationHandlers<WorkerWriteOperationContext>;

@@ -1,9 +1,28 @@
 import { threadId } from "node:worker_threads";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
+import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
+import { getOpenClawDatabaseMaintenanceScope } from "../../state/openclaw-state-maintenance-context.js";
+
+export type DatabaseProcessRole = "gateway" | "cli-oneshot";
+
+const processRole = resolveGlobalSingleton(
+  Symbol.for("openclaw.databaseProcessRole"),
+  (): { role?: DatabaseProcessRole } => ({}),
+);
+
+export function installDatabaseProcessRole(role: DatabaseProcessRole): void {
+  if (processRole.role && processRole.role !== role) {
+    throw new Error(`Database process role is already ${processRole.role}; cannot become ${role}`);
+  }
+  processRole.role ??= role;
+}
+
+export function getDatabaseProcessRole(): DatabaseProcessRole | undefined {
+  return processRole.role;
+}
 
 let admissionDepth = 0;
 
-/** Main-thread SQL is limited to the synchronous boot admission or migration callback. */
 export function withEngineStoreAdmission<T>(operation: () => T): T {
   admissionDepth += 1;
   try {
@@ -18,9 +37,14 @@ export function withEngineStoreAdmission<T>(operation: () => T): T {
 }
 
 export function assertEngineStoreExecutionAllowed(): void {
-  if (threadId === 0 && admissionDepth === 0) {
+  if (threadId === 0 && admissionDepth === 0 && processRole.role !== "cli-oneshot") {
+    const maintenance = getOpenClawDatabaseMaintenanceScope();
+    if (maintenance?.ownsSchemaMaintenance) {
+      maintenance.assertAdmissionLifecycle();
+      return;
+    }
     throw new Error(
-      "PostgreSQL connections must run in a worker; only synchronous admission and migrations may run on the main thread",
+      "PostgreSQL connections must run in a worker; only synchronous admission, migrations, and CLI one-shots may run on the main thread",
     );
   }
 }

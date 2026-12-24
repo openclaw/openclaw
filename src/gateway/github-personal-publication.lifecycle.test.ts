@@ -1,7 +1,7 @@
-// Register the shared Git transport before any publication or run-lease consumer.
 // oxfmt-ignore
 import {
   SESSION_KEY,
+  createRealPublicationWorkspace,
   installGitHubPublicationTestHarness,
   persistPublicationTestSession,
 } from "./github-publication.test-support.js";
@@ -25,6 +25,7 @@ import { sqliteWorkerOwnerProbe as probe } from "../infra/sqlite-worker-owner-pr
 import { createDeferredCore } from "../shared/deferred.js";
 import { preparePersonalGitHubSessionReceiptDeletion } from "../state/github-personal-publication-lifecycle.js";
 import { githubPublicationReceipts } from "../state/github-publication-receipts.js";
+import { prepareGitHubPublicationSessionLifecycle } from "../state/github-publication-session-lifecycles.js";
 import { readGitHubPublicationSessionLifecycle } from "../state/github-publication-session-lifecycles.worker.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
@@ -38,7 +39,7 @@ import {
   personalPublicationAccount as account,
   preparePersonalPublicationFixtureAction,
 } from "./github-personal-publication.test-support.js";
-import { readLocalGitHubPublicationWorktreeOwner } from "./github-publication-availability.js";
+import { insertSharedWorktreeReceipt } from "./github-shared-publication.test-support.js";
 
 function holdReceiptDeletion(afterPreparation?: () => Promise<void>) {
   const waiting = createDeferredCore();
@@ -92,6 +93,7 @@ describe("personal publication session lifecycle", () => {
   installGitHubPublicationTestHarness();
   let fixture: Awaited<ReturnType<typeof createPersonalPublicationFixture>>;
   beforeEach(async () => {
+    await createRealPublicationWorkspace();
     fixture = await createPersonalPublicationFixture();
   });
   afterEach(() => {
@@ -109,14 +111,19 @@ describe("personal publication session lifecycle", () => {
       params,
     );
 
+  const readReceipt = (requestId: string) =>
+    readPersonalGitHubPublicationInDatabase(openOpenClawStateDatabase().db, fixture.owner, {
+      requestId,
+    });
+  const readLifecycle = (binding: Parameters<typeof readGitHubPublicationSessionLifecycle>[0]) =>
+    readGitHubPublicationSessionLifecycle(binding, openOpenClawStateDatabase().db);
+
   async function publishReceipt() {
-    const { owner, client, context, coordinator } = fixture;
+    const { client, context, coordinator } = fixture;
     const session = await persistPublicationTestSession();
     const action = await preparePersonalPublicationFixtureAction({ client, context });
     const published = await coordinator.requestPersonalForSessionV2(request(), action);
-    const receipt = readPersonalGitHubPublicationInDatabase(openOpenClawStateDatabase().db, owner, {
-      requestId: published.requestId,
-    });
+    const receipt = readReceipt(published.requestId);
     expect(receipt?.status).toBe("published");
     const binding = { publicationKind: "personal" as const, requestId: published.requestId };
     return {
@@ -124,37 +131,40 @@ describe("personal publication session lifecycle", () => {
       published,
       receipt,
       binding,
-      lifecycle: readGitHubPublicationSessionLifecycle(binding, openOpenClawStateDatabase().db),
+      lifecycle: readLifecycle(binding),
     };
   }
 
-  it("revokes captured publication authority after committed receipt cleanup", async () => {
+  it("preserves a shared binding during cleanup and revokes the deleted personal binding", async () => {
     const { session, receipt } = await publishReceipt();
-    const owner = await readLocalGitHubPublicationWorktreeOwner(receipt!);
-    try {
-      expect(() => owner.assertCurrent()).not.toThrow();
-      const remove = await preparePersonalGitHubSessionReceiptDeletion({
-        agentId: receipt!.agent_id,
-        generations: [
-          {
-            sessionKey: receipt!.session_key,
-            sessionId: receipt!.session_id,
-            lifecycleRevision: session.read().lifecycleRevision ?? null,
-          },
-        ],
-      });
-      await remove();
-      expect(session.read().sessionId).toBe(receipt!.session_id);
-      expect(() => owner.assertCurrent()).toThrow(
-        "GitHub publication lifecycle authority is unavailable; retry recovery.",
-      );
-    } finally {
-      owner.release();
-    }
+    const shared = await prepareGitHubPublicationSessionLifecycle({
+      publicationKind: "shared",
+      requestId: insertSharedWorktreeReceipt("shared-during-cleanup").request_id,
+    });
+    let sharedAvailable = false;
+    onTestFinished(
+      githubPublicationReceipts.subscribeFacts((_change, deletionPending) => {
+        if (deletionPending) {
+          sharedAvailable = Boolean(shared.readCurrent());
+        }
+      }),
+    );
+    const remove = await preparePersonalGitHubSessionReceiptDeletion({
+      agentId: receipt!.agent_id,
+      generations: [
+        {
+          sessionKey: receipt!.session_key,
+          sessionId: receipt!.session_id,
+          lifecycleRevision: session.read().lifecycleRevision ?? null,
+        },
+      ],
+    });
+    await remove();
+    expect(sharedAvailable).toBe(true);
+    expect(session.read().sessionId).toBe(receipt!.session_id);
   });
 
   it("preserves repository receipts when a session is recreated before receipt deletion admission", async () => {
-    const { owner } = fixture;
     const { session, published, receipt, binding, lifecycle } = await publishReceipt();
     const repositories = getSessionRepositoryWorkspaceStore();
     const workspace = await repositories.create({
@@ -178,11 +188,7 @@ describe("personal publication session lifecycle", () => {
     try {
       await waitForReceiptDeletion(waiting.promise, deletion);
       expect(session.read()).toBeUndefined();
-      expect(
-        readPersonalGitHubPublicationInDatabase(openOpenClawStateDatabase().db, owner, {
-          requestId: published.requestId,
-        }),
-      ).toEqual(receipt);
+      expect(readReceipt(published.requestId)).toEqual(receipt);
       const successor = {
         ...original,
         sessionId: "receipt-guard-successor",
@@ -202,14 +208,8 @@ describe("personal publication session lifecycle", () => {
       });
       expect(session.read()).toMatchObject(successor);
       expect(await repositories.get(workspace.workspaceId)).toEqual(workspace);
-      expect(
-        readPersonalGitHubPublicationInDatabase(openOpenClawStateDatabase().db, owner, {
-          requestId: published.requestId,
-        }),
-      ).toEqual(receipt);
-      expect(
-        readGitHubPublicationSessionLifecycle(binding, openOpenClawStateDatabase().db),
-      ).toEqual(lifecycle);
+      expect(readReceipt(published.requestId)).toEqual(receipt);
+      expect(readLifecycle(binding)).toEqual(lifecycle);
     } finally {
       release.resolve();
       await deletion;
@@ -218,7 +218,6 @@ describe("personal publication session lifecycle", () => {
   });
 
   it("preserves receipts and repository ownership when an owner write crosses the native receipt grant", async () => {
-    const { owner } = fixture;
     const { session, published, receipt, binding, lifecycle } = await publishReceipt();
     expect(lifecycle).toBeDefined();
     const repositories = getSessionRepositoryWorkspaceStore();
@@ -235,7 +234,6 @@ describe("personal publication session lifecycle", () => {
       lifecycleRevision: "receipt-successor-generation",
       updatedAt: Date.now(),
     };
-    // Admit the competing agent writer before receipt cleanup locks the shared-state database.
     const database = openOpenClawAgentDatabase({
       agentId: "main",
       path: resolveSqliteTargetFromSessionStorePath(session.storePath, { agentId: "main" }).path,
@@ -243,7 +241,6 @@ describe("personal publication session lifecycle", () => {
     let injected = false;
     let receiptAdmitted = false;
     let nativeAbsent = false;
-    // A competing writer must not inherit the guarded reader's artifact-preserving context.
     const inWriterContext = AsyncLocalStorage.snapshot();
     const held = holdReceiptDeletion();
     const admission = probe.admission(operationAdmission, (nativeRequest, grant, admit) => {
@@ -291,14 +288,8 @@ describe("personal publication session lifecycle", () => {
       expect(injected, String(outcome.error)).toBe(true);
       expect(session.read()).toEqual(successor);
       expect(await repositories.get(workspace.workspaceId)).toEqual(workspace);
-      expect(
-        readPersonalGitHubPublicationInDatabase(openOpenClawStateDatabase().db, owner, {
-          requestId: published.requestId,
-        }),
-      ).toEqual(receipt);
-      expect(
-        readGitHubPublicationSessionLifecycle(binding, openOpenClawStateDatabase().db),
-      ).toEqual(lifecycle);
+      expect(readReceipt(published.requestId)).toEqual(receipt);
+      expect(readLifecycle(binding)).toEqual(lifecycle);
       expect(nativeAbsent).toBe(true);
       expect(outcome.error).toMatchObject({
         message: expect.stringContaining(
@@ -314,7 +305,7 @@ describe("personal publication session lifecycle", () => {
   });
 
   it("preserves a same-key successor receipt while direct deletion removes historical receipts", async () => {
-    const { owner, client, context, coordinator, placements } = fixture;
+    const { client, context, coordinator, placements } = fixture;
     const {
       session,
       published: historical,
@@ -324,11 +315,7 @@ describe("personal publication session lifecycle", () => {
     } = await publishReceipt();
     await session.reset(placements);
     const original = session.read();
-    expect(
-      readPersonalGitHubPublicationInDatabase(openOpenClawStateDatabase().db, owner, {
-        requestId: historical.requestId,
-      }),
-    ).toEqual(oldReceipt);
+    expect(readReceipt(historical.requestId)).toEqual(oldReceipt);
     expect(oldLifecycle?.lifecycle_revision).not.toBe(original.lifecycleRevision);
     expect(
       await getSessionRepositoryWorkspaceStore().find({ agentId: "main", sessionKey: SESSION_KEY }),
@@ -343,11 +330,7 @@ describe("personal publication session lifecycle", () => {
         lateAction,
       );
       expect(late.requestId).not.toBe(historical.requestId);
-      expect(
-        readPersonalGitHubPublicationInDatabase(openOpenClawStateDatabase().db, owner, {
-          requestId: late.requestId,
-        }),
-      ).toMatchObject({
+      expect(readReceipt(late.requestId)).toMatchObject({
         status: "published",
         session_id: original.sessionId,
       });
@@ -391,43 +374,20 @@ describe("personal publication session lifecycle", () => {
         successorAction,
       );
       expect(published.requestId).not.toBe(historical.requestId);
-      const receipt = readPersonalGitHubPublicationInDatabase(
-        openOpenClawStateDatabase().db,
-        owner,
-        { requestId: published.requestId },
-      );
+      const receipt = readReceipt(published.requestId);
       const binding = { publicationKind: "personal" as const, requestId: published.requestId };
-      const lifecycle = readGitHubPublicationSessionLifecycle(
-        binding,
-        openOpenClawStateDatabase().db,
-      );
+      const lifecycle = readLifecycle(binding);
       expect(receipt).toMatchObject({ status: "published", session_id: successor.sessionId });
       expect(lifecycle?.lifecycle_revision).toBe(successor.lifecycleRevision);
       release.resolve();
       const outcome = await deletion;
       expect(outcome).toMatchObject({ ok: true, value: { deleted: true } });
-      expect(
-        readPersonalGitHubPublicationInDatabase(openOpenClawStateDatabase().db, owner, {
-          requestId: published.requestId,
-        }),
-      ).toEqual(receipt);
-      expect(
-        readGitHubPublicationSessionLifecycle(binding, openOpenClawStateDatabase().db),
-      ).toEqual(lifecycle);
+      expect(readReceipt(published.requestId)).toEqual(receipt);
+      expect(readLifecycle(binding)).toEqual(lifecycle);
       expect(session.read()).toMatchObject(successor);
-      expect(
-        readPersonalGitHubPublicationInDatabase(openOpenClawStateDatabase().db, owner, {
-          requestId: historical.requestId,
-        }),
-      ).toBeUndefined();
-      expect(
-        readGitHubPublicationSessionLifecycle(oldBinding, openOpenClawStateDatabase().db),
-      ).toBeUndefined();
-      expect(
-        readPersonalGitHubPublicationInDatabase(openOpenClawStateDatabase().db, owner, {
-          requestId: lateRequestId,
-        }),
-      ).toBeUndefined();
+      expect(readReceipt(historical.requestId)).toBeUndefined();
+      expect(readLifecycle(oldBinding)).toBeUndefined();
+      expect(readReceipt(lateRequestId)).toBeUndefined();
       expect(
         readGitHubPublicationSessionLifecycle(
           {
@@ -475,11 +435,7 @@ describe("personal publication session lifecycle", () => {
     const lifecycle_revision = session.read().lifecycleRevision;
     expect(originalLifecycle).toEqual({ lifecycle_revision, requester_authority_json: null });
     await session.reset(placements);
-    expect(
-      readPersonalGitHubPublicationInDatabase(openOpenClawStateDatabase().db, owner, {
-        requestId: result.requestId,
-      }),
-    ).toEqual(receipt);
+    expect(readReceipt(result.requestId)).toEqual(receipt);
     expect(
       (
         await rpc("sessions.github.status", {
@@ -493,14 +449,8 @@ describe("personal publication session lifecycle", () => {
       archivedAt: Date.now(),
     }));
     const target = { canonicalKey: SESSION_KEY, storeKeys: [SESSION_KEY] };
-    expect(
-      readPersonalGitHubPublicationInDatabase(openOpenClawStateDatabase().db, owner, {
-        requestId: result.requestId,
-      }),
-    ).toEqual(receipt);
-    expect(readGitHubPublicationSessionLifecycle(binding, openOpenClawStateDatabase().db)).toEqual(
-      originalLifecycle,
-    );
+    expect(readReceipt(result.requestId)).toEqual(receipt);
+    expect(readLifecycle(binding)).toEqual(originalLifecycle);
     const lostReply = probe.command(stateWorker, async (command, options, scope) => {
       const outcome = await scope.execute(command, options);
       if (command.type === "githubPublication.deleteSessionReceipts") {
@@ -517,14 +467,8 @@ describe("personal publication session lifecycle", () => {
       }),
     ).rejects.toThrow("committed receipt cleanup reply lost");
     lostReply.mockRestore();
-    expect(
-      readPersonalGitHubPublicationInDatabase(openOpenClawStateDatabase().db, owner, {
-        requestId: result.requestId,
-      }),
-    ).toBeUndefined();
-    expect(
-      readGitHubPublicationSessionLifecycle(binding, openOpenClawStateDatabase().db),
-    ).toBeUndefined();
+    expect(readReceipt(result.requestId)).toBeUndefined();
+    expect(readLifecycle(binding)).toBeUndefined();
     expect(installed.get(JSON.stringify(["personal", result.requestId]))).toEqual({
       kind: "absent",
     });

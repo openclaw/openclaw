@@ -1,15 +1,13 @@
 import path from "node:path";
-import { type DatabaseSync, StatementSync } from "node:sqlite";
-import { afterEach, expect, it } from "vitest";
-import {
-  observeSqliteReadSql,
-  trackSqliteStatementExecutions,
-} from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import type { DatabaseSync } from "node:sqlite";
+import { afterEach, expect, it, vi } from "vitest";
+import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import type { SessionAcpMeta } from "../../config/sessions/types.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
+import * as databaseAdmissions from "../../infra/sqlite-database-admission.js";
 import { admitSqliteSchema, runSqliteReadOperationSync } from "../../infra/sqlite-schema-facts.js";
 import { extractSqliteTableSchema } from "../../infra/sqlite-schema-sql.js";
+import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transaction.js";
 import {
   closeRetainedOpenClawStateReadConnections,
   withOpenClawStateReadOnlyLocation,
@@ -19,8 +17,10 @@ import { OPENCLAW_STATE_SCHEMA_SQL } from "../../state/openclaw-state-schema.js"
 import {
   buildAcpDatabaseSessionKey,
   deleteAcpSessionMetaRows,
+  readPublishedAcpSessionRows,
   upsertAcpSessionMetaRow,
 } from "./session-meta-keys.js";
+import { createAcpMeta } from "./session-meta-lifecycle.test-support.js";
 import type { AcpSessionReadCommand } from "./session-meta-read.types.js";
 import {
   prepareAcpSessionMetadataRead,
@@ -28,15 +28,11 @@ import {
 } from "./session-meta-read.worker.js";
 import { applyAcpSessionMutation, bindAcpSessionMeta } from "./session-meta-write.kernel.js";
 
-const databases: DatabaseSync[] = [];
+let resources = new DisposableStack();
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(() => {
-    closeRetainedOpenClawStateReadConnections();
-    for (const db of databases.splice(0)) {
-      if (db.isOpen) {
-        db.close();
-      }
-    }
+    resources.dispose();
+    resources = new DisposableStack();
     cleanup();
   }),
 );
@@ -49,154 +45,167 @@ const command = {
   type: "acpSessions.metadata",
   entries: [{ keys: [key], entry: { sessionId: "session", lifecycleRevision: "generation" } }],
 } satisfies AcpSessionReadCommand;
-function insert(db: DatabaseSync, name: string) {
+function insert(db: DatabaseSync, name: string, sessionKey = key) {
   upsertAcpSessionMetaRow(
     db,
     bindAcpSessionMeta({
-      sessionKey: key,
+      sessionKey,
       lifecycleRevision: "generation",
       updatedAt: 100,
-      meta: {
-        backend: "fixture",
-        agent: "main",
-        runtimeSessionName: name,
-        mode: "persistent",
-        state: "idle",
-        lastActivityAt: 100,
-      },
+      meta: createAcpMeta({ runtimeSessionName: name }),
     }),
   );
 }
+const expectName = (row: unknown, name: string) =>
+  expect(row).toMatchObject({ runtime_session_name: name });
 function fixture() {
   const pathname = path.join(tempDirs.make("openclaw-acp-read-cache-"), "state.sqlite");
   const writer = openNodeSqliteDatabase(pathname);
-  databases.push(writer);
+  resources.use(writer);
+  resources.defer(closeRetainedOpenClawStateReadConnections);
   writer.exec(`PRAGMA journal_mode=WAL; ${schema}
     CREATE TABLE config_machine_state (state_key TEXT PRIMARY KEY, value_json TEXT, updated_at_ms INTEGER);`);
-  const read = (input: AcpSessionReadCommand = command) => {
-    const metadata =
-      input.type === "acpSessions.metadata" ? prepareAcpSessionMetadataRead(input) : undefined;
-    return withOpenClawStateReadOnlyLocation(
-      ({ db }) => (metadata ? metadata.read(db) : readAcpSessionCommand(db, input)),
-      pathname,
-      pathname,
-      undefined,
-      undefined,
-      undefined,
-      true,
-      metadata?.readContentVersionRow,
-    );
+  const readerLocation = [pathname, pathname, undefined, undefined, undefined, true] as const;
+  const withReader = <T>(
+    run: Parameters<typeof withOpenClawStateReadOnlyLocation<T>>[0],
+    admission?: Parameters<typeof withOpenClawStateReadOnlyLocation>[7],
+  ) => withOpenClawStateReadOnlyLocation(run, ...readerLocation, admission);
+  const read = (
+    input: Extract<AcpSessionReadCommand, { type: "acpSessions.metadata" }> = command,
+  ) => {
+    const metadata = prepareAcpSessionMetadataRead(input);
+    return withReader(({ db }) => metadata.read(db), metadata.readContentVersionRow);
   };
-  return { writer, pathname, read };
+  return { writer, pathname, read, withReader };
 }
 
-it("reuses admitted ACP rows until an ACP write without freshness probes", () => {
+it("matches missing rows and metadata beyond the first admission batch", () => {
   const { writer, read } = fixture();
-  expect(read().rows).toEqual([null]);
-  expect(read().rows).toEqual([null]);
-  const observation = observeSqliteReadSql(StatementSync.prototype);
-  const metadataReads = () =>
-    observation.queries.filter((sql) => /^select\b.*(?:from|join) "acp_sessions"/isu.test(sql));
-  try {
-    expect(read().rows).toEqual([null]);
-    expect(read().rows).toEqual([null]);
-    expect(metadataReads()).toHaveLength(0);
-    insert(writer, "first");
-    expect(read().rows[0]).toMatchObject({ runtime_session_name: "first" });
-    expect(metadataReads()).toHaveLength(1);
-    const rows = read().rows;
-    expect(rows[0]).toMatchObject({ runtime_session_name: "first" });
-    if (rows[0] && "runtime_session_name" in rows[0]) {
-      rows[0].runtime_session_name = "caller-mutated";
-    }
-    expect(read().rows[0]).toMatchObject({ runtime_session_name: "first" });
+  insert(writer, "last-cohort");
+  const entries = Array.from({ length: 501 }, (_, index) => ({
+    keys: [index === 500 ? key : `missing-${index}`],
+    entry: command.entries[0]!.entry,
+  }));
+  const result = read({ type: "acpSessions.metadata", entries });
+  expect(result.rows.slice(0, 500)).toEqual(Array.from({ length: 500 }, () => null));
+  expectName(result.rows[500], "last-cohort");
+});
+
+it("bounds staged deletion receipts without retaining deleted metadata", () => {
+  const { writer, read } = fixture();
+  const keys = Array.from({ length: 129 }, (_, index) =>
+    buildAcpDatabaseSessionKey("agent:main:acp:staged-" + index, "main"),
+  );
+  for (const sessionKey of keys) {
+    insert(writer, "staged-session", sessionKey);
+  }
+  const publication = vi.spyOn(databaseAdmissions, "publishSqliteDatabaseAdmission");
+  resources.defer(() => publication.mockRestore());
+  runSqliteImmediateTransactionSync(writer, () => {
+    deleteAcpSessionMetaRows(writer, keys);
+    const stagedSizes = publication.mock.calls.flatMap(([, fact, value]) =>
+      fact.name === "acp.metadata" && value instanceof Map ? [value.size] : [],
+    );
+    expect(stagedSizes.length).toBeGreaterThan(0);
+    expect(Math.max(...stagedSizes)).toBeLessThanOrEqual(128);
+  });
+  for (const sessionKey of keys) {
     expect(
-      read({ ...command, entries: [{ keys: [key], entry: { sessionId: "successor" } }] }).rows,
+      read({
+        ...command,
+        entries: [{ keys: [sessionKey], entry: command.entries[0]!.entry }],
+      }).rows,
     ).toEqual([null]);
-    expect(metadataReads()).toHaveLength(1);
-    writer.prepare("INSERT INTO config_machine_state VALUES ('unrelated', '{}', 1)").run();
-    expect(read().rows[0]).toMatchObject({ runtime_session_name: "first" });
-    expect(metadataReads()).toHaveLength(1);
-    insert(writer, "second");
-    expect(read().rows[0]).toMatchObject({ runtime_session_name: "second" });
-    deleteAcpSessionMetaRows(writer, [key]);
-    expect(read().rows).toEqual([null]);
-    expect(metadataReads()).toHaveLength(3);
-    expect(observation.queries.filter((sql) => /data_version/iu.test(sql))).toEqual([]);
-  } finally {
-    observation.restore();
   }
 });
 
-it("keeps a pinned ACP snapshot and refreshes after it closes", () => {
-  const { writer, pathname, read } = fixture();
-  insert(writer, "before");
-  expect(read().rows[0]).toMatchObject({ runtime_session_name: "before" });
-  withOpenClawStateReadOnlyLocation(
-    ({ db }) => {
-      db.exec("BEGIN");
-      const readPinned = () => {
-        const metadata = prepareAcpSessionMetadataRead(command);
-        return runSqliteReadOperationSync(db, () => {
-          assertSupportedStateSchemaVersion(
-            db,
-            pathname,
-            undefined,
-            metadata.readContentVersionRow,
-          );
-          return metadata.read(db);
-        });
-      };
-      try {
-        expect(readPinned().rows[0]).toMatchObject({
-          runtime_session_name: "before",
-        });
-        insert(writer, "after");
-        expect(readPinned().rows[0]).toMatchObject({
-          runtime_session_name: "before",
-        });
-      } finally {
-        db.exec("COMMIT");
+it.each([false, true])(
+  "keeps committed metadata after a late absent read (evicted: %s)",
+  (evicted) => {
+    const { writer, pathname, read } = fixture();
+    const publish = databaseAdmissions.publishSqliteDatabaseAdmission;
+    let committed = false;
+    const paused = vi
+      .spyOn(databaseAdmissions, "publishSqliteDatabaseAdmission")
+      .mockImplementation((database, fact, value, options) => {
+        if (
+          !committed &&
+          fact.name === "acp.metadata" &&
+          value instanceof Map &&
+          value.has(key) &&
+          value.get(key) === undefined
+        ) {
+          committed = true;
+          insert(writer, "committed-during-read");
+          if (evicted) {
+            for (let index = 0; index < 128; index++) {
+              insert(writer, "other-session", "other-" + index);
+            }
+          }
+        }
+        return publish(database, fact, value, options);
+      });
+    try {
+      read();
+      expect(committed).toBe(true);
+      if (!evicted) {
+        expectName(
+          readPublishedAcpSessionRows(pathname, command.entries)?.[0],
+          "committed-during-read",
+        );
       }
-    },
-    pathname,
-    pathname,
-    undefined,
-    undefined,
-    undefined,
-    true,
-  );
-  expect(read().rows[0]).toMatchObject({ runtime_session_name: "after" });
-});
+      expectName(read().rows[0], "committed-during-read");
+    } finally {
+      paused.mockRestore();
+    }
+  },
+);
 
-it("invalidates admitted ACP rows after local native writes and reader retirement", () => {
-  const { writer, read } = fixture();
-  insert(writer, "initial");
+it("invalidates local writes and retired readers while preserving a pinned ACP snapshot", () => {
+  const { writer, pathname, read, withReader } = fixture();
+  insert(writer, "before");
   admitSqliteSchema(writer);
   const localRead = () =>
     runSqliteReadOperationSync(writer, () => readAcpSessionCommand(writer, command));
-  expect(localRead().rows[0]).toMatchObject({ runtime_session_name: "initial" });
+  expectName(localRead().rows[0], "before");
   insert(writer, "local");
-  expect(localRead().rows[0]).toMatchObject({ runtime_session_name: "local" });
-  expect(read().rows[0]).toMatchObject({ runtime_session_name: "local" });
+  expectName(localRead().rows[0], "local");
+  expectName(read().rows[0], "local");
+  withReader(({ db }) => {
+    db.exec("BEGIN");
+    const readPinned = () => {
+      const metadata = prepareAcpSessionMetadataRead(command);
+      return runSqliteReadOperationSync(db, () => {
+        assertSupportedStateSchemaVersion(db, pathname, undefined, metadata.readContentVersionRow);
+        return metadata.read(db);
+      });
+    };
+    try {
+      expectName(readPinned().rows[0], "local");
+      insert(writer, "after");
+      expectName(readPinned().rows[0], "local");
+      expectName(readPublishedAcpSessionRows(pathname, command.entries)?.[0], "after");
+    } finally {
+      db.exec("COMMIT");
+    }
+  });
+  expectName(read().rows[0], "after");
   closeRetainedOpenClawStateReadConnections();
   insert(writer, "reopened");
-  expect(read().rows[0]).toMatchObject({ runtime_session_name: "reopened" });
+  expectName(read().rows[0], "reopened");
 });
 
 it("publishes decoded set and clear postimages without rereading metadata after either write", () => {
-  const { writer, read } = fixture();
+  const { writer, pathname, read } = fixture();
   const input = {
     agentId: "main",
     storageSessionKey: "agent:main:acp:cache",
     sessionKey: "agent:main:acp:cache",
-    entry: { sessionId: "session", lifecycleRevision: "generation", updatedAt: 200 },
+    entry: { ...command.entries[0]!.entry, updatedAt: 200 },
   };
-  const meta: SessionAcpMeta = {
-    backend: "fixture",
-    agent: "main",
+  const result = { kind: "acp", ...command.entries[0]!.entry, sessionStartedAt: undefined };
+  const meta = createAcpMeta({
     runtimeSessionName: "returned-row",
-    mode: "persistent",
     state: "error",
     lastActivityAt: 200,
     identity: {
@@ -208,36 +217,21 @@ it("publishes decoded set and clear postimages without rereading metadata after 
     cwd: "/synthetic/workspace",
     runtimeOptions: { model: "fixture-model" },
     lastError: "synthetic error",
-  };
-  const counter = trackSqliteStatementExecutions(writer, ["read", "write"], (sql) => {
-    if (!/\bacp_sessions\b/iu.test(sql)) {
-      return null;
-    }
-    return /^select\b/iu.test(sql) ? "read" : "write";
   });
-  try {
-    expect(applyAcpSessionMutation(writer, { ...input, decision: { kind: "set", meta } })).toEqual({
-      kind: "acp",
-      sessionId: "session",
-      lifecycleRevision: "generation",
-      sessionStartedAt: undefined,
-      acp: meta,
-    });
-    expect(read().rows[0]).toMatchObject({
-      runtime_session_name: "returned-row",
-      runtime_options_json: JSON.stringify(meta.runtimeOptions),
-      last_error: meta.lastError,
-    });
-    expect(applyAcpSessionMutation(writer, { ...input, decision: { kind: "clear" } })).toEqual({
-      kind: "acp",
-      sessionId: "session",
-      lifecycleRevision: "generation",
-      sessionStartedAt: undefined,
-      acp: null,
-    });
-    expect(counter.counts).toEqual({ read: 0, write: 2 });
-    expect(read().rows).toEqual([null]);
-  } finally {
-    counter.restore();
-  }
+  const counter = trackSqliteStatementExecutions(writer, ["read", "write"], (sql) =>
+    /\bacp_sessions\b/iu.test(sql) ? (/^select\b/iu.test(sql) ? "read" : "write") : null,
+  );
+  resources.defer(counter.restore);
+  const mutate = (decision: Parameters<typeof applyAcpSessionMutation>[1]["decision"]) =>
+    applyAcpSessionMutation(writer, { ...input, decision });
+  expect(mutate({ kind: "set", meta })).toEqual({ ...result, acp: meta });
+  Object.assign(read().rows[0]!, { runtime_session_name: "caller-mutated" });
+  expectName(read().rows[0], "returned-row");
+  expect(
+    read({ ...command, entries: [{ keys: [key], entry: { sessionId: "successor" } }] }).rows,
+  ).toEqual([null]);
+  expect(mutate({ kind: "clear" })).toEqual({ ...result, acp: null });
+  expect(counter.counts).toEqual({ read: 0, write: 2 });
+  expect(read().rows).toEqual([null]);
+  expect(readPublishedAcpSessionRows(pathname, command.entries)).toEqual([null]);
 });

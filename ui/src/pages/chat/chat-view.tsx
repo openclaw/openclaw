@@ -1,175 +1,248 @@
+import { dynamic } from "@solidjs/web";
 import type { Component } from "solid-js";
-import { createEffect, createMemo, createSignal, Show, untrack } from "solid-js";
+import { createMemo, createSignal, createUniqueId, lazy, merge, Show, useContext } from "solid-js";
 import type { ControlUiSurfaceProps } from "../../../../src/plugin-sdk/control-ui.js";
 import type { ApplicationContext } from "../../app/context-types.ts";
-import { ExecApprovalCard } from "../../components/exec-approval-card-solid.tsx";
+import { isBrowserPanelAvailable } from "../../app/panel-availability.ts";
+import { createSkillFileHovercard } from "../../components/skill-file-hovercard.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
+import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
+import { composerInputFocusElement, focusComposerInput } from "../../lib/composer-input.ts";
 import {
   KEYBOARD_SHORTCUT_COMBOS,
   matchesShortcutCombo,
 } from "../../lib/keyboard-shortcut-contract.ts";
+import { projectGateway } from "../../lib/reactive/application.ts";
 import { ApplicationProvider, useOptionalApplication } from "../../lib/reactive/context.ts";
-import { t } from "../../lib/reactive/i18n.ts";
-import { projectSource } from "../../lib/reactive/projection.ts";
+import { connectedElementRef, elementRef } from "../../lib/reactive/element-ref.ts";
+import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
+import { projectPresentation } from "../../lib/reactive/presentation.ts";
+import { orderSessionPullRequests } from "../../lib/session-pull-request-presentation.ts";
 import { scopedSessionArtifactKey } from "../../lib/sessions/session-key.ts";
-import { PRESENTATION_CHANGED_EVENT } from "../../lit/presentation-binding.ts";
-import { LitContent, solidContent, emptyLegacyContent } from "../../lit/solid-content.tsx";
+import { ContentPresentation } from "../../lib/solid/presentation.ts";
+import { PluginSurface } from "../../plugins/control-ui-view.solid.tsx";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
-import { loadChatPendingInputs } from "./chat-pending-inputs.ts";
+import { hasTerminalRunStatus, isChatRunWorking } from "./chat-run-working.ts";
 import { forwardChatWheelToTranscript } from "./chat-scroll-input.ts";
-import { createChatViewFrame, type ChatProps, type ChatViewFrame } from "./chat-view-frame.ts";
+import { listSubagents } from "./chat-subagent-wait.ts";
+import { createChatViewFrame, type ChatProps } from "./chat-view-frame.ts";
 import {
+  ChatUsageLimitDialog,
+  chatGptUsageLimitKind,
   renderChatComposerNotices as ChatComposerNoticesView,
+  renderChatConversationNotices as ChatConversationNotices,
   renderChatTopbarNotices as ChatTopbarNotices,
 } from "./chat-view-notices.tsx";
-import { ChatCommentController } from "./components/chat-comment-controller.ts";
+import {
+  ChatTranscript,
+  ChatTranscriptCompanion,
+  type ChatTranscriptInput,
+} from "./chat-view-transcript.tsx";
+import type { ChatActivityPillsProps } from "./components/chat-activity-pills-types.ts";
+import { publicationOutsidePills } from "./components/chat-activity-pills-visibility.ts";
+import { ChatCommentController } from "./components/chat-comment-controller.tsx";
+import { ChatComposerGuidance } from "./components/chat-composer-disabled-banner.tsx";
+import { ChatComposerPluginContributions } from "./components/chat-composer-plugin-contributions.tsx";
 import {
   ComposerQuestionDock,
-  resolveComposerQuestionPanel,
+  createComposerQuestionPanel,
 } from "./components/chat-composer-question.tsx";
+import type { ComposerQuestions } from "./components/chat-composer-questions.ts";
 import { ComposerQueue } from "./components/chat-composer-regions.tsx";
-import { getChatComposerState, hasTerminalRunStatus } from "./components/chat-composer-state.ts";
+import { getChatComposerState } from "./components/chat-composer-state.ts";
 import { ChatComposer } from "./components/chat-composer.tsx";
+import { ChatConversationHistoryError } from "./components/chat-conversation-history-error.tsx";
+import { ChatConversationMobile } from "./components/chat-conversation-presentation.ts";
 import { isImageLightboxEvent, openInlineChatImage } from "./components/chat-image-lightbox.ts";
-import { renderChatPullRequests } from "./components/chat-pull-requests.ts";
-import { renderChatSelectionAnnotations } from "./components/chat-selection-annotations.ts";
-import { renderChatSessionSuggestions } from "./components/chat-session-suggestions.ts";
-import { renderChatSwarmProgress } from "./components/chat-swarm-progress.ts";
-import { renderChatTaskSuggestionTray } from "./components/chat-task-suggestions.ts";
+import { ChatLazyBoundary } from "./components/chat-lazy-boundary.tsx";
+import { hasChatPullRequests } from "./components/chat-pull-requests.ts";
+import { ChatSelectionAnnotations } from "./components/chat-selection-annotations.tsx";
+import "../../components/resizable-divider.ts";
 import {
-  renderTranscriptSearch,
+  getTranscriptState,
   toggleTranscriptSearch,
 } from "./components/chat-thread-interactions.ts";
-import { ChatThread } from "./components/chat-thread-view.tsx";
-import "../../components/resizable-divider.ts";
+import { TranscriptSearch } from "./components/chat-transcript-search.tsx";
+import { TemplateSetupComposer } from "./template-setup-composer.tsx";
+
+registerEnglishCatalog(registerChatSessionEnglish);
+
 export type { ChatProps } from "./chat-view-frame.ts";
 
-type ChatViewInput = {
-  props: ChatProps;
-  frame: ChatViewFrame;
+const BrowserSignIn = lazy(() => import("./components/chat-browser-sign-in.tsx"));
+const loadFooterNotices = () => import("./chat-footer-session-notices.tsx");
+const ChatFooterSessionNotices = lazy(loadFooterNotices, {
+  export: "ChatFooterSessionNotices",
+});
+const ChatComposerApproval = lazy(loadFooterNotices, {
+  export: "ChatComposerApproval",
+});
+
+export type ChatViewInput = ChatTranscriptInput & {
+  questions: ComposerQuestions;
+  showComposerSessionCards: boolean;
   presented: boolean;
   application?: ApplicationContext;
+  getTranscriptElement: () => HTMLDivElement | null;
+  getScrollToLatestElement: () => HTMLButtonElement | null;
 };
 
-function ChatTranscript(input: ChatViewInput) {
-  return <ChatThread props={input.frame.threadProps} transcript={input.props.transcript} />;
-}
+function ChatFooterContent(
+  input: ChatViewInput & {
+    mobileComposition?: boolean;
+    activities?: ChatActivityPillsProps;
+    toolbar?: boolean;
+  },
+) {
+  const parentPresented = useContext(ContentPresentation);
+  const sessionArtifactKey = () =>
+    scopedSessionArtifactKey(input.props.sessionKey, input.props.currentAgentId ?? undefined);
+  const gateway = input.application && projectGateway(input.application.gateway);
+  const approval = () =>
+    !input.mobileComposition &&
+    Boolean(input.props.inlineApproval && input.props.onApprovalDecision);
+  const pullRequestRows = createMemo(() => {
+    if (!input.showComposerSessionCards) {
+      return undefined;
+    }
+    const rows = {
+      pullRequests: input.activities?.pullRequests ? [] : (input.props.pullRequests ?? []),
+      branch: input.activities?.publication ? undefined : input.props.pullRequestsBranch,
+      branchDismissed: input.props.pullRequestsBranchDismissed,
+      publication: publicationOutsidePills(input.activities, input.props.githubPublication),
+    };
+    return hasChatPullRequests(rows) ? rows : undefined;
+  });
+  const pendingPublications = createMemo(() => [
+    ...(input.props.githubPublication?.result?.status === "needs_confirmation"
+      ? [input.props.githubPublication]
+      : []),
+    ...(input.props.githubPublicationTasks ?? []),
+  ]);
 
-function ChatFooterContent(input: ChatViewInput) {
-  const pendingInputs = () => input.frame.pendingInputs;
-  const pendingButton = (page: "earlier" | "latest") => (
-    <button
-      class="btn btn--sm"
-      type="button"
-      disabled={pendingInputs()?.loading}
-      onClick={() => {
-        if (input.props.historyState) {
-          void loadChatPendingInputs(
-            input.props.historyState,
-            page === "earlier" ? pendingInputs()?.page.nextBefore : undefined,
-          );
-        }
-      }}
-    >
-      {t(`chat.pendingInputs.${page}`)}
-    </button>
-  );
   return (
     <>
       <Show
         when={
-          pendingInputs() &&
-          (pendingInputs()?.error ||
-            pendingInputs()?.page.nextBefore !== undefined ||
-            pendingInputs()?.before !== undefined)
+          input.presented &&
+          parentPresented() &&
+          gateway &&
+          isBrowserPanelAvailable(gateway.read().snapshot)
         }
       >
-        <div class="chat-pending-inputs" role="status">
-          <Show when={pendingInputs()?.error}>
-            <span>{pendingInputs()?.error}</span>
-          </Show>
-          <Show when={pendingInputs()?.page.nextBefore !== undefined}>
-            {pendingButton("earlier")}
-          </Show>
-          <Show when={pendingInputs()?.before !== undefined}>{pendingButton("latest")}</Show>
-        </div>
+        <ChatLazyBoundary>
+          <BrowserSignIn chat={input.props} sessionKey={sessionArtifactKey()} />
+        </ChatLazyBoundary>
       </Show>
-      <Show when={input.props.inlineApproval && input.props.onApprovalDecision}>
-        <div class="chat-inline-approval">
-          <ExecApprovalCard
-            props={{
-              approval: input.props.inlineApproval!,
-              sourceSession: input.frame.approvalSourceSession,
-              busy: input.props.approvalBusy === true,
-              canGrant: input.props.approvalCanGrant,
-              error: input.props.approvalErrors?.get(input.props.inlineApproval!.id) ?? null,
-              variant: "inline",
-              onDecision: input.props.onApprovalDecision!,
-            }}
+      <Show
+        when={
+          approval() ||
+          pullRequestRows() ||
+          pendingPublications().length ||
+          input.props.sessionSuggestions?.length
+        }
+      >
+        <ChatLazyBoundary>
+          <ChatFooterSessionNotices
+            {...input}
+            approval={approval()}
+            rows={pullRequestRows()}
+            publications={pendingPublications()}
           />
-        </div>
+        </ChatLazyBoundary>
       </Show>
-      <Show when={!input.props.detailsEnabled}>
-        <LitContent
-          value={renderChatPullRequests({
-            pullRequests: input.props.pullRequests ?? [],
-            gateway: input.props.pullRequestsGateway,
-            sessionId: input.props.pullRequestsSessionId,
-            sessionKey: scopedSessionArtifactKey(
-              input.props.sessionKey,
-              input.props.currentAgentId ?? undefined,
-            ),
-            presented: input.props.presented ?? true,
-            branch: input.props.pullRequestsBranch,
-            branchDismissed: input.props.pullRequestsBranchDismissed,
-            status: input.props.pullRequestsStatus ?? "ready",
-            onDismiss: (pullRequest) => input.props.onDismissPullRequest?.(pullRequest),
-            onDismissBranch: input.props.onDismissPullRequestsBranch,
-            onOpenSessionDiff: input.props.onOpenSessionDiff,
-            publication: input.props.githubPublication,
-          })}
-        />
-      </Show>
-      <LitContent
-        value={renderChatSessionSuggestions({
-          suggestions: input.props.sessionSuggestions ?? [],
-          role: input.props.sessionSuggestionRole,
-          busyIds: input.props.sessionSuggestionBusyIds ?? new Set(),
-          archived: input.props.sessionSuggestionsArchived === true,
-          canResolve: input.props.canResolveSessionSuggestions === true,
-          onResolve: (suggestion, resolution) =>
-            input.props.onResolveSessionSuggestion?.(suggestion, resolution),
-        })}
+      <ChatComposerPluginContributions
+        kind="composer"
+        composer={input.props}
+        presented={input.presented}
+        toolbar={input.toolbar}
       />
-      <Show when={input.props.swarm}>
-        <LitContent value={renderChatSwarmProgress(input.props.swarm!)} />
-      </Show>
-      <Show when={input.application}>
-        <openclaw-plugin-contributions
-          prop:kind="composer"
-          prop:sessionKey={input.props.sessionKey}
-          prop:agentId={input.props.currentAgentId}
-          prop:presented={input.presented}
-        />
-      </Show>
     </>
   );
 }
 
 function ChatComposerView(input: ChatViewInput) {
+  const activities = createMemo((): ChatActivityPillsProps | undefined => {
+    const destinations = input.props.mobileActivities;
+    if (!destinations) {
+      return undefined;
+    }
+    const goal = input.props.selectedSession?.goal;
+    const card = input.props.progressCard;
+    return {
+      presented: input.presented,
+      navigate: !input.props.mobileComposer,
+      approvalPending: Boolean(input.props.inlineApproval),
+      subagents: destinations.onOpenSubagents
+        ? { activities: listSubagents(input.props), onOpen: destinations.onOpenSubagents }
+        : undefined,
+      goal:
+        goal && destinations.onOpenGoal
+          ? {
+              onOpen: destinations.onOpenGoal,
+              value: goal,
+              goalRunState: input.props.selectedSession?.goalRunState,
+              pending: input.props.goalPending,
+            }
+          : undefined,
+      progress:
+        card && destinations.onOpenProgress
+          ? {
+              card,
+              pane: input.props,
+              hasActiveRun: isChatRunWorking(input.props),
+              refresh: input.props.progressCardRefresh?.state,
+              onOpen: destinations.onOpenProgress,
+            }
+          : undefined,
+      pullRequests: destinations.onOpenPullRequest
+        ? {
+            items: orderSessionPullRequests(input.props.pullRequests ?? []),
+            status: input.props.pullRequestsStatus ?? "ready",
+            onOpen: destinations.onOpenPullRequest,
+          }
+        : undefined,
+      publication:
+        input.props.githubPublication && destinations.publication?.eligible
+          ? { view: input.props.githubPublication, onOpen: destinations.publication.onOpen }
+          : undefined,
+    };
+  });
+  const showProgress = () => input.showComposerSessionCards && !activities()?.progress;
   return (
     <ChatComposer
       {...input.props}
-      renderRevision={input.frame}
-      progressCard={input.props.detailsEnabled ? null : input.props.progressCard}
-      progressCardInitialLoading={
-        input.props.detailsEnabled ? false : input.props.progressCardInitialLoading
-      }
-      asyncQuestions={input.frame.asyncQuestions}
+      questions={input.questions}
+      getTranscriptElement={input.getTranscriptElement}
+      getScrollToLatestElement={input.getScrollToLatestElement}
+      progressCard={showProgress() ? input.props.progressCard : null}
+      progressCardInitialLoading={showProgress() && input.props.progressCardInitialLoading}
       displayQueue={input.frame.displayQueue}
-      footerContent={<ChatFooterContent {...input} />}
+      footerContent={
+        <ChatFooterContent
+          {...input}
+          mobileComposition={input.props.mobileComposer}
+          activities={activities()}
+        />
+      }
+      composerPresented={input.presented}
+      mobileActivityPills={activities()}
+      mobileApprovalContent={
+        <Show
+          when={
+            input.props.mobileComposer &&
+            input.props.inlineApproval &&
+            input.props.onApprovalDecision
+          }
+        >
+          <div class="agent-chat__mobile-approval">
+            <ChatLazyBoundary>
+              <ChatComposerApproval {...input} mobile />
+            </ChatLazyBoundary>
+          </div>
+        </Show>
+      }
       notices={<ChatComposerNoticesView {...input.props} />}
-      onRequestUpdate={input.frame.requestUpdate}
       onToggleRealtimeTalk={
         input.props.suggestionComposer ? undefined : input.props.onToggleRealtimeTalk
       }
@@ -179,47 +252,52 @@ function ChatComposerView(input: ChatViewInput) {
 }
 
 function ChatComposerCompanion(input: ChatViewInput) {
+  const composer = createMemo(() => merge(input.props, { displayQueue: input.frame.displayQueue }));
+  const questionPanel = createComposerQuestionPanel(
+    () => input.questions,
+    () => input.getTranscriptElement,
+  );
   return (
     <div class="chat-footer__context">
-      <ChatFooterContent {...input} />
+      <ChatFooterContent {...input} toolbar={false} />
       <div class="agent-chat__composer-notices">
         <ChatComposerNoticesView {...input.props} />
       </div>
-      <ComposerQuestionDock
-        panel={resolveComposerQuestionPanel(
-          { ...input.props, asyncQuestions: input.frame.asyncQuestions },
-          getChatComposerState(input.props.paneId),
-          input.frame.requestUpdate,
-        )}
-      />
+      <ComposerQuestionDock panel={questionPanel()} />
+      <ChatComposerGuidance banner={input.props.disabledBanner} />
       <ComposerQueue
-        composer={{ ...input.props, displayQueue: input.frame.displayQueue }}
+        composer={composer()}
         showAbortableUi={
           Boolean(input.props.canAbort && input.props.onAbort) &&
           !hasTerminalRunStatus(input.props.runStatus)
         }
       />
       <Show when={!input.props.suggestionComposer}>
-        <LitContent
-          value={renderChatSelectionAnnotations({ ...input.props, disabled: !input.props.canSend })}
-        />
+        <ChatSelectionAnnotations {...input.props} disabled={!input.props.canSend} />
       </Show>
-      <LitContent value={input.props.composerRecovery ?? emptyLegacyContent} />
+      <Show when={input.props.composerRecovery}>
+        {(recovery) => {
+          const Recovery = dynamic(() => recovery().component);
+          return <Recovery {...recovery()} />;
+        }}
+      </Show>
     </div>
   );
 }
 
-/** Plugin mountDefault creates a separate root and must carry its application scope. */
 function ChatSurfaceContent(input: { view: Component<ChatViewInput>; viewProps: ChatViewInput }) {
-  const View = untrack(() => input.view);
+  const View = dynamic(() => input.view);
+  const mobile = createMemo(() => input.viewProps.props.mobileComposer === true);
   return (
-    <Show when={input.viewProps.application} keyed fallback={<View {...input.viewProps} />}>
-      {(application) => (
-        <ApplicationProvider value={application}>
-          <View {...input.viewProps} />
-        </ApplicationProvider>
-      )}
-    </Show>
+    <ChatConversationMobile value={mobile}>
+      <Show when={input.viewProps.application} keyed fallback={<View {...input.viewProps} />}>
+        {(application) => (
+          <ApplicationProvider value={application}>
+            <View {...input.viewProps} />
+          </ApplicationProvider>
+        )}
+      </Show>
+    </ChatConversationMobile>
   );
 }
 
@@ -235,106 +313,223 @@ function ChatSurface(input: {
   viewProps: ChatViewInput;
   view: Component<ChatViewInput>;
   companion?: Component<ChatViewInput>;
+  replacementRef?: (element: HTMLElement) => void | (() => void);
 }) {
-  const app = useOptionalApplication();
-  const runtime = projectSource(app?.plugins, {
-    read: (source) => source,
-    subscribe: (source, publish) => source?.subscribe(publish) ?? (() => {}),
-    equality: "revision",
-  });
-  const selected = createMemo(() =>
-    runtime.read()?.selectedReplacement(input.binding["prop:surface"]),
+  const render = (view: Component<ChatViewInput>) => (
+    <ChatSurfaceContent view={view} viewProps={input.viewProps} />
   );
   return (
-    <Show when={selected()} fallback={<input.view {...input.viewProps} />}>
-      <openclaw-plugin-view
-        {...input.binding}
-        prop:presented={input.viewProps.presented}
-        data-plugin-composer={input.binding["prop:surface"] === "composer" ? "" : undefined}
-        prop:defaultView={solidContent(ChatSurfaceContent, {
-          view: input.view,
-          viewProps: input.viewProps,
-        })}
-        prop:replacementCompanion={
-          input.companion
-            ? solidContent(ChatSurfaceContent, {
-                view: input.companion,
-                viewProps: input.viewProps,
-              })
-            : undefined
-        }
-      />
-    </Show>
+    <PluginSurface
+      surface={input.binding["prop:surface"]}
+      props={input.binding["prop:props"]}
+      presented={input.viewProps.presented}
+      replacementRef={input.replacementRef}
+      renderDefault={() => render(input.view)}
+      renderCompanion={() => input.companion && render(input.companion)}
+    />
   );
 }
 
-export function ChatView(input: { props: ChatProps; application?: ApplicationContext }) {
+export function ChatView(input: {
+  props: ChatProps;
+  sessionChat?: ChatProps;
+  application?: ApplicationContext;
+  questions: ComposerQuestions;
+}) {
   return (
-    <Show when={input.application} keyed fallback={<ChatContent props={input.props} />}>
+    <Show
+      when={input.application}
+      keyed
+      fallback={
+        <ChatContent
+          props={input.props}
+          sessionChat={input.sessionChat}
+          questions={input.questions}
+        />
+      }
+    >
       {(application) => (
         <ApplicationProvider value={application}>
-          <ChatContent props={input.props} />
+          <ChatContent
+            props={input.props}
+            sessionChat={input.sessionChat}
+            questions={input.questions}
+          />
         </ApplicationProvider>
       )}
     </Show>
   );
 }
 
-function ChatContent(input: { props: ChatProps }) {
-  const application = useOptionalApplication();
-  const frame = createMemo(() => createChatViewFrame(input.props));
-  const [presentationRevision, setPresentationRevision] = createSignal(0, { ownedWrite: true });
-  createEffect(
-    () => input.props.presented,
-    (binding) => {
-      if (typeof binding !== "object") {
-        return undefined;
-      }
-      const notify = () => setPresentationRevision((value) => value + 1);
-      binding.owner.addEventListener(PRESENTATION_CHANGED_EVENT, notify);
-      return () => binding.owner.removeEventListener(PRESENTATION_CHANGED_EVENT, notify);
-    },
-  );
-  const presented = () => {
-    presentationRevision();
-    const binding = input.props.presented;
-    return typeof binding === "object" ? binding.isPresented() : (binding ?? true);
+function ChatContent(input: {
+  props: ChatProps;
+  sessionChat?: ChatProps;
+  questions: ComposerQuestions;
+}) {
+  let handoffRetryFocus: (() => void) | undefined;
+  const { bind: bindViewport, read: getTranscriptElement } = connectedElementRef<HTMLDivElement>();
+  const bindTranscriptViewport = (element: HTMLDivElement) => {
+    const release = bindViewport(element);
+    if (handoffRetryFocus) {
+      queueMicrotask(handoffRetryFocus);
+    }
+    return release;
   };
+  const { bind: bindScrollToLatestButton, read: getScrollToLatestElement } =
+    connectedElementRef<HTMLButtonElement>();
+  const replacementComposer = connectedElementRef<HTMLElement>();
+  const composerTargetId = createUniqueId();
+  const { bind: bindComposerFooter, read: getComposerFooter } =
+    connectedElementRef<HTMLDivElement>();
+  const application = useOptionalApplication();
+  const gateway = application && projectGateway(application.gateway);
+  const skillFileHovercard = createSkillFileHovercard({
+    get client() {
+      return gateway?.read().snapshot.client ?? null;
+    },
+    get agentId() {
+      return input.props.currentAgentId ?? undefined;
+    },
+    get sessionKey() {
+      return input.props.sessionKey;
+    },
+    onOpenFile: (file, line) =>
+      input.props.onOpenSidebar?.({
+        kind: "file",
+        ...file,
+        name: "SKILL.md",
+        language: "markdown",
+        line,
+      }),
+  });
+  const presentation = createMemo(() => projectPresentation(input.props.presented ?? true));
+  const presented = () => presentation().read();
+  const usageKind = () => chatGptUsageLimitKind(input.props.runError);
+  const usageRunId = () => input.props.runError?.runId;
+  const usageKey = () =>
+    usageKind() && JSON.stringify([input.props.sessionKey, usageKind(), usageRunId()]);
+  const [closedUsage, setClosedUsage] = createSignal<string>();
+  const usageDetails = (runId: string | undefined) =>
+    usageKey() && runId === usageRunId() ? () => setClosedUsage(undefined) : undefined;
+  const frame = createMemo(() => {
+    return createChatViewFrame(
+      input.sessionChat ?? input.props,
+      (replacement) => {
+        const replacementElement = replacement && replacementComposer.read();
+        const footer = getComposerFooter();
+        const composer = getChatComposerState(input.props.paneId).composerTextarea;
+        const target =
+          replacementElement || (composer && composerInputFocusElement(composer)) || footer;
+        if (target === footer) {
+          footer?.setAttribute("tabindex", "-1");
+        }
+        target?.focus({ preventScroll: true });
+      },
+      input.questions.source()!.asyncQuestions,
+      () => input.props,
+      usageDetails,
+    );
+  });
   const viewProps = () => ({
+    questions: input.questions,
     props: input.props,
     frame: frame(),
+    showComposerSessionCards: !input.props.detailsEnabled && !input.props.hideComposerSessionCards,
     presented: presented(),
     application,
+    bindTranscriptViewport,
+    getTranscriptElement,
+    getScrollToLatestElement,
   });
   const historyMessage = () => {
     const state = frame().historyLoadState;
     return state?.phase === "failed" ? state.message : "";
   };
+  const retryControl = connectedElementRef<HTMLButtonElement>();
+  const conversationFrame = connectedElementRef<HTMLDivElement>();
+  const retryHistory = (event: MouseEvent & { currentTarget: HTMLButtonElement }) => {
+    const state = input.props.historyState;
+    if (!state || getChatHistoryLoadState(state).phase !== "failed") {
+      return;
+    }
+    const action = event.currentTarget;
+    const document = action.ownerDocument;
+    const wasFocused = document.activeElement === action;
+    const sessionKey = input.props.sessionKey;
+    const cold = frame().transcriptEmpty;
+    const read = input.props.onRefresh();
+    if (!read || !wasFocused) {
+      return;
+    }
+    const view = document.defaultView;
+    const isCurrent = () => presented() && input.props.sessionKey === sessionKey;
+    const focusConversation = () => {
+      const transcript = getTranscriptElement();
+      const target = retryControl.read() ?? (transcript?.role === "log" ? transcript : null);
+      target?.focus({ preventScroll: true });
+    };
+    let interim: HTMLDivElement | null = null;
+    let settled = false;
+    const finishHandoff = () => {
+      if (settled && interim && document.activeElement === interim && isCurrent()) {
+        focusConversation();
+      }
+    };
+    view?.requestAnimationFrame(() => {
+      if (action.isConnected || document.activeElement !== document.body || !isCurrent()) {
+        return;
+      }
+      if (!cold || settled) {
+        focusConversation();
+      }
+      if (document.activeElement === document.body) {
+        interim = conversationFrame.read();
+        interim?.setAttribute("tabindex", "-1");
+        interim?.focus({ preventScroll: true });
+        if (interim && document.activeElement === interim) {
+          handoffRetryFocus = finishHandoff;
+        }
+      }
+    });
+    const settle = () => {
+      settled = true;
+      view?.requestAnimationFrame(finishHandoff);
+    };
+    void read.then(settle, settle);
+  };
+  const forwardWheel = (event: WheelEvent) =>
+    forwardChatWheelToTranscript(event, input.props.transcript.scrollElement);
   const historyFailure = (inline: boolean) => (
     <div
       class={["chat-history-error", { "chat-history-error--inline": inline }]}
       role={inline ? "status" : "alert"}
+      onWheel={inline ? forwardWheel : undefined}
     >
-      <span>{historyMessage()}</span>
-      <button
-        class="btn btn--sm"
-        type="button"
-        onClick={() => {
-          const state = input.props.historyState;
-          if (state && getChatHistoryLoadState(state).phase === "failed") {
-            input.props.onRefresh();
-            state.requestUpdate?.();
-          }
-        }}
-      >
-        {t("common.retry")}
-      </button>
+      {inline ? (
+        <>
+          <span>{historyMessage()}</span>
+          <button
+            class="btn btn--sm"
+            type="button"
+            ref={[elementRef(retryControl.bind)]}
+            onClick={retryHistory}
+          >
+            {t("common.retry")}
+          </button>
+        </>
+      ) : (
+        <ChatConversationHistoryError
+          message={historyMessage()}
+          onRetry={retryHistory}
+          bindRetry={retryControl.bind}
+        />
+      )}
     </div>
   );
-  const taskSuggestionTray = createMemo(() => renderChatTaskSuggestionTray(input.props));
   return (
     <section
       class={["chat", { "chat--bubbles": input.props.chatBubbleMode }]}
+      data-chat-session-key={input.props.sessionKey}
       style={
         input.props.chatMessageMaxWidth
           ? {
@@ -372,18 +567,42 @@ function ChatContent(input: { props: ChatProps }) {
         }
         if (matchesShortcutCombo(KEYBOARD_SHORTCUT_COMBOS.transcriptSearch, event)) {
           event.preventDefault();
-          toggleTranscriptSearch(input.props.paneId, frame().requestUpdate, event);
+          const origin = event.target;
+          const focusComposer = frame().threadProps.onFocusComposer;
+          toggleTranscriptSearch(input.props.paneId, () => {
+            if (!(origin instanceof HTMLElement) || !origin.isConnected) {
+              focusComposer?.();
+            } else if (origin instanceof HTMLTextAreaElement) {
+              focusComposerInput(origin, { preventScroll: true });
+            } else {
+              origin.focus({ preventScroll: true });
+            }
+          });
         }
       }}
     >
       <Show when={!input.props.suggestionComposer}>
         <ChatCommentController
           paneId={input.props.paneId}
+          onFocusComposer={frame().threadProps.onFocusComposer}
+          visiblePin={(id) => getTranscriptState(input.props.paneId).commentPins?.visiblePin(id)}
+          sourceBubbles={frame().commentSourceBubbles}
           props={input.props}
           disabled={!input.props.canSend}
           sessionKey={input.props.sessionKey}
           presented={presented()}
         />
+      </Show>
+      <Show when={usageKey()} keyed>
+        {(key) => (
+          <ChatLazyBoundary>
+            <ChatUsageLimitDialog
+              kind={usageKind()!}
+              open={presented() && closedUsage() !== key}
+              onClose={() => setClosedUsage(key)}
+            />
+          </ChatLazyBoundary>
+        )}
       </Show>
       <div class="chat-workbench">
         <div class="chat-workbench__main">
@@ -401,16 +620,41 @@ function ChatContent(input: { props: ChatProps }) {
                     prop:presented={presented()}
                   />
                 </Show>
-                <LitContent
-                  value={renderTranscriptSearch(input.props.paneId, frame().requestUpdate)}
+                <TranscriptSearch
+                  search={getTranscriptState(input.props.paneId).search}
+                  chat={input.props}
                 />
-                <div class="chat-main__conversation-frame">
-                  <div
-                    class="chat-main__conversation"
-                    onWheel={(event) =>
-                      forwardChatWheelToTranscript(event, input.props.transcript.scrollElement)
+                <div
+                  class="chat-main__conversation-frame"
+                  ref={[
+                    elementRef(input.props.onConversationFrameRef),
+                    elementRef(conversationFrame.bind),
+                  ]}
+                  onBlur={(event) => {
+                    if (event.target === event.currentTarget) {
+                      handoffRetryFocus = undefined;
+                      event.currentTarget.removeAttribute("tabindex");
                     }
-                  >
+                  }}
+                >
+                  <div class="chat-main__conversation" ref={skillFileHovercard}>
+                    <Show when={!input.props.suggestionComposer}>
+                      <a
+                        class="shell-skip-link chat-composer-skip-link"
+                        href={`#${composerTargetId}`}
+                        onWheel={forwardWheel}
+                        onClick={(event) => {
+                          event.preventDefault();
+                          frame().threadProps.onFocusComposer?.();
+                        }}
+                      >
+                        {t("chat.actions.skipToComposer")}
+                      </a>
+                    </Show>
+                    <ChatConversationNotices
+                      {...input.props}
+                      pendingInputError={frame().pendingInputs?.error}
+                    />
                     <Show when={frame().historyFailed && !frame().transcriptEmpty}>
                       {historyFailure(true)}
                     </Show>
@@ -431,64 +675,72 @@ function ChatContent(input: { props: ChatProps }) {
                         }}
                         viewProps={viewProps()}
                         view={ChatTranscript}
+                        companion={ChatTranscriptCompanion}
                       />
                     </Show>
-                    {/* Keep the affordance mounted so showing it never changes transcript layout. */}
+                    {}
                     <Show when={input.props.onScrollToBottom}>
-                      <div class="chat-scroll-to-bottom-wrap">
+                      <div class="chat-scroll-to-bottom-wrap" onWheel={forwardWheel}>
                         <button
                           class="chat-scroll-to-bottom"
+                          ref={elementRef(bindScrollToLatestButton)}
                           data-visible={input.props.showNewMessages ? "true" : "false"}
                           type="button"
                           inert={!input.props.showNewMessages}
                           aria-hidden={!input.props.showNewMessages ? "true" : "false"}
-                          onClick={() => input.props.onScrollToBottom?.({ smooth: true })}
+                          onClick={(event) => {
+                            const transcript = getTranscriptElement();
+                            if (
+                              transcript &&
+                              transcript.ownerDocument.activeElement === event.currentTarget
+                            ) {
+                              transcript.focus({ preventScroll: true });
+                            }
+                            input.props.onScrollToBottom?.({ smooth: true });
+                          }}
                           aria-label={t("chat.actions.scrollToLatest")}
                         >
                           <Icon name="arrowDown" />
                         </button>
                       </div>
                     </Show>
-                    <Show
-                      when={
-                        input.props.detailsEnabled || taskSuggestionTray() !== emptyLegacyContent
-                      }
-                    >
-                      <div
-                        class={[
-                          "chat-gutter-stack",
-                          { "chat-gutter-stack--details": input.props.detailsEnabled },
-                        ]}
-                      >
-                        <div class="chat-gutter-header" hidden={!input.props.detailsEnabled}>
-                          <Show when={input.props.detailsEnabled}>
-                            <ChatTopbarNotices {...input.props} />
-                          </Show>
+                    <Show when={input.props.detailsEnabled}>
+                      <div class="chat-gutter-stack" onWheel={forwardWheel}>
+                        <div class="chat-gutter-header">
+                          <ChatTopbarNotices {...input.props} />
                         </div>
-                        <LitContent value={taskSuggestionTray()} />
                       </div>
                     </Show>
-                    <div class="chat-footer">
-                      <ChatSurface
-                        binding={{
-                          "prop:surface": "composer",
-                          "prop:props": {
-                            sessionKey: input.props.sessionKey,
-                            agentId: input.props.currentAgentId,
-                            draft: input.props.draft,
-                            canSend: input.props.canSend && !input.props.submitDisabledReason,
-                            sending: input.props.sending,
-                            disabledReason:
-                              input.props.submitDisabledReason ?? input.props.disabledReason,
-                            setDraft: input.props.onDraftChange,
-                            send: async () => input.props.onSend(),
-                            abort: input.props.onAbort,
-                          },
-                        }}
-                        viewProps={viewProps()}
-                        view={ChatComposerView}
-                        companion={ChatComposerCompanion}
-                      />
+                    <div
+                      id={composerTargetId}
+                      class="chat-footer"
+                      onBlur={(event) => event.currentTarget.removeAttribute("tabindex")}
+                      ref={[bindComposerFooter, elementRef(input.props.onFooterElementRef)]}
+                      onWheel={forwardWheel}
+                    >
+                      <TemplateSetupComposer chat={input.props}>
+                        <ChatSurface
+                          binding={{
+                            "prop:surface": "composer",
+                            "prop:props": {
+                              sessionKey: input.props.sessionKey,
+                              agentId: input.props.currentAgentId,
+                              draft: input.props.draft,
+                              canSend: input.props.canSend && !input.props.submitDisabledReason,
+                              sending: input.props.sending,
+                              disabledReason:
+                                input.props.submitDisabledReason ?? input.props.disabledReason,
+                              setDraft: input.props.onDraftChange,
+                              send: async () => input.props.onSend(),
+                              abort: input.props.onAbort,
+                            },
+                          }}
+                          viewProps={viewProps()}
+                          view={ChatComposerView}
+                          companion={ChatComposerCompanion}
+                          replacementRef={replacementComposer.bind}
+                        />
+                      </TemplateSetupComposer>
                     </div>
                   </div>
                 </div>

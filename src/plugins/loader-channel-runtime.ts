@@ -1,11 +1,11 @@
 import fs from "node:fs";
+import { mergeChannelPlugins } from "../channels/plugins/merge-plugin-section.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { describeRootFileOpenFailure } from "../infra/boundary-file-read.js";
 import type { NormalizedPluginsConfig } from "./config-state.js";
 import {
   channelPluginIdBelongsToManifest,
   loadBundledRuntimeChannelPlugin,
-  mergeSetupRuntimeChannelPlugin,
   resolveBundledRuntimeChannelRegistration,
   resolveSetupChannelRegistration,
 } from "./loader-channel-setup.js";
@@ -23,10 +23,6 @@ import type { OpenClawPluginModule, PluginLogger } from "./types.js";
 
 type PluginRegistryBuilder = ReturnType<typeof createPluginRegistry>;
 
-/**
- * Handles the setup-entry channel path.
- * Returns true when the candidate is complete (loaded, disabled, or failed).
- */
 export function loadSetupRuntimeChannelCandidate(params: {
   mod: OpenClawPluginModule | null;
   manifestRecord: PluginManifestRecord;
@@ -35,7 +31,7 @@ export function loadSetupRuntimeChannelCandidate(params: {
   runtimeCandidateEntry: { source: string; rootDir: string };
   safeSource: string;
   rejectHardlinks: boolean;
-  loadPluginModule: PluginModuleLoader;
+  loadPluginModule: (...args: Parameters<PluginModuleLoader>) => ReturnType<PluginModuleLoader>;
   registryBuilder: PluginRegistryBuilder;
   cfg: OpenClawConfig;
   entry: NormalizedPluginsConfig["entries"][string] | undefined;
@@ -48,7 +44,6 @@ export function loadSetupRuntimeChannelCandidate(params: {
   if (!registrationPlan.loadSetupEntry || !manifestRecord.setupSource) {
     return false;
   }
-  // Registration rollback can restore record fields, so read them only when reporting.
   const recordSetupFailure = (
     error: unknown,
     phase: "load" | "register",
@@ -180,23 +175,12 @@ export function loadSetupRuntimeChannelCandidate(params: {
         );
         return true;
       }
-      mergedSetupPlugin = mergeSetupRuntimeChannelPlugin(
+      mergedSetupPlugin = mergeChannelPlugins(
         runtimePluginRegistration.plugin,
         setupRegistration.plugin,
+        "merge",
       );
     }
-  }
-  if (
-    !channelPluginIdBelongsToManifest({
-      channelId: mergedSetupPlugin.id,
-      pluginId: record.id,
-      manifestChannels: manifestRecord.channels,
-    })
-  ) {
-    params.pushPluginLoadError(
-      `plugin id mismatch (config uses "${record.id}", setup export uses "${mergedSetupPlugin.id}")`,
-    );
-    return true;
   }
   if (registrationPlan.mode === "setup-runtime" && setupRegistration.registerSetupRuntime) {
     try {

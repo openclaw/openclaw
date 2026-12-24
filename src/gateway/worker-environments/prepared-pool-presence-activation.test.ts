@@ -1,15 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
-import { createDeferredCore } from "../../shared/deferred.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import type { PreparedPoolPresenceDemand } from "./prepared-pool-presence.types.js";
 import {
   PREPARATION_KEY,
   PROJECT_KEY,
+  PRESENCE_REPOSITORY as repository,
+  presenceDemand,
   usePreparedPoolFixture,
   type PoolOptions,
 } from "./prepared-pool.test-support.js";
 import { readWorkerProjectSnapshot } from "./project-preparation.js";
-import type { RepositoryWorkerProjectSnapshot } from "./repository-project-source.schema.js";
 
 describe("activation demand overlapping presence admission", () => {
   const fixture = usePreparedPoolFixture();
@@ -22,28 +22,7 @@ describe("activation demand overlapping presence admission", () => {
   ] as const)(
     "uses only $activation activation while presence admission is $failure",
     async ({ failure, activation }) => {
-      const repository: RepositoryWorkerProjectSnapshot = {
-        key: PROJECT_KEY,
-        baseCommit: "d".repeat(40),
-        source: {
-          kind: "repository",
-          url: "https://github.com/acme/private-repo.git",
-          repositoryId: "R_acme_private_repo",
-          owner: {
-            agent: { agentId: "main", provenance: null },
-            identity: { source: "anonymous" },
-          },
-        },
-      };
-      let demand: PreparedPoolPresenceDemand | undefined = {
-        revision: 1,
-        profileId: "development",
-        requestedRef: "main",
-        preparationKey: PREPARATION_KEY,
-        project: repository,
-        lastPresentAtMs: 1_000,
-        retireAtMs: null,
-      };
+      let demand: PreparedPoolPresenceDemand | undefined = presenceDemand();
       fixture.developmentProfile.readyWorkers = 2;
       const seedPresenceReserve = (id: string, preparationKey = PREPARATION_KEY) =>
         fixture.seed(id, {
@@ -65,10 +44,8 @@ describe("activation demand overlapping presence admission", () => {
       await fixture.attach(
         await fixture.ready(await fixture.seed("other-source", { projectKey: otherKey })),
       );
-      const entered = createDeferredCore();
-      const release = createDeferredCore();
-      const otherProgressed = createDeferredCore();
-      fixture.releases.push(() => release.resolve());
+      const { entered, release } = fixture.gate();
+      const otherProgressed = createTestCheckpoint();
       const prepareIntent = vi.fn<PoolOptions["prepareIntent"]>(async (_profileId, options) => {
         if (options.repository) {
           entered.resolve();
@@ -82,7 +59,6 @@ describe("activation demand overlapping presence admission", () => {
           profileSnapshot: options.projectRepository
             ? fixture.profile(PROJECT_KEY, PREPARATION_KEY, undefined, options.projectRepository)
             : fixture.profile(otherKey),
-          preparationKey: PREPARATION_KEY,
         };
       });
       const owner = fixture.pool({
@@ -108,7 +84,6 @@ describe("activation demand overlapping presence admission", () => {
         },
       });
       if (activation === "expired") {
-        // The spare's later demand timestamp must not extend the 1,100 activation.
         fixture.nowMs = 2_100;
       }
       const running = owner.setHumanPresence(true);
@@ -116,13 +91,7 @@ describe("activation demand overlapping presence admission", () => {
       fixture.operations.add(settled);
       try {
         await entered.promise;
-        // Other-project reconciliation proves the inventory pass reached its effect phase
-        // without releasing held presence admission. All planned reserves commit first.
-        await awaitGateBeforeSettlement(
-          otherProgressed.promise,
-          running,
-          "Inventory made no progress",
-        );
+        await otherProgressed.waitBefore(running, "Inventory made no progress");
         if (failure === "rejected") {
           await settled;
         }

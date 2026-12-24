@@ -24,7 +24,6 @@ import {
   PORTABLE_PLUGIN_ICON_PATH,
 } from "./portable-icon-paths.js";
 
-/** These files must keep independent inodes for the existing plugin safety checks. */
 export function collectPluginSafetyInspectedFiles(
   entries: readonly { path: string; kind: "file" | "directory" | "symlink" }[],
 ): Set<string> {
@@ -46,8 +45,6 @@ export function collectPluginSafetyInspectedFiles(
           pluginFiles.add(real);
         }
       };
-      // Older projections may already have linked these admitted metadata files.
-      // Reading their paths is not plugin admission; loading keeps its strict guard.
       const loaded = loadPluginManifest(rootDir, false);
       const manifest = loaded.ok ? loaded.manifest : undefined;
       const packageFile = readPluginCacheFile({
@@ -105,6 +102,7 @@ export function collectPluginSafetyInspectedFiles(
           ...Object.values(theme.icons ?? {}),
           ...Object.values(theme.hats ?? {}),
           ...Object.values(theme.critters ?? {}).map((critter) => critter.source),
+          ...Object.values(theme.backgrounds ?? {}),
         ].forEach(add);
       }
       const activity = path.join(rootDir, PLUGIN_TOOL_ACTIVITY_ICON_DIR);
@@ -123,7 +121,6 @@ export function collectPluginSafetyInspectedFiles(
       }
     }
   });
-  // Nested contracts validate paths relative to their own root, not an ancestor.
   const deepestFirst = ([left]: readonly [string, string], [right]: readonly [string, string]) =>
     right.length - left.length;
   const activityScope = createRuntimePathLookup(activityScopes.toSorted(deepestFirst));
@@ -136,7 +133,6 @@ export function collectPluginSafetyInspectedFiles(
     const activity = activityScope(entry.path);
     const browser = browserScope(entry.path);
     if (
-      // Peer repair reads ordinary dependency manifests with the same strict inode guard.
       path.basename(entry.path) === "package.json" ||
       (path.basename(entry.path) === "SKILL.md" && skillScope(entry.path) !== undefined) ||
       (activity &&

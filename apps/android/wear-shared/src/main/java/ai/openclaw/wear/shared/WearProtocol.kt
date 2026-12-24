@@ -64,12 +64,15 @@ enum class WearProxyCapability(
   val wireValue: String,
 ) {
   ReplyText(wireValue = "reply-text"),
+  ChatHistoryInputReceipt(wireValue = "chat-history-input-receipt"),
   AgentControls(wireValue = "agent-controls"),
   GatewayControls(wireValue = "gateway-controls"),
   ModelControls(wireValue = "model-controls"),
   ModelCatalogSearch(wireValue = "model-catalog-search"),
   SessionScopedModelCatalog(wireValue = "session-scoped-model-catalog"),
   SessionSelectionLookup(wireValue = "session-selection-lookup"),
+  ScopedSessionSelectionLookup(wireValue = "scoped-session-selection-lookup"),
+  NotificationSessionSelectionLookup(wireValue = "notification-session-selection-lookup"),
   SessionSearchPagination(wireValue = "session-search-pagination"),
   AgentPulse(wireValue = "agent-pulse"),
   AttemptScopedRealtimeAudio(wireValue = "attempt-scoped-realtime-audio"),
@@ -232,9 +235,6 @@ object WearProtocolCodec {
       "Wear message exceeds JSON depth ${WearProtocol.MAX_JSON_DEPTH}"
     }
     val encoded = json.encodeToString(WearMessage.serializer(), message)
-    require(!exceedsJsonDepth(encoded)) {
-      "Wear message exceeds JSON depth ${WearProtocol.MAX_JSON_DEPTH}"
-    }
     val bytes =
       encoded.encodeToByteArray(throwOnInvalidSequence = true)
     require(bytes.size <= WearProtocol.MAX_MESSAGE_BYTES) {
@@ -353,3 +353,8 @@ object WearProtocolCodec {
       }
     }
 }
+
+fun isWearNotificationReplyTerminal(
+  runId: String?,
+  state: String?,
+): Boolean = runId?.startsWith("wear-notification-") == true && (state == "final" || state == "error" || state == "aborted")

@@ -1,4 +1,3 @@
-// Doctor-only import for the retired APNs registration JSON store.
 import path from "node:path";
 import { root, type Root } from "@openclaw/fs-safe";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -39,8 +38,6 @@ import type { LegacyStateDetection, MigrationMessages } from "./state-migrations
 const LEGACY_APNS_REGISTRATION_PATH = "push/apns-registrations.json";
 const APNS_DOCTOR_CLAIM_SUFFIX = ".doctor-importing";
 const MIGRATION_KIND = "legacy-apns-registrations-json";
-// Legacy values are wall-clock timestamps. Bounding them to ECMAScript Date's
-// finite range rejects hostile counters with ~367 trillion successor values left.
 const MAX_LEGACY_APNS_UPDATED_AT_MS = 8_640_000_000_000_000;
 const DIRECT_REGISTRATION_KEYS = new Set([
   "nodeId",
@@ -74,7 +71,6 @@ type LegacySourceSnapshot = Pick<
   "sourcePath" | "dev" | "ino" | "mtimeMs" | "sha256" | "size"
 >;
 
-/** Detect the retired APNs store only when an explicit Doctor flow opts in. */
 export function detectLegacyApnsRegistrations(params: {
   stateDir: string;
   doctorOnlyStateMigrations?: boolean;
@@ -197,7 +193,6 @@ function importAndRecordReceipt(params: {
       let imported = 0;
       let preserved = 0;
       let suppressed = 0;
-      const expectedNodeIds: string[] = [];
       for (const [nodeId, registration] of params.registrations) {
         const existing = executeSqliteQueryTakeFirstSync(
           db,
@@ -214,11 +209,8 @@ function importAndRecordReceipt(params: {
           throw new Error("APNs state has both a registration and deletion tombstone");
         }
         if (existing) {
-          // SQLite is already canonical. Never let a stale retired file replace a
-          // registration created or invalidated by the current runtime.
           apnsRegistrationFromRow(existing);
           preserved += 1;
-          expectedNodeIds.push(nodeId);
         } else if (tombstone) {
           suppressed += 1;
         } else {
@@ -227,19 +219,7 @@ function importAndRecordReceipt(params: {
             stateDb.insertInto("apns_registrations").values(apnsRegistrationToRow(registration)),
           );
           imported += 1;
-          expectedNodeIds.push(nodeId);
         }
-      }
-
-      for (const nodeId of expectedNodeIds) {
-        const verified = executeSqliteQueryTakeFirstSync(
-          db,
-          stateDb.selectFrom("apns_registrations").selectAll().where("node_id", "=", nodeId),
-        );
-        if (!verified) {
-          throw new Error("SQLite verification failed for an APNs registration");
-        }
-        apnsRegistrationFromRow(verified);
       }
 
       const reportJson = JSON.stringify({
@@ -269,7 +249,6 @@ function importAndRecordReceipt(params: {
   );
 }
 
-/** Import the retired APNs store while excluding old Gateways that can recreate it. */
 export async function migrateLegacyApnsRegistrations(params: {
   detected: LegacyStateDetection["apns"];
   stateDir: string;

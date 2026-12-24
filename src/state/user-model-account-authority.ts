@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { AuthProfileAuthorizationError } from "../agents/auth-profiles/authorization-contract.js";
 import { inlineAuthProfileCredentialSchema } from "../agents/auth-profiles/credential-schema.js";
 import { withAuthProfileCredentialWriteCustody } from "../agents/auth-profiles/credential-write-custody.js";
 import { coercePersistedAuthProfileStore } from "../agents/auth-profiles/persisted-store.js";
@@ -11,20 +12,27 @@ import {
   observeSqliteWorkerCommittedFacts,
   type SqliteWorkerAdmissionFactory,
 } from "../infra/sqlite-worker-operation-admission.js";
+import { observeSqliteWorkerAdmissionFinish } from "../infra/sqlite-worker-operation-settlement.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { resolveGlobalMap, resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { findOpenClawAgentDatabaseIdentity } from "./openclaw-agent-db-identity.js";
 import { registerOpenClawAgentDatabaseReadCandidateResource } from "./openclaw-agent-db-resources.js";
-import { registerOpenClawStateDatabaseLifecycleListener } from "./openclaw-state-db-cache.js";
+import {
+  registerOpenClawStateDatabaseAsyncResource,
+  registerOpenClawStateDatabaseLifecycleListener,
+} from "./openclaw-state-db-cache.js";
 import { readTrackedStateDatabaseIdentity } from "./openclaw-state-db-handle.js";
 import type { OpenClawStateWorkerContext } from "./openclaw-state-worker-context.types.js";
 import { createStateDomainPublication } from "./state-domain-publication.js";
 import { parseUserModelAuthProfileId } from "./user-model-account-id.js";
+import { readProfileAuthority, type ProfileAuthorityStatus } from "./user-profile-authority.js";
 import { captureUserProfileAuthorityRead } from "./user-profile-events.js";
 
 type CredentialFact = {
   id: string;
   credential: AuthProfileCredential;
   replacement: boolean;
+  authorizationId?: string;
 };
 
 export const personalCredentialPublication = createStateDomainPublication<CredentialFact>({
@@ -35,13 +43,17 @@ export const personalCredentialPublication = createStateDomainPublication<Creden
     typeof value.id === "string" &&
     parseUserModelAuthProfileId(value.id) !== undefined &&
     typeof value.replacement === "boolean" &&
+    (value.authorizationId === undefined || typeof value.authorizationId === "string") &&
     inlineAuthProfileCredentialSchema.safeParse(value.credential).success,
 });
 
 type CredentialCell = {
   credential?: AuthProfileCredential;
   identityCurrent: () => boolean;
+  identityStatus?: () => ProfileAuthorityStatus;
   observed?: boolean;
+  authorizationId?: string;
+  authorizationObserved?: boolean;
 };
 type CredentialOwner = {
   cells: Map<string, CredentialCell>;
@@ -50,10 +62,18 @@ type CredentialOwner = {
   sources?: Set<string>;
   canonicalPath?: string;
   dispose?: () => void;
+  waiters?: Set<() => void>;
 };
+function wakeCredentialWaiters(owner: CredentialOwner | undefined) {
+  owner?.waiters?.forEach((wake) => wake());
+}
 const owners = resolveGlobalMap<string, CredentialOwner>(
   Symbol.for("openclaw.personalCredentialAuthority"),
-  "close-and-restart",
+  (value) => {
+    const retired = [...value.values()];
+    value.clear();
+    retired.forEach(wakeCredentialWaiters);
+  },
 );
 function ownerFor(identity: string) {
   let owner = owners.get(identity);
@@ -83,9 +103,10 @@ personalCredentialPublication.subscribeFacts((change) => {
       if (fact.kind !== "postimage") {
         owner.cells.delete(id);
       } else if (cell) {
-        // Reconnect never revives a retained grant, even with identical token bytes.
         const next = fact.value.replacement ? { ...cell } : cell;
         next.credential = fact.value.credential;
+        next.authorizationId = fact.value.authorizationId;
+        next.authorizationObserved = true;
         owner.cells.set(id, next);
       }
     }
@@ -100,19 +121,22 @@ registerOpenClawStateDatabaseLifecycleListener((event) => {
         rootKey,
         ...(owners.get(rootKey)?.sources ?? []),
       ]) {
-        owners.get(identity)?.dispose?.();
+        const owner = owners.get(identity);
+        owner?.dispose?.();
         owners.delete(identity);
+        wakeCredentialWaiters(owner);
       }
     } else {
       for (const owner of owners.values()) {
         owner.dispose?.();
       }
+      const retired = [...owners.values()];
       owners.clear();
+      retired.forEach(wakeCredentialWaiters);
     }
   }
 });
 
-/** The existing identity owner fences merge, including every flattened source alias. */
 export async function capturePersonalCredentialAuthority(
   context: OpenClawStateWorkerContext,
   profileId: string,
@@ -130,10 +154,13 @@ export async function capturePersonalCredentialAuthority(
   }
   let cell = owner.cells.get(profileId);
   if (!cell?.identityCurrent()) {
-    cell = { identityCurrent };
+    cell = {
+      identityCurrent,
+      identityStatus: () => readProfileAuthority(identityCurrent.transferable),
+    };
     owner.cells.set(profileId, cell);
   }
-  const retained = cell;
+  let retained = cell;
   const assertCurrent = () => {
     if (
       owners.get(identity) !== owner ||
@@ -149,9 +176,40 @@ export async function capturePersonalCredentialAuthority(
   };
   assertCurrent();
   return {
+    observeAuthorizationId(authorizationId: string | undefined) {
+      const current = owner.cells.get(profileId);
+      if (current?.authorizationObserved && current.authorizationId === authorizationId) {
+        retained = current;
+      }
+      assertCurrent();
+      if (retained.authorizationObserved && retained.authorizationId !== authorizationId) {
+        retained = { identityCurrent, identityStatus: retained.identityStatus };
+        owner.cells.set(profileId, retained);
+      }
+      retained.authorizationId = authorizationId;
+      retained.authorizationObserved = true;
+    },
+    assertAuthorizationCurrent(authorizationId: string) {
+      const identityStatus = retained.identityStatus?.();
+      if (
+        owners.get(identity) !== owner ||
+        owner.cells.get(profileId) !== retained ||
+        identityStatus === "revoked" ||
+        (retained.authorizationObserved && retained.authorizationId !== authorizationId)
+      ) {
+        throw new AuthProfileAuthorizationError("retired");
+      }
+      if (
+        identityStatus !== "current" ||
+        owner.pending.size ||
+        owner.uncertain ||
+        !retained.authorizationObserved
+      ) {
+        throw new AuthProfileAuthorizationError("unavailable");
+      }
+    },
     observe(credential: AuthProfileCredential | undefined) {
       assertCurrent();
-      // A committed postimage wins over a read dispatched before that mutation.
       retained.credential ??= credential && structuredClone(credential);
     },
     readCurrentCredential(this: void) {
@@ -161,7 +219,6 @@ export async function capturePersonalCredentialAuthority(
   };
 }
 
-/** Denial starts before dispatch and survives an unacknowledged native outcome. */
 export function withPersonalCredentialPublication(
   createAdmission: SqliteWorkerAdmissionFactory,
   context: OpenClawStateWorkerContext,
@@ -176,17 +233,12 @@ export function withPersonalCredentialPublication(
     observeSqliteWorkerCommittedFacts(admission, ({ facts }) => {
       publication.committed(isRecord(facts) ? facts.personalCredentials : undefined);
     });
-    const finish = admission.finish.bind(admission);
-    admission.finish = () => {
-      try {
-        finish();
-      } finally {
-        if (admission.settlement) {
-          const confirmed = admission.settlement.kind === "completed";
-          publication.finish(confirmed, confirmed && !admission.committed);
-        }
+    observeSqliteWorkerAdmissionFinish(admission, () => {
+      if (admission.settlement) {
+        const confirmed = admission.settlement.kind === "completed";
+        publication.finish(confirmed, confirmed && !admission.committed);
       }
-    };
+    });
     void operation.settled.then((outcome) => {
       const known = outcome.kind !== "unknown";
       publication.finish(known, known && !admission.committed);
@@ -195,7 +247,6 @@ export function withPersonalCredentialPublication(
   };
 }
 
-/** Shared and agent rows use the physical identity already admitted by their database owner. */
 const nativeAuthProfileCredentialPublication = createStateDomainPublication<unknown>({
   domain: "auth-profile-credentials",
   sourceIdentity(db) {
@@ -212,7 +263,6 @@ const nativeAuthProfileCredentialPublication = createStateDomainPublication<unkn
     return identity;
   },
   keyOf: () => "store",
-  // Restoration may write legacy or malformed payloads; the canonical parser owns their meaning.
   isValue: (_value): _value is unknown => true,
 });
 export const authProfileCredentialPublication = {
@@ -257,7 +307,6 @@ authProfileCredentialPublication.subscribeFacts((change) => {
       );
   }
   const affected = [owner];
-  // First credential creation must update grants captured while the local file was absent.
   const absentIdentity = `path:${owner.canonicalPath}:`;
   const absent = owner.canonicalPath && owners.get(absentIdentity);
   if (absent) {
@@ -288,6 +337,7 @@ authProfileCredentialPublication.subscribeFacts((change) => {
     if (fact.kind === "unknown") {
       for (const target of affected) {
         target.uncertain = true;
+        wakeCredentialWaiters(target);
       }
       return;
     }
@@ -296,6 +346,7 @@ authProfileCredentialPublication.subscribeFacts((change) => {
     if (!profiles) {
       for (const target of affected) {
         target.uncertain = true;
+        wakeCredentialWaiters(target);
       }
       return;
     }
@@ -306,9 +357,9 @@ authProfileCredentialPublication.subscribeFacts((change) => {
       }
     }
   }
+  affected.forEach(wakeCredentialWaiters);
 });
 
-/** Deny before the native effect; managed settlement installs all facts before releasing denial. */
 export function withAuthProfileCredentialWrite<T>(
   db: EngineConnection,
   payload: unknown,
@@ -321,7 +372,6 @@ export function withAuthProfileCredentialWrite<T>(
     const publication = authProfileCredentialPublication.begin({ identity, assertCurrent() {} });
     let failed = false;
     const managed = stageSqliteTransactionState(sqlPublicationAnchor(db), {
-      stage() {},
       commit() {
         if (failed) {
           publication.finish(false);
@@ -345,7 +395,6 @@ export function withAuthProfileCredentialWrite<T>(
       }
       return result;
     } catch (error) {
-      // A caught native error may still leave an outer transaction able to commit.
       failed = true;
       if (!managed) {
         publication.finish(false);
@@ -355,7 +404,6 @@ export function withAuthProfileCredentialWrite<T>(
   });
 }
 
-/** Generic shared-state writes publish through their existing request and native receipt. */
 export function createAuthProfileCredentialWriteAdmission(
   context: OpenClawStateWorkerContext,
 ): SqliteWorkerAdmissionFactory {
@@ -370,17 +418,12 @@ export function createAuthProfileCredentialWriteAdmission(
     observeSqliteWorkerCommittedFacts(admission, ({ facts }) => {
       publication.committed(isRecord(facts) ? facts.authCredentials : undefined);
     });
-    const finish = admission.finish.bind(admission);
-    admission.finish = () => {
-      try {
-        finish();
-      } finally {
-        if (admission.settlement) {
-          const confirmed = admission.settlement.kind === "completed";
-          publication.finish(confirmed, confirmed && !admission.committed);
-        }
+    observeSqliteWorkerAdmissionFinish(admission, () => {
+      if (admission.settlement) {
+        const confirmed = admission.settlement.kind === "completed";
+        publication.finish(confirmed, confirmed && !admission.committed);
       }
-    };
+    });
     void operation.settled.then((outcome) => {
       const known = outcome.kind !== "unknown";
       publication.finish(known, known && !admission.committed);
@@ -389,10 +432,16 @@ export function createAuthProfileCredentialWriteAdmission(
   };
 }
 
+export class AuthProfileCredentialPublicationPendingError extends Error {
+  constructor(readonly waitUntilCurrent: () => Promise<void>) {
+    super("Auth profile credential authority is unavailable; retry after owner recovery");
+  }
+}
+
 export function captureAuthProfileCredentialAuthority(
   context: OpenClawStateWorkerContext,
   source: { identity: string; databasePath: string },
-  profileId: string,
+  profileId: string | undefined,
 ) {
   const rootIdentity = `${context.admission.identity.key}:${context.admission.identity.birthtime ?? ""}`;
   const root = ownerFor(rootIdentity);
@@ -403,50 +452,79 @@ export function captureAuthProfileCredentialAuthority(
       path: source.databasePath,
       revoke: () => {
         owner.uncertain = true;
+        wakeCredentialWaiters(owner);
       },
       close: async () => {
         owner.dispose?.();
         owners.delete(source.identity);
+        wakeCredentialWaiters(owner);
       },
     });
   }
-  let cell = owner.cells.get(profileId);
-  if (!cell) {
+  let cell = profileId ? owner.cells.get(profileId) : undefined;
+  if (profileId && !cell) {
     cell = { identityCurrent: () => true };
     owner.cells.set(profileId, cell);
   }
   const retained = cell;
-  const assertCurrent = () => {
+  const unavailable = () =>
+    new Error("Auth profile credential authority is unavailable; retry after owner recovery");
+  const assertOwnerCurrent = () => {
     context.admission.assertCurrent();
     if (
       owners.get(rootIdentity) !== root ||
       owners.get(source.identity) !== owner ||
-      root.pending.size ||
       root.uncertain ||
-      owner.pending.size ||
       owner.uncertain
     ) {
-      throw new Error(
-        "Auth profile credential authority is unavailable; retry after owner recovery",
-      );
+      throw unavailable();
     }
   };
-  // Preparation may overlap publication; only the effect reader grants current authority.
+  const waitUntilCurrent = async () => {
+    assertOwnerCurrent();
+    while (root.pending.size || owner.pending.size) {
+      const changed = createDeferredCore();
+      (root.waiters ??= new Set()).add(changed.resolve);
+      (owner.waiters ??= new Set()).add(changed.resolve);
+      const unregister = registerOpenClawStateDatabaseAsyncResource({
+        async close(identity) {
+          if (!identity || identity.key === context.admission.identity.key) {
+            changed.resolve();
+          }
+        },
+      });
+      try {
+        await changed.promise;
+      } finally {
+        unregister();
+        root.waiters.delete(changed.resolve);
+        owner.waiters.delete(changed.resolve);
+      }
+      assertOwnerCurrent();
+    }
+  };
+  const assertCurrent = () => {
+    assertOwnerCurrent();
+    if (root.pending.size || owner.pending.size) {
+      throw new AuthProfileCredentialPublicationPendingError(waitUntilCurrent);
+    }
+  };
   return {
+    waitUntilCurrent,
+    assertCurrent,
     observe(credential: AuthProfileCredential | undefined) {
-      if (!retained.observed) {
+      if (retained && !retained.observed) {
         retained.credential = credential && structuredClone(credential);
         retained.observed = true;
       }
     },
     readCurrentCredential(this: void) {
       assertCurrent();
-      return retained.credential && structuredClone(retained.credential);
+      return retained?.credential && structuredClone(retained.credential);
     },
   };
 }
 
-/** A catalog task can change any known source; one transport carries all committed postimages. */
 export function beginAuthProfileCredentialBatch(context: OpenClawStateWorkerContext) {
   const identity = `${context.admission.identity.key}:${context.admission.identity.birthtime ?? ""}`;
   const root = ownerFor(identity);
@@ -486,8 +564,6 @@ export function beginAuthProfileCredentialBatch(context: OpenClawStateWorkerCont
             });
             publications.set(source, publication);
           }
-          // A newly created source can be changed locally before its catalog receipt arrives.
-          // Registering above excludes this installation from the unknown-source observer.
           publication.committed(
             changedSources.has(source) ? { kind: "unknown", identity: source } : receipt,
           );

@@ -1,13 +1,11 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   ErrorCodes,
-  errorShape,
   validateNodeDescribeParams,
   validateNodeListParams,
   validateNodePluginToolsUpdateParams,
   validateNodeSkillsUpdateParams,
 } from "../../../packages/gateway-protocol/src/index.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { updatePairedNodeSessionHost } from "../../infra/device-pairing-node-facts.js";
 import { listNodePairing } from "../../infra/device-pairing-node.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -20,7 +18,7 @@ import {
 import { resolveLocalNodeId } from "../../node-host/local-id.js";
 import type { NodeListNode } from "../../shared/node-list-types.js";
 import { recordRemoteNodeInfo, refreshRemoteNodeBins } from "../../skills/runtime/remote.js";
-import { readKnownNodeCatalog } from "../node-catalog-read.js";
+import { readKnownNodeCatalog, withSshNodes } from "../node-catalog-read.js";
 import { updateNodeRunnerInventory } from "../node-registry-private.js";
 import type { NodeSession } from "../node-registry.js";
 import {
@@ -29,16 +27,16 @@ import {
   refreshClientPluginNodeCapability,
 } from "../plugin-node-capability.js";
 import { nodeInvokePolicy } from "./nodes-policy.js";
-import { respondUnavailableOnThrow } from "./response.js";
+import { respondError, respondUnavailableOnThrow } from "./response.js";
 import type { GatewayClient, GatewayRequestContext, RespondFn } from "./shared-types.js";
 import type { GatewayRequestHandler, GatewayRequestHandlers } from "./types.js";
-import { assertValidParams } from "./validation.js";
+import { assertValidParams, defineValidatedGatewayHandler } from "./validation.js";
 
 function safeNodeReadProjection(
   node: NodeListNode,
   ownDeviceId: string | undefined,
 ): NodeListNode | null {
-  if (!node.paired && !node.connected) {
+  if (!node.paired && !node.connected && !node.nodeId.startsWith("ssh:")) {
     return null;
   }
   const {
@@ -48,15 +46,13 @@ function safeNodeReadProjection(
     pendingDeclaredPermissions: _pendingDeclaredPermissions,
     ...safeNode
   } = node;
-  // A read-scoped mobile client may guide its user to approve this phone, but must not expose
-  // another node's approval target or any pending capability declaration.
   return node.nodeId === ownDeviceId && pendingRequestId
     ? { ...safeNode, pendingRequestId }
     : safeNode;
 }
 
 function respondRunnerInventoryRetry(respond: RespondFn, message: string): void {
-  respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, message));
+  respondError(respond, ErrorCodes.UNAVAILABLE, message);
 }
 
 async function listNodesForClient(params: {
@@ -73,9 +69,10 @@ async function listNodesForClient(params: {
   const { nodes: preparedNodes, connectedNodes } = await readKnownNodeCatalog(
     params.context.nodeRegistry,
   );
+  const inventory = withSshNodes(preparedNodes, params.context.getRuntimeConfig());
   const catalogNodes = params.nodeId
-    ? preparedNodes.filter((node) => node.nodeId === params.nodeId)
-    : preparedNodes;
+    ? inventory.filter((node) => node.nodeId === params.nodeId)
+    : inventory;
   const nodes = catalogNodes.map((node) =>
     node.nodeId === localNodeId ? Object.assign({}, node, { gatewayLocal: true }) : node,
   );
@@ -108,7 +105,7 @@ function normalizePluginSurfaceRefreshParams(
 const handlePluginSurfaceRefresh: GatewayRequestHandler = ({ params, respond, client }) => {
   const parsed = normalizePluginSurfaceRefreshParams(params);
   if (!parsed) {
-    respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, "surface required"));
+    respondError(respond, ErrorCodes.INVALID_REQUEST, "surface required");
     return;
   }
   const { surface, observedUrl } = parsed;
@@ -127,8 +124,6 @@ const handlePluginSurfaceRefresh: GatewayRequestHandler = ({ params, respond, cl
       url: currentUrl,
     })
   ) {
-    // A prior in-flight request already rotated this capability. Return its
-    // result instead of invalidating it with a second rotation.
     respond(
       true,
       {
@@ -146,11 +141,7 @@ const handlePluginSurfaceRefresh: GatewayRequestHandler = ({ params, respond, cl
       })
     : undefined;
   if (!refreshed) {
-    respond(
-      false,
-      undefined,
-      errorShape(ErrorCodes.UNAVAILABLE, `${surface} plugin surface unavailable`),
-    );
+    respondError(respond, ErrorCodes.UNAVAILABLE, `${surface} plugin surface unavailable`);
     return;
   }
   respond(
@@ -167,9 +158,8 @@ const handlePluginSurfaceRefresh: GatewayRequestHandler = ({ params, respond, cl
 export function refreshConnectedNodeSurfaceCaches(params: {
   context: GatewayRequestContext;
   nodeSession: NodeSession;
-  cfg?: OpenClawConfig;
 }) {
-  const cfg = params.cfg ?? params.context.getRuntimeConfig();
+  const cfg = params.context.getRuntimeConfig();
   const { nodeSession } = params;
   recordRemoteNodeInfo({
     nodeId: nodeSession.nodeId,
@@ -218,7 +208,7 @@ export const nodeReadHandlers: GatewayRequestHandlers = {
     const { nodeId } = params;
     const id = normalizeOptionalString(nodeId) ?? "";
     if (!id) {
-      respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, "nodeId required"));
+      respondError(respond, ErrorCodes.INVALID_REQUEST, "nodeId required");
       return;
     }
     await respondUnavailableOnThrow(respond, async () => {
@@ -229,7 +219,7 @@ export const nodeReadHandlers: GatewayRequestHandlers = {
       });
       const node = nodes[0];
       if (!node) {
-        respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, "unknown nodeId"));
+        respondError(respond, ErrorCodes.INVALID_REQUEST, "unknown nodeId");
         return;
       }
       respond(
@@ -247,35 +237,29 @@ export const nodeReadHandlers: GatewayRequestHandlers = {
   },
   "plugin.surface.refresh": handlePluginSurfaceRefresh,
   "node.pluginSurface.refresh": handlePluginSurfaceRefresh,
-  "node.pluginTools.update": async ({ params, respond, client, context }) => {
-    if (
-      !assertValidParams(
-        params,
-        validateNodePluginToolsUpdateParams,
-        "node.pluginTools.update",
-        respond,
-      )
-    ) {
-      return;
-    }
-    const nodeId = normalizeOptionalString(
-      client?.connect?.device?.id ?? client?.connect?.client?.id,
-    );
-    if (!nodeId) {
-      respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, "nodeId required"));
-      return;
-    }
-    const updated = context.nodeRegistry.updateNodePluginTools(
-      nodeId,
-      client?.connId,
-      params.tools,
-    );
-    if (!updated) {
-      respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, "unknown nodeId"));
-      return;
-    }
-    respond(true, { nodeId, tools: updated.nodePluginTools }, undefined);
-  },
+  "node.pluginTools.update": defineValidatedGatewayHandler(
+    "node.pluginTools.update",
+    validateNodePluginToolsUpdateParams,
+    async ({ params, respond, client, context }) => {
+      const nodeId = normalizeOptionalString(
+        client?.connect?.device?.id ?? client?.connect?.client?.id,
+      );
+      if (!nodeId) {
+        respondError(respond, ErrorCodes.INVALID_REQUEST, "nodeId required");
+        return;
+      }
+      const updated = context.nodeRegistry.updateNodePluginTools(
+        nodeId,
+        client?.connId,
+        params.tools,
+      );
+      if (!updated) {
+        respondError(respond, ErrorCodes.INVALID_REQUEST, "unknown nodeId");
+        return;
+      }
+      respond(true, { nodeId, tools: updated.nodePluginTools }, undefined);
+    },
+  ),
   "node.skills.update": async ({ params, respond, client, context }) => {
     if (!assertValidParams(params, validateNodeSkillsUpdateParams, "node.skills.update", respond)) {
       return;
@@ -284,12 +268,12 @@ export const nodeReadHandlers: GatewayRequestHandlers = {
       client?.connect?.device?.id ?? client?.connect?.client?.id,
     );
     if (!nodeId) {
-      respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, "nodeId required"));
+      respondError(respond, ErrorCodes.INVALID_REQUEST, "nodeId required");
       return;
     }
     const updated = context.nodeRegistry.updateNodeSkills(nodeId, client?.connId, params.skills);
     if (!updated) {
-      respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, "unknown nodeId"));
+      respondError(respond, ErrorCodes.INVALID_REQUEST, "unknown nodeId");
       return;
     }
     respond(true, { nodeId, skills: updated.nodeSkills }, undefined);
@@ -297,11 +281,7 @@ export const nodeReadHandlers: GatewayRequestHandlers = {
   "node.runnerInventory.update": async ({ params, respond, client, context }) => {
     const declaration = parseNodeRunnerInventoryDeclaration(params);
     if (!declaration) {
-      respond(
-        false,
-        undefined,
-        errorShape(ErrorCodes.INVALID_REQUEST, "invalid node runner inventory"),
-      );
+      respondError(respond, ErrorCodes.INVALID_REQUEST, "invalid node runner inventory");
       return;
     }
     const nodeId = normalizeOptionalString(client?.connect?.device?.id);
@@ -314,20 +294,17 @@ export const nodeReadHandlers: GatewayRequestHandlers = {
         })
       : null;
     if (!nodeId || !updated) {
-      respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, "unknown nodeId"));
+      respondError(respond, ErrorCodes.INVALID_REQUEST, "unknown nodeId");
       return;
     }
     if (
       declaration.protocolFeatures.length === 1 &&
       declaration.protocolFeatures[0] !== NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE
     ) {
-      respond(
-        false,
-        undefined,
-        errorShape(
-          ErrorCodes.INVALID_REQUEST,
-          formatNodeRunnerInventoryIssue(nodeId, NODE_RUNNER_UPDATE_REQUIRED_ISSUE),
-        ),
+      respondError(
+        respond,
+        ErrorCodes.INVALID_REQUEST,
+        formatNodeRunnerInventoryIssue(nodeId, NODE_RUNNER_UPDATE_REQUIRED_ISSUE),
       );
       return;
     }
@@ -338,9 +315,6 @@ export const nodeReadHandlers: GatewayRequestHandlers = {
         ? currentSession.pairingGeneration
         : undefined;
     if (!connId || !pairingGeneration) {
-      // A registered session without a pairing generation usually means the
-      // node's capability surface is still awaiting operator approval; name
-      // that state and the exact approve command instead of a generic retry.
       const pendingSurface = (await listNodePairing()).pending.find(
         (entry) => entry.nodeId === nodeId,
       );

@@ -1,10 +1,10 @@
-// Channel setup plugin install tests cover install decisions, registry reloads, scoped snapshots, and trust boundaries.
 import fs from "node:fs";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { createRequireRecord, bundledPluginRoot } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createPluginManifestRecordFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { createColdPluginFixture } from "../../plugins/test-helpers/cold-plugin-fixtures.js";
 import { invokePluginArtifactInstallMock } from "../../plugins/test-helpers/install-fixtures.js";
 import { expectObjectFields } from "../../test-utils/mock-call-assertions.js";
@@ -44,7 +44,6 @@ vi.mock("../../plugins/manifest-registry.js", async (importOriginal) => {
     loadPluginManifestRegistryCore: (
       params: Parameters<typeof actual.loadPluginManifestRegistryCore>[0],
     ) =>
-      // Artifact consent reads real fixtures; setup inventory remains independently mocked.
       params?.discovery
         ? actual.loadPluginManifestRegistryCore(params)
         : loadPluginManifestRegistryCore(params),
@@ -145,7 +144,6 @@ function mockBundledChatSource() {
       ],
     ]),
   );
-  return localPath;
 }
 
 function makeSkipInstallPrompter(acceptCapabilities = false) {
@@ -177,21 +175,15 @@ function createManifestRecord(
   overrides: Partial<PluginManifestRecord> & Pick<PluginManifestRecord, "id">,
 ): PluginManifestRecord {
   const { id, ...rest } = overrides;
-  return {
+  return createPluginManifestRecordFixture({
     id,
-    channels: [],
-    providers: [],
-    cliBackends: [],
     syntheticAuthRefs: [],
     nonSecretAuthMarkers: [],
-    skills: [],
-    hooks: [],
-    origin: "bundled",
     rootDir: `/tmp/openclaw-test/${id}`,
     source: `/tmp/openclaw-test/${id}/index.ts`,
     manifestPath: `/tmp/openclaw-test/${id}/openclaw.plugin.json`,
     ...rest,
-  };
+  });
 }
 
 function loadSetupSnapshot(cfg: OpenClawConfig, pluginId?: string) {
@@ -385,7 +377,6 @@ describe("ensureChannelSetupPluginInstalled", () => {
     expect(result.cfg.plugins?.installs?.["bundled-chat"]?.acceptedSurface).toBeDefined();
     expect(fs.existsSync(runtimeMarker)).toBe(false);
   });
-
   it("uses the catalog plugin id for local-path installs", async () => {
     const runtime = makeRuntime();
     const prompter = makePrompter({
@@ -414,10 +405,6 @@ describe("ensureChannelSetupPluginInstalled", () => {
 
   it("defaults to local on dev channel when local path exists", async () => {
     expect(await runInitialValueForChannel("dev")).toBe("local");
-  });
-
-  it("defaults to npm on beta channel even when local path exists", async () => {
-    expect(await runInitialValueForChannel("beta")).toBe("npm");
   });
 
   it("does not default to bundled local path when an external catalog overrides the npm spec", async () => {
@@ -453,46 +440,6 @@ describe("ensureChannelSetupPluginInstalled", () => {
     expectRecordFields(options[0], "npm option", {
       value: "npm",
       label: `Download from npm (${bundledChatForkNpmSpec})`,
-    });
-    expectRecordFields(options[1], "skip option", {
-      value: "skip",
-    });
-  });
-
-  it("offers ClawHub as the first-class install source for channel catalog entries", async () => {
-    const runtime = makeRuntime();
-    const { prompter, select } = makeSkipInstallPrompter();
-    const cfg: OpenClawConfig = { update: { channel: "beta" } };
-    resolveBundledPluginSources.mockReturnValue(new Map());
-
-    await ensureChannelSetupPluginInstalled({
-      cfg,
-      entry: {
-        id: "clawhub-chat",
-        pluginId: "clawhub-chat",
-        meta: {
-          id: "clawhub-chat",
-          label: "ClawHub Chat",
-          selectionLabel: "ClawHub Chat",
-          docsPath: "/channels/clawhub-chat",
-          blurb: "Test",
-        },
-        install: {
-          clawhubSpec: "clawhub:openclaw/clawhub-chat@2026.5.2",
-          defaultChoice: "clawhub",
-        },
-      },
-      prompter,
-      runtime,
-    });
-
-    const selectArgs = requireMockCallArg(select, 0);
-    expect(selectArgs.initialValue).toBe("clawhub");
-    const options = requireSelectOptions(select);
-    expect(options).toHaveLength(2);
-    expectRecordFields(options[0], "clawhub option", {
-      value: "clawhub",
-      label: "Download from ClawHub (clawhub:openclaw/clawhub-chat@2026.5.2)",
     });
     expectRecordFields(options[1], "skip option", {
       value: "skip",
@@ -556,7 +503,13 @@ describe("ensureChannelSetupPluginInstalled", () => {
       expect(result.cfg.plugins?.installs?.["bundled-chat"]?.acceptedSurface).toBeDefined();
       expect(runtime.error).not.toHaveBeenCalled();
     } else {
-      expect(result).toEqual({ cfg, installed: false, pluginId: "bundled-chat", status: "failed" });
+      expect(result).toEqual({
+        cfg,
+        installed: false,
+        pluginId: "bundled-chat",
+        status: "failed",
+        error,
+      });
       expect(confirm).not.toHaveBeenCalled();
       expect(runtime.error).toHaveBeenCalledWith(`Plugin install failed: ${error}`);
     }
@@ -568,7 +521,6 @@ describe("ensureChannelSetupPluginInstalled", () => {
       const runtime = makeRuntime();
       const { prompter, select, confirm } = makeSkipInstallPrompter(acceptCapabilities);
       const cfg: OpenClawConfig = {};
-      // npm-only entry (no local path)
       const npmOnlyEntry: ChannelPluginCatalogEntry = {
         id: "wecom",
         pluginId: "wecom-openclaw-plugin",
@@ -638,27 +590,7 @@ describe("ensureChannelSetupPluginInstalled", () => {
       config: autoEnabledConfig,
       activationSourceConfig: cfg,
       autoEnabledReasons: {},
-    });
-  });
-
-  it("can load a channel-scoped snapshot without activating the global registry", async () => {
-    const cfg: OpenClawConfig = {};
-    getChannelPluginCatalogEntry.mockReturnValue({ pluginId: "@vendor/external-chat-plugin" });
-
-    await loadSetupSnapshot(cfg);
-
-    expectLoadOpenClawPluginFields({
-      config: cfg,
-      activationSourceConfig: cfg,
-      autoEnabledReasons: {},
-      workspaceDir: "/tmp/openclaw-workspace",
-      cache: false,
-      onlyPluginIds: ["@vendor/external-chat-plugin"],
-      includeSetupOnlyChannelPlugins: true,
-      channelPluginLoadIntent: "setup",
-    });
-    expect(getChannelPluginCatalogEntry).toHaveBeenCalledWith("external-chat", {
-      workspaceDir: "/tmp/openclaw-workspace",
+      onlyPluginIds: [],
     });
   });
 
@@ -671,7 +603,14 @@ describe("ensureChannelSetupPluginInstalled", () => {
     await loadSetupSnapshot(cfg);
 
     expectLoadOpenClawPluginFields({
+      config: cfg,
+      activationSourceConfig: cfg,
+      autoEnabledReasons: {},
+      workspaceDir: "/tmp/openclaw-workspace",
+      cache: false,
       onlyPluginIds: ["@vendor/external-chat-plugin"],
+      includeSetupOnlyChannelPlugins: true,
+      channelPluginLoadIntent: "setup",
     });
     expect(getChannelPluginCatalogEntry).toHaveBeenNthCalledWith(1, "external-chat", {
       workspaceDir: "/tmp/openclaw-workspace",
@@ -680,62 +619,6 @@ describe("ensureChannelSetupPluginInstalled", () => {
       workspaceDir: "/tmp/openclaw-workspace",
       env: undefined,
       excludePluginRefs: [{ pluginId: "evil-external-chat-shadow", origin: "workspace" }],
-    });
-  });
-
-  it("keeps trusted workspace overrides scoped during setup reloads", async () => {
-    const cfg: OpenClawConfig = {
-      plugins: {
-        enabled: true,
-        allow: ["trusted-external-chat-shadow"],
-      },
-    };
-    getChannelPluginCatalogEntry.mockReturnValue({
-      pluginId: "trusted-external-chat-shadow",
-      origin: "workspace",
-    });
-
-    await loadSetupSnapshot(cfg);
-
-    expectLoadOpenClawPluginFields({
-      onlyPluginIds: ["trusted-external-chat-shadow"],
-    });
-    expect(getChannelPluginCatalogEntry).toHaveBeenCalledTimes(1);
-  });
-
-  it("does not widen setup snapshots when no trusted plugin mapping exists", async () => {
-    const cfg: OpenClawConfig = {};
-
-    await loadSetupSnapshot(cfg);
-
-    expectLoadOpenClawPluginFields({
-      onlyPluginIds: [],
-    });
-  });
-
-  it("scopes snapshots by a unique discovered manifest match when catalog mapping is missing", async () => {
-    const cfg: OpenClawConfig = {};
-    loadPluginManifestRegistryCore.mockReturnValue({
-      plugins: [
-        createManifestRecord({
-          id: "custom-external-chat-plugin",
-          channels: ["external-chat"],
-        }),
-      ],
-      diagnostics: [],
-    });
-
-    await loadSetupSnapshot(cfg);
-
-    expectLoadOpenClawPluginFields({
-      config: cfg,
-      activationSourceConfig: cfg,
-      autoEnabledReasons: {},
-      workspaceDir: "/tmp/openclaw-workspace",
-      cache: false,
-      onlyPluginIds: ["custom-external-chat-plugin"],
-      includeSetupOnlyChannelPlugins: true,
-      channelPluginLoadIntent: "setup",
     });
   });
 
@@ -784,15 +667,6 @@ describe("ensureChannelSetupPluginInstalled", () => {
       onlyPluginIds: ["custom-external-chat-plugin"],
     });
     expect(sawTrustedCandidate).toBe(true);
-  });
-
-  it("uses live manifest discovery for activation-declared setup scoping", async () => {
-    const cfg: OpenClawConfig = {};
-    mockActivationOnlyPlugin({ id: "custom-external-chat-plugin" });
-
-    await loadSetupSnapshot(cfg);
-
-    expect(loadPluginManifestRegistryCore).toHaveBeenCalled();
     expect(
       loadPluginManifestRegistryCore.mock.calls.every(
         ([params]) => !Object.hasOwn(params ?? {}, "cache"),

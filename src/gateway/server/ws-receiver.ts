@@ -15,13 +15,12 @@ function hasWritablePayloadLimit(target: PayloadLimited | undefined): target is 
   );
 }
 
-function gatewayReceiver(socket: WebSocket): GatewayReceiver | null {
+export function gatewayReceiver(socket: WebSocket): GatewayReceiver | null {
   // SAFETY: ws owns these private per-frame fields; validate each before the handoff.
   const receiver = (socket as WebSocket & { _receiver?: GatewayReceiver })["_receiver"];
   return hasWritablePayloadLimit(receiver) ? receiver : null;
 }
 
-/** Raises the authenticated frame limit after the connection is admitted. */
 export function raiseGatewayReceiverPayloadLimit(socket: WebSocket, maxPayload: number): boolean {
   const receiver = gatewayReceiver(socket);
   if (!receiver) {

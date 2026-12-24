@@ -11,8 +11,18 @@ export function createTelegramStatusPublisher(
   setStatus?: TelegramStatusSink,
 ) {
   const disconnected = { mode, connected: false };
+  let lastDisconnect: { at: number; error?: string } | undefined;
+  const disconnectPatch = (error?: string) => {
+    lastDisconnect = {
+      ...lastDisconnect,
+      at: lastDisconnect?.at ?? Date.now(),
+      ...(error !== undefined ? { error } : {}),
+    };
+    return { ...disconnected, lastDisconnect };
+  };
   return {
     noteStart() {
+      lastDisconnect = undefined;
       setStatus?.({
         ...disconnected,
         lastConnectedAt: null,
@@ -21,12 +31,12 @@ export function createTelegramStatusPublisher(
       });
     },
     noteReady(at = Date.now()) {
+      lastDisconnect = undefined;
       setStatus?.(
         channelReadyPatch({
           lastConnectedAt: at,
           lastEventAt: at,
-          // A successful getUpdates call proves the Telegram HTTP long-poll is alive
-          // even when the response has no user-visible updates.
+          lastDisconnect: null,
           ...(mode === "polling" ? createTransportActivityStatusPatch(at) : {}),
           mode,
         }),
@@ -36,11 +46,11 @@ export function createTelegramStatusPublisher(
       setStatus?.({ lastEventAt: at });
     },
     noteRecovery() {
-      setStatus?.({ lifecycle: "recovering" });
+      setStatus?.({ ...disconnectPatch(), lifecycle: "recovering" });
     },
     noteError(error: string, lifecycle?: "recovering" | "blocked") {
       setStatus?.({
-        ...disconnected,
+        ...disconnectPatch(error),
         ...(lifecycle ? { lifecycle } : {}),
         ...(lifecycle === "blocked" ? { terminalDisconnect: true } : {}),
         lastError: error,

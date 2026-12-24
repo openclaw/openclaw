@@ -1,4 +1,3 @@
-/** Broad plugin loader coverage for manifest discovery, runtime registration, and diagnostics. */
 import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -12,6 +11,7 @@ import {
   listRegisteredEmbeddingProviders,
 } from "./embedding-providers.js";
 import { getGlobalHookRunner } from "./hook-runner-global.js";
+import { channelFixtureSource } from "./loader-fixture-builders.test-support.js";
 import { loadOpenClawPlugins, type PluginLoadOptions } from "./loader.js";
 import {
   cleanupPluginLoaderFixturesForTest,
@@ -90,31 +90,8 @@ export function channelPluginSource(params: {
   resolveAccount?: false;
 }) {
   const channelId = params.channelId ?? params.pluginId;
-  const resolveAccount =
-    params.resolveAccount === false
-      ? "undefined"
-      : params.configured
-        ? '({ accountId: "default", token: "configured" })'
-        : '({ accountId: "default" })';
   return `module.exports = { id: ${JSON.stringify(params.pluginId)}, register(api) {
-    api.registerChannel({
-      plugin: {
-        id: ${JSON.stringify(channelId)},
-        meta: {
-          id: ${JSON.stringify(channelId)},
-          label: ${JSON.stringify(params.label)},
-          selectionLabel: ${JSON.stringify(params.label)},
-          docsPath: ${JSON.stringify(params.docsPath)},
-          blurb: ${JSON.stringify(params.blurb)},
-        },
-        capabilities: { chatTypes: ["direct"] },
-        config: {
-          listAccountIds: () => ${params.configured ? '["default"]' : "[]"},
-          resolveAccount: () => ${resolveAccount},
-        },
-        outbound: { deliveryMode: "direct" },
-      },
-    });
+    api.registerChannel({ plugin: ${channelFixtureSource(channelId, params)} });
   } };`;
 }
 
@@ -129,6 +106,10 @@ export function simplePluginBody(id: string) {
   return `module.exports = { id: ${JSON.stringify(id)}, register() {} };`;
 }
 
+export function writeSimplePlugin(id: string) {
+  return writePlugin({ id, body: simplePluginBody(id) });
+}
+
 export function updatePluginManifest(
   plugin: Pick<TempPlugin, "dir">,
   patch: Record<string, unknown>,
@@ -140,42 +121,6 @@ export function updatePluginManifest(
 
 export function memoryPluginBody(id: string) {
   return `module.exports = { id: ${JSON.stringify(id)}, kind: "memory", register() {} };`;
-}
-
-export function setupBundledDreamingMemoryPlugins(params?: {
-  selectedId?: string;
-  selectedKind?: unknown;
-  coreBody?: string;
-}) {
-  const selectedId = params?.selectedId ?? "memory-lancedb";
-  const bundledDir = makePluginLoaderTempDir();
-  const memoryCoreDir = path.join(bundledDir, "memory-core");
-  const selectedMemoryDir = path.join(bundledDir, selectedId);
-  mkdirSafe(memoryCoreDir);
-  mkdirSafe(selectedMemoryDir);
-  writePlugin({
-    id: "memory-core",
-    dir: memoryCoreDir,
-    filename: "index.cjs",
-    body: params?.coreBody ?? memoryPluginBody("memory-core"),
-  });
-  writePlugin({
-    id: selectedId,
-    dir: selectedMemoryDir,
-    filename: "index.cjs",
-    body:
-      params?.selectedKind === "utility"
-        ? `module.exports = { id: ${JSON.stringify(selectedId)}, kind: "utility", register() {} };`
-        : memoryPluginBody(selectedId),
-  });
-  const openSchema = { type: "object", additionalProperties: true };
-  updatePluginManifest({ dir: memoryCoreDir }, { kind: "memory" });
-  updatePluginManifest(
-    { dir: selectedMemoryDir },
-    { kind: params?.selectedKind ?? "memory", configSchema: openSchema },
-  );
-  process.env.OPENCLAW_BUNDLED_PLUGINS_DIR = bundledDir;
-  return { bundledDir, selectedId };
 }
 
 export const RESERVED_ADMIN_PLUGIN_METHOD = "config.plugin.inspect";
@@ -306,12 +251,12 @@ export function loadBundledMemoryPluginRegistry(options?: {
 export function setupBundledTelegramPlugin() {
   if (!cachedBundledTelegramDir) {
     cachedBundledTelegramDir = makePluginLoaderTempDir();
-    writePlugin({
+    const plugin = writePlugin({
       id: "telegram",
       body: BUNDLED_TELEGRAM_PLUGIN_BODY,
       dir: cachedBundledTelegramDir,
-      filename: "telegram.cjs",
     });
+    updatePluginManifest(plugin, { channels: ["telegram"] });
   }
   process.env.OPENCLAW_BUNDLED_PLUGINS_DIR = cachedBundledTelegramDir;
 }
@@ -326,7 +271,10 @@ export function loadRegistryFromSinglePlugin(params: {
   plugin: TempPlugin;
   pluginConfig?: Record<string, unknown>;
   includeWorkspaceDir?: boolean;
-  options?: Omit<Parameters<typeof loadOpenClawPlugins>[0], "cache" | "workspaceDir" | "config">;
+  options?: Omit<
+    NonNullable<Parameters<typeof loadOpenClawPlugins>[0]>,
+    "cache" | "workspaceDir" | "config"
+  >;
 }) {
   const pluginConfig = params.pluginConfig ?? {};
   return loadOpenClawPlugins({
@@ -342,9 +290,16 @@ export function loadRegistryFromSinglePlugin(params: {
   });
 }
 
+export function loadAllowedPlugin(
+  plugin: TempPlugin,
+  options?: Parameters<typeof loadRegistryFromSinglePlugin>[0]["options"],
+) {
+  return loadRegistryFromSinglePlugin({ plugin, pluginConfig: { allow: [plugin.id] }, options });
+}
+
 export function loadRegistryFromAllowedPlugins(
   plugins: TempPlugin[],
-  options?: Omit<Parameters<typeof loadOpenClawPlugins>[0], "cache" | "config">,
+  options?: Omit<NonNullable<Parameters<typeof loadOpenClawPlugins>[0]>, "cache" | "config">,
 ) {
   return loadOpenClawPlugins({
     cache: false,
@@ -601,18 +556,10 @@ function createEscapingEntryFixture(params: { id: string; sourceBody: string }) 
   const outsideEntry = path.join(outsideDir, "outside.cjs");
   const linkedEntry = path.join(pluginDir, "entry.cjs");
   fs.writeFileSync(outsideEntry, params.sourceBody, "utf-8");
-  fs.writeFileSync(
-    path.join(pluginDir, "openclaw.plugin.json"),
-    JSON.stringify(
-      {
-        id: params.id,
-        configSchema: EMPTY_PLUGIN_SCHEMA,
-      },
-      null,
-      2,
-    ),
-    "utf-8",
-  );
+  writeFixtureJson(pluginDir, "openclaw.plugin.json", {
+    id: params.id,
+    configSchema: EMPTY_PLUGIN_SCHEMA,
+  });
   return { pluginDir, outsideEntry, linkedEntry };
 }
 
@@ -678,10 +625,6 @@ export function createSetupEntryChannelPluginFixture(params: {
   const pluginDir = makePluginLoaderTempDir();
   const fullMarker = path.join(pluginDir, "full-loaded.txt");
   const setupMarker = path.join(pluginDir, "setup-loaded.txt");
-  const listAccountIds = params.configured ? '["default"]' : "[]";
-  const resolveAccount = params.configured
-    ? '({ accountId: "default", token: "configured" })'
-    : '({ accountId: "default" })';
 
   writeFixtureJson(pluginDir, "package.json", {
     name: params.packageName,
@@ -705,22 +648,12 @@ module.exports = {
     }`
         : ""
     }
-    return {
-      id: ${JSON.stringify(params.bundledFullEntryId ?? params.id)},
-      meta: {
-        id: ${JSON.stringify(params.bundledFullEntryId ?? params.id)},
-        label: ${JSON.stringify(params.label)},
-        selectionLabel: ${JSON.stringify(params.label)},
-        docsPath: ${JSON.stringify(`/channels/${params.bundledFullEntryId ?? params.id}`)},
-        blurb: ${JSON.stringify(params.fullBlurb)},
-      },
-      capabilities: { chatTypes: ["direct"] },
-      config: {
-        listAccountIds: () => ${listAccountIds},
-        resolveAccount: () => ${resolveAccount},
-      },
-      outbound: { deliveryMode: "direct" },
-    };
+    return ${channelFixtureSource(params.bundledFullEntryId ?? params.id, {
+      label: params.label,
+      docsPath: `/channels/${params.bundledFullEntryId ?? params.id}`,
+      blurb: params.fullBlurb,
+      configured: params.configured,
+    })};
   },
   ${
     params.bundledFullRuntimeMarker
@@ -747,22 +680,12 @@ ${channelPluginSource({
       ? `require("node:fs").writeFileSync(${JSON.stringify(setupMarker)}, "loaded", "utf-8");
 module.exports = {
   kind: "bundled-channel-setup-entry",
-  loadSetupPlugin: () => ({
-    id: ${JSON.stringify(params.bundledSetupEntryId ?? params.id)},
-    meta: {
-      id: ${JSON.stringify(params.bundledSetupEntryId ?? params.id)},
-      label: ${JSON.stringify(params.label)},
-      selectionLabel: ${JSON.stringify(params.label)},
-      docsPath: ${JSON.stringify(`/channels/${params.bundledSetupEntryId ?? params.id}`)},
-      blurb: ${JSON.stringify(params.setupBlurb)},
-    },
-    capabilities: { chatTypes: ["direct"] },
-    config: {
-      listAccountIds: () => ${listAccountIds},
-      resolveAccount: () => ${resolveAccount},
-    },
-    outbound: { deliveryMode: "direct" },
-  }),
+  loadSetupPlugin: () => (${channelFixtureSource(params.bundledSetupEntryId ?? params.id, {
+    label: params.label,
+    docsPath: `/channels/${params.bundledSetupEntryId ?? params.id}`,
+    blurb: params.setupBlurb,
+    configured: params.configured,
+  })}),
   ${
     params.splitBundledSetupSecrets
       ? `loadSetupSecrets: () => ({
@@ -816,22 +739,12 @@ module.exports = {
 	};`
       : `require("node:fs").writeFileSync(${JSON.stringify(setupMarker)}, "loaded", "utf-8");
 module.exports = {
-  plugin: {
-    id: ${JSON.stringify(params.id)},
-    meta: {
-      id: ${JSON.stringify(params.id)},
-      label: ${JSON.stringify(params.label)},
-      selectionLabel: ${JSON.stringify(params.label)},
-      docsPath: ${JSON.stringify(`/channels/${params.id}`)},
-      blurb: ${JSON.stringify(params.setupBlurb)},
-    },
-    capabilities: { chatTypes: ["direct"] },
-    config: {
-      listAccountIds: () => ${listAccountIds},
-      resolveAccount: () => ${resolveAccount},
-    },
-    outbound: { deliveryMode: "direct" },
-  },
+  plugin: ${channelFixtureSource(params.id, {
+    label: params.label,
+    docsPath: `/channels/${params.id}`,
+    blurb: params.setupBlurb,
+    configured: params.configured,
+  })},
   ${
     params.bundledSetupRuntimeMarker
       ? `setChannelRuntime: () => {
@@ -953,4 +866,3 @@ export const globalAfterAll1 = () => {
   cachedBundledTelegramDir = "";
   cachedBundledMemoryDir = "";
 };
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

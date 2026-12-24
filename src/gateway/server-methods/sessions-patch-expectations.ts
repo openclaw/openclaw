@@ -1,11 +1,14 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import type {
-  ErrorShape,
-  SessionsPatchParams,
+import {
+  ErrorCodes,
+  errorShape,
+  type ErrorShape,
+  type SessionsPatchParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { prepareSessionEntryMutationDatabases } from "../../config/sessions/session-accessor.entry-mutation.js";
+import { isArchivedOccurrenceRestore } from "../../config/sessions/session-archive-undo.js";
 import { sessionToolOverridesEqual } from "../../config/sessions/session-tool-overrides.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createSqliteLifecycleAggregateError } from "../../infra/sqlite-lifecycle-errors.js";
@@ -17,16 +20,23 @@ import {
   assertSessionPatchCommitAllowed,
   unexpectedPatchError,
 } from "./sessions-patch-errors.js";
-import { prepareSessionPatchSidebarAncestors } from "./sessions-patch-sidebar-ancestors.js";
+import {
+  matchesSidebarParent,
+  prepareSessionPatchSidebarAncestors,
+} from "./sessions-patch-sidebar-ancestors.js";
 import type {
   MutationOutcome,
   MutationTarget,
   PreparedPatchTarget,
 } from "./sessions-patch-types.js";
+import type { SessionMutationAuthorization } from "./types.js";
 
 export function resolveSessionPatchExpectationError(
   patch: SessionsPatchParams,
 ): string | undefined {
+  if (patch.expectedArchivedAt !== undefined && !isArchivedOccurrenceRestore(patch)) {
+    return "expectedArchivedAt requires Restore of an exact session identity.";
+  }
   if (patch.expectedSandboxMode !== undefined && patch.sandboxMode === undefined) {
     return "expectedSandboxMode requires a sandboxMode replacement.";
   }
@@ -65,12 +75,14 @@ export function resolveSessionPatchTargetError(
     (patch.expectedSessionId !== undefined && entry?.sessionId !== patch.expectedSessionId) ||
     (patch.expectedSidebarRoot !== undefined &&
       (entry?.sidebarRoot === true) !== patch.expectedSidebarRoot) ||
+    !matchesSidebarParent(entry, patch.expectedSidebarParentKey) ||
     (patch.expectedCategory !== undefined &&
       (entry?.category ?? null) !== patch.expectedCategory) ||
+    (patch.expectedArchivedAt !== undefined && entry?.archivedAt !== patch.expectedArchivedAt) ||
     (patch.expectedArchived !== undefined &&
       (entry?.archivedAt !== undefined) !== patch.expectedArchived) ||
     (patch.expectedLifecycleRevision !== undefined &&
-      entry?.lifecycleRevision !== patch.expectedLifecycleRevision) ||
+      (entry?.lifecycleRevision ?? null) !== patch.expectedLifecycleRevision) ||
     (initialEntry !== undefined && entry === undefined) ||
     (patch.archived === true &&
       (initialEntry === undefined
@@ -89,22 +101,33 @@ export function resolveSessionPatchTargetError(
   return changed ? sessionChangedError(target.key) : undefined;
 }
 
-/** Prepare original writers and bind their facts before patch projection can acquire admission. */
 export async function prepareSessionPatchTargets(params: {
   cfg: OpenClawConfig;
   getCurrentConfig: () => OpenClawConfig;
   prepared: readonly PreparedPatchTarget[];
-  mutationTargets: MutationTarget[];
+  targets: readonly MutationTarget[];
+  placementChecks: ReadonlyMap<number, { validate: () => string | undefined }>;
   outcomes: Array<MutationOutcome | undefined>;
-  originalCommitGuards: readonly (() => ErrorShape | undefined)[];
   operatorAuthority?: Promise<{ authority: AdmittedRunOperatorAuthority } | undefined>;
+  followSharingRegistration?: SessionMutationAuthorization["followRegistration"];
   personalModelSelection: UserModelAccountSelection | undefined;
 }) {
+  const mutationTargets = params.targets.map((target, index) => ({
+    ...target,
+    commitGuard: () => {
+      const error = target.commitGuard();
+      if (error) {
+        return error;
+      }
+      const placementError = params.placementChecks.get(index)?.validate();
+      return placementError ? errorShape(ErrorCodes.INVALID_REQUEST, placementError) : undefined;
+    },
+  }));
+  const originalCommitGuards = mutationTargets.map((target) => target.commitGuard);
   let operatorAuthority: AdmittedRunOperatorAuthority | undefined;
   const ready = params.operatorAuthority
     ? params.operatorAuthority.then((captured) => {
         operatorAuthority = captured?.authority;
-        operatorAuthority?.assertCurrent();
       })
     : Promise.resolve();
   const selected = params.operatorAuthority ? params.prepared : [];
@@ -119,27 +142,29 @@ export async function prepareSessionPatchTargets(params: {
       assertCurrent: () => {
         assertSessionPatchCommitAllowed({
           personalModelSelection: params.personalModelSelection,
-          guards: [params.originalCommitGuards[target.index]!],
+          guards: [originalCommitGuards[target.index]!],
           archiveTransitions: [],
         });
-        operatorAuthority?.assertCurrent();
       },
+      followRegistration: (change) =>
+        params.followSharingRegistration?.(
+          { agentId: target.targetAgentId, sessionKey: target.canonicalKey },
+          change,
+        ),
     })),
     ready,
   );
   type PreparedStorage = Awaited<(typeof databaseCustody.preparations)[number]>;
   const storage = new Map<number, PreparedStorage>();
   const storagePreparations = new Map(
-    durableTargets.map(
-      (target, index) =>
-        [
-          target.index,
-          databaseCustody.preparations[index]!.then((prepared) => {
-            storage.set(target.index, prepared);
-            return prepared;
-          }),
-        ] as const,
-    ),
+    durableTargets.map((target, index) => {
+      const storageReady = databaseCustody.preparations[index]!.then((prepared) => {
+        storage.set(target.index, prepared);
+        return prepared;
+      });
+      const source = databaseCustody.sources[index];
+      return [target.index, source ? { ...source, ready: storageReady } : storageReady] as const;
+    }),
   );
   let targetCustody: ReturnType<typeof prepareGatewaySessionLifecycleTargets> | undefined;
   const ancestorReads: Array<Awaited<ReturnType<typeof prepareSessionPatchSidebarAncestors>>> = [];
@@ -190,7 +215,7 @@ export async function prepareSessionPatchTargets(params: {
         (facts) => ({ facts }),
         (error: unknown) => ({ error }),
       );
-      const originalGuard = params.originalCommitGuards[target.index]!;
+      const originalGuard = originalCommitGuards[target.index]!;
       const guard = () => {
         try {
           assertSessionPatchCommitAllowed({
@@ -198,7 +223,6 @@ export async function prepareSessionPatchTargets(params: {
             guards: [originalGuard],
             archiveTransitions: [],
           });
-          operatorAuthority?.assertCurrent();
           if ("error" in result) {
             throw result.error instanceof Error
               ? result.error
@@ -211,33 +235,48 @@ export async function prepareSessionPatchTargets(params: {
           return unexpectedPatchError(target.key, error);
         }
       };
-      params.mutationTargets[target.index]!.commitGuard = guard;
+      mutationTargets[target.index]!.commitGuard = guard;
       if ("error" in result) {
-        // Original caller errors retain precedence; failed preparation never reaches a fallback open.
         params.outcomes[target.index] = {
           ok: false,
           error: expectDefined(guard(), "failed session preparation error"),
         };
       }
     }
+    const restoring = new Set(
+      params.prepared
+        .filter(
+          (target) =>
+            target.fullPatch.sidebarRoot === false && target.initialEntry?.sidebarRoot === true,
+        )
+        .map((target) => target.targetAgentId + "\0" + target.canonicalKey),
+    );
     for (const target of params.prepared) {
       const ancestors = target.fullPatch.expectedSidebarAncestors;
-      if (!ancestors?.length || params.outcomes[target.index] !== undefined) {
+      const destination = restoring.has(target.targetAgentId + "\0" + target.canonicalKey)
+        ? null
+        : target.fullPatch.sidebarParentKey?.trim();
+      if (
+        (!ancestors?.length && destination === undefined) ||
+        params.outcomes[target.index] !== undefined
+      ) {
         continue;
       }
-      const originalGuard = params.mutationTargets[target.index]!.commitGuard;
+      const originalGuard = mutationTargets[target.index]!.commitGuard;
       try {
         const read = await prepareSessionPatchSidebarAncestors({
           cfg: params.cfg,
           getCurrentConfig: params.getCurrentConfig,
           key: target.canonicalKey,
           agentId: target.targetAgentId,
-          ancestors,
+          ancestors: ancestors ?? [],
+          destination,
+          restoring,
           assertCallerCurrent: () =>
             assertSessionPatchCommitAllowed({ guards: [originalGuard], archiveTransitions: [] }),
         });
         ancestorReads.push(read);
-        params.mutationTargets[target.index]!.commitGuard = () => {
+        mutationTargets[target.index]!.commitGuard = () => {
           try {
             read.assertCurrent();
             return undefined;
@@ -253,6 +292,8 @@ export async function prepareSessionPatchTargets(params: {
       }
     }
     return {
+      mutationTargets,
+      originalCommitGuards,
       operatorAuthority,
       prepared: params.prepared.filter((target) => params.outcomes[target.index] === undefined),
       storage,

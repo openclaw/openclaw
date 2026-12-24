@@ -14,19 +14,13 @@ import {
 } from "./protocol.js";
 import type { IrcNickServConfig } from "./types.js";
 
-const IRC_ERROR_CODES = new Set(["432", "464", "465"]);
+const IRC_ERROR_CODES = new Set(["432", "463", "464", "465"]);
 const IRC_NICK_COLLISION_CODES = new Set(["433", "436"]);
 const IRC_MAX_LINE_BYTES = 512;
-// Recipients see our line with the server's `:nick!user@host ` prefix in front, and 512 bytes
-// bounds that relayed line too: servers truncate it or reject the send outright (Ergo answers
-// 417 "Line too long to be relayed without truncation"). Our user@host is only as long as the
-// server makes it, so reserve its ceiling: `~` + USERLEN 10, and HOSTLEN 63.
 const IRC_MAX_RELAY_USER_BYTES = 11;
 const IRC_MAX_RELAY_HOST_BYTES = 63;
-// Inbound framing cap: IRCv3 allows up to 8191 bytes of message tags plus a 512-byte
-// line body. Bound a pending (unterminated) line at twice that so compliant servers
-// never trip it, while a peer that withholds the line terminator cannot grow memory.
 const IRC_MAX_INBOUND_LINE_LENGTH = 16 * 1024;
+const IRC_LIVENESS_TIMEOUT_MS = 4 * 60_000;
 
 function takeIrcPrivmsgChunk(text: string, maxChars: number, maxBytes: number): string {
   let end = 0;
@@ -51,12 +45,6 @@ function takeIrcPrivmsgChunk(text: string, maxChars: number, maxBytes: number): 
   return text.slice(0, findGraphemeChunkEnd(text, 0, end, preferredEnd));
 }
 
-type IrcPrivmsgEvent = {
-  senderNick: string;
-  connectedNick: string;
-  rawLine: string;
-};
-
 export type IrcClientOptions = {
   host: string;
   port: number;
@@ -70,11 +58,14 @@ export type IrcClientOptions = {
   connectTimeoutMs?: number;
   messageChunkMaxChars?: number;
   abortSignal?: AbortSignal;
-  onPrivmsg?: (event: IrcPrivmsgEvent) => void | Promise<void>;
+  onPrivmsg?: (event: {
+    senderNick: string;
+    connectedNick: string;
+    rawLine: string;
+  }) => void | Promise<void>;
   onNotice?: (text: string, target?: string) => void;
   onError?: (error: Error) => void;
   onDisconnect?: () => void;
-  onLine?: (line: string) => void;
 };
 
 type IrcNickServOptions = Omit<IrcNickServConfig, "passwordFile">;
@@ -96,7 +87,7 @@ function buildFallbackNick(nick: string): string {
   const seq = ++nickCollisionFallbackSeq;
   const suffix = seq === 1 ? "_" : `_${seq}`;
   const maxNickLen = 30;
-  if (base.length >= maxNickLen) {
+  if (base.length + suffix.length > maxNickLen) {
     return `${base.slice(0, maxNickLen - suffix.length)}${suffix}`;
   }
   return `${base}${suffix}`;
@@ -145,7 +136,7 @@ export async function connectIrcClient(options: IrcClientOptions) {
     ? tls.connect({
         host: options.host,
         port: options.port,
-        servername: options.host,
+        ...(net.isIP(options.host) ? {} : { servername: options.host }),
       })
     : net.connect({ host: options.host, port: options.port });
 
@@ -219,7 +210,8 @@ export async function connectIrcClient(options: IrcClientOptions) {
   const sendPrivmsg = async (target: string, text: string, replyTo?: string) => {
     const effect = captureEffectAuthority();
     const normalizedTarget = sanitizeIrcTarget(target);
-    const cleaned = sanitizeIrcOutboundText(text);
+    const message = text.replace(/\r\n|[\r\t]/g, " ");
+    const cleaned = sanitizeIrcOutboundText(message);
     if (!cleaned) {
       throw new Error("Message must be non-empty for IRC sends");
     }
@@ -230,7 +222,7 @@ export async function connectIrcClient(options: IrcClientOptions) {
     const lineOverheadBytes =
       relayPrefixBytes + Buffer.byteLength(`PRIVMSG ${normalizedTarget} :\r\n`, "utf8");
     const maxChunkBytes = IRC_MAX_LINE_BYTES - lineOverheadBytes;
-    let remaining = replyTo ? sanitizeIrcOutboundText(`${text}\n\n[reply:${replyTo}]`) : cleaned;
+    let remaining = replyTo ? sanitizeIrcOutboundText(`${message}\n\n[reply:${replyTo}]`) : cleaned;
     const chunks: string[] = [];
     while (remaining.length > 0) {
       const chunk = takeIrcPrivmsgChunk(remaining, messageChunkMaxChars, maxChunkBytes).trim();
@@ -260,11 +252,27 @@ export async function connectIrcClient(options: IrcClientOptions) {
       });
   };
 
+  let lastReceivedAt = performance.now();
+  const livenessTimer = setInterval(() => {
+    if (!ready || closed) {
+      return;
+    }
+    const silentMs = performance.now() - lastReceivedAt;
+    if (silentMs >= IRC_LIVENESS_TIMEOUT_MS) {
+      fail(new Error(`IRC server sent nothing for ${Math.round(silentMs / 1000)}s; reconnecting`));
+      socket.destroy();
+    } else if (silentMs >= IRC_LIVENESS_TIMEOUT_MS / 2) {
+      sendRaw("PING :openclaw");
+    }
+  }, 30_000);
+  livenessTimer.unref();
+
   const quit = (reason?: string) => {
     if (closed) {
       return;
     }
     closed = true;
+    clearInterval(livenessTimer);
     removeAbortListener?.();
     removeAbortListener = null;
     const safeReason = sanitizeIrcOutboundText(reason ?? "bye");
@@ -274,9 +282,7 @@ export async function connectIrcClient(options: IrcClientOptions) {
       } else {
         sendRaw("QUIT");
       }
-    } catch {
-      // Ignore quit failures while shutting down.
-    }
+    } catch {}
     socket.end();
   };
 
@@ -285,6 +291,7 @@ export async function connectIrcClient(options: IrcClientOptions) {
       return;
     }
     closed = true;
+    clearInterval(livenessTimer);
     removeAbortListener?.();
     removeAbortListener = null;
     socket.destroy();
@@ -296,14 +303,13 @@ export async function connectIrcClient(options: IrcClientOptions) {
     receiveOverflowed = true;
     buffer = "";
     fail(new Error(`IRC server sent a line longer than ${IRC_MAX_INBOUND_LINE_LENGTH} characters`));
-    // Destroy directly: close() is a no-op after quit(), which only half-closes the socket.
-    // When still open, the socket close listener reports the disconnect so callers can recover.
     socket.destroy();
   };
   socket.on("data", (chunk: string) => {
     if (receiveOverflowed) {
       return;
     }
+    lastReceivedAt = performance.now();
     buffer += chunk;
     let idx = buffer.indexOf("\n");
     while (idx !== -1) {
@@ -318,8 +324,6 @@ export async function connectIrcClient(options: IrcClientOptions) {
       if (!rawLine) {
         continue;
       }
-      options.onLine?.(rawLine);
-
       const line = parseIrcLine(rawLine);
       if (!line) {
         continue;
@@ -343,10 +347,29 @@ export async function connectIrcClient(options: IrcClientOptions) {
         continue;
       }
 
-      const nickCollision = IRC_NICK_COLLISION_CODES.has(line.command);
+      const unavailableNick =
+        line.command === "437" &&
+        normalizeLowercaseStringOrEmpty(line.params[1] ?? line.params[0] ?? "") ===
+          normalizeLowercaseStringOrEmpty(currentNick);
+      const nickCollision = IRC_NICK_COLLISION_CODES.has(line.command) || unavailableNick;
       if (!ready && (nickCollision || IRC_ERROR_CODES.has(line.command))) {
         if (nickCollision && tryRecoverNickCollision()) {
           continue;
+        }
+        if (line.command === "432" && fallbackNickAttempted) {
+          const suffixIndex = currentNick.lastIndexOf("_");
+          if (suffixIndex > 1) {
+            const shorterNick =
+              currentNick.slice(0, suffixIndex - 1) + currentNick.slice(suffixIndex);
+            try {
+              sendRaw(`NICK ${shorterNick}`);
+              currentNick = shorterNick;
+              continue;
+            } catch (err) {
+              failAndClose(err);
+              return;
+            }
+          }
         }
         const detail =
           line.trailing ??
@@ -413,7 +436,6 @@ export async function connectIrcClient(options: IrcClientOptions) {
         }
       }
     }
-    // Whatever remains has no line terminator yet; refuse to retain an unbounded partial line.
     if (buffer.length > IRC_MAX_INBOUND_LINE_LENGTH) {
       abortOversizedInput();
     }
@@ -423,8 +445,6 @@ export async function connectIrcClient(options: IrcClientOptions) {
     try {
       const password = options.password?.trim();
       if (password) {
-        // Servers read only the first word of a middle parameter, so a passphrase
-        // with spaces or a leading ":" must go in the trailing parameter.
         sendRaw(
           password.includes(" ") || password.startsWith(":")
             ? `PASS :${password}`
@@ -438,11 +458,13 @@ export async function connectIrcClient(options: IrcClientOptions) {
     }
   });
 
-  socket.once("error", (err: unknown) => {
+  socket.on("error", (err: unknown) => {
     fail(err);
+    socket.destroy();
   });
 
   socket.once("close", () => {
+    clearInterval(livenessTimer);
     if (!closed) {
       closed = true;
       removeAbortListener?.();
@@ -483,7 +505,6 @@ export async function connectIrcClient(options: IrcClientOptions) {
       return currentNick;
     },
     isReady: () => ready && !closed,
-    sendRaw,
     join,
     sendPrivmsg,
     quit,

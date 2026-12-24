@@ -9,7 +9,6 @@ import {
 import type { PreparedCliRunContext } from "./cli-runner/types.js";
 import type { EmbeddedAgentRunResult } from "./embedded-agent-runner/types.js";
 
-/** Runs watchdog notice checks inside the reliability suite's admitted process fixture. */
 export function registerCliWatchdogNoticeTests(fixture: {
   createContext: (params: {
     sessionKey: string;
@@ -50,7 +49,7 @@ export function registerCliWatchdogNoticeTests(fixture: {
       });
       context.params = {
         ...context.params,
-        sourceReplyDeliveryMode: policy === "message_tool_only" ? "message_tool_only" : undefined,
+        sourceReplyDeliveryMode: policy === "private-run" ? "automatic" : policy,
         onBeforeFreshCliSessionRetry: clearBeforeRetry,
       };
       await expect(fixture.run(context)).rejects.toThrow("produced no output");

@@ -2,7 +2,7 @@ import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { INTERNAL_WAKE_TRANSCRIPT_PROMPTS } from "../auto-reply/heartbeat.js";
-import { HEARTBEAT_TOKEN, isSilentReplyPayloadText } from "../auto-reply/tokens.js";
+import { HEARTBEAT_TOKEN } from "../auto-reply/tokens.js";
 import { normalizeAgentPlanSteps } from "../channels/streaming.js";
 import type { AgentEventPayload } from "../infra/agent-events.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
@@ -53,10 +53,7 @@ export function createSessionActivityNoteState(): SessionActivityNoteState {
   };
 }
 
-// Preserve an unmatched BEGIN while truncating so a later END can still strip the private block.
 function assembleAssistantBuffer(value: string, maxChars: number): string {
-  // Detect on raw text: stripping an open block would make later body deltas
-  // indistinguishable from ordinary prose.
   const openIndex = value.lastIndexOf(INTERNAL_RUNTIME_CONTEXT_BEGIN);
   const isOpen = openIndex !== -1 && !value.includes(INTERNAL_RUNTIME_CONTEXT_END, openIndex);
   if (!isOpen) {
@@ -74,21 +71,17 @@ function syncAssistantBuffer(state: SessionActivityNoteState, at = Date.now()): 
   if (!state.assistantBufferDirty) {
     return;
   }
-  state.assistantBuffer = assembleAssistantBuffer(
-    state.assistantRawBuffer,
-    ASSISTANT_BUFFER_MAX_CHARS,
-  );
+  const buffer = assembleAssistantBuffer(state.assistantRawBuffer, ASSISTANT_BUFFER_MAX_CHARS);
+  state.assistantBuffer = Buffer.from(buffer, "utf16le").toString("utf16le");
+  state.assistantRawBuffer = "";
   state.assistantBufferDirty = false;
   state.lastAssistantBufferAt = at;
 }
 
 function keepUtf16SafeTail(value: string, maxChars: number): string {
-  if (value.length <= maxChars) {
-    return value;
-  }
-  let start = value.length - maxChars;
+  let start = Math.max(0, value.length - maxChars);
   const lead = value.charCodeAt(start);
-  if (lead >= 0xdc00 && lead <= 0xdfff) {
+  if (start > 0 && lead >= 0xdc00 && lead <= 0xdfff) {
     start += 1;
   }
   return value.slice(start);
@@ -177,7 +170,6 @@ export function flushSessionActivityAssistantNote(
   state: SessionActivityNoteState,
   noteMaxChars: number = DEFAULT_NOTE_MAX_CHARS,
 ): void {
-  // Consumers force the latest cumulative snapshot; periodic assembly only keeps live state warm.
   syncAssistantBuffer(state);
   if (!state.assistantBuffer || state.assistantBuffer.includes(INTERNAL_RUNTIME_CONTEXT_BEGIN)) {
     return;
@@ -188,7 +180,8 @@ export function flushSessionActivityAssistantNote(
     !visible ||
     visible === HEARTBEAT_TOKEN ||
     Object.values(INTERNAL_WAKE_TRANSCRIPT_PROMPTS).some((prompt) => visible === prompt) ||
-    isSilentReplyPayloadText(visible)
+    state.terminalReply?.disposition === "silent" ||
+    state.terminalReply?.disposition === "visible"
   ) {
     return;
   }
@@ -226,8 +219,6 @@ export function noteSessionActivityEvent(
       return;
     }
     case "tool": {
-      // Tool results are intentionally ignored: their details field is private
-      // runtime context and must never enter an observer-model prompt.
       if (data.phase !== "start") {
         return;
       }
@@ -287,21 +278,16 @@ export function noteSessionActivityEvent(
       if (full) {
         state.assistantRawBuffer = full;
       } else if (delta) {
-        // Delta-only producers never expose an unbounded cumulative string. Keep their historical
-        // bounded assembly path; its scan cost is capped independently of turn length.
         syncAssistantBuffer(state, event.ts);
         state.assistantBuffer = assembleAssistantBuffer(
           state.assistantBuffer + delta,
           ASSISTANT_BUFFER_MAX_CHARS,
         );
-        state.assistantRawBuffer = state.assistantBuffer;
         state.lastAssistantBufferAt = event.ts;
         return;
       } else {
         return;
       }
-      // Runtime-context markers can straddle the retained tail, so only the full raw snapshot can
-      // be normalized safely. Bound that scan while preserving exact output at every consumer.
       state.assistantBufferDirty = true;
       if (event.ts - state.lastAssistantBufferAt >= ASSISTANT_BUFFER_THROTTLE_MS) {
         syncAssistantBuffer(state, event.ts);

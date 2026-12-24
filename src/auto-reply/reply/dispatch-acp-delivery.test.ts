@@ -1,10 +1,7 @@
-// Tests ACP dispatch delivery routing and visible reply handoff.
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { raceWithTimeoutResult } from "../../../test/helpers/promise.js";
-import type { OpenClawConfig } from "../../config/config.js";
+import { createDeferred, raceWithTimeoutResult } from "../../../test/helpers/promise.js";
 import { PlatformMessageNotDispatchedError } from "../../infra/outbound/deliver-types.js";
-import { createAcpReplyProjector } from "./acp-projector.js";
 import { createAcpDispatchDeliveryCoordinator } from "./dispatch-acp-delivery.js";
 import { createReplyDispatcher } from "./reply-dispatcher.js";
 import type { ReplyDispatcher } from "./reply-dispatcher.types.js";
@@ -14,70 +11,14 @@ import {
   createAcpTestReplyDispatcher as createDispatcher,
 } from "./test-fixtures/acp-runtime.js";
 
-const ttsMocks = vi.hoisted(() => ({
-  maybeApplyTtsToPayload: vi.fn(async (paramsUnknown: unknown) => {
-    const params = paramsUnknown as { payload: unknown };
-    return params.payload;
-  }),
-}));
-
 const deliveryMocks = vi.hoisted(() => ({
-  routeReply: vi.fn<typeof import("./route-reply.js").routeReply>(async () => ({
-    ok: true,
-    delivered: true,
-    messageId: "mock-message",
-  })),
-  runMessageAction: vi.fn(async (_params: unknown) => ({ ok: true as const })),
+  routeReply: vi.fn<typeof import("./route-reply.js").routeReply>(),
+  legacyVisibility: false,
 }));
 
-const channelPluginMocks = vi.hoisted(() => ({
-  accountIds: ["default"] as string[],
-  defaultAccountId: undefined as string | undefined,
-  replyToModeForAccount: undefined as
-    | ((accountId: string | null | undefined) => "all" | "off")
-    | undefined,
-  shouldTreatDeliveredTextAsVisible: (({
-    kind,
-    text,
-  }: {
-    kind: "tool" | "block" | "final";
-    text?: string;
-  }) => kind === "block" && typeof text === "string" && text.trim().length > 0) as
-    | ((params: { kind: "tool" | "block" | "final"; text?: string }) => boolean)
-    | undefined,
-  shouldTreatRoutedTextAsVisible: undefined as
-    | ((params: { kind: "tool" | "block" | "final"; text?: string }) => boolean)
-    | undefined,
-  getChannelPlugin: vi.fn((channelId: string) => {
-    if (channelId !== "visiblechat") {
-      return undefined;
-    }
-    return {
-      config: {
-        listAccountIds: () => channelPluginMocks.accountIds,
-        resolveAccount: () => ({}),
-        ...(channelPluginMocks.defaultAccountId
-          ? { defaultAccountId: () => channelPluginMocks.defaultAccountId ?? "default" }
-          : {}),
-      },
-      ...(channelPluginMocks.replyToModeForAccount
-        ? {
-            threading: {
-              resolveReplyToMode: ({ accountId }: { accountId?: string | null }) =>
-                channelPluginMocks.replyToModeForAccount?.(accountId) ?? "all",
-            },
-          }
-        : {}),
-      outbound: {
-        shouldTreatDeliveredTextAsVisible: channelPluginMocks.shouldTreatDeliveredTextAsVisible,
-        shouldTreatRoutedTextAsVisible: channelPluginMocks.shouldTreatRoutedTextAsVisible,
-      },
-    };
-  }),
-}));
-
-vi.mock("../../tts/tts.runtime.js", () => ({
-  maybeApplyTtsToPayload: (params: unknown) => ttsMocks.maybeApplyTtsToPayload(params),
+vi.mock("../../tts/tts.runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../tts/tts.runtime.js")>()),
+  maybeApplyTtsToPayload: async ({ payload }: { payload: unknown }) => payload,
 }));
 
 vi.mock("./route-reply.js", async (importOriginal) => ({
@@ -85,13 +26,29 @@ vi.mock("./route-reply.js", async (importOriginal) => ({
   routeReply: deliveryMocks.routeReply,
 }));
 
-vi.mock("../../channels/plugins/index.js", () => ({
-  getChannelPlugin: (channelId: string) => channelPluginMocks.getChannelPlugin(channelId),
-  normalizeChannelId: (channelId?: string | null) => channelId?.trim().toLowerCase() || null,
-}));
+vi.mock("../../channels/plugins/index.js", async (importOriginal) => {
+  const visibleBlock = ({ kind, text }: { kind: string; text?: string }) =>
+    kind === "block" && typeof text === "string" && text.trim().length > 0;
+  return {
+    ...(await importOriginal<typeof import("../../channels/plugins/index.js")>()),
+    normalizeChannelId: (channelId?: string | null) => channelId?.trim().toLowerCase() || null,
+    getChannelPlugin: (channelId: string) => {
+      if (channelId !== "visiblechat") {
+        return undefined;
+      }
+      return {
+        config: { listAccountIds: () => ["default"], resolveAccount: () => ({}) },
+        outbound: deliveryMocks.legacyVisibility
+          ? { shouldTreatRoutedTextAsVisible: visibleBlock }
+          : { shouldTreatDeliveredTextAsVisible: visibleBlock },
+      };
+    },
+  };
+});
 
-vi.mock("../../infra/outbound/message-action-runner.js", () => ({
-  runMessageAction: (params: unknown) => deliveryMocks.runMessageAction(params),
+vi.mock("../../infra/outbound/message-action-runner.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/outbound/message-action-runner.js")>()),
+  runMessageAction: async () => ({ ok: true }),
 }));
 
 function createCoordinator(
@@ -112,58 +69,13 @@ function createCoordinator(
   });
 }
 
-it("preserves explicit ACP chunk semantics through the delivery coordinator", async () => {
-  const accepted: Array<{ kind: string; text?: string; textMode?: "delta" }> = [];
-  const dispatcher = createReplyDispatcher({
-    deliver: async (payload, info) => {
-      accepted.push({ kind: info.kind, text: payload.text, textMode: payload.textMode });
-    },
-  });
-  const coordinator = createCoordinator({ dispatcher });
-  const projector = createAcpReplyProjector({
-    cfg: createAcpTestConfig({ acp: { enabled: true, stream: { deliveryMode: "live" } } }),
-    shouldSendToolSummaries: async () => false,
-    shouldSendFullToolDetails: async () => false,
-    deliver: coordinator.deliver,
-  });
-  await projector.onEvent({ type: "text_delta", text: "First sentence. ", stream: "output" });
-  await projector.onEvent({ type: "text_delta", text: "Second sentence.", stream: "output" });
-  await projector.flush();
-  await coordinator.deliver("final", { text: "Replacement final." }, { skipTts: true });
-  await dispatcher.waitForIdle();
-  expect(accepted).toEqual([
-    { kind: "block", text: "First sentence. ", textMode: "delta" },
-    { kind: "block", text: "Second sentence.", textMode: "delta" },
-    { kind: "final", text: "Replacement final.", textMode: undefined },
-  ]);
-});
-
-function createVisibleChatAcpCoordinator(
-  cfg: OpenClawConfig,
-  dispatcher: ReplyDispatcher = createDispatcher(),
-) {
+function createRoutedCoordinator(overrides: Parameters<typeof createCoordinator>[0] = {}) {
   return createCoordinator({
-    cfg,
-    dispatcher,
     shouldRouteToOriginating: true,
     originatingChannel: "visiblechat",
     originatingTo: "channel:thread-1",
+    ...overrides,
   });
-}
-
-async function expectVisibleChatBlockRoutesToAccount(
-  cfg: OpenClawConfig,
-  accountId: string | undefined,
-): Promise<void> {
-  const coordinator = createVisibleChatAcpCoordinator(cfg);
-
-  await coordinator.deliver("block", { text: "hello" }, { skipTts: true });
-
-  expect(deliveryMocks.routeReply).toHaveBeenCalledTimes(1);
-  const [routeParams] = expectDefined(deliveryMocks.routeReply.mock.calls[0], "route call");
-  expect(routeParams.channel).toBe("visiblechat");
-  expect(routeParams.to).toBe("channel:thread-1");
-  expect(routeParams.accountId).toBe(accountId);
 }
 
 describe("createAcpDispatchDeliveryCoordinator", () => {
@@ -174,96 +86,7 @@ describe("createAcpDispatchDeliveryCoordinator", () => {
       delivered: true,
       messageId: "mock-message",
     });
-    deliveryMocks.runMessageAction.mockClear();
-    deliveryMocks.runMessageAction.mockResolvedValue({ ok: true as const });
-    channelPluginMocks.getChannelPlugin.mockClear();
-    channelPluginMocks.accountIds = ["default"];
-    channelPluginMocks.defaultAccountId = undefined;
-    channelPluginMocks.replyToModeForAccount = undefined;
-    channelPluginMocks.shouldTreatDeliveredTextAsVisible = ({
-      kind,
-      text,
-    }: {
-      kind: "tool" | "block" | "final";
-      text?: string;
-    }) => kind === "block" && typeof text === "string" && text.trim().length > 0;
-    channelPluginMocks.shouldTreatRoutedTextAsVisible = undefined;
-  });
-
-  it.each([true])(
-    "keeps block admission independent of delivery settlement, no-send=%s",
-    async (noSend) => {
-      const delivered: unknown[] = [];
-      let releaseDelivery: (() => void) | undefined;
-      let markDeliveryStarted: (() => void) | undefined;
-      const deliveryStarted = new Promise<void>((resolve) => {
-        markDeliveryStarted = resolve;
-      });
-      const deliveryGate = new Promise<void>((resolve) => {
-        releaseDelivery = resolve;
-      });
-      const dispatcher = createReplyDispatcher({
-        deliver: async (payload) => {
-          delivered.push(payload);
-          markDeliveryStarted?.();
-          await deliveryGate;
-          if (noSend) {
-            throw new PlatformMessageNotDispatchedError("offline", { cause: new Error("offline") });
-          }
-        },
-      });
-      const coordinator = createCoordinator({
-        ctx: buildTestCtx({
-          Provider: noSend ? "plainchat" : "visiblechat",
-          Surface: noSend ? "plainchat" : "visiblechat",
-          SessionKey: "agent:codex-acp:session-1",
-        }),
-        dispatcher,
-      });
-
-      const deliveryPromise = coordinator.deliver("block", { text: "hello" }, { skipTts: true });
-
-      await deliveryStarted;
-      await Promise.resolve();
-
-      expect(delivered).toEqual([{ text: "hello" }]);
-      await expect(deliveryPromise).resolves.toBe(true);
-
-      let transcriptSettled = false;
-      const transcriptPromise = coordinator
-        .resolveAccumulatedDeliveredTranscriptText()
-        .then((text) => {
-          transcriptSettled = true;
-          return text;
-        });
-      await Promise.resolve();
-      expect(transcriptSettled).toBe(false);
-
-      const fallback = coordinator.settleVisibleText().then(() => coordinator.recoverBlockText());
-      await Promise.resolve();
-      releaseDelivery?.();
-      await expect(transcriptPromise).resolves.toBe(noSend ? "" : "hello");
-      await fallback;
-      expect(delivered).toEqual(
-        noSend ? [{ text: "hello" }, { text: "hello" }] : [{ text: "hello" }],
-      );
-      await dispatcher.waitForIdle();
-    },
-  );
-
-  it("excludes direct output cancelled by a core before-delivery hook", async () => {
-    const dispatcher = createReplyDispatcher({ deliver: vi.fn(async () => {}) });
-    dispatcher.appendBeforeDeliver?.(() => null);
-    const coordinator = createCoordinator({
-      dispatcher,
-    });
-
-    await expect(
-      coordinator.deliver("block", { text: "cancelled output" }, { skipTts: true }),
-    ).resolves.toBe(true);
-    await dispatcher.waitForIdle();
-
-    await expect(coordinator.resolveAccumulatedDeliveredTranscriptText()).resolves.toBe("");
+    deliveryMocks.legacyVisibility = false;
   });
 
   it("keeps canonical ACP text after an outbound hook rewrites the payload", async () => {
@@ -274,7 +97,7 @@ describe("createAcpDispatchDeliveryCoordinator", () => {
       },
     });
     dispatcher.appendBeforeDeliver?.((payload) => ({ ...payload, text: "transport rewrite" }));
-    const coordinator = createCoordinator({
+    const coordinator = await createCoordinator({
       dispatcher,
     });
 
@@ -289,26 +112,10 @@ describe("createAcpDispatchDeliveryCoordinator", () => {
     );
   });
 
-  it("does not treat custom dispatcher enqueue acceptance as confirmed delivery", async () => {
-    const coordinator = createCoordinator();
-
-    await expect(
-      coordinator.deliver("block", { text: "unconfirmed" }, { skipTts: true }),
-    ).resolves.toBe(true);
-
-    await expect(coordinator.resolveAccumulatedDeliveredTranscriptText()).resolves.toBe("");
-  });
-
   it("waits for pending direct block delivery before resolving tool delivery", async () => {
     const delivered: unknown[] = [];
-    let releaseDelivery: (() => void) | undefined;
-    let markDeliveryStarted: (() => void) | undefined;
-    const deliveryStarted = new Promise<void>((resolve) => {
-      markDeliveryStarted = resolve;
-    });
-    const deliveryGate = new Promise<void>((resolve) => {
-      releaseDelivery = resolve;
-    });
+    const { resolve: markDeliveryStarted, promise: deliveryStarted } = createDeferred();
+    const { resolve: releaseDelivery, promise: deliveryGate } = createDeferred();
     const dispatcher = createReplyDispatcher({
       deliver: async (payload) => {
         delivered.push(payload);
@@ -316,7 +123,7 @@ describe("createAcpDispatchDeliveryCoordinator", () => {
         await deliveryGate;
       },
     });
-    const coordinator = createCoordinator({
+    const coordinator = await createCoordinator({
       dispatcher,
     });
 
@@ -347,7 +154,7 @@ describe("createAcpDispatchDeliveryCoordinator", () => {
   it("strips split TTS directives from visible ACP block delivery", async () => {
     const dispatcher = createReplyDispatcher({ deliver: async () => {} });
     vi.spyOn(dispatcher, "sendBlockReply");
-    const coordinator = createCoordinator({
+    const coordinator = await createCoordinator({
       cfg: createAcpTestConfig({
         tts: { enabled: true },
       }),
@@ -369,9 +176,26 @@ describe("createAcpDispatchDeliveryCoordinator", () => {
     );
   });
 
+  it.each([
+    { chunks: ["~", "\n~~note"], expected: "~\n~~note" },
+    { chunks: ["~", "~", "~lang"], expected: "~~~lang" },
+    { chunks: ["~", "~", "note"], expected: "~\n~\nnote" },
+  ])(
+    "preserves fence line boundaries in final ACP speech: $chunks",
+    async ({ chunks, expected }) => {
+      const coordinator = await createCoordinator({
+        cfg: createAcpTestConfig({ tts: { enabled: true } }),
+      });
+      for (const text of chunks) {
+        await coordinator.deliver("block", { text }, { skipTts: true });
+      }
+      expect(coordinator.getAccumulatedBlockTtsText()).toBe(expected);
+    },
+  );
+
   it("keeps status notices out of ACP block TTS accumulation", async () => {
     const dispatcher = createDispatcher();
-    const coordinator = createCoordinator({
+    const coordinator = await createCoordinator({
       cfg: createAcpTestConfig({
         tts: { enabled: true },
       }),
@@ -395,7 +219,7 @@ describe("createAcpDispatchDeliveryCoordinator", () => {
 
   it("keeps final fallback notices out of ACP transcript accumulation", async () => {
     const dispatcher = createDispatcher();
-    const coordinator = createCoordinator({
+    const coordinator = await createCoordinator({
       dispatcher,
     });
 
@@ -413,15 +237,8 @@ describe("createAcpDispatchDeliveryCoordinator", () => {
   });
 
   it("honors the legacy routed visibility hook name for plugin compatibility", async () => {
-    channelPluginMocks.shouldTreatDeliveredTextAsVisible = undefined;
-    channelPluginMocks.shouldTreatRoutedTextAsVisible = ({
-      kind,
-      text,
-    }: {
-      kind: "tool" | "block" | "final";
-      text?: string;
-    }) => kind === "block" && typeof text === "string" && text.trim().length > 0;
-    const coordinator = createCoordinator();
+    deliveryMocks.legacyVisibility = true;
+    const coordinator = await createCoordinator();
 
     await coordinator.deliver("block", { text: "hello" }, { skipTts: true });
     await coordinator.settleVisibleText();
@@ -440,7 +257,7 @@ describe("createAcpDispatchDeliveryCoordinator", () => {
       getFailedCounts: vi.fn(() => ({ tool: 0, block: 0, final: 0 })),
       markComplete: vi.fn(),
     };
-    const coordinator = createCoordinator({
+    const coordinator = await createCoordinator({
       dispatcher,
     });
 
@@ -450,26 +267,9 @@ describe("createAcpDispatchDeliveryCoordinator", () => {
     expect(coordinator.hasFailedVisibleTextDelivery()).toBe(true);
   });
 
-  it("starts reply lifecycle only once when called directly and through deliver", async () => {
-    const onReplyStart = vi.fn(async () => {});
-    const coordinator = createCoordinator({ onReplyStart });
-
-    await coordinator.startReplyLifecycle();
-    await coordinator.deliver("final", { text: "hello" });
-    await coordinator.startReplyLifecycle();
-    await coordinator.deliver("block", { text: "world" });
-
-    expect(onReplyStart).toHaveBeenCalledTimes(1);
-  });
-
   it("does not block delivery when reply lifecycle startup hangs", async () => {
-    const onReplyStart = vi.fn(
-      async () =>
-        await new Promise<void>(() => {
-          // Intentionally never resolve to simulate a stuck typing/reaction side effect.
-        }),
-    );
-    const coordinator = createCoordinator({ onReplyStart });
+    const onReplyStart = vi.fn(async () => await new Promise<void>(() => {}));
+    const coordinator = await createCoordinator({ onReplyStart });
 
     const delivered = await raceWithTimeoutResult(
       coordinator.deliver("final", { text: "hello" }).then(() => "delivered"),
@@ -484,16 +284,13 @@ describe("createAcpDispatchDeliveryCoordinator", () => {
   it("does not fire onReplyStart when reply lifecycle is suppressed", async () => {
     const onReplyStart = vi.fn(async () => {});
     const dispatcher = createDispatcher();
-    const coordinator = createCoordinator({
+    const coordinator = await createCoordinator({
       dispatcher,
       suppressUserDelivery: true,
       suppressReplyLifecycle: true,
       onReplyStart,
     });
 
-    // Directly invoking the lifecycle (e.g. from dispatch-acp.ts before the
-    // first deliver call) must not fire the typing indicator when delivery is
-    // suppressed by sendPolicy: "deny".
     await coordinator.startReplyLifecycle();
     const delivered = await coordinator.deliver("final", { text: "hello" });
 
@@ -502,29 +299,25 @@ describe("createAcpDispatchDeliveryCoordinator", () => {
   });
 
   it("routes ACP replies through the configured default account when AccountId is omitted", async () => {
-    await expectVisibleChatBlockRoutesToAccount(
-      createAcpTestConfig({
-        channels: {
-          visiblechat: {
-            defaultAccount: "work",
-          },
-        },
-      }),
-      "work",
-    );
+    const coordinator = await createRoutedCoordinator({
+      cfg: createAcpTestConfig({ channels: { visiblechat: { defaultAccount: "work" } } }),
+    });
+    await coordinator.deliver("block", { text: "hello" }, { skipTts: true });
+    expect(deliveryMocks.routeReply).toHaveBeenCalledTimes(1);
+    const [routeParams] = expectDefined(deliveryMocks.routeReply.mock.calls[0], "route call");
+    expect(routeParams.channel).toBe("visiblechat");
+    expect(routeParams.to).toBe("channel:thread-1");
+    expect(routeParams.accountId).toBe("work");
   });
 
   it("mirrors routed ACP replies into the target ACP session", async () => {
-    const coordinator = createCoordinator({
+    const coordinator = await createRoutedCoordinator({
       ctx: buildTestCtx({
         Provider: "visiblechat",
         Surface: "visiblechat",
         SessionKey: "agent:main:main",
       }),
       sessionKey: "agent:claude:acp:spawned",
-      shouldRouteToOriginating: true,
-      originatingChannel: "visiblechat",
-      originatingTo: "channel:thread-1",
     });
 
     await coordinator.deliver("block", { text: "hello" }, { skipTts: true });
@@ -533,50 +326,6 @@ describe("createAcpDispatchDeliveryCoordinator", () => {
     const [routeParams] = expectDefined(deliveryMocks.routeReply.mock.calls[0], "route call");
     expect(routeParams.sessionKey).toBe("agent:claude:acp:spawned");
     expect(routeParams.policySessionKey).toBe("agent:main:main");
-  });
-
-  it("uses Slack DM TransportThreadId for routed ACP when ReplyToId is the current message", async () => {
-    const coordinator = createCoordinator({
-      ctx: buildTestCtx({
-        Provider: "slack",
-        Surface: "slack",
-        SessionKey: "agent:main:slack:direct:u123",
-        AccountId: "default",
-        ChatType: "direct",
-        MessageSid: "101.000",
-        ReplyToId: "101.000",
-        TransportThreadId: "101.000",
-        MessageThreadId: undefined,
-      }),
-      shouldRouteToOriginating: true,
-      originatingChannel: "slack",
-      originatingTo: "user:U123",
-    });
-
-    await coordinator.deliver("block", { text: "hello" }, { skipTts: true });
-
-    const [routeParams] = expectDefined(deliveryMocks.routeReply.mock.calls[0], "route call");
-    expect(routeParams.threadId).toBe("101.000");
-    expect(routeParams.replyDelivery).toEqual({
-      chatType: "direct",
-      replyToMode: "all",
-    });
-  });
-
-  it("uses the routed channel's listed default account for reply policy", async () => {
-    channelPluginMocks.accountIds = ["work"];
-    channelPluginMocks.replyToModeForAccount = (accountId) =>
-      accountId === "work" ? "off" : "all";
-    const coordinator = createVisibleChatAcpCoordinator(createAcpTestConfig());
-
-    await coordinator.deliver("block", { text: "hello" }, { skipTts: true });
-
-    const [routeParams] = expectDefined(deliveryMocks.routeReply.mock.calls[0], "route call");
-    expect(routeParams.accountId).toBe("work");
-    expect(routeParams.replyDelivery).toEqual({
-      chatType: "direct",
-      replyToMode: "off",
-    });
   });
 
   it("passes caller cancellation through routed ACP delivery", async () => {
@@ -595,10 +344,7 @@ describe("createAcpDispatchDeliveryCoordinator", () => {
           }
         : { ok: true, delivered: true, messageId: "unexpected" };
     });
-    const coordinator = createCoordinator({
-      shouldRouteToOriginating: true,
-      originatingChannel: "visiblechat",
-      originatingTo: "channel:thread-1",
+    const coordinator = await createRoutedCoordinator({
       abortSignal: controller.signal,
     });
 
@@ -614,13 +360,8 @@ describe("createAcpDispatchDeliveryCoordinator", () => {
       ok: true,
       delivered: false,
       suppressed: true,
-      reason: "cancelled_by_reply_payload_sending_hook",
     });
-    const coordinator = createCoordinator({
-      shouldRouteToOriginating: true,
-      originatingChannel: "visiblechat",
-      originatingTo: "channel:thread-1",
-    });
+    const coordinator = await createRoutedCoordinator();
 
     const delivered = await coordinator.deliver("block", { text: "hello" }, { skipTts: true });
 

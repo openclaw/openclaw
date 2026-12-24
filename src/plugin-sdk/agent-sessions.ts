@@ -1,13 +1,9 @@
-/**
- * Public SDK subpath for agent session entry types and persistence helpers.
- */
 export {
   buildSessionContext,
   createEventBus,
   createExtensionRuntime,
   createReadTool,
   formatSkillsForPrompt,
-  generateSummary,
   loadExtensionFromFactory,
   migrateSessionEntries,
   parseSessionEntries,

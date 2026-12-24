@@ -1,4 +1,3 @@
-import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { resolveSessionThreadInfo } from "../../channels/plugins/session-conversation.js";
 import {
   resolveSessionStoreIdentity,
@@ -27,7 +26,6 @@ import {
 import { resolveAllAgentSessionStoreTargetsAsync } from "./targets-runtime.js";
 import type { SessionEntry } from "./types.js";
 
-/** Reads only the current session; missing delivery must not widen into alias discovery. */
 export async function readExactSessionDeliveryContext(params: {
   cfg: OpenClawConfig;
   sessionKey: string | undefined;
@@ -50,22 +48,15 @@ export async function readExactSessionDeliveryContext(params: {
     }
     return deliveryContextFromSession(entry);
   } catch {
-    // A missing or unreadable store leaves the caller's existing inferred route intact.
     return undefined;
   }
 }
 
-/**
- * Extracts the routable delivery context and thread id for a persisted session key.
- *
- * Thread/topic keys first try their exact store entry, then fall back to the base session when
- * the thread entry has no delivery route of its own.
- */
 export async function extractDeliveryInfo(
   sessionKey: string | undefined,
-  options?: { cfg?: OpenClawConfig },
+  options?: { cfg?: OpenClawConfig; agentId?: string; onReadError?: (error: unknown) => void },
 ): Promise<DeliveryInfo> {
-  return (await extractDeliveryInfoBatch([sessionKey], options))[0]!;
+  return (await extractDeliveryInfoBatch([{ sessionKey, agentId: options?.agentId }], options))[0]!;
 }
 
 type DeliveryInfo = {
@@ -79,21 +70,27 @@ type DeliveryLookup = {
   agentId: string;
   sessionKeys: string[];
   baseKeys: string[];
+  exactKeys: string[];
   storePaths: string[];
 };
 
 type DeliveryStoreRead = {
   get: (sessionKey: string) => SessionEntry | undefined;
-  normalizedIndex: () => Promise<Map<string, SessionEntry>>;
+  foldedSignalIndex: () => Promise<Map<string, SessionEntry>>;
 };
 
-/** Resolves one batch through the session owner; only detached delivery facts leave the read scope. */
+type DeliveryExactRead = {
+  entries: SessionEntrySummary[];
+  source?: { agentId: string; path: string };
+};
+
 export async function extractDeliveryInfoBatch(
-  sessionKeys: readonly (string | undefined)[],
-  options?: { cfg?: OpenClawConfig },
+  requests: readonly { sessionKey?: string; agentId?: string }[],
+  options?: { cfg?: OpenClawConfig; onReadError?: (error: unknown) => void },
 ): Promise<DeliveryInfo[]> {
-  const parsed = sessionKeys.map((sessionKey) => ({
+  const parsed = requests.map(({ sessionKey, agentId }) => ({
     sessionKey,
+    agentId,
     ...resolveSessionThreadInfo(sessionKey),
   }));
   const results: DeliveryInfo[] = parsed.map(({ threadId }) => ({
@@ -104,21 +101,23 @@ export async function extractDeliveryInfoBatch(
     return results;
   }
   let cfg: OpenClawConfig;
-  try {
-    cfg = options?.cfg ?? getRuntimeConfig();
-  } catch {
-    return results;
-  }
   let storeTargets: Awaited<ReturnType<typeof resolveAllAgentSessionStoreTargetsAsync>>;
   try {
+    cfg = options?.cfg ?? getRuntimeConfig();
     storeTargets = await resolveAllAgentSessionStoreTargetsAsync(cfg);
-  } catch {
+  } catch (error) {
+    options?.onReadError?.(error);
     return results;
   }
-  function prepareDeliveryLookup(sessionKey: string, baseSessionKey: string): DeliveryLookup {
+  function prepareDeliveryLookup(
+    sessionKey: string,
+    baseSessionKey: string,
+    requestedAgentId?: string,
+  ): DeliveryLookup {
     const { agentId, canonicalKey: canonicalBaseKey } = resolveSessionStoreIdentity({
       cfg,
       sessionKey: baseSessionKey,
+      agentId: requestedAgentId,
     });
     const canonicalKey = resolveSessionStoreKey({ cfg, sessionKey, storeAgentId: agentId });
     const incognito = isIncognitoSessionKey(sessionKey)
@@ -136,10 +135,16 @@ export async function extractDeliveryInfoBatch(
       agentId,
       sessionKeys: [sessionKey, canonicalKey],
       baseKeys: [baseSessionKey, canonicalBaseKey],
+      exactKeys: deliveryLookupExactKeys([
+        sessionKey,
+        canonicalKey,
+        baseSessionKey,
+        canonicalBaseKey,
+      ]),
       storePaths: [...storePaths],
     };
   }
-  const lookups = parsed.flatMap(({ sessionKey, baseSessionKey }, index) => {
+  const lookups = parsed.flatMap(({ sessionKey, baseSessionKey, agentId }, index) => {
     if (!sessionKey || !baseSessionKey) {
       return [];
     }
@@ -149,20 +154,44 @@ export async function extractDeliveryInfoBatch(
           index,
           sessionKey,
           baseSessionKey,
-          lookup: prepareDeliveryLookup(sessionKey, baseSessionKey),
+          lookup: prepareDeliveryLookup(sessionKey, baseSessionKey, agentId),
         },
       ];
-    } catch {
+    } catch (error) {
+      options?.onReadError?.(error);
       return [];
     }
   });
-  const exactReads = new Map<
+  const firstStoreBatches = new Map<
     string,
-    Promise<{ entries: SessionEntrySummary[]; source?: { agentId: string; path: string } }>
+    {
+      keySets: Set<string>;
+      keys: Set<string>;
+      read?: Promise<
+        | { entries: Map<string, SessionEntrySummary>; source: DeliveryExactRead["source"] }
+        | undefined
+      >;
+    }
   >();
-  const readExact = (storePath: string, lookup: DeliveryLookup) => {
-    const candidateKeys = deliveryLookupExactKeys([...lookup.sessionKeys, ...lookup.baseKeys]);
-    const cacheKey = JSON.stringify([storePath, candidateKeys]);
+  for (const { lookup } of lookups) {
+    if (lookup.sessionKeys.some(isIncognitoSessionKey)) {
+      continue;
+    }
+    const key = JSON.stringify([lookup.agentId, lookup.storePaths[0]]);
+    let batch = firstStoreBatches.get(key);
+    if (!batch) {
+      batch = { keySets: new Set(), keys: new Set() };
+      firstStoreBatches.set(key, batch);
+    }
+    batch.keySets.add(JSON.stringify(lookup.exactKeys));
+    for (const candidateKey of lookup.exactKeys) {
+      batch.keys.add(candidateKey);
+    }
+  }
+  const exactReads = new Map<string, Promise<DeliveryExactRead>>();
+  const readIndependent = (storePath: string, lookup: DeliveryLookup) => {
+    const candidateKeys = lookup.exactKeys;
+    const cacheKey = JSON.stringify([lookup.agentId, storePath, candidateKeys]);
     let read = exactReads.get(cacheKey);
     if (!read) {
       read = lookup.sessionKeys.some(isIncognitoSessionKey)
@@ -188,22 +217,56 @@ export async function extractDeliveryInfoBatch(
     }
     return read;
   };
-  const indexes = new Map<string, DeliveryStoreRead["normalizedIndex"]>();
+  const readExact = async (
+    storePath: string,
+    lookup: DeliveryLookup,
+  ): Promise<DeliveryExactRead> => {
+    const batch =
+      !lookup.sessionKeys.some(isIncognitoSessionKey) && storePath === lookup.storePaths[0]
+        ? firstStoreBatches.get(JSON.stringify([lookup.agentId, storePath]))
+        : undefined;
+    if (batch && batch.keySets.size > 1) {
+      batch.read ??= readSessionEntriesFromStoreInWorker({
+        agentId: lookup.agentId,
+        storePath,
+        sessionKeys: [...batch.keys],
+        projection: "list",
+        snapshotFields: [],
+      })
+        .then(({ entries, source }) => ({
+          entries: new Map(entries.map((row) => [row.sessionKey, row])),
+          source,
+        }))
+        .catch(() => undefined);
+      const combined = await batch.read;
+      if (combined) {
+        return {
+          entries: lookup.exactKeys.flatMap((key) => {
+            const row = combined.entries.get(key);
+            return row ? [row] : [];
+          }),
+          source: combined.source,
+        };
+      }
+    }
+    return readIndependent(storePath, lookup);
+  };
+  const indexes = new Map<string, DeliveryStoreRead["foldedSignalIndex"]>();
   for (const { index, sessionKey, baseSessionKey, lookup } of lookups) {
     try {
       const selected = await loadDeliverySessionEntry(lookup, async (storePath) => {
         const read = await readExact(storePath, lookup);
         const source = read.source;
         const indexKey = source ? `${source.agentId}\u0000${source.path}` : storePath;
-        let normalizedIndex = indexes.get(indexKey);
-        if (!normalizedIndex) {
-          normalizedIndex = lazyDeliveryIndex(
+        let foldedSignalIndex = indexes.get(indexKey);
+        if (!foldedSignalIndex) {
+          foldedSignalIndex = lazyFoldedSignalIndex(
             source ? { storePath: source.path, agentId: source.agentId } : { storePath },
           );
-          indexes.set(indexKey, normalizedIndex);
+          indexes.set(indexKey, foldedSignalIndex);
         }
         const entries = new Map(read.entries.map(({ sessionKey: key, entry }) => [key, entry]));
-        return { get: (key) => entries.get(key), normalizedIndex };
+        return { get: (key) => entries.get(key), foldedSignalIndex };
       });
       let context = deliveryContextFromSession(selected.entry);
       if (!hasDeliveryTargetFields(context) && baseSessionKey !== sessionKey) {
@@ -217,8 +280,8 @@ export async function extractDeliveryInfoBatch(
           threadId: context.threadId,
         };
       }
-    } catch {
-      // Delivery recovery remains best-effort for each logical lookup.
+    } catch (error) {
+      options?.onReadError?.(error);
     }
   }
   return results;
@@ -235,13 +298,17 @@ function deliveryLookupExactKeys(keys: readonly string[]): string[] {
   ];
 }
 
-function lazyDeliveryIndex(scope: {
+function lazyFoldedSignalIndex(scope: {
   storePath: string;
   agentId?: string;
-}): DeliveryStoreRead["normalizedIndex"] {
+}): DeliveryStoreRead["foldedSignalIndex"] {
   let result: Promise<Map<string, SessionEntry>> | undefined;
   return () =>
-    (result ??= readSessionEntrySummariesInWorker(scope).then(buildFreshestSessionEntryIndex));
+    (result ??= readSessionEntrySummariesInWorker({
+      ...scope,
+      keySelection: { kind: "segment", segment: "signal:group" },
+      fields: ["delivery"],
+    }).then(buildFoldedSignalSessionEntryIndex));
 }
 
 async function findSessionEntryInStore(store: DeliveryStoreRead, keys: readonly string[]) {
@@ -249,9 +316,6 @@ async function findSessionEntryInStore(store: DeliveryStoreRead, keys: readonly 
   let bestUpdatedAt = 0;
   let bestRoutable = false;
   let bestExact = false;
-  // Preference order: routable delivery context first; then Matrix/tail-preserved
-  // exact keys over folded aliases; then freshness. Ordinary lowercase-canonical
-  // channels keep the previous freshest-routable alias behavior.
   const acceptCandidate = (entry: SessionEntry | undefined, isExact = false) => {
     if (!entry) {
       return;
@@ -278,7 +342,6 @@ async function findSessionEntryInStore(store: DeliveryStoreRead, keys: readonly 
     const foldedLegacyKeys = foldedSessionKeyAliasCandidates(normalized);
     const exactKeyWins = requiresFoldedSessionKeyAliasProof(normalized);
     let foundRoutableCandidate = false;
-    // Exact and alias probes are raw keyed reads; the store is never enumerated here.
     const exactEntry = store.get(normalized);
     if (exactEntry && !hasMismatchedCaseSensitiveDeliveryProof(exactEntry, normalized)) {
       foundRoutableCandidate ||= hasDeliveryTargetFields(deliveryContextFromSession(exactEntry));
@@ -299,30 +362,27 @@ async function findSessionEntryInStore(store: DeliveryStoreRead, keys: readonly 
       foundRoutableCandidate ||= hasDeliveryTargetFields(deliveryContextFromSession(trimmedEntry));
       acceptCandidate(trimmedEntry);
     }
-    if (trimmed !== normalized || !foundRoutableCandidate) {
-      // Build the normalized index only after direct/exact probes fail; large session stores can
-      // stay on the cheap path when the queried key already has routable delivery context.
-      const normalizedIndex = await store.normalizedIndex();
-      const freshest = normalizedIndex.get(normalized);
-      if (!hasMismatchedCaseSensitiveDeliveryProof(freshest, normalized)) {
-        acceptCandidate(freshest);
-      }
-      for (const foldedLegacyKey of foldedLegacyKeys) {
-        const foldedFreshest = normalizedIndex.get(foldedLegacyKey);
-        if (isConfirmedLowercasedLegacyAlias(foldedFreshest, normalized)) {
-          acceptCandidate(foldedFreshest);
-        }
-      }
+    if (
+      !exactKeyWins &&
+      normalized.includes(":signal:group:") &&
+      (trimmed !== normalized || !foundRoutableCandidate)
+    ) {
+      const foldedIndex = await store.foldedSignalIndex();
+      acceptCandidate(foldedIndex.get(normalized.toLowerCase()));
     }
   }
   return bestEntry;
 }
 
-function buildFreshestSessionEntryIndex(
+function buildFoldedSignalSessionEntryIndex(
   entries: readonly SessionEntrySummary[],
 ): Map<string, SessionEntry> {
   const index = new Map<string, SessionEntry>();
-  const indexEntry = (key: string, entry: SessionEntry) => {
+  for (const { sessionKey, entry } of entries) {
+    if (!sessionKey.includes(":signal:group:") || requiresFoldedSessionKeyAliasProof(sessionKey)) {
+      continue;
+    }
+    const key = sessionKey.toLowerCase();
     const existing = index.get(key);
     const entryRoutable = hasDeliveryTargetFields(deliveryContextFromSession(entry));
     const existingRoutable = hasDeliveryTargetFields(deliveryContextFromSession(existing));
@@ -333,27 +393,13 @@ function buildFreshestSessionEntryIndex(
     ) {
       index.set(key, entry);
     }
-  };
-  for (const { sessionKey: key, entry } of entries) {
-    if (!entry) {
-      continue;
-    }
-    const normalized = normalizeStoreSessionKey(key);
-    indexEntry(normalized, entry);
-    // Lowercase aliases are only indexed when case folding is not proof-sensitive; Matrix-style
-    // opaque ids must keep exact-case delivery evidence.
-    const foldedLegacyKey = normalizeLowercaseStringOrEmpty(normalized);
-    if (foldedLegacyKey === normalized || requiresFoldedSessionKeyAliasProof(normalized)) {
-      continue;
-    }
-    indexEntry(foldedLegacyKey, entry);
   }
   return index;
 }
 
 async function loadDeliverySessionEntry(
   lookup: DeliveryLookup,
-  readStore: (storePath: string, storeIndex: number) => Promise<DeliveryStoreRead>,
+  readStore: (storePath: string) => Promise<DeliveryStoreRead>,
 ) {
   let fallback:
     | {
@@ -361,16 +407,14 @@ async function loadDeliverySessionEntry(
         baseEntry: Awaited<ReturnType<typeof findSessionEntryInStore>>;
       }
     | undefined;
-  for (const [storeIndex, storePath] of lookup.storePaths.entries()) {
-    const store = await readStore(storePath, storeIndex);
+  for (const storePath of lookup.storePaths) {
+    const store = await readStore(storePath);
     const entry = await findSessionEntryInStore(store, lookup.sessionKeys);
     const baseEntry = await findSessionEntryInStore(store, lookup.baseKeys);
     if (!entry && !baseEntry) {
       continue;
     }
     fallback ??= { entry, baseEntry };
-    // Prefer the first store that can actually route delivery; keep a non-routable fallback only
-    // so callers can still inspect thread ids when no target-bearing session exists.
     if (
       hasDeliveryTargetFields(deliveryContextFromSession(entry)) ||
       hasDeliveryTargetFields(deliveryContextFromSession(baseEntry))

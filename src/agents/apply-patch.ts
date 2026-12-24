@@ -1,12 +1,10 @@
-/**
- * Runtime apply_patch tool and parser.
- * Parses OpenAI-style patch envelopes and applies add/update/delete/move hunks
- * through guarded host or sandbox filesystem operations.
- */
+import type { Stats } from "node:fs";
+import fs from "node:fs/promises";
 import path from "node:path";
 import { PATH_ALIAS_POLICIES, type PathAliasPolicy } from "@openclaw/fs-safe/advanced";
 import { Type } from "typebox";
 import { createAbortError } from "../infra/abort-signal.js";
+import { lstatIfExists } from "../infra/path-existence.js";
 import {
   type ApplyPatchContainmentSource,
   withApplyPatchContainmentHint,
@@ -14,13 +12,14 @@ import {
 import {
   type ApplyPatchFileOptions,
   createPatchTarget,
+  patchTargetExistsError,
   type PatchFileOps,
   resolvePatchFileOps,
   type SandboxApplyPatchConfig,
 } from "./apply-patch-file-ops.js";
+import { type Hunk, parsePatchText } from "./apply-patch-parse.js";
 import { resolveApplyPatchInputPath, toDisplayPath } from "./apply-patch-paths.js";
-import { applyUpdateHunk, type UpdateFileChunk } from "./apply-patch-update.js";
-import type { MemoryWriteProvenanceObserver } from "./memory-write-provenance.js";
+import { applyUpdateHunk } from "./apply-patch-update.js";
 import {
   preserveAtPrefixedRelativePath,
   resolvePathFromInput,
@@ -31,39 +30,10 @@ import { assertSandboxPath, markHostRootEscape } from "./sandbox-paths.js";
 import { resolveSandboxFileMutationQueueKey } from "./sandbox/file-mutation-identity.js";
 import {
   resolveFileMutationQueueKey,
-  withFileMutationQueueKeyResolution,
   withFileMutationQueueKeysResolution,
 } from "./sessions/tools/file-mutation-queue.js";
-
-const BEGIN_PATCH_MARKER = "*** Begin Patch";
-const END_PATCH_MARKER = "*** End Patch";
-const ADD_FILE_MARKER = "*** Add File: ";
-const DELETE_FILE_MARKER = "*** Delete File: ";
-const UPDATE_FILE_MARKER = "*** Update File: ";
-const MOVE_TO_MARKER = "*** Move to: ";
-const EOF_MARKER = "*** End of File";
-const CHANGE_CONTEXT_MARKER = "@@ ";
-const EMPTY_CHANGE_CONTEXT_MARKER = "@@";
-
-type AddFileHunk = {
-  kind: "add";
-  path: string;
-  contents: string;
-};
-
-type DeleteFileHunk = {
-  kind: "delete";
-  path: string;
-};
-
-type UpdateFileHunk = {
-  kind: "update";
-  path: string;
-  movePath?: string;
-  chunks: UpdateFileChunk[];
-};
-
-type Hunk = AddFileHunk | DeleteFileHunk | UpdateFileHunk;
+import { ToolInputError } from "./tool-input-error.js";
+import { assertNoGitPathSegment, resolveHostRootAsync } from "./workspace-write-scope.js";
 
 export type ApplyPatchSummary = {
   added: string[];
@@ -74,7 +44,6 @@ export type ApplyPatchSummary = {
 type ApplyPatchResult = {
   summary: ApplyPatchSummary;
   text: string;
-  noOp?: boolean;
 };
 
 type ApplyPatchToolDetails = {
@@ -113,22 +82,22 @@ const ApplyPatchToolOutputSchema = Type.Object(
   { additionalProperties: false },
 );
 
-/** Create the agent tool wrapper for applying patch-envelope input. */
 export function createApplyPatchTool(
   options: {
     cwd?: string;
     root?: string;
     sandbox?: SandboxApplyPatchConfig;
     workspaceOnly?: boolean;
+    strictWorkspaceRoot?: boolean;
     containmentSource?: ApplyPatchContainmentSource;
     abortSignal?: AbortSignal;
-    memoryWriteProvenance?: MemoryWriteProvenanceObserver;
+    prepareHostFileMutation?: ApplyPatchFileOptions["prepareHostFileMutation"];
   } = {},
 ): AgentTool<typeof applyPatchSchema, ApplyPatchToolDetails> {
   const cwd = options.cwd ?? process.cwd();
   const root = options.root ?? cwd;
   const sandbox = options.sandbox;
-  const workspaceOnly = options.workspaceOnly !== false;
+  const workspaceOnly = options.workspaceOnly ?? Boolean(sandbox);
 
   return {
     name: "apply_patch",
@@ -143,7 +112,7 @@ export function createApplyPatchTool(
       const params = args as { input?: string };
       const input = typeof params.input === "string" ? params.input : "";
       if (!input.trim()) {
-        throw new Error("Provide a patch input.");
+        throw new ToolInputError("Provide a patch input.");
       }
       if (executionSignal?.aborted) {
         throw createAbortError("Aborted");
@@ -156,18 +125,18 @@ export function createApplyPatchTool(
           root,
           sandbox,
           workspaceOnly,
-          memoryWriteProvenance: options.memoryWriteProvenance,
+          strictWorkspaceRoot: options.strictWorkspaceRoot,
+          prepareHostFileMutation: options.prepareHostFileMutation,
           signal: executionSignal,
         });
       } catch (error) {
         throw withApplyPatchContainmentHint(
           error,
           workspaceOnly ? options.containmentSource : undefined,
+          !sandbox,
         );
       }
 
-      // A no-op patch is not terminal — the model may still be mid-task and
-      // needs a continuation, not an ended turn.
       return {
         content: [{ type: "text", text: result.text }],
         details: { summary: result.summary },
@@ -176,106 +145,482 @@ export function createApplyPatchTool(
   };
 }
 
-/** Parse and apply a patch envelope to the configured filesystem target. */
 async function applyPatch(input: string, options: ApplyPatchOptions): Promise<ApplyPatchResult> {
-  const hunks = parsePatchText(input);
-  if (hunks.length === 0) {
-    throw new Error("No files were modified.");
+  const parsedHunks = parsePatchText(input);
+  if (parsedHunks.length === 0) {
+    throw new ToolInputError("No files were modified.");
   }
 
   const patchOptions = {
     ...options,
-    patchInputPaths: await resolvePatchInputPaths(hunks, options),
+    patchInputPaths: await resolvePatchInputPaths(parsedHunks, options),
   };
+  const resolution = resolvePatchHunks(parsedHunks, patchOptions);
+  return await withFileMutationQueueKeysResolution(
+    resolution.then((hunks) => hunks.flatMap(({ keys }) => keys)),
+    async () => {
+      const hunks = await resolution;
+      const fileOps = await resolvePatchFileOps(patchOptions);
+      await preflightPatchHunks(hunks, fileOps, patchOptions);
+      return await commitPatchHunks(hunks, fileOps, patchOptions);
+    },
+    options.signal,
+  );
+}
 
+type PatchTarget = Awaited<ReturnType<typeof resolvePatchPath>>;
+type ResolvedHunk = {
+  hunk: Hunk;
+  target: PatchTarget;
+  moveTarget?: PatchTarget;
+  stage: string;
+  moveStage?: string;
+  keys: string[];
+  removesContents: boolean;
+  readmit?: true;
+  unread?: true;
+  contentStage?: string;
+};
+
+type OrderedTarget = Pick<ResolvedHunk, "target" | "stage" | "keys" | "readmit" | "unread"> & {
+  removed?: UnlinkedPath;
+};
+
+type UnlinkedPath = {
+  path: string;
+  key: string;
+  stage: string;
+  link: boolean;
+  inode?: string;
+  entry?: string;
+};
+
+async function resolvePatchHunks(
+  hunks: Hunk[],
+  options: ApplyPatchOptions,
+): Promise<ResolvedHunk[]> {
+  const resolved: ResolvedHunk[] = [];
+  const unlinked: UnlinkedPath[] = [];
+  for (const hunk of hunks) {
+    throwIfPatchAborted(options.signal);
+    if (hunk.kind === "delete") {
+      const target = await resolveOrderedPatchPath(
+        hunk.path,
+        options,
+        unlinked,
+        PATH_ALIAS_POLICIES.unlinkTarget,
+      );
+      const removed =
+        target.removed && (target.removed.link || target.readmit)
+          ? target.removed
+          : await resolveUnlinkedPath(hunk.path, target.target, target.stage, options);
+      unlinked.push(removed);
+      resolved.push({
+        hunk,
+        target: target.target,
+        stage: removed.stage,
+        keys: [...target.keys, removed.key],
+        removesContents: true,
+        ...(target.readmit ? { readmit: true } : {}),
+      });
+      continue;
+    }
+    const target = await resolveOrderedPatchPath(hunk.path, options, unlinked);
+    const moveTarget =
+      hunk.kind === "update" && hunk.movePath
+        ? await resolveOrderedPatchPath(hunk.movePath, options, unlinked)
+        : undefined;
+    let removesContents = true;
+    if (moveTarget && moveTarget.stage !== target.stage) {
+      const source = await resolveUnlinkedPath(hunk.path, target.target, target.stage, options);
+      removesContents = !source.link || target.stage !== target.target.queueKey;
+      unlinked.push(source);
+      target.keys.push(source.key);
+    }
+    const inode =
+      hunk.kind === "update" && !options.sandbox && options.workspaceOnly === false
+        ? hardlinkInode(await fs.stat(target.target.resolved).catch(() => undefined))
+        : undefined;
+    resolved.push({
+      hunk,
+      target: target.target,
+      stage: target.stage,
+      keys: moveTarget ? [...target.keys, ...moveTarget.keys] : target.keys,
+      removesContents,
+      ...(moveTarget ? { moveTarget: moveTarget.target, moveStage: moveTarget.stage } : {}),
+      ...(target.readmit || moveTarget?.readmit ? { readmit: true } : {}),
+      ...(target.unread ? { unread: true } : {}),
+      ...(inode ? { contentStage: INODE_STAGE + inode } : {}),
+    });
+  }
+  return resolved;
+}
+
+const PATH_STAGE = "\0path\0";
+const INODE_STAGE = "\0inode\0";
+
+async function resolveUnlinkedPath(
+  rawFilePath: string,
+  target: PatchTarget,
+  stage: string,
+  options: ApplyPatchOptions,
+): Promise<UnlinkedPath> {
+  const key = await resolvePathKey(target, options);
+  const stat = options.sandbox ? undefined : await lstatHostPath(target.resolved);
+  const link = options.sandbox ? key !== target.queueKey : stat?.isSymbolicLink() === true;
+  const lexical = await resolveLexicalPatchPath(rawFilePath, options);
+  const inode = hardlinkInode(stat);
+  return {
+    path: lexical,
+    key,
+    stage: link ? PATH_STAGE + lexical : stage,
+    link,
+    ...(inode ? { inode } : {}),
+    ...(stat?.isSymbolicLink() && stat.nlink === 1 ? { entry: `${stat.dev}:${stat.ino}` } : {}),
+  };
+}
+
+async function resolvePathKey(
+  target: Pick<PatchTarget, "resolved">,
+  options: ApplyPatchOptions,
+): Promise<string> {
+  const paths = options.sandbox ? path.posix : path;
+  const parent = paths.dirname(target.resolved);
+  const parentKey = options.sandbox
+    ? await resolveSandboxFileMutationQueueKey({
+        bridge: options.sandbox.bridge,
+        root: options.sandbox.root,
+        filePath: parent,
+        cwd: options.cwd,
+        signal: options.signal,
+      })
+    : await resolveFileMutationQueueKey(parent);
+  return paths.join(parentKey, paths.basename(target.resolved));
+}
+
+async function resolvePatchFilePath(rawFilePath: string, options: ApplyPatchOptions) {
+  return (
+    options.patchInputPaths?.get(rawFilePath) ??
+    (options.sandbox
+      ? await resolveApplyPatchInputPath(rawFilePath, options)
+      : preserveAtPrefixedRelativePath(rawFilePath, options.cwd))
+  );
+}
+
+async function resolveLexicalPatchPath(
+  rawFilePath: string,
+  options: ApplyPatchOptions,
+): Promise<string> {
+  const filePath = await resolvePatchFilePath(rawFilePath, options);
+  return options.sandbox
+    ? options.sandbox.bridge.resolvePath({ filePath, cwd: options.cwd }).containerPath
+    : resolvePathFromInput(filePath, options.cwd);
+}
+
+async function resolveOrderedPatchPath(
+  rawFilePath: string,
+  options: ApplyPatchOptions,
+  unlinked: readonly UnlinkedPath[],
+  aliasPolicy: PathAliasPolicy = PATH_ALIAS_POLICIES.strict,
+): Promise<OrderedTarget> {
+  if (unlinked.length === 0) {
+    const target = await resolvePatchPath(rawFilePath, options, aliasPolicy);
+    return { target, stage: target.queueKey, keys: [target.queueKey] };
+  }
+  const lexical = await spellLikeRemovedLink(
+    await resolveLexicalPatchPath(rawFilePath, options),
+    unlinked,
+    options,
+  );
+  let target: PatchTarget;
+  try {
+    target = await resolvePatchPath(rawFilePath, options, aliasPolicy);
+  } catch (error) {
+    const removed = findUnlinkedPath(unlinked, { lexical }, options);
+    if (removed) {
+      if (!options.sandbox && options.workspaceOnly !== false) {
+        assertNoGitPathSegment(lexical);
+      }
+      const queueKey = removed.key;
+      return {
+        target: { resolved: lexical, display: rawFilePath, queueKey },
+        stage: removed.stage,
+        keys: [queueKey],
+        readmit: true,
+        removed,
+      };
+    }
+    const freed = await resolveFreedHardlink(rawFilePath, options, unlinked);
+    if (!freed) {
+      throw error;
+    }
+    return {
+      target: freed,
+      stage: freed.queueKey,
+      keys: [freed.queueKey],
+      readmit: true,
+      unread: true,
+    };
+  }
+  const removed = findUnlinkedPath(
+    unlinked,
+    {
+      lexical,
+      key: unlinked.some((entry) => entry.link) ? await resolvePathKey(target, options) : undefined,
+    },
+    options,
+  );
+  return removed?.link
+    ? { target, stage: removed.stage, keys: [target.queueKey, removed.key], removed }
+    : { target, stage: target.queueKey, keys: [target.queueKey] };
+}
+
+async function spellLikeRemovedLink(
+  lexical: string,
+  unlinked: readonly UnlinkedPath[],
+  options: ApplyPatchOptions,
+): Promise<string> {
+  const removedLinks = new Map<string, string>();
+  for (const entry of unlinked) {
+    if (entry.entry) {
+      removedLinks.set(entry.entry, entry.path);
+    }
+  }
+  if (options.sandbox || removedLinks.size === 0) {
+    return lexical;
+  }
+  for (let dir = lexical; ; dir = path.dirname(dir)) {
+    const stat = await lstatHostPath(dir);
+    const removed = stat?.isSymbolicLink() && removedLinks.get(`${stat.dev}:${stat.ino}`);
+    if (removed) {
+      return path.join(removed, path.relative(dir, lexical));
+    }
+    if (path.dirname(dir) === dir) {
+      return lexical;
+    }
+  }
+}
+
+async function resolveFreedHardlink(
+  rawFilePath: string,
+  options: ApplyPatchOptions,
+  unlinked: readonly UnlinkedPath[],
+): Promise<PatchTarget | undefined> {
+  if (options.sandbox || !unlinked.some((entry) => entry.inode)) {
+    return undefined;
+  }
+  const target = await resolvePatchPath(
+    rawFilePath,
+    options,
+    PATH_ALIAS_POLICIES.unlinkTarget,
+  ).catch(() => undefined);
+  const stat = target && (await lstatHostPath(target.resolved));
+  const inode = hardlinkInode(stat);
+  const removedNames = unlinked.filter((entry) => inode && entry.inode === inode).length;
+  return stat && removedNames > 0 && stat.nlink - removedNames === 1 ? target : undefined;
+}
+
+async function lstatHostPath(filePath: string) {
+  return await fs.lstat(filePath).catch(() => undefined);
+}
+
+function hardlinkInode(stat: Stats | undefined): string | undefined {
+  return stat?.isFile() && stat.nlink > 1 ? `${stat.dev}:${stat.ino}` : undefined;
+}
+
+function findUnlinkedPath(
+  unlinked: readonly UnlinkedPath[],
+  entryPath: { lexical: string; key?: string },
+  options: ApplyPatchOptions,
+): UnlinkedPath | undefined {
+  const paths = options.sandbox ? path.posix : path;
+  for (const entry of unlinked.toReversed()) {
+    const relative = paths.relative(entry.path, entryPath.lexical);
+    if (relative === "" || entry.key === entryPath.key) {
+      return entry;
+    }
+    const outside =
+      relative === ".." || relative.startsWith(`..${paths.sep}`) || paths.isAbsolute(relative);
+    if (!outside) {
+      return {
+        path: entryPath.lexical,
+        key: paths.join(entry.key, relative),
+        stage: PATH_STAGE + entryPath.lexical,
+        link: true,
+      };
+    }
+  }
+  return undefined;
+}
+
+const REMOVED = Symbol("removed");
+
+async function preflightPatchHunks(
+  hunks: ResolvedHunk[],
+  fileOps: PatchFileOps,
+  options: ApplyPatchOptions,
+): Promise<void> {
+  const staged = new Map<string, string | null | typeof REMOVED>();
+  async function checkEntry(
+    target: PatchTarget,
+    stage: string,
+    operation: "add" | "move" | "delete",
+    readmit?: boolean,
+  ) {
+    if (options.sandbox || staged.size === 0) {
+      return;
+    }
+    const planned = staged.get(stage);
+    if (planned === null || (planned === undefined && (readmit || stage.startsWith(PATH_STAGE)))) {
+      return;
+    }
+    const exists =
+      planned === undefined
+        ? (await lstatIfExists(target.resolved)) !== undefined
+        : planned !== REMOVED;
+    if (exists === (operation === "delete") || hasCaseVariant(staged, stage)) {
+      return;
+    }
+    if (operation === "delete") {
+      throw new Error(`Cannot delete ${target.display}: file not found.`);
+    }
+    throw patchTargetExistsError(target.display, operation);
+  }
+  for (const entry of hunks) {
+    throwIfPatchAborted(options.signal);
+    const { hunk, target, moveStage, removesContents, unread } = entry;
+    if (hunk.kind !== "update") {
+      await checkEntry(target, entry.stage, hunk.kind, entry.readmit);
+      staged.set(entry.stage, hunk.kind === "add" ? hunk.contents : REMOVED);
+      continue;
+    }
+    const stage =
+      entry.contentStage && !staged.has(entry.stage) && !entry.stage.startsWith(PATH_STAGE)
+        ? entry.contentStage
+        : entry.stage;
+    const current = staged.has(stage)
+      ? staged.get(stage)
+      : stage.startsWith(PATH_STAGE)
+        ? REMOVED
+        : unread
+          ? null
+          : undefined;
+    let unreadable = false;
+    const applied =
+      current === null
+        ? null
+        : await applyUpdateHunk(target.resolved, hunk.chunks, {
+            readFile:
+              current === undefined
+                ? (filePath) =>
+                    fileOps.readFile(filePath).catch((error: unknown) => {
+                      unreadable = true;
+                      throw error;
+                    })
+                : async () => readStaged(current),
+            staged: current !== undefined,
+          }).catch((error: unknown) => {
+            if (unreadable && hasCaseVariant(staged, stage)) {
+              return null;
+            }
+            throw error;
+          });
+    if (moveStage !== undefined && moveStage !== entry.stage) {
+      if (entry.moveTarget) {
+        await checkEntry(entry.moveTarget, moveStage, "move", entry.readmit);
+      }
+      if (removesContents) {
+        staged.set(entry.stage, REMOVED);
+      }
+      staged.set(moveStage, applied);
+    } else {
+      staged.set(stage, applied);
+    }
+  }
+}
+
+function hasCaseVariant(staged: ReadonlyMap<string, unknown>, stage: string): boolean {
+  const folded = stage.toLowerCase();
+  for (const key of staged.keys()) {
+    if (key !== stage && key.toLowerCase() === folded) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function readStaged(current: string | typeof REMOVED): string {
+  if (current === REMOVED) {
+    throw new Error("an earlier hunk in this patch removes it");
+  }
+  return current;
+}
+
+function throwIfPatchAborted(signal: AbortSignal | undefined) {
+  if (signal?.aborted) {
+    throw createAbortError("Aborted", { cause: signal.reason });
+  }
+}
+
+async function commitPatchHunks(
+  hunks: ResolvedHunk[],
+  fileOps: PatchFileOps,
+  options: ApplyPatchOptions,
+): Promise<ApplyPatchResult> {
   const changedPaths = {
     added: new Set<string>(),
     modified: new Set<string>(),
     deleted: new Set<string>(),
   };
   const noOpPaths = new Set<string>();
-  // Acquire only after queue admission, before the first read, so root I/O cannot
-  // reorder source calls or outlive a no-op. Retain the same owner across hunks.
-  let fileOpsPromise: Promise<PatchFileOps> | undefined;
-  const getFileOps = () => (fileOpsPromise ??= resolvePatchFileOps(patchOptions));
 
-  for (const hunk of hunks) {
-    if (patchOptions.signal?.aborted) {
-      throw createAbortError("Aborted");
-    }
+  for (const entry of hunks) {
+    throwIfPatchAborted(options.signal);
+    const { hunk } = entry;
+    const { target, moveTarget } = entry.readmit ? await readmitPatchHunk(hunk, options) : entry;
 
-    if (hunk.kind !== "update") {
-      const targetResolution = resolvePatchPath(
-        hunk.path,
-        patchOptions,
-        hunk.kind === "delete" ? PATH_ALIAS_POLICIES.unlinkTarget : PATH_ALIAS_POLICIES.strict,
-      );
-      await withFileMutationQueueKeyResolution(
-        targetResolution.then((target) => target.queueKey),
-        async () => {
-          const target = await targetResolution;
-          const fileOps = await getFileOps();
-          if (hunk.kind === "delete") {
-            await fileOps.remove(target.resolved);
-          } else {
-            await ensureDir(target.resolved, fileOps);
-            await createPatchTarget({
-              target,
-              contents: hunk.contents,
-              ops: fileOps,
-              hint: `Use "*** Update File: ${target.display}" to change it, or delete it earlier in the same patch.`,
-            });
-          }
-        },
-      );
-      const target = await targetResolution;
-      changedPaths[hunk.kind === "add" ? "added" : "deleted"].add(target.display);
+    if (hunk.kind === "add") {
+      await ensureDir(target.resolved, fileOps);
+      await createPatchTarget({
+        target,
+        contents: hunk.contents,
+        ops: fileOps,
+        operation: "add",
+      });
+      changedPaths.added.add(target.display);
       continue;
     }
 
-    const targetResolution = resolvePatchPath(hunk.path, patchOptions);
-    const moveTargetResolution = hunk.movePath
-      ? resolvePatchPath(hunk.movePath, patchOptions)
-      : undefined;
-    await withFileMutationQueueKeysResolution(
-      Promise.all([
-        targetResolution.then((target) => target.queueKey),
-        ...(moveTargetResolution
-          ? [moveTargetResolution.then((moveTarget) => moveTarget.queueKey)]
-          : []),
-      ]),
-      async () => {
-        const target = await targetResolution;
-        const moveTarget = moveTargetResolution ? await moveTargetResolution : undefined;
-        const fileOps = await getFileOps();
-        const applied = await applyUpdateHunk(target.resolved, hunk.chunks, fileOps);
+    if (hunk.kind === "delete") {
+      await fileOps.remove(target.resolved);
+      changedPaths.deleted.add(target.display);
+      continue;
+    }
 
-        if (hunk.movePath && moveTarget) {
-          await ensureDir(moveTarget.resolved, fileOps);
-        }
-        // Container aliases can name the same file; use the physical queue identity.
-        if (moveTarget && moveTarget.queueKey !== target.queueKey) {
-          noOpPaths.delete(target.display);
-          await createPatchTarget({
-            target: moveTarget,
-            contents: applied,
-            ops: fileOps,
-            hint: "Delete it earlier in the same patch to replace it.",
-          });
-          await fileOps.remove(target.resolved);
-          changedPaths.modified.add(moveTarget.display);
-          return;
-        }
-        const existing = await fileOps.readFile(target.resolved);
-        if (normalizeUpdateComparison(existing) === normalizeUpdateComparison(applied)) {
-          noOpPaths.add(target.display);
-        } else {
-          noOpPaths.delete(target.display);
-          await fileOps.writeFile(target.resolved, applied);
-          changedPaths.modified.add(target.display);
-        }
-      },
-    );
+    const applied = await applyUpdateHunk(target.resolved, hunk.chunks, fileOps);
+    if (moveTarget) {
+      await ensureDir(moveTarget.resolved, fileOps);
+    }
+    if (moveTarget && entry.moveStage !== entry.stage) {
+      noOpPaths.delete(target.display);
+      await createPatchTarget({
+        target: moveTarget,
+        contents: applied,
+        ops: fileOps,
+        operation: "move",
+      });
+      await fileOps.remove(target.resolved);
+      changedPaths.modified.add(moveTarget.display);
+      continue;
+    }
+    const existing = await fileOps.readFile(target.resolved);
+    if (normalizeUpdateComparison(existing) === normalizeUpdateComparison(applied)) {
+      noOpPaths.add(target.display);
+    } else {
+      noOpPaths.delete(target.display);
+      await fileOps.writeFile(target.resolved, applied);
+      changedPaths.modified.add(target.display);
+    }
   }
 
   const summary: ApplyPatchSummary = {
@@ -287,7 +632,22 @@ async function applyPatch(input: string, options: ApplyPatchOptions): Promise<Ap
   return {
     summary,
     text: noOp ? `No changes made to ${Array.from(noOpPaths).join(", ")}.` : formatSummary(summary),
-    ...(noOp ? { noOp: true } : {}),
+  };
+}
+
+async function readmitPatchHunk(
+  hunk: Hunk,
+  options: ApplyPatchOptions,
+): Promise<{ target: PatchTarget; moveTarget?: PatchTarget }> {
+  return {
+    target: await resolvePatchPath(
+      hunk.path,
+      options,
+      hunk.kind === "delete" ? PATH_ALIAS_POLICIES.unlinkTarget : PATH_ALIAS_POLICIES.strict,
+    ),
+    ...(hunk.kind === "update" && hunk.movePath
+      ? { moveTarget: await resolvePatchPath(hunk.movePath, options) }
+      : {}),
   };
 }
 
@@ -304,8 +664,6 @@ async function resolvePatchInputPaths(
   }
   const resolved = new Map<string, string>();
   for (const rawPath of rawPaths) {
-    // Literal-@ meaning belongs to the patch's initial filesystem snapshot.
-    // Resolving after an earlier hunk mutates state can silently retarget later hunks.
     resolved.set(
       rawPath,
       options.sandbox
@@ -340,10 +698,8 @@ async function resolvePatchPath(
   options: ApplyPatchOptions,
   aliasPolicy: PathAliasPolicy = PATH_ALIAS_POLICIES.strict,
 ): Promise<{ resolved: string; queueKey: string; display: string }> {
+  const filePath = await resolvePatchFilePath(rawFilePath, options);
   if (options.sandbox) {
-    const filePath =
-      options.patchInputPaths?.get(rawFilePath) ??
-      (await resolveApplyPatchInputPath(rawFilePath, options));
     const resolved = options.sandbox.bridge.resolvePath({
       filePath,
       cwd: options.cwd,
@@ -360,8 +716,6 @@ async function resolvePatchPath(
         );
       }
       if (resolved.hostPath) {
-        // Descriptor-less SDK bridges retain their published host-root admission.
-        // A declared mapping miss above must never enter that compatibility path.
         const root = legacyBridge ? options.sandbox.root : workspaceMapping!.mapping.hostRoot;
         await assertSandboxPath({
           filePath: resolved.hostPath,
@@ -373,8 +727,6 @@ async function resolvePatchPath(
       }
     }
     return {
-      // Keep the admitted namespace: another bind can share this host source
-      // with a different destination or permission. Queue identity stays physical.
       resolved: resolved.containerPath,
       queueKey: await resolveSandboxFileMutationQueueKey({
         bridge: options.sandbox.bridge,
@@ -387,212 +739,26 @@ async function resolvePatchPath(
     };
   }
 
-  const filePath =
-    options.patchInputPaths?.get(rawFilePath) ??
-    preserveAtPrefixedRelativePath(rawFilePath, options.cwd);
   const workspaceOnly = options.workspaceOnly !== false;
+  const root = options.root ?? options.cwd;
   const resolved = workspaceOnly
     ? (
         await assertSandboxPath({
           filePath,
           cwd: options.cwd,
-          root: options.root ?? options.cwd,
+          root,
+          allowLinkedWorktrees: !options.strictWorkspaceRoot,
           allowFinalSymlinkForUnlink: aliasPolicy.allowFinalSymlinkForUnlink,
           allowFinalHardlinkForUnlink: aliasPolicy.allowFinalHardlinkForUnlink,
         })
       ).resolved
     : resolvePathFromInput(filePath, options.cwd);
+  if (workspaceOnly && options.strictWorkspaceRoot) {
+    await resolveHostRootAsync(root, resolved, options.strictWorkspaceRoot);
+  }
   return {
     resolved,
     queueKey: await resolveFileMutationQueueKey(resolved),
     display: toDisplayPath(resolved, options.cwd),
-  };
-}
-
-function parsePatchText(input: string): Hunk[] {
-  const trimmed = input.trim();
-  if (!trimmed) {
-    throw new Error("Invalid patch: input is empty.");
-  }
-
-  const lines = checkPatchBoundaries(trimmed.split(/\r?\n/)).slice(1, -1);
-  const hunks: Hunk[] = [];
-  for (let offset = 0; offset < lines.length;) {
-    const { hunk, consumed } = parseOneHunk(lines.slice(offset), offset + 2);
-    hunks.push(hunk);
-    offset += consumed;
-  }
-
-  return hunks;
-}
-
-function checkPatchBoundaries(inputLines: string[]): string[] {
-  const first = inputLines[0];
-  const last = inputLines.at(-1);
-  const lines =
-    inputLines.length >= 4 &&
-    last &&
-    (first === "<<EOF" || first === "<<'EOF'" || first === '<<"EOF"') &&
-    last.endsWith("EOF")
-      ? inputLines.slice(1, -1)
-      : inputLines;
-  if (lines[0]?.trim() !== BEGIN_PATCH_MARKER) {
-    throw new Error("The first line of the patch must be '*** Begin Patch'");
-  }
-  if (lines.at(-1)?.trim() !== END_PATCH_MARKER) {
-    throw new Error("The last line of the patch must be '*** End Patch'");
-  }
-  return lines;
-}
-
-function parseOneHunk(lines: string[], lineNumber: number): { hunk: Hunk; consumed: number } {
-  const firstLine = lines[0]!.trim();
-  if (firstLine.startsWith(ADD_FILE_MARKER)) {
-    const targetPath = firstLine.slice(ADD_FILE_MARKER.length);
-    let contents = "";
-    let consumed = 1;
-    for (const addLine of lines.slice(1)) {
-      if (addLine.startsWith("+")) {
-        contents += `${addLine.slice(1)}\n`;
-        consumed += 1;
-      } else {
-        break;
-      }
-    }
-    return {
-      hunk: { kind: "add", path: targetPath, contents },
-      consumed,
-    };
-  }
-
-  if (firstLine.startsWith(DELETE_FILE_MARKER)) {
-    const targetPath = firstLine.slice(DELETE_FILE_MARKER.length);
-    return {
-      hunk: { kind: "delete", path: targetPath },
-      consumed: 1,
-    };
-  }
-
-  if (firstLine.startsWith(UPDATE_FILE_MARKER)) {
-    const targetPath = firstLine.slice(UPDATE_FILE_MARKER.length);
-    let consumed = 1;
-    let movePath: string | undefined;
-
-    const moveCandidate = lines[consumed]?.trim();
-    if (moveCandidate?.startsWith(MOVE_TO_MARKER)) {
-      movePath = moveCandidate.slice(MOVE_TO_MARKER.length);
-      consumed += 1;
-    }
-
-    const chunks: UpdateFileChunk[] = [];
-    while (consumed < lines.length) {
-      const firstRemaining = lines[consumed]!;
-      if (firstRemaining.trim() === "") {
-        consumed += 1;
-        continue;
-      }
-      if (firstRemaining.startsWith("***")) {
-        break;
-      }
-      const { chunk, consumed: chunkLines } = parseUpdateFileChunk(
-        lines.slice(consumed),
-        lineNumber + consumed,
-        chunks.length === 0,
-      );
-      chunks.push(chunk);
-      consumed += chunkLines;
-    }
-
-    if (chunks.length === 0) {
-      throw new Error(
-        `Invalid patch hunk at line ${lineNumber}: Update file hunk for path '${targetPath}' is empty`,
-      );
-    }
-
-    return {
-      hunk: {
-        kind: "update",
-        path: targetPath,
-        movePath,
-        chunks,
-      },
-      consumed,
-    };
-  }
-
-  throw new Error(
-    `Invalid patch hunk at line ${lineNumber}: '${lines[0]}' is not a valid hunk header. Valid hunk headers: '*** Add File: {path}', '*** Delete File: {path}', '*** Update File: {path}'`,
-  );
-}
-
-function parseUpdateFileChunk(
-  lines: string[],
-  lineNumber: number,
-  allowMissingContext: boolean,
-): { chunk: UpdateFileChunk; consumed: number } {
-  let changeContext: string | undefined;
-  let startIndex = 0;
-  const firstLine = lines.at(0);
-  if (firstLine === EMPTY_CHANGE_CONTEXT_MARKER) {
-    startIndex = 1;
-  } else if (firstLine?.startsWith(CHANGE_CONTEXT_MARKER)) {
-    changeContext = firstLine.slice(CHANGE_CONTEXT_MARKER.length);
-    startIndex = 1;
-  } else if (!allowMissingContext) {
-    throw new Error(
-      `Invalid patch hunk at line ${lineNumber}: Expected update hunk to start with a @@ context marker, got: '${firstLine}'`,
-    );
-  }
-
-  if (startIndex >= lines.length || lines[startIndex] === EOF_MARKER) {
-    throw new Error(
-      `Invalid patch hunk at line ${lineNumber + 1}: Update hunk does not contain any lines`,
-    );
-  }
-
-  const chunk: UpdateFileChunk = {
-    changeContext,
-    oldLines: [],
-    newLines: [],
-    contextOldIndexes: [],
-    isEndOfFile: false,
-  };
-
-  let parsedLines = 0;
-  for (const line of lines.slice(startIndex)) {
-    if (line === EOF_MARKER) {
-      chunk.isEndOfFile = true;
-      parsedLines += 1;
-      break;
-    }
-
-    const marker = line[0];
-    if (!marker || marker === " " || marker === "+" || marker === "-") {
-      const content = line.slice(1);
-      if (marker !== "-") {
-        chunk.contextOldIndexes.push(marker === "+" ? undefined : chunk.oldLines.length);
-        chunk.newLines.push(content);
-      }
-      if (marker !== "+") {
-        chunk.oldLines.push(content);
-      }
-      parsedLines += 1;
-      continue;
-    }
-
-    if (parsedLines === 0) {
-      throw new Error(
-        `Invalid patch hunk at line ${lineNumber + 1}: Unexpected line found in update hunk: '${line}'. Every line should start with ' ' (context line), '+' (added line), or '-' (removed line)`,
-      );
-    }
-    break;
-  }
-
-  return { chunk, consumed: parsedLines + startIndex };
-}
-
-if (process.env.VITEST || process.env.NODE_ENV === "test") {
-  (globalThis as Record<PropertyKey, unknown>)[Symbol.for("openclaw.applyPatchTestApi")] = {
-    applyPatch,
   };
 }

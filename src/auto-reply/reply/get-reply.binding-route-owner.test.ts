@@ -16,6 +16,8 @@ import {
   type SessionBindingAdapter,
   type SessionBindingRecord,
 } from "../../infra/outbound/session-binding-service.js";
+import * as mediaReference from "../../media/media-reference.js";
+import { cleanOldMedia } from "../../media/store.js";
 import {
   buildChannelInboundEventContext,
   type BuildChannelInboundEventContextParams,
@@ -25,6 +27,7 @@ import {
   getSessionBindingService,
   inspectRuntimeConversationBindingRoute,
   resolveRuntimeConversationBindingRouteAsync,
+  type RuntimeConversationBindingRouteResult,
 } from "../../plugin-sdk/conversation-binding-runtime.js";
 import {
   createReplyDispatcher,
@@ -33,10 +36,15 @@ import {
 } from "../../plugin-sdk/reply-runtime.js";
 import { registerSessionBindingAdapter } from "../../plugin-sdk/session-binding-runtime.js";
 import {
+  abortSessionControllerInput,
+  getExistingSessionControllerMailbox,
+} from "../../sessions/session-controller.mailbox.js";
+import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
 import { dispatchReplyFromConfig } from "./dispatch-from-config.js";
+import { createReplyAgentDefaults } from "./get-reply-config.test-support.js";
 import { withFullRuntimeReplyConfig } from "./get-reply-fast-path.js";
 import { getReplyFromConfig } from "./get-reply.js";
 import { finalizeInboundContext } from "./inbound-context.js";
@@ -54,15 +62,14 @@ vi.mock("../../agents/embedded-agent.js", async (importOriginal) => ({
 let state: OpenClawTestState;
 let cfg: ReturnType<typeof withFullRuntimeReplyConfig>;
 const adapters: SessionBindingAdapter[] = [];
+const channel = { channel: "webchat", accountId: "default" };
 const conversation: ConversationRef = {
-  channel: "webchat",
-  accountId: "default",
+  ...channel,
   conversationId: "room",
 };
 const baseRoute = {
   agentId: "main",
-  channel: "webchat",
-  accountId: "default",
+  ...channel,
   sessionKey: "global",
   mainSessionKey: "agent:main:main",
   lastRoutePolicy: "session" as const,
@@ -77,12 +84,7 @@ beforeEach(async () => {
         main: { workspace: state.path("main-workspace") },
         work: { workspace: state.path("work-workspace") },
       },
-      defaults: {
-        workspace: state.workspaceDir,
-        skipBootstrap: true,
-        model: { primary: "mock-openai/gpt-5.6-luna" },
-        models: { "mock-openai/gpt-5.6-luna": { agentRuntime: { id: "openclaw" } } },
-      },
+      defaults: createReplyAgentDefaults(state.workspaceDir),
     },
     plugins: { enabled: false },
     session: { scope: "global" },
@@ -92,7 +94,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   for (const adapter of adapters.splice(0).toReversed()) {
-    unregisterSessionBindingAdapter({ channel: "webchat", accountId: "default", adapter });
+    unregisterSessionBindingAdapter({ ...channel, adapter });
   }
   await state?.cleanup();
   clearRuntimeConfigSnapshot();
@@ -107,8 +109,7 @@ function registerAdapter(
   overrides: Partial<SessionBindingAdapter> = {},
 ) {
   const adapter: SessionBindingAdapter = {
-    channel: "webchat",
-    accountId: "default",
+    ...channel,
     listBySession: () => {
       const binding = lookup(conversation);
       return binding ? [binding] : [];
@@ -131,8 +132,7 @@ function makeContext(
   target?: string,
 ) {
   return buildChannelInboundEventContext({
-    channel: "webchat",
-    accountId: "default",
+    ...channel,
     messageId: String(native ?? "binding"),
     from: "synthetic-user",
     sender: { id: "synthetic-user" },
@@ -189,82 +189,71 @@ it.each([
     conversation,
     metadata: { agentId: "work" },
   };
-  let childBinding: SessionBindingRecord | null = null;
-  let current: SessionBindingRecord | null =
-    duringTouch || childChange
-      ? {
-          ...binding,
-          bindingId: childChange ? "existing-base" : binding.bindingId,
-          metadata: { agentId: "main" },
-        }
-      : null;
-  const lookup = (ref: ConversationRef) => {
-    if (childChange) {
-      return ref.conversationId === "child"
-        ? childBinding
-        : ref.conversationId === "room"
-          ? current
-          : null;
-    }
-    return current;
-  };
+  const bindings = new Map<string, SessionBindingRecord>();
+  if (duringTouch || childChange) {
+    bindings.set("room", {
+      ...binding,
+      bindingId: childChange ? "existing-base" : binding.bindingId,
+      metadata: { agentId: "main" },
+    });
+  }
+  const lookup = (ref: ConversationRef) =>
+    bindings.get(childChange ? ref.conversationId : "room") ?? null;
   const entered = createDeferred();
   const release = createDeferred();
   let pending = false;
+  const pause = () => {
+    pending = false;
+    entered.resolve();
+    return release.promise;
+  };
   const read = async (ref: ConversationRef) => {
     if (pending && !duringTouch && (!childChange || ref.conversationId === "room")) {
-      pending = false;
-      entered.resolve();
-      await release.promise;
+      await pause();
     }
     return lookup(ref);
   };
   registerAdapter(lookup, {
-    listBySession: () => (current ? [current] : []),
     resolveByConversationAsync: read,
     inspectByConversationAsync: read,
     touchAsync: async () => {
       if (pending && duringTouch) {
-        pending = false;
-        entered.resolve();
-        await release.promise;
+        await pause();
       }
     },
     ...(childChange
       ? {
-          bind: async (input: Parameters<NonNullable<SessionBindingAdapter["bind"]>>[0]) => {
-            childBinding = {
+          bind: async (params: Parameters<NonNullable<SessionBindingAdapter["bind"]>>[0]) => {
+            const childBinding = {
               ...binding,
-              targetSessionKey: input.targetSessionKey,
-              targetKind: input.targetKind,
-              conversation: input.conversation,
-              metadata: input.metadata,
+              targetSessionKey: params.targetSessionKey,
+              targetKind: params.targetKind,
+              conversation: params.conversation,
+              metadata: params.metadata,
             };
+            bindings.set("child", childBinding);
             return childBinding;
           },
         }
       : {}),
   });
   const buildContext = async () => {
-    const childRoute = childChange
-      ? await resolveRuntimeConversationBindingRouteAsync({
-          route: baseRoute,
-          conversation: childRequest,
-        })
-      : undefined;
-    const route = childRoute
-      ? childRoute.bindingRecord
-        ? childRoute.route
-        : (
-            await resolveRuntimeConversationBindingRouteAsync({
-              route: childRoute.route,
-              conversation,
-            })
-          ).route
-      : inspectRuntimeConversationBindingRoute({
-          route: baseRoute,
-          inspection: await getSessionBindingService().inspectByConversationAsync(conversation),
-        }).route;
+    let route: RuntimeConversationBindingRouteResult["route"];
+    if (childChange) {
+      const child = await resolveRuntimeConversationBindingRouteAsync({
+        route: baseRoute,
+        conversation: childRequest,
+      });
+      route = child.bindingRecord
+        ? child.route
+        : (await resolveRuntimeConversationBindingRouteAsync({ route: child.route, conversation }))
+            .route;
+    } else {
+      route = inspectRuntimeConversationBindingRoute({
+        route: baseRoute,
+        inspection: await getSessionBindingService().inspectByConversationAsync(conversation),
+      }).route;
+    }
     return makeContext({
       ...route,
       routeSessionKey: route.sessionKey,
@@ -275,12 +264,8 @@ it.each([
   };
   const options = {
     turnAdoptionLifecycle: {
-      onAdopted: async () => {
-        observed.events.push("adopted");
-      },
-      onAbandoned: () => {
-        observed.events.push("abandoned");
-      },
+      onAdopted: async () => void observed.events.push("adopted"),
+      onAbandoned: () => void observed.events.push("abandoned"),
     },
   };
   let ctx = await buildContext();
@@ -299,7 +284,7 @@ it.each([
       metadata: { agentId: "work" },
     });
   } else {
-    current = binding;
+    bindings.set("room", binding);
   }
   release.resolve();
   expect(await settled, `reply events: ${observed.events.join(", ")}`).toMatchObject({
@@ -308,8 +293,9 @@ it.each([
   expect(runEmbeddedAgent).not.toHaveBeenCalled();
   expect(observed.events).not.toContain("adopted");
   expect(observed.events).not.toContain("delivered");
-  expect(loadSessionEntryReadOnly({ agentId: "main", sessionKey: "global" })).toBeUndefined();
-  expect(loadSessionEntryReadOnly({ agentId: "work", sessionKey: "global" })).toBeUndefined();
+  expect(
+    ["main", "work"].map((agentId) => loadSessionEntryReadOnly({ agentId, sessionKey: "global" })),
+  ).toEqual([undefined, undefined]);
   if (childChange) {
     expect(existsSync(state.path("main-workspace"))).toBe(false);
   }
@@ -385,6 +371,7 @@ it("honors a public SDK native target with unavailable source facts", async () =
 });
 
 it.each([
+  { agentId: "work", sessionKey: undefined, target: undefined },
   { agentId: "work", sessionKey: "global", target: undefined },
   { agentId: "main", sessionKey: "agent:main:source", target: "agent:work:target" },
 ])("stages a work attachment from $sessionKey/$target", async ({ agentId, sessionKey, target }) => {
@@ -394,6 +381,7 @@ it.each([
   await fs.writeFile(file, bytes);
   const ctx = finalizeInboundContext({
     AgentId: agentId,
+    From: "synthetic-user",
     SessionKey: sessionKey,
     CommandTargetSessionKey: target,
     CommandSource: target ? "native" : undefined,
@@ -405,17 +393,126 @@ it.each([
     CommandAuthorized: true,
     media: [{ path: file, contentType: "application/zip" }],
   });
+  const sweep = () => cleanOldMedia(3_600_000, { recursive: true, pruneEmptyDirs: true });
+  vi.mocked(runEmbeddedAgent).mockImplementationOnce(async ({ agentId: selectedAgent }) => {
+    const staged = expectDefined(ctx.media?.[0]?.path, "active attachment");
+    await fs.utimes(staged, 1, 1);
+    await sweep();
+    return { payloads: [{ text: `${selectedAgent} prepared` }], meta: { durationMs: 1 } };
+  });
   expect(await invoke("getReply", ctx)).toEqual([
     expect.objectContaining({ text: "work prepared" }),
   ]);
   expect(runEmbeddedAgent).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({ agentId: "work", sessionKey: target ?? sessionKey }),
+    expect.objectContaining({
+      agentId: "work",
+      sessionKey: target ?? sessionKey ?? "global",
+      workspaceDir: state.path("work-workspace"),
+    }),
   );
-  expect(ctx.media?.[0]).toMatchObject({
-    staged: true,
-    workspaceDir: state.path("work-workspace"),
-  });
+  const root = expectDefined(ctx.media?.[0]?.workspaceDir, "staging directory");
+  expect(path.dirname(root)).toBe(state.statePath("media"));
+  expect(ctx.media?.[0]?.staged).toBe(true);
   expect(await fs.readFile(expectDefined(ctx.media?.[0]?.path, "staged attachment"), "utf8")).toBe(
     bytes,
   );
+  await sweep();
+  await expect(
+    fs.stat(expectDefined(ctx.media?.[0]?.path, "expired attachment")),
+  ).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("retains an upload while a derived session waits behind a busy turn", async () => {
+  const entered = createDeferred();
+  const release = createDeferred();
+  const finished = createDeferred();
+  const file = state.statePath("media", "inbound", "queued.txt");
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.writeFile(file, "queued bytes");
+  const context = (body: string) =>
+    finalizeInboundContext({
+      AgentId: "work",
+      From: "synthetic-user",
+      Body: body,
+      BodyForAgent: body,
+      Provider: "webchat",
+      Surface: "webchat",
+      ChatType: "direct",
+      CommandAuthorized: true,
+    });
+  const queued = context("read the queued file");
+  queued.media = [{ path: file, contentType: "text/plain" }];
+  const sweep = () => cleanOldMedia(3_600_000, { recursive: true, pruneEmptyDirs: true });
+  const reply = { payloads: [{ text: "done" }], meta: { durationMs: 1 } };
+  let readDuringTurn: string | undefined;
+  vi.mocked(runEmbeddedAgent)
+    .mockImplementationOnce(async () => {
+      entered.resolve();
+      await release.promise;
+      return reply;
+    })
+    .mockImplementationOnce(async () => {
+      await sweep();
+      readDuringTurn = await fs.readFile(
+        expectDefined(queued.media?.[0]?.path, "queued file"),
+        "utf8",
+      );
+      return reply;
+    });
+  const active = invoke("getReply", context("first"));
+  await Promise.race([active, entered.promise]);
+  let staged: string;
+  try {
+    await invoke("getReply", queued, {
+      queueModeOverride: "followup",
+      turnAdoptionLifecycle: {
+        onAdopted: () => {},
+        onSettled: () => finished.resolve(),
+      },
+    });
+    expect(runEmbeddedAgent).toHaveBeenCalledTimes(1);
+    staged = expectDefined(queued.media?.[0]?.path, "staged path");
+    expect(staged).not.toBe(file);
+    await fs.utimes(staged, 1, 1);
+    await sweep();
+  } finally {
+    release.resolve();
+    await active;
+  }
+  await finished.promise;
+  expect(readDuringTurn).toBe("queued bytes");
+  await sweep();
+  await expect(fs.stat(staged)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("stops staging when a derived session input is cancelled", async () => {
+  const file = state.statePath("media", "inbound", "cancelled.txt");
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.writeFile(file, "cancelled");
+  const ctx = finalizeInboundContext({
+    AgentId: "work",
+    From: "synthetic-user",
+    Body: "read this file",
+    Provider: "webchat",
+    ChatType: "direct",
+    CommandAuthorized: true,
+    media: [{ path: file, contentType: "text/plain" }],
+  });
+  const before = await fs.readdir(state.statePath("media"));
+  const reason = new Error("cancelled while staging");
+  const resolve = mediaReference.resolveInboundMediaReference;
+  let cancelled = false;
+  vi.spyOn(mediaReference, "resolveInboundMediaReference").mockImplementation(async (candidate) => {
+    const input = getExistingSessionControllerMailbox("global")?.entries[0];
+    if (candidate === file && input && !cancelled) {
+      cancelled = abortSessionControllerInput(input, reason);
+    }
+    return resolve(candidate);
+  });
+  const outcome = await invoke("getReply", ctx).catch((error: unknown) => error);
+  expect(cancelled).toBe(true);
+  expect(ctx.media?.[0]?.path).toBe(file);
+  expect(runEmbeddedAgent).not.toHaveBeenCalled();
+  expect(outcome).toBe(reason);
+  expect(await fs.readdir(state.statePath("media"))).toEqual(before);
 });

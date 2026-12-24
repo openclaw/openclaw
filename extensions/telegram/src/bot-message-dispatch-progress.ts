@@ -8,8 +8,8 @@ import {
   type ChannelProgressDraftLine,
 } from "openclaw/plugin-sdk/channel-outbound";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import type { dispatchReplyWithBufferedBlockDispatcher } from "openclaw/plugin-sdk/reply-dispatch-runtime";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
-import type { TelegramBotDeps } from "./bot-deps.js";
 import { deliverFallback } from "./bot-message-dispatch-delivery.js";
 import {
   enqueueDraftEvent,
@@ -28,9 +28,7 @@ import { hasTelegramNetworkErrorCode, TelegramRequestNotStartedError } from "./n
 import { renderTelegramProgressDraftPreview } from "./progress-draft-preview.js";
 import { editMessageTelegram } from "./send.js";
 
-type BufferedDispatchParams = Parameters<
-  TelegramBotDeps["dispatchReplyWithBufferedBlockDispatcher"]
->[0];
+type BufferedDispatchParams = Parameters<typeof dispatchReplyWithBufferedBlockDispatcher>[0];
 type ReplyOptions = NonNullable<BufferedDispatchParams["replyOptions"]>;
 type CallbackPayload<K extends keyof ReplyOptions> =
   NonNullable<ReplyOptions[K]> extends (...args: infer Args) => unknown ? Args[0] : never;
@@ -82,9 +80,11 @@ export function createProgressState(
     reasoningLinePrefix: "🧠 ",
     commentaryLinePrefix: "💬 ",
     toolIcons: true,
+    compactToolRuns: true,
     commentaryItalics: false,
     updateOnLineChange: true,
-    shouldStartNow: (line) => typeof line !== "string" && Boolean(line?.toolName),
+    shouldStartNow: (line) =>
+      typeof line === "object" && line.kind !== "operation-status" && Boolean(line.toolName),
     update: async (streamText, options) => {
       if (
         config.streamMode === "progress" &&
@@ -103,6 +103,7 @@ export function createProgressState(
         renderTelegramProgressDraftPreview(options.snapshot, {
           toolProgress: progressCompositor.previewToolProgressEnabled,
           richMessages: config.richMessages,
+          silent: config.streamMode === "progress",
           maxLines: resolveChannelProgressDraftMaxLines(config.telegramCfg),
           maxLineChars: resolveChannelProgressDraftMaxLineChars(config.telegramCfg),
         }),
@@ -117,7 +118,6 @@ export function createProgressState(
   const draftLanes = [draftState.answerLane, draftState.reasoningLane];
   const settleDraftLanes = async (method: "flush" | "discard" | "clear") => {
     for (const lane of draftLanes) {
-      // Accepted blocks and pagination pages retain custody during cleanup.
       if (method !== "clear" || !lane.finalized) {
         await lane.stream?.[method]();
       }
@@ -150,19 +150,24 @@ export function createProgressState(
   };
 }
 
-export async function settleFailedFinalDelivery(turn: Turn): Promise<void> {
+export async function settleTelegramReplyNotice(
+  turn: Turn,
+  resumesAfterRestart: boolean,
+): Promise<void> {
   if (
     turn.isSuperseded() ||
     turn.previewLifecycle.finalSucceeded ||
-    turn.progressContinuationAdopted ||
+    turn.finalHandoff !== undefined ||
     turn.context.ctxPayload.InboundEventKind === "room_event" ||
-    !turn.previewLifecycle.finalFailed
+    (!resumesAfterRestart && !turn.previewLifecycle.finalFailed)
   ) {
     return;
   }
-  const text = hasTelegramNetworkErrorCode(turn.finalDeliveryError)
-    ? "I couldn't deliver my reply because of a network problem. Please ask again."
-    : "I couldn't deliver my reply. Please ask again.";
+  const text = resumesAfterRestart
+    ? "Restarting. I'll finish this reply when I'm back."
+    : hasTelegramNetworkErrorCode(turn.finalDeliveryError)
+      ? "I couldn't deliver my reply because of a network problem. Please ask again."
+      : "I couldn't deliver my reply. Please ask again.";
   const stream = turn.answerLane.stream;
   const messageId = stream?.messageId();
   if (
@@ -174,7 +179,7 @@ export async function settleFailedFinalDelivery(turn: Turn): Promise<void> {
   ) {
     await deliverFallback(
       turn,
-      [{ text, isError: true }],
+      resumesAfterRestart ? { text, isStatusNotice: true } : { text, isError: true },
       turn.telegramCfg.silentErrorReplies === true,
     );
     return;
@@ -184,17 +189,12 @@ export async function settleFailedFinalDelivery(turn: Turn): Promise<void> {
     if (turn.isSuperseded()) {
       return;
     }
-    await (turn.telegramDeps.editMessageTelegram ?? editMessageTelegram)(
-      turn.context.chatId,
-      messageId,
-      text,
-      {
-        api: turn.bot.api,
-        cfg: turn.cfg,
-        accountId: turn.context.route.accountId,
-        linkPreview: turn.telegramCfg.linkPreview,
-      },
-    );
+    await editMessageTelegram(turn.context.chatId, messageId, text, {
+      api: turn.bot.api,
+      cfg: turn.cfg,
+      accountId: turn.context.route.accountId,
+      linkPreview: turn.telegramCfg.linkPreview,
+    });
     turn.answerLane.finalized = true;
     turn.deliveryState.markDelivered();
     await turn.previewLifecycle.observeDelivery(
@@ -206,20 +206,11 @@ export async function settleFailedFinalDelivery(turn: Turn): Promise<void> {
       { isError: true },
     );
   } catch (error) {
-    // An unavailable transport cannot terminalize the card. Keep its last visible
-    // progress instead of replacing unknown final custody with a duplicate send.
     turn.runtime.error?.(`telegram failed preview settlement: ${formatErrorMessage(error)}`);
   }
 }
 
-/**
- * Keeps a confirmed progress card after its turn for the owner that adopted it.
- * The card keeps Telegram's rendering, throttling and deletion; only the
- * adopting owner's prepared items reach it.
- */
 export function retainProgressDraft(turn: Turn, stream: TelegramDraftStream) {
-  // Retirement revokes the card synchronously: renders still queued here and
-  // edits still waiting for Telegram admission are rejected before network I/O.
   let retired = false;
   const assertNotRetired = () => {
     if (retired) {
@@ -235,6 +226,7 @@ export function retainProgressDraft(turn: Turn, stream: TelegramDraftStream) {
     seed: `${turn.context.route.accountId}:${turn.context.chatId}:${turn.context.threadSpec.id ?? ""}`,
     reasoningGate: false,
     toolIcons: true,
+    compactToolRuns: true,
     updateOnLineChange: true,
     initialSnapshot: turn.progressCompositor.getSnapshot(),
     update: (_text, options) => {
@@ -245,6 +237,7 @@ export function retainProgressDraft(turn: Turn, stream: TelegramDraftStream) {
         renderTelegramProgressDraftPreview(options.snapshot, {
           toolProgress: compositor.previewToolProgressEnabled,
           richMessages: turn.richMessages,
+          silent: turn.streamMode === "progress",
           maxLines: resolveChannelProgressDraftMaxLines(turn.telegramCfg),
           maxLineChars: resolveChannelProgressDraftMaxLineChars(turn.telegramCfg),
         }),
@@ -252,7 +245,6 @@ export function retainProgressDraft(turn: Turn, stream: TelegramDraftStream) {
       );
     },
   });
-  // Nothing renders until adoption hands the card over and the owner pushes.
   let queue: Promise<unknown> | undefined;
   const enqueue = (work: () => Promise<unknown>) => {
     queue = (queue ?? compositor.start()).then(work).catch((error: unknown) => {
@@ -309,7 +301,6 @@ export async function pushToolProgress(
   if (!(await canPushToolProgress(turn))) {
     return false;
   }
-  // Structured rows own detail; formatted callbacks only fill a missing keyed row.
   if (
     options?.id &&
     turn.progressCompositor
@@ -350,7 +341,6 @@ export async function handleToolStart(
     if (!verbose) {
       progressPromise = turn.progressCompositor.pushToolEvent(payload);
     } else if (turn.streamMode === "progress" && isChannelProgressDraftWorkToolName(toolName)) {
-      // Durable diagnostics replace tool rows, not the preamble's work gate.
       progressPromise = turn.progressCompositor.noteActivity();
     }
   }
@@ -395,12 +385,13 @@ export async function handleItemEvent(
       turn.streamMode !== "progress" &&
       !turn.activeAnswerDraftIsToolProgressOnly
     ) {
-      // A new operation invalidates unaccepted answer text before its progress can render.
       await rotateAnswerLaneForNewMessage(turn);
       turn.progressCompositor.resetActivity();
     }
     rendered =
-      (payload.kind === "preamble" || (await canPushToolProgress(turn))) &&
+      (payload.kind === "preamble" ||
+        payload.kind === "model-wait" ||
+        (await canPushToolProgress(turn))) &&
       (await turn.progressCompositor.pushItemEvent(payload));
   });
   return rendered;

@@ -8,6 +8,10 @@ import {
 } from "../../infra/outbound/agent-delivery.js";
 import { shouldDowngradeDeliveryToSessionOnly } from "../../infra/outbound/best-effort-delivery.js";
 import { resolveMessageChannelSelection } from "../../infra/outbound/channel-selection.js";
+import {
+  isRpcSourceActive,
+  listRpcSourceEntriesForTarget,
+} from "../../sessions/session-controller.rpc-sources.js";
 import { isIncognitoSessionKey } from "../../shared/incognito-session-key.js";
 import {
   INTERNAL_MESSAGE_CHANNEL,
@@ -16,11 +20,13 @@ import {
   isInternalNonDeliveryChannel,
   normalizeMessageChannel,
 } from "../../utils/message-channel.js";
-import { resolveChatRunOwnerAgentId } from "../chat-run-owner.js";
 import { errorShapeFromError } from "../error-shape.js";
 import type { AgentRunRequest } from "../server-methods/agent-request-types.js";
 import type { GatewayRequestHandlerOptions } from "../server-methods/types.js";
-import { tryResolveSessionCompatibilityOwnerAgentId } from "../session-request-agent.js";
+import {
+  captureGatewayScopeMatcher,
+  captureRuntimeSessionTarget,
+} from "../session-runtime-scope.js";
 import type { AgentTurnContext, AgentTurnPrincipal } from "./types.js";
 
 export type AgentDeliveryPhaseResult = NonNullable<
@@ -34,6 +40,7 @@ export async function resolveAgentDeliveryPhase(params: {
   sessionEntry?: SessionEntry;
   resolvedSessionKey?: string;
   resolvedSessionAgentId?: string;
+  storePath?: string;
   agentId?: string;
   replyTo: string;
   to: string;
@@ -52,7 +59,6 @@ export async function resolveAgentDeliveryPhase(params: {
     params.sessionEntry?.incognito === true || isIncognitoSessionKey(params.resolvedSessionKey);
   const respond: typeof params.respond = (ok, payload, error) => {
     if (isIncognito && error) {
-      // The caller retains the failure; response diagnostics must not retain its content.
       params.respond(ok, payload, error, { errorMessage: "Incognito agent error." });
       return;
     }
@@ -74,21 +80,20 @@ export async function resolveAgentDeliveryPhase(params: {
 
   if (params.onRunObserved) {
     params.onRunObserved(params.runId);
-    const compatibilityOwnerAgentId = params.resolvedSessionKey
-      ? tryResolveSessionCompatibilityOwnerAgentId(
-          params.cfgForAgent ?? params.cfg,
-          params.resolvedSessionKey,
-        )
-      : undefined;
-    for (const [activeRunId, active] of params.context.chatAbortControllers) {
-      const sameSession = active.sessionKey === params.resolvedSessionKey;
-      const activeOwner = resolveChatRunOwnerAgentId({
-        agentId: active.agentId,
-        sessionKey: active.sessionKey,
-        defaultAgentId: compatibilityOwnerAgentId,
-      });
-      if (activeRunId !== params.runId && sameSession && activeOwner === activeSessionAgentId) {
-        params.onRunObserved(activeRunId);
+    if (params.storePath && params.resolvedSessionKey) {
+      const matchesGateway = captureGatewayScopeMatcher(params.context.resolveGatewayContext);
+      const chat = captureRuntimeSessionTarget(
+        { storePath: params.storePath },
+        { sessionKey: params.resolvedSessionKey, agentId: activeSessionAgentId },
+      );
+      for (const [activeRunId, active] of listRpcSourceEntriesForTarget(chat)) {
+        if (
+          activeRunId !== params.runId &&
+          matchesGateway(active.input) &&
+          isRpcSourceActive(active)
+        ) {
+          params.onRunObserved(activeRunId);
+        }
       }
     }
   }
@@ -98,7 +103,6 @@ export async function resolveAgentDeliveryPhase(params: {
   const requestedChannel = normalizeMessageChannel(
     params.request.replyChannel ?? turnSourceChannel,
   );
-  // WebChat owns its reply; saved external routes are only a fallback for unbound callers.
   const sessionOnly =
     requestedChannel === INTERNAL_MESSAGE_CHANNEL ||
     (webchatClient &&

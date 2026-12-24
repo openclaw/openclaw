@@ -16,6 +16,7 @@ import {
 } from "openclaw/plugin-sdk/provider-catalog-shared";
 import { createProviderApiKeyAuthMethod } from "openclaw/plugin-sdk/provider-entry";
 import {
+  isReleasedAdaptiveClaudeGeneration,
   buildProviderReplayFamilyHooks,
   cloneFirstTemplateModel,
   modelCostsEqual,
@@ -29,11 +30,11 @@ import {
   resolveClaudeSonnet55ModelIdentity,
   resolveClaudeSonnet5ModelIdentity,
   supportsClaude1MContext,
-  supportsClaudeAdaptiveThinking,
   supportsClaudeNativeMaxEffort,
   supportsClaudeNativeXhighEffort,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { createClaudeCodeVersionRequirement } from "./claude-code-version-requirement.js";
 import { buildAnthropicCliBackend } from "./cli-backend.js";
 import {
   CLAUDE_CLI_BACKEND_ID,
@@ -46,8 +47,13 @@ import {
   applyAnthropicConfigDefaults,
   normalizeAnthropicProviderConfigForProvider,
 } from "./config-defaults.js";
-import { resolveFastModeSupport } from "./fast-mode-policy.js";
-import { anthropicMediaUnderstandingProvider } from "./media-understanding-provider.js";
+import {
+  resolveFastModeSupport,
+  setLearnedFastModeUnsupported,
+  whenFastModeAnswersLoaded,
+} from "./fast-mode-policy.js";
+import { createFastModeUnsupportedModels } from "./fast-mode-unsupported.js";
+import { resolveModelProfileClasses } from "./model-profile-policy.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { createAnthropicAuthMethods, createAnthropicProvider } from "./provider-contract-api.js";
 import anthropicProviderDiscovery from "./provider-discovery.js";
@@ -58,10 +64,8 @@ import {
 } from "./session-catalog-registration.js";
 import { fetchAnthropicUsage, resolveAnthropicUsageAuth } from "./usage.js";
 
-// Registration needs descriptors, not auth persistence or external credential discovery.
 const loadAuthRuntime = createLazyRuntimeModule(() => import("./auth.runtime.js"));
 const loadStreamRuntime = createLazyRuntimeModule(() => import("./stream-wrappers.js"));
-// Static registration must not initialize live catalog transport and policy.
 const buildOpenAICompatibleProviderCatalog = createLazyRuntimeMethod(
   createLazyRuntimeModule(() => import("openclaw/plugin-sdk/provider-catalog-live-runtime")),
   (runtime) => runtime.buildOpenAICompatibleProviderCatalog,
@@ -69,7 +73,6 @@ const buildOpenAICompatibleProviderCatalog = createLazyRuntimeMethod(
 
 const PROVIDER_ID = "anthropic";
 
-// Anthropic-native error descriptors stay with the Anthropic provider hook.
 function classifyAnthropicFailoverDescriptor(value: string | undefined) {
   switch (value?.trim().toUpperCase()) {
     case "RATE_LIMIT_ERROR":
@@ -82,16 +85,6 @@ function classifyAnthropicFailoverDescriptor(value: string | undefined) {
 }
 const ANTHROPIC_1M_CONTEXT_TOKENS = 1_000_000;
 const ANTHROPIC_MODERN_MAX_OUTPUT_TOKENS = 128_000;
-const ANTHROPIC_4X_TEMPLATE_REPLACEMENTS = Object.entries({
-  "claude-opus-4-8": "claude-opus-4-7",
-  "claude-opus-4.8": "claude-opus-4.7",
-  "claude-opus-4-7": "claude-opus-4-6",
-  "claude-opus-4.7": "claude-opus-4.6",
-  "claude-opus-4-6": "claude-opus-4-7",
-  "claude-opus-4.6": "claude-opus-4-6",
-  "claude-sonnet-4-6": "claude-sonnet-4-6",
-  "claude-sonnet-4.6": "claude-sonnet-4-6",
-});
 function buildAnthropicCatalogProvider() {
   return buildManifestModelProviderConfig({
     providerId: PROVIDER_ID,
@@ -99,12 +92,6 @@ function buildAnthropicCatalogProvider() {
   });
 }
 
-/**
- * Live discovery replaces the seed catalog with whatever `/v1/models` returns.
- * Anthropic does not publish every model it serves, so replacement alone would
- * hide shipped entries that have no live row. Re-add the manifest models the
- * live response omitted; discovered rows still win on shared ids.
- */
 function restoreUnpublishedAnthropicModels(result: ProviderCatalogResult): ProviderCatalogResult {
   if (!result || !("provider" in result)) {
     return result;
@@ -120,8 +107,6 @@ function restoreUnpublishedAnthropicModels(result: ProviderCatalogResult): Provi
   if (unpublished.length === 0) {
     return result;
   }
-  // Discovered rows arrive id-sorted; keep the appended tail sorted too so the
-  // catalog stays byte-stable for prompt caching.
   return {
     ...result,
     provider: {
@@ -132,45 +117,11 @@ function restoreUnpublishedAnthropicModels(result: ProviderCatalogResult): Provi
 }
 
 function resolveAnthropicModelCost(modelId: string) {
-  // Snapshots share their dateless model's price; unlisted deployments retain
-  // their discovered cost instead of inheriting a different version's pricing.
   const normalized = resolveClaudeModelIdentity({ id: modelId }).replace(/-\d{8}$/, "");
   const id = CLAUDE_MODEL_ID_ALIASES.get(normalized) ?? normalized;
   return manifest.modelCatalog.providers.anthropic.models.find((model) => model.id === id)?.cost
     ? resolveAnthropicManifestModel(id)?.cost
     : undefined;
-}
-
-function resolveAnthropic4xForwardCompatModel(
-  ctx: ProviderResolveDynamicModelContext,
-): ProviderRuntimeModel | undefined {
-  const trimmedModelId = ctx.modelId.trim();
-  const lower = normalizeLowercaseStringOrEmpty(trimmedModelId);
-  if (trimmedModelId !== lower) {
-    return undefined;
-  }
-  const replacement = ANTHROPIC_4X_TEMPLATE_REPLACEMENTS.find(
-    ([modelId]) => lower === modelId || lower.startsWith(`${modelId}-`),
-  );
-  if (!replacement) {
-    return undefined;
-  }
-  const [modelId, templateId] = replacement;
-  const family = modelId.startsWith("claude-sonnet-") ? "sonnet" : "opus";
-  return cloneFirstTemplateModel({
-    providerId: PROVIDER_ID,
-    modelId: trimmedModelId,
-    templateIds: [
-      lower.replace(modelId, templateId),
-      `claude-${family}-4-6`,
-      `claude-${family}-4.6`,
-    ],
-    ctx,
-    patch:
-      normalizeLowercaseStringOrEmpty(ctx.provider) === CLAUDE_CLI_BACKEND_ID
-        ? { provider: CLAUDE_CLI_BACKEND_ID }
-        : undefined,
-  });
 }
 
 function resolveAnthropicSnapshotModel(
@@ -200,17 +151,10 @@ function resolveAnthropicSnapshotModel(
   return template ? { ...template, id: modelId, name: modelId } : undefined;
 }
 
-/**
- * Claude ids from a generation newer than anything this plugin encodes. Request
- * shaping is selected by version predicates in `@openclaw/llm-core`, so such an
- * id would otherwise fall through to pre-4.6 shaping — manual `budget_tokens`
- * plus caller sampling params — which current models reject outright.
- */
 function isAnthropicUnreleasedGenerationModel(modelId: string): boolean {
   if (matchesAnthropicModernModel(modelId)) {
     return false;
   }
-  // Accept either Claude id order; two-digit minors exclude trailing snapshot dates.
   const match =
     /claude-[a-z]+-(\d{1,2})(?:-(\d{1,2}))?(?![0-9])/.exec(modelId) ??
     /claude-(\d{1,2})(?:-(\d{1,2}))?(?![0-9])/.exec(modelId);
@@ -218,22 +162,14 @@ function isAnthropicUnreleasedGenerationModel(modelId: string): boolean {
     return false;
   }
   const major = Number(match[1]);
-  // Claude 5.0 is the newest generation whose request contract this plugin encodes.
   return major > 5 || (major === 5 && Number(match[2] ?? 0) > 0);
 }
 
-/**
- * Route an unreleased id onto the newest contract we encode, matching family
- * when we recognize it. Stamping `canonicalModelId` is the same seam Bedrock and
- * Mantle use to map a provider-native id onto a canonical Claude contract, so
- * shaping follows without teaching the shared contracts about unknown ids.
- */
 function resolveAnthropicUnreleasedCanonicalModelId(modelId: string): string {
-  return /(?:^|-)claude-sonnet-/.test(modelId) ? "claude-sonnet-5-5" : "claude-opus-5-5";
+  const aliases = manifest.modelIdNormalization.providers.anthropic.aliases;
+  return /(?:^|-)claude-sonnet-/.test(modelId) ? aliases.sonnet : aliases.opus;
 }
 
-// Dynamic rows use the manifest as the provider-owned offline contract when a lifecycle registry
-// has no template yet. Keeping one normalized index avoids reparsing catalog metadata per run.
 let anthropicManifestModelIndex: Map<string, ProviderRuntimeModel> | undefined;
 
 function resolveAnthropicManifestModel(modelId: string): ProviderRuntimeModel | undefined {
@@ -274,20 +210,22 @@ function buildAnthropicForwardCompatModel(
   }
   const provider =
     normalizedProvider === CLAUDE_CLI_BACKEND_ID ? CLAUDE_CLI_BACKEND_ID : PROVIDER_ID;
-  // This hand-built row replaces the catalog row when the runtime prefers
-  // plugin-resolved modern models, so it must carry the catalog's compat
-  // capability metadata (for example compat.codeMode) instead of dropping it.
-  // Registry compat wins when present (it may carry config overrides); the
-  // manifest index covers empty-registry runs such as env-key-only sessions.
   const catalogModel = ctx.modelRegistry.find(provider, trimmedModelId);
-  const compat =
-    catalogModel?.compat ??
-    (provider === PROVIDER_ID ? resolveAnthropicManifestModel(trimmedModelId)?.compat : undefined);
+  const manifestModel =
+    provider === PROVIDER_ID ? resolveAnthropicManifestModel(trimmedModelId) : undefined;
+  const compat = catalogModel?.compat ?? manifestModel?.compat;
   return {
     id: trimmedModelId,
     name: trimmedModelId,
     provider,
+    family: manifest.modelCatalog.providers.anthropic.family,
     ...(compat ? { compat } : {}),
+    ...(manifestModel?.contextWindows
+      ? {
+          contextWindows: manifestModel.contextWindows,
+          contextWindowDefault: manifestModel.contextWindowDefault,
+        }
+      : {}),
     api: "anthropic-messages",
     baseUrl: "https://api.anthropic.com",
     reasoning: true,
@@ -308,16 +246,6 @@ function buildAnthropicForwardCompatModel(
   };
 }
 
-function resolveAnthropicForwardCompatModel(
-  ctx: ProviderResolveDynamicModelContext,
-): ProviderRuntimeModel | undefined {
-  return (
-    resolveAnthropicSnapshotModel(ctx) ??
-    resolveAnthropic4xForwardCompatModel(ctx) ??
-    buildAnthropicForwardCompatModel(ctx)
-  );
-}
-
 function isAnthropicMandatoryClaude5Model(modelId: string): boolean {
   return (
     resolveClaudeFable5ModelIdentity({ id: modelId }) !== undefined ||
@@ -325,7 +253,6 @@ function isAnthropicMandatoryClaude5Model(modelId: string): boolean {
   );
 }
 
-// Claude 5 models ship 1M context as the model default (no [1m] CLI opt-in).
 function isAnthropicExact1MClaude5Model(modelId: string): boolean {
   return (
     isAnthropicMandatoryClaude5Model(modelId) ||
@@ -365,7 +292,7 @@ function hasConfiguredModelOverride(
   override: "context" | "cost",
 ): boolean {
   const providers = config?.models?.providers;
-  if (!providers || typeof providers !== "object") {
+  if (!providers) {
     return false;
   }
   const normalizedProvider = normalizeLowercaseStringOrEmpty(provider);
@@ -373,20 +300,20 @@ function hasConfiguredModelOverride(
   return Object.entries(providers).some(
     ([providerId, providerConfig]) =>
       normalizeLowercaseStringOrEmpty(providerId) === normalizedProvider &&
-      Array.isArray(providerConfig?.models) &&
-      providerConfig.models.some(
+      providerConfig.models?.some(
         (model) =>
           normalizeLowercaseStringOrEmpty(model?.id) === normalizedModelId &&
           (override === "cost"
             ? model?.cost !== undefined
-            : (typeof model?.contextTokens === "number" && model.contextTokens > 0) ||
-              (typeof model?.contextWindow === "number" && model.contextWindow > 0)),
+            : (model.contextTokens ?? 0) > 0 || (model.contextWindow ?? 0) > 0),
       ),
   );
 }
 
 function matchesAnthropicModernModel(modelId: string): boolean {
-  return supportsClaudeAdaptiveThinking({ id: modelId }) || isAnthropicMythosPreviewModel(modelId);
+  return (
+    isReleasedAdaptiveClaudeGeneration({ id: modelId }) || isAnthropicMythosPreviewModel(modelId)
+  );
 }
 
 function normalizeAnthropicResolvedModel(
@@ -403,11 +330,9 @@ function normalizeAnthropicResolvedModel(
   if (exactContextWindow && !model.reasoning) {
     patch.reasoning = true;
   }
-  const imageRefs = [contractModelId, model.name].filter(
-    (value): value is string => typeof value === "string",
-  );
+  const imageRefs = [contractModelId, model.name];
   if (imageRefs.some(matchesAnthropicModernModel)) {
-    if (!Array.isArray(model.input) || !model.input.includes("image")) {
+    if (!model.input.includes("image")) {
       patch.input = ["text", "image"];
     }
     const sidePx = imageRefs.some((id) => supportsClaudeNativeXhighEffort({ id })) ? 2576 : 1568;
@@ -421,11 +346,10 @@ function normalizeAnthropicResolvedModel(
       },
     };
   }
-  // Catalog defaults must not raise an operator-configured output cap.
   if (
     model.maxTokensSource !== "configured" &&
     isAnthropic128kOutputModel(contractModelId) &&
-    !((model.maxTokens ?? 0) >= ANTHROPIC_MODERN_MAX_OUTPUT_TOKENS)
+    !(model.maxTokens >= ANTHROPIC_MODERN_MAX_OUTPUT_TOKENS)
   ) {
     patch.maxTokens = ANTHROPIC_MODERN_MAX_OUTPUT_TOKENS;
   }
@@ -467,15 +391,12 @@ function normalizeAnthropicResolvedModel(
       : Math.max(model.contextWindow ?? 0, fixedContextWindow);
     const contextTokens = exactContextWindow
       ? fixedContextWindow
-      : typeof model.contextTokens === "number"
-        ? Math.max(model.contextTokens, fixedContextWindow)
-        : fixedContextWindow;
+      : Math.max(model.contextTokens ?? fixedContextWindow, fixedContextWindow);
     if (contextWindow !== model.contextWindow || contextTokens !== model.contextTokens) {
       patch.contextWindow = contextWindow;
       patch.contextTokens = contextTokens;
     }
   }
-  // Provider catalog defaults must not replace explicit operator pricing.
   const cost = resolveAnthropicModelCost(contractModelId);
   if (
     provider === PROVIDER_ID &&
@@ -492,6 +413,19 @@ export function buildAnthropicProvider(): ProviderPlugin {
   const providerId = "anthropic";
   const defaultAnthropicModel = CLAUDE_CLI_CANONICAL_DEFAULT_MODEL_REF;
   const { cli, setupToken, apiKey: apiKeyMethod } = createAnthropicAuthMethods();
+  const apiKeyAuth = createProviderApiKeyAuthMethod({
+    providerId,
+    methodId: apiKeyMethod.id,
+    label: apiKeyMethod.label,
+    hint: apiKeyMethod.hint,
+    optionKey: "anthropicApiKey",
+    flagName: "--anthropic-api-key",
+    envVar: "ANTHROPIC_API_KEY",
+    promptMessage: "Enter Anthropic API key",
+    defaultModel: defaultAnthropicModel,
+    expectedProviders: ["anthropic"],
+    wizard: apiKeyMethod.wizard,
+  });
   return {
     ...createAnthropicProvider(),
     deprecatedProfileIds: [CLAUDE_CLI_PROFILE_ID],
@@ -535,23 +469,11 @@ export function buildAnthropicProvider(): ProviderPlugin {
             defaultAnthropicModel,
           ),
       },
-      createProviderApiKeyAuthMethod({
-        providerId,
-        methodId: apiKeyMethod.id,
-        label: apiKeyMethod.label,
-        hint: apiKeyMethod.hint,
-        optionKey: "anthropicApiKey",
-        flagName: "--anthropic-api-key",
-        envVar: "ANTHROPIC_API_KEY",
-        promptMessage: "Enter Anthropic API key",
-        defaultModel: defaultAnthropicModel,
-        expectedProviders: ["anthropic"],
-        wizard: apiKeyMethod.wizard,
-      }),
+      {
+        ...apiKeyAuth,
+        run: async (ctx) => (await loadAuthRuntime()).runAnthropicApiKeyAuth(ctx, apiKeyAuth.run),
+      },
     ],
-    // A single-provider result is republished under every hook alias, which would
-    // list these API rows as `claude-cli/*` too. Claude CLI membership comes
-    // from its native initialize menu, not from the Anthropic API catalog.
     catalog: {
       order: "simple",
       run: async (ctx) => {
@@ -559,7 +481,6 @@ export function buildAnthropicProvider(): ProviderPlugin {
           import("./live-model-projection.js"),
           import("openclaw/plugin-sdk/provider-stream-shared"),
         ]);
-        // OAuth and API-key discovery require mutually exclusive auth headers.
         const buildAuthHeaders = (key: string | undefined): Record<string, string> =>
           !key
             ? {}
@@ -582,8 +503,6 @@ export function buildAnthropicProvider(): ProviderPlugin {
             },
           }),
         );
-        // Keep the discovery outcomes: retention after a later transient failure
-        // matches on the profile that last published successfully.
         return result && "provider" in result
           ? {
               providers: { [providerId]: result.provider },
@@ -600,7 +519,7 @@ export function buildAnthropicProvider(): ProviderPlugin {
       normalizeAnthropicProviderConfigForProvider({ provider, providerConfig }),
     applyConfigDefaults: ({ config, env }) => applyAnthropicConfigDefaults({ config, env }),
     resolveDynamicModel: (ctx) => {
-      const model = resolveAnthropicForwardCompatModel(ctx);
+      const model = resolveAnthropicSnapshotModel(ctx) ?? buildAnthropicForwardCompatModel(ctx);
       if (!model) {
         return undefined;
       }
@@ -621,9 +540,15 @@ export function buildAnthropicProvider(): ProviderPlugin {
       (!isAnthropicMandatoryClaude5Model(modelId) ||
         normalizeLowercaseStringOrEmpty(provider) === PROVIDER_ID),
     resolveReasoningOutputMode: () => "native",
-    classifyFailoverReason: ({ code, errorType }) =>
-      classifyAnthropicFailoverDescriptor(errorType) ?? classifyAnthropicFailoverDescriptor(code),
+    classifyFailoverReason: ({ code, errorType, errorMessage }) =>
+      /"error_code"\s*:\s*"credits_required"/.test(errorMessage)
+        ? "billing"
+        : (classifyAnthropicFailoverDescriptor(errorType) ??
+          classifyAnthropicFailoverDescriptor(code)),
     resolveThinkingProfile,
+    resolveModelProfileClasses,
+    resolveRequestOutputTokens: (model, _options, transportLimit) =>
+      model.api === "anthropic-messages" ? transportLimit : undefined,
     wrapStreamFn: (ctx) => {
       const loadStream = createLazyRuntimeSurface(loadStreamRuntime, (runtime) =>
         runtime.wrapAnthropicProviderStream(ctx),
@@ -645,30 +570,53 @@ export function buildAnthropicProvider(): ProviderPlugin {
 
 export function registerAnthropicPlugin(api: OpenClawPluginApi): void {
   const version = createClaudeCodeVersionProbe(api);
+  const identity = createClaudeCodeVersionRequirement({
+    openStore: () =>
+      api.runtime.state.openKeyedStoreV2({ namespace: "claude-code-version", maxEntries: 1 }),
+    resolveInstalledVersion: version.resolveVersion,
+    warn: (message) => api.logger.warn?.(message),
+  });
   api.registerCliBackend(buildAnthropicCliBackend(version));
+  setLearnedFastModeUnsupported(
+    createFastModeUnsupportedModels({
+      openStore: () =>
+        api.runtime.state.openKeyedStoreV2({ namespace: "fast-mode-unsupported", maxEntries: 256 }),
+      warn: (message) => api.logger.warn?.(message),
+    }),
+  );
   api.registerProvider({
     ...buildAnthropicProvider(),
     wrapStreamFn: (ctx) => {
       const loadStream = createLazyRuntimeSurface(loadStreamRuntime, (runtime) =>
         runtime.createAnthropicClaudeCodeIdentityWrapper(
           runtime.wrapAnthropicProviderStream(ctx),
-          version.resolveVersion,
+          identity,
         ),
       );
-      return async (...args) => (await loadStream())(...args);
+      return async (...args) => {
+        const stream = await loadStream();
+        if (args[0].provider === PROVIDER_ID) {
+          await whenFastModeAnswersLoaded();
+        }
+        return stream(...args);
+      };
     },
     wrapSimpleCompletionStreamFn: (ctx) => {
       const loadStream = createLazyRuntimeSurface(loadStreamRuntime, (runtime) =>
-        runtime.createAnthropicClaudeCodeIdentityWrapper(
-          ctx.streamFn,
-          version.resolveVersion,
-          ctx.sourceApi,
-        ),
+        runtime.createAnthropicClaudeCodeIdentityWrapper(ctx.streamFn, identity, ctx.sourceApi),
       );
       return async (...args) => (await loadStream())(...args);
     },
   });
-  api.registerMediaUnderstandingProvider(anthropicMediaUnderstandingProvider);
+  api.registerMediaUnderstandingProvider({
+    id: "anthropic",
+    capabilities: ["image"],
+    defaultModels: manifest.mediaUnderstandingProviderMetadata.anthropic.defaultModels,
+    autoPriority: { image: 20 },
+    nativeDocumentInputs: ["pdf"],
+    describeImage: undefined,
+    describeImages: undefined,
+  });
   registerClaudeSessionDiscovery(api);
   for (const policy of createClaudeSessionNodeInvokePolicies()) {
     api.registerNodeInvokePolicy(policy);

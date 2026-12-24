@@ -1,6 +1,5 @@
 import type { ConversationCapabilityProfileParams } from "../conversation-capability-profile.js";
 
-/** Both native MCP adapters project the same requester facts before selecting runtime policy. */
 export function projectNativeMcpRunContext(run: ConversationCapabilityProfileParams) {
   return {
     sessionId: run.sessionId,
@@ -18,6 +17,13 @@ export function projectNativeMcpRunContext(run: ConversationCapabilityProfilePar
     senderE164: run.senderE164,
     senderIsOwner: run.senderIsOwner,
     conversationToolPolicy: run.conversationToolPolicy,
+    requesterOrigin: run.requesterOrigin,
+    toolPolicyCeilingOrigin: run.toolPolicyCeilingOrigin,
+    operatorProfileId: run.operatorProfileId,
+    conversationId: run.conversationId,
+    chatType: run.chatType,
+    messageThreadId: run.messageThreadId,
+    memberRoleIds: run.memberRoleIds,
     inputProvenance: run.inputProvenance,
     trustedInternalHandoff: run.trustedInternalHandoff,
     scheduledToolPolicy: run.scheduledToolPolicy,

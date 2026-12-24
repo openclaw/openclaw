@@ -9,6 +9,7 @@ import { cleanupSessionStateForTest } from "../../test-utils/session-state-clean
 import { createOAuthRefreshCredential as createCredential } from "./credential-fixtures.test-support.js";
 import { testing as externalAuthTesting } from "./external-auth.test-support.js";
 import { createOAuthManager } from "./oauth-manager.js";
+import { mockOAuthProviderOperations } from "./oauth-native-provider.test-support.js";
 import { OAuthManagerRefreshError } from "./oauth-refresh-failure.js";
 import {
   createFailedOAuthRefreshFence,
@@ -101,12 +102,12 @@ describe("OAuth rotated-credential settlement retry", () => {
         const buildApiKey = vi.fn(
           async (_provider: string, credential: OAuthCredential) => credential.access,
         );
-        const manager = createOAuthManager({
+        mockOAuthProviderOperations({
           buildApiKey,
           canRefreshCredential: async () => true,
           refreshCredential,
-          readBootstrapCredential: () => null,
         });
+        const manager = createOAuthManager();
 
         await expect(
           manager.resolveOAuthAccess({
@@ -185,12 +186,12 @@ describe("OAuth rotated-credential settlement retry", () => {
         const buildApiKey = vi.fn(
           async (_provider: string, credential: OAuthCredential) => credential.access,
         );
-        const manager = createOAuthManager({
+        mockOAuthProviderOperations({
           buildApiKey,
           canRefreshCredential: async () => true,
           refreshCredential,
-          readBootstrapCredential: () => null,
         });
+        const manager = createOAuthManager();
 
         const caught = await manager
           .resolveOAuthAccess({
@@ -281,12 +282,12 @@ describe("OAuth rotated-credential settlement retry", () => {
       const buildApiKey = vi.fn(
         async (_provider: string, credential: OAuthCredential) => credential.access,
       );
-      const manager = createOAuthManager({
+      mockOAuthProviderOperations({
         buildApiKey,
         canRefreshCredential: async () => true,
         refreshCredential,
-        readBootstrapCredential: () => null,
       });
+      const manager = createOAuthManager();
 
       await expect(
         manager.resolveOAuthAccess({
@@ -407,12 +408,12 @@ describe("OAuth rotated-credential settlement retry", () => {
         const buildApiKey = vi.fn(
           async (_provider: string, credential: OAuthCredential) => credential.access,
         );
-        const manager = createOAuthManager({
+        mockOAuthProviderOperations({
           buildApiKey,
           canRefreshCredential: async () => true,
           refreshCredential,
-          readBootstrapCredential: () => null,
         });
+        const manager = createOAuthManager();
         const resolution = manager.resolveOAuthAccess({
           store: ensureAuthProfileStoreWithoutExternalProfiles(agentDir),
           profileId,
@@ -509,12 +510,12 @@ describe("OAuth rotated-credential settlement retry", () => {
         providerReturned = true;
         return refreshed;
       });
-      const manager = createOAuthManager({
+      mockOAuthProviderOperations({
         buildApiKey: async (_provider, credential) => credential.access,
         canRefreshCredential: async () => true,
         refreshCredential,
-        readBootstrapCredential: () => null,
       });
+      const manager = createOAuthManager();
 
       const caught = await manager
         .resolveOAuthAccess({

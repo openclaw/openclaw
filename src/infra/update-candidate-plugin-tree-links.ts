@@ -2,9 +2,9 @@ import { constants, type BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { resolvePathViaExistingAncestorSync } from "./boundary-path.js";
+import { ignoreMissingPath as ignoreMissingUpdateCandidateFile } from "./errno.js";
 import { hashFileMutationSnapshotSync, sameFileMutationMetadata } from "./file-descriptor.js";
 import { hasNodeErrorCode, isPathInside } from "./path-guards.js";
-import { ignoreMissingUpdateCandidateFile } from "./update-candidate-files.js";
 import {
   captureUpdateCandidatePluginCodeLink,
   type UpdateCandidatePluginCodeLink,
@@ -20,7 +20,7 @@ import { prepareRuntimeRelocations, relocateRuntimePath } from "./update-runtime
 type MaterializablePlan = Omit<UpdateCandidatePluginTreePlan, "bytes" | "entries">;
 
 export function ignoreUnresolvedPluginLink(error: unknown): undefined {
-  if (hasNodeErrorCode(error, "ENOENT") || hasNodeErrorCode(error, "ELOOP")) {
+  if (["ENOENT", "ENOTDIR", "ELOOP"].some((code) => hasNodeErrorCode(error, code))) {
     return undefined;
   }
   throw error;
@@ -69,11 +69,9 @@ export function assertUpdateCandidatePluginEntryStat(
   }
 }
 
-/** Rebase the admitted plan onto the caller's state directory and check its bindings still hold. */
 export function resolveUpdateCandidatePluginTreeTargets(
   plan: MaterializablePlan,
   params: { targetStateDir: string; candidateRoot: string },
-  onProgress?: () => void,
 ) {
   const privateRoot = resolvePathViaExistingAncestorSync(path.resolve(params.targetStateDir));
   const candidateRoot = resolvePathViaExistingAncestorSync(path.resolve(params.candidateRoot));
@@ -110,7 +108,6 @@ export function resolveUpdateCandidatePluginTreeTargets(
         if ((await fs.realpath(source)) !== real) {
           throw new Error(`Plugin module owner changed after snapshot inventory: ${source}`);
         }
-        onProgress?.();
       }),
       ...plan.edges.map((edge) => async () => {
         const target = path.resolve(path.dirname(edge.source), await fs.readlink(edge.source));
@@ -120,7 +117,6 @@ export function resolveUpdateCandidatePluginTreeTargets(
         if (target !== edge.target || real !== edge.real) {
           throw new Error(`Plugin link changed after snapshot inventory: ${edge.source}`);
         }
-        onProgress?.();
       }),
     ]);
   };
@@ -144,7 +140,6 @@ export function resolveUpdateCandidatePluginTreeTargets(
   };
 }
 
-/** Publish host links and module aliases; both must stay inside the private tree. */
 export async function publishUpdateCandidatePluginTreeLinks(params: {
   privateRoot: string;
   candidateRoot: string;
@@ -153,8 +148,6 @@ export async function publishUpdateCandidatePluginTreeLinks(params: {
   assertBeforeMutation?: () => void;
 }): Promise<string[]> {
   const { privateRoot, candidateRoot } = params;
-  // Projection owns these private links; host edges and private aliases retain
-  // their distinct admission order and existing-target checks.
   const publish = async (file: string, target: string, kind: "host link" | "module alias") => {
     const host = kind === "host link";
     const parent = path.dirname(file);
@@ -193,7 +186,6 @@ export async function publishUpdateCandidatePluginTreeLinks(params: {
   return privateAliases;
 }
 
-/** Symbolic links in the private tree may only point back into it or at the update host. */
 export function assertUpdateCandidatePluginLinkTarget(
   file: string,
   target: string,
@@ -214,7 +206,6 @@ export async function verifyUpdateCandidatePluginTree(
     candidateRoot: string;
     hostLinks: Set<string>;
     onCodeLink?: (fact: UpdateCandidatePluginCodeLink) => void;
-    onProgress?: () => void;
   },
 ): Promise<void> {
   const readEntry = async (file: string) => {
@@ -237,9 +228,6 @@ export async function verifyUpdateCandidatePluginTree(
     } else if (stat.isSymbolicLink()) {
       assertUpdateCandidatePluginLinkTarget(file, path.resolve(path.dirname(file), link!), params);
     }
-    params.onProgress?.();
-    // Inspect the entry before traversal, including standalone module aliases;
-    // following a copied root link can otherwise accept an entirely live tree.
     if (link !== undefined) {
       params.onCodeLink?.(captureUpdateCandidatePluginCodeLink(file, stat, link));
       return;

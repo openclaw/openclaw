@@ -1,51 +1,15 @@
 /** @vitest-environment node */
 import { webcrypto } from "node:crypto";
-import type { ConnectParams } from "@openclaw/gateway-client/browser";
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import * as nodes from "../lib/nodes/index.ts";
-import { createStorageMock } from "../test-helpers/storage.ts";
+import { gatewaySuccessFrame } from "../test-helpers/gateway-frames.test-support.ts";
+import { startConnect, useHandshakeHarness } from "./gateway-handshake.test-support.ts";
 import { expectSignedPayloadFields } from "./gateway-signature.test-support.ts";
-import {
-  getLatestWebSocket,
-  MockWebSocket,
-  stubWindowGlobals,
-  useNodeFakeTimers,
-  wsInstances,
-} from "./gateway-socket.test-support.ts";
-import { GatewayBrowserClient } from "./gateway.ts";
 
 const gatewayUrl = "ws://127.0.0.1:18789";
-let client: GatewayBrowserClient | undefined;
-
-async function connect() {
-  const ws = getLatestWebSocket();
-  ws.emitOpen();
-  ws.emitMessage({
-    type: "event",
-    event: "connect.challenge",
-    payload: { nonce: "synthetic-nonce", ts: 1_800_000_000_000 },
-  });
-  await vi.advanceTimersByTimeAsync(0);
-  const frame = JSON.parse(ws.sent.at(-1) ?? "{}") as { id: string; params: ConnectParams };
-  return { ws, frame };
-}
-
-afterEach(() => {
-  client?.stop();
-  client = undefined;
-  wsInstances.length = 0;
-  vi.restoreAllMocks();
-  vi.useRealTimers();
-  vi.unstubAllGlobals();
-});
+const createClient = useHandshakeHarness(webcrypto);
 
 it("signs credential-free ingress connects and reconnects without reading or storing device tokens", async () => {
-  useNodeFakeTimers();
-  const storage = createStorageMock();
-  vi.stubGlobal("localStorage", storage);
-  vi.stubGlobal("crypto", webcrypto);
-  stubWindowGlobals(storage);
-  vi.stubGlobal("WebSocket", MockWebSocket);
   vi.stubGlobal("document", {
     documentElement: {
       getAttribute: (name: string) => (name === "data-openclaw-remote-ingress" ? "true" : null),
@@ -68,7 +32,7 @@ it("signs credential-free ingress connects and reconnects without reading or sto
   const sign = vi.spyOn(nodes, "signDevicePayload").mockResolvedValue("synthetic-signature");
   const onReconnectScheduled = vi.fn<(delayMs: number) => void>();
   const nativeConnectAuth = vi.fn();
-  client = new GatewayBrowserClient({
+  const client = createClient({
     url: gatewayUrl,
     token: "synthetic-shared-token",
     password: "synthetic-password",
@@ -76,14 +40,12 @@ it("signs credential-free ingress connects and reconnects without reading or sto
     nativeConnectAuth,
     onReconnectScheduled,
   });
-  client.start();
-  const first = await connect();
-  expect(first.frame.params.auth).toBeUndefined();
-  expect(first.frame.params.role).toBe("operator");
-  expect(first.frame.params.scopes).toEqual([]);
-  expect(first.frame.params.device).toMatchObject({
-    id: "device-1",
-    signature: "synthetic-signature",
+  const first = await startConnect(client, "synthetic-nonce");
+  expect(first.connectFrame.params.auth).toBeUndefined();
+  expect(first.connectFrame.params).toMatchObject({
+    role: "operator",
+    scopes: [],
+    device: { id: "device-1", signature: "synthetic-signature" },
   });
   expectSignedPayloadFields(sign.mock.calls[0]?.[1], {
     scopes: [],
@@ -93,35 +55,32 @@ it("signs credential-free ingress connects and reconnects without reading or sto
   });
   expect(loadToken).not.toHaveBeenCalled();
   expect(nativeConnectAuth).not.toHaveBeenCalled();
-  first.ws.emitMessage({
-    type: "res",
-    id: first.frame.id,
-    ok: true,
-    payload: {
+  first.ws.emitMessage(
+    gatewaySuccessFrame(first.connectFrame.id, {
       type: "hello-ok",
       protocol: 4,
       auth: {
         role: "operator",
-        // Even an unexpected token must not create reusable ingress credentials.
         deviceToken: "ignored-ingress-token",
         scopes: ["operator.admin"],
         recoveryScope: "grant-principal-recovery",
       },
-    },
-  });
+    }),
+  );
   await vi.advanceTimersByTimeAsync(0);
-  expect(client.connected).toBe(true);
-  expect(client.scopeUpgradeReady).toBe(false);
-  expect(client.recoveryScope).toBe("grant-principal-recovery");
+  expect(client).toMatchObject({
+    connected: true,
+    scopeUpgradeReady: false,
+    recoveryScope: "grant-principal-recovery",
+  });
   expect(storeToken).not.toHaveBeenCalled();
 
   first.ws.emitClose(1006, "transport interrupted");
   expect(onReconnectScheduled).toHaveBeenCalledOnce();
   await vi.advanceTimersByTimeAsync(onReconnectScheduled.mock.calls[0]![0]);
-  const next = await connect();
-  expect(next.frame.params.auth).toBeUndefined();
-  expect(next.frame.params.scopes).toEqual([]);
-  expect(next.frame.params.device?.id).toBe("device-1");
+  const next = await startConnect(client, "synthetic-nonce");
+  expect(next.connectFrame.params.auth).toBeUndefined();
+  expect(next.connectFrame.params).toMatchObject({ scopes: [], device: { id: "device-1" } });
   expect(loadToken).not.toHaveBeenCalled();
   expect(storeToken).not.toHaveBeenCalled();
 });

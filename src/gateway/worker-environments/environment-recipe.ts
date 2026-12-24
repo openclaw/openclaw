@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import JSON5 from "json5";
 import { z } from "zod";
@@ -104,7 +104,6 @@ function parseDevcontainer(entry: EnvironmentRecipeEntry, file: string): Environ
   };
 }
 
-/** Repository declarations request operator-approved names, never grant secret access. */
 export function assertEnvironmentRecipeSecretsMapped(
   recipe: EnvironmentRecipe | undefined,
   setupSecrets: unknown,
@@ -131,12 +130,10 @@ function yarnMajor(packageEntry: EnvironmentRecipeEntry | undefined): number | u
       : null;
     return match ? Number(match[1]) : undefined;
   } catch {
-    // Malformed package metadata belongs to the detected install's best-effort outcome.
     return undefined;
   }
 }
 
-/** Only committed inputs participate; uncommitted setup never enters a shared image. */
 export async function resolveEnvironmentRecipe(
   readEntry: (file: string) => Promise<EnvironmentRecipeEntry | undefined>,
 ): Promise<EnvironmentRecipe> {
@@ -192,18 +189,15 @@ export async function resolveEnvironmentRecipe(
     }
     return {
       source: "detected",
-      identity: createHash("sha256")
-        .update(
-          JSON.stringify({
-            version: 2,
-            inputs: Object.entries(inputs).toSorted(([left], [right]) =>
-              left.localeCompare(right, "en"),
-            ),
-          }),
-        )
-        .digest("hex"),
+      identity: sha256Hex(
+        JSON.stringify({
+          version: 2,
+          inputs: Object.entries(inputs).toSorted(([left], [right]) =>
+            left.localeCompare(right, "en"),
+          ),
+        }),
+      ),
       inputs,
-      // Corepack auto-pinning must not rewrite the admitted package.json during detection.
       env:
         file === "pnpm-lock.yaml" || file === "yarn.lock"
           ? { COREPACK_ENABLE_AUTO_PIN: "0", COREPACK_ENABLE_DOWNLOAD_PROMPT: "0" }

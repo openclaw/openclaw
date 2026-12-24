@@ -1,113 +1,137 @@
-import { createNativeCommandItem } from "./event-projector-command.test-support.js";
+import * as fixture from "./event-projector.compact.test-support.js";
 import {
   describe,
   registerCodexEventProjectorTestLifecycle,
   expect,
   it,
   createProjector,
-  buildEmptyToolTelemetry,
-  forCurrentTurn,
 } from "./event-projector.test-harness.js";
+import * as h from "./event-projector.test-harness.js";
+import {
+  createTranscriptMirrorTestHarness,
+  readMirrorMessages,
+} from "./transcript-mirror.test-harness.js";
 
-function notify(
-  projector: Awaited<ReturnType<typeof createProjector>>,
-  method: Parameters<typeof forCurrentTurn>[0],
-  params: Record<string, unknown>,
-) {
-  return projector.handleNotification(forCurrentTurn(method, params));
+function execOutput(callId: string, error: string) {
+  return {
+    type: "custom_tool_call_output",
+    call_id: callId,
+    output: ["Script failed\nWall time 6.0 seconds\nOutput:\n", error].map((text) => ({
+      type: "input_text",
+      text,
+    })),
+  };
 }
 
 registerCodexEventProjectorTestLifecycle();
 
 describe("Codex Code Mode transcript projection", () => {
-  it.each([{ tool: "apply_patch", failed: true }])(
-    "keeps the canonical $tool item when failed=$failed",
-    async ({ tool, failed }) => {
+  it("keeps the canonical apply_patch item when it fails", async () => {
+    const projector = await createProjector();
+    const outerCallId = "code-mode-patch-exec";
+    const nativeCallId = "code-mode-patch-file-change";
+    const patchInput =
+      "*** Begin Patch\n*** Add File: runtime-tool-fixture-patch.txt\n+runtime patch\n*** End Patch\n";
+
+    await fixture.notify(projector, "rawResponseItem/completed", {
+      item: {
+        type: "custom_tool_call",
+        call_id: outerCallId,
+        name: "exec",
+        input: `const result = await tools.apply_patch(${JSON.stringify(patchInput)});\ntext(result);\n`,
+      },
+    });
+    await fixture.complete(projector, {
+      type: "fileChange",
+      id: nativeCallId,
+      changes: [{ path: "runtime-tool-fixture-patch.txt", kind: { type: "add" } }],
+      status: "failed",
+    });
+    await fixture.notify(projector, "rawResponseItem/completed", {
+      item: execOutput(outerCallId, "Script error: patch failed"),
+    });
+
+    const result = fixture.result(projector);
+    const patchCalls = result.messagesSnapshot.flatMap((message) => {
+      if (message.role !== "assistant" || !Array.isArray(message.content)) {
+        return [];
+      }
+      return message.content.filter(
+        (block) => block.type === "toolCall" && "name" in block && block.name === "apply_patch",
+      );
+    });
+    expect(patchCalls).toHaveLength(1);
+    expect(patchCalls[0]).toMatchObject({ id: nativeCallId, name: "apply_patch" });
+    expect(
+      result.messagesSnapshot.filter(
+        (message) => message.role === "toolResult" && message.toolName === "apply_patch",
+      ),
+    ).toEqual([expect.objectContaining({ toolCallId: nativeCallId, isError: true })]);
+    expect(result.messagesSnapshot).toContainEqual(
+      expect.objectContaining({
+        role: "toolResult",
+        toolCallId: outerCallId,
+        toolName: "exec",
+        __openclaw: expect.objectContaining({
+          toolOutput: { source: "provider-response", modelInput: "unverified" },
+        }),
+      }),
+    );
+    expect(result.toolMetas).toEqual([
+      expect.objectContaining({ toolName: "apply_patch", isError: true }),
+    ]);
+  });
+
+  it.each(["code-mode", "custom", "function"] as const)(
+    "retains a rejected %s patch in counts after a successful retry",
+    async (mode) => {
       const projector = await createProjector();
-      const outerCallId = "code-mode-patch-exec";
-      const nativeCallId = "code-mode-patch-file-change";
-      const patchInput =
-        "*** Begin Patch\n*** Add File: runtime-tool-fixture-patch.txt\n+runtime patch\n*** End Patch\n";
-
-      await notify(projector, "rawResponseItem/completed", {
+      const callId = "rejected-patch";
+      const input = "*** Begin Patch\n*** Add File: example.txt\ninvalid hunk\n*** End Patch";
+      const rejection = "apply_patch verification failed: invalid hunk at line 3";
+      await fixture.notify(projector, "rawResponseItem/completed", {
         item: {
-          type: "custom_tool_call",
-          call_id: outerCallId,
-          name: "exec",
-          input:
-            tool === "apply_patch"
-              ? `const result = await tools.apply_patch(${JSON.stringify(patchInput)});\ntext(result);\n`
-              : 'text(await tools.exec_command({cmd: "exit 1"}));',
-        },
-      });
-      await notify(projector, "item/completed", {
-        item:
-          tool === "apply_patch"
-            ? {
-                type: "fileChange",
-                id: nativeCallId,
-                changes: [{ path: "runtime-tool-fixture-patch.txt", kind: { type: "add" } }],
-                status: failed ? "failed" : "completed",
-              }
-            : createNativeCommandItem({
-                id: nativeCallId,
-                command: "exit 1",
-                status: failed ? "failed" : "completed",
-                exitCode: failed ? 1 : 0,
+          type: mode === "function" ? "function_call" : "custom_tool_call",
+          call_id: callId,
+          name: mode === "code-mode" ? "exec" : "apply_patch",
+          ...(mode === "function"
+            ? { arguments: JSON.stringify({ input }) }
+            : {
+                input:
+                  mode === "code-mode"
+                    ? `text(await tools.apply_patch(${JSON.stringify(input)}));`
+                    : input,
               }),
-      });
-      await notify(projector, "rawResponseItem/completed", {
-        item: {
-          type: "custom_tool_call_output",
-          call_id: outerCallId,
-          output: [
-            {
-              type: "input_text",
-              text: `Script ${tool === "apply_patch" && failed ? "failed" : "completed"}\nWall time 6.0 seconds\nOutput:\n`,
-            },
-            {
-              type: "input_text",
-              text:
-                tool === "apply_patch"
-                  ? failed
-                    ? "Script error: patch failed"
-                    : "{}"
-                  : JSON.stringify({
-                      wall_time_seconds: 0.1,
-                      exit_code: failed ? 1 : 0,
-                      output: "command output",
-                    }),
-            },
-          ],
         },
       });
-
-      const result = projector.buildResult(buildEmptyToolTelemetry());
-      const patchCalls = result.messagesSnapshot.flatMap((message) => {
-        if (message.role !== "assistant" || !Array.isArray(message.content)) {
-          return [];
-        }
-        return message.content.filter(
-          (block) => block.type === "toolCall" && "name" in block && block.name === tool,
-        );
+      const output =
+        mode === "code-mode"
+          ? execOutput(callId, `Script error: ${rejection}`)
+          : {
+              type: mode === "function" ? "function_call_output" : "custom_tool_call_output",
+              call_id: callId,
+              output: rejection,
+            };
+      await fixture.notify(projector, "rawResponseItem/completed", { item: output });
+      await fixture.notify(projector, "rawResponseItem/completed", { item: output });
+      await fixture.complete(projector, {
+        type: "fileChange",
+        id: "corrected-patch",
+        changes: [{ path: "example.txt", kind: { type: "add" } }],
+        status: "completed",
       });
-      expect(patchCalls).toHaveLength(1);
-      expect(patchCalls[0]).toMatchObject({ id: nativeCallId, name: tool });
+
+      const result = fixture.result(projector);
+      expect(result.toolMetas).toEqual([
+        expect.objectContaining({ toolName: "apply_patch", isError: true }),
+        expect.objectContaining({ toolName: "apply_patch", isError: false }),
+      ]);
       expect(
         result.messagesSnapshot.filter(
-          (message) => message.role === "toolResult" && message.toolName === tool,
+          (message) => message.role === "toolResult" && message.toolCallId === callId,
         ),
-      ).toEqual([expect.objectContaining({ toolCallId: nativeCallId, isError: failed })]);
-      expect(result.messagesSnapshot).toContainEqual(
-        expect.objectContaining({
-          role: "toolResult",
-          toolCallId: outerCallId,
-          toolName: "exec",
-          __openclaw: expect.objectContaining({
-            toolOutput: { source: "provider-response", modelInput: "unverified" },
-          }),
-        }),
-      );
+      ).toEqual([expect.objectContaining({ toolName: "apply_patch", isError: true })]);
+      expect(result.lastToolError).toBeUndefined();
     },
   );
 
@@ -128,26 +152,228 @@ describe("Codex Code Mode transcript projection", () => {
     const projector = await createProjector();
     const callId = "not-an-isolated-code-mode-patch";
 
-    await notify(projector, "rawResponseItem/completed", {
+    await fixture.notify(projector, "rawResponseItem/completed", {
       item: { type: "custom_tool_call", call_id: callId, name: "exec", input: source },
     });
-    await notify(projector, "rawResponseItem/completed", {
-      item: {
-        type: "custom_tool_call_output",
-        call_id: callId,
-        output: [
-          { type: "input_text", text: "Script failed\nWall time 6.0 seconds\nOutput:\n" },
-          {
-            type: "input_text",
-            text: "Script error:\npatch rejected: writing outside of the project; rejected by user approval settings",
-          },
-        ],
-      },
+    await fixture.notify(projector, "rawResponseItem/completed", {
+      item: execOutput(
+        callId,
+        "Script error:\npatch rejected: writing outside of the project; rejected by user approval settings",
+      ),
     });
 
-    const result = projector.buildResult(buildEmptyToolTelemetry());
+    const result = fixture.result(projector);
     expect(result.messagesSnapshot.filter((message) => message.role === "toolResult")).toEqual([
       expect.objectContaining({ toolCallId: callId, toolName: "exec", isError: true }),
+    ]);
+  });
+});
+
+const { createSqliteMirrorTarget } = createTranscriptMirrorTestHarness();
+
+type Projector = Awaited<ReturnType<typeof h.createProjector>>;
+const CELL = "call_0123456789abcdef";
+const nestedId = (n: number) => `exec-1111111${n}-2222-4333-8444-555555555555`;
+
+function raw(projector: Projector, item: Record<string, unknown>) {
+  return fixture.notify(projector, "rawResponseItem/completed", { item });
+}
+
+function cellOutput(status: "completed" | "failed", ...body: string[]) {
+  return [`Script ${status}\nWall time 0.1 seconds\nOutput:\n`, ...body].map((text) => ({
+    type: "input_text",
+    text,
+  }));
+}
+
+function runShell(projector: Projector, callId: string, command: string) {
+  projector.recordDynamicToolCall({ callId, tool: "exec", arguments: { command } });
+  projector.recordDynamicToolResult({
+    callId,
+    tool: "exec",
+    success: true,
+    contentItems: [{ type: "inputText", text: command.replace(/^printf /u, "") }],
+  });
+}
+
+async function createMirroredProjector() {
+  const target = await createSqliteMirrorTarget("codex-code-mode-");
+  const projector = await h.createProjector({
+    ...(await h.createParams()),
+    ...target,
+    sessionTarget: target,
+  });
+  return { projector, target };
+}
+
+const toolResults = (projector: Projector) =>
+  fixture.result(projector).messagesSnapshot.filter((message) => message.role === "toolResult");
+
+const toolCalls = (projector: Projector) =>
+  fixture
+    .result(projector)
+    .messagesSnapshot.flatMap((message) =>
+      message.role === "assistant"
+        ? message.content.flatMap((block) =>
+            block.type === "toolCall"
+              ? [{ id: block.id, name: block.name, parent: block.parentToolCallId }]
+              : [],
+          )
+        : [],
+    );
+
+function startCell(projector: Projector, callId = CELL) {
+  return raw(projector, {
+    type: "custom_tool_call",
+    call_id: callId,
+    name: "exec",
+    input: "text(await tools.openclaw_direct__exec({command: 'printf hello'}))",
+  });
+}
+
+describe("Codex Code Mode nested OpenClaw tools", () => {
+  it.each([
+    { scenario: "one call", commands: ["printf hello"] },
+    { scenario: "several calls", commands: ["printf a", "printf b"] },
+  ])("nests $scenario under the cell that ran it", async ({ commands }) => {
+    const { projector, target } = await createMirroredProjector();
+    await startCell(projector);
+    commands.forEach((command, index) => runShell(projector, nestedId(index), command));
+    const output = cellOutput("completed", "hello");
+    await raw(projector, { type: "custom_tool_call_output", call_id: CELL, output });
+    await projector.transcriptCheckpoint.flush();
+
+    expect(toolCalls(projector)).toEqual([
+      { id: CELL, name: "exec", parent: undefined },
+      ...commands.map((_, index) => ({ id: nestedId(index), name: "exec", parent: CELL })),
+    ]);
+    expect(toolResults(projector).map((message) => message.toolCallId)).toEqual([
+      ...commands.map((_, index) => nestedId(index)),
+      CELL,
+    ]);
+    expect((await readMirrorMessages(target)).at(-1)).toEqual({
+      role: "toolResult",
+      text: JSON.stringify(output, null, 2),
+    });
+  });
+
+  it("leaves dynamic calls the model makes directly unlinked", async () => {
+    const projector = await h.createProjector();
+    await startCell(projector);
+    runShell(projector, "call_direct", "printf hello");
+
+    expect(toolCalls(projector).at(-1)).toEqual({
+      id: "call_direct",
+      name: "exec",
+      parent: undefined,
+    });
+  });
+
+  it("leaves nested calls unlinked when two cells are running", async () => {
+    const projector = await h.createProjector();
+    await startCell(projector, "call_first");
+    await startCell(projector, "call_second");
+    runShell(projector, nestedId(0), "printf hello");
+
+    expect(toolCalls(projector).at(-1)).toEqual({
+      id: nestedId(0),
+      name: "exec",
+      parent: undefined,
+    });
+  });
+
+  it("keeps a yielded cell running until a wait settles it", async () => {
+    const projector = await h.createProjector();
+    const yielded = [
+      {
+        type: "input_text",
+        text: "Script running with cell ID 7\nWall time 10.0 seconds\nOutput:\n",
+      },
+    ];
+    await startCell(projector, "call_first");
+    await raw(projector, {
+      type: "custom_tool_call_output",
+      call_id: "call_first",
+      output: yielded,
+    });
+    await startCell(projector, "call_second");
+    runShell(projector, nestedId(0), "printf late");
+    await raw(projector, {
+      type: "function_call",
+      call_id: "call_wait",
+      name: "wait",
+      arguments: JSON.stringify({ cell_id: "7" }),
+    });
+    await raw(projector, {
+      type: "function_call_output",
+      call_id: "call_wait",
+      output: cellOutput("completed"),
+    });
+    runShell(projector, nestedId(1), "printf hello");
+
+    expect(toolCalls(projector).filter((call) => call.id.startsWith("exec-"))).toEqual([
+      { id: nestedId(0), name: "exec", parent: undefined },
+      { id: nestedId(1), name: "exec", parent: "call_second" },
+    ]);
+  });
+
+  it("stops linking once the cell has returned", async () => {
+    const projector = await h.createProjector();
+    await startCell(projector);
+    await raw(projector, {
+      type: "custom_tool_call_output",
+      call_id: CELL,
+      output: cellOutput("completed"),
+    });
+    runShell(projector, nestedId(0), "printf hello");
+
+    expect(toolCalls(projector).at(-1)).toEqual({
+      id: nestedId(0),
+      name: "exec",
+      parent: undefined,
+    });
+  });
+
+  it("does not make a script whose id looks nested its own parent", async () => {
+    const projector = await h.createProjector();
+    await startCell(projector, nestedId(9));
+    runShell(projector, nestedId(0), "printf hello");
+
+    expect(toolCalls(projector)).toEqual([
+      { id: nestedId(9), name: "exec", parent: undefined },
+      { id: nestedId(0), name: "exec", parent: nestedId(9) },
+    ]);
+  });
+
+  it("saves a recognized wrapper before its native command when the turn stops", async () => {
+    const projector = await h.createProjector();
+    await raw(projector, {
+      type: "custom_tool_call",
+      call_id: CELL,
+      name: "exec",
+      input: 'text(await tools.exec_command({cmd: "sleep 600"}));',
+    });
+    await projector.handleNotification(h.pendingCommandStarted(nestedId(0)));
+    await projector.handleNotification(h.turnWithStatus("interrupted"));
+
+    expect(toolCalls(projector)).toEqual([
+      { id: CELL, name: "exec", parent: undefined },
+      { id: nestedId(0), name: "bash", parent: CELL },
+    ]);
+    expect(toolResults(projector)).toContainEqual(
+      expect.objectContaining({ toolCallId: CELL, toolName: "exec", isError: true }),
+    );
+  });
+
+  it("closes an interrupted cell whose nested call already ran", async () => {
+    const projector = await h.createProjector();
+    await startCell(projector);
+    runShell(projector, nestedId(0), "printf hello");
+    await projector.handleNotification(h.turnWithStatus("interrupted"));
+
+    expect(toolResults(projector)).toEqual([
+      expect.objectContaining({ toolCallId: nestedId(0), toolName: "exec", isError: false }),
+      expect.objectContaining({ toolCallId: CELL, toolName: "exec", isError: true }),
     ]);
   });
 });

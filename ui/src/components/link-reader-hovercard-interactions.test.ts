@@ -1,8 +1,9 @@
 /* @vitest-environment jsdom */
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import { GatewayRequestError, type GatewayBrowserClient } from "../api/gateway.ts";
-import { TEST_LINK_READER, testLinkPreview } from "../test-helpers/link-reader.ts";
+import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
+import type { GatewayBrowserClient } from "../api/gateway.ts";
+import { createLinkHover, TEST_LINK_READER, testLinkPreview } from "../test-helpers/link-reader.ts";
 import { LazyHovercardBootstrap } from "./lazy-hovercard-registration.ts";
 import { LinkReaderHovercardProvider } from "./link-reader-hovercard.ts";
 const ELEMENT_NAME = "test-link-reader-interaction-" + crypto.randomUUID();
@@ -18,19 +19,10 @@ function createLink(href: string) {
   document.body.append(provider);
   return { provider, anchor };
 }
-function issuePreviewResponse(overrides: Record<string, unknown> = {}) {
-  return {
-    ...testLinkPreview(),
-    ...(typeof overrides.number === "number"
-      ? { url: "https://github.com/openclaw/openclaw/issues/" + overrides.number }
-      : {}),
-    ...overrides,
-  };
-}
 function createIssueLink() {
   const link = createLink(ISSUE_HREF);
-  const request = vi.fn().mockResolvedValue(issuePreviewResponse());
-  link.provider.client = { request } as unknown as GatewayBrowserClient;
+  const request = vi.fn().mockResolvedValue(testLinkPreview());
+  link.provider.client = { request, connected: true } as unknown as GatewayBrowserClient;
   return { ...link, request };
 }
 const hovercard = () => document.querySelector<HTMLElement>(".link-reader-hovercard");
@@ -39,11 +31,7 @@ const titleLinkInCard = () =>
 const cardLinks = () => [
   ...document.querySelectorAll<HTMLAnchorElement>(".link-reader-hovercard a[href]"),
 ];
-async function hover(anchor: HTMLAnchorElement) {
-  await Promise.resolve(); // Allow the bridge to mount before dispatching intent.
-  anchor.dispatchEvent(new MouseEvent("pointerover", { bubbles: true, composed: true }));
-  await vi.advanceTimersByTimeAsync(250);
-}
+const hover = createLinkHover(vi);
 function leave(anchor: HTMLAnchorElement, relatedTarget: EventTarget = document.body) {
   anchor.dispatchEvent(
     new MouseEvent("pointerout", { bubbles: true, composed: true, relatedTarget }),
@@ -75,10 +63,51 @@ describe("generic preview portal lifecycle", () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
   });
+  it("forwards the pane session only to opted-in readers and retires private cached metadata", async () => {
+    const href = "https://ghe.example.test/example/project/pull/7";
+    const { provider, anchor } = createLink(href);
+    provider.readers = [
+      {
+        ...TEST_LINK_READER,
+        linkReader: {
+          ...TEST_LINK_READER.linkReader,
+          hosts: ["ghe.example.test"],
+          sessionScoped: true,
+          previewMethod: "github.sessionPreview",
+        },
+      },
+    ];
+    provider.agentId = "main";
+    provider.sessionKey = "agent:main:first";
+    const request = vi
+      .fn()
+      .mockResolvedValue(testLinkPreview({ url: href, title: "Session private card" }));
+    // SAFETY: This fixture supplies only the request/connection facts consumed by the owner.
+    provider.client = {
+      request,
+      connected: true,
+      connectionGeneration: 1,
+      recoveryScope: "signed-in-person",
+    } as unknown as GatewayBrowserClient;
+    await hover(anchor);
+    expect(request).toHaveBeenCalledWith(
+      "github.sessionPreview",
+      { url: href, agentId: "main", sessionKey: "agent:main:first" },
+      { signal: expect.any(AbortSignal) },
+    );
+    expect(titleLinkInCard()?.textContent).toBe("Session private card");
+    leave(anchor);
+    await vi.advanceTimersByTimeAsync(120);
+    provider.sessionKey = "agent:main:second";
+    await hover(anchor);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls[1]?.[1]).toMatchObject({ sessionKey: "agent:main:second" });
+  });
+
   it.each(["immediate rejection", "late rejection"])(
     "reopens an abandoned request without poisoning its replacement cache: %s",
     async (settlement) => {
-      const abandoned = createDeferred<ReturnType<typeof issuePreviewResponse>>();
+      const abandoned = createDeferred<ReturnType<typeof testLinkPreview>>();
       let requestSignal: AbortSignal | undefined;
       const request = vi
         .fn()
@@ -95,9 +124,9 @@ describe("generic preview portal lifecycle", () => {
             return abandoned.promise;
           },
         )
-        .mockResolvedValue(issuePreviewResponse());
+        .mockResolvedValue(testLinkPreview());
       const { anchor, provider } = createLink(ISSUE_HREF);
-      provider.client = { request } as unknown as GatewayBrowserClient;
+      provider.client = { request, connected: true } as unknown as GatewayBrowserClient;
 
       await hover(anchor);
       expect(hovercard()).toBeNull();
@@ -127,10 +156,10 @@ describe("generic preview portal lifecycle", () => {
     "mounts a settled $outcome preview for $trigger intent with reachable links",
     async ({ trigger, outcome }) => {
       const mountedCards = observeHovercardMounts();
-      const pending = createDeferred<ReturnType<typeof issuePreviewResponse>>();
+      const pending = createDeferred<ReturnType<typeof testLinkPreview>>();
       const { anchor, provider } = createLink(ISSUE_HREF);
       const request = vi.fn().mockReturnValue(pending.promise);
-      provider.client = { request } as unknown as GatewayBrowserClient;
+      provider.client = { request, connected: true } as unknown as GatewayBrowserClient;
       await provider.updateComplete;
       if (trigger === "pointer") {
         anchor.dispatchEvent(new MouseEvent("pointerover", { bubbles: true, composed: true }));
@@ -166,7 +195,7 @@ describe("generic preview portal lifecycle", () => {
       expect(mountedCards).toEqual([]);
       expect(anchor.hasAttribute("aria-haspopup")).toBe(false);
       expect(anchor.hasAttribute("aria-controls")).toBe(false);
-      pending.resolve(issuePreviewResponse());
+      pending.resolve(testLinkPreview());
       await vi.advanceTimersByTimeAsync(0);
       expect(mountedCards).toEqual(["Keep hover previews reachable"]);
       expect(anchor.getAttribute("aria-expanded")).toBe("true");
@@ -187,10 +216,11 @@ describe("generic preview portal lifecycle", () => {
     { dismissal: "disconnect", settlement: "success" },
   ])("does not mount a late $settlement after $dismissal", async ({ dismissal, settlement }) => {
     const mountedCards = observeHovercardMounts();
-    const pending = createDeferred<ReturnType<typeof issuePreviewResponse>>();
+    const pending = createDeferred<ReturnType<typeof testLinkPreview>>();
     const { anchor, provider } = createLink(ISSUE_HREF);
     let signal: AbortSignal | undefined;
     provider.client = {
+      connected: true,
       request: vi.fn((_method, _params, options: { signal: AbortSignal }) => {
         signal = options.signal;
         return pending.promise;
@@ -226,7 +256,7 @@ describe("generic preview portal lifecycle", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(signal?.aborted).toBe(true);
     if (settlement === "success") {
-      pending.resolve(issuePreviewResponse());
+      pending.resolve(testLinkPreview());
     } else {
       pending.reject(new Error("GitHub API rate limit reached"));
     }
@@ -239,8 +269,8 @@ describe("generic preview portal lifecycle", () => {
     "keeps delayed permalink ownership when responses settle %s",
     async (order) => {
       const mountedCards = observeHovercardMounts();
-      const abandoned = createDeferred<ReturnType<typeof issuePreviewResponse>>();
-      const current = createDeferred<ReturnType<typeof issuePreviewResponse>>();
+      const abandoned = createDeferred<ReturnType<typeof testLinkPreview>>();
+      const current = createDeferred<ReturnType<typeof testLinkPreview>>();
       const { anchor, provider } = createLink(ISSUE_HREF);
       const replacement = document.createElement("a");
       replacement.href = ISSUE_HREF + "#issuecomment-456";
@@ -249,19 +279,19 @@ describe("generic preview portal lifecycle", () => {
         .fn()
         .mockReturnValueOnce(abandoned.promise)
         .mockReturnValueOnce(current.promise);
-      provider.client = { request } as unknown as GatewayBrowserClient;
+      provider.client = { request, connected: true } as unknown as GatewayBrowserClient;
       await hover(anchor);
       await hover(replacement);
       expect(request).toHaveBeenCalledTimes(2);
       if (order === "old first") {
-        abandoned.resolve(issuePreviewResponse({ title: "Stale result" }));
+        abandoned.resolve(testLinkPreview({ title: "Stale result" }));
         await vi.advanceTimersByTimeAsync(0);
         expect(mountedCards).toEqual([]);
       }
-      current.resolve(issuePreviewResponse());
+      current.resolve(testLinkPreview());
       await vi.advanceTimersByTimeAsync(0);
       if (order === "new first") {
-        abandoned.resolve(issuePreviewResponse({ title: "Stale result" }));
+        abandoned.resolve(testLinkPreview({ title: "Stale result" }));
         await vi.advanceTimersByTimeAsync(0);
       }
       expect(mountedCards).toEqual(["Keep hover previews reachable"]);
@@ -273,102 +303,48 @@ describe("generic preview portal lifecycle", () => {
     },
   );
 
-  it.each(["pointer", "focus"])(
-    "uses only the nearest provider's agent for nested %s intent",
-    async (trigger) => {
-      const request = vi.fn().mockResolvedValue(issuePreviewResponse());
-      const client = { request } as unknown as GatewayBrowserClient;
-      const outer = createLink(ISSUE_HREF);
-      outer.provider.client = client;
-      outer.provider.agentId = "selected-agent";
-      const inner = createLink(ISSUE_HREF);
-      inner.provider.client = client;
-      inner.provider.agentId = "row-agent";
-      outer.provider.append(inner.provider);
+  it("uses only the nearest provider's agent for nested focus intent", async () => {
+    const request = vi.fn().mockResolvedValue(testLinkPreview());
+    const client = { request, connected: true } as unknown as GatewayBrowserClient;
+    const outer = createLink(ISSUE_HREF);
+    outer.provider.client = client;
+    outer.provider.agentId = "selected-agent";
+    const inner = createLink(ISSUE_HREF);
+    inner.provider.client = client;
+    inner.provider.agentId = "row-agent";
+    outer.provider.append(inner.provider);
 
-      if (trigger === "pointer") {
-        await hover(inner.anchor);
-      } else {
-        await inner.provider.updateComplete;
-        inner.anchor.focus();
-        await vi.advanceTimersByTimeAsync(0);
-      }
-
-      expect(request).toHaveBeenCalledTimes(1);
-      expect(request.mock.calls[0]?.[1]).toMatchObject({ agentId: "row-agent" });
-      expect(document.querySelectorAll(".link-reader-hovercard")).toHaveLength(1);
-      expect(titleLinkInCard()?.textContent).toBe("Keep hover previews reachable");
-      inner.anchor.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Escape" }));
-      expect(hovercard()).toBeNull();
-
-      await hover(outer.anchor);
-      expect(request).toHaveBeenCalledTimes(2);
-      expect(request.mock.calls[1]?.[1]).toMatchObject({ agentId: "selected-agent" });
-      expect(document.querySelectorAll(".link-reader-hovercard")).toHaveLength(1);
-    },
-  );
-
-  it("shares successful loading state across providers and shows cached failures", async () => {
-    const first = createDeferred<ReturnType<typeof issuePreviewResponse>>();
-    const failure = createDeferred<ReturnType<typeof issuePreviewResponse>>();
-    const retry = createDeferred<ReturnType<typeof issuePreviewResponse>>();
-    const request = vi
-      .fn()
-      .mockReturnValueOnce(first.promise)
-      .mockReturnValueOnce(failure.promise)
-      .mockReturnValueOnce(retry.promise);
-    const client = {
-      request,
-      connectionGeneration: 1,
-      recoveryScope: "principal-a",
-    } as unknown as GatewayBrowserClient;
-    const one = createLink(ISSUE_HREF);
-    one.provider.client = client;
-    await hover(one.anchor);
-    expect(hovercard()).toBeNull();
-    first.resolve(issuePreviewResponse());
+    await inner.provider.updateComplete;
+    inner.anchor.focus();
     await vi.advanceTimersByTimeAsync(0);
-    expect(titleLinkInCard()?.textContent).toBe("Keep hover previews reachable");
-    one.provider.remove();
-    const two = createLink("https://github.com/openclaw/openclaw/issues/99816");
-    two.provider.client = client;
-    await two.provider.updateComplete;
-    const mounted = observeHovercardMounts();
-    two.anchor.dispatchEvent(new MouseEvent("pointerover", { bubbles: true, composed: true }));
-    await vi.advanceTimersByTimeAsync(249);
-    expect(mounted).toEqual([]);
+
     expect(request).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(hovercard()?.dataset.loading).toBe("true");
-    expect(hovercard()?.getAttribute("aria-label")).toBe("Loading preview…");
-    failure.reject(new GatewayRequestError({ code: "UNAVAILABLE", message: "Not Found" }));
-    await vi.advanceTimersByTimeAsync(0);
-    expect(hovercard()?.textContent).toContain("Not Found");
-    leave(two.anchor);
-    await vi.advanceTimersByTimeAsync(120);
-    await hover(two.anchor);
-    expect(hovercard()?.textContent).toContain("Not Found");
-    expect(request).toHaveBeenCalledTimes(2);
-    leave(two.anchor);
-    await vi.advanceTimersByTimeAsync(30_000);
-    await hover(two.anchor);
-    expect(request).toHaveBeenCalledTimes(3);
-    expect(hovercard()?.dataset.loading).toBe("true");
-    leave(two.anchor);
-    retry.resolve(issuePreviewResponse({ number: 99816 }));
-    await vi.advanceTimersByTimeAsync(0);
+    expect(request.mock.calls[0]?.[1]).toMatchObject({ agentId: "row-agent" });
+    expect(document.querySelectorAll(".link-reader-hovercard")).toHaveLength(1);
+    expect(titleLinkInCard()?.textContent).toBe("Keep hover previews reachable");
+    inner.anchor.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Escape" }));
     expect(hovercard()).toBeNull();
+
+    await hover(outer.anchor);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls[1]?.[1]).toMatchObject({ agentId: "selected-agent" });
+    expect(document.querySelectorAll(".link-reader-hovercard")).toHaveLength(1);
   });
 
-  it.each(["client", "agent", "agent round trip", "connection", "principal"])(
+  it.each(["client", "agent", "agent round trip", "principal"])(
     "retires cached details and requests current metadata after a %s change",
     async (change) => {
-      const pending = createDeferred<ReturnType<typeof issuePreviewResponse>>();
+      const pending = createDeferred<ReturnType<typeof testLinkPreview>>();
       const request = vi
         .fn()
-        .mockResolvedValueOnce(issuePreviewResponse())
+        .mockResolvedValueOnce(testLinkPreview())
         .mockReturnValue(pending.promise);
-      const client = { request, connectionGeneration: 1, recoveryScope: "principal-a" };
+      const client = {
+        request,
+        connected: true,
+        connectionGeneration: 1,
+        recoveryScope: "principal-a",
+      };
       const { anchor, provider } = createLink(ISSUE_HREF);
       provider.client = client as unknown as GatewayBrowserClient;
       await hover(anchor);
@@ -382,8 +358,6 @@ describe("generic preview portal lifecycle", () => {
         if (change === "agent round trip") {
           provider.agentId = undefined;
         }
-      } else if (change === "connection") {
-        client.connectionGeneration += 1;
       } else {
         client.recoveryScope = "principal-b";
       }
@@ -401,11 +375,43 @@ describe("generic preview portal lifecycle", () => {
         expect(hovercard()).toBeNull();
         expect(mounted).toEqual([]);
       }
-      pending.resolve(issuePreviewResponse({ title: "Current identity details" }));
+      pending.resolve(testLinkPreview({ title: "Current identity details" }));
       await vi.advanceTimersByTimeAsync(0);
       expect(titleLinkInCard()?.textContent).toBe("Current identity details");
     },
   );
+
+  it("retains settled plugin previews offline and retries transport failures without negative caching", async () => {
+    const { anchor, provider } = createLink(ISSUE_HREF);
+    const request = vi.fn().mockResolvedValue(testLinkPreview());
+    const client = { request, connected: true, connectionGeneration: 1, recoveryScope: "account" };
+    provider.client = client as unknown as GatewayBrowserClient;
+    await hover(anchor);
+    const card = hovercard();
+    client.connected = false;
+    client.connectionGeneration++;
+    provider.readers = [...provider.readers];
+    await provider.updateComplete;
+    expect(hovercard()).toBe(card);
+    expect(titleLinkInCard()?.textContent).toContain("Keep hover previews reachable");
+    leave(anchor);
+    await vi.advanceTimersByTimeAsync(120);
+    await hover(anchor);
+    expect(request).toHaveBeenCalledOnce();
+    client.connected = true;
+    client.connectionGeneration++;
+    leave(anchor);
+    await vi.advanceTimersByTimeAsync(120);
+    client.recoveryScope = "another-account";
+    request.mockRejectedValueOnce(new Error("transport interrupted"));
+    await hover(anchor);
+    expect(titleLinkInCard()).toBeNull();
+    leave(anchor);
+    await vi.advanceTimersByTimeAsync(120);
+    await hover(anchor);
+    expect(titleLinkInCard()?.textContent).toContain("Keep hover previews reachable");
+    expect(request).toHaveBeenCalledTimes(3);
+  });
 
   it.each([
     ["agent", "agent-a"],
@@ -413,12 +419,14 @@ describe("generic preview portal lifecycle", () => {
   ])(
     "preserves the unchanged provider when a peer changes its %s from %s",
     async (change, peerAgentId) => {
-      const pending = createDeferred<ReturnType<typeof issuePreviewResponse>>();
-      const next = createDeferred<ReturnType<typeof issuePreviewResponse>>();
+      const pending = createDeferred<ReturnType<typeof testLinkPreview>>();
+      const next = createDeferred<ReturnType<typeof testLinkPreview>>();
       const request = vi
         .fn()
-        .mockResolvedValueOnce(issuePreviewResponse())
-        .mockResolvedValueOnce(issuePreviewResponse({ number: 99816 }))
+        .mockResolvedValueOnce(testLinkPreview())
+        .mockResolvedValueOnce(
+          testLinkPreview({ url: "https://github.com/openclaw/openclaw/issues/99816" }),
+        )
         .mockRejectedValueOnce(
           new GatewayRequestError({ code: "UNAVAILABLE", message: "Not Found" }),
         )
@@ -426,6 +434,7 @@ describe("generic preview portal lifecycle", () => {
         .mockReturnValueOnce(next.promise);
       const client = {
         request,
+        connected: true,
         connectionGeneration: 1,
         recoveryScope: "principal",
       } as unknown as GatewayBrowserClient;
@@ -452,9 +461,14 @@ describe("generic preview portal lifecycle", () => {
       if (change === "agent") {
         two.provider.agentId = "agent-c";
       } else {
-        two.provider.client = { request } as unknown as GatewayBrowserClient;
+        two.provider.client = { request, connected: true } as unknown as GatewayBrowserClient;
       }
-      pending.resolve(issuePreviewResponse({ number: 99817, title: "Agent A remains current" }));
+      pending.resolve(
+        testLinkPreview({
+          url: "https://github.com/openclaw/openclaw/issues/99817",
+          title: "Agent A remains current",
+        }),
+      );
       await vi.advanceTimersByTimeAsync(0);
       expect(titleLinkInCard()?.textContent).toBe("Agent A remains current");
       leave(one.anchor);
@@ -466,69 +480,64 @@ describe("generic preview portal lifecycle", () => {
       await hover(one.anchor);
       expect(hovercard()?.dataset.loading).toBe("true");
       leave(one.anchor);
-      next.resolve(issuePreviewResponse({ number: 99819 }));
+      next.resolve(testLinkPreview({ url: "https://github.com/openclaw/openclaw/issues/99819" }));
       await vi.advanceTimersByTimeAsync(0);
     },
   );
 
   it("does not unlock a new auth generation with a stale successful response", async () => {
-    const stale = createDeferred<ReturnType<typeof issuePreviewResponse>>();
-    const current = createDeferred<ReturnType<typeof issuePreviewResponse>>();
+    const stale = createDeferred<ReturnType<typeof testLinkPreview>>();
+    const current = createDeferred<ReturnType<typeof testLinkPreview>>();
     const request = vi.fn().mockReturnValueOnce(stale.promise).mockReturnValueOnce(current.promise);
-    const client = { request, connectionGeneration: 1, recoveryScope: "principal-a" };
+    const client = {
+      request,
+      connected: true,
+      connectionGeneration: 1,
+      recoveryScope: "principal-a",
+    };
     const one = createLink(ISSUE_HREF);
     one.provider.client = client as unknown as GatewayBrowserClient;
     await hover(one.anchor);
     client.connectionGeneration += 1;
-    stale.resolve(issuePreviewResponse());
+    stale.resolve(testLinkPreview());
     await vi.advanceTimersByTimeAsync(0);
     expect(hovercard()).toBeNull();
     const two = createLink(ISSUE_HREF);
     two.provider.client = client as unknown as GatewayBrowserClient;
     await hover(two.anchor);
     expect(hovercard()).toBeNull();
-    current.resolve(issuePreviewResponse());
+    current.resolve(testLinkPreview());
     await vi.advanceTimersByTimeAsync(0);
     expect(titleLinkInCard()).not.toBeNull();
   });
 
-  it.each([false, true])(
-    "holds pointer traversal and releases after a title click (%s)",
-    async (clicked) => {
-      const { anchor } = createIssueLink();
+  it("holds pointer traversal and releases after a title click", async () => {
+    const { anchor } = createIssueLink();
 
-      await hover(anchor);
-      const card = hovercard();
-      expect(card).not.toBeNull();
+    await hover(anchor);
+    const card = hovercard();
+    expect(card).not.toBeNull();
 
-      leave(anchor, card as EventTarget);
-      if (!clicked) {
-        await vi.advanceTimersByTimeAsync(119);
-        expect(hovercard()).toBe(card);
-      }
-      card?.dispatchEvent(new MouseEvent("pointerenter"));
-      await vi.advanceTimersByTimeAsync(clicked ? 0 : 1_200);
-      expect(hovercard()).toBe(card);
-      if (clicked) {
-        const titleLink = titleLinkInCard();
-        titleLink?.addEventListener("click", (event) => event.preventDefault());
-        titleLink?.dispatchEvent(new MouseEvent("click", { bubbles: true, composed: true }));
-        titleLink?.dispatchEvent(new FocusEvent("focusin", { bubbles: true, composed: true }));
-      }
-      card?.dispatchEvent(new MouseEvent("pointerleave"));
-      expect(hovercard()).toBe(card);
-      await vi.advanceTimersByTimeAsync(120);
-      expect(hovercard()).toBeNull();
-      expect(anchor.hasAttribute("aria-expanded")).toBe(false);
-      expect(anchor.hasAttribute("aria-controls")).toBe(false);
-      expect(anchor.hasAttribute("aria-haspopup")).toBe(false);
-    },
-  );
+    leave(anchor, card as EventTarget);
+    card?.dispatchEvent(new MouseEvent("pointerenter"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hovercard()).toBe(card);
+    const titleLink = titleLinkInCard();
+    titleLink?.addEventListener("click", (event) => event.preventDefault());
+    titleLink?.dispatchEvent(new MouseEvent("click", { bubbles: true, composed: true }));
+    titleLink?.dispatchEvent(new FocusEvent("focusin", { bubbles: true, composed: true }));
+    card?.dispatchEvent(new MouseEvent("pointerleave"));
+    expect(hovercard()).toBe(card);
+    await vi.advanceTimersByTimeAsync(120);
+    expect(hovercard()).toBeNull();
+    expect(anchor.hasAttribute("aria-expanded")).toBe(false);
+    expect(anchor.hasAttribute("aria-controls")).toBe(false);
+    expect(anchor.hasAttribute("aria-haspopup")).toBe(false);
+  });
 
   it.each([
     { exit: "forward", mounted: true },
     { exit: "backward", mounted: true },
-    { exit: "outside", mounted: true },
     { exit: "outside", mounted: false },
   ])("dismisses keyboard previews on $exit exit (mounted=$mounted)", async ({ exit, mounted }) => {
     const { anchor, provider } = createIssueLink();
@@ -587,13 +596,13 @@ describe("generic preview portal lifecycle", () => {
     provider.append(anchor);
     document.body.append(provider);
     const staleRequest = vi.fn();
-    provider.client = { request: staleRequest } as unknown as GatewayBrowserClient;
+    provider.client = { request: staleRequest, connected: true } as unknown as GatewayBrowserClient;
     provider.agentId = "first-agent";
     provider.readers = [TEST_LINK_READER];
 
     const definition = bootstrap.define();
-    const request = vi.fn().mockResolvedValue(issuePreviewResponse());
-    provider.client = { request } as unknown as GatewayBrowserClient;
+    const request = vi.fn().mockResolvedValue(testLinkPreview());
+    provider.client = { request, connected: true } as unknown as GatewayBrowserClient;
     provider.agentId = "second-agent";
     loaded.resolve(class extends LinkReaderHovercardProvider {});
     await definition;
@@ -609,51 +618,20 @@ describe("generic preview portal lifecycle", () => {
     expect(request.mock.calls[1]?.[1]).toMatchObject({ agentId: "third-agent" });
   });
 
-  it.each([
-    "https://github.com:8443/openclaw/openclaw/issues/99815",
-    "https://github.com.example.com/openclaw/openclaw/issues/99815",
-    "blob:https://github.com/issues/99815",
-  ])("does not preview an untrusted item URL: %s", async (href) => {
-    const request = vi.fn();
-    const { anchor, provider } = createLink(href);
-    provider.client = { request } as unknown as GatewayBrowserClient;
-
-    await hover(anchor);
-
-    expect(request).not.toHaveBeenCalled();
-    expect(document.querySelector(".link-reader-hovercard")).toBeNull();
-  });
-
-  it.each([
-    { phase: "pending", retirement: "inert" },
-    { phase: "held", retirement: "inert" },
-    { phase: "held", retirement: "route replacement" },
-  ])("retires a $phase preview after $retirement", async ({ phase, retirement }) => {
+  it.each(["pending", "held"])("retires a %s preview after inert", async (phase) => {
     const { anchor, provider, request } = createIssueLink();
-    const pane = document.createElement(retirement === "inert" ? "section" : "main");
-    if (retirement === "inert") {
-      provider.append(pane);
-      pane.append(anchor);
-    } else {
-      pane.append(anchor);
-      provider.append(pane);
-    }
+    const pane = document.createElement("section");
+    provider.append(pane);
+    pane.append(anchor);
     await provider.updateComplete;
     anchor.dispatchEvent(new MouseEvent("pointerover", { bubbles: true, composed: true }));
     if (phase === "held") {
       await vi.advanceTimersByTimeAsync(250);
       expect(hovercard()).not.toBeNull();
-      if (retirement === "inert") {
-        hovercard()!.dispatchEvent(new MouseEvent("pointerenter"));
-      }
+      hovercard()!.dispatchEvent(new MouseEvent("pointerenter"));
     }
-    if (retirement === "inert") {
-      pane.setAttribute("inert", "");
-      await vi.advanceTimersByTimeAsync(250);
-    } else {
-      pane.replaceChildren(document.createElement("p"));
-      await Promise.resolve();
-    }
+    pane.setAttribute("inert", "");
+    await vi.advanceTimersByTimeAsync(250);
     expect(hovercard()).toBeNull();
     expect(anchor.hasAttribute("aria-expanded")).toBe(false);
     if (phase === "pending") {

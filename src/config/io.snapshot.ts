@@ -1,16 +1,21 @@
+import path from "node:path";
+import { resolvePathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import { collectNestedErrorCandidates } from "../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { OpenClawStateOwnershipError } from "../infra/sqlite-lifecycle-errors.js";
 import { isSqliteSchemaMismatchError } from "../infra/sqlite-schema-issues.js";
 import { findStartupMaintenanceRequiredError } from "../infra/startup-maintenance-required.js";
 import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metadata-snapshot.js";
+import { getProcessGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
+import { preparePluginMetadataMachineStateAsync } from "../plugins/installed-plugin-index-record-state.js";
+import { shellEscape } from "../shared/shell-quote.js";
 import { withArtifactPreservingStateReads } from "../state/openclaw-state-db-readonly.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import {
   includeContributionOwnsAgentRoster,
   includeContributionOwnsBindings,
 } from "./agent-roster-provenance.js";
 import { captureConfigReadEnvMutation, cloneEnvWithPlatformSemantics } from "./config-env-vars.js";
-import { resolveManagedUnsetPathsForWrite } from "./config-path-mutation.js";
 import { applyImplicitAgentRosterDefaults } from "./implicit-agent-roster.js";
 import { ConfigIncludeError, ConfigIncludeReadError } from "./includes.js";
 import { createConfigIoContext, type ConfigIoContext } from "./io.context.js";
@@ -37,12 +42,8 @@ import {
   materializeConfigSnapshotDefaultsAsync,
   prepareConfigSnapshotValidation,
 } from "./io.snapshot-preparation.js";
-import type {
-  CapturedConfigSnapshotPreparation,
-  ValidationRequest,
-} from "./io.snapshot-preparation.types.js";
+import type { ValidationRequest } from "./io.snapshot-preparation.types.js";
 import {
-  collectInvalidConfigLegacyIssues,
   createConfigFileSnapshot,
   finalizeReadConfigSnapshotInternalResult,
 } from "./io.snapshot-shared.js";
@@ -56,20 +57,24 @@ import type {
   ReadConfigFileSnapshotWithPluginMetadataResult,
 } from "./io.types.js";
 import { warnIfConfigFromFuture } from "./io.warnings.js";
-import { findLegacyConfigIssues } from "./legacy.js";
+import { captureConfigFileWritePathProof } from "./io.write-safety.js";
 import { materializeRuntimeConfig } from "./materialize.js";
 import { ConfigMutationConflictError } from "./mutation-conflict.js";
-import { captureManagedConfigSnapshotPreparation } from "./runtime-snapshot.js";
 import type { ConfigFileSnapshot, LegacyConfigIssue, OpenClawConfig } from "./types.js";
-import { createConfigWriteAuthorityGuard } from "./write-authority.js";
+import {
+  composeConfigWriteAssertions,
+  createConfigWriteAuthorityGuard,
+} from "./write-authority.js";
 import { captureConfigWriteLockGuard } from "./write-lock.js";
+
+let legacyIssuesModule: Promise<typeof import("./io.legacy-issues.runtime.js")> | undefined;
 
 type InternalReadOptions = {
   prepareValidation?: "runtime" | "strict";
-  preparation?: CapturedConfigSnapshotPreparation | null;
   allowCurrentPluginMetadata?: boolean;
   recoverSuspicious?: boolean;
   skipSuspiciousRecovery?: boolean;
+  onSourceEnvApplied?: ConfigSnapshotReadOptions["onSourceEnvApplied"];
   allowSuspiciousRecovery?: (
     candidate: OpenClawConfig,
     current: OpenClawConfig,
@@ -81,29 +86,18 @@ export async function readConfigFileSnapshotInternal(
   options: InternalReadOptions = {},
   sourceRaw?: string,
 ): Promise<ReadConfigFileSnapshotInternalResult> {
-  const preparation =
-    options.preparation === undefined
-      ? captureManagedConfigSnapshotPreparation(context.configPath)
-      : options.preparation;
-  preparation?.assertCurrent();
-  const read = () =>
-    readConfigSnapshotWithPreparation(context, { ...options, preparation }, sourceRaw);
-  // Unobserved callers retain source artifacts throughout asynchronous preparation.
-  const result = await (context.deps.observe ? read() : withArtifactPreservingStateReads(read));
-  preparation?.assertCurrent();
-  return result;
+  const read = () => readConfigSnapshot(context, options, sourceRaw);
+  return await (context.deps.observe ? read() : withArtifactPreservingStateReads(read));
 }
 
-async function readConfigSnapshotWithPreparation(
+async function readConfigSnapshot(
   context: ConfigIoContext,
   options: InternalReadOptions,
   sourceRaw: string | undefined,
 ): Promise<ReadConfigFileSnapshotInternalResult> {
   const { deps, configPath, pathResolution } = context;
-  const preparation = options.preparation;
   const assertReadCurrent = createConfigWriteAuthorityGuard(
     captureConfigWriteLockGuard(configPath),
-    preparation?.assertCurrent,
   );
   assertReadCurrent();
   captureConfigReadEnvMutation(deps.env, () => maybeLoadDotEnvForConfig(deps.env));
@@ -126,7 +120,6 @@ async function readConfigSnapshotWithPreparation(
     cause?: unknown,
   ) => {
     if (cause !== undefined) {
-      // Keep the original stack in process without exposing it in config RPC/JSON diagnostics.
       Object.defineProperty(issue, "cause", { value: cause });
     }
     return createConfigFileSnapshot({
@@ -166,12 +159,7 @@ async function readConfigSnapshotWithPreparation(
           parsed: {},
           sourceConfig: config,
           valid: true,
-          // Fresh installs materialize the same defaults as an existing empty config.
-          runtimeConfig: preparation
-            ? await preparation((prepare) =>
-                prepare({ kind: "materialize", context, metadata, config }),
-              )
-            : await materializeConfigSnapshotDefaultsAsync(context, config, metadata),
+          runtimeConfig: await materializeConfigSnapshotDefaultsAsync(context, config, metadata),
           hash: hashConfigRaw(null),
           issues: [],
           warnings: [],
@@ -183,15 +171,14 @@ async function readConfigSnapshotWithPreparation(
     const rawHash = await deps.measure("config.snapshot.read.hash", () => hashConfigRaw(raw));
     fallbackRaw = raw;
     fallbackHash = rawHash;
-    const parsedRes = await deps.measure("config.snapshot.read.parse", () =>
-      parseConfigJson5(raw, deps.json5),
-    );
+    const parsedRes = await deps.measure("config.snapshot.read.parse", () => parseConfigJson5(raw));
     if (!parsedRes.ok) {
       return await finalizeReadConfigSnapshotInternalResult(deps, {
         snapshot: invalidSourceSnapshot(
           {
             path: "",
             errorCode: "CONFIG_SOURCE_INVALID",
+            source: configPath,
             message: `JSON5 parse failed: ${parsedRes.error}`,
           },
           {},
@@ -236,6 +223,9 @@ async function readConfigSnapshotWithPreparation(
               error instanceof ConfigIncludeReadError || !(error instanceof ConfigIncludeError)
                 ? "CONFIG_READ_FAILED"
                 : "CONFIG_SOURCE_INVALID",
+            ...(error instanceof ConfigIncludeError && error.parseErrorPath
+              ? { source: error.parseErrorPath }
+              : {}),
             message,
           },
           coerceConfig(effectiveParsed),
@@ -254,6 +244,7 @@ async function readConfigSnapshotWithPreparation(
         () => resolveConfigForRead(resolved, deps.env, deps.lowerPrecedenceEnv),
         (restore) => {
           restoreReadEnv = restore;
+          options.onSourceEnvApplied?.(restore);
         },
       );
     });
@@ -263,7 +254,6 @@ async function readConfigSnapshotWithPreparation(
       message: `Missing env var "${warning.varName}" - feature using this value will be unavailable`,
     }));
     const effectiveConfigRaw = applyImplicitAgentRosterDefaults(readResolution.resolvedConfigRaw);
-    // The write revision covers every authored input, without hashing runtime defaults or env.
     const snapshotHash = hashConfigRevision(
       raw,
       includeFileHashesForWrite,
@@ -276,7 +266,6 @@ async function readConfigSnapshotWithPreparation(
       allowCurrentPluginMetadata: options.allowCurrentPluginMetadata,
     });
     const validationRequest: ValidationRequest = {
-      kind: "validate",
       prepareValidation: options.prepareValidation,
       context,
       metadata: pluginMetadata,
@@ -285,10 +274,7 @@ async function readConfigSnapshotWithPreparation(
     };
     const { deferredPluginMigrations, validated } = await deps.measure(
       "config.snapshot.read.validate",
-      () =>
-        preparation
-          ? preparation((prepare) => prepare(validationRequest))
-          : prepareConfigSnapshotValidation(validationRequest),
+      () => prepareConfigSnapshotValidation(validationRequest),
     );
     const snapshotSource = () => ({
       path: configPath,
@@ -308,20 +294,32 @@ async function readConfigSnapshotWithPreparation(
       resolutionFacts: readResolution.resolutionFacts,
     });
     if (!validated.ok) {
-      const availableSnapshot = pluginMetadata.getSnapshot();
-      const collect = () =>
-        context.options.pluginValidation === "core-only"
-          ? findLegacyConfigIssues(effectiveConfigRaw, effectiveParsed)
-          : collectInvalidConfigLegacyIssues(effectiveConfigRaw, effectiveParsed);
+      const availableSnapshot =
+        pluginMetadata.getSnapshot() ??
+        (context.options.pluginValidation !== "core-only" &&
+        options.allowCurrentPluginMetadata !== false
+          ? getProcessGatewayPluginMetadataSnapshot()
+          : undefined);
+      const preparePluginDiagnostics = availableSnapshot
+        ? undefined
+        : () => preparePluginMetadataMachineStateAsync({ env: deps.env });
+      const collect = async () => {
+        const { collectInvalidConfigLegacyIssues } = await (legacyIssuesModule ??=
+          import("./io.legacy-issues.runtime.js"));
+        return collectInvalidConfigLegacyIssues(effectiveConfigRaw, effectiveParsed, {
+          coreOnly: context.options.pluginValidation === "core-only",
+          preparePluginDiagnostics,
+        });
+      };
       const legacyIssues = await deps.measure("config.snapshot.read.legacy-issues", () =>
         availableSnapshot
           ? withPluginMetadataSnapshotScope(availableSnapshot, collect, {
               config: coerceConfig(effectiveConfigRaw),
               env: deps.env,
+              trustConfigIdentity: true,
             })
           : collect(),
       );
-      // Invalid snapshots stay inspectable, but rejected env.vars must not become runtime state.
       assertReadCurrent();
       restoreReadEnv?.();
       return await finalizeReadConfigSnapshotInternalResult(deps, {
@@ -377,7 +375,6 @@ async function readConfigSnapshotWithPreparation(
         assertReadCurrent();
         restoreReadEnv?.();
         return await readConfigFileSnapshotInternal(context, {
-          preparation,
           prepareValidation: options.prepareValidation,
           allowCurrentPluginMetadata: options.allowCurrentPluginMetadata,
           recoverSuspicious: options.recoverSuspicious,
@@ -426,27 +423,41 @@ async function readConfigSnapshotWithPreparation(
       throw error;
     }
     const nodeError = error as NodeJS.ErrnoException;
-    let message: string;
+    const errorText = String(error);
+    let message = `read failed at ${configPath}: ${errorText}`;
     if (nodeError?.code === "EACCES") {
       const uid = process.getuid?.();
       const uidHint = typeof uid === "number" ? String(uid) : "$(id -u)";
-      message = [
-        `read failed at ${configPath}: ${String(error)}`,
-        "",
-        "Config file is not readable by the current process. If running in a container",
-        "or 1-click deployment, fix ownership with:",
-        `  chown ${uidHint} "${configPath}"`,
-        "Then restart the gateway.",
-      ].join("\n");
-      deps.logger.error(message);
-    } else {
-      message = `read failed at ${configPath}: ${String(error)}`;
+      const stateDatabasePath = resolveOpenClawStateSqlitePath(
+        fallbackEnvSnapshotForRestore ?? deps.env,
+      );
+      if (errorText.includes(`'${stateDatabasePath}'`)) {
+        message = [
+          message,
+          "",
+          "OpenClaw's state database is not readable by the current user. Check read access to",
+          "the database and its directory. If they belong to another user, for example after a",
+          "command ran with sudo, and this user should own OpenClaw's state, fix ownership with:",
+          `  sudo chown -R ${uidHint} ${shellEscape(path.dirname(stateDatabasePath))}`,
+          "Then restart the gateway. If another user should own it, run OpenClaw as that user.",
+        ].join("\n");
+        deps.logger.error(message);
+      } else if (fallbackRaw === null) {
+        message = [
+          message,
+          "",
+          "Config file is not readable by the current process. If running in a container",
+          "or 1-click deployment, fix ownership with:",
+          `  chown ${uidHint} "${configPath}"`,
+          "Then restart the gateway.",
+        ].join("\n");
+        deps.logger.error(message);
+      }
     }
     return await finalizeReadConfigSnapshotInternalResult(deps, {
       snapshot: invalidSourceSnapshot(
         { path: "", errorCode: "CONFIG_READ_FAILED", message },
         fallbackSourceConfig,
-        // Diagnostic classification must not broaden readError's unavailable-source write guard.
         fallbackRaw === null ? { code: nodeError?.code ?? null } : undefined,
         error,
       ),
@@ -457,10 +468,10 @@ async function readConfigSnapshotWithPreparation(
   }
 }
 
-/** Preview recovery through the ordinary snapshot pipeline at the selected config path. */
 export async function prepareConfigRecoveryFromContext(
   context: ConfigIoContext,
   current: ConfigFileSnapshot,
+  intent?: "doctor-repair",
 ): Promise<PreparedConfigRecovery | null> {
   return await withArtifactPreservingStateReads(async () => {
     if (
@@ -486,11 +497,14 @@ export async function prepareConfigRecoveryFromContext(
       context.transformRecoveryCandidate,
     );
     const plan = await prepareSuspiciousConfigRead({
+      intent,
       deps: previewContext.deps,
+      measure: previewContext.deps.measure,
       configPath: context.configPath,
       raw: current.raw,
       parsed: current.parsed,
       prepareBackup: previewContext.prepareRecoveryBackupCandidate,
+      prepareBackupAsync: previewContext.prepareRecoveryBackupCandidateAsync,
     });
     if (!plan) {
       return null;
@@ -505,9 +519,15 @@ export async function prepareConfigRecoveryFromContext(
       if (isConfigReadFailure(snapshot)) {
         throw createConfigReadError(snapshot);
       }
-      return snapshot.valid ? { snapshot, pluginMetadataSnapshot, apply: plan.apply } : null;
+      return snapshot.valid
+        ? {
+            snapshot,
+            pluginMetadataSnapshot,
+            assertBackupUnchanged: plan.assertBackupUnchanged,
+            apply: plan.apply,
+          }
+        : null;
     } finally {
-      // The prepared writer keeps the selected environment; candidate env.vars are preview-only.
       restoreEnvChangesIfUnchanged({
         env: previewContext.deps.env,
         before: envBeforeRead,
@@ -523,8 +543,10 @@ export async function readConfigFileSnapshotFromContext(
 ): Promise<ConfigFileSnapshot> {
   return (
     await readConfigFileSnapshotInternal(context, {
+      allowCurrentPluginMetadata: options.allowCurrentPluginMetadata,
       recoverSuspicious: options.recoverSuspicious === true,
       allowSuspiciousRecovery: options.allowSuspiciousRecovery,
+      onSourceEnvApplied: options.onSourceEnvApplied,
     })
   ).snapshot;
 }
@@ -534,7 +556,6 @@ export async function readConfigFileSnapshotWithPluginMetadataFromContext(
   options: ConfigSnapshotMetadataReadOptions = {},
 ): Promise<ReadConfigFileSnapshotWithPluginMetadataResult> {
   const read = () => readConfigSnapshotWithPluginMetadata(context, options);
-  // Include metadata-only completion in the unobserved caller's inspection scope.
   return context.deps.observe ? read() : withArtifactPreservingStateReads(read);
 }
 
@@ -542,13 +563,12 @@ async function readConfigSnapshotWithPluginMetadata(
   context: ConfigIoContext,
   options: ConfigSnapshotMetadataReadOptions,
 ): Promise<ReadConfigFileSnapshotWithPluginMetadataResult> {
-  const preparation = captureManagedConfigSnapshotPreparation(context.configPath);
   const result = await readConfigFileSnapshotInternal(context, {
-    preparation,
     prepareValidation: options.prepareValidation,
     allowCurrentPluginMetadata: options.allowCurrentPluginMetadata,
     recoverSuspicious: options.recoverSuspicious === true,
     allowSuspiciousRecovery: options.allowSuspiciousRecovery,
+    onSourceEnvApplied: options.onSourceEnvApplied,
   });
   let pluginMetadataSnapshot = result.pluginMetadataSnapshot;
   if (
@@ -560,20 +580,9 @@ async function readConfigSnapshotWithPluginMetadata(
       env: context.deps.env,
       allowCurrentPluginMetadata: options.allowCurrentPluginMetadata,
     });
-    if (preparation) {
-      await preparation((prepare) =>
-        prepare({
-          kind: "metadata",
-          metadata: pluginMetadata,
-          config: result.snapshot.sourceConfig,
-        }),
-      );
-    } else {
-      await pluginMetadata.loadAsync(result.snapshot.sourceConfig);
-    }
+    await pluginMetadata.loadAsync(result.snapshot.sourceConfig);
     pluginMetadataSnapshot = pluginMetadata.getSnapshot();
   }
-  preparation?.assertCurrent();
   return {
     snapshot: result.snapshot,
     ...(result.strictIssues ? { strictIssues: result.strictIssues } : {}),
@@ -585,15 +594,24 @@ export async function readConfigFileSnapshotForWriteFromContext(
   context: ConfigIoContext,
   options: Pick<ConfigSnapshotReadOptions, "observe"> = {},
 ): Promise<ReadConfigFileSnapshotForWriteResult> {
-  const assertConfigPathForWrite = () => {
+  const assertConfigSelection = () => {
     if (resolveConfigPathForDeps(context.deps) !== context.configPath) {
       throw new ConfigMutationConflictError("config path changed since last load", {
         retryable: false,
       });
     }
   };
+  assertConfigSelection();
+  const pathProof = captureConfigFileWritePathProof(
+    context.configPath,
+    resolvePathViaExistingAncestorSync(context.configPath),
+    context.deps.fs,
+  );
+  const assertConfigPathForWrite = composeConfigWriteAssertions(
+    assertConfigSelection,
+    pathProof.assertCurrent,
+  );
   assertConfigPathForWrite();
-  // Per-call observation policy must not recapture the factory's path or environment.
   const readContext =
     options.observe === false ? { ...context, deps: { ...context.deps, observe: false } } : context;
   const read = () => readConfigFileSnapshotInternal(readContext);
@@ -609,7 +627,6 @@ export async function readConfigFileSnapshotForWriteFromContext(
       ownedConfigPathForWrite: context.configPath,
       includeFileHashesForWrite: result.includeFileHashesForWrite,
       includeFileTargetsForWrite: result.includeFileTargetsForWrite,
-      unsetPaths: resolveManagedUnsetPathsForWrite(undefined),
     },
   };
 }
@@ -620,7 +637,6 @@ export async function readBestEffortConfigSnapshotFromContext(
   const operation = async () => {
     const { snapshot } = await readConfigFileSnapshotInternal(context);
     return {
-      // The snapshot already materialized under the caller's plugin-validation policy.
       config: snapshot.valid
         ? context.finalizeLoadedRuntimeConfig(snapshot.config)
         : snapshot.config,
@@ -628,7 +644,6 @@ export async function readBestEffortConfigSnapshotFromContext(
       configDiagnostics: snapshot.valid ? null : { path: snapshot.path, issues: snapshot.issues },
     };
   };
-  // Unobserved CLI reads resolve plugin metadata before command-specific admission.
   return await (context.deps.observe ? operation() : withArtifactPreservingStateReads(operation));
 }
 
@@ -640,12 +655,9 @@ export async function readSourceConfigBestEffortFromContext(
   if (!deps.fs.existsSync(configPath)) {
     return {};
   }
-  // Best-effort legitimizes the fallback value, not the silence: consumers
-  // (update-channel selection, doctor lint) act on the result, so each
-  // degradation records why the real config was not used.
   try {
     const raw = deps.fs.readFileSync(configPath, "utf-8");
-    const parsed = parseConfigJson5(raw, deps.json5);
+    const parsed = parseConfigJson5(raw);
     if (!parsed.ok) {
       deps.logger.warn(
         `Config (${configPath}): best-effort read ignored unparseable config: ${parsed.error}`,

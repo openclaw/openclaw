@@ -1,8 +1,5 @@
-import type {
-  emptyLegacyContent,
-  LegacyTemplateResult,
-  solidContent,
-} from "../lit/solid-content.tsx";
+import type { JSX } from "@solidjs/web";
+import type { PanelTabStripTab } from "./panel-tab-strip-types.ts";
 
 export const PANEL_HOSTED_TABS_CHANGE_EVENT = "openclaw:panel-hosted-tabs-change";
 
@@ -24,28 +21,24 @@ export function notifyPanelHostedTabsChanged(
 export type PanelHostedTab = {
   id: string;
   label: string;
-  /** Page URL used for hostname favicon lookup when no explicit favicon is available. */
   url?: string;
-  /** Explicit icon URL; takes precedence over hostname lookup and `icon`. */
-  favicon?: string;
-  icon?: LegacyTemplateResult | Node;
+  favicon?: string | null;
+  icon?: JSX.Element;
   title?: string | null;
+  audio?: PanelTabStripTab["audio"];
   statusLabel?: string | null;
   badge?: string | null;
   className?: string;
+  closeDisabled?: boolean;
+  onActivate?: () => void;
 };
 
 export type PanelHostedTabsElement = HTMLElement & {
   readonly hostedTabs: PanelHostedTab[];
   readonly activeHostedTabId: string | null;
-  /** Header actions while this panel is the active side panel; rendered by the host in light DOM. */
-  readonly hostedActions?:
-    | LegacyTemplateResult
-    | Node
-    | typeof emptyLegacyContent
-    | ReturnType<typeof solidContent>;
-  selectHostedTab(id: string): void;
-  closeHostedTab(id: string): Promise<void>;
+  readonly hostedActions?: HTMLElement;
+  selectHostedTab(id: string, event?: MouseEvent | KeyboardEvent): void;
+  closeHostedTab(id: string): Promise<boolean | "verified" | void>;
 };
 
 export function readPanelHostedTabs(

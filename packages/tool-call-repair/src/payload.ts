@@ -15,6 +15,7 @@ import {
   isPlainTextToolNameChar,
   scanJsonObject,
   type JsonObjectScanState,
+  scanToolCallNameEnd,
   scanXmlishToolCall,
   skipHorizontalWhitespace,
   skipLineIndentation,
@@ -23,21 +24,19 @@ import {
   utf8ByteLengthWithinLimit,
 } from "./grammar.js";
 
-/** Parsed standalone plain-text tool call block with source offsets for repair. */
 export type PlainTextToolCallBlock = {
   arguments: Record<string, unknown>;
-  /** Exclusive end offset of the parsed block. */
   end: number;
-  /** Tool name parsed from bracket, Harmony, or XML-ish syntax. */
   name: string;
   raw: string;
-  /** Inclusive start offset of the parsed block. */
   start: number;
 };
 
 const DEFAULT_MAX_PLAIN_TEXT_TOOL_PAYLOAD_BYTES = 256_000;
 const MAX_PLAIN_TEXT_TOOL_NAME_CHARS = 120;
 const HARMONY_CHANNELS = ["commentary", "analysis", "final"] as const;
+const PLAIN_TEXT_TOOL_CALL_CANDIDATE_RE =
+  /(?:^|[\r\n])[^\S\r\n]*(?:\[(?:tool:)?[A-Za-z0-9_-]+\]\s*(?:\{|<parameter=)|(?:<\|channel\|>)?(?:commentary|analysis|final)[ \t]+to=|<function=)/i;
 
 export type PlainTextJsonToolCallSpan = { end: number; start: number };
 export type PlainTextJsonToolCallSyntax = "harmony" | "named-bracket" | "tool-bracket";
@@ -73,6 +72,7 @@ export type PlainTextToolCallScan = PlainTextToolCallScanBranches &
         next: number;
         overCap: boolean;
         payloadStart: number;
+        settled: boolean;
       }
     | {
         completeEnd?: number;
@@ -104,17 +104,6 @@ function isLiteralPrefixAt(text: string, start: number, literal: string): boolea
   return start >= 0 && available < literal.length && literal.startsWith(text.slice(start));
 }
 
-function scanToolNameEnd(text: string, start: number): number | null {
-  let end = start;
-  while (isPlainTextToolNameChar(text[end])) {
-    if (end - start === MAX_PLAIN_TEXT_TOOL_NAME_CHARS) {
-      return null;
-    }
-    end += 1;
-  }
-  return end;
-}
-
 function candidate<NameComplete extends boolean>(
   syntax: PlainTextJsonToolCallSyntax,
   name: PlainTextJsonToolCallSpan,
@@ -139,8 +128,8 @@ function scanBracketOpening(
     return { kind: "prefix" };
   }
   const nameStart = cursor;
-  const nameEnd = scanToolNameEnd(text, nameStart);
-  if (nameEnd === null) {
+  const nameEnd = scanToolCallNameEnd(text, nameStart, isPlainTextToolNameChar);
+  if (nameEnd - nameStart > MAX_PLAIN_TEXT_TOOL_NAME_CHARS) {
     return { kind: "invalid", at: nameStart + MAX_PLAIN_TEXT_TOOL_NAME_CHARS };
   }
   const name = { start: nameStart, end: nameEnd };
@@ -206,8 +195,8 @@ function scanHarmonyOpening(text: string, start: number): PlainTextJsonToolCallO
   cursor += "to=".length;
 
   const nameStart = cursor;
-  const nameEnd = scanToolNameEnd(text, nameStart);
-  if (nameEnd === null) {
+  const nameEnd = scanToolCallNameEnd(text, nameStart, isPlainTextToolNameChar);
+  if (nameEnd - nameStart > MAX_PLAIN_TEXT_TOOL_NAME_CHARS) {
     return { kind: "invalid", at: nameStart + MAX_PLAIN_TEXT_TOOL_NAME_CHARS };
   }
   const name = { start: nameStart, end: nameEnd };
@@ -239,7 +228,6 @@ function scanHarmonyOpening(text: string, start: number): PlainTextJsonToolCallO
   return { kind: "complete", cursor, value };
 }
 
-/** Uncapped structural scan shared by parsing, stripping, and stream buffering. */
 export function scanPlainTextJsonToolCall(
   text: string,
   start = 0,
@@ -294,7 +282,6 @@ export function scanPlainTextJsonToolCall(
     : { ...value, payload, kind: "complete", end: json.end };
 }
 
-/** Classifies one JSON/XML call candidate and provides monotonic scan progress. */
 export function scanPlainTextToolCall(
   text: string,
   start = 0,
@@ -355,6 +342,8 @@ export function scanPlainTextToolCall(
         next: complete.end,
         overCap: payloadOverCap,
         payloadStart: complete.payload.start,
+        settled:
+          complete.end > complete.payload.end || skipWhitespace(text, complete.end) < text.length,
       };
     }
     return {
@@ -506,51 +495,159 @@ export function parseStandalonePlainTextToolCallBlocks(
   return blocks.length > 0 ? blocks : null;
 }
 
-/** Removes full-line standalone plain-text tool-call blocks from user-visible text. */
 export function stripPlainTextToolCallBlocks(
   text: string,
   options: { resolveProtectedRanges?: PlainTextToolCallProtectedRangeResolver } = {},
 ): string {
-  if (
-    !/(?:^|[\r\n])[^\S\r\n]*\[(?:tool:)?[A-Za-z0-9_-]+\]\s*(?:\{|<parameter=)/i.test(text) &&
-    !/(?:^|[\r\n])[^\S\r\n]*(?:<\|channel\|>)?(?:commentary|analysis|final)[ \t]+to=/.test(text) &&
-    !/(?:^|[\r\n])[^\S\r\n]*<function=/i.test(text)
-  ) {
+  if (!PLAIN_TEXT_TOOL_CALL_CANDIDATE_RE.test(text)) {
     return text;
   }
-  const protectedRanges = options.resolveProtectedRanges?.(text) ?? [];
+  return projectPlainTextToolCallBlocks(text, options).text;
+}
+
+export function createPlainTextToolCallBraceProbe(
+  includePrefixes = false,
+): (delta: string) => boolean {
+  let lineStart = true;
+  let header = "";
+  let awaitingPayload = "";
+  return (delta) => {
+    for (const char of delta) {
+      if (char === "\r" || char === "\n") {
+        lineStart = true;
+        header = "";
+        if (awaitingPayload && !awaitingPayload.endsWith("\n")) {
+          awaitingPayload += "\n";
+        }
+        continue;
+      }
+      if (awaitingPayload) {
+        if (/\s/u.test(char)) {
+          continue;
+        }
+        const opening = char === "{" ? scanBracketOpening(awaitingPayload + char, 0) : undefined;
+        awaitingPayload = "";
+        if (opening?.kind === "complete") {
+          return true;
+        }
+      }
+      if (header) {
+        header += char;
+        if (char === "]") {
+          awaitingPayload = header;
+          header = "";
+        } else if (
+          /\s/u.test(char) ||
+          header.length > MAX_PLAIN_TEXT_TOOL_NAME_CHARS + "[tool:]".length
+        ) {
+          header = "";
+        }
+        continue;
+      }
+      if (!lineStart || /[^\S\r\n]/u.test(char)) {
+        continue;
+      }
+      lineStart = false;
+      if (
+        includePrefixes &&
+        (char === "[" || char === "<" || HARMONY_CHANNELS.some((channel) => channel[0] === char))
+      ) {
+        return true;
+      }
+      if (char === "[") {
+        header = char;
+      }
+    }
+    return false;
+  };
+}
+
+export function projectPlainTextToolCallBlocks(
+  text: string,
+  options: {
+    resolveProtectedRanges?: PlainTextToolCallProtectedRangeResolver;
+    settleBefore?: number;
+    preview?: boolean;
+    isProtectionSettled?: (offset: number) => boolean;
+  } = {},
+): {
+  text: string;
+  retainStart: number;
+  retainedOutputStart: number;
+  unsettled: boolean;
+} {
+  let protectedRanges: ReturnType<PlainTextToolCallProtectedRangeResolver> | undefined;
+  const isProtected = (offset: number) =>
+    isOffsetInProtectedRanges(
+      offset,
+      (protectedRanges ??= options.resolveProtectedRanges?.(text) ?? []),
+    );
   let result = "";
   let cursor = 0;
   let index = 0;
+  let retainStart = 0;
+  let retainedOutputStart = 0;
+  let pending = false;
+  const pendingResult = (end?: number) => ({
+    text: result + text.slice(cursor, end),
+    retainStart,
+    retainedOutputStart,
+    unsettled: true,
+  });
   while (index < text.length) {
     const lineStart = index === 0 || text[index - 1] === "\n" || text[index - 1] === "\r";
     if (!lineStart) {
       index += 1;
       continue;
     }
+    if (!pending && index <= (options.settleBefore ?? text.length)) {
+      retainStart = index;
+      retainedOutputStart = result.length + index - cursor;
+    }
     const blockStart = skipLineIndentation(text, index);
-    if (isOffsetInProtectedRanges(blockStart, protectedRanges)) {
+    const protectedCandidate =
+      (text[blockStart] === "[" ||
+        text[blockStart] === "<" ||
+        HARMONY_CHANNELS.some((channel) => channel[0] === text[blockStart])) &&
+      isProtected(blockStart);
+    if (
+      protectedCandidate &&
+      (!options.preview || options.isProtectionSettled?.(blockStart) !== false)
+    ) {
       index += 1;
       continue;
     }
     const scan = scanPlainTextToolCall(text, blockStart);
     if (scan.kind === "invalid") {
-      // The scanner owns everything before `at` as one malformed candidate. Honor that
-      // progress so nested line starts inside its payload are not rescanned quadratically.
       index = Math.max(index + 1, scan.next);
       continue;
     }
+    if (options.preview && (scan.kind === "prefix" || protectedCandidate)) {
+      return pendingResult(index);
+    }
+    pending ||= scan.kind === "prefix" || !scan.settled;
     let blockEnd = scan.kind === "complete" ? scan.end : scan.completeEnd;
     if (blockEnd === undefined) {
-      return result + text.slice(cursor);
+      return pendingResult();
     }
     result += text.slice(cursor, index);
     while (true) {
       const adjacentStart = skipLineIndentation(text, blockEnd);
-      if (isOffsetInProtectedRanges(adjacentStart, protectedRanges)) {
+      const protectedAdjacent = isProtected(adjacentStart);
+      if (
+        protectedAdjacent &&
+        (!options.preview || options.isProtectionSettled?.(adjacentStart) !== false)
+      ) {
         break;
       }
       const adjacent = scanPlainTextToolCall(text, adjacentStart);
+      if (
+        options.preview &&
+        (adjacent.kind === "prefix" || (protectedAdjacent && adjacent.kind === "complete"))
+      ) {
+        return pendingResult(cursor);
+      }
+      pending ||= adjacent.kind === "prefix" || (adjacent.kind === "complete" && !adjacent.settled);
       const adjacentEnd =
         adjacent.kind === "complete"
           ? adjacent.end
@@ -570,5 +667,14 @@ export function stripPlainTextToolCallBlocks(
     index = cursor;
   }
   result += text.slice(cursor);
-  return result;
+  if (!pending && text.endsWith("\n") && text.length <= (options.settleBefore ?? text.length)) {
+    retainStart = text.length;
+    retainedOutputStart = result.length;
+  }
+  return {
+    text: result,
+    retainStart,
+    retainedOutputStart,
+    unsettled: pending,
+  };
 }

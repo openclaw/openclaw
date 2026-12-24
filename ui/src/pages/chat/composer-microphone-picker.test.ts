@@ -1,17 +1,26 @@
-import { afterEach, assert, describe, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import { ComposerMicrophonePicker } from "./composer-microphone-picker.ts";
+import { prioritizeChatReconnect } from "../../app/connection-bootstrap-reconnect.test-support.ts";
+import { createGatewayMetadataObserver } from "../../app/gateway-observers.ts";
+import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
+import { buildCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
+import { ComposerMicrophoneOwner } from "./composer-microphone-picker.ts";
 import * as realtimeTalkInput from "./talk/input.ts";
 
-function catalog(ready: boolean) {
-  return {
-    realtime: { ready, providers: [] },
-    transcription: { ready, providers: [] },
-  };
+const catalog = (ready: boolean) => ({ realtime: { ready }, transcription: { ready } });
+type Request = (method: string) => Promise<unknown>;
+let picker: ComposerMicrophoneOwner;
+function expectStatus(status: string) {
+  expect(picker).toMatchObject({ realtimeStatus: status, dictationStatus: status });
 }
-
-let picker: ComposerMicrophonePicker;
+function connect(request: Request, update: () => void = vi.fn(), sessionKey?: string) {
+  const client = { request } as unknown as GatewayBrowserClient;
+  picker = new ComposerMicrophoneOwner();
+  picker.subscribe(update);
+  picker.syncCatalog(client, true, sessionKey);
+  return client;
+}
 
 afterEach(() => {
   picker?.dispose();
@@ -19,202 +28,401 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("composer voice readiness", () => {
-  it("reloads session readiness and rejects results from the previous session", async () => {
-    const previous = createDeferred<ReturnType<typeof catalog>>();
-    const current = createDeferred<ReturnType<typeof catalog>>();
-    const readCatalog = vi
-      .fn()
-      .mockResolvedValueOnce(catalog(true))
-      .mockReturnValueOnce(previous.promise)
-      .mockReturnValueOnce(current.promise);
-    const request = vi.fn((method: string) =>
-      method === "talk.config" ? Promise.resolve({}) : readCatalog(),
-    );
-    const client = { request } as unknown as GatewayBrowserClient;
-    let updated = createDeferred();
-    const requestUpdate = vi.fn(() => updated.resolve());
-    picker = new ComposerMicrophonePicker(requestUpdate);
-    picker.syncCatalog(client, true, "agent:first:main");
-    await updated.promise;
-    expect(picker.realtimeStatus).toBe("ready");
-    expect(picker.dictationStatus).toBe("ready");
-
-    window.dispatchEvent(new Event("focus"));
-    updated = createDeferred();
-    picker.syncCatalog(client, true, "agent:second:main");
-    expect(picker.realtimeStatus).toBe("checking");
-    expect(picker.dictationStatus).toBe("checking");
-    expect(request).toHaveBeenCalledWith("talk.catalog", { sessionKey: "agent:second:main" });
-    current.resolve(catalog(false));
-    await updated.promise;
-    expect(picker.realtimeStatus).toBe("unavailable");
-    expect(picker.dictationStatus).toBe("unavailable");
-
-    requestUpdate.mockClear();
-    previous.resolve(catalog(true));
-    await previous.promise;
-    await Promise.resolve();
-    expect(picker.realtimeStatus).toBe("unavailable");
-    expect(picker.dictationStatus).toBe("unavailable");
-    expect(requestUpdate).not.toHaveBeenCalled();
-    picker.syncCatalog(client, true, "agent:second:main");
-    expect(readCatalog).toHaveBeenCalledTimes(3);
-  });
-
-  it("refreshes after returning from login on the same Gateway connection", async () => {
-    let ready = false;
-    const request = vi.fn(async (method: string) =>
-      method === "talk.config" ? {} : catalog(ready),
-    );
-    const client = { request } as unknown as GatewayBrowserClient;
-    picker = new ComposerMicrophonePicker(vi.fn());
-    picker.syncCatalog(client, true);
-    await vi.waitFor(() => expect(picker.realtimeStatus).toBe("unavailable"));
-
-    ready = true;
-    window.dispatchEvent(new Event("focus"));
-
-    await vi.waitFor(() => expect(picker.realtimeStatus).toBe("ready"));
-    expect(picker.dictationStatus).toBe("ready");
-    expect(request).toHaveBeenCalledTimes(4);
-    expect(request).toHaveBeenCalledWith("talk.catalog", {});
-    expect(picker.open).toBe(false);
-  });
-
-  it("retires focus requests on disposal and reconnects a reused picker without stale results", async () => {
-    const stale = createDeferred<ReturnType<typeof catalog>>();
-    const readCatalog = vi
-      .fn()
-      .mockResolvedValueOnce(catalog(false))
-      .mockReturnValueOnce(stale.promise)
-      .mockResolvedValue(catalog(true));
-    const request = vi.fn((method: string) =>
-      method === "talk.config" ? Promise.resolve({}) : readCatalog(),
-    );
-    const client = { request } as unknown as GatewayBrowserClient;
-    const requestUpdate = vi.fn();
-    picker = new ComposerMicrophonePicker(requestUpdate);
-    picker.syncCatalog(client, true);
-    await vi.waitFor(() => expect(picker.realtimeStatus).toBe("unavailable"));
-    window.dispatchEvent(new Event("focus"));
-    expect(readCatalog).toHaveBeenCalledTimes(2);
-
-    picker.dispose();
-    window.dispatchEvent(new Event("focus"));
-    expect(readCatalog).toHaveBeenCalledTimes(2);
-    expect(picker.realtimeStatus).toBe("unknown");
-
-    picker.syncCatalog(client, true);
-    await vi.waitFor(() => expect(picker.realtimeStatus).toBe("ready"));
-    requestUpdate.mockClear();
-    stale.resolve(catalog(false));
-    await stale.promise;
-    await Promise.resolve();
-    expect(picker.realtimeStatus).toBe("ready");
-    expect(requestUpdate).not.toHaveBeenCalled();
-
-    window.dispatchEvent(new Event("focus"));
-    expect(readCatalog).toHaveBeenCalledTimes(4);
-    picker.syncCatalog(client, false);
-    window.dispatchEvent(new Event("focus"));
-    expect(readCatalog).toHaveBeenCalledTimes(4);
-  });
-
-  it.each([
-    { name: "configured Talk output", talkProvider: "openai", talkReady: true, ready: true },
-    { name: "unconfigured Talk output", talkProvider: "openai", talkReady: false, ready: false },
-    { name: "configured TTS output", ttsReady: true, ready: true },
-    { name: "configured TTS fallback", fallbackReady: true, ready: true },
-    { name: "no speech output", ready: false },
-  ])("admits split Talk only with $name", async (scenario) => {
-    const loaded = createDeferred();
-    const request = vi.fn(async (method: string) => {
-      if (method === "talk.config") {
-        return {
-          config: { talk: { provider: scenario.talkProvider, realtime: { mode: "stt-tts" } } },
-        };
-      }
-      if (method === "tts.status") {
-        return {
-          provider: "openai",
-          providerStates: [{ id: "openai", configured: scenario.ttsReady === true }],
-          fallbackProviders: scenario.fallbackReady ? ["kokoro"] : [],
-        };
-      }
-      return {
-        realtime: { ready: false },
-        transcription: { ready: true },
-        speech: {
-          activeProvider: scenario.talkProvider,
-          providers: [
-            { id: "openai", configured: scenario.talkReady === true },
-            { id: "other", configured: true },
-          ],
+it.each(
+  ["claude", "codex", "beam"].flatMap((catalogId) =>
+    [undefined, "other"].map((agentId) =>
+      buildCatalogSessionKey(
+        {
+          catalogId,
+          hostId: "gateway:local",
+          threadId: "native:thread/123",
         },
-      };
-    });
-    picker = new ComposerMicrophonePicker(() => loaded.resolve());
-    picker.syncCatalog({ request } as unknown as GatewayBrowserClient, true);
-    await loaded.promise;
-    expect(picker.realtimeStatus).toBe(scenario.ready ? "ready" : "unavailable");
-    expect(picker.dictationStatus).toBe("ready");
-    expect(request.mock.calls.some(([method]) => method === "tts.status")).toBe(
-      !scenario.talkProvider,
-    );
+        agentId,
+      ),
+    ),
+  ),
+)("waits for adoption before discovering Talk for %s", async (sessionKey) => {
+  const request = vi.fn(async (method: string) => (method === "talk.config" ? {} : catalog(true)));
+  const client = connect(request, undefined, sessionKey);
+  window.dispatchEvent(new Event("focus"));
+  expect(await picker.readDictationReady()).toBe("deferred");
+  expect(request).not.toHaveBeenCalled();
+  expectStatus("deferred");
+  picker.syncCatalog(client, true, "agent:other:adopted-native");
+  await vi.waitFor(() => expectStatus("ready"));
+  expect(request).toHaveBeenCalledWith("talk.catalog", {
+    sessionKey: "agent:other:adopted-native",
   });
 });
 
-describe("media permission lifetime: composer", () => {
-  it.each(["close", "dispose", "replace", "remain open"] as const)(
-    "%s during pending discovery",
-    async (transition) => {
-      const initial = createDeferred<MediaDeviceInfo[]>();
-      const replacement = createDeferred<MediaDeviceInfo[]>();
-      const enumerateDevices = vi.fn().mockReturnValueOnce(initial.promise);
-      if (transition === "replace") {
-        enumerateDevices.mockReturnValueOnce(replacement.promise);
-      }
-      enumerateDevices.mockResolvedValue([]);
-      const stop = vi.fn();
-      const getUserMedia = vi.fn().mockResolvedValue({ getTracks: () => [{ stop }] });
-      const addEventListener = vi.fn();
-      const removeEventListener = vi.fn();
-      vi.stubGlobal("navigator", {
-        mediaDevices: { enumerateDevices, getUserMedia, addEventListener, removeEventListener },
-      });
-      // Call through unchanged: the returned promise only makes the actual owner boundary awaitable.
-      const discovery = vi.spyOn(realtimeTalkInput, "discoverRealtimeTalkInputs");
-      picker = new ComposerMicrophonePicker(vi.fn());
-      picker.handleOpen();
-      expect(enumerateDevices).toHaveBeenCalledOnce();
-      expect(getUserMedia).not.toHaveBeenCalled();
-      if (transition === "dispose") {
-        picker.dispose();
-      } else if (transition !== "remain open") {
-        picker.handleClose();
-      }
-      if (transition === "replace") {
-        picker.handleOpen();
-      }
-      initial.resolve([]);
-      const initialDiscovery = discovery.mock.results[0];
-      assert.isDefined(initialDiscovery);
-      await initialDiscovery.value;
-      const staleProbes = getUserMedia.mock.calls.length;
-      if (transition === "replace") {
-        replacement.resolve([]);
-        const replacementDiscovery = discovery.mock.results[1];
-        assert.isDefined(replacementDiscovery);
-        await replacementDiscovery.value;
-      }
-      expect(staleProbes).toBe(transition === "remain open" ? 1 : 0);
-      const permits = transition === "remain open" || transition === "replace";
-      expect(getUserMedia).toHaveBeenCalledTimes(permits ? 1 : 0);
-      expect(stop).toHaveBeenCalledTimes(permits ? 1 : 0);
-      expect(picker.open).toBe(permits);
-      picker.dispose();
-      expect(removeEventListener.mock.calls).toEqual(addEventListener.mock.calls);
-    },
+it("notifies the composer once when a ready session enters an external catalog", async () => {
+  const request = vi.fn(async (method: string) => (method === "talk.config" ? {} : catalog(true)));
+  const observed: string[][] = [];
+  const client = connect(
+    request,
+    () => observed.push([picker.realtimeStatus, picker.dictationStatus]),
+    "agent:main:main",
   );
+  await vi.waitFor(() => expect(observed.at(-1)).toEqual(["ready", "ready"]));
+  observed.length = 0;
+  request.mockClear();
+  const key = "agent:main:catalog:claude:gateway:42";
+  picker.syncCatalog(client, true, key);
+  expect(observed).toEqual([["deferred", "deferred"]]);
+  picker.syncCatalog(client, true, key);
+  expect(observed).toHaveLength(1);
+  expect(request).not.toHaveBeenCalled();
+});
+
+it("retires pending discovery when navigation enters an external catalog", async () => {
+  const pending = createDeferred<ReturnType<typeof catalog>>();
+  const request = vi.fn((method: string) =>
+    method === "talk.config" ? Promise.resolve({}) : pending.promise,
+  );
+  const client = connect(request, undefined, "agent:main:main");
+  picker.syncCatalog(client, true, "agent:main:catalog:claude:gateway:123");
+  pending.resolve(catalog(true));
+  await pending.promise;
+  await Promise.resolve();
+  expectStatus("deferred");
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
+it("does not send write-scoped dictation discovery for an external catalog", async () => {
+  const request = vi.fn();
+  const client = {
+    request,
+    auth: { role: "operator", scopes: ["operator.sessions.write"] },
+  } as unknown as GatewayBrowserClient;
+  picker = new ComposerMicrophoneOwner();
+  picker.syncCatalog(client, true, "agent:main:catalog:claude:gateway:123");
+  expect(await picker.readDictationReady()).toBe("deferred");
+  expect(request).not.toHaveBeenCalled();
+  expectStatus("deferred");
+});
+
+it("keeps adopted discovery behind the pending reconnect reply", async () => {
+  const request = vi.fn(async (method: string) => (method === "talk.config" ? {} : catalog(true)));
+  const client = { request } as unknown as GatewayBrowserClient;
+  const host = { sessionKey: "agent:other:adopted-native" };
+  const coordinator = prioritizeChatReconnect(host, client, { replyRunId: () => "reply-1" });
+  coordinator.synchronize({ client, connected: true });
+  picker = new ComposerMicrophoneOwner();
+  picker.syncCatalog(client, true, "agent:main:catalog:claude:gateway:123");
+  picker.syncCatalog(client, true, host.sessionKey);
+  await Promise.resolve();
+  expect(request).not.toHaveBeenCalled();
+  coordinator.reset();
+  await Promise.resolve();
+  window.dispatchEvent(new Event("focus"));
+  await vi.waitFor(() => expectStatus("ready"));
+  expect(request).toHaveBeenCalledWith("talk.catalog", { sessionKey: host.sessionKey });
+});
+
+it.each(["session", "dispose"] as const)(
+  "retires stale catalog requests after %s",
+  async (transition) => {
+    const session = transition === "session";
+    const stale = createDeferred<ReturnType<typeof catalog>>();
+    const current = createDeferred<ReturnType<typeof catalog>>();
+    const readCatalog = vi
+      .fn()
+      .mockResolvedValueOnce(catalog(session))
+      .mockReturnValueOnce(stale.promise)
+      .mockReturnValueOnce(current.promise);
+    if (!session) {
+      readCatalog.mockResolvedValue(catalog(true));
+    }
+    const request = vi.fn((method: string) =>
+      method === "talk.config" ? Promise.resolve({}) : readCatalog(),
+    );
+    let updated = createDeferred();
+    const onCatalogChange = vi.fn(() => {
+      if (picker.realtimeStatus !== "checking") {
+        updated.resolve();
+      }
+    });
+    const client = connect(request, onCatalogChange, session ? "agent:first:main" : undefined);
+    await updated.promise;
+    expectStatus(session ? "ready" : "unavailable");
+    window.dispatchEvent(new Event("focus"));
+    updated = createDeferred();
+    if (session) {
+      picker.syncCatalog(client, true, "agent:second:main");
+      expectStatus("checking");
+      expect(request).toHaveBeenCalledWith("talk.catalog", { sessionKey: "agent:second:main" });
+    } else {
+      expect(readCatalog).toHaveBeenCalledTimes(2);
+      picker.dispose();
+      window.dispatchEvent(new Event("focus"));
+      expect(readCatalog).toHaveBeenCalledTimes(2);
+      expect(picker.realtimeStatus).toBe("unknown");
+      picker.syncCatalog(client, true);
+    }
+    current.resolve(catalog(!session));
+    await updated.promise;
+    const status = session ? "unavailable" : "ready";
+    expectStatus(status);
+    onCatalogChange.mockClear();
+    stale.resolve(catalog(session));
+    await stale.promise;
+    await Promise.resolve();
+    expectStatus(status);
+    expect(onCatalogChange).not.toHaveBeenCalled();
+    if (session) {
+      picker.syncCatalog(client, true, "agent:second:main");
+      expect(readCatalog).toHaveBeenCalledTimes(3);
+    } else {
+      window.dispatchEvent(new Event("focus"));
+      expect(readCatalog).toHaveBeenCalledTimes(4);
+      picker.syncCatalog(client, false);
+      window.dispatchEvent(new Event("focus"));
+      expect(readCatalog).toHaveBeenCalledTimes(4);
+    }
+  },
+);
+
+it("refreshes after returning from login on the same Gateway connection", async () => {
+  let ready = false;
+  const request = vi.fn(async (method: string) => (method === "talk.config" ? {} : catalog(ready)));
+  connect(request);
+  await vi.waitFor(() => expect(picker.realtimeStatus).toBe("unavailable"));
+
+  ready = true;
+  window.dispatchEvent(new Event("focus"));
+
+  await vi.waitFor(() => expect(picker.realtimeStatus).toBe("ready"));
+  expect(picker).toMatchObject({ dictationStatus: "ready", open: false });
+  expect(request).toHaveBeenCalledTimes(4);
+  expect(request).toHaveBeenCalledWith("talk.catalog", {});
+});
+
+it.each([
+  ["configured Talk", "openai", true, false, false, true],
+  ["unconfigured Talk", "openai", false, false, false, false],
+  ["configured TTS", undefined, false, true, false, true],
+  ["TTS fallback", undefined, false, false, true, true],
+  ["no speech", undefined, false, false, false, false],
+] as const)(
+  "admits split Talk only with %s output",
+  async (_, talkProvider, talkReady, ttsReady, fallbackReady, ready) => {
+    const loaded = createDeferred();
+    const responses: Record<string, unknown> = {
+      "talk.config": {
+        config: { talk: { provider: talkProvider, realtime: { mode: "stt-tts" } } },
+      },
+      "tts.status": {
+        provider: "openai",
+        providerStates: [{ id: "openai", configured: ttsReady }],
+        fallbackProviders: fallbackReady ? ["kokoro"] : [],
+      },
+      "talk.catalog": {
+        realtime: { ready: false },
+        transcription: { ready: true },
+        speech: {
+          activeProvider: talkProvider,
+          providers: [
+            { id: "openai", configured: talkReady, apiKeyRequired: !talkReady },
+            { id: "other", configured: true },
+          ],
+        },
+      },
+    };
+    const request = vi.fn(async (method: string) => responses[method]);
+    connect(request, () => {
+      if (picker.realtimeStatus !== "checking") {
+        loaded.resolve();
+      }
+    });
+    await loaded.promise;
+    expect(picker).toMatchObject({
+      realtimeStatus: ready ? "ready" : "unavailable",
+      dictationStatus: "ready",
+      apiKeyProviders: { speech: ready ? undefined : "openai" },
+    });
+    expect(request.mock.calls.some(([method]) => method === "tts.status")).toBe(!talkProvider);
+  },
+);
+
+it.each(["close", "dispose", "replace", "remain open"] as const)(
+  "media permission lifetime: %s during pending discovery",
+  async (transition) => {
+    const initial = createDeferred<MediaDeviceInfo[]>();
+    const replacement = createDeferred<MediaDeviceInfo[]>();
+    const enumerateDevices = vi.fn().mockReturnValueOnce(initial.promise);
+    if (transition === "replace") {
+      enumerateDevices.mockReturnValueOnce(replacement.promise);
+    }
+    enumerateDevices.mockResolvedValue([]);
+    const stop = vi.fn();
+    const getUserMedia = vi.fn().mockResolvedValue({ getTracks: () => [{ stop }] });
+    const addEventListener = vi.fn();
+    const removeEventListener = vi.fn();
+    vi.stubGlobal("navigator", {
+      mediaDevices: { enumerateDevices, getUserMedia, addEventListener, removeEventListener },
+    });
+    const discovery = vi.spyOn(realtimeTalkInput, "discoverRealtimeTalkInputs");
+    picker = new ComposerMicrophoneOwner();
+    picker.handleOpen();
+    expect(enumerateDevices).toHaveBeenCalledOnce();
+    expect(getUserMedia).not.toHaveBeenCalled();
+    if (transition === "dispose") {
+      picker.dispose();
+    } else if (transition !== "remain open") {
+      picker.handleClose();
+    }
+    if (transition === "replace") {
+      picker.handleOpen();
+    }
+    initial.resolve([]);
+    await discovery.mock.results[0]!.value;
+    const staleProbes = getUserMedia.mock.calls.length;
+    if (transition === "replace") {
+      replacement.resolve([]);
+      await discovery.mock.results[1]!.value;
+    }
+    expect(staleProbes).toBe(transition === "remain open" ? 1 : 0);
+    const permits = transition === "remain open" || transition === "replace";
+    expect(getUserMedia).toHaveBeenCalledTimes(permits ? 1 : 0);
+    expect(stop).toHaveBeenCalledTimes(permits ? 1 : 0);
+    expect(picker.open).toBe(permits);
+    picker.dispose();
+    expect(removeEventListener.mock.calls).toEqual(addEventListener.mock.calls);
+  },
+);
+
+it("loads only session-scoped dictation readiness for a guest", async () => {
+  const request = vi.fn().mockResolvedValue(catalog(true));
+  const client = {
+    request,
+    auth: { role: "operator", scopes: ["operator.sessions.write"] },
+  } as unknown as GatewayBrowserClient;
+  picker = new ComposerMicrophoneOwner();
+  picker.syncCatalog(client, true, "agent:roboclaw:guest-chat");
+  await vi.waitFor(() => expect(picker.dictationStatus).toBe("ready"));
+  expect(request.mock.calls).toEqual([
+    ["talk.catalog", { sessionKey: "agent:roboclaw:guest-chat" }],
+  ]);
+  expect(picker.realtimeStatus).toBe("unavailable");
+  expect(picker.canConfigure).toBe(false);
+});
+
+it.each([undefined, "agent:roboclaw:guest-chat"])(
+  "does not discover dictation without writable session authority (%s)",
+  async (sessionKey) => {
+    const request = vi.fn();
+    const client = {
+      request,
+      auth: {
+        role: "operator",
+        scopes: sessionKey ? ["operator.sessions.read"] : ["operator.sessions.write"],
+      },
+    } as unknown as GatewayBrowserClient;
+    picker = new ComposerMicrophoneOwner();
+    picker.syncCatalog(client, true, sessionKey);
+    expect(request).not.toHaveBeenCalled();
+    expectStatus("unavailable");
+    expect(picker.canConfigure).toBe(false);
+  },
+);
+
+const catalogKeys = (request: ReturnType<typeof vi.fn>) =>
+  request.mock.calls
+    .filter(([method]) => method === "talk.catalog")
+    .map(([, params]) => (params as { sessionKey?: string }).sessionKey);
+
+function openChat(client: GatewayBrowserClient, sessionKey: string) {
+  picker.dispose();
+  picker = new ComposerMicrophoneOwner();
+  picker.syncCatalog(client, true, sessionKey);
+}
+
+it("opens other chats of an agent with voice ready and keeps agents apart", async () => {
+  const request = vi.fn(async (method: string) => (method === "talk.catalog" ? catalog(true) : {}));
+  const client = connect(request, undefined, "agent:main:first");
+  await vi.waitFor(() => expectStatus("ready"));
+
+  openChat(client, "agent:other:first");
+  expectStatus("checking");
+  await vi.waitFor(() => expectStatus("ready"));
+
+  for (const chat of ["agent:main:second", "agent:other:second", "agent:main:first"]) {
+    openChat(client, chat);
+    expectStatus("ready");
+    await expect(picker.readDictationReady()).resolves.toBe(true);
+  }
+  expect(catalogKeys(request)).toEqual(["agent:main:first", "agent:other:first"]);
+
+  picker.handleOpen(false);
+  expectStatus("ready");
+  await vi.waitFor(() => expect(catalogKeys(request)).toHaveLength(3));
+  expect(catalogKeys(request)[2]).toBe("agent:main:first");
+});
+
+it("reads voice again in the next chat while voice is not ready", async () => {
+  let ready = false;
+  const request = async (method: string) => (method === "talk.catalog" ? catalog(ready) : {});
+  const client = connect(request, undefined, "agent:main:first");
+  await vi.waitFor(() => expectStatus("unavailable"));
+  ready = true;
+  openChat(client, "agent:main:second");
+  await vi.waitFor(() => expectStatus("ready"));
+});
+
+it.each([
+  ["config.changed", {}],
+  ["plugins.changed", {}],
+  ["chat.metadata.changed", { authChanged: true }],
+  ["reconnect", {}],
+])("reads voice again after %s, even when a read was pending", async (event, payload) => {
+  const pending = createDeferred<ReturnType<typeof catalog>>();
+  const read = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValue(catalog(true));
+  const request = vi.fn(async (method: string) => (method === "talk.catalog" ? read() : {}));
+  const client = connect(request, undefined, "agent:main:first");
+  const observer = createGatewayMetadataObserver(() => true);
+  const invalidate = () => {
+    if (event === "reconnect") {
+      const connected = { client, hello: null, phase: "connected" };
+      observer.synchronize(
+        connected as unknown as ApplicationGatewaySnapshot,
+        { ...connected, phase: "connecting" } as unknown as ApplicationGatewaySnapshot,
+      );
+    } else {
+      observer.receive({ type: "event", event, payload }, { client, hello: null });
+    }
+  };
+
+  invalidate();
+  pending.resolve(catalog(true));
+  await vi.waitFor(() => expectStatus("ready"));
+  openChat(client, "agent:main:second");
+  expectStatus("checking");
+  await vi.waitFor(() => expectStatus("ready"));
+
+  invalidate();
+  openChat(client, "agent:main:third");
+  expectStatus("checking");
+  expect(catalogKeys(request)).toHaveLength(3);
+});
+
+it("does not reuse a ready answer for a guest", async () => {
+  const request = vi.fn(async (method: string) => (method === "talk.catalog" ? catalog(true) : {}));
+  const client = connect(request, undefined, "agent:main:first");
+  await vi.waitFor(() => expectStatus("ready"));
+  Object.assign(client, { auth: { role: "operator", scopes: ["operator.sessions.write"] } });
+  openChat(client, "agent:main:second");
+  await vi.waitFor(() => expect(picker.dictationStatus).toBe("ready"));
+  expect(picker.realtimeStatus).toBe("unavailable");
+  expect(catalogKeys(request)).toHaveLength(2);
+});
+
+it("uses the latest readiness when a focus refresh overtakes a pending dictation check", async () => {
+  const first = createDeferred<ReturnType<typeof catalog>>();
+  const load = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue(catalog(false));
+  connect(async (method) => (method === "talk.catalog" ? load() : {}));
+  const answer = picker.readDictationReady();
+  window.dispatchEvent(new Event("focus"));
+  await vi.waitFor(() => expectStatus("unavailable"));
+  first.resolve(catalog(true));
+  await expect(answer).resolves.toBe(false);
 });

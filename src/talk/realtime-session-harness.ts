@@ -1,3 +1,4 @@
+import { rememberBoundedKey } from "../infra/dedupe.js";
 import {
   type RealtimeVoiceAgentTalkbackQueue,
   createRealtimeVoiceAgentTalkbackQueue,
@@ -56,7 +57,6 @@ const harnessResponseOwners = new WeakMap<
   RealtimeVoiceHarnessResponseOwner
 >();
 
-/** Core-only adapter for direct provider bridges that cannot use createBridge(). */
 export function handleRealtimeVoiceHarnessBridgeEvent(
   harness: RealtimeVoiceSessionHarness,
   event: RealtimeVoiceBridgeEvent,
@@ -179,23 +179,15 @@ export function createRealtimeVoiceSessionHarness<TForcedConsultContext = unknow
     return turnId;
   };
 
-  const rememberSettledResponse = (responseId: string | undefined): void => {
-    if (!responseId || settledResponseIds.has(responseId)) {
+  const claimResponseEvent = (event: RealtimeVoiceBridgeEvent): void => {
+    if (event.direction === "client" && event.type === "session.continuity.reset") {
+      responseOwnerTurnId = undefined;
+      responseOwnerId = undefined;
+      suppressNextUnkeyedLegacyTerminal = false;
+      settledResponseIds.clear();
       return;
     }
-    settledResponseIds.add(responseId);
-    if (settledResponseIds.size > MAX_SETTLED_RESPONSE_IDS) {
-      const oldest = settledResponseIds.values().next().value;
-      if (oldest) {
-        settledResponseIds.delete(oldest);
-      }
-    }
-  };
-
-  const claimResponseEvent = (event: RealtimeVoiceBridgeEvent): void => {
     if (event.direction === "client" && event.type === "response.create") {
-      // A rejected request has no response.created event. Admit its turn now while
-      // retaining the previous response's terminal fencing until the server accepts it.
       responseOwnerTurnId = ensureTurn();
       return;
     }
@@ -222,6 +214,13 @@ export function createRealtimeVoiceSessionHarness<TForcedConsultContext = unknow
       return { ok: false, reason: "no_active_turn" };
     }
     if (talk.activeTurnId !== turnId) {
+      if (
+        !outcome.responseId &&
+        !responseOwnerId &&
+        bridge?.bridge.announcesResponseStart === false
+      ) {
+        responseOwnerTurnId = undefined;
+      }
       return { ok: false, reason: "stale_turn" };
     }
     talk.finishOutputAudio({
@@ -242,10 +241,10 @@ export function createRealtimeVoiceSessionHarness<TForcedConsultContext = unknow
         ? talk.cancelTurn({ turnId, payload })
         : talk.endTurn({ turnId, payload });
     if (result.ok) {
-      rememberSettledResponse(outcome.responseId);
+      if (outcome.responseId) {
+        rememberBoundedKey(settledResponseIds, outcome.responseId, MAX_SETTLED_RESPONSE_IDS);
+      }
       if (!outcome.responseId && source === "typed") {
-        // Current typed providers emit the legacy bridge event in the same dispatch.
-        // Suppress that unkeyed twin without treating arbitrary later events as typed.
         suppressNextUnkeyedLegacyTerminal = true;
       }
       if (!responseOwnerId || !outcome.responseId || responseOwnerId === outcome.responseId) {
@@ -293,9 +292,6 @@ export function createRealtimeVoiceSessionHarness<TForcedConsultContext = unknow
     talkback,
     transcript,
     close() {
-      if (closed) {
-        return;
-      }
       closed = true;
       talkback?.close();
       forcedConsults.clear();
@@ -427,7 +423,6 @@ export function createRealtimeVoiceSessionHarness<TForcedConsultContext = unknow
       if (closed) {
         return;
       }
-      // Record admitted audio before observers can clear it and its echo window.
       let audioMs = activity.audioMs;
       if (params.echoSuppression) {
         const suppression = extendRealtimeVoiceOutputEchoSuppression({

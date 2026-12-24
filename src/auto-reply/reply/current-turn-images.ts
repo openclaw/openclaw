@@ -13,7 +13,6 @@ import {
   type ExtractedFileImage,
 } from "../../media-understanding/extracted-file-images.js";
 import type { MediaAttachment } from "../../media-understanding/types.js";
-import { normalizeMediaFacts } from "../../media/media-facts.js";
 import type { PromptImageOrderEntry } from "../../media/prompt-image-order.js";
 import type { RuntimeMsgContext as MsgContext } from "../templating.js";
 import {
@@ -33,17 +32,14 @@ export type CurrentTurnImages = {
   imageOrder?: PromptImageOrderEntry[];
   imageSourceIndexes?: Array<number | undefined>;
   unresolvedSourceIndexes?: number[];
-  /** Admission-owned slot-to-media identity used by later runtime adapters. */
   mediaImageLayout?: MediaImageLayout;
 };
 
 function collectCurrentImageAttachments(ctx: MsgContext): MediaAttachment[] {
   const hydrationSuppressedIndexes = new Set(
-    normalizeMediaFacts(ctx.media).flatMap((fact, index) =>
-      fact.hydrationSuppressed === true ? [index] : [],
-    ),
+    (ctx.media ?? []).flatMap((fact, index) => (fact.hydrationSuppressed === true ? [index] : [])),
   );
-  return normalizeAttachments(ctx).filter(
+  return normalizeAttachments(ctx.media).filter(
     (attachment) =>
       !hydrationSuppressedIndexes.has(attachment.index) &&
       normalizeOptionalString(attachment.path) !== undefined &&
@@ -100,7 +96,6 @@ function resolveMergedTurnImages(entries: OrderedTurnImage[]): {
   return result;
 }
 
-/** Resolves current-turn image attachments that were not already described by media understanding. */
 export async function resolveCurrentTurnImages(params: {
   ctx: MsgContext;
   cfg: OpenClawConfig;
@@ -131,7 +126,6 @@ export async function resolveCurrentTurnImages(params: {
   }
 
   try {
-    // Only send undescribed current images natively; described images already exist as text context.
     const resolved = await resolveAgentTurnAttachments({
       ctx: params.ctx,
       cfg: params.cfg,

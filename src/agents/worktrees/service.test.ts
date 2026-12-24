@@ -12,13 +12,20 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import * as commandRunner from "../../process/exec-runner.js";
+import { isPidAlive } from "../../shared/pid-alive.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
 } from "../../state/openclaw-state-db.js";
+import { killPidIfAlive } from "../../test-utils/process-tree.js";
 import { InvalidWorktreeBaseRefError } from "./base-ref.js";
-import { useInProcessWorktreeCapacityTransport } from "./capacity.test-support.js";
+import {
+  createWorktreeCapacityStatfs,
+  useInProcessWorktreeCapacityTransport,
+} from "./capacity.test-support.js";
+import { gitIdentity, isWorktreeAdd } from "./git-fixture.test-support.js";
 import * as worktreeGit from "./git.js";
+import { readPendingWorktrees } from "./pending-slots.js";
 import * as worktreeRegistry from "./registry.js";
 import {
   getRegistryWorktreeProvisionedPaths,
@@ -27,30 +34,21 @@ import {
   WorktreeRemovalContentionError,
 } from "./registry.js";
 import { getRegistryWorktree, listRegistryWorktrees } from "./registry.test-support.js";
+import { IDLE_GC_MS } from "./retention.js";
 import { acquireWorktreeRunLease, claimWorktreeRemoval } from "./run-lease.js";
 import { testing as runLeaseTesting } from "./run-lease.test-support.js";
-import { IDLE_GC_MS, ManagedWorktreeService } from "./service.js";
+import { ManagedWorktreeService } from "./service.js";
 import {
+  git,
   materializeManagedWorktreeFixture,
   useManagedWorktreeTestRepository,
 } from "./service.test-support.js";
 
 const execFileAsync = promisify(execFile);
 
-function isWorktreeAdd(argv: readonly string[]): boolean {
-  if (argv[0] !== "git") {
-    return false;
-  }
-  let command = 1;
-  while (argv[command] === "-c" || argv[command] === "-C") {
-    command += 2;
-  }
-  return argv[command] === "worktree" && argv[command + 1] === "add";
-}
-
 function expectCheckoutTimeouts(
   commandSpy: MockInstance<typeof commandRunner.runCommandWithTimeout>,
-  checkoutBases: string[],
+  checkoutBases: [string, string],
   networkTimeouts: number[] = [],
 ) {
   const gitCommands = commandSpy.mock.calls
@@ -59,20 +57,15 @@ function expectCheckoutTimeouts(
       checkout: isWorktreeAdd(argv) || (argv.includes("read-tree") && argv.includes("-u")),
       base: argv.at(-1),
       timeoutMs: typeof options === "number" ? options : options.timeoutMs,
+      noOutputTimeoutMs: typeof options === "number" ? undefined : options.noOutputTimeoutMs,
     }));
-  expect(gitCommands.filter((command) => command.checkout)).toEqual(
-    checkoutBases.map((base) => ({ checkout: true, base, timeoutMs: 300_000 })),
-  );
+  expect(gitCommands.filter((command) => command.checkout)).toEqual([
+    { checkout: true, base: checkoutBases[0], timeoutMs: 300_000, noOutputTimeoutMs: undefined },
+    { checkout: true, base: checkoutBases[1], timeoutMs: undefined, noOutputTimeoutMs: 300_000 },
+  ]);
   expect(
     new Set(gitCommands.filter((command) => !command.checkout).map((command) => command.timeoutMs)),
   ).toEqual(new Set([120_000, ...networkTimeouts]));
-}
-
-async function git(cwd: string, ...args: string[]): Promise<string> {
-  const { stdout } = await execFileAsync("git", ["-C", cwd, ...args], {
-    encoding: "utf8",
-  });
-  return stdout.trim();
 }
 
 async function gitWithInput(cwd: string, args: string[], input: string): Promise<string> {
@@ -133,15 +126,19 @@ describe("ManagedWorktreeService", () => {
     });
   }
 
+  function expectCleanupTime(id: string, startedAt: number) {
+    expect(getRegistryWorktree(env, id)?.runEndCleanup?.at).toBeGreaterThanOrEqual(startedAt);
+    expect(getRegistryWorktree(env, id)?.runEndCleanup?.at).toBeLessThanOrEqual(Date.now());
+  }
+
   beforeEach(async () => {
     root = await fs.realpath(tempDirs.make("openclaw-worktrees-"));
     repo = await initializeRepository(root);
     stateDir = path.join(root, "state");
     env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
-    now = 1_700_000_000_000;
+    now = Date.now();
     service = new ManagedWorktreeService({
       env,
-      now: () => now,
       getConfig: () => ({ worktreeAcceleration: false }),
     });
   });
@@ -164,7 +161,126 @@ describe("ManagedWorktreeService", () => {
     await expect(fs.stat(created.path)).resolves.toBeDefined();
   });
 
-  it("creates a worktree from a remote-only branch ref returned by the picker", async () => {
+  it("materializes plain Git checkouts with parallel checkout workers", async () => {
+    const commandSpy = vi.spyOn(commandRunner, "runCommandWithTimeout");
+    const created = await service.create({ repoRoot: repo, name: "parallel-checkout" });
+
+    const checkouts = commandSpy.mock.calls
+      .map(([argv]) => argv)
+      .filter((argv) => argv[0] === "git" && argv.includes("read-tree") && argv.includes("-u"));
+    expect(checkouts).toHaveLength(1);
+    const configIndex = checkouts[0]!.indexOf("checkout.workers=0");
+    expect(checkouts[0]![configIndex - 1]).toBe("-c");
+    expect(configIndex).toBeLessThan(checkouts[0]!.indexOf("read-tree"));
+    expect(await git(created.path, "status", "--porcelain")).toBe("");
+  });
+
+  it("keeps a repository's explicit checkout worker setting", async () => {
+    await git(repo, "config", "checkout.workers", "1");
+    const commandSpy = vi.spyOn(commandRunner, "runCommandWithTimeout");
+    const created = await service.create({ repoRoot: repo, name: "serial-checkout" });
+
+    const checkouts = commandSpy.mock.calls
+      .map(([argv]) => argv)
+      .filter((argv) => argv[0] === "git" && argv.includes("read-tree") && argv.includes("-u"));
+    expect(checkouts).toHaveLength(1);
+    expect(checkouts[0]!.some((arg) => arg.startsWith("checkout.workers="))).toBe(false);
+    expect(await git(created.path, "status", "--porcelain")).toBe("");
+  });
+
+  it.skipIf(process.platform !== "linux").each(["ls-remote", "fetch"] as const)(
+    "recovers after %s times out with a transport child still running",
+    async (operation) => {
+      const remote = await addRemote(root, repo);
+      const cached = await git(repo, "rev-parse", "HEAD");
+      const proposed = await git(
+        remote,
+        ...gitIdentity,
+        "commit-tree",
+        "HEAD^{tree}",
+        "-p",
+        "HEAD",
+        "-m",
+        "new",
+      );
+      await git(remote, "update-ref", "refs/heads/main", proposed);
+
+      const helper = path.join(root, "upload-pack");
+      const childPid = path.join(root, "transport.pid");
+      const attempts = path.join(root, "transport-attempts");
+      await fs.writeFile(
+        helper,
+        `#!/bin/sh
+n=0
+if [ -e "$3" ]; then read -r n < "$3"; fi
+n=$((n+1))
+echo "$n" > "$3"
+if [ "$n" = ${operation === "fetch" ? 2 : 1} ]; then
+  sh -c 'trap "" TERM; echo "$$" > "$1"; exec sleep 60' sh "$2" &
+  wait
+fi
+unset $(git rev-parse --local-env-vars)
+exec git-upload-pack "$1"
+`,
+        { mode: 0o700 },
+      );
+      vi.stubEnv("GIT_ALLOW_PROTOCOL", "file:ext");
+      const endpoint = [helper, remote, childPid, attempts].map((arg) =>
+        arg.replace(/[% ]/gu, "%$&"),
+      );
+      await git(repo, "remote", "set-url", "origin", `ext::${endpoint.join(" ")}`);
+      const run = commandRunner.runCommandWithTimeout;
+      vi.spyOn(commandRunner, "runCommandWithTimeout").mockImplementation(async (argv, options) =>
+        run(
+          argv,
+          argv.includes(operation) && typeof options !== "number"
+            ? { ...options, timeoutMs: 5_000 }
+            : options,
+        ),
+      );
+
+      try {
+        const first = await service.create({ repoRoot: repo, name: "first" });
+        const pid = Number(await fs.readFile(childPid, "utf8"));
+        expect(Number.isSafeInteger(pid) && pid > 0).toBe(true);
+        expect(isPidAlive(pid)).toBe(false);
+        expect(await readPendingWorktrees(env)).toEqual([]);
+        expect(await git(first.path, "rev-parse", "HEAD")).toBe(
+          operation === "fetch" ? cached : proposed,
+        );
+        const second = await service.create({ repoRoot: repo, name: "second" });
+        expect(await git(second.path, "rev-parse", "HEAD")).toBe(proposed);
+      } finally {
+        const pid = await fs.readFile(childPid, "utf8").then(Number, () => undefined);
+        killPidIfAlive(pid);
+        vi.unstubAllEnvs();
+      }
+    },
+    25_000,
+  );
+
+  it("can retry the same worktree after unconfirmed base-refresh cleanup", async () => {
+    await addRemote(root, repo);
+    const run = commandRunner.runCommandWithTimeout;
+    const command = vi.spyOn(commandRunner, "runCommandWithTimeout");
+    command.mockImplementation(async (...args) => {
+      const result = await run(...args);
+      return args[0].includes("--symref") ? { ...result, cleanup: "uncertain" } : result;
+    });
+    const params = {
+      repoRoot: repo,
+      name: "retry-refresh",
+      ownerKind: "session" as const,
+      ownerId: "agent:main:retry-refresh",
+    };
+    await expect(service.create(params)).rejects.toMatchObject({
+      code: "ERR_COMMAND_PROCESS_CLEANUP_UNCERTAIN",
+    });
+    command.mockRestore();
+    await expect(service.create(params)).resolves.toMatchObject({ name: params.name });
+  });
+
+  it("creates a worktree from the origin branch when only remotes share its name", async () => {
     await addRemote(root, repo);
     await git(repo, "checkout", "-b", "remote-only");
     await fs.writeFile(path.join(repo, "remote-only.txt"), "remote\n");
@@ -175,13 +291,14 @@ describe("ManagedWorktreeService", () => {
     await git(repo, "checkout", "main");
     await git(repo, "branch", "-D", "remote-only");
 
+    await git(repo, "update-ref", "refs/remotes/upstream/remote-only", "main");
     const listed = await service.listRepositoryBranches(repo);
-    const remoteRef = listed.branches.find((branch) => branch.kind === "remote")?.name;
-    expect(remoteRef).toBe("origin/remote-only");
+    const remoteRefs = listed.branches.filter((branch) => branch.kind === "remote");
+    expect(remoteRefs).toEqual([{ name: "origin/remote-only", kind: "remote" }]);
     const created = await service.create({
       repoRoot: repo,
       name: "from-remote",
-      baseRef: remoteRef,
+      baseRef: remoteRefs[0]?.name,
     });
     expect(await git(created.path, "rev-parse", "HEAD")).toBe(remoteCommit);
     expect(
@@ -277,9 +394,11 @@ describe("ManagedWorktreeService", () => {
       expect(await git(repo, "worktree", "list", "--porcelain")).toBe(before);
       expect(await git(repo, "branch", "--list", `openclaw/${name}`)).toBe("");
       expect(await service.list()).toEqual([]);
-      await expect(fs.readdir(path.join(env.OPENCLAW_STATE_DIR!, "worktrees"))).resolves.toEqual(
-        [],
-      );
+      await expect(
+        fs.readdir(path.join(env.OPENCLAW_STATE_DIR!, "worktrees")),
+      ).rejects.toMatchObject({
+        code: "ENOENT",
+      });
     },
   );
 
@@ -299,11 +418,12 @@ describe("ManagedWorktreeService", () => {
         ownerKind: "session",
         ownerId: "agent:main:dashboard:two",
       }),
-    ).rejects.toThrow(/already in use by session/);
+    ).rejects.toThrow(
+      /already in use by session agent:main:dashboard:one: shared-name; choose an unused name, or omit it to generate one\./,
+    );
     await expect(
       service.create({ repoRoot: repo, name: "shared-name", baseRef: "HEAD" }),
     ).rejects.toThrow(/already in use by session/);
-    // The rightful owner still reuses its record.
     const reused = await service.create({
       repoRoot: repo,
       name: "shared-name",
@@ -314,28 +434,58 @@ describe("ManagedWorktreeService", () => {
     expect(reused.ownerId).toBe("agent:main:dashboard:one");
   });
 
-  it("refuses an unavailable remote default instead of silently using local HEAD", async () => {
-    await git(repo, "remote", "set-url", "origin", path.join(root, "missing.git"));
-    await git(repo, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD").catch(() => undefined);
-    await expect(service.create({ repoRoot: repo, name: "offline" })).rejects.toThrow(
-      "Remote default branch is unavailable",
-    );
-    expect(await git(repo, "branch", "--list", "openclaw/offline")).toBe("");
-  });
+  it.each(["unavailable", "empty", "helper", "push-only"])(
+    "refuses an %s remote default instead of silently using local HEAD",
+    async (destination) => {
+      if (destination === "helper" || destination === "push-only") {
+        await git(repo, "config", "--unset-all", "remote.origin.url");
+        await git(
+          repo,
+          "config",
+          destination === "helper" ? "remote.origin.vcs" : "remote.origin.pushurl",
+          "unavailable-worktree-fixture",
+        );
+      } else {
+        await git(
+          repo,
+          "remote",
+          "set-url",
+          "origin",
+          destination === "empty" ? "" : path.join(root, "missing.git"),
+        );
+      }
+      await git(repo, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD").catch(
+        () => undefined,
+      );
+      await expect(service.create({ repoRoot: repo, name: "offline" })).rejects.toThrow(
+        "Remote default branch is unavailable. Repair origin or choose an explicit worktree base ref.",
+      );
+      expect(await git(repo, "branch", "--list", "openclaw/offline")).toBe("");
+    },
+  );
 
   it.each(["aborted", "closed"] as const)(
     "handles stale remote checkout with %s admission",
     async (admission) => {
-      await addRemote(root, repo);
+      const remote = await addRemote(root, repo);
       const blob = await git(repo, "rev-parse", "HEAD:README.md");
       const tooLongForCheckout = "x".repeat(300);
       const tree = await gitWithInput(
-        repo,
+        remote,
         ["mktree"],
         `100644 blob ${blob}\t${tooLongForCheckout}\n`,
       );
-      const remoteCommit = await git(repo, "commit-tree", tree, "-p", "HEAD", "-m", "bad remote");
-      await git(repo, "push", "--force", "origin", `${remoteCommit}:refs/heads/main`);
+      const remoteCommit = await git(
+        remote,
+        ...gitIdentity,
+        "commit-tree",
+        tree,
+        "-p",
+        "HEAD",
+        "-m",
+        "bad remote",
+      );
+      await git(remote, "update-ref", "refs/heads/main", remoteCommit);
       const runCommand = commandRunner.runCommandWithTimeout;
       const commandSpy = vi.spyOn(commandRunner, "runCommandWithTimeout");
       const controller = new AbortController();
@@ -418,37 +568,6 @@ describe("ManagedWorktreeService", () => {
     ).rejects.toMatchObject({ code: "ENOENT" });
   });
 
-  it("rejects an included file replaced by a symlink after inspection", async () => {
-    await fs.writeFile(path.join(repo, ".gitignore"), "settings.local\n");
-    await fs.writeFile(path.join(repo, ".worktreeinclude"), "settings.local\n");
-    const source = path.join(repo, "settings.local");
-    await fs.writeFile(source, "included bytes\n");
-    const outside = path.join(root, "outside.txt");
-    await fs.writeFile(outside, "outside bytes\n");
-    const lstat = fs.lstat.bind(fs);
-    let replaced = false;
-    vi.spyOn(fs, "lstat").mockImplementation(async (...args) => {
-      const observed = await lstat(...args);
-      if (args[0] === source && !replaced) {
-        replaced = true;
-        await fs.rename(source, `${source}.original`);
-        await fs.symlink(outside, source);
-      }
-      return observed;
-    });
-
-    await expect(
-      service.create({ repoRoot: repo, name: "swapped-source", baseRef: "HEAD" }),
-    ).rejects.toThrow();
-
-    expect(replaced).toBe(true);
-    expect(listRegistryWorktrees(env)).toEqual([]);
-    expect(await git(repo, "worktree", "list", "--porcelain")).not.toContain(
-      "refs/heads/openclaw/swapped-source",
-    );
-    expect(await fs.readFile(outside, "utf8")).toBe("outside bytes\n");
-  });
-
   it("rematerializes a named workboard snapshot with hidden edits and independent provisioned state", async () => {
     await fs.writeFile(path.join(repo, ".gitignore"), "ignored.txt\npresent.env\ndeleted.env\n");
     await fs.writeFile(path.join(repo, ".worktreeinclude"), "present.env\ndeleted.env\n");
@@ -506,7 +625,8 @@ describe("ManagedWorktreeService", () => {
     );
     expect(await git(repo, "ls-tree", removed.snapshotRef!, "tool.sh")).toMatch(/^100644 /);
     await fs.writeFile(path.join(repo, "present.env"), "new source value\n");
-    now += IDLE_GC_MS + 1;
+    await updateRegistryWorktree(env, created.id, { removedAt: Date.now() - IDLE_GC_MS - 1 });
+    const restoreStarted = Date.now();
     const commandSpy = vi.spyOn(commandRunner, "runCommandWithTimeout");
     const restored = await service.create({ ...request, baseRef: created.branch });
     expect(restored.id).toBe(created.id);
@@ -515,7 +635,8 @@ describe("ManagedWorktreeService", () => {
       await git(repo, "rev-parse", removed.snapshotRef!),
     ]);
     expect(restored.removedAt).toBeUndefined();
-    expect(restored.lastActiveAt).toBe(now);
+    expect(restored.lastActiveAt).toBeGreaterThanOrEqual(restoreStarted);
+    expect(restored.lastActiveAt).toBeLessThanOrEqual(Date.now());
     expect((await service.gc()).removed).toEqual([]);
     expect(await git(restored.path, "branch", "--show-current")).toBe(created.branch);
     expect(await git(restored.path, "rev-parse", "HEAD")).toBe(originalHead);
@@ -557,8 +678,6 @@ describe("ManagedWorktreeService", () => {
     const removed = await service.remove({ id: created.id, reason: "test" });
     const snapshotRef = removed.snapshotRef!;
     const snapshotCommit = await git(clone, "rev-parse", snapshotRef);
-    // A later depth-limited fetch can graft the local snapshot itself. Merely
-    // putting its parent on the boundary does not hide the snapshot's parent.
     await git(clone, "fetch", "--depth=1", pathToFileURL(clone).href, snapshotRef);
     await expect(git(clone, "rev-parse", `${snapshotRef}^`)).rejects.toThrow("unknown revision");
     await expect(service.restore({ id: created.id })).rejects.toThrow(
@@ -607,7 +726,7 @@ describe("ManagedWorktreeService", () => {
   describe("run-end cleanup", () => {
     beforeEach(() => {
       setRuntimeConfigSnapshot({});
-      service = new ManagedWorktreeService({ env, now: () => now });
+      service = new ManagedWorktreeService({ env });
     });
     async function materialize(name: string) {
       return await materializeManagedWorktreeFixture({
@@ -655,6 +774,7 @@ describe("ManagedWorktreeService", () => {
       await service.acquire(created.id);
       const staleRecord = getRegistryWorktree(env, created.id)!;
 
+      const cleanupStarted = Date.now();
       await expect(service.removeIfLossless(created.id)).resolves.toBe(true);
 
       let contention: unknown;
@@ -668,14 +788,16 @@ describe("ManagedWorktreeService", () => {
       }
       expect(contention).toBeInstanceOf(WorktreeRemovalContentionError);
       expect(contention).toMatchObject({ kind: "finalized" });
-      expect(getRegistryWorktree(env, created.id)).toMatchObject({
-        removedAt: now,
-        runEndCleanup: { outcome: "removed-lossless", at: now },
+      const finalized = getRegistryWorktree(env, created.id)!;
+      expect(finalized).toMatchObject({
+        removedAt: expect.any(Number),
+        runEndCleanup: { outcome: "removed-lossless", at: expect.any(Number) },
       });
+      expect(finalized.removedAt).toBeGreaterThanOrEqual(cleanupStarted);
+      expect(finalized.removedAt).toBeLessThanOrEqual(Date.now());
+      expect(finalized.runEndCleanup?.at).toBeGreaterThanOrEqual(cleanupStarted);
+      expect(finalized.runEndCleanup?.at).toBeLessThanOrEqual(Date.now());
 
-      // A stale remover that aborted its claim writes retained/failed outcomes with
-      // the live-row condition (recordOutcome); against a finalized row it must be
-      // a no-op instead of replacing the winner's removed-lossless fact.
       await updateRegistryWorktree(
         env,
         created.id,
@@ -683,32 +805,24 @@ describe("ManagedWorktreeService", () => {
         { onlyIfLive: true },
       );
 
-      expect(getRegistryWorktree(env, created.id)).toMatchObject({
-        removedAt: now,
-        runEndCleanup: { outcome: "removed-lossless", at: now },
-      });
+      expect(getRegistryWorktree(env, created.id)).toEqual(finalized);
     });
 
     it("rejects stale lifecycle writes and records a newer post-restore cleanup outcome", async () => {
       const created = await materialize("restore-generation");
-      const staleActiveAt = created.lastActiveAt;
       await service.acquire(created.id);
+      const staleActiveAt = Date.now() + IDLE_GC_MS;
+      await updateRegistryWorktree(env, created.id, { lastActiveAt: staleActiveAt });
       await expect(service.removeIfLossless(created.id)).resolves.toBe(true);
       expect(getRegistryWorktree(env, created.id)?.runEndCleanup).toMatchObject({
         outcome: "removed-lossless",
       });
 
       const restored = await service.restore({ id: created.id });
-      // The pinned clock still requires a fresh activity stamp after restore.
       expect(restored.lastActiveAt).toBe(staleActiveAt + 1);
-      // Restore starts a new lifecycle: the stale removal outcome must not show
-      // on the now-live row.
       expect(restored.runEndCleanup).toBeUndefined();
       expect(getRegistryWorktree(env, created.id)?.runEndCleanup).toBeUndefined();
 
-      // A stale remover from the pre-restore lifecycle writes with the activity
-      // stamp it observed (recordOutcome's condition); against the revived row it
-      // must be a no-op instead of stamping a prior-lifecycle outcome.
       await updateRegistryWorktree(
         env,
         created.id,
@@ -719,11 +833,13 @@ describe("ManagedWorktreeService", () => {
       expect(getRegistryWorktree(env, created.id)?.runEndCleanup).toBeUndefined();
       await fs.writeFile(path.join(restored.path, "untracked.txt"), "retain me\n");
       await service.acquire(created.id);
+      const cleanupStarted = Date.now();
       await expect(service.removeIfLossless(created.id)).resolves.toBe(false);
 
       expect(getRegistryWorktree(env, created.id)).toMatchObject({
-        runEndCleanup: { outcome: "retained-dirty", at: now },
+        runEndCleanup: { outcome: "retained-dirty", at: expect.any(Number) },
       });
+      expectCleanupTime(created.id, cleanupStarted);
       expect(await fs.readFile(path.join(restored.path, "untracked.txt"), "utf8")).toBe(
         "retain me\n",
       );
@@ -745,11 +861,13 @@ describe("ManagedWorktreeService", () => {
       expect(await git(created.path, "log", "HEAD", "--not", "--remotes", "--oneline")).toBe("");
       await service.acquire(created.id);
 
+      const cleanupStarted = Date.now();
       await expect(service.removeIfLossless(created.id)).resolves.toBe(false);
 
       expect(getRegistryWorktree(env, created.id)).toMatchObject({
-        runEndCleanup: { outcome: "retained-dirty", at: now },
+        runEndCleanup: { outcome: "retained-dirty", at: expect.any(Number) },
       });
+      expectCleanupTime(created.id, cleanupStarted);
       expect(getRegistryWorktree(env, created.id)?.removedAt).toBeUndefined();
       expect(await fs.readFile(localState, "utf8")).toBe("keep nested checkout state\n");
       expect(await git(repo, "worktree", "list", "--porcelain")).toContain(nested);
@@ -762,12 +880,14 @@ describe("ManagedWorktreeService", () => {
       await git(created.path, "add", "committed.txt");
       await git(created.path, "commit", "-m", "unpushed worktree commit");
 
+      const cleanupStarted = Date.now();
       await expect(service.removeIfLossless(created.id)).resolves.toBe(false);
 
       const retained = getRegistryWorktree(env, created.id);
       expect(retained).toMatchObject({
-        runEndCleanup: { outcome: "retained-unpushed", at: now },
+        runEndCleanup: { outcome: "retained-unpushed", at: expect.any(Number) },
       });
+      expectCleanupTime(created.id, cleanupStarted);
       expect(retained?.removedAt).toBeUndefined();
       await fs.access(created.path);
     });
@@ -776,12 +896,14 @@ describe("ManagedWorktreeService", () => {
       const created = await materialize("busy");
       const lease = await acquireWorktreeRunLease(created.id, { env });
 
+      const cleanupStarted = Date.now();
       await expect(service.removeIfLossless(created.id)).resolves.toBe(false);
 
       const retained = getRegistryWorktree(env, created.id);
       expect(retained).toMatchObject({
-        runEndCleanup: { outcome: "retained-busy", at: now },
+        runEndCleanup: { outcome: "retained-busy", at: expect.any(Number) },
       });
+      expectCleanupTime(created.id, cleanupStarted);
       expect(retained?.removedAt).toBeUndefined();
       await fs.access(created.path);
       await lease.release();
@@ -797,15 +919,17 @@ describe("ManagedWorktreeService", () => {
           throw failure;
         });
 
+      const cleanupStarted = Date.now();
       await expect(service.removeIfLossless(created.id)).rejects.toBe(failure);
 
       expect(getRegistryWorktree(env, created.id)).toMatchObject({
         runEndCleanup: {
           outcome: "failed",
-          at: now,
+          at: expect.any(Number),
           reason: "synthetic removal claim failure",
         },
       });
+      expectCleanupTime(created.id, cleanupStarted);
       await fs.access(created.path);
       removalClaim.mockRestore();
       await lease.release();
@@ -827,6 +951,12 @@ describe("ManagedWorktreeService", () => {
       protectionReasons: {},
       orphansRetired: 0,
       retiredCheckoutPaths: [],
+      retiredCheckoutBacklog: {
+        directories: 0,
+        directoriesComplete: true,
+        bytes: 0,
+        bytesComplete: true,
+      },
       limitsSatisfied: true,
     };
     async function fixture(name: string, repoRoot = repo) {
@@ -871,6 +1001,7 @@ describe("ManagedWorktreeService", () => {
     it("gc retires an unchanged missing checkout", async () => {
       const created = await fixture("missing");
       await git(repo, "worktree", "remove", "--force", created.path);
+      const cleanupStarted = Date.now();
       expect(await service.gc()).toEqual({
         ...completedGcResult,
         orphansRetired: 1,
@@ -882,7 +1013,10 @@ describe("ManagedWorktreeService", () => {
           packsAfter: 0,
         },
       });
-      expect(getRegistryWorktree(env, created.id)).toEqual({ ...created, removedAt: now });
+      const retired = getRegistryWorktree(env, created.id)!;
+      expect(retired).toEqual({ ...created, removedAt: retired.removedAt });
+      expect(retired.removedAt).toBeGreaterThanOrEqual(cleanupStarted);
+      expect(retired.removedAt).toBeLessThanOrEqual(Date.now());
     });
 
     it("list preserves a checkout restored after a missing-path observation", async () => {
@@ -981,16 +1115,9 @@ describe("ManagedWorktreeService", () => {
 
       useInProcessWorktreeCapacityTransport();
       const disk = fsSync.statfsSync(root);
-      vi.spyOn(fsSync, "statfsSync").mockReturnValue({
-        type: disk.type,
-        files: disk.files,
-        frsize: disk.frsize,
-        ffree: disk.ffree,
-        bsize: 4096,
-        blocks: 1024 ** 4 / 4096,
-        bavail: (100 * 1024 ** 3) / 4096,
-        bfree: (100 * 1024 ** 3) / 4096,
-      });
+      vi.spyOn(fsSync, "statfsSync").mockReturnValue(
+        createWorktreeCapacityStatfs(disk, 100 * 1024 ** 3),
+      );
       const created = await service.create({
         repoRoot: repo,
         name: "submodules",

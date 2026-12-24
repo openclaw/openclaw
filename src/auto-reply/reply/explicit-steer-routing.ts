@@ -1,6 +1,15 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { resolveActiveEmbeddedRunSessionId } from "../../agents/embedded-agent-runner/active-run-projections.js";
+import { resolveSessionAgentId } from "../../agents/agent-scope.js";
+import {
+  resolveExplicitSessionStorePathForScope,
+  resolveSessionStorePathCore,
+} from "../../config/sessions/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import {
+  getSessionControllerOperation,
+  captureReplyMessageInjectionTarget,
+} from "../../sessions/session-controller.js";
+import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import {
   isAuthorizedTextSlashCommandTurn,
   isNativeCommandTurn,
@@ -8,7 +17,6 @@ import {
 } from "../command-turn-context.js";
 import type { MsgContext } from "../templating.js";
 import { resolveCommandSourceSessionKey } from "./command-source-session-key.js";
-import { replyRunRegistry } from "./reply-run-registry.js";
 
 export function parseSteerMessage(raw: string): string | null {
   const match = raw.trim().match(/^\/(?:steer|tell)(?:\s+([\s\S]*))?$/i);
@@ -16,8 +24,6 @@ export function parseSteerMessage(raw: string): string | null {
 }
 
 function listSteerCandidateSessionKeys(targetSessionKey: string): string[] {
-  // Authorized text slash turns can still arrive on a source-only :slash:
-  // lane while the direct conversation owns the active reply operation.
   return targetSessionKey.includes(":slash:")
     ? [
         targetSessionKey,
@@ -27,29 +33,32 @@ function listSteerCandidateSessionKeys(targetSessionKey: string): string[] {
     : [targetSessionKey];
 }
 
-/**
- * Resolve an authorized explicit steer command to the exact session that owns
- * an injectable active reply. This is intentionally read-only: callers decide
- * whether to retarget session preparation or continue as an ordinary prompt.
- */
+function readExplicitSteerMessage(ctx: MsgContext, commandBody?: string): string | null {
+  const commandTurn = resolveCommandTurnContext(ctx);
+  if (!isNativeCommandTurn(commandTurn) && !isAuthorizedTextSlashCommandTurn(commandTurn)) {
+    return null;
+  }
+  return parseSteerMessage(
+    commandBody ??
+      commandTurn.body ??
+      normalizeOptionalString(ctx.CommandBody) ??
+      normalizeOptionalString(ctx.BodyForCommands) ??
+      normalizeOptionalString(ctx.Body) ??
+      "",
+  );
+}
+
+export function isExplicitSteerCommandTurn(ctx: MsgContext): boolean {
+  return readExplicitSteerMessage(ctx) !== null;
+}
+
 export function resolveActiveExplicitSteerSessionKey(params: {
   cfg: OpenClawConfig;
   ctx: MsgContext;
   sessionKey?: string;
   commandBody?: string;
 }): string | undefined {
-  const commandTurn = resolveCommandTurnContext(params.ctx);
-  if (!isNativeCommandTurn(commandTurn) && !isAuthorizedTextSlashCommandTurn(commandTurn)) {
-    return undefined;
-  }
-  const commandBody =
-    params.commandBody ??
-    commandTurn.body ??
-    normalizeOptionalString(params.ctx.CommandBody) ??
-    normalizeOptionalString(params.ctx.BodyForCommands) ??
-    normalizeOptionalString(params.ctx.Body) ??
-    "";
-  const message = parseSteerMessage(commandBody);
+  const message = readExplicitSteerMessage(params.ctx, params.commandBody);
   if (!message) {
     return undefined;
   }
@@ -61,12 +70,20 @@ export function resolveActiveExplicitSteerSessionKey(params: {
   if (!sourceSessionKey) {
     return undefined;
   }
+  const agentId = resolveSessionAgentId({
+    sessionKey: sourceSessionKey,
+    config: params.cfg,
+    fallbackAgentId: params.ctx.AgentId,
+  });
+  const storePath =
+    resolveExplicitSessionStorePathForScope({ agentId, sessionKey: sourceSessionKey }) ??
+    resolveSessionStorePathCore(params.cfg.session?.store, { agentId });
   for (const candidateKey of listSteerCandidateSessionKeys(sourceSessionKey)) {
-    const operation = replyRunRegistry.get(candidateKey);
-    const hasActiveOwner = operation
-      ? replyRunRegistry.resolveCurrentMessageInjectionTarget(candidateKey) !== undefined
-      : resolveActiveEmbeddedRunSessionId(candidateKey) !== undefined;
-    if (hasActiveOwner) {
+    const operation = getSessionControllerOperation(
+      candidateKey,
+      captureSessionTarget({ storeScope: storePath, sessionKey: candidateKey, agentId }),
+    );
+    if (captureReplyMessageInjectionTarget(operation)) {
       return candidateKey;
     }
   }

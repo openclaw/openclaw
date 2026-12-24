@@ -1,11 +1,16 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { buildAgentMainSessionKey, normalizeAgentId } from "../routing/session-key.js";
 import type { RuntimeEnv } from "../runtime.js";
+import type { TuiBoundGateway } from "../tui/tui-types.js";
 import { resolveUserPath, shortenHomePath } from "../utils.js";
 import { t } from "../wizard/i18n/index.js";
 import { isReservedSystemAgentId, SYSTEM_AGENT_ID } from "./agent-id.js";
 import { SYSTEM_AGENT_AUDIT_STORE_LABEL } from "./audit.js";
-import { redactSystemAgentConfig, resolveSystemAgentConfigSchema } from "./config-redaction.js";
+import {
+  redactSystemAgentConfig,
+  redactSystemAgentConfigPath,
+  resolveSystemAgentConfigSchema,
+} from "./config-redaction.js";
 import {
   CONFIG_GET_OUTPUT_MAX_CHARS,
   CONFIG_SCHEMA_CHILDREN_MAX,
@@ -28,7 +33,6 @@ import {
   type ExecuteOptions,
 } from "./operations-execution-helpers.js";
 import type { SystemAgentOperation, SystemAgentOperationResult } from "./operations-parse.js";
-import { executePluginInstall } from "./plugin-install.js";
 
 const INTERACTIVE_SETUP_GUIDANCE = {
   "skills-setup": [
@@ -53,8 +57,6 @@ const INTERACTIVE_SETUP_GUIDANCE = {
   ],
 };
 
-// Plugin CLI commands also serve terminals; this operation boundary owns the
-// smaller model budget across every write, without changing human CLI output.
 function boundedPluginReadRuntime(runtime: RuntimeEnv): RuntimeEnv {
   let remaining = CONFIG_GET_OUTPUT_MAX_CHARS;
   const write = (sink: RuntimeEnv["log"], args: unknown[]) => {
@@ -77,7 +79,6 @@ function boundedPluginReadRuntime(runtime: RuntimeEnv): RuntimeEnv {
   };
 }
 
-/** Execute a parsed OpenClaw operation after applying approval gates and audit logging. */
 export async function executeSystemAgentOperation(
   operation: SystemAgentOperation,
   runtime: RuntimeEnv,
@@ -88,17 +89,18 @@ export async function executeSystemAgentOperation(
     run: Parameters<typeof applyPersistentOperation>[0]["run"],
   ) => applyPersistentOperation({ auditOperation, operation, runtime, opts, run });
   switch (operation.kind) {
+    case "template-review":
+    case "template-install": {
+      const { executeSystemAgentTemplateOperation } = await import("./template-operations.js");
+      return await executeSystemAgentTemplateOperation(operation, runtime, opts);
+    }
     case "none":
       runtime.log(operation.message);
       return { applied: false, exitsInteractive: operation.message.includes("Bye.") };
     case "overview": {
       const overview = await loadOverviewForOperation(opts.deps);
-      if (opts.deps?.formatOverview) {
-        runtime.log(opts.deps.formatOverview(overview));
-      } else {
-        const { formatSystemAgentOverview } = await import("./overview.js");
-        runtime.log(formatSystemAgentOverview(overview));
-      }
+      const { formatSystemAgentOverview } = await import("./overview.js");
+      runtime.log(formatSystemAgentOverview(overview));
       return { applied: false };
     }
     case "agents": {
@@ -141,24 +143,14 @@ export async function executeSystemAgentOperation(
     }
     case "plugin-list": {
       const boundedRuntime = boundedPluginReadRuntime(runtime);
-      const runPluginsList =
-        opts.deps?.runPluginsList ??
-        (async (pluginRuntime: RuntimeEnv) => {
-          const { runPluginsListCommand } = await import("../cli/plugins-list-command.js");
-          await runPluginsListCommand({}, pluginRuntime);
-        });
-      await runPluginsList(boundedRuntime);
+      const { runPluginsListCommand } = await import("../cli/plugins-list-command.js");
+      await runPluginsListCommand({}, boundedRuntime);
       return { applied: false };
     }
     case "plugin-search": {
       const boundedRuntime = boundedPluginReadRuntime(runtime);
-      const runPluginsSearch =
-        opts.deps?.runPluginsSearch ??
-        (async (query: string, pluginRuntime: RuntimeEnv) => {
-          const { runPluginsSearchCommand } = await import("../cli/plugins-search-command.js");
-          await runPluginsSearchCommand(query, {}, pluginRuntime);
-        });
-      await runPluginsSearch(operation.query, boundedRuntime);
+      const { runPluginsSearchCommand } = await import("../cli/plugins-search-command.js");
+      await runPluginsSearchCommand(operation.query, {}, boundedRuntime);
       return { applied: false };
     }
     case "audit":
@@ -171,28 +163,28 @@ export async function executeSystemAgentOperation(
       return { applied: false };
     }
     case "config-get": {
+      const displayPath = redactSystemAgentConfigPath(operation.path);
       const snapshot = await readConfigFileSnapshotLazy();
       if (!snapshot.exists) {
         runtime.log(`Config missing: ${shortenHomePath(snapshot.path)}`);
         return { applied: false };
       }
       const cfg = snapshot.sourceConfig;
-      // Redact before selecting a subtree so wildcard channel/plugin hints retain full paths.
       const lookup = readConfigValueAtPath(
         redactSystemAgentConfig(cfg, { config: cfg, valid: snapshot.valid }),
         operation.path,
       );
       if (!lookup.found) {
         runtime.log(
-          `${operation.path}: not set. Use \`config schema ${operation.path}\` to see what is allowed.`,
+          `${displayPath}: not set. Use \`config schema ${displayPath}\` to see what is allowed.`,
         );
         return { applied: false };
       }
       const rendered = JSON.stringify(lookup.value, null, 2) ?? "null";
       runtime.log(
         rendered.length > CONFIG_GET_OUTPUT_MAX_CHARS
-          ? `${operation.path} = ${truncateUtf16Safe(rendered, CONFIG_GET_OUTPUT_MAX_CHARS)}\n… (truncated)`
-          : `${operation.path} = ${rendered}`,
+          ? `${displayPath} = ${truncateUtf16Safe(rendered, CONFIG_GET_OUTPUT_MAX_CHARS)}\n… (truncated)`
+          : `${displayPath} = ${rendered}`,
       );
       return { applied: false };
     }
@@ -200,9 +192,12 @@ export async function executeSystemAgentOperation(
       const { lookupConfigSchema } = await import("../config/schema.js");
       const response = resolveSystemAgentConfigSchema();
       const path = operation.path ?? ".";
+      const displayPath = path === "." ? path : redactSystemAgentConfigPath(path);
       const result = lookupConfigSchema(response, path);
       if (!result) {
-        runtime.log(`No config schema at "${path}". Try \`config schema .\` for the root keys.`);
+        runtime.log(
+          `No config schema at "${displayPath}". Try \`config schema .\` for the root keys.`,
+        );
         return { applied: false };
       }
       const schema = result.schema as {
@@ -220,10 +215,10 @@ export async function executeSystemAgentOperation(
         ]
           .filter(Boolean)
           .join(", ");
-        return `  - ${child.path} (${bits})`;
+        return `  - ${redactSystemAgentConfigPath(child.path)} (${bits})`;
       });
       const output = [
-        `Schema for ${result.path === "" ? "." : result.path}:`,
+        `Schema for ${result.path === "" || result.path === "." ? "." : redactSystemAgentConfigPath(result.path)}:`,
         schema.type
           ? `type: ${Array.isArray(schema.type) ? schema.type.join("|") : schema.type}`
           : undefined,
@@ -249,10 +244,7 @@ export async function executeSystemAgentOperation(
       return { applied: false };
     }
     case "channel-list": {
-      // Use the same discovery as channel setup (bundled plugins + trusted
-      // catalog), so the listing matches what `connect <channel>` can configure
-      // even before any plugin registry is active.
-      const { resolved } = await resolveChannelSetupState(opts.deps);
+      const { resolved } = await resolveChannelSetupState();
       const entries = resolved.entries.toSorted((a, b) => a.id.localeCompare(b.id));
       runtime.log(
         [
@@ -267,9 +259,7 @@ export async function executeSystemAgentOperation(
       return { applied: false };
     }
     case "channel-info": {
-      const { cfg, installedPlugins, resolved, isConfigured } = await resolveChannelSetupState(
-        opts.deps,
-      );
+      const { cfg, installedPlugins, resolved, isConfigured } = await resolveChannelSetupState();
       const channel = operation.channel.toLowerCase();
       const entry = resolved.entries.find((candidate) => candidate.id === channel);
       if (!entry) {
@@ -299,9 +289,6 @@ export async function executeSystemAgentOperation(
       return { applied: false };
     }
     case "channel-setup":
-      // Channel setup is a multi-step wizard; only interactive OpenClaw (TUI
-      // chat bridge or the gateway chat) can host it. One-shot mode points at
-      // the guided paths.
       runtime.log(
         [
           `Connecting ${operation.channel} needs an interactive session.`,
@@ -344,10 +331,29 @@ export async function executeSystemAgentOperation(
     }
     case "setup":
       return await executeSetup(operation, runtime, opts);
+    case "channel-bot-setting":
+      return await apply("channel.botSetting", async (ctx) => {
+        const { applyChannelBotSetting } = await import("./channel-bot-setting.js");
+        const { summary } = await ctx.commit(() =>
+          applyChannelBotSetting(operation, {
+            deps: ctx.deps,
+            assertCurrent: ctx.assertPersistentApply,
+          }),
+        );
+        ctx.runtime.log(summary);
+        return {
+          summary,
+          details: {
+            channel: operation.channel,
+            accountId: operation.accountId,
+            setting: operation.setting,
+            enabled: operation.enabled,
+          },
+        };
+      });
     case "config-unset":
       return await apply("config.unset", async (ctx) => {
-        const runConfigUnset =
-          ctx.deps?.runConfigUnset ?? (await import("../cli/config-cli.js")).runConfigUnset;
+        const { runConfigUnset } = await import("../cli/config-cli.js");
         await ctx.commit(() =>
           runConfigUnset({
             path: operation.path,
@@ -381,8 +387,10 @@ export async function executeSystemAgentOperation(
           };
         },
       );
-    case "plugin-install":
-      return await executePluginInstall(operation, runtime, opts);
+    case "plugin-install": {
+      const { executeSystemAgentPluginInstall } = await import("./plugin-install.js");
+      return await executeSystemAgentPluginInstall(operation, runtime, opts);
+    }
     case "plugin-activate-artifact": {
       const { executePluginArtifactActivation } = await import("./plugin-artifact.js");
       return await executePluginArtifactActivation(operation, runtime, opts);
@@ -397,32 +405,20 @@ export async function executeSystemAgentOperation(
         return { applied: false, message };
       }
       const result = await apply("plugin.uninstall", async (ctx) => {
-        const runPluginUninstall =
-          ctx.deps?.runPluginUninstall ??
-          (async (
-            pluginId: string,
-            pluginRuntime: RuntimeEnv,
-            options?: { beforePersistentApply?: () => void },
-          ) => {
-            const { runPluginUninstallCommand } =
-              await import("../cli/plugins-uninstall-command.js");
-            await runPluginUninstallCommand([pluginId], options, pluginRuntime);
-          });
-        // A concurrent config write can retarget the default route between
-        // the pre-approval check and this commit; re-verify before the
-        // command's asynchronous preparation starts.
+        const { runPluginUninstallCommand } = await import("../cli/plugins-uninstall-command.js");
         if (await isPluginBackingDefaultInferenceRoute(operation.pluginId)) {
           throw new Error(
             `Uninstall aborted: ${operation.pluginId} now backs the active inference route. Removing it has to happen with OpenClaw stopped: run \`openclaw plugins uninstall ${operation.pluginId}\` on the machine running it.`,
           );
         }
         await ctx.commit(() =>
-          runPluginUninstall(
-            operation.pluginId,
+          runPluginUninstallCommand(
+            [operation.pluginId],
+            {
+              approvedPluginId: operation.pluginId,
+              beforePersistentApply: ctx.assertPersistentApply,
+            },
             createNoExitRuntime(ctx.runtime),
-            ctx.assertPersistentApply
-              ? { beforePersistentApply: ctx.assertPersistentApply }
-              : undefined,
           ),
         );
         return {
@@ -447,11 +443,10 @@ export async function executeSystemAgentOperation(
         );
       }
       return await apply("agents.create", async (ctx) => {
-        const createAgentForOperation =
-          ctx.deps?.createAgent ?? (await import("../agents/agent-create.js")).createAgent;
+        const { createAgent } = await import("../agents/agent-create.js");
         const { createAgentIdentityConfig } = await import("../agents/identity-file.js");
         const result = await ctx.commit(() =>
-          createAgentForOperation({
+          createAgent({
             entry: {
               id: operation.agentId,
               ...(operation.name
@@ -581,13 +576,7 @@ export async function executeSystemAgentOperation(
           ctx.runtime.log(summary);
           return { summary };
         }
-        const run =
-          action === "start"
-            ? ctx.deps?.runGatewayStart
-            : action === "stop"
-              ? ctx.deps?.runGatewayStop
-              : ctx.deps?.runGatewayRestart;
-        const result = await ctx.commit(run ?? (() => runGatewayLifecycle(action)));
+        const result = await ctx.commit(() => runGatewayLifecycle(action));
         if (result === false) {
           throw new Error("Gateway restart did not complete");
         }
@@ -613,16 +602,48 @@ export async function executeSystemAgentOperation(
         return { applied: false, message: setupNotice };
       }
       const session = agentId ? buildAgentMainSessionKey({ agentId }) : undefined;
-      const runTui = opts.deps?.runTui ?? (await import("../tui/tui.js")).runTui;
-      // A reachable Gateway owns the state lock, so embedded mode would fail during hatch.
-      // Keep embedded mode only as the no-Gateway fallback for standalone sessions.
+      const { runTui } = await import("../tui/tui.js");
       const useEmbeddedTui = !overview.gateway.reachable;
+      let welcome: { session: string; boundGateway: TuiBoundGateway } | undefined;
+      if (opts.onboarding && !useEmbeddedTui) {
+        const [{ requestOnboardingWelcome }, { resolveGatewayCredentialsWithSecretInputs }] =
+          await Promise.all([
+            import("../commands/onboard-welcome.js"),
+            import("../gateway/credentials-secret-inputs.js"),
+          ]);
+        const { config } = await readConfigFileSnapshotLazy();
+        const auth = await resolveGatewayCredentialsWithSecretInputs({ config }).catch(
+          () => undefined,
+        );
+        if (auth) {
+          const key = await requestOnboardingWelcome(config, {
+            ...auth,
+            expectUrl: overview.gateway.url,
+          });
+          if (key) {
+            welcome = {
+              session: key,
+              boundGateway: {
+                url: overview.gateway.url,
+                ...auth,
+                ...(config.gateway?.mode === "remote"
+                  ? {
+                      configuredRemote: true,
+                      tlsFingerprint: config.gateway.remote?.tlsFingerprint,
+                    }
+                  : {}),
+              },
+            };
+          }
+        }
+      }
       const result = await runTui({
         local: useEmbeddedTui,
         session,
+        ...welcome,
         deliver: false,
         historyLimit: 200,
-        ...(operation.agentDraft === "hatch"
+        ...(operation.agentDraft === "hatch" && !welcome
           ? { message: t("wizard.finalize.bootstrapHatchMessage") }
           : {}),
       });

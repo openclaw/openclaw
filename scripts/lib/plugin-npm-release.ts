@@ -21,10 +21,7 @@ import {
 } from "./plugin-publication-collector.ts";
 import { collectReleaseVersionFloorErrors } from "./release-version.mjs";
 
-export {
-  collectPublishablePluginPackageErrors,
-  OPENCLAW_PLUGIN_NPM_REPOSITORY_URL,
-} from "./plugin-publication-collector.ts";
+export { collectPublishablePluginPackageErrors } from "./plugin-publication-collector.ts";
 export type { PublishablePluginPackage } from "./plugin-publication-collector.ts";
 
 export type PluginReleaseSelectionMode = "selected" | "all-publishable";
@@ -45,7 +42,6 @@ function parsePluginNpmDistTagOverride(value: string | undefined): "extended-sta
 }
 
 const PLUGIN_NPM_VIEW_TIMEOUT_MS = 60_000;
-// Match ClawHub's bounded registry fanout without serial npm process startup for every package.
 const PLUGIN_NPM_RELEASE_PLAN_CONCURRENCY = 8;
 
 function readPluginPackageJson(path: string): unknown {
@@ -395,8 +391,6 @@ function collectPluginReleaseDependencyFreshnessWarnings(
   plugins: readonly PublishablePluginPackage[],
   resolveLatestVersion: NpmLatestVersionResolver = resolveNpmLatestVersion,
 ): string[] {
-  // Release validation owns pin compatibility. A moving npm dist-tag must not
-  // invalidate a frozen, tested candidate, including when the lookup is unavailable.
   const latestVersions = new Map<string, string>();
   const warnings: string[] = [];
 

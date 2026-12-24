@@ -1,15 +1,14 @@
 import { requireRuntimeConfig } from "openclaw/plugin-sdk/plugin-config-runtime";
 import { normalizeAccountId } from "openclaw/plugin-sdk/routing";
-import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   mergeDiscordAccountConfig,
   resolveDiscordAccount,
   type ResolvedDiscordAccount,
 } from "./accounts.js";
+import { RequestClient } from "./internal/rest.js";
 import { getGateway } from "./monitor/gateway-registry.js";
 import { resolveDiscordProxyFetchForAccount } from "./proxy-fetch.js";
-import { createDiscordRequestClient } from "./proxy-request-client.js";
 import { createDiscordRetryRunner } from "./retry.js";
 import type { DiscordReactOpts, DiscordRuntimeAccountContext } from "./send.types.js";
 import { normalizeDiscordToken } from "./token.js";
@@ -27,7 +26,6 @@ export function createDiscordRuntimeAccountContext(
 
 export function resolveDiscordClientAccountContext(
   opts: Pick<DiscordClientOpts, "cfg" | "accountId">,
-  runtime?: Pick<RuntimeEnv, "error">,
 ) {
   const resolvedCfg = requireRuntimeConfig(opts.cfg, "Discord client");
   const accountId = normalizeAccountId(opts.accountId);
@@ -44,7 +42,7 @@ export function resolveDiscordClientAccountContext(
   return {
     cfg: resolvedCfg,
     account,
-    proxyFetch: resolveDiscordProxyFetchForAccount(account, resolvedCfg, runtime),
+    proxyFetch: resolveDiscordProxyFetchForAccount(account, resolvedCfg),
   };
 }
 
@@ -71,7 +69,7 @@ export function createDiscordRestClient(opts: DiscordClientOpts) {
     ? proxyContext.account
     : resolveDiscordAccount({ cfg: resolvedCfg, accountId: opts.accountId });
   const token = explicitToken ?? resolveToken(account);
-  const { rest, signal, timeoutMs } = opts;
+  const { rest, signal, callerSignal, timeoutMs } = opts;
   if (rest) {
     return { token, rest, account };
   }
@@ -79,9 +77,10 @@ export function createDiscordRestClient(opts: DiscordClientOpts) {
     proxyContext.proxyFetch ?? resolveDiscordProxyFetchForAccount(account, resolvedCfg);
   return {
     token,
-    rest: createDiscordRequestClient(token, {
+    rest: new RequestClient(token, {
       ...(proxyFetch ? { fetch: proxyFetch } : {}),
       ...(signal ? { signal } : {}),
+      ...(callerSignal ? { callerSignal } : {}),
       ...(timeoutMs !== undefined ? { timeout: timeoutMs } : {}),
     }),
     account,
@@ -93,12 +92,13 @@ export function createDiscordClient(opts: DiscordClientOpts) {
   const account = normalizeDiscordToken(opts.token, "channels.discord.token")
     ? resolveDiscordAccount({ cfg: opts.cfg, accountId: opts.accountId })
     : restAccount;
-  // Explicit-token REST clients retain their normalized gateway identity; outbound
-  // projection consumers use the canonical configured account returned below.
   const request = createDiscordRetryRunner({
     retry: opts.retry,
     verbose: opts.verbose,
-    signal: opts.signal,
+    signal:
+      opts.signal && opts.callerSignal
+        ? AbortSignal.any([opts.signal, opts.callerSignal])
+        : (opts.callerSignal ?? opts.signal),
     isGatewayDisconnected: () => {
       const gateway = getGateway(restAccount.accountId);
       return gateway !== undefined && !gateway.isConnected;

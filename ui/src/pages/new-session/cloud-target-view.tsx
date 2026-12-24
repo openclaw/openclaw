@@ -1,37 +1,203 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, For } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import type { WorkerMachineOption } from "../../../../packages/gateway-protocol/src/schema/environments.ts";
+import type { NodeUpdateStatus } from "../../../../packages/gateway-protocol/src/schema/nodes.ts";
 import {
   compareCloudProfiles,
   resolveCloudProfileIconData,
-} from "../../components/provider-icon-data.ts";
+} from "../../components/cloud-profile-icon-data.ts";
+import { CloudProfileIcon } from "../../components/solid/cloud-profile-icon.tsx";
 import { Icon, type IconName } from "../../components/solid/icon.tsx";
 import "../../components/tooltip.ts";
-import { CloudProfileIcon } from "../../components/solid/provider-icon.tsx";
+import { MenuHeading } from "../../components/solid/menu-heading.tsx";
+import { buildExternalLinkRel, EXTERNAL_LINK_TARGET } from "../../lib/external-link.ts";
+import { formatUiError } from "../../lib/format-error.ts";
+import { elementRef } from "../../lib/reactive/element-ref.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { listen } from "../../lib/reactive/listener.ts";
 import { nativeListener } from "../../lib/solid-native-listener.ts";
-import {
-  machineShapeText,
-  type SessionMenuItemOptions,
-  type CloudProfileMenuItemsOptions,
-  type CloudChoiceMenuItemsOptions,
-} from "./cloud-target.ts";
+import { machineShapeText, type CloudChoiceMenuItemsOptions } from "./cloud-target.ts";
 import {
   cloudMachinesForOs,
   defaultCloudMachine,
   defaultCloudOs,
   type DraftCloudProfile,
 } from "./discovery.ts";
+import { createHostedReasonScroll, pickerOptionRef } from "./picker-navigation.ts";
 
-type NativeSessionMenuItem = Omit<SessionMenuItemOptions, "icon"> & { icon?: JSX.Element };
+type NativeSessionMenuItem = {
+  value: string;
+  label: string;
+  accessibleProvider?: string;
+  description?: string;
+  icon?: JSX.Element;
+  sub?: string;
+  checked: boolean;
+  disabled?: boolean;
+  title?: string;
+  keepOpen?: boolean;
+  compact?: boolean;
+  capacityLabel?: string;
+  platform?: string;
+  summary?: string;
+  selectedSummary?: string;
+  hasSubmenu?: boolean;
+  suggested?: boolean;
+  capabilityLabels?: readonly string[];
+  hardware?: string;
+  hideDetails?: boolean;
+  remediation?: "enable-session-hosting" | "update-device";
+  updateStatus?: NodeUpdateStatus;
+  /** Absent when the Gateway does not offer an update for this device. */
+  onUpdate?: () => Promise<void>;
+  provider?: string;
+  trust?: DraftCloudProfile["trust"];
+  onSelect: () => void;
+};
+
+type CloudProfileMenuItemsOptions = {
+  profiles: readonly DraftCloudProfile[];
+  selectedId: string;
+  selectedOs?: string;
+  selectedMachine?: string;
+  onSelectOs?: (osId: string) => void;
+  onSelectMachine?: (machineId: string) => void;
+  submitting: boolean;
+  disabled?: boolean;
+  disabledReason?: string;
+  profileDisabledReason?: (profile: DraftCloudProfile) => string | undefined;
+  onSelect: (profileId: string, useDefaults?: boolean) => void;
+};
+
+const UPDATE_CARD_CLOSE_DELAY = 100;
+
+function DeviceUpdateAction(props: {
+  item: Pick<NativeSessionMenuItem, "remediation" | "updateStatus" | "onUpdate">;
+}) {
+  const status = () => props.item.updateStatus;
+  const [sending, setSending] = createSignal(false);
+  const [requestError, setRequestError] = createSignal<{ text: string; after?: string }>();
+  const progress = () => {
+    switch (status()?.phase) {
+      case "preparing":
+        return t("newSession.updatePreparing");
+      case "waiting":
+        return status()?.reason ?? t("newSession.updateWaiting");
+      case "restarting":
+        return t("newSession.updateRestarting", { version: status()?.targetVersion ?? "" });
+      default:
+        return sending() ? t("newSession.updatePreparing") : undefined;
+    }
+  };
+  const refusal = () => {
+    const refused = requestError();
+    return refused?.after === status()?.requestId ? refused?.text : undefined;
+  };
+  const needsCommands = () =>
+    props.item.remediation === "update-device" && !progress() && Boolean(refusal() || status());
+  const needsGuide = () =>
+    !needsCommands() && !progress() && Boolean(refusal() || status()?.phase === "failed");
+  const result = () => {
+    const reason = refusal() ?? (status()?.phase === "failed" && status()?.reason);
+    if (reason) {
+      return t("newSession.updateFailed", { reason });
+    }
+    if (status()?.phase === "done") {
+      return (
+        status()?.reason ?? t("newSession.updateDone", { version: status()?.targetVersion ?? "" })
+      );
+    }
+    return props.item.onUpdate
+      ? t(
+          props.item.remediation === "update-device"
+            ? "newSession.updateNeeded"
+            : "newSession.updateOlder",
+        )
+      : undefined;
+  };
+  let statusElement!: HTMLDivElement;
+  const update = nativeListener("click", () => {
+    const after = status()?.requestId;
+    holdCardSize(statusElement);
+    statusElement.focus({ preventScroll: true });
+    setSending(true);
+    setRequestError(undefined);
+    void props.item
+      .onUpdate?.()
+      .catch((error: unknown) => setRequestError({ text: formatUiError(error), after }))
+      .finally(() => setSending(false));
+  });
+  return (
+    <>
+      <div
+        role="status"
+        class="new-session-page__update-status"
+        tabindex="-1"
+        ref={(element) => (statusElement = element)}
+      >
+        {progress() ?? result()}
+      </div>
+      <Show when={props.item.onUpdate && !progress()}>
+        <button type="button" class="btn btn--sm" ref={update}>
+          {t("newSession.updateDevice")}
+        </button>
+      </Show>
+      <Show when={needsCommands()}>
+        <UpdateCommands />
+      </Show>
+      <Show when={needsGuide()}>
+        <UpdateGuideLink />
+      </Show>
+    </>
+  );
+}
+
+function UpdateCommands() {
+  return (
+    <>
+      <div>{t("newSession.updateAction")}</div>
+      <code class="new-session-page__command">openclaw node stop</code>
+      <code class="new-session-page__command">openclaw update</code>
+      <code class="new-session-page__command">openclaw node start</code>
+      <UpdateGuideLink />
+    </>
+  );
+}
+
+function UpdateGuideLink() {
+  return (
+    <div>
+      {t("newSession.reconnectAction")}{" "}
+      <a
+        class="learn-more-link"
+        href="https://docs.openclaw.ai/install/updating/automatic-updates#update-a-node-by-hand"
+        target={EXTERNAL_LINK_TARGET}
+        rel={buildExternalLinkRel()}
+      >
+        {t("common.learnMore")}
+      </a>
+    </div>
+  );
+}
+
+/** Keeps an open card from shrinking out from under the pointer. Its next opening resets the size. */
+function holdCardSize(content: HTMLElement) {
+  const card = content.closest<HTMLElement>(".new-session-page__environment-card");
+  if (!card) {
+    return;
+  }
+  const { width, height } = card.getBoundingClientRect();
+  card.style.minWidth = `${width}px`;
+  card.style.minHeight = `${height}px`;
+}
 
 function UnavailableReason(props: {
   reason: string;
-  remediation: SessionMenuItemOptions["remediation"];
+  item: Pick<NativeSessionMenuItem, "remediation" | "updateStatus" | "onUpdate">;
 }) {
   return (
     <>
-      {props.remediation === "enable-session-hosting" ? (
+      {props.item.remediation === "enable-session-hosting" ? (
         <>
           <div>{t("newSession.sessionHostingAction")}</div>
           <code class="new-session-page__command">
@@ -39,13 +205,10 @@ function UnavailableReason(props: {
           </code>
           <code class="new-session-page__command">openclaw node install --force</code>
         </>
-      ) : props.remediation === "update-device" ? (
-        <>
-          <div>{t("newSession.updateAction")}</div>
-          <code class="new-session-page__command">openclaw update</code>
-          <div>{t("newSession.reconnectAction")}</div>
-          <code class="new-session-page__command">openclaw node restart</code>
-        </>
+      ) : props.item.remediation === "update-device" ? (
+        <Show when={!props.item.updateStatus && !props.item.onUpdate}>
+          <UpdateCommands />
+        </Show>
       ) : (
         props.reason
       )}
@@ -70,7 +233,21 @@ function DetailRow(props: { icon: IconName; text: string | undefined; capacity?:
   );
 }
 
-export function SessionMenuItem(props: { item: NativeSessionMenuItem; submitting: boolean }) {
+export function SessionMenuItem(props: {
+  item: NativeSessionMenuItem;
+  submitting: boolean;
+  hosted?: boolean;
+}) {
+  const optionRef = pickerOptionRef();
+  const guidance = createHostedReasonScroll();
+  let cardElement: HTMLDivElement | undefined;
+  const cardSizeRef = elementRef((tooltip: HTMLElement) =>
+    listen(tooltip, "overlay-show", () => {
+      cardElement?.style.removeProperty("min-width");
+      cardElement?.style.removeProperty("min-height");
+    }),
+  );
+  let rowElement: HTMLButtonElement | undefined;
   const unavailableReason = () =>
     props.item.disabled ? props.item.title || props.item.description : undefined;
   const description = () => (props.item.compact ? undefined : props.item.description);
@@ -113,7 +290,7 @@ export function SessionMenuItem(props: { item: NativeSessionMenuItem; submitting
       title={props.item.compact ? undefined : props.item.title}
       disabled={props.submitting || (Boolean(props.item.disabled) && !accessibleBlocker())}
       aria-disabled={accessibleBlocker() ? "true" : undefined}
-      ref={select}
+      ref={[select, optionRef, (element) => (rowElement = element)]}
     >
       {props.item.icon ? (
         <span class="session-menu__icon" aria-hidden="true">
@@ -127,23 +304,6 @@ export function SessionMenuItem(props: { item: NativeSessionMenuItem; submitting
         ) : undefined}
         {description() ? <span class="session-menu__description">{description()}</span> : undefined}
       </span>{" "}
-      {accessibleBlocker() ? (
-        <span class="new-session-page__unavailable-status">
-          <span aria-hidden="true">
-            <Icon name="alertTriangle" />
-          </span>
-          {t("newSession.environmentUnavailable")}
-        </span>
-      ) : undefined}
-      {!props.item.compact && props.item.facts?.length ? (
-        <span class="new-session-page__menu-meta">
-          <span class="new-session-page__menu-facts">
-            <For each={props.item.facts}>
-              {(fact) => <span class="new-session-page__menu-fact">{fact}</span>}
-            </For>
-          </span>
-        </span>
-      ) : undefined}
       {!props.item.compact && props.item.sub ? (
         <span class="session-menu__sub">{props.item.sub}</span>
       ) : undefined}
@@ -162,8 +322,13 @@ export function SessionMenuItem(props: { item: NativeSessionMenuItem; submitting
       {props.item.compact && (!props.item.hideDetails || accessibleBlocker()) ? (
         <openclaw-tooltip
           class="new-session-page__environment-details"
+          ref={[props.hosted ? guidance.keydown : undefined, cardSizeRef]}
           placement="right-start"
           prop:openOnClick={Boolean(accessibleBlocker() || touchDetails())}
+          prop:hoverDismissDelay={
+            props.item.onUpdate || props.item.updateStatus ? UPDATE_CARD_CLOSE_DELAY : undefined
+          }
+          prop:descriptionTarget={() => rowElement ?? null}
         >
           <div class="new-session-page__environment-detail-trigger">
             {row()}
@@ -178,14 +343,18 @@ export function SessionMenuItem(props: { item: NativeSessionMenuItem; submitting
               </button>
             ) : undefined}
           </div>
-          <div slot="content" class="new-session-page__environment-card">
+          <div
+            slot="content"
+            class="new-session-page__environment-card"
+            ref={(element) => (cardElement = element)}
+          >
             {accessibilityHints() ? <span hidden>{accessibilityHints()}, </span> : undefined}
             {unavailableReason() ? (
-              <span>
-                <UnavailableReason
-                  reason={unavailableReason()!}
-                  remediation={props.item.remediation}
-                />
+              <span
+                class={props.hosted ? "new-session-page__hosted-reason" : undefined}
+                ref={props.hosted ? guidance.content : undefined}
+              >
+                <UnavailableReason reason={unavailableReason()!} item={props.item} />
               </span>
             ) : (
               <>
@@ -213,7 +382,6 @@ export function SessionMenuItem(props: { item: NativeSessionMenuItem; submitting
                     ...new Set(
                       [
                         props.item.description,
-                        ...(props.item.facts ?? []),
                         props.item.provider && !props.item.disabled ? undefined : props.item.title,
                       ].filter(Boolean),
                     ),
@@ -224,6 +392,9 @@ export function SessionMenuItem(props: { item: NativeSessionMenuItem; submitting
                 <DetailRow icon="activity" text={props.item.capacityLabel} capacity />
               </>
             )}
+            <Show when={props.item.onUpdate || props.item.updateStatus}>
+              <DeviceUpdateAction item={props.item} />
+            </Show>
           </div>
         </openclaw-tooltip>
       ) : (
@@ -265,58 +436,44 @@ function CloudProfileMenuItem(props: {
   const disabledReason = () => props.params.profileDisabledReason?.(props.profile);
   const presentation = createMemo(() => resolveCloudProfileIconData(props.profile));
   const hasSubmenu = () =>
-    Boolean(
-      props.params.compact &&
-      !props.params.disabled &&
-      !disabledReason() &&
-      ((props.profile.operatingSystems?.some((option) => !option.disabledReason) ?? false) ||
-        machines().length > 0),
-    );
+    !props.params.disabled &&
+    !disabledReason() &&
+    ((props.profile.operatingSystems?.some((option) => !option.disabledReason) ?? false) ||
+      machines().length > 0);
   const item = () => (
     <SessionMenuItem
       submitting={props.params.submitting}
       item={{
         value: `cloud:${props.profile.id}`,
-        label: props.params.compact
-          ? props.profile.id
-          : t("newSession.cloudWorker", { profile: props.profile.id }),
+        label: props.profile.id,
         hasSubmenu: hasSubmenu(),
-        selectedSummary:
-          props.params.compact && selected()
-            ? [
-                os()?.label,
-                machine()?.label,
-                props.profile.inference === "worker"
-                  ? t("sessionsView.inferenceWorker")
-                  : undefined,
-              ]
-                .filter(Boolean)
-                .join(" · ")
-            : undefined,
+        selectedSummary: selected()
+          ? [
+              os()?.label,
+              machine()?.label,
+              props.profile.inference === "worker" ? t("sessionsView.inferenceWorker") : undefined,
+            ]
+              .filter(Boolean)
+              .join(" · ")
+          : undefined,
         description:
           props.profile.inference === "worker" ? t("sessionsView.inferenceWorker") : undefined,
         icon: <CloudProfileIcon profile={props.profile} />,
         accessibleProvider: presentation().label,
-        compact: props.params.compact,
-        facts:
-          !props.params.compact && props.profile.trust === "disposable"
-            ? [t("newSession.environmentDisposable")]
-            : !props.params.compact && props.profile.trust === "persistent"
-              ? [t("newSession.environmentPersistent")]
-              : undefined,
-        trust: props.params.compact ? props.profile.trust : undefined,
-        provider: props.params.compact ? presentation().label : undefined,
-        platform: props.params.compact ? os()?.label : undefined,
-        hardware: props.params.compact && machine() ? machineShapeText(machine()!) : undefined,
-        hideDetails: Boolean(props.params.compact && !props.params.disabled && !disabledReason()),
-        keepOpen: props.params.compact,
+        compact: true,
+        trust: props.profile.trust,
+        provider: presentation().label,
+        platform: os()?.label,
+        hardware: machine() ? machineShapeText(machine()!) : undefined,
+        hideDetails: !props.params.disabled && !disabledReason(),
+        keepOpen: true,
         checked: selected(),
         disabled: props.params.disabled || Boolean(disabledReason()),
         title:
           (props.params.disabled ? props.params.disabledReason : disabledReason()) ??
           t("newSession.cloudWorkerProvider", { provider: presentation().label }),
         onSelect: () =>
-          props.params.compact && !selected()
+          !selected()
             ? props.params.onSelect(props.profile.id, true)
             : props.params.onSelect(props.profile.id),
       }}
@@ -404,7 +561,7 @@ function CloudConfiguration(props: {
           <>
             {group().choices.length ? (
               <>
-                <div class="new-session-page__environment-heading">{group().label}</div>
+                <MenuHeading class="new-session-page__environment-heading" label={group().label} />
                 <div
                   class="new-session-page__cloud-choice-list"
                   role="group"
@@ -442,7 +599,7 @@ function CloudConfiguration(props: {
   );
 }
 
-export function CloudChoiceMenuItems(props: { params: CloudChoiceMenuItemsOptions }) {
+function CloudChoiceMenuItems(props: { params: CloudChoiceMenuItemsOptions }) {
   return (
     <For each={props.params.choices} keyed={(choice) => choice.id}>
       {(choice) => (

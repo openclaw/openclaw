@@ -1,4 +1,5 @@
 import type { Block } from "@slack/web-api";
+import { isStringArray } from "openclaw/plugin-sdk/collection-input-runtime";
 import {
   normalizeMessagePresentation,
   renderMessagePresentationChartFallbackText,
@@ -13,8 +14,6 @@ const SLACK_CHART_LABEL_MAX = 20;
 const SLACK_CHART_AXIS_LABEL_MAX = 50;
 const SLACK_CHART_SERIES_MAX = 12;
 const SLACK_CHART_DATA_POINTS_MAX = 20;
-// Slack's API rejects a third data_visualization block even though its public
-// reference does not currently document this per-message subtype limit.
 export const SLACK_DATA_VISUALIZATION_BLOCKS_MAX = 2;
 
 type SlackChartDatum = { label: string; value: number };
@@ -40,15 +39,12 @@ type SlackDataVisualizationBlock = Block & {
   chart: SlackPieChart | SlackSeriesChart;
 };
 
-/** Detect native chart blocks without depending on unreleased Slack SDK types. */
 export function hasSlackDataVisualizationBlock(blocks?: readonly unknown[]): boolean {
   return blocks?.some((block) => asOptionalRecord(block)?.type === "data_visualization") ?? false;
 }
 
-function isStringWithin(value: unknown, maxLength: number): value is string {
-  return (
-    typeof value === "string" && value.trim().length > 0 && Array.from(value).length <= maxLength
-  );
+function isStringWithin(value: string, maxLength: number): boolean {
+  return value.trim().length > 0 && Array.from(value).length <= maxLength;
 }
 
 function hasUniqueStrings(values: readonly string[]): boolean {
@@ -79,7 +75,7 @@ export function buildSlackDataVisualizationBlock(
       title: block.title,
       chart: {
         type: "pie",
-        segments: block.segments.map((segment) => ({ ...segment })),
+        segments: block.segments,
       },
     };
   }
@@ -115,7 +111,7 @@ export function buildSlackDataVisualizationBlock(
         })),
       })),
       axis_config: {
-        categories: [...block.categories],
+        categories: block.categories,
         ...(block.xLabel ? { x_label: block.xLabel } : {}),
         ...(block.yLabel ? { y_label: block.yLabel } : {}),
       },
@@ -153,7 +149,7 @@ function parseSlackDataVisualizationBlock(block: Record<string, unknown>) {
   }
   const axisConfig = asOptionalRecord(chart.axis_config);
   const categories = axisConfig?.categories;
-  if (!Array.isArray(categories) || !categories.every((category) => typeof category === "string")) {
+  if (!isStringArray(categories)) {
     return undefined;
   }
   if (!Array.isArray(chart.series)) {
@@ -194,7 +190,6 @@ function parseSlackDataVisualizationBlock(block: Record<string, unknown>) {
   };
 }
 
-/** Extract an accessible summary, escaping mrkdwn control tokens when requested. */
 export function renderSlackDataVisualizationFallbackText(
   value: unknown,
   mrkdwnSafe = false,

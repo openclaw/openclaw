@@ -1,9 +1,8 @@
-/** Only fixed owner categories enter SQLite writer diagnostics. */
 export type SqliteSessionWriteOperation =
   | "doctor-telegram-general-topic"
   | "session-entry-target.patch"
   | "session-entry.patch"
-  | "session-migration.legacy-main-copy"
+  | "session-repair.copy"
   | "session-migration.legacy-main-in-place"
   | "session-migration.legacy-main-quarantine"
   | "session.agent-purge.commit"
@@ -41,7 +40,7 @@ export type SqliteSessionWriteOperation =
   | "session.reclamation.prepare"
   | "session.reclamation.retain"
   | "session.reclamation.worker-commit"
-  | "session.restart.recover"
+  | "session.cold.sweep"
   | "session.transcript.batch"
   | "session.transcript.branch"
   | "session.transcript.compact"

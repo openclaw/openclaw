@@ -1,29 +1,28 @@
+import { clampThinkingLevel, resolveOpenAIModelReasoningEfforts } from "openclaw/plugin-sdk/llm";
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import type {
   OpenClawConfig,
-  ProviderAuthContext,
   ProviderAuthMethod,
-  ProviderAuthMethodNonInteractiveContext,
-  ProviderCatalogContext,
-  ProviderAuthResult,
+  ProviderDefaultThinkingPolicyContext,
   ProviderRuntimeModel,
+  ProviderThinkingProfile,
   ProviderWrapStreamFnContext,
 } from "openclaw/plugin-sdk/plugin-entry";
-import {
-  applyAuthProfileConfig,
-  buildApiKeyCredential,
-  captureProviderApiKey,
-  normalizeOptionalSecretInput,
-  persistProviderApiKey,
-} from "openclaw/plugin-sdk/provider-auth-api-key";
+import { createProviderApiKeyAuthMethod } from "openclaw/plugin-sdk/provider-auth-api-key";
 import { buildOpenAICompatibleLiveProviderCatalog } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import {
   applyModelCompatPatch,
   buildProviderReplayFamilyHooks,
 } from "openclaw/plugin-sdk/provider-model-shared";
-import { createDeepSeekV4OpenAICompatibleThinkingWrapper } from "openclaw/plugin-sdk/provider-stream-shared";
+import {
+  streamWithPayloadPatch,
+  isOpenAICompatibleThinkingEnabled,
+  normalizeOpenAICompatibleReasoningReplay,
+  resolveOpenAICompatibleEffortTiers,
+  retainOpenAICompatibleReasoningOptions,
+} from "openclaw/plugin-sdk/provider-stream-shared";
 import { PROVIDER_LABELS } from "openclaw/plugin-sdk/provider-usage";
-import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   applyXiaomiConnectionConfig,
   applyXiaomiTokenPlanConfig,
@@ -38,7 +37,6 @@ import {
   type XiaomiTokenPlanRegion,
 } from "./provider-catalog.js";
 import { buildXiaomiSpeechProvider } from "./speech-provider.js";
-import { isMiMoReasoningModelRef, resolveMiMoThinkingProfile } from "./thinking.js";
 
 const PAYG_FLAG_NAME = "--xiaomi-api-key";
 const PAYG_OPTION_KEY = "xiaomiApiKey";
@@ -51,68 +49,186 @@ const XIAOMI_WIZARD_GROUP = {
   groupLabel: "Xiaomi",
   groupHint: "Pay-as-you-go / Token Plan",
 };
+const MIMO_ULTRASPEED_MODEL_ID = "mimo-v2.6-pro-ultraspeed";
+const MIMO_REASONING_MODEL_IDS = new Set([
+  "mimo-v2.5",
+  "mimo-v2.5-pro",
+  "mimo-v2.6-flash",
+  "mimo-v2.6-pro",
+  MIMO_ULTRASPEED_MODEL_ID,
+]);
+
+const MIMO_THINKING_PROFILE = {
+  levels: (["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const).map((id) => ({
+    id,
+  })),
+  defaultLevel: "high",
+} satisfies ProviderThinkingProfile;
+
+function isXiaomiProvider(provider: string) {
+  return provider === XIAOMI_PROVIDER_ID || provider === XIAOMI_TOKEN_PLAN_PROVIDER_ID;
+}
+
+function isMiMoRoute(provider: string, modelId: string) {
+  return (
+    isXiaomiProvider(provider) &&
+    MIMO_REASONING_MODEL_IDS.has(modelId) &&
+    (modelId !== MIMO_ULTRASPEED_MODEL_ID || provider === XIAOMI_PROVIDER_ID)
+  );
+}
+
+function normalizeMiMoModel({ model }: { model: ProviderRuntimeModel }) {
+  const normalized = applyModelCompatPatch(model, { omitEmptyArrayItems: true });
+  const { compat, thinkingLevelMap } = model;
+  const levels = compat?.thinkingLevels;
+  if (
+    !model.reasoning ||
+    model.api !== "openai-completions" ||
+    !isMiMoRoute(model.provider, model.id) ||
+    resolveOpenAIModelReasoningEfforts({ compat })?.includes("max") === false ||
+    compat?.thinkingFormat ||
+    (!levels && compat?.defaultThinkingLevel) ||
+    (thinkingLevelMap?.max !== undefined && thinkingLevelMap.xhigh !== undefined)
+  ) {
+    return normalized;
+  }
+  const xhigh = thinkingLevelMap?.max === null ? "high" : "max";
+  if (thinkingLevelMap?.[xhigh] === null) {
+    return normalized;
+  }
+  const needsXhigh =
+    (!levels || levels.includes("xhigh")) &&
+    thinkingLevelMap?.xhigh === undefined &&
+    clampThinkingLevel(model, "xhigh") !== "xhigh";
+  const needsMax =
+    (!levels || levels.includes("max")) &&
+    thinkingLevelMap?.max === undefined &&
+    clampThinkingLevel(model, "max") !== "max";
+  if (!needsXhigh && !needsMax) {
+    return normalized;
+  }
+  return {
+    ...normalized,
+    thinkingLevelMap: {
+      ...thinkingLevelMap,
+      ...(needsXhigh ? { xhigh } : {}),
+      ...(needsMax ? { max: "max" } : {}),
+    },
+  };
+}
+
+function wrapMiMoStream({
+  streamFn,
+  thinkingLevel,
+  extraParams,
+}: ProviderWrapStreamFnContext): ProviderWrapStreamFnContext["streamFn"] {
+  if (!streamFn) {
+    return undefined;
+  }
+  return (model, context, options) => {
+    if (
+      !isXiaomiProvider(model.provider) ||
+      !MIMO_REASONING_MODEL_IDS.has(model.id.toLowerCase())
+    ) {
+      return streamFn(model, context, options);
+    }
+    const level = options?.reasoning ?? thinkingLevel;
+    const {
+      allowed,
+      mapped,
+      disabled,
+      override,
+      clearsEffort,
+      configuredThinking,
+      configuredSwitch,
+      acceptsEdit,
+      applySwitch,
+    } = resolveOpenAICompatibleEffortTiers(
+      model,
+      level,
+      ["high", "max"],
+      thinkingLevel,
+      extraParams,
+    );
+    const overrideOff = override === "none" || override === "off";
+    const configuredType = isRecord(configuredThinking) ? configuredThinking.type : undefined;
+    const enabled =
+      !disabled &&
+      !overrideOff &&
+      configuredType !== "disabled" &&
+      configuredSwitch !== false &&
+      isOpenAICompatibleThinkingEnabled({ thinkingLevel, options });
+    // An explicit switch can enable replay on an off turn. It does not
+    // authorize generating an effort the user never selected.
+    const replayEnabled = configuredSwitch ?? (configuredType === "enabled" || enabled);
+    const hint = mapped ?? (level === "max" || level === "xhigh" ? "max" : "high");
+    const accepts = (effort: unknown) => enabled && allowed.some((tier) => tier === effort);
+    const generated =
+      hint === "max" && accepts("max") ? "max" : accepts("high") ? "high" : undefined;
+    return streamWithPayloadPatch(
+      streamFn,
+      model,
+      context,
+      options,
+      (payload) => {
+        if (configuredThinking === undefined || payload.thinking !== configuredThinking) {
+          payload.thinking = { type: replayEnabled ? "enabled" : "disabled" };
+        }
+        normalizeOpenAICompatibleReasoningReplay(payload, { thinkingEnabled: replayEnabled });
+        const selected = override && payload.reasoning_effort === override ? override : generated;
+        if (selected) {
+          payload.reasoning_effort = selected;
+        } else if (!clearsEffort(payload.reasoning_effort)) {
+          delete payload.reasoning_effort;
+        }
+        if (!enabled && configuredSwitch === undefined) {
+          retainOpenAICompatibleReasoningOptions(payload);
+        }
+        if (!enabled || configuredSwitch !== undefined) {
+          applySwitch(payload, replayEnabled);
+        }
+      },
+      (payload, restore) => {
+        if (
+          !enabled ||
+          (payload.reasoning_effort !== undefined && !acceptsEdit(payload.reasoning_effort))
+        ) {
+          restore();
+        } else if (configuredSwitch) {
+          applySwitch(payload, true);
+        }
+      },
+    );
+  };
+}
+
 const XIAOMI_PROVIDER_HOOKS = {
   ...buildProviderReplayFamilyHooks({
     family: "openai-compatible",
     dropReasoningFromHistory: false,
   }),
-  normalizeResolvedModel: ({ model }: { model: ProviderRuntimeModel }) =>
-    applyModelCompatPatch(model, { omitEmptyArrayItems: true }),
-  wrapStreamFn: (ctx: ProviderWrapStreamFnContext) =>
-    createDeepSeekV4OpenAICompatibleThinkingWrapper({
-      baseStreamFn: ctx.streamFn,
-      thinkingLevel: ctx.thinkingLevel,
-      shouldPatchModel: isMiMoReasoningModelRef,
-    }),
-  resolveThinkingProfile: ({ modelId }: { modelId: string }) => resolveMiMoThinkingProfile(modelId),
+  normalizeResolvedModel: normalizeMiMoModel,
+  wrapStreamFn: wrapMiMoStream,
+  resolveThinkingProfile: (ctx: ProviderDefaultThinkingPolicyContext) => {
+    const modelId = ctx.modelId.toLowerCase();
+    if (!MIMO_REASONING_MODEL_IDS.has(modelId)) {
+      return undefined;
+    }
+    const requestedDefaultLevel = ctx.modelProfileDefaultThinkingLevel;
+    return requestedDefaultLevel !== undefined &&
+      isMiMoRoute(ctx.provider, ctx.modelId) &&
+      ctx.agentRuntime === "openclaw" &&
+      ctx.api === "openai-completions" &&
+      (requestedDefaultLevel === "adaptive" ||
+        ctx.thinkingLevelMap?.[requestedDefaultLevel] !== null)
+      ? { ...MIMO_THINKING_PROFILE, requestedDefaultLevel }
+      : MIMO_THINKING_PROFILE;
+  },
   isModernModelRef: ({ modelId }: { modelId: string }) =>
-    Boolean(resolveMiMoThinkingProfile(modelId)),
+    MIMO_REASONING_MODEL_IDS.has(modelId.toLowerCase()),
 };
 
-async function resolveXiaomiCatalog(params: {
-  ctx: ProviderCatalogContext;
-  providerId: string;
-  buildProvider: () => ReturnType<typeof buildXiaomiProvider>;
-  requiresRegion: boolean;
-}) {
-  const auth = params.ctx.resolveProviderApiKey(params.providerId);
-  if (!auth.apiKey) {
-    return null;
-  }
-  const explicitBaseUrl = normalizeOptionalString(
-    params.ctx.config.models?.providers?.[params.providerId]?.baseUrl,
-  );
-  if (params.requiresRegion && !explicitBaseUrl) {
-    return null;
-  }
-  return await buildOpenAICompatibleLiveProviderCatalog({
-    discoveryMode: "strict",
-    providerId: params.providerId,
-    providerConfig: {
-      ...params.buildProvider(),
-      ...(explicitBaseUrl ? { baseUrl: explicitBaseUrl } : {}),
-    },
-    apiKey: auth.apiKey,
-    discoveryApiKey: auth.discoveryApiKey,
-    profileId: auth.profileId,
-  });
-}
-
-type XiaomiApiKeyAuthOptions = {
-  providerId: string;
-  optionKey: string;
-  flagName: `--${string}`;
-  envVar: string;
-  promptMessage: string;
-  expectedKind: "payg" | "token-plan";
-  defaultModel: string;
-  applyConfig: (cfg: OpenClawConfig) => OpenClawConfig;
-};
-
-function assertCompatibleXiaomiKey(
-  actualKey: string,
-  expectedKind: XiaomiApiKeyAuthOptions["expectedKind"],
-): void {
+function assertCompatibleXiaomiKey(actualKey: string, expectedKind: "payg" | "token-plan"): void {
   const normalized = actualKey.trim().toLowerCase();
   const expectedPrefix = expectedKind === "payg" ? "sk-" : "tp-";
   const kindLabel = expectedKind === "payg" ? "pay-as-you-go" : "Token Plan";
@@ -137,76 +253,6 @@ function assertCompatibleXiaomiKey(
     `Xiaomi MiMo ${kindLabel} keys must start with "${expectedPrefix}". ` +
       "The entered key does not match the expected format.",
   );
-}
-
-async function runXiaomiApiKeyAuth(
-  ctx: ProviderAuthContext,
-  params: XiaomiApiKeyAuthOptions,
-): Promise<ProviderAuthResult> {
-  const profileId = `${params.providerId}:default`;
-  const { apiKey, input, mode } = await captureProviderApiKey(ctx, {
-    token:
-      normalizeOptionalSecretInput(ctx.opts?.[params.optionKey]) ??
-      normalizeOptionalSecretInput(ctx.opts?.token),
-    tokenProvider: normalizeOptionalSecretInput(ctx.opts?.[params.optionKey])
-      ? params.providerId
-      : normalizeOptionalSecretInput(ctx.opts?.tokenProvider),
-    env: ctx.env,
-    expectedProviders: [params.providerId],
-    provider: params.providerId,
-    envLabel: params.envVar,
-    promptMessage: params.promptMessage,
-    missingInputMessage: `Missing Xiaomi API key for provider "${params.providerId}".`,
-  });
-  assertCompatibleXiaomiKey(apiKey, params.expectedKind);
-  return {
-    profiles: [
-      {
-        profileId,
-        credential: buildApiKeyCredential(
-          params.providerId,
-          input,
-          undefined,
-          mode ? { secretInputMode: mode } : undefined,
-        ),
-      },
-    ],
-    configPatch: params.applyConfig(ctx.config),
-    defaultModel: params.defaultModel,
-  };
-}
-
-async function runXiaomiApiKeyAuthNonInteractive(
-  ctx: ProviderAuthMethodNonInteractiveContext,
-  params: XiaomiApiKeyAuthOptions,
-) {
-  const resolved = await ctx.resolveApiKey({
-    provider: params.providerId,
-    flagValue: normalizeOptionalSecretInput(ctx.opts[params.optionKey]),
-    flagName: params.flagName,
-    envVar: params.envVar,
-  });
-  if (!resolved) {
-    return null;
-  }
-  assertCompatibleXiaomiKey(resolved.key, params.expectedKind);
-
-  const profileId = `${params.providerId}:default`;
-  if (
-    !(await persistProviderApiKey(ctx, profileId, {
-      provider: params.providerId,
-      resolved,
-    }))
-  ) {
-    return null;
-  }
-
-  const next = applyAuthProfileConfig(ctx.config, {
-    profileId,
-    provider: params.providerId,
-    mode: "api_key",
-  });
-  return params.applyConfig(next);
 }
 
 function createXiaomiApiKeyAuthMethod(region?: XiaomiTokenPlanRegion): ProviderAuthMethod {
@@ -238,20 +284,28 @@ function createXiaomiApiKeyAuthMethod(region?: XiaomiTokenPlanRegion): ProviderA
         defaultModel: XIAOMI_DEFAULT_MODEL_REF,
         applyConfig: applyXiaomiConnectionConfig,
       } as const);
-  return {
-    id: region ? `token-plan-${region}` : "api-key",
+  return createProviderApiKeyAuthMethod({
+    providerId: auth.providerId,
+    methodId: region ? `token-plan-${region}` : "api-key",
     label: choiceLabel,
     hint: choiceHint,
-    kind: "api_key",
+    optionKey: auth.optionKey,
+    flagName: auth.flagName,
+    envVar: auth.envVar,
+    promptMessage: auth.promptMessage,
+    defaultModel: auth.defaultModel,
+    applyConfig: auth.applyConfig,
+    validateApiKey: (key) => {
+      assertCompatibleXiaomiKey(key, auth.expectedKind);
+      return undefined;
+    },
     wizard: {
       choiceId: region ? `xiaomi-token-plan-${region}` : "xiaomi-api-key",
       choiceLabel,
       choiceHint,
       ...XIAOMI_WIZARD_GROUP,
     },
-    run: async (ctx) => await runXiaomiApiKeyAuth(ctx, auth),
-    runNonInteractive: async (ctx) => await runXiaomiApiKeyAuthNonInteractive(ctx, auth),
-  };
+  });
 }
 
 export default definePluginEntry({
@@ -287,13 +341,29 @@ export default definePluginEntry({
         auth: provider.auth(),
         catalog: {
           order: "simple",
-          run: async (ctx) =>
-            resolveXiaomiCatalog({
-              ctx,
+          run: async (ctx) => {
+            const auth = ctx.resolveProviderApiKey(provider.id);
+            if (!auth.apiKey) {
+              return null;
+            }
+            const explicitBaseUrl = normalizeOptionalString(
+              ctx.config.models?.providers?.[provider.id]?.baseUrl,
+            );
+            if (provider.requiresRegion && !explicitBaseUrl) {
+              return null;
+            }
+            return await buildOpenAICompatibleLiveProviderCatalog({
+              discoveryMode: "strict",
               providerId: provider.id,
-              buildProvider: provider.buildProvider,
-              requiresRegion: provider.requiresRegion,
-            }),
+              providerConfig: {
+                ...provider.buildProvider(),
+                ...(explicitBaseUrl ? { baseUrl: explicitBaseUrl } : {}),
+              },
+              apiKey: auth.apiKey,
+              discoveryApiKey: auth.discoveryApiKey,
+              profileId: auth.profileId,
+            });
+          },
         },
         staticCatalog: {
           order: "simple",

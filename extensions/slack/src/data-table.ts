@@ -13,7 +13,6 @@ import { renderSlackRichText } from "./rich-text.js";
 
 const SLACK_DATA_TABLE_COLUMNS_MAX = 20;
 const SLACK_DATA_TABLE_ROWS_MAX = 100;
-// Slack applies the same 10k aggregate budget to one table and to all table cells in a message.
 export const SLACK_DATA_TABLE_AGGREGATE_CELL_CHARACTERS_MAX = 10_000;
 
 type SlackDataTableRawTextCell = {
@@ -34,10 +33,6 @@ type SlackDataTableBlock = Block & {
   caption: string;
   rows: SlackDataTableCell[][];
   row_header_column_index?: number;
-};
-
-type SlackDataTableBuildOptions = {
-  cellCharacterCountOffset?: number;
 };
 
 type ParsedSlackDataTable = {
@@ -135,7 +130,6 @@ function parseSlackDataTable(value: unknown): ParsedSlackDataTable | undefined {
   return { caption, headers, rows };
 }
 
-/** Count display characters in one structurally valid native table. */
 export function countSlackDataTableCellCharacters(value: SlackDataTableBlock): number;
 export function countSlackDataTableCellCharacters(value: unknown): number | undefined;
 export function countSlackDataTableCellCharacters(value: unknown): number | undefined {
@@ -175,23 +169,20 @@ export function countSlackDataTableBlocksCellCharacters(
 
 export function buildSlackDataTableBlock(
   block: MessagePresentationTableBlock,
-  options: SlackDataTableBuildOptions = {},
+  options: { cellCharacterCountOffset?: number } = {},
 ): SlackDataTableBlock | undefined {
   const cellCharacterCountOffset = options.cellCharacterCountOffset ?? 0;
   if (!Number.isSafeInteger(cellCharacterCountOffset) || cellCharacterCountOffset < 0) {
     return undefined;
   }
   if (
-    typeof block.caption !== "string" ||
     block.caption.trim().length === 0 ||
-    !Array.isArray(block.headers) ||
     block.headers.length < 1 ||
     block.headers.length > SLACK_DATA_TABLE_COLUMNS_MAX ||
-    !Array.isArray(block.rows) ||
     block.rows.length < 1 ||
     block.rows.length > SLACK_DATA_TABLE_ROWS_MAX ||
     new Set(block.headers).size !== block.headers.length ||
-    !block.headers.every((header) => typeof header === "string" && header.trim().length > 0) ||
+    !block.headers.every((header) => header.trim().length > 0) ||
     (block.rowHeaderColumnIndex !== undefined &&
       (!Number.isInteger(block.rowHeaderColumnIndex) ||
         block.rowHeaderColumnIndex < 0 ||
@@ -203,7 +194,7 @@ export function buildSlackDataTableBlock(
     Array.from(block.headers, (text) => ({ type: "raw_text", text })),
   ];
   for (const row of block.rows) {
-    if (!Array.isArray(row) || row.length !== block.headers.length) {
+    if (row.length !== block.headers.length) {
       return undefined;
     }
     const cells: SlackDataTableCell[] = [];
@@ -215,7 +206,7 @@ export function buildSlackDataTableBlock(
         cells.push({ type: "raw_number", value: cell, text: String(cell) });
         continue;
       }
-      if (typeof cell !== "string" || cell.trim().length === 0) {
+      if (cell.trim().length === 0) {
         return undefined;
       }
       cells.push({ type: "raw_text", text: cell });
@@ -284,7 +275,6 @@ function escapeCompactFallbackCell(value: string): string {
     .replaceAll("\n", "\\n");
 }
 
-/** Render Slack's inbound `table` block as ordered, delimiter-safe TSV. */
 export function renderSlackTableFallbackText(
   value: unknown,
   mrkdwnSafe = false,
@@ -299,7 +289,6 @@ export function renderSlackTableFallbackText(
     .join("\n");
 }
 
-/** Render each native table cell once for bounded, formatting-disabled delivery. */
 export function renderSlackDataTableCompactPlainTextFallback(value: unknown): string | undefined {
   return renderSlackDataTable(value, (table) =>
     [

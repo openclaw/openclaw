@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import { assertSessionEntryCohortScope } from "../../config/sessions/session-entry-cohort-scope.js";
 import type { SessionEntryCohortReader } from "../../config/sessions/session-entry-read-runtime.types.js";
 import type { CapturedSessionEntryReadSource } from "../../config/sessions/session-entry-read-source.types.js";
@@ -32,7 +33,41 @@ export function captureReplyToolAuthoritySession(
   };
 }
 
-/** Refresh classification on the admitted owner without changing the independent caller plan. */
+const actorComparisonOptions = { skipPrototype: true };
+
+export function retainReplyToolAuthorityClassification(
+  original: CapturedReplyToolAuthoritySession | undefined,
+  entry: SessionEntry | undefined,
+  assertCurrent: () => void,
+) {
+  if (!original?.source || typeof original.source.databaseIdentity !== "string") {
+    return undefined;
+  }
+  const predicate = retainPreparedSessionEntryPredicate({
+    databaseIdentity: `file:${original.source.databaseIdentity}`,
+    sessionKey: original.canonicalKey,
+    entry,
+    matches: (before, after) =>
+      before?.sessionId === after?.sessionId &&
+      before?.lifecycleRevision === after?.lifecycleRevision &&
+      before?.sandbox === after?.sandbox &&
+      before?.sandboxMode === after?.sandboxMode &&
+      isDeepStrictEqual(before?.createdActor, after?.createdActor, actorComparisonOptions),
+  });
+  return {
+    release: () => predicate.release(),
+    assertCurrent: () => {
+      assertCurrent();
+      if (!predicate.isCurrent()) {
+        const reason = predicate.canRefresh()
+          ? "entry predicate pending or unknown"
+          : "entry predicate changed or released";
+        throw new Error(`Tool authority classification session changed (${reason})`);
+      }
+    },
+  };
+}
+
 export async function withReplyToolAuthorityCohort<T>(params: {
   reader?: SessionEntryCohortReader;
   original?: CapturedReplyToolAuthoritySession;
@@ -44,7 +79,6 @@ export async function withReplyToolAuthorityCohort<T>(params: {
 }): Promise<T> {
   const { reader, original, readPlan } = params;
   reader?.assertCurrent();
-  // Initial preparation also owns the independent question caller's read plan.
   if (
     !reader ||
     !original ||
@@ -73,7 +107,11 @@ export async function withReplyToolAuthorityCohort<T>(params: {
     env: params.env,
   });
   const preparedEntry = await reader.withRead(
-    { sessionKeys: [key], snapshotFields: [] },
+    {
+      sessionKeys: [key],
+      snapshotFields: [],
+      readCustody: readPlan.reads.flatMap((read) => read.readCustody ?? []),
+    },
     assertCurrent,
     (read, assertPrepared) => {
       assertPrepared();
@@ -85,7 +123,6 @@ export async function withReplyToolAuthorityCohort<T>(params: {
       ) {
         throw new Error("Tool authority classification source changed");
       }
-      assertPrepared();
       return entry;
     },
   );

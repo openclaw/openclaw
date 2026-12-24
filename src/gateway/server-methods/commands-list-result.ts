@@ -22,7 +22,6 @@ import {
 } from "../../auto-reply/commands-registry.js";
 import type { CommandArgChoice } from "../../auto-reply/commands-registry.types.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
-import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   getPluginCommandEntrySpecs,
@@ -30,12 +29,14 @@ import {
 } from "../../plugins/command-specs.js";
 import { getPluginRegistryForContext } from "../../plugins/runtime/gateway-request-scope.js";
 import { prepareSkillCommandsForAgents } from "../../skills/discovery/chat-commands.js";
+import type { ExecutionSkillWorkspace } from "../../skills/loading/workspace-skill-roots.js";
 
 export async function buildCommandsListResult(params: {
-  sessionEntry?: SessionEntry;
+  sessionEntry?: Parameters<typeof prepareSkillCommandsForAgents>[0]["sessionEntry"];
   sessionKey?: string;
   cfg: OpenClawConfig;
   agentId: string;
+  projectSkillRoot?: ExecutionSkillWorkspace;
   provider?: string;
   scope?: "native" | "text" | "both";
   includeArgs?: boolean;
@@ -50,9 +51,10 @@ export async function buildCommandsListResult(params: {
     agentIds: [params.agentId],
     sessionEntry: params.sessionEntry,
     sessionKey: params.sessionKey,
+    ...params.projectSkillRoot,
   });
   const chatCommands = listChatCommandsForConfig(params.cfg, { skillCommands });
-  const skillsByKey = new Map(skillCommands.map((skill) => [`skill:${skill.skillName}`, skill]));
+  const skillsByName = new Map(skillCommands.map((skill) => [skill.name, skill]));
 
   const commands: CommandEntry[] = [];
 
@@ -68,7 +70,8 @@ export async function buildCommandsListResult(params: {
     ) {
       continue;
     }
-    const skill = skillsByKey.get(cmd.key);
+    const skill =
+      cmd.nativeName && cmd.key.startsWith("skill:") ? skillsByName.get(cmd.nativeName) : undefined;
     const baseName = cmd.nativeName ?? cmd.key;
     const nativeName =
       cmd.scope === "text"
@@ -106,7 +109,6 @@ export async function buildCommandsListResult(params: {
       ...(nativeName ? { nativeName: truncateUtf16Safe(nativeName, COMMAND_NAME_MAX_LENGTH) } : {}),
       ...(textAliases ? { textAliases } : {}),
       description: truncateUtf16Safe(cmd.description ?? "", COMMAND_DESCRIPTION_MAX_LENGTH),
-      // The v2026.8.1 SDK category remains accepted, but clients use the current Tools group.
       ...(cmd.category ? { category: cmd.category === "docks" ? "tools" : cmd.category } : {}),
       source: skill ? "skill" : "native",
       scope: cmd.scope,
@@ -146,10 +148,11 @@ export async function buildCommandsListResult(params: {
       ...(skill
         ? {
             skillDisplayName: truncateUtf16Safe(
-              skill.displayName ?? skill.skillName,
+              skill.displayName ?? textAliases?.[0] ?? skill.name,
               COMMAND_NAME_MAX_LENGTH,
             ),
             skillModelVisible: skill.modelVisible !== false,
+            skillReferenceable: !skill.promptTemplate,
           }
         : {}),
     });

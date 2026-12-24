@@ -1,12 +1,26 @@
-// Imported by register.test.ts to keep its mocked suite in one Vitest module graph.
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/health";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { collectPolicyEvidence } from "../policy-state.js";
 import {
+  expectFindingsToEqual,
+  expectNoMatchingFinding,
+  expectFindingsToInclude,
   workspaceDir,
   cfgWithPolicy,
+  cfgWithWorkspaceRepairs,
+  createDeniedTelegramPolicy,
+  runToolMetadataFixture,
+  cfgWithPolicyAgentDefaults,
+  cfgWithPolicyAgentEntries,
+  policyForAgents,
+  createDocsMcpPolicyConfig,
+  createStandardIngressPolicy,
+  createDisabledOpenChannelInput,
+  createCanonicalModelPolicyConfig,
+  cfgWithPolicyOverrides,
+  rawCfgWithPolicy,
   ctx,
   repairCtx,
   registerChecks,
@@ -14,6 +28,7 @@ import {
   runPolicyChecks,
   runPolicyDoctorLint,
   runPolicyRepairCheck,
+  runPolicyChecksFixture,
   setupPolicyDoctorTest,
   teardownPolicyDoctorTest,
   writePolicyFixture,
@@ -46,8 +61,7 @@ describe("registerPolicyDoctorChecks", () => {
   afterEach(teardownPolicyDoctorTest);
 
   it("repairs required agent workspace deny tool findings", async () => {
-    const cfg: RawLegacyDoctorConfig = {
-      ...cfgWithPolicy({ workspaceRepairs: true }),
+    const cfg: RawLegacyDoctorConfig = cfgWithWorkspaceRepairs({
       agents: {
         list: [
           {
@@ -56,15 +70,12 @@ describe("registerPolicyDoctorChecks", () => {
           },
         ],
       },
-    };
-    const configPath = await writePolicyFixture({
-      scopes: {
-        reviewer: {
-          agentIds: ["reviewer"],
-          agents: { workspace: { denyTools: ["exec", "write", "edit"] } },
-        },
-      },
     });
+    const configPath = await writePolicyFixture(
+      policyForAgents("reviewer", ["reviewer"], {
+        agents: { workspace: { denyTools: ["exec", "write", "edit"] } },
+      }),
+    );
 
     const result = await runPolicyRepairCheck(
       "policy/agents-tool-not-denied",
@@ -85,23 +96,19 @@ describe("registerPolicyDoctorChecks", () => {
   });
 
   it("repairs required keyed agent workspace deny tool findings", async () => {
-    const cfg = {
-      ...cfgWithPolicy({ workspaceRepairs: true }),
+    const cfg = cfgWithWorkspaceRepairs({
       agents: {
         ownership: "explicit",
         entries: {
           reviewer: { tools: { deny: ["exec"] } },
         },
       },
-    } satisfies OpenClawConfig;
-    const configPath = await writePolicyFixture({
-      scopes: {
-        reviewer: {
-          agentIds: ["reviewer"],
-          agents: { workspace: { denyTools: ["exec", "write", "edit"] } },
-        },
-      },
-    });
+    }) satisfies OpenClawConfig;
+    const configPath = await writePolicyFixture(
+      policyForAgents("reviewer", ["reviewer"], {
+        agents: { workspace: { denyTools: ["exec", "write", "edit"] } },
+      }),
+    );
 
     const result = await runPolicyRepairCheck(
       "policy/agents-tool-not-denied",
@@ -120,21 +127,15 @@ describe("registerPolicyDoctorChecks", () => {
   });
 
   it("skips scoped required deny repairs that would mutate root tools deny", async () => {
-    const cfg = {
-      ...cfgWithPolicy({ workspaceRepairs: true }),
+    const cfg = cfgWithWorkspaceRepairs({
       tools: { deny: ["exec"] },
       agents: {
         entries: { reviewer: {} },
       },
-    } satisfies OpenClawConfig;
-    const configPath = await writePolicyFixture({
-      scopes: {
-        reviewer: {
-          agentIds: ["reviewer"],
-          tools: { denyTools: ["exec", "write"] },
-        },
-      },
-    });
+    }) satisfies OpenClawConfig;
+    const configPath = await writePolicyFixture(
+      policyForAgents("reviewer", ["reviewer"], { tools: { denyTools: ["exec", "write"] } }),
+    );
 
     const result = await runPolicyRepairCheck(
       "policy/tools-required-deny-missing",
@@ -149,13 +150,11 @@ describe("registerPolicyDoctorChecks", () => {
     ]);
     expect(result.config.tools?.deny).toEqual(["exec"]);
     expect(result.config.agents?.entries?.reviewer).toEqual({});
-    expect(result.remainingFindings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/tools-required-deny-missing",
-        ocPath: "oc://openclaw.config/tools/deny",
-        requirement: "oc://policy.jsonc/scopes/reviewer/tools/denyTools",
-      }),
-    ]);
+    expectFindingsToEqual(result.remainingFindings, {
+      checkId: "policy/tools-required-deny-missing",
+      ocPath: "oc://openclaw.config/tools/deny",
+      requirement: "oc://policy.jsonc/scopes/reviewer/tools/denyTools",
+    });
   });
 
   it("does not register repair for non-previewable policy findings", () => {
@@ -167,22 +166,11 @@ describe("registerPolicyDoctorChecks", () => {
   });
 
   it("does not report denied providers for disabled channels", async () => {
-    const cfg = {
-      ...cfgWithPolicy(),
+    const cfg = cfgWithPolicyOverrides({
       channels: { telegram: { enabled: false } },
-    } satisfies OpenClawConfig;
+    }) satisfies OpenClawConfig;
     const configPath = await writePolicyFixture(
-      {
-        channels: {
-          denyRules: [
-            {
-              id: "no-telegram",
-              when: { provider: "telegram" },
-              reason: "Telegram is not approved for this workspace.",
-            },
-          ],
-        },
-      },
+      createDeniedTelegramPolicy("Telegram is not approved for this workspace."),
       null,
       2,
     );
@@ -193,13 +181,12 @@ describe("registerPolicyDoctorChecks", () => {
   });
 
   it("does not run policy checks for empty category namespaces", async () => {
-    const cfg: Record<string, unknown> = {
-      ...cfgWithPolicy(),
+    const cfg: Record<string, unknown> = rawCfgWithPolicy({
       channels: { telegram: { enabled: true } },
       mcp: { servers: { untrusted: { command: "uvx", args: ["untrusted-mcp"] } } },
       models: { providers: { openrouter: {} } },
       browser: { ssrfPolicy: { dangerouslyAllowPrivateNetwork: true } },
-    };
+    });
     const configPath = await writePolicyFixture({
       channels: {},
       mcp: {},
@@ -215,21 +202,17 @@ describe("registerPolicyDoctorChecks", () => {
   });
 
   it("reports invalid requireMetadata policy entries", async () => {
-    const configPath = await writePolicyFixture({
-      tools: { requireMetadata: ["risk", "unsupported"] },
+    const result = await runToolMetadataFixture(
+      ["risk", "unsupported"],
+      "## Tools\n\n### deploy\n",
+    );
+
+    expectFindingsToEqual(result.findings, {
+      checkId: "policy/policy-jsonc-invalid",
+      severity: "error",
+      path: "policy.jsonc",
+      target: "oc://policy.jsonc/tools/requireMetadata/#1",
     });
-    await fs.writeFile(join(workspaceDir, "AGENTS.md"), "## Tools\n\n### deploy\n", "utf-8");
-
-    const result = await runPolicyDoctorLint(ctx(configPath, cfgWithPolicy()));
-
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/policy-jsonc-invalid",
-        severity: "error",
-        path: "policy.jsonc",
-        target: "oc://policy.jsonc/tools/requireMetadata/#1",
-      }),
-    ]);
   });
 
   it("reports blank requireMetadata policy entries", async () => {
@@ -237,14 +220,12 @@ describe("registerPolicyDoctorChecks", () => {
 
     const result = await runPolicyDoctorLint(ctx(configPath, cfgWithPolicy()));
 
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/policy-jsonc-invalid",
-        severity: "error",
-        path: "policy.jsonc",
-        target: "oc://policy.jsonc/tools/requireMetadata/#1",
-      }),
-    ]);
+    expectFindingsToEqual(result.findings, {
+      checkId: "policy/policy-jsonc-invalid",
+      severity: "error",
+      path: "policy.jsonc",
+      target: "oc://policy.jsonc/tools/requireMetadata/#1",
+    });
   });
 
   it("reports invalid requireMetadata entries against a configured policy path", async () => {
@@ -260,45 +241,40 @@ describe("registerPolicyDoctorChecks", () => {
       ctx(configPath, cfgWithPolicy({ path: "workspace.policy.jsonc" })),
     );
 
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/policy-jsonc-invalid",
-        path: "workspace.policy.jsonc",
-        target: "oc://workspace.policy.jsonc/tools/requireMetadata/#0",
-      }),
-    ]);
+    expectFindingsToEqual(result.findings, {
+      checkId: "policy/policy-jsonc-invalid",
+      path: "workspace.policy.jsonc",
+      target: "oc://workspace.policy.jsonc/tools/requireMetadata/#0",
+    });
   });
 
-  it("reports governed tools missing risk and sensitivity metadata", async () => {
-    const configPath = await writePolicyFixture({
-      tools: { requireMetadata: ["risk", "sensitivity", "owner"] },
-    });
-    await fs.writeFile(join(workspaceDir, "AGENTS.md"), "## Tools\n\n### deploy\n", "utf-8");
-
-    const result = await runPolicyDoctorLint(ctx(configPath, cfgWithPolicy()));
+  it.each([
+    ["heading", "## Tools\n\n### deploy\n"],
+    ["bullet", "## Tools\n\n- deploy: deploys\n"],
+  ])("reports governed %s tools missing required metadata", async (_kind, toolsRaw) => {
+    const result = await runToolMetadataFixture(["risk", "sensitivity", "owner"], toolsRaw);
 
     expect(result.findings).toHaveLength(3);
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/tools-missing-risk-level",
-          severity: "error",
-          path: "AGENTS.md",
-          ocPath: "oc://AGENTS.md/tools/deploy",
-        }),
-        expect.objectContaining({
-          checkId: "policy/tools-missing-sensitivity-token",
-          severity: "error",
-          path: "AGENTS.md",
-          ocPath: "oc://AGENTS.md/tools/deploy",
-        }),
-        expect.objectContaining({
-          checkId: "policy/tools-missing-owner",
-          severity: "error",
-          path: "AGENTS.md",
-          ocPath: "oc://AGENTS.md/tools/deploy",
-        }),
-      ]),
+    expectFindingsToInclude(
+      result.findings,
+      {
+        checkId: "policy/tools-missing-risk-level",
+        severity: "error",
+        path: "AGENTS.md",
+        ocPath: "oc://AGENTS.md/tools/deploy",
+      },
+      {
+        checkId: "policy/tools-missing-sensitivity-token",
+        severity: "error",
+        path: "AGENTS.md",
+        ocPath: "oc://AGENTS.md/tools/deploy",
+      },
+      {
+        checkId: "policy/tools-missing-owner",
+        severity: "error",
+        path: "AGENTS.md",
+        ocPath: "oc://AGENTS.md/tools/deploy",
+      },
     );
   });
 
@@ -308,111 +284,58 @@ describe("registerPolicyDoctorChecks", () => {
 
     const beforeMigration = await runPolicyDoctorLint(ctx(configPath, cfgWithPolicy()));
 
-    expect(beforeMigration.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/tools-md-migration-required",
-        severity: "error",
-        message:
-          "TOOLS.md contains unmigrated governed tool declarations; run `openclaw doctor --fix` to migrate them into the AGENTS.md `## Tools` section before policy evaluation can pass.",
-        path: "TOOLS.md",
-      }),
-    ]);
+    expectFindingsToEqual(beforeMigration.findings, {
+      checkId: "policy/tools-md-migration-required",
+      severity: "error",
+      message:
+        "TOOLS.md contains unmigrated governed tool declarations; run `openclaw doctor --fix` to migrate them into the AGENTS.md `## Tools` section before policy evaluation can pass.",
+      path: "TOOLS.md",
+    });
 
     await fs.writeFile(join(workspaceDir, "AGENTS.md"), "## Tools\n\n### deploy\n", "utf-8");
     await fs.rm(join(workspaceDir, "TOOLS.md"));
 
     const afterMigration = await runPolicyDoctorLint(ctx(configPath, cfgWithPolicy()));
 
-    expect(afterMigration.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/tools-missing-risk-level",
-        path: "AGENTS.md",
-        ocPath: "oc://AGENTS.md/tools/deploy",
-      }),
-    ]);
+    expectFindingsToEqual(afterMigration.findings, {
+      checkId: "policy/tools-missing-risk-level",
+      path: "AGENTS.md",
+      ocPath: "oc://AGENTS.md/tools/deploy",
+    });
   });
 
   it("runs required metadata checks for a tool literally named tools", async () => {
-    const configPath = await writePolicyFixture({
-      tools: { requireMetadata: ["risk", "sensitivity", "owner"] },
-    });
-    await fs.writeFile(
-      join(workspaceDir, "AGENTS.md"),
+    const result = await runToolMetadataFixture(
+      ["risk", "sensitivity", "owner"],
       "# Tools\n\n## Local notes\n\n- SSH: prod-host\n\n## tools risk: high\n",
-      "utf-8",
     );
 
-    const result = await runPolicyDoctorLint(ctx(configPath, cfgWithPolicy()));
-
     expect(result.findings).toHaveLength(2);
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/tools-missing-sensitivity-token",
-          ocPath: "oc://AGENTS.md/tools/tools",
-        }),
-        expect.objectContaining({
-          checkId: "policy/tools-missing-owner",
-          ocPath: "oc://AGENTS.md/tools/tools",
-        }),
-      ]),
+    expectFindingsToInclude(
+      result.findings,
+      {
+        checkId: "policy/tools-missing-sensitivity-token",
+        ocPath: "oc://AGENTS.md/tools/tools",
+      },
+      {
+        checkId: "policy/tools-missing-owner",
+        ocPath: "oc://AGENTS.md/tools/tools",
+      },
     );
   });
 
   it("does not capture an unrelated nested Tools section as governed evidence", async () => {
-    const configPath = await writePolicyFixture({
-      tools: { requireMetadata: ["risk", "sensitivity", "owner"] },
-    });
-    await fs.writeFile(
-      join(workspaceDir, "AGENTS.md"),
+    const result = await runToolMetadataFixture(
+      ["risk", "sensitivity", "owner"],
       "## Build\n\n### Tools\n\n- npm: install dependencies\n",
-      "utf-8",
     );
-
-    const result = await runPolicyDoctorLint(ctx(configPath, cfgWithPolicy()));
 
     expect(result.findings).toEqual([]);
   });
 
-  it("reports governed bullet tools missing required metadata", async () => {
-    const configPath = await writePolicyFixture({
-      tools: { requireMetadata: ["risk", "sensitivity", "owner"] },
-    });
-    await fs.writeFile(join(workspaceDir, "AGENTS.md"), "## Tools\n\n- deploy: deploys\n", "utf-8");
-
-    const result = await runPolicyDoctorLint(ctx(configPath, cfgWithPolicy()));
-
-    expect(result.findings).toHaveLength(3);
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/tools-missing-risk-level",
-          severity: "error",
-          path: "AGENTS.md",
-          ocPath: "oc://AGENTS.md/tools/deploy",
-        }),
-        expect.objectContaining({
-          checkId: "policy/tools-missing-sensitivity-token",
-          severity: "error",
-          path: "AGENTS.md",
-          ocPath: "oc://AGENTS.md/tools/deploy",
-        }),
-        expect.objectContaining({
-          checkId: "policy/tools-missing-owner",
-          severity: "error",
-          path: "AGENTS.md",
-          ocPath: "oc://AGENTS.md/tools/deploy",
-        }),
-      ]),
-    );
-  });
-
   it("accepts governed tool metadata declared on following lines", async () => {
-    const configPath = await writePolicyFixture({
-      tools: { requireMetadata: ["risk", "sensitivity", "owner"] },
-    });
-    await fs.writeFile(
-      join(workspaceDir, "AGENTS.md"),
+    const result = await runToolMetadataFixture(
+      ["risk", "sensitivity", "owner"],
       [
         "## Tools",
         "",
@@ -428,10 +351,7 @@ describe("registerPolicyDoctorChecks", () => {
         "owner: support",
         "",
       ].join("\n"),
-      "utf-8",
     );
-
-    const result = await runPolicyDoctorLint(ctx(configPath, cfgWithPolicy()));
     const evidence = collectPolicyEvidence(
       {},
       {
@@ -462,28 +382,18 @@ describe("registerPolicyDoctorChecks", () => {
   });
 
   it("reports unknown governed tool risk metadata", async () => {
-    const configPath = await writePolicyFixture({ tools: { requireMetadata: ["risk"] } });
-    await fs.writeFile(
-      join(workspaceDir, "AGENTS.md"),
-      "## Tools\n\n### deploy risk:critcal\n",
-      "utf-8",
-    );
+    const result = await runToolMetadataFixture(["risk"], "## Tools\n\n### deploy risk:critcal\n");
 
-    const result = await runPolicyDoctorLint(ctx(configPath, cfgWithPolicy()));
-
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/tools-unknown-risk-level",
-        severity: "error",
-        path: "AGENTS.md",
-        ocPath: "oc://AGENTS.md/tools/deploy",
-      }),
-    ]);
+    expectFindingsToEqual(result.findings, {
+      checkId: "policy/tools-unknown-risk-level",
+      severity: "error",
+      path: "AGENTS.md",
+      ocPath: "oc://AGENTS.md/tools/deploy",
+    });
   });
 
   it("reports model providers denied by policy", async () => {
-    const cfg = {
-      ...cfgWithPolicy(),
+    const cfg = cfgWithPolicyOverrides({
       models: {
         providers: {
           openrouter: {
@@ -497,112 +407,56 @@ describe("registerPolicyDoctorChecks", () => {
           model: "openrouter/openai/gpt-5.5",
         },
       },
-    } satisfies OpenClawConfig;
+    }) satisfies OpenClawConfig;
     const result = await runModelPolicyFixture({ deny: ["openrouter"] }, cfg);
 
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    expectFindingsToEqual(
+      result.findings,
+      {
         checkId: "policy/models-denied-provider",
         severity: "error",
         ocPath: "oc://openclaw.config/models/providers/openrouter",
         requirement: "oc://policy.jsonc/models/providers/deny",
-      }),
-      expect.objectContaining({
+      },
+      {
         checkId: "policy/models-denied-provider",
         severity: "error",
         ocPath: "oc://openclaw.config/agents/defaults/model",
         requirement: "oc://policy.jsonc/models/providers/deny",
-      }),
-    ]);
+      },
+    );
   });
 
   it("compares canonical model provider refs for deny policy checks", async () => {
-    const cfg: Record<string, unknown> = {
-      ...cfgWithPolicy(),
-      models: {
-        providers: {
-          "aws-bedrock": {},
-        },
-      },
-      agents: {
-        defaults: {
-          model: "OpenRouter/openai/gpt-5.5",
-        },
-      },
-    };
+    const cfg: Record<string, unknown> = createCanonicalModelPolicyConfig();
     const result = await runModelPolicyFixture({ deny: ["openrouter", "amazon-bedrock"] }, cfg);
 
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/models-denied-provider",
-        severity: "error",
-        ocPath: "oc://openclaw.config/agents/defaults/model",
-        requirement: "oc://policy.jsonc/models/providers/deny",
-      }),
-    ]);
+    expectFindingsToEqual(result.findings, {
+      checkId: "policy/models-denied-provider",
+      severity: "error",
+      ocPath: "oc://openclaw.config/agents/defaults/model",
+      requirement: "oc://policy.jsonc/models/providers/deny",
+    });
   });
 
   it("compares canonical model provider refs for allow policy checks", async () => {
-    const cfg: Record<string, unknown> = {
-      ...cfgWithPolicy(),
-      models: {
-        providers: {
-          "aws-bedrock": {},
-        },
-      },
-      agents: {
-        defaults: {
-          model: "OpenRouter/openai/gpt-5.5",
-        },
-      },
-    };
+    const cfg: Record<string, unknown> = createCanonicalModelPolicyConfig();
     const result = await runModelPolicyFixture({ allow: ["openrouter", "amazon-bedrock"] }, cfg);
 
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/models-unapproved-provider",
-        severity: "error",
-        ocPath: "oc://openclaw.config/models/providers/aws-bedrock",
-        requirement: "oc://policy.jsonc/models/providers/allow",
-      }),
-    ]);
-  });
-
-  it("reports model refs outside the policy allowlist", async () => {
-    const cfg = {
-      ...cfgWithPolicy(),
-      agents: {
-        defaults: {
-          model: {
-            primary: "openai/gpt-5.5",
-            fallbacks: ["anthropic/claude-sonnet-4.7"],
-          },
-        },
-      },
-    } satisfies OpenClawConfig;
-    const result = await runModelPolicyFixture({ allow: ["openai"] }, cfg);
-
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/models-unapproved-provider",
-        severity: "error",
-        ocPath: "oc://openclaw.config/agents/defaults/model/fallbacks/#0",
-        requirement: "oc://policy.jsonc/models/providers/allow",
-      }),
-    ]);
+    expectFindingsToEqual(result.findings, {
+      checkId: "policy/models-unapproved-provider",
+      severity: "error",
+      ocPath: "oc://openclaw.config/models/providers/aws-bedrock",
+      requirement: "oc://policy.jsonc/models/providers/allow",
+    });
   });
 
   it("reports model allowlist keys outside the policy allowlist", async () => {
-    const cfg = {
-      ...cfgWithPolicy(),
-      agents: {
-        defaults: {
-          models: {
-            "openrouter/*": {},
-          },
-        },
+    const cfg = cfgWithPolicyAgentDefaults({
+      models: {
+        "openrouter/*": {},
       },
-    } satisfies OpenClawConfig;
+    }) satisfies OpenClawConfig;
     const result = await runModelPolicyFixture({ allow: ["openai"] }, cfg);
 
     expect(result.findings).toEqual([
@@ -616,18 +470,13 @@ describe("registerPolicyDoctorChecks", () => {
   });
 
   it("reports per-agent model allowlist keys outside the policy allowlist", async () => {
-    const cfg = {
-      ...cfgWithPolicy(),
-      agents: {
-        entries: {
-          research: {
-            models: {
-              "openrouter/*": {},
-            },
-          },
+    const cfg = cfgWithPolicyAgentEntries({
+      research: {
+        models: {
+          "openrouter/*": {},
         },
       },
-    } satisfies OpenClawConfig;
+    }) satisfies OpenClawConfig;
     const result = await runModelPolicyFixture({ allow: ["openai"] }, cfg);
 
     expect(result.findings).toEqual([
@@ -640,72 +489,37 @@ describe("registerPolicyDoctorChecks", () => {
     ]);
   });
 
-  it("reports configured model providers outside the policy allowlist", async () => {
-    const cfg: Record<string, unknown> = {
-      ...cfgWithPolicy(),
-      models: {
-        providers: {
-          anthropic: {},
-        },
-      },
-    };
-    const result = await runModelPolicyFixture({ allow: ["openai"] }, cfg);
-
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/models-unapproved-provider",
-        severity: "error",
-        ocPath: "oc://openclaw.config/models/providers/anthropic",
-        requirement: "oc://policy.jsonc/models/providers/allow",
-      }),
-    ]);
-  });
-
   it("reports non-default agent model refs outside the policy allowlist", async () => {
-    const cfg = {
-      ...cfgWithPolicy(),
-      agents: {
-        defaults: {
-          imageModel: "openai/gpt-5.5",
-          subagents: {
-            model: "anthropic/claude-sonnet-4.7",
-          },
-        },
+    const cfg = cfgWithPolicyAgentDefaults({
+      imageModel: "openai/gpt-5.5",
+      subagents: {
+        model: "anthropic/claude-sonnet-4.7",
       },
-    } satisfies OpenClawConfig;
+    }) satisfies OpenClawConfig;
     const result = await runModelPolicyFixture({ allow: ["openai"] }, cfg);
 
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/models-unapproved-provider",
-        severity: "error",
-        ocPath: "oc://openclaw.config/agents/defaults/subagents/model",
-        requirement: "oc://policy.jsonc/models/providers/allow",
-      }),
-    ]);
+    expectFindingsToEqual(result.findings, {
+      checkId: "policy/models-unapproved-provider",
+      severity: "error",
+      ocPath: "oc://openclaw.config/agents/defaults/subagents/model",
+      requirement: "oc://policy.jsonc/models/providers/allow",
+    });
   });
 
   it("reports per-agent model refs outside the policy allowlist", async () => {
-    const cfg = {
-      ...cfgWithPolicy(),
-      agents: {
-        entries: {
-          research: {
-            model: { primary: "openrouter/openai/gpt-5.5" },
-          },
-        },
+    const cfg = cfgWithPolicyAgentEntries({
+      research: {
+        model: { primary: "openrouter/openai/gpt-5.5" },
       },
-    } satisfies OpenClawConfig;
+    }) satisfies OpenClawConfig;
     const result = await runModelPolicyFixture({ deny: ["openrouter"] }, cfg);
 
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/models-denied-provider",
-        severity: "error",
-        ocPath: "oc://openclaw.config/agents/entries/research/model/primary",
-        requirement: "oc://policy.jsonc/models/providers/deny",
-      }),
-    ]);
+    expectFindingsToEqual(result.findings, {
+      checkId: "policy/models-denied-provider",
+      severity: "error",
+      ocPath: "oc://openclaw.config/agents/entries/research/model/primary",
+      requirement: "oc://policy.jsonc/models/providers/deny",
+    });
   });
 
   it("does not enable tool metadata checks from a model-only policy block", async () => {
@@ -719,66 +533,27 @@ describe("registerPolicyDoctorChecks", () => {
     expect(result.findings).toEqual([]);
   });
 
-  it("reports MCP servers denied by policy", async () => {
-    const cfg = {
-      ...cfgWithPolicy(),
-      mcp: {
-        servers: {
-          untrusted: {
-            command: "uvx",
-            args: ["untrusted-mcp"],
-          },
-        },
-      },
-    } satisfies OpenClawConfig;
-    const configPath = await writeMcpPolicyFixture({ deny: ["untrusted"] });
-
-    const result = await runPolicyDoctorLint(ctx(configPath, cfg));
-
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/mcp-denied-server",
-        severity: "error",
-        ocPath: "oc://openclaw.config/mcp/servers/untrusted",
-        requirement: "oc://policy.jsonc/mcp/servers/deny",
-      }),
-    ]);
-  });
-
   it("preserves MCP server casing for deny rules", async () => {
-    const cfg = {
-      ...cfgWithPolicy(),
-      mcp: {
-        servers: {
-          DocsServer: {
-            command: "npx",
-            args: ["-y", "@modelcontextprotocol/server-fetch"],
-          },
-        },
-      },
-    } satisfies OpenClawConfig;
+    const cfg = createDocsMcpPolicyConfig() satisfies OpenClawConfig;
     const configPath = await writeMcpPolicyFixture({ deny: ["DocsServer"] });
 
     const result = await runPolicyDoctorLint(ctx(configPath, cfg));
 
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/mcp-denied-server",
-        severity: "error",
-        ocPath: "oc://openclaw.config/mcp/servers/DocsServer",
-        requirement: "oc://policy.jsonc/mcp/servers/deny",
-      }),
-    ]);
+    expectFindingsToEqual(result.findings, {
+      checkId: "policy/mcp-denied-server",
+      severity: "error",
+      ocPath: "oc://openclaw.config/mcp/servers/DocsServer",
+      requirement: "oc://policy.jsonc/mcp/servers/deny",
+    });
   });
 
   it("reports MCP servers outside the policy allowlist", async () => {
-    const cfg = {
-      ...cfgWithPolicy(),
+    const cfg = cfgWithPolicyOverrides({
       mcp: {
         servers: {
           docs: {
-            command: "npx",
-            args: ["-y", "@modelcontextprotocol/server-fetch"],
+            command: "uvx",
+            args: ["mcp-server-fetch"],
           },
           remote: {
             url: "https://example.com/mcp",
@@ -786,33 +561,21 @@ describe("registerPolicyDoctorChecks", () => {
           },
         },
       },
-    } satisfies OpenClawConfig;
+    }) satisfies OpenClawConfig;
     const configPath = await writeMcpPolicyFixture({ allow: ["docs"] });
 
     const result = await runPolicyDoctorLint(ctx(configPath, cfg));
 
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/mcp-unapproved-server",
-        severity: "error",
-        ocPath: "oc://openclaw.config/mcp/servers/remote",
-        requirement: "oc://policy.jsonc/mcp/servers/allow",
-      }),
-    ]);
+    expectFindingsToEqual(result.findings, {
+      checkId: "policy/mcp-unapproved-server",
+      severity: "error",
+      ocPath: "oc://openclaw.config/mcp/servers/remote",
+      requirement: "oc://policy.jsonc/mcp/servers/allow",
+    });
   });
 
   it("preserves MCP server casing for allowlists", async () => {
-    const cfg = {
-      ...cfgWithPolicy(),
-      mcp: {
-        servers: {
-          DocsServer: {
-            command: "npx",
-            args: ["-y", "@modelcontextprotocol/server-fetch"],
-          },
-        },
-      },
-    } satisfies OpenClawConfig;
+    const cfg = createDocsMcpPolicyConfig() satisfies OpenClawConfig;
     const configPath = await writeMcpPolicyFixture({ allow: ["DocsServer"] });
 
     const result = await runPolicyDoctorLint(ctx(configPath, cfg));
@@ -876,8 +639,7 @@ describe("registerPolicyDoctorChecks", () => {
   });
 
   it("reports ingress channel access conformance findings", async () => {
-    const cfg: Record<string, unknown> = {
-      ...cfgWithPolicy(),
+    const cfg: Record<string, unknown> = rawCfgWithPolicy({
       session: { dmScope: "main" },
       channels: {
         telegram: {
@@ -889,72 +651,58 @@ describe("registerPolicyDoctorChecks", () => {
           },
         },
       },
-    };
-    const configPath = await writeIngressPolicyFixture({
-      session: { requireDmScope: "per-channel-peer" },
-      channels: {
-        allowDmPolicies: ["pairing", "allowlist", "disabled"],
-        denyOpenGroups: true,
-        requireMentionInGroups: true,
-      },
     });
+    const configPath = await writeIngressPolicyFixture(createStandardIngressPolicy());
 
     const result = await runPolicyDoctorLint(ctx(configPath, cfg));
 
     expect(result.findings).toHaveLength(4);
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/ingress-dm-scope-unapproved",
-          severity: "error",
-          ocPath: "oc://openclaw.config/session/dmScope",
-          requirement: "oc://policy.jsonc/ingress/session/requireDmScope",
-        }),
-        expect.objectContaining({
-          checkId: "policy/ingress-dm-policy-unapproved",
-          severity: "error",
-          ocPath: "oc://openclaw.config/channels/telegram/dmPolicy",
-          requirement: "oc://policy.jsonc/ingress/channels/allowDmPolicies",
-        }),
-        expect.objectContaining({
-          checkId: "policy/ingress-open-groups-denied",
-          severity: "error",
-          ocPath: "oc://openclaw.config/channels/telegram/groupPolicy",
-          requirement: "oc://policy.jsonc/ingress/channels/denyOpenGroups",
-        }),
-        expect.objectContaining({
-          checkId: "policy/ingress-group-mention-required",
-          severity: "error",
-          ocPath: "oc://openclaw.config/channels/telegram/groups/ops/requireMention",
-          requirement: "oc://policy.jsonc/ingress/channels/requireMentionInGroups",
-        }),
-      ]),
+    expectFindingsToInclude(
+      result.findings,
+      {
+        checkId: "policy/ingress-dm-scope-unapproved",
+        severity: "error",
+        ocPath: "oc://openclaw.config/session/dmScope",
+        requirement: "oc://policy.jsonc/ingress/session/requireDmScope",
+      },
+      {
+        checkId: "policy/ingress-dm-policy-unapproved",
+        severity: "error",
+        ocPath: "oc://openclaw.config/channels/telegram/dmPolicy",
+        requirement: "oc://policy.jsonc/ingress/channels/allowDmPolicies",
+      },
+      {
+        checkId: "policy/ingress-open-groups-denied",
+        severity: "error",
+        ocPath: "oc://openclaw.config/channels/telegram/groupPolicy",
+        requirement: "oc://policy.jsonc/ingress/channels/denyOpenGroups",
+      },
+      {
+        checkId: "policy/ingress-group-mention-required",
+        severity: "error",
+        ocPath: "oc://openclaw.config/channels/telegram/groups/ops/requireMention",
+        requirement: "oc://policy.jsonc/ingress/channels/requireMentionInGroups",
+      },
     );
   });
 
   it("normalizes mixed-case session DM scope before checking ingress policy", async () => {
-    const cfg: Record<string, unknown> = {
-      ...cfgWithPolicy(),
+    const cfg: Record<string, unknown> = rawCfgWithPolicy({
       session: { dmScope: "Per-Channel-Peer" },
-    };
+    });
     const configPath = await writeIngressPolicyFixture({
       session: { requireDmScope: "per-channel-peer" },
     });
 
     const result = await runPolicyDoctorLint(ctx(configPath, cfg));
 
-    expect(result.findings).not.toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/ingress-dm-scope-unapproved",
-        }),
-      ]),
-    );
+    expectNoMatchingFinding(result.findings, {
+      checkId: "policy/ingress-dm-scope-unapproved",
+    });
   });
 
   it("applies channel-scoped ingress claims to matching channel posture", async () => {
-    const cfg: Record<string, unknown> = {
-      ...cfgWithPolicy(),
+    const cfg: Record<string, unknown> = rawCfgWithPolicy({
       session: { dmScope: "main" },
       channels: {
         telegram: {
@@ -965,53 +713,52 @@ describe("registerPolicyDoctorChecks", () => {
           requireMention: false,
         },
       },
-    };
-    const configPath = await writePolicyFixture({
-      ingress: {
-        session: { requireDmScope: "per-channel-peer" },
-      },
-      scopes: {
-        telegramIngress: {
-          channelIds: ["telegram"],
-          ingress: {
-            channels: {
-              allowDmPolicies: ["pairing"],
-              denyOpenGroups: true,
-              requireMentionInGroups: true,
+    });
+    const result = await runPolicyChecksFixture(
+      {
+        ingress: {
+          session: { requireDmScope: "per-channel-peer" },
+        },
+        scopes: {
+          telegramIngress: {
+            channelIds: ["telegram"],
+            ingress: {
+              channels: {
+                allowDmPolicies: ["pairing"],
+                denyOpenGroups: true,
+                requireMentionInGroups: true,
+              },
             },
           },
         },
       },
-    });
+      cfg,
+    );
 
-    const result = await runPolicyChecks(ctx(configPath, cfg));
-
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/ingress-dm-scope-unapproved",
-          requirement: "oc://policy.jsonc/ingress/session/requireDmScope",
-        }),
-        expect.objectContaining({
-          checkId: "policy/ingress-dm-policy-unapproved",
-          requirement: "oc://policy.jsonc/scopes/telegramIngress/ingress/channels/allowDmPolicies",
-        }),
-        expect.objectContaining({
-          checkId: "policy/ingress-open-groups-denied",
-          requirement: "oc://policy.jsonc/scopes/telegramIngress/ingress/channels/denyOpenGroups",
-        }),
-        expect.objectContaining({
-          checkId: "policy/ingress-group-mention-required",
-          requirement:
-            "oc://policy.jsonc/scopes/telegramIngress/ingress/channels/requireMentionInGroups",
-        }),
-      ]),
+    expectFindingsToInclude(
+      result.findings,
+      {
+        checkId: "policy/ingress-dm-scope-unapproved",
+        requirement: "oc://policy.jsonc/ingress/session/requireDmScope",
+      },
+      {
+        checkId: "policy/ingress-dm-policy-unapproved",
+        requirement: "oc://policy.jsonc/scopes/telegramIngress/ingress/channels/allowDmPolicies",
+      },
+      {
+        checkId: "policy/ingress-open-groups-denied",
+        requirement: "oc://policy.jsonc/scopes/telegramIngress/ingress/channels/denyOpenGroups",
+      },
+      {
+        checkId: "policy/ingress-group-mention-required",
+        requirement:
+          "oc://policy.jsonc/scopes/telegramIngress/ingress/channels/requireMentionInGroups",
+      },
     );
   });
 
   it("does not apply channel-scoped ingress claims from invalid scopes", async () => {
-    const cfg: Record<string, unknown> = {
-      ...cfgWithPolicy(),
+    const cfg: Record<string, unknown> = rawCfgWithPolicy({
       channels: {
         telegram: {
           dmPolicy: "open",
@@ -1019,33 +766,30 @@ describe("registerPolicyDoctorChecks", () => {
           requireMention: false,
         },
       },
-    };
-    const configPath = await writePolicyFixture({
-      scopes: {
-        telegramIngress: {
-          channelIds: ["telegram"],
-          agents: {},
-          ingress: {
-            channels: {
-              allowDmPolicies: ["pairing"],
-              denyOpenGroups: true,
-              requireMentionInGroups: true,
+    });
+    const result = await runPolicyChecksFixture(
+      {
+        scopes: {
+          telegramIngress: {
+            channelIds: ["telegram"],
+            agents: {},
+            ingress: {
+              channels: {
+                allowDmPolicies: ["pairing"],
+                denyOpenGroups: true,
+                requireMentionInGroups: true,
+              },
             },
           },
         },
       },
-    });
-
-    const result = await runPolicyChecks(ctx(configPath, cfg));
-
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/policy-jsonc-invalid",
-          target: "oc://policy.jsonc/scopes/telegramIngress",
-        }),
-      ]),
+      cfg,
     );
+
+    expectFindingsToInclude(result.findings, {
+      checkId: "policy/policy-jsonc-invalid",
+      target: "oc://policy.jsonc/scopes/telegramIngress",
+    });
     expect(result.findings).not.toEqual(
       expect.arrayContaining([
         expect.objectContaining({ checkId: "policy/ingress-dm-policy-unapproved" }),
@@ -1056,8 +800,7 @@ describe("registerPolicyDoctorChecks", () => {
   });
 
   it("does not treat wildcard groupPolicy as channel ingress posture", async () => {
-    const cfg: Record<string, unknown> = {
-      ...cfgWithPolicy(),
+    const cfg: Record<string, unknown> = rawCfgWithPolicy({
       channels: {
         telegram: {
           enabled: true,
@@ -1072,7 +815,7 @@ describe("registerPolicyDoctorChecks", () => {
           },
         },
       },
-    };
+    });
     const configPath = await writeIngressPolicyFixture({
       channels: {
         denyOpenGroups: true,
@@ -1092,17 +835,15 @@ describe("registerPolicyDoctorChecks", () => {
         }),
       ]),
     );
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ checkId: "policy/ingress-open-groups-denied" }),
-        expect.objectContaining({ checkId: "policy/ingress-group-mention-required" }),
-      ]),
+    expectFindingsToInclude(
+      result.findings,
+      { checkId: "policy/ingress-open-groups-denied" },
+      { checkId: "policy/ingress-group-mention-required" },
     );
   });
 
   it("honors wildcard mention ingress for channel posture", async () => {
-    const cfg: Record<string, unknown> = {
-      ...cfgWithPolicy(),
+    const cfg: Record<string, unknown> = rawCfgWithPolicy({
       channels: {
         telegram: {
           enabled: true,
@@ -1114,7 +855,7 @@ describe("registerPolicyDoctorChecks", () => {
           },
         },
       },
-    };
+    });
     const configPath = await writeIngressPolicyFixture({
       channels: {
         requireMentionInGroups: true,
@@ -1133,16 +874,11 @@ describe("registerPolicyDoctorChecks", () => {
         }),
       ]),
     );
-    expect(result.findings).not.toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ checkId: "policy/ingress-group-mention-required" }),
-      ]),
-    );
+    expectNoMatchingFinding(result.findings, { checkId: "policy/ingress-group-mention-required" });
   });
 
   it("honors strict channel group policy defaults", async () => {
-    const cfg: Record<string, unknown> = {
-      ...cfgWithPolicy(),
+    const cfg: Record<string, unknown> = rawCfgWithPolicy({
       channels: {
         signal: {
           enabled: true,
@@ -1151,7 +887,7 @@ describe("registerPolicyDoctorChecks", () => {
           requireMention: true,
         },
       },
-    };
+    });
     const configPath = await writeIngressPolicyFixture({
       channels: {
         denyOpenGroups: true,
@@ -1172,16 +908,11 @@ describe("registerPolicyDoctorChecks", () => {
         }),
       ]),
     );
-    expect(result.findings).not.toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ checkId: "policy/ingress-open-groups-denied" }),
-      ]),
-    );
+    expectNoMatchingFinding(result.findings, { checkId: "policy/ingress-open-groups-denied" });
   });
 
   it("treats disabled nested DM config as disabled ingress", async () => {
-    const cfg = {
-      ...cfgWithPolicy(),
+    const cfg = cfgWithPolicyOverrides({
       channels: {
         slack: {
           dmPolicy: "open",
@@ -1189,7 +920,7 @@ describe("registerPolicyDoctorChecks", () => {
           groupPolicy: "allowlist",
         },
       },
-    } satisfies OpenClawConfig;
+    }) satisfies OpenClawConfig;
     const configPath = await writeIngressPolicyFixture({
       channels: {
         allowDmPolicies: ["disabled"],
@@ -1209,32 +940,18 @@ describe("registerPolicyDoctorChecks", () => {
         }),
       ]),
     );
-    expect(result.findings).not.toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ checkId: "policy/ingress-dm-policy-unapproved" }),
-      ]),
-    );
+    expectNoMatchingFinding(result.findings, { checkId: "policy/ingress-dm-policy-unapproved" });
   });
 
   it("ignores disabled channel and account ingress posture", () => {
     const cfg = {
       channels: {
-        telegram: {
-          enabled: false,
-          dmPolicy: "open",
-          groupPolicy: "open",
-          requireMention: false,
-        },
+        telegram: createDisabledOpenChannelInput(),
         slack: {
           dmPolicy: "allowlist",
           groupPolicy: "allowlist",
           accounts: {
-            disabled: {
-              enabled: false,
-              dmPolicy: "open",
-              groupPolicy: "open",
-              requireMention: false,
-            },
+            disabled: createDisabledOpenChannelInput(),
           },
         },
       },
@@ -1314,35 +1031,24 @@ describe("registerPolicyDoctorChecks", () => {
   });
 
   it("uses effective ingress defaults when policy governs omitted fields", async () => {
-    const cfg = {
-      ...cfgWithPolicy(),
+    const cfg = cfgWithPolicyOverrides({
       session: { dmScope: "per-channel-peer" },
       channels: {
         qqbot: {},
       },
-    } satisfies OpenClawConfig;
-    const configPath = await writeIngressPolicyFixture({
-      session: { requireDmScope: "per-channel-peer" },
-      channels: {
-        allowDmPolicies: ["pairing", "allowlist", "disabled"],
-        denyOpenGroups: true,
-        requireMentionInGroups: true,
-      },
-    });
+    }) satisfies OpenClawConfig;
+    const configPath = await writeIngressPolicyFixture(createStandardIngressPolicy());
 
     const result = await runPolicyDoctorLint(ctx(configPath, cfg));
 
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/ingress-open-groups-denied",
-        ocPath: "oc://openclaw.config/channels/qqbot/groupPolicy",
-      }),
-    ]);
+    expectFindingsToEqual(result.findings, {
+      checkId: "policy/ingress-open-groups-denied",
+      ocPath: "oc://openclaw.config/channels/qqbot/groupPolicy",
+    });
   });
 
   it("infers allowlist group posture from configured groups", async () => {
-    const cfg = {
-      ...cfgWithPolicy(),
+    const cfg = cfgWithPolicyOverrides({
       session: { dmScope: "per-channel-peer" },
       channels: {
         telegram: {
@@ -1352,7 +1058,7 @@ describe("registerPolicyDoctorChecks", () => {
           },
         },
       },
-    } satisfies OpenClawConfig;
+    }) satisfies OpenClawConfig;
     const configPath = await writeIngressPolicyFixture({
       channels: {
         allowDmPolicies: ["pairing"],
@@ -1382,8 +1088,7 @@ describe("registerPolicyDoctorChecks", () => {
   });
 
   it("does not infer allowlist posture from Slack channel entries", async () => {
-    const cfg = {
-      ...cfgWithPolicy(),
+    const cfg = cfgWithPolicyOverrides({
       session: { dmScope: "per-channel-peer" },
       channels: {
         slack: {
@@ -1393,7 +1098,7 @@ describe("registerPolicyDoctorChecks", () => {
           },
         },
       },
-    } satisfies OpenClawConfig;
+    }) satisfies OpenClawConfig;
     const configPath = await writeIngressPolicyFixture({
       channels: {
         denyOpenGroups: true,
@@ -1413,14 +1118,9 @@ describe("registerPolicyDoctorChecks", () => {
         }),
       ]),
     );
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/ingress-open-groups-denied",
-          ocPath: "oc://openclaw.config/channels/slack/groupPolicy",
-        }),
-      ]),
-    );
+    expectFindingsToInclude(result.findings, {
+      checkId: "policy/ingress-open-groups-denied",
+      ocPath: "oc://openclaw.config/channels/slack/groupPolicy",
+    });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

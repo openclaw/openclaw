@@ -5,6 +5,8 @@ scenario:
   surface: cron
   category: automation.heartbeat
   coverage:
+    primary:
+      - automation.heartbeat-context-isolation
     secondary:
       - automation.wake-and-cooldown-handling
       - channels.qa-channel-final-reply
@@ -28,9 +30,9 @@ scenario:
     - Ordinary inbound metadata reaches the provider as labeled application context without the legacy internal-context delimiters.
   docsRefs:
     - docs/gateway/heartbeat.md
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
   codeRefs:
-    - src/infra/heartbeat-runner-execution.ts
+    - src/cron/session-run.ts
     - src/auto-reply/reply/get-reply-run-context.ts
     - src/auto-reply/reply/inbound-meta.ts
     - extensions/qa-channel/src/inbound.ts

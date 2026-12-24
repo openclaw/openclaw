@@ -12,6 +12,7 @@ import { runGatewayAutomaticSetup } from "./system-agent-setup-auto.js";
 import type { GatewayRequestContext } from "./types.js";
 
 const fixture = vi.hoisted(() => ({
+  automaticLimit: vi.fn<() => number | undefined>(() => undefined),
   detect: vi.fn<() => Promise<SetupInferenceDetection>>(),
   activate: vi.fn(),
   prepare: vi.fn(),
@@ -20,67 +21,86 @@ const fixture = vi.hoisted(() => ({
   audit: vi.fn(async () => {}),
 }));
 
-// mock-isolation: Discovery and provider activation must never use this host's credentials.
+// mock-isolation: Discovery must never use this host's credentials.
 vi.mock("../../system-agent/setup-inference-detect.js", () => ({
-  detectSetupInference: fixture.detect,
+  scanSetupInference: async () => ({
+    detection: await fixture.detect(),
+    automaticLimit: fixture.automaticLimit(),
+  }),
 }));
-// mock-isolation: Keep the real target admission lock, without starting provider subprocesses.
+// mock-isolation: Keep real admission without provider subprocesses.
 vi.mock("./system-agent-execution.js", () => ({
   createSystemAgentGatewayRuntime: () => ({ log: vi.fn(), error: vi.fn(), exit: vi.fn() }),
   runSystemAgentGatewayTask: async <T>(task: () => Promise<T>) => await task(),
   activateGatewaySetupInference: fixture.activate,
 }));
-// mock-isolation: Managed installation is an external effect owned by the Codex preparation tests.
+// mock-isolation: Managed installation is covered by Codex preparation tests.
 vi.mock("../../system-agent/setup-inference-codex.js", () => ({
   prepareAutomaticSetupCodex: fixture.prepare,
 }));
-// mock-isolation: Config snapshots are fixed inputs; only the admission lock touches the filesystem.
+// mock-isolation: Config snapshots are fixed inputs; admission alone touches disk.
 vi.mock("../../config/config.js", () => ({ readConfigFileSnapshot: fixture.readConfig }));
-// mock-isolation: Runtime config application is separately tested; observe its requested config here.
+// mock-isolation: Observe requested config without applying it to the runtime.
 vi.mock("../../system-agent/setup-inference-transition.js", () => ({
   commitSetupInferenceActivation: fixture.commit,
   captureSetupInferenceFileUndo: vi.fn(),
   setupConfigPatchConflicts: vi.fn(),
 }));
-// mock-isolation: The mocked commit never invokes the production config writer.
+// mock-isolation: The mocked commit never invokes the config writer.
 vi.mock("../../plugins/install-record-commit.js", () => ({
   transformConfigWithPendingPluginInstalls: vi.fn(),
 }));
-// mock-isolation: Installed-plugin inventory is a fixture, not the developer's current install.
+// mock-isolation: Do not inspect the developer's plugin inventory.
 vi.mock("../../plugins/plugin-metadata-snapshot.js", () => ({
   resolvePluginMetadataSnapshot: () => ({ index: { plugins: [] } }),
 }));
-// mock-isolation: Use only shipped native-catalog declarations, without scanning host plugins.
+// mock-isolation: Use shipped declarations without scanning host plugins.
 vi.mock("../../plugins/manifest-contract-eligibility.js", () => ({
   loadManifestMetadataSnapshot: () => ({ plugins: [] }),
 }));
-// mock-isolation: Automatic setup must not append audit events to the operator's database.
+// mock-isolation: Never append audit events to the operator's database.
 vi.mock("../../system-agent/audit.js", () => ({ appendSystemAgentAuditEntry: fixture.audit }));
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-const codex: SetupInferenceCandidate = {
-  kind: "codex-cli",
+const presentedCodex = {
+  kind: "codex-cli" as const,
   modelRef: "openai/model",
   label: "Codex",
   detail: "Stored credentials found",
   brandId: "openai",
-  credentials: true,
-  recommended: false,
 };
-const openai: SetupInferenceCandidate = {
-  kind: "openai-api-key",
+const presentedOpenai = {
+  kind: "openai-api-key" as const,
   modelRef: "openai/model",
   label: "OpenAI API key",
   detail: "OPENAI_API_KEY set",
+};
+const codex: SetupInferenceCandidate = { ...presentedCodex, credentials: true, recommended: false };
+const openai: SetupInferenceCandidate = {
+  ...presentedOpenai,
   credentials: true,
   recommended: false,
 };
-const presentedCodex = {
-  kind: "codex-cli",
-  modelRef: "openai/model",
-  label: "Codex",
-  detail: "Stored credentials found",
-  brandId: "openai",
+const ollama: SetupInferenceCandidate = {
+  kind: "provider-auto:ollama-local",
+  modelRef: "ollama/fixture",
+  label: "Ollama",
+  detail: "Available locally",
+  credentials: true,
+  recommended: false,
+};
+
+const presentedLlama = {
+  kind: "provider-auto:llama-app" as const,
+  modelRef: "llama-app/ggml-org/model:Q4_K_M",
+  label: "Llama",
+  detail: "Available locally",
+  brandId: "llama-app",
+};
+const llama: SetupInferenceCandidate = {
+  ...presentedLlama,
+  credentials: true,
+  recommended: false,
 };
 
 const chatGptSignIn = {
@@ -108,8 +128,29 @@ function detection(
   };
 }
 
+function expectUnused(...mocks: unknown[]) {
+  for (const mock of mocks) {
+    expect(mock).not.toHaveBeenCalled();
+  }
+}
+
 function context(): GatewayRequestContext {
   return createWizardSessionTracker() as GatewayRequestContext;
+}
+const runSetup = () => runGatewayAutomaticSetup(context());
+
+function pauseDiscovery() {
+  const started = createDeferred();
+  const discovered = createDeferred<SetupInferenceDetection>();
+  fixture.detect.mockImplementationOnce(() => {
+    started.resolve();
+    return discovered.promise;
+  });
+  return { started, discovered };
+}
+
+function expectActivationKinds(...kinds: string[]) {
+  expect(fixture.activate.mock.calls.map(([params]) => params.kind)).toEqual(kinds);
 }
 
 beforeEach(() => {
@@ -132,38 +173,134 @@ afterEach(() => {
 });
 
 describe("Gateway automatic inference setup", () => {
-  it("returns an existing model and ranked alternatives without starting a write", async () => {
-    const current: SetupInferenceCandidate = {
-      ...codex,
-      kind: "existing-model",
-      label: "Current model",
-    };
-    fixture.detect.mockResolvedValue(detection([openai, current, codex], { setupComplete: true }));
-
-    expect(await runGatewayAutomaticSetup(context(), () => {})).toEqual({
-      status: "configured",
-      selected: { ...presentedCodex, kind: "existing-model", label: "Current model" },
-      alternatives: [
-        presentedCodex,
-        {
-          kind: openai.kind,
-          modelRef: openai.modelRef,
-          label: openai.label,
-          detail: openai.detail,
-        },
-      ],
-      attempts: [],
-      installedPlugins: [],
-    });
-    expect(fixture.readConfig).toHaveBeenCalledOnce();
-    expect(fixture.activate).not.toHaveBeenCalled();
-    expect(fixture.prepare).not.toHaveBeenCalled();
-    expect(fixture.commit).not.toHaveBeenCalled();
-    expect(fixture.audit).not.toHaveBeenCalled();
+  it.each([
+    { candidates: [llama, codex, openai], kinds: [codex.kind, openai.kind, llama.kind] },
+    { candidates: [llama], kinds: [llama.kind] },
+    { candidates: [], kinds: [] },
+  ])("returns only alternatives on incomplete discovery: $kinds", async ({ candidates, kinds }) => {
+    fixture.automaticLimit.mockReturnValueOnce(0);
+    fixture.detect.mockResolvedValueOnce(detection(candidates));
+    const result = await runSetup();
+    expect(result).toMatchObject({ status: "unavailable", attempts: [], installedPlugins: [] });
+    expect(result.alternatives.map(({ kind }) => kind)).toEqual(kinds);
+    expectUnused(fixture.activate, fixture.prepare, fixture.commit, fixture.audit);
   });
 
+  it("tries the settled prefix on incomplete discovery without falling through to setup", async () => {
+    fixture.automaticLimit.mockReturnValueOnce(2);
+    fixture.detect.mockResolvedValueOnce(detection([llama, openai, codex]));
+    fixture.activate
+      .mockResolvedValueOnce({ ok: false, status: "timeout", error: "timed out" })
+      .mockResolvedValueOnce({ ok: false, status: "timeout", error: "timed out" });
+    const result = await runSetup();
+    expect(result.status).toBe("unavailable");
+    expectActivationKinds(codex.kind, openai.kind);
+    expect(result.alternatives.map(({ kind }) => kind)).toEqual([llama.kind]);
+    expectUnused(fixture.prepare, fixture.commit, fixture.audit);
+  });
+
+  it.each([true, false])(
+    "preserves Codex activation or sign-in on incomplete refresh (authenticated: %s)",
+    async (authenticated) => {
+      fixture.automaticLimit
+        .mockReturnValueOnce(undefined)
+        .mockReturnValueOnce(authenticated ? 1 : 0);
+      fixture.detect
+        .mockResolvedValueOnce(detection())
+        .mockResolvedValueOnce(detection(authenticated ? [codex] : []));
+      fixture.prepare.mockResolvedValueOnce({ config: {} });
+      const result = await runSetup();
+      if (authenticated) {
+        expect(result).toMatchObject({ status: "activated", selected: { kind: codex.kind } });
+        expectActivationKinds(codex.kind);
+      } else {
+        expect(result).toMatchObject({ status: "needs-sign-in", signIn: separateSignIn });
+        expectUnused(fixture.activate);
+      }
+      expect(fixture.prepare).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("does not activate a late Codex candidate after an incomplete refresh", async () => {
+    fixture.automaticLimit.mockReturnValueOnce(undefined).mockReturnValueOnce(0);
+    fixture.detect.mockResolvedValueOnce(detection()).mockResolvedValueOnce(detection([codex]));
+    fixture.prepare.mockResolvedValueOnce({ config: {} });
+    expect(await runSetup()).toMatchObject({
+      status: "unavailable",
+      attempts: [],
+      alternatives: [{ kind: codex.kind }],
+    });
+    expect(fixture.prepare).toHaveBeenCalledTimes(1);
+    expectUnused(fixture.activate);
+  });
+
+  it("surfaces detection errors before choosing or preparing any inference route", async () => {
+    fixture.detect.mockRejectedValueOnce(new Error("Codex detection failed: permission denied"));
+
+    await expect(runSetup()).rejects.toThrow("Codex detection failed: permission denied");
+    expectUnused(fixture.activate, fixture.prepare, fixture.commit);
+  });
+
+  it.each(["unavailable", "unknown", "timeout", "throw"] as const)(
+    "shows Codex inspection failure without activating Ollama: %s",
+    async (failureMode) => {
+      fixture.detect.mockResolvedValueOnce(detection([ollama, codex]));
+      const error = "Cannot inspect Codex processes. Check process inspection permissions.";
+      if (failureMode === "throw") {
+        fixture.activate.mockRejectedValueOnce(new Error(error));
+      } else {
+        fixture.activate.mockResolvedValueOnce({ ok: false, status: failureMode, error });
+      }
+
+      expect(await runSetup()).toMatchObject({
+        status: "unavailable",
+        attempts: [{ kind: "codex-cli", label: "Codex", error }],
+        alternatives: [{ kind: ollama.kind, modelRef: ollama.modelRef }],
+      });
+      expectActivationKinds("codex-cli");
+      expectUnused(fixture.prepare, fixture.commit);
+    },
+  );
+
+  it.each(["rate_limit", "billing", "format", "timeout", "unknown"] as const)(
+    "can select Ollama after an ordinary Codex model failure: %s",
+    async (status) => {
+      fixture.detect.mockResolvedValueOnce(detection([ollama, codex]));
+      fixture.activate
+        .mockResolvedValueOnce({ ok: false, status, error: "Model request failed." })
+        .mockResolvedValueOnce({ ok: true, modelRef: ollama.modelRef, latencyMs: 1, lines: [] });
+
+      expect(await runSetup()).toMatchObject({
+        status: "activated",
+        selected: { kind: ollama.kind, modelRef: ollama.modelRef },
+        attempts: [{ kind: "codex-cli", error: "Model request failed." }],
+      });
+      expect(fixture.prepare).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { label: "Ollama when Llama is absent", selected: ollama, candidates: [ollama] },
+    { label: "Llama before other local providers", selected: llama, candidates: [ollama, llama] },
+  ])("selects $label without installing another runtime", async ({ selected, candidates }) => {
+    fixture.detect.mockResolvedValueOnce(detection(candidates));
+    fixture.activate.mockResolvedValueOnce({
+      ok: true,
+      modelRef: selected.modelRef,
+      latencyMs: 1,
+      lines: [],
+    });
+
+    expect(await runSetup()).toMatchObject({
+      status: "activated",
+      selected: { kind: selected.kind, modelRef: selected.modelRef },
+      attempts: [],
+    });
+    expectActivationKinds(selected.kind);
+    expect(fixture.prepare).not.toHaveBeenCalled();
+  });
   it.each(["user", "agent"] as const)(
-    "reports configured Codex sharing without a write (home scope: %s)",
+    "returns the configured model, ranked alternatives, and %s sharing without a write",
     async (homeScope) => {
       fixture.readConfig.mockResolvedValue({
         config: {
@@ -177,14 +314,24 @@ describe("Gateway automatic inference setup", () => {
         },
       });
       fixture.detect.mockResolvedValue(
-        detection([{ ...codex, kind: "existing-model" }], { setupComplete: true }),
+        detection([llama, openai, { ...codex, kind: "existing-model" }, codex], {
+          setupComplete: true,
+        }),
       );
-      const result = await runGatewayAutomaticSetup(context(), () => {});
-      expect(result).toMatchObject({ status: "configured" });
-      expect(result.selected?.shared).toBe(homeScope === "user" ? true : undefined);
-      expect(result.separateSignIn).toEqual(homeScope === "user" ? separateSignIn : undefined);
-      expect(fixture.activate).not.toHaveBeenCalled();
-      expect(fixture.commit).not.toHaveBeenCalled();
+      const result = await runSetup();
+      expect(result).toEqual({
+        status: "configured",
+        selected: {
+          ...presentedCodex,
+          kind: "existing-model",
+          ...(homeScope === "user" ? { shared: true } : {}),
+        },
+        ...(homeScope === "user" ? { separateSignIn } : {}),
+        alternatives: [presentedCodex, presentedOpenai, presentedLlama],
+        attempts: [],
+        installedPlugins: [],
+      });
+      expectUnused(fixture.activate, fixture.prepare, fixture.commit, fixture.audit);
     },
   );
 
@@ -201,25 +348,15 @@ describe("Gateway automatic inference setup", () => {
       error: "Saved sign-in expired.",
     });
 
-    expect(await runGatewayAutomaticSetup(context(), () => {})).toEqual({
+    expect(await runSetup()).toEqual({
       status: "activated",
       selected: { ...presentedCodex, shared: true },
       separateSignIn,
-      alternatives: [
-        {
-          kind: openai.kind,
-          modelRef: openai.modelRef,
-          label: openai.label,
-          detail: openai.detail,
-        },
-      ],
+      alternatives: [presentedOpenai],
       attempts: [{ kind: saved.kind, label: saved.label, error: "Saved sign-in expired." }],
       installedPlugins: ["codex"],
     });
-    expect(fixture.activate.mock.calls.map(([params]) => params.kind)).toEqual([
-      saved.kind,
-      "codex-cli",
-    ]);
+    expectActivationKinds(saved.kind, "codex-cli");
     expect(fixture.activate).toHaveBeenLastCalledWith(
       expect.objectContaining({
         kind: "codex-cli",
@@ -236,25 +373,15 @@ describe("Gateway automatic inference setup", () => {
     for (const id of ["e", "d", "c", "b", "a"]) {
       candidates.push({ ...openai, kind: `saved-auth:${id}`, label: `Saved ${id}` });
     }
-    fixture.detect.mockResolvedValueOnce(detection(candidates)).mockResolvedValueOnce(
-      detection([codex], {
-        authOptions: [
-          {
-            id: "openai-device-code",
-            brandId: "openai",
-            label: "ChatGPT",
-            kind: "device-code",
-            featured: true,
-          },
-        ],
-      }),
-    );
+    fixture.detect
+      .mockResolvedValueOnce(detection(candidates))
+      .mockResolvedValueOnce(detection([codex]));
     fixture.activate.mockResolvedValue({ ok: false, status: "auth", error: "Sign-in expired." });
     fixture.prepare.mockResolvedValue({ ok: true, config: {} });
 
-    expect(await runGatewayAutomaticSetup(context(), () => {})).toEqual({
+    expect(await runSetup()).toEqual({
       status: "needs-sign-in",
-      signIn: { authOptionId: "openai-device-code", label: "ChatGPT" },
+      signIn: separateSignIn,
       alternatives: [],
       attempts: [
         ...["a", "b", "c"].map((id) => ({
@@ -266,31 +393,60 @@ describe("Gateway automatic inference setup", () => {
       ],
       installedPlugins: ["codex"],
     });
-    expect(fixture.activate).toHaveBeenCalledTimes(4);
-    expect(fixture.prepare).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { status: "unavailable", error: "The local model needs more memory. Load a smaller model." },
+    { status: "timeout", error: "The local model did not respond. Check the server and retry." },
+  ] as const)(
+    "keeps a $status candidate failure when Codex needs a login",
+    async ({ status, error }) => {
+      fixture.detect.mockResolvedValueOnce(detection([ollama])).mockResolvedValueOnce(detection());
+      fixture.activate.mockResolvedValueOnce({ ok: false, status, error });
+      fixture.prepare.mockResolvedValue({ ok: true, config: {} });
+
+      expect(await runSetup()).toMatchObject({
+        status: "unavailable",
+        signIn: separateSignIn,
+        attempts: [{ kind: ollama.kind, label: ollama.label, error }],
+      });
+    },
+  );
+
+  it("preserves mixed credential and capacity failures without making sign-in the diagnosis", async () => {
+    fixture.detect
+      .mockResolvedValueOnce(detection([openai, ollama]))
+      .mockResolvedValueOnce(detection([codex]));
+    fixture.activate
+      .mockResolvedValueOnce({ ok: false, status: "auth", error: "API key is missing." })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: "unavailable",
+        error: "Not enough memory to load the local model.",
+      })
+      .mockResolvedValueOnce({ ok: false, status: "auth", error: "ChatGPT login expired." });
+    fixture.prepare.mockResolvedValue({ ok: true, config: {} });
+
+    expect(await runSetup()).toMatchObject({
+      status: "unavailable",
+      signIn: separateSignIn,
+      attempts: [
+        { kind: openai.kind, error: "API key is missing." },
+        { kind: ollama.kind, error: "Not enough memory to load the local model." },
+        { kind: codex.kind, error: "ChatGPT login expired." },
+      ],
+    });
   });
 
   it("joins concurrent callers before activation and holds admission against an independent context", async () => {
-    const started = createDeferred();
-    const discovered = createDeferred<SetupInferenceDetection>();
-    fixture.detect.mockImplementationOnce(() => {
-      started.resolve();
-      return discovered.promise;
-    });
+    const { started, discovered } = pauseDiscovery();
     const gateway = context();
-    const first = runGatewayAutomaticSetup(gateway, () => {});
+    const first = runGatewayAutomaticSetup(gateway);
     try {
-      await awaitGateBeforeSettlement(
-        started.promise,
-        first,
-        "automatic setup ended before discovery",
-      );
-      const joined = runGatewayAutomaticSetup(gateway, () => {});
+      await awaitGateBeforeSettlement(started.promise, first, "setup ended before discovery");
+      const joined = runGatewayAutomaticSetup(gateway);
       expect(joined).toBe(first);
-      await expect(runGatewayAutomaticSetup(context(), () => {})).rejects.toBeInstanceOf(
-        SetupAdmissionBusyError,
-      );
-      expect(fixture.detect).toHaveBeenCalledOnce();
+      await expect(runSetup()).rejects.toBeInstanceOf(SetupAdmissionBusyError);
       expect(fixture.activate).not.toHaveBeenCalled();
       discovered.resolve(detection([codex]));
       expect(await joined).toMatchObject({ status: "activated", selected: presentedCodex });
@@ -299,29 +455,6 @@ describe("Gateway automatic inference setup", () => {
       discovered.resolve(detection());
       await first;
     }
-  });
-
-  it("rejects revoked requester authority after discovery before any activation or preparation", async () => {
-    const started = createDeferred();
-    const discovered = createDeferred<SetupInferenceDetection>();
-    fixture.detect.mockImplementationOnce(() => {
-      started.resolve();
-      return discovered.promise;
-    });
-    let current = true;
-    const run = runGatewayAutomaticSetup(context(), () => {
-      if (!current) {
-        throw new Error("Requester authority revoked");
-      }
-    });
-    const rejection = expect(run).rejects.toThrow("Requester authority revoked");
-    await awaitGateBeforeSettlement(started.promise, run, "setup ended before discovery");
-    current = false;
-    discovered.resolve(detection([codex]));
-    await rejection;
-    expect(fixture.activate).not.toHaveBeenCalled();
-    expect(fixture.prepare).not.toHaveBeenCalled();
-    expect(fixture.commit).not.toHaveBeenCalled();
   });
 
   it.each([false, true])(
@@ -358,7 +491,7 @@ describe("Gateway automatic inference setup", () => {
         }),
       );
 
-      expect(await runGatewayAutomaticSetup(context(), () => {})).toEqual({
+      expect(await runSetup()).toEqual({
         status: "needs-sign-in",
         alternatives: [],
         attempts: [],

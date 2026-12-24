@@ -1,6 +1,6 @@
-/** Registry handles expire at publication; unchanged plugin instances retain their own authority. */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { createLazyRuntimeNamedExport } from "../shared/lazy-runtime.js";
 import { summarizePluginRetirementResults } from "./host-hook-cleanup-result.js";
@@ -25,9 +25,13 @@ import type {
   PluginRegistryGatewayOwner,
 } from "./registry-types.js";
 import { getPluginRegistryState } from "./runtime-state.js";
+import { getPluginRuntimeLoadContextState } from "./runtime/load-context-state.js";
+
+type GatewayChannelAdmission = Pick<PluginChannelRegistration, "pluginId" | "plugin"> & {
+  config: OpenClawConfig | undefined;
+};
 
 type PluginRegistryLifecycleState = {
-  // The 2026.9.1 updater retains opaque epoch objects without a controller.
   epoch?: PluginRegistryLifecycleEpoch;
   controller?: AbortController;
 };
@@ -47,10 +51,7 @@ type PluginRegistryLifecycleStore = {
   registryResourceOwners?: WeakMap<PluginRegistry, PluginRegistry>;
   registryLifetimes?: WeakMap<PluginRegistry, PluginRegistryLifetime>;
   gatewayOwners?: WeakMap<PluginRegistry, PluginRegistryGatewayOwner | null>;
-  gatewayChannels?: WeakMap<
-    PluginRegistry,
-    ReadonlyMap<string, Pick<PluginChannelRegistration, "pluginId" | "plugin">>
-  >;
+  gatewayChannels?: WeakMap<PluginRegistry, ReadonlyMap<string, GatewayChannelAdmission>>;
   borrowedRecords?: WeakMap<PluginRegistry, WeakSet<PluginRecord>>;
 };
 
@@ -63,14 +64,11 @@ const lifecycle = resolveGlobalSingleton<PluginRegistryLifecycleStore>(
   }),
 );
 const { retiredRegistries, activatedRegistries, registryEpochs } = lifecycle;
-// Released updaters can load this module after swapping package bytes in the same process.
-// Add new ownership fields once, preserving the maps and sets their captured callbacks use.
 const preparation = (lifecycle.preparation ??= new AsyncLocalStorage());
 const loaderCaches = (lifecycle.loaderCaches ??= new WeakMap());
 const registryLoads = (lifecycle.registryLoads ??= new WeakMap());
 const registryResourceOwners = (lifecycle.registryResourceOwners ??= new WeakMap());
 const registryLifetimes = (lifecycle.registryLifetimes ??= new WeakMap());
-// Registries from a published build carry no owner link; recovery then stays strict.
 const gatewayOwners = (lifecycle.gatewayOwners ??= new WeakMap());
 const gatewayChannels = (lifecycle.gatewayChannels ??= new WeakMap());
 const borrowedRecords = (lifecycle.borrowedRecords ??= new WeakMap());
@@ -79,12 +77,10 @@ const loadRegistryDisposer = (lifecycle.loadRegistryDisposer ??= createLazyRunti
   "disposePluginRegistryInstances",
 ));
 
-/** Prime the same import edge retained by cache callbacks, including copied SDK graphs. */
 export async function preparePluginRegistryCacheShutdown(): Promise<void> {
   await loadRegistryDisposer();
 }
 
-/** Projection changes contributions, not custody of the loaded instances. */
 export function bindPluginRegistryResourceOwner(
   view: PluginRegistry,
   source: PluginRegistry,
@@ -100,10 +96,6 @@ export function getPluginRegistryResourceOwner(registry: PluginRegistry): Plugin
   return registryResourceOwners.get(registry) ?? registry;
 }
 
-/**
- * Links a registry to the Gateway owner that published it or admitted a turn
- * into it. A registry claimed by two owners keeps no owner.
- */
 export function bindPluginRegistryGatewayOwner(
   registry: PluginRegistry,
   owner: PluginRegistryGatewayOwner,
@@ -112,8 +104,6 @@ export function bindPluginRegistryGatewayOwner(
   const key = getPluginRegistryResourceOwner(registry);
   const existing = gatewayOwners.get(key);
   if (existing === undefined) {
-    // Disposal clears a retired registry's arrays. Keep its admitted registrations,
-    // not callable authority, for successor continuity checks while turns retain it.
     const inherited =
       admittedFrom && getPluginRegistryGatewayOwner(admittedFrom) === owner
         ? gatewayChannels.get(getPluginRegistryResourceOwner(admittedFrom))
@@ -123,9 +113,15 @@ export function bindPluginRegistryGatewayOwner(
         gatewayChannels.set(key, inherited);
       }
     } else {
+      const config = getPluginRuntimeLoadContextState(registry)?.rawConfig;
       gatewayChannels.set(
         key,
-        new Map(registry.channels.map(({ pluginId, plugin }) => [plugin.id, { pluginId, plugin }])),
+        new Map(
+          registry.channels.map(({ pluginId, plugin }) => [
+            plugin.id,
+            { pluginId, plugin, config },
+          ]),
+        ),
       );
     }
   }
@@ -138,7 +134,6 @@ export function getPluginRegistryGatewayOwner(
   return gatewayOwners.get(getPluginRegistryResourceOwner(registry)) ?? undefined;
 }
 
-/** Drop the back-reference only after physical cleanup and all admitted work have settled. */
 export function releasePluginInstanceRegistry(owner: PluginInstanceOwner): void {
   if (!owner.revoked) {
     throw new Error("Cannot release an active plugin instance registry");
@@ -146,7 +141,6 @@ export function releasePluginInstanceRegistry(owner: PluginInstanceOwner): void 
   owner.registry = undefined;
 }
 
-/** Prepared views inherit the publication snapshot, not a successor generation. */
 export function isPluginRegistryGatewayViewOf(
   registry: PluginRegistry,
   published: PluginRegistry,
@@ -161,15 +155,13 @@ export function isPluginRegistryGatewayViewOf(
   );
 }
 
-/** Publication-time identity survives teardown; the live Gateway owner still admits every send. */
 export function getPluginRegistryGatewayChannelRegistration(
   registry: PluginRegistry,
   channel: string,
-): Pick<PluginChannelRegistration, "pluginId" | "plugin"> | undefined {
+): GatewayChannelAdmission | undefined {
   return gatewayChannels.get(getPluginRegistryResourceOwner(registry))?.get(channel);
 }
 
-/** The creation owner lends existing custody; lookup never takes ownership of an external host. */
 export function getPluginRegistryLifetime(registry: PluginRegistry) {
   return registryLifetimes.get(getPluginRegistryResourceOwner(registry));
 }
@@ -179,6 +171,23 @@ export function bindPluginRegistryLifetime(
   lifetime: PluginRegistryLifetime,
 ): void {
   registryLifetimes.set(getPluginRegistryResourceOwner(registry), lifetime);
+}
+
+function isRetiredWithPluginCache(registry: PluginRegistry, record: PluginRecord): boolean {
+  return (
+    !isPluginRecordActive(registry, record) && registryEpochs.get(registry)?.epoch === undefined
+  );
+}
+
+export function listPluginCacheRetiringRegistries(cache: PluginCache): PluginRegistry[] {
+  const registries = new Set<PluginRegistry>();
+  for (const instance of cache.instances) {
+    const owner = getPluginInstanceOwner(instance);
+    if (owner?.registry && isRetiredWithPluginCache(owner.registry, owner.record)) {
+      registries.add(owner.registry);
+    }
+  }
+  return [...registries];
 }
 
 export function getPluginLoaderCacheState(cache = getPluginCache()) {
@@ -208,10 +217,9 @@ export function getPluginLoaderCacheState(cache = getPluginCache()) {
       if (!owner?.registry) {
         continue;
       }
-      // Publication transfers exact instances to their runtime owner, including adopted records.
       if (isPluginRecordActive(owner.registry, owner.record)) {
         releasePluginCacheInstance(instance, cache);
-      } else if (registryEpochs.get(owner.registry)?.epoch === undefined) {
+      } else if (isRetiredWithPluginCache(owner.registry, owner.record)) {
         instance.quiesce();
         registries.add(owner.registry);
       }
@@ -222,7 +230,6 @@ export function getPluginLoaderCacheState(cache = getPluginCache()) {
     if (registries.size === 0) {
       return { cleanupCount: 0, failures: [] };
     }
-    // Lookup invalidation never reaches this terminal owner; runtime cleanup stays lazy until retirement.
     const disposePluginRegistryInstances = await loadRegistryDisposer();
     const results = await Promise.allSettled(
       [...registries].map((registry) => disposePluginRegistryInstances(registry)),
@@ -234,10 +241,6 @@ export function getPluginLoaderCacheState(cache = getPluginCache()) {
 
 export type PluginRegistryLifecycleEpoch = object;
 
-/**
- * A borrowing registry lists another live registry's record without taking custody.
- * Publication never adopts it, and retirement of the borrower never revokes or disposes it.
- */
 export function markPluginRecordBorrowed(registry: PluginRegistry, record: PluginRecord): void {
   let records = borrowedRecords.get(registry);
   if (!records) {
@@ -246,12 +249,10 @@ export function markPluginRecordBorrowed(registry: PluginRegistry, record: Plugi
   records.add(record);
 }
 
-/** Projection reads the loader's borrowing fact without inferring custody from record identity. */
 export function isPluginRecordBorrowed(registry: PluginRegistry, record: PluginRecord): boolean {
   return borrowedRecords.get(getPluginRegistryResourceOwner(registry))?.has(record) === true;
 }
 
-/** Transfer exact instances at publication without reviving a removed or failed instance. */
 export function adoptPluginRegistryRecords(registryView: PluginRegistry | null | undefined): void {
   const registry = registryView && getPluginRegistryResourceOwner(registryView);
   if (!registry || retiredRegistries.has(registry)) {
@@ -268,6 +269,7 @@ export function adoptPluginRegistryRecords(registryView: PluginRegistry | null |
 function closePluginRegistryAdmissions(
   registries: Iterable<PluginRegistry>,
   revokeRecords: boolean,
+  settledConsumers = false,
 ): void {
   const instances = new Set<NonNullable<ReturnType<typeof getPluginInstance>>>();
   const controllers: AbortController[] = [];
@@ -287,7 +289,9 @@ function closePluginRegistryAdmissions(
         }
         if (owner.instance) {
           for (const entry of registry.decisionProviders) {
-            entry.host.cancelConsumer(record.id);
+            if (!settledConsumers) {
+              entry.host.cancelConsumer(record.id);
+            }
             if (entry.pluginId === record.id) {
               entry.host.retire();
             }
@@ -296,13 +300,11 @@ function closePluginRegistryAdmissions(
         }
       }
     }
-    // Match the retired value across birth caches; a reused key may hold its successor.
     for (const cache of loaderCaches.get(registry) ?? []) {
       cache.deleteValue(registry);
     }
     loaderCaches.delete(registry);
   }
-  // Close every view before instance or registry abort listeners can reenter a sibling.
   for (const instance of instances) {
     instance.quiesce();
   }
@@ -311,16 +313,34 @@ function closePluginRegistryAdmissions(
   }
 }
 
-/** Close new admission while the existing command owner joins admitted work. */
 export function quiescePluginRegistry(registry: PluginRegistry | null | undefined): void {
   closePluginRegistryAdmissions(registry ? [registry] : [], false);
 }
 
-export function markPluginRegistryRetired(registry: PluginRegistry | null | undefined): void {
-  closePluginRegistryAdmissions(registry ? [registry] : [], true);
+export function supersedePluginRegistry(registryView: PluginRegistry): void {
+  const registry = getPluginRegistryResourceOwner(registryView);
+  const previous = registryEpochs.get(registry);
+  registryEpochs.delete(registry);
+  for (const record of registry.plugins) {
+    const owner = resolvePluginInstanceOwner(record, registry);
+    if (owner.registry === registry) {
+      owner.instance?.quiesce();
+    }
+  }
+  for (const cache of loaderCaches.get(registry) ?? []) {
+    cache.deleteValue(registry);
+  }
+  loaderCaches.delete(registry);
+  previous?.controller?.abort();
 }
 
-/** Revoke all attached inspection views before any abort callback observes retirement. */
+export function markPluginRegistryRetired(
+  registry: PluginRegistry | null | undefined,
+  options?: { settledConsumers?: true },
+): void {
+  closePluginRegistryAdmissions(registry ? [registry] : [], true, options?.settledConsumers);
+}
+
 export function markPluginRegistriesRetired(registries: Iterable<PluginRegistry>): void {
   closePluginRegistryAdmissions(registries, true);
 }
@@ -345,7 +365,6 @@ export function capturePluginRegistryLifecycleEpoch(
   return retiredRegistries.has(registry) ? undefined : registryEpochs.get(registry)?.epoch;
 }
 
-/** Observe an exact active epoch or explicitly scoped handle without granting activation. */
 export function capturePluginRegistryLifecycleSignal(
   registryView: PluginRegistry,
   epoch: PluginRegistryLifecycleEpoch | undefined,
@@ -361,15 +380,12 @@ export function capturePluginRegistryLifecycleSignal(
     return undefined;
   }
   if (!current) {
-    // Scoped loader handles are live without root activation. Their existing undefined
-    // epoch remains unchanged until retirement or the first real activation.
     current = { epoch: undefined, controller: new AbortController() };
     registryEpochs.set(registry, current);
   }
   return current.controller?.signal;
 }
 
-/** True only while the exact captured registry activation remains current. */
 export function isPluginRegistryLifecycleEpochActive(
   registryView: PluginRegistry,
   epoch: PluginRegistryLifecycleEpoch,
@@ -378,7 +394,6 @@ export function isPluginRegistryLifecycleEpochActive(
   return !retiredRegistries.has(registry) && registryEpochs.get(registry)?.epoch === epoch;
 }
 
-/** Resolve current contributions for a retained instance instead of its retired birth registry. */
 export function getPluginRecordRegistry(
   registry: PluginRegistry,
   record: PluginRecord,
@@ -400,6 +415,17 @@ export function isPluginRecordActive(registry: PluginRegistry, record: PluginRec
   );
 }
 
+export function isPluginRegistryRecordSetAdmitting(registryView: PluginRegistry): boolean {
+  const registry = getPluginRegistryResourceOwner(registryView);
+  return registry.plugins.every(
+    (record) =>
+      !record.enabled ||
+      record.status !== "loaded" ||
+      (!pluginInstanceState.records.get(record)?.revoked &&
+        getPluginInstance(record)?.acceptingCalls !== false),
+  );
+}
+
 export function revokePluginRecord(registry: PluginRegistry, record: PluginRecord): void {
   resolvePluginInstanceOwner(record, registry).revoked = true;
 }
@@ -410,7 +436,6 @@ export function isPluginRegistryPreparing(registryView: PluginRegistry): boolean
   return scope?.active === true && scope.registry === registry && !retiredRegistries.has(registry);
 }
 
-/** Replacement registration and services share bounded authority before publication. */
 export function withPluginRegistryPreparationScope<T>(
   registryView: PluginRegistry,
   run: () => T,
@@ -444,7 +469,6 @@ export function withPluginRegistryPreparationScope<T>(
   });
 }
 
-/** True after any runtime activation, including a generation retired during publication. */
 export function isPluginRegistryActivated(registryView: PluginRegistry): boolean {
   return activatedRegistries.has(getPluginRegistryResourceOwner(registryView));
 }
@@ -454,6 +478,23 @@ export function isPluginRegistryRetired(registryView: PluginRegistry): boolean {
   return retiredRegistries.has(registry);
 }
 
+export function capturePluginToolInvocation(
+  registry: PluginRegistry,
+  pluginId: string,
+  refuse: () => never,
+) {
+  const record = registry.plugins.find((candidate) => candidate.id === pluginId);
+  const instance = record && getPluginInstance(record);
+  const scoped = capturePluginLifecycleAuthority(registry, record, { scopedRuntime: true });
+  const admitted =
+    instance && capturePluginLifecycleAuthority(registry, record, { admittedRuntime: true });
+  return <T>(run: () => T): T => {
+    const invoke = (retained: boolean) =>
+      scoped?.() || (retained && admitted?.()) ? run() : refuse();
+    return instance ? instance.runToolCallback(registry, invoke) : invoke(false);
+  };
+}
+
 export function capturePluginLifecycleAuthority(
   registryView: PluginRegistry,
   record?: PluginRecord,
@@ -461,7 +502,6 @@ export function capturePluginLifecycleAuthority(
 ): (() => boolean) | undefined {
   const registry = getPluginRegistryResourceOwner(registryView);
   if (record && borrowedRecords.get(registry)?.has(record)) {
-    // A borrower mints from the lender's current custody and loses it when it retires.
     const owner = pluginInstanceState.records.get(record);
     if (!owner || owner.revoked) {
       return undefined;
@@ -484,18 +524,16 @@ export function capturePluginLifecycleAuthority(
           owner.instance?.hasActiveCall === true) ||
           isPluginRecordActive(registry, record) ||
           (isPluginRegistryPreparing(registry) && registry.plugins.includes(record)) ||
-          // Synchronous registration owns calls before its completed record enters the registry.
           (registration?.registry === registry &&
             registration.pluginId === record.id &&
             registration.instance === owner.instance &&
             owner.instance?.hasActiveCall === true) ||
           (options?.scopedRuntime === true &&
-            registryEpochs.get(registry)?.epoch === undefined &&
-            !retiredRegistries.has(registry) &&
-            registry.plugins.includes(record)))
+            registryEpochs.get(owner.registry)?.epoch === undefined &&
+            !retiredRegistries.has(owner.registry) &&
+            owner.registry.plugins.includes(record)))
       );
     };
-    // Mint only from the current owner; retained closures follow legitimate adoption.
     return owner.registry === registry && usable() ? usable : undefined;
   }
   const epoch = registryEpochs.get(registry)?.epoch;

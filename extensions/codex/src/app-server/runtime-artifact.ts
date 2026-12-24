@@ -1,4 +1,3 @@
-/** Local executable or configured-service identity for verified Codex turns. */
 import { createHash } from "node:crypto";
 import { constants as fsConstants, type BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
@@ -6,6 +5,7 @@ import path from "node:path";
 import type { AgentHarnessRuntimeArtifactBinding } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { isPathInside, sha256File } from "openclaw/plugin-sdk/file-access-runtime";
 import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
+import { canAccess } from "openclaw/plugin-sdk/path-existence-runtime";
 import { resolveWindowsExecutablePath } from "openclaw/plugin-sdk/windows-spawn";
 import type { CodexAppServerClient, CodexAppServerRuntimeIdentity } from "./client.js";
 import type { CodexAppServerStartOptions } from "./config.js";
@@ -170,8 +170,9 @@ async function readRegularFileFingerprint(params: {
 async function listPackageFiles(params: {
   rootPath: string;
   signal?: AbortSignal;
-}): Promise<string[]> {
+}): Promise<{ files: string[]; standaloneLink?: BigIntStats }> {
   const files: string[] = [];
+  let standaloneLink: BigIntStats | undefined;
   let entryCount = 0;
   const visit = async (directory: string, depth: number): Promise<void> => {
     throwIfAborted(params.signal);
@@ -192,6 +193,23 @@ async function listPackageFiles(params: {
         await visit(entryPath, depth + 1);
         continue;
       }
+      if (entry.isSymbolicLink() && directory === params.rootPath && entry.name === "codex") {
+        const before = await fs.lstat(entryPath, { bigint: true });
+        const targetPath = path.join(params.rootPath, "bin", "codex");
+        if (
+          !before.isSymbolicLink() ||
+          (await fs.readlink(entryPath)) !== "bin/codex" ||
+          (await fs.realpath(entryPath)) !== targetPath ||
+          !(await fs.lstat(targetPath)).isFile()
+        ) {
+          throw new Error(`Codex runtime artifact contains an unsupported entry: ${entryPath}`);
+        }
+        standaloneLink = await fs.lstat(entryPath, { bigint: true });
+        if (!sameOpenedFile(before, standaloneLink)) {
+          throw new Error(`Codex runtime artifact changed while reading: ${entryPath}`);
+        }
+        continue;
+      }
       if (!entry.isFile()) {
         throw new Error(`Codex runtime artifact contains an unsupported entry: ${entryPath}`);
       }
@@ -199,7 +217,7 @@ async function listPackageFiles(params: {
     }
   };
   await visit(params.rootPath, 0);
-  return files;
+  return { files, standaloneLink };
 }
 
 function assertSafeNodeOptions(env: NodeJS.ProcessEnv): void {
@@ -260,8 +278,6 @@ function normalizedNodeOptionName(token: string): string | undefined {
 }
 
 function attestNodeOptions(value: string): NodeOptionsAttestationResult {
-  // Match Node's NODE_OPTIONS lexer: only literal spaces delimit arguments,
-  // while double quotes group and backslashes escape only inside quotes.
   const tokens = parseNodeOptions(value);
   if (!tokens || tokens.length === 0) {
     return { ok: false };
@@ -356,7 +372,11 @@ async function hashSelectedArtifactFiles(
   }
   if (packageRoot) {
     const beforeFiles = await listPackageFiles({ rootPath: packageRoot, signal });
-    for (const relativePath of beforeFiles) {
+    if (beforeFiles.standaloneLink) {
+      hash.update(JSON.stringify(["package-symlink", "codex", "bin/codex"]));
+      hash.update("\n");
+    }
+    for (const relativePath of beforeFiles.files) {
       const filePath = path.join(packageRoot, ...relativePath.split("/"));
       const file = await readRegularFileFingerprint({ filePath, budget, signal });
       hash.update(
@@ -366,8 +386,11 @@ async function hashSelectedArtifactFiles(
     }
     const afterFiles = await listPackageFiles({ rootPath: packageRoot, signal });
     if (
-      beforeFiles.length !== afterFiles.length ||
-      beforeFiles.some((filePath, index) => filePath !== afterFiles[index])
+      beforeFiles.files.length !== afterFiles.files.length ||
+      beforeFiles.files.some((filePath, index) => filePath !== afterFiles.files[index]) ||
+      (beforeFiles.standaloneLink && afterFiles.standaloneLink
+        ? !sameOpenedFile(beforeFiles.standaloneLink, afterFiles.standaloneLink)
+        : beforeFiles.standaloneLink !== afterFiles.standaloneLink)
     ) {
       throw new Error("Codex runtime package changed while reading");
     }
@@ -394,16 +417,12 @@ async function resolveCommandPath(
       throw new Error("Codex runtime PATH is unavailable for a bare launcher");
     }
     for (const entry of pathValue.split(path.delimiter)) {
-      // POSIX executable lookup treats an empty PATH component as cwd.
       const entryPath =
         entry === "" ? cwd : path.isAbsolute(entry) ? entry : path.resolve(cwd, entry);
       const possible = path.join(entryPath, command);
-      try {
-        await fs.access(possible, fsConstants.X_OK);
+      if (await canAccess(possible, fsConstants.X_OK)) {
         candidate = possible;
         break;
-      } catch {
-        // Continue through PATH in child-process resolution order.
       }
     }
   }
@@ -524,8 +543,6 @@ async function captureFilesystemDescriptor(params: {
   const env = resolveCodexAppServerSpawnEnv(params.startOptions);
   assertSafeNodeOptions(env);
   const invocation = resolveCodexAppServerSpawnInvocation(params.startOptions, env);
-  // child_process resolves relative launchers and PATH entries after applying cwd.
-  // Attestation must use the same base or it can bind bytes that spawn never executes.
   const spawnCwd = path.resolve(params.startOptions.cwd ?? process.cwd());
   const commandPath = await resolveCommandPath(params.startOptions.command, env, spawnCwd);
   const commandRealPath = await fs.realpath(commandPath);
@@ -732,7 +749,6 @@ function fingerprintBinding(
     .digest("hex");
 }
 
-/** Captures exact candidate bytes immediately before app-server startup. */
 export async function captureCodexAppServerRuntimeArtifactBeforeStart(params: {
   startOptions: CodexAppServerStartOptions;
   spawnIdentity: Readonly<CodexAppServerSpawnIdentity>;
@@ -747,7 +763,6 @@ export async function captureCodexAppServerRuntimeArtifactBeforeStart(params: {
   return { kind: "local-executable", descriptor, contentFingerprint };
 }
 
-/** Rechecks startup bytes and adds initialized handshake identity. */
 export async function finalizeCodexAppServerRuntimeArtifact(params: {
   before: CodexAppServerRuntimeArtifactCapture;
   startOptions: CodexAppServerStartOptions;
@@ -786,7 +801,6 @@ export async function finalizeCodexAppServerRuntimeArtifact(params: {
   });
 }
 
-/** Checks current pre-spawn bytes and selection against a previously minted binding. */
 export function validateCodexAppServerRuntimeArtifactCapture(
   binding: AgentHarnessRuntimeArtifactBinding,
   capture: CodexAppServerRuntimeArtifactCapture,
@@ -810,7 +824,6 @@ export function validateCodexAppServerRuntimeArtifactCapture(
   }
 }
 
-/** Commits a verified binding only after the client has completed auth setup. */
 export function bindCodexAppServerRuntimeArtifact(
   client: CodexAppServerClient,
   binding: AgentHarnessRuntimeArtifactBinding,
@@ -823,14 +836,12 @@ export function bindCodexAppServerRuntimeArtifact(
   bindings.set(client, Object.freeze({ ...binding }));
 }
 
-/** Reads the immutable artifact attached to one successfully initialized client. */
 export function readCodexAppServerClientRuntimeArtifact(
   client: CodexAppServerClient,
 ): AgentHarnessRuntimeArtifactBinding | undefined {
   return getRuntimeArtifactBindings().get(client);
 }
 
-/** Re-hashes only the exact Codex files named by a server-minted artifact binding. */
 export async function validateCodexAppServerRuntimeArtifact(
   binding: AgentHarnessRuntimeArtifactBinding,
   signal?: AbortSignal,
@@ -854,4 +865,3 @@ export async function validateCodexAppServerRuntimeArtifact(
     return false;
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

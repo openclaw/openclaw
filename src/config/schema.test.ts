@@ -1,85 +1,135 @@
-// Covers canonical config schema defaults, validation, and sensitive redaction.
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeAll, describe, expect, it } from "vitest";
-import { buildConfigSchemaCore, lookupConfigSchema } from "./schema.js";
+import { forceFullGc } from "../test-utils/retention.js";
+import {
+  buildConfigSchemaCore,
+  isConfigSchemaPureRecordPath,
+  isConfigSchemaStructuredValueMismatch,
+  lookupConfigSchema,
+  type PluginUiMetadata,
+} from "./schema.js";
+import { asSchemaObject } from "./schema.shared.js";
 import { validateConfigObjectRaw } from "./validation.js";
 import { ToolsSchema } from "./zod-schema.agent-runtime.js";
 import { OpenClawSchema } from "./zod-schema.js";
 
-describe("config schema", () => {
-  type SchemaInput = NonNullable<Parameters<typeof buildConfigSchemaCore>[0]>;
-  let baseSchema: ReturnType<typeof buildConfigSchemaCore>;
-  let pluginUiHintInput: SchemaInput;
-  let heartbeatChannelInput: SchemaInput;
-  let cachedMergeInput: SchemaInput;
+const objectSchema = (properties: Record<string, unknown>) => ({ type: "object", properties });
+const pluginSchema = (plugin: PluginUiMetadata) => buildConfigSchemaCore({ plugins: [plugin] });
+const mcpConfig = (server: Record<string, unknown>) => ({ mcp: { servers: { docs: server } } });
+const mcpUrl = "https://mcp.example.com/mcp";
+const reviewerTools = (reviewer: Record<string, unknown>) => ({ exec: { reviewer } });
+const accepts = (config: unknown) => OpenClawSchema.safeParse(config).success;
+const acceptsTools = (tools: unknown) => ToolsSchema.safeParse(tools).success;
+const tupleSchema = {
+  schema: objectSchema({
+    pair: { type: "array", items: [{ type: "string" }, { type: "number" }] },
+  }),
+  uiHints: {},
+  version: "test",
+  generatedAt: "test",
+} as unknown as Parameters<typeof lookupConfigSchema>[0];
 
+describe("config schema", () => {
+  it("rebases local $ref pointers of embedded plugin and channel schemas", () => {
+    const withDefs = {
+      type: "object",
+      properties: {
+        account: { $ref: "#/$defs/account" },
+        self: { type: "array", items: { $ref: "#" } },
+        fallback: { type: "string", default: "#/$defs/not-a-ref" },
+        inner: {
+          $id: "https://example.test/inner",
+          properties: { token: { $ref: "#/$defs/token" } },
+          $defs: { token: { type: "string" } },
+        },
+      },
+      $defs: {
+        account: { type: "object", properties: { token: { $ref: "#/$defs/token" } } },
+        token: { type: "string" },
+      },
+    };
+    const { schema } = buildConfigSchemaCore({
+      plugins: [{ id: "mail/box", configSchema: withDefs }],
+      channels: [{ id: "chat", configSchema: withDefs }],
+    });
+    const resolve = (ref: string) =>
+      ref
+        .slice(2)
+        .split("/")
+        .map((key) => key.replaceAll("~1", "/").replaceAll("~0", "~"))
+        .reduce<unknown>(
+          (node, key) => (node as Record<string, unknown> | undefined)?.[key],
+          schema,
+        );
+    const refs: string[] = [];
+    JSON.stringify(schema, (key, value: unknown) => {
+      if (key === "$ref" && typeof value === "string" && value.startsWith("#")) {
+        refs.push(value);
+      }
+      return value;
+    });
+    const config = resolve(
+      "#/properties/plugins/properties/entries/properties/mail~1box/properties/config",
+    );
+    const channel = resolve("#/properties/channels/properties/chat");
+
+    for (const embedded of [config, channel] as Array<Record<string, any>>) {
+      expect(resolve(embedded.properties.self.items.$ref)).toBe(embedded);
+      expect(embedded.properties.fallback.default).toBe("#/$defs/not-a-ref");
+      expect(embedded.properties.inner.properties.token.$ref).toBe("#/$defs/token");
+    }
+    const rebased = refs.filter((ref) => ref !== "#/$defs/token");
+    expect(rebased).toHaveLength(6);
+    for (const ref of rebased) {
+      expect(resolve(ref), ref).toBeDefined();
+    }
+  });
+
+  it("requires concrete Gateway policy identities and accepts an explicitly empty ceiling", () => {
+    expect(acceptsTools({ gatewayPolicy: { allow: [] } })).toBe(true);
+    expect(
+      acceptsTools({
+        gatewayPolicy: {
+          allow: ["sessions"],
+          actions: { sessions: ["list"] },
+          automations: { scope: "caller", allowCommandJobs: false },
+        },
+      }),
+    ).toBe(true);
+    for (const gatewayPolicy of [
+      {},
+      { allow: ["*"] },
+      { allow: ["group:plugins"] },
+      { allow: ["sessions"], actions: { sessions: ["*"] } },
+      { allow: [], automations: { scope: "admin" } },
+      { allow: [], automations: { allowCommandJobs: "false" } },
+      { allow: [], automations: { unknown: true } },
+    ]) {
+      expect(acceptsTools({ gatewayPolicy })).toBe(false);
+    }
+  });
+
+  let baseSchema: ReturnType<typeof buildConfigSchemaCore>;
   beforeAll(() => {
     baseSchema = buildConfigSchemaCore();
-    pluginUiHintInput = {
-      plugins: [
-        {
-          id: "voice-call",
-          name: "Voice Call",
-          description: "Outbound voice calls",
-          configUiHints: {
-            provider: { label: "Provider" },
-            "twilio.authToken": { label: "Original Token", sensitive: true },
-            " .twilio.authToken ": { label: "Auth Token", help: "Twilio credential" },
-          },
-        },
-      ],
-    };
-    heartbeatChannelInput = {
-      channels: [
-        {
-          id: "imessage",
-          label: "iMessage",
-          configSchema: { type: "object" },
-        },
-      ],
-    };
-    cachedMergeInput = {
-      plugins: [
-        {
-          id: "voice-call",
-          name: "Voice Call",
-          configSchema: { type: "object", properties: { provider: { type: "string" } } },
-        },
-      ],
-      channels: [
-        {
-          id: "matrix",
-          label: "Matrix",
-          configSchema: { type: "object", properties: { accessToken: { type: "string" } } },
-        },
-      ],
-    };
   });
 
   it("accepts node-host MCP servers with the shared MCP server schema", () => {
     const result = OpenClawSchema.safeParse({
-      nodeHost: {
-        mcp: {
-          servers: {
-            local: {
-              command: "node",
-              args: ["server.mjs"],
-              toolFilter: { include: ["read_*"] },
-            },
-          },
-        },
-      },
+      nodeHost: mcpConfig({
+        command: "node",
+        args: ["server.mjs"],
+        toolFilter: { include: ["read_*"] },
+      }),
     });
     expect(result.success).toBe(true);
     const invalid = OpenClawSchema.safeParse({
       nodeHost: { mcp: { servers: { broken: { transport: "stdio" } } } },
     });
-    expect(invalid.success).toBe(false);
-    if (!invalid.success) {
-      expect(invalid.error.issues[0]?.message).toBe(
-        '"stdio" transport requires a non-empty command',
-      );
-    }
+    expect(invalid.error?.issues[0]?.message).toBe(
+      '"stdio" transport requires a non-empty command',
+    );
   });
 
   it("rejects the reserved __proto__ MCP server name without tightening other names", () => {
@@ -88,22 +138,19 @@ describe("config schema", () => {
       '{"nodeHost":{"mcp":{"servers":{"__proto__":{"command":"server"}}}}}',
     ]) {
       const result = OpenClawSchema.safeParse(JSON.parse(raw));
-      expect(result.success).toBe(false);
-      if (!result.success) {
-        expect(result.error.issues).toContainEqual(
-          expect.objectContaining({
-            message: 'MCP server name "__proto__" is reserved; rename the server',
-          }),
-        );
-      }
+      expect(result.error?.issues).toContainEqual(
+        expect.objectContaining({
+          message: 'MCP server name "__proto__" is reserved; rename the server',
+        }),
+      );
     }
 
     for (const serverName of ["docs", "_internal"]) {
       expect(
-        OpenClawSchema.safeParse({
+        accepts({
           mcp: { servers: { [serverName]: { command: "server" } } },
           nodeHost: { mcp: { servers: { [serverName]: { command: "server" } } } },
-        }).success,
+        }),
       ).toBe(true);
     }
   });
@@ -132,60 +179,27 @@ describe("config schema", () => {
   });
 
   it("rejects empty Codex MCP agent scopes", () => {
-    expect(() =>
-      OpenClawSchema.parse({
-        mcp: {
-          servers: {
-            scoped: {
-              url: "https://mcp.example.com/mcp",
-              transport: "streamable-http",
-              codex: { agents: [] },
-            },
-          },
-        },
-      }),
-    ).toThrow();
-    expect(() =>
-      OpenClawSchema.parse({
-        mcp: {
-          servers: {
-            scoped: {
-              url: "https://mcp.example.com/mcp",
-              transport: "streamable-http",
-              codex: { agents: ["  "] },
-            },
-          },
-        },
-      }),
-    ).toThrow();
-    expect(() =>
-      OpenClawSchema.parse({
-        mcp: {
-          servers: {
-            scoped: {
-              url: "https://mcp.example.com/mcp",
-              transport: "streamable-http",
-              codex: { agents: ["!!!"] },
-            },
-          },
-        },
-      }),
-    ).toThrow();
+    for (const agents of [[], ["  "], ["!!!"]]) {
+      expect(() =>
+        OpenClawSchema.parse(
+          mcpConfig({
+            url: mcpUrl,
+            transport: "streamable-http",
+            codex: { agents },
+          }),
+        ),
+      ).toThrow();
+    }
   });
 
   it("validates MCP OAuth client metadata URLs against the SDK contract", () => {
-    const configWithMetadataUrl = (clientMetadataUrl: string) => ({
-      mcp: {
-        servers: {
-          docs: {
-            url: "https://mcp.example.com/mcp",
-            transport: "streamable-http",
-            auth: "oauth",
-            oauth: { clientMetadataUrl },
-          },
-        },
-      },
-    });
+    const configWithMetadataUrl = (clientMetadataUrl: string) =>
+      mcpConfig({
+        url: mcpUrl,
+        transport: "streamable-http",
+        auth: "oauth",
+        oauth: { clientMetadataUrl },
+      });
     expect(() =>
       OpenClawSchema.parse(configWithMetadataUrl("https://client.example.com/openclaw-mcp.json")),
     ).not.toThrow();
@@ -210,97 +224,26 @@ describe("config schema", () => {
 
   it("validates MCP OAuth credential identity", () => {
     for (const identity of ["shared", "per-requester"] as const) {
-      expect(
-        OpenClawSchema.safeParse({
-          mcp: {
-            servers: {
-              docs: {
-                url: "https://mcp.example.com/mcp",
-                auth: "oauth",
-                oauth: { identity },
-              },
-            },
-          },
-        }).success,
-      ).toBe(true);
+      expect(accepts(mcpConfig({ url: mcpUrl, auth: "oauth", oauth: { identity } }))).toBe(true);
     }
 
-    const missingAuth = OpenClawSchema.safeParse({
-      mcp: {
-        servers: {
-          docs: {
-            url: "https://mcp.example.com/mcp",
-            oauth: { identity: "per-requester" },
-          },
-        },
-      },
-    });
-    expect(missingAuth.success).toBe(false);
-    if (missingAuth.success) {
-      throw new Error("Expected per-requester OAuth without auth mode to fail validation");
-    }
-    expect(missingAuth.error.issues).toContainEqual(
+    const oauth = { identity: "per-requester" };
+    const missingAuth = OpenClawSchema.safeParse(mcpConfig({ url: mcpUrl, oauth }));
+    expect(missingAuth.error?.issues).toContainEqual(
       expect.objectContaining({
         message: 'oauth.identity "per-requester" requires auth: "oauth"',
         path: ["mcp", "servers", "docs", "oauth", "identity"],
       }),
     );
 
-    expect(
-      OpenClawSchema.safeParse({
-        mcp: {
-          servers: {
-            docs: {
-              url: "https://mcp.example.com/mcp",
-              auth: "oauth",
-              oauth: { identity: "per-requester", authProfileId: "docs:mcp" },
-            },
-          },
-        },
-      }).success,
-    ).toBe(false);
-    expect(
-      OpenClawSchema.safeParse({
-        mcp: {
-          servers: {
-            docs: {
-              command: "docs-mcp",
-              auth: "oauth",
-              oauth: { identity: "per-requester" },
-            },
-          },
-        },
-      }).success,
-    ).toBe(false);
-    // URL plus command resolves stdio and would strand the server silently.
-    expect(
-      OpenClawSchema.safeParse({
-        mcp: {
-          servers: {
-            docs: {
-              url: "https://mcp.example.com/mcp",
-              command: "docs-mcp",
-              auth: "oauth",
-              oauth: { identity: "per-requester" },
-            },
-          },
-        },
-      }).success,
-    ).toBe(false);
-    expect(
-      OpenClawSchema.safeParse({
-        mcp: {
-          servers: {
-            docs: {
-              url: "https://mcp.example.com/mcp",
-              transport: "stdio",
-              auth: "oauth",
-              oauth: { identity: "per-requester" },
-            },
-          },
-        },
-      }).success,
-    ).toBe(false);
+    for (const server of [
+      { url: mcpUrl, oauth: { ...oauth, authProfileId: "docs:mcp" } },
+      { command: "docs-mcp", oauth },
+      { url: mcpUrl, command: "docs-mcp", oauth },
+      { url: mcpUrl, transport: "stdio", oauth },
+    ]) {
+      expect(accepts(mcpConfig({ auth: "oauth", ...server }))).toBe(false);
+    }
   });
 
   it("requires a bare HTTPS Gateway public origin except on loopback", () => {
@@ -312,9 +255,8 @@ describe("config schema", () => {
       "http://127.0.0.1:18789",
       "http://[::1]:18789",
     ]) {
-      expect(OpenClawSchema.safeParse({ gateway: { publicOrigin } }).success).toBe(true);
+      expect(accepts({ gateway: { publicOrigin } })).toBe(true);
     }
-    // Built via URL so no credential-shaped literal lands in source (secret scanners).
     const userinfoOrigin = new URL("https://gateway.example.com");
     userinfoOrigin.username = "operator";
     for (const publicOrigin of [
@@ -325,26 +267,26 @@ describe("config schema", () => {
       userinfoOrigin.href,
       "data:text/html,hello",
     ]) {
-      expect(OpenClawSchema.safeParse({ gateway: { publicOrigin } }).success).toBe(false);
+      expect(accepts({ gateway: { publicOrigin } })).toBe(false);
     }
   });
 
   it("rejects stdio transport with whitespace-only command", () => {
-    const result = OpenClawSchema.safeParse({
-      mcp: {
-        servers: {
-          bad: {
-            command: "   ",
-            transport: "stdio",
-          },
-        },
-      },
-    });
+    const result = OpenClawSchema.safeParse(mcpConfig({ command: "   ", transport: "stdio" }));
     expect(result.success).toBe(false);
   });
 
   it("merges plugin ui hints", () => {
-    const res = buildConfigSchemaCore(pluginUiHintInput);
+    const res = pluginSchema({
+      id: "voice-call",
+      name: "Voice Call",
+      description: "Outbound voice calls",
+      configUiHints: {
+        provider: { label: "Provider" },
+        "twilio.authToken": { label: "Original Token", sensitive: true },
+        " .twilio.authToken ": { label: "Auth Token", help: "Twilio credential" },
+      },
+    });
 
     expect(res.uiHints["plugins.entries.voice-call"]?.label).toBe("Voice Call");
     expect(res.uiHints["plugins.entries.voice-call.config"]?.label).toBe("Voice Call Config");
@@ -370,69 +312,35 @@ describe("config schema", () => {
       lookupConfigSchema(schema, "channels.defaults.botLoopProtection.maxEventsPerWindow")?.schema,
     ).toMatchObject({ type: "integer" });
     expect(lookupConfigSchema(schema, "channels.modelByChannel.matrix.room")?.schema).toMatchObject(
-      {
-        type: "string",
-      },
+      { type: "string" },
     );
   });
 
   it("omits later plugin schemas after the aggregate extension schema budget is exhausted", () => {
     const res = buildConfigSchemaCore({
-      cache: false,
       plugins: Array.from({ length: 40 }, (_, index) => ({
         id: `plugin-${index}`,
-        configSchema: {
-          type: "object",
-          properties: {
-            value: {
-              type: "string",
-              description: `schema-${index}-${"x".repeat(60_000)}`,
-            },
+        configSchema: objectSchema({
+          value: {
+            type: "string",
+            description: `schema-${index}-${"x".repeat(60_000)}`,
           },
-        },
+        }),
       })),
     });
 
     const first = lookupConfigSchema(res, "plugins.entries.plugin-0.config.value");
     const last = lookupConfigSchema(res, "plugins.entries.plugin-39.config");
-    expect(first?.schema?.type).toBe("string");
-    expect(last?.schema?.type).toBe("object");
-    expect(last?.schema?.additionalProperties).toBe(true);
+    expect(first?.schema).toMatchObject({ type: "string" });
+    expect(last?.schema).toMatchObject({ type: "object", additionalProperties: true });
     expect(last?.schema?.description).toContain("omitted");
-  });
-
-  it("adds heartbeat target hints with dynamic channels", () => {
-    const res = buildConfigSchemaCore(heartbeatChannelInput);
-
-    const defaultsHint = res.uiHints["agents.defaults.heartbeat.target"];
-    const entryHint = res.uiHints["agents.entries.*.heartbeat.target"];
-    expect(defaultsHint?.help).toContain("imessage");
-    expect(defaultsHint?.help).toContain("owner");
-    expect(defaultsHint?.help).toContain("last");
-    expect(defaultsHint?.placeholder).toBe("owner");
-    expect(entryHint?.help).toContain("imessage");
-  });
-
-  it("caches merged schemas for identical plugin/channel metadata", () => {
-    const first = buildConfigSchemaCore(cachedMergeInput);
-    const plugin = expectDefined(cachedMergeInput.plugins?.[0], "cached plugin metadata");
-    const channel = expectDefined(cachedMergeInput.channels?.[0], "cached channel metadata");
-    const second = buildConfigSchemaCore({
-      plugins: [{ ...plugin }],
-      channels: [{ ...channel }],
-    });
-    expect(second).toBe(first);
   });
 
   it("keeps merged plugin schema fragments independent of manifest metadata", () => {
     const value = { type: "string" };
-    const result = buildConfigSchemaCore({
-      plugins: [
-        {
-          id: "independent-schema",
-          configSchema: { type: "object", properties: { value } },
-        },
-      ],
+    const result = pluginSchema({
+      id: "independent-schema",
+      configSchema: objectSchema({ value }),
     });
     value.type = "number";
     expect(
@@ -440,13 +348,34 @@ describe("config schema", () => {
     ).toBe("string");
   });
 
+  it("releases merged schemas when their callers no longer retain them", async () => {
+    const retired = new WeakRef(
+      pluginSchema({
+        id: "retired-schema-generation",
+        configSchema: objectSchema({ previous: { type: "string" } }),
+      }),
+    );
+    const current = pluginSchema({
+      id: "retired-schema-generation",
+      configSchema: objectSchema({ current: { type: "number" } }),
+    });
+    const control = new WeakRef({});
+    await nextTurn();
+    forceFullGc();
+    expect(control.deref()).toBeUndefined();
+    expect(retired.deref() === undefined).toBe(true);
+    expect(
+      lookupConfigSchema(current, "plugins.entries.retired-schema-generation.config.current")
+        ?.schema.type,
+    ).toBe("number");
+  });
+
   it("refreshes sensitive hints when only a plugin's SecretInput paths change", () => {
     const plugin = {
       id: "secret-path-cache",
       configSchema: { type: "object", additionalProperties: true },
     };
-    const build = (path: string) =>
-      buildConfigSchemaCore({ plugins: [{ ...plugin, configSecretInputPaths: [path] }] });
+    const build = (path: string) => pluginSchema({ ...plugin, configSecretInputPaths: [path] });
     const first = build("routes.*.credential");
     const second = build("routes.*.replacement");
     expect(
@@ -461,82 +390,326 @@ describe("config schema", () => {
   });
 
   it("accepts exec reviewer model config in global and agent scopes", () => {
-    const tools = ToolsSchema.parse({
-      exec: {
-        reviewer: {
-          model: {
-            primary: "openrouter/anthropic/claude-sonnet-4-6",
-          },
-          thinking: "low",
-          fastMode: true,
-          timeoutMs: 15_000,
-        },
-      },
-    });
-    expect(tools?.exec?.reviewer?.thinking).toBe("low");
-    expect(tools?.exec?.reviewer?.fastMode).toBe(true);
-    expect(tools?.exec?.reviewer?.model).toEqual({
+    const reviewer = ToolsSchema.parse(
+      reviewerTools({
+        model: { primary: "openrouter/anthropic/claude-sonnet-4-6" },
+        thinking: "low",
+        fastMode: true,
+        timeoutMs: 15_000,
+      }),
+    )?.exec?.reviewer;
+    expect(reviewer).toMatchObject({ thinking: "low", fastMode: true });
+    expect(reviewer?.model).toEqual({
       primary: "openrouter/anthropic/claude-sonnet-4-6",
     });
 
-    const config = OpenClawSchema.parse({
-      agents: {
-        entries: {
-          main: {
-            tools: {
-              exec: {
-                reviewer: {
-                  model: "openai/gpt-5.5",
-                  thinking: "high",
-                  fastMode: false,
-                },
-              },
-            },
-          },
-        },
-      },
+    const tools = reviewerTools({ model: "openai/gpt-5.5", thinking: "high", fastMode: false });
+    const config = OpenClawSchema.parse({ agents: { entries: { main: { tools } } } });
+    expect(config.agents?.entries?.main?.tools?.exec?.reviewer).toMatchObject({
+      model: "openai/gpt-5.5",
+      thinking: "high",
+      fastMode: false,
     });
-    expect(config.agents?.entries?.main?.tools?.exec?.reviewer?.model).toBe("openai/gpt-5.5");
-    expect(config.agents?.entries?.main?.tools?.exec?.reviewer?.thinking).toBe("high");
-    expect(config.agents?.entries?.main?.tools?.exec?.reviewer?.fastMode).toBe(false);
-    expect(ToolsSchema.safeParse({ exec: { reviewer: { fastMode: "priority" } } }).success).toBe(
+    for (const invalid of [{ fastMode: "priority" }, { thinking: "turbo" }]) {
+      expect(acceptsTools(reviewerTools(invalid))).toBe(false);
+    }
+  });
+
+  it.each([
+    { policy: { security: "full", ask: "off" }, mode: "ask" },
+    { policy: { security: "full", ask: "on-miss" }, mode: "allowlist" },
+    { policy: { ask: "off" }, mode: "auto" },
+    { policy: { security: "full" }, mode: "deny" },
+  ])(
+    "rejects mixed exec policy while preserving requested mode=$mode: $policy",
+    ({ policy, mode }) => {
+      for (const scope of ["root", "agent"]) {
+        const exec = { mode, ...policy };
+        const result = OpenClawSchema.safeParse(
+          scope === "root"
+            ? { tools: { exec } }
+            : { agents: { entries: { worker: { tools: { exec } } } } },
+        );
+        expect(result.success).toBe(false);
+        expect(result.error?.issues).toEqual([
+          expect.objectContaining({
+            path:
+              scope === "root"
+                ? ["tools", "exec", "mode"]
+                : ["agents", "entries", "worker", "tools", "exec", "mode"],
+            message: expect.stringContaining(`Remove security/ask and keep mode="${mode}"`),
+          }),
+        ]);
+        const message = result.error?.issues[0]?.message;
+        expect(message).toContain("same exec object");
+        expect(message).toContain("deploy script, template, or patch at this scope");
+        expect(message).toContain('run "openclaw doctor --fix"');
+        expect(message).not.toContain('mode="full"');
+      }
+    },
+  );
+
+  it("validates Tool Search selector fields and requires a nonempty selector", () => {
+    for (const key of ["include", "exclude"]) {
+      const selectors = [{ source: "mcp" }, { name: "github_*" }, { source: "client", name: "*" }];
+      expect(ToolsSchema.parse({ toolSearch: { [key]: selectors } })?.toolSearch).toEqual({
+        [key]: selectors,
+      });
+      expect(acceptsTools({ toolSearch: { [key]: [] } })).toBe(true);
+      for (const selector of [
+        {},
+        { source: "plugin" },
+        { name: "" },
+        { name: "   " },
+        { name: 1 },
+        { source: "mcp", server: "github" },
+        { source: null },
+      ]) {
+        expect(acceptsTools({ toolSearch: { [key]: [selector] } })).toBe(false);
+      }
+      expect(() => ToolsSchema.parse({ toolSearch: { [key]: [{}] } })).toThrow(
+        "Tool Search selectors must specify source, name, or both.",
+      );
+      expect(acceptsTools({ toolSearch: { [key]: "mcp" } })).toBe(false);
+    }
+  });
+
+  it("classifies container-only parsed paths without rejecting string alternatives", () => {
+    const response = {
+      ...tupleSchema,
+      schema: objectSchema({
+        records: {
+          type: "object",
+          additionalProperties: { type: "object", properties: { text: { type: "string" } } },
+        },
+        array: { type: "array", items: { type: "string" } },
+        nullable: { anyOf: [{ type: "object" }, { type: "null" }] },
+        union: { oneOf: [{ type: "string" }, { type: "object" }] },
+        combined: { allOf: [{ description: "metadata" }, { type: "object" }] },
+        mixed: { type: ["string", "object"] },
+        number: { type: "number" },
+        unknown: {},
+      }),
+    } as Parameters<typeof lookupConfigSchema>[0];
+    for (const path of [
+      ["records"],
+      ["records", "name.with.dots"],
+      ["array"],
+      ["nullable"],
+      ["combined"],
+    ]) {
+      expect(
+        isConfigSchemaStructuredValueMismatch(response, path, "synthetic-shape-value"),
+        path.join("/"),
+      ).toBe(true);
+    }
+    for (const path of [
+      ["records", "name.with.dots", "text"],
+      ["array", "0"],
+      ["union"],
+      ["mixed"],
+      ["number"],
+      ["unknown"],
+      ["absent"],
+      ["constructor"],
+    ]) {
+      expect(
+        isConfigSchemaStructuredValueMismatch(response, path, "synthetic-shape-value"),
+        path.join("/"),
+      ).toBe(false);
+    }
+    for (const path of [
+      ["mcp", "servers", "docs"],
+      ["nodeHost", "mcp", "servers", "docs"],
+      ["security", "installPolicy", "exec"],
+    ]) {
+      expect(
+        isConfigSchemaStructuredValueMismatch(baseSchema, path, "synthetic-shape-value"),
+        path.join("/"),
+      ).toBe(true);
+    }
+    expect(
+      isConfigSchemaStructuredValueMismatch(baseSchema, ["messages", "usageTemplate"], "ordinary"),
+    ).toBe(false);
+    expect(isConfigSchemaStructuredValueMismatch(response, ["records"], [])).toBe(true);
+    expect(isConfigSchemaStructuredValueMismatch(response, ["records"], {})).toBe(false);
+    expect(isConfigSchemaStructuredValueMismatch(response, ["array"], {})).toBe(true);
+    expect(isConfigSchemaStructuredValueMismatch(response, ["array"], [])).toBe(false);
+    expect(isConfigSchemaStructuredValueMismatch(response, ["nullable"], null)).toBe(false);
+    expect(isConfigSchemaStructuredValueMismatch(response, ["nullable"], [])).toBe(true);
+    expect(isConfigSchemaStructuredValueMismatch(response, ["union"], "ordinary")).toBe(false);
+    expect(
+      isConfigSchemaStructuredValueMismatch(baseSchema, ["messages", "responsePrefix"], {
+        source: "exec",
+        provider: "default",
+        id: "synthetic",
+      }),
+    ).toBe(true);
+  });
+
+  it("retains every reachable structural-shape alternative", () => {
+    const object = { type: "object" };
+    const string = { type: "string" };
+    const branch = (value: unknown) => objectSchema({ settings: value });
+    const mismatch = (schema: unknown, path: string[], value: unknown) =>
+      isConfigSchemaStructuredValueMismatch(
+        { ...tupleSchema, schema } as Parameters<typeof lookupConfigSchema>[0],
+        path,
+        value,
+      );
+    for (const key of ["anyOf", "oneOf"]) {
+      for (const variants of [
+        [branch(object), branch(string)],
+        [branch(string), branch(object)],
+      ]) {
+        expect(mismatch({ [key]: variants }, ["settings"], "ordinary")).toBe(false);
+        expect(mismatch({ [key]: variants }, ["settings"], {})).toBe(false);
+      }
+      expect(mismatch({ [key]: [branch(object), {}] }, ["settings"], "ordinary")).toBe(false);
+      expect(
+        mismatch({ [key]: [branch(object), branch({ type: "null" })] }, ["settings"], null),
+      ).toBe(false);
+      expect(
+        mismatch({ [key]: [branch(object), branch({ type: "array" })] }, ["settings"], "invalid"),
+      ).toBe(true);
+    }
+    for (const variants of [
+      [branch({ type: ["object", "string"] }), branch(object)],
+      [branch(object), branch({ type: ["object", "string"] })],
+    ]) {
+      expect(mismatch({ allOf: variants }, ["settings"], "invalid")).toBe(true);
+      expect(mismatch({ allOf: variants }, ["settings"], {})).toBe(false);
+    }
+    const nested = {
+      anyOf: [
+        objectSchema({ records: { type: "object", additionalProperties: branch(object) } }),
+        objectSchema({
+          records: { type: "object", patternProperties: { "^safe": branch(string) } },
+        }),
+      ],
+    };
+    expect(mismatch(nested, ["records", "safe.name", "settings"], "ordinary")).toBe(false);
+    expect(
+      mismatch(
+        {
+          allOf: [
+            objectSchema({ item: object }),
+            { patternProperties: { "^item$": { type: "array" } } },
+          ],
+        },
+        ["item"],
+        "invalid",
+      ),
+    ).toBe(true);
+    expect(
+      mismatch(
+        {
+          anyOf: [
+            objectSchema({ list: { type: "array", items: branch(object) } }),
+            objectSchema({ list: { type: "array", items: [branch(string)] } }),
+          ],
+        },
+        ["list", "0", "settings"],
+        "ordinary",
+      ),
+    ).toBe(false);
+    expect(mismatch({ anyOf: [branch(object), branch(string)] }, ["constructor"], "ordinary")).toBe(
       false,
     );
-    expect(ToolsSchema.safeParse({ exec: { reviewer: { thinking: "turbo" } } }).success).toBe(
+    expect(mismatch(objectSchema({ nested: object }), Array(33).fill("nested"), "ordinary")).toBe(
+      false,
+    );
+    expect(
+      lookupConfigSchema(
+        { ...tupleSchema, schema: { oneOf: [branch(object), branch(string)] } } as Parameters<
+          typeof lookupConfigSchema
+        >[0],
+        "settings",
+      )?.schema.type,
+    ).toBe("object");
+  });
+
+  it("keeps numeric record keys separate from array item constraints", () => {
+    const object = { type: "object" };
+    const string = { type: "string" };
+    const mismatch = (schema: unknown, value: unknown) =>
+      isConfigSchemaStructuredValueMismatch(
+        { ...tupleSchema, schema } as Parameters<typeof lookupConfigSchema>[0],
+        ["0"],
+        value,
+      );
+    for (const type of [
+      ["array", "object"],
+      ["object", "array"],
+    ]) {
+      const schema = { type, items: object, additionalProperties: string };
+      expect(mismatch(schema, "ordinary-record")).toBe(false);
+      expect(mismatch(schema, {})).toBe(false);
+    }
+    expect(mismatch({ type: "object", items: object, additionalProperties: string }, "label")).toBe(
+      false,
+    );
+    expect(mismatch({ type: "array", items: object, additionalProperties: string }, "label")).toBe(
+      true,
+    );
+    expect(mismatch({ type: "array", items: object, additionalProperties: string }, {})).toBe(
+      false,
+    );
+    expect(
+      mismatch(
+        {
+          type: "object",
+          properties: { "0": { type: ["object", "string"] } },
+          patternProperties: { "^0$": object },
+        },
+        "label",
+      ),
+    ).toBe(true);
+    expect(mismatch({ items: object, additionalProperties: string }, "ordinary-record")).toBe(
       false,
     );
   });
 
-  it.each([
-    { policy: { security: "full", ask: "off" }, hint: 'Replace security/ask with mode="full"' },
-    { policy: { security: "full", ask: "on-miss" }, hint: "no exact mode equivalent" },
-    { policy: { ask: "off" }, hint: "legacy policy is incomplete" },
-  ])("rejects mixed exec policy with accurate repair guidance: $policy", ({ policy, hint }) => {
-    for (const scope of ["root", "agent"]) {
-      const exec = { mode: "auto", ...policy };
-      const result = OpenClawSchema.safeParse(
-        scope === "root"
-          ? { tools: { exec } }
-          : { agents: { entries: { worker: { tools: { exec } } } } },
-      );
-      expect(result.success).toBe(false);
-      expect(result.error?.issues).toEqual([
-        expect.objectContaining({
-          path:
-            scope === "root"
-              ? ["tools", "exec", "mode"]
-              : ["agents", "entries", "worker", "tools", "exec", "mode"],
-          message: expect.stringContaining(hint),
-        }),
-      ]);
-      const message = result.error?.issues[0]?.message;
-      expect(message).toContain("same exec object");
-      expect(message).toContain("deploy script, template, or patch at this scope");
-      expect(message).toContain('run "openclaw doctor --fix"');
-      if (!hint.startsWith("Replace")) {
-        expect(message).not.toContain("the equivalent of");
-      }
+  it("classifies pure record parents without building config help", () => {
+    const response = {
+      ...tupleSchema,
+      schema: objectSchema({
+        records: {
+          type: "object",
+          additionalProperties: { type: "object", properties: { token: { type: "string" } } },
+        },
+        mixed: {
+          type: "object",
+          properties: { fixed: { type: "string" } },
+          additionalProperties: { type: "string" },
+        },
+        empty: { type: "object", additionalProperties: {} },
+        unrenderable: { type: "object", additionalProperties: { $ref: "#/definitions/value" } },
+        boolean: { type: "object", additionalProperties: true },
+        composed: {
+          anyOf: [
+            {
+              type: "object",
+              properties: { child: { type: "object", additionalProperties: { type: "string" } } },
+            },
+          ],
+        },
+      }),
+    } as Parameters<typeof lookupConfigSchema>[0];
+    expect(isConfigSchemaPureRecordPath(response, ["records"])).toBe(true);
+    for (const path of [
+      [],
+      ["mixed"],
+      ["empty"],
+      ["unrenderable"],
+      ["boolean"],
+      ["constructor"],
+      ["records", "__proto__"],
+    ]) {
+      expect(isConfigSchemaPureRecordPath(response, path)).toBe(false);
     }
+    expect(isConfigSchemaPureRecordPath(response, ["composed", "child"])).toBe(true);
+    expect(isConfigSchemaPureRecordPath(response, ["records", "name.with.dots"])).toBe(false);
   });
 
   it("looks up root config schema children without returning the full schema tree", () => {
@@ -548,61 +721,58 @@ describe("config schema", () => {
     expect(schema?.properties).toBeUndefined();
   });
 
+  it("explains named custom providers through schema lookup before configuration", () => {
+    const providers = expectDefined(
+      lookupConfigSchema(baseSchema, "models.providers"),
+      "providers",
+    );
+    expect(providers.hint?.help).toContain("Custom entries must include baseUrl and models");
+    expect(providers.children.find((child) => child.key === "*")?.hint?.help).toContain(
+      "Replace * with your chosen ID",
+    );
+
+    for (const id of ["*", "gpu-a"]) {
+      const entry = expectDefined(
+        lookupConfigSchema(baseSchema, `models.providers.${id}`),
+        "provider",
+      );
+      expect(entry.hintPath).toBe("models.providers.*");
+      expect(entry.hint?.help).toContain("before a custom ID is configured");
+      const api = expectDefined(
+        lookupConfigSchema(baseSchema, `models.providers.${id}.api`),
+        "API",
+      );
+      expect(api.schema.enum).toEqual(
+        expect.arrayContaining([
+          "openai-completions",
+          "openai-responses",
+          "anthropic-messages",
+          "ollama",
+        ]),
+      );
+    }
+  });
+
   it("includes reload metadata when a resolver is provided", () => {
-    const lookup = lookupConfigSchema(baseSchema, "gateway", (path) => {
-      if (path === "gateway.auth.mode") {
-        return { kind: "hot" };
-      }
-      if (path.startsWith("gateway")) {
-        return { kind: "restart" };
-      }
-      return { kind: "none" };
-    });
+    const lookup = lookupConfigSchema(baseSchema, "gateway", () => ({ kind: "restart" }));
 
     expect(lookup?.reloadKind).toBe("restart");
-    expect(lookup?.children.find((child) => child.path === "gateway.port")?.reloadKind).toBe(
-      "restart",
-    );
-    expect(lookup?.children.find((child) => child.path === "gateway.auth")?.reloadKind).toBe(
-      "restart",
-    );
+    for (const path of ["gateway.port", "gateway.auth"]) {
+      expect(lookup?.children.find((child) => child.path === path)?.reloadKind).toBe("restart");
+    }
   });
 
   it("keeps scoped record entry schemas for form editing", () => {
     const lookup = lookupConfigSchema(baseSchema, "agents.entries");
     expect(lookup?.schema).toHaveProperty("additionalProperties");
-    const schema = lookup?.schema as
-      | {
-          additionalProperties?: {
-            properties?: Record<
-              string,
-              { anyOf?: Array<{ properties?: Record<string, unknown> }> }
-            >;
-          };
-        }
-      | undefined;
-    expect(schema?.additionalProperties?.properties).toHaveProperty("runtime");
-    const runtimeVariants = schema?.additionalProperties?.properties?.runtime?.anyOf ?? [];
+    const entry = asSchemaObject(lookup?.schema?.additionalProperties);
+    expect(entry?.properties).toHaveProperty("runtime");
+    const runtimeVariants = entry?.properties?.runtime?.anyOf ?? [];
     expect(runtimeVariants.length).toBeGreaterThan(0);
     expect(runtimeVariants.some((variant) => variant.properties?.type)).toBe(true);
   });
 
   it("uses the indexed tuple item schema for positional array lookups", () => {
-    const tupleSchema = {
-      schema: {
-        type: "object",
-        properties: {
-          pair: {
-            type: "array",
-            items: [{ type: "string" }, { type: "number" }],
-          },
-        },
-      },
-      uiHints: {},
-      version: "test",
-      generatedAt: "test",
-    } as unknown as Parameters<typeof lookupConfigSchema>[0];
-
     const lookup = lookupConfigSchema(tupleSchema, "pair.1");
     expect(lookup?.path).toBe("pair.1");
     expect(lookup?.schema?.type).toBe("number");
@@ -610,21 +780,6 @@ describe("config schema", () => {
   });
 
   it("rejects impractical numeric tuple lookup indexes", () => {
-    const tupleSchema = {
-      schema: {
-        type: "object",
-        properties: {
-          pair: {
-            type: "array",
-            items: [{ type: "string" }, { type: "number" }],
-          },
-        },
-      },
-      uiHints: {},
-      version: "test",
-      generatedAt: "test",
-    } as unknown as Parameters<typeof lookupConfigSchema>[0];
-
     expect(lookupConfigSchema(tupleSchema, "pair.4294967294")).toBeNull();
   });
 
@@ -634,24 +789,12 @@ describe("config schema", () => {
   });
 
   it("rejects overly deep lookup paths", () => {
-    const buildNestedObjectSchema = (
-      segments: string[],
-    ): { type: string; properties?: Record<string, unknown> } => {
-      const [head, ...rest] = segments;
-      if (!head) {
-        return { type: "string" };
-      }
-      return {
-        type: "object",
-        properties: {
-          [head]: buildNestedObjectSchema(rest),
-        },
-      };
-    };
-
     const deepPathSegments = Array.from({ length: 33 }, (_, index) => `a${index}`);
     const deepSchema = {
-      schema: buildNestedObjectSchema(deepPathSegments),
+      schema: deepPathSegments.reduceRight<Record<string, unknown>>(
+        (node, key) => objectSchema({ [key]: node }),
+        { type: "string" },
+      ),
       uiHints: {},
       version: "test",
       generatedAt: "test",

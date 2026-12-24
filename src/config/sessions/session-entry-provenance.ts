@@ -1,34 +1,104 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SchemaContract } from "../../../packages/gateway-protocol/src/schema-contract.js";
-import {
-  SESSION_EXPANDED_PARTICIPANT_LIMIT,
-  type SessionParticipant,
-} from "../../../packages/gateway-protocol/src/schema/session-participant.js";
+import type { SessionParticipant } from "../../../packages/gateway-protocol/src/schema/session-participant.js";
 import type {
   SessionCreatedActor as ProjectedSessionCreatedActor,
   SessionRow,
 } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import type { SkillLibrarySelection } from "../../../packages/gateway-protocol/src/schema/skill-library.js";
+import { SESSION_EXPANDED_PARTICIPANT_LIMIT } from "../../../packages/gateway-protocol/src/session-limits.js";
+import { buildAgentMainSessionKey } from "../../routing/session-key.js";
 import type { HookExternalContentSource } from "../../security/external-content.js";
+import type { OpenClawConfig } from "../types.openclaw.js";
 
-/** Persisted identity excludes display-only actor projections. */
 export type SessionActor = SchemaContract<
   Pick<ProjectedSessionCreatedActor, "type" | "id" | "label">
 >;
 
-/** Only trusted creation owners may stamp a Gateway profile namespace. */
-export type SessionCreatedActor = SessionActor &
-  ({ type: "human"; source: "profile" | "channel" | "unknown" } | { type: "agent" | "system" });
+type DelegatedSessionCreator =
+  | { type: "human"; source: "profile"; id: string }
+  | { type: "agent"; id?: string };
 
-export function sessionCreatorProfileId(
-  actor: (SessionActor & { source?: unknown }) | undefined,
-): string | undefined {
+export type SessionCreatedActor = SessionActor &
+  ({ type: "human"; source: "profile" | "channel" | "unknown" } | { type: "agent" | "system" }) & {
+    delegatedBy?: DelegatedSessionCreator;
+  };
+
+type CreatorInput = SessionActor & { source?: unknown; delegatedBy?: unknown };
+
+export function resolveSessionCreatorActor(
+  actor: SessionCreatedActor | undefined,
+): SessionCreatedActor | undefined;
+export function resolveSessionCreatorActor(
+  actor: CreatorInput | undefined,
+): CreatorInput | undefined;
+export function resolveSessionCreatorActor(
+  actor: CreatorInput | undefined,
+): CreatorInput | undefined {
+  const creator = actor?.delegatedBy;
+  if (isRecord(creator)) {
+    const id = typeof creator.id === "string" ? creator.id.trim() : undefined;
+    if (creator.type === "human" && creator.source === "profile" && id) {
+      return { type: "human", source: "profile", id };
+    }
+    if (creator.type === "agent") {
+      return { type: "agent", ...(id ? { id } : {}) };
+    }
+  }
+  return actor;
+}
+
+export function sessionCreatorProfileId(actor: CreatorInput | undefined): string | undefined {
+  return sessionIsolationProfileId(resolveSessionCreatorActor(actor));
+}
+
+export function sessionIsolationProfileId(actor: CreatorInput | undefined): string | undefined {
   return actor?.type === "human" && actor.source === "profile" ? actor.id : undefined;
+}
+
+export function attributeDelegatedSessionCreator(
+  actor: SessionCreatedActor | undefined,
+  requesterProfileId?: string,
+  spawningAgentId?: string,
+): SessionCreatedActor | undefined {
+  const id = requesterProfileId?.trim();
+  if (!actor) {
+    return undefined;
+  }
+  const { delegatedBy: _previous, ...legacyActor } = actor;
+  const agentId = spawningAgentId?.trim();
+  if (!id && legacyActor.type !== "human" && (!agentId || legacyActor.id === agentId)) {
+    return legacyActor;
+  }
+  return {
+    ...legacyActor,
+    delegatedBy: id
+      ? { type: "human", source: "profile", id }
+      : { type: "agent", ...(agentId ? { id: agentId } : {}) },
+  };
 }
 
 export type { SessionParticipant } from "../../../packages/gateway-protocol/src/schema/session-participant.js";
 export const MAX_SESSION_PARTICIPANTS = SESSION_EXPANDED_PARTICIPANT_LIMIT;
 
-/** Delegation retains contributor identities without inventing child participation. */
+type ContributorSource = {
+  agentId: string;
+  config: OpenClawConfig;
+  sessionKey: string;
+  requesterProfileId?: string;
+};
+
+export function isMainGitContributorScope(source: ContributorSource): boolean {
+  return (
+    source.sessionKey ===
+      buildAgentMainSessionKey({
+        agentId: source.agentId,
+        mainKey: source.config.session?.mainKey,
+      }) ||
+    (source.config.session?.scope === "global" && source.sessionKey === "global")
+  );
+}
+
 export function inheritSessionGitContributorProfileIds(
   parent:
     | {
@@ -37,9 +107,13 @@ export function inheritSessionGitContributorProfileIds(
         participants?: SessionParticipant[];
       }
     | undefined,
+  source?: ContributorSource,
 ): string[] | undefined {
   if (!parent || parent.incognito) {
     return undefined;
+  }
+  if (source && isMainGitContributorScope(source)) {
+    return source.requesterProfileId ? [source.requesterProfileId] : undefined;
   }
   const directProfileIds = (parent.participants ?? [])
     .flatMap(({ identity }) => (identity.type === "profile" ? [identity.id] : []))
@@ -55,7 +129,6 @@ export type SessionOwnerAssignment = {
   assignedBy?: SessionActor;
   assignedAt?: number;
 };
-/** Personal preferences follow the assigned human, otherwise the authenticated human creator. */
 export function sessionPersonalProfileId(
   entry: { owner?: SessionOwnerAssignment; createdActor?: SessionCreatedActor } | undefined,
 ): string | undefined {
@@ -63,7 +136,6 @@ export function sessionPersonalProfileId(
   return assigned?.type === "human" ? assigned.id : sessionCreatorProfileId(entry?.createdActor);
 }
 
-/** Visible spawns keep the matching verified human parent owner without changing creator attribution. */
 export function inheritSpawnSessionOwner(
   source: { owner?: SessionOwnerAssignment; createdActor?: SessionCreatedActor } | undefined,
   assignedBy: SessionActor | undefined,
@@ -72,31 +144,31 @@ export function inheritSpawnSessionOwner(
   resolveProfileId: (profileId: string) => string | undefined = (profileId) => profileId,
 ): SessionOwnerAssignment | undefined {
   const assigned = source?.owner?.actor;
+  const creator = resolveSessionCreatorActor(source?.createdActor);
   const owner = assigned
     ? assigned.type === "human"
       ? assigned
       : undefined
-    : source?.createdActor?.type === "human" && source.createdActor.source === "profile"
-      ? source.createdActor
+    : creator?.type === "human" && creator.source === "profile"
+      ? creator
       : undefined;
   const directMatch = owner?.id && requesterProfileId && owner.id === requesterProfileId;
   const resolvedOwnerId = !directMatch && owner?.id ? resolveProfileId(owner.id) : owner?.id;
   const resolvedRequesterId =
     !directMatch && requesterProfileId ? resolveProfileId(requesterProfileId) : requesterProfileId;
-  const assignmentActor =
-    resolvedOwnerId && resolvedOwnerId === resolvedRequesterId
+  const assignmentActor = resolvedRequesterId
+    ? {
+        type: "human" as const,
+        id: resolvedRequesterId,
+        ...(resolvedOwnerId === resolvedRequesterId && owner?.label ? { label: owner.label } : {}),
+      }
+    : assignedBy?.type === "agent" && assignedBy.id
       ? {
-          type: "human" as const,
-          id: resolvedRequesterId,
-          ...(owner?.label ? { label: owner.label } : {}),
+          type: "agent" as const,
+          id: assignedBy.id,
+          ...(assignedBy.label ? { label: assignedBy.label } : {}),
         }
-      : assignedBy?.type === "agent" && assignedBy.id
-        ? {
-            type: "agent" as const,
-            id: assignedBy.id,
-            ...(assignedBy.label ? { label: assignedBy.label } : {}),
-          }
-        : undefined;
+      : undefined;
   if (!assignmentActor) {
     return undefined;
   }
@@ -117,11 +189,10 @@ export function inheritSpawnSessionOwner(
 
 export type SessionCreatedVia = NonNullable<SessionRow["createdVia"]>;
 
-// Return shape mirrors the SessionEntry creation fields as a leaf contract;
-// types.ts imports from here, never the reverse (madge cycle guard).
 export function buildSessionCreationStamp(params: {
   via: SessionCreatedVia;
-  surface?: "plugin-dock";
+  surface?: SessionRow["createdSurface"];
+  createdIndependently?: true;
   actor?: SessionCreatedActor;
   now?: number;
   sandbox?: "required";
@@ -130,7 +201,8 @@ export function buildSessionCreationStamp(params: {
   inheritedGitContributorProfileIds?: string[];
 }): {
   createdVia: SessionCreatedVia;
-  createdSurface?: "plugin-dock";
+  createdSurface?: SessionRow["createdSurface"];
+  createdIndependently?: true;
   createdActor?: SessionCreatedActor;
   createdAt: number;
   sandbox?: "required";
@@ -139,6 +211,7 @@ export function buildSessionCreationStamp(params: {
 } {
   return {
     createdVia: params.via,
+    ...(params.createdIndependently ? { createdIndependently: true as const } : {}),
     ...(params.surface ? { createdSurface: params.surface } : {}),
     ...(params.actor ? { createdActor: params.actor } : {}),
     createdAt: params.now ?? Date.now(),
@@ -183,7 +256,6 @@ export function buildInboundSessionCreationStamp(
   );
 }
 
-/** Logical nodes retain creation attribution and isolation across writes and rollovers. */
 export function preserveCreationStamp<
   T extends Partial<ReturnType<typeof buildSessionCreationStamp>>,
 >(entry: T, authoritative: Partial<ReturnType<typeof buildSessionCreationStamp>> | undefined): T {
@@ -191,6 +263,7 @@ export function preserveCreationStamp<
     ? {
         ...entry,
         createdVia: authoritative.createdVia,
+        createdIndependently: authoritative.createdIndependently,
         createdSurface: authoritative.createdSurface,
         createdActor: authoritative.createdActor,
         createdAt: authoritative.createdAt,
@@ -200,7 +273,6 @@ export function preserveCreationStamp<
     : entry;
 }
 
-/** Delegation keeps a required parent's human isolation identity, regardless of current roles. */
 export function inheritSessionCreationPolicy(
   source:
     | {
@@ -230,10 +302,7 @@ export function inheritSessionCreationPolicy(
 }
 
 export type SessionEntryProvenance = {
-  /** Human contributor candidates captured once by trusted delegation; not participant activity. */
   inheritedGitContributorProfileIds?: string[];
-  /** Plugin id that owns this session through a trusted runtime creation seam. */
   pluginOwnerId?: string;
-  /** External hook source that has contributed content to this transcript. */
   hookExternalContentSource?: HookExternalContentSource;
 };

@@ -26,15 +26,10 @@ export type AgentDatabaseNativeStore = SqliteWorkerStore<AgentDatabaseOperations
 export type AgentDatabaseExecutionScope = Pick<AgentDatabaseNativeStore, "execute">;
 
 export type OpenClawAgentDatabaseExecution = OpenClawAgentDatabaseAdmissionExecution & {
-  /** Observe the next terminal native/admission loss after accepted work settles; excludes idle retirement. */
   onTerminal(listener: (reason: Error) => void): () => void;
-  /** The accepted native receipt; reading this never adopts the current pathname. */
   readonly fileIdentity: AgentDatabaseExecutionFileIdentity | undefined;
-  /** Accept the admitted native handle used by a synchronous SDK operation. */
   adoptNativeDatabase(database: OpenClawAgentDatabase): Promise<void>;
-  /** Reuse only a native generation whose preparation and registration publication settled. */
   capturePreparedGenerationClaim(): AgentDatabaseGenerationClaim | undefined;
-  /** Admit a write against existing storage; a missing store remains missing. */
   runExisting<T>(
     source: AgentDatabaseRequestExecutionSource,
     operation: (scope: AgentDatabaseExecutionScope) => Promise<T>,
@@ -42,17 +37,12 @@ export type OpenClawAgentDatabaseExecution = OpenClawAgentDatabaseAdmissionExecu
       | { retireNativeOnFailure: true; withAdmission?: never }
       | {
           retireNativeOnFailure?: never;
-          /** Track read admission; cancellation removes only a waiting host-queue task. */
           withAdmission: <Result>(
             run: () => Promise<Result>,
             signal: AbortSignal,
           ) => Promise<Result>;
         },
   ): Promise<T | undefined>;
-  /**
-   * Join this reference's work; native cleanup failures remain with its resource owner.
-   * The owner may retain one bounded idle generation.
-   */
   release(): Promise<void>;
 };
 
@@ -61,11 +51,16 @@ export type AgentDatabaseFileExecutionOwner = {
   readonly agentId: string;
   readonly sharedDatabaseKey: string;
   readonly creationIdentity?: DatabasePathIdentity;
+  readonly fileIdentity?: AgentDatabaseExecutionFileIdentity;
+  getPendingPreparation(): Promise<void> | undefined;
+  retain(): () => Promise<void>;
+  getOpeningIdentity(): Readonly<DatabasePathIdentity> | undefined;
   borrow(
     pathname: string,
     expectedIdentity?: AgentDatabaseExecutionFileIdentity,
     expectedCreationIdentity?: DatabasePathIdentity,
     requestedPath?: string,
+    observedIdentity?: DatabasePathIdentity,
   ): OpenClawAgentDatabaseExecution;
   closeIdle(): Promise<void>;
   retireForCleanup(): Promise<void>;
@@ -73,18 +68,19 @@ export type AgentDatabaseFileExecutionOwner = {
 };
 
 export type AgentDatabaseNativeGeneration = {
-  failure(): "open-refused" | "native" | undefined;
+  failure(): "open-refused" | "native" | "lost" | undefined;
   isPrepared(): boolean;
-  captureClaim(): AgentDatabaseGenerationClaim;
+  getPendingNativeOpen(): Promise<void> | undefined;
+  getPendingPreparation(): Promise<void> | undefined;
+  captureClaim(assertBorrowed: () => void): AgentDatabaseGenerationClaim;
   run<T>(
     source: AgentDatabaseRequestExecutionSource,
     operation: (scope: AgentDatabaseExecutionScope) => Promise<T>,
     assertCallerCurrent?: (identity?: AgentDatabaseExecutionFileIdentity) => void,
     createIfMissing?: boolean,
     signal?: AbortSignal,
-    readmitSchema?: boolean,
   ): Promise<T | undefined>;
-  close(): Promise<void>;
+  close(onClose?: (incomplete?: AgentDatabaseExecutionFileIdentity) => void): Promise<void>;
 };
 
 export type AgentDatabaseFileExecutionOpen = {
@@ -95,7 +91,7 @@ export type AgentDatabaseFileExecutionOpen = {
   stateDatabasePath: string;
   environment: SqliteWorkerStateContext["environment"];
   expectedIdentity?: AgentDatabaseExecutionFileIdentity;
-  /** Captured before a creating request yields; absence is an identity too. */
+  shutdownCheckpoint?: true;
   creatingIdentity?: DatabasePathIdentity;
   creationClaim?: AgentCreationClaimWitness;
 };
@@ -108,3 +104,8 @@ export type AgentDatabaseOperations = AgentDatabaseDomainOperations &
     "database.walMaintenance": { input: SqliteWalPeriodicRequest; output: SqliteWalPeriodicResult };
     "database.prepareWrite": { input: undefined; output: void };
   };
+
+export type AgentDatabaseExecutionState = {
+  owners: Map<string, AgentDatabaseFileExecutionOwner>;
+  idle: Set<AgentDatabaseFileExecutionOwner>;
+};

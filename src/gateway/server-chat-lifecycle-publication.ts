@@ -4,6 +4,7 @@ import type { AgentRunContext } from "../infra/agent-run-registry.types.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { logError } from "../logger.js";
 import { parseCronRunScopeSuffix } from "../sessions/session-key-utils.js";
+import { emitSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import type { GatewayBroadcastToConnIdsFn } from "./server-broadcast-types.js";
 import type { SessionEventSubscriberRegistry } from "./server-chat-state.js";
 import { hasSessionChangeReceivers } from "./session-change-receivers.js";
@@ -13,6 +14,7 @@ import { prepareSessionEventProjection } from "./session-event-projection.js";
 import type { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
 import type { SessionRowReadView } from "./session-row-prepared-read.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
+import { resolveSessionSubscriptionKey } from "./session-subscription-keys.js";
 import type { GatewaySessionRow } from "./session-utils.js";
 import { formatForLog } from "./ws-log.js";
 
@@ -24,10 +26,16 @@ export type SessionEventSnapshotDependencies = {
       ownerEvent?: AgentEventPayload;
       sessionRows?: SessionRowReadView;
     },
-  ) => { row: GatewaySessionRow | null; lifecycleRunId?: string };
+  ) => {
+    row: GatewaySessionRow | null;
+    lifecycleRunId?: string;
+    storePath?: string;
+    withholdEventFailure?: boolean;
+  };
   resolveSessionActiveRunState?: (params: {
     requestedKey: string;
     canonicalKey: string;
+    storePath?: string;
     sessionId?: string;
     agentId?: string;
   }) => { active: boolean; runIds?: string[] };
@@ -63,6 +71,7 @@ function createSessionEventSnapshotBuilder({
       ? resolveSessionActiveRunState?.({
           requestedKey: sessionKey,
           canonicalKey: row?.key ?? sessionKey,
+          ...(lifecycleSnapshot.storePath ? { storePath: lifecycleSnapshot.storePath } : {}),
           ...(row?.sessionId ? { sessionId: row.sessionId } : {}),
           ...(agentId ? { agentId } : {}),
         })
@@ -70,29 +79,32 @@ function createSessionEventSnapshotBuilder({
     return buildGatewaySessionSnapshot({
       sessionRow: row,
       agentId,
-      includeSession: true,
       lifecycle: lifecycleProjection,
       event: evt,
+      withholdEventFailure: lifecycleSnapshot.withholdEventFailure,
       lifecycleRunId,
       activeRunState,
     });
   };
 }
 
-type SessionLifecyclePublication = {
+type SessionLifecycleEvent = {
   event: AgentEventRuntimePayload;
   sessionKey: string;
   agentId: string | undefined;
   clientRunId: string;
-} & (
-  | { phase: "start" | "model"; runContext: AgentRunContext | undefined }
-  | {
-      phase: "end" | "error";
-      persistence: Promise<void>;
-      projection: SessionRowProjection | undefined;
-      publishLifecycle?: boolean;
-    }
-);
+};
+
+type SessionLifecyclePublication = SessionLifecycleEvent &
+  (
+    | { phase: "start" | "model"; runContext: AgentRunContext | undefined }
+    | {
+        phase: "end" | "error";
+        persistence: Promise<void>;
+        projection: SessionRowProjection | undefined;
+        publishLifecycle?: boolean;
+      }
+  );
 
 export function createSessionLifecyclePublisher(
   deps: SessionEventSnapshotDependencies & {
@@ -104,6 +116,13 @@ export function createSessionLifecyclePublisher(
 ) {
   const buildSnapshot = createSessionEventSnapshotBuilder(deps);
   const publishedModelInputs = new WeakMap<AgentRunContext, string>();
+  const persist = ({ event, sessionKey, agentId, clientRunId }: SessionLifecycleEvent) =>
+    deps.persistGatewaySessionLifecycleEventForEvent({
+      sessionKey,
+      agentId,
+      event,
+      ...(clientRunId !== event.runId ? { clientRunId } : {}),
+    });
   const publish = (params: SessionLifecyclePublication) => {
     const { event, phase, sessionKey, agentId, clientRunId } = params;
     const broadcastSnapshot = (
@@ -111,6 +130,7 @@ export function createSessionLifecyclePublisher(
       sessionEventConnIds: ReadonlySet<string>,
       projection: SessionRowProjection | undefined,
       read?: SessionRowReadView,
+      ancestors?: ReturnType<SessionRowProjection["ancestorRows"]>,
     ) =>
       deps.broadcastToConnIds(
         "sessions.changed",
@@ -133,9 +153,17 @@ export function createSessionLifecyclePublisher(
         },
         sessionEventConnIds,
         {
-          dropIfSlow: true,
+          dropIfSlow: phase !== "end" && phase !== "error",
+          sessionEventSubscriptionKeys: [
+            agentId ? resolveSessionSubscriptionKey(sessionKey, agentId) : sessionKey,
+          ],
           ...(read && projection
-            ? { prepareSessionProjection: prepareSessionEventProjection(projection, read) }
+            ? {
+                prepareSessionProjection: prepareSessionEventProjection(projection, read, {
+                  ancestors,
+                  reuseEnvelope: true,
+                }),
+              }
             : {}),
         },
       );
@@ -143,18 +171,21 @@ export function createSessionLifecyclePublisher(
       case "end":
       case "error": {
         const { persistence, projection } = params;
-        const broadcastSessionChange = (snapshotEvent?: AgentEventPayload) =>
-          withPreparedSessionEventRow(projection, sessionKey, agentId, (read) => {
-            if (params.publishLifecycle === false || parseCronRunScopeSuffix(sessionKey).runId) {
-              return;
-            }
+        const broadcastSessionChange = (snapshotEvent?: AgentEventPayload) => {
+          if (
+            params.publishLifecycle === false ||
+            parseCronRunScopeSuffix(sessionKey).runId ||
+            !hasSessionChangeReceivers(deps.sessionEventSubscribers.getAll())
+          ) {
+            return undefined;
+          }
+          return withPreparedSessionEventRow(projection, sessionKey, agentId, (read, ancestors) => {
             const sessionEventConnIds = deps.sessionEventSubscribers.getAll();
             if (hasSessionChangeReceivers(sessionEventConnIds)) {
-              broadcastSnapshot(snapshotEvent, sessionEventConnIds, projection, read);
+              broadcastSnapshot(snapshotEvent, sessionEventConnIds, projection, read, ancestors);
             }
           });
-        // Terminal writes serialize with restart markers. Reload only after the
-        // write so subscribers see the canonical post-race session state.
+        };
         void persistence
           .then(
             async () => {
@@ -168,6 +199,7 @@ export function createSessionLifecyclePublisher(
             },
           )
           .catch((error: unknown) => {
+            emitSessionLifecycleEvent({ sessionKey, agentId, reason: "run-settled" });
             logError(
               `gateway: terminal session snapshot publication failed: ${formatErrorMessage(error)}`,
             );
@@ -178,20 +210,11 @@ export function createSessionLifecyclePublisher(
       case "model": {
         const { runContext } = params;
         if (phase === "start") {
-          void deps
-            .persistGatewaySessionLifecycleEventForEvent({
-              sessionKey,
-              agentId,
-              event: {
-                ...event,
-                ...(clientRunId !== event.runId ? { clientRunId } : {}),
-              },
-            })
-            .catch((err: unknown) => {
-              logError(
-                `gateway: start session persistence failed session=${formatForLog(sessionKey)} run=${formatForLog(event.runId)} error=${formatForLog(err)}`,
-              );
-            });
+          void persist(params).catch((err: unknown) => {
+            logError(
+              `gateway: start session persistence failed session=${formatForLog(sessionKey)} run=${formatForLog(event.runId)} error=${formatForLog(err)}`,
+            );
+          });
         }
         const sessionEventConnIds = deps.sessionEventSubscribers.getAll();
         if (!hasSessionChangeReceivers(sessionEventConnIds)) {
@@ -210,23 +233,30 @@ export function createSessionLifecyclePublisher(
           return;
         }
         const projection = deps.getSessionRowProjection?.();
-        const publishPrepared = (read?: SessionRowReadView) => {
+        const publishPrepared: Parameters<typeof withPreparedSessionEventRow>[3] = (
+          read,
+          ancestors,
+        ) => {
           const modelInput = readModelInput();
           if (runContext && modelInput && publishedModelInputs.get(runContext) === modelInput) {
             return;
           }
-          broadcastSnapshot(event, sessionEventConnIds, projection, read);
-          // Failed preparation/publication must leave the next observation publishable.
+          broadcastSnapshot(event, sessionEventConnIds, projection, read, ancestors);
           if (runContext && modelInput) {
             publishedModelInputs.set(runContext, modelInput);
           }
         };
-        void withPreparedSessionEventRow(projection, sessionKey, agentId, publishPrepared).catch(
-          (error: unknown) =>
-            logError(`gateway: session snapshot publication failed: ${formatErrorMessage(error)}`),
+        void withPreparedSessionEventRow(
+          projection,
+          sessionKey,
+          agentId,
+          publishPrepared,
+          `chat-lifecycle:${phase}:${event.runId}:${clientRunId}:${agentId ?? ""}\0${sessionKey}`,
+        ).catch((error: unknown) =>
+          logError(`gateway: session snapshot publication failed: ${formatErrorMessage(error)}`),
         );
       }
     }
   };
-  return { buildSnapshot, publish };
+  return { buildSnapshot, persist, publish };
 }

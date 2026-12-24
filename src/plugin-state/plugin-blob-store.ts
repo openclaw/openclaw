@@ -7,7 +7,7 @@ import {
 import type {
   OpenBlobStoreOptions,
   PluginBlobOverflowPolicy,
-  PluginBlobStore,
+  PluginBlobStoreWithReceipts,
   PluginBlobStoreOperation,
 } from "./plugin-blob-store.types.js";
 import { PluginBlobStoreError } from "./plugin-blob-store.types.js";
@@ -34,7 +34,9 @@ export type {
   OpenBlobStoreOptions,
   PluginBlobEntry,
   PluginBlobEntryInfo,
+  PluginBlobRegistrationReceipt,
   PluginBlobStore,
+  PluginBlobStoreWithReceipts,
 } from "./plugin-blob-store.types.js";
 
 type BlobStoreOptionSignature = Omit<OpenBlobStoreOptions, "namespace" | "overflowPolicy"> & {
@@ -106,7 +108,7 @@ function createPluginBlobStoreInternal<TMetadata>(
   pluginId: string,
   options: OpenBlobStoreOptions,
   env?: NodeJS.ProcessEnv,
-): PluginBlobStore<TMetadata> {
+): PluginBlobStoreWithReceipts<TMetadata> {
   if (pluginId.startsWith("core:")) {
     throw invalidInput("Plugin ids starting with 'core:' are reserved for core consumers.", "open");
   }
@@ -162,7 +164,6 @@ function createPluginBlobStoreInternal<TMetadata>(
     return {
       ...scope,
       key: normalizedKey,
-      // Registration reserves broker capacity before copying, still before its first await.
       bytes,
       metadataJson,
       ...(ttlMs !== undefined ? { ttlMs } : {}),
@@ -177,6 +178,12 @@ function createPluginBlobStoreInternal<TMetadata>(
       await registerPluginBlobInWorker(prepareWrite(key, bytes, metadata, opts));
     },
     async registerIfAbsent(key, bytes, metadata, opts) {
+      return (
+        (await registerPluginBlobIfAbsentInWorker(prepareWrite(key, bytes, metadata, opts))) !==
+        undefined
+      );
+    },
+    async registerIfAbsentWithReceipt(key, bytes, metadata, opts) {
       return registerPluginBlobIfAbsentInWorker(prepareWrite(key, bytes, metadata, opts));
     },
     async lookup(key) {
@@ -209,24 +216,21 @@ function createPluginBlobStoreInternal<TMetadata>(
   };
 }
 
-/** Opens an async blob namespace for a non-core plugin id. */
 export function createPluginBlobStore<TMetadata>(
   pluginId: string,
   options: OpenBlobStoreOptions,
-): PluginBlobStore<TMetadata> {
+): PluginBlobStoreWithReceipts<TMetadata> {
   return createPluginBlobStoreInternal<TMetadata>(pluginId, options);
 }
 
-/** Test-only factory with an isolated state environment. */
 export function createPluginBlobStoreForTests<TMetadata>(
   pluginId: string,
   options: OpenBlobStoreOptions,
   env: NodeJS.ProcessEnv,
-): PluginBlobStore<TMetadata> {
+): PluginBlobStoreWithReceipts<TMetadata> {
   return createPluginBlobStoreInternal<TMetadata>(pluginId, options, env);
 }
 
-/** Resets facade signatures and the shared state database handle for tests. */
 export function resetPluginBlobStoreForTests(options: { closeDatabase?: boolean } = {}): void {
   optionPolicy.clear();
   if (options.closeDatabase !== false) {

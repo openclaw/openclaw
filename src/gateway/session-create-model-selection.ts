@@ -9,17 +9,24 @@ import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-contex
 import { normalizeOptionalAgentRuntimeId } from "../agents/agent-runtime-id.js";
 import { resolveAgentDir } from "../agents/agent-scope.js";
 import { resolveContextTokensForModel } from "../agents/context.js";
+import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { captureDelegatedToolPolicyAssertion } from "../agents/delegated-tool-policy.js";
 import { resolveModelProviderAuthConfig } from "../agents/model-auth-provider-route.js";
+import { findModelCatalogEntry } from "../agents/model-catalog-lookup.js";
 import { selectModelCatalogRuntimeEntry } from "../agents/model-catalog-view.js";
-import { findModelCatalogEntry } from "../agents/model-catalog.js";
 import type { ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
 import { resolveModelContextWindowProfile } from "../agents/model-context-window.js";
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
-import { resolveDefaultModelForAgent, type ModelRef } from "../agents/model-selection.js";
+import {
+  isCliProvider,
+  resolveDefaultModelForAgent,
+  type ModelRef,
+} from "../agents/model-selection.js";
 import { resolveSessionModelRef } from "../agents/session-model-ref.js";
 import { resolveEffectiveAgentRuntime } from "../agents/thinking-runtime.js";
+import type { SessionForkAdmission } from "../auto-reply/reply/session-fork.js";
 import { inheritSessionSelection } from "../config/sessions/session-entry-selection.js";
+import { composeSessionSourceAssertion } from "../config/sessions/session-source-authority.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isUserModelAuthProfileId } from "../state/user-model-account-id.js";
@@ -27,6 +34,7 @@ import { prepareUserModelAccountAuthority } from "../state/user-model-account-op
 import type { ModelAccountConnectAction } from "./model-account-authority.js";
 import { ModelAccountConnectAuthorityError } from "./model-account-connect-errors.js";
 import {
+  prepareSessionPatchRuntimeSelection,
   prepareSessionPatchModelSelection,
   resolveSessionPatchModelSelection,
 } from "./server-methods/sessions-patch-model-selection.js";
@@ -34,21 +42,140 @@ import type {
   CreateGatewaySessionParams,
   GatewaySessionTitleModelSelection,
 } from "./session-create-service.types.js";
+import { SessionMutationAuthorizationChangedError } from "./session-mutation-authorization-error.js";
+import {
+  prepareSessionPermissionModeAuthorization,
+  readSessionPermissionAuthority,
+} from "./session-permission-authorization.js";
+import { resolveSessionWorkerPlacementContext } from "./session-worker-placement-context.js";
 
-/** Keep automatic selection provenance distinct from an explicit model pin. */
+export async function prepareSessionCreateRuntimeSelection(params: {
+  request: Pick<
+    CreateGatewaySessionParams,
+    | "cfg"
+    | "getCurrentConfig"
+    | "commitGuard"
+    | "readSessionSharing"
+    | "getCurrentSessionAccessCap"
+    | "model"
+    | "agentRuntime"
+    | "requestingOperatorScopes"
+    | "callerCanConsentToNativeRuntime"
+    | "preparedPermissionSelection"
+    | "requestingOperatorProfileId"
+    | "operatorRoleActor"
+    | "waitForModelCatalog"
+  >;
+  agentId: string;
+  operatorAuthority?: AdmittedRunOperatorAuthority;
+  sessionKey: string;
+  storePath: string;
+  entry: SessionEntry;
+  existingEntry: SessionEntry | undefined;
+  catalog: ModelCatalogSnapshot | undefined;
+  validateModelSelection: (() => ErrorShape | undefined) | undefined;
+}): Promise<
+  | { ok: true; validate?: () => ErrorShape | undefined; release?: () => void }
+  | { ok: false; error: ErrorShape }
+> {
+  const { request, entry, existingEntry, sessionKey } = params;
+  const context =
+    request.agentRuntime !== undefined || request.model !== undefined
+      ? resolveSessionWorkerPlacementContext()
+      : undefined;
+  const selection = await prepareSessionPatchRuntimeSelection({
+    cfg: request.cfg,
+    agentId: params.agentId,
+    operatorAuthority: params.operatorAuthority,
+    validateInheritedRuntime: true,
+    callerCanConsent:
+      request.callerCanConsentToNativeRuntime === true && !request.preparedPermissionSelection,
+    patch: { key: sessionKey, agentRuntime: request.agentRuntime, model: request.model },
+    entry,
+    catalog: params.catalog?.entries,
+    hydrateThinkingCatalog: false,
+    prepareNativeCatalog: request.waitForModelCatalog ?? ((operation) => operation()),
+    validateModelSelection: params.validateModelSelection,
+    ...(context ? { placement: { context, sessionKey } } : {}),
+  });
+  if (
+    !selection.ok ||
+    (entry.permissionMode === existingEntry?.permissionMode &&
+      entry.sandboxMode === existingEntry?.sandboxMode)
+  ) {
+    return selection;
+  }
+  let permissionAuthority:
+    | Awaited<ReturnType<typeof prepareSessionPermissionModeAuthorization>>
+    | undefined;
+  const release = () => {
+    permissionAuthority?.release();
+    selection.release?.();
+  };
+  try {
+    const getCurrentConfig = request.getCurrentConfig ?? (() => request.cfg);
+    permissionAuthority = await prepareSessionPermissionModeAuthorization({
+      ...params,
+      permissionMode: entry.permissionMode,
+      getCurrentConfig,
+      readSharing: request.readSessionSharing,
+      assertCurrent: request.commitGuard,
+      readAuthority: () =>
+        readSessionPermissionAuthority(getCurrentConfig(), {
+          ...request,
+          operatorAuthority: params.operatorAuthority,
+        }),
+    });
+    request.commitGuard?.();
+    const validatePermissionAuthority = () =>
+      permissionAuthority!.validate(existingEntry, entry.permissionMode);
+    const authorityError = validatePermissionAuthority();
+    if (authorityError) {
+      release();
+      return { ok: false, error: authorityError };
+    }
+    const { prepareSessionPatchSandboxChange } =
+      await import("./server-methods/sessions-patch-sandbox.runtime.js");
+    const validatePermissions = await prepareSessionPatchSandboxChange({
+      client: null,
+      context: context ?? resolveSessionWorkerPlacementContext(),
+      patch: { key: sessionKey },
+      existingEntry,
+      entry,
+      sessionKey,
+      agentId: params.agentId,
+      storePath: params.storePath,
+      lifecycleIdentities: [sessionKey, existingEntry?.sessionId],
+    });
+    const validate = () =>
+      validatePermissionAuthority() || validatePermissions() || selection.validate?.();
+    const error = validate();
+    if (error) {
+      release();
+      return { ok: false, error };
+    }
+    return { ...selection, validate, release };
+  } catch (error) {
+    release();
+    throw error;
+  }
+}
+
 export function projectSessionCreateSpawnModelSelection(params: {
   entry: SessionEntry;
   creation: CreateGatewaySessionParams["creation"];
   requestedModel?: string;
   createdNewEntry: boolean;
 }): Partial<SessionEntry> {
-  // Match the requested model before using the patch owner's canonical selection.
   const selection = params.creation?.spawnModelAutoSelection;
   if (!params.createdNewEntry || !selection || selection.model !== params.requestedModel) {
     return {};
   }
   return {
     modelOverrideSource: "auto",
+    ...(selection.authProfileOverrideSource && params.entry.authProfileOverride
+      ? { authProfileOverrideSource: selection.authProfileOverrideSource }
+      : {}),
     ...(selection.hasFallbackOrigin
       ? {
           modelOverrideFallbackOriginProvider: params.entry.providerOverride,
@@ -110,20 +237,19 @@ export function prepareSessionCreateModelSelection(params: {
         providerOverride: inherited.providerOverride,
         modelOverride: inherited.modelOverride,
         agentRuntimeOverride: inherited.agentRuntimeOverride,
+        agentRuntimeOverrideSource: inherited.agentRuntimeOverrideSource,
         authProfileOverride: inherited.authProfileOverride,
       },
     };
   }
   const defaults = resolveDefaultModelForAgent({ cfg, agentId });
-  // Reuse patch policy with the config-owned catalog projection. Persisted creation
-  // remains the sole live-catalog availability validator.
   const resolved = resolveSessionPatchModelSelection({
     cfg,
     agentId,
     catalog: [],
     raw: model,
-    defaultProvider: defaults.provider,
-    defaultModel: defaults.model,
+    defaultProvider: defaults?.provider ?? DEFAULT_PROVIDER,
+    defaultModel: defaults?.model,
     preparedModelSelection,
   });
   if (!resolved.ok) {
@@ -148,47 +274,29 @@ export function prepareSessionCreateModelSelection(params: {
     selection: {
       providerOverride: resolved.provider,
       modelOverride: resolved.model,
-      ...(agentRuntimeOverride ? { agentRuntimeOverride } : {}),
+      ...(agentRuntimeOverride
+        ? { agentRuntimeOverride, agentRuntimeOverrideSource: "user" as const }
+        : {}),
       ...(resolved.profile ? { authProfileOverride: resolved.profile } : {}),
     },
   };
 }
 
-/** Assemble the creation lifetime once, including host-only publication intent. */
 export function resolveSessionCreationCommitGuard(
   params: CreateGatewaySessionParams,
   prepared: {
     readOperatorAuthority: () => AdmittedRunOperatorAuthority | undefined;
     assertPreparedTargetCurrent: () => void;
     validateSelection: () => ErrorShape | undefined;
+    isCreationCommitted: () => boolean;
+    assertPermissionDefaultCurrent: () => void;
+    validateVisibility: () => ErrorShape | undefined;
   },
-): (() => void) | undefined {
+) {
   const assertDelegationCurrent = captureDelegatedToolPolicyAssertion(
     params.cfg,
     params.spawnToolPolicy?.delegatedToolPolicy,
   );
-  const assertCallerCurrent =
-    params.childSessionPublication || assertDelegationCurrent
-      ? () => {
-          params.commitGuard?.();
-          params.childSessionPublication?.assertCurrent();
-          assertDelegationCurrent?.();
-        }
-      : params.commitGuard;
-  if (
-    !(
-      params.personalModelSelection ||
-      params.operatorAuthority ||
-      params.personalAccountDefaults ||
-      params.activeParentFork ||
-      params.preparedModelSelection ||
-      params.preparedPermissionSelection ||
-      typeof params.model === "string" ||
-      params.agentRuntime !== undefined
-    )
-  ) {
-    return assertCallerCurrent;
-  }
   const selections = [
     params.activeParentFork,
     params.preparedModelSelection,
@@ -196,21 +304,35 @@ export function resolveSessionCreationCommitGuard(
     params.personalModelSelection,
     params.personalAccountDefaults,
   ];
-  return () => {
-    assertCallerCurrent?.();
-    prepared.assertPreparedTargetCurrent();
-    prepared.readOperatorAuthority()?.assertCurrent();
-    const error = prepared.validateSelection();
-    if (error) {
-      throw new Error(error.message);
+  const hasSelection =
+    selections.some(Boolean) ||
+    params.operatorAuthority ||
+    typeof params.model === "string" ||
+    params.agentRuntime !== undefined;
+  return composeSessionSourceAssertion([params.commitGuard], (assertSources) => {
+    assertSources();
+    params.childSessionPublication?.assertCurrent();
+    assertDelegationCurrent?.();
+    if (hasSelection) {
+      prepared.assertPreparedTargetCurrent();
+      const error = prepared.validateSelection();
+      if (error) {
+        throw new Error(error.message);
+      }
+      for (const selection of selections) {
+        selection?.assertCurrent?.();
+      }
     }
-    for (const selection of selections) {
-      selection?.assertCurrent();
+    if (!prepared.isCreationCommitted()) {
+      prepared.assertPermissionDefaultCurrent();
+      const error = prepared.validateVisibility();
+      if (error) {
+        throw new SessionMutationAuthorizationChangedError(error);
+      }
     }
-  };
+  });
 }
 
-/** New unpinned sessions bind an account for the caller's permitted default without storing a model pin. */
 export async function prepareSessionCreateDefaultAccount(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -227,11 +349,15 @@ export async function prepareSessionCreateDefaultAccount(params: {
     await import("../agents/auth-profiles/session-override.js");
   params.assertCurrent?.();
   params.defaults.assertCurrent();
+  const sessionModel = resolveSessionModelRef(params.cfg, params.entry, params.agentId);
+  if (!sessionModel) {
+    return { ok: true, validate: () => undefined };
+  }
   const selected = prepareSessionPatchModelSelection({
     cfg: params.cfg,
     agentId: params.agentId,
     selection: {
-      ...resolveSessionModelRef(params.cfg, params.entry, params.agentId),
+      ...sessionModel,
       isDefault: params.resetToDefault,
     },
     resetToDefault: params.resetToDefault,
@@ -270,7 +396,6 @@ export async function prepareSessionCreateDefaultAccount(params: {
   return error ? { ok: false, error } : { ok: true, profileId: linked?.profileId, validate };
 }
 
-/** Catalog-owned creations cannot mix independent model or key selections. */
 export function resolveSessionCreateCatalogSelectionError(
   params: Pick<SessionsCreateParams, "catalogId" | "model" | "agentRuntime" | "key">,
 ): ErrorShape | undefined {
@@ -287,14 +412,33 @@ export function resolveSessionCreateCatalogSelectionError(
     : undefined;
 }
 
-export async function resolveSessionForkMaxTokens(params: {
+export async function resolveSessionForkAdmission(params: {
+  explicitChatFork: boolean;
   cfg: OpenClawConfig;
   agentId: string;
   sessionKey: string;
   entry: SessionEntry;
   loadGatewayModelCatalogSnapshot?: () => Promise<ModelCatalogSnapshot>;
-}): Promise<number | undefined> {
+}): Promise<SessionForkAdmission> {
   const childModel = resolveSessionModelRef(params.cfg, params.entry, params.agentId);
+  if (!childModel) {
+    return { enforceTokenLimit: true };
+  }
+  const runtimeId = resolveEffectiveAgentRuntime({
+    cfg: params.cfg,
+    agentId: params.agentId,
+    provider: childModel.provider,
+    modelId: childModel.model,
+    sessionKey: params.sessionKey,
+    sessionEntry: params.entry,
+  });
+  if (
+    params.explicitChatFork &&
+    runtimeId === "openclaw" &&
+    !isCliProvider(childModel.provider, params.cfg)
+  ) {
+    return { enforceTokenLimit: false };
+  }
   const childCatalog = params.loadGatewayModelCatalogSnapshot
     ? await params.loadGatewayModelCatalogSnapshot()
     : undefined;
@@ -307,14 +451,7 @@ export async function resolveSessionForkMaxTokens(params: {
       ? selectModelCatalogRuntimeEntry({
           entry: childLogicalEntry,
           routeVariants: childCatalog.routeVariants,
-          runtimeId: resolveEffectiveAgentRuntime({
-            cfg: params.cfg,
-            agentId: params.agentId,
-            provider: childModel.provider,
-            modelId: childModel.model,
-            sessionKey: params.sessionKey,
-            sessionEntry: params.entry,
-          }),
+          runtimeId,
           allowApiFallback: false,
         }).entry
       : undefined;
@@ -330,10 +467,13 @@ export async function resolveSessionForkMaxTokens(params: {
     modelContextWindow: childContextWindow.contextTokens,
     allowCacheLookup: false,
   });
-  return childContextWindow.contextTokens
-    ? Math.min(
-        resolvedForkMaxTokens ?? childContextWindow.contextTokens,
-        childContextWindow.contextTokens,
-      )
-    : resolvedForkMaxTokens;
+  return {
+    enforceTokenLimit: true,
+    maxTokens: childContextWindow.contextTokens
+      ? Math.min(
+          resolvedForkMaxTokens ?? childContextWindow.contextTokens,
+          childContextWindow.contextTokens,
+        )
+      : resolvedForkMaxTokens,
+  };
 }

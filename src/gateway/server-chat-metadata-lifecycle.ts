@@ -1,6 +1,7 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { onSessionCostUsageUpdated } from "../infra/session-cost-usage-events.js";
+import { sessionCostUsageNotifications } from "../infra/session-cost-usage-events.js";
 import type { createSubsystemLogger } from "../logging/subsystem.js";
+import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { isSessionStoreTopologyChange, sessionChanges } from "../sessions/session-row-changes.js";
 import type { SessionCostUsagePublication } from "../shared/usage-types.js";
 import { modelSelectionPoliciesMatch } from "./operator-model-presentation.js";
@@ -11,12 +12,15 @@ import { invalidateSharedReadResponses } from "./shared-read-responses.js";
 
 type GatewayLogger = ReturnType<typeof createSubsystemLogger>;
 
-/** A committed auth change remains successful even if its best-effort UI notification fails. */
+const USAGE_NOTIFICATION_INTERVAL_MS = 500;
+const AVAILABILITY_REFRESH_INTERVAL_MS = 500;
+
 export function broadcastChatMetadataChanged(
   context: Pick<GatewayRequestContext, "broadcast" | "logGateway">,
   payload: Partial<SessionCostUsagePublication> & {
     modelSelectionChanged?: boolean;
     modelCatalogChanged?: boolean;
+    modelCatalogStatusChanged?: true;
     authChanged?: boolean;
     commandsChanged?: false;
   } = {},
@@ -31,10 +35,11 @@ export function broadcastChatMetadataChanged(
 export async function createGatewayChatMetadataLifecycle(params: {
   getConfig: () => OpenClawConfig;
   log: GatewayLogger;
+  getPluginMetadataSnapshot?: () => PluginMetadataSnapshot | undefined;
 }) {
   let context: GatewayRequestContext | undefined;
   let preparedModelRuntimeState: "unobserved" | "available" | "unavailable" = "unobserved";
-  let preparedModelRuntimeEventVersion = 0;
+  let availabilityTimer: ReturnType<typeof setTimeout> | undefined;
   const { createGatewayChatMetadataRuntime } =
     await import("./server-methods/chat-metadata-runtime.js");
   const { ChatMetadataSnapshotUnavailableError } =
@@ -59,15 +64,22 @@ export async function createGatewayChatMetadataLifecycle(params: {
       params.log.warn(`chat metadata refresh failed: ${String(error)}`);
     });
   };
-  const refreshForSubordinateChange = (notifyIfUnchanged = false) => {
+  const refreshForSubordinateChange = (notifyIfUnchanged = false, availabilityOnly = false) => {
     if (context) {
       invalidateSharedReadResponses(context.broadcast, "chat.metadata.changed");
     }
-    // Auth and skill facts are subordinate to the prepared model owner. During replacement the
-    // publication event owns the one catch-up refresh after every related fact is committed.
     if (preparedModelRuntimeState === "available") {
-      // The metadata owner compares captured facts before fencing changed generations.
-      // Unrelated workspace events and repeated catalog statuses must not discard its cache.
+      if (availabilityOnly) {
+        availabilityTimer ??= setTimeout(() => {
+          availabilityTimer = undefined;
+          if (preparedModelRuntimeState === "available") {
+            refreshLogged();
+          }
+        }, AVAILABILITY_REFRESH_INTERVAL_MS).unref();
+        return;
+      }
+      clearTimeout(availabilityTimer);
+      availabilityTimer = undefined;
       refreshLogged(notifyIfUnchanged);
     }
   };
@@ -76,10 +88,12 @@ export async function createGatewayChatMetadataLifecycle(params: {
       { registerRuntimeAuthProfileStoreMutationListener },
       { registerPreparedModelRuntimePublicationListener },
       { registerSkillsChangeListener },
+      { isOpenClawAgentDatabaseRegistryChange },
     ] = await Promise.all([
       import("../agents/auth-profiles/runtime-snapshots.js"),
       import("../agents/prepared-model-runtime.js"),
       import("../skills/runtime/refresh.js"),
+      import("../state/openclaw-agent-db-registry-listing.js"),
     ]);
     const unregisterPreparedModelRuntimePublication =
       registerPreparedModelRuntimePublicationListener((event) => {
@@ -115,10 +129,7 @@ export async function createGatewayChatMetadataLifecycle(params: {
         if (context) {
           invalidateSharedReadResponses(context.broadcast, "chat.metadata.changed");
         }
-        preparedModelRuntimeEventVersion += 1;
         if (event.phase === "invalidated") {
-          // Initial catch-up may already be building an owner published before attachment.
-          // Later invalidations preserve the existing replacement wait or terminal failure.
           if (preparedModelRuntimeState !== "unavailable") {
             runtime.invalidate();
           }
@@ -139,15 +150,17 @@ export async function createGatewayChatMetadataLifecycle(params: {
       }
     });
     const unregisterRuntimeAuthProfileStoreMutation =
-      registerRuntimeAuthProfileStoreMutationListener(() => {
-        refreshForSubordinateChange();
+      registerRuntimeAuthProfileStoreMutationListener((event) => {
+        refreshForSubordinateChange(false, event.availabilityOnly);
       });
-    const unregisterTopology = sessionChanges.subscribe((change) => {
-      if (isSessionStoreTopologyChange(change)) {
+    const unregisterTopology = sessionChanges.subscribeProjection((change) => {
+      if (isSessionStoreTopologyChange(change) && !isOpenClawAgentDatabaseRegistryChange(change)) {
         refreshForSubordinateChange();
       }
     });
     return () => {
+      clearTimeout(availabilityTimer);
+      availabilityTimer = undefined;
       unregisterTopology();
       unregisterRuntimeAuthProfileStoreMutation();
       unregisterPreparedModelRuntimePublication();
@@ -163,18 +176,45 @@ export async function createGatewayChatMetadataLifecycle(params: {
       context = next;
       let selectionConfig = next.getCommittedRuntimeConfig?.() ?? params.getConfig();
       const unregister = await registerRefreshListeners();
-      const unregisterUsage = onSessionCostUsageUpdated((publication) => {
+      const pendingUsage = new Map<string, SessionCostUsagePublication>();
+      let usageTimer: ReturnType<typeof setTimeout> | undefined;
+      const broadcastUsage = (publication: SessionCostUsagePublication) => {
         broadcastChatMetadataChanged(next, {
           ...publication,
           modelCatalogChanged: false,
           authChanged: false,
           commandsChanged: false,
         });
-      });
+      };
+      const flushUsage = () => {
+        clearTimeout(usageTimer);
+        usageTimer = undefined;
+        for (const publication of pendingUsage.values()) {
+          broadcastUsage(publication);
+        }
+        pendingUsage.clear();
+      };
+      sessionCostUsageNotifications.onUpdated = (publication) => {
+        if (publication.usageRefreshFailed) {
+          const pending = pendingUsage.get(publication.agentId);
+          if (pending) {
+            pendingUsage.delete(publication.agentId);
+            broadcastUsage(pending);
+          }
+          broadcastUsage(publication);
+          return;
+        }
+        pendingUsage.set(publication.agentId, publication);
+        usageTimer ??= setTimeout(flushUsage, USAGE_NOTIFICATION_INTERVAL_MS).unref();
+      };
       const unregisterRolePolicy = onOperatorRolePolicyChanged((change) => {
         if (change.kind === "config" && change.context === next && context === next) {
           const config = next.getCommittedRuntimeConfig?.() ?? params.getConfig();
-          const unchanged = modelSelectionPoliciesMatch(selectionConfig, config);
+          const unchanged = modelSelectionPoliciesMatch(
+            selectionConfig,
+            config,
+            params.getPluginMetadataSnapshot?.(),
+          );
           selectionConfig = config;
           if (!unchanged) {
             broadcastChatMetadataChanged(next, {
@@ -182,35 +222,27 @@ export async function createGatewayChatMetadataLifecycle(params: {
               commandsChanged: false,
             });
           }
+          refreshForSubordinateChange();
         }
       });
       publishSidecars({
+        name: "chat-metadata",
         stop: async () => {
-          unregisterUsage();
+          sessionCostUsageNotifications.onUpdated = () => {};
+          clearTimeout(usageTimer);
+          pendingUsage.clear();
           unregisterRolePolicy();
           unregister();
           await runtime.stop();
         },
       });
-      // Publications that complete before listener registration would otherwise be missed.
-      // During ordinary startup the owner is published after attachment, so an unavailable
-      // snapshot here is expected and the publication listener performs the first refresh.
-      const eventVersion = preparedModelRuntimeEventVersion;
       await runtime.refresh().then(
         () => {
-          // A successful catch-up proves availability when publication completed before the
-          // listener was registered. Do not overwrite a newer invalidation or failure event.
-          if (preparedModelRuntimeEventVersion === eventVersion) {
-            preparedModelRuntimeState = "available";
-          }
+          preparedModelRuntimeState = "available";
         },
         (error: unknown) => {
           if (!(error instanceof ChatMetadataSnapshotUnavailableError)) {
-            // Capture reached a published owner before this later metadata build failed. Keep
-            // stable auth/skill changes able to retry unless a newer owner event says otherwise.
-            if (preparedModelRuntimeEventVersion === eventVersion) {
-              preparedModelRuntimeState = "available";
-            }
+            preparedModelRuntimeState = "available";
             params.log.warn(`chat metadata catch-up refresh failed: ${String(error)}`);
           }
         },
@@ -225,14 +257,7 @@ export async function createGatewayChatMetadataLifecycle(params: {
       return await runtime.read(readParams);
     },
     readModelsList: runtime.readModelsList,
-    readStartup: async (readParams: Parameters<typeof runtime.readStartup>[0]) => {
-      if (readParams.readPolicy !== "ready") {
-        const { ensureGatewayPreparedModelRuntimeReady } =
-          await import("../agents/prepared-model-runtime.js");
-        await ensureGatewayPreparedModelRuntimeReady({ agentId: readParams.agentId });
-      }
-      return await runtime.readStartup(readParams);
-    },
+    readStartup: runtime.readStartup,
     refresh: runtime.refresh,
   };
 }

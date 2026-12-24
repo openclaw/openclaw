@@ -23,13 +23,13 @@ function normalizePositiveInt(value: unknown): number | null {
   return int > 0 ? int : null;
 }
 
-/** Resolve the effective context window and source for one provider/model. */
 export function resolveContextWindowInfo(params: {
   cfg: OpenClawConfig | undefined;
   provider: string;
   modelId: string;
   modelContextTokens?: number;
   modelContextWindow?: number;
+  modelServingContextWindow?: number;
   modelContextWindowSource?: "synthetic";
   defaultTokens: number;
 }): ContextWindowInfo {
@@ -37,9 +37,14 @@ export function resolveContextWindowInfo(params: {
     { cfg: params.cfg, provider: params.provider, model: params.modelId },
     normalizePositiveInt,
   );
-  const fromModelsConfig =
-    configured.effectiveConfiguredTokens ?? configured.configuredContextWindow;
   const reportedTokens = normalizePositiveInt(params.modelContextTokens);
+  const configuredWindow = configured.configuredContextWindow;
+  const fromModelsConfig =
+    configured.effectiveConfiguredTokens ??
+    (configuredWindow !== undefined &&
+    (reportedTokens === null || reportedTokens >= configuredWindow)
+      ? configuredWindow
+      : undefined);
   const nativeWindow =
     normalizePositiveInt(configured.fixedContextWindow) ??
     (params.modelContextWindowSource === "synthetic"
@@ -55,11 +60,15 @@ export function resolveContextWindowInfo(params: {
       : null;
   const defaultTokens =
     normalizePositiveInt(params.defaultTokens) ?? CONTEXT_WINDOW_WARN_BELOW_TOKENS;
-  return fromModelsConfig
+  const resolved: ContextWindowInfo = fromModelsConfig
     ? { tokens: fromModelsConfig, source: "modelsConfig" }
     : fromModel
       ? { tokens: fromModel, source: "model" }
       : { tokens: estimate ?? defaultTokens, source: "default" };
+  const servingWindow = params.modelServingContextWindow;
+  return servingWindow !== undefined && servingWindow <= resolved.tokens
+    ? { tokens: servingWindow, source: "model" }
+    : resolved;
 }
 
 type ContextWindowGuardResult = ContextWindowInfo & {
@@ -69,9 +78,7 @@ type ContextWindowGuardResult = ContextWindowInfo & {
   shouldBlock: boolean;
 };
 
-/** Derive warning/block floors from the resolved model context window. */
-function resolveContextWindowGuardThresholds(contextWindowTokens: number) {
-  const tokens = normalizePositiveInt(contextWindowTokens) ?? 0;
+function resolveContextWindowGuardThresholds(tokens: number) {
   return {
     hardMinTokens: Math.max(
       CONTEXT_WINDOW_HARD_MIN_TOKENS,
@@ -84,7 +91,6 @@ function resolveContextWindowGuardThresholds(contextWindowTokens: number) {
   };
 }
 
-/** Format a non-blocking low-context warning message. */
 export function formatContextWindowWarningMessage(params: {
   provider: string;
   modelId: string;
@@ -107,7 +113,6 @@ export function formatContextWindowWarningMessage(params: {
   );
 }
 
-/** Format a blocking context-window guard message. */
 export function formatContextWindowBlockMessage(params: {
   guard: ContextWindowGuardResult;
   runtimeBaseUrl?: string | null;
@@ -131,25 +136,18 @@ export function formatContextWindowBlockMessage(params: {
   );
 }
 
-/** Evaluate whether the resolved context window should warn or block. */
 export function evaluateContextWindowGuard(params: {
   info: ContextWindowInfo;
-  warnBelowTokens?: number;
-  hardMinTokens?: number;
 }): ContextWindowGuardResult {
   const normalizedTokens = normalizePositiveInt(params.info.tokens);
   const tokens = normalizedTokens ?? 0;
   const referenceTokens = normalizePositiveInt(params.info.referenceTokens) ?? tokens;
   const resolvedThresholds = resolveContextWindowGuardThresholds(referenceTokens);
-  const warnBelow = Math.max(
-    1,
-    Math.floor(params.warnBelowTokens ?? resolvedThresholds.warnBelowTokens),
-  );
-  const defaultHardMin = Math.min(
+  const warnBelow = resolvedThresholds.warnBelowTokens;
+  const hardMin = Math.min(
     resolvedThresholds.hardMinTokens,
     Math.max(tokens, CONTEXT_WINDOW_HARD_MIN_TOKENS),
   );
-  const hardMin = Math.max(1, Math.floor(params.hardMinTokens ?? defaultHardMin));
   return {
     ...params.info,
     tokens,

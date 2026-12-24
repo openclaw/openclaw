@@ -1,0 +1,60 @@
+---
+summary: "Let a sandboxed agent run Auto Review on its repository changes"
+title: "Auto Review"
+read_when:
+  - You want Auto Review to review sandboxed repository changes
+  - You are enabling the optional autoreview tool
+---
+
+`autoreview` is an optional tool that lets a sandboxed agent run the
+[Auto Review skill](https://github.com/openclaw/agent-skills/tree/main/skills/autoreview)
+on its repository changes. The review runs on the Gateway, so provider credentials never
+enter the sandbox. The reviewer has no host tools and no access to your workspace.
+
+## Enable
+
+Enable the `autoreview` plugin and add `autoreview` to the intended agent's tool
+policy. If that agent has a sandbox tool allowlist, allow it there too. Existing
+deny rules still apply.
+
+```json
+{
+  "plugins": { "entries": { "autoreview": { "enabled": true } } },
+  "tools": { "alsoAllow": ["autoreview"] }
+}
+```
+
+Install the Auto Review skill in one of these places:
+
+- `~/.agents/skills/autoreview` for the Gateway user, if the Gateway uses its default state directory
+- A managed skill installation
+- A skill library
+
+The sandbox must:
+
+- Run a POSIX system with `/usr/bin/python3`.
+- Mount the skill read-only. SSH sandboxes do not support this.
+- Have no write access to the original skill, directly or through a symlink.
+
+A skill named `autoreview` inside the repository does not count. If the tool is unavailable,
+check these points. Do not give the agent host shell access instead.
+
+## Inputs and results
+
+The skill calls the tool by itself. All inputs are optional overrides of the skill's own
+defaults: `mode`, `base`, `commit`, `model`, `thinking`, `maxPriority`, `passes`,
+`timeoutSeconds`, `prompt`, `promptFiles`, `datasets`, `sourceContext`, and
+`sourceContextFiles`. File paths are relative to the sandbox repository.
+
+- **Model:** you must be allowed to use an explicit `model`; otherwise the call fails. If you cannot use the skill's default model, your own default is used. A failed review is not retried with another model.
+- **Time:** `timeoutSeconds` limits each review pass and the whole call. Without it, each pass uses `agents.defaults.timeoutSeconds`. A review started from `/btw` has a ten-minute limit. Stop cancels the review.
+- **Result:** a report and a status. Findings are a normal result; a failed or incomplete review is an error.
+- **Size:** reports are limited to 8 MiB. Split a larger review. A large report from a direct tool call may need [Code Mode](/tools/code-mode).
+
+If a review times out while starting or finishing, update the Auto Review skill.
+
+## Related
+
+- [Code Mode](/tools/code-mode)
+- [Sandboxing](/gateway/sandboxing)
+- [Skills](/tools/skills)

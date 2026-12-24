@@ -1,8 +1,5 @@
 import { resolvePositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { readResponseBodySnippet } from "../infra/http-error-body.js";
-/**
- * Adapts MiniMax VLM image-understanding requests for agent image inputs.
- */
 import {
   postJsonRequest,
   resolveProviderHttpRequestConfigWithOriginTrust,
@@ -41,25 +38,14 @@ function resolveDefaultApiHost(provider: string | undefined): string {
     : "https://api.minimax.io";
 }
 
-function coerceApiHost(params: {
-  apiHost?: string;
-  modelBaseUrl?: string;
-  provider?: string;
-  env?: NodeJS.ProcessEnv;
-}): string {
-  const env = params.env ?? process.env;
+function coerceApiHost(params: { modelBaseUrl?: string; provider?: string }): string {
   const defaultHost = resolveDefaultApiHost(params.provider);
-  const raw =
-    params.apiHost?.trim() ||
-    env.MINIMAX_API_HOST?.trim() ||
-    params.modelBaseUrl?.trim() ||
-    defaultHost;
+  const raw = process.env.MINIMAX_API_HOST?.trim() || params.modelBaseUrl?.trim() || defaultHost;
 
   const url = URL.parse(raw);
   if (url) {
     return url.origin;
   }
-  // Retry bare hosts only; malformed absolute URLs use the provider default.
   if (/^[a-z][a-z\d+.-]*:\/\//i.test(raw)) {
     return defaultHost;
   }
@@ -71,14 +57,11 @@ export async function minimaxUnderstandImage(params: {
   apiKey: string;
   prompt: string;
   imageDataUrl: string;
-  apiHost?: string;
   modelBaseUrl?: string;
   provider?: string;
   timeoutMs?: number;
   signal?: AbortSignal;
-  /** Operator-configured private-network policy from the provider request config. */
   allowPrivateNetwork?: boolean;
-  /** Resolved model request transport metadata, including proxy and TLS policy. */
   request?: ModelProviderRequestTransportOverrides;
 }): Promise<string> {
   const apiKey = normalizeSecretInput(params.apiKey);
@@ -97,11 +80,7 @@ export async function minimaxUnderstandImage(params: {
     throw new Error("MiniMax VLM: imageDataUrl must be a base64 data:image/(png|jpeg|webp) URL");
   }
 
-  const configuredHost = coerceApiHost({
-    apiHost: params.apiHost,
-    modelBaseUrl: params.modelBaseUrl,
-    provider: params.provider,
-  });
+  const configuredHost = coerceApiHost(params);
   const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy, trustConfiguredBaseUrlOrigin } =
     resolveProviderHttpRequestConfigWithOriginTrust({
       baseUrl: configuredHost,
@@ -152,8 +131,6 @@ export async function minimaxUnderstandImage(params: {
   });
 
   try {
-    // All response fields below are provider-controlled and may reflect the
-    // authenticated request, so sanitize them before any error branch uses them.
     const traceId = redactErrorText(res.headers.get("Trace-Id") ?? "");
     const trace = traceId ? ` Trace-Id: ${traceId}` : "";
     if (!res.ok) {

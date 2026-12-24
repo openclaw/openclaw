@@ -1,11 +1,10 @@
-// Subagent registry SQLite store tests cover canonical snapshot and exact-row persistence.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { DatabaseSync, constants } from "node:sqlite";
+import { DatabaseSync, constants, type SQLInputValue } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import * as sqliteQueries from "../../../infra/kysely-sync.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../../infra/kysely-sync.js";
+import { planOpenClawStateDatabaseDoctorRepair } from "../../../state/openclaw-state-db-doctor-repair-plan.js";
 import type { DB as OpenClawStateKyselyDatabase } from "../../../state/openclaw-state-db.generated.js";
 import {
   closeOpenClawStateDatabaseForTest,
@@ -13,31 +12,28 @@ import {
   repairOpenClawStateDatabaseSchema,
   runOpenClawStateWriteTransaction,
 } from "../../../state/openclaw-state-db.js";
-import { withEnvAsync } from "../../../test-utils/env.js";
+import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import { requireNativeSqliteDatabase } from "../../../test-utils/native-sqlite.js";
+import {
+  observeQueries,
+  explainQueryPlan,
+} from "../../../test-utils/sqlite-query-plan.test-support.js";
 import {
   createSubagentStoreRunFixture as createRun,
   loadSubagentRegistryFromSqlite,
-  persistRegistryFixture,
   saveSubagentRegistryChangesToSqlite,
   saveSubagentRegistryToSqlite,
 } from "./subagent-registry-state.fixture.test-support.js";
-import {
-  clearSubagentRunsReadCacheForTest,
-  getSubagentRunsSnapshotForChildSession,
-  getSubagentSessionListRunsSnapshotForRead,
-  getSubagentSessionListRunsSnapshotForSessions,
-  prepareSubagentSessionListReadCache,
-} from "./subagent-registry-state.js";
 import { bindSubagentRunRecord } from "./subagent-registry.store.codec.js";
 import { writeSubagentRunValuesInDatabase } from "./subagent-registry.store.kernel.js";
+import { readAllSubagentRunsInWorker } from "./subagent-registry.store.read.js";
 import {
   isReleasedSubagentRunRecord,
   releasedSubagentPayloadFilter,
 } from "./subagent-registry.store.released-reader.test-support.js";
 import {
-  loadSubagentMaintenanceRunsInDatabase,
   readSubagentRun,
+  loadSubagentMaintenanceRunsInDatabase,
   loadSubagentRunsForChildSessionFromSqlite,
   loadSubagentSessionListRunsFromSqlite,
   loadSubagentRunsForSessionsInDatabase,
@@ -46,6 +42,44 @@ import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { resolveSubagentDisplayStatus } from "./subagent-session-metrics.js";
 
 type SubagentRegistryDatabase = Pick<OpenClawStateKyselyDatabase, "subagent_runs">;
+
+function saveRuns(...runs: SubagentRunRecord[]) {
+  saveSubagentRegistryToSqlite(new Map(runs.map((run) => [run.runId, run])));
+}
+
+function observeRunReads<T>(read: () => T) {
+  const observed: Array<{ sql: string; params: SQLInputValue[] }> = [];
+  using _ = observeQueries(/from\s+"?subagent_runs"?/i, (sql, params) => {
+    observed.push({ sql, params });
+  });
+  return { result: read(), observed };
+}
+
+function readCompact(keys?: string[]) {
+  return loadSubagentSessionListRunsFromSqlite(keys, openOpenClawStateDatabase());
+}
+
+function readPayload(runId: string) {
+  return openOpenClawStateDatabase()
+    .db.prepare("SELECT payload_json FROM subagent_runs WHERE run_id = ?")
+    .get(runId);
+}
+
+function writePayload(runId: string, payload: string) {
+  openOpenClawStateDatabase()
+    .db.prepare("UPDATE subagent_runs SET payload_json = ? WHERE run_id = ?")
+    .run(payload, runId);
+}
+
+type ReleasedRetireShape = {
+  requesterSettleWake?: Record<string, unknown>;
+  retireAfterRequesterTurn?: boolean;
+};
+
+function reopen() {
+  closeOpenClawStateDatabaseForTest();
+  return openOpenClawStateDatabase();
+}
 
 describe("subagent registry sqlite store", () => {
   let tempStateDir: string | null = null;
@@ -64,22 +98,81 @@ describe("subagent registry sqlite store", () => {
     }
   });
 
-  it("reads current maintenance rows in one statement without a transaction envelope", () => {
-    const run = createRun();
-    saveSubagentRegistryToSqlite(new Map([[run.runId, run]]));
-    const database = openOpenClawStateDatabase();
-    using transactionSql = vi.spyOn(database.db, "exec");
-    const first = loadSubagentMaintenanceRunsInDatabase(database);
-    expect([...first.keys()]).toEqual([run.runId]);
-    expect(transactionSql).not.toHaveBeenCalled();
-    saveSubagentRegistryToSqlite(new Map());
-    const next = loadSubagentMaintenanceRunsInDatabase(database);
-    expect(next.size).toBe(0);
+  it("drops settled payloads during resident reads and keeps pending delivery and full reads intact", async () => {
+    const settled = createRun({
+      task: "kept task ".repeat(64),
+      cleanupCompletedAt: 290,
+      delivery: { status: "delivered" },
+    });
+    const pending = createRun({
+      runId: "pending",
+      childSessionKey: "agent:main:subagent:pending",
+      createdAt: 200,
+      delivery: { status: "pending" },
+    });
+    saveRuns(pending, settled);
+    const context = captureOpenClawStateWorkerContext();
+    const resident = await readAllSubagentRunsInWorker(context, "resident");
+    expect([...resident.keys()]).toEqual([settled.runId, pending.runId]);
+    expect(resident.get(settled.runId)?.task).toBe(settled.task.slice(0, 160));
+    expect(resident.get(settled.runId)?.completion?.resultText).toBeUndefined();
+    expect(resident.get(pending.runId)).toMatchObject(pending);
+    const full = await readAllSubagentRunsInWorker(context);
+    expect(full.get(settled.runId)).toMatchObject(settled);
+    expect(full.get(pending.runId)).toMatchObject(pending);
+  });
+
+  it("commits terminal removal facts with deletion and rolls both back on failure", () => {
+    const runs = (
+      [
+        { status: "delivered", deliveredAt: 300 },
+        { status: "suspended", suspendedAt: 300, suspendedReason: "permanent_failure" },
+        { status: "discarded", discardedAt: 300, discardReason: "expired" },
+        { status: "failed", lastError: "requester deleted" },
+      ] as const
+    ).map((delivery) =>
+      createRun({ runId: `removal-${delivery.status}`, requesterAgentId: "main", delivery }),
+    );
+    const extras = Array.from({ length: 32 }, (_, i) => createRun({ runId: `extra-${i}` }));
+    saveRuns(...runs, ...extras);
+    const ids = [...runs, ...extras].map((run) => run.runId);
+    const readFacts = () =>
+      openOpenClawStateDatabase()
+        .db.prepare(
+          "SELECT run_id, payload_json FROM session_state_events WHERE kind = 'child_delivery_removed' ORDER BY run_id",
+        )
+        .all();
+    expect(() =>
+      runOpenClawStateWriteTransaction((database) => {
+        writeSubagentRunValuesInDatabase(database, [], ids);
+        throw new Error("rollback removal");
+      }),
+    ).toThrow("rollback removal");
+    expect(readFacts()).toEqual([]);
+    expect(loadSubagentRegistryFromSqlite().size).toBe(36);
+    runOpenClawStateWriteTransaction((database) =>
+      writeSubagentRunValuesInDatabase(database, [], ids),
+    );
+    reopen();
+    expect(loadSubagentRegistryFromSqlite().size).toBe(0);
+    expect(readFacts()).toHaveLength(36);
+    expect(
+      readFacts()
+        .filter((row) => String(row.run_id).startsWith("removal-"))
+        .map((row) => Object.assign({ runId: row.run_id }, JSON.parse(String(row.payload_json)))),
+    ).toEqual(
+      [
+        { runId: "removal-delivered", outcome: "delivered", deliveredAt: 300 },
+        { runId: "removal-discarded", outcome: "discarded", reason: "expired" },
+        { runId: "removal-failed", outcome: "discarded", lastError: "requester deleted" },
+        { runId: "removal-suspended", outcome: "suspended", reason: "permanent_failure" },
+      ].map((fact) => expect.objectContaining(fact)),
+    );
   });
 
   it("reads unbound old-schema rows and rolls back first-use parent-store columns with registration", async () => {
     const legacy = createRun();
-    saveSubagentRegistryToSqlite(new Map([[legacy.runId, legacy]]));
+    saveRuns(legacy);
     const original = openOpenClawStateDatabase();
     closeOpenClawStateDatabaseForTest();
     await fs.rename(original.path, `${original.path}.template`);
@@ -99,7 +192,6 @@ describe("subagent registry sqlite store", () => {
     } finally {
       old.close();
     }
-    // Legacy bytes represent a previous process, not this process's admitted file generation.
     const legacyPath = `${original.path}.legacy`;
     await fs.copyFile(original.path, legacyPath);
     await fs.rename(legacyPath, original.path);
@@ -107,11 +199,7 @@ describe("subagent registry sqlite store", () => {
     const version = current.db.prepare("PRAGMA user_version").get();
     const schema = current.db.prepare("PRAGMA schema_version").get();
     expect(loadSubagentRegistryFromSqlite().get(legacy.runId)?.requesterStorePath).toBeUndefined();
-    expect(
-      loadSubagentSessionListRunsFromSqlite(undefined, openOpenClawStateDatabase()).get(
-        legacy.runId,
-      )?.requesterStorePath,
-    ).toBeUndefined();
+    expect(readCompact().get(legacy.runId)?.requesterStorePath).toBeUndefined();
     expect(current.db.prepare("PRAGMA schema_version").get()).toEqual(schema);
 
     const bound = createRun({
@@ -129,18 +217,12 @@ describe("subagent registry sqlite store", () => {
     expect(loadSubagentRegistryFromSqlite().has(bound.runId)).toBe(false);
 
     saveSubagentRegistryChangesToSqlite(new Map([[bound.runId, bound]]), [bound.runId]);
-    expect(loadSubagentRegistryFromSqlite().get(bound.runId)).toMatchObject({
+    const stores = {
       requesterStorePath: bound.requesterStorePath,
       controllerStorePath: bound.controllerStorePath,
-    });
-    expect(
-      loadSubagentSessionListRunsFromSqlite(undefined, openOpenClawStateDatabase()).get(
-        bound.runId,
-      ),
-    ).toMatchObject({
-      requesterStorePath: bound.requesterStorePath,
-      controllerStorePath: bound.controllerStorePath,
-    });
+    };
+    expect(loadSubagentRegistryFromSqlite().get(bound.runId)).toMatchObject(stores);
+    expect(readCompact().get(bound.runId)).toMatchObject(stores);
     expect(loadSubagentRegistryFromSqlite().get(legacy.runId)?.requesterStorePath).toBeUndefined();
     const columns = current.db.prepare("PRAGMA table_info(subagent_runs)").all();
     for (const name of ["requester_store_path", "controller_store_path"]) {
@@ -167,82 +249,9 @@ describe("subagent registry sqlite store", () => {
     }
   });
 
-  it("reuses a complete compact tree with isolated full records and owner writes", async () => {
-    await withEnvAsync({ OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1" }, async () => {
-      const run = createRun({ model: "original-model" });
-      const keys = [run.requesterSessionKey];
-      saveSubagentRegistryToSqlite(new Map([[run.runId, run]]));
-      const now = Date.now();
-      const clock = vi.spyOn(Date, "now").mockReturnValue(now);
-      const queries = vi.spyOn(sqliteQueries, "executeSqliteQuerySync");
-      clearSubagentRunsReadCacheForTest();
-      try {
-        await prepareSubagentSessionListReadCache();
-        queries.mockClear();
-        const first = getSubagentSessionListRunsSnapshotForSessions(new Map(), keys);
-        expect(first.size).toBe(1);
-        expect(queries).not.toHaveBeenCalled();
-        expect(getSubagentSessionListRunsSnapshotForSessions(new Map(), keys)).toEqual(first);
-        expect(getSubagentSessionListRunsSnapshotForRead(new Map(), keys)).toEqual(first);
-        expect(queries).not.toHaveBeenCalled();
-
-        const replaced = { ...run, model: "updated-model" };
-        persistRegistryFixture(new Map([[run.runId, replaced]]), [run.runId]);
-        expect(
-          (await getSubagentRunsSnapshotForChildSession(new Map(), run.childSessionKey)).get(
-            run.runId,
-          ),
-        ).toMatchObject({
-          model: replaced.model,
-          task: run.task,
-          completion: run.completion,
-          delivery: run.delivery,
-        });
-        queries.mockClear();
-        clock.mockReturnValue(now + 60_000);
-        const refreshed = getSubagentSessionListRunsSnapshotForSessions(new Map(), keys);
-        expect(refreshed.get(run.runId)?.model).toBe(replaced.model);
-        expect(refreshed.get(run.runId)).not.toHaveProperty("task");
-        expect(refreshed.get(run.runId)).not.toHaveProperty("completion");
-        expect(queries).not.toHaveBeenCalled();
-
-        const moved = { ...replaced, controllerSessionKey: "agent:main:other" };
-        const live = new Map([[run.runId, moved]]);
-        expect(getSubagentSessionListRunsSnapshotForRead(live, keys).size).toBe(0);
-        expect(
-          getSubagentSessionListRunsSnapshotForRead(live, [moved.controllerSessionKey]).get(
-            run.runId,
-          )?.model,
-        ).toBe(replaced.model);
-
-        const published = { ...replaced, model: "published-model" };
-        persistRegistryFixture(new Map([[run.runId, published]]), [run.runId]);
-        expect(
-          getSubagentSessionListRunsSnapshotForSessions(new Map(), keys).get(run.runId)?.model,
-        ).toBe(published.model);
-        expect(
-          (await getSubagentRunsSnapshotForChildSession(new Map(), run.childSessionKey)).get(
-            run.runId,
-          )?.task,
-        ).toBe(run.task);
-        expect(loadSubagentRegistryFromSqlite().get(run.runId)?.model).toBe(published.model);
-        persistRegistryFixture(new Map(), [run.runId]);
-        expect(getSubagentSessionListRunsSnapshotForRead(new Map(), keys).size).toBe(0);
-        expect(
-          (await getSubagentRunsSnapshotForChildSession(new Map(), run.childSessionKey)).size,
-        ).toBe(0);
-        expect(loadSubagentRegistryFromSqlite().size).toBe(0);
-      } finally {
-        queries.mockRestore();
-        clock.mockRestore();
-        clearSubagentRunsReadCacheForTest();
-      }
-    });
-  });
-
   it("keeps full identity selection and records in one snapshot across an external move", async () => {
     const run = createRun({ model: "original-model" });
-    saveSubagentRegistryToSqlite(new Map([[run.runId, run]]));
+    saveRuns(run);
     const database = openOpenClawStateDatabase();
     const { path: databasePath } = database;
     const db = requireNativeSqliteDatabase(database.db);
@@ -310,28 +319,25 @@ describe("subagent registry sqlite store", () => {
       },
     });
     run.delivery!.status = "suspended";
+    run.delivery!.suspendedReason = "expiry";
+    run.execution.outcome = { status: "ok", error: "private outcome" };
     const publicRun = createRun({
       runId: "public-run",
       childSessionKey: "agent:main:subagent:public",
     });
-    saveSubagentRegistryToSqlite(new Map([run, publicRun].map((entry) => [entry.runId, entry])));
+    saveRuns(run, publicRun);
     const original = loadSubagentRegistryFromSqlite().get(run.runId)!;
     expect(original.requesterSettleWake).toEqual(run.requesterSettleWake);
-    const stored = openOpenClawStateDatabase()
-      .db.prepare("SELECT payload_json FROM subagent_runs WHERE run_id = ?")
-      .get(run.runId) as { payload_json: string };
+    const stored = readPayload(run.runId) as { payload_json: string };
     expect(JSON.parse(stored.payload_json)).toEqual({ parentCompletion: original });
     expect(isReleasedSubagentRunRecord(JSON.parse(stored.payload_json))).toBe(false);
-    closeOpenClawStateDatabaseForTest();
-    const database = openOpenClawStateDatabase();
+    const database = reopen();
     expect(loadSubagentRegistryFromSqlite().get(run.runId)).toEqual(original);
     expect(readSubagentRun(database, run.runId)).toEqual(original);
     expect(loadSubagentRunsForChildSessionFromSqlite(run.childSessionKey, database)).toEqual([
       original,
     ]);
-    expect(
-      loadSubagentSessionListRunsFromSqlite(undefined, openOpenClawStateDatabase()).get(run.runId),
-    ).toMatchObject({
+    expect(readCompact().get(run.runId)).toMatchObject({
       runId: run.runId,
       execution: {
         status: "terminal",
@@ -341,19 +347,19 @@ describe("subagent registry sqlite store", () => {
       },
       delivery: { status: "suspended" },
     });
-    expect([
-      ...loadSubagentSessionListRunsFromSqlite(
-        ["agent:main:controller"],
-        openOpenClawStateDatabase(),
-      ).values(),
-    ]).toMatchObject([{ runId: run.runId, delivery: { status: "suspended" } }]);
+    expect(readCompact().get(run.runId)?.execution.outcome).not.toHaveProperty("error");
+    expect(readCompact().get(run.runId)?.delivery).not.toHaveProperty("suspendedReason");
+    expect(readCompact().get(run.runId)).not.toHaveProperty("task");
+    expect(readCompact().get(run.runId)).not.toHaveProperty("completion");
+    expect([...readCompact(["agent:main:controller"]).values()]).toMatchObject([
+      { runId: run.runId, delivery: { status: "suspended" } },
+    ]);
     const stateDb = getNodeSqliteKysely<SubagentRegistryDatabase>(database.db);
     const releasedRows = executeSqliteQuerySync(
       database.db,
       stateDb.selectFrom("subagent_runs").selectAll().where(releasedSubagentPayloadFilter()),
     ).rows;
     expect(releasedRows.map((row) => row.run_id)).toEqual([publicRun.runId]);
-    // The released full reader feeds both mixed settle and nested summaries.
     const releasedRuns = new Map(
       releasedRows.flatMap((row) => {
         const payload: unknown = JSON.parse(row.payload_json);
@@ -361,8 +367,6 @@ describe("subagent registry sqlite store", () => {
       }),
     );
     expect(JSON.stringify([...releasedRuns.values()])).not.toContain("private marker");
-    // An old full-snapshot write can discard the unavailable private feature;
-    // it must never promote its nested payload into public completion state.
     saveSubagentRegistryToSqlite(releasedRuns);
     expect(loadSubagentRegistryFromSqlite().has(run.runId)).toBe(false);
     expect(loadSubagentRegistryFromSqlite().get(publicRun.runId)?.completion).toEqual(
@@ -372,74 +376,66 @@ describe("subagent registry sqlite store", () => {
 
   it("rejects malformed private envelopes identically in full and projected readers", async () => {
     const run = createRun();
-    saveSubagentRegistryToSqlite(new Map([[run.runId, run]]));
+    saveRuns(run);
     for (const parentCompletion of [
       run,
       { ...run, completionTarget: "parent", delivery: { status: "invalid" } },
     ]) {
-      const db = openOpenClawStateDatabase().db;
-      db.prepare("UPDATE subagent_runs SET payload_json = ? WHERE run_id = ?").run(
-        JSON.stringify({ parentCompletion }),
-        run.runId,
-      );
+      writePayload(run.runId, JSON.stringify({ parentCompletion }));
       expect(loadSubagentRegistryFromSqlite().size).toBe(0);
-      expect(
-        loadSubagentSessionListRunsFromSqlite(undefined, openOpenClawStateDatabase()).size,
-      ).toBe(0);
+      expect(readCompact().size).toBe(0);
     }
   });
 
-  it.each([
-    {
-      name: "visible",
-      terminalReply: {
-        disposition: "visible",
-        text: "restart-visible",
-        modelRouteChange: "Model route changed: requested/model → actual/model.",
-      } as const,
-      resultText: "restart-visible",
-    },
-    {
-      name: "empty",
-      terminalReply: { disposition: "empty" } as const,
-      resultText: null,
-    },
-  ])(
-    "restores $name terminal reply in completion and pending delivery after restart",
-    async ({ name, terminalReply, resultText }) => {
-      const runId = `run-restart-${name}`;
-      const run = createRun({
-        runId,
-        childSessionKey: `agent:main:subagent:${name}`,
-        completion: {
-          required: true,
-          resultText,
-          capturedAt: 260,
-          terminalReply,
+  it("trims compact identities without changing stored identities", () => {
+    const run = createRun({
+      delivery: {
+        status: "pending",
+        requesterDelivery: {
+          state: "consumed",
+          runId: "requester-continuation",
+          at: 300,
         },
+      },
+    });
+    saveRuns(run);
+    const database = openOpenClawStateDatabase();
+    database.db
+      .prepare(
+        "UPDATE subagent_runs SET run_id = ?, child_session_key = ?, requester_session_key = ? WHERE run_id = ?",
+      )
+      .run(` ${run.runId} `, ` ${run.childSessionKey} `, ` ${run.requesterSessionKey} `, run.runId);
+    const storedBefore = database.db.prepare("SELECT * FROM subagent_runs").get();
+    const compact = loadSubagentSessionListRunsFromSqlite(undefined, database);
+    expect([...compact.keys()]).toEqual([run.runId]);
+    expect(compact.get(run.runId)).toMatchObject({
+      runId: run.runId,
+      childSessionKey: run.childSessionKey,
+      requesterSessionKey: run.requesterSessionKey,
+      delivery: run.delivery,
+    });
+    expect(database.db.prepare("SELECT * FROM subagent_runs").get()).toEqual(storedBefore);
+  });
+
+  it.each([
+    { disposition: "visible", text: "restart-visible", modelRouteChange: "route changed" },
+    { disposition: "empty" },
+  ] as const)(
+    "restores $disposition terminal reply in completion and pending delivery after restart",
+    (terminalReply) => {
+      const resultText = terminalReply.disposition === "visible" ? terminalReply.text : null;
+      const base = createRun();
+      const run = createRun({
+        completion: { ...base.completion!, resultText, terminalReply },
         delivery: {
           status: "pending",
-          createdAt: 270,
-          attemptCount: 0,
-          payload: {
-            requesterSessionKey: "agent:main:main",
-            requesterDisplayKey: "main",
-            childSessionKey: `agent:main:subagent:${name}`,
-            childRunId: runId,
-            task: "check terminal reply restart",
-            startedAt: 110,
-            endedAt: 250,
-            outcome: { status: "ok" },
-            expectsCompletionMessage: true,
-            terminalReply,
-          },
+          payload: { ...base.delivery!.payload!, terminalReply },
         },
       });
 
-      saveSubagentRegistryToSqlite(new Map([[runId, run]]));
-      closeOpenClawStateDatabaseForTest();
-
-      const restored = loadSubagentRegistryFromSqlite().get(runId);
+      saveRuns(run);
+      reopen();
+      const restored = loadSubagentRegistryFromSqlite().get(run.runId);
       expect(restored?.completion).toMatchObject({ terminalReply, resultText });
       expect(restored?.delivery).toMatchObject({
         status: "pending",
@@ -449,6 +445,17 @@ describe("subagent registry sqlite store", () => {
   );
 
   it("preserves legacy retained results until Doctor promotes canonical completion state", async () => {
+    const expectCanonical = (record: SubagentRunRecord | undefined) => {
+      expect(record?.completion).toMatchObject({
+        required: true,
+        resultText: "NO_REPLY",
+        fallbackResultText: "legacy retained result",
+      });
+      for (const field of ["frozenResultText", "fallbackFrozenResultText"]) {
+        expect(record?.delivery?.payload).not.toHaveProperty(field);
+      }
+    };
+    const base = createRun();
     const run = createRun({
       completion: { required: true, resultText: "NO_REPLY" },
       delivery: {
@@ -456,13 +463,7 @@ describe("subagent registry sqlite store", () => {
         suspendedAt: 300,
         suspendedReason: "permanent_failure",
         payload: {
-          requesterSessionKey: "agent:main:main",
-          requesterDisplayKey: "main",
-          childSessionKey: "agent:main:subagent:one",
-          childRunId: "run-one",
-          task: "check sqlite persistence",
-          outcome: { status: "ok" },
-          expectsCompletionMessage: true,
+          ...base.delivery!.payload!,
           frozenResultText: "NO_REPLY",
           fallbackFrozenResultText: "legacy retained result",
         } as NonNullable<SubagentRunRecord["delivery"]>["payload"] & {
@@ -471,206 +472,153 @@ describe("subagent registry sqlite store", () => {
         },
       },
     });
-    saveSubagentRegistryToSqlite(new Map([[run.runId, run]]));
-    const before = openOpenClawStateDatabase()
-      .db.prepare("SELECT payload_json FROM subagent_runs WHERE run_id = ?")
-      .get(run.runId);
+    saveRuns(run);
+    const before = readPayload(run.runId);
     openOpenClawStateDatabase()
       .db.prepare("UPDATE schema_meta SET app_version = ? WHERE meta_key = 'primary'")
       .run("2026.7.0");
     closeOpenClawStateDatabaseForTest();
 
-    expect(
-      openOpenClawStateDatabase()
-        .db.prepare("SELECT payload_json FROM subagent_runs WHERE run_id = ?")
-        .get(run.runId),
-    ).toEqual(before);
+    expect(readPayload(run.runId)).toEqual(before);
     closeOpenClawStateDatabaseForTest();
     expect(repairOpenClawStateDatabaseSchema().warnings).toEqual([]);
 
-    const restored = loadSubagentRegistryFromSqlite().get(run.runId);
-    expect(restored?.completion).toMatchObject({
-      resultText: "NO_REPLY",
-      fallbackResultText: "legacy retained result",
-    });
-    expect(restored?.delivery?.payload).not.toHaveProperty("frozenResultText");
-    expect(restored?.delivery?.payload).not.toHaveProperty("fallbackFrozenResultText");
-
-    const stored = openOpenClawStateDatabase()
-      .db.prepare("SELECT payload_json FROM subagent_runs WHERE run_id = ?")
-      .get(run.runId) as { payload_json: string };
-    const storedPayload = JSON.parse(stored.payload_json) as SubagentRunRecord;
-    expect(storedPayload.completion).toMatchObject({
-      required: true,
-      resultText: "NO_REPLY",
-      fallbackResultText: "legacy retained result",
-    });
-    expect(storedPayload.delivery?.payload).not.toHaveProperty("frozenResultText");
-    expect(storedPayload.delivery?.payload).not.toHaveProperty("fallbackFrozenResultText");
-
+    expectCanonical(loadSubagentRegistryFromSqlite().get(run.runId));
+    const stored = readPayload(run.runId) as { payload_json: string };
+    expectCanonical(JSON.parse(stored.payload_json));
     closeOpenClawStateDatabaseForTest();
-    expect(loadSubagentRegistryFromSqlite().get(run.runId)?.completion).toMatchObject({
-      resultText: "NO_REPLY",
-      fallbackResultText: "legacy retained result",
-    });
+    expectCanonical(loadSubagentRegistryFromSqlite().get(run.runId));
   });
 
-  it("loads a canonical lightweight session-list projection", async () => {
-    const run = createRun({
-      childAgentId: "main",
-      model: "openai/gpt-5.6",
-      swarmRunId: "stable-collector",
-      generation: 3,
-      sessionStartedAt: 105,
-      accumulatedRuntimeMs: 90,
-      runTimeoutSeconds: 7_200,
-      endedReason: "subagent-error",
-      cleanupCompletedAt: 300,
-      execution: {
-        status: "terminal",
-        interruptionReason: "gateway-restart",
-        startedAt: 110,
-        endedAt: 250,
-        outcome: { status: "error", error: "full payload detail" },
-      },
-      delivery: {
-        status: "suspended",
-        disposition: "intentional_non_delivery",
-        suspendedAt: 275,
-        suspendedReason: "expiry",
-      },
-      task: "x".repeat(8_192),
-    });
-    saveSubagentRegistryToSqlite(new Map([[run.runId, run]]));
-
-    expect(
-      loadSubagentSessionListRunsFromSqlite(undefined, openOpenClawStateDatabase()).get(run.runId),
-    ).toEqual({
-      runId: run.runId,
-      swarmRunId: "stable-collector",
-      childSessionKey: run.childSessionKey,
-      childAgentId: "main",
-      requesterSessionKey: run.requesterSessionKey,
-      model: "openai/gpt-5.6",
-      generation: 3,
-      createdAt: 100,
-      execution: {
-        status: "terminal",
-        interruptionReason: "gateway-restart",
-        startedAt: 110,
-        endedAt: 250,
-        outcome: { status: "error" },
-      },
-      sessionStartedAt: 105,
-      accumulatedRuntimeMs: 90,
-      runTimeoutSeconds: 7_200,
-      endedReason: "subagent-error",
-      cleanupCompletedAt: 300,
-      delivery: {
-        status: "suspended",
-        disposition: "intentional_non_delivery",
-        suspendedAt: 275,
-      },
-    });
-  });
-
-  it.each([{ first: "terminal", last: "invalid", admitted: false }])(
-    "uses the last duplicate JSON key: $first then $last",
-    ({ first, last, admitted }) => {
-      for (const completionTarget of [undefined, "parent"] as const) {
-        const run = createRun({ completionTarget });
-        saveSubagentRegistryToSqlite(new Map([[run.runId, run]]));
-        const { db } = openOpenClawStateDatabase();
-        const original = bindSubagentRunRecord(run).payload_json;
-        const payload = original
-          .replace('"execution":{', `"execution":{"status":"${first}"},"execution":{`)
-          .replace('"status":"terminal","startedAt"', `"status":"${last}","startedAt"`);
-        db.prepare("UPDATE subagent_runs SET payload_json = ? WHERE run_id = ?").run(
-          payload,
-          run.runId,
-        );
-        expect(loadSubagentRegistryFromSqlite().has(run.runId), "canonical row eligibility").toBe(
-          admitted,
-        );
-        expect(
-          loadSubagentSessionListRunsFromSqlite(undefined, openOpenClawStateDatabase()).has(
-            run.runId,
-          ),
-          "compact row eligibility",
-        ).toBe(admitted);
-      }
+  it.each(["expired", "task-missing"] as const)(
+    "restores v2026.12.16 discarded results without reviving stale waits (%s)",
+    (discardReason) => {
+      const legacy = `{
+        "runId":"old", "childSessionKey":"agent:main:subagent:old", "requesterSessionKey":"agent:main:main",
+        "requesterDisplayKey":"main", "task":"saved work", "cleanup":"keep", "createdAt":100,
+        "expectsCompletionMessage":true, "execution":{"status":"terminal","endedAt":250},
+        "completion":{"required":true,"resultText":"saved result"},
+        "delivery":{"status":"discarded","discardReason":"${discardReason}","discardedAt":300},
+        "pauseReason":"sessions_yield", "waitForMessage":true, "requesterSettleWake":{"status":"pending","attemptCount":0}
+      }`;
+      saveRuns(createRun({ runId: "old", childSessionKey: "agent:main:subagent:old" }));
+      writePayload("old", legacy);
+      const runs = loadSubagentRegistryFromSqlite(reopen());
+      expect(runs.get("old")).toMatchObject({
+        ...JSON.parse(legacy),
+        pauseReason: undefined,
+        waitForMessage: undefined,
+        requesterSettleWake: undefined,
+      });
+      saveSubagentRegistryToSqlite(runs);
+      expect(loadSubagentRegistryFromSqlite(reopen())).toEqual(runs);
     },
   );
 
-  it.each(["parent"] as const)(
-    "omits retained bodies from every duplicate envelope (completion target: %s)",
-    (completionTarget) => {
-      const marker = "retained-duplicate-body:" + "x".repeat(2_048);
-      const run = createRun({
-        completionTarget,
-        task: marker,
-        execution: { status: "terminal", outcome: { status: "ok", error: marker } },
-        completion: { required: true, resultText: marker },
-        delivery: { status: "pending", lastError: marker },
-      });
-      saveSubagentRegistryToSqlite(new Map([[run.runId, run]]));
-      let payload = bindSubagentRunRecord(run)
-        .payload_json.replace('"execution":', '"execution":{"status":"invalid"},"execution":')
-        .replace('"completion":', '"completion":{"required":false},"completion":')
-        .replace('"delivery":', '"delivery":{"status":"failed"},"delivery":');
-      if (completionTarget === "parent") {
-        payload = payload.replace(
-          '"parentCompletion":',
-          '"parentCompletion":{"completionTarget":"parent"},"parentCompletion":',
-        );
-      }
-      const { db } = openOpenClawStateDatabase();
-      db.prepare("UPDATE subagent_runs SET payload_json = ? WHERE run_id = ?").run(
-        payload,
-        run.runId,
+  it("upgrades v2026.11.10 retire intent from either location to the row fact", () => {
+    const fromWake = createRun({
+      runId: "run-wake-retire",
+      requesterSettleWake: { status: "pending", attemptCount: 0 },
+    });
+    const fromTurn = createRun({
+      runId: "run-turn-retire",
+      childSessionKey: "agent:main:subagent:two",
+      requesterTurnRunId: "requester-turn",
+    });
+    saveRuns(fromWake, fromTurn);
+    const writeReleasedShape = (runId: string, edit: (payload: ReleasedRetireShape) => void) => {
+      const stored = readPayload(runId) as { payload_json: string };
+      const payload = JSON.parse(stored.payload_json);
+      edit(payload);
+      writePayload(runId, JSON.stringify(payload));
+    };
+    writeReleasedShape(fromWake.runId, (payload) => {
+      payload.requesterSettleWake!.retireAfterSettle = true;
+    });
+    writeReleasedShape(fromTurn.runId, (payload) => {
+      payload.retireAfterRequesterTurn = true;
+    });
+    reopen();
+
+    const restored = loadSubagentRegistryFromSqlite();
+    const wakeRow = restored.get(fromWake.runId)!;
+    const turnRow = restored.get(fromTurn.runId)!;
+    expect(wakeRow.retireAfterSettle).toBe(true);
+    expect(wakeRow.requesterSettleWake).toEqual({ status: "pending", attemptCount: 0 });
+    expect(wakeRow.delivery).toEqual(fromWake.delivery);
+    expect(turnRow.retireAfterSettle).toBe(true);
+    expect(turnRow).not.toHaveProperty("retireAfterRequesterTurn");
+    expect(turnRow.delivery).toEqual(fromTurn.delivery);
+
+    saveSubagentRegistryToSqlite(restored);
+    reopen();
+    for (const runId of [fromWake.runId, fromTurn.runId]) {
+      const stored = JSON.parse((readPayload(runId) as { payload_json: string }).payload_json);
+      expect(stored.retireAfterSettle).toBe(true);
+      expect(stored).not.toHaveProperty("retireAfterRequesterTurn");
+      expect(stored.requesterSettleWake ?? {}).not.toHaveProperty("retireAfterSettle");
+    }
+  });
+
+  it("uses the last duplicate JSON key: terminal then invalid", () => {
+    for (const completionTarget of [undefined, "parent"] as const) {
+      const run = createRun({ completionTarget });
+      saveRuns(run);
+      const original = bindSubagentRunRecord(run).payload_json;
+      const payload = original
+        .replace('"execution":{', '"execution":{"status":"terminal"},"execution":{')
+        .replace('"status":"terminal","startedAt"', '"status":"invalid","startedAt"');
+      writePayload(run.runId, payload);
+      expect(loadSubagentRegistryFromSqlite().has(run.runId), "canonical row eligibility").toBe(
+        false,
       );
-      expect(loadSubagentRegistryFromSqlite().get(run.runId)).toMatchObject({
-        execution: { status: "terminal" },
-        delivery: { status: "pending" },
-      });
-      const parse = vi.spyOn(JSON, "parse");
-      try {
-        expect(
-          loadSubagentSessionListRunsFromSqlite(undefined, openOpenClawStateDatabase()).get(
-            run.runId,
-          ),
-        ).toMatchObject({
-          execution: { status: "terminal" },
-          delivery: { status: "pending" },
-        });
-        expect(parse.mock.calls.some(([text]) => text.includes("retained-duplicate-body:"))).toBe(
-          false,
-        );
-      } finally {
-        parse.mockRestore();
-      }
-      expect(
-        db.prepare("SELECT payload_json FROM subagent_runs WHERE run_id = ?").get(run.runId)
-          ?.payload_json,
-      ).toBe(payload);
-    },
-  );
+      expect(readCompact().has(run.runId), "compact row eligibility").toBe(false);
+    }
+  });
 
-  it.each(["parent"] as const)(
-    "retains yielded pause reason in cold compact reads (completion target: %s)",
-    (completionTarget) => {
-      const run = createRun({ pauseReason: "sessions_yield", completionTarget });
-      saveSubagentRegistryToSqlite(new Map([[run.runId, run]]));
-      closeOpenClawStateDatabaseForTest();
+  it("omits retained bodies from every duplicate parent envelope", () => {
+    const marker = "retained-duplicate-body:" + "x".repeat(2_048);
+    const run = createRun({
+      completionTarget: "parent",
+      task: marker,
+      execution: { status: "terminal", outcome: { status: "ok", error: marker } },
+      completion: { required: true, resultText: marker },
+      delivery: { status: "pending", lastError: marker },
+    });
+    saveRuns(run);
+    const payload = bindSubagentRunRecord(run)
+      .payload_json.replace('"execution":', '"execution":{"status":"invalid"},"execution":')
+      .replace('"completion":', '"completion":{"required":false},"completion":')
+      .replace('"delivery":', '"delivery":{"status":"failed"},"delivery":')
+      .replace(
+        '"parentCompletion":',
+        '"parentCompletion":{"completionTarget":"parent"},"parentCompletion":',
+      );
+    writePayload(run.runId, payload);
+    expect(loadSubagentRegistryFromSqlite().get(run.runId)).toMatchObject({
+      execution: { status: "terminal" },
+      delivery: { status: "pending" },
+    });
+    using parse = vi.spyOn(JSON, "parse");
+    expect(readCompact().get(run.runId)).toMatchObject({
+      execution: { status: "terminal" },
+      delivery: { status: "pending" },
+    });
+    expect(parse.mock.calls.some(([text]) => text.includes("retained-duplicate-body:"))).toBe(
+      false,
+    );
+    expect(readPayload(run.runId)?.payload_json).toBe(payload);
+  });
 
-      const compact = loadSubagentSessionListRunsFromSqlite(
-        undefined,
-        openOpenClawStateDatabase(),
-      ).get(run.runId);
-      expect(compact?.pauseReason).toBe("sessions_yield");
-      expect(resolveSubagentDisplayStatus(compact!)).toBe("waiting for external continuation");
-    },
-  );
+  it("retains yielded pause reason in cold compact parent reads", () => {
+    const run = createRun({ pauseReason: "sessions_yield", completionTarget: "parent" });
+    saveRuns(run);
+    closeOpenClawStateDatabaseForTest();
+
+    const compact = readCompact().get(run.runId);
+    expect(compact?.pauseReason).toBe("sessions_yield");
+    expect(resolveSubagentDisplayStatus(compact!)).toBe("waiting for external continuation");
+  });
 
   it("rejects writes outside the canonical nested state", async () => {
     const missingState = createRun({ execution: undefined });
@@ -693,21 +641,14 @@ describe("subagent registry sqlite store", () => {
       completion: { required: false },
       delivery: { status: "not_required", announcedAt: 300 },
     });
-    saveSubagentRegistryToSqlite(new Map([[run.runId, run]]));
+    saveRuns(run);
 
-    const { db } = openOpenClawStateDatabase();
-    const stateDb = getNodeSqliteKysely<SubagentRegistryDatabase>(db);
-    executeSqliteQuerySync(
-      db,
-      stateDb
-        .updateTable("subagent_runs")
-        .set({
-          payload_json: JSON.stringify({
-            ...run,
-            delivery: { status: "delivered", announcedAt: 300, deliveredAt: 300 },
-          }),
-        })
-        .where("run_id", "=", run.runId),
+    writePayload(
+      run.runId,
+      JSON.stringify({
+        ...run,
+        delivery: { status: "delivered", announcedAt: 300, deliveredAt: 300 },
+      }),
     );
 
     const restoredRun = loadSubagentRegistryFromSqlite().get(run.runId)!;
@@ -719,55 +660,309 @@ describe("subagent registry sqlite store", () => {
   });
 
   it("loads explicit controller rows and null-controller requester fallbacks", async () => {
-    const explicit = createRun({
-      runId: "explicit",
-      controllerSessionKey: "agent:main:controller",
-      requesterSessionKey: "agent:main:other",
-    });
-    const fallback = createRun({
-      runId: "fallback",
-      controllerSessionKey: undefined,
-      requesterSessionKey: "agent:main:controller",
-    });
-    const emptyController = createRun({
-      runId: "empty-controller",
-      controllerSessionKey: "",
-      requesterSessionKey: "agent:main:controller",
-    });
-    const paddedController = createRun({
-      runId: "padded-controller",
-      controllerSessionKey: " agent:main:controller ",
-      requesterSessionKey: "agent:main:other",
-    });
-    const other = createRun({
-      runId: "other",
-      controllerSessionKey: "agent:main:other-controller",
-      requesterSessionKey: "agent:main:controller",
-    });
-    saveSubagentRegistryToSqlite(
-      new Map([
-        [explicit.runId, explicit],
-        [fallback.runId, fallback],
-        [emptyController.runId, emptyController],
-        [paddedController.runId, paddedController],
-        [other.runId, other],
+    const controller = "agent:main:controller";
+    const other = "agent:main:other";
+    saveRuns(
+      ...[
+        ["explicit", controller, other],
+        ["fallback", undefined, controller],
+        ["empty-controller", "", controller],
+        ["padded-controller", ` ${controller} `, other],
+        ["other", "agent:main:other-controller", controller],
+      ].map(([runId, controllerSessionKey, requesterSessionKey]) =>
+        createRun({ runId, controllerSessionKey, requesterSessionKey }),
+      ),
+    );
+    expect([...readCompact([` ${controller} `, " "]).keys()]).toEqual([
+      "empty-controller",
+      "explicit",
+      "fallback",
+      "padded-controller",
+    ]);
+    expect([...readCompact([controller, "agent:main:other-controller"]).keys()]).toEqual([
+      "empty-controller",
+      "explicit",
+      "fallback",
+      "other",
+      "padded-controller",
+    ]);
+    expect(readCompact(["   "])).toEqual(new Map());
+  });
+
+  it("traverses multi-hop descendants, cycles, live bridges, and empty roots", () => {
+    const edge = (
+      runId: string,
+      requesterSessionKey: string,
+      childSessionKey: string,
+      createdAt: number,
+    ) => createRun({ runId, requesterSessionKey, childSessionKey, createdAt });
+    saveRuns(
+      edge("run-b", "agent:main:root", "agent:main:subagent:child-b", 100),
+      edge("run-a", "agent:main:root", "agent:main:subagent:child-a", 200),
+      edge("run-grand", "agent:main:subagent:child-a", "agent:main:subagent:grandchild", 300),
+      edge("run-cycle-1", "agent:main:cycle-a", "agent:main:cycle-b", 400),
+      edge("run-cycle-2", "agent:main:cycle-b", "agent:main:cycle-a", 500),
+      edge("run-leaf", "agent:main:live-mid", "agent:main:persisted-leaf", 600),
+      edge("run-other", "agent:main:other-root", "agent:main:other-child", 50),
+    );
+    const database = openOpenClawStateDatabase();
+
+    const tree = loadSubagentRunsForSessionsInDatabase(database, [" agent:main:root ", " "], []);
+    expect(tree.sessionKeys).toEqual(
+      new Set([
+        "agent:main:root",
+        "agent:main:subagent:child-a",
+        "agent:main:subagent:child-b",
+        "agent:main:subagent:grandchild",
       ]),
     );
+    expect(tree.runIds).toEqual(["run-a", "run-b", "run-grand"]);
+    expect([...tree.runs.keys()]).toEqual(["run-b", "run-a", "run-grand"]);
 
-    expect([
-      ...loadSubagentSessionListRunsFromSqlite(
-        [" agent:main:controller ", " "],
-        openOpenClawStateDatabase(),
-      ).keys(),
-    ]).toEqual(["empty-controller", "explicit", "fallback", "padded-controller"]);
-    expect([
-      ...loadSubagentSessionListRunsFromSqlite(
-        ["agent:main:controller", "agent:main:other-controller"],
-        openOpenClawStateDatabase(),
-      ).keys(),
-    ]).toEqual(["empty-controller", "explicit", "fallback", "other", "padded-controller"]);
-    expect(loadSubagentSessionListRunsFromSqlite(["   "], openOpenClawStateDatabase())).toEqual(
-      new Map(),
+    const cycle = loadSubagentRunsForSessionsInDatabase(database, ["agent:main:cycle-a"], []);
+    expect(cycle.sessionKeys).toEqual(new Set(["agent:main:cycle-a", "agent:main:cycle-b"]));
+    expect(cycle.runIds).toEqual(["run-cycle-1", "run-cycle-2"]);
+    expect([...cycle.runs.keys()]).toEqual(["run-cycle-1", "run-cycle-2"]);
+
+    const bridged = loadSubagentRunsForSessionsInDatabase(
+      database,
+      ["agent:main:bridge-root"],
+      [
+        {
+          requesterSessionKey: "agent:main:bridge-root",
+          childSessionKey: "agent:main:live-mid",
+        },
+      ],
     );
+    expect(bridged.sessionKeys).toEqual(
+      new Set(["agent:main:bridge-root", "agent:main:live-mid", "agent:main:persisted-leaf"]),
+    );
+    expect(bridged.runIds).toEqual(["run-leaf"]);
+    expect([...bridged.runs.keys()]).toEqual(["run-leaf"]);
+
+    const leaf = loadSubagentRunsForSessionsInDatabase(database, ["agent:main:lonely-root"], []);
+    expect(leaf.sessionKeys).toEqual(new Set(["agent:main:lonely-root"]));
+    expect(leaf.runIds).toEqual([]);
+    expect(leaf.runs.size).toBe(0);
+
+    const empty = loadSubagentRunsForSessionsInDatabase(database, ["   "], []);
+    expect(empty.sessionKeys).toEqual(new Set());
+    expect(empty.runIds).toEqual([]);
+    expect(empty.runs.size).toBe(0);
+
+    // Padded stored child_session_key discovered via requester BFS must still hydrate.
+    database.db
+      .prepare("UPDATE subagent_runs SET child_session_key = ? WHERE run_id = ?")
+      .run(" agent:main:subagent:child-a ", "run-a");
+    const padded = loadSubagentRunsForSessionsInDatabase(database, ["agent:main:root"], []);
+    expect(padded.sessionKeys).toEqual(
+      new Set([
+        "agent:main:root",
+        "agent:main:subagent:child-a",
+        "agent:main:subagent:child-b",
+        "agent:main:subagent:grandchild",
+      ]),
+    );
+    expect(padded.runIds).toEqual(["run-a", "run-b", "run-grand"]);
+    expect([...padded.runs.keys()]).toEqual(["run-b", "run-a", "run-grand"]);
+    expect(padded.runs.get("run-a")?.childSessionKey).toBe(" agent:main:subagent:child-a ");
+  });
+
+  it("uses requester and child indexes without scanning subagent_runs for a leaf root", () => {
+    saveRuns(
+      ...Array.from({ length: 20 }, (_, i) =>
+        createRun({
+          runId: `unrelated-${i}`,
+          requesterSessionKey: `agent:main:other-${i}`,
+          childSessionKey: `agent:main:subagent:other-${i}`,
+          createdAt: 100 + i,
+        }),
+      ),
+    );
+    const database = openOpenClawStateDatabase();
+    const { result, observed } = observeRunReads(() =>
+      loadSubagentRunsForSessionsInDatabase(database, ["agent:main:leaf-root"], []),
+    );
+    expect(result.sessionKeys).toEqual(new Set(["agent:main:leaf-root"]));
+    expect(result.runIds).toEqual([]);
+    expect(result.runs.size).toBe(0);
+    expect(observed).toHaveLength(2);
+    const plans = observed.map(({ sql, params }) => explainQueryPlan(database.db, sql, params));
+    for (const plan of plans) {
+      expect(plan).not.toContain("SCAN subagent_runs");
+    }
+    expect(
+      plans.some((plan) =>
+        plan.includes("SEARCH subagent_runs USING INDEX idx_subagent_runs_requester_session_key"),
+      ),
+    ).toBe(true);
+    expect(
+      plans.some((plan) =>
+        plan.includes("SEARCH subagent_runs USING INDEX idx_subagent_runs_child_session_key"),
+      ),
+    ).toBe(true);
+  });
+
+  it("uses the maintenance_protected partial index while preserving legacy NULL rows", () => {
+    const activeRun = createRun({
+      runId: "active-run",
+      createdAt: 100,
+    });
+    const completedRun = createRun({
+      runId: "completed-run",
+      createdAt: 110,
+      cleanupCompletedAt: 160,
+      execution: {
+        status: "terminal",
+        startedAt: 110,
+        endedAt: 150,
+        outcome: { status: "ok" },
+      },
+      delivery: { status: "delivered" },
+    });
+    const legacyNullRun = createRun({
+      runId: "legacy-null-run",
+      createdAt: 120,
+    });
+    saveRuns(activeRun, completedRun, legacyNullRun);
+
+    const database = openOpenClawStateDatabase();
+    const flags = database.db
+      .prepare("SELECT run_id, maintenance_protected FROM subagent_runs ORDER BY run_id ASC")
+      .all() as Array<{ run_id: string; maintenance_protected: number | null }>;
+    expect(flags).toEqual([
+      { run_id: "active-run", maintenance_protected: 1 },
+      { run_id: "completed-run", maintenance_protected: 0 },
+      { run_id: "legacy-null-run", maintenance_protected: 1 },
+    ]);
+
+    database.db
+      .prepare("UPDATE subagent_runs SET maintenance_protected = NULL WHERE run_id = ?")
+      .run("legacy-null-run");
+
+    const { result: maintenanceRuns, observed } = observeRunReads(() =>
+      loadSubagentMaintenanceRunsInDatabase(database),
+    );
+
+    expect([...maintenanceRuns.keys()]).toEqual(["active-run", "legacy-null-run"]);
+    expect(observed).toHaveLength(1);
+    const [query] = observed;
+    if (!query) {
+      throw new Error("Expected subagent maintenance query");
+    }
+    const plan = explainQueryPlan(database.db, query.sql, query.params);
+    expect(plan).toContain("USING INDEX idx_subagent_runs_maintenance_protected");
+    expect(plan).not.toContain("USE TEMP B-TREE FOR ORDER BY");
+
+    const finishedActiveRun = {
+      ...activeRun,
+      cleanupCompletedAt: 200,
+      execution: {
+        status: "terminal" as const,
+        startedAt: 100,
+        endedAt: 190,
+        outcome: { status: "ok" as const },
+      },
+      delivery: { status: "delivered" as const },
+    };
+    saveSubagentRegistryChangesToSqlite(new Map([[activeRun.runId, finishedActiveRun]]), [
+      activeRun.runId,
+    ]);
+    expect(
+      database.db
+        .prepare("SELECT maintenance_protected FROM subagent_runs WHERE run_id = ?")
+        .get("active-run"),
+    ).toEqual({ maintenance_protected: 0 });
+    expect([...loadSubagentMaintenanceRunsInDatabase(database).keys()]).toEqual([
+      "legacy-null-run",
+    ]);
+  });
+
+  it("admits pre-upgrade v42 databases across doctor repair and installs maintenance_protected on first write", async () => {
+    const legacyRun = createRun({ runId: "pre-upgrade-run", createdAt: 100 });
+    saveRuns(legacyRun);
+    const dbPath = openOpenClawStateDatabase().path;
+    closeOpenClawStateDatabaseForTest();
+
+    await fs.rename(dbPath, `${dbPath}.template`);
+    await fs.copyFile(`${dbPath}.template`, dbPath, fs.constants.COPYFILE_EXCL);
+    const raw = new DatabaseSync(dbPath);
+    try {
+      raw.exec(`
+        CREATE TABLE subagent_runs_legacy (
+          run_id TEXT NOT NULL PRIMARY KEY,
+          child_session_key TEXT NOT NULL,
+          controller_session_key TEXT,
+          controller_store_path TEXT,
+          requester_session_key TEXT NOT NULL,
+          requester_store_path TEXT,
+          created_at INTEGER NOT NULL,
+          payload_json TEXT NOT NULL DEFAULT '{}'
+        );
+        INSERT INTO subagent_runs_legacy
+          (run_id, child_session_key, controller_session_key, controller_store_path, requester_session_key, requester_store_path, created_at, payload_json)
+          SELECT run_id, child_session_key, controller_session_key, controller_store_path, requester_session_key, requester_store_path, created_at, payload_json
+          FROM subagent_runs;
+        DROP TABLE subagent_runs;
+        ALTER TABLE subagent_runs_legacy RENAME TO subagent_runs;
+      `);
+    } finally {
+      raw.close();
+    }
+    const legacyPath = `${dbPath}.legacy`;
+    await fs.copyFile(dbPath, legacyPath);
+    await fs.rename(legacyPath, dbPath);
+
+    const firstRepair = repairOpenClawStateDatabaseSchema();
+    expect(firstRepair.warnings).toEqual([]);
+    const secondRepair = repairOpenClawStateDatabaseSchema();
+    expect(secondRepair).toEqual({ changes: [], warnings: [] });
+
+    const upgraded = openOpenClawStateDatabase();
+    const doctorPlan = await planOpenClawStateDatabaseDoctorRepair({
+      env: { OPENCLAW_STATE_DIR: tempStateDir! },
+    });
+    expect(doctorPlan.decision).toBe("none");
+    expect(
+      upgraded.db
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('idx_subagent_runs_child_session_key', 'idx_subagent_runs_maintenance_protected') ORDER BY name ASC",
+        )
+        .all(),
+    ).toEqual([{ name: "idx_subagent_runs_child_session_key" }]);
+    expect([...loadSubagentMaintenanceRunsInDatabase(upgraded).keys()]).toEqual([
+      "pre-upgrade-run",
+    ]);
+
+    const nextRun = createRun({
+      runId: "post-upgrade-completed",
+      createdAt: 110,
+      cleanupCompletedAt: 160,
+      execution: {
+        status: "terminal",
+        startedAt: 110,
+        endedAt: 150,
+        outcome: { status: "ok" },
+      },
+      delivery: { status: "delivered" },
+    });
+    saveSubagentRegistryChangesToSqlite(new Map([[nextRun.runId, nextRun]]), [nextRun.runId]);
+
+    expect(
+      upgraded.db
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_subagent_runs_maintenance_protected'",
+        )
+        .get(),
+    ).toEqual({ name: "idx_subagent_runs_maintenance_protected" });
+    expect([...loadSubagentMaintenanceRunsInDatabase(upgraded).keys()]).toEqual([
+      "pre-upgrade-run",
+    ]);
+
+    upgraded.db.exec("DROP INDEX idx_subagent_runs_maintenance_protected;");
+    const driftedPlan = await planOpenClawStateDatabaseDoctorRepair({
+      env: { OPENCLAW_STATE_DIR: tempStateDir! },
+    });
+    expect(driftedPlan.decision).toBe("work");
   });
 });

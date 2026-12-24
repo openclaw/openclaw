@@ -1,9 +1,13 @@
-import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import {
   PROVIDER_CONTEXT_HANDOFF,
   type ProviderContext,
   type ProviderStreamOptions,
-} from "../../../../packages/ai/src/provider-types.js";
+} from "@openclaw/ai/provider-types";
+import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
+import {
+  readPersistedMediaFacts,
+  readRuntimePromptMediaFacts,
+} from "../../../media/media-facts.js";
 import type { AgentMessage } from "../../runtime/index.js";
 
 type MessageTransform = (
@@ -21,12 +25,10 @@ export function wrapStreamFnWithMessageTransform(
   materializeProviderContext?: ProviderContextMaterializer,
 ): StreamFn {
   return (model, context, options) => {
-    const messages = context?.messages;
-    const nextMessages = Array.isArray(messages)
-      ? transform(messages as AgentMessage[], model)
-      : messages;
+    const messages = context.messages;
+    const nextMessages = transform(messages, model);
     const nextContext =
-      Array.isArray(messages) && nextMessages !== messages
+      nextMessages !== messages
         ? {
             ...context,
             messages: nextMessages as typeof context.messages,
@@ -35,19 +37,22 @@ export function wrapStreamFnWithMessageTransform(
     if (!materializeProviderContext) {
       return streamFn(model, nextContext, options);
     }
-    let availableContext: Parameters<StreamFn>[1] | undefined = nextContext;
+    let providerContext: Promise<ProviderContext> | undefined;
     const handoff = async (): Promise<ProviderContext> => {
-      const captured = availableContext;
-      availableContext = undefined;
-      if (!captured) {
-        throw new Error("provider context handoff already consumed");
-      }
       options?.signal?.throwIfAborted();
-      return await materializeProviderContext({
-        context: captured,
+      return (providerContext ??= materializeProviderContext({
+        context: nextContext,
         signal: options?.signal,
-      });
+      }));
     };
+    handoff.hasAudio = () =>
+      nextContext.messages.some(
+        (message) =>
+          message.role === "user" &&
+          (readRuntimePromptMediaFacts(message) ?? readPersistedMediaFacts(message))?.some(
+            (fact) => fact.nativeAudio === true,
+          ),
+      );
     return streamFn(model, nextContext, {
       ...options,
       [PROVIDER_CONTEXT_HANDOFF]: handoff,

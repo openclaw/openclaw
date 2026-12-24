@@ -16,7 +16,7 @@ import type {
 import {
   invalidateComputerFrameIfMissing,
   type ComputerContextEpoch,
-} from "../agents/tools/computer-tool.js";
+} from "../agents/tools/computer-tool-shared.js";
 import { makeZeroUsageSnapshot } from "../agents/usage.js";
 import type {
   AssistantMessage,
@@ -40,6 +40,7 @@ type WorkerInferenceStreamAdapterOptions = {
   turnId: string;
   modelRef: WorkerInferenceModelRef;
   computerContextEpoch?: ComputerContextEpoch;
+  onCancelled?: (reason: Error) => void;
 };
 
 type WorkerInferenceStreamRequest = {
@@ -197,7 +198,7 @@ function transcriptSafeErrorMessage(
     message.errorMessage ?? "Worker inference result exceeds the transcript message limit.",
     256,
   );
-  replacement.usage = structuredClone(message.usage);
+  replacement.usage = message.usage;
   replacement.retryAfterMs = message.retryAfterMs;
   return replacement;
 }
@@ -207,7 +208,6 @@ function createInferenceRequestMeasure(request: WorkerInferenceStartParams) {
     Buffer.byteLength(
       JSON.stringify({
         type: "req",
-        // The dispatcher creates UUID request IDs: this has the exact same encoded size.
         id: "00000000-0000-4000-8000-000000000000",
         method: "worker.inference.start",
         params: { ...request, context: { ...request.context, messages } },
@@ -217,7 +217,6 @@ function createInferenceRequestMeasure(request: WorkerInferenceStartParams) {
   let envelopeBytes = 0;
   let messageBytes: WeakMap<WorkerInferenceContext["messages"][number], number> | undefined;
   return (messages: WorkerInferenceContext["messages"]) => {
-    // Fitting requests keep the single full encoding; allocate only after pruning starts.
     if (messages === request.context.messages) {
       return measureFull(messages);
     }
@@ -227,8 +226,6 @@ function createInferenceRequestMeasure(request: WorkerInferenceStartParams) {
     }
     let bytes = envelopeBytes + Math.max(0, messages.length - 1);
     for (const message of messages) {
-      // The fitter replaces each changed message but reuses its candidate array.
-      // Cache message sizes only, scoped to this request's synchronous fitting.
       let size = messageBytes.get(message);
       if (size === undefined) {
         size = Buffer.byteLength(JSON.stringify(message), "utf8");
@@ -281,7 +278,7 @@ export function createWorkerInferenceStreamAdapter(
       partial.errorMessage = error instanceof Error ? error.message : String(error);
       partial.retryAfterMs = retryAfterMs;
       if (usage) {
-        partial.usage = structuredClone(usage);
+        partial.usage = usage;
       }
       stream.push({
         type: "error",
@@ -356,16 +353,22 @@ export function createWorkerInferenceStreamAdapter(
             const message = emptyAssistantMessage(adapter.modelRef);
             message.stopReason = "error";
             message.errorMessage = "Worker inference result exceeds the transcript message limit.";
-            message.usage = structuredClone(outcome.message.usage);
+            message.usage = outcome.message.usage;
             stream.push({ type: "error", reason: "error", error: message });
             stream.end();
             return;
           }
           const reason = outcome.message.stopReason;
-          const message = structuredClone(outcome.message) as AssistantMessage;
+          const message: AssistantMessage = outcome.message;
           stream.push({ type: "done", reason, message });
           stream.end();
           return;
+        }
+        if (outcome.reason === "cancelled") {
+          inferenceRequest.signal?.removeEventListener("abort", abort);
+          if (!inferenceRequest.signal?.aborted) {
+            adapter.onCancelled?.(new Error(outcome.message));
+          }
         }
         finishError(
           outcome.message,

@@ -1,4 +1,3 @@
-// Metadata contract shared by Doctor migrations and client storage selection.
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveMatrixSqliteStateEnv } from "../sqlite-state.js";
 

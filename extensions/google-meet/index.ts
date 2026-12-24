@@ -1,4 +1,6 @@
+import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { GatewayRequestHandlerOptions } from "openclaw/plugin-sdk/gateway-runtime";
+import { registerMeetingPluginRuntime } from "openclaw/plugin-sdk/meeting-plugin-entry";
 import { definePluginEntry, type OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import {
   asNonArrayRecord as asParamRecord,
@@ -7,9 +9,15 @@ import {
 import { jsonResult as json } from "openclaw/plugin-sdk/tool-results";
 import { GOOGLE_MEET_CLI_DESCRIPTOR } from "./src/cli-output-mode.js";
 import {
+  InvalidGoogleMeetRequest,
+  normalizeMode,
+  normalizeTransport,
+  readGoogleMeetJoinOptions,
+} from "./src/join-options.js";
+import {
   assertGoogleMeetAgentToolActionSupported,
   callGoogleMeetGatewayFromTool,
-  createGoogleMeetRuntimeAccessor,
+  createGoogleMeetRuntime,
   createLazyGoogleMeetNodeInvokePolicy,
   formatGoogleMeetGatewayError,
   keepTrustedToolAgentId,
@@ -17,8 +25,6 @@ import {
   loadGoogleMeetCreateModule,
   loadGoogleMeetNodeHostModule,
   loadGoogleMeetPluginHelpers,
-  normalizeMode,
-  normalizeTransport,
   readGoogleMeetParticipationParams,
   resolveMeetingInput,
   sendGoogleMeetGatewayError,
@@ -26,8 +32,6 @@ import {
 } from "./src/plugin-registration.js";
 import { googleMeetConfigSchema, GoogleMeetToolSchema } from "./src/plugin-schema.js";
 import { GOOGLE_MEET_NODE_COMMAND } from "./src/transports/google-meet-platform-constants.js";
-
-class InvalidGoogleMeetRequest extends Error {}
 
 function requireSessionId(params: GatewayRequestHandlerOptions["params"]): string {
   const sessionId = normalizeOptionalString(params?.sessionId);
@@ -44,7 +48,18 @@ export default definePluginEntry({
   configSchema: googleMeetConfigSchema,
   register(api: OpenClawPluginApi) {
     const config = googleMeetConfigSchema.parse(api.pluginConfig);
-    const ensureRuntime = createGoogleMeetRuntimeAccessor({ api, config });
+    const baseEnsureRuntime = registerMeetingPluginRuntime(api, config, {
+      id: "google-meet",
+      name: "Google Meet",
+      disabledMessage: "Google Meet plugin disabled in plugin config",
+      createRuntime: createGoogleMeetRuntime,
+      transcriptSource: { id: "google-meet", aliases: ["googlemeet", "meet"], name: "Google Meet" },
+    });
+    let initializedRuntime: ReturnType<typeof baseEnsureRuntime> | undefined;
+    const ensureRuntime = async () => {
+      initializedRuntime = baseEnsureRuntime();
+      return await initializedRuntime;
+    };
     const registerGatewayMethod = (
       method: string,
       handler: (options: GatewayRequestHandlerOptions) => Promise<unknown>,
@@ -62,23 +77,13 @@ export default definePluginEntry({
       });
     };
     const resolveTrustedJoinParams = ({ params, client }: GatewayRequestHandlerOptions) => {
-      const trustedParams = keepTrustedToolAgentId(asParamRecord(params), client);
-      return {
-        url: resolveMeetingInput(config, trustedParams.url),
-        transport: normalizeTransport(trustedParams.transport),
-        mode: normalizeMode(trustedParams.mode),
-        dialInNumber: normalizeOptionalString(trustedParams.dialInNumber),
-        pin: normalizeOptionalString(trustedParams.pin),
-        dtmfSequence: normalizeOptionalString(trustedParams.dtmfSequence),
-        message: normalizeOptionalString(trustedParams.message),
-        requesterSessionKey: normalizeOptionalString(trustedParams.requesterSessionKey),
-        agentId: normalizeOptionalString(trustedParams.agentId),
-      };
+      const raw = keepTrustedToolAgentId(asParamRecord(params), client);
+      return { raw, url: resolveMeetingInput(config, raw.url) };
     };
     const queryActions = {
       latest: async (raw: Record<string, unknown>) => {
         const helpers = await loadGoogleMeetPluginHelpers();
-        const token = await helpers.resolveGoogleMeetTokenFromParams(config, raw);
+        const token = await helpers.resolveGoogleMeetTokenFromParams(config, raw, api.runtime);
         const resolved = await helpers.resolveMeetingFromParams({
           config,
           raw,
@@ -94,7 +99,7 @@ export default definePluginEntry({
       },
       calendar_events: async (raw: Record<string, unknown>) => {
         const helpers = await loadGoogleMeetPluginHelpers();
-        const token = await helpers.resolveGoogleMeetTokenFromParams(config, raw);
+        const token = await helpers.resolveGoogleMeetTokenFromParams(config, raw, api.runtime);
         const window = raw.today === true ? helpers.buildGoogleMeetCalendarDayWindow() : {};
         return helpers.listGoogleMeetCalendarEvents({
           accessToken: token.accessToken,
@@ -106,28 +111,20 @@ export default definePluginEntry({
       artifacts: async (raw: Record<string, unknown>) => {
         const helpers = await loadGoogleMeetPluginHelpers();
         return helpers.fetchResolvedGoogleMeetArtifacts(
-          await helpers.resolveArtifactQueryFromParams(config, raw),
+          await helpers.resolveArtifactQueryFromParams(config, raw, api.runtime),
         );
       },
       attendance: async (raw: Record<string, unknown>) => {
         const helpers = await loadGoogleMeetPluginHelpers();
         return helpers.fetchResolvedGoogleMeetAttendance(
-          await helpers.resolveArtifactQueryFromParams(config, raw),
+          await helpers.resolveArtifactQueryFromParams(config, raw, api.runtime),
         );
       },
     };
-    api.registerTranscriptSourceProvider({
-      id: "google-meet",
-      aliases: ["googlemeet", "meet"],
-      name: "Google Meet",
-      sourceKinds: ["live-caption"],
-      start: async (request) => await (await ensureRuntime()).startTranscriptSource(request),
-      stop: async (request) => await (await ensureRuntime()).stopTranscriptSource(request),
-    });
-
     registerGatewayMethod("googlemeet.join", async (options) => {
-      const runtime = await ensureRuntime();
-      return runtime.join(resolveTrustedJoinParams(options));
+      const { raw, url } = resolveTrustedJoinParams(options);
+      const joinOptions = readGoogleMeetJoinOptions(raw);
+      return (await ensureRuntime()).join({ url, ...joinOptions });
     });
 
     registerGatewayMethod("googlemeet.create", async ({ params, client }) => {
@@ -201,7 +198,7 @@ export default definePluginEntry({
 
     registerGatewayMethod("googlemeet.export", async ({ params }) => {
       const helpers = await loadGoogleMeetPluginHelpers();
-      return helpers.exportGoogleMeetBundleFromParams(config, asParamRecord(params));
+      return helpers.exportGoogleMeetBundleFromParams(config, asParamRecord(params), api.runtime);
     });
 
     registerGatewayMethod("googlemeet.leave", async ({ params }) => {
@@ -213,7 +210,7 @@ export default definePluginEntry({
     registerGatewayMethod("googlemeet.endActiveConference", async ({ params }) => {
       const raw = asParamRecord(params);
       const helpers = await loadGoogleMeetPluginHelpers();
-      const token = await helpers.resolveGoogleMeetTokenFromParams(config, raw);
+      const token = await helpers.resolveGoogleMeetTokenFromParams(config, raw, api.runtime);
       return helpers.endGoogleMeetActiveConference({
         accessToken: token.accessToken,
         meeting: resolveMeetingInput(config, raw.meeting),
@@ -228,7 +225,14 @@ export default definePluginEntry({
 
     registerGatewayMethod("googlemeet.testSpeech", async (options) => {
       const runtime = await ensureRuntime();
-      return runtime.testSpeech(resolveTrustedJoinParams(options));
+      const { raw, url } = resolveTrustedJoinParams(options);
+      return runtime.testSpeech({
+        url,
+        ...readGoogleMeetJoinOptions(raw, {
+          transport: normalizeTransport(raw.transport),
+          mode: normalizeMode(raw.mode),
+        }),
+      });
     });
 
     registerGatewayMethod("googlemeet.testListen", async ({ params, client }) => {
@@ -257,13 +261,9 @@ export default definePluginEntry({
           try {
             const { normalizeAgentId, parseAgentSessionKey } =
               await import("openclaw/plugin-sdk/routing");
-            // Agent ownership comes from trusted tool context, never model-supplied params.
-            // Some harnesses omit agentId but still provide its canonical session key.
             const contextAgentId =
               toolContext.agentId ?? parseAgentSessionKey(requesterSessionKey)?.agentId;
             const agentId = contextAgentId ? normalizeAgentId(contextAgentId) : undefined;
-            // Main-agent sessions belong to the persistent Gateway runtime. Only
-            // non-default identities need trusted in-process routing metadata.
             const needsTrustedAgentRouting = Boolean(agentId && agentId !== "main");
             const useTrustedRuntime = needsTrustedAgentRouting
               ? await api.runtime.gateway.isAvailable()
@@ -296,12 +296,17 @@ export default definePluginEntry({
                 const { token: _token, ...result } = await helpers.resolveSpaceFromParams(
                   config,
                   raw,
+                  api.runtime,
                 );
                 return json(result);
               }
               case "preflight": {
                 const helpers = await loadGoogleMeetPluginHelpers();
-                const { meeting, token, space } = await helpers.resolveSpaceFromParams(config, raw);
+                const { meeting, token, space } = await helpers.resolveSpaceFromParams(
+                  config,
+                  raw,
+                  api.runtime,
+                );
                 return json(
                   helpers.buildGoogleMeetPreflightReport({
                     input: meeting,
@@ -318,7 +323,16 @@ export default definePluginEntry({
                 return json(await queryActions[raw.action](raw));
               case "export": {
                 const helpers = await loadGoogleMeetPluginHelpers();
-                return json(await helpers.exportGoogleMeetBundleFromParams(config, raw));
+                const { fsPolicy } = toolContext;
+                const rootDir = fsPolicy?.workspaceOnly
+                  ? (fsPolicy.root ?? toolContext.workspaceDir)
+                  : undefined;
+                if (fsPolicy?.workspaceOnly && !rootDir) {
+                  throw new Error("Google Meet export has no session workspace to write in.");
+                }
+                return json(
+                  await helpers.exportGoogleMeetBundleFromParams(config, raw, api.runtime, rootDir),
+                );
               }
               case "participate":
                 readGoogleMeetParticipationParams(raw);
@@ -364,6 +378,35 @@ export default definePluginEntry({
     });
     api.registerNodeInvokePolicy(createLazyGoogleMeetNodeInvokePolicy(config));
 
+    api.registerService({
+      id: "google-meet",
+      start: () => {},
+      stop: async () => {
+        const pendingRuntime = initializedRuntime;
+        if (!pendingRuntime) {
+          return;
+        }
+        let runtime: Awaited<typeof pendingRuntime>;
+        try {
+          runtime = await pendingRuntime;
+        } catch {
+          return;
+        }
+        for (const session of runtime.list()) {
+          if (session.state !== "active") {
+            continue;
+          }
+          try {
+            await runtime.leave(session.id);
+          } catch (err) {
+            api.logger.warn(
+              `[google-meet] gateway shutdown failed to leave session ${session.id}: ${formatErrorMessage(err)}`,
+            );
+          }
+        }
+      },
+    });
+
     api.registerCli(
       async ({ program }) => {
         const { registerGoogleMeetCli } = await loadGoogleMeetCliModule();
@@ -371,6 +414,7 @@ export default definePluginEntry({
           program,
           config,
           ensureRuntime,
+          oauthRuntime: api.runtime,
         });
       },
       {

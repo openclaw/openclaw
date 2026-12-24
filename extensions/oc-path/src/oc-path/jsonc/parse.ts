@@ -4,41 +4,41 @@ import {
   parseTree,
   printParseErrorCode,
 } from "jsonc-parser/lib/esm/main.js";
-import type { Diagnostic } from "../ast.js";
 import type { JsoncAst, JsoncEntry, JsoncValue } from "./ast.js";
 
 const MAX_PARSE_DEPTH = 256;
 
-// parseTree allocates before our depth check; cap source bytes to bound that allocation.
 export const MAX_JSONC_INPUT_BYTES = 16 * 1024 * 1024;
-const JSONC_PARSE_INVALID_SYMBOL = 1;
-const JSONC_PARSE_END_OF_FILE_EXPECTED = 9;
-
-interface JsoncParseResult {
-  readonly ast: JsoncAst;
-  readonly diagnostics: readonly Diagnostic[];
-}
 
 type LineForOffset = (offset: number) => number;
 
-export function parseJsonc(raw: string): JsoncParseResult {
+export function findEffectiveJsoncNode(
+  root: JsoncParserNode,
+  path: readonly (string | number)[],
+): JsoncParserNode | undefined {
+  let node: JsoncParserNode | undefined = root;
+  for (const segment of path) {
+    const children: JsoncParserNode[] = node?.children ?? [];
+    if (typeof segment === "number") {
+      node = node?.type === "array" ? children[segment] : undefined;
+    } else {
+      const property = children.findLast(
+        (child) => child.type === "property" && child.children?.[0]?.value === segment,
+      );
+      node = node?.type === "object" ? property?.children?.[1] : undefined;
+    }
+  }
+  return node;
+}
+
+export function parseJsonc(raw: string): JsoncAst & { oversizedInputBytes?: number } {
   const inputBytes = Buffer.byteLength(raw, "utf8");
   if (inputBytes > MAX_JSONC_INPUT_BYTES) {
-    return {
-      ast: { kind: "jsonc", raw, root: null },
-      diagnostics: [
-        {
-          line: 1,
-          message: `input exceeds MAX_JSONC_INPUT_BYTES (${MAX_JSONC_INPUT_BYTES} bytes; got ${inputBytes})`,
-          severity: "error",
-          code: "OC_JSONC_INPUT_TOO_LARGE",
-        },
-      ],
-    };
+    return { kind: "jsonc", raw, root: null, oversizedInputBytes: inputBytes };
   }
 
   if (raw.trim().length === 0) {
-    return { ast: { kind: "jsonc", raw, root: null }, diagnostics: [] };
+    return { kind: "jsonc", raw, root: null };
   }
 
   const parseSource = raw.startsWith("\uFEFF") ? raw.slice(1) : raw;
@@ -49,53 +49,28 @@ export function parseJsonc(raw: string): JsoncParseResult {
     allowEmptyContent: true,
   });
   const lineForOffset = createLineForOffset(parseSource);
-  const diagnostics = errors.map((error) => toDiagnostic(error, lineForOffset, tree));
+  const treeEnd = tree ? tree.offset + tree.length : 0;
   let root: JsoncValue | null = null;
-  if (tree && diagnostics.every((d) => d.severity !== "error")) {
+  if (
+    tree &&
+    errors.every((error) => {
+      const code = printParseErrorCode(error.error);
+      return code === "EndOfFileExpected" || (code === "InvalidSymbol" && error.offset >= treeEnd);
+    })
+  ) {
     try {
-      root = nodeToJsoncValue(tree, lineForOffset, 0);
-    } catch (err) {
-      diagnostics.push({
-        line: 1,
-        message: err instanceof Error ? err.message : String(err),
-        severity: "error",
-        code: "OC_JSONC_DEPTH_EXCEEDED",
-      });
-    }
+      root = nodeToJsoncValue(tree, lineForOffset, 0, parseSource);
+    } catch {}
   }
 
-  return {
-    ast: {
-      kind: "jsonc",
-      raw,
-      root,
-    },
-    diagnostics,
-  };
-}
-
-function toDiagnostic(
-  error: ParseError,
-  lineForOffset: LineForOffset,
-  tree: JsoncParserNode | undefined,
-): Diagnostic {
-  const treeEnd = tree ? tree.offset + tree.length : 0;
-  const errorCode: number = error.error;
-  const isTrailingInput =
-    errorCode === JSONC_PARSE_END_OF_FILE_EXPECTED ||
-    (tree !== undefined && errorCode === JSONC_PARSE_INVALID_SYMBOL && error.offset >= treeEnd);
-  return {
-    line: lineForOffset(error.offset),
-    message: printParseErrorCode(error.error),
-    severity: isTrailingInput ? "warning" : "error",
-    code: isTrailingInput ? "OC_JSONC_TRAILING_INPUT" : "OC_JSONC_PARSE_FAILED",
-  };
+  return { kind: "jsonc", raw, root };
 }
 
 function nodeToJsoncValue(
   node: JsoncParserNode,
   lineForOffset: LineForOffset,
   depth: number,
+  source: string,
 ): JsoncValue {
   if (depth > MAX_PARSE_DEPTH) {
     throw new Error(`structural depth exceeded MAX_PARSE_DEPTH (${MAX_PARSE_DEPTH})`);
@@ -119,7 +94,7 @@ function nodeToJsoncValue(
             {
               key: String(keyNode.value),
               line: lineForOffset(keyNode.offset),
-              value: nodeToJsoncValue(valueNode, lineForOffset, depth + 1),
+              value: nodeToJsoncValue(valueNode, lineForOffset, depth + 1, source),
             },
           ];
         }),
@@ -129,13 +104,24 @@ function nodeToJsoncValue(
         kind: "array",
         line,
         items: (node.children ?? []).map((child) =>
-          nodeToJsoncValue(child, lineForOffset, depth + 1),
+          nodeToJsoncValue(child, lineForOffset, depth + 1, source),
         ),
       };
     case "string":
       return { kind: "string", value: String(node.value), line };
-    case "number":
-      return { kind: "number", value: Number(node.value), line };
+    case "number": {
+      const literal = source.slice(node.offset, node.offset + node.length);
+      const unsafeLiteral = unsafeIntegerLiteral(literal);
+      // Only plain integers outside the exactly-representable range keep their
+      // source text; every other spelling stays on the String(value) path
+      // consumers have always compared and printed (`1e3` reads as "1000").
+      return {
+        kind: "number",
+        value: Number(literal),
+        ...(unsafeLiteral === undefined ? {} : { raw: unsafeLiteral }),
+        line,
+      };
+    }
     case "boolean":
       return { kind: "boolean", value: Boolean(node.value), line };
     case "null":
@@ -145,10 +131,22 @@ function nodeToJsoncValue(
   }
 }
 
+/**
+ * Doubles hold every integer up to 2^53 exactly, so a plain integer literal
+ * beyond that range can round to a neighbour's value. Only those literals need
+ * their exact text: `9007199254740993` must not read as `...992`.
+ */
+function unsafeIntegerLiteral(literal: string): string | undefined {
+  if (!/^-?[0-9]+$/.test(literal)) {
+    return undefined;
+  }
+  return Number.isSafeInteger(Number(literal)) ? undefined : literal;
+}
+
 function createLineForOffset(raw: string): LineForOffset {
   const starts = [0];
   for (let i = 0; i < raw.length; i++) {
-    if (raw[i] === "\n") {
+    if (raw[i] === "\n" || (raw[i] === "\r" && raw[i + 1] !== "\n")) {
       starts.push(i + 1);
     }
   }

@@ -1,24 +1,20 @@
-// Managed gateway restart inspection tests.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GatewayService } from "../../daemon/service.js";
 import { gatewayHealthResponse } from "../../gateway/health-response.test-support.js";
 import {
   classifyPortListener,
-  createConfigIO,
-  firstCallArg,
   inspectAmbiguousOwnershipWithProbe,
   inspectGatewayRestartWithSnapshot,
   inspectPortUsage,
   inspectUnknownListener,
   makeGatewayService,
   monotonicClock,
+  portUsage,
   callGateway,
   gatewayResponseError,
-  readBestEffortConfig,
-  readGatewayOwnerLease,
+  readActiveGatewayLockIdentity,
   resetRestartHealthMocks,
   resolveGatewayServiceProbeHosts,
-  resolveGatewayProbeAuthSafeWithSecretInputs,
   restoreRestartHealthMocks,
 } from "./restart-health.test-helpers.js";
 
@@ -27,7 +23,6 @@ describe("restart health", () => {
   afterEach(restoreRestartHealthMocks);
 
   it("preserves the recorded owner through the reporter's ordered task restart samples", async () => {
-    // #140162's task CSV: the service child outlives its intermediate launcher.
     const samples = [
       { at: "03:39:39.953", runtimePid: 6496, ownerPid: 6464, listenerPid: 6464, ready: true },
       {
@@ -77,19 +72,14 @@ describe("restart health", () => {
     ];
     const observed: Array<{ at: string; healthy: boolean; staleGatewayPids: number[] }> = [];
     for (const sample of samples) {
-      readGatewayOwnerLease.mockReturnValue(
+      readActiveGatewayLockIdentity.mockResolvedValue(
         sample.ownerPid === undefined
           ? undefined
           : {
-              owner: `owner-${sample.ownerPid}`,
               pid: sample.ownerPid,
-              host: "gateway-test-host",
-              startedAt: sample.ownerPid === 6464 ? 1000 : 2000,
               port: 18789,
-              mode: "supervised",
-              supervisor: { kind: "schtasks", name: "OpenClaw Gateway" },
-              state: "live",
-              expired: false,
+              ownerId: `owner-${sample.ownerPid}`,
+              createdAt: "2026-11-25T00:00:00.000Z",
             },
       );
       if (sample.ready) {
@@ -130,58 +120,35 @@ describe("restart health", () => {
     );
   });
 
-  it.each([{ state: "dead", expired: true }] as const)(
-    "does not classify a $state recorded owner as stale",
-    async ({ state, expired }) => {
-      readGatewayOwnerLease.mockReturnValue({
-        owner: "gateway-owner",
-        pid: 9000,
-        host: "gateway-test-host",
-        startedAt: 1000,
-        port: 18789,
-        mode: "supervised",
-        supervisor: { kind: "schtasks", name: "OpenClaw Gateway" },
-        state,
-        expired,
-      });
+  it.each([
+    { name: "dead owner", pid: 9000, state: "dead", runtime: { status: "stopped" } },
+    {
+      name: "different live owner",
+      pid: 8000,
+      state: "live",
+      runtime: { status: "running", pid: 8000 },
+    },
+  ] as const)(
+    "classifies stale listeners from the verified file owner ($name)",
+    async ({ pid, state, runtime }) => {
+      readActiveGatewayLockIdentity.mockResolvedValue(
+        state === "dead"
+          ? undefined
+          : {
+              pid,
+              port: 18789,
+              ownerId: `owner-${pid}`,
+              createdAt: "2026-11-25T00:00:00.000Z",
+            },
+      );
       const snapshot = await inspectGatewayRestartWithSnapshot({
-        runtime: { status: "stopped" },
-        portUsage: {
-          port: 18789,
-          status: "busy",
-          listeners: [{ pid: 9000, commandLine: "openclaw-gateway" }],
-          hints: [],
-        },
+        runtime,
+        portUsage: portUsage([{ pid: 9000, commandLine: "openclaw-gateway" }]),
       });
       expect(snapshot.healthy).toBe(false);
-      expect(snapshot.staleGatewayPids).toEqual([]);
+      expect(snapshot.staleGatewayPids).toEqual(state === "dead" ? [9000] : []);
     },
   );
-
-  it("does not classify another listener as stale when a different Gateway owns the lifecycle", async () => {
-    readGatewayOwnerLease.mockReturnValue({
-      owner: "gateway-owner",
-      pid: 8000,
-      host: "gateway-test-host",
-      startedAt: 1000,
-      port: 18789,
-      mode: "supervised",
-      supervisor: { kind: "schtasks", name: "OpenClaw Gateway" },
-      state: "live",
-      expired: false,
-    });
-    const snapshot = await inspectGatewayRestartWithSnapshot({
-      runtime: { status: "running", pid: 8000 },
-      portUsage: {
-        port: 18789,
-        status: "busy",
-        listeners: [{ pid: 9000, commandLine: "openclaw-gateway" }],
-        hints: [],
-      },
-    });
-    expect(snapshot.healthy).toBe(false);
-    expect(snapshot.staleGatewayPids).toEqual([]);
-  });
 
   it("verifies a healthy gateway listener child pid without marking it stale", async () => {
     callGateway.mockImplementation(gatewayHealthResponse());
@@ -199,6 +166,7 @@ describe("restart health", () => {
     expect(snapshot.staleGatewayPids).toStrictEqual([]);
     expect(inspectPortUsage).toHaveBeenCalledWith(18789, {
       probeHosts: ["127.0.0.1"],
+      knownRuntimePid: 7000,
     });
   });
 
@@ -209,30 +177,6 @@ describe("restart health", () => {
       expect(snapshot.staleGatewayPids).toEqual([]);
     },
   );
-
-  it("does not treat known non-gateway listeners as stale", async () => {
-    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
-    classifyPortListener.mockReturnValue("non_gateway");
-
-    const snapshot = await inspectGatewayRestartWithSnapshot({
-      runtime: { status: "stopped" },
-      portUsage: {
-        port: 18789,
-        status: "busy",
-        listeners: [{ pid: 22001, command: "sshd.exe" }],
-        hints: [],
-      },
-    });
-
-    expect(snapshot.staleGatewayPids).toStrictEqual([]);
-  });
-
-  it("uses a local gateway probe when ownership is ambiguous", async () => {
-    const snapshot = await inspectAmbiguousOwnershipWithProbe();
-
-    expect(snapshot.healthy).toBe(true);
-    expect(firstCallArg(callGateway)).toMatchObject({ localPortOverride: 18789, method: "health" });
-  });
 
   it.each(["pairing required: device is asking for more scopes than currently approved"])(
     "treats a correlated Gateway rejection with reason %s as healthy gateway reachability",
@@ -255,68 +199,32 @@ describe("restart health", () => {
     },
   );
 
-  it("uses configured local probe auth while waiting for a matching-version restart", async () => {
-    readBestEffortConfig.mockResolvedValue({
-      gateway: { auth: { mode: "token", token: "probe-token" } },
-    });
-    resolveGatewayProbeAuthSafeWithSecretInputs.mockResolvedValue({
-      auth: { token: "probe-token" },
-    });
-    callGateway.mockImplementation(
-      gatewayHealthResponse({
-        server: { version: "2026.4.24", connId: "new" },
-      }),
-    );
-    const service = makeGatewayService({ status: "running", pid: 8000 });
-    const serviceEnv = {
-      ...process.env,
-      OPENCLAW_STATE_DIR: "/tmp/openclaw-restart-service-state",
-    } as NodeJS.ProcessEnv;
-    inspectPortUsage.mockResolvedValue({
-      port: 18789,
-      status: "busy",
-      listeners: [{ pid: 8000, commandLine: "openclaw-gateway" }],
-      hints: [],
-    });
+  it.each([
+    ["linux", [{ address: "127.0.0.1:18789" }], true],
+    ["darwin", [{ address: "127.0.0.1:18789" }], true],
+    ["linux", [{ pid: 9100, address: "127.0.0.1:18789" }], false],
+    ["linux", [{ address: "127.0.0.1:18789" }, { pid: 9100, address: "[::1]:18789" }], false],
+    ["win32", [{ address: "127.0.0.1:18789" }], false],
+  ] as const)(
+    "on %s probes an owned-listener readiness check when listeners are %j",
+    async (platform, listeners, healthy) => {
+      Object.defineProperty(process, "platform", { value: platform, configurable: true });
+      classifyPortListener.mockReturnValue("unknown");
+      callGateway.mockImplementation(gatewayHealthResponse());
+      inspectPortUsage.mockResolvedValue(portUsage([...listeners]));
+      const { inspectGatewayRestart } = await import("./restart-health.js");
 
-    const { waitForGatewayHealthyRestart } = await import("./restart-health.js");
-    const snapshot = await waitForGatewayHealthyRestart({
-      service,
-      port: 18789,
-      expectedVersion: "2026.4.24",
-      attempts: 1,
-      env: serviceEnv,
-    });
+      const snapshot = await inspectGatewayRestart({
+        service: makeGatewayService({ status: "running", pid: 8000 }),
+        port: 18789,
+        probeHosts: ["127.0.0.1"],
+        requireOwnedListener: true,
+      });
 
-    expect(snapshot.healthy).toBe(true);
-    expect(snapshot.gatewayVersion).toBe("2026.4.24");
-    expect(snapshot.expectedVersion).toBe("2026.4.24");
-    const authResolveInput = firstCallArg(resolveGatewayProbeAuthSafeWithSecretInputs) as {
-      cfg?: { gateway?: { auth?: { mode?: string; token?: string } } };
-      mode?: string;
-    };
-    expect(authResolveInput.cfg?.gateway?.auth?.mode).toBe("token");
-    expect(authResolveInput.cfg?.gateway?.auth?.token).toBe("probe-token");
-    expect(authResolveInput.mode).toBe("local");
-    expect(createConfigIO).toHaveBeenCalledWith(
-      expect.objectContaining({
-        env: serviceEnv,
-        observe: false,
-        pluginValidation: "skip",
-        suppressFutureVersionWarning: true,
-      }),
-    );
-    const probeInput = firstCallArg(callGateway) as {
-      token?: string;
-      password?: string;
-      config?: unknown;
-    };
-    expect(probeInput.token).toBe("probe-token");
-    expect(probeInput.password).toBeUndefined();
-    expect(probeInput.config).toEqual({
-      gateway: { auth: { mode: "token", token: "probe-token" } },
-    });
-  });
+      expect(snapshot.healthy).toBe(healthy);
+      expect(callGateway).toHaveBeenCalledTimes(healthy ? 1 : 0);
+    },
+  );
 
   it("does not verify a busy port with unavailable listener details when health fails", async () => {
     const service = {

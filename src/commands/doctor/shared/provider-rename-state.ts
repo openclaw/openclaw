@@ -7,11 +7,9 @@ import { rewriteModelRefs } from "./legacy-config-migrations.runtime.models.refs
 import { rewriteProviderModelRef } from "./provider-rename.js";
 import type { ProviderRename } from "./provider-rename.js";
 
-/** Repair persisted definitions across every cron partition, not just the configured store. */
 export async function maybeRepairProviderRenameCronJobs(params: {
   renames: readonly ProviderRename[];
   env?: NodeJS.ProcessEnv;
-  shouldRepair: boolean;
 }): Promise<{ changes: string[]; warnings: string[] }> {
   if (params.renames.length === 0) {
     return { changes: [], warnings: [] };
@@ -39,15 +37,6 @@ export async function maybeRepairProviderRenameCronJobs(params: {
     if (requested.length === 0) {
       return { changes: [], warnings: [] };
     }
-    if (!params.shouldRepair) {
-      return {
-        changes: [],
-        warnings: [
-          `Provider renames affect ${requested.length} persisted cron job(s). Run "openclaw doctor --fix" to repair their model references.`,
-          ...referenceChanges.map((change) => change.replace(/^Upgraded /, "Would upgrade ")),
-        ],
-      };
-    }
     const maintenance = getOpenClawDatabaseMaintenanceScope();
     if (!maintenance?.ownsSchemaMaintenance) {
       throw new Error(
@@ -72,7 +61,7 @@ export async function maybeRepairProviderRenameCronJobs(params: {
               `Saved pre-repair cron backup: ${result.backupPath}`,
             ]
           : [],
-      warnings: [],
+      warnings: result.warnings ?? [],
     };
   } catch (error) {
     return {

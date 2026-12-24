@@ -6,13 +6,11 @@ export const BASELINE_REPLY = "CLOUD-MIDTURN-BASELINE";
 export const WORKER_PERMISSION_PROMPT =
   "WORKER-PERMISSION-PROOF: run the requested workspace and exec checks.";
 export const WORKER_PERMISSION_REPLY = "WORKER-PERMISSION-PROOF-OK";
-export const MIDTURN_PROMPT =
-  "CLOUD-MIDTURN-KILL: persist two checkpoints, then stream the final reply.";
-export const CONTEXT_PROMPT =
-  "CLOUD-MIDTURN-CONTEXT: prove the committed checkpoints are in context.";
-export const CONTEXT_REPLY = "CLOUD-MIDTURN-CONTEXT-OK";
-export const VOLATILE_TEXT = "CLOUD-MIDTURN-VOLATILE-PARTIAL";
-export const COMMITTED_MARKERS = [
+const MIDTURN_PROMPT = "CLOUD-MIDTURN-KILL: persist two checkpoints, then stream the final reply.";
+const CONTEXT_PROMPT = "CLOUD-MIDTURN-CONTEXT: prove the committed checkpoints are in context.";
+const CONTEXT_REPLY = "CLOUD-MIDTURN-CONTEXT-OK";
+const VOLATILE_TEXT = "CLOUD-MIDTURN-VOLATILE-PARTIAL";
+const COMMITTED_MARKERS = [
   "CLOUD-MIDTURN-ASSISTANT-1",
   "CLOUD-MIDTURN-TOOL-1",
   "CLOUD-MIDTURN-ASSISTANT-2",
@@ -238,7 +236,9 @@ async function readRequestBody(request: AsyncIterable<unknown>): Promise<string>
   return Buffer.concat(chunks).toString("utf8");
 }
 
-export async function startMidturnProvider() {
+export async function startMidturnProvider(
+  options: { beforeBaselineReply?: () => Promise<void> } = {},
+) {
   let midturnRequestCount = 0;
   let contextRequest = "";
   const partialStarted = createDeferred();
@@ -294,14 +294,9 @@ export async function startMidturnProvider() {
           return;
         }
         execOutput = deniedExecOutput;
-        const visibleDenial = [
-          /workspace/iu,
-          /approval_required/iu,
-          /run this command locally/iu,
-          /interactive approval/iu,
-          /administrator/iu,
-          /clear the session permission mode/iu,
-        ].every((pattern) => pattern.test(execOutput));
+        const visibleDenial =
+          execOutput.includes("SYSTEM_RUN_DENIED") &&
+          execOutput.includes("Headless runs cannot wait for interactive exec approval");
         const outsideRejected = /escape|outside|containment|workspace/iu.test(outsideWriteOutput);
         writeCompletedAssistant(
           response,
@@ -349,17 +344,17 @@ export async function startMidturnProvider() {
           });
           await delay(50);
         }
+        writeSseEvent(response, {
+          type: "response.output_text.done",
+          item_id: item.id,
+          output_index: 0,
+          content_index: 0,
+          text: VOLATILE_TEXT,
+        });
+        writeSseEvent(response, { type: "response.output_item.done", output_index: 0, item });
         partialStarted.resolve();
         await releasePartial.promise;
         if (!response.destroyed) {
-          writeSseEvent(response, {
-            type: "response.output_text.done",
-            item_id: item.id,
-            output_index: 0,
-            content_index: 0,
-            text: VOLATILE_TEXT,
-          });
-          writeSseEvent(response, { type: "response.output_item.done", output_index: 0, item });
           writeSseEvent(response, {
             type: "response.completed",
             response: {
@@ -372,6 +367,9 @@ export async function startMidturnProvider() {
           response.end("data: [DONE]\n\n");
         }
         return;
+      }
+      if (raw.includes(BASELINE_PROMPT)) {
+        await options.beforeBaselineReply?.();
       }
       writeCompletedAssistant(response, BASELINE_REPLY, "msg_cloud_midturn_baseline");
     })().catch((error: unknown) => {

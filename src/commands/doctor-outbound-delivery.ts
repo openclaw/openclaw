@@ -7,21 +7,12 @@ import {
   OUTBOUND_DELIVERY_MIGRATION_QUEUE_NAME,
 } from "../infra/outbound/delivery-queue-namespaces.js";
 import { withLegacyMigrationStateLock } from "../infra/state-migrations.lock.js";
-import { listRetiredDeliveryQueueFiles } from "../infra/state-migrations.retired-delivery-files.js";
-import { assertNoRetiredStateFiles } from "../infra/state-migrations.retired-files.js";
 import type { MigrationMessages } from "../infra/state-migrations.types.js";
 import { hasRetainedPluginRuntimeCloseError } from "../plugins/runtime-close-error.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 
-/** Doctor owns the retired raw queue; current delivery recovery never prepares old payloads. */
-export async function migrateDoctorDeliveryQueues(params: {
-  cfg: OpenClawConfig;
-  stateDir: string;
-  env: NodeJS.ProcessEnv;
-}): Promise<MigrationMessages> {
-  const stateEnv = { ...params.env, OPENCLAW_STATE_DIR: params.stateDir };
-  assertNoRetiredStateFiles("JSON delivery queues", listRetiredDeliveryQueueFiles(params.stateDir));
-  if (
+async function hasPendingLegacyDeliveryQueueEntries(stateEnv: NodeJS.ProcessEnv) {
+  return (
     (await countPendingDeliveryQueueEntriesReadOnly(
       [
         LEGACY_OUTBOUND_DELIVERY_QUEUE_NAME,
@@ -29,11 +20,33 @@ export async function migrateDoctorDeliveryQueues(params: {
         OUTBOUND_DELIVERY_MIGRATION_QUEUE_NAME,
       ],
       stateEnv,
-    )) === 0
-  ) {
-    return { changes: [], warnings: [] };
+    )) > 0
+  );
+}
+
+export async function hasDoctorDeliveryQueueWork(params: {
+  stateDir: string;
+  env: NodeJS.ProcessEnv;
+}): Promise<boolean> {
+  const stateEnv = { ...params.env, OPENCLAW_STATE_DIR: params.stateDir };
+  const { hasRetiredDoctorStateWork } = await import("./doctor-retired-state-repair.js");
+  return (
+    hasRetiredDoctorStateWork(stateEnv) || (await hasPendingLegacyDeliveryQueueEntries(stateEnv))
+  );
+}
+
+export async function migrateDoctorDeliveryQueues(params: {
+  cfg: OpenClawConfig;
+  stateDir: string;
+  env: NodeJS.ProcessEnv;
+}): Promise<MigrationMessages> {
+  const stateEnv = { ...params.env, OPENCLAW_STATE_DIR: params.stateDir };
+  const { repairRetiredDoctorState } = await import("./doctor-retired-state-repair.js");
+  const retired = await repairRetiredDoctorState(stateEnv);
+  if (!(await hasPendingLegacyDeliveryQueueEntries(stateEnv))) {
+    return retired;
   }
-  return withLegacyMigrationStateLock({
+  const migrated = await withLegacyMigrationStateLock({
     stateDir: params.stateDir,
     env: params.env,
     label: "legacy delivery queues",
@@ -87,14 +100,11 @@ export async function migrateDoctorDeliveryQueues(params: {
         }
         let inspection: Awaited<ReturnType<typeof acquirePluginRegistryForInspection>> | undefined;
         let acquisitionFailure: unknown;
-        // A retained failure must keep the existing lock's physical exclusion,
-        // including failed acquisition that cannot return a release handle.
         maintenance.own({}, "agent-resources", async () => {
           if (inspection) {
             try {
               await inspection.release();
             } catch (error) {
-              // Settled callback errors are already reported by the operation.
               if (hasRetainedPluginRuntimeCloseError(error)) {
                 throw error;
               }
@@ -176,4 +186,9 @@ export async function migrateDoctorDeliveryQueues(params: {
       };
     },
   });
+  return {
+    ...migrated,
+    changes: [...retired.changes, ...migrated.changes],
+    warnings: [...retired.warnings, ...migrated.warnings],
+  };
 }

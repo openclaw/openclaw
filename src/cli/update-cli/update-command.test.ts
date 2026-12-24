@@ -1,4 +1,3 @@
-// Update command tests cover update command orchestration and filesystem effects.
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
@@ -21,10 +20,7 @@ import {
   resolveOwnedManagedUpdateEnv,
   resolveUpdatedInstallCommandEnv,
 } from "./update-command-service-env.js";
-import {
-  formatPostUpdateGatewayRecoveryInstructions,
-  recoverLaunchAgentAndRecheckGatewayHealth,
-} from "./update-command-service-recovery.js";
+import { recoverLaunchAgentAndRecheckGatewayHealth } from "./update-command-service-recovery.js";
 import { resolveUpdatedGatewayRestartPort } from "./update-command-service.js";
 import { verifyUpdatedGateway } from "./update-command-verification.js";
 
@@ -176,22 +172,6 @@ describe("resolveUpdatedInstallCommandEnv", () => {
   });
 });
 
-describe("formatPostUpdateGatewayRecoveryInstructions", () => {
-  const result: UpdateRunResult = {
-    status: "error",
-    mode: "git",
-    steps: [],
-    durationMs: 0,
-  };
-
-  it("keeps LaunchAgent recovery wording on macOS", () => {
-    const [line] = formatPostUpdateGatewayRecoveryInstructions(result, "darwin");
-
-    expect(line).toContain("the LaunchAgent is installed but not loaded");
-    expect(line).toContain("logged-in macOS user session");
-  });
-});
-
 describe("recoverInstalledLaunchAgentAfterUpdate", () => {
   beforeEach(() => mockProcessPlatform("darwin"));
   afterEach(() => vi.restoreAllMocks());
@@ -256,7 +236,11 @@ describe("recoverInstalledLaunchAgentAfterUpdate", () => {
             },
       );
       expect(readState).toHaveBeenCalledWith(service, { env: serviceEnv });
-      expect(recover).toHaveBeenCalledWith({ result: "restarted", env: recoveredEnv });
+      expect(recover).toHaveBeenCalledWith({
+        result: "restarted",
+        repairMissingNode: false,
+        env: recoveredEnv,
+      });
     },
   );
 });
@@ -271,9 +255,9 @@ describe("recoverLaunchAgentAndRecheckGatewayHealth", () => {
   it.each(["rejected", "unknown"] as const)(
     "reports and records an uninspectable LaunchAgent without repairing it (%s)",
     async (probe) => {
-      mockProcessPlatform("darwin");
       const env = { OPENCLAW_STATE_DIR: tempDirs.make("update-probe-failure-") };
       const run = { runId: createUpdateRun({ trigger: "cli" }, { env }).runId, env };
+      mockProcessPlatform("darwin");
       const service = createMockGatewayService();
       const readState = vi.spyOn(gatewayService, "readGatewayServiceState");
       const reason = "launchctl denied";
@@ -328,6 +312,10 @@ describe("recoverLaunchAgentAndRecheckGatewayHealth", () => {
         `LaunchAgent state could not be inspected: ${reason}`,
       );
       expect(output.mock.calls.flat().join("\n")).toContain("openclaw gateway status --deep");
+      expect(output.mock.calls.flat().join("\n")).toContain(
+        "the LaunchAgent is installed but not loaded",
+      );
+      expect(output.mock.calls.flat().join("\n")).toContain("logged-in macOS user session");
       expect(recover).not.toHaveBeenCalled();
       expect(start).not.toHaveBeenCalled();
     },
@@ -399,9 +387,7 @@ describe("recoverLaunchAgentAndRecheckGatewayHealth", () => {
           expectedBuildId: "new-build",
           env,
           supervisorKeepsAlive: true,
-          requirePluginHealth: false,
           requireChannelHealth: false,
-          settle: { probes: 12 },
         });
       } else {
         expect(waitForHealthy).not.toHaveBeenCalled();

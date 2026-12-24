@@ -30,7 +30,7 @@ type BindingInspectionOwner = {
   resolveAdapterForChannelAccount(
     scope: SessionBindingScope,
   ): (SessionBindingAdapter & NativeSessionBindingReads) | null;
-  assertAdapterSelectionCurrent(
+  assertAdapterRegistrationCurrent(
     scope: SessionBindingScope,
     adapter: SessionBindingAdapter | null,
   ): void;
@@ -41,21 +41,22 @@ type BindingInspectionOwner = {
   ): SessionBindingInspection;
 };
 
-/** Prepared row facts serve synchronous effect grants; committed writes invalidate the selection. */
 export async function prepareSessionBindingSelection(
   refs: readonly ConversationRef[],
   owner: BindingInspectionOwner,
 ) {
   const conversations = refs.map(captureConversationRef);
   let changed = false;
+  const pendingOperations = new Set<object>();
   let active = true;
   const unsubscribe = currentConversationBindingPublication.subscribeFacts((change) => {
-    if (
-      "receipt" in change ||
-      change.kind === "pending" ||
-      change.kind === "unknown" ||
-      (change.kind === "settled" && change.outcome === "unknown")
-    ) {
+    if ("kind" in change && change.kind === "settled" && change.outcome === "unchanged") {
+      pendingOperations.delete(change.operation);
+      return;
+    }
+    if (!("receipt" in change) && change.kind === "pending") {
+      pendingOperations.add(change.operation);
+    } else {
       changed = true;
     }
   });
@@ -70,7 +71,7 @@ export async function prepareSessionBindingSelection(
   try {
     for (const [index, conversation] of conversations.entries()) {
       const adapter = owner.resolveAdapterForChannelAccount(conversation);
-      checks.push(() => owner.assertAdapterSelectionCurrent(conversation, adapter));
+      checks.push(() => owner.assertAdapterRegistrationCurrent(conversation, adapter));
       if (adapter?.[nativeSessionBindingInspection]) {
         const source = adapter[nativeSessionBindingInspection]!;
         const captured = source.capture(conversation);
@@ -82,7 +83,7 @@ export async function prepareSessionBindingSelection(
         const indexes = groups.get(adapter) ?? [];
         indexes.push(index);
         groups.set(adapter, indexes);
-      } else if (!requiresRegisteredSessionBindingAdapter(conversation)) {
+      } else {
         const support = captureGenericBindingSupport(conversation);
         checks.push(support.assertCurrent);
         if (support.supported) {
@@ -112,7 +113,6 @@ export async function prepareSessionBindingSelection(
           records[index] = snapshot.bindings[position] ?? null;
         });
       } else {
-        // Released third-party adapters retain their owner-held synchronous effect reader.
         checks.push(() => {
           const inspect = adapter.inspectByConversation ?? adapter.resolveByConversation;
           indexes.forEach((index) => {
@@ -126,7 +126,7 @@ export async function prepareSessionBindingSelection(
         if (!active) {
           throw new Error("Conversation binding inspection is no longer active");
         }
-        if (changed) {
+        if (changed || pendingOperations.size > 0) {
           throw new Error("Conversation binding ownership changed. Retry the request.");
         }
         for (const check of checks) {

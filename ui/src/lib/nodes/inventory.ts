@@ -1,32 +1,14 @@
+/// <reference lib="es2024.collection" />
+
 import { asFiniteNumber as optionalNumber } from "@openclaw/normalization-core/number-coercion";
-// Builds the unified node/device inventory shown on the Devices page.
-// The gateway exposes two overlapping views of the same machines: paired device
-// records (roles + tokens) and the node catalog (caps + live links). This module
-// joins them by id and groups duplicate pairings of the same client so the page
-// renders one row per machine instead of one row per historical keypair.
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   normalizeTrimmedStringList,
   normalizeUniqueTrimmedStringList,
 } from "@openclaw/normalization-core/string-normalization";
-import { parseWorkerCapacity } from "../../../../packages/gateway-protocol/src/worker-capacity.js";
-import { isNodeHostStats } from "../../../../src/shared/node-host-stats.js";
-import type {
-  NodeListNode,
-  NodeWorkerBundleStatus,
-} from "../../../../src/shared/node-list-types.js";
+import type { NodeListNode } from "../../../../src/shared/node-list-types.js";
 import type { PresenceEntry } from "../../api/types.ts";
 import type { PairedDevice } from "./index.ts";
-
-type NodeApprovalState = NonNullable<NodeListNode["approvalState"]>;
-
-type NodeListEntry = NodeListNode & {
-  caps: string[];
-  commands: string[];
-  connected: boolean;
-  paired: boolean;
-};
 
 export type DeviceInventoryEntry = {
   id: string;
@@ -47,72 +29,15 @@ export type DeviceInventoryEntry = {
   approvedAtMs?: number;
   presence?: PresenceEntry;
   device?: PairedDevice;
-  node?: NodeListEntry;
+  node?: NodeListNode;
 };
 
-/** One machine cluster: the freshest pairing plus superseded duplicates. */
 export type DeviceInventoryGroup = {
   key: string;
   name: string;
   primary: DeviceInventoryEntry;
   duplicates: DeviceInventoryEntry[];
 };
-
-const NODE_APPROVAL_STATES: ReadonlySet<string> = new Set([
-  "approved",
-  "pending-approval",
-  "pending-reapproval",
-  "unapproved",
-]);
-
-function parseWorkerBundleStatus(value: unknown): NodeWorkerBundleStatus | undefined {
-  if (!isRecord(value)) {
-    return undefined;
-  }
-  if (value.status === "missing" && Object.keys(value).length === 1) {
-    return { status: "missing" };
-  }
-  const version = normalizeOptionalString(value.version);
-  return value.status === "installed" && version && Object.keys(value).length === 2
-    ? { status: "installed", version }
-    : undefined;
-}
-
-function parseNodeListEntry(raw: Record<string, unknown>): NodeListEntry | null {
-  const nodeId = normalizeOptionalString(raw.nodeId);
-  if (!nodeId) {
-    return null;
-  }
-  const approvalState = normalizeOptionalString(raw.approvalState);
-  return {
-    nodeId,
-    displayName: normalizeOptionalString(raw.displayName),
-    platform: normalizeOptionalString(raw.platform),
-    deviceFamily: normalizeOptionalString(raw.deviceFamily),
-    version: normalizeOptionalString(raw.version),
-    coreVersion: normalizeOptionalString(raw.coreVersion),
-    uiVersion: normalizeOptionalString(raw.uiVersion),
-    modelIdentifier: normalizeOptionalString(raw.modelIdentifier),
-    clientId: normalizeOptionalString(raw.clientId),
-    clientMode: normalizeOptionalString(raw.clientMode),
-    remoteIp: normalizeOptionalString(raw.remoteIp),
-    caps: normalizeTrimmedStringList(raw.caps),
-    commands: normalizeTrimmedStringList(raw.commands),
-    approvalState:
-      approvalState && NODE_APPROVAL_STATES.has(approvalState)
-        ? (approvalState as NodeApprovalState)
-        : undefined,
-    pendingRequestId: normalizeOptionalString(raw.pendingRequestId),
-    workerSlots: parseWorkerCapacity(raw.workerSlots) ?? undefined,
-    workerBundle: parseWorkerBundleStatus(raw.workerBundle),
-    hostStats: isNodeHostStats(raw.hostStats) ? raw.hostStats : undefined,
-    connected: raw.connected === true,
-    paired: raw.paired === true,
-    connectedAtMs: optionalNumber(raw.connectedAtMs),
-    lastSeenAtMs: optionalNumber(raw.lastSeenAtMs),
-    approvedAtMs: optionalNumber(raw.approvedAtMs),
-  };
-}
 
 function maxDefined(...values: Array<number | undefined>): number | undefined {
   let max: number | undefined;
@@ -127,14 +52,13 @@ function maxDefined(...values: Array<number | undefined>): number | undefined {
 function buildEntry(
   id: string,
   device?: PairedDevice,
-  node?: NodeListEntry,
+  node?: NodeListNode,
   presence?: PresenceEntry,
 ): DeviceInventoryEntry {
   const roles = device
     ? normalizeUniqueTrimmedStringList([...(device.roles ?? []), device.role])
     : [];
   if (node?.paired && !roles.includes("node")) {
-    // Legacy nodes/paired.json rows have no device record; they are still nodes.
     roles.push("node");
   }
   const operatorLabel = normalizeOptionalString(device?.operatorLabel);
@@ -159,8 +83,6 @@ function buildEntry(
     remoteIp: normalizeOptionalString(device?.remoteIp) ?? node?.remoteIp,
     roles,
     scopes: normalizeTrimmedStringList(device?.scopes),
-    // Server-computed device/node connectivity accounts for multiple live
-    // connections sharing one device id; one disconnect beacon cannot.
     connected: node?.connected === true || device?.connected === true,
     autoApproved:
       device?.approvedVia === "silent" ||
@@ -180,6 +102,9 @@ function buildEntry(
 }
 
 function groupKey(entry: DeviceInventoryEntry): string {
+  if (entry.id.startsWith("ssh:")) {
+    return entry.id;
+  }
   const name = entry.displayName?.toLowerCase();
   if (name) {
     return `name:${name}`;
@@ -189,7 +114,6 @@ function groupKey(entry: DeviceInventoryEntry): string {
   if (clientId || clientMode) {
     return `client:${clientId ?? ""}:${clientMode ?? ""}`;
   }
-  // No usable identity metadata: never merge with other anonymous records.
   return `id:${entry.id}`;
 }
 
@@ -205,16 +129,10 @@ function compareEntries(left: DeviceInventoryEntry, right: DeviceInventoryEntry)
 
 export function buildDeviceInventory(params: {
   paired: PairedDevice[];
-  nodes: Array<Record<string, unknown>>;
+  nodes: NodeListNode[];
   presence?: PresenceEntry[];
 }): DeviceInventoryGroup[] {
-  const nodesById = new Map<string, NodeListEntry>();
-  for (const raw of params.nodes) {
-    const node = parseNodeListEntry(raw);
-    if (node) {
-      nodesById.set(node.nodeId, node);
-    }
-  }
+  const nodesById = new Map(params.nodes.map((node) => [node.nodeId, node]));
   const presenceById = new Map<string, PresenceEntry>();
   for (const presence of params.presence ?? []) {
     for (const rawId of [presence.deviceId, presence.instanceId]) {
@@ -238,42 +156,30 @@ export function buildDeviceInventory(params: {
     }
   }
 
-  const groupsByKey = new Map<string, [DeviceInventoryEntry, ...DeviceInventoryEntry[]]>();
-  for (const entry of entries.values()) {
-    const key = groupKey(entry);
-    const bucket = groupsByKey.get(key);
-    if (bucket) {
-      bucket.push(entry);
-    } else {
-      groupsByKey.set(key, [entry]);
+  const groupsByKey = Map.groupBy(entries.values(), groupKey);
+
+  const groups: DeviceInventoryGroup[] = [];
+  for (const [key, bucket] of groupsByKey) {
+    const [primary, ...others] = bucket.toSorted(compareEntries);
+    if (!primary) {
+      continue;
+    }
+    const duplicates: DeviceInventoryEntry[] = [];
+    groups.push({ key, name: primary.name, primary, duplicates });
+    for (const entry of others) {
+      if (entry.connected) {
+        groups.push({ key: `id:${entry.id}`, name: entry.name, primary: entry, duplicates: [] });
+      } else {
+        duplicates.push(entry);
+      }
     }
   }
-
-  const groups = [...groupsByKey].flatMap(([key, bucket]) => {
-    const [primary, ...duplicates] = bucket.toSorted(compareEntries);
-    return primary ? [{ key, name: primary.name, primary, duplicates }] : [];
-  });
   return groups.toSorted((left, right) => {
     const order = compareEntries(left.primary, right.primary);
     return order !== 0 ? order : left.name.localeCompare(right.name);
   });
 }
 
-/**
- * Duplicate entries safe to bulk-remove: superseded, not currently connected,
- * and either auto-approved (silent local / trusted-CIDR / SSH-verified), so the
- * client re-pairs without user action, or a frozen pre-provenance device row.
- * Owner/QR-approved duplicates keep their per-entry Remove button. Node-only
- * catalog rows are never sweep-eligible without a device pairing record.
- *
- * Deliberate tradeoff: groups key on display metadata because no machine
- * identity survives a key rotation. Two distinct same-named trusted-CIDR
- * machines can therefore land in one group and the offline one may be swept —
- * accepted because the sweep is admin-confirmed and a wrongly removed
- * auto-approved client is re-admitted automatically by the same policy on
- * reconnect. Pre-provenance duplicates cannot be auto-pruned server-side, so
- * the same explicit admin confirmation is their cleanup boundary.
- */
 export function listStaleInventoryEntries(groups: DeviceInventoryGroup[]): DeviceInventoryEntry[] {
   return groups.flatMap((group) =>
     group.duplicates.filter(
@@ -289,12 +195,6 @@ export function findGatewayPresence(presence: PresenceEntry[]): PresenceEntry | 
   return presence.find((entry) => normalizeOptionalString(entry.mode)?.toLowerCase() === "gateway");
 }
 
-/**
- * Live presence beacons with no pairing or node-catalog row, e.g. clients on
- * shared token/password auth without a device identity. They were visible on
- * the retired Instances page; without this the merged Devices page would hide
- * live connections that the gateway intentionally tracks.
- */
 export function listUnpairedPresence(
   presence: PresenceEntry[],
   groups: DeviceInventoryGroup[],
@@ -309,16 +209,12 @@ export function listUnpairedPresence(
     if (normalizeOptionalString(entry.mode)?.toLowerCase() === "gateway") {
       return false;
     }
-    // Recently disconnected beacons linger for the presence TTL; only live
-    // connections earn a row here.
     if (normalizeOptionalString(entry.reason)?.toLowerCase() === "disconnect") {
       return false;
     }
     const ids = [entry.deviceId, entry.instanceId]
       .map((id) => normalizeOptionalString(id)?.toLowerCase())
       .filter((id): id is string => id !== undefined);
-    // Text-only system-event beacons carry no client identity; they are notes,
-    // not live connections, and would render as bogus "unknown client" rows.
     if (
       ids.length === 0 &&
       !normalizeOptionalString(entry.host) &&
@@ -338,8 +234,6 @@ export function resolveInventoryRemoval(entry: DeviceInventoryEntry): {
   const nonNodeRoles = entry.roles.filter((role) => role !== "node");
   return {
     removeNode: hasNodeRole || entry.node?.paired === true,
-    // node.pair.remove deletes node-only device rows itself; only records with
-    // other roles (or tokenless records) need the device-level removal too.
     removeDevice: Boolean(entry.device) && (nonNodeRoles.length > 0 || entry.roles.length === 0),
   };
 }

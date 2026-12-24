@@ -12,7 +12,6 @@ import type {
 } from "./types.js";
 
 export type SummaryLlm = Pick<OpenClawPluginApi["runtime"]["llm"], "complete">;
-type CompletionParams = Parameters<SummaryLlm["complete"]>[0];
 type SummaryLogger = Pick<SourceRuntime["logger"], "warn">;
 
 type SummaryResult = {
@@ -221,7 +220,6 @@ function parseResponse(raw: string, report: ReportDocument): SummaryResponse {
   const parsed = summaryResponseSchema.safeParse(value);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
-    // Schema paths/codes are safe; issue messages can echo response keys or values.
     throw new SummaryResponseError(
       issue ? `${issue.path.join(".") || "response"}: ${issue.code}` : "Invalid response shape.",
     );
@@ -316,11 +314,9 @@ export async function generateSummaries(params: {
   options: TeamReportsConfig["summaries"];
   llm: SummaryLlm;
   previous?: { report: ReportDocument; summary: SummaryDocument };
-  signal?: AbortSignal;
   logger?: SummaryLogger;
 }): Promise<SummaryResult> {
-  const { report, options, previous, signal } = params;
-  signal?.throwIfAborted();
+  const { report, options, previous } = params;
   const digest = buildEvidenceDigest(report);
   const fingerprint = createHash("sha256").update(digest).digest("hex");
   const generatedAtMs = Date.now();
@@ -328,7 +324,6 @@ export async function generateSummaries(params: {
     previous?.summary.fingerprint === fingerprint &&
     previous.report.period.period === report.period.period &&
     previous.report.period.key === report.period.key &&
-    // Enabled runs retry a stored fallback; disabled runs never carry a model-failure warning forward.
     (options.enabled ? previous.summary.source === "model" : !previous.summary.warnings?.length)
   ) {
     const storedMembers = new Map(previous.report.members.map((member) => [member.login, member]));
@@ -348,15 +343,13 @@ export async function generateSummaries(params: {
   if (!options.enabled || Buffer.byteLength(digest, "utf8") > MAX_DIGEST_BYTES) {
     return fallbackResult(report, fingerprint, generatedAtMs);
   }
-  const messages: CompletionParams["messages"] = [
+  const messages: Parameters<SummaryLlm["complete"]>[0]["messages"] = [
     { role: "system", content: SYSTEM_PROMPT },
     { role: "user", content: digest },
   ];
-  // Reserve overview space plus per-member prose for the complete roster on either attempt.
   const maxTokens = Math.min(32_000, 4_000 + 300 * report.members.length);
   let failureReason = "Model summary unavailable: invalid JSON after repair";
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    signal?.throwIfAborted();
     let result: Awaited<ReturnType<SummaryLlm["complete"]>>;
     try {
       result = await params.llm.complete({
@@ -366,10 +359,8 @@ export async function generateSummaries(params: {
         agentId: options.agentId,
         maxTokens,
         purpose: "team-reports summary",
-        signal,
       });
     } catch {
-      signal?.throwIfAborted();
       return fallbackResult(
         report,
         fingerprint,
@@ -378,7 +369,6 @@ export async function generateSummaries(params: {
         params.logger,
       );
     }
-    signal?.throwIfAborted();
     try {
       const parsed = parseResponse(result.text, report);
       return {

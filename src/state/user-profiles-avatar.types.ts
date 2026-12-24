@@ -17,6 +17,7 @@ export type UserProfileAvatarInspection = {
   profile: UserProfile | undefined;
   hasAvatar: boolean;
   avatar?: Omit<UserProfileAvatar, "bytes"> & { byteLength: number };
+  githubAvatarUrl?: string;
   emails: string[];
 };
 

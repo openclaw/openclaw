@@ -1,13 +1,12 @@
-// ACP result and event projection does not need the embedded or CLI execution runtime.
 import type { AcpRuntimeEvent } from "@openclaw/acp-core/runtime/types";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { ACP_TURN_TIMEOUT_DETAIL_CODE } from "../../acp/control-plane/manager.turn-timeout.js";
 import { formatAcpErrorChain } from "../../acp/runtime/errors.js";
 import { resolveAcpToolTerminalOutcome } from "../../acp/tool-status.js";
-import { normalizeReplyPayload } from "../../auto-reply/reply/normalize-reply.js";
 import { emitAgentAuditEvent, emitAgentEvent } from "../../infra/agent-events.js";
 import { emitTrustedDiagnosticEvent } from "../../infra/diagnostic-events.js";
+import { PROXY_ENV_KEYS as ACP_PROXY_ENV_KEYS } from "../../infra/net/proxy-env.js";
 import { redactSensitiveText } from "../../logging/redact.js";
 import { buildAgentRunTerminalOutcomeFromLifecycleEvent } from "../agent-run-terminal-outcome.js";
 import type { AgentRunTerminalReplySnapshot } from "../agent-run-terminal-reply.types.js";
@@ -15,16 +14,13 @@ import { resolveAgentRunAbortLifecycleFields } from "../run-termination.js";
 
 export function buildAcpResult(params: {
   payloadText: string;
-  terminalReply?: AgentRunTerminalReplySnapshot;
+  terminalReply: AgentRunTerminalReplySnapshot;
   startedAt: number;
   stopReason?: string;
   resultStatus?: Extract<AcpRuntimeEvent, { type: "done" }>["status"];
   abortSignal?: AbortSignal;
 }) {
-  const normalizedFinalPayload = normalizeReplyPayload({
-    text: params.payloadText,
-  });
-  const payloads = normalizedFinalPayload ? [normalizedFinalPayload] : [];
+  const payloads = params.payloadText ? [{ text: params.payloadText }] : [];
   const abortFields = resolveAgentRunAbortLifecycleFields(params.abortSignal);
   const resultCancelled = params.resultStatus === "cancelled";
   return {
@@ -33,7 +29,8 @@ export function buildAcpResult(params: {
       durationMs: Date.now() - params.startedAt,
       aborted: abortFields.aborted ?? resultCancelled,
       stopReason: abortFields.stopReason ?? (resultCancelled ? "stop" : params.stopReason),
-      ...(params.terminalReply ? { terminalReply: params.terminalReply } : {}),
+      terminalReply: params.terminalReply,
+      finalAssistantVisibleText: params.payloadText,
     },
   };
 }
@@ -74,14 +71,6 @@ export function emitAcpLifecycleStart(params: AcpLifecycleContext & { startedAt:
   });
 }
 
-const ACP_PROXY_ENV_KEYS = [
-  "HTTP_PROXY",
-  "HTTPS_PROXY",
-  "ALL_PROXY",
-  "http_proxy",
-  "https_proxy",
-  "all_proxy",
-] as const;
 type ActiveAcpTool = AcpRunIdentity & {
   toolCallId: string;
   toolName: string;
@@ -191,22 +180,16 @@ function emitAcpToolExecutionEvent(
   const activeTool = toolCallId ? params.toolTracker.active.get(toolCallId) : undefined;
   const terminalOutcome = resolveAcpToolTerminalOutcome(event.status);
   const toolName = acpAuditToolName(event.kind);
-  // ACP runtimes may replay terminal updates. Keep the closed identity until the run ends so a
-  // late progress/terminal pair cannot reopen one invocation as a second durable audit action.
   if (toolCallId && !activeTool) {
     if (params.toolTracker.terminalToolCallIds.has(toolCallId)) {
       return;
     }
-    // Never evict an open identity: once this run reaches its bound, ignore new identities until
-    // lifecycle cleanup releases the complete set. Other runs own independent trackers.
     const trackedIdentities =
       params.toolTracker.active.size + params.toolTracker.terminalToolCallIds.size;
     if (trackedIdentities >= MAX_TRACKED_ACP_TOOLS) {
       return;
     }
   }
-  // Without an identity, wait for a terminal event so every observed action closes immediately.
-  // Opening on progress would leave an unmatched audit action if the runtime omits its result.
   const startsUnidentifiedTool = toolCallId === undefined && terminalOutcome !== undefined;
   if (!activeTool && (toolCallId !== undefined || startsUnidentifiedTool)) {
     emitTrustedDiagnosticEvent({
@@ -417,6 +400,7 @@ export function emitAcpLifecycleError(
     error: unknown;
     abortSignal?: AbortSignal;
     terminalOutcome?: "blocked";
+    terminalReply?: AgentRunTerminalReplySnapshot;
   },
 ) {
   const terminalReason = resolveAcpToolTerminalReason(params.abortSignal, undefined, params.error);
@@ -432,6 +416,7 @@ export function emitAcpLifecycleError(
     ...(!params.auditOnly ? { error: formatAcpErrorChain(params.error) } : {}),
     endedAt: Date.now(),
     ...lifecycleFields,
+    ...(params.terminalReply ? { terminalReply: params.terminalReply } : {}),
   });
 }
 

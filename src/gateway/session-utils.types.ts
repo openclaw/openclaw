@@ -1,5 +1,3 @@
-// Shared Gateway session projection types.
-// Keeps server methods and Control UI payloads aligned.
 import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import type {
   SessionPlacement,
@@ -8,9 +6,10 @@ import type {
 } from "../../packages/gateway-protocol/src/index.js";
 import type { QueueMode } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { SessionObserverDigest } from "../../packages/gateway-protocol/src/schema/sessions.js";
-import type { StickyModelSelectionTarget } from "../agents/sticky-model-selection.js";
+import type { SessionsPatchResult as ProtocolSessionsPatchResult } from "../../packages/gateway-protocol/src/sessions-patch-result.js";
 import type { SessionPreviewItem } from "../config/sessions/session-history-read.types.js";
 import type { SessionEntry, SessionGoal, SessionOrigin } from "../config/sessions/types.js";
+import type { ModelSelectionScope } from "../config/types.agent-defaults.js";
 import type { PluginSessionExtensionProjection } from "../plugins/host-hooks.js";
 import type { FastModeSource } from "../shared/fast-mode.js";
 import type {
@@ -24,8 +23,6 @@ import type {
 import type { DeliveryContext } from "../utils/delivery-context.types.js";
 import type { PreparedGatewayModelCatalog } from "./server-model-catalog.types.js";
 
-// Shared Gateway session response contracts. Server methods, UI adapters, and
-// tests import these types so list/patch/preview payloads evolve together.
 export type GatewaySessionsDefaults = {
   communication?: Required<NonNullable<SessionEntry["communication"]>>;
   modelProvider: string | null;
@@ -38,10 +35,10 @@ export type GatewaySessionsDefaults = {
   thinkingLevels?: GatewayThinkingLevelOption[];
   thinkingOptions?: string[];
   thinkingDefault?: string;
-  modelSelectionTarget?: StickyModelSelectionTarget;
+  modelSelectionTarget?: ModelSelectionScope;
 };
 
-type SubagentRunState = "active" | "interrupted" | "historical";
+type SubagentRunState = "active" | "paused" | "interrupted" | "historical";
 
 export type GatewaySessionRow = Omit<SessionRow, "archivedBy" | "updatedAt" | "worktree"> & {
   worktree?: SessionEntry["worktree"];
@@ -68,6 +65,7 @@ export type GatewaySessionRow = Omit<SessionRow, "archivedBy" | "updatedAt" | "w
   thinkingLevels?: GatewayThinkingLevelOption[];
   thinkingOptions?: string[];
   thinkingDefault?: string;
+  cyberAccessProgram?: SessionEntry["cyberAccessProgram"];
   fastMode?: FastMode;
   effectiveFastMode?: FastMode;
   effectiveFastModeSource?: FastModeSource;
@@ -75,10 +73,15 @@ export type GatewaySessionRow = Omit<SessionRow, "archivedBy" | "updatedAt" | "w
   verboseLevel?: string;
   traceLevel?: string;
   reasoningLevel?: string;
+  reasoningDefault?: "on" | "off" | "stream";
   elevatedLevel?: string;
   sendPolicy?: "allow" | "deny";
   goal?: SessionGoal;
+  goalRunState?: "continuing" | "waiting" | "idle";
   hasActiveRun?: boolean;
+  backgroundProcessCount?: number;
+  waitingForBackgroundProcess?: boolean;
+  yieldWaitReasons?: SessionRow["yieldWaitReasons"];
   activeRunIds?: string[];
   hasAutomation?: boolean;
   subagentRunState?: SubagentRunState;
@@ -102,11 +105,6 @@ export type GatewaySessionRow = Omit<SessionRow, "archivedBy" | "updatedAt" | "w
   pluginExtensions?: PluginSessionExtensionProjection[];
 };
 
-/**
- * Compile-time drift guard: fails typecheck when the Gateway projection stops
- * matching the protocol schema's documented row fields. Value-level so the
- * unused-export scan sees a consumer.
- */
 const sessionRowSchemaDriftGuard: Pick<GatewaySessionRow, keyof SessionRow> extends SessionRow
   ? true
   : false = true;
@@ -132,23 +130,8 @@ export type SessionsPreviewResult = {
 
 export type SessionsListResult = SessionsListResultBase<GatewaySessionsDefaults, GatewaySessionRow>;
 
-/**
- * Per-agent completed model catalogs for a session listing. Scoped listings
- * carry exactly one agent's catalog; unscoped listings carry one per configured
- * agent so row projections stay owner-scoped.
- */
 export type SessionListModelCatalog = ReadonlyMap<string, PreparedGatewayModelCatalog | undefined>;
 
 export type SessionsPatchResult = SessionsPatchResultBase<SessionEntry> & {
-  entry: SessionEntry;
-  resolved?: {
-    modelProvider?: string;
-    model?: string;
-    agentRuntime?: GatewayAgentRuntime;
-    runtimeSelectionLocked?: boolean;
-    contextWindow?: string;
-    contextWindows?: GatewayContextWindowOption[];
-    thinkingLevel?: string;
-    thinkingLevels?: GatewayThinkingLevelOption[];
-  };
+  resolved?: NonNullable<ProtocolSessionsPatchResult["resolved"]>;
 };

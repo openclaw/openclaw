@@ -3,42 +3,55 @@ import {
   MessageChannel,
   receiveMessageOnPort,
   SHARE_ENV,
+  type MessagePort,
   type Worker,
   type WorkerOptions,
 } from "node:worker_threads";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
-import { createSpawnBrokerHost, type SpawnBrokerHost } from "../process/spawn-broker/host.js";
+import { createAttachmentBrokerHost } from "../process/spawn-broker/host.js";
+import { attachBrokerNativeResource } from "../process/spawn-broker/resource-client.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { captureSqliteWorkerEnvironmentData } from "./bun-sqlite-library.js";
+import { materializeErrorStack } from "./error-graph-internal.js";
 import { runWithMainThreadTask } from "./main-thread-stall.js";
 import { resolveRuntimeProcessEntrypointUrl } from "./runtime-process-url.js";
 import {
   captureRuntimeWorkerSource,
+  resolveRuntimeWorkerGenerationUrl,
   type RuntimeWorkerGeneration,
 } from "./runtime-worker-generation.js";
 import { resolveRuntimeWorkerThreadExecArgv } from "./runtime-worker-url.js";
+import {
+  captureSqliteDatabaseAdmissions,
+  createSqliteDatabaseAdmissionCursor,
+  type SqliteDatabaseAdmissionCursor,
+} from "./sqlite-database-admission.js";
 import { createCpuTrackedWorker, receiveWorkerMemoryPort } from "./worker-cpu.js";
+import { captureWorkerMemoryBudgetEnvironmentData } from "./worker-memory-budget.js";
 import { observeWorkerMessage, workerMessagePayloadBytes } from "./worker-message-metrics.js";
 import { NativeWorker } from "./worker-native-handle.js";
-import type {
-  NativeWorkerReply,
-  NativeWorkerRuntime,
-  NativeWorkerResourceDescriptor,
-  NativeWorkerResourceConnection,
-  NativeWorkerTaskPorts,
-  RetainedNativeWorker,
+import {
+  NATIVE_WORKER_LIFETIMES_KEY,
+  type NativeWorkerReply,
+  type NativeWorkerRuntime,
+  type NativeWorkerResourceDescriptor,
+  type NativeWorkerResourceConnection,
+  type NativeWorkerTaskPorts,
+  type RetainedNativeWorker,
 } from "./worker-native-lifecycle.types.js";
 import { nativePortIsOpen } from "./worker-native-port.js";
 
 type NativeRuntime = NativeWorkerRuntime & {
+  databaseAdmissionCursor: SqliteDatabaseAdmissionCursor;
   handles: Map<number, NativeWorker>;
   close(): Promise<void>;
 };
 
 export type RetainedNativeWorkerSource = {
   readonly hasActiveWorkers: boolean;
+  activeWorkerPaths(): (string | undefined)[];
   create(
     filename: string | URL,
     options?: WorkerOptions,
@@ -51,37 +64,55 @@ export type RetainedNativeWorkerSource = {
     input?: unknown,
     connect?: () => NativeWorkerResourceConnection,
   ): NativeWorkerResourceDescriptor;
-  /** The domain joins admitted work and its resources before shared native cleanup. */
+  captureIndependentResource(
+    moduleUrl: URL,
+    input?: unknown,
+  ): Promise<{
+    port: MessagePort;
+    ref(this: void): void;
+    unref(this: void): void;
+    retainBrokerUntilProcessExit(this: void): void;
+    close(): Promise<void>;
+  }>;
   retain(owner: object, closeOwner: () => Promise<void>): void;
-  /** Join an idle broker without closing registered domains or their independent work. */
+  retainSharedHost(closeEndpoints: () => Promise<void>): void;
   retireIdleBroker(): Promise<boolean>;
+  scheduleIdleBrokerRetirement(): void;
+};
+
+type NativeBrokerLifetime = {
+  host?: ReturnType<typeof createAttachmentBrokerHost>;
+  closing?: Promise<void>;
+  idleTimer?: ReturnType<typeof setTimeout>;
+  retainedUntilProcessExit?: boolean;
 };
 
 type NativeSource = RetainedNativeWorkerSource & {
   moduleUrl: URL;
   runtimeGeneration?: RuntimeWorkerGeneration;
   runtime?: NativeRuntime;
-  broker?: SpawnBrokerHost;
-  brokerClose?: Promise<void>;
+  broker: NativeBrokerLifetime;
   brokerModuleUrl: URL;
   closing: boolean;
   close(): Promise<void>;
 };
 
 const lifetime = resolveGlobalSingleton(
-  Symbol.for("openclaw.nativeWorkerLifetimes"),
+  NATIVE_WORKER_LIFETIMES_KEY,
   (): {
     nextId: number;
     sources: WeakMap<RuntimeWorkerGeneration, NativeSource>;
     defaultSource?: NativeSource;
+    defaultBroker: NativeBrokerLifetime;
   } => ({
     nextId: 0,
     sources: new WeakMap(),
+    defaultBroker: {},
   }),
   closeDefaultRetainedNativeWorkerSource,
+  "native-workers",
 );
 
-/** Terminal process cleanup joins the existing unbound owner without starting another. */
 export async function closeDefaultRetainedNativeWorkerSource(): Promise<void> {
   await lifetime.defaultSource?.close();
 }
@@ -100,6 +131,40 @@ function nativeCleanupFailures(results: PromiseSettledResult<unknown>[]): unknow
   return results.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
 }
 
+const NATIVE_BROKER_IDLE_MS = 60_000;
+
+function nativeResourceBroker(source: NativeSource) {
+  clearTimeout(source.broker.idleTimer);
+  source.broker.idleTimer = undefined;
+  return (source.broker.host ??= runInDetachedAsyncContext(() =>
+    createAttachmentBrokerHost(source.brokerModuleUrl),
+  ));
+}
+
+async function retireNativeResourceBroker(source: NativeSource): Promise<boolean> {
+  const brokerLifetime = source.broker;
+  clearTimeout(brokerLifetime.idleTimer);
+  brokerLifetime.idleTimer = undefined;
+  while (brokerLifetime.closing) {
+    await brokerLifetime.closing;
+  }
+  if (
+    [...(source.runtime?.handles.values() ?? [])].some((worker) => worker.ownsNativeResource) ||
+    brokerLifetime.retainedUntilProcessExit ||
+    brokerLifetime.host?.hasOpenNativeResourceClaims
+  ) {
+    return false;
+  }
+  const broker = brokerLifetime.host;
+  if (!broker) {
+    return true;
+  }
+  brokerLifetime.host = undefined;
+  await (brokerLifetime.closing = broker.close());
+  brokerLifetime.closing = undefined;
+  return true;
+}
+
 function nativeRuntime(source: NativeSource): NativeRuntime {
   if (source.closing) {
     throw new Error("Native worker source is closing");
@@ -114,6 +179,8 @@ function nativeRuntime(source: NativeSource): NativeRuntime {
   return runInDetachedAsyncContext(() => {
     const { port1, port2 } = new MessageChannel();
     const url = source.moduleUrl;
+    const databaseAdmissionCursor = createSqliteDatabaseAdmissionCursor();
+    captureSqliteDatabaseAdmissions(databaseAdmissionCursor);
     let worker: Worker;
     try {
       worker = createCpuTrackedWorker(url, {
@@ -148,19 +215,18 @@ function nativeRuntime(source: NativeSource): NativeRuntime {
       observeWorkerMessage(reply, "from_worker", "lifecycle");
       handles.get(reply.id)?.receive(reply);
     };
+    const readControlMessage = () => receiveMessageOnPort(port1);
     const runtime: NativeRuntime = {
+      databaseAdmissionCursor,
       handles,
       service() {
         for (;;) {
-          const next = runWithMainThreadTask("worker:control-decode", () =>
-            receiveMessageOnPort(port1),
-          );
+          const next = runWithMainThreadTask("worker:control-decode", readControlMessage);
           if (!next) {
             break;
           }
           receive(next.message);
         }
-        // Resource callbacks can add or retire handles during this pass.
         const resourceHandles = [...handles.values()];
         for (const handle of resourceHandles) {
           handle.serviceTaskPort();
@@ -178,26 +244,22 @@ function nativeRuntime(source: NativeSource): NativeRuntime {
           return;
         }
         if (!channelOpen) {
-          // Channel loss rejects callers, but only the separate native receipt
-          // releases Worker or child-process custody.
           fail(new Error("Native worker lifetime channel closed"));
           terminateOwner();
           return;
         }
-        source.broker?.serviceNativeResources();
+        source.broker.host?.serviceNativeResources();
       },
       post(message, transfers = []) {
         if (runtime.failure) {
           throw runtime.failure;
         }
         const bytes = workerMessagePayloadBytes(message);
-        port1.postMessage(message, [...transfers]);
+        port1.postMessage(message, transfers);
         observeWorkerMessage(message, "to_worker", "lifecycle", bytes ?? null);
       },
       resourceBroker() {
-        return (source.broker ??= runInDetachedAsyncContext(() =>
-          createSpawnBrokerHost({ nativeResources: true, workerUrl: source.brokerModuleUrl }),
-        ));
+        return nativeResourceBroker(source);
       },
       refreshReference() {
         if ([...handles.values()].some((handle) => handle.needsReference)) {
@@ -209,10 +271,8 @@ function nativeRuntime(source: NativeSource): NativeRuntime {
         }
       },
       close() {
-        if (handles.size) {
-          return Promise.reject(new Error("Native worker execution owners have not joined"));
-        }
         runtime.failure ??= new Error("Native worker lifetime owner is closing");
+        materializeErrorStack(runtime.failure);
         terminateOwner();
         return ownerJoined.promise;
       },
@@ -222,6 +282,7 @@ function nativeRuntime(source: NativeSource): NativeRuntime {
         return;
       }
       runtime.failure = toErrorObject(error, "Native worker lifetime owner failed");
+      materializeErrorStack(runtime.failure);
       for (const handle of handles.values()) {
         handle.ownerFailed(runtime.failure);
       }
@@ -231,17 +292,15 @@ function nativeRuntime(source: NativeSource): NativeRuntime {
       try {
         fail(error);
       } finally {
-        // A broken control channel is not an exit; only the actual owner join releases custody.
         terminateOwner();
       }
     });
     worker.on("message", (message: unknown) => receiveWorkerMemoryPort(worker, message));
     worker.on("error", fail);
     worker.once("exit", () => {
-      // Runtime teardown recursively joins descendant Workers. The extra turn also
-      // observes Bun's own parent-side join after its close callback returns.
       setImmediate(() => {
         const error = runtime.failure ?? new Error("Native worker lifetime owner exited");
+        materializeErrorStack(error);
         runtime.failure = error;
         source.closing = true;
         for (const handle of handles.values()) {
@@ -257,7 +316,6 @@ function nativeRuntime(source: NativeSource): NativeRuntime {
   });
 }
 
-/** Capture before queues; explicit undefined preserves an intentionally unbound lifetime. */
 export function captureRetainedNativeWorkerSource(options?: {
   runtimeGeneration?: RuntimeWorkerGeneration;
 }): RetainedNativeWorkerSource {
@@ -266,9 +324,7 @@ export function captureRetainedNativeWorkerSource(options?: {
     options === undefined
       ? captureRuntimeWorkerSource(supervisor)
       : {
-          moduleUrl: options.runtimeGeneration
-            ? options.runtimeGeneration.resolve(supervisor)
-            : supervisor,
+          moduleUrl: resolveRuntimeWorkerGenerationUrl(supervisor, options.runtimeGeneration),
           runtimeGeneration: options.runtimeGeneration,
         };
   const existing = captured.runtimeGeneration
@@ -277,39 +333,69 @@ export function captureRetainedNativeWorkerSource(options?: {
   if (existing) {
     return existing;
   }
+  if (!captured.runtimeGeneration && lifetime.defaultBroker.host?.nativeResourceAdmissionClosed) {
+    lifetime.defaultBroker = {};
+  }
   const source: NativeSource = {
     ...captured,
-    brokerModuleUrl: captured.runtimeGeneration
-      ? captured.runtimeGeneration.resolve(resolveRuntimeProcessEntrypointUrl("spawnBroker"))
-      : resolveRuntimeProcessEntrypointUrl("spawnBroker"),
+    broker: captured.runtimeGeneration ? {} : lifetime.defaultBroker,
+    brokerModuleUrl: resolveRuntimeWorkerGenerationUrl(
+      resolveRuntimeProcessEntrypointUrl("spawnBroker"),
+      captured.runtimeGeneration,
+    ),
     closing: false,
     get hasActiveWorkers() {
       return Boolean(source.runtime?.handles.size);
     },
-    async retireIdleBroker() {
-      await source.brokerClose;
-      if (source.hasActiveWorkers) {
-        return false;
-      }
+    activeWorkerPaths() {
+      return [...(source.runtime?.handles.values() ?? [])].map((worker) => worker.sourcePath);
+    },
+    retireIdleBroker() {
+      return retireNativeResourceBroker(source);
+    },
+    scheduleIdleBrokerRetirement() {
       const broker = source.broker;
-      source.broker = undefined;
-      await (source.brokerClose = broker?.close());
-      source.brokerClose = undefined;
-      return true;
+      if (
+        broker.idleTimer ||
+        !broker.host ||
+        broker.retainedUntilProcessExit ||
+        broker.host.hasOpenNativeResourceClaims
+      ) {
+        return;
+      }
+      broker.idleTimer = runInDetachedAsyncContext(() =>
+        setTimeout(function retireNativeBrokerAfterIdle() {
+          broker.idleTimer = undefined;
+          void retireNativeResourceBroker(source).catch((error: unknown) =>
+            process.emitWarning(`Native resource broker retirement failed: ${String(error)}`),
+          );
+        }, NATIVE_BROKER_IDLE_MS).unref(),
+      );
     },
     close() {
       return (closingOwners ??= Promise.resolve().then(async () => {
-        const results = await Promise.allSettled([...owners.values()].map((close) => close()));
-        const errors = nativeCleanupFailures(results);
-        if (errors.length) {
-          throw new AggregateError(errors, "Native worker execution owner cleanup failed");
+        try {
+          const results = await Promise.allSettled([...owners.values()].map((close) => close()));
+          const errors = nativeCleanupFailures(results);
+          if (errors.length) {
+            throw new AggregateError(errors, "Native worker execution owner cleanup failed");
+          }
+          await closeSharedHost?.();
+          if (source.hasActiveWorkers) {
+            throw new Error("Native worker execution owners have not joined");
+          }
+          source.closing = true;
+          await source.runtime?.close();
+          await retireNativeResourceBroker(source);
+          forgetNativeSource(source);
+          owners.clear();
+        } catch (error) {
+          if (!source.closing) {
+            closingOwners = undefined;
+          }
+          materializeErrorStack(error);
+          throw error;
         }
-        source.closing = true;
-        await source.runtime?.close();
-        await source.brokerClose;
-        await source.broker?.close();
-        forgetNativeSource(source);
-        owners.clear();
       }));
     },
     create(filename, workerOptions, resource, taskPorts) {
@@ -327,10 +413,103 @@ export function captureRetainedNativeWorkerSource(options?: {
         throw error;
       }
     },
+    async captureIndependentResource(moduleUrl, input) {
+      await source.broker.closing;
+      if (source.closing) {
+        throw new Error("Native worker source is closing");
+      }
+      const broker = nativeResourceBroker(source);
+      const { port1, port2 } = new MessageChannel();
+      const created = createDeferredCore();
+      const fail = (error: Error) => {
+        created.reject(error);
+        port2.close();
+      };
+      const lease = broker.captureNativeResource(
+        {
+          moduleUrl: String(
+            resolveRuntimeWorkerGenerationUrl(moduleUrl, captured.runtimeGeneration),
+          ),
+          input,
+          ownerPort: false,
+        },
+        {
+          message(response) {
+            if (response.type === "resource-created") {
+              created.resolve();
+            }
+          },
+          failed: fail,
+        },
+      );
+      const attachment = attachBrokerNativeResource(
+        lease.attachment,
+        port1,
+        (response) => lease.receive(response),
+        fail,
+      );
+      let closed = false;
+      let closing = false;
+      const resource = {
+        port: port2,
+        ref() {
+          lease.setReferenced(true);
+          port2.ref();
+        },
+        unref() {
+          if (closing) {
+            return;
+          }
+          lease.setReferenced(false);
+          port2.unref();
+        },
+        retainBrokerUntilProcessExit() {
+          source.broker.retainedUntilProcessExit = true;
+        },
+        async close() {
+          if (closed) {
+            return;
+          }
+          closing = true;
+          resource.ref();
+          if (!attachment.dispatched) {
+            lease.abandonUnattached();
+          } else {
+            await attachment.close();
+            await lease.close();
+            lease.release();
+          }
+          attachment.dispose();
+          port1.close();
+          port2.close();
+          closed = true;
+          owners.delete(resource);
+          if (source.closing) {
+            await retireNativeResourceBroker(source);
+          }
+        },
+      };
+      try {
+        await created.promise;
+        return resource;
+      } catch (error) {
+        try {
+          await resource.close();
+        } catch (cleanupError) {
+          source.retain(resource, () => resource.close());
+          throw new AggregateError(
+            [error, cleanupError],
+            "Native resource creation cleanup failed",
+            { cause: cleanupError },
+          );
+        }
+        throw error;
+      }
+    },
     captureResource(moduleUrl, workerDataKey, input, connect) {
       const inContext = AsyncLocalStorage.snapshot();
       return Object.freeze({
-        moduleUrl: String(captured.runtimeGeneration?.resolve(moduleUrl) ?? moduleUrl),
+        moduleUrl: String(resolveRuntimeWorkerGenerationUrl(moduleUrl, captured.runtimeGeneration)),
         workerDataKey,
         input: input === undefined ? undefined : structuredClone(input),
         connect: connect
@@ -350,11 +529,15 @@ export function captureRetainedNativeWorkerSource(options?: {
           : undefined,
       });
     },
+    retainSharedHost(closeEndpoints) {
+      closeSharedHost = closeEndpoints;
+    },
     retain(owner, closeOwner) {
       owners.set(owner, closeOwner);
       captured.runtimeGeneration?.retain(source, () => source.close());
     },
   };
+  let closeSharedHost: (() => Promise<void>) | undefined;
   const owners = new Map<object, () => Promise<void>>();
   let closingOwners: Promise<void> | undefined;
   if (captured.runtimeGeneration) {
@@ -365,7 +548,6 @@ export function captureRetainedNativeWorkerSource(options?: {
   return source;
 }
 
-/** Existing execution owners retain their queues; this capability owns only physical Worker lifetime. */
 export function createRetainedNativeWorker(
   filename: string | URL,
   options: WorkerOptions = {},
@@ -393,6 +575,7 @@ function startNativeWorker(
   const id = ++lifetime.nextId;
   let resourceConnection: NativeWorkerResourceConnection | undefined;
   let handle: NativeWorker | undefined;
+  let capturedAdmissions = false;
   try {
     resourceConnection = resource?.connect?.();
     handle = new NativeWorker(
@@ -407,12 +590,17 @@ function startNativeWorker(
     const { env, transferList = [], ...captured } = options;
     runtime.handles.set(id, handle);
     const retainedResource = resource ? handle.attachResource(resource) : undefined;
+    const databaseAdmissions = captureSqliteDatabaseAdmissions(runtime.databaseAdmissionCursor);
+    capturedAdmissions = true;
     runtime.post(
       {
         type: "create",
         id,
         filename: { kind: filename instanceof URL ? "url" : "path", value: String(filename) },
-        environmentData: captureSqliteWorkerEnvironmentData(),
+        environmentData: [
+          ...captureSqliteWorkerEnvironmentData(databaseAdmissions),
+          captureWorkerMemoryBudgetEnvironmentData(),
+        ],
         options: {
           ...captured,
           environment: { ...(env === SHARE_ENV ? process.env : (env ?? process.env)) },
@@ -425,6 +613,9 @@ function startNativeWorker(
       taskPorts ? [...transferList, taskPorts.worker] : transferList,
     );
   } catch (error) {
+    if (capturedAdmissions) {
+      runtime.databaseAdmissionCursor = createSqliteDatabaseAdmissionCursor();
+    }
     runtime.handles.delete(id);
     runtime.refreshReference();
     if (handle) {

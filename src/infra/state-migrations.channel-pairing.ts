@@ -1,20 +1,17 @@
-// Doctor-only import of legacy channel pairing JSON into shared SQLite state.
 import fs from "node:fs";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { normalizeUniqueStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { CHANNEL_IDS } from "../channels/ids.js";
 import { getPairingAdapter } from "../channels/plugins/pairing.js";
-import {
-  dedupePreserveOrder,
-  resolveAllowFromAccountId,
-  safeAccountKey,
-} from "../pairing/pairing-store-keys.js";
+import { resolveAllowFromAccountId, safeAccountKey } from "../pairing/pairing-store-keys.js";
 import { updateChannelPairingStateSnapshot } from "../pairing/pairing-store-sqlite.js";
 import type { PairingRequest } from "../pairing/pairing-store.js";
 import type { PairingChannel } from "../pairing/pairing-store.types.js";
 import { DEFAULT_ACCOUNT_ID } from "../routing/session-key.js";
 import { archiveLegacyImportSource } from "./state-migrations.storage.js";
+import { decodeUtf8Input, Utf8InputError } from "./utf8-input.js";
 
 const PAIRING_SUFFIX = "-pairing.json";
 const ALLOW_FROM_SUFFIX = "-allowFrom.json";
@@ -71,13 +68,11 @@ export function detectLegacyChannelPairingState(params: {
           (stem === channelId || stem.startsWith(`${channelId}-`)),
       );
     });
-  // Pairing requests carry their own account metadata. Only allowFrom filenames need
-  // config facts, which can materialize channel runtimes even when no input exists.
   const accounts =
     !accountDiscoveryDeferred && files.some((filename) => filename.endsWith(ALLOW_FROM_SUFFIX))
       ? params.resolveAccounts?.()
       : undefined;
-  const knownChannelIds = dedupePreserveOrder([
+  const knownChannelIds = normalizeUniqueStringEntries([
     ...CHANNEL_IDS,
     ...configuredChannelIds,
     ...pairedChannelIds,
@@ -90,7 +85,9 @@ export function detectLegacyChannelPairingState(params: {
     accountIds: Object.fromEntries(
       Object.entries(accounts?.accountIds ?? {}).map(([channel, accountIds]) => [
         channel,
-        dedupePreserveOrder(accountIds.map((accountId) => resolveAllowFromAccountId(accountId))),
+        normalizeUniqueStringEntries(
+          accountIds.map((accountId) => resolveAllowFromAccountId(accountId)),
+        ),
       ]),
     ),
     accountDiscoveryDeferred,
@@ -162,7 +159,6 @@ function parseAllowFromFilename(
       continue;
     }
     const accountKey = stem.slice(channel.length + 1);
-    // Fold case only: either side may contain punctuation that safe-key encoding would conflate.
     const matchingAccountIds = (accountIds[channel] ?? []).filter((accountId) => {
       try {
         const encodedAccountId = safeAccountKey(accountId);
@@ -172,7 +168,6 @@ function parseAllowFromFilename(
         }
         return accountId.toLowerCase() === accountKey.toLowerCase();
       } catch {
-        // One invalid configured candidate must not abort every legacy migration.
         return false;
       }
     });
@@ -181,9 +176,6 @@ function parseAllowFromFilename(
     } else if (matchingAccountIds.length > 1) {
       hasAccountCollision = true;
     } else if (accountKey === DEFAULT_ACCOUNT_ID && CHANNEL_IDS.includes(channel)) {
-      // "default" is canonical, so bundled `<channel>-default` files resolve without config.
-      // Keep this on CHANNEL_IDS: knownChannelIds also includes configured and pairing-file ids.
-      // After safeAccountKey finds no match, those other channels must remain unresolved.
       targets.push({ channel: channel as PairingChannel, accountId: DEFAULT_ACCOUNT_ID });
     } else if (accountIds[channel]) {
       hasRemovedAccount = true;
@@ -221,9 +213,9 @@ function normalizeLegacyPairingRequest(value: unknown): PairingRequest | null {
   return { id, code, createdAt, lastSeenAt, ...(meta && Object.keys(meta).length ? { meta } : {}) };
 }
 
-function readLegacyPairingRequests(filePath: string): PairingRequest[] | null {
+function readLegacyPairingRequests(filePath: string): PairingRequest[] | Utf8InputError | null {
   try {
-    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as unknown;
+    const parsed = JSON.parse(decodeUtf8Input(fs.readFileSync(filePath), filePath)) as unknown;
     if (!isRecord(parsed) || !Array.isArray(parsed.requests)) {
       return null;
     }
@@ -231,8 +223,8 @@ function readLegacyPairingRequests(filePath: string): PairingRequest[] | null {
       const request = normalizeLegacyPairingRequest(entry);
       return request ? [request] : [];
     });
-  } catch {
-    return null;
+  } catch (error) {
+    return error instanceof Utf8InputError ? error : null;
   }
 }
 
@@ -245,7 +237,6 @@ function normalizeAllowEntry(channel: PairingChannel, value: unknown): string {
   try {
     adapter = getPairingAdapter(channel);
   } catch {
-    // Doctor must preserve an unknown/external channel's ids even when its runtime is not loaded.
     adapter = null;
   }
   const normalized = adapter?.normalizeAllowEntry ? adapter.normalizeAllowEntry(raw) : raw;
@@ -253,9 +244,12 @@ function normalizeAllowEntry(channel: PairingChannel, value: unknown): string {
   return entry === "*" ? "" : entry;
 }
 
-function readLegacyAllowFrom(filePath: string, channel: PairingChannel): string[] | null {
+function readLegacyAllowFrom(
+  filePath: string,
+  channel: PairingChannel,
+): string[] | Utf8InputError | null {
   try {
-    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as unknown;
+    const parsed = JSON.parse(decodeUtf8Input(fs.readFileSync(filePath), filePath)) as unknown;
     const values = Array.isArray(parsed)
       ? parsed
       : isRecord(parsed) && Array.isArray(parsed.allowFrom)
@@ -264,11 +258,11 @@ function readLegacyAllowFrom(filePath: string, channel: PairingChannel): string[
     if (!values) {
       return null;
     }
-    return dedupePreserveOrder(
+    return normalizeUniqueStringEntries(
       values.map((value) => normalizeAllowEntry(channel, value)).filter(Boolean),
     );
-  } catch {
-    return null;
+  } catch (error) {
+    return error instanceof Utf8InputError ? error : null;
   }
 }
 
@@ -318,8 +312,10 @@ export function migrateLegacyChannelPairingState(params: {
     const pairingChannel = parsePairingFilename(filename);
     if (pairingChannel) {
       const requests = readLegacyPairingRequests(filePath);
-      if (!requests) {
-        warnings.push(`Legacy channel pairing file unreadable; left in place at ${filePath}`);
+      if (!Array.isArray(requests)) {
+        (requests instanceof Utf8InputError ? recoverableWarnings : warnings).push(
+          `Legacy channel pairing file unreadable; left in place at ${filePath}`,
+        );
         continue;
       }
       updateChannelPairingStateSnapshot(pairingChannel, params.env, (state) => {
@@ -361,14 +357,16 @@ export function migrateLegacyChannelPairingState(params: {
       continue;
     }
     const entries = readLegacyAllowFrom(filePath, allowTarget.target.channel);
-    if (!entries) {
-      warnings.push(`Legacy channel allowFrom file unreadable; left in place at ${filePath}`);
+    if (!Array.isArray(entries)) {
+      (entries instanceof Utf8InputError ? recoverableWarnings : warnings).push(
+        `Legacy channel allowFrom file unreadable; left in place at ${filePath}`,
+      );
       continue;
     }
     const accountId = resolveAllowFromAccountId(allowTarget.target.accountId);
     updateChannelPairingStateSnapshot(allowTarget.target.channel, params.env, (state) => {
       state.allowFrom ??= {};
-      state.allowFrom[accountId] = dedupePreserveOrder([
+      state.allowFrom[accountId] = normalizeUniqueStringEntries([
         ...(state.allowFrom[accountId] ?? []),
         ...entries,
       ]);

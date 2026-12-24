@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
-import { isWithinDir } from "@openclaw/fs-safe/path";
+import { isWithinDir, safeStatSync } from "@openclaw/fs-safe/path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { resolveStateDir } from "../config/paths.js";
 import { resolveAgentsDirFromSessionStorePath } from "../config/sessions/paths.js";
@@ -15,7 +15,7 @@ import {
   normalizeAgentId,
 } from "../routing/session-key.js";
 import { hasErrnoCode } from "./errno.js";
-import { existsDir, migrationFileExists, safeReadDir } from "./state-migrations.fs.js";
+import { readDirectoryEntriesSync } from "./path-existence.js";
 import type { SessionStoreAliasPlan } from "./state-migrations.types.js";
 
 type SessionStorePathRelationship = "same" | "different" | "unknown";
@@ -48,8 +48,6 @@ function resolveSessionStorePathRelationship(
 }
 
 export function sessionStorePathsMatch(left: string, right: string): boolean {
-  // Ownership checks must fail closed: an inaccessible path may still alias the
-  // readable store, so preserve shared-owner policy until identity is known.
   return resolveSessionStorePathRelationship(left, right) !== "different";
 }
 
@@ -87,12 +85,9 @@ function sessionStorePathsHaveDistinctEntries(left: string, right: string): bool
     return false;
   }
   try {
-    // Replacing a final-component symlink splits it from its target. Parent
-    // symlink spellings are safe because both names still address one entry.
     if (fs.lstatSync(left).isSymbolicLink() || fs.lstatSync(right).isSymbolicLink()) {
       return true;
     }
-    // Hard links resolve to distinct pathnames and split on replacement.
     return fs.realpathSync.native(left) !== fs.realpathSync.native(right);
   } catch (err) {
     if (!hasErrnoCode(err, "ENOENT") && !hasErrnoCode(err, "ENOTDIR")) {
@@ -132,8 +127,6 @@ export function resolveSessionStoreAliasPlan(
   };
 }
 
-// Doctor migration must read legacy session stores even before a per-agent
-// SQLite DB exists; active runtime discovery remains SQLite-validated.
 export function resolveLegacyAcpMetadataSessionStoreTargets(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,
@@ -162,10 +155,10 @@ export function resolveLegacyAcpMetadataSessionStoreTargets(
   }
 
   for (const agentsDir of agentsDirs) {
-    if (!existsDir(agentsDir)) {
+    if (!safeStatSync(agentsDir)?.isDirectory()) {
       continue;
     }
-    for (const entry of safeReadDir(agentsDir)) {
+    for (const entry of readDirectoryEntriesSync(agentsDir)) {
       if (!entry.isDirectory()) {
         continue;
       }
@@ -186,7 +179,7 @@ function isManagedLegacySessionStorePathSafe(storePath: string): boolean {
   if (!agentsDir) {
     return true;
   }
-  if (!migrationFileExists(resolvedStorePath)) {
+  if (!safeStatSync(resolvedStorePath)?.isFile()) {
     return true;
   }
 

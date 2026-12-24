@@ -1,5 +1,3 @@
-/** Immutable execution identity context storage and run-admission projection. */
-
 import type { Selectable } from "kysely";
 import { validateExecutionIdentityContextV1 } from "../../packages/gateway-protocol/src/audit-run-validators.js";
 import type { ExecutionIdentityContextV1 } from "../../packages/gateway-protocol/src/schema/audit-run.js";
@@ -22,14 +20,15 @@ import {
 } from "../state/openclaw-state-db.js";
 import { createOpenClawStateSchemaEnsurer } from "../state/openclaw-state-feature-schema-ensure.js";
 import { clearAuditIdentityKeyCacheForDatabase } from "./audit-identity.js";
+import { createAuditRetentionPruner } from "./audit-retention-cache.js";
 import { hasExecutionDecisionFactsForRunInDatabase } from "./execution-decision-facts.js";
 import {
   ExecutionDecisionCursorError,
   presentExecutionDecisionReceiptsInDatabase,
 } from "./execution-decision-receipts.js";
 import {
-  parseExecutionIdentityAdmissionEnvelope,
   parseExecutionIdentityAdmissionWork,
+  type ExecutionIdentityAdmissionEnvelope,
   type ExecutionIdentityAdmissionToken,
 } from "./execution-identity-admission.js";
 import {
@@ -71,7 +70,6 @@ type ExecutionIdentityStoreOptions = OpenClawStateDatabaseOptions & {
   };
 };
 
-/** Feature-table availability belongs to the admitted read connection, not its queries. */
 export type ExecutionIdentityInspectionSchemaFacts = OwnerLifecycleSchemaFacts &
   Readonly<{ executionIdentityContexts: boolean; auditEvents: boolean }>;
 
@@ -129,25 +127,21 @@ function readRowByExecutionId(
   );
 }
 
-function readRowsByRunId(
+function selectRowsByRunId(
   db: EngineConnection,
   runId: string,
   now: number,
   offset: number,
   limit: number,
-): ExecutionIdentityRow[] {
-  return executeSqliteQuerySync(
-    db,
-    executionIdentityDb(db)
-      .selectFrom("execution_identity_contexts")
-      .selectAll()
-      .where("run_id", "=", runId)
-      .where("created_at", ">=", now - EXECUTION_IDENTITY_CONTEXT_RETENTION_MS)
-      .orderBy("created_at", "asc")
-      .orderBy("execution_id", "asc")
-      .offset(offset)
-      .limit(limit),
-  ).rows;
+) {
+  return executionIdentityDb(db)
+    .selectFrom("execution_identity_contexts")
+    .where("run_id", "=", runId)
+    .where("created_at", ">=", now - EXECUTION_IDENTITY_CONTEXT_RETENTION_MS)
+    .orderBy("created_at", "asc")
+    .orderBy("execution_id", "asc")
+    .offset(offset)
+    .limit(limit);
 }
 
 function deleteExpiredExecutionIdentityContexts(db: EngineConnection, now: number, limit: number) {
@@ -165,52 +159,62 @@ function deleteExpiredExecutionIdentityContexts(db: EngineConnection, now: numbe
   );
 }
 
-function pruneExecutionIdentityContextsAfterInsert(
-  db: EngineConnection,
-  now: number,
-  limits: { maxRows: number; pruneBatchRows: number },
-): void {
-  const kysely = executionIdentityDb(db);
-  const expired = deleteExpiredExecutionIdentityContexts(db, now, limits.pruneBatchRows);
-  const expiredCount = Number(expired.numAffectedRows ?? 0n);
-  const remainingPruneBudget = Math.max(0, limits.pruneBatchRows - expiredCount);
-  if (remainingPruneBudget > 0) {
-    // Derive overflow from committed rows inside this transaction. A process-local
-    // count misses writes from the Gateway worker or a concurrent direct CLI.
-    const retainedIds = kysely
+function readExecutionIdentityContextCount(db: EngineConnection): number {
+  const row = executeSqliteQueryTakeFirstSync(
+    db,
+    executionIdentityDb(db)
       .selectFrom("execution_identity_contexts")
-      .select("context_id")
-      .orderBy("created_at", "desc")
-      .orderBy("context_id", "desc")
-      .limit(limits.maxRows);
-    const oldestOverflowIds = kysely
-      .selectFrom("execution_identity_contexts")
-      .select("context_id")
-      .where("context_id", "not in", retainedIds)
-      .orderBy("created_at", "asc")
-      .orderBy("context_id", "asc")
-      .limit(remainingPruneBudget);
-    executeSqliteQuerySync(
-      db,
-      kysely.deleteFrom("execution_identity_contexts").where("context_id", "in", oldestOverflowIds),
-    );
-  }
+      .select((eb) => eb.fn.countAll<number>().as("count")),
+  );
+  return normalizeSqliteNumber(row?.count ?? null) ?? 0;
 }
 
-/** Delete one bounded batch during the existing audit startup/hourly maintenance tick. */
+function readOldestExecutionIdentityContextCreatedAt(db: EngineConnection): number | undefined {
+  const row = executeSqliteQueryTakeFirstSync(
+    db,
+    executionIdentityDb(db)
+      .selectFrom("execution_identity_contexts")
+      .select((eb) => eb.fn.min<number | null>("created_at").as("oldest")),
+  );
+  return normalizeSqliteNumber(row?.oldest ?? null);
+}
+
+function deleteOverflowExecutionIdentityContexts(db: EngineConnection, limit: number) {
+  const kysely = executionIdentityDb(db);
+  const oldestOverflowIds = kysely
+    .selectFrom("execution_identity_contexts")
+    .select("context_id")
+    .orderBy("created_at", "asc")
+    .orderBy("context_id", "asc")
+    .limit(limit);
+  return executeSqliteQuerySync(
+    db,
+    kysely.deleteFrom("execution_identity_contexts").where("context_id", "in", oldestOverflowIds),
+  );
+}
+
+const executionIdentityContextRetentionPruner = createAuditRetentionPruner({
+  retentionMs: EXECUTION_IDENTITY_CONTEXT_RETENTION_MS,
+  readRowCount: readExecutionIdentityContextCount,
+  readOldestTimestamp: readOldestExecutionIdentityContextCreatedAt,
+  deleteExpired: (db, now, limit) =>
+    Number(deleteExpiredExecutionIdentityContexts(db, now, limit).numAffectedRows ?? 0n),
+  deleteOverflow: (db, limit) =>
+    Number(deleteOverflowExecutionIdentityContexts(db, limit).numAffectedRows ?? 0n),
+});
+
 export function pruneExpiredExecutionIdentityContextsInDatabase(params: {
   now?: number;
   database: OpenClawStateDatabaseOptions & { database: OpenClawStateDatabase };
 }): number {
   const databaseOptions = params.database;
   const database = openOpenClawStateDatabase(databaseOptions);
-  // Maintenance must not create opt-in storage. First capture owns schema creation;
-  // once the table exists, cleanup remains active even after collection is disabled.
   if (!tableExists(database.db, "execution_identity_contexts")) {
     return 0;
   }
   return runOpenClawStateWriteTransaction(
     ({ db }) => {
+      executionIdentityContextRetentionPruner.invalidate(db);
       const deleted = deleteExpiredExecutionIdentityContexts(
         db,
         params.now ?? Date.now(),
@@ -223,24 +227,23 @@ export function pruneExpiredExecutionIdentityContextsInDatabase(params: {
   );
 }
 
-/** Worker-owned canonicalization and persistence for one accepted admission envelope. */
 function persistExecutionIdentityAdmissionEnvelope(
-  input: unknown,
+  envelope: ExecutionIdentityAdmissionEnvelope,
   options: ExecutionIdentityStoreOptions = {},
 ): ExecutionIdentityContextV1 {
-  // Structured clone removes the admission-side freeze. Revalidate all bounds
-  // before schema/key access so malformed messages never reach persistence.
-  const envelope = parseExecutionIdentityAdmissionEnvelope(input);
   ensureExecutionIdentityContextSchema(options);
   const executionId = envelope.executionId;
   const opened = openOpenClawStateDatabase(options);
-  // HMAC lookup/key creation and canonical serialization finish before BEGIN.
-  // The transaction only rereads the authoritative row and synchronously commits.
   const plannedContext = buildExecutionIdentityContext(opened.db, envelope, {
     contextId: envelope.contextId,
     createdAt: envelope.createdAt,
   });
   const plannedContextJson = JSON.stringify(plannedContext);
+  const plannedContextBytes = Buffer.byteLength(plannedContextJson, "utf8");
+  if (plannedContextBytes > EXECUTION_IDENTITY_CONTEXT_MAX_BYTES) {
+    throw new Error("prepared execution identity context exceeds 16 KiB");
+  }
+  executionIdentityContextRetentionPruner.prepare(opened.db);
   let transactionDatabase: EngineConnection | undefined;
   try {
     return runOpenClawStateWriteTransaction(
@@ -249,8 +252,6 @@ function persistExecutionIdentityAdmissionEnvelope(
         const existing = readRowByExecutionId(db, executionId);
         if (existing) {
           const context = parseExecutionIdentityRow(existing);
-          // Full canonical bytes, including the captured ID and timestamp, own replay identity.
-          // Never rewrite a newly captured envelope to resemble the retained execution context.
           if (plannedContextJson !== existing.context_json) {
             throw new Error("execution identity context conflict for execution");
           }
@@ -258,21 +259,20 @@ function persistExecutionIdentityAdmissionEnvelope(
         }
         executeSqliteQuerySync(
           db,
-          executionIdentityDb(db)
-            .insertInto("execution_identity_contexts")
-            .values({
-              context_id: plannedContext.contextId,
-              execution_id: plannedContext.executionId,
-              run_id: plannedContext.runId,
-              created_at: plannedContext.createdAt,
-              coverage_state: plannedContext.coverageState,
-              context_bytes: Buffer.byteLength(plannedContextJson, "utf8"),
-              context_json: plannedContextJson,
-            }),
+          executionIdentityDb(db).insertInto("execution_identity_contexts").values({
+            context_id: plannedContext.contextId,
+            execution_id: plannedContext.executionId,
+            run_id: plannedContext.runId,
+            created_at: plannedContext.createdAt,
+            coverage_state: plannedContext.coverageState,
+            context_bytes: plannedContextBytes,
+            context_json: plannedContextJson,
+          }),
         );
-        pruneExecutionIdentityContextsAfterInsert(
+        executionIdentityContextRetentionPruner.pruneAfterInsert(
           db,
           options.now ?? Date.now(),
+          plannedContext.createdAt,
           options.limits ?? {
             maxRows: EXECUTION_IDENTITY_CONTEXT_MAX_ROWS,
             pruneBatchRows: EXECUTION_IDENTITY_CONTEXT_PRUNE_BATCH_ROWS,
@@ -291,7 +291,6 @@ function persistExecutionIdentityAdmissionEnvelope(
   }
 }
 
-/** A durable recovery retry may only confirm the originally captured execution. */
 function verifyExecutionIdentityAdmissionRetry(
   token: ExecutionIdentityAdmissionToken,
   options: ExecutionIdentityReadOptions = {},
@@ -302,7 +301,6 @@ function verifyExecutionIdentityAdmissionRetry(
   }
   const existing = readRowByExecutionId(db, token.executionId);
   if (!existing) {
-    // Never reconstruct identity from the later runtime after an ambiguous restart.
     throw new Error("execution identity recovery evidence unavailable");
   }
   const context = parseExecutionIdentityRow(existing);
@@ -317,7 +315,6 @@ function verifyExecutionIdentityAdmissionRetry(
   return context;
 }
 
-/** Worker-owned persistence/verification for one accepted bounded queue item. */
 export function processExecutionIdentityAdmissionWorkInDatabase(
   input: unknown,
   options: ExecutionIdentityStoreOptions & { database: OpenClawStateDatabase },
@@ -328,7 +325,6 @@ export function processExecutionIdentityAdmissionWorkInDatabase(
     : verifyExecutionIdentityAdmissionRetry(work.token, options);
 }
 
-/** Read one exact execution while turning malformed rows into typed diagnostics. */
 function readExecutionIdentityContextByExecutionId(
   db: EngineConnection,
   executionId: string,
@@ -345,7 +341,6 @@ function readExecutionIdentityContextByExecutionId(
   }
   const createdAt = normalizeSqliteNumber(row.created_at);
   if (createdAt !== undefined && createdAt < now - EXECUTION_IDENTITY_CONTEXT_RETENTION_MS) {
-    // Expired context JSON must never be parsed while bounded maintenance catches up.
     return { status: "expired", runId: row.run_id };
   }
   try {
@@ -535,7 +530,7 @@ function inspectRunSelector(
   const runId = ensureBoundedExecutionIdentityRef(params.runId, "run id");
   const now = params.now;
   const firstMatches = schema.executionIdentityContexts
-    ? readRowsByRunId(db, runId, now, 0, 2)
+    ? executeSqliteQuerySync(db, selectRowsByRunId(db, runId, now, 0, 2).selectAll()).rows
     : [];
   if (firstMatches.length === 1) {
     let context: ExecutionIdentityContextV1;
@@ -567,7 +562,14 @@ function inspectRunSelector(
   if (firstMatches.length > 1) {
     const offset = params.executionOffset ?? 0;
     const limit = params.executionLimit ?? 50;
-    const page = readRowsByRunId(db, runId, now, offset, limit + 1);
+    const page = executeSqliteQuerySync(
+      db,
+      selectRowsByRunId(db, runId, now, offset, limit + 1).select([
+        "execution_id",
+        "context_id",
+        "created_at",
+      ]),
+    ).rows;
     const candidates = page.slice(0, limit).map((row) => ({
       executionId: row.execution_id,
       contextId: row.context_id,
@@ -649,7 +651,6 @@ function inspectRunSelector(
   return missingInspectionResult({ runId });
 }
 
-/** Query only the fixed-read worker's admitted connection. */
 export function inspectExecutionIdentityRunInDatabase(
   db: EngineConnection,
   params: ExecutionIdentityInspectionQuery,
@@ -660,7 +661,6 @@ export function inspectExecutionIdentityRunInDatabase(
     : inspectRunSelector(db, params, schema);
 }
 
-/** Inspect one exact execution or discover bounded executions without host SQLite. */
 export async function inspectExecutionIdentityRun(
   params: ExecutionIdentityInspectionParams,
   options: Pick<OpenClawStateDatabaseOptions, "path" | "env"> & { now?: number } = {},

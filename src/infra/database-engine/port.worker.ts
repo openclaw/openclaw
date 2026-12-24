@@ -1,54 +1,70 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
-import type { Client } from "pg";
+import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
+import type { QueryResult } from "pg";
 import { encodeSqliteValue, escapedSqliteText } from "../../snapshot/sqlite-cell-codec.js";
-import { readTableColumns } from "../../state/openclaw-state-db-schema-helpers.js";
+import { openNodeSqliteDatabase } from "../node-sqlite.js";
 import { decodePostgresRows } from "../postgres-sync/protocol.js";
 import { assertSqliteIntegrity } from "../sqlite-integrity.js";
 import { admitSqliteSchema, getAdmittedSqliteSchemaFacts } from "../sqlite-schema-facts.js";
 import { quoteSqliteIdentifier as quote } from "../sqlite-schema-sql.js";
-import {
-  readAutoincrementHighWater,
-  restoreAutoincrementHighWater,
-  withSqliteForeignKeysDisabled,
-} from "../sqlite-strict.js";
+import { restoreAutoincrementHighWater, withSqliteForeignKeysDisabled } from "../sqlite-strict.js";
 import { runSqliteImmediateTransactionSync } from "../sqlite-transaction.js";
 import { writeSqliteUserVersion } from "../sqlite-user-version.js";
+import { readSqlitePortAllocation } from "./port-allocation-fact.js";
+import {
+  admitDatabasePortDescriptor,
+  DatabasePortDataError,
+  type PortDescriptor,
+  type PortEndpoint,
+  type PortRow,
+  type PortTable,
+} from "./port-descriptor.js";
+import { createPortTableDigest, PORT_ROW_DIGEST } from "./port-row-digest.js";
 import {
   assertPostgresCatalog,
   postgresCatalogQuery,
   readPostgresCatalog,
-  type PostgresCatalogFact,
 } from "./postgres-catalog.js";
+import {
+  refreshPostgresPlannerStatistics,
+  type PostgresPlannerStatistics,
+} from "./postgres-planner-statistics.js";
+import { readPostgresPortCapabilities } from "./postgres-port-capabilities.js";
+export {
+  admitDatabasePortDescriptor,
+  DatabasePortDataError,
+  inspectSqlitePortSchema,
+  type PortDescriptor,
+} from "./port-descriptor.js";
 
-export class DatabasePortDataError extends Error {}
-
-type PortRow = Record<string, SQLInputValue>;
-type PortTable = {
-  name: string;
-  columns: readonly { name: string; type: string }[];
-  pk: readonly string[];
-  identities: readonly { column: string; autoIncrement: boolean }[];
-};
-export type PortDescriptor = {
-  id: string;
-  version: number;
-  minimumPostgresVersion: number;
-  tables: readonly PortTable[];
-  sqlite: string;
-  preData: string;
-  postData: string;
-  expectedCatalog: readonly PostgresCatalogFact[];
-  derive?: Readonly<Record<string, (row: PortRow) => PortRow>>;
-};
 export type PortVerification = {
+  digest?: typeof PORT_ROW_DIGEST;
   tables: Record<string, { rows: number; sha256: string }>;
   allocations: Record<string, { value: string; called: boolean }>;
 };
-type Endpoint =
-  | { engine: "sqlite"; db: DatabaseSync }
-  | { engine: "postgres"; db: Client; namespace: string };
+
+export async function migrateDatabasePortSource(
+  sourcePath: string,
+  descriptor: PortDescriptor,
+  sourceVersion: number,
+  assertCurrent: () => void,
+): Promise<PortVerification> {
+  assertCurrent();
+  await descriptor.migrateSqliteSource?.(sourcePath, sourceVersion, assertCurrent);
+  using db = openNodeSqliteDatabase(sourcePath, { readOnly: true, readBigInts: true });
+  const source = { engine: "sqlite" as const, db };
+  const { catalog: _catalog, ...verification } = await inspectDatabasePort(source, descriptor);
+  return verification;
+}
+type Endpoint = PortEndpoint;
+const copiedTables = (descriptor: PortDescriptor) =>
+  descriptor.tables.filter(
+    (table) =>
+      !descriptor.projections?.some((projection) => projection.tables.includes(table.name)),
+  );
+
 const MAX_ROWS = 1000,
   MAX_BYTES = 4 * 1024 * 1024;
 const qualified = (endpoint: Endpoint, table: string) =>
@@ -84,18 +100,140 @@ function checkRow(table: PortTable, row: PortRow): number {
   return bytes;
 }
 
+function validatePortRow(
+  table: PortTable,
+  row: PortRow,
+  maxRowBytes: number,
+  derive: ((row: PortRow) => PortRow) | undefined,
+  normalize: boolean,
+): number {
+  const derived = derive?.(row);
+  if (
+    !normalize &&
+    derived &&
+    Object.entries(derived).some(([key, value]) => !isDeepStrictEqual(value, row[key]))
+  ) {
+    throw new DatabasePortDataError(`Port derived columns differ: ${table.name}`);
+  }
+  Object.assign(row, derived);
+  const size = checkRow(table, row);
+  if (size > maxRowBytes) {
+    throw new DatabasePortDataError(
+      `Port row in ${table.name} needs ${size} bytes; increase maxRowBytes explicitly.`,
+    );
+  }
+  return size;
+}
+
+function supportsPostgresStreaming(endpoint: Extract<Endpoint, { engine: "postgres" }>) {
+  if ("native" in endpoint.db) {
+    return false;
+  }
+  const parameters: unknown = Object.getOwnPropertyDescriptor(
+    endpoint.db,
+    "connectionParameters",
+  )?.value;
+  if (!parameters || typeof parameters !== "object") {
+    return false;
+  }
+  const timeout = Object.getOwnPropertyDescriptor(parameters, "query_timeout");
+  const queryTimeout: unknown = timeout?.value;
+  return Boolean(timeout && Object.hasOwn(timeout, "value") && !queryTimeout);
+}
+
+async function readPostgresTable(
+  endpoint: Extract<Endpoint, { engine: "postgres" }>,
+  table: PortTable,
+  copiedRows: number | null | undefined,
+  consume: (row: PortRow) => void,
+): Promise<void> {
+  const { Query } = await import("pg");
+  const keyed = table.pk.length > 0;
+  const order = (keyed ? table.pk : table.columns.map(({ name }) => name))
+    .map((name) => `${quote(name)}${keyed ? "" : " ASC NULLS FIRST"}`)
+    .join(",");
+  const columns = table.columns.map(({ name }) => quote(name)).join(",");
+  const select = `SELECT ${columns} FROM ${qualified(endpoint, table.name)} ORDER BY ${order}`;
+  const cursor =
+    copiedRows != null && copiedRows < MAX_ROWS
+      ? undefined
+      : quote(`port_read_${randomUUID().replaceAll("-", "")}`);
+  if (cursor) {
+    await endpoint.db.query(`DECLARE ${cursor} NO SCROLL CURSOR FOR ${select}`);
+  }
+  for (;;) {
+    const count = await new Promise<number>((resolve, reject) => {
+      let failure: Error | undefined;
+      let rows = 0;
+      const query = new Query<Record<string, unknown>>({
+        text: cursor ? `FETCH FORWARD ${MAX_ROWS} FROM ${cursor}` : `${select} LIMIT ${MAX_ROWS}`,
+      });
+      query.on("row", (raw, result) => {
+        if (failure) {
+          return;
+        }
+        try {
+          if (!result) {
+            throw new DatabasePortDataError("Port canonical verification failed");
+          }
+          const decoded = decodePostgresRows({ fields: result.fields, rows: [raw] }, true)[0]!;
+          const row: PortRow = {};
+          for (const { name } of table.columns) {
+            row[name] = decoded[name]!;
+          }
+          consume(row);
+          rows++;
+        } catch (error) {
+          failure = toErrorObject(error, "Port canonical verification failed");
+        }
+      });
+      query.once("error", (error) => {
+        reject(failure ?? toErrorObject(error, "Port canonical verification failed"));
+      });
+      query.once("end", (result: QueryResult<Record<string, unknown>>) => {
+        if (failure) {
+          reject(failure);
+        } else if (result.rowCount !== rows) {
+          reject(new DatabasePortDataError("Port canonical verification failed"));
+        } else {
+          resolve(rows);
+        }
+      });
+      endpoint.db.query(query);
+    });
+    if (count < MAX_ROWS) {
+      break;
+    }
+    if (!cursor) {
+      throw new DatabasePortDataError("Port canonical verification failed");
+    }
+  }
+  if (cursor) {
+    await endpoint.db.query(`CLOSE ${cursor}`);
+  }
+}
+
 async function* readBatches(
   endpoint: Endpoint,
   table: PortTable,
   maxRowBytes: number,
   derive: ((row: PortRow) => PortRow) | undefined,
   normalize: boolean,
+  decode: ((row: PortRow) => PortRow) | undefined,
 ) {
-  if (!table.pk.length) {
-    throw new DatabasePortDataError(`Port requires a canonical key: ${table.name}`);
-  }
   const names = table.columns.map((c) => quote(c.name));
-  const keys = table.pk.map(quote).join(",");
+  const keyed = table.pk.length > 0;
+  const orderColumns = keyed ? table.pk : table.columns.map((column) => column.name);
+  const keys = orderColumns
+    .map((name) => `${quote(name)}${keyed ? "" : " ASC NULLS FIRST"}`)
+    .join(",");
+  const sourceOrder =
+    endpoint.engine === "sqlite"
+      ? orderColumns
+          .map((name) => `${quote(table.name)}.${quote(name)}${keyed ? "" : " ASC NULLS FIRST"}`)
+          .join(",")
+      : keys;
+  let offset = 0;
   const rowBytes = table.columns
     .map((c) =>
       ["text", "bytea"].includes(c.type) ? `coalesce(octet_length(${quote(c.name)}),0)` : "8",
@@ -117,12 +255,12 @@ async function* readBatches(
             ])
             .join(",")
         : names.join(",");
-    const page = `SELECT ${projection} FROM ${qualified(endpoint, table.name)}${where} ORDER BY ${keys} LIMIT ${limit}`;
+    const page = `SELECT ${projection} FROM ${qualified(endpoint, table.name)}${where} ORDER BY ${sourceOrder} LIMIT ${limit}${keyed ? "" : ` OFFSET ${offset}`}`;
     const sql =
       endpoint.engine === "sqlite"
         ? page
         : `WITH page AS (${page}), sized AS (
-      SELECT page.*, sum(${rowBytes}) OVER (ORDER BY ${keys}) AS __port_size,
+      SELECT page.*, sum(${rowBytes}) OVER (ORDER BY ${keys} ROWS UNBOUNDED PRECEDING) AS __port_size,
       row_number() OVER (ORDER BY ${keys}) AS __port_row FROM page)
       SELECT ${names.join(",")} FROM sized WHERE __port_size <= ${MAX_BYTES} OR __port_row = 1 ORDER BY ${keys}`;
     let rows: Iterable<PortRow>;
@@ -131,7 +269,7 @@ async function* readBatches(
       rows = statement.iterate(...params);
     } else {
       const result = await endpoint.db.query(sql, params.map(binding));
-      rows = decodePostgresRows({ ...result, rowCount: result.rowCount ?? 0 }, true);
+      rows = decodePostgresRows(result, true);
     }
     let count = 0,
       bytes = 0;
@@ -150,21 +288,10 @@ async function* readBatches(
         }
         row[name] = value;
       });
-      const derived = derive?.(row);
-      if (
-        !normalize &&
-        derived &&
-        Object.entries(derived).some(([key, value]) => !isDeepStrictEqual(value, row[key]))
-      ) {
-        throw new DatabasePortDataError(`Port derived columns differ: ${table.name}`);
+      if (endpoint.engine === "sqlite") {
+        Object.assign(row, decode?.(row));
       }
-      Object.assign(row, derived);
-      const size = checkRow(table, row);
-      if (size > maxRowBytes) {
-        throw new DatabasePortDataError(
-          `Port row in ${table.name} needs ${size} bytes; increase maxRowBytes explicitly.`,
-        );
-      }
+      const size = validatePortRow(table, row, maxRowBytes, derive, normalize);
       if (batch.length && bytes + size > MAX_BYTES) {
         yield batch;
         batch = [];
@@ -173,7 +300,11 @@ async function* readBatches(
       batch.push(row);
       bytes += size;
       count++;
-      cursor = table.pk.map((k) => row[k]!);
+      if (keyed) {
+        cursor = table.pk.map((k) => row[k]!);
+      } else {
+        offset++;
+      }
     }
     if (batch.length) {
       yield batch;
@@ -184,12 +315,12 @@ async function* readBatches(
   }
 }
 
-async function allocations(
+export async function readDatabasePortAllocations(
   endpoint: Endpoint,
   descriptor: PortDescriptor,
 ): Promise<PortVerification["allocations"]> {
   const result: PortVerification["allocations"] = {};
-  for (const table of descriptor.tables) {
+  for (const table of copiedTables(descriptor)) {
     for (const identity of table.identities) {
       const key = `${table.name}.${identity.column}`;
       if (endpoint.engine === "postgres") {
@@ -199,30 +330,42 @@ async function allocations(
         ]);
         const row = (
           await endpoint.db.query(
-            `SELECT greatest(last_value, coalesce(retained, last_value))::text AS value, is_called OR coalesce(retained >= last_value, false) AS called FROM ${sequence.rows[0].name} CROSS JOIN (SELECT max(${quote(identity.column)}) AS retained FROM ${qualified(endpoint, table.name)}) m`,
+            `SELECT last_value::text AS value, is_called AS called FROM ${sequence.rows[0].name}`,
           )
         ).rows[0];
         result[key] = { value: row.value, called: row.called };
       } else {
-        const statement = sqliteStatement(
+        result[key] = readSqlitePortAllocation(
           endpoint.db,
-          `SELECT max(${quote(identity.column)}) AS value FROM ${quote(table.name)}`,
+          table.name,
+          identity.column,
+          identity.autoIncrement,
         );
-        let value = statement.get()?.value;
-        if (identity.autoIncrement) {
-          const high = readAutoincrementHighWater(endpoint.db, table.name);
-          if (
-            high !== null &&
-            (value === null || (typeof value === "bigint" && BigInt(high) > value))
-          ) {
-            value = BigInt(high);
-          }
-        }
-        result[key] = { value: String(value ?? 1), called: value !== null && value !== undefined };
       }
     }
   }
   return result;
+}
+
+export function sqlitePortAllocations(
+  descriptor: PortDescriptor,
+  physical: PortVerification["allocations"],
+  source: PortVerification["allocations"],
+): PortVerification["allocations"] {
+  const expected = { ...source };
+  for (const table of copiedTables(descriptor)) {
+    for (const identity of table.identities) {
+      const key = `${table.name}.${identity.column}`;
+      if (
+        !identity.autoIncrement ||
+        !source[key]!.called ||
+        BigInt(physical[key]!.value) > BigInt(source[key]!.value)
+      ) {
+        expected[key] = physical[key]!;
+      }
+    }
+  }
+  return expected;
 }
 
 async function restoreAllocations(
@@ -230,7 +373,7 @@ async function restoreAllocations(
   descriptor: PortDescriptor,
   facts: PortVerification["allocations"],
 ) {
-  for (const table of descriptor.tables) {
+  for (const table of copiedTables(descriptor)) {
     for (const identity of table.identities) {
       const fact = facts[`${table.name}.${identity.column}`]!;
       if (endpoint.engine === "postgres") {
@@ -283,14 +426,28 @@ async function insertBatch(
 async function scan(
   endpoint: Endpoint,
   descriptor: PortDescriptor,
-  maxRowBytes: number,
+  legacyDigest: boolean,
+  maxRowBytes = 128 * 1024 * 1024,
+  postgresVerificationRows?: Readonly<Record<string, number | null>>,
   destination?: Endpoint,
   assertCurrent = () => {},
-) {
+  transformRow?: (table: string, row: PortRow) => PortRow | undefined,
+): Promise<Pick<PortVerification, "digest" | "tables">> {
   const tables: PortVerification["tables"] = {};
-  for (const table of descriptor.tables) {
-    const hash = createHash("sha256").update(JSON.stringify(table.columns) + "\n");
-    let rows = 0;
+  for (const table of copiedTables(descriptor)) {
+    const digest = createPortTableDigest(table.columns, legacyDigest);
+    if (
+      endpoint.engine === "postgres" &&
+      postgresVerificationRows &&
+      supportsPostgresStreaming(endpoint)
+    ) {
+      await readPostgresTable(endpoint, table, postgresVerificationRows[table.name], (row) => {
+        validatePortRow(table, row, maxRowBytes, descriptor.derive?.[table.name], false);
+        digest.add(row);
+      });
+      tables[table.name] = digest.result();
+      continue;
+    }
     let pending: Promise<void> | undefined;
     const stream = readBatches(
       endpoint,
@@ -298,6 +455,7 @@ async function scan(
       maxRowBytes,
       descriptor.derive?.[table.name],
       Boolean(destination),
+      descriptor.decodeSqlite?.[table.name],
     );
     try {
       let next = stream.next();
@@ -306,19 +464,21 @@ async function scan(
         if (done) {
           break;
         }
-        for (const row of batch) {
-          hash.update(
-            JSON.stringify(table.columns.map((c) => encodeSqliteValue(row[c.name]))) + "\n",
-          );
-          rows++;
+        const copied = transformRow
+          ? batch.flatMap((row) => {
+              const transformed = transformRow(table.name, row);
+              return transformed ? [transformed] : [];
+            })
+          : batch;
+        for (const row of copied) {
+          digest.add(row);
         }
         await pending;
-        // Start the remote read before a synchronous SQLite write; PG writes can start first.
         if (destination?.engine === "sqlite") {
           next = stream.next();
         }
-        if (destination) {
-          pending = insertBatch(destination, table, batch, assertCurrent);
+        if (destination && copied.length) {
+          pending = insertBatch(destination, table, copied, assertCurrent);
           void pending.catch(() => {});
         }
         if (destination?.engine !== "sqlite") {
@@ -329,14 +489,15 @@ async function scan(
     } finally {
       await Promise.all([pending, stream.return(undefined)]);
     }
-    tables[table.name] = { rows, sha256: hash.digest("hex") };
+    tables[table.name] = digest.result();
   }
-  return tables;
+  return legacyDigest ? { tables } : { digest: PORT_ROW_DIGEST, tables };
 }
 
 async function catalogEvidence(
   endpoint: Extract<Endpoint, { engine: "postgres" }>,
   descriptor: PortDescriptor,
+  sourceProjection = false,
 ) {
   await endpoint.db.query("SELECT set_config('search_path', $1, false)", [
     quote(endpoint.namespace),
@@ -344,10 +505,37 @@ async function catalogEvidence(
   const facts = readPostgresCatalog(
     (await endpoint.db.query(postgresCatalogQuery(endpoint.namespace, true))).rows[0].catalog,
   ).filter((f) => f.table !== "openclaw_schema_meta");
-  assertPostgresCatalog(
-    facts.filter((f) => !f.kind.endsWith("Definition")),
-    descriptor.expectedCatalog,
-  );
+  if (
+    !sourceProjection &&
+    facts.some(
+      (fact) =>
+        (fact.kind === "viewDefinition" &&
+          !descriptor.postgresDerivedViews?.includes(fact.table)) ||
+        (fact.kind === "triggerDefinition" &&
+          !descriptor.postgresDerivedTables?.includes(fact.table) &&
+          !descriptor.triggers?.some(
+            (trigger) =>
+              fact.value !== null &&
+              typeof fact.value === "object" &&
+              "name" in fact.value &&
+              fact.value.name === trigger.name &&
+              fact.table === trigger.table,
+          )),
+    )
+  ) {
+    throw new DatabasePortDataError(
+      "Unknown PostgreSQL trigger or view; complete descriptor coverage required",
+    );
+  }
+  if (!sourceProjection) {
+    assertPostgresCatalog(
+      facts.filter(
+        (f) =>
+          !f.kind.endsWith("Definition") && !descriptor.postgresDerivedTables?.includes(f.table),
+      ),
+      descriptor.expectedCatalog,
+    );
+  }
   const invalid = await endpoint.db.query(
     `SELECT 1 FROM pg_constraint c JOIN pg_namespace n ON n.oid=c.connamespace WHERE n.nspname=$1 AND NOT c.convalidated UNION ALL SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid=i.indrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1 AND NOT i.indisvalid`,
     [endpoint.namespace],
@@ -355,29 +543,46 @@ async function catalogEvidence(
   if (invalid.rowCount) {
     throw new DatabasePortDataError("Port catalog has unvalidated constraints or invalid indexes");
   }
-  return facts
-    .filter((f) => f.kind.endsWith("Definition"))
-    .map((f) => ({
-      table: f.table,
-      kind: f.kind,
-      value: JSON.parse(
-        JSON.stringify(f.value).replaceAll(endpoint.namespace, "__port_schema__"),
-      ) as unknown,
-    }));
+  const quotedNamespace = JSON.stringify(quote(endpoint.namespace)).slice(1, -1);
+  for (const fact of facts) {
+    const value = JSON.stringify(fact.value)
+      .replaceAll(`${quotedNamespace}.`, "__port_schema__.")
+      .replaceAll(endpoint.namespace, "__port_schema__");
+    fact.value = JSON.parse(value) as unknown;
+  }
+  return facts;
 }
+
+const postgresSchemaMetaSql =
+  "CREATE TABLE openclaw_schema_meta (store TEXT PRIMARY KEY, version BIGINT NOT NULL, store_id TEXT NOT NULL)";
 
 async function referenceCatalog(
   endpoint: Extract<Endpoint, { engine: "postgres" }>,
   descriptor: PortDescriptor,
+  source?: Extract<Endpoint, { engine: "postgres" }>,
 ) {
+  const sourcePostData = source && (await descriptor.postgresSourcePostData?.(source));
   const reference = { ...endpoint, namespace: `port_verify_${randomUUID().replaceAll("-", "")}` };
   await endpoint.db.query("BEGIN");
   try {
     await endpoint.db.query(
       `CREATE SCHEMA ${quote(reference.namespace)}; SET LOCAL search_path = ${quote(reference.namespace)}`,
     );
-    await endpoint.db.query(descriptor.preData + "\n" + descriptor.postData);
-    return await catalogEvidence(reference, descriptor);
+    await endpoint.db.query(
+      descriptor.preData +
+        "\n;\n" +
+        descriptor.postData +
+        "\n;\n" +
+        postgresSchemaMetaSql +
+        "\n;\n" +
+        (descriptor.postgresPostData?.(reference.namespace) ?? ""),
+    );
+    const base = await catalogEvidence(reference, descriptor);
+    if (sourcePostData) {
+      await endpoint.db.query(sourcePostData(reference.namespace));
+      return { base, source: await catalogEvidence(reference, descriptor, true) };
+    }
+    return { base, source: undefined };
   } finally {
     await endpoint.db.query("ROLLBACK");
   }
@@ -403,69 +608,38 @@ async function assertSourceIdentity(
   }
 }
 
-/** Validate the canonical SQLite surface before scanning or owner migration. */
-export function inspectSqlitePortSchema(
-  db: DatabaseSync,
-  descriptor: PortDescriptor,
-  pendingColumns: Readonly<Record<string, readonly string[]>> = {},
-): void {
-  assertSqliteIntegrity(db, "Port SQLite source");
-  admitSqliteSchema(db);
-  const facts = getAdmittedSqliteSchemaFacts(db);
-  if (
-    !facts ||
-    facts.views.size ||
-    facts.triggers.size ||
-    [...facts.tables].some(
-      (name) =>
-        !name.startsWith("sqlite_") && !descriptor.tables.some((table) => table.name === name),
-    )
-  ) {
-    throw new DatabasePortDataError(
-      "Unknown SQLite table, trigger or view; complete descriptor coverage required",
-    );
-  }
-  for (const table of descriptor.tables) {
-    const columns = readTableColumns(db, table.name);
-    const expected = new Set(table.columns.map((column) => column.name));
-    const pending = pendingColumns[table.name] ?? [];
-    if (
-      !columns.size ||
-      [...columns].some((name) => !expected.has(name)) ||
-      [...expected].some((name) => !columns.has(name) && !pending.includes(name))
-    ) {
-      throw new DatabasePortDataError(
-        `Unknown or missing columns in ${table.name}; complete descriptor coverage required`,
-      );
-    }
-  }
-}
-
-/** Offline recovery inspection, never a runtime foreign-writer probe. */
 export async function inspectDatabasePort(
   source: Endpoint,
-  descriptor: PortDescriptor,
+  baseDescriptor: PortDescriptor,
   storeId?: string,
   verifyDefinitions = false,
+  legacyDigest = false,
 ) {
+  const descriptor = await admitDatabasePortDescriptor(source, baseDescriptor);
   let definitions: Awaited<ReturnType<typeof referenceCatalog>> | undefined;
   if (source.engine === "postgres") {
     await assertSourceIdentity(source, descriptor, storeId ?? "");
-    definitions = verifyDefinitions ? await referenceCatalog(source, descriptor) : undefined;
+    definitions =
+      verifyDefinitions || descriptor.postgresSourcePostData
+        ? await referenceCatalog(source, descriptor, source)
+        : undefined;
     await source.db.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
   } else {
-    inspectSqlitePortSchema(source.db, descriptor);
     source.db.exec("BEGIN");
   }
   try {
-    const catalog = source.engine === "postgres" ? await catalogEvidence(source, descriptor) : [];
+    let catalog =
+      source.engine === "postgres"
+        ? await catalogEvidence(source, descriptor, Boolean(definitions?.source))
+        : [];
     if (definitions) {
-      assertPostgresCatalog(catalog, definitions);
+      assertPostgresCatalog(catalog, definitions.source ?? definitions.base);
+      catalog = definitions.base;
     }
     return {
       catalog,
-      tables: await scan(source, descriptor, 64 * 1024 * 1024),
-      allocations: await allocations(source, descriptor),
+      ...(await scan(source, descriptor, legacyDigest)),
+      allocations: await readDatabasePortAllocations(source, descriptor),
     };
   } finally {
     if (source.engine === "postgres") {
@@ -476,27 +650,24 @@ export async function inspectDatabasePort(
   }
 }
 
-/** One capability contract for dry-run evidence and the actual copy session. */
-export async function readPostgresPortCapabilities(db: Client, descriptor: PortDescriptor) {
-  const server = (
-    await db.query<{ version: number; encoding: string; client_encoding: string }>(
-      "SELECT current_setting('server_version_num')::int AS version, current_setting('server_encoding') AS encoding, current_setting('client_encoding') AS client_encoding",
-    )
-  ).rows[0];
-  if (
-    !server ||
-    server.version < descriptor.minimumPostgresVersion * 10000 ||
-    server.encoding !== "UTF8" ||
-    server.client_encoding !== "UTF8"
-  ) {
-    throw new DatabasePortDataError(
-      `Observed PostgreSQL ${server?.version}/${server?.encoding}/${server?.client_encoding}; required PostgreSQL >=${descriptor.minimumPostgresVersion} and UTF8 server/client`,
+async function copyPostgresTables(
+  source: Extract<Endpoint, { engine: "postgres" }>,
+  destination: Extract<Endpoint, { engine: "postgres" }>,
+  descriptor: PortDescriptor,
+  assertCurrent: () => void,
+) {
+  const rows: Record<string, number | null> = {};
+  for (const table of copiedTables(descriptor)) {
+    assertCurrent();
+    const columns = table.columns.map((c) => quote(c.name)).join(",");
+    const result = await destination.db.query(
+      `INSERT INTO ${qualified(destination, table.name)} (${columns}) SELECT ${columns} FROM ${qualified(source, table.name)}`,
     );
+    rows[table.name] = result.rowCount;
   }
-  return { version: server.version, encoding: server.encoding };
+  return rows;
 }
 
-/** Offline worker API: caller owns tracked readBigInts SQLite handles, migrated source, fresh destination, and exclusive custody. No publication. */
 export async function materializeDatabasePort(params: {
   source: Endpoint;
   destination: Endpoint;
@@ -505,12 +676,27 @@ export async function materializeDatabasePort(params: {
   assertCurrent: () => void;
   maxRowBytes?: number;
   sourceAllocations?: PortVerification["allocations"];
+  activeFragments?: readonly string[];
+  onPlannerStatistics?: (result: PostgresPlannerStatistics) => void;
+  transformRow?: (table: string, row: PortRow) => PortRow | undefined;
+  legacyDigest?: boolean;
 }): Promise<PortVerification> {
-  const { source, destination, descriptor, assertCurrent } = params;
-  if (source.engine === destination.engine) {
+  const { source, destination, assertCurrent, legacyDigest = false } = params;
+  const sameServer =
+    source.engine === "postgres" &&
+    destination.engine === "postgres" &&
+    source.db === destination.db &&
+    source.namespace !== destination.namespace;
+  if (source.engine === destination.engine && !sameServer) {
     throw new DatabasePortDataError("Port endpoints must use different engines");
   }
-  const maxRowBytes = params.maxRowBytes ?? 64 * 1024 * 1024;
+  const descriptor = await admitDatabasePortDescriptor(
+    source,
+    params.descriptor,
+    params.activeFragments,
+  );
+  const maxRowBytes = params.maxRowBytes;
+  const streamVerification = sameServer && maxRowBytes === undefined;
   const postgres = [source, destination].find(
     (endpoint): endpoint is Extract<Endpoint, { engine: "postgres" }> =>
       endpoint.engine === "postgres",
@@ -534,19 +720,26 @@ export async function materializeDatabasePort(params: {
     }
   }
   assertCurrent();
-  const definitions = await referenceCatalog(postgres, descriptor);
+  const definitions = await referenceCatalog(
+    postgres,
+    descriptor,
+    source.engine === "postgres" ? source : undefined,
+  );
   if (source.engine === "postgres") {
-    assertPostgresCatalog(await catalogEvidence(source, descriptor), definitions);
+    assertPostgresCatalog(
+      await catalogEvidence(source, descriptor, Boolean(definitions.source)),
+      definitions.source ?? definitions.base,
+    );
   }
-  if (source.engine === "postgres") {
-    await source.db.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
-  } else {
+  if (source.engine === "sqlite") {
     source.db.exec("BEGIN");
+  } else if (!sameServer) {
+    await source.db.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
   }
   try {
     if (destination.engine === "postgres") {
       await destination.db.query(
-        "BEGIN; SET LOCAL synchronous_commit = on; SET LOCAL statement_timeout = '1h'",
+        `BEGIN${sameServer ? " ISOLATION LEVEL REPEATABLE READ" : ""}; SET LOCAL synchronous_commit = on; SET LOCAL statement_timeout = '1h'`,
       );
       assertCurrent();
       await destination.db.query(`CREATE SCHEMA ${quote(destination.namespace)}`);
@@ -554,37 +747,91 @@ export async function materializeDatabasePort(params: {
       await destination.db.query(descriptor.preData);
     } else {
       withSqliteForeignKeysDisabled(destination.db, () => destination.db.exec(descriptor.sqlite));
+      for (const trigger of descriptor.triggers ?? []) {
+        destination.db.exec(`DROP TRIGGER ${quote(trigger.name)}`);
+      }
     }
-    const facts = params.sourceAllocations ?? (await allocations(source, descriptor));
-    const tables = await scan(source, descriptor, maxRowBytes, destination, assertCurrent);
+    const facts =
+      params.sourceAllocations ?? (await readDatabasePortAllocations(source, descriptor));
+    const copiedRows = sameServer
+      ? await copyPostgresTables(source, destination, descriptor, assertCurrent)
+      : undefined;
+    const verificationRows = streamVerification ? copiedRows : undefined;
+    const copied = sameServer
+      ? await scan(source, descriptor, legacyDigest, maxRowBytes, verificationRows)
+      : await scan(
+          source,
+          descriptor,
+          legacyDigest,
+          maxRowBytes,
+          undefined,
+          destination,
+          assertCurrent,
+          params.transformRow,
+        );
     assertCurrent();
     await restoreAllocations(destination, descriptor, facts);
+    for (const projection of descriptor.projections ?? []) {
+      assertCurrent();
+      await projection.rebuild(destination);
+    }
+    const minReader = Math.min(
+      descriptor.version,
+      (await descriptor.readMinReader?.(source)) ?? descriptor.version,
+    );
     if (destination.engine === "postgres") {
       assertCurrent();
       await destination.db.query(descriptor.postData);
-      assertPostgresCatalog(await catalogEvidence(destination, descriptor), definitions);
-      await destination.db.query(
-        "CREATE TABLE openclaw_schema_meta (store TEXT PRIMARY KEY, version BIGINT NOT NULL, store_id TEXT NOT NULL)",
-      );
-      await destination.db.query("INSERT INTO openclaw_schema_meta VALUES ($1,$2,$3)", [
-        descriptor.id,
-        descriptor.version,
-        params.storeId,
-      ]);
+      await destination.db.query(postgresSchemaMetaSql);
+      if (minReader < descriptor.version) {
+        await destination.db.query("ALTER TABLE openclaw_schema_meta ADD COLUMN min_reader BIGINT");
+        await destination.db.query("INSERT INTO openclaw_schema_meta VALUES ($1,$2,$3,$4)", [
+          descriptor.id,
+          descriptor.version,
+          params.storeId,
+          minReader,
+        ]);
+      } else {
+        await destination.db.query("INSERT INTO openclaw_schema_meta VALUES ($1,$2,$3)", [
+          descriptor.id,
+          descriptor.version,
+          params.storeId,
+        ]);
+      }
+      const postgresPostData = descriptor.postgresPostData?.(destination.namespace);
+      if (postgresPostData) {
+        await destination.db.query(postgresPostData);
+      }
+      assertPostgresCatalog(await catalogEvidence(destination, descriptor), definitions.base);
     } else {
+      for (const trigger of descriptor.triggers ?? []) {
+        destination.db.exec(trigger.sql);
+      }
       writeSqliteUserVersion(destination.db, descriptor.version);
+      if (minReader < descriptor.version) {
+        descriptor.writeSqliteMinReader?.(destination.db, minReader);
+      }
       assertSqliteIntegrity(destination.db, "Port SQLite destination");
     }
     const verified = {
-      tables: await scan(destination, descriptor, maxRowBytes),
-      allocations: await allocations(destination, descriptor),
+      ...(await scan(destination, descriptor, legacyDigest, maxRowBytes, verificationRows)),
+      allocations: await readDatabasePortAllocations(destination, descriptor),
     };
-    if (!isDeepStrictEqual(verified, { tables, allocations: facts })) {
+    const expected =
+      destination.engine === "sqlite"
+        ? sqlitePortAllocations(descriptor, verified.allocations, facts)
+        : facts;
+    if (!isDeepStrictEqual(verified, { ...copied, allocations: expected })) {
       throw new DatabasePortDataError("Port canonical verification failed");
     }
     if (destination.engine === "postgres") {
       assertCurrent();
       await destination.db.query("COMMIT");
+      const statistics = await refreshPostgresPlannerStatistics(
+        destination.db,
+        destination.namespace,
+      );
+      params.onPlannerStatistics?.(statistics);
     }
     return verified;
   } catch (error) {
@@ -593,10 +840,10 @@ export async function materializeDatabasePort(params: {
     }
     throw error;
   } finally {
-    if (source.engine === "postgres") {
-      await source.db.query("ROLLBACK");
-    } else {
+    if (source.engine === "sqlite") {
       source.db.exec("ROLLBACK");
+    } else if (!sameServer) {
+      await source.db.query("ROLLBACK");
     }
   }
 }

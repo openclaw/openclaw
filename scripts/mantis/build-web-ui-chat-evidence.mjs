@@ -1,26 +1,8 @@
 #!/usr/bin/env node
-// Builds a Mantis evidence manifest from Control UI web chat proof artifacts.
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-
-function parseArgs(argv) {
-  const args = {};
-  for (let index = 0; index < argv.length; index += 1) {
-    const key = argv[index];
-    if (!key.startsWith("--")) {
-      throw new Error(`Unexpected argument: ${key}`);
-    }
-    const name = key.slice(2).replaceAll("-", "_");
-    const value = argv[index + 1];
-    if (!value || value.startsWith("--")) {
-      throw new Error(`Missing value for ${key}`);
-    }
-    args[name] = value;
-    index += 1;
-  }
-  return args;
-}
+import { parseMantisCliArgs } from "./cli-args.mjs";
 
 function normalizeStatus(value) {
   const normalized = String(value ?? "")
@@ -130,7 +112,7 @@ function renderReport({ candidateRef, candidateSha, outputDir, status, artifacts
 }
 
 export function writeWebUiChatEvidence(rawArgs = process.argv.slice(2)) {
-  const args = parseArgs(rawArgs);
+  const args = parseMantisCliArgs(rawArgs);
   if (!args.output_dir) {
     throw new Error("Missing --output-dir.");
   }
@@ -145,8 +127,6 @@ export function writeWebUiChatEvidence(rawArgs = process.argv.slice(2)) {
     throw new Error("Evidence already exists in --output-dir; use a fresh invocation directory.");
   }
   const status = normalizeStatus(args.status);
-  // The workflow owns this fresh invocation root. Keep every attempt, including
-  // incomplete retries; never pick a newest capture from a shared history root.
   const captures = readdirSync(outputDir, { withFileTypes: true })
     .filter((entry) => entry.isDirectory() && entry.name.startsWith("mantis-chat-proof-"))
     .map((entry) => entry.name)

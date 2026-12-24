@@ -1,7 +1,7 @@
 import { setImmediate } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import type { ComputerToolTransport } from "../../agents/tools/computer-tool.js";
 import { onAgentEvent, type AgentEventPayload } from "../../infra/agent-events.js";
 import {
@@ -21,10 +21,10 @@ import { createWorkerComputerTool } from "../../worker/computer-runtime.js";
 import { createDesktopSessionRegistry } from "../desktop/session-registry.js";
 import { createTestApprovalFixture } from "../exec-approval-manager.test-support.js";
 import {
-  createApprovalClientLookup,
   createOperatorClient,
   expectSinglePendingApproval,
 } from "../node-invoke-plugin-policy.test-helpers.js";
+import { createApprovalClientLookup } from "../server-methods/approval-request.test-support.js";
 import { createWorkerComputerService } from "./computer-service.js";
 import {
   COMPUTER_USE,
@@ -209,7 +209,7 @@ describe("session computer transport", () => {
     await expect(transport.invoke(request("snapshot"))).resolves.toEqual({ ok: true });
     await expect(transport.invoke(request("type"))).resolves.toEqual({ ok: true });
     attached = false;
-    await expect(transport.invoke(request("type"))).rejects.toThrow("authority changed");
+    await expect(transport.invoke(request("type"))).rejects.toThrow("placement changed");
     expect(h.state.environment.attachedSessionIds).toEqual([]);
     await service.close();
     expect(h.nativeExecutionIds).toHaveLength(3);
@@ -532,23 +532,19 @@ describe("session computer transport", () => {
       };
       await expect(invoke("snapshot")).resolves.toMatchObject({ ok: true });
       const physicalId = h.nativeExecutionIds[0];
-      const entered = createDeferred();
-      const resume = createDeferred();
-      const pause = async () => {
-        entered.resolve();
-        await resume.promise;
-      };
+      const gate = createEnteredGate();
+
       if (boundary === "policy") {
-        h.state.beforePolicy = pause;
+        h.state.beforePolicy = gate.wait;
       } else {
-        h.state.beforeDispatch = pause;
+        h.state.beforeDispatch = gate.wait;
       }
       const operation = invoke("type");
-      await entered.promise;
+      await gate.entered;
       granted = false;
       expect(h.options.placements.validateTurnClaim(h.claim)).toBe(true);
       expect(validateAgentRunDelegatedAuthority(h.authority)).toBe(true);
-      resume.resolve();
+      gate.release();
       await expect(operation).resolves.toEqual({
         ok: false,
         closeReason: "method-not-allowed",
@@ -606,16 +602,12 @@ describe("session computer transport", () => {
               };
         },
       });
-      const entered = createDeferred();
-      const resume = createDeferred();
-      const pause = async () => {
-        entered.resolve();
-        await resume.promise;
-      };
+      const gate = createEnteredGate();
+
       if (boundary === "policy") {
-        h.state.beforePolicy = pause;
+        h.state.beforePolicy = gate.wait;
       } else {
-        h.state.beforeDispatch = pause;
+        h.state.beforeDispatch = gate.wait;
       }
       if (closeFails) {
         h.state.afterDispatch = async () => {
@@ -629,12 +621,12 @@ describe("session computer transport", () => {
         controller.signal,
       );
       const rejected = expect(operation).rejects.toThrow();
-      await entered.promise;
+      await gate.entered;
       controller.abort(new Error("tool cancelled"));
       await setImmediate();
       expect(h.options.placements.validateTurnClaim(h.claim)).toBe(true);
       expect(validateAgentRunDelegatedAuthority(h.authority)).toBe(true);
-      resume.resolve();
+      gate.release();
       await rejected;
       h.state.beforePolicy = undefined;
       h.state.beforeDispatch = undefined;
@@ -663,18 +655,14 @@ describe("session computer transport", () => {
     async (revocation) => {
       const h = createHarness();
       const { transport, prepared } = await h.prepare();
-      const entered = createDeferredCore();
-      const policy = createDeferredCore();
-      h.state.beforePolicy = async () => {
-        entered.resolve();
-        await policy.promise;
-      };
+      const gate = createEnteredGate();
+      h.state.beforePolicy = gate.wait;
       h.privateInvoke.mockClear();
       const invoked = transport.invoke(request("type"));
       const rejected = expect(invoked).rejects.toThrow();
-      await entered.promise;
+      await gate.entered;
       revocation.revoke(h);
-      policy.resolve();
+      gate.release();
       await rejected;
       expect(h.privateInvoke).not.toHaveBeenCalled();
       expect(h.publicInvoke).not.toHaveBeenCalled();
@@ -687,18 +675,14 @@ describe("session computer transport", () => {
   )("withholds an awaited result after $name revocation", async (revocation) => {
     const h = createHarness();
     const { transport, prepared } = await h.prepare();
-    const entered = createDeferredCore();
-    const result = createDeferredCore();
-    h.state.afterDispatch = async () => {
-      entered.resolve();
-      await result.promise;
-    };
+    const gate = createEnteredGate();
+    h.state.afterDispatch = gate.wait;
     h.privateInvoke.mockClear();
     const invoked = transport.invoke(request("type"));
     const rejected = expect(invoked).rejects.toThrow();
-    await entered.promise;
+    await gate.entered;
     revocation.revoke(h);
-    result.resolve();
+    gate.release();
     await rejected;
     expect(h.privateInvoke).toHaveBeenCalledOnce();
     expect(h.publicInvoke).not.toHaveBeenCalled();
@@ -841,19 +825,15 @@ describe("session computer transport", () => {
       const transport = prepared.bind(h.run, h.workerSource);
       await transport.invoke(request("snapshot"));
       h.privateInvoke.mockClear();
-      const entered = createDeferredCore();
-      const released = createDeferredCore();
-      h.state.afterDispatch = async () => {
-        entered.resolve();
-        await released.promise;
-      };
+      const gate = createEnteredGate();
+      h.state.afterDispatch = gate.wait;
       const completed: string[] = [];
       if (boundary === "claim") {
         h.releaseClaim();
-        await entered.promise;
+        await gate.entered;
       }
       const firstStop = service.close().then(() => completed.push("first"));
-      await entered.promise;
+      await gate.entered;
       const secondStop = service.close().then(() => completed.push("second"));
       try {
         await setImmediate();
@@ -861,7 +841,7 @@ describe("session computer transport", () => {
         await expect(transport.invoke(request("type"))).rejects.toThrow(/closed|replaced/);
         await expect(service.prepare(h.claim)).rejects.toThrow(/closed/);
       } finally {
-        released.resolve();
+        gate.release();
         await Promise.all([firstStop, secondStop]);
       }
       expect(completed).toHaveLength(2);
@@ -874,9 +854,68 @@ describe("session computer transport", () => {
     },
   );
 
+  it.each([false, true])(
+    "settles native cleanup already in flight when worker shutdown expires (shared host: %s)",
+    async (sharedHost) => {
+      const h = createHarness(sharedHost);
+      const cleanup = new AbortController();
+      const service = createWorkerComputerService({ ...h.options, cleanupSignal: cleanup.signal });
+      const prepared = await service.prepare(h.claim);
+      if (!prepared) {
+        throw new Error("Expected a prepared session desktop");
+      }
+      const transport = prepared.bind(h.run, h.workerSource);
+      await transport.invoke(request("snapshot"));
+      const entered = createDeferredCore();
+      const released = createDeferredCore();
+      const closeResult = { ok: true, payload: { ok: true } };
+      const holdClose = async (invocation: { signal?: AbortSignal }) => {
+        const abort = () => released.resolve();
+        invocation.signal?.addEventListener("abort", abort, { once: true });
+        entered.resolve();
+        try {
+          await released.promise;
+          return invocation.signal?.aborted
+            ? { ok: false, error: { code: "ABORTED", message: "node invoke cancelled" } }
+            : closeResult;
+        } finally {
+          invocation.signal?.removeEventListener("abort", abort);
+        }
+      };
+      if (sharedHost) {
+        h.publicInvoke.mockImplementationOnce(holdClose);
+      } else {
+        h.privateInvoke.mockImplementationOnce(holdClose);
+      }
+      let settled = false;
+      const closing = service.close().then(
+        () => {
+          settled = true;
+          return undefined;
+        },
+        (error: unknown) => {
+          settled = true;
+          return error;
+        },
+      );
+      try {
+        await entered.promise;
+        expect(settled).toBe(false);
+        cleanup.abort(new Error("Worker shutdown deadline reached"));
+        await setImmediate();
+        expect(settled).toBe(true);
+        expect(await closing).toBeInstanceOf(AggregateError);
+        await expect(transport.invoke(request("type"))).rejects.toThrow(/closed|replaced/);
+      } finally {
+        released.resolve();
+        await closing;
+      }
+    },
+  );
+
   it.each(["same claim"])(
     "keeps computer ownership on one connection and permits a fresh %s after cleanup",
-    async (renewal) => {
+    async () => {
       const h = createHarness();
       const service = createWorkerComputerService(h.options);
       const first = await service.prepare(h.claim);
@@ -909,8 +948,7 @@ describe("session computer transport", () => {
         await first.close("completion");
         expect(h.nativeExecutionIds).toEqual([physicalId, physicalId]);
 
-        const nextClaim =
-          renewal === "new claim" ? { ...h.claim, claimId: "claim-2", runId: "run-2" } : h.claim;
+        const nextClaim = h.claim;
         if (h.state.placement.state !== "active") {
           throw new Error("Expected active placement");
         }
@@ -937,7 +975,7 @@ describe("session computer transport", () => {
           authority: nextAuthority,
           assertCurrent() {
             if (!validateAgentRunDelegatedAuthority(nextAuthority)) {
-              throw new Error("Session desktop placement authority changed");
+              throw new Error("Session desktop placement changed. Start a new turn.");
             }
           },
         });

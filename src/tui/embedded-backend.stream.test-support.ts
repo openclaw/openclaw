@@ -1,9 +1,21 @@
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { createDeferred as deferred } from "../../test/helpers/promise.js";
 import {
   INTERNAL_RUNTIME_CONTEXT_BEGIN,
   INTERNAL_RUNTIME_CONTEXT_END,
 } from "../agents/internal-runtime-context.js";
+import {
+  clearAgentRunContext,
+  getAgentRunContext,
+  registerAgentRunContext,
+} from "../infra/agent-run-registry.js";
 import type { EmbeddedTuiBackend } from "./embedded-backend.js";
+import {
+  agentEvent,
+  sendMainChat,
+  startBackend,
+  type EmbeddedAgentResult,
+} from "./embedded-backend.test-helpers.js";
 
 export function captureBackendEvents(backend: EmbeddedTuiBackend) {
   const events: Array<{ event: string; payload: unknown }> = [];
@@ -13,10 +25,11 @@ export function captureBackendEvents(backend: EmbeddedTuiBackend) {
   return events;
 }
 
-type EmbeddedAgentResult = {
-  payloads: Array<{ text: string }>;
-  meta: Record<string, unknown>;
-};
+export function startRecordingBackend(backend: EmbeddedTuiBackend) {
+  const events = captureBackendEvents(backend);
+  startBackend(backend);
+  return { backend, events };
+}
 
 type StreamTestContext = {
   createBackend: () => EmbeddedTuiBackend;
@@ -24,7 +37,10 @@ type StreamTestContext = {
     promise: Promise<EmbeddedAgentResult>;
     resolve: (result: EmbeddedAgentResult) => void;
   };
-  prepareReply: (reply: Promise<EmbeddedAgentResult>) => void;
+  prepareReply: (
+    reply: Promise<EmbeddedAgentResult>,
+    onStart?: (signal: AbortSignal) => void,
+  ) => void;
   emitAgentEvent: (event: unknown) => void;
   flushMicrotasks: () => Promise<void>;
   embeddedEventTimestamp: number;
@@ -38,18 +54,134 @@ export function registerEmbeddedBackendStreamTests({
   flushMicrotasks,
   embeddedEventTimestamp,
 }: StreamTestContext) {
+  it.each([
+    { method: "abortChat", wait: "pending", caveat: true },
+    { method: "abortChat", wait: "absent", caveat: false },
+    { method: "abortChat", wait: "cleared", caveat: false },
+    { method: "stop command", wait: "pending", caveat: true },
+    { method: "stop command", wait: "absent", caveat: false },
+    { method: "stop command", wait: "cleared", caveat: false },
+  ])(
+    "reports cancellation eligibility for $method with $wait wait",
+    async ({ method, wait, caveat }) => {
+      const pending = createPendingReply();
+      const started = deferred<AbortSignal>();
+      const runId = `local-cancel-${method}-${wait}`;
+      const sessionKey = "agent:main:main";
+      registerAgentRunContext(runId, { sessionKey });
+      onTestFinished(() => clearAgentRunContext(runId));
+      const context = getAgentRunContext(runId);
+      if (!context) {
+        throw new Error("Expected the test run to be registered");
+      }
+      prepareReply(pending.promise, (signal) => {
+        signal.addEventListener("abort", () => delete context.localModelWait, { once: true });
+        started.resolve(signal);
+      });
+      const { backend, events } = startRecordingBackend(createBackend());
+      await backend.sendChat({ sessionKey, message: "long task", runId });
+      const signal = await started.promise;
+      if (wait !== "absent") {
+        context.localModelWait = { requestId: `${runId}:model:1` };
+      }
+      if (wait === "cleared") {
+        delete context.localModelWait;
+      }
+      const abort = async () => {
+        if (method === "abortChat") {
+          expect(await backend.abortChat({ sessionKey, runId })).toEqual({
+            ok: true,
+            aborted: true,
+            runIds: [runId],
+          });
+        } else {
+          await backend.sendChat({ sessionKey, message: "/stop" });
+        }
+      };
+      await abort();
+      expect(signal.aborted).toBe(true);
+      expect(context.localModelWait).toBeUndefined();
+      await abort();
+      pending.resolve({ payloads: [], meta: { aborted: true } });
+      await flushMicrotasks();
+      expect(events.filter((event) => event.event === "chat")).toEqual([
+        {
+          event: "chat",
+          payload: {
+            runId,
+            sessionKey,
+            agentId: "main",
+            state: "aborted",
+            ...(caveat ? { localModelMayStillBeFinishing: true } : {}),
+          },
+        },
+      ]);
+    },
+  );
+
+  it("paces display deltas and flushes them before tools, corrections, and completion", async () => {
+    const pending = createPendingReply();
+    prepareReply(pending.promise);
+    const backend = createBackend();
+    const events = captureBackendEvents(backend);
+    const runId = "run-local-paced";
+    backend.start();
+    await backend.sendChat({ sessionKey: "agent:main:main", message: "pace text", runId });
+    const append = (delta: string) =>
+      emitAgentEvent({
+        runId,
+        stream: "assistant",
+        data: { itemId: "raw", text: "Raw provider snapshot", delta },
+        assistantProjection: { itemId: "display", delta, replace: false },
+      });
+    const chat = () => events.filter((event) => event.event === "chat");
+    append("Hello");
+    append(" ");
+    append("world");
+    expect(chat().map((event) => event.payload)).toEqual([
+      expect.objectContaining({ state: "delta", deltaText: "Hello" }),
+    ]);
+    expect(events.filter((event) => event.event === "agent")).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(75);
+    expect(chat().at(-1)?.payload).toMatchObject({ deltaText: " world" });
+
+    append("!");
+    emitAgentEvent({ runId, stream: "tool", data: { phase: "start", name: "exec" } });
+    expect(events.slice(-2)).toMatchObject([
+      { event: "chat", payload: { deltaText: "!" } },
+      { event: "agent", payload: { stream: "tool" } },
+    ]);
+    append(" discarded");
+    emitAgentEvent({
+      runId,
+      stream: "assistant",
+      data: { text: "Raw provider correction", replace: true },
+      assistantProjection: { itemId: "display", text: "Corrected", replace: true },
+    });
+    expect(
+      chat()
+        .slice(-2)
+        .map((event) => event.payload),
+    ).toMatchObject([{ deltaText: " discarded" }, { deltaText: "Corrected", replace: true }]);
+
+    append(" final");
+    pending.resolve({ payloads: [], meta: {} });
+    await flushMicrotasks();
+    expect(chat().at(-1)?.payload).toMatchObject({
+      state: "final",
+      message: { content: [{ text: "Corrected final" }] },
+    });
+    const delivered = events.length;
+    await vi.advanceTimersByTimeAsync(75);
+    expect(events).toHaveLength(delivered);
+  });
+
   it("keeps internal context private when local deltas split its delimiters", async () => {
     const pending = createPendingReply();
     prepareReply(pending.promise);
 
-    const backend = createBackend();
-    const events = captureBackendEvents(backend);
-    backend.start();
-    await backend.sendChat({
-      sessionKey: "agent:main:main",
-      message: "split internal context",
-      runId: "run-local-split-context",
-    });
+    const { backend, events } = startRecordingBackend(createBackend());
+    await sendMainChat(backend, "split internal context", "run-local-split-context");
 
     const deltas = [
       `Visible\n${INTERNAL_RUNTIME_CONTEXT_BEGIN}\n`,
@@ -57,17 +189,11 @@ export function registerEmbeddedBackendStreamTests({
       `${INTERNAL_RUNTIME_CONTEXT_END}\nAfter`,
     ];
     deltas.forEach((delta) => {
-      emitAgentEvent({
-        runId: "run-local-split-context",
-        stream: "assistant",
-        data: { delta },
-      });
+      emitAgentEvent(agentEvent("run-local-split-context", "assistant", { delta }));
     });
-    emitAgentEvent({
-      runId: "run-local-split-context",
-      stream: "lifecycle",
-      data: { phase: "end", stopReason: "stop" },
-    });
+    emitAgentEvent(
+      agentEvent("run-local-split-context", "lifecycle", { phase: "end", stopReason: "stop" }),
+    );
     pending.resolve({ payloads: [{ text: "Visible\n\nAfter" }], meta: {} });
     await flushMicrotasks();
 
@@ -176,15 +302,8 @@ export function registerEmbeddedBackendStreamTests({
       const pending = createPendingReply();
       prepareReply(pending.promise);
 
-      const backend = createBackend();
-      const events = captureBackendEvents(backend);
-
-      backend.start();
-      await backend.sendChat({
-        sessionKey: "agent:main:main",
-        message: "replace",
-        runId: "run-local-replace",
-      });
+      const { backend, events } = startRecordingBackend(createBackend());
+      await sendMainChat(backend, "replace", "run-local-replace");
 
       for (const data of updates) {
         emitAgentEvent({ runId: "run-local-replace", stream: "assistant", data });
@@ -228,19 +347,16 @@ export function registerEmbeddedBackendStreamTests({
       const events = captureBackendEvents(backend);
       const runId = `run-local-clear-${state}`;
       backend.start();
-      await backend.sendChat({
-        sessionKey: "agent:main:main",
-        message: "clear the failed draft",
-        runId,
-      });
+      await sendMainChat(backend, "clear the failed draft", runId);
 
-      emitAgentEvent({
-        runId,
-        stream: "assistant",
-        data: { itemId: "failed", text: "Failed draft", delta: "Failed draft" },
-      });
+      emitAgentEvent(
+        agentEvent(runId, "assistant", {
+          itemId: "failed",
+          text: "Failed draft",
+          delta: "Failed draft",
+        }),
+      );
       for (const data of [
-        { itemId: "failed", text: "NO_REPLY" },
         {
           itemId: "failed",
           text: `${INTERNAL_RUNTIME_CONTEXT_BEGIN}\nprivate runtime detail\n${INTERNAL_RUNTIME_CONTEXT_END}`,
@@ -251,11 +367,9 @@ export function registerEmbeddedBackendStreamTests({
       }
       expect(events.filter((entry) => entry.event === "chat")).toHaveLength(1);
 
-      emitAgentEvent({
-        runId,
-        stream: "assistant",
-        data: { itemId: "failed", text: "", delta: "", replace: true },
-      });
+      emitAgentEvent(
+        agentEvent(runId, "assistant", { itemId: "failed", text: "", delta: "", replace: true }),
+      );
       expect(
         events.filter((entry) => entry.event === "chat").map((entry) => entry.payload),
       ).toEqual([

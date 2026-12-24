@@ -1,16 +1,27 @@
 import { foldNodeProp } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 import { classHighlighter, highlightCode } from "@lezer/highlight";
-import { html } from "lit";
 import { loadCodeLanguage } from "../../../components/code-language.ts";
 import type { DiffSyntaxFold } from "../../../lib/chat/session-diff-folds.ts";
 import type { DiffLine } from "../../../lib/chat/tool-call-diff.ts";
 
-// Syntax is optional decoration; keep oversized/minified diffs readable without
-// synchronously parsing an unbounded source string on the UI thread.
 const MAX_HIGHLIGHT_CHARS = 120_000;
 
 export type DiffHighlightToken = { text: string; classes: string };
+
+function isRevealedGap(lines: readonly DiffLine[], index: number): boolean {
+  const gap = lines[index]?.gap;
+  if (!gap || gap.count < 1 || gap.count > lines.length - index - 1) {
+    return false;
+  }
+  for (let offset = 0; offset < gap.count; offset++) {
+    const line = lines[index + offset + 1]!;
+    if (line.kind !== "ctx" || line.lineNo !== gap.newStart + offset) {
+      return false;
+    }
+  }
+  return true;
+}
 
 export async function analyzeDiffSyntax(lines: readonly DiffLine[], path: string, oldPath = path) {
   const highlighted = new Map<DiffLine, DiffHighlightToken[]>();
@@ -24,7 +35,11 @@ export async function analyzeDiffSyntax(lines: readonly DiffLine[], path: string
   }
   let section: { path: string; oldPath: string; lines: DiffLine[] } = { path, oldPath, lines: [] };
   const sections: (typeof section)[] = [];
-  for (const line of lines) {
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index]!;
+    if (line.kind === "skip" && isRevealedGap(lines, index)) {
+      continue;
+    }
     if (line.kind === "file" || line.kind === "skip") {
       sections.push(section);
       section =
@@ -41,9 +56,6 @@ export async function analyzeDiffSyntax(lines: readonly DiffLine[], path: string
       if (!part.lines.length) {
         return;
       }
-      // Parse each side independently so deleted comments/strings cannot color
-      // added code. Renames retain each language; shared context uses the new side.
-      // A gap starts a new parse: omitted source is unknown.
       for (const excluded of ["add", "del"]) {
         const support = await loadCodeLanguage(excluded === "add" ? part.oldPath : part.path);
         if (!support) {
@@ -80,7 +92,6 @@ export async function analyzeDiffSyntax(lines: readonly DiffLine[], path: string
             }
           },
         });
-        // Recovery nodes cannot certify a complete block in a partial hunk.
         errors.sort((a, b) => a - b);
         for (const candidate of candidates) {
           let low = 0,
@@ -96,10 +107,7 @@ export async function analyzeDiffSyntax(lines: readonly DiffLine[], path: string
           if (low < errors.length && errors[low]! <= candidate.nodeTo) {
             continue;
           }
-          // We remove whole DOM rows, not text spans. Do not conceal a sibling
-          // statement or an enclosing delimiter that shares the closing line.
           const endLine = state.doc.lineAt(candidate.nodeTo);
-          // A zero-width dedent can end a body at the next physical line.
           const nodeEnd =
             candidate.nodeTo > 0 && candidate.nodeTo === endLine.from
               ? candidate.nodeTo - 1
@@ -137,27 +145,4 @@ export async function analyzeDiffSyntax(lines: readonly DiffLine[], path: string
     }),
   );
   return { highlighted, folds };
-}
-
-export async function highlightDiffTokens(
-  lines: readonly DiffLine[],
-  path: string,
-  oldPath = path,
-) {
-  return (await analyzeDiffSyntax(lines, path, oldPath)).highlighted;
-}
-
-export async function highlightDiffLines(lines: readonly DiffLine[], path: string, oldPath = path) {
-  const tokens = await highlightDiffTokens(lines, path, oldPath);
-  return new Map(
-    [...tokens].map(
-      ([line, parts]) =>
-        [
-          line,
-          parts.map(({ text, classes }) =>
-            classes ? html`<span class=${classes}>${text}</span>` : text,
-          ),
-        ] as const,
-    ),
-  );
 }

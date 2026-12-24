@@ -12,8 +12,9 @@ import type {
   PluginDoctorMigrationBackupWarning,
   PluginDoctorStateMigration,
 } from "./doctor-contract-module.js";
+import { sqliteOnlyMigrationNotice } from "./doctor-migration-applicability.js";
 import type { PluginStateRetentionContract } from "./doctor-retired-state.js";
-import type { PluginManifestRecord } from "./manifest-registry.types.js";
+import type { PluginManifestRecord, PluginManifestRegistry } from "./manifest-registry.types.js";
 import { loadBundledPluginPublicArtifactModuleFromCandidatesSync } from "./public-surface-loader.js";
 
 export type PluginDoctorMigrationResourceCollectionParams = {
@@ -23,17 +24,29 @@ export type PluginDoctorMigrationResourceCollectionParams = {
   workspaceDir?: string;
   warnings: PluginDoctorMigrationBackupWarning[];
   requireLocalResources?: boolean;
+  manifestRegistry?: PluginManifestRegistry;
+  assertCurrent?: () => void;
+  signal?: AbortSignal;
 };
 
-/** Select one whole-plugin data scope for both rehearsal inventory and execution. */
 export async function preparePluginDoctorMigrationResources(
   entries: readonly { pluginId: string; migration: PluginDoctorStateMigration }[],
   params: PluginDoctorMigrationResourceCollectionParams,
+  assertPreparationCurrent?: () => void,
 ) {
   const rehearsalRoot = resolveUpdateRehearsalRoot(params.env);
   const resources = new Map<string, PluginDoctorMigrationBackupResource>();
+  const notices: string[] = [];
   const pluginResources = new Map<string, Set<string>>();
   for (const { pluginId, migration } of entries) {
+    params.signal?.throwIfAborted();
+    params.assertCurrent?.();
+    assertPreparationCurrent?.();
+    const notice = sqliteOnlyMigrationNotice(migration, params.config);
+    if (notice) {
+      notices.push(notice);
+      continue;
+    }
     if (migration.collectBackupResources === undefined) {
       if (!params.warnings.some((warning) => warning.pluginId === pluginId)) {
         params.warnings.push({
@@ -53,6 +66,9 @@ export async function preparePluginDoctorMigrationResources(
         resolveDefaultAgentWorkspaceDir(params.env),
       ...(params.requireLocalResources ? { requireLocalResources: true } : {}),
     });
+    params.signal?.throwIfAborted();
+    params.assertCurrent?.();
+    assertPreparationCurrent?.();
     if (!Array.isArray(resolved)) {
       throw new Error(`Invalid migration backup inventory from ${pluginId}/${migration.id}`);
     }
@@ -93,6 +109,8 @@ export async function preparePluginDoctorMigrationResources(
     .filter((resource) => selectedPaths.has(resource.path))
     .toSorted((left, right) => left.path.localeCompare(right.path));
   const assertCurrent = () => {
+    params.signal?.throwIfAborted();
+    params.assertCurrent?.();
     if (!rehearsalRoot) {
       return;
     }
@@ -109,15 +127,17 @@ export async function preparePluginDoctorMigrationResources(
   return {
     resources: selectedResources,
     deferredPluginIds,
-    notices: [...deferredPluginIds].map(
-      (pluginId) =>
-        `rehearsal: ${pluginId} state migrations deferred; declared data outside the rehearsal root left untouched`,
-    ),
+    notices: [
+      ...notices,
+      ...[...deferredPluginIds].map(
+        (pluginId) =>
+          `rehearsal: ${pluginId} state migrations deferred; declared data outside the rehearsal root left untouched`,
+      ),
+    ],
     assertCurrent,
   };
 }
 
-/** Inspect sources for selected trusted owners before the updater replaces the service. */
 export async function assertPluginStateRetention(
   records: readonly PluginManifestRecord[],
   params: { candidateRoot: string } & Parameters<
@@ -151,7 +171,6 @@ function isMigrationBackupResource(value: unknown): value is PluginDoctorMigrati
     isRecord(value) &&
     typeof value.path === "string" &&
     path.isAbsolute(value.path) &&
-    // Normalization must not erase traversal through a filesystem link.
     path.normalize(value.path) === value.path &&
     (value.kind === "sqlite" || value.kind === "file" || value.kind === "directory")
   );

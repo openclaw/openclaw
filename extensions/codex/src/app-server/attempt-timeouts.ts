@@ -1,17 +1,12 @@
-import { addTimerTimeoutGraceMs, resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { AgentHarnessPreflightError } from "openclaw/plugin-sdk/agent-harness-registration";
+import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import type { CodexAppServerClient } from "./client.js";
 import { codexPrewriteRejectionCause } from "./rpc-error.js";
 
 const CODEX_APP_SERVER_STARTUP_TIMEOUT_FLOOR_MS = 100;
-// Startup issues several sequential app-server requests across up to three
-// attempts and may wait for a retired owner's exit. Observed startups take
-// seconds to a few minutes; ten request timeouts stays generous on slow hosts.
 const CODEX_APP_SERVER_STARTUP_REQUEST_TIMEOUT_MULTIPLE = 10;
-// Native terminal receipt must still reach local settlement; a blocked
-// projection must not retain the session lane indefinitely.
 export const TURN_TERMINAL_SETTLEMENT_TIMEOUT_MS = 2 * 60_000;
-// Aborted/timed-out completions still join queued projection work; this grace
-// bounds a blocked handler tail so finalization cannot hang forever.
 export const TURN_FINALIZE_DRAIN_ABORT_GRACE_MS = 5_000;
 
 export const CODEX_APP_SERVER_INITIALIZE_TIMEOUT_MESSAGE = "codex app-server initialize timed out";
@@ -29,6 +24,18 @@ export class CodexAppServerStartupError extends Error {
   ) {
     super(message);
     this.name = "CodexAppServerStartupError";
+  }
+}
+
+export class CodexPrewriteHandoffTimeoutError extends AgentHarnessPreflightError {
+  override readonly code: CodexAppServerStartupError["code"];
+  readonly reason = "timed_out";
+
+  constructor(timeout: CodexAppServerStartupError) {
+    const message =
+      "Codex couldn't confirm that the previous turn had closed. Wait a moment, then continue in this chat.";
+    super(message, { cause: timeout, userMessage: message, summaryAsTitle: true });
+    this.code = timeout.code;
   }
 }
 
@@ -68,52 +75,38 @@ export async function withCodexStartupTimeout<T>(params: {
   if (params.signal.aborted) {
     throw new CodexAppServerStartupError("aborted");
   }
-  let timeout: NodeJS.Timeout | undefined;
-  let abortCleanup: (() => void) | undefined;
   let timeoutError: Error | undefined;
   let timeoutCleanup: Promise<void> | undefined;
   try {
-    return await Promise.race([
-      params.operation(),
-      new Promise<never>((_, reject) => {
-        const rejectOnce = (error: Error) => {
-          clearTimeout(timeout);
-          timeout = undefined;
-          reject(error);
-        };
-        timeout = setTimeout(() => {
-          timeoutError = new CodexAppServerStartupError("timed_out");
-          timeoutCleanup = Promise.resolve(params.onTimeout?.()).then(
-            () => undefined,
-            () => undefined,
-          );
-          void timeoutCleanup.finally(() => {
-            rejectOnce(timeoutError!);
-          });
-        }, params.timeoutMs);
-        const abortListener = () => rejectOnce(new CodexAppServerStartupError("aborted"));
-        params.signal.addEventListener("abort", abortListener, { once: true });
-        abortCleanup = () => params.signal.removeEventListener("abort", abortListener);
-      }),
-    ]);
+    return await raceWithTimeout(
+      params.operation,
+      params.timeoutMs,
+      () => {
+        timeoutError = new CodexAppServerStartupError("timed_out");
+        timeoutCleanup = Promise.resolve(params.onTimeout?.()).then(
+          () => undefined,
+          () => undefined,
+        );
+        throw timeoutError;
+      },
+      {
+        signal: params.signal,
+        onAbort: () => {
+          throw new CodexAppServerStartupError("aborted");
+        },
+      },
+    );
   } catch (error) {
     if (timeoutError) {
       await timeoutCleanup;
       throw timeoutError;
     }
     throw error;
-  } finally {
-    clearTimeout(timeout);
-    abortCleanup?.();
   }
 }
 
-/**
- * Bounds app-server startup by the turn budget and, when known, by a multiple of
- * the per-request timeout, so a turn with a long budget cannot hang silently in startup.
- */
 export function resolveCodexStartupTimeoutMs(params: {
-  timeoutMs: number;
+  timeoutMs?: number;
   requestTimeoutMs?: number;
   timeoutFloorMs?: number;
 }): number {
@@ -129,11 +122,8 @@ export function resolveCodexStartupTimeoutMs(params: {
           params.requestTimeoutMs * CODEX_APP_SERVER_STARTUP_REQUEST_TIMEOUT_MULTIPLE,
           turnTimeoutMs,
         );
-  return Math.max(timeoutFloorMs, Math.min(turnTimeoutMs, requestBudgetMs));
-}
-
-export function resolveCodexGatewayTimeoutWithGraceMs(timeoutMs: number, graceMs = 10_000): number {
-  const timeout = resolveTimerTimeoutMs(timeoutMs, 1);
-  const grace = resolveTimerTimeoutMs(graceMs, 0, 0);
-  return addTimerTimeoutGraceMs(timeout, grace) ?? timeout;
+  return Math.max(
+    timeoutFloorMs,
+    params.timeoutMs === undefined ? requestBudgetMs : Math.min(turnTimeoutMs, requestBudgetMs),
+  );
 }

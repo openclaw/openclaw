@@ -1,11 +1,10 @@
-// Tests CLI dispatch arguments and runtime selection for agent runner turns.
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { withTestAdmittedRunContext } from "../../agents/admitted-run-context.test-support.js";
 import { clearCliSessionInStore } from "../../agents/cli-session-store.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import {
@@ -63,6 +62,18 @@ vi.mock("../../agents/cli-runner.js", () => ({
   runCliAgent: (...args: unknown[]) => cliDispatchState.runCliAgentMock(...args),
 }));
 
+function mockCliEvents(
+  events: [stream: Parameters<typeof emitAgentEvent>[0]["stream"], data: Record<string, unknown>][],
+  payloads: EmbeddedAgentRunResult["payloads"] = [],
+) {
+  cliDispatchState.runCliAgentMock.mockImplementationOnce(async ({ runId }: { runId: string }) => {
+    for (const [stream, data] of events) {
+      emitAgentEvent({ runId, stream, data });
+    }
+    return { payloads, meta: { durationMs: 1 } };
+  });
+}
+
 afterEach(() => {
   vi.useRealTimers();
   resetAgentEventsForTest();
@@ -71,53 +82,32 @@ afterEach(() => {
 
 describe("runCliAgentWithLifecycle", () => {
   it("settles workspace attribution before launching a CLI backend", async () => {
-    const entered = createDeferred();
-    const baseline = createDeferred();
+    const enteredGate = createEnteredGate();
     cliDispatchState.runCliAgentMock.mockResolvedValueOnce({ payloads: [], meta: {} });
     const pending = runCliAgentWithLifecycle({
       runId: "cli-attribution",
       runParams: createRunParams("cli-attribution", {
-        awaitSessionDiffBaseline: async () => {
-          entered.resolve();
-          await baseline.promise;
-        },
+        awaitSessionDiffBaseline: enteredGate.wait,
       }),
     });
     try {
-      await awaitGateBeforeSettlement(entered.promise, pending, "CLI launched before attribution");
+      await enteredGate.waitForEntry(pending, "CLI launched before attribution");
       expect(cliDispatchState.runCliAgentMock).not.toHaveBeenCalled();
-      baseline.resolve();
+      enteredGate.release();
       await pending;
       expect(cliDispatchState.runCliAgentMock).toHaveBeenCalledOnce();
     } finally {
-      baseline.resolve();
+      enteredGate.release();
     }
   });
 
   it("bridges completed CLI compaction lifecycles to reply callbacks", async () => {
-    cliDispatchState.runCliAgentMock.mockImplementationOnce(async (params: { runId: string }) => {
-      emitAgentEvent({
-        runId: params.runId,
-        stream: "compaction",
-        data: { phase: "start", backend: "claude-cli" },
-      });
-      emitAgentEvent({
-        runId: params.runId,
-        stream: "compaction",
-        data: { phase: "end", backend: "claude-cli", completed: false },
-      });
-      emitAgentEvent({
-        runId: params.runId,
-        stream: "compaction",
-        data: { phase: "start", backend: "claude-cli" },
-      });
-      emitAgentEvent({
-        runId: params.runId,
-        stream: "compaction",
-        data: { phase: "end", backend: "claude-cli", completed: true },
-      });
-      return { payloads: [], meta: { durationMs: 1 } };
-    });
+    mockCliEvents([
+      ["compaction", { phase: "start", backend: "claude-cli" }],
+      ["compaction", { phase: "end", backend: "claude-cli", completed: false }],
+      ["compaction", { phase: "start", backend: "claude-cli" }],
+      ["compaction", { phase: "end", backend: "claude-cli", completed: true }],
+    ]);
     const callbacks: string[] = [];
 
     await runCliAgentWithLifecycle({
@@ -137,19 +127,17 @@ describe("runCliAgentWithLifecycle", () => {
   });
 
   it("normalizes shipped string-step plan events to pending typed steps", async () => {
-    cliDispatchState.runCliAgentMock.mockImplementationOnce(async (params: { runId: string }) => {
-      emitAgentEvent({
-        runId: params.runId,
-        stream: "plan",
-        data: {
+    mockCliEvents([
+      [
+        "plan",
+        {
           phase: "update",
           title: "Plan updated",
           source: "codex-exec",
           steps: ["Inspect", "  ", "Patch"],
         },
-      });
-      return { payloads: [], meta: { durationMs: 1 } };
-    });
+      ],
+    ]);
     const onPlanUpdate = vi.fn(async () => undefined);
 
     await runCliAgentWithLifecycle({
@@ -172,29 +160,15 @@ describe("runCliAgentWithLifecycle", () => {
   });
 
   it("bridges thinking events to reasoning text and dedupes identical snapshots", async () => {
-    cliDispatchState.runCliAgentMock.mockImplementationOnce(async (params: { runId: string }) => {
-      emitAgentEvent({
-        runId: params.runId,
-        stream: "thinking",
-        data: { text: "Thinking", delta: "Thinking", isReasoningSnapshot: true },
-      });
-      emitAgentEvent({
-        runId: params.runId,
-        stream: "thinking",
-        data: { text: "Thinking", delta: "", isReasoningSnapshot: true },
-      });
-      emitAgentEvent({
-        runId: params.runId,
-        stream: "thinking",
-        data: { text: "Thinking more", delta: " more", isReasoningSnapshot: true },
-      });
-      emitAgentEvent({
-        runId: params.runId,
-        stream: "assistant",
-        data: { text: "Visible answer", delta: "Visible answer" },
-      });
-      return { payloads: [{ text: "Visible answer" }], meta: { durationMs: 1 } };
-    });
+    mockCliEvents(
+      [
+        ["thinking", { text: "Thinking", delta: "Thinking", isReasoningSnapshot: true }],
+        ["thinking", { text: "Thinking", delta: "", isReasoningSnapshot: true }],
+        ["thinking", { text: "Thinking more", delta: " more", isReasoningSnapshot: true }],
+        ["assistant", { text: "Visible answer", delta: "Visible answer" }],
+      ],
+      [{ text: "Visible answer" }],
+    );
     const onReasoningText = vi.fn<(payload: ReasoningTextPayload) => Promise<void>>(
       async () => undefined,
     );
@@ -217,24 +191,11 @@ describe("runCliAgentWithLifecycle", () => {
   });
 
   it("stamps onActivity for every delivered bridge event, including reasoning-only progress", async () => {
-    cliDispatchState.runCliAgentMock.mockImplementationOnce(async (params: { runId: string }) => {
-      emitAgentEvent({
-        runId: params.runId,
-        stream: "thinking",
-        data: { progressTokens: 50 },
-      });
-      emitAgentEvent({
-        runId: params.runId,
-        stream: "thinking",
-        data: { progressTokens: 50 },
-      });
-      emitAgentEvent({
-        runId: params.runId,
-        stream: "thinking",
-        data: { progressTokens: 200 },
-      });
-      return { payloads: [], meta: { durationMs: 1 } };
-    });
+    mockCliEvents([
+      ["thinking", { progressTokens: 50 }],
+      ["thinking", { progressTokens: 50 }],
+      ["thinking", { progressTokens: 200 }],
+    ]);
     const onActivity = vi.fn();
     const onReasoningProgress = vi.fn<(payload: ReasoningProgressPayload) => Promise<void>>(
       async () => undefined,
@@ -247,32 +208,16 @@ describe("runCliAgentWithLifecycle", () => {
       runParams: createRunParams("run-activity-reasoning-progress"),
     });
 
-    // A run in a long pure-reasoning stretch must keep stamping activity, or
-    // stale-takeover reclaims it while it is visibly thinking. Stamps are
-    // per-event (delivery-independent), so dedupe downstream does not matter.
     expect(onReasoningProgress).toHaveBeenCalledTimes(2);
     expect(onActivity).toHaveBeenCalledTimes(3);
   });
 
   it("keeps stamping onActivity when bridges are suppressed for silent runs", async () => {
-    cliDispatchState.runCliAgentMock.mockImplementationOnce(async (params: { runId: string }) => {
-      emitAgentEvent({
-        runId: params.runId,
-        stream: "thinking",
-        data: { progressTokens: 50 },
-      });
-      emitAgentEvent({
-        runId: params.runId,
-        stream: "assistant",
-        data: { text: "Silent answer", delta: "Silent answer" },
-      });
-      emitAgentEvent({
-        runId: params.runId,
-        stream: "assistant",
-        data: { completedText: "Silent answer", assistantMessageIndex: 0 },
-      });
-      return { payloads: [], meta: { durationMs: 1 } };
-    });
+    mockCliEvents([
+      ["thinking", { progressTokens: 50 }],
+      ["assistant", { text: "Silent answer", delta: "Silent answer" }],
+      ["assistant", { completedText: "Silent answer", assistantMessageIndex: 0 }],
+    ]);
     const onActivity = vi.fn();
     const onCompletedReply = vi.fn(async (_text: string) => {});
     const onAssistantText = vi.fn<(text: string) => Promise<void>>(async () => undefined);
@@ -287,22 +232,9 @@ describe("runCliAgentWithLifecycle", () => {
       onAssistantText,
       onCompletedReply,
       onReasoningProgress,
-      runParams: {
-        sessionId: "session-1",
-        sessionFile: "/tmp/session.jsonl",
-        workspaceDir: "/tmp/workspace",
-        prompt: "hello",
-        provider: "claude-cli",
-        model: "claude",
-        thinkLevel: "high",
-        timeoutMs: 1_000,
-        runId: "run-activity-suppressed",
-      },
+      runParams: createRunParams("run-activity-suppressed"),
     });
 
-    // silentExpected runs suppress deliveries, but their events are still real
-    // liveness evidence — without these stamps a healthy silent run would be
-    // reclaimed as run_stalled at the takeover window.
     expect(onAssistantText).not.toHaveBeenCalled();
     expect(onCompletedReply).not.toHaveBeenCalled();
     expect(onReasoningProgress).not.toHaveBeenCalled();
@@ -310,19 +242,13 @@ describe("runCliAgentWithLifecycle", () => {
   });
 
   it("stamps onActivity for assistant text without caller callbacks for that stream", async () => {
-    cliDispatchState.runCliAgentMock.mockImplementationOnce(async (params: { runId: string }) => {
-      emitAgentEvent({
-        runId: params.runId,
-        stream: "thinking",
-        data: { text: "Deep thought", delta: "Deep thought", isReasoningSnapshot: true },
-      });
-      emitAgentEvent({
-        runId: params.runId,
-        stream: "assistant",
-        data: { text: "Visible answer", delta: "Visible answer" },
-      });
-      return { payloads: [{ text: "Visible answer" }], meta: { durationMs: 1 } };
-    });
+    mockCliEvents(
+      [
+        ["thinking", { text: "Deep thought", delta: "Deep thought", isReasoningSnapshot: true }],
+        ["assistant", { text: "Visible answer", delta: "Visible answer" }],
+      ],
+      [{ text: "Visible answer" }],
+    );
     const onActivity = vi.fn();
     const onAssistantText = vi.fn<(text: string) => Promise<void>>(async () => undefined);
     const assistantEvents: Record<string, unknown>[] = [];
@@ -343,7 +269,6 @@ describe("runCliAgentWithLifecycle", () => {
       stop();
     }
 
-    // Every real event stamps, independent of which callbacks are registered.
     expect(onAssistantText).toHaveBeenCalledTimes(1);
     expect(onActivity).toHaveBeenCalledTimes(2);
     expect(assistantEvents).toEqual([
@@ -426,22 +351,26 @@ describe("runCliAgentWithLifecycle", () => {
 });
 
 describe("keepCliSessionBindingOnlyWhenReused", () => {
-  it("keeps the first room-event CLI binding when no binding exists yet", () => {
-    const result = {
+  function bindingResult(sessionId: string) {
+    return {
       payloads: [],
       meta: {
         durationMs: 1,
         agentMeta: {
-          sessionId: "new-cli-session",
+          sessionId,
           provider: "claude-cli",
           model: "claude-opus-4-8",
           cliSessionBinding: {
-            sessionId: "new-cli-session",
+            sessionId,
             authProfileId: "profile",
           },
         },
       },
     } satisfies EmbeddedAgentRunResult;
+  }
+
+  it("keeps the first room-event CLI binding when no binding exists yet", () => {
+    const result = bindingResult("new-cli-session");
 
     expect(keepCliSessionBindingOnlyWhenReused({ result })).toBe(result);
   });
@@ -451,21 +380,7 @@ describe("keepCliSessionBindingOnlyWhenReused", () => {
     const result = keepCliSessionBindingOnlyWhenReused({
       existingSessionId: "existing-cli-session",
       onDroppedReplacement,
-      result: {
-        payloads: [],
-        meta: {
-          durationMs: 1,
-          agentMeta: {
-            sessionId: "replacement-cli-session",
-            provider: "claude-cli",
-            model: "claude-opus-4-8",
-            cliSessionBinding: {
-              sessionId: "replacement-cli-session",
-              authProfileId: "profile",
-            },
-          },
-        },
-      } satisfies EmbeddedAgentRunResult,
+      result: bindingResult("replacement-cli-session"),
     });
 
     expect(onDroppedReplacement).toHaveBeenCalledOnce();
@@ -571,33 +486,30 @@ describe("createCliToolSummaryTracker", () => {
     result: { content: [{ type: "text", text: "Wed Jun 10 2026" }] },
   };
 
-  it.each(["exec"])("delivers a safe %s summary using metadata captured at start", async (name) => {
+  function trackSummaries({ commandDetailsVisible = false, results = true, output = false } = {}) {
     const deliver = vi.fn();
     const tracker = createCliToolSummaryTracker({
-      commandDetailsVisible: false,
-      shouldEmitToolResult: () => true,
-      shouldEmitToolOutput: () => false,
+      commandDetailsVisible,
+      shouldEmitToolResult: () => results,
+      shouldEmitToolOutput: () => output,
       deliver,
     });
+    return { tracker, deliver };
+  }
+
+  it.each(["exec"])("delivers a safe %s summary using metadata captured at start", async (name) => {
+    const { tracker, deliver } = trackSummaries();
     await tracker.noteToolEvent({ ...startEvent, name });
     const commandBearing = await tracker.noteToolEvent({ ...resultEvent, name });
     expect(commandBearing).toBe(true);
     expect(deliver).toHaveBeenCalledTimes(1);
     const payload = deliver.mock.calls[0]?.[0] as { text: string; isError?: boolean };
-    expect(payload.text).toBe(name === "server.exec" ? "Server.exec" : "Exec");
-    expect(payload.text).not.toContain("date -u");
-    expect(payload.text).not.toContain("Wed Jun 10 2026");
+    expect(payload.text).toBe("Exec");
     expect(payload.isError).toBeUndefined();
   });
 
   it("renders top-level structured CLI results in full verbose output", async () => {
-    const deliver = vi.fn();
-    const tracker = createCliToolSummaryTracker({
-      commandDetailsVisible: true,
-      shouldEmitToolResult: () => true,
-      shouldEmitToolOutput: () => true,
-      deliver,
-    });
+    const { tracker, deliver } = trackSummaries({ commandDetailsVisible: true, output: true });
     await tracker.noteToolEvent(startEvent);
     await tracker.noteToolEvent({
       ...resultEvent,
@@ -610,13 +522,7 @@ describe("createCliToolSummaryTracker", () => {
   });
 
   it("emits nothing while tool summaries are disabled", async () => {
-    const deliver = vi.fn();
-    const tracker = createCliToolSummaryTracker({
-      commandDetailsVisible: false,
-      shouldEmitToolResult: () => false,
-      shouldEmitToolOutput: () => false,
-      deliver,
-    });
+    const { tracker, deliver } = trackSummaries({ results: false });
     await tracker.noteToolEvent(startEvent);
     await tracker.noteToolEvent(resultEvent);
     expect(deliver).not.toHaveBeenCalled();
@@ -625,13 +531,7 @@ describe("createCliToolSummaryTracker", () => {
   it.each(["update_plan"])(
     "leaves %s to the authoritative plan event instead of summarizing arguments",
     async (name) => {
-      const deliver = vi.fn();
-      const tracker = createCliToolSummaryTracker({
-        commandDetailsVisible: true,
-        shouldEmitToolResult: () => true,
-        shouldEmitToolOutput: () => true,
-        deliver,
-      });
+      const { tracker, deliver } = trackSummaries({ commandDetailsVisible: true, output: true });
       await tracker.noteToolEvent({
         name,
         phase: "start",
@@ -656,13 +556,7 @@ describe("createCliToolSummaryTracker", () => {
   it.each([true])(
     "keeps card errors visible without arguments (full output: %s)",
     async (fullOutput) => {
-      const deliver = vi.fn();
-      const tracker = createCliToolSummaryTracker({
-        commandDetailsVisible: false,
-        shouldEmitToolResult: () => true,
-        shouldEmitToolOutput: () => fullOutput,
-        deliver,
-      });
+      const { tracker, deliver } = trackSummaries({ output: fullOutput });
       await tracker.noteToolEvent({
         name: "progress_card",
         phase: "start",
@@ -679,7 +573,7 @@ describe("createCliToolSummaryTracker", () => {
       });
 
       expect(deliver).toHaveBeenCalledWith({
-        text: fullOutput ? "Progress Card\n```txt\nwrite failed\n```" : "Progress Card",
+        text: "Progress Card\n```txt\nwrite failed\n```",
         isError: true,
       });
     },

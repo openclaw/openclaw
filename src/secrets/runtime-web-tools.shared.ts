@@ -1,4 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
+import { ensureRecord as ensureConfigObject } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { coerceSecretRef, type SecretRef } from "../config/types.secrets.js";
 import type {
@@ -19,7 +20,7 @@ import {
   type SecretResolutionResult,
 } from "./runtime-web-tools-selection.types.js";
 import type { RuntimeWebDiagnostic, RuntimeWebSearchMetadata } from "./runtime-web-tools.types.js";
-import { isRecord, parseDotPath } from "./shared.js";
+import { parseDotPath } from "./shared.js";
 
 type RuntimeWebProvider = PluginWebSearchProviderEntry | PluginWebFetchProviderEntry;
 
@@ -46,24 +47,12 @@ type RuntimeWebProviderSelectionParams = {
   resolvedConfig: OpenClawConfig;
   context: ResolverContext;
   defaults: SecretDefaults | undefined;
-  /** Keep cold-start preparation alive when no configured provider ref can resolve. */
   allowUnavailableProviders?: boolean;
   onUnavailableProviders?: (error: RuntimeWebProviderUnavailableError) => void;
-  /** Resolves inline/env/SecretRef credentials and reports the winning source. */
   resolveSecretInput: (
     params: RuntimeWebResolveSecretInputParams,
   ) => Promise<SecretResolutionResult<WebSearchCredentialResolutionSource>>;
 };
-
-function ensureConfigObject(target: Record<string, unknown>, key: string): Record<string, unknown> {
-  const current = target[key];
-  if (isRecord(current)) {
-    return current;
-  }
-  const next: Record<string, unknown> = {};
-  target[key] = next;
-  return next;
-}
 
 function inactivePathsForProvider(
   provider: RuntimeWebProvider,
@@ -120,14 +109,9 @@ function setResolvedCredentialPath(params: {
   }
   try {
     setPathExistingStrict(params.resolvedConfig, pathSegments, params.value);
-  } catch {
-    // Env-only provider defaults may not have a config path to mirror.
-  }
+  } catch {}
 }
 
-/**
- * Selects a configured or auto-detected provider and materializes its resolved credential.
- */
 export async function resolveRuntimeWebProviderSelection(
   params: RuntimeWebProviderSelectionParams,
 ): Promise<RuntimeWebProviderSelectionResult> {
@@ -214,7 +198,6 @@ export async function resolveRuntimeWebProviderSelection(
         ) {
           const fallbackResolution = await resolveInput(fallback.value, fallback.path);
           if (fallbackResolution.source === "secretRef" && fallbackResolution.value) {
-            // Preserve transcript/config bytes for env-selected providers while materializing refs.
             setResolvedCredentialPath({
               resolvedConfig: params.resolvedConfig,
               path: fallback.path,

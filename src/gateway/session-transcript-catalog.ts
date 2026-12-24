@@ -10,14 +10,14 @@ import type { SessionCatalogTranscriptItem } from "../../packages/gateway-protoc
 import { readTranscriptSenderIdentity } from "../chat/sender-identity.js";
 import type { SessionTranscriptReadScope } from "../config/sessions/session-accessor.sqlite-contract.js";
 import { readSessionTranscriptHistoryEventPage } from "../config/sessions/session-accessor.sqlite-history-events.js";
-import { SessionTranscriptColdError } from "../config/sessions/session-cold-storage-state.js";
 import { withSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { readSessionHistoryPageInWorker } from "../config/sessions/session-history-worker-runtime.js";
 import { resolveSessionStorePathForScope } from "../config/sessions/session-store-path.js";
+import { SessionTranscriptColdError } from "../config/sessions/session-transcript-cold-error.js";
 import type { SessionEntry } from "../config/sessions/types.js";
+import { readPluginInlineViewBlock } from "../shared/plugin-inline-view.js";
 import { isAssistantTextContentType } from "./chat-display-projection.helpers.js";
 import { projectChatDisplayMessages } from "./chat-display-projection.js";
-import { isSuppressedControlReplyText } from "./control-reply-text.js";
 import { prepareSessionCatalogSourceParticipantProjector } from "./session-catalog-identity.js";
 import { projectSessionDisplayMessage } from "./session-display-projection.js";
 import { sqliteMessageEventWithSeq } from "./session-transcript-entry-message.js";
@@ -68,7 +68,7 @@ async function readCatalogHistoryPage(
   });
   if (page.omittedOversized) {
     throw new Error(
-      "A transcript entry is too large to share. Open the session on the source Gateway to inspect it.",
+      "A chat entry is too large to share. Open the session on the source Gateway to inspect it.",
     );
   }
   return page;
@@ -88,7 +88,7 @@ function decodeCursor(cursor: string | undefined): CatalogCursor | undefined {
     }
     return CursorSchema.parse(JSON.parse(decoded.toString("utf8")));
   } catch {
-    throw new Error("Invalid session transcript cursor; reload the session.");
+    throw new Error("Invalid chat history cursor; reload the session.");
   }
 }
 
@@ -103,6 +103,14 @@ function projectContentItem(
   role: unknown,
   value: unknown,
 ): SessionCatalogTranscriptItem | undefined {
+  const record = asOptionalRecord(value);
+  const inline =
+    role !== "user" &&
+    (readPluginInlineViewBlock(value) ??
+      readPluginInlineViewBlock(asOptionalRecord(record?.details)?.pluginView));
+  if (inline) {
+    return { type: "agentMessage", ...boundedText(inline.summary) };
+  }
   if (role !== "user" && role !== "assistant") {
     return undefined;
   }
@@ -111,11 +119,7 @@ function projectContentItem(
     return undefined;
   }
   const text = typeof value === "string" ? value : block?.text;
-  if (
-    typeof text !== "string" ||
-    !text.trim() ||
-    (role === "assistant" && isSuppressedControlReplyText(text))
-  ) {
+  if (typeof text !== "string" || !text.trim()) {
     return undefined;
   }
   return { type: role === "user" ? "userMessage" : "agentMessage", ...boundedText(text) };
@@ -145,7 +149,8 @@ function projectMessageItems(
   const content = Array.isArray(message.content)
     ? message.content
     : [message.content ?? message.text];
-  return content
+  const inline = readPluginInlineViewBlock(asOptionalRecord(message.details)?.pluginView);
+  return (inline ? [inline] : content)
     .flatMap((block, index) => {
       const item = projectContentItem(message.role, block);
       if (!item) {
@@ -164,13 +169,13 @@ function projectMessageItems(
     .toReversed();
 }
 
-/** Reads conversation text without joining the source Gateway's writer lifecycle. */
 export async function readSessionTranscriptCatalogPage(
   params: CatalogReadParams,
+  captureActorCurrent?: (assertCurrent: () => void) => void,
 ): Promise<SessionTranscriptCatalogPage> {
   const cursor = decodeCursor(params.cursor);
   if (!Number.isSafeInteger(params.limit) || params.limit < 1 || params.limit > MAX_CATALOG_ITEMS) {
-    throw new Error(`Session transcript limit must be an integer from 1 to ${MAX_CATALOG_ITEMS}.`);
+    throw new Error(`Chat history limit must be an integer from 1 to ${MAX_CATALOG_ITEMS}.`);
   }
   const storePath = resolveSessionStorePathForScope(params);
   return withSessionEntryReadOnlyInWorker(
@@ -188,6 +193,7 @@ export async function readSessionTranscriptCatalogPage(
         read.value,
         cursor,
         owner.assertCurrent,
+        captureActorCurrent,
       );
     },
   );
@@ -198,6 +204,7 @@ async function readCatalogPageFromEntry(
   entry: SessionEntry,
   cursor: CatalogCursor | undefined,
   assertSourceCurrent: () => void,
+  captureActorCurrent?: (assertCurrent: () => void) => void,
 ): Promise<SessionTranscriptCatalogPage> {
   const storePath = params.storePath;
   const scope = {
@@ -208,10 +215,9 @@ async function readCatalogPageFromEntry(
     storePath,
   };
   const scopeHash = createHash("sha256")
-    // Item offsets from the earlier tool-inclusive projection cannot resume this view.
     .update(
       JSON.stringify([
-        "conversation",
+        "conversation-inline",
         params.agentId,
         params.sessionKey,
         entry.sessionId,
@@ -219,38 +225,33 @@ async function readCatalogPageFromEntry(
       ]),
     )
     .digest("base64url");
-  const snapshot = await readCatalogHistoryPage(scope, {
+  let page = await readCatalogHistoryPage(scope, {
     offset: 0,
-    maxMessages: 1,
+    maxMessages: cursor ? 1 : params.limit + 1,
   });
+  const { totalMessages, displaySource } = page;
   if (
     cursor &&
     (cursor.scope !== scopeHash ||
-      cursor.source !== snapshot.displaySource ||
-      cursor.anchor.seq > snapshot.totalMessages ||
-      cursor.before > snapshot.totalMessages)
+      cursor.source !== displaySource ||
+      cursor.anchor.seq > totalMessages ||
+      cursor.before > totalMessages)
   ) {
-    throw new Error(
-      "Session transcript cursor no longer matches this session; reload the session.",
-    );
+    throw new Error("Chat history cursor no longer matches this session; reload the session.");
   }
-  const tail = snapshot.events.at(-1);
+  const tail = page.events.at(-1);
   const anchor = cursor?.anchor ?? (tail ? { seq: tail.seq, eventSeq: tail.eventSeq } : undefined);
-  // Appends retain this active-path anchor; leaf rewinds can preserve the rewrite
-  // generation, so source hashes alone cannot fence a cursor onto its original branch.
   if (cursor) {
     const anchoredPage = await readCatalogHistoryPage(scope, {
-      offset: snapshot.totalMessages - cursor.anchor.seq,
+      offset: totalMessages - cursor.anchor.seq,
       maxMessages: 1,
     });
     if (anchoredPage.events[0]?.eventSeq !== cursor.anchor.eventSeq) {
-      throw new Error(
-        "Session transcript cursor no longer matches this session; reload the session.",
-      );
+      throw new Error("Chat history cursor no longer matches this session; reload the session.");
     }
   }
   const limit = params.limit;
-  let before = cursor?.before ?? snapshot.totalMessages;
+  let before = cursor?.before ?? totalMessages;
   let skip = cursor?.skip ?? 0;
   let scanned = 0;
   const items: SessionCatalogTranscriptItem[] = [];
@@ -259,13 +260,14 @@ async function readCatalogPageFromEntry(
     Awaited<ReturnType<typeof prepareSessionCatalogSourceParticipantProjector>>
   >();
   while (before > 0 && items.length < limit && scanned < MAX_CATALOG_SCAN_MESSAGES) {
-    const page = await readCatalogHistoryPage(scope, {
-      offset: snapshot.totalMessages - before,
-      maxMessages: Math.min(before, limit + 1),
-    });
+    if (cursor || scanned > 0) {
+      page = await readCatalogHistoryPage(scope, {
+        offset: totalMessages - before,
+        maxMessages: Math.min(before, limit + 1),
+      });
+    }
     const projected = projectChatDisplayMessages(page.events.map(sqliteMessageEventWithSeq), {
       maxChars: MAX_CATALOG_TEXT_CHARS,
-      // Catalog assistant items contain text/model facts, not forwarded sender labels.
       resolveCronJobName: () => undefined,
     });
     const identities = projected.flatMap((message) => {
@@ -298,7 +300,7 @@ async function readCatalogPageFromEntry(
     for (const event of page.events.toReversed()) {
       const messageItems = bySequence.get(event.seq) ?? [];
       if (skip > messageItems.length) {
-        throw new Error("Invalid session transcript cursor; reload the session.");
+        throw new Error("Invalid chat history cursor; reload the session.");
       }
       const selected = messageItems.slice(skip, skip + limit - items.length);
       items.push(...selected);
@@ -324,13 +326,20 @@ async function readCatalogPageFromEntry(
           JSON.stringify({
             version: 1,
             scope: scopeHash,
-            source: snapshot.displaySource,
+            source: displaySource,
             anchor,
             before,
             skip,
           } satisfies CatalogCursor),
         ).toString("base64url")
       : undefined;
+  const assertActorsCurrent = () => {
+    for (const projector of senderProjectors.values()) {
+      projector.assertCurrent();
+    }
+  };
+  assertActorsCurrent();
+  captureActorCurrent?.(assertActorsCurrent);
   return { items, ...(nextCursor ? { nextCursor } : {}) };
 }
 
@@ -353,11 +362,13 @@ export function readLegacySessionTranscriptCatalogTitle(params: {
   };
   try {
     const snapshot = readSessionTranscriptHistoryEventPage(scope, {
+      omitDisplayPositions: true,
       offset: 0,
       maxMessages: 0,
       readOnly: true,
     });
     const page = readSessionTranscriptHistoryEventPage(scope, {
+      omitDisplayPositions: true,
       offset: Math.max(0, snapshot.totalMessages - 100),
       maxMessages: 100,
       maxBytes: MAX_CATALOG_READ_BYTES,
@@ -372,7 +383,6 @@ export function readLegacySessionTranscriptCatalogTitle(params: {
   return undefined;
 }
 
-/** Matches title precedence without opening SQLite on the Gateway thread. */
 export async function readSessionTranscriptCatalogTitleAsync(
   params: Parameters<typeof readLegacySessionTranscriptCatalogTitle>[0],
 ): Promise<string | undefined> {
@@ -412,7 +422,6 @@ function deriveCatalogHistoryTitle(
   entry: SessionEntry,
   page: Awaited<ReturnType<typeof readCatalogHistoryPage>>,
 ): string | undefined {
-  // A clipped prefix cannot establish the first user message's title.
   if (page.olderOffset !== undefined || page.omittedOversized) {
     return undefined;
   }

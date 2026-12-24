@@ -1,22 +1,57 @@
 import { randomBytes } from "node:crypto";
-import { isCompactionReplayCheckpoint } from "@openclaw/ai/transports";
-import { setReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
-import { SILENT_REPLY_TOKEN } from "../../../auto-reply/tokens.js";
+import {
+  isProviderRefusalAssistantError,
+  REASONING_DISABLED_ERROR_CODE,
+} from "@openclaw/llm-core/diagnostics";
+import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
+import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
+import {
+  copyReplyPayloadMetadata,
+  getReplyPayloadMetadata,
+  retainSilentFinalPayloads,
+} from "../../../auto-reply/reply-payload.js";
 import { freezeDiagnosticTraceContext } from "../../../infra/diagnostic-trace-context.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
-import type { AssistantMessage } from "../../../llm/types.js";
+import { classifyGatewayStorageFailure } from "../../../infra/sqlite-error-diagnostics.js";
+import type { AssistantHistoryMessage } from "../../../llm/types.js";
 import { isTerminalAssistantError } from "../../../llm/utils/retry.js";
 import type { ProviderRouteOverridePresence } from "../../../plugin-sdk/provider-model-types.js";
+import { readSourceReplyProgress } from "../../../sessions/session-controller.contracts.js";
+import {
+  formatProviderRefusalText,
+  withToolSideEffectsNotice,
+} from "../../../shared/assistant-error-format.js";
 import {
   classifyAgentRunTerminalOutcome,
   projectAgentRunAttemptTerminal,
 } from "../../agent-run-terminal-outcome.js";
+import {
+  endsWithSilentReplyLine,
+  sanitizeAgentRunTerminalReply,
+} from "../../agent-run-terminal-reply.js";
+import {
+  readAgentTerminalPayloadSnapshot,
+  withAgentTerminalPayloadSnapshot,
+} from "../../agent-terminal-snapshot.js";
 import type { AuthProfileFailureReason, AuthProfileStore } from "../../auth-profiles.js";
-import { AGENT_LANE_SUBAGENT } from "../../lanes.js";
+import { buildAssistantFailoverSignal } from "../../embedded-agent-helpers/assistant-message-failures.js";
+import { renderAgentHarnessPreflightUserMessage } from "../../embedded-agent-helpers/user-facing-text.js";
+import { isFailoverError, resolveFailoverReasonFromError } from "../../failover-error.js";
+import {
+  renderAssistantRequestFailureCopy,
+  renderStorageFailureSummary,
+} from "../../failover/assistant-request-failure-copy.js";
 import type { ResolvedProviderAuth } from "../../model-auth.js";
-import { resolveReplyExpectation } from "../../reply-completion.js";
-import type { ReplyDeliveryState } from "../../reply-completion.js";
-import { resolveSourceReplyDelivery } from "../delivery-evidence.js";
+import {
+  createMissingReplyNotice,
+  isHostMissingReplyNoticeText,
+  isOptionalTopLevelSettleWake,
+  MISSING_REPLY_NOTICE_TEXT,
+  resolveReplyExpectation,
+  shouldDeliverMissingReplyNotice,
+} from "../../reply-completion.js";
+import { persistedUserTurnKey } from "../../tool-outcome-instructions.js";
+import { hasPendingSessionToolHandoff } from "../../tools/session-tool-handoff.js";
 import { log } from "../logger.js";
 import type { EmbeddedRunReplayState } from "../replay-state.js";
 import type { EmbeddedAgentRunResult, TraceAttempt } from "../types.js";
@@ -31,28 +66,30 @@ import {
   reportEmbeddedRunSuccessfulAuthBinding,
 } from "./auth-profile-success.js";
 import type { EmbeddedRunContextRecoveryState } from "./context-recovery-state.js";
-import { resolveFinalAssistantVisibleText } from "./helpers.js";
-import { countSettledTurnDeliveryPayloads } from "./incomplete-turn-classification.js";
+import type { EmbeddedRunFailoverRetryController } from "./failover-retry-controller.js";
+import { attachEmbeddedFinalPresentation } from "./final-presentation.js";
+import {
+  classifyAssistantTurn,
+  countSettledTurnDeliveryPayloads,
+} from "./incomplete-turn-classification.js";
 import {
   DEFAULT_EMPTY_RESPONSE_RETRY_LIMIT,
   DEFAULT_REASONING_ONLY_RETRY_LIMIT,
-  resolveEmptyResponseRetryInstruction,
-  resolveReasoningOnlyRetryInstruction,
+  hasRecordedCollectorResult,
+  isRejectedBeforeDispatch,
+  resolveNonVisibleTurnRetryInstructions,
   resolveSettledToolBatchEvidence,
-  resolveSettledToolTerminalContinuationInstruction,
   shouldTreatEmptyAssistantReplyAsSilent,
 } from "./incomplete-turn-recovery.js";
 import {
-  hasYieldContinuationEvidence,
   resolveIncompleteTurnPayloadText,
   resolveRunLivenessState,
-  resolveSilentToolResultReplyPayload,
   shouldRetryMissingAssistantTurn,
-  TRUNCATED_REPLY_NOTICE_TEXT,
-  YIELD_DIAGNOSTIC_TEXT,
 } from "./incomplete-turn-resolution.js";
-import type { RunEmbeddedAgentInternalParams as TerminalRunParams } from "./internal-params.js";
+import type { SourceReplyRunParams } from "./internal-params.js";
+import { resolveSuccessfulToolNames } from "./run-attempt-result.js";
 import type { createEmbeddedRunSessionPromptState } from "./session-prompt-state.js";
+import { createTruncatedReplyNotice, isTruncatedPartialReply } from "./terminal-notices.js";
 import {
   isEmbeddedRunTerminalAbort,
   isEmbeddedRunTerminalInterrupted,
@@ -72,100 +109,16 @@ const COMPACTION_CONTINUATION_RETRY_INSTRUCTION =
 const BEFORE_AGENT_FINALIZE_RETRY_PROMPT_PREFIX =
   "Before accepting the previous final answer, apply this revision request and produce the revised final answer. Do not repeat completed work or rerun tools unless the request explicitly requires it.";
 
-type TerminalPresentationObservation = {
-  terminalPresentation?: string;
-  toolCallOrdinal?: number;
-};
-
-export function createTerminalToolPresentationTracker() {
-  let latestOrdinal = -1;
-  let nextOrdinal = 0;
-  let value: string | undefined;
-  return {
-    allocateOrdinal: () => nextOrdinal++,
-    observe: (observation: TerminalPresentationObservation): void => {
-      const ordinal = observation.toolCallOrdinal ?? latestOrdinal + 1;
-      if (ordinal >= latestOrdinal) {
-        latestOrdinal = ordinal;
-        value = observation.terminalPresentation;
-      }
-    },
-    read: () => value,
-  };
-}
-
 type TerminalResolution =
   | { action: "retry" }
   | { action: "complete"; result: EmbeddedAgentRunResult };
 
-export function resolveSettledTurnFinalizationRequest(input: {
-  runParams: TerminalRunParams;
-  attempt: EmbeddedRunAttemptResult;
-  activeErrorContext: { provider: string; model: string };
-  modelApi: string | undefined;
-  executionContract: string | undefined;
-  payloadsWithToolMedia: EmbeddedAgentRunResult["payloads"];
-  recoveredFinalAssistantPayloadsAfterPromptTimeout?: EmbeddedAgentRunResult["payloads"];
-  hasTerminalToolPresentation: boolean;
-  terminalState: EmbeddedRunTerminalState;
-  settledTurnFinalizationAvailable: boolean;
-  replyDeliveryState?: ReplyDeliveryState;
-}): string | null {
-  const terminalAssistant = resolveCurrentAttemptAssistant(input.attempt);
-  if (
-    !input.settledTurnFinalizationAvailable ||
-    isTerminalAssistantError(terminalAssistant) ||
-    resolveSourceReplyDelivery(input.attempt, input.replyDeliveryState) !== "missing"
-  ) {
-    return null;
-  }
-  const terminalAborted = isEmbeddedRunTerminalAbort(input.terminalState.outcome);
-  const terminalTimedOut = isEmbeddedRunTerminalTimeout(input.terminalState.outcome);
-  // Generated errors and pre-tool commentary are fallback surfaces, not authored answers.
-  const preparedPayloadCount = countSettledTurnDeliveryPayloads({
-    payloads: input.payloadsWithToolMedia,
-    attempt: input.attempt,
-  });
-  const silentToolResultReplyPayload = resolveSilentToolResultReplyPayload({
-    isCronTrigger: input.runParams.trigger === "cron",
-    payloadCount: preparedPayloadCount,
-    aborted: terminalAborted,
-    timedOut: terminalTimedOut,
-    attempt: input.attempt,
-  });
-  const payloadCount = input.recoveredFinalAssistantPayloadsAfterPromptTimeout
-    ? input.recoveredFinalAssistantPayloadsAfterPromptTimeout.length
-    : preparedPayloadCount || (silentToolResultReplyPayload ? 1 : 0);
-  const emptyAssistantReplyIsSilent = shouldTreatEmptyAssistantReplyAsSilent({
-    terminalReplyExpectation: resolveReplyExpectation(input.runParams),
-    payloadCount,
-    aborted: terminalAborted,
-    timedOut: terminalTimedOut,
-    attempt: input.attempt,
-  });
-  if (emptyAssistantReplyIsSilent) {
-    return null;
-  }
-  return resolveSettledToolTerminalContinuationInstruction({
-    provider: input.activeErrorContext.provider,
-    modelId: input.activeErrorContext.model,
-    modelApi: input.modelApi,
-    executionContract: input.executionContract,
-    allowEmptyStopContinuation: resolveReplyExpectation(input.runParams) === "required",
-    payloadCount,
-    hasTerminalToolPresentation: input.hasTerminalToolPresentation,
-    aborted: terminalAborted,
-    timedOut: terminalTimedOut,
-    attempt: input.attempt,
-  });
-}
-
 export async function resolveEmbeddedRunTerminal(input: {
-  runParams: TerminalRunParams;
+  runParams: SourceReplyRunParams;
   prepared: ReturnType<typeof prepareEmbeddedRunTerminal>;
   retryState: EmbeddedRunTerminalRetryState;
   attempt: EmbeddedRunAttemptResult;
-  attemptAssistant?: AssistantMessage;
+  attemptAssistant?: AssistantHistoryMessage;
   activeErrorContext: { provider: string; model: string };
   modelApi: string | undefined;
   executionContract: string | undefined;
@@ -181,15 +134,10 @@ export async function resolveEmbeddedRunTerminal(input: {
     | "activateCompactionContinuation"
     | "clearCompactionContinuation"
   >;
-  armPostCompactionGuard: () => void;
   readTerminalToolPresentation: () => string | undefined;
   resolveReplayInvalid: (incompleteTurnText?: string | null) => boolean;
   setTerminalLifecycleMeta: NonNullable<EmbeddedRunAttemptResult["setTerminalLifecycleMeta"]>;
-  maybeMarkAuthProfileFailure: (failure: {
-    profileId?: string;
-    reason?: AuthProfileFailureReason | null;
-    modelId?: string;
-  }) => Promise<void>;
+  maybeMarkAuthProfileFailure: EmbeddedRunFailoverRetryController["maybeMarkAuthProfileFailure"];
   assistantProfileFailureReason?: AuthProfileFailureReason | null;
   startedAtMs: number;
   provider: string;
@@ -203,12 +151,7 @@ export async function resolveEmbeddedRunTerminal(input: {
   attemptAuthProfileStore: AuthProfileStore;
   apiKeyInfo: ResolvedProviderAuth | null;
   agentHarnessId: string;
-  settledTurnFinalizationOutcome:
-    | "not-attempted"
-    | "answered"
-    | "completed-empty"
-    | "failed"
-    | "silent-fallback";
+  settledTurnFinalizationOutcome: "not-attempted" | "answered" | "failed";
   pluginHarnessOwnsTransport: boolean;
   pluginHarnessOwnsAuthBootstrap: boolean;
   traceAttempts: TraceAttempt[];
@@ -216,6 +159,21 @@ export async function resolveEmbeddedRunTerminal(input: {
   contextRecoveryState: EmbeddedRunContextRecoveryState;
 }): Promise<TerminalResolution> {
   const { runParams, attempt, retryState, sessionPromptState } = input;
+  const pendingToolName = retryState.pendingTextToolCallName;
+  if (
+    pendingToolName &&
+    (resolveSuccessfulToolNames(attempt).includes(pendingToolName) ||
+      attempt.clientToolCalls?.some((call) => call.name === pendingToolName))
+  ) {
+    retryState.pendingTextToolCallName = undefined;
+  }
+  const textToolCallAttempt =
+    attempt.textToolCallAttempt || Boolean(retryState.pendingTextToolCallName);
+  const completionAttempt =
+    textToolCallAttempt && !attempt.textToolCallAttempt
+      ? { ...attempt, textToolCallAttempt: true }
+      : attempt;
+  const replyExpectation = resolveReplyExpectation(runParams);
   const runLogContext = `runId=${runParams.runId} sessionId=${runParams.sessionId}`;
   const modelLogContext = `${runLogContext} provider=${input.activeErrorContext.provider}/${input.activeErrorContext.model}`;
   const { externalAbort, promptError } = projectAgentRunAttemptTerminal(attempt.terminal);
@@ -223,60 +181,68 @@ export async function resolveEmbeddedRunTerminal(input: {
   const terminalTimedOut = isEmbeddedRunTerminalTimeout(input.terminalState.outcome);
   const terminalInterrupted = isEmbeddedRunTerminalInterrupted(input.terminalState.outcome);
   const { signalOwnedInterruption } = input.terminalState;
-  const silentToolResultReplyPayload = resolveSilentToolResultReplyPayload({
-    isCronTrigger: runParams.trigger === "cron",
-    payloadCount: input.prepared.payloadsWithToolMedia?.length ?? 0,
-    aborted: terminalAborted,
-    timedOut: terminalTimedOut,
-    attempt,
-  });
-  const payloadsForTerminalPath = input.prepared.recoveredFinalAssistantPayloadsAfterPromptTimeout
-    ? input.prepared.recoveredFinalAssistantPayloadsAfterPromptTimeout
-    : input.prepared.payloadsWithToolMedia?.length
-      ? input.prepared.payloadsWithToolMedia
-      : silentToolResultReplyPayload
-        ? [silentToolResultReplyPayload]
-        : input.prepared.payloadsWithToolMedia;
-  const payloadCount = payloadsForTerminalPath?.length ?? 0;
+  const payloadsForTerminalPath =
+    input.prepared.recoveredFinalAssistantPayloadsAfterPromptTimeout ??
+    input.prepared.payloadsWithToolMedia;
   const terminalFacts = {
-    payloadCount,
+    payloadCount: input.prepared.payloadsForVisibleCompletion?.length ?? 0,
+    rawPayloadCount: payloadsForTerminalPath?.length ?? 0,
     aborted: terminalAborted,
     timedOut: terminalTimedOut,
-    attempt,
+    attempt: completionAttempt,
   };
-  const intentionalTerminalCompletion =
-    !terminalAborted &&
-    !terminalTimedOut &&
-    resolveSettledToolBatchEvidence(attempt).intentionalTermination;
-  // A failed isolated finalization is terminal for this user turn. Do not let
-  // its settled side effects cascade into any ordinary retry family.
+  const settledBatch =
+    !terminalAborted && !terminalTimedOut ? resolveSettledToolBatchEvidence(attempt) : undefined;
+  const intentionalTerminalCompletion = settledBatch?.intentionalTermination === true;
+  const terminalPendingYield =
+    !attempt.yieldDetected && settledBatch?.terminatedAtPendingYield === true;
   const settledTurnFinalizationAttempted = input.settledTurnFinalizationOutcome !== "not-attempted";
-  const emptyAssistantReplyIsSilent = shouldTreatEmptyAssistantReplyAsSilent({
-    // The host intentionally suppressed its cron placeholder, not a required model answer.
-    terminalReplyExpectation:
-      input.settledTurnFinalizationOutcome === "silent-fallback"
-        ? "optional"
-        : resolveReplyExpectation(runParams),
-    ...terminalFacts,
-  });
+  const quietSettleWake =
+    isOptionalTopLevelSettleWake(runParams) &&
+    (endsWithSilentReplyLine(input.prepared.finalAssistantRawText) || terminalPendingYield);
+  const emptyAssistantReplyIsSilent =
+    quietSettleWake ||
+    shouldTreatEmptyAssistantReplyAsSilent({
+      terminalReplyExpectation: replyExpectation,
+      ...terminalFacts,
+    });
+  const collectorResultRecorded = hasRecordedCollectorResult(attempt.toolMetas);
+  const authoredSilenceRequiresResult =
+    replyExpectation === "result-required" &&
+    !collectorResultRecorded &&
+    classifyAssistantTurn(terminalFacts).silent;
+  const continuationPending =
+    hasPendingSessionToolHandoff(runParams.replyOperation) ||
+    shouldContinueInteractiveAcceptedSessionSpawns({ attempt, run: runParams });
   const replyRecoverySuppressed =
-    emptyAssistantReplyIsSilent ||
-    resolveSourceReplyDelivery(attempt, input.prepared.replyDeliveryState) !== "missing";
-  const retryInput = {
-    provider: input.activeErrorContext.provider,
-    modelId: input.activeErrorContext.model,
-    modelApi: input.modelApi,
-    executionContract: input.executionContract,
-    ...terminalFacts,
-  };
+    continuationPending ||
+    input.prepared.replyDeliveryState !== "missing" ||
+    collectorResultRecorded ||
+    (!authoredSilenceRequiresResult &&
+      ((replyExpectation === "optional" &&
+        !textToolCallAttempt &&
+        !isRejectedBeforeDispatch(attempt)) ||
+        emptyAssistantReplyIsSilent));
   const replyRecoveryAllowed = !replyRecoverySuppressed && !settledTurnFinalizationAttempted;
-  const nextReasoningOnlyRetryInstruction = replyRecoveryAllowed
-    ? resolveReasoningOnlyRetryInstruction(retryInput)
-    : null;
-  const nextEmptyResponseRetryInstruction = replyRecoveryAllowed
-    ? resolveEmptyResponseRetryInstruction(retryInput)
-    : null;
-  const emptyResponseRetryCounter = attempt.textToolCallAttempt
+  const [nextReasoningOnlyRetryInstruction, nextEmptyResponseRetryInstruction] =
+    replyRecoveryAllowed
+      ? resolveNonVisibleTurnRetryInstructions({
+          provider: input.activeErrorContext.provider,
+          modelId: input.activeErrorContext.model,
+          modelApi: input.modelApi,
+          executionContract: input.executionContract,
+          terminalReplyExpectation: replyExpectation,
+          replyDeliveryState: input.prepared.replyDeliveryState,
+          ...terminalFacts,
+          settledToolPayloadCount: countSettledTurnDeliveryPayloads({
+            payloads: input.prepared.payloadsForVisibleCompletion,
+            attempt,
+          }),
+          hasTerminalToolPresentation: Boolean(input.readTerminalToolPresentation()),
+          currentUserIdempotencyKey: persistedUserTurnKey(runParams.userTurnTranscriptRecorder),
+        })
+      : [null, null];
+  const emptyResponseRetryCounter = textToolCallAttempt
     ? "textToolCallAttempts"
     : "emptyResponseAttempts";
   if (
@@ -317,6 +283,9 @@ export async function resolveEmbeddedRunTerminal(input: {
     retryState[emptyResponseRetryCounter] < DEFAULT_EMPTY_RESPONSE_RETRY_LIMIT
   ) {
     retryState[emptyResponseRetryCounter] += 1;
+    if (attempt.textToolCallName) {
+      retryState.pendingTextToolCallName = attempt.textToolCallName;
+    }
     sessionPromptState.activateInternalPrompt(nextEmptyResponseRetryInstruction);
     log.warn(
       `empty response detected: ${modelLogContext} ` +
@@ -325,29 +294,30 @@ export async function resolveEmbeddedRunTerminal(input: {
     );
     return { action: "retry" };
   }
-  const completedEmptyFinalization = input.settledTurnFinalizationOutcome === "completed-empty";
   const terminalAssistantError = isTerminalAssistantError(input.attemptAssistant);
-  const incompleteTurnText =
-    replyRecoverySuppressed ||
-    (completedEmptyFinalization && resolveReplyExpectation(runParams) === "optional")
-      ? null
-      : resolveIncompleteTurnPayloadText({
-          ...terminalFacts,
-          externalAbort: externalAbort || signalOwnedInterruption,
-          hadPotentialSideEffects: input.replayState.hadPotentialSideEffects,
-          hasIntentionalTerminalCompletion: intentionalTerminalCompletion,
-          terminalAuthFailure: input,
-        });
-  const incompleteTurnReplaySafe = Boolean(
-    incompleteTurnText &&
+  const incompleteTurnText = replyRecoverySuppressed
+    ? null
+    : (resolveIncompleteTurnPayloadText({
+        ...terminalFacts,
+        externalAbort: externalAbort || signalOwnedInterruption,
+        hadPotentialSideEffects: input.replayState.hadPotentialSideEffects,
+        hasIntentionalTerminalCompletion: intentionalTerminalCompletion,
+        terminalFailure: input,
+      }) ??
+      ((authoredSilenceRequiresResult || settledTurnFinalizationAttempted) &&
+      terminalFacts.payloadCount === 0 &&
+      !terminalInterrupted &&
+      !attempt.lastToolError
+        ? MISSING_REPLY_NOTICE_TEXT
+        : null));
+  const attemptReplaySafe =
     !terminalInterrupted &&
     !promptError &&
     !attempt.lastToolError &&
     !hasAttemptTerminalState(attempt) &&
     !terminalAssistantError &&
-    !input.replayState.hadPotentialSideEffects,
-  );
-  // Replay safety alone is not a model-capability failure; explicit harness failures retain fallback.
+    !input.replayState.hadPotentialSideEffects;
+  const incompleteTurnReplaySafe = Boolean(incompleteTurnText && attemptReplaySafe);
   const incompleteTurnFallbackSafe =
     incompleteTurnReplaySafe &&
     (input.attemptAssistant?.stopReason !== "stop" ||
@@ -357,9 +327,8 @@ export async function resolveEmbeddedRunTerminal(input: {
     : undefined;
   if (
     replyRecoveryAllowed &&
-    (input.attemptCompactionCount > 0 ||
-      isCompactionReplayCheckpoint(input.attemptAssistant?.providerReplay)) &&
-    payloadCount === 0 &&
+    input.attemptCompactionCount > 0 &&
+    terminalFacts.payloadCount === 0 &&
     !terminalInterrupted &&
     !promptError &&
     !attempt.clientToolCalls &&
@@ -376,20 +345,19 @@ export async function resolveEmbeddedRunTerminal(input: {
       `compaction interrupted visible final answer: ${runLogContext} ` +
         `compactions=${input.attemptCompactionCount} — retrying ${retryState.compactionContinuationAttempts}/1 with compacted-transcript continuation`,
     );
-    input.armPostCompactionGuard();
     return { action: "retry" };
   }
-  // Invisible retries return above; visible and terminal paths release this retained constraint.
   sessionPromptState.clearCompactionContinuation();
 
   if (reasoningOnlyRetriesExhausted && !input.prepared.finalAssistantVisibleText) {
-    const incompletePayloadText = "⚠️ Agent couldn't generate a response. Please try again.";
     log.warn(
       `reasoning-only retries exhausted: ${modelLogContext} attempts=${retryState.reasoningOnlyAttempts}/${DEFAULT_REASONING_ONLY_RETRY_LIMIT} — surfacing incomplete-turn error`,
     );
     return completeEmbeddedRun({
       ...input,
-      incompleteTurnText: incompletePayloadText,
+      continuationPending,
+      attemptReplaySafe,
+      incompleteTurnText: MISSING_REPLY_NOTICE_TEXT,
       payloadCount: 0,
       incompleteTurnFallbackSafe,
       terminalToolPresentation,
@@ -409,7 +377,7 @@ export async function resolveEmbeddedRunTerminal(input: {
     log.warn(
       `incomplete turn detected: ${modelLogContext} ` +
         `stopReason=${incompleteStopReason ?? "missing"} hasLastAssistant=${attempt.lastAssistant ? "yes" : "no"} ` +
-        `hasCurrentAttemptAssistant=${attempt.currentAttemptAssistant ? "yes" : "no"} payloads=${payloadCount} ` +
+        `hasCurrentAttemptAssistant=${attempt.currentAttemptAssistant ? "yes" : "no"} payloads=${terminalFacts.payloadCount} ` +
         `tools=${attempt.toolMetas?.length ?? 0} replaySafe=${attempt.replayMetadata.replaySafe ? "yes" : "no"} ` +
         `compactions=${input.attemptCompactionCount} reasoningRetries=${retryState.reasoningOnlyAttempts}/${DEFAULT_REASONING_ONLY_RETRY_LIMIT} ` +
         `emptyRetries=${retryState[emptyResponseRetryCounter]}/${DEFAULT_EMPTY_RESPONSE_RETRY_LIMIT} ` +
@@ -420,8 +388,10 @@ export async function resolveEmbeddedRunTerminal(input: {
     );
     return completeEmbeddedRun({
       ...input,
+      continuationPending,
+      attemptReplaySafe,
       incompleteTurnText,
-      payloadCount,
+      payloadCount: terminalFacts.payloadCount,
       incompleteTurnFallbackSafe,
       terminalToolPresentation,
     });
@@ -441,8 +411,6 @@ export async function resolveEmbeddedRunTerminal(input: {
     sessionPromptState.activateInternalPrompt(
       `${BEFORE_AGENT_FINALIZE_RETRY_PROMPT_PREFIX}\n\n${beforeFinalizeRevisionReason}`,
     );
-    // Settlement excluded the rejected draft with a leaf control. Wait for its
-    // transcript projection to rebuild before reopening for the hidden pass.
     sessionPromptState.markOwnedTranscriptRetry();
     log.warn(
       `before_agent_finalize requested one more pass: ${runLogContext} ` +
@@ -453,47 +421,105 @@ export async function resolveEmbeddedRunTerminal(input: {
 
   return completeEmbeddedRun({
     ...input,
-    payloadCount,
+    continuationPending,
+    attemptReplaySafe,
+    payloadCount: terminalFacts.payloadCount,
     payloadsForTerminalPath,
     emptyAssistantReplyIsSilent,
-    intentionalTerminalCompletion,
+    intentionalTerminalCompletion: intentionalTerminalCompletion
+      ? terminalPendingYield && !quietSettleWake
+        ? "pending-yield"
+        : "tool-batch"
+      : undefined,
   });
 }
 
 async function completeEmbeddedRun(
   input: Parameters<typeof resolveEmbeddedRunTerminal>[0] & {
+    continuationPending: boolean;
+    attemptReplaySafe: boolean;
     payloadCount: number;
     payloadsForTerminalPath?: EmbeddedAgentRunResult["payloads"];
     emptyAssistantReplyIsSilent?: boolean;
-    intentionalTerminalCompletion?: boolean;
+    intentionalTerminalCompletion?: EmbeddedAgentRunResult["meta"]["intentionalTerminalCompletion"];
     incompleteTurnText?: string;
     incompleteTurnFallbackSafe?: boolean;
     terminalToolPresentation?: string;
   },
 ): Promise<TerminalResolution> {
-  const terminalAborted = isEmbeddedRunTerminalAbort(input.terminalState.outcome);
-  const terminalTimedOut = isEmbeddedRunTerminalTimeout(input.terminalState.outcome);
-  // Warning suppression is presentation only: an unrecovered terminal failure
-  // must retain error metadata and must not enter successful auth/trace bookkeeping.
+  const { outcome: terminalOutcome } = input.terminalState;
+  const terminalAborted = isEmbeddedRunTerminalAbort(terminalOutcome);
+  const terminalTimedOut = isEmbeddedRunTerminalTimeout(terminalOutcome);
+  const terminalFailed = classifyAgentRunTerminalOutcome(terminalOutcome) === "failure";
+  const { promptError } = projectAgentRunAttemptTerminal(input.attempt.terminal);
+  const terminalFailure =
+    promptError ?? terminalOutcome.error ?? input.incompleteTurnText ?? MISSING_REPLY_NOTICE_TEXT;
+  const storageFailureText = renderStorageFailureSummary(
+    classifyGatewayStorageFailure(terminalFailure),
+  );
+  const terminalAssistant = resolveCurrentAttemptAssistant(input.attempt);
+  const notice = renderAgentHarnessPreflightUserMessage(promptError);
+  const providerRefusalText =
+    !terminalAborted &&
+    !terminalTimedOut &&
+    !notice &&
+    terminalAssistant &&
+    isProviderRefusalAssistantError(terminalAssistant)
+      ? formatProviderRefusalText(terminalAssistant)
+      : undefined;
+  const providerRefusalMessage =
+    providerRefusalText &&
+    (input.replayState.hadPotentialSideEffects ||
+      input.attempt.replayMetadata.hadPotentialSideEffects)
+      ? withToolSideEffectsNotice(providerRefusalText)
+      : providerRefusalText;
+  const errorCode = extractErrorCode(terminalFailure) ?? terminalAssistant?.errorCode;
+  const providerFailure = (input.payloadsForTerminalPath ?? input.prepared.payloadsWithToolMedia)
+    ?.map((p) => (p.isError ? getReplyPayloadMetadata(p)?.providerFailure : undefined))
+    .find(Boolean);
+  const errorReason =
+    storageFailureText ||
+    providerRefusalText ||
+    terminalAborted ||
+    terminalTimedOut ||
+    input.prepared.failureSignal ||
+    input.prepared.terminalToolFailure
+      ? undefined
+      : (resolveFailoverReasonFromError(promptError, input.activeErrorContext.provider) ??
+        providerFailure?.reason);
+  const errorRateLimitResetAt =
+    errorReason === "rate_limit"
+      ? ((isFailoverError(promptError) ? promptError.rateLimitResetAt : undefined) ??
+        providerFailure?.rateLimitResetAt)
+      : undefined;
   const error =
-    input.incompleteTurnText !== undefined ||
-    classifyAgentRunTerminalOutcome(input.terminalState.outcome) === "failure"
+    input.incompleteTurnText !== undefined || terminalFailed
       ? {
           kind: "incomplete_turn" as const,
-          message: formatErrorMessage(
-            projectAgentRunAttemptTerminal(input.attempt.terminal).promptError ??
-              input.terminalState.outcome.error ??
-              input.incompleteTurnText ??
-              "Agent couldn't generate a response.",
-          ),
-          fallbackSafe: input.incompleteTurnFallbackSafe ?? false,
+          message:
+            storageFailureText ??
+            providerRefusalMessage ??
+            renderAssistantRequestFailureCopy({ code: errorCode }) ??
+            formatErrorMessage(terminalFailure),
+          code: errorCode,
+          ...(errorReason ? { reason: errorReason } : {}),
+          ...(errorRateLimitResetAt !== undefined && Number.isFinite(errorRateLimitResetAt)
+            ? { rateLimitResetAt: errorRateLimitResetAt }
+            : {}),
+          fallbackSafe:
+            input.incompleteTurnFallbackSafe === true ||
+            (terminalFailed &&
+              input.attemptReplaySafe &&
+              !storageFailureText &&
+              terminalOutcome.stopReason !== "length" &&
+              input.settledTurnFinalizationOutcome === "not-attempted" &&
+              !input.prepared.terminalToolFailure),
           terminalPresentation: input.terminalToolPresentation !== undefined,
+          ...(notice ? { notice } : {}),
         }
       : undefined;
   const incompleteTurnText = input.incompleteTurnText ?? error?.message ?? null;
   const replayInvalid = input.resolveReplayInvalid(incompleteTurnText);
-  const yieldHasContinuation =
-    input.attempt.yieldDetected && hasYieldContinuationEvidence(input.attempt);
   const livenessState =
     !error && input.attempt.yieldDetected
       ? "paused"
@@ -504,10 +530,11 @@ async function completeEmbeddedRun(
           attempt: input.attempt,
           incompleteTurnText,
         });
-  // Cancellation belongs to the runtime owner, not the last model tool-call message.
   const stopReason =
-    terminalAborted || terminalTimedOut
-      ? input.terminalState.outcome.stopReason
+    terminalAborted ||
+    terminalTimedOut ||
+    (terminalFailed && terminalOutcome.stopReason === "length")
+      ? terminalOutcome.stopReason
       : error
         ? "error"
         : input.attempt.clientToolCalls
@@ -523,11 +550,14 @@ async function completeEmbeddedRun(
   });
   if (error) {
     if (input.authProfileId) {
+      const assistant = input.attemptAssistant;
       try {
         await input.maybeMarkAuthProfileFailure({
           profileId: input.authProfileId,
           reason: input.assistantProfileFailureReason,
           modelId: input.modelId,
+          message: assistant?.errorMessage,
+          retryAfterMs: assistant && buildAssistantFailoverSignal(assistant).retryAfterMs,
         });
       } catch (bookkeepingError) {
         log.warn(
@@ -536,9 +566,6 @@ async function completeEmbeddedRun(
       }
     }
   } else {
-    log.debug(
-      `embedded run done: runId=${input.runParams.runId} sessionId=${input.runParams.sessionId} durationMs=${Date.now() - input.startedAtMs} aborted=${terminalAborted}`,
-    );
     markEmbeddedRunAuthProfileSuccess({
       authProfileStateMode: input.runParams.authProfileStateMode,
       profileId: input.authProfileId,
@@ -568,73 +595,151 @@ async function completeEmbeddedRun(
     });
     input.runParams.onSuccessfulAuthProfile?.(input.authProfileId);
   }
-  const acceptedSessionSpawnContinuation =
-    !error &&
-    shouldContinueInteractiveAcceptedSessionSpawns({
-      attempt: input.attempt,
-      run: input.runParams,
-    });
-  // A subagent's blank success is delivery evidence; nonblank classified silence stays silent.
-  // The lifecycle owner needs that distinction to close only intentional non-delivery.
-  const keepEmptyReplySilent =
-    input.runParams.lane !== AGENT_LANE_SUBAGENT ||
-    Boolean(input.prepared.finalAssistantRawText?.trim());
-  // Label only partial assistant prose: terminal tool output already completes
-  // the reply, and a silent cron result must not gain a visible notice.
-  const hasPartialAssistantText =
-    input.attempt.assistantTexts.some((text) => text.trim().length > 0) ||
-    resolveFinalAssistantVisibleText(input.attemptAssistant) !== undefined;
-  const isTruncatedPartialReply =
-    stopReason === "length" && !hasAttemptTerminalState(input.attempt) && hasPartialAssistantText;
-  // Existing visible payloads already avoid the silent-park symptom. The diagnostic
-  // fills only an otherwise empty yielded turn and must not duplicate visible output.
-  // A length stop delivers partial text, so it is labeled instead of dropped. (#76477)
-  const terminalPayloads =
-    input.incompleteTurnText !== undefined
+  const continuationPending = !error && input.continuationPending;
+  const truncatedPartialReply = isTruncatedPartialReply({
+    stopReason,
+    attempt: input.attempt,
+    attemptAssistant: input.attemptAssistant,
+  });
+  const isMissingReplyNotice = isHostMissingReplyNoticeText(input.incompleteTurnText);
+  const isReasoningFailureNotice =
+    errorCode === REASONING_DISABLED_ERROR_CODE ||
+    (terminalAssistant?.stopReason === "stop" &&
+      !terminalAssistant.content.some(
+        (block) => block.type === "toolCall" || (block.type === "text" && block.text.trim()),
+      ) &&
+      terminalAssistant.diagnostics?.some((entry) => entry.type === "reasoning_suppressed"));
+  const suppressErrorNotice =
+    isMissingReplyNotice && !shouldDeliverMissingReplyNotice(input.runParams);
+  const suppressMissingReplyNotice =
+    isMissingReplyNotice && (input.incompleteTurnFallbackSafe === true || suppressErrorNotice);
+  const incompleteText =
+    input.terminalToolPresentation && input.incompleteTurnText !== undefined
+      ? input.terminalToolPresentation.concat("\n\n", input.incompleteTurnText)
+      : (input.incompleteTurnText ?? (error ? storageFailureText : undefined));
+  const agentTerminal =
+    error &&
+    !terminalAborted &&
+    !terminalTimedOut &&
+    !input.terminalToolPresentation &&
+    !input.prepared.terminalToolFailure &&
+    !input.prepared.failureSignal &&
+    input.settledTurnFinalizationOutcome === "not-attempted"
+      ? input.attempt.agentTerminal
+      : undefined;
+  let terminalPayloads = suppressMissingReplyNotice
+    ? retainSilentFinalPayloads(input.payloadsForTerminalPath ?? [])
+    : incompleteText !== undefined
       ? [
-          {
-            text: input.terminalToolPresentation
-              ? input.terminalToolPresentation.concat("\n\n", input.incompleteTurnText)
-              : input.incompleteTurnText,
-            isError: true,
-          },
+          withAgentTerminalPayloadSnapshot(
+            isMissingReplyNotice || isReasoningFailureNotice
+              ? createMissingReplyNotice(incompleteText)
+              : { text: incompleteText, isError: true },
+            agentTerminal,
+          ),
         ]
       : error
         ? input.payloadsForTerminalPath
         : input.emptyAssistantReplyIsSilent
-          ? [{ text: SILENT_REPLY_TOKEN }]
-          : input.payloadsForTerminalPath?.length
-            ? isTruncatedPartialReply
-              ? [
-                  ...input.payloadsForTerminalPath,
-                  setReplyPayloadMetadata(
-                    { text: TRUNCATED_REPLY_NOTICE_TEXT },
-                    { hostNotice: true },
-                  ),
-                ]
-              : input.payloadsForTerminalPath
-            : input.attempt.yieldDetected && !yieldHasContinuation
-              ? [setReplyPayloadMetadata({ text: YIELD_DIAGNOSTIC_TEXT }, { hostNotice: true })]
-              : input.payloadsForTerminalPath;
+          ? retainSilentFinalPayloads(input.payloadsForTerminalPath ?? [])
+          : truncatedPartialReply && input.payloadsForTerminalPath?.length
+            ? [...input.payloadsForTerminalPath, createTruncatedReplyNotice(input.runParams)]
+            : input.payloadsForTerminalPath;
+  if (
+    providerRefusalMessage &&
+    providerRefusalMessage !== providerRefusalText &&
+    error?.message === providerRefusalMessage
+  ) {
+    terminalPayloads = terminalPayloads?.map((payload) => {
+      if (
+        !payload.isError ||
+        payload.text !== providerRefusalText ||
+        getReplyPayloadMetadata(payload)?.terminalProviderError !== true
+      ) {
+        return payload;
+      }
+      return withAgentTerminalPayloadSnapshot(
+        copyReplyPayloadMetadata(payload, { ...payload, text: providerRefusalMessage }),
+        readAgentTerminalPayloadSnapshot(payload),
+      );
+    });
+  }
+  const sourceFinal = input.attempt.messagingToolSourceReplyPayloads?.findLast(
+    (payload) => payload.sourceReplyFinal === true && payload.text?.trim(),
+  );
+  const terminalReply = sourceFinal
+    ? sanitizeAgentRunTerminalReply(sourceFinal.text ?? "")
+    : isMissingReplyNotice
+      ? { disposition: "empty" as const }
+      : (error && input.settledTurnFinalizationOutcome !== "answered") ||
+          incompleteText !== undefined
+        ? sanitizeAgentRunTerminalReply(incompleteText ?? error?.message ?? "")
+        : input.emptyAssistantReplyIsSilent
+          ? { disposition: "silent" as const }
+          : input.prepared.preparedTerminalReply.terminalReply;
+  let sourceReplyDeliveryState = input.prepared.sourceReplyDeliveryState;
+  const visibleFinal = input.prepared.finalAssistantVisibleText?.trim();
+  if (
+    input.runParams.confirmSourceProgress &&
+    !input.pluginHarnessOwnsTransport &&
+    sourceReplyDeliveryState === "missing" &&
+    input.prepared.replyDeliveryState === "missing" &&
+    input.runParams.sourceReplyDeliveryMode === "automatic" &&
+    !error &&
+    !continuationPending &&
+    !input.intentionalTerminalCompletion &&
+    !input.attempt.yieldDetected &&
+    stopReason === "stop" &&
+    terminalReply.disposition === "visible" &&
+    visibleFinal &&
+    input.prepared.preparedTerminalReply.text.trim() === visibleFinal &&
+    readSourceReplyProgress(input.runParams.replyOperation)?.some(
+      (post) => post.text.trim() === visibleFinal,
+    )
+  ) {
+    sourceReplyDeliveryState = "delivered";
+    if (input.prepared.agentMeta.terminalReceipt) {
+      input.prepared.agentMeta.terminalReceipt.sourceReplyDelivered = true;
+    }
+  }
   return {
     action: "complete",
-    result: {
+    result: attachEmbeddedFinalPresentation(input, {
       payloads: terminalPayloads?.length ? terminalPayloads : undefined,
       ...(!error && input.attempt.diagnosticTrace
         ? { diagnosticTrace: freezeDiagnosticTraceContext(input.attempt.diagnosticTrace) }
         : {}),
       meta: {
+        agentTerminal,
         durationMs: Date.now() - input.startedAtMs,
-        agentMeta: input.prepared.agentMeta,
+        agentMeta:
+          input.runParams.modelRun && !error && input.authProfileId
+            ? {
+                ...input.prepared.agentMeta,
+                authProfileIdHash: redactIdentifier(input.authProfileId),
+              }
+            : input.prepared.agentMeta,
         aborted: terminalAborted,
         systemPromptReport: input.attempt.systemPromptReport,
         finalPromptText: input.attempt.finalPromptText,
-        finalAssistantVisibleText: input.prepared.finalAssistantVisibleText,
-        finalAssistantRawText: input.prepared.finalAssistantRawText,
+        finalAssistantVisibleText:
+          sourceFinal?.text ??
+          (isMissingReplyNotice ? undefined : input.prepared.finalAssistantVisibleText),
+        finalAssistantRawText: isMissingReplyNotice
+          ? undefined
+          : input.prepared.finalAssistantRawText,
         replayInvalid,
+        ...(input.replayState.hadPotentialSideEffects ? { hadPotentialSideEffects: true } : {}),
         livenessState,
         stopReason,
+        completion: {
+          ...(stopReason ? { stopReason, finishReason: stopReason } : {}),
+          ...(stopReason?.toLowerCase().includes("refusal") ? { refusal: true } : {}),
+        },
         agentHarnessResultClassification: input.attempt.agentHarnessResultClassification,
+        terminalReply,
+        terminalReplyExpectation: resolveReplyExpectation(input.runParams),
+        ...(suppressErrorNotice ? { suppressErrorNotice } : {}),
         ...(error
           ? { error }
           : {
@@ -642,12 +747,9 @@ async function completeEmbeddedRun(
               ...(input.attempt.yieldAcknowledgment
                 ? { yieldAcknowledgment: input.attempt.yieldAcknowledgment }
                 : {}),
-              ...(acceptedSessionSpawnContinuation ? { continuationPending: true as const } : {}),
-              ...(input.emptyAssistantReplyIsSilent && keepEmptyReplySilent
-                ? { terminalReplyKind: "silent-empty" as const }
-                : {}),
+              ...(continuationPending ? { continuationPending: true as const } : {}),
               ...(input.intentionalTerminalCompletion
-                ? { intentionalTerminalCompletion: "tool-batch" as const }
+                ? { intentionalTerminalCompletion: input.intentionalTerminalCompletion }
                 : {}),
               pendingToolCalls: input.attempt.clientToolCalls?.map((call) => ({
                 id: randomBytes(5).toString("hex").slice(0, 9),
@@ -688,26 +790,19 @@ async function completeEmbeddedRun(
                   ? { blockStreaming: input.runParams.blockReplyBreak }
                   : {}),
               },
-              completion: {
-                ...(stopReason ? { stopReason, finishReason: stopReason } : {}),
-                ...(stopReason?.toLowerCase().includes("refusal") ? { refusal: true } : {}),
-              },
               contextManagement:
                 input.contextRecoveryState.autoCompactionCount > 0
                   ? { lastTurnCompactions: input.contextRecoveryState.autoCompactionCount }
                   : undefined,
             }),
-        toolSummary: input.prepared.attemptToolSummary,
+        toolSummary: input.prepared.runToolSummary,
         ...(input.prepared.failureSignal ? { failureSignal: input.prepared.failureSignal } : {}),
         ...(input.prepared.terminalToolFailure
           ? { terminalToolFailure: input.prepared.terminalToolFailure }
           : {}),
       },
       ...copyAttemptDeliveryState(input.attempt),
-      sourceReplyDeliveryState: resolveSourceReplyDelivery(
-        input.attempt,
-        input.prepared.replyDeliveryState,
-      ),
-    },
+      sourceReplyDeliveryState,
+    }),
   };
 }

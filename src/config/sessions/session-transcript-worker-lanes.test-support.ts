@@ -2,6 +2,7 @@ import type { EventEmitter } from "node:events";
 import { afterAll, afterEach, beforeEach, vi } from "vitest";
 import type {
   WorkerTaskOptions,
+  WorkerTaskPoolOwnerOptions,
   WorkerTaskPoolOptions,
 } from "../../infra/worker-task-pool.types.js";
 
@@ -23,7 +24,6 @@ const observed = vi.hoisted(() => ({
   setTimeout: vi.spyOn(globalThis, "setTimeout"),
   clearTimeout: vi.spyOn(globalThis, "clearTimeout"),
   run: vi.fn<(input: unknown, options: WorkerTaskOptions<unknown>) => Promise<unknown>>(),
-  // Import-time pools are drained even when a name filter skips every test.
   rotate: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
   closeResources: vi.fn<(key?: string) => Promise<void>>().mockResolvedValue(undefined),
   unregister: vi.fn<() => void>(),
@@ -66,36 +66,18 @@ vi.mock("node:worker_threads", async (importOriginal) => {
   };
 });
 
-// Transport controls model settled native preparation and its published format facts;
-// cold-admission regressions exercise the real writer queue before either exists.
 vi.mock("../../infra/sqlite-database-admission.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/sqlite-database-admission.js")>()),
   hasSqliteDatabaseSchemaAdmissionForPath: () => observed.preparedDatabase,
-}));
-
-vi.mock("../../state/openclaw-agent-execution.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../state/openclaw-agent-execution.js")>()),
-  captureExistingOpenClawAgentDatabaseExecution: (options: { path: string }) => {
-    if (!observed.preparedDatabase) {
-      return undefined;
-    }
-    const claim = { identity: "transport", incarnation: "transport", assertCurrent() {} };
-    return {
-      agentId: "main",
-      path: options.path,
-      fileIdentity: undefined,
-      assertCurrent() {},
-      captureGenerationClaim: () => claim,
-      capturePreparedGenerationClaim: () => claim,
-      async prepare() {
-        throw new Error("Readonly transport must not prepare a writer");
-      },
-      async runExisting() {
-        throw new Error("Readonly transport must not open a writer");
-      },
-      async release() {},
-    };
-  },
+  getSqliteDatabaseAdmissionIdentityForPath: (canonicalPath: string) =>
+    observed.preparedDatabase
+      ? {
+          canonicalPath,
+          key: canonicalPath.replace(/^.*-(\d+)\.sqlite$/u, "file:1:$1"),
+          birthtime: "1",
+        }
+      : undefined,
+  hasSqliteDatabaseSchemaAdmissionForIdentity: () => observed.preparedDatabase,
 }));
 
 vi.mock("../../infra/bun-sqlite-library.js", async (importOriginal) => ({
@@ -118,65 +100,88 @@ vi.mock("node:diagnostics_channel", async (importOriginal) => {
   };
 });
 
-vi.mock("../../infra/worker-task-pool.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../infra/worker-task-pool.js")>()),
-  createOwnedWorkerTaskPool: (poolOptions: WorkerTaskPoolOptions<unknown>) => {
-    let worker: ReturnType<NonNullable<typeof poolOptions.prepareWorker>> | undefined;
-    const retiring = new Set<NonNullable<typeof worker>>();
-    let activeTasks = 0;
-    const serialSlots = Array.from({ length: poolOptions.maxWorkers ?? 1 }, () =>
-      Promise.resolve(),
-    );
-    let nextSlot = 0;
-    return {
-      async run(prepare: () => unknown, options: WorkerTaskOptions<unknown>) {
-        const execute = async () => {
-          activeTasks++;
-          try {
-            const preparedInput = prepare();
-            worker ??= poolOptions.prepareWorker?.();
-            return await observed.run(preparedInput, options);
-          } finally {
-            activeTasks--;
-          }
-        };
-        if (!observed.serializePools) {
-          return execute();
-        }
-        observed.queued(activeTasks >= serialSlots.length);
-        const index = nextSlot++ % serialSlots.length;
-        const result = serialSlots[index]!.then(execute);
-        serialSlots[index] = result.then(
-          () => {},
-          () => {},
-        );
-        return result;
-      },
-      getSnapshot: () => ({ activeTasks }),
-      async rotate() {
-        if (worker) {
-          retiring.add(worker);
-        }
-        worker = undefined;
-        const previous = [...retiring];
-        try {
-          await observed.rotate();
-          for (const prepared of previous) {
-            if (retiring.delete(prepared)) {
-              await prepared.releaseResources?.();
+vi.mock("../../infra/worker-task-pool.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../infra/worker-task-pool.js")>();
+  return {
+    ...actual,
+    createOwnedWorkerTaskPool: (
+      poolOptions: WorkerTaskPoolOptions<unknown>,
+      ownerOptions?: WorkerTaskPoolOwnerOptions,
+    ) => {
+      if (ownerOptions?.dedicated) {
+        return actual.createOwnedWorkerTaskPool(poolOptions, ownerOptions);
+      }
+      let worker: ReturnType<NonNullable<typeof poolOptions.prepareWorker>> | undefined;
+      const retiring = new Set<NonNullable<typeof worker>>();
+      let activeTasks = 0;
+      let rotation: Promise<void> | undefined;
+      const serialSlots = Array.from({ length: poolOptions.maxWorkers ?? 1 }, () =>
+        Promise.resolve(),
+      );
+      let nextSlot = 0;
+      return {
+        async run(prepare: () => unknown, options: WorkerTaskOptions<unknown>) {
+          const execute = async () => {
+            if (rotation) {
+              await rotation;
             }
+            activeTasks++;
+            try {
+              const preparedInput = prepare();
+              worker ??= poolOptions.prepareWorker?.();
+              return await observed.run(preparedInput, options);
+            } finally {
+              activeTasks--;
+            }
+          };
+          if (!observed.serializePools) {
+            return execute();
           }
-        } catch (error) {
-          void Promise.resolve(poolOptions.onRetirementFailure?.(error)).catch(() => undefined);
-          throw error;
-        }
-      },
-      closeResources: observed.closeResources,
-    };
-  },
-}));
+          observed.queued(activeTasks >= serialSlots.length);
+          const index = nextSlot++ % serialSlots.length;
+          const result = serialSlots[index]!.then(execute);
+          serialSlots[index] = result.then(
+            () => {},
+            () => {},
+          );
+          return result;
+        },
+        getSnapshot: () => ({ activeTasks }),
+        rotate() {
+          if (rotation) {
+            return rotation;
+          }
+          if (worker) {
+            retiring.add(worker);
+          }
+          worker = undefined;
+          const previous = [...retiring];
+          rotation = (async () => {
+            try {
+              await observed.rotate();
+              for (const prepared of previous) {
+                if (retiring.delete(prepared)) {
+                  await prepared.releaseResources?.();
+                }
+              }
+              poolOptions.onRotationComplete?.();
+            } catch (error) {
+              void Promise.resolve(poolOptions.onRetirementFailure?.(error)).catch(() => undefined);
+              throw error;
+            } finally {
+              rotation = undefined;
+            }
+          })();
+          return rotation;
+        },
+        closeResources: observed.closeResources,
+      };
+    },
+  };
+});
 // mock-isolation: Observe custody without registering real database lifecycle resources.
 vi.mock("../../state/openclaw-agent-db-resources.js", () => ({
+  registerAgentDatabaseResourceReleaseHandler: () => {},
   matchesAgentDatabaseReadCandidatePath: (candidate: { path: string }, targetPath: string) =>
     candidate.path === targetPath,
   registerOpenClawAgentDatabaseReadCandidateResource: (resource: Resource) => {
@@ -188,7 +193,6 @@ vi.mock("../../state/openclaw-agent-db-resources.js", () => ({
     return observed.unregister;
   },
 }));
-// The pure transport must not become the process-wide disk-scan singleton.
 // mock-isolation: Reader controls must never start the process-wide disk scanner.
 vi.mock("./disk-budget-runtime.js", () => ({
   measureSessionPhysicalDiskUsage: () => {
@@ -199,10 +203,8 @@ vi.mock("./disk-budget-runtime.js", () => ({
 
 import {
   historyLane,
-  maintenanceLane,
-  projectionLane,
+  sessionStoreLane,
   rotateDatabaseWorkers,
-  targetDiscoveryLane,
 } from "./session-transcript-worker-resources.js";
 
 let sequence = 0;
@@ -236,11 +238,7 @@ afterEach(async () => {
   observed.rotate.mockResolvedValue(undefined);
   observed.closeResources.mockResolvedValue(undefined);
   await Promise.all(observed.resources.splice(0).map((resource) => resource.close()));
-  await Promise.all(
-    [historyLane, projectionLane, maintenanceLane, targetDiscoveryLane].map((lane) =>
-      rotateDatabaseWorkers(lane),
-    ),
-  );
+  await Promise.all([historyLane, sessionStoreLane].map((lane) => rotateDatabaseWorkers(lane)));
 });
 afterAll(() => {
   vi.useRealTimers();

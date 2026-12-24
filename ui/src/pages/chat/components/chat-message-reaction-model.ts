@@ -1,6 +1,6 @@
 import type { MessageReactionSummary } from "../../../../../packages/gateway-protocol/src/index.js";
 
-export type MessageReactionAction = (messageId: string, emoji: string, remove: boolean) => void;
+type MessageReactionAction = (messageId: string, emoji: string, remove: boolean) => void;
 export type MessageReactionPlacement = "bottom-start" | "bottom-end";
 
 export function ownReactionEmoji(
@@ -21,7 +21,13 @@ export type MessageReactionOptions = {
   reactionPlacement?: MessageReactionPlacement;
 };
 
-/** Pickers under a person's own right-aligned prompt open toward the left. */
+export function hasActionRowReactionPicker(
+  messageId: string | undefined,
+  opts: MessageReactionOptions,
+): messageId is string {
+  return Boolean(messageId && opts.onReact);
+}
+
 export function messageReactionOptions(
   group: { role: string; sender?: { identity?: { type: string; id: string } } | null },
   opts: MessageReactionOptions,

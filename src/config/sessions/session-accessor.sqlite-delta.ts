@@ -1,4 +1,4 @@
-import { runSqliteDeferredTransactionSync } from "../../infra/sqlite-transaction.js";
+import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import type { OpenClawAgentReadOnlyDatabase } from "../../state/openclaw-agent-db-readonly-open.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import type {
@@ -16,7 +16,6 @@ import { readSessionTranscriptHotWatermark } from "./session-accessor.sqlite-tra
 import { normalizeRawDeltaLimits } from "./session-transcript-raw-cursor.js";
 import { resolveSqliteSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 
-/** Read one generation-consistent raw transcript page without parsing excluded payload rows. */
 export function readTranscriptRawDelta(
   scope: SessionTranscriptReadScope,
   limits: SessionTranscriptRawDeltaLimits = {},
@@ -55,7 +54,7 @@ export function readTranscriptRawDeltaInDatabase(
   };
   return database.db.isTransaction
     ? readSnapshot()
-    : runSqliteDeferredTransactionSync(database.db, readSnapshot, {
+    : runSqliteReadSnapshotSync(database.db, readSnapshot, {
         databaseLabel: database.path,
         operationLabel: "session transcript raw delta",
       });

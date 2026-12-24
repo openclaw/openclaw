@@ -1,5 +1,8 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import {
+  normalizeLowercaseStringOrEmpty,
+  normalizeOptionalString,
+} from "@openclaw/normalization-core/string-coerce";
 import { normalizeSortedUniqueStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { getBundledChannelSetupPlugin } from "../channels/plugins/bundled.js";
 import { resolveChannelDefaultAccountId } from "../channels/plugins/helpers.js";
@@ -11,7 +14,11 @@ import { isRouteBinding, listRouteBindings } from "../config/bindings.js";
 import type { AgentRouteBinding } from "../config/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { listPluginContributionIds } from "../plugins/plugin-registry.js";
-import { normalizeAccountId, normalizeAgentId } from "../routing/session-key.js";
+import {
+  normalizeAccountId,
+  normalizeAgentId,
+  normalizeOptionalAccountId,
+} from "../routing/session-key.js";
 import type { ChannelChoice } from "./onboard-types.js";
 
 function bindingMatchKey(match: AgentRouteBinding["match"]) {
@@ -23,7 +30,7 @@ function bindingMatchKey(match: AgentRouteBinding["match"]) {
 function bindingMatchIdentityKey(match: AgentRouteBinding["match"]) {
   const roles = Array.isArray(match.roles) ? normalizeSortedUniqueStringEntries(match.roles) : [];
   return JSON.stringify([
-    match.channel,
+    normalizeLowercaseStringOrEmpty(match.channel),
     match.peer?.kind ?? "",
     match.peer?.id ?? "",
     match.guildId ?? "",
@@ -232,8 +239,6 @@ export function parseBindingSpecs(params: {
     if (!trimmed) {
       continue;
     }
-    // Bind specs are exactly <channel> or <channel>:<account>; extra colon
-    // segments would silently change the requested account if truncated.
     const [channelRaw, accountRaw, ...extraSegments] = trimmed.split(":");
     if (extraSegments.length > 0) {
       errors.push(
@@ -245,7 +250,6 @@ export function parseBindingSpecs(params: {
     if (!channel) {
       const normalized = normalizeOptionalString(channelRaw)?.toLowerCase();
       if (normalized) {
-        // One parse owns the inventory; blank, extra-colon, and bundled specs never need it.
         manifestChannelIds ??= new Set(
           listPluginContributionIds({
             contribution: "channels",
@@ -269,6 +273,12 @@ export function parseBindingSpecs(params: {
     if (accountRaw !== undefined && !accountId) {
       errors.push(
         `Invalid binding "${trimmed}". Account id is empty. Use <channel>:<account>, for example telegram:default.`,
+      );
+      continue;
+    }
+    if (accountId && accountId !== "*" && !normalizeOptionalAccountId(accountId)) {
+      errors.push(
+        `Invalid binding "${trimmed}". Use a valid account ID, for example telegram:work.`,
       );
       continue;
     }

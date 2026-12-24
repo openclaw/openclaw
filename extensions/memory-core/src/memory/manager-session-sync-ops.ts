@@ -1,13 +1,13 @@
-// Memory Core plugin module owns session event and delta synchronization.
 import fs from "node:fs/promises";
 import path from "node:path";
+import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import {
   createSubsystemLogger,
   onInternalSessionTranscriptUpdate,
   observeAgentRunActivity,
 } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import {
-  buildSessionEntry,
+  streamSessionEntries,
   listSessionTranscriptCorpusEntriesForAgent,
   sessionPathForFile,
   sessionPathForSessionIdentity,
@@ -26,6 +26,7 @@ import { readMemoryTranscriptStatsInWorker } from "./manager-cpu-worker-runtime.
 import {
   isMemorySessionIndexable,
   resolveMemorySessionStartupState,
+  selectRetainedChatWindows,
   type MemorySessionStartupFileState,
 } from "./manager-session-sync-state.js";
 import { inspectMemorySourceState } from "./manager-source-state.js";
@@ -39,6 +40,7 @@ import { MemoryManagerWatchOps } from "./manager-watch-ops.js";
 const SESSION_QUIET_PERIOD_MS = 30_000;
 const SESSION_MAX_DEFERRAL_MS = 5 * 60_000;
 const SESSION_RETRY_DELAYS_MS = [60_000, 5 * 60_000, 15 * 60_000];
+const SESSION_INSPECTION_BATCH_SIZE = 32;
 const log = createSubsystemLogger("memory");
 
 type MemorySessionTranscriptUpdate = Parameters<
@@ -46,17 +48,21 @@ type MemorySessionTranscriptUpdate = Parameters<
 >[0];
 
 export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps {
+  private sessionRecoveryAt = performance.now() + SESSION_MAX_DEFERRAL_MS;
   private sessionPendingSince: number | undefined;
   private sessionLastActivity = 0;
   private sessionFullSyncPending = false;
   private sessionRetryAttempt = 0;
   private sessionRetryAt = 0;
   private sessionIndexRetryRequested = false;
+  protected abstract syncPublishedIndexInBackground(params: { reason: string }): Promise<void>;
   protected async inspectDiagnosticSourceState(): Promise<void> {
+    this.cliSignal?.throwIfAborted();
     if (this.sources.has("memory")) {
       try {
         const database = this.database;
         const inspection = await inspectMemorySourceState({
+          signal: this.cliSignal,
           files: this.memoryFiles,
           readIndexedRows: () => database.readSourceState({ source: "memory" }),
           workspaceDir: this.workspaceDir,
@@ -66,6 +72,7 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
         this.sourceInspections.set("memory", inspection);
         this.dirty ||= inspection.dirty;
       } catch (error) {
+        this.cliSignal?.throwIfAborted();
         this.sourceInspections.set("memory", { eligible: null, issues: [String(error)] });
         this.dirty = true;
       }
@@ -74,6 +81,7 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
       try {
         await this.markSessionStartupCatchupDirtyFiles(true);
       } catch (error) {
+        this.cliSignal?.throwIfAborted();
         this.sourceInspections.set("sessions", { eligible: null, issues: [String(error)] });
         this.sessionsDirty = true;
       }
@@ -83,14 +91,18 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
   protected async listSessionCorpusEntries(
     targets?: Pick<MemorySyncParams, "sessions" | "archiveFiles">,
   ): Promise<SessionTranscriptCorpusEntry[]> {
-    let entries = await listSessionTranscriptCorpusEntriesForAgent(this.agentId, {
+    this.cliSignal?.throwIfAborted();
+    const corpusEntries = await listSessionTranscriptCorpusEntriesForAgent(this.agentId, {
       config: this.cfg,
       includeContentRevision: false,
+      includeRetainedSqlite: true,
       readOnly: this.database.readOnly,
     });
+    let entries = selectRetainedChatWindows(corpusEntries);
+    this.cliSignal?.throwIfAborted();
     entries = entries.filter((entry) => {
       const archivedSessionKey =
-        entry.artifactKind === "archive-artifact" ? entry.sessionKey : undefined;
+        entry.artifactKind === "active-session" ? undefined : entry.sessionKey;
       return isMemorySessionIndexable(entry, archivedSessionKey);
     });
     if (targets) {
@@ -107,7 +119,6 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
           )
           .map((entry) => entry.sessionId),
       );
-      // Archive cleanup needs active counterparts from the same discovery snapshot.
       entries = entries.filter((entry) => sessionIds.has(entry.sessionId));
     }
     const forgottenSessions = await findForgottenMemorySessionIds({
@@ -145,6 +156,7 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
   }
 
   protected ensureSessionListener() {
+    this.scheduleSessionIndexPass();
     if (!this.sources.has("sessions") || this.sessionUnsubscribe) {
       return;
     }
@@ -155,7 +167,7 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
         this.scheduleSessionIndexPass();
       });
     });
-    const unsubscribeTranscripts = this.subscribeSessionTranscriptUpdates((update) => {
+    const unsubscribeTranscripts = onInternalSessionTranscriptUpdate((update) => {
       this.runInBackgroundContext(() => {
         if (this.closing || this.closed) {
           return;
@@ -181,18 +193,17 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
     };
   }
 
-  protected subscribeSessionTranscriptUpdates(
-    listener: (update: MemorySessionTranscriptUpdate) => void,
-  ): () => void {
-    return onInternalSessionTranscriptUpdate(listener);
-  }
-
   private async scheduleCorpusSessionFileDirty(sessionFile: string): Promise<void> {
     const resolvedSessionFile = path.resolve(sessionFile);
     const corpusEntries = await this.listSessionCorpusEntries({
       archiveFiles: [resolvedSessionFile],
     });
-    if (corpusEntries.length > 0) {
+    if (
+      corpusEntries.length > 0 ||
+      this.reindexProgress?.corpusEntries?.some(
+        (entry) => entry.sessionFile === resolvedSessionFile,
+      )
+    ) {
       this.scheduleSessionDirty(resolvedSessionFile);
     }
   }
@@ -201,14 +212,15 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
     if (!this.sources.has("sessions") || this.closing || this.closed) {
       return;
     }
-    // Discovery can reopen the agent store after filesystem awaits; close must drain it.
     await this.withManagerOperation(() => this.runSessionStartupCatchup());
   }
 
   protected async markSessionStartupCatchupDirtyFiles(
     inspectSources = false,
-    // Accepted discovery finishes while closing; startup catch-up yields to close instead.
-    stopped = () => this.closed,
+    stopped = () => {
+      this.cliSignal?.throwIfAborted();
+      return this.closed;
+    },
   ): Promise<string[]> {
     if (!this.sources.has("sessions") || stopped()) {
       return [];
@@ -220,9 +232,14 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
     const existingRows = await this.database.readSourceState({
       source: "sessions",
     });
+    if (stopped()) {
+      return [];
+    }
     const indexedPaths = new Set(existingRows.map((row) => row.path));
     const sqliteCorpusEntries = corpusEntries.filter(
-      (entry) => entry.transcriptSource === "sqlite",
+      (entry) =>
+        entry.transcriptSource === "sqlite" &&
+        (inspectSources || indexedPaths.has(this.sessionPathForCorpusEntry(entry))),
     );
     const transcriptStats = await readMemoryTranscriptStatsInWorker(
       sqliteCorpusEntries.map((entry) => ({
@@ -238,6 +255,31 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
     const statsByEntry = new Map(
       sqliteCorpusEntries.map((entry, index) => [entry, transcriptStats[index]] as const),
     );
+    const excludedEntries = new Set<SessionTranscriptCorpusEntry>();
+    if (inspectSources) {
+      const signal = this.cliSignal;
+      const unindexed = corpusEntries.filter(
+        (entry) => !indexedPaths.has(this.sessionPathForCorpusEntry(entry)),
+      );
+      for (let start = 0; start < unindexed.length; start += SESSION_INSPECTION_BATCH_SIZE) {
+        if (stopped()) {
+          return [];
+        }
+        const batch = unindexed.slice(start, start + SESSION_INSPECTION_BATCH_SIZE);
+        const entries = await streamSessionEntries(
+          batch.map((entry) => ({
+            absPath: entry.sessionFile,
+            options: this.buildSessionEntryOptions(entry),
+          })),
+          signal,
+        );
+        entries.forEach((entry, index) => {
+          if (entry && !isMemorySessionIndexable(entry)) {
+            excludedEntries.add(batch[index]!);
+          }
+        });
+      }
+    }
     const fileStates = (
       await runWithConcurrency(
         corpusEntries.map(
@@ -245,19 +287,16 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
             if (stopped()) {
               return null;
             }
-            // Missing rows can be intentional: parsing applies provenance admission
-            // that corpus metadata cannot express. Recheck on every catch-up so a
-            // later user turn can make a previously excluded session eligible.
-            if (!indexedPaths.has(this.sessionPathForCorpusEntry(corpusEntry))) {
-              const entry = await buildSessionEntry(
-                corpusEntry.sessionFile,
-                this.buildSessionEntryOptions(corpusEntry),
-              );
-              if (entry && !isMemorySessionIndexable(entry)) {
-                return null;
-              }
+            if (excludedEntries.has(corpusEntry)) {
+              return null;
             }
             if (corpusEntry.transcriptSource === "sqlite") {
+              if (!statsByEntry.has(corpusEntry)) {
+                return {
+                  absPath: corpusEntry.sessionFile,
+                  path: this.sessionPathForCorpusEntry(corpusEntry),
+                };
+              }
               const stats = statsByEntry.get(corpusEntry);
               return stats
                 ? statSessionEntrySync(
@@ -332,16 +371,18 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
     }
     if (typeof target === "string") {
       this.sessionPendingFiles.add(target);
+      this.reindexProgress?.changedSessionFiles.add(target);
     } else {
       this.sessionPendingTargets.set(memorySessionSyncTargetKey(target), target);
+      this.reindexProgress?.changedSessionTargets.set(memorySessionSyncTargetKey(target), target);
     }
-    this.sessionPendingSince ??= Date.now();
+    this.sessionPendingSince ??= performance.now();
     this.noteSessionIndexActivity();
     this.scheduleSessionIndexPass();
   }
 
   private noteSessionIndexActivity(): void {
-    this.sessionLastActivity = Date.now();
+    this.sessionLastActivity = performance.now();
     if (this.sessionRetryAt === Infinity) {
       this.sessionRetryAttempt = 0;
       this.sessionRetryAt = 0;
@@ -352,7 +393,6 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
     if (this.sessionBackgroundIndexing) {
       this.sessionIndexRetryRequested = true;
       if (providerChanged) {
-        // A new embedding identity must rebuild the index before targeted writes can resume.
         this.sessionFullSyncPending = true;
         this.sessionsFullRetryDirty = true;
       }
@@ -363,6 +403,11 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
     files: string[],
     corpusEntries: readonly SessionTranscriptCorpusEntry[] = [],
   ): void {
+    if (this.reindexProgress?.yielded) {
+      this.sessionFullSyncPending = true;
+      this.sessionPendingSince ??= performance.now();
+      return;
+    }
     const entriesByFile = new Map(corpusEntries.map((entry) => [entry.sessionFile, entry]));
     for (const file of files) {
       const entry = entriesByFile.get(file);
@@ -377,8 +422,8 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
         this.sessionPendingFiles.add(file);
       }
     }
-    this.sessionPendingSince ??= Date.now();
-    this.sessionLastActivity = Date.now();
+    this.sessionPendingSince ??= performance.now();
+    this.sessionLastActivity = performance.now();
     this.scheduleSessionIndexPass();
   }
 
@@ -387,22 +432,20 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
       clearTimeout(this.sessionWatchTimer);
       this.sessionWatchTimer = null;
     }
-    if (
-      this.sessionPendingSince === undefined ||
-      this.sessionRetryAt === Infinity ||
-      this.sessionAgentBusy ||
-      this.sessionBackgroundIndexing ||
-      this.closing ||
-      this.closed
-    ) {
+    if (this.sessionBackgroundIndexing || this.closing || this.closed) {
       return;
     }
-    const deadline = Math.max(
-      this.sessionRetryAt,
-      Math.min(
-        this.sessionLastActivity + SESSION_QUIET_PERIOD_MS,
-        this.sessionPendingSince + SESSION_MAX_DEFERRAL_MS,
-      ),
+    const deadline = Math.min(
+      this.sessionRecoveryAt,
+      this.sessionPendingSince === undefined || this.sessionAgentBusy
+        ? Infinity
+        : Math.max(
+            this.sessionRetryAt,
+            Math.min(
+              this.sessionLastActivity + SESSION_QUIET_PERIOD_MS,
+              this.sessionPendingSince + SESSION_MAX_DEFERRAL_MS,
+            ),
+          ),
     );
     this.sessionWatchTimer = setTimeout(
       () => {
@@ -411,7 +454,7 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
           return;
         }
         const failed = (err: unknown) => {
-          log.warn(`memory session update failed: ${String(err)}`);
+          log.warn(`memory session update failed: ${formatErrorMessage(err)}`);
         };
         try {
           void this.runInBackgroundContext(() =>
@@ -421,24 +464,33 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
           failed(err);
         }
       },
-      Math.max(0, deadline - Date.now()),
+      Math.max(0, Math.ceil(deadline - performance.now())),
     );
     this.sessionWatchTimer.unref();
   }
 
   private async processSessionUpdateBatch(): Promise<void> {
-    if (this.sessionAgentBusy) {
+    const recovery = performance.now() >= this.sessionRecoveryAt;
+    if (recovery) {
+      this.sessionRecoveryAt = performance.now() + SESSION_MAX_DEFERRAL_MS;
+      if (performance.now() < this.sessionRetryAt) {
+        this.scheduleSessionIndexPass();
+        return;
+      }
+    }
+    if (this.sessionAgentBusy && !recovery) {
       this.scheduleSessionIndexPass();
       return;
     }
     if (
+      !recovery &&
       !this.sessionFullSyncPending &&
       this.sessionPendingFiles.size === 0 &&
       this.sessionPendingTargets.size === 0
     ) {
       return;
     }
-    const fullSync = this.sessionFullSyncPending;
+    const fullSync = recovery || this.sessionFullSyncPending;
     this.sessionFullSyncPending = false;
     const pending = Array.from(this.sessionPendingFiles);
     const pendingTargets = Array.from(this.sessionPendingTargets.values());
@@ -450,19 +502,28 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
       this.sessionsDirtyFiles.add(sessionFile);
     }
     if (fullSync || pending.length > 0 || pendingTargets.length > 0) {
-      this.sessionsDirty = true;
-      // Resolve identities once in the sync owner, after queued work can proceed.
+      this.sessionsDirty ||= !recovery;
       this.sessionBackgroundIndexing = true;
       this.sessionIndexRetryRequested = false;
       let completed = false;
       let interrupted = false;
       try {
-        await this.sync(
-          fullSync
-            ? { reason: "session-startup-catchup" }
-            : { reason: "session-delta", sessions: pendingTargets, archiveFiles: pending },
-        );
-        completed = !this.sessionIndexRetryRequested;
+        if (recovery) {
+          this.dirty ||= this.sources.has("memory");
+          await this.markSessionStartupCatchupDirtyFiles(false, () => this.closing);
+          if (this.dirty || this.sessionsDirty) {
+            await this.syncPublishedIndexInBackground({ reason: "reconcile" });
+          }
+        } else {
+          await this.syncBackground(
+            fullSync
+              ? { reason: "session-startup-catchup" }
+              : { reason: "session-delta", sessions: pendingTargets, archiveFiles: pending },
+          );
+        }
+        completed =
+          !this.sessionIndexRetryRequested &&
+          !(recovery && (this.memoryFullRetryDirty || this.sessionsFullRetryDirty));
       } catch (error) {
         if (!(error instanceof MemoryBackgroundRebuildInterruptedError)) {
           throw error;
@@ -473,7 +534,7 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
         if (completed) {
           this.sessionRetryAttempt = 0;
           this.sessionRetryAt = 0;
-        } else {
+        } else if (!recovery || this.sources.has("sessions")) {
           this.sessionFullSyncPending ||= fullSync;
           this.sessionPendingFiles = new Set([...pending, ...this.sessionPendingFiles]);
           this.sessionPendingTargets = new Map([
@@ -482,13 +543,11 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
             ),
             ...this.sessionPendingTargets,
           ]);
-          this.sessionPendingSince = pendingSince ?? this.sessionPendingSince ?? Date.now();
+          this.sessionPendingSince = pendingSince ?? this.sessionPendingSince ?? performance.now();
           if (!interrupted) {
             const delay = SESSION_RETRY_DELAYS_MS[this.sessionRetryAttempt++];
-            // After three automatic retries, fresh activity can start another bounded series.
-            this.sessionRetryAt = delay === undefined ? Infinity : Date.now() + delay;
+            this.sessionRetryAt = delay === undefined ? Infinity : performance.now() + delay;
             if (this.sessionRetryAttempt === SESSION_RETRY_DELAYS_MS.length) {
-              // Keep the last retry until a full rebuild is allowed to run.
               this.sessionRetryAt = Math.max(
                 this.sessionRetryAt,
                 this.fullReindexRetryBackoff.retryAt,
@@ -551,7 +610,7 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
     return normalized.size > 0 ? normalized : null;
   }
 
-  private resolveArchiveFilesForSyncTargets(
+  protected resolveArchiveFilesForSyncTargets(
     sessions: Iterable<MemorySessionSyncTarget> | undefined,
     corpusEntries: readonly SessionTranscriptCorpusEntry[],
   ): Set<string> {
@@ -612,7 +671,6 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
     if (!this.sources.has("sessions")) {
       return false;
     }
-    // Search consumes the published index; transcript notifications own freshness.
     if (params?.reason === "search" && !params.force) {
       return false;
     }

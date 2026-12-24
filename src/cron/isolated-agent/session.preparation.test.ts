@@ -5,8 +5,10 @@ import type { Worker } from "node:worker_threads";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
-import { getCliSessionBinding } from "../../config/sessions/cli-session-binding.js";
-import { writeSessionEntry } from "../../config/sessions/session-accessor.sqlite-entry-store.js";
+import {
+  deleteSessionEntryRows,
+  writeSessionEntry,
+} from "../../config/sessions/session-accessor.sqlite-entry-store.js";
 import {
   replaceSessionEntry,
   replaceSessionEntrySync,
@@ -16,12 +18,16 @@ import { memorySessionActorOwners } from "../../config/sessions/session-actor-me
 import { readSessionEntriesFromStoreInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db-lifecycle.js";
-import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import {
+  openOpenClawAgentDatabase,
+  runOpenClawAgentWriteTransaction,
+} from "../../state/openclaw-agent-db.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
-import { loadCronSessionEntryLatest, prepareCronSession, resolveCronSession } from "./session.js";
+import { createCronRunContinuationSession } from "./run-session-state.js";
+import { loadCronSessionEntryLatest, prepareCronSession } from "./session.js";
 
 let state: OpenClawTestState;
 beforeAll(async () => {
@@ -51,6 +57,28 @@ afterEach(() => {
   memorySessionActorOwners.reset();
 });
 
+async function withoutHostSql<T>(run: () => Promise<T>) {
+  const observer = observeHostDataSql();
+  try {
+    const result = await run();
+    expect(observer.queries).toEqual([]);
+    return result;
+  } finally {
+    observer.restore();
+  }
+}
+
+function readInput(sessionKey: string, storePath: string, guarded = true) {
+  return {
+    agentId: "main",
+    env: { ...state.env },
+    storePath,
+    sessionKeys: [sessionKey, `${sessionKey}-missing`],
+    lifecycleSessionKey: guarded ? sessionKey : undefined,
+    projection: "full" as const,
+  };
+}
+
 it("prepares a missing start timestamp from the bounded transcript header without host SQLite", async () => {
   const sessionKey = "agent:main:cron:header";
   const scope = { agentId: "main", env: state.env, sessionKey, sessionId: "header-session" };
@@ -64,22 +92,18 @@ it("prepares a missing start timestamp from the bounded transcript header withou
       timestamp: new Date(now - 60_000).toISOString(),
     },
   ]);
-  const observer = observeHostDataSql();
-  try {
-    const prepared = await prepareCronSession({
+  const prepared = await withoutHostSql(() =>
+    prepareCronSession({
       cfg: { session: { reset: { mode: "none" } } },
       agentId: "main",
       sessionKey,
       nowMs: now,
-    });
-    expect(prepared.sessionEntry.sessionStartedAt).toBe(now - 60_000);
-    expect(prepared.isNewSession).toBe(false);
-    for (const call of observer.calls) {
-      expect(call).not.toHaveBeenCalled();
-    }
-  } finally {
-    observer.restore();
-  }
+    }),
+  );
+  expect(prepared).toMatchObject({
+    sessionEntry: { sessionStartedAt: now - 60_000 },
+    isNewSession: false,
+  });
 });
 
 it("captures store ownership before dispatch without host SQLite", async () => {
@@ -90,33 +114,19 @@ it("captures store ownership before dispatch without host SQLite", async () => {
     updatedAt: 1,
     sessionStartedAt: 1,
     skillsSnapshot: { prompt: "complete saved prompt", skills: [] },
-    subagentRecovery: { wedgedAt: 1, wedgedReason: "Synthetic recovery tombstone" },
+    lastRunId: "synthetic-retained-run",
   };
   replaceSessionEntrySync({ agentId: "main", env: state.env, storePath, sessionKey }, entry);
-  const input = {
-    agentId: "main",
-    env: { ...state.env },
-    storePath,
-    sessionKeys: [sessionKey, "agent:main:cron:missing"],
-    projection: "full" as const,
-  };
+  const input = readInput(sessionKey, storePath, false);
   observed.dispatch = () => {
     observed.dispatch = undefined;
     input.storePath = state.path("replacement.sqlite");
     input.env.OPENCLAW_STATE_DIR = state.path("replacement-state");
     input.sessionKeys[0] = "agent:main:cron:other";
   };
-  const observer = observeHostDataSql();
-  try {
-    const result = await readSessionEntriesFromStoreInWorker(input);
-    expect(result.entries).toEqual([{ sessionKey, entry: expect.objectContaining(entry) }]);
-    for (const call of observer.calls) {
-      expect(call).not.toHaveBeenCalled();
-    }
-    expect(fs.existsSync(input.storePath)).toBe(false);
-  } finally {
-    observer.restore();
-  }
+  const result = await withoutHostSql(() => readSessionEntriesFromStoreInWorker(input));
+  expect(result.entries).toEqual([{ sessionKey, entry: expect.objectContaining(entry) }]);
+  expect(fs.existsSync(input.storePath)).toBe(false);
 });
 
 it.each(["incognito", "internal-effects"] as const)(
@@ -147,90 +157,272 @@ it.each(["incognito", "internal-effects"] as const)(
   },
 );
 
-it("rejects a read revoked during dispatch and joins worker close", async () => {
+it.each(["revoked", "redirected"])("rejects a %s read at dispatch", async (interruption) => {
   const database = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
-  const sessionKey = "agent:main:cron:closed";
-  writeSessionEntry(database, sessionKey, { sessionId: "closed-session", updatedAt: 1 });
-  // Exercise worker dispatch rather than the retained row-facts hit.
+  const sessionKey = `agent:main:cron:${interruption}`;
+  writeSessionEntry(database, sessionKey, { sessionId: "original-source", updatedAt: 1 });
   sessionChanges.invalidate({ sessionKey, storePath: database.path, factsInvalidated: true });
+  let storePath = database.path;
   let closing: Promise<boolean> | undefined;
-  // The close comes from outside the read, not from the read's writer FIFO context.
-  const runExternalClose = AsyncLocalStorage.snapshot();
-  observed.dispatch = () => {
-    observed.dispatch = undefined;
-    closing = runExternalClose(() => closeOpenClawAgentDatabaseByPathAsync(database.path, "main"));
-  };
-  await expect(
-    readSessionEntriesFromStoreInWorker({
+  if (interruption === "revoked") {
+    const runExternalClose = AsyncLocalStorage.snapshot();
+    observed.dispatch = () => {
+      observed.dispatch = undefined;
+      closing = runExternalClose(() =>
+        closeOpenClawAgentDatabaseByPathAsync(database.path, "main"),
+      );
+    };
+  } else {
+    const replacementRoot = state.path("replacement-root");
+    const replacement = openOpenClawAgentDatabase({
       agentId: "main",
       env: state.env,
-      storePath: database.path,
-      sessionKeys: [sessionKey, "agent:main:cron:closed-missing"],
-      lifecycleSessionKey: sessionKey,
-      projection: "full",
-    }),
-  ).rejects.toThrow(/revoked/);
-  expect(closing).toBeDefined();
-  await closing;
-  expect(fs.existsSync(database.path)).toBe(true);
+      path: path.join(replacementRoot, "agents", "main", "agent", "openclaw-agent.sqlite"),
+    });
+    writeSessionEntry(replacement, sessionKey, { sessionId: "replacement-source", updatedAt: 1 });
+    const alias = state.path("alias-full");
+    fs.symlinkSync(state.stateDir, alias, "junction");
+    storePath = path.join(alias, "agents", "main", "agent", "openclaw-agent.sqlite");
+    observed.dispatch = () => {
+      observed.dispatch = undefined;
+      fs.unlinkSync(alias);
+      fs.symlinkSync(replacementRoot, alias, "junction");
+    };
+  }
+  await expect(
+    readSessionEntriesFromStoreInWorker(readInput(sessionKey, storePath)),
+  ).rejects.toThrow(interruption === "revoked" ? /revoked/ : /outside captured discovery custody/);
+  if (interruption === "revoked") {
+    expect(closing).toBeDefined();
+    await closing;
+    expect(fs.existsSync(database.path)).toBe(true);
+  }
 });
 
-it("rejects a configured alias redirected while its read is in flight", async () => {
+it("reclaims eligible ready cron run rows with tightened policy, rejects invalid ones, and avoids recreating deleted rows", async () => {
+  const resumeId = "resume-target";
+  const rev = "rev-1";
+  const now = Date.now();
+  const baseKey = "agent:main:cron:resume-valid";
+  const runKey = `${baseKey}:run:${resumeId}`;
+  replaceSessionEntrySync(
+    { agentId: "main", env: state.env, sessionKey: baseKey },
+    { sessionId: "base-sess", updatedAt: 50, label: "Renamed", permissionMode: "read-only" },
+  );
   const database = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
-  const replacementRoot = state.path("replacement-root");
-  const replacement = openOpenClawAgentDatabase({
+  for (const basePersisted of [false, true] as const) {
+    replaceSessionEntrySync(
+      { agentId: "main", env: state.env, sessionKey: runKey },
+      {
+        sessionId: resumeId,
+        updatedAt: 100,
+        lifecycleRevision: rev,
+        permissionMode: "workspace",
+        cliSessionBindings: { "claude-cli": { sessionId: "cli-1" } },
+        cronRunContinuation: { lifecycleRevision: rev, phase: "ready", basePersisted },
+      },
+    );
+    const prepared = await withoutHostSql(() =>
+      prepareCronSession({
+        cfg: { session: { reset: { mode: "none" } } },
+        agentId: "main",
+        sessionKey: baseKey,
+        nowMs: now,
+        forceNew: true,
+        resumeSessionId: resumeId,
+      }),
+    );
+    expect(prepared.isNewSession).toBe(false);
+    expect(prepared.sessionEntry).toMatchObject({
+      sessionId: resumeId,
+      lifecycleRevision: rev,
+      label: "Renamed",
+      permissionMode: "read-only",
+      cliSessionBindings: { "claude-cli": { sessionId: "cli-1" } },
+    });
+    expect(prepared.sessionEntry.cronRunContinuation).toBeUndefined();
+    const continuation = createCronRunContinuationSession({
+      cronSession: { ...prepared, lifecycleRevision: rev },
+      runSessionKey: runKey,
+      sandbox: "required",
+    });
+    await continuation.initialize();
+    expect(await loadCronSessionEntryLatest(database.path, runKey)).toMatchObject({
+      sessionId: resumeId,
+      permissionMode: "read-only",
+      sandbox: "required",
+      cronRunContinuation: { lifecycleRevision: rev, phase: "running" },
+    });
+  }
+
+  replaceSessionEntrySync(
+    { agentId: "main", env: state.env, sessionKey: runKey },
+    {
+      sessionId: resumeId,
+      updatedAt: 100,
+      lifecycleRevision: rev,
+      cronRunContinuation: { lifecycleRevision: rev, phase: "ready", basePersisted: false },
+    },
+  );
+  const racePrepared = await withoutHostSql(() =>
+    prepareCronSession({
+      cfg: { session: { reset: { mode: "none" } } },
+      agentId: "main",
+      sessionKey: baseKey,
+      nowMs: now,
+      forceNew: true,
+      resumeSessionId: resumeId,
+    }),
+  );
+  runOpenClawAgentWriteTransaction((db) => deleteSessionEntryRows(db, runKey), {
     agentId: "main",
     env: state.env,
-    path: path.join(replacementRoot, "agents", "main", "agent", "openclaw-agent.sqlite"),
   });
-  const sessionKey = "agent:main:cron:alias";
-  writeSessionEntry(database, sessionKey, { sessionId: "original-source", updatedAt: 1 });
-  writeSessionEntry(replacement, sessionKey, { sessionId: "replacement-source", updatedAt: 1 });
-  sessionChanges.invalidate({ sessionKey, storePath: database.path, factsInvalidated: true });
-  const alias = state.path("alias-full");
-  fs.symlinkSync(state.stateDir, alias, "junction");
-  observed.dispatch = () => {
-    observed.dispatch = undefined;
-    fs.unlinkSync(alias);
-    fs.symlinkSync(replacementRoot, alias, "junction");
-  };
+  sessionChanges.invalidate({
+    sessionKey: runKey,
+    storePath: database.path,
+    factsInvalidated: true,
+  });
   await expect(
-    readSessionEntriesFromStoreInWorker({
+    createCronRunContinuationSession({
+      cronSession: { ...racePrepared, lifecycleRevision: rev },
+      runSessionKey: runKey,
+    }).initialize(),
+  ).rejects.toThrow();
+  expect(await loadCronSessionEntryLatest(database.path, runKey)).toBeUndefined();
+
+  const invalid: Array<[string, Record<string, unknown> | undefined]> = [
+    ["missing", undefined],
+    [
+      "archived",
+      {
+        sessionId: resumeId,
+        updatedAt: 1,
+        archivedAt: 2,
+        cronRunContinuation: { lifecycleRevision: rev, phase: "ready", basePersisted: false },
+      },
+    ],
+    [
+      "running",
+      {
+        sessionId: resumeId,
+        updatedAt: 1,
+        cronRunContinuation: { lifecycleRevision: rev, phase: "running", basePersisted: false },
+      },
+    ],
+    [
+      "continuing",
+      {
+        sessionId: resumeId,
+        updatedAt: 1,
+        cronRunContinuation: { lifecycleRevision: rev, phase: "continuing", basePersisted: false },
+      },
+    ],
+    [
+      "owned",
+      {
+        sessionId: resumeId,
+        updatedAt: 1,
+        cronRunContinuation: {
+          lifecycleRevision: rev,
+          phase: "ready",
+          basePersisted: false,
+          ownerRunId: "other",
+        },
+      },
+    ],
+    [
+      "mismatched",
+      {
+        sessionId: "wrong-id",
+        updatedAt: 1,
+        cronRunContinuation: { lifecycleRevision: rev, phase: "ready", basePersisted: false },
+      },
+    ],
+  ];
+  for (const [label, row] of invalid) {
+    const key = `agent:main:cron:resume-invalid-${label}`;
+    if (row) {
+      replaceSessionEntrySync(
+        { agentId: "main", env: state.env, sessionKey: `${key}:run:${resumeId}` },
+        row as never,
+      );
+    }
+    const input = {
+      cfg: { session: { reset: { mode: "none" as const } } },
       agentId: "main",
-      env: state.env,
-      storePath: path.join(alias, "agents", "main", "agent", "openclaw-agent.sqlite"),
-      sessionKeys: [sessionKey, "agent:main:cron:alias-missing"],
-      lifecycleSessionKey: sessionKey,
-      projection: "full",
-    }),
-  ).rejects.toThrow(/outside captured discovery custody/);
+      sessionKey: key,
+      nowMs: now,
+      forceNew: true,
+      resumeSessionId: resumeId,
+    };
+    await expect(prepareCronSession({ ...input, requireResume: true }), label).rejects.toThrow(
+      "The interrupted automation session is unavailable",
+    );
+    const fresh = await prepareCronSession(input);
+    expect(fresh.isNewSession, label).toBe(true);
+    expect(fresh.sessionEntry.sessionId, label).not.toBe(resumeId);
+  }
 });
 
-it("keeps a provider-owned CLI session with the default reset policy", () => {
-  const nowMs = 1_737_600_000_000;
-  const startedAt = nowMs - 24 * 60 * 60 * 1000;
-  const sessionKey = "agent:main:cron:daily-job";
-  const entry = {
-    sessionId: "old-session-id",
-    updatedAt: startedAt,
-    sessionStartedAt: startedAt,
-    lastInteractionAt: startedAt,
-    model: "claude-opus-4-6",
-    modelProvider: "claude-cli",
-    cliSessionBindings: { "claude-cli": { sessionId: "cli-conversation-xyz" } },
+it("resumes an interrupted cron run with the authority it left off with", async () => {
+  const resumeId = "resume-authority";
+  const rev = "rev-authority";
+  const baseKey = "agent:main:cron:resume-authority";
+  const runKey = `${baseKey}:run:${resumeId}`;
+  const toolPolicy = {
+    inheritedToolPolicyVersion: 1 as const,
+    inheritedToolPolicySource: "sender" as const,
+    inheritedToolAllow: ["read", "exec"],
+    inheritedToolDeny: ["gateway"],
+    delegatedToolPolicy: {
+      requesterSessionKey: "agent:main:main",
+      targetAgentId: "main",
+      deny: ["gateway"],
+      requesterDeny: ["gateway"],
+    },
   };
-  const result = resolveCronSession({
-    cfg: { session: {} },
-    sessionKey,
-    agentId: "main",
-    nowMs,
-    forceNew: false,
-    store: { [sessionKey]: entry },
-    lifecycleTimestamps: { sessionStartedAt: startedAt, lastInteractionAt: startedAt },
+  replaceSessionEntrySync(
+    { agentId: "main", env: state.env, sessionKey: baseKey },
+    { sessionId: "base-authority", updatedAt: 50, thinkingLevel: "high" },
+  );
+  replaceSessionEntrySync(
+    { agentId: "main", env: state.env, sessionKey: runKey },
+    {
+      sessionId: resumeId,
+      updatedAt: 100,
+      lifecycleRevision: rev,
+      thinkingLevel: "high",
+      permissionMode: "read-only",
+      sandbox: "required",
+      elevatedLevel: "full",
+      sendPolicy: "allow",
+      spawnedCwd: "/elsewhere",
+      ...toolPolicy,
+      cronRunContinuation: { lifecycleRevision: rev, phase: "ready", basePersisted: false },
+    },
+  );
+  const prepared = await withoutHostSql(() =>
+    prepareCronSession({
+      cfg: { session: { reset: { mode: "none" } } },
+      agentId: "main",
+      sessionKey: baseKey,
+      nowMs: Date.now(),
+      forceNew: true,
+      resumeSessionId: resumeId,
+      requireResume: true,
+    }),
+  );
+  expect(prepared.isNewSession).toBe(false);
+  expect(prepared.sessionEntry).toMatchObject({
+    sessionId: resumeId,
+    lifecycleRevision: rev,
+    thinkingLevel: "high",
+    permissionMode: "read-only",
+    sandbox: "required",
+    ...toolPolicy,
   });
-  expect(result.isNewSession).toBe(false);
-  expect(result.sessionEntry.sessionId).toBe("old-session-id");
-  expect(getCliSessionBinding(result.sessionEntry, "claude-cli")).toEqual({
-    sessionId: "cli-conversation-xyz",
-  });
+  expect(prepared.sessionEntry.elevatedLevel).toBeUndefined();
+  expect(prepared.sessionEntry.sendPolicy).toBeUndefined();
+  expect(prepared.sessionEntry.spawnedCwd).toBeUndefined();
 });

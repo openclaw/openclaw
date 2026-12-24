@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { assert, expect, it, onTestFinished, vi, type Mock } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { prepareAgentRunTerminalReply } from "../../agents/agent-run-terminal-reply.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
+import { hasPendingGeneratedMediaTaskForSessionKey } from "../../agents/media-generation-activity.js";
 import {
   admitMediaHandle,
   resetGeneratedMediaTaskActivityForTests,
@@ -16,6 +18,11 @@ import {
 import type { MediaGenerationTaskHandle } from "../../agents/tools/media-generate-background-completion.js";
 import { createMediaGenerationTaskLifecycle } from "../../agents/tools/media-generate-background-shared.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
+import {
+  noteReplyOperationSourceReply,
+  noteReplyOperationSteeredUserInput,
+} from "../../sessions/reply-operation-steered-input.js";
+import { findSessionControllerOperationByRunId } from "../../sessions/session-controller.queries.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
@@ -28,6 +35,8 @@ type WaitingStatusFixture = {
     opts?: InternalGetReplyOptions;
     currentInboundEventKind?: "room_event";
     runtimePolicySessionKey?: string;
+    sessionCtx?: { Provider: string; Surface: string };
+    runOverrides?: { messageProvider: string };
   }) => {
     run: () => Promise<ReplyPayload | ReplyPayload[] | undefined>;
   };
@@ -39,6 +48,7 @@ export async function mockAcceptedWaitingStatusRun(
   result:
     | EmbeddedAgentRunResult
     | ((params: RunEmbeddedAgentInternalParams) => Promise<EmbeddedAgentRunResult>),
+  completionTarget?: "parent",
 ): Promise<void> {
   const testState = await createOpenClawTestState({ label: "reply-waiting-child" });
   await resetSubagentRegistryForTests({ persist: false });
@@ -61,7 +71,9 @@ export async function mockAcceptedWaitingStatusRun(
       requesterAgentId: params.agentId,
       requesterTurnRunId: params.runId,
     };
-    await registerSubagentRun(createSubagentRunParams({ ...spawn, ...requester, queued: true }));
+    await registerSubagentRun(
+      createSubagentRunParams({ ...spawn, ...requester, queued: true, completionTarget }),
+    );
     const runResult = typeof result === "function" ? await result(params) : result;
     if (runResult.meta.yielded) {
       expect(await markRequesterTurnYielded(requester)).toBe(1);
@@ -74,6 +86,46 @@ export function registerWaitingStatusCases({
   createMinimalRun,
   runEmbeddedAgentMock,
 }: WaitingStatusFixture): void {
+  it("retains pending media ownership for an explicit external NO_REPLY turn", async () => {
+    onTestFinished(resetGeneratedMediaTaskActivityForTests);
+    let handle: MediaGenerationTaskHandle | undefined;
+    runEmbeddedAgentMock.mockImplementationOnce(async (params: RunEmbeddedAgentInternalParams) => {
+      assert(params.preparedRunAdmission);
+      assert(params.sessionKey);
+      await params.preparedRunAdmission.admit("embedded");
+      handle = admitMediaHandle({
+        taskId: "webchat-waiting-image",
+        runId: `tool:image_generate:${randomUUID()}`,
+        requesterSessionKey: params.sandboxSessionKey ?? params.sessionKey,
+        requesterAgentId: params.agentId,
+        taskLabel: "waiting image",
+      });
+      return {
+        payloads: [],
+        meta: {
+          durationMs: 0,
+          continuationPending: true,
+          terminalReply: prepareAgentRunTerminalReply({ rawText: "NO_REPLY" }).terminalReply,
+        },
+      };
+    });
+    const { run } = createMinimalRun({
+      sessionCtx: { Provider: "whatsapp", Surface: "whatsapp" },
+      runOverrides: { messageProvider: "whatsapp" },
+    });
+
+    const result = await run();
+
+    assert(handle);
+    expect(
+      hasPendingGeneratedMediaTaskForSessionKey(
+        handle.requesterSessionKey,
+        handle.requesterAgentId,
+      ),
+    ).toBe(true);
+    expect(result).toBeUndefined();
+  });
+
   it.each([
     {
       label: "implicit continuation",
@@ -84,7 +136,15 @@ export function registerWaitingStatusCases({
       label: "explicit acknowledgment",
       meta: { yielded: true, yieldAcknowledgment: "Research started; results will follow." },
     },
-  ])("delivers one waiting status for $label", async ({ meta }) => {
+    {
+      label: "silent yield with an unsent acknowledgment",
+      meta: {
+        yielded: true,
+        yieldAcknowledgment: "Unsent confirmation",
+        terminalReply: { disposition: "silent" as const },
+      },
+    },
+  ])("delivers only a model-authored waiting acknowledgment for $label", async ({ meta }) => {
     await mockAcceptedWaitingStatusRun(runEmbeddedAgentMock, {
       payloads: [],
       meta: { durationMs: 0, ...meta },
@@ -93,20 +153,125 @@ export function registerWaitingStatusCases({
     const { run } = createMinimalRun({ opts: { onPendingContinuation } });
 
     const result = await run();
-    expect(result).toMatchObject({
-      text:
-        meta.yieldAcknowledgment ??
-        "I’m continuing this work and will send the result when it is ready.",
-      replyToId: "msg",
-    });
     expect(onPendingContinuation).toHaveBeenCalledOnce();
-    assert(result && !Array.isArray(result));
-    const metadata = getReplyPayloadMetadata(result);
-    expect(metadata).toMatchObject({
-      continuationStatus: true,
-      deliverDespiteSourceReplySuppression: true,
-    });
+    if ("terminalReply" in meta || !("yieldAcknowledgment" in meta)) {
+      expect(result).toBeUndefined();
+    } else {
+      expect(result).toMatchObject({
+        text: meta.yieldAcknowledgment,
+        replyToId: "msg",
+      });
+      assert(result && !Array.isArray(result));
+      expect(getReplyPayloadMetadata(result)).toMatchObject({
+        continuationStatus: true,
+        deliverDespiteSourceReplySuppression: true,
+      });
+    }
   });
+
+  it.each([
+    { label: "an unanswered steer", steer: true, expected: "floor" },
+    {
+      label: "an unanswered steer after an earlier reply",
+      steer: true,
+      replyBeforeSteer: true,
+      expected: "floor",
+    },
+    {
+      label: "an unanswered steer with an acknowledgment",
+      steer: true,
+      acknowledgment: "On it; results soon.",
+      expected: "ack",
+    },
+    {
+      label: "an earlier-reply turn with an acknowledgment",
+      steer: true,
+      replyBeforeSteer: true,
+      acknowledgment: "On it; results soon.",
+      expected: "ack",
+    },
+    { label: "a steer answered by a message", steer: true, replyAfterSteer: true },
+    {
+      label: "a steer followed by explicit silence",
+      steer: true,
+      terminalReply: { disposition: "silent" as const },
+    },
+    { label: "an optional turn with a steer", steer: true, optional: true },
+    { label: "no steer", steer: false },
+    { label: "an earlier reply and no steer", steer: false, replyBeforeSteer: true },
+  ])(
+    "acknowledges steered input on a yielded turn with $label",
+    async ({
+      steer,
+      replyBeforeSteer,
+      replyAfterSteer,
+      acknowledgment,
+      terminalReply,
+      optional,
+      expected,
+    }) => {
+      await mockAcceptedWaitingStatusRun(runEmbeddedAgentMock, async (params) => {
+        const operation = findSessionControllerOperationByRunId(params.runId);
+        assert(operation);
+        if (replyBeforeSteer) {
+          noteReplyOperationSourceReply(operation);
+        }
+        if (steer) {
+          noteReplyOperationSteeredUserInput(operation);
+        }
+        if (replyAfterSteer) {
+          operation.markSourceReplyDelivered();
+        }
+        return {
+          payloads: [],
+          ...(replyBeforeSteer || replyAfterSteer
+            ? {
+                sourceReplyDeliveryState: "missing" as const,
+                messagingToolSentTexts: ["Working on it"],
+                messagingToolSentTargets: [
+                  {
+                    tool: "message",
+                    provider: "telegram",
+                    to: "chat",
+                    text: "Working on it",
+                    sourceReplyFinal: false,
+                  },
+                ],
+              }
+            : {}),
+          meta: {
+            durationMs: 0,
+            yielded: true,
+            ...(acknowledgment ? { yieldAcknowledgment: acknowledgment } : {}),
+            ...(terminalReply ? { terminalReply } : {}),
+            ...(optional ? { terminalReplyExpectation: "optional" as const } : {}),
+          },
+        };
+      });
+      const { run } = createMinimalRun(
+        optional ? { currentInboundEventKind: "room_event" } : undefined,
+      );
+
+      const result = await run();
+
+      if (!expected) {
+        expect(result).toBeUndefined();
+        return;
+      }
+      expect(result).toMatchObject({
+        text:
+          expected === "ack"
+            ? acknowledgment
+            : "Got your message. Still working on it; the result will follow.",
+        replyToId: "msg",
+      });
+      assert(result && !Array.isArray(result));
+      expect(getReplyPayloadMetadata(result)).toMatchObject({
+        continuationStatus: true,
+        deliverDespiteSourceReplySuppression: true,
+      });
+    },
+  );
 
   it.each([
     { label: "no children", acceptedSessionSpawns: [], delivered: true },
@@ -138,7 +303,6 @@ export function registerWaitingStatusCases({
           assert(params.preparedRunAdmission);
           assert(params.sessionKey);
           await params.preparedRunAdmission.admit("embedded");
-          // Media tools admit their runs under the attempt's sandbox (runtime policy) key.
           handle = admitMediaHandle({
             taskId: "waiting-image",
             runId: `tool:image_generate:${randomUUID()}`,
@@ -154,8 +318,9 @@ export function registerWaitingStatusCases({
         },
       );
       const onPendingContinuation = vi.fn();
+      const onReplyPending = vi.fn();
       const { run } = createMinimalRun({
-        opts: { onPendingContinuation },
+        opts: { onPendingContinuation, onReplyPending },
         runtimePolicySessionKey,
       });
 
@@ -163,7 +328,7 @@ export function registerWaitingStatusCases({
       expect(result).toMatchObject({
         text: "I’m continuing this work and will send the result when it is ready.",
       });
-      // Delivering the status must not require a child that never owns the reply.
+      expect(onReplyPending).toHaveBeenCalledOnce();
       await onPendingContinuation.mock.calls[0]?.[0]?.settle(true);
       assert(result && !Array.isArray(result) && handle);
       const draft = { push: vi.fn(), retire: vi.fn() };
@@ -172,11 +337,10 @@ export function registerWaitingStatusCases({
       expect(draft.push.mock.calls).toEqual([[{ ...item, phase: "update", status: "running" }]]);
       const lifecycle = createMediaGenerationTaskLifecycle("image");
       if (delivered) {
-        lifecycle.completeTaskRun({ handle, provider: "fixture", model: "fixture", count: 1 });
+        lifecycle.completeTaskRun({ handle, count: 1 });
         expect(draft.retire).toHaveBeenCalledOnce();
       } else {
-        // An undelivered result keeps the card as the chat's visible outcome.
-        lifecycle.failTaskRun({ handle, error: new Error("provider failed") });
+        lifecycle.failTaskRun({ handle });
         expect(draft.push.mock.calls.at(-1)).toEqual([{ ...item, phase: "end", status: "failed" }]);
         expect(draft.retire).not.toHaveBeenCalled();
       }
@@ -324,7 +488,7 @@ export function registerWaitingStatusCases({
   );
 
   it.each([
-    { label: "default status" },
+    { label: "no acknowledgment", warning: true },
     { label: "explicit status", acknowledgment: "Research started; results will follow." },
     {
       label: "room event",
@@ -347,10 +511,7 @@ export function registerWaitingStatusCases({
     });
 
     await expect(run()).resolves.toMatchObject({
-      text: testCase.warning
-        ? "⚠️ Bash failed"
-        : (testCase.acknowledgment ??
-          "I’m continuing this work and will send the result when it is ready."),
+      text: testCase.warning ? "⚠️ Bash failed" : testCase.acknowledgment,
       ...(testCase.warning ? { isError: true } : {}),
       replyToId: "msg",
     });

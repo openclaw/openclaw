@@ -1,5 +1,6 @@
 import {
   getReplyPayloadMetadata,
+  readReplyPayloadSourceOccurrence,
   setReplyPayloadMetadata,
   type ReplyPayload,
 } from "../../auto-reply/reply-payload.js";
@@ -61,7 +62,6 @@ export async function createDirectPendingFinalCustody(
     assertPlatformSendAuthorized: () => assertSessionWriterDeliveryAuthorized(authority),
     release,
     onPlatformSendDispatch: async () => {
-      // One logical delivery retains custody across all of its physical posts.
       await (admission ??= (async () => {
         if (!completion) {
           return;
@@ -79,12 +79,15 @@ export async function createDirectPendingFinalCustody(
   };
 }
 
-export function toCoreManagedDeliveryInfo(info: ChannelDeliveryInfo) {
+export function toCoreManagedDeliveryInfo(info: ChannelDeliveryInfo, payload: ReplyPayload) {
+  const blockSource = info.kind === "block" ? readReplyPayloadSourceOccurrence(payload) : undefined;
   return {
     kind: info.kind,
     ...(info.participant ? { participant: info.participant } : {}),
     ...(info.assistantMessageIndex === undefined
       ? {}
       : { assistantMessageIndex: info.assistantMessageIndex }),
+    ...(blockSource ? { blockSourceRange: blockSource.sourceRange } : {}),
+    ...(info.adoptProgressDraft ? { adoptProgressDraft: info.adoptProgressDraft } : {}),
   };
 }

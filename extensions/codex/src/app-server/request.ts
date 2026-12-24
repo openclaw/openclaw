@@ -1,7 +1,16 @@
+import { isNativeError } from "node:util/types";
+import {
+  AgentHarnessPreflightError,
+  embeddedAgentLog,
+} from "openclaw/plugin-sdk/agent-harness-registration";
+import { areDiagnosticsEnabledForProcess } from "openclaw/plugin-sdk/diagnostic-runtime";
+import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import type { CodexCatalogPreviewCache } from "../session-catalog-native-projection.js";
+import { isCodexAppServerStartupError, resolveCodexStartupTimeoutMs } from "./attempt-timeouts.js";
 import type { resolveCodexAppServerAuthProfileIdForAgent } from "./auth-profile.js";
 import type { CodexAppServerClient } from "./client.js";
+import { resolveCodexAppServerRequestTimeoutMs } from "./config-options.js";
 import type {
   CodexAppServerRequestMethod,
   CodexAppServerRequestParams,
@@ -9,7 +18,6 @@ import type {
   CodexGetAccountResponse,
   JsonValue,
 } from "./protocol.js";
-import { createCodexRequestTimeoutDiagnostics } from "./request-diagnostics.js";
 import type {
   CodexControlRequestFailureCategory,
   CodexControlRequestObservation,
@@ -20,6 +28,10 @@ import type { CodexAppServerClientOptions } from "./shared-client.js";
 import { withAbortableTimeout, withTimeout } from "./timeout.js";
 
 export { CodexAppServerScopedRequestRejectedError } from "./rpc-error.js";
+
+const loadSandboxGuard = createLazyRuntimeModule(() => import("./sandbox-guard.js"));
+const loadSharedClient = createLazyRuntimeModule(() => import("./shared-client.js"));
+const loadSharedClientUsage = createLazyRuntimeModule(() => import("./shared-client-usage.js"));
 
 type CodexAppServerClientRequestParams = {
   client: CodexAppServerClient;
@@ -62,19 +74,16 @@ function observeControl(
             : "rpc-error"
           : "other";
     observation.failed({ phase, category });
-  } catch {
-    // Diagnostics must not replace the request's result or error.
-  }
+  } catch {}
 }
 
-/** Sends one guarded request over a client lease owned by the caller. */
 export async function requestCodexAppServerClientJson<T = JsonValue | undefined>(
   params: CodexAppServerClientRequestParams,
 ): Promise<T> {
   let phase: CodexControlRequestPhase = "prepare";
   observeControl(params.controlObservation, phase);
   try {
-    const { prepareCodexAppServerDirectSandboxBypassBlock } = await import("./sandbox-guard.js");
+    const { prepareCodexAppServerDirectSandboxBypassBlock } = await loadSandboxGuard();
     const sandboxGuard = await prepareCodexAppServerDirectSandboxBypassBlock(params);
     try {
       if (sandboxGuard.block) {
@@ -139,6 +148,7 @@ type CodexAppServerJsonClientOptions = Pick<
   signal?: AbortSignal;
   assertCurrent?: () => void;
   assertCurrentAsync?: () => Promise<void>;
+  assertDispatchCurrentAsync?: () => Promise<void>;
   catalogPreview?: true;
   catalogPreviewCache?: CodexCatalogPreviewCache;
   catalogRows?: number;
@@ -157,9 +167,15 @@ export async function requestCodexAppServerJson<T = JsonValue | undefined>(
 export async function requestCodexAppServerJson<T = JsonValue | undefined>(
   params: CodexAppServerJsonClientOptions & { method: string; requestParams?: unknown },
 ): Promise<T> {
-  // Fail closed before spawning or leasing a client for a guard-blocked method.
+  return withCodexAppServerJsonRequest<T>(params);
+}
+
+export async function withCodexAppServerJsonRequest<T>(
+  params: CodexAppServerJsonClientOptions & { method: string; requestParams?: unknown },
+  run?: (request: CodexAppServerScopedRequest) => Promise<T>,
+): Promise<T> {
   observeControl(params.controlObservation, "prepare");
-  const { prepareCodexAppServerDirectSandboxBypassBlock } = await import("./sandbox-guard.js");
+  const { prepareCodexAppServerDirectSandboxBypassBlock } = await loadSandboxGuard();
   const sandboxGuard = await prepareCodexAppServerDirectSandboxBypassBlock(params);
   try {
     if (sandboxGuard.block) {
@@ -170,8 +186,15 @@ export async function requestCodexAppServerJson<T = JsonValue | undefined>(
         ...params,
         timeoutMessage: `codex app-server ${params.method} timed out`,
       },
-      async (request) =>
-        await request<T>({ method: params.method, requestParams: params.requestParams }),
+      async (request, _client, scope) => {
+        if (!run) {
+          return request<T>({ method: params.method, requestParams: params.requestParams });
+        }
+        const result = await run(request);
+        // A multi-page read can finish decoding after the timer is due or the owner changes.
+        scope.assertCurrent();
+        return result;
+      },
     );
   } finally {
     sandboxGuard.release();
@@ -181,14 +204,11 @@ export async function requestCodexAppServerJson<T = JsonValue | undefined>(
 export type CodexAppServerScopedRequest = <T = JsonValue | undefined>(request: {
   method: string;
   requestParams?: unknown;
-  /** Rechecks caller-owned authority immediately before each physical write. */
   assertCurrent?: () => void;
   assertCurrentAsync?: () => Promise<void>;
 }) => Promise<T>;
 
 function createScopeCleanupError(message: string): CodexAppServerScopedRequestRejectedError {
-  // Every completed scope needs a fresh abort reason, even on success. Skip its
-  // unused stack, restoring capture before abort listeners can create diagnostics.
   const stackTraceLimit = Error.stackTraceLimit;
   try {
     Error.stackTraceLimit = 0;
@@ -198,7 +218,6 @@ function createScopeCleanupError(message: string): CodexAppServerScopedRequestRe
   }
 }
 
-// Preserve pre-write rejection identity so callers do not retire a healthy shared client.
 function assertRequestOwnerCurrent(assertCurrent?: () => void): void {
   try {
     assertCurrent?.();
@@ -218,7 +237,6 @@ const CODEX_USAGE_DEADLINE_RESERVE_MS =
   CODEX_USAGE_ISOLATED_SHUTDOWN.exitTimeoutMs +
   CODEX_ACCOUNT_READ_DEADLINE_MARGIN_MS;
 
-/** Reads rate limits and best-effort account identity from one isolated app-server session. */
 export async function readCodexAppServerUsage(
   options: Pick<
     CodexAppServerJsonClientOptions,
@@ -232,9 +250,30 @@ export async function readCodexAppServerUsage(
   > & { timeoutMs: number; authProfileId?: string },
 ): Promise<{ rateLimits: JsonValue; accountEmail?: string }> {
   const deadline = performance.now() + options.timeoutMs;
+  options.signal?.throwIfAborted();
+  options.assertCurrent?.();
+  const { readSharedCodexAppServerUsage } = await loadSharedClientUsage();
+  const cached = await withAbortableTimeout({
+    timeoutMs: options.timeoutMs,
+    signal: options.signal,
+    timeoutMessage: "codex app-server usage read timed out",
+    promise: readSharedCodexAppServerUsage(
+      { ...options, abandonSignal: options.signal },
+      options.config?.models?.usage?.cacheTtlMs ?? 60_000,
+    ),
+  });
+  options.signal?.throwIfAborted();
+  options.assertCurrent?.();
+  if (cached) {
+    return cached;
+  }
+  const remainingMs = deadline - performance.now();
+  if (remainingMs <= 0) {
+    throw new Error("codex app-server usage read timed out");
+  }
   return await withCodexAppServerJsonClient(
     {
-      timeoutMs: options.timeoutMs,
+      timeoutMs: remainingMs,
       signal: options.signal,
       timeoutMessage: "codex app-server usage read timed out",
       agentDir: options.agentDir,
@@ -245,7 +284,6 @@ export async function readCodexAppServerUsage(
       authRequirement: options.authRequirement,
       assertCurrent: options.assertCurrent,
       isolated: true,
-      // A throwaway read-only child: bound shutdown inside the outer usage deadline.
       isolatedShutdown: CODEX_USAGE_ISOLATED_SHUTDOWN,
     },
     async (request) => {
@@ -274,17 +312,9 @@ async function readCodexAccountEmailBestEffort(
   return await raceWithTimeout(read, boundMs, () => undefined, { ref: false });
 }
 
-/**
- * Runs several guarded requests over one acquired client (shared lease or
- * isolated child) so related reads see the same app-server session. The whole
- * callback re-runs once when the client's start selection changed underneath it.
- */
 export async function withCodexAppServerJsonClient<T>(
   params: CodexAppServerJsonClientOptions & {
     timeoutMessage?: string;
-    // Bounds the isolated-client shutdown. Callers on a tight result deadline
-    // pass a small budget so cleanup cannot breach the outer timeout; defaults
-    // to the conservative graceful/force-kill window used elsewhere.
     isolatedShutdown?: { exitTimeoutMs?: number; forceKillDelayMs?: number };
   },
   run: (
@@ -294,12 +324,18 @@ export async function withCodexAppServerJsonClient<T>(
   ) => Promise<T>,
 ): Promise<T> {
   const timeoutMs = params.timeoutMs ?? 60_000;
+  const acquireTimeoutMs = params.isolated
+    ? timeoutMs
+    : resolveCodexStartupTimeoutMs({
+        requestTimeoutMs: resolveCodexAppServerRequestTimeoutMs(params.pluginConfig),
+      });
   const timeoutMessage = params.timeoutMessage ?? "codex app-server request timed out";
-  const timeoutDiagnostics = createCodexRequestTimeoutDiagnostics(timeoutMs);
-  let activePhase: CodexControlRequestPhase = "prepare";
+  const startedAt = performance.now();
+  const scopePhase: { current: CodexControlRequestPhase } = { current: "prepare" };
   let errorPhase: CodexControlRequestPhase | undefined;
+  let deadlinePhase: CodexControlRequestPhase | undefined;
   const setPhase = (phase: CodexControlRequestPhase) => {
-    activePhase = phase;
+    scopePhase.current = phase;
     observeControl(params.controlObservation, phase);
   };
   setPhase("prepare");
@@ -309,8 +345,10 @@ export async function withCodexAppServerJsonClient<T>(
   if (params.signal?.aborted) {
     abort();
   }
-  const deadline =
-    Number.isFinite(timeoutMs) && timeoutMs > 0 ? performance.now() + timeoutMs : undefined;
+  let deadline =
+    Number.isFinite(acquireTimeoutMs) && acquireTimeoutMs > 0
+      ? performance.now() + acquireTimeoutMs
+      : undefined;
   const isPastDeadline = () => deadline !== undefined && performance.now() >= deadline;
   const throwIfAbandoned = () => {
     if (timeoutController.signal.aborted && timeoutController.signal.reason instanceof Error) {
@@ -329,23 +367,21 @@ export async function withCodexAppServerJsonClient<T>(
     throwIfAbandoned();
     return await withAbortableTimeout({
       signal: timeoutController.signal,
-      timeoutMs,
+      timeoutMs: params.isolated ? timeoutMs : acquireTimeoutMs + timeoutMs,
       timeoutMessage,
       promise: (async () => {
-        const { prepareCodexAppServerDirectSandboxBypassBlock } =
-          await import("./sandbox-guard.js");
+        const { prepareCodexAppServerDirectSandboxBypassBlock } = await loadSandboxGuard();
         const {
           createIsolatedCodexAppServerClient,
           getLeasedSharedCodexAppServerClient,
           releaseLeasedSharedCodexAppServerClient,
-        } = await import("./shared-client.js");
+        } = await loadSharedClient();
         errorPhase = undefined;
         setPhase("prepare");
         throwIfAbandoned();
         const acquireClient = params.isolated
           ? createIsolatedCodexAppServerClient
           : getLeasedSharedCodexAppServerClient;
-        const acquireObservation = timeoutDiagnostics?.beginAttempt(1);
         const acquireOptions = {
           startOptions: params.startOptions,
           pluginConfig: params.pluginConfig,
@@ -360,11 +396,9 @@ export async function withCodexAppServerJsonClient<T>(
           abandonSignal: timeoutController.signal,
           assertCurrent: params.assertCurrent,
           assertCurrentAsync: params.assertCurrentAsync,
-          ...acquireObservation,
         };
         setPhase("acquire-client");
         const client = await acquireClient(acquireOptions);
-        timeoutDiagnostics?.acquired(client);
         let scopeActive = true;
         const assertCurrent = () => {
           throwIfAbandoned();
@@ -376,8 +410,14 @@ export async function withCodexAppServerJsonClient<T>(
           assertRequestOwnerCurrent(params.assertCurrent);
         };
         try {
+          throwIfAbandoned();
+          if (!params.isolated) {
+            deadline =
+              Number.isFinite(timeoutMs) && timeoutMs > 0
+                ? performance.now() + timeoutMs
+                : undefined;
+          }
           setPhase("prepare");
-          assertCurrent();
           const scopedRequest: CodexAppServerScopedRequest = async <R>(
             request: Parameters<CodexAppServerScopedRequest>[0],
           ) => {
@@ -395,7 +435,6 @@ export async function withCodexAppServerJsonClient<T>(
               if (sandboxGuard.block) {
                 throw new CodexAppServerScopedRequestRejectedError(sandboxGuard.block);
               }
-              assertCurrent();
               const method = request.method;
               const requestParams = request.requestParams;
               const attemptWaiterFinished =
@@ -421,45 +460,43 @@ export async function withCodexAppServerJsonClient<T>(
                   await params.assertCurrentAsync?.();
                   await request.assertCurrentAsync?.();
                   await sandboxGuard.assertCurrent();
-                  assertCurrent();
-                  request.assertCurrent?.();
+                  await params.assertDispatchCurrentAsync?.();
                   write();
                 },
               };
               setPhase("client-request");
-              const settled = timeoutDiagnostics?.request(method);
-              try {
-                return await client.request<R>(method, requestParams, requestOptions);
-              } finally {
-                settled?.();
-              }
+              return await client.request<R>(method, requestParams, requestOptions);
             } finally {
               sandboxGuard.release();
             }
           };
-          return await run(scopedRequest, client, {
-            assertCurrent,
-            abort: (reason) => {
-              if (scopeActive) {
-                timeoutController.abort(reason);
-              }
-            },
+          return await withAbortableTimeout({
+            timeoutMs: remainingTimeoutMs(),
+            timeoutMessage,
+            signal: timeoutController.signal,
+            promise: run(scopedRequest, client, {
+              assertCurrent,
+              abort: (reason) => {
+                if (scopeActive) {
+                  timeoutController.abort(reason);
+                }
+              },
+            }),
           });
         } catch (error) {
-          errorPhase = activePhase;
+          errorPhase = scopePhase.current;
+          if (isPastDeadline()) {
+            deadlinePhase = errorPhase;
+          }
           throw error;
         } finally {
           scopeActive = false;
           setPhase("release-client");
-          timeoutDiagnostics?.release();
           const requestErrorPhase = errorPhase;
-          errorPhase = activePhase;
+          const requestDeadlinePhase = deadlinePhase;
+          errorPhase = scopePhase.current;
+          deadlinePhase = undefined;
           if (params.isolated) {
-            // Wait for the child to actually exit (with a SIGKILL fallback) so
-            // the parent process doesn't hang on an orphaned codex app-server.
-            // The stdio bin shim does not always propagate stdin EOF to the
-            // underlying codex binary, so the unref'd close() path can leave
-            // the child running and keep the parent's event loop alive.
             await client.closeAndWait({
               exitTimeoutMs: params.isolatedShutdown?.exitTimeoutMs ?? 2_000,
               forceKillDelayMs: params.isolatedShutdown?.forceKillDelayMs ?? 250,
@@ -467,8 +504,8 @@ export async function withCodexAppServerJsonClient<T>(
           } else {
             releaseLeasedSharedCodexAppServerClient(client);
           }
-          // A thrown cleanup error owns its phase; only successful cleanup restores it.
           errorPhase = requestErrorPhase;
+          deadlinePhase = requestDeadlinePhase;
         }
       })(),
     });
@@ -476,18 +513,40 @@ export async function withCodexAppServerJsonClient<T>(
     const deadlineObserved = isPastDeadline();
     observeControl(
       params.controlObservation,
-      deadlineObserved ? activePhase : (errorPhase ?? activePhase),
+      deadlinePhase ?? (deadlineObserved ? scopePhase.current : (errorPhase ?? scopePhase.current)),
       { error, deadlineObserved },
     );
     if (deadlineObserved) {
-      timeoutDiagnostics?.timeout();
+      try {
+        if (areDiagnosticsEnabledForProcess() && embeddedAgentLog.isEnabled("warn")) {
+          const phase = deadlinePhase ?? errorPhase ?? scopePhase.current;
+          embeddedAgentLog.warn("codex app-server scope timed out", {
+            phase,
+            timeoutMs: phase === "acquire-client" ? acquireTimeoutMs : timeoutMs,
+            elapsedMs: Math.round(performance.now() - startedAt),
+          });
+        }
+      } catch {}
+    }
+    if (
+      (errorPhase ?? scopePhase.current) === "acquire-client" &&
+      (deadlineObserved ||
+        (isNativeError(error) && isCodexAppServerStartupError(error, "timed_out")))
+    ) {
+      const message =
+        "Codex app-server startup exceeded its wait budget. Retry this request; if it persists, check the Gateway logs.";
+      throw new AgentHarnessPreflightError(message, {
+        cause: error,
+        userMessage: message,
+        scope: "harness",
+      });
+    }
+    if (deadlineObserved) {
       throw new Error(timeoutMessage, { cause: error });
     }
     throw error;
   } finally {
     params.signal?.removeEventListener("abort", abort);
-    // `withTimeout` only stops awaiting. Abort the shared operation before its
-    // timeout becomes observable so no delayed acquire can issue a request or retry.
     timeoutController.abort(createScopeCleanupError(timeoutMessage));
   }
 }

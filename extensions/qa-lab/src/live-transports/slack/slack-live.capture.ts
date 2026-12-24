@@ -1,6 +1,6 @@
-// QA Lab Slack capture preserves transient message writes from the shared debug capture store.
 import { setTimeout as sleep } from "node:timers/promises";
 import type { AsyncDebugProxyCaptureReader } from "openclaw/plugin-sdk/proxy-capture";
+import { safeParseQaJson } from "../../json.js";
 import type { SlackObservedMessage } from "./slack-live.contracts.js";
 import { collectSlackBlockText } from "./slack-live.observations.js";
 
@@ -54,9 +54,7 @@ function parseSlackQaCaptureObject(payload: string): Record<string, unknown> | u
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
       return parsed as Record<string, unknown>;
     }
-  } catch {
-    // @slack/web-api serializes ordinary method arguments as URL-encoded form data.
-  }
+  } catch {}
   return Object.fromEntries(new URLSearchParams(payload));
 }
 
@@ -146,12 +144,8 @@ function parseSlackQaBlocks(value: unknown): unknown[] | undefined {
   if (typeof value !== "string") {
     return undefined;
   }
-  try {
-    const parsed = JSON.parse(value) as unknown;
-    return Array.isArray(parsed) ? parsed : undefined;
-  } catch {
-    return undefined;
-  }
+  const parsed = safeParseQaJson(value);
+  return Array.isArray(parsed) ? parsed : undefined;
 }
 
 function truncateSlackQaText(value: unknown): string | undefined {
@@ -179,9 +173,6 @@ async function parseSlackQaMessageWrite(params: {
     text: truncateSlackQaText(request.text) ?? "",
     ts,
     ...(blockText.length > 0 ? { blockText } : {}),
-    ...(typeof request.thread_ts === "string"
-      ? { threadTs: request.thread_ts.slice(0, SLACK_QA_MESSAGE_TEXT_MAX_CHARS) }
-      : {}),
   };
 }
 
@@ -227,11 +218,9 @@ async function collectSlackQaMessageWrites(params: {
 export async function readSlackQaMessageWrites(params: {
   afterRequestEventId: number;
   sessionId: string;
-  settleTimeoutMs?: number;
   store: AsyncDebugProxyCaptureReader;
 }): Promise<SlackObservedMessage[]> {
-  const timeoutMs = params.settleTimeoutMs ?? SLACK_QA_CAPTURE_SETTLE_TIMEOUT_MS;
-  const deadline = Date.now() + timeoutMs;
+  const deadline = Date.now() + SLACK_QA_CAPTURE_SETTLE_TIMEOUT_MS;
   while (true) {
     const result = await collectSlackQaMessageWrites({
       afterRequestEventId: params.afterRequestEventId,
@@ -255,7 +244,6 @@ export async function getSlackQaNativeWriteCursor(params: {
   );
 }
 
-/** Gateway Web API mutations, not Socket Mode delivery or visual evidence. */
 export async function readSlackQaNativeWrites(params: {
   afterRequestEventId: number;
   sessionId: string;

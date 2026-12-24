@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { normalizeAccountId } from "openclaw/plugin-sdk/account-id";
+import { readDirectoryEntriesSync } from "openclaw/plugin-sdk/path-existence-runtime";
 import { getMatrixRuntime } from "../../runtime.js";
 import {
   isMatrixActiveTokenRootDirectory,
@@ -67,9 +68,7 @@ async function readStoredRootMetadata(rootDir: string): Promise<MatrixStorageMet
       if (stored) {
         return stored;
       }
-    } catch {
-      // Root selection remains best-effort; a write path will surface SQLite failures.
-    }
+    } catch {}
   }
   return {};
 }
@@ -94,7 +93,6 @@ function isCompatibleStorageRoot(params: {
   ) {
     return false;
   }
-  // Sibling reuse requires the same confirmed device across token rotations.
   return metadata.deviceId?.trim() === params.deviceId.trim();
 }
 
@@ -115,8 +113,6 @@ async function resolvePreferredMatrixStorageRoot(params: {
   };
   const deviceId = params.deviceId?.trim();
 
-  // Without a confirmed device identity, reusing a populated sibling root after
-  // token rotation can silently bind this run to the wrong Matrix device state.
   if (!deviceId) {
     return canonical;
   }
@@ -127,8 +123,6 @@ async function resolvePreferredMatrixStorageRoot(params: {
     canonicalMetadata.deviceId?.trim() === deviceId &&
     canonicalMetadata.currentTokenStateClaimed === true;
 
-  // A claimed canonical root is authoritative. Scanning token-history siblings
-  // would synchronously open and retain every per-root SQLite store during startup.
   if (canonicalRootOwnsCurrentToken) {
     return canonical;
   }
@@ -143,15 +137,7 @@ async function resolvePreferredMatrixStorageRoot(params: {
     mtimeMs: bestCurrentMtimeMs,
   };
 
-  let siblingEntries: fs.Dirent[];
-  try {
-    siblingEntries = fs.readdirSync(parentDir, { withFileTypes: true });
-  } catch {
-    return {
-      rootDir: best.rootDir,
-      tokenHash: best.tokenHash,
-    };
-  }
+  const siblingEntries = readDirectoryEntriesSync(parentDir);
 
   const populatedSiblingTokenHashes: string[] = [];
   const populatedTokenHashes = bestCurrentScore > 0 ? [params.canonicalTokenHash] : [];
@@ -162,8 +148,6 @@ async function resolvePreferredMatrixStorageRoot(params: {
     if (entry.name === params.canonicalTokenHash) {
       continue;
     }
-    // Sibling reuse is only defined for exact token-hash roots. Filtering here
-    // keeps archived SQLite state out of compatibility checks and scoring.
     if (!isMatrixActiveTokenRootDirectory(entry.name)) {
       continue;
     }
@@ -250,7 +234,6 @@ export async function resolveMatrixStoragePaths(params: {
   return {
     rootDir,
     storagePath: path.join(rootDir, "bot-storage.json"),
-    cryptoPath: path.join(rootDir, "crypto"),
     recoveryKeyPath: path.join(rootDir, MATRIX_RECOVERY_KEY_FILENAME),
     idbSnapshotPath: path.join(rootDir, MATRIX_IDB_SNAPSHOT_FILENAME),
     accountKey: canonical.accountKey,
@@ -288,18 +271,24 @@ export async function maybeMigrateLegacyStorage({
     return;
   }
   const syncCache = await import("./sync-cache-state.js");
-  if (!(await syncCache.readLegacyMatrixSyncCacheState(rootDir))) {
+  const { Utf8InputError } = await import("openclaw/plugin-sdk/runtime-doctor-migrations");
+  const logger = getMatrixRuntime().logging.getChildLogger({ module: "matrix-storage" });
+  let persisted;
+  try {
+    persisted = await syncCache.readLegacyMatrixSyncCacheState(rootDir);
+  } catch (error) {
+    if (!(error instanceof Utf8InputError)) {
+      throw error;
+    }
+    logger.warn?.(`${error.message} Legacy Matrix sync cache left in place: ${storagePath}`);
+    return;
+  }
+  if (!persisted) {
     return;
   }
 
-  const logger = getMatrixRuntime().logging.getChildLogger({ module: "matrix-storage" });
-  fs.mkdirSync(rootDir, { recursive: true });
   let migrated = false;
   try {
-    const persisted = await syncCache.readLegacyMatrixSyncCacheState(rootDir);
-    if (!persisted) {
-      return;
-    }
     const store = getMatrixRuntime().state.openKeyedStoreV2<
       import("./sync-cache-state.js").MatrixSyncCacheRecord
     >(syncCache.openMatrixSyncCacheStoreOptions(rootDir));
@@ -353,7 +342,6 @@ function prepareStorageMetaMutation(
       mutation.kind === "initialize"
         ? mutation.metadata.accountId
         : (metadata.accountId ?? DEFAULT_ACCOUNT_KEY),
-    // Initialization without an identity must not erase a device learned during a CAS wait.
     deviceId:
       mutation.kind === "device"
         ? mutation.deviceId
@@ -391,7 +379,6 @@ export async function writeStorageMeta(params: {
   userId: string;
   accountId?: string | null;
   deviceId?: string | null;
-  currentTokenStateClaimed?: boolean;
 }): Promise<boolean> {
   return mutateStorageMeta(params.storagePaths.rootDir, {
     kind: "initialize",
@@ -401,7 +388,6 @@ export async function writeStorageMeta(params: {
       accountId: params.accountId ?? DEFAULT_ACCOUNT_KEY,
       accessTokenHash: params.storagePaths.tokenHash,
       deviceId: params.deviceId ?? null,
-      currentTokenStateClaimed: params.currentTokenStateClaimed,
     },
   });
 }
@@ -429,16 +415,14 @@ export async function repairCurrentTokenStorageMetaDeviceId(params: {
   accountId?: string | null;
   deviceId: string;
   env?: NodeJS.ProcessEnv;
-  stateDir?: string;
 }): Promise<boolean> {
-  const { homeserver, userId, accessToken, accountId, deviceId, env, stateDir } = params;
+  const { homeserver, userId, accessToken, accountId, deviceId, env } = params;
   const storagePaths = await resolveMatrixStoragePaths({
     homeserver,
     userId,
     accessToken,
     accountId,
     env,
-    stateDir,
   });
   return writeStorageMeta({
     storagePaths,

@@ -1,4 +1,3 @@
-/** Owns Codex thread/resume subscription safety. */
 import { sanitizeTerminalText } from "openclaw/plugin-sdk/text-chunking";
 import { publishCodexCatalogResume } from "../session-catalog-events.js";
 import {
@@ -17,9 +16,11 @@ import {
 } from "./client.js";
 import { assertCodexThreadResumeResponse } from "./protocol-validators.js";
 import type { CodexThreadResumeParams, CodexThreadResumeResponse } from "./protocol.js";
-import { CodexAppServerScopedRequestRejectedError } from "./rpc-error.js";
+import {
+  CodexAppServerScopedRequestRejectedError,
+  isCodexThreadClosingError,
+} from "./rpc-error.js";
 
-/** Resumes one thread, releasing or isolating every possible native subscription. */
 export async function resumeCodexAppServerThread(params: {
   client: CodexAppServerClient;
   abandonClient: () => Promise<void>;
@@ -51,13 +52,12 @@ export async function resumeCodexAppServerThread(params: {
       isCodexAppServerStartupError(error) ||
       error instanceof CodexAppServerScopedRequestRejectedError ||
       isCodexAppServerPrewriteRequestCancellationError(error) ||
-      isCodexAppServerOverloadError(error)
+      isCodexAppServerOverloadError(error) ||
+      isCodexThreadClosingError(error, threadId)
     ) {
       throw error;
     }
     if (error instanceof CodexAppServerRpcError) {
-      // Codex can subscribe before later response assembly fails. A completed
-      // RPC lets this attempt release only its exact thread without retiring siblings.
       const subscriptionReleased = await unsubscribeCodexThreadBestEffort(params.client, {
         threadId,
         timeoutMs: CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,

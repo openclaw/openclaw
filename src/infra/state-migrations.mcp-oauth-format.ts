@@ -4,7 +4,7 @@ import {
   OAuthProtectedResourceMetadataSchema,
   OAuthTokensSchema,
   OpenIdProviderDiscoveryMetadataSchema,
-} from "@modelcontextprotocol/sdk/shared/auth.js";
+} from "@modelcontextprotocol/core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { assertAllowedJsonFields } from "./state-migrations.json-fields.js";
 
@@ -126,6 +126,5 @@ export function parseLegacyMcpOAuthStore(value: unknown): Record<string, unknown
       result[key] = parseSafeUrl(value[key], `legacy MCP OAuth ${label}`);
     }
   }
-  // `state` was persisted but never read. Doctor deliberately leaves it retired.
   return result;
 }

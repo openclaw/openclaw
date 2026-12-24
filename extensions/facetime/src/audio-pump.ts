@@ -13,8 +13,6 @@ const CAFFEINATE_COMMAND = "/usr/bin/caffeinate";
 const CAPTURE_CLOSE_SAFE_FRAME = Buffer.from([4, 0, 0, 0, 4, 0, 0, 0, 0]);
 const FACETIME_AUDIO_SAMPLE_RATE_HZ = 24_000;
 const OUTPUT_LATENCY_BUDGET_MS = 100;
-// The paired device renders 48 kHz float32 stereo. This gives Core Audio about
-// 21 ms of output buffering, enough to survive ordinary scheduler jitter.
 const SOX_COREAUDIO_BUFFER_BYTES = 8 * 1024;
 const SOX_COMMAND =
   [
@@ -209,8 +207,7 @@ function createAudioReadiness() {
       if (settled || timer) {
         return;
       }
-      timer = setTimeout(onTimeout, timeoutMs);
-      timer.unref?.();
+      timer = setTimeout(onTimeout, timeoutMs).unref();
     },
     settle(error?: Error) {
       if (settled) {
@@ -234,11 +231,10 @@ export function startFaceTimeAudioPump(params: {
   onInputAudio: (audio: Buffer) => void;
   onError?: (error: Error) => boolean | void | Promise<boolean | void>;
   onSuppressionLost?: (error: Error) => void | Promise<void>;
-  onPlaybackDrained?: (event: { generation: number; playedFrames: number }) => void;
+  onPlaybackDrained?: () => void;
 }): FaceTimeAudioPump {
   const childEnv = sanitizedAudioChildEnv();
   const playbackClock = new PlaybackClock();
-  let playbackGeneration = 1;
   let drainTimer: NodeJS.Timeout | undefined;
   let outputProcess: ChildProcess;
   const captureProcess = spawnAudioProcess(
@@ -270,14 +266,10 @@ export function startFaceTimeAudioPump(params: {
     });
   };
   const cancelDrainTimer = () => {
-    if (drainTimer) {
-      clearTimeout(drainTimer);
-      drainTimer = undefined;
-    }
+    clearTimeout(drainTimer);
+    drainTimer = undefined;
   };
   const spawnOutput = () => {
-    // Playback stays out of the capture helper: an in-process AVAudioEngine can
-    // rebind OpenClaw-Feed after FaceTime claims it and tear down the carrier.
     const proc = spawnAudioProcess({ kind: "playback" }, childEnv);
     const onError = (error: Error) => {
       if (!stopped && !mediaSuspended && proc === outputProcess) {
@@ -308,7 +300,6 @@ export function startFaceTimeAudioPump(params: {
     }
     const previous = outputProcess;
     outputProcess = spawnOutput();
-    playbackGeneration += 1;
     cancelDrainTimer();
     playbackClock.reset();
     void terminateProcess(previous, "SIGKILL");
@@ -326,9 +317,7 @@ export function startFaceTimeAudioPump(params: {
     try {
       captureProcess.stdin?.write(CAPTURE_CLOSE_SAFE_FRAME);
       captureProcess.stdin?.end();
-    } catch {
-      // Process exit below remains joined.
-    }
+    } catch {}
     stopped = true;
     await Promise.all([
       terminateProcess(captureProcess),
@@ -422,23 +411,18 @@ export function startFaceTimeAudioPump(params: {
         return;
       }
       cancelDrainTimer();
-      const generation = playbackGeneration;
       const notifyWhenDrained = () => {
-        if (stopped || mediaSuspended || generation !== playbackGeneration) {
+        if (stopped || mediaSuspended) {
           return;
         }
         const delayMs = Math.ceil(playbackClock.millisecondsUntilDrained());
         if (delayMs > 0) {
-          drainTimer = setTimeout(notifyWhenDrained, Math.max(1, delayMs));
-          drainTimer.unref?.();
+          drainTimer = setTimeout(notifyWhenDrained, Math.max(1, delayMs)).unref();
           return;
         }
         drainTimer = undefined;
         playbackClock.retireItems();
-        params.onPlaybackDrained?.({
-          generation,
-          playedFrames: Math.floor(playbackClock.playedFrames()),
-        });
+        params.onPlaybackDrained?.();
       };
       notifyWhenDrained();
     },

@@ -1,0 +1,36 @@
+export type PluginReloadDrainHold = {
+  pluginId: string;
+  count: number;
+  turnHandover: boolean;
+};
+
+export function formatPluginReloadDrainReason(params: {
+  holds: readonly PluginReloadDrainHold[];
+  includeCalls: boolean;
+  drainBudgetSeconds: number;
+  cancellable: boolean;
+}): string {
+  const { holds, includeCalls, drainBudgetSeconds, cancellable } = params;
+  const total = holds.reduce((sum, hold) => sum + hold.count, 0);
+  const pinning = holds.filter((hold) => hold.count > 0 && !hold.turnHandover);
+  const handingOver = holds.filter((hold) => hold.count > 0 && hold.turnHandover);
+  const pluginIds = holds.map((hold) => hold.pluginId).join(", ");
+  const parts = [
+    `Plugin replacement queued behind ${total} ${includeCalls ? "admitted" : "retained"} work item(s) for plugin ${pluginIds}.`,
+  ];
+  if (handingOver.length) {
+    parts.push(
+      `Running turns on ${handingOver.map((hold) => hold.pluginId).join(", ")} continue on the new version at their next step.`,
+    );
+  }
+  if (pinning.length) {
+    parts.push(
+      `Running turns keep ${pinning.map((hold) => hold.pluginId).join(", ")} until they finish.`,
+    );
+  }
+  parts.push(`New agent runs wait up to the ${drainBudgetSeconds}s drain budget.`);
+  if (cancellable) {
+    parts.push("Press Ctrl+C to cancel the waiting reload.");
+  }
+  return parts.join(" ");
+}

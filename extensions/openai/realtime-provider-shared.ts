@@ -1,8 +1,8 @@
 import { resolveExpiresAtMsFromEpochSeconds } from "openclaw/plugin-sdk/number-runtime";
+import { omitNullRequestHeaders } from "openclaw/plugin-sdk/provider-request-headers";
 import type { SsrFPolicy } from "openclaw/plugin-sdk/ssrf-runtime";
 import {
   asOptionalRecord,
-  asOptionalObjectRecord,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { OpenAIRealtimeHost } from "./realtime-host.js";
@@ -13,8 +13,6 @@ const OPENAI_REALTIME_SSRF_POLICY = {
   allowIpv6UniqueLocalRange: true,
   hostnameAllowlist: [new URL(OPENAI_REALTIME_API_BASE_URL).hostname],
 } satisfies SsrFPolicy;
-// Secret minting blocks interactive Talk setup; keep this absolute budget aligned
-// with the maintained realtime Talk live smoke.
 const OPENAI_REALTIME_CLIENT_SECRET_REQUEST_TIMEOUT_MS = 30_000;
 
 export function readRealtimeErrorDetail(error: unknown): string {
@@ -30,13 +28,9 @@ export function readRealtimeErrorDetail(error: unknown): string {
 
 export function resolveOpenAIProviderConfigRecord(
   config: Record<string, unknown>,
-): Record<string, unknown> | undefined {
+): Record<string, unknown> {
   const providers = asOptionalRecord(config.providers);
-  return (
-    asOptionalRecord(providers?.openai) ??
-    asOptionalRecord(config.openai) ??
-    asOptionalRecord(config)
-  );
+  return asOptionalRecord(providers?.openai) ?? asOptionalRecord(config.openai) ?? config;
 }
 
 type OpenAIRealtimeClientSecretRequest = {
@@ -47,19 +41,21 @@ type OpenAIRealtimeClientSecretRequest = {
 };
 
 export function resolveOpenAIRealtimeRequestHeaders(
-  { resolveProviderRequestHeaders }: OpenAIRealtimeHost,
+  { resolveProviderRequestHeaders }: Pick<OpenAIRealtimeHost, "resolveProviderRequestHeaders">,
   baseUrl: string,
   defaultHeaders: Record<string, string> = {},
   transport: "http" | "websocket" = "http",
 ): Record<string, string> {
   return (
-    resolveProviderRequestHeaders({
-      provider: "openai",
-      baseUrl,
-      capability: "audio",
-      transport,
-      defaultHeaders,
-    }) ?? defaultHeaders
+    omitNullRequestHeaders(
+      resolveProviderRequestHeaders({
+        provider: "openai",
+        baseUrl,
+        capability: "audio",
+        transport,
+        defaultHeaders,
+      }),
+    ) ?? defaultHeaders
   );
 }
 
@@ -88,9 +84,6 @@ export async function createOpenAIRealtimeClientSecret(
   try {
     if (!response.ok) {
       const error = await createProviderHttpError(response, `${label} client secret failed`);
-      // Provider details can echo a masked credential while hiding which
-      // OpenClaw auth source won. Keep the status metadata, but give callers
-      // a bounded remediation for an explicitly configured key.
       if (response.status === 401 && params.authRejectedMessage) {
         error.message = params.authRejectedMessage;
       }
@@ -100,10 +93,10 @@ export async function createOpenAIRealtimeClientSecret(
   } finally {
     await release();
   }
-  const record = asOptionalObjectRecord(payload);
+  const record = asOptionalRecord(payload);
   const nestedSecret = record?.client_secret;
   const clientSecret =
-    normalizeOptionalString(asOptionalRecord(payload)?.value) ??
+    normalizeOptionalString(record?.value) ??
     normalizeOptionalString(asOptionalRecord(nestedSecret)?.value);
   if (!clientSecret) {
     throw new Error(`${label} client secret response did not include a value`);

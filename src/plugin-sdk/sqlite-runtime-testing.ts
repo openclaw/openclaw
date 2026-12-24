@@ -1,12 +1,9 @@
-// Private local-only SQLite lifecycle helpers for first-party tests.
-
 import {
   appendTranscriptEvent,
   type SessionTranscriptAccessScope,
   type TranscriptEvent,
 } from "../config/sessions/session-accessor.js";
 
-/** Appends a raw SQLite transcript event for first-party tests only. */
 export async function appendSqliteSessionTranscriptEventForTest(
   params: SessionTranscriptAccessScope & { event: TranscriptEvent },
 ): Promise<void> {
@@ -14,7 +11,11 @@ export async function appendSqliteSessionTranscriptEventForTest(
 }
 
 export { withSessionHistoryBudgetSweepsForTest } from "../config/sessions/session-history-budget.test-support.js";
-export { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
+export {
+  cleanupSessionStateForTest,
+  useSessionStoreTempDirs,
+} from "../test-utils/session-state-cleanup.js";
+export { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 export { drainSessionDiskBudgetWorkers } from "../config/sessions/disk-budget-runtime.js";
 export { getTrackedWorkerLifecycleSnapshot } from "../infra/worker-cpu.js";
 export { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
@@ -37,6 +38,9 @@ export {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
+export { withStateMigrationBackupForTest } from "../state/openclaw-state-schema.test-support.js";
+export { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
+export { readOpenClawDatabaseQuarantineFailure } from "../state/openclaw-quarantine-store.js";
 
 export { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 export { useSqliteWorkerFault } from "../../test/helpers/sqlite-worker-fault.js";

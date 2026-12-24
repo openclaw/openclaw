@@ -68,6 +68,7 @@ export function resolveSignalAccountConfig(
   const channelConfig = cfg.channels?.signal;
   const {
     transport: _transport,
+    implicitMentions: _implicitMentions,
     accounts: _accounts,
     defaultAccount: _defaultAccount,
     ...shared
@@ -81,11 +82,9 @@ export function resolveSignalAccountConfig(
       | undefined,
     accountId,
     channelId: "signal",
-    nestedObjectKeys: ["aliases"],
+    nestedObjectKeys: ["aliases", "implicitMentions"],
   });
   if (accountId === DEFAULT_ACCOUNT_ID && channelConfig?.transport) {
-    // Setup and doctor store the default account transport at the channel root.
-    // A stale nested default copy must not redirect runtime to another daemon.
     return { ...merged, transport: channelConfig.transport };
   }
   return merged;
@@ -106,7 +105,6 @@ function resolveSignalManagedNativePort(params: {
   transport: SignalTransportConfig | undefined;
 }): number {
   if (params.transport?.kind === "managed-native" && params.transport.socketPath !== undefined) {
-    assertSignalSocketTransport(params.transport);
     if (isSignalAccountEnabled(params.cfg, params.accountConfig)) {
       for (const accountId of listSignalAccountIds(params.cfg)) {
         if (normalizeAccountId(accountId) === params.accountId) {
@@ -172,8 +170,6 @@ function resolveSignalManagedNativePort(params: {
 
   const reservedPorts = new Set<number>();
   const implicitManagedAccountIds: string[] = [];
-  // Reserve concrete local endpoints first, then assign implicit ports in account order.
-  // Independent account resolution must produce the same collision-free daemon binds.
   for (const accountId of listSignalAccountIds(params.cfg)) {
     const accountConfig = resolveSignalAccountConfig(params.cfg, accountId);
     if (
@@ -236,7 +232,7 @@ export function resolveSignalTransport(
     httpPort,
     startupTimeoutMs: managedTransport?.startupTimeoutMs ?? 30_000,
     ...(managedTransport?.receiveMode ? { receiveMode: managedTransport.receiveMode } : {}),
-    ...(typeof managedTransport?.ignoreStories === "boolean"
+    ...(managedTransport?.ignoreStories !== undefined
       ? { ignoreStories: managedTransport.ignoreStories }
       : {}),
   };
@@ -276,12 +272,6 @@ export function listEnabledSignalAccounts(cfg: OpenClawConfig): ResolvedSignalAc
     .filter((account) => account.enabled);
 }
 
-function normalizeSignalReplyToMode(value: unknown): ReplyToMode | undefined {
-  return value === "off" || value === "first" || value === "all" || value === "batched"
-    ? value
-    : undefined;
-}
-
 export function resolveSignalReplyToMode(params: {
   cfg: OpenClawConfig;
   accountId?: string | null;
@@ -298,10 +288,10 @@ export function resolveSignalReplyToMode(params: {
   const chatType =
     params.chatType === "direct" || params.chatType === "group" ? params.chatType : undefined;
   return (
-    normalizeSignalReplyToMode(chatType && accountConfig?.replyToModeByChatType?.[chatType]) ??
-    normalizeSignalReplyToMode(accountConfig?.replyToMode) ??
-    normalizeSignalReplyToMode(chatType && signalConfig?.replyToModeByChatType?.[chatType]) ??
-    normalizeSignalReplyToMode(signalConfig?.replyToMode) ??
+    (chatType && accountConfig?.replyToModeByChatType?.[chatType]) ??
+    accountConfig?.replyToMode ??
+    (chatType && signalConfig?.replyToModeByChatType?.[chatType]) ??
+    signalConfig?.replyToMode ??
     "all"
   );
 }

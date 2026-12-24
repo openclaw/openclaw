@@ -5,6 +5,7 @@ import { ChatAttachmentsSchema } from "./logs-chat.js";
 import { NonEmptyString, SessionLabelString } from "./primitives.js";
 import { SessionCommunicationPolicySchema } from "./sessions-communication.js";
 import {
+  CyberAccessProgramSchema,
   SessionDeviceFolderSchema,
   SessionPermissionModeSchema,
   SessionRepositorySourceSchema,
@@ -12,18 +13,19 @@ import {
 } from "./sessions-row.js";
 import { SessionVisibilitySchema } from "./sessions-sharing-values.js";
 
-export const SESSION_CREATE_RETRY_WINDOW_MS = 4 * 60_000;
-export const SESSION_CREATE_IDEMPOTENCY_RETENTION_MS = 5 * 60_000;
+export {
+  SESSION_CREATE_RETRY_WINDOW_MS,
+  SESSION_CREATE_IDEMPOTENCY_RETENTION_MS,
+} from "../session-limits.js";
 
-/** Creates or adopts a session with optional model, thinking, fast mode, label, and parent linkage. */
 export const SessionsCreateParamsSchema = closedObject({
   key: Type.Optional(NonEmptyString),
   idempotencyKey: Type.Optional(NonEmptyString),
   agentId: Type.Optional(NonEmptyString),
   surface: Type.Optional(
-    Type.Literal("plugin-dock", {
+    Type.Union([Type.Literal("plugin-dock"), Type.Literal("side-chat")], {
       description:
-        "Immutable presentation surface for a new operator-created dock conversation. Preserves creator identity and permissions; ignored when adopting an existing session.",
+        "Immutable origin for a new operator-created conversation. Side chat requires a parent fork. Preserves creator identity and permissions; ignored when adopting an existing session.",
     }),
   ),
   label: Type.Optional(SessionLabelString),
@@ -47,6 +49,7 @@ export const SessionsCreateParamsSchema = closedObject({
   agentRuntime: Type.Optional(NonEmptyString),
   contextWindow: Type.Optional(NonEmptyString),
   thinkingLevel: Type.Optional(NonEmptyString),
+  cyberAccessProgram: Type.Optional(Type.Union([CyberAccessProgramSchema, Type.Null()])),
   fastMode: Type.Optional(
     Type.Union([Type.Boolean(), Type.Literal("auto"), Type.Literal("ultrafast")]),
   ),
@@ -80,10 +83,10 @@ export const SessionsCreateParamsSchema = closedObject({
         "When sessions.create creates a distinct child, whether that child succeeds its parent and emits the parent's terminal session_end. Requires parentSessionKey and emitCommandHooks. False keeps the parent active; omission preserves legacy behavior.",
     }),
   ),
-  // Applies only to the initial turn, matching chat.send (0 = no timeout).
   timeoutMs: Type.Optional(Type.Integer({ minimum: 0 })),
   task: Type.Optional(Type.String()),
   message: Type.Optional(Type.String()),
+  widgetPrompt: Type.Optional(Type.Literal(true)),
   mentions: Type.Optional(HumanMentionsSchema),
   attachments: Type.Optional(ChatAttachmentsSchema),
   projectId: Type.Optional(
@@ -99,7 +102,6 @@ export const SessionsCreateParamsSchema = closedObject({
       description: "Prepare a remote project before the initial agent turn; operator.write.",
     }),
   ),
-  /** Remote-owned source; create, dispatch, then send the initial turn. */
   repository: Type.Optional(SessionRepositorySourceSchema),
   deviceFolder: Type.Optional(SessionDeviceFolderSchema),
   worktree: Type.Optional(Type.Boolean()),

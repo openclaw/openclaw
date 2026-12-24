@@ -8,11 +8,11 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 const suite = createControlUiE2eSuite({ name: "Control UI cyber policy notices" });
 
 suite.define(() => {
-  it("shows provider policy above the composer without sending another request", async () => {
+  it("keeps provider status in the composer but moves policy errors outside it", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
       const gateway = await installMockGateway(page, { historyMessages: [] });
       await page.goto(`${suite.server.baseUrl}chat`);
-      await gateway.waitForRequest("chat.startup");
+      await gateway.waitForRequest("sessions.messages.subscribe");
       const composer = page.locator(".agent-chat__composer-combobox textarea");
       await composer.fill("Explain secure password storage.");
       await composer.press("Enter");
@@ -40,6 +40,8 @@ suite.define(() => {
         });
       await emitNotice(1, "buffering");
       await expect.poll(() => notice.textContent()).toContain("Cyber safety review");
+      const composerNotice = page.locator(".chat-footer .chat-provider-policy-notice");
+      expect(await composerNotice.count()).toBe(1);
       expect(await notice.getAttribute("role")).toBe("status");
       await expect
         .poll(async () => {
@@ -75,10 +77,14 @@ suite.define(() => {
       await emitNotice(2, "blocked", "unrelated-run");
       expect(await notice.textContent()).toContain("Cyber safety review");
       await emitNotice(2, "blocked");
-      await expect.poll(() => notice.textContent()).toContain("Cyber policy block");
+      await expect.poll(() => notice.textContent()).toContain("Response blocked");
       expect(await notice.getAttribute("role")).toBe("alert");
+      expect(await composerNotice.count()).toBe(0);
+      expect(
+        await page.locator(".chat-conversation-notices .chat-provider-policy-notice").count(),
+      ).toBe(1);
       await emitNotice(3, "cleared");
-      expect(await notice.textContent()).toContain("Cyber policy block");
+      expect(await notice.textContent()).toContain("Response blocked");
       if (artifactDir) {
         await page.screenshot({ path: path.join(artifactDir, "after-blocked.png") });
       }

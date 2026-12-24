@@ -1,11 +1,20 @@
-import { handleToolExecutionEnd } from "./embedded-agent-subscribe.handlers.tools.completion.js";
+import { z } from "zod";
+import { SessionTranscriptWriterClaimReboundError } from "../config/sessions/session-transcript-writer-claim-error.js";
+import { isAbortError } from "../infra/abort-signal.js";
+import { diagnosticLogger as diag } from "../logging/diagnostic-runtime.js";
+import { isIncognitoDiagnosticSession } from "../logging/diagnostic-session-state.js";
+import { prepareToolExecutionEnd } from "./embedded-agent-subscribe.handlers.tools.completion.js";
 import { handleToolExecutionStart } from "./embedded-agent-subscribe.handlers.tools.start.js";
 import type { EmbeddedAgentSubscribeContext } from "./embedded-agent-subscribe.handlers.types.js";
 import { recordEmbeddedToolTrajectoryEvent } from "./embedded-agent-subscribe.trajectory.js";
 import { buildToolLifecycleErrorResult, prepareToolResult } from "./embedded-agent-tool-results.js";
+import { hasModelFallbackStop } from "./failover-error.js";
 import type { AgentEvent } from "./runtime/index.js";
-import { markToolExecutionNotStarted, type ToolEffectReceipt } from "./tool-effect-receipt.js";
-import { consumeTrustedToolNoStartError } from "./tool-result-error.js";
+import {
+  consumeToolExecutionNotStarted as consumeTrustedToolNoStartError,
+  markToolExecutionNotStarted,
+  type ToolEffectReceipt,
+} from "./tool-effect-receipt.js";
 
 type ToolTerminal = {
   result: unknown;
@@ -19,11 +28,12 @@ type EmbeddedToolLifecycleParams<T> = {
   toolName: string;
   toolCallId: string;
   parentToolCallId?: string;
+  toolUsageId?: string;
   args: unknown;
   replaySafe?: boolean;
   hideFromChannelProgress?: boolean;
   execute: (onImplementationStart: () => void) => Promise<T>;
-  onTerminal?: (terminal: ToolTerminal) => void | Promise<void>;
+  onTerminal?: (terminal: ToolTerminal) => void | false | Promise<void | false>;
 };
 
 export function createEmbeddedToolLifecycleRunner(
@@ -44,10 +54,7 @@ export function createEmbeddedToolLifecycleRunner(
     recordEmbeddedToolTrajectoryEvent(ctx, startEvent, undefined);
     await handleToolExecutionStart(ctx, startEvent);
     let executionStarted = false;
-    const finishToolLifecycle = async (
-      isError: boolean,
-      result: unknown,
-    ): Promise<ToolTerminal> => {
+    const finishToolLifecycle = async (isError: boolean, result: unknown): Promise<void> => {
       const wasExecuted = executionStarted;
       ctx.flushAssistantStream();
       const endEvent: Extract<AgentEvent, { type: "tool_execution_end" }> = {
@@ -61,14 +68,48 @@ export function createEmbeddedToolLifecycleRunner(
       };
       const readSanitizedResult = prepareToolResult(result);
       recordEmbeddedToolTrajectoryEvent(ctx, endEvent, readSanitizedResult);
-      const terminal = await handleToolExecutionEnd(ctx, endEvent, readSanitizedResult);
-      return {
-        result,
-        readSanitizedResult,
-        isError: terminal.isError,
-        executedArguments: terminal.executedArguments ?? toolParams.args,
-        effectReceipt: terminal.effectReceipt,
+      const record = async <R>(phase: string, run: () => R | Promise<R>) => {
+        try {
+          return await run();
+        } catch (error) {
+          if (
+            isAbortError(error) ||
+            error instanceof SessionTranscriptWriterClaimReboundError ||
+            hasModelFallbackStop(error)
+          ) {
+            throw error;
+          }
+          const { sessionId, sessionKey } = ctx.params;
+          if (!isIncognitoDiagnosticSession({ sessionId, sessionKey })) {
+            const issues =
+              error instanceof z.ZodError
+                ? ` issues=${error.issues.map((issue) => `${issue.path.join(".")}:${issue.code}`).join(",")}`
+                : "";
+            diag.error(
+              `tool_recording_failed: phase=${phase} tool=${toolParams.toolName} toolCallId=${toolParams.toolCallId} error=${error instanceof Error ? error.name : typeof error}${issues}`,
+            );
+          }
+          return undefined;
+        }
       };
+      const terminal = await prepareToolExecutionEnd(
+        ctx,
+        endEvent,
+        readSanitizedResult,
+        toolParams.toolUsageId ?? null,
+      );
+      const accepted = await record("activity", () =>
+        toolParams.onTerminal?.({
+          result,
+          readSanitizedResult,
+          isError: terminal.isError,
+          executedArguments: terminal.executedArguments ?? toolParams.args,
+          effectReceipt: terminal.effectReceipt,
+        }),
+      );
+      if (accepted !== false) {
+        await record("presentation", () => terminal.publishPresentation());
+      }
     };
     let completedResult: T;
     try {
@@ -81,12 +122,10 @@ export function createEmbeddedToolLifecycleRunner(
       if (trustedNoStart) {
         markToolExecutionNotStarted(result);
       }
-      const terminal = await finishToolLifecycle(true, result);
-      await toolParams.onTerminal?.(terminal);
+      await finishToolLifecycle(true, result).catch(() => undefined);
       throw error;
     }
-    const terminal = await finishToolLifecycle(false, completedResult);
-    await toolParams.onTerminal?.(terminal);
+    await finishToolLifecycle(false, completedResult);
     return completedResult;
   };
 }

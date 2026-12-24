@@ -1,10 +1,27 @@
 import { getEnvironmentData } from "node:worker_threads";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { DatabaseEngineInput } from "openclaw/plugin-sdk/database-engine-runtime";
+import { vi } from "vitest";
 import { createWorkboardSqliteKernel as createKernel } from "../sqlite-store-kernel.js";
 import { createWorkboardSqliteStores as createStores } from "../sqlite-store.js";
 
-// The conformance runner supplies config through worker environment data, never a DSN env var.
+// mock-isolation: Persistence tests receive a host-selected engine; core conformance proves boot resolution.
+vi.mock("openclaw/plugin-sdk/database-engine-runtime", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("openclaw/plugin-sdk/database-engine-runtime")>();
+  const { getEnvironmentData: readEnvironmentData } = await import("node:worker_threads");
+  const connection = readEnvironmentData("openclaw.test.workboard.connection");
+  if (connection !== undefined && typeof connection !== "string") {
+    throw new TypeError("Conformance PostgreSQL connection must be a string");
+  }
+  const input = connection === undefined ? undefined : { connection, schemaPrefix: "openclaw" };
+  return {
+    ...actual,
+    getDatabaseEngineInput: (family: Parameters<typeof actual.getDatabaseEngineInput>[0]) =>
+      family === "workboard" ? input : actual.getDatabaseEngineInput(family),
+  };
+});
+
 export function workboardTestConfig(): OpenClawConfig {
   const connection = getEnvironmentData("openclaw.test.workboard.connection");
   if (connection === undefined) {
@@ -29,7 +46,7 @@ export function workboardTestDatabaseInput(): DatabaseEngineInput {
 }
 
 export function createWorkboardSqliteStores(options: Parameters<typeof createStores>[0]) {
-  return createStores({ config: workboardTestConfig(), ...options });
+  return createStores(options);
 }
 
 export function createWorkboardSqliteKernel(dbPath: string) {

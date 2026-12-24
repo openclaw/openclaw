@@ -39,7 +39,8 @@ import {
   sweepSessionStateWatchNotices,
 } from "./session-state-events.js";
 import {
-  recordSessionStateEventInDatabase,
+  pruneSessionStateEventsInDatabase,
+  recordSessionStateEventsInDatabase,
   type SessionStateEventRow,
 } from "./session-state-events.kernel.js";
 import {
@@ -56,7 +57,31 @@ import { prepareSubagentTerminalState } from "./subagent-terminal-state.js";
 
 const SESSION_STATE_RETENTION_MS = 30 * 24 * 60 * 60_000;
 const group = "agent:main:telegram:group:room-1";
-const cfg = {} as OpenClawConfig;
+const cfg: OpenClawConfig = {};
+type Database = ReturnType<typeof createDatabaseOptions>;
+const drain = () =>
+  drainFormattedSystemEvents({
+    cfg,
+    agentId: "main",
+    sessionKey: watcher,
+    isMainSession: false,
+    isNewSession: false,
+  });
+async function recordEvent(database: Database, overrides: Parameters<typeof eventInput>[0]) {
+  return (await recordSessionStateEventAsync(eventInput(overrides), database))!;
+}
+function expectCursor(
+  database: Database,
+  key: string,
+  values: [number, number | undefined, number | undefined],
+) {
+  const [last_seen_sequence, notified_sequence, material_sequence] = values;
+  expect(readCursor(database, key)).toEqual({
+    last_seen_sequence,
+    notified_sequence,
+    material_sequence,
+  });
+}
 
 async function readAmbientTargets(
   sessionKey: string,
@@ -90,6 +115,75 @@ afterEach(async () => {
 });
 
 describe("session state events", () => {
+  it("skips event writes when nothing is old enough or over the row limit", () => {
+    const database = createDatabaseOptions();
+    const db = requireNativeSqliteDatabase(openOpenClawStateDatabase(database).db);
+    runOpenClawStateWriteTransaction(
+      ({ db: writer }) =>
+        recordSessionStateEventsInDatabase(writer, [{ event: eventInput(), now: 100 }]),
+      database,
+    );
+    const writes = trackSqliteStatementExecutions(db, ["events"], (sql) =>
+      /\b(?:update "session_state_heads"|delete from "session_state_events")/i.test(sql)
+        ? "events"
+        : null,
+    );
+    try {
+      runOpenClawStateWriteTransaction(
+        ({ db: writer }) => pruneSessionStateEventsInDatabase(writer, 200),
+        database,
+      );
+    } finally {
+      writes.restore();
+    }
+    expect(writes.counts.events).toBe(0);
+  });
+
+  it("advances pruned heads for every agent in one update and keeps events at the cutoff", () => {
+    const database = createDatabaseOptions();
+    const db = requireNativeSqliteDatabase(openOpenClawStateDatabase(database).db);
+    const event = (agentId: string, now: number) => ({
+      event: eventInput({ agentId, sessionKey: "global", watcherSessionKeys: [] }),
+      now,
+    });
+    const { rows } = runOpenClawStateWriteTransaction(
+      ({ db: writer }) =>
+        recordSessionStateEventsInDatabase(writer, [
+          ...Array.from({ length: 101 }, (_, index) => event(`agent-${index}`, 100)),
+          event("agent-0", 150),
+          event("agent-0", 200),
+        ]),
+      database,
+    );
+    const writes = trackSqliteStatementExecutions(db, ["heads"], (sql) =>
+      /\bupdate\s+"session_state_heads"/i.test(sql) ? "heads" : null,
+    );
+    try {
+      runOpenClawStateWriteTransaction(
+        ({ db: writer }) => pruneSessionStateEventsInDatabase(writer, 200 + 30 * 24 * 60 * 60_000),
+        database,
+      );
+    } finally {
+      writes.restore();
+    }
+    expect(db.prepare("SELECT sequence FROM session_state_events").all()).toEqual([
+      { sequence: rows.at(-1)!.sequence },
+    ]);
+    const heads = db
+      .prepare(
+        "SELECT agent_id, pruned_max_sequence FROM session_state_heads ORDER BY pruned_max_sequence",
+      )
+      .all();
+    const latestExpiredByAgent = rows.slice(1, -1);
+    expect(heads).toEqual(
+      latestExpiredByAgent.map((row) => ({
+        agent_id: row.agent_id,
+        pruned_max_sequence: row.sequence,
+      })),
+    );
+    expect(writes.counts.heads).toBe(1);
+  });
+
   it("publishes the inserted head and notice once, leaving replay state unchanged", () => {
     const database = createDatabaseOptions();
     const input = eventInput({
@@ -100,7 +194,7 @@ describe("session state events", () => {
     const db = requireNativeSqliteDatabase(openOpenClawStateDatabase(database).db);
     const record = (now: number) =>
       runOpenClawStateWriteTransaction(
-        ({ db: writer }) => recordSessionStateEventInDatabase(writer, input, now),
+        ({ db: writer }) => recordSessionStateEventsInDatabase(writer, [{ event: input, now }]),
         database,
       );
     const reads = trackSqliteStatementExecutions(db, ["events"], (sql) =>
@@ -113,8 +207,8 @@ describe("session state events", () => {
       reads.restore();
     }
     expect(reads.counts.events).toBe(0);
-    expect(first.row?.sequence).toBeGreaterThan(0);
-    expect(first.row).toMatchObject({
+    expect(first.rows[0]?.sequence).toBeGreaterThan(0);
+    expect(first.rows[0]).toMatchObject({
       summary: "event \ufffd",
       payload_json: '{"reason":"requested"}',
       occurred_at: 1000,
@@ -124,11 +218,11 @@ describe("session state events", () => {
       db.prepare("SELECT last_sequence, updated_at FROM session_state_heads").get();
     const head = readHead();
     const cursor = readCursor(database);
-    expect(head).toEqual({ last_sequence: first.row?.sequence, updated_at: 1000 });
-    expect(cursor?.material_sequence).toBe(first.row?.sequence);
+    expect(head).toEqual({ last_sequence: first.rows[0]?.sequence, updated_at: 1000 });
+    expect(cursor?.material_sequence).toBe(first.rows[0]?.sequence);
 
     const replay = record(2000);
-    expect(replay.row).toEqual(first.row);
+    expect(replay.rows[0]).toEqual(first.rows[0]);
     expect(replay.notices).toEqual([]);
     expect(readHead()).toEqual(head);
     expect(readCursor(database)).toEqual(cursor);
@@ -137,7 +231,13 @@ describe("session state events", () => {
   it.each(
     [
       { change: "ownership", key: child, field: "lifecycleRunId", records: false },
-      { change: "metadata", key: child, field: "completionOwnerSessionKey", records: true },
+      {
+        change: "completion ownership",
+        key: child,
+        field: "completionOwnerSessionKey",
+        records: false,
+      },
+      { change: "display metadata", key: child, field: "label", records: true },
       { change: "another session", key: watcher, field: "lifecycleRunId", records: true },
     ].flatMap(({ change, key, field, records }) =>
       [1, 2].map((verdict) => ({ change, key, field, records, verdict })),
@@ -223,34 +323,25 @@ describe("session state events", () => {
 
   it("keeps same-keyed global sessions independent across agents", async () => {
     const database = createDatabaseOptions();
-    const mainEvent = (await recordSessionStateEventAsync(
-      eventInput({
-        sessionKey: "global",
-        agentId: "main",
-        kind: "goal_changed",
-        actorType: "human",
-        watcherSessionKeys: [],
-      }),
-      database,
-    ))!;
-    const opsEvent = (await recordSessionStateEventAsync(
-      eventInput({
-        sessionKey: "global",
-        agentId: "ops",
-        kind: "goal_changed",
-        actorType: "human",
-        watcherSessionKeys: [],
-      }),
-      database,
-    ))!;
+    const mainEvent = await recordEvent(database, {
+      sessionKey: "global",
+      agentId: "main",
+      kind: "goal_changed",
+      actorType: "human",
+      watcherSessionKeys: [],
+    });
+    const opsEvent = await recordEvent(database, {
+      sessionKey: "global",
+      agentId: "ops",
+      kind: "goal_changed",
+      actorType: "human",
+      watcherSessionKeys: [],
+    });
 
     expect(await getSessionStateVersion("global", "main", database)).toBe(mainEvent.sequence);
     expect(await getSessionStateVersion("global", "ops", database)).toBe(opsEvent.sequence);
-    expect(
-      (await listSessionStateEventsSince("global", "main", 0, 200, database)).events.map(
-        (event) => event.sequence,
-      ),
-    ).toEqual([mainEvent.sequence]);
+    const listed = await listSessionStateEventsSince("global", "main", 0, 200, database);
+    expect(listed.events.map((event) => event.sequence)).toEqual([mainEvent.sequence]);
 
     await handleSessionStateSessionDeleted("global", "ops", database);
     expect(await getSessionStateVersion("global", "ops", database)).toBe(0);
@@ -263,25 +354,13 @@ describe("session state events", () => {
     const material = (await recordSessionStateEventAsync(eventInput(), database))!;
     enqueueSystemEvent("Cron completed", { sessionKey: watcher, contextKey: "cron:job-1" });
 
-    await drainFormattedSystemEvents({
-      cfg,
-      agentId: "main",
-      sessionKey: watcher,
-      isMainSession: false,
-      isNewSession: false,
-    });
+    await drain();
     expect(readCursor(database)?.last_seen_sequence).toBe(material.sequence);
 
     await recordSessionStateEventAsync(eventInput(), database);
     resetSystemEventsForTest();
     enqueueSystemEvent("Exec completed", { sessionKey: watcher, contextKey: "exec:job-1" });
-    await drainFormattedSystemEvents({
-      cfg,
-      agentId: "main",
-      sessionKey: watcher,
-      isMainSession: false,
-      isNewSession: false,
-    });
+    await drain();
     expect(readCursor(database)?.last_seen_sequence).toBe(material.sequence);
   });
 
@@ -289,15 +368,10 @@ describe("session state events", () => {
     expect(classifySessionStateActor({})).toEqual({ actorType: "human" });
     expect(
       classifySessionStateActor({
-        inputProvenance: {
-          kind: "inter_session",
-          sourceSessionKey: "agent:main:source",
-        },
+        inputProvenance: { kind: "inter_session", sourceSessionKey: "agent:main:source" },
       }),
     ).toEqual({ actorType: "agent", actorId: "agent:main:source" });
-    expect(classifySessionStateActor({ internalEvents: [{}] })).toEqual({
-      actorType: "system",
-    });
+    expect(classifySessionStateActor({ internalEvents: [{}] })).toEqual({ actorType: "system" });
   });
 
   it("does not register a group routed into the configured main session", async () => {
@@ -322,14 +396,12 @@ describe("session state events", () => {
     const database = createDatabaseOptions();
     const dormantGroup = "agent:main:slack:channel:dormant";
     const registeredAt = 100;
-    await registerMainSessionGroupWatch(
-      { sessionKey: group, agentId: "main" },
-      { ...database, now: registeredAt },
-    );
-    await registerMainSessionGroupWatch(
-      { sessionKey: dormantGroup, agentId: "main" },
-      { ...database, now: registeredAt },
-    );
+    for (const sessionKey of [group, dormantGroup]) {
+      await registerMainSessionGroupWatch(
+        { sessionKey, agentId: "main" },
+        { ...database, now: registeredAt },
+      );
+    }
 
     const activeAt = registeredAt + SESSION_STATE_RETENTION_MS + 1;
     await recordSessionHumanDirectMessage(
@@ -429,16 +501,9 @@ describe("session state events", () => {
       actor: { type: "human" },
       summary: "goal created",
     });
-    await recordSessionCompacted({
-      sessionKey: child,
-      operationId: "compact-1",
-      sessionId: "session-child",
-    });
-    await recordSessionCompacted({
-      sessionKey: child,
-      operationId: "compact-1",
-      sessionId: "session-child",
-    });
+    const compaction = { sessionKey: child, operationId: "compact-1", sessionId: "session-child" };
+    await recordSessionCompacted(compaction);
+    await recordSessionCompacted(compaction);
 
     const events = (await listSessionStateEventsSince(child, "main", 0, 200, database)).events;
     expect(events.map((event) => event.kind)).toEqual([
@@ -463,7 +528,7 @@ describe("session state events", () => {
 });
 
 describe("session state watcher cursor batches", () => {
-  it("advances watcher fanout with bounded cursor reads and preserves excluded cursors", async () => {
+  it("advances watcher fanout with bounded cursor work and preserves excluded cursors", async () => {
     const database = createDatabaseOptions();
     await seedChild(database, nestedWatcher);
     const db = requireNativeSqliteDatabase(openOpenClawStateDatabase(database).db);
@@ -485,45 +550,46 @@ describe("session state watcher cursor batches", () => {
     insert.run(stale, child, 1, Date.now());
     insert.run(missing, "other-target", 1, Date.now());
     const staleBefore = readCursor(database, stale);
-    const reads = trackSqliteStatementExecutions(db, ["cursors"], (sql) =>
-      /^select\b/i.test(sql) && /\bfrom\s+"session_watch_cursors"/i.test(sql) ? "cursors" : null,
-    );
+    const statements = trackSqliteStatementExecutions(db, ["reads", "writes"], (sql) => {
+      if (/^select\b.*\bfrom "session_watch_cursors"/i.test(sql)) {
+        return "reads";
+      }
+      return /^insert into "session_watch_cursors"/i.test(sql) ? "writes" : null;
+    });
     let event: SessionStateEventRow | undefined;
     try {
       event = runOpenClawStateWriteTransaction(
         ({ db: transactionDb }) =>
-          recordSessionStateEventInDatabase(
-            transactionDb,
-            eventInput({
-              actorId: actor,
-              watcherSessionKeys: [watchers[0]!, missing, watchers[0]!, actor, "global", stale],
-              watcherStorePaths: { [stale]: "/synthetic/retired-store.sqlite" },
-            }),
-            Date.now(),
-          ).row,
+          recordSessionStateEventsInDatabase(transactionDb, [
+            {
+              event: eventInput({
+                actorId: actor,
+                watcherSessionKeys: [watchers[0]!, missing, watchers[0]!, actor, "global", stale],
+                watcherStorePaths: { [stale]: "/synthetic/retired-store.sqlite" },
+              }),
+              now: Date.now(),
+            },
+          ]).rows[0],
         database,
       );
     } finally {
-      reads.restore();
+      statements.restore();
     }
     expect(event?.sequence).toBeGreaterThan(1);
     for (const [index, key] of watchers.entries()) {
-      expect(readCursor(database, key)).toEqual({
-        last_seen_sequence: index % 2,
-        notified_sequence: index % 2 === 0 ? 1 : event?.sequence,
-        material_sequence: event?.sequence,
-      });
+      expectCursor(database, key, [
+        index % 2,
+        index % 2 === 0 ? 1 : event?.sequence,
+        event?.sequence,
+      ]);
     }
-    expect(readCursor(database, missing)).toEqual({
-      last_seen_sequence: 0,
-      notified_sequence: event?.sequence,
-      material_sequence: event?.sequence,
-    });
+    expectCursor(database, missing, [0, event?.sequence, event?.sequence]);
     for (const key of [actor, "global", stale]) {
       expect(readCursor(database, key)).toEqual(staleBefore);
     }
     expect(readCursor(database, missing, "other-target")).toEqual(staleBefore);
-    expect(reads.counts.cursors).toBeLessThanOrEqual(4);
+    expect(statements.counts.reads).toBeLessThanOrEqual(4);
+    expect(statements.counts.writes).toBeLessThanOrEqual(11);
   });
 
   it("preserves sequential store custody when watcher strings share a SQLite binding", () => {
@@ -532,20 +598,21 @@ describe("session state watcher cursor batches", () => {
     const second = "agent:main:subagent:\ud801";
     const result = runOpenClawStateWriteTransaction(
       ({ db }) =>
-        recordSessionStateEventInDatabase(
-          db,
-          eventInput({
-            watcherSessionKeys: [first, second],
-            watcherStorePaths: {
-              [first]: "/synthetic/first.sqlite",
-              [second]: "/synthetic/second.sqlite",
-            },
-          }),
-          Date.now(),
-        ),
+        recordSessionStateEventsInDatabase(db, [
+          {
+            event: eventInput({
+              watcherSessionKeys: [first, second],
+              watcherStorePaths: {
+                [first]: "/synthetic/first.sqlite",
+                [second]: "/synthetic/second.sqlite",
+              },
+            }),
+            now: Date.now(),
+          },
+        ]),
       database,
     );
-    expect(result.row?.sequence).toBeGreaterThan(0);
+    expect(result.rows[0]?.sequence).toBeGreaterThan(0);
     expect(result.notices.map((notice) => notice.watcherStorePath)).toEqual([
       "/synthetic/first.sqlite",
       null,

@@ -11,7 +11,6 @@ import {
   readParentForkSource,
 } from "./session-parent-fork.worker.js";
 
-/** The domain lends the canonical executor's connection and admission, never a second writer. */
 export function bindSqliteWorkerBackend(
   input: { agentId: string },
   bound: SessionWorkerDatabaseBinding,
@@ -21,17 +20,16 @@ export function bindSqliteWorkerBackend(
     bound,
     "Session fork",
     (context) => (command) => {
-      switch (command.type) {
-        case "session.parentFork.prepare":
-          return prepareParentForkEntry(command.input, context);
-        case "session.parentFork.source":
-          return readParentForkSource(command.input, context);
-        case "session.parentFork.commit":
-          return commitParentFork(command.input, context);
-        case "session.messageCut.fork":
-          return commitSessionForkMessageCut(command.input, context);
+      if (command.type === "session.parentFork.prepare") {
+        return prepareParentForkEntry(command.input, context);
       }
-      throw new Error("Unknown session fork domain operation");
+      if (command.type === "session.parentFork.source") {
+        return readParentForkSource(command.input, context);
+      }
+      if (command.type === "session.parentFork.commit") {
+        return commitParentFork(command.input, context);
+      }
+      return commitSessionForkMessageCut(command.input, context);
     },
   );
 }

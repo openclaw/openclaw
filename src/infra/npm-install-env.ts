@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { safeStatSync } from "@openclaw/fs-safe/path";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
+import { resolveRuntimeScriptEnv } from "../../cli-invocation.mjs";
 import { resolveSafeChildProcessInvocation } from "../process/windows-command.js";
 import { resolveNpmCommand } from "./npm-command.js";
 import { tryProcessCwd } from "./safe-cwd.js";
@@ -16,6 +17,7 @@ export type NpmProjectInstallEnvOptions = NpmConfigScope & {
 const NPM_CONFIG_SCRIPT_SHELL_KEYS = ["NPM_CONFIG_SCRIPT_SHELL", "npm_config_script_shell"];
 
 const NPM_CONFIG_KEYS_TO_RESET = new Set([
+  "npm_config_allow_scripts",
   "npm_config_cache",
   "npm_config_dry_run",
   "npm_config_global",
@@ -37,8 +39,6 @@ const NPM_FRESHNESS_BYPASS_KEYS = [
   "NPM_CONFIG_MIN-RELEASE-AGE",
   "npm_config_min-release-age",
 ] as const;
-
-type NpmFreshnessBypassMode = "before" | "min-release-age";
 
 export type NpmConfigScope = {
   npmConfigCwd?: string;
@@ -118,15 +118,16 @@ function runNpmConfigProbe(params: {
   env: NodeJS.ProcessEnv;
   timeoutMs: number;
 }): string {
+  const env = resolveRuntimeScriptEnv(params.env);
   const invocation = resolveSafeChildProcessInvocation({
     argv: resolveNpmCommand(params.args),
     cwd: params.cwd,
-    env: params.env,
+    env,
   });
   const result = spawnSync(invocation.command, invocation.args, {
     cwd: params.cwd,
     encoding: "utf-8",
-    env: params.env,
+    env,
     stdio: ["ignore", "pipe", "ignore"],
     timeout: params.timeoutMs,
     windowsHide: invocation.windowsHide,
@@ -161,6 +162,7 @@ function readNpmGlobalConfigPath(env: NodeJS.ProcessEnv, scope: NpmConfigScope):
   try {
     const raw = runNpmConfigProbe({
       args: ["config", "get", "globalconfig"],
+      cwd: scope.npmConfigCwd?.trim() || tryProcessCwd() || undefined,
       env: createNpmConfigPathProbeEnv(env, scope),
       timeoutMs: 2_000,
     }).trim();
@@ -237,7 +239,6 @@ function hasNpmEnvConfigKey(env: NodeJS.ProcessEnv, key: string): boolean {
   });
 }
 
-/** Finds keys npm resolves from explicit config layers rather than built-in defaults. */
 export function findExplicitNpmConfigKeys(
   env: NodeJS.ProcessEnv,
   keys: readonly string[],
@@ -276,22 +277,15 @@ export function findExplicitNpmConfigKeys(
 function resolveNpmFreshnessBypassMode(
   env: NodeJS.ProcessEnv,
   scope: NpmConfigScope,
-): NpmFreshnessBypassMode {
-  if (process.platform === "win32") {
-    return "before";
-  }
+): "before" | "min-release-age" {
   const hasRawKey = (key: string) =>
     resolveNpmConfigFiles(env, scope, true).some((file) => hasNpmrcConfigKey(file, key));
   if (hasRawKey("min-release-age")) {
     return "min-release-age";
   }
-  return hasRawKey("before") ? "before" : "min-release-age";
+  return process.platform === "win32" || hasRawKey("before") ? "before" : "min-release-age";
 }
 
-/**
- * Builds npm args that bypass host freshness policies for OpenClaw-managed installs.
- * Existing npmrc policy decides whether `before` or `min-release-age` is safer.
- */
 export function createNpmFreshnessBypassArgs(
   env: NodeJS.ProcessEnv = process.env,
   now = new Date(),
@@ -310,36 +304,29 @@ export function applyNpmFreshnessBypassEnv(
 ): void {
   const before =
     resolveNpmFreshnessBypassMode(env, scope) === "before" ? now.toISOString() : undefined;
+  const win32 = process.platform === "win32";
   for (const key of NPM_FRESHNESS_BYPASS_KEYS) {
-    if (process.platform === "win32" && key.includes("-")) {
+    if (win32 && (key.includes("-") || key !== key.toUpperCase())) {
       delete env[key];
       continue;
     }
     env[key] = "";
   }
-  if (before !== undefined) {
-    env.npm_config_before = before;
-  } else {
-    env.npm_config_min_release_age = "0";
-  }
+  const [name, value] =
+    before === undefined ? ["npm_config_min_release_age", "0"] : ["npm_config_before", before];
+  env[win32 ? name.toUpperCase() : name] = value;
 }
 
-/**
- * Creates npm env for project-local installs, clearing global/workspace config
- * and adding fetch, freshness, cache, and POSIX script-shell defaults.
- */
 export function createNpmProjectInstallEnv(
   env: NodeJS.ProcessEnv,
   options: NpmProjectInstallEnvOptions = {},
-  now = new Date(),
 ): NodeJS.ProcessEnv {
-  const nextEnv = { ...env };
+  const nextEnv = resolveRuntimeScriptEnv(env);
   for (const key of Object.keys(nextEnv)) {
     if (NPM_CONFIG_KEYS_TO_RESET.has(key.toLowerCase())) {
       delete nextEnv[key];
     }
   }
-  // npm accepts every casing; a new lowercase key can shadow an explicit setting.
   for (const [key, fallback] of Object.entries({
     npm_config_fetch_retries: "5",
     npm_config_fetch_retry_maxtimeout: "120000",
@@ -363,12 +350,11 @@ export function createNpmProjectInstallEnv(
     npm_config_save: "false",
     ...(options.cacheDir ? { npm_config_cache: options.cacheDir } : {}),
   };
-  applyNpmFreshnessBypassEnv(installEnv, now, options);
+  applyNpmFreshnessBypassEnv(installEnv, new Date(), options);
   applyPosixNpmScriptShellEnv(installEnv);
   return installEnv;
 }
 
-/** Sets npm's script-shell env only when the caller has not configured one. */
 export function applyPosixNpmScriptShellEnv(env: NodeJS.ProcessEnv): void {
   if (
     NPM_CONFIG_SCRIPT_SHELL_KEYS.some((key) => Boolean(env[key]?.trim())) ||

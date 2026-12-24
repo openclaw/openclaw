@@ -3,6 +3,7 @@ import path from "node:path";
 import { JSDOM, VirtualConsole } from "jsdom";
 import postcss, { type Declaration, type Root, type Rule } from "postcss";
 import selectorParser from "postcss-selector-parser";
+import { listDirectoryTreeStrictSync } from "../../src/infra/directory-walk.ts";
 import type { IconFixture } from "./control-ui-icon-fixtures.mts";
 
 type IconGridFinding = {
@@ -20,6 +21,10 @@ type IconGridFinding = {
 };
 const geometry =
   /^(?:display|box-sizing|(?:min-|max-)?(?:width|height)|padding(?:-.+)?|border(?:-.+)?|(?:place|align|justify)-(?:items|content|self)|grid(?:-.+)?|gap|position|transform|margin(?:-.+)?)$/u;
+
+function isCompoundEdge(node: unknown): boolean {
+  return node === undefined || selectorParser.isCombinator(node);
+}
 
 function px(value: string): number | undefined {
   if (value === "0" || value === "0px") {
@@ -82,18 +87,21 @@ function geometryRules(root: Root): GeometryRule[] {
         if (parent.type === "rule") {
           contextSelectors = parent.selectors.flatMap((prefix) =>
             contextSelectors.map((child) => {
-              let nested = false;
-              const parsed = selectorParser((tree) =>
-                tree.walkNesting((node) => {
-                  nested = true;
-                  node.replaceWith(
-                    ...selectorParser()
-                      .astSync(prefix)
-                      .nodes[0]!.nodes.map((part) => part.clone()),
-                  );
-                }),
-              ).processSync(child);
-              return nested ? parsed : prefix + " " + child;
+              const positions: number[] = [];
+              selectorParser()
+                .astSync(child)
+                .walkNesting((node) => {
+                  positions.push(node.sourceIndex);
+                });
+              return positions.length
+                ? positions
+                    .toReversed()
+                    .reduce(
+                      (selector, index) =>
+                        selector.slice(0, index) + prefix + selector.slice(index + 1),
+                      child,
+                    )
+                : prefix + " " + child;
             }),
           );
         }
@@ -171,13 +179,10 @@ function matchesRule(
           [...rule.attributes].some((name) => dynamicAttributes.has(name)))
       ) {
         const tree = selectorParser().astSync(selector);
-        const removeUnknown = (node: selectorParser.Node) => {
-          const previous = node.prev(),
-            next = node.next();
-          if (
-            (!previous || previous.type === "combinator") &&
-            (!next || next.type === "combinator")
-          ) {
+        const removeUnknown = (
+          node: selectorParser.Attribute | selectorParser.Identifier | selectorParser.Pseudo,
+        ) => {
+          if (isCompoundEdge(node.prev()) && isCompoundEdge(node.next())) {
             node.replaceWith(selectorParser.universal({ value: "*" }));
           } else {
             node.remove();
@@ -341,7 +346,6 @@ function constrainedPx(
 
 function baselineCss(root: Root): string {
   const copy = root.clone();
-  // A static witness cannot prove responsive/container/state conditions. Those need browser proof.
   copy.walkAtRules((rule) => {
     rule.remove();
   });
@@ -350,8 +354,6 @@ function baselineCss(root: Root): string {
       declaration.remove();
       return;
     }
-    // jsdom does not resolve custom-property colors in border shorthands.
-    // Preserve the authored geometric tokens, never its erroneous default width.
     if (/^border(?:-(?:top|right|bottom|left))?$/u.test(declaration.prop)) {
       const border =
         /^(\d+(?:\.\d+)?px|0)\s+(solid|dashed|dotted|double|groove|ridge|inset|outset)\b/u.exec(
@@ -394,7 +396,6 @@ export function scanIconGridFit(
     for (const fixture of fixtures) {
       document.body.innerHTML = fixture.html;
       for (const control of document.querySelectorAll<HTMLElement>("[data-icon-grid-control]")) {
-        // Only the owning sheet participates; a global .btn rule alone is not a target.
         const matched = selectors.filter((selector) => {
           try {
             return control.matches(selector);
@@ -529,7 +530,6 @@ export function selectIconFixtures(css: string, fixtures: IconFixture[]): IconFi
   );
 }
 
-/** Preserve global order and conservatively defer controls with geometry owned by another sheet. */
 export function createIconStyleContext(rootDir: string) {
   const cache = new Map<string, { source: string; rules: GeometryRule[] }>();
   return (target: string) => {
@@ -541,7 +541,7 @@ export function createIconStyleContext(rootDir: string) {
     const file = path.resolve(target);
     const otherRules: GeometryRule[] = [];
     const seen = new Set<string>();
-    for (const relative of fs.readdirSync(sourceRoot, { recursive: true }).map(String)) {
+    for (const { relativePath: relative } of listDirectoryTreeStrictSync(sourceRoot)) {
       if (!relative.endsWith(".css")) {
         continue;
       }

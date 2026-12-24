@@ -11,6 +11,7 @@ import {
   composeSessionSourceAssertion,
   type SessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
+import { formatSessionWorkStartChange } from "../../config/sessions/work-start-error.js";
 
 type PersistReplySessionEntryParams = {
   allowCreate?: boolean;
@@ -23,9 +24,7 @@ type PersistReplySessionEntryParams = {
   storePath: string;
   touchedFields?: ReadonlyArray<keyof SessionEntry>;
   commitGuard?: SessionSourceAssertion;
-  /** Released SDK validators retain their synchronous native transaction contract. */
   nativeCommitValidation?: true;
-  /** Prepared model/account checks only; session source checks travel in commitGuard. */
   validateCommit?: () => string | undefined;
 };
 
@@ -37,14 +36,11 @@ type PersistReplySessionEntryResult =
 
 class SessionCommitRejectedError extends Error {}
 
-/** Persists reply-owned state without reverting concurrent session management. */
 export async function persistReplySessionEntry(
   params: PersistReplySessionEntryParams,
 ): Promise<PersistReplySessionEntryResult> {
   const workspaceReadiness = captureAgentWorkspaceReadiness(params.sessionKey);
-  let lifecycleError: string | undefined;
-  let lifecycleEntry: SessionEntry | undefined;
-  let lockedEntry: SessionEntry | undefined;
+  let blocked: PersistReplySessionEntryResult | undefined;
   let commitEntry = params.initialEntry;
   let persisted: SessionEntry | null;
   const commitGuard = composeSessionSourceAssertion([params.commitGuard], (assertSource) => {
@@ -68,22 +64,26 @@ export async function persistReplySessionEntry(
         if (!existingEntry && params.allowCreate === true) {
           return params.entry;
         }
-        lifecycleError = resolveSessionWorkStartError(params.sessionKey, existingEntry, {
+        const lifecycleError = resolveSessionWorkStartError(params.sessionKey, existingEntry, {
           expectedSessionId: params.initialEntry.sessionId,
           allowPendingWorkspace: workspaceReadiness ? true : undefined,
         });
-        if (!existingEntry) {
+        if (lifecycleError) {
+          blocked = {
+            status: "lifecycle-invalidated",
+            error: lifecycleError,
+            ...(existingEntry ? { entry: existingEntry } : {}),
+          };
           return null;
         }
-        if (lifecycleError) {
-          lifecycleEntry = existingEntry;
+        if (!existingEntry) {
           return null;
         }
         if (
           params.requireModelSelectionUnlocked === true &&
           existingEntry.modelSelectionLocked === true
         ) {
-          lockedEntry = existingEntry;
+          blocked = { status: "model-selection-locked", entry: existingEntry };
           return null;
         }
         const changes = {
@@ -96,8 +96,6 @@ export async function persistReplySessionEntry(
         if (sessionSnapshotTouchedFieldsConflict(changes)) {
           return null;
         }
-        // Reply flows persist broad snapshots. Project only reply-owned changes
-        // so concurrent lifecycle, policy, and privacy updates remain authoritative.
         return mergeSessionSnapshotChanges(changes);
       },
       {
@@ -115,20 +113,13 @@ export async function persistReplySessionEntry(
     }
     throw error;
   }
-  if (lifecycleError) {
-    return {
-      status: "lifecycle-invalidated",
-      error: lifecycleError,
-      ...(lifecycleEntry ? { entry: lifecycleEntry } : {}),
-    };
-  }
-  if (lockedEntry) {
-    return { status: "model-selection-locked", entry: lockedEntry };
+  if (blocked) {
+    return blocked;
   }
   if (!persisted) {
     return {
       status: "lifecycle-invalidated",
-      error: `Session "${params.sessionKey}" changed while starting work. Retry.`,
+      error: formatSessionWorkStartChange(params.sessionKey, "entry not saved"),
     };
   }
   return { status: "current", entry: persisted };

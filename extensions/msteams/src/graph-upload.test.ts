@@ -1,12 +1,9 @@
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { withFetchPreconnect, withServer } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { MSTeamsAccessTokenProvider } from "./attachments/types.js";
 import { buildTeamsFileInfoCard } from "./graph-chat.js";
-import {
-  getDriveItemProperties,
-  requireMSTeamsSharePointSiteId,
-  uploadAndShareSharePoint,
-} from "./graph-upload.js";
+import { getDriveItemProperties, uploadAndShareSharePoint } from "./graph-upload.js";
 import {
   MSTEAMS_REQUEST_TIMEOUT_MS,
   resolveMSTeamsSharePointUploadTimeoutMs,
@@ -24,7 +21,7 @@ const tokenProvider = { getAccessToken: vi.fn(async () => "graph-token") };
 
 afterEach(() => vi.unstubAllGlobals());
 
-type FetchCall = [string, { method?: string; headers?: Record<string, string> } | undefined];
+type FetchCall = [string, RequestInit | undefined];
 
 function requireFetchCall(fetchFn: ReturnType<typeof vi.fn>, index = 0): FetchCall {
   const call = fetchFn.mock.calls[index] as unknown as FetchCall | undefined;
@@ -40,11 +37,12 @@ function expectGraphUploadFetch(
   contentType = "application/octet-stream",
 ): void {
   const [url, init] = requireFetchCall(fetchFn);
+  const headers = new Headers(init?.headers);
   expect(url).toBe(expectedUrl);
   expect(init?.method).toBe("PUT");
-  expect(init?.headers?.Authorization).toBe("Bearer graph-token");
-  expect(init?.headers?.["Content-Type"]).toBe(contentType);
-  expect(init?.headers?.["User-Agent"]).toMatch(/^teams\.ts\[apps\]\/.+ OpenClaw\/.+$/);
+  expect(headers.get("Authorization")).toBe("Bearer graph-token");
+  expect(headers.get("Content-Type")).toBe(contentType);
+  expect(headers.get("User-Agent")).toMatch(/^teams\.ts\[apps\]\/.+ OpenClaw\/.+$/);
 }
 
 function bodyOnlyErrorResponse(body: string, status = 500): Response {
@@ -140,7 +138,7 @@ function runGraphUpload(
 
 function uploadWithPerUserSharing(
   fetchFn: ReturnType<typeof vi.fn>,
-  accessTokenProvider = tokenProvider,
+  accessTokenProvider: MSTeamsAccessTokenProvider = tokenProvider,
 ) {
   return runGraphUpload(fetchFn, {
     chatId: "chat-123",
@@ -236,7 +234,7 @@ async function uploadToSharePoint(params: UploadToSharePointParams = {}) {
     assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
     onPlatformSendDispatch: params.onPlatformSendDispatch,
   });
-  return { id: result.itemId, webUrl: result.webUrl, name: result.name };
+  return { id: result.itemId };
 }
 
 async function startTimedUpload(
@@ -255,13 +253,6 @@ async function startTimedUpload(
 }
 
 describe("graph upload helpers", () => {
-  it("requires a non-empty SharePoint site ID", () => {
-    expect(() => requireMSTeamsSharePointSiteId()).toThrow(
-      "channels.msteams.sharePointSiteId is required",
-    );
-    expect(requireMSTeamsSharePointSiteId(" site-123 ")).toBe("site-123");
-  });
-
   it.each(["application/pdf"])(
     "uploads to SharePoint with the site drive path and MIME %s",
     async (contentType) => {
@@ -296,21 +287,20 @@ describe("graph upload helpers", () => {
       );
       expect(result).toEqual({
         id: "item-2",
-        webUrl: "https://example.com/2",
-        name: "b.txt",
       });
     },
   );
 
-  it("uploads with conflictBehavior=rename and surfaces the name SharePoint assigns", async () => {
-    // Regression: openclaw-runtime image assets reuse names (image-1.png). Graph's default
-    // replace overwrote the prior file and Teams (caching cards by driveItem URL) showed the
-    // stale image; rename mints a distinct item, so callers use the returned name, not the request.
-    const fetchFn = vi.fn(async () =>
-      Response.json({ id: "item-9", webUrl: "https://example.com/9", name: "image-1 1.png" }),
+  it("uploads with conflictBehavior=rename and resolves the assigned file name by id", async () => {
+    const fetchFn = vi.fn(async (url: string) =>
+      Response.json(
+        url.includes("/drive/items/item-9?")
+          ? { ...DEFAULT_DRIVE_PROPERTIES, name: "image-1 1.png" }
+          : { id: "item-9" },
+      ),
     );
 
-    const result = await uploadToSharePoint({
+    const uploaded = await uploadToSharePoint({
       buffer: Buffer.from("img"),
       filename: "image-1.png",
       fetchFn: withFetchPreconnect(fetchFn),
@@ -320,11 +310,16 @@ describe("graph upload helpers", () => {
       fetchFn,
       "https://graph.microsoft.com/v1.0/sites/site-123/drive/root:/OpenClawShared/image-1.png:/content?@microsoft.graph.conflictBehavior=rename",
     );
+    const result = await getDriveItemProperties({
+      siteId: "site-123",
+      itemId: uploaded.id,
+      tokenProvider,
+    });
     expect(result.name).toBe("image-1 1.png");
   });
 
-  it("rejects upload responses missing required fields", async () => {
-    const fetchFn = vi.fn(async () => Response.json({ id: "item-3" }));
+  it("rejects upload responses missing the item id", async () => {
+    const fetchFn = vi.fn(async () => Response.json({}));
 
     await expect(
       uploadToSharePoint({
@@ -413,7 +408,7 @@ describe("graph upload request timeouts", () => {
     expect(signal.aborted).toBe(false);
     await vi.advanceTimersByTimeAsync(1_000);
 
-    await expect(upload).resolves.toEqual(uploadResponse);
+    await expect(upload).resolves.toEqual({ id: uploadResponse.id });
     expect(vi.getTimerCount()).toBe(timersBeforeUpload);
     await vi.advanceTimersByTimeAsync(timeoutMs);
     expect(vi.getTimerCount()).toBe(timersBeforeUpload);
@@ -476,7 +471,7 @@ describe("graph upload request timeouts", () => {
     );
 
     await expect(uploadWithPerUserSharing(fetchFn)).resolves.toMatchObject({
-      shareUrl: "https://example.com/private",
+      itemId: DEFAULT_UPLOAD_RESULT.id,
     });
     const [createLinkUrl, createLinkInit] = requireFetchCall(fetchFn, 2);
     expect(createLinkUrl).toContain("/beta/");
@@ -487,6 +482,21 @@ describe("graph upload request timeouts", () => {
         recipients: [{ objectId: "user-1" }, { objectId: "user-2" }],
       }),
     );
+  });
+
+  it("sends every upload request to the Graph host of the token provider's cloud", async () => {
+    const fetchFn = createGraphFetch(...successfulGraphRoutes());
+
+    await uploadWithPerUserSharing(fetchFn, {
+      ...tokenProvider,
+      graphOrigin: "https://graph.microsoft.us",
+    });
+
+    expect(fetchFn.mock.calls.map(([url]) => new URL(url as string).origin)).toEqual([
+      "https://graph.microsoft.us",
+      "https://graph.microsoft.us",
+      "https://graph.microsoft.us",
+    ]);
   });
 
   it("fails closed when Graph denies member lookup", async () => {
@@ -626,7 +636,7 @@ describe("graph upload send authority", () => {
     {
       step: "sharing",
       finalRoute: "/createLink",
-      expected: { shareUrl: "https://example.com/private" },
+      expected: { itemId: DEFAULT_UPLOAD_RESULT.id },
     },
     { step: "properties", finalRoute: "/drive/items/item-1?", expected: DEFAULT_DRIVE_PROPERTIES },
   ])(
@@ -705,13 +715,11 @@ describe("graph upload send authority", () => {
           const realFetch = globalThis.fetch.bind(globalThis);
           const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
             const url = new URL(input instanceof Request ? input.url : String(input));
-            // Map only the URL: baseline fetch must retain its native automatic redirects.
             return await realFetch(new URL(`${url.pathname}${url.search}`, baseUrl), init);
           });
 
           await expect(runGraphUpload(fetchFn, authority.handoff)).resolves.toMatchObject({
             itemId: DEFAULT_UPLOAD_RESULT.id,
-            shareUrl: "https://example.com/private",
           });
           const firstUpload = {
             path: uploadPath,
@@ -761,7 +769,7 @@ describe("graph upload response limits", () => {
       (_req, res) => {
         res.writeHead(200, { "content-type": "application/json" });
         const chunk = Buffer.alloc(64 * 1024, 0x20);
-        let remaining = 257; // >16 MiB when combined with the JSON prefix.
+        let remaining = 257;
         res.write(
           '{"id":"item-big","webUrl":"https://example.com/big","name":"big.txt","padding":"',
         );

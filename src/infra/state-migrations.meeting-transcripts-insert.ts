@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { parseDateStringTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
 import {
   deriveMeetingTranscriptSessionColumns,
@@ -35,8 +36,6 @@ export function insertMeetingTranscriptSnapshots(params: {
   runOpenClawStateWriteTransaction(
     ({ db: database }) => {
       const db = migrationDb(database);
-      // Run-wide metadata is stored once here; per-source receipts below keep
-      // only their selector so large migrations remain linear in session count.
       recordLegacyMigrationRun(database, {
         runId: params.runId,
         startedAt: params.now,
@@ -63,6 +62,7 @@ export function insertMeetingTranscriptSnapshots(params: {
           db.insertInto("meeting_transcript_sessions").values({
             session_id: snapshot.session.sessionId,
             started_at: snapshot.session.startedAt,
+            started_at_ms: parseDateStringTimestampMs(snapshot.session.startedAt) ?? null,
             selector: transcriptSessionSelector(snapshot.session),
             export_key: transcriptSessionExportKey(snapshot.session),
             session_slug: safeTranscriptPathSegment(snapshot.session.sessionId),

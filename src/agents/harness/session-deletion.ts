@@ -1,12 +1,9 @@
-import { capturePluginLifecycleAuthority } from "../../plugins/registry-lifecycle.js";
-import { getPluginRegistryState } from "../../plugins/runtime-state.js";
-import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
-import { getPluginRuntimeGenerationRegistry } from "../../plugins/runtime/generation-scope.js";
 import { warnSessionPersistenceDeprecation } from "../sessions/session-persistence-deprecation.js";
 import {
   getNativeSessionDeletionParticipant,
   wrapNativeSessionDeletionMutation,
 } from "./native-session/deletion-participant.js";
+import { captureAgentHarnessLifecycleHooks } from "./registry-lifecycle.js";
 import type {
   AgentHarnessSessionDeletionMutation,
   AgentHarnessSessionDeletionParams,
@@ -20,7 +17,6 @@ export type PreparedAgentHarnessSessionDeletion = AgentHarnessSessionDeletionMut
   assertCurrent: () => void;
 };
 
-/** Reuse the registered harness owner; deletion is not a second plugin registration surface. */
 export function captureAgentHarnessSessionDeletions() {
   return captureAgentHarnessSessionMutations("withSessionDeletion");
 }
@@ -32,25 +28,7 @@ export function captureAgentHarnessSessionContextResets() {
 function captureAgentHarnessSessionMutations(
   hook: "withSessionDeletion" | "withSessionContextReset",
 ) {
-  const scopedRegistry = () =>
-    getPluginRuntimeGenerationRegistry() ?? getPluginRuntimeGatewayRequestScope()?.pluginRegistry;
-  const scoped = scopedRegistry();
-  const registry = scoped ?? getPluginRegistryState()?.activeRegistry;
-  const owners =
-    registry?.agentHarnesses.flatMap((registration) => {
-      const prepare = registration.harness[hook];
-      if (!prepare) {
-        return [];
-      }
-      const record = registry.plugins.find((plugin) => plugin.id === registration.pluginId);
-      const current =
-        record || registration.pluginId === "core"
-          ? capturePluginLifecycleAuthority(registry, record, {
-              scopedRuntime: scoped === registry,
-            })
-          : undefined;
-      return [{ registration, prepare, current }];
-    }) ?? [];
+  const owners = captureAgentHarnessLifecycleHooks(hook);
   return owners.length === 0
     ? undefined
     : async <T>(
@@ -80,13 +58,7 @@ function captureAgentHarnessSessionMutations(
           let active = true;
           let preparing = true;
           const assertCurrent = () => {
-            if (
-              !active ||
-              !owner.current?.() ||
-              (scoped && scopedRegistry() !== scoped) ||
-              !registry?.agentHarnesses.includes(owner.registration) ||
-              owner.registration.harness[hook] !== owner.prepare
-            ) {
+            if (!active || !owner.isCurrent()) {
               throw new Error(
                 `Session mutation harness owner changed: ${owner.registration.harness.id}`,
               );
@@ -108,11 +80,14 @@ function captureAgentHarnessSessionMutations(
                   warnSessionPersistenceDeprecation(
                     `AgentHarness.${hook} unbound commit/rollback callbacks`,
                     "createNativeSessionBindingLifecycleV2 or createNativeSessionCommitFinalizer",
-                    { pluginId: owner.registration.pluginId, family: "native-session-deletion" },
+                    {
+                      pluginId: owner.registration.pluginId,
+                      family: "native-session-deletion",
+                      compatibility:
+                        "Durable Gateway operations call commit only after worker acknowledgement and skip rollback. Offline maintenance, incognito deletion and incognito resets can still roll back.",
+                    },
                   );
                 }
-                // The transaction now owns forward authority; rollback and terminal
-                // cleanup must settle even if that source is subsequently revoked.
                 preparing = false;
                 const mutations = prepared.get(target.sessionKey) ?? [];
                 mutations.push(

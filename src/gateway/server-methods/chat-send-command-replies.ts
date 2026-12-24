@@ -9,16 +9,13 @@ import type { ReplyDispatchOperation } from "../../auto-reply/reply/reply-dispat
 import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
 import { collectReplyMediaEntries } from "../../infra/outbound/reply-media-entries.js";
 import { normalizeMediaReferenceForComparison } from "../../media/media-reference-comparison.js";
+import { combineNonStreamingReplyParts } from "../../shared/text/trim-code-text.js";
 import {
   parseInlineDirectives,
   sanitizeReplyDirectiveId,
   stripInlineDirectiveTagsForDelivery,
 } from "../../utils/directive-tags.js";
-import { isSuppressedControlReplyText } from "../control-reply-text.js";
-import {
-  combineNonStreamingReplyParts,
-  sanitizeAssistantDisplayText,
-} from "./chat-assistant-content.js";
+import { sanitizeAssistantDisplayText } from "./chat-assistant-content.js";
 
 export type DeliveredChatSendReply = {
   input: ReplyDispatchOperation;
@@ -57,7 +54,7 @@ export function buildTranscriptReplyTextFromInputs(
         input.kind === "raw" && payload.text
           ? stripInlineDirectiveTagsForDelivery(payload.text).text
           : (payload.text ?? "");
-      if (text.trim() && (input.kind === "prepared" || !isSuppressedControlReplyText(text))) {
+      if (text.trim()) {
         lines.push(text);
       }
       for (const mediaUrl of parts.mediaUrls) {
@@ -156,7 +153,6 @@ function mergeMediaReplySemantics(
         return attachment ?? {};
       }
       const merged = Object.assign({}, attachment, sourceAttachment);
-      // Equivalent media references may use different spellings in the final and retained block.
       for (const field of ["path", "url", "mediaUrl", "filePath"] as const) {
         if (merged[field] !== undefined) {
           merged[field] = url;
@@ -225,7 +221,6 @@ function replyDisplayText(payload: ReplyPayload): string {
   return sanitizeAssistantDisplayText(payload.text) ?? "";
 }
 
-/** Folds raw command replies while preserving each prepared reply's ownership. */
 export function selectChatSendFinalReplyInputs(params: {
   deliveredReplies: readonly DeliveredChatSendReply[];
   foldCommandBlocks: boolean;

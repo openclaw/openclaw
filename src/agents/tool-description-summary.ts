@@ -1,8 +1,3 @@
-/**
- * Tool description summary helpers.
- *
- * Produces compact one-line summaries for verbose tool descriptions in inventory/list views.
- */
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 
@@ -50,7 +45,6 @@ function isExcludedDescriptionLine(line: string): boolean {
   );
 }
 
-/** Build a short one-line summary from a tool description. */
 export function summarizeToolDescriptionText(params: {
   rawDescription?: string | null;
   displaySummary?: string | null;
@@ -66,7 +60,6 @@ export function summarizeToolDescriptionText(params: {
     return "Tool";
   }
 
-  // Prefer paragraph openings before falling back to later lines.
   for (const paragraph of raw.split(/\n\s*\n/g)) {
     const first = paragraph.trim().split("\n", 1)[0]?.trim() ?? "";
     if (!first || isExcludedDescriptionLine(first)) {
@@ -82,11 +75,9 @@ export function summarizeToolDescriptionText(params: {
   return firstLine ? truncateSummary(normalizeSummaryWhitespace(firstLine), params.maxLen) : "Tool";
 }
 
-/** Build a longer verbose description while excluding schema/action blocks. */
 export function describeToolForVerbose(params: {
   rawDescription?: string | null;
   fallback: string;
-  maxLen?: number;
 }): string {
   const raw = normalizeOptionalString(params.rawDescription) ?? "";
   if (!raw) {
@@ -100,7 +91,6 @@ export function describeToolForVerbose(params: {
     if (!trimmed) {
       if (kept.length > 0 && kept.at(-1) !== "") {
         kept.push("");
-        // A paragraph gap contributes a separator even before the next line arrives.
         keptLength += 1;
       }
       continue;
@@ -110,7 +100,7 @@ export function describeToolForVerbose(params: {
     }
     keptLength += trimmed.length + (kept.length > 0 ? 1 : 0);
     kept.push(trimmed);
-    if (keptLength >= (params.maxLen ?? 320)) {
+    if (keptLength >= 320) {
       break;
     }
   }
@@ -119,6 +109,5 @@ export function describeToolForVerbose(params: {
   if (!normalized) {
     return params.fallback;
   }
-  const maxLen = params.maxLen ?? 320;
-  return truncateSummary(normalized, maxLen, Math.floor(maxLen / 2));
+  return truncateSummary(normalized, 320, 160);
 }

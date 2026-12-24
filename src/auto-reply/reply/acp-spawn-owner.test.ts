@@ -35,15 +35,18 @@ import { createReplyDispatcher, dispatchInboundMessage } from "../../plugin-sdk/
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { waitForSessionParticipantRecording } from "../../sessions/session-participant-recording.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { hasExecutableCommand } from "../command-detection.js";
 import { handleAcpSpawnAction } from "./commands-acp/lifecycle.js";
 import { buildCommandTestParams } from "./commands.test-harness.js";
 import { withFullRuntimeReplyConfig } from "./get-reply-fast-path.js";
 import { resetInboundDedupe } from "./inbound-dedupe.js";
 
+const channelAccount = { channel: "discord", accountId: "default" };
+
 it.each(["spawned", "legacy", "configured", "removed", "reassigned", "reopened"] as const)(
   "dispatches %s ACP sessions without confusing the configured owner and harness storage",
-  async (kind) => {
-    await withOpenClawTestState(
+  (kind) =>
+    withOpenClawTestState(
       { label: "acp-spawn-owner", env: { OPENCLAW_TEST_FAST: "0" } },
       async (state) => {
         const backendId = "synthetic-owner";
@@ -59,6 +62,7 @@ it.each(["spawned", "legacy", "configured", "removed", "reassigned", "reopened"]
             allowedAgents: ["free-harness"],
           },
           plugins: { enabled: true, allow: ["acpx"], entries: { acpx: { enabled: true } } },
+          skills: { allowBundled: [], load: { watch: false } },
         });
         await state.writeConfig(cfg);
         const registry = createPluginRegistry({
@@ -70,14 +74,12 @@ it.each(["spawned", "legacy", "configured", "removed", "reassigned", "reopened"]
           id: "acpx",
           origin: "bundled",
           source: state.path("acpx", "index.ts"),
-          status: "loaded",
         });
         const api = registry.createApi(plugin, { config: cfg });
         registry.registry.plugins.push(plugin);
         api.on("reply_dispatch", tryDispatchAcpReplyHook, { eligibleDispatchKinds: ["acp"] });
         setActivePluginRegistry(registry.registry);
         initializeGlobalHookRunner(registry.registry);
-        // Exercise dispatch with the synthetic backend, not the installed ACPX plugin.
         const pluginRegistry = vi
           .spyOn(runtimePlugins, "loadAgentRuntimePluginRegistryHandle")
           .mockReturnValue(registry.registry);
@@ -89,7 +91,6 @@ it.each(["spawned", "legacy", "configured", "removed", "reassigned", "reopened"]
               throw new Error(`No published runtime for ${agentId}`);
             }
             afterRuntimePrepared?.();
-            return undefined;
           });
         const turns: Array<{ agentId: string | undefined; sessionKey: string }> = [];
         registerAcpRuntimeBackend({
@@ -116,8 +117,7 @@ it.each(["spawned", "legacy", "configured", "removed", "reassigned", "reopened"]
         let manager = getAcpSessionManager();
         let binding: SessionBindingRecord | null = null;
         const adapter = {
-          channel: "discord",
-          accountId: "default",
+          ...channelAccount,
           listBySession: () => (binding ? [binding] : []),
           resolveByConversation: () => binding,
         };
@@ -135,19 +135,14 @@ it.each(["spawned", "legacy", "configured", "removed", "reassigned", "reopened"]
           const storeAgentId =
             kind === "spawned" ? "main" : kind === "configured" ? "work" : "free-harness";
           if (kind === "spawned") {
+            const args = ["free-harness", "--thread", "off", "--label", "owner-proof"];
             const params = buildCommandTestParams(
-              "/acp spawn free-harness --thread off --label owner-proof",
+              `/acp spawn ${args.join(" ")}`,
               cfg,
               { AgentId: "main", SessionKey: "agent:main:main" },
               { workspaceDir: state.workspaceDir },
             );
-            const result = await handleAcpSpawnAction(params, [
-              "free-harness",
-              "--thread",
-              "off",
-              "--label",
-              "owner-proof",
-            ]);
+            const result = await handleAcpSpawnAction(params, args);
             expect(result?.reply?.text).toContain("Spawned ACP session agent:main:acp:");
             sessionKey = result?.reply?.text?.match(/Spawned ACP session (\S+)/)?.[1] ?? "";
             expect(loadSessionEntryReadOnly({ agentId: storeAgentId, sessionKey })?.label).toBe(
@@ -163,6 +158,7 @@ it.each(["spawned", "legacy", "configured", "removed", "reassigned", "reopened"]
               mode: "persistent",
             });
           }
+          const scope = { agentId: storeAgentId, sessionKey };
           if (kind === "reopened") {
             await disposeAcpSessionManagerInstance(manager, "simulate-restart");
             testing.resetAcpSessionManagerForTests();
@@ -174,17 +170,12 @@ it.each(["spawned", "legacy", "configured", "removed", "reassigned", "reopened"]
             targetKind: "session",
             status: "active",
             boundAt: 1,
-            conversation: {
-              channel: "discord",
-              accountId: "default",
-              conversationId: "owner-room",
-            },
+            conversation: { ...channelAccount, conversationId: "owner-room" },
           };
           const { route } = inspectRuntimeConversationBindingRoute({
             route: {
               agentId: "main",
-              channel: "discord",
-              accountId: "default",
+              ...channelAccount,
               sessionKey: "agent:main:source",
               mainSessionKey: "agent:main:main",
               lastRoutePolicy: "session",
@@ -193,8 +184,7 @@ it.each(["spawned", "legacy", "configured", "removed", "reassigned", "reopened"]
             inspection: { status: "available", binding },
           });
           const ctx = buildChannelInboundEventContext({
-            channel: "discord",
-            accountId: "default",
+            ...channelAccount,
             messageId: "owner-" + kind,
             from: "synthetic-user",
             sender: { id: "synthetic-user" },
@@ -204,6 +194,28 @@ it.each(["spawned", "legacy", "configured", "removed", "reassigned", "reopened"]
             message: { rawBody: "hello owner" },
           });
           const rejectBinding = kind === "removed" || kind === "reassigned";
+          if (!rejectBinding) {
+            publishedRuntime.mockClear();
+            await expect(
+              withPluginRuntimeRegistryScope(registry.registry, () =>
+                hasExecutableCommand("/tmp", cfg, {
+                  channel: channelAccount.channel,
+                  agentId: storeAgentId,
+                  skillContext: {
+                    sessionKey,
+                    storePath: resolveSessionStorePathCore(undefined, {
+                      agentId: storeAgentId,
+                    }),
+                    route,
+                  },
+                }),
+              ),
+            ).resolves.toBe(false);
+            expect(publishedRuntime).toHaveBeenCalledWith({
+              agentId: kind === "configured" ? "work" : "main",
+            });
+            publishedRuntime.mockClear();
+          }
           if (rejectBinding) {
             const preparedBinding = binding;
             afterRuntimePrepared = () => {
@@ -227,33 +239,22 @@ it.each(["spawned", "legacy", "configured", "removed", "reassigned", "reopened"]
           expect(delivered.join("")).toContain("owner reply");
           expect(turns).toEqual([{ agentId: storeAgentId, sessionKey }]);
           await waitForSessionParticipantRecording({
-            agentId: storeAgentId,
-            sessionKey,
+            ...scope,
             storePath: resolveSessionStorePathCore(undefined, { agentId: storeAgentId }),
           });
-          expect(
-            listSessionParticipantsReadOnly({ agentId: storeAgentId, sessionKey }).get(sessionKey),
-          ).toHaveLength(1);
-          const entry = loadSessionEntryReadOnly({ agentId: storeAgentId, sessionKey });
+          expect(listSessionParticipantsReadOnly(scope).get(sessionKey)).toHaveLength(1);
+          const entry = loadSessionEntryReadOnly(scope);
           if (!entry) {
             throw new Error("ACP dispatch lost its canonical session");
           }
+          expect((await readAcpSessionMetaAsync({ cfg, ...scope }))?.agent).toBe("free-harness");
           expect(
-            (await readAcpSessionMetaAsync({ cfg, agentId: storeAgentId, sessionKey }))?.agent,
-          ).toBe("free-harness");
-          expect(
-            await loadTranscriptEvents({
-              agentId: storeAgentId,
-              sessionKey,
-              sessionId: entry.sessionId,
+            await loadTranscriptEvents({ ...scope, sessionId: entry.sessionId }),
+          ).toContainEqual(
+            expect.objectContaining({
+              type: "message",
+              message: expect.objectContaining({ role: "assistant" }),
             }),
-          ).toEqual(
-            expect.arrayContaining([
-              expect.objectContaining({
-                type: "message",
-                message: expect.objectContaining({ role: "assistant" }),
-              }),
-            ]),
           );
           expect(
             loadSessionEntryReadOnly({
@@ -264,7 +265,7 @@ it.each(["spawned", "legacy", "configured", "removed", "reassigned", "reopened"]
         } finally {
           dispatcher.markComplete();
           await dispatcher.waitForIdle();
-          unregisterSessionBindingAdapter({ channel: "discord", accountId: "default", adapter });
+          unregisterSessionBindingAdapter({ ...channelAccount, adapter });
           await disposeAcpSessionManagerInstance(manager, "test-complete");
           testing.resetAcpSessionManagerForTests();
           unregisterAcpRuntimeBackend(backendId);
@@ -275,6 +276,5 @@ it.each(["spawned", "legacy", "configured", "removed", "reassigned", "reopened"]
           resetInboundDedupe();
         }
       },
-    );
-  },
+    ),
 );

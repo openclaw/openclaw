@@ -1,25 +1,56 @@
 import { expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
-import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../../infra/kysely-sync.js";
 import { SqliteWorkerError } from "../../../infra/sqlite-worker-contract.js";
-import type { DB } from "../../../state/openclaw-state-db.generated.js";
 import {
-  closeOpenClawStateDatabaseAsync,
-  openOpenClawStateDatabase,
-} from "../../../state/openclaw-state-db.js";
+  beginGatewayRestartSignalAdmission,
+  markGatewayRestartDraining,
+  resetGatewayWorkAdmission,
+} from "../../../process/gateway-work-admission.js";
+import { closeOpenClawStateDatabaseAsync } from "../../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
+import * as persistence from "./subagent-registry-persistence.js";
 import { withQueuedRegistrationFixture } from "./subagent-registry-queued-registration.test-support.js";
 
-function storedPayload(runId: string): string | undefined {
-  const { db } = openOpenClawStateDatabase();
-  return executeSqliteQuerySync(
-    db,
-    getNodeSqliteKysely<Pick<DB, "subagent_runs">>(db)
-      .selectFrom("subagent_runs")
-      .select("payload_json")
-      .where("run_id", "=", runId),
-  ).rows[0]?.payload_json;
-}
+it.each(["during wait", "before retry", "rolled back"] as const)(
+  "retries an interrupted wait only when the original gateway can still run it (%s)",
+  async (restart) => {
+    await withQueuedRegistrationFixture(async (f) => {
+      await f.register();
+      const entry = f.current();
+      f.options.scheduleSweep.mockClear();
+      const writes = f.writes;
+      const gateway = vi.spyOn(f.options, "callGateway").mockImplementationOnce(async () => {
+        if (restart === "during wait") {
+          markGatewayRestartDraining();
+        }
+        throw new Error("gateway closed (1006): transport close");
+      });
+      const retry = vi.spyOn(f.manager, "waitForSubagentCompletion");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        await f.manager.waitForSubagentCompletion(entry.runId, entry);
+        expect(gateway).toHaveBeenCalledTimes(1);
+        expect(f.options.scheduleSweep).toHaveBeenCalledTimes(restart === "during wait" ? 0 : 1);
+        retry.mockClear().mockResolvedValue(undefined);
+        if (restart === "before retry") {
+          markGatewayRestartDraining();
+          resetGatewayWorkAdmission();
+        } else if (restart === "rolled back") {
+          expect(beginGatewayRestartSignalAdmission()?.rollback()).toBe(true);
+        }
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(retry).toHaveBeenCalledTimes(restart === "rolled back" ? 1 : 0);
+        expect(f.current().execution.endedAt).toBeUndefined();
+        expect(f.writes).toBe(writes);
+      } finally {
+        vi.useRealTimers();
+        retry.mockRestore();
+        gateway.mockRestore();
+        resetGatewayWorkAdmission();
+      }
+    });
+  },
+);
 
 it.each(["live", "closing"] as const)(
   "settles failed completion recovery with a %s state database",
@@ -32,17 +63,39 @@ it.each(["live", "closing"] as const)(
       });
       const original = f.current();
       const before = structuredClone(original);
-      const persisted = storedPayload(original.runId);
-      expect(original.cleanupHandled).toBe(true);
-      expect(persisted).toBeTypeOf("string");
+      const persisted = f.stored();
+      expect(persisted).toBeDefined();
+      const write = f.holdNextWrite("before");
+      const writesBefore = f.writes;
+      const recoveryQueued = createDeferred();
+      const mutate = persistence.mutateSubagentRuns;
+      let recovering = false;
+      let predecessor: Promise<void> | undefined;
+      const mutation = vi.spyOn(persistence, "mutateSubagentRuns").mockImplementation((...args) => {
+        const pending = mutate(...args);
+        if (recovering) {
+          recoveryQueued.resolve();
+        }
+        return pending;
+      });
       const timing = vi
         .spyOn(f.options, "resolveSubagentSessionStartedAt")
-        .mockRejectedValue(new Error("synthetic timing read failed"));
-      const write = f.holdNextWrite("before");
+        .mockImplementation(async () => {
+          predecessor = f.change((draft) => {
+            draft.label = "queued before recovery";
+          });
+          await awaitGateBeforeSettlement(write.entered, predecessor, "Predecessor did not write");
+          recovering = true;
+          throw new Error("synthetic timing read failed");
+        });
       const waiting = f.track(f.manager.waitForSubagentCompletion(original.runId, original));
       let closing: Promise<void> | undefined;
       try {
-        await awaitGateBeforeSettlement(write.entered, waiting, "Recovery did not reach its write");
+        await awaitGateBeforeSettlement(
+          recoveryQueued.promise,
+          waiting,
+          "Recovery did not reserve its mutation",
+        );
         if (lifecycle === "closing") {
           closing = closeOpenClawStateDatabaseAsync();
           expect(() => captureOpenClawStateWorkerContext()).toThrow("read admission is closed");
@@ -50,19 +103,26 @@ it.each(["live", "closing"] as const)(
         write.release();
         await expect(waiting).resolves.toBeUndefined();
         await closing;
+        expect(f.writes).toBe(writesBefore + 1);
         if (lifecycle === "live") {
-          expect(f.current().cleanupHandled).toBe(false);
+          await predecessor;
+          expect(f.current()).toMatchObject({
+            cleanupHandled: false,
+            label: "queued before recovery",
+          });
+          expect(f.stored()?.cleanupHandled).toBe(false);
           expect(f.options.resumeSubagentRun).toHaveBeenCalledExactlyOnceWith(original.runId);
         } else {
-          expect(storedPayload(original.runId)).toBe(persisted);
+          expect(f.stored()).toEqual(persisted);
           expect(f.current()).toEqual(before);
           expect(f.options.resumeSubagentRun).not.toHaveBeenCalled();
           expect(f.options.scheduleSweep).not.toHaveBeenCalled();
         }
       } finally {
         write.release();
-        await Promise.allSettled([waiting, ...(closing ? [closing] : [])]);
+        await Promise.allSettled([waiting, predecessor, closing]);
         timing.mockRestore();
+        mutation.mockRestore();
       }
     });
   },
@@ -86,7 +146,6 @@ it.each([false, true])(
           if (unknown) {
             throw fault;
           }
-          return undefined;
         });
       const waiting = f.track(f.manager.waitForSubagentCompletion(original.runId, original));
       try {

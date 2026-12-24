@@ -3,13 +3,11 @@ import { getPluginExecutionFrame } from "./plugin-instance-invocation.js";
 import { getPluginRegistryState } from "./runtime-state.js";
 import { recordPluginSdkDeprecationUsage } from "./sdk-deprecation-usage.js";
 
-// Source imports and SDK bundles share the budget, including across plugin reloads.
 const warned = resolveGlobalSingleton(
   Symbol.for("openclaw.pluginSdkDeprecations"),
   () => new Set<string>(),
 );
 
-// Only these SQLite compatibility families have an approved final compatibility day.
 const sqliteRemovalFamilies = new Set([
   "acp-session",
   "agent-end-side-effects",
@@ -31,6 +29,7 @@ const sqliteRemovalFamilies = new Set([
   "github-publication",
   "memory-session",
   "memory-session-sync-inventory",
+  "memory-status",
   "model-account-connect",
   "model-registry-native-read",
   "native-command-menu",
@@ -72,7 +71,6 @@ const sqliteRemovalFamilies = new Set([
   "web-search-providers",
 ]);
 
-/** Call only at a legacy operation, with static capability and migration descriptions. */
 export function warnPluginSdkDeprecation(params: {
   family: string;
   method: string;
@@ -87,15 +85,18 @@ export function warnPluginSdkDeprecation(params: {
     frame?.invocation?.instance.pluginId ??
     getPluginRegistryState()?.registrationContext?.pluginId ??
     frame?.runtimePluginId;
-  // An unscoped consumer must not turn a path or arbitrary label into a diagnostic.
   const pluginId =
     candidate &&
     candidate.length <= 128 &&
     /^(?:@[a-z0-9._-]+\/)?[a-z0-9][a-z0-9._-]*$/iu.test(candidate)
       ? candidate
       : undefined;
-  const key = JSON.stringify([pluginId ?? null, params.family]);
   const removeAfter = sqliteRemovalFamilies.has(params.family) ? "2026-12-31" : undefined;
+  const key = JSON.stringify([
+    pluginId ?? null,
+    params.family,
+    ...(removeAfter ? [params.method] : []),
+  ]);
   if (pluginId) {
     recordPluginSdkDeprecationUsage(
       pluginId,

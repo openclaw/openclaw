@@ -12,19 +12,17 @@ export function applyCodexCatalogLiveFields(
   return {
     ...session,
     ...settings,
-    status: live?.status ?? "notLoaded",
+    status: session.catalogError ? "systemError" : (live?.status ?? "notLoaded"),
     ...(live?.activeFlags ? { activeFlags: [...live.activeFlags] } : {}),
   };
 }
 
-/** One latest display observation; native actions verify their own current state. */
 export class CodexCatalogStatusIndex extends CodexCatalogLiveField<CodexCatalogStatus> {
   update(threadId: string, status: CodexCatalogStatus, source: CodexCatalogSource): void {
     if (source.closed) {
       return;
     }
     const current = this.values.get(threadId);
-    // A passive reader's notLoaded does not withdraw another client's loaded thread.
     if (
       status.status === "notLoaded" &&
       current &&

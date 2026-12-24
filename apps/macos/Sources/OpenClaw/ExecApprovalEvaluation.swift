@@ -17,6 +17,7 @@ struct ExecApprovalEvaluation {
     let allowlistMatch: ExecAllowlistEntry?
     let skillTrust: SkillBinsCache.Snapshot?
     let policySnapshot: ExecApprovalPolicySnapshot
+    var unavailableReason: String?
 
     var skillAllow: Bool {
         self.boundCommand != nil && ExecApprovalEvaluator.isSkillAutoAllowed(
@@ -25,7 +26,8 @@ struct ExecApprovalEvaluation {
     }
 
     var canPersistAllowAlways: Bool {
-        self.security == .allowlist && self.boundCommand != nil && !self.allowAlwaysPatterns.isEmpty
+        self.policySnapshot.allowAlways && self.security == .allowlist
+            && self.boundCommand != nil && !self.allowAlwaysPatterns.isEmpty
     }
 
     var authorizationBasis: ExecApprovalAuthorization.Basis? {
@@ -48,19 +50,13 @@ struct ExecApprovalPolicySnapshot: Sendable, Equatable {
     struct AllowlistRule: Sendable, Hashable {
         let match: ExecAllowlistEntryMatchKey
         let source: String?
-
-        func isSatisfied(by currentRules: Set<Self>) -> Bool {
-            currentRules.contains(self) ||
-                (self.source == nil && currentRules.contains(Self(
-                    match: self.match,
-                    source: "allow-always")))
-        }
     }
 
     let security: ExecSecurity
     let ask: ExecAsk
     let askFallback: ExecSecurity
     let autoAllowSkills: Bool
+    let allowAlways: Bool
     let allowlistRules: Set<AllowlistRule>
 
     init(
@@ -68,12 +64,14 @@ struct ExecApprovalPolicySnapshot: Sendable, Equatable {
         ask: ExecAsk,
         askFallback: ExecSecurity,
         autoAllowSkills: Bool,
+        allowAlways: Bool = true,
         allowlist: [ExecAllowlistEntry])
     {
         self.security = security
         self.ask = ask
         self.askFallback = askFallback
         self.autoAllowSkills = autoAllowSkills
+        self.allowAlways = allowAlways
         self.allowlistRules = Set(allowlist.map { entry in
             AllowlistRule(
                 match: ExecApprovalsStore.allowlistEntryMatchKey(entry),
@@ -87,6 +85,7 @@ struct ExecApprovalPolicySnapshot: Sendable, Equatable {
             ask: approvals.agent.ask,
             askFallback: approvals.agent.askFallback,
             autoAllowSkills: approvals.agent.autoAllowSkills,
+            allowAlways: approvals.agent.allowAlways ?? true,
             allowlist: approvals.allowlist)
     }
 
@@ -96,22 +95,13 @@ struct ExecApprovalPolicySnapshot: Sendable, Equatable {
             ask: portable.ask,
             askFallback: portable.askFallback,
             autoAllowSkills: portable.autoAllowSkills,
+            allowAlways: portable.allowAlways ?? true,
             allowlist: portable.allowlistRules.map { rule in
                 ExecAllowlistEntry(
                     pattern: rule.pattern,
                     source: rule.source?.rawValue,
                     argPattern: rule.argPattern)
             })
-    }
-
-    func isCurrent(_ current: Self) -> Bool {
-        self.security == current.security &&
-            self.ask == current.ask &&
-            self.askFallback == current.askFallback &&
-            self.autoAllowSkills == current.autoAllowSkills &&
-            // Concurrent grants and in-place allow-always upgrades are additive.
-            // Revocation and reverse source downgrade still fail closed.
-            self.allowlistRules.allSatisfy { $0.isSatisfied(by: current.allowlistRules) }
     }
 }
 
@@ -239,7 +229,7 @@ enum ExecApprovalEvaluator {
         let effectiveCwd = ExecCommandResolution.canonicalApprovalCwd(cwd)
         let trimmedAgent = agentId?.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedAgentId = (trimmedAgent?.isEmpty == false) ? trimmedAgent : nil
-        let approvals = ExecApprovalsStore.resolve(agentId: normalizedAgentId)
+        let approvals = await ExecApprovalsStore.resolve(agentId: normalizedAgentId)
         let security = approvals.agent.security
         let ask = approvals.agent.ask
         let shellWrapper = ExecShellWrapperParser.extract(command: command, rawCommand: rawCommand).isWrapper
@@ -298,7 +288,8 @@ enum ExecApprovalEvaluator {
             allowlistAuthorizationSatisfied: allowlistAuthorizationSatisfied,
             allowlistMatch: allowlistSatisfied ? allowlistMatches.first : nil,
             skillTrust: skillTrust,
-            policySnapshot: ExecApprovalPolicySnapshot(resolved: approvals))
+            policySnapshot: ExecApprovalPolicySnapshot(resolved: approvals),
+            unavailableReason: approvals.unavailableReason)
     }
 
     static func isSkillAutoAllowed(

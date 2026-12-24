@@ -1,4 +1,4 @@
-import { WorkerTaskPoolCore } from "@openclaw/worker-runtime";
+import { WorkerTaskPoolCore, type WorkerRetirementReason } from "@openclaw/worker-runtime";
 import { createWorkerTaskHost } from "./worker-task-host.js";
 import type {
   WorkerTaskInput,
@@ -11,7 +11,6 @@ import type {
 export { WorkerTaskError } from "@openclaw/worker-runtime";
 export type { WorkerTaskResponse } from "./worker-task-pool.types.js";
 
-/** Existing SDK surface; task custody remains an internal capability. */
 export class WorkerTaskPool<Input, Output> {
   private readonly core: WorkerTaskPoolCore<Input, Output>;
 
@@ -46,12 +45,11 @@ export class WorkerTaskPool<Input, Output> {
     return this.core.rotate();
   }
 
-  close(error?: Error): Promise<void> {
-    return this.core.close(error);
+  close(error?: Error, reason?: WorkerRetirementReason): Promise<void> {
+    return this.core.close(error, reason);
   }
 }
 
-/** Internal resource owners can retain task custody or use settled ordinary reads. */
 export function createOwnedWorkerTaskPool<Input, Output>(
   options: WorkerTaskPoolOptions<Output>,
   ownerOptions?: WorkerTaskPoolOwnerOptions,
@@ -63,8 +61,11 @@ export function createOwnedWorkerTaskPool<Input, Output>(
     ownerOptions,
   );
   return {
-    run: (input: WorkerTaskInput<Input>, taskOptions: WorkerTaskOptions<Input>) =>
-      core.run(input, taskOptions),
+    run: (
+      input: WorkerTaskInput<Input>,
+      taskOptions: WorkerTaskOptions<Input> &
+        Pick<OwnedWorkerTaskOptions<Input>, "diagnosticOperation">,
+    ) => core.run(input, taskOptions),
     rotate: () => core.rotate(),
     runTask: (input: WorkerTaskInput<Input>, taskOptions: OwnedWorkerTaskOptions<Input>) =>
       core.runTask(input, taskOptions),
@@ -73,6 +74,9 @@ export function createOwnedWorkerTaskPool<Input, Output>(
     closeResources: (key?: string) => core.startCloseResources(key).result,
     startCloseResources: (key?: string) => core.startCloseResources(key),
     startRotate: () => core.startRotate(),
+    get isClosed() {
+      return core.isClosed;
+    },
     getSnapshot: () => core.getSnapshot(),
     close: (error?: Error) => core.close(error),
   };

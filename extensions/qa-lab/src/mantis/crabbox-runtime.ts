@@ -3,8 +3,14 @@ import {
   ensureManagedCrabboxBinary,
   resolveCrabboxBinary,
 } from "@openclaw/crabbox-provider/cli-runtime-api.js";
-import { normalizeOptionalString as trimToValue } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  isRecord,
+  normalizeOptionalString as trimToValue,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
+import { shellEscapeBackslash as shellQuote } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { isTruthyOptIn } from "../mantis-options.runtime.js";
+
+const SOURCE_BUILD_MIN_MEMORY_MIB = 16 * 1024;
 
 export type MantisCrabboxLeaseOptions = {
   idleTimeout?: string;
@@ -48,21 +54,7 @@ type CommandResult = {
   stdout: string;
 };
 
-type CommandFailureDiagnostics = CommandResult & { recoveryLeaseCandidates: string[] };
-
-// Keep private command output out of Error serialization and routine Mantis reports.
-const commandFailureDiagnostics = new WeakMap<Error, CommandFailureDiagnostics>();
-
-function getCommandFailureDiagnostics(error: unknown) {
-  return error instanceof Error ? commandFailureDiagnostics.get(error) : undefined;
-}
-
-function boundedFailureOutput(output: string) {
-  const halfLimit = 8_192;
-  return output.length <= halfLimit * 2
-    ? output
-    : `${output.slice(0, halfLimit)}\n[output truncated]\n${output.slice(-halfLimit)}`;
-}
+const commandRecoveryLeases = new WeakMap<Error, string[]>();
 
 export type CommandRunner = typeof defaultCommandRunner;
 
@@ -90,43 +82,33 @@ export async function defaultCommandRunner(
       ...options,
       stdio: ["ignore", "pipe", "pipe"],
     });
-    let stdout = "";
-    let stderr = "";
+    const output = { stdout: "", stderr: "" };
     let spawnError: Error | undefined;
-    child.stdout?.setEncoding("utf8");
-    child.stderr?.setEncoding("utf8");
-    child.stdout?.on("data", (text: string) => {
-      stdout += text;
-      if (options.stdio === "inherit") {
-        process.stdout.write(text);
-      }
-    });
-    child.stderr?.on("data", (text: string) => {
-      stderr += text;
-      if (options.stdio === "inherit") {
-        process.stderr.write(text);
-      }
-    });
-    // Abort emits error before termination. Wait for close so native lease rollback
-    // can finish and its final diagnostics are captured; exit 0 cannot erase abort.
+    for (const stream of ["stdout", "stderr"] as const) {
+      child[stream]?.setEncoding("utf8");
+      child[stream]?.on("data", (text: string) => {
+        output[stream] += text;
+        if (options.stdio === "inherit") {
+          process[stream].write(text);
+        }
+      });
+    }
     child.on("error", (error) => {
       spawnError ??= error;
     });
     child.on("close", (code, signal) => {
       if (code === 0 && !spawnError) {
-        resolve({ stdout, stderr });
+        resolve(output);
         return;
       }
       const detail = signal ? `signal ${signal}` : `exit code ${code ?? "unknown"}`;
       const error =
         spawnError ??
         new Error(
-          `${command} ${args.join(" ")} failed with ${detail}${stderr ? `\n${stderr.trimEnd()}` : ""}`,
+          `${command} ${args.join(" ")} failed with ${detail}${output.stderr ? `\n${output.stderr.trimEnd()}` : ""}`,
         );
-      // These native acquisition markers identify recovery candidates, not ready
-      // leases. Parse before truncation so verbose bootstrap cannot erase them.
       const recoveryLeaseCandidates: string[] = [];
-      for (const match of stderr.matchAll(
+      for (const match of output.stderr.matchAll(
         /^(?:leased (cbx_[a-f0-9]{12}) slug=|provisioned lease=(cbx_[a-f0-9]{12}) server=)/gmu,
       )) {
         const id = match[1] ?? match[2];
@@ -137,11 +119,7 @@ export async function defaultCommandRunner(
           }
         }
       }
-      commandFailureDiagnostics.set(error, {
-        stdout: boundedFailureOutput(stdout),
-        stderr: boundedFailureOutput(stderr),
-        recoveryLeaseCandidates,
-      });
+      commandRecoveryLeases.set(error, recoveryLeaseCandidates);
       reject(error);
     });
   });
@@ -170,9 +148,7 @@ function extractLeaseId(output: string) {
   return output.match(/\b(?:cbx_[a-f0-9]+|tbx_[A-Za-z0-9_-]+)\b/u)?.[0];
 }
 
-export function shellQuote(value: string) {
-  return `'${value.replaceAll("'", "'\\''")}'`;
-}
+export { shellQuote };
 
 export async function createMantisCrabboxSession(
   opts: MantisCrabboxLeaseOptions & { crabboxBin?: string; commandRunner?: CommandRunner },
@@ -202,9 +178,26 @@ export async function createMantisCrabboxSession(
     get leaseId() {
       return leaseId;
     },
-    async acquire(market?: string) {
+    async acquire(market?: string, hydrateMode?: "source" | "prehydrated") {
       if (leaseId !== undefined) {
         return leaseId;
+      }
+      const memoryArgs: string[] = [];
+      if (hydrateMode === "source" && provider === "aws") {
+        const config: unknown = JSON.parse(
+          (await run(["config", "show", "--provider", "aws", "--json"])).stdout,
+        );
+        if (isRecord(config) && config.target === "linux") {
+          const capacity = isRecord(config.capacity) ? config.capacity : {};
+          if (
+            !(
+              typeof capacity.minMemoryMiB === "number" &&
+              capacity.minMemoryMiB >= SOURCE_BUILD_MIN_MEMORY_MIB
+            )
+          ) {
+            memoryArgs.push("--min-memory-mib", String(SOURCE_BUILD_MIN_MEMORY_MIB));
+          }
+        }
       }
       const result = await run(
         [
@@ -216,6 +209,7 @@ export async function createMantisCrabboxSession(
           "--class",
           options.machineClass,
           ...(market ? ["--market", market] : []),
+          ...memoryArgs,
           "--idle-timeout",
           options.idleTimeout,
           "--ttl",
@@ -224,7 +218,7 @@ export async function createMantisCrabboxSession(
         "inherit",
       ).catch((error: unknown) => {
         recoveryLeaseCandidates =
-          getCommandFailureDiagnostics(error)?.recoveryLeaseCandidates ?? [];
+          error instanceof Error ? (commandRecoveryLeases.get(error) ?? []) : [];
         throw error;
       });
       const acquired = extractLeaseId(`${result.stdout}\n${result.stderr}`);
@@ -321,19 +315,13 @@ function sshCommandForPort(inspect: CrabboxInspect, sshPort: string) {
   };
 }
 
-async function sshCommand(params: {
-  cwd: string;
-  env: NodeJS.ProcessEnv;
-  inspect: CrabboxInspect;
-  runner: CommandRunner;
-}) {
+async function sshCommand(params: Parameters<typeof copyCrabboxArtifacts>[0]) {
   const candidates = crabboxSshPortCandidates(params.inspect);
   if (candidates.length === 1) {
     return sshCommandForPort(params.inspect, candidates[0]).value;
   }
 
   let lastError: unknown;
-  // Select the transport before rsync so a copy failure never replays the operation on another port.
   for (const port of candidates) {
     const command = sshCommandForPort(params.inspect, port);
     try {

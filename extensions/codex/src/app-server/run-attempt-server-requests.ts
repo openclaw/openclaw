@@ -23,7 +23,7 @@ import type { JsonValue } from "./protocol.js";
 import type { CodexAttemptLifecycleController } from "./run-attempt-lifecycle-controller.js";
 import { emitCodexAppServerEvent } from "./run-attempt-lifecycle.js";
 import type { CodexAttemptNotificationController } from "./run-attempt-notification-controller.js";
-import type { CodexAttemptResources } from "./run-attempt-resources.js";
+import type { StartedCodexAttemptResources } from "./run-attempt-start.js";
 import { toTranscriptToolResult } from "./run-attempt-tools.js";
 import type { CodexAttemptTurnState } from "./run-attempt-turn-state.js";
 import {
@@ -40,7 +40,7 @@ const DYNAMIC_TOOL_TERMINAL_DIAGNOSTIC_TYPES = [
 ] as const;
 
 export function createCodexAttemptServerRequestController(
-  resources: CodexAttemptResources,
+  resources: StartedCodexAttemptResources,
   turnRuntime: CodexAttemptTurnState,
   lifecycle: CodexAttemptLifecycleController,
   waitForNativeItems: CodexAttemptNotificationController["waitForNativeTerminalItems"],
@@ -83,8 +83,6 @@ export function createCodexAttemptServerRequestController(
       refreshStopping = true;
       state.pendingTerminalDynamicToolRelease = undefined;
       turnRuntime.steeringQueueRef.current?.cancel();
-      // Replies resume the old model. Persist every admitted result before stopping;
-      // Codex's interrupt completion does not depend on receiving these replies.
       void turnRuntime
         .interruptTurn(turnId, { locallyCompleted: true })
         .then(async (confirmed) => {
@@ -107,7 +105,7 @@ export function createCodexAttemptServerRequestController(
     request: CodexAppServerServerRequest,
     scope: CodexThreadRouteScope,
     requestSignal: AbortSignal = new AbortController().signal,
-    setExecutionTimeoutMs?: (timeoutMs: number) => void,
+    setExecutionTimeoutMs?: (timeoutMs: number | null) => void,
   ) => {
     const signal = AbortSignal.any([runAbortController.signal, requestSignal]);
     const turnId = turnIdRef.current;
@@ -162,6 +160,7 @@ export function createCodexAttemptServerRequestController(
             paramsForRun: params,
             threadId: resourceState.thread.threadId,
             turnId,
+            defaultCwd: resourceState.codexExecutionCwd,
             nativeHookRelay: resourceState.nativeHookRelay,
             autoApprove,
             signal,
@@ -177,6 +176,15 @@ export function createCodexAttemptServerRequestController(
       }
       const replayedExecution = openClawDynamicToolExecutions.get(call);
       if (replayedExecution) {
+        if (call.tool === "autoreview") {
+          setExecutionTimeoutMs?.(
+            resolveDynamicToolCallTimeoutMs({
+              call,
+              config: params.config,
+              parentTimeoutMs: params.timeoutMs,
+            }),
+          );
+        }
         markCurrentTurnRequestProgress();
         const response = await replayedExecution;
         await settlePluginRuntimeRefresh(turnId);
@@ -192,11 +200,13 @@ export function createCodexAttemptServerRequestController(
         name: call.tool,
         arguments: call.arguments,
       });
+      const hideFromChannelProgress = toolBridge.hideFromChannelProgressForTool(call.tool);
       projector?.recordDynamicToolCall({
         callId: call.callId,
         namespace: call.namespace,
         tool: call.tool,
         arguments: call.arguments,
+        hideFromChannelProgress,
       });
       emitExecutionPhaseOnce(`tool:${call.callId}`, {
         phase: "tool_execution_started",
@@ -208,7 +218,8 @@ export function createCodexAttemptServerRequestController(
       });
       const toolArgs = asCodexToolArguments(call.arguments);
       const commandBearing = isCodexCommandBearingToolCall(call.tool, toolArgs);
-      const shouldEmitDynamicToolProgress = shouldEmitTranscriptToolProgress(call.tool);
+      const shouldEmitDynamicToolProgress =
+        shouldEmitTranscriptToolProgress(call.tool) && hideFromChannelProgress !== true;
       if (shouldEmitDynamicToolProgress) {
         const activity = projectAgentToolActivity({
           toolCallId: call.callId,
@@ -235,6 +246,7 @@ export function createCodexAttemptServerRequestController(
         call,
         config: params.config,
         toolBridge,
+        parentTimeoutMs: params.timeoutMs,
       });
       setExecutionTimeoutMs?.(dynamicToolTimeoutMs);
       const toolStartedAt = Date.now();
@@ -256,9 +268,10 @@ export function createCodexAttemptServerRequestController(
       );
       try {
         const { execution } = openClawDynamicToolExecutions.claim(call, async () => {
-          // Publish the execution claim before persistence yields, so a replay
-          // cannot become another owner of this call's progress or result.
           await projector?.transcriptCheckpoint.flush();
+          if (call.tool === "sessions_yield") {
+            await lifecycle.observeTerminalToolInput(call, signal);
+          }
           diagnostics.started();
           const response = await handleDynamicToolCallWithTimeout({
             call,
@@ -284,6 +297,14 @@ export function createCodexAttemptServerRequestController(
               });
             },
           });
+          if (
+            call.tool !== "sessions_yield" &&
+            call.tool !== "structured_output" &&
+            response.terminate === true &&
+            (response.success || response.finalSourceReplyDelivered)
+          ) {
+            await lifecycle.observeTerminalToolInput(call, signal);
+          }
           recordCodexDynamicToolResult(
             projector,
             call,
@@ -299,8 +320,6 @@ export function createCodexAttemptServerRequestController(
           suppressedDynamicToolOutcomeOrdinals.add(toolCallOrdinal);
           params.onToolOutcome?.({
             toolName: call.tool,
-            argsHash: "",
-            resultHash: "",
             toolCallOrdinal,
             terminalPresentation: undefined,
             presentationOnly: true,
@@ -321,7 +340,11 @@ export function createCodexAttemptServerRequestController(
           compactionPlanState.recordProgressCardInput(progressCardInput);
         }
         if (shouldEmitDynamicToolProgress) {
-          const progressResponse = toCodexDynamicToolProgressResponse(response, protocolResponse);
+          const progressResponse = toCodexDynamicToolProgressResponse(
+            response,
+            protocolResponse,
+            call.tool,
+          );
           const activity = projectAgentToolActivity({
             toolCallId: call.callId,
             name: call.tool,

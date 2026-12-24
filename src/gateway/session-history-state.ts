@@ -1,9 +1,11 @@
 import { isDeepStrictEqual } from "node:util";
 import { expectDefined } from "@openclaw/normalization-core";
 import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coercion";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { captureSessionActorTranscriptRead } from "../config/sessions/session-actor-transcript-read.js";
 import type {
   PaginatedSessionHistory,
+  PendingTurnBoundary,
   SessionHistoryMessage,
   SessionHistoryReadParams,
   SessionHistorySnapshot,
@@ -15,10 +17,10 @@ import {
   projectChatDisplayMessagesWithState,
   createCurrentUserProfileMessageProjector,
 } from "./chat-display-projection.core.js";
+import { prepareForwardedMessageCronJobNameResolver } from "./chat-display-projection.cron.js";
 import { DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS } from "./chat-display-projection.helpers.js";
 import {
   createSubagentCoordinationHistoryProjection,
-  prepareForwardedMessageCronJobNameResolver,
   projectForwardedMessages,
 } from "./chat-display-projection.history.js";
 import { resolveCurrentUserProfileDisplay } from "./current-user-profile-display.js";
@@ -72,7 +74,6 @@ export async function readSessionHistorySnapshotAsync(
     const snapshot = await readSessionHistorySnapshotKernel(params, {
       readers: sessionTranscriptReaders,
       resolveCurrentUserProfileDisplay,
-      // Match the worker projection: install current names on the completed page below.
       resolveCronJobName: () => undefined,
     });
     const resolveCronJobName = await prepareForwardedMessageCronJobNameResolver(
@@ -110,7 +111,6 @@ export async function readSessionHistorySnapshotAsync(
   return { ...snapshot, history: { ...snapshot.history, items: messages, messages } };
 }
 
-/** Tracks session-history SSE state and decides when inline appends are still valid. */
 export class SessionHistorySseState {
   private readonly target: SessionHistoryTranscriptTarget;
   private readonly maxChars: number;
@@ -118,7 +118,7 @@ export class SessionHistorySseState {
   private cursor: string | undefined;
   private sentHistory: PaginatedSessionHistory;
   private rawTranscriptSeq: number;
-  private turnBoundaryPending: boolean;
+  private turnBoundaryPending: PendingTurnBoundary;
   private assistantErrorPending: boolean;
   private transcriptPath: string | undefined;
 
@@ -214,7 +214,6 @@ export class SessionHistorySseState {
       ...this.sentHistory.messages,
       message,
     ]);
-    // The stream queue retains ordering; its publisher reauthorizes before applying this transition.
     return () => {
       memory?.assertCurrent();
       return this.appendInlineMessage(
@@ -244,9 +243,6 @@ export class SessionHistorySseState {
       assistantErrorPending: this.assistantErrorPending,
       resolveCronJobName,
     });
-    // Projection can split, drop, or rewrite raw transcript messages. When one
-    // raw append changes multiple visible rows, callers must refresh instead of
-    // emitting a misleading single SSE item.
     const projectedMessages = projectChatDisplayMessages(
       [...this.sentHistory.messages, nextMessage],
       {
@@ -261,19 +257,18 @@ export class SessionHistorySseState {
     this.turnBoundaryPending = nextProjection.turnBoundaryPending;
     this.assistantErrorPending = nextProjection.assistantErrorPending;
     if (nextProjection.assistantErrorRecoveryObserved) {
-      // Keep only the pending bit here: retaining raw transcript context would
-      // undo the bounded SSE memory contract. The caller rereads canonical
-      // history so full projection can remove the already-emitted placeholder.
       return { shouldRefresh: true };
     }
     const projectedPrefix = projectedMessages.slice(0, this.sentHistory.messages.length);
-    // A rewritten prefix needs a full refresh; only an unchanged prefix can append inline.
     if (
       projectedMessages.length > this.sentHistory.messages.length &&
       isDeepStrictEqual(projectedPrefix, this.sentHistory.messages)
     ) {
       const addedMessages = projectedMessages.slice(this.sentHistory.messages.length);
-      if (hadPendingTurnBoundary && !this.turnBoundaryPending) {
+      const attachedPendingBoundary = nextProjection.messages.some(
+        (projected) => asOptionalRecord(projected["__openclaw"])?.turnBoundary === true,
+      );
+      if (attachedPendingBoundary) {
         const firstAdded = attachOpenClawTranscriptMeta(addedMessages[0], {
           turnBoundary: true,
         }) as SessionHistoryMessage;

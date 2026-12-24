@@ -8,6 +8,7 @@ import {
   runWithSessionTranscriptReadFence,
   SessionTranscriptReadFenceError,
 } from "./session-transcript-read-fence.js";
+import { transcriptWriteScopeIsCurrent } from "./session-transcript-write-scope-match.js";
 import { SessionTranscriptWriterClaimReboundError } from "./session-transcript-writer-claim-error.js";
 import {
   sameTranscriptEntryAnchor,
@@ -15,23 +16,30 @@ import {
 } from "./transcript-entry-anchor.js";
 
 type TranscriptTail = {
-  /** Complete committed suffix, in raw sequence order, through this actor's current watermark. */
   events: readonly { rawSeq: number; event: unknown }[];
   coveredAfterSeq: number;
 };
 
-/** Project only facts held by the current actor; unsupported history selections stay with its reader. */
 export function readSessionActorTranscriptAnchors(
   hot: SessionActorHotState,
   scope: { agentId: string; path: string; sessionId: string },
   selection: SessionTranscriptAnchorSelection,
   tail?: TranscriptTail,
+  residentAnchors?: readonly TranscriptEntryAnchor[],
 ): SessionTranscriptAnchorFacts | undefined {
   if (
-    hot.transcript.anchorsState !== "resident" ||
+    selection.inheritedMessage !== undefined ||
     selection.includeHeader ||
     selection.includeMetadata ||
     selection.activePathEntryId !== undefined
+  ) {
+    return undefined;
+  }
+  const complete = hot.transcript.anchorsState === "resident";
+  const anchors = complete ? hot.transcript.anchors : (residentAnchors ?? []);
+  if (
+    !complete &&
+    selection.entryIds.some((entryId) => !anchors.some((anchor) => anchor.entryId === entryId))
   ) {
     return undefined;
   }
@@ -61,18 +69,10 @@ export function readSessionActorTranscriptAnchors(
   }
   const replay = selection.replayValidation;
   if (replay) {
-    // An absent entry alone cannot establish that the durable transcript is also absent.
     if (!current && replay.allowInitial) {
       return undefined;
     }
-    if (
-      !current ||
-      current.sessionId !== scope.sessionId ||
-      (replay.expectedLifecycleRevision !== undefined &&
-        current.lifecycleRevision !== replay.expectedLifecycleRevision) ||
-      (replay.expectedWriterRunId !== undefined &&
-        current.activeWriterRunId !== replay.expectedWriterRunId)
-    ) {
+    if (!transcriptWriteScopeIsCurrent(current, scope.sessionId, replay)) {
       throw new SessionTranscriptWriterClaimReboundError();
     }
   }
@@ -118,12 +118,11 @@ export function readSessionActorTranscriptAnchors(
         "Session transcript source was deleted, replaced, or changed lifecycle or permissions.",
       );
     }
-    if (
-      !sameTranscriptEntryAnchor(
-        through,
-        hot.transcript.anchors.find((anchor) => anchor.entryId === through.entryId),
-      )
-    ) {
+    const retainedAnchor = anchors.find((anchor) => anchor.entryId === through.entryId);
+    if (!retainedAnchor && !complete) {
+      return undefined;
+    }
+    if (!sameTranscriptEntryAnchor(through, retainedAnchor)) {
       throw new SessionTranscriptReadFenceError("Completed-turn transcript anchor changed");
     }
   } else if (context && !context.admission) {
@@ -134,7 +133,6 @@ export function readSessionActorTranscriptAnchors(
       version.updatedAt !== context.version?.updatedAt
     ) {
       if (!replay) {
-        // Prefix validation needs historical navigation that the hot projection does not retain.
         return undefined;
       }
       throw new SessionTranscriptReadFenceError("Session transcript changed during context read");
@@ -147,7 +145,7 @@ export function readSessionActorTranscriptAnchors(
     return undefined;
   }
   const available = new Map(
-    hot.transcript.anchors
+    anchors
       .filter((anchor) => !fence || anchor.rawSeq < fence.beforeRawSeq)
       .map((anchor) => [anchor.entryId, anchor]),
   );
@@ -179,7 +177,6 @@ export function readSessionActorTranscriptAnchors(
     selection.includeMessagesForRunId !== undefined &&
     rows.some(({ event }) => asOptionalRecord(event)?.type === "reset")
   ) {
-    // A reset can hide earlier messages while retaining their active anchors.
     return undefined;
   }
   const requested = new Map<string, TranscriptEntryAnchor | undefined>(
@@ -203,6 +200,9 @@ export function readSessionActorTranscriptAnchors(
     const anchor =
       message.role === "user" || includeMessage ? available.get(row.id) : requested.get(row.id);
     if (message.role === "user" || includeMessage) {
+      if (!anchor && !complete) {
+        return undefined;
+      }
       requested.set(row.id, anchor);
     }
     entries.push({

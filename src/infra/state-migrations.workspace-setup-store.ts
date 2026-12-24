@@ -18,9 +18,8 @@ import {
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
 } from "./kysely-sync.js";
-// SQLite import and receipt semantics for retired workspace state.
 import type { EngineConnection } from "./sql-connection.js";
-import { runSqliteDeferredTransactionSync } from "./sqlite-transaction.js";
+import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
 import {
   readLegacyMigrationReceiptFromDatabase,
   recordLegacyMigrationReceipt,
@@ -29,7 +28,6 @@ import type { LegacyMigrationSourceSnapshot as SourceSnapshot } from "./state-mi
 import {
   createWorkspaceSetupFingerprint,
   resolveWorkspaceMigrationSourceKey,
-  type MigrationReceipt,
 } from "./state-migrations.workspace-setup-receipts.js";
 import type { LegacyWorkspaceStateSource } from "./state-migrations.workspace-setup.types.js";
 
@@ -205,9 +203,6 @@ function findMigrationAuthority(params: {
       .where(
         "target_table",
         "=",
-        // "workspace_attestations" is a receipt discriminator, not a live table:
-        // installs that migrated before the v13 merge persisted it, so both
-        // read and write sides keep the historical value.
         params.source.kind === "setup" ? "workspace_setup_state" : "workspace_attestations",
       ),
   ).rows;
@@ -238,7 +233,7 @@ export function canonicalCoversParsedSource(params: {
   env: NodeJS.ProcessEnv;
 }): boolean {
   const { db } = openOpenClawStateDatabase({ env: params.env });
-  return runSqliteDeferredTransactionSync(
+  return runSqliteReadSnapshotSync(
     db,
     () => {
       const kysely = getNodeSqliteKysely<WorkspaceMigrationDatabase>(db);
@@ -250,7 +245,6 @@ export function canonicalCoversParsedSource(params: {
             .selectAll()
             .where("workspace_key", "=", params.source.workspaceKey),
         );
-        // SQLite owns initialized milestones; a matching receipt permits cleanup only.
         return (
           row?.version === WORKSPACE_SETUP_STATE_VERSION &&
           row.workspace_path === params.source.workspaceDir
@@ -295,7 +289,6 @@ export function importAndRecordReceipt(params: {
   snapshot: SourceSnapshot;
   parsed: ParsedSource;
   env: NodeJS.ProcessEnv;
-  previousReceipt?: MigrationReceipt;
   archivePath?: string;
 }): { sourceKey: string; imported: boolean; differences: string[] } {
   const key = resolveWorkspaceMigrationSourceKey(params.source);
@@ -314,14 +307,6 @@ export function importAndRecordReceipt(params: {
             .where("workspace_key", "=", params.source.workspaceKey),
         );
       const existingReceipt = readLegacyMigrationReceiptFromDatabase(db, key);
-      // Revalidate the observed receipt before publishing a new backup or generation.
-      if (
-        existingReceipt &&
-        (existingReceipt.sourceSha256 !== params.previousReceipt?.sha256 ||
-          existingReceipt.removedSource !== params.previousReceipt?.removedSource)
-      ) {
-        throw new Error("workspace migration receipt appeared concurrently; retry Doctor");
-      }
 
       let imported = false;
       const differences: string[] = [];
@@ -340,8 +325,6 @@ export function importAndRecordReceipt(params: {
             throw new Error("legacy workspace setup conflicts with canonical SQLite state");
           }
           const existingFingerprint = createWorkspaceSetupFingerprint(existing);
-          // The canonical record is authoritative even without an import receipt.
-          // Keep legacy differences for inspection instead of replaying old milestones.
           for (const [milestone, canonical] of [
             ["bootstrapSeededAt", existing.bootstrap_seeded_at],
             ["setupCompletedAt", existing.setup_completed_at],
@@ -356,8 +339,6 @@ export function importAndRecordReceipt(params: {
           resolution = differences.length > 0 ? "superseded" : "verified";
           verifiedFingerprint = existingFingerprint;
         } else {
-          // Missing row, or an attestation-only merged row (NULL version) that
-          // adopts the legacy setup facts; a differing recorded path conflicts.
           if (
             existing?.workspace_path != null &&
             existing.workspace_path !== params.source.workspaceDir
@@ -381,16 +362,6 @@ export function importAndRecordReceipt(params: {
           imported = true;
           resolution = existing ? "merged" : "inserted";
           verifiedFingerprint = createWorkspaceSetupFingerprint(setupColumns);
-        }
-        const verified = readWorkspace();
-        // Every setup import branch writes the source path, so a NULL path
-        // here is a verification failure, not an attestation-only row.
-        const actualFingerprint =
-          verified && verified.workspace_path != null
-            ? createWorkspaceSetupFingerprint(verified)
-            : null;
-        if (actualFingerprint !== verifiedFingerprint) {
-          throw new Error("SQLite verification failed for workspace setup state");
         }
       } else {
         const parsedAttestation = params.parsed.value;
@@ -440,8 +411,6 @@ export function importAndRecordReceipt(params: {
             if (!authority) {
               throw new Error("legacy workspace attestation conflicts with canonical SQLite state");
             }
-            // Equal-time markers use source priority only when migration receipts
-            // prove which whole snapshot won; hashes are never merged.
             preserve = !(params.source.priority < authority.priority);
           }
           if (preserve) {
@@ -473,8 +442,6 @@ export function importAndRecordReceipt(params: {
               .insertInto("workspace_setup_state")
               .values({
                 workspace_key: params.source.workspaceKey,
-                // Orphan hashed-key attestation files carry no path; the row
-                // heals its NULL path when the workspace next appears live.
                 workspace_path: params.source.workspaceDir ?? null,
                 ...attestationColumns,
               })
@@ -486,24 +453,6 @@ export function importAndRecordReceipt(params: {
           imported = true;
           resolution = "inserted";
           verifiedFingerprint = incomingFingerprint;
-        }
-        const verifiedRow = executeSqliteQueryTakeFirstSync(
-          db,
-          kysely
-            .selectFrom("workspace_setup_state")
-            .select("attested_at_ms")
-            .where("workspace_key", "=", params.source.workspaceKey),
-        );
-        const verifiedHashes = readGeneratedHashes(db, params.source.workspaceKey);
-        const actualFingerprint =
-          verifiedRow?.attested_at_ms != null
-            ? attestationFingerprint({
-                attestedAtMs: verifiedRow.attested_at_ms,
-                generatedHashes: verifiedHashes,
-              })
-            : null;
-        if (actualFingerprint !== verifiedFingerprint) {
-          throw new Error("SQLite verification failed for workspace attestation state");
         }
       }
 
@@ -533,9 +482,6 @@ export function importAndRecordReceipt(params: {
         sourceRecordCount: params.parsed.recordCount,
         sourcePriority: params.source.priority,
         canonicalFingerprint: verifiedFingerprint,
-        // Only a whole-source insert or precedence replacement can establish
-        // authority. Verification and complementary merges may cover cleanup,
-        // but must not let a legacy source overwrite unrelated canonical data.
         authoritative:
           resolution === "inserted" ||
           resolution === "replaced" ||

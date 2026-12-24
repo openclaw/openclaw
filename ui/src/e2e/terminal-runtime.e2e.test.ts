@@ -1,10 +1,7 @@
-import { writeFile } from "node:fs/promises";
-import path from "node:path";
+import type { GhosttyTerminalController } from "@openclaw/libterminal/browser";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
-import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
-import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
   defaultControlUiFeatureMethods,
   installMockGateway,
@@ -16,6 +13,7 @@ import {
   observeTerminalControllers,
   readTerminalCanvasState,
 } from "./terminal-controller.test-support.ts";
+import { terminalSession } from "./workspace-terminal.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Control UI terminal runtime isolation",
@@ -25,30 +23,10 @@ const suite = createControlUiE2eSuite({
     `Playwright Chromium is not installed or cannot start at ${executablePath}. Run \`pnpm --dir ui exec playwright install --with-deps chromium\`, or set OPENCLAW_UI_E2E_ALLOW_MISSING_CHROMIUM=1 only when intentionally skipping this lane.`,
 });
 
-type BrowserTerminalController = {
-  terminal: {
-    getSelection: () => string;
-    wasmTerm?: {
-      getLine: (row: number) => Array<{ codepoint: number }> | null;
-    };
-  };
-  dispose: () => void;
-  write: (bytes: Uint8Array) => void;
-};
-
-type BrowserTerminalFactory = (options: {
-  autoFit: boolean;
-  parent: HTMLElement;
-  readOnly: boolean;
-  size: { columns: number; rows: number };
-}) => Promise<BrowserTerminalController>;
-
 async function loadRuntime(page: Page): Promise<void> {
   const moduleUrl = new URL("src/components/terminal/terminal-runtime.ts", suite.server.baseUrl)
     .href;
 
-  // This suite exercises the real terminal runtime in a private document. The
-  // application router and dev-client reloads do not own this document's lifetime.
   const fixtureUrl = new URL("terminal-runtime-fixture", suite.server.baseUrl).href;
   await page.route(fixtureUrl, (route) =>
     route.fulfill({
@@ -57,8 +35,6 @@ async function loadRuntime(page: Page): Promise<void> {
     }),
   );
   await page.goto(fixtureUrl);
-  // addScriptTag resolves before the module body runs, so the global is not
-  // observable yet; wait for the assignment instead of racing page.evaluate.
   await page.addScriptTag({
     content: `globalThis.openclawTerminalRuntimeModule = import(${JSON.stringify(moduleUrl)});`,
     type: "module",
@@ -69,6 +45,26 @@ async function loadRuntime(page: Page): Promise<void> {
         .openclawTerminalRuntimeModule,
     ),
   );
+  await page.evaluate(() => {
+    (window as RuntimeWindow).createFixtureTerminal = async (style, signal) => {
+      const runtime = await (window as RuntimeWindow).openclawTerminalRuntimeModule;
+      const host = document.body.appendChild(document.createElement("div"));
+      host.style.cssText = style ?? "";
+      try {
+        const controller = await runtime.createIsolatedGhosttyTerminal({
+          parent: host,
+          autoFit: false,
+          readOnly: true,
+          size: { columns: 80, rows: 24 },
+          signal,
+        });
+        return { host, controller };
+      } catch (error) {
+        host.remove();
+        throw error;
+      }
+    };
+  });
 }
 
 suite.define(() => {
@@ -85,7 +81,9 @@ suite.define(() => {
           terminalEnabled: true,
           featureMethods: [...defaultControlUiFeatureMethods, "terminal.open"],
           methodResponses: {
-            "terminal.list": { sessions: [] },
+            "terminal.list": {
+              sessions: [{ ...terminalSession("copy-terminal"), attached: true, createdAtMs: 1 }],
+            },
             "terminal.input": { ok: true },
             "terminal.resize": { ok: true },
             "terminal.attach": {
@@ -97,13 +95,7 @@ suite.define(() => {
               buffer: "$ echo hello\r\nhello\r\n$ ",
               seq: 23,
             },
-            "terminal.open": {
-              agentId: "main",
-              confined: false,
-              cwd: "/workspace",
-              sessionId: "copy-terminal",
-              shell: "/bin/bash",
-            },
+            "terminal.open": terminalSession("copy-terminal"),
           },
         });
         await page.goto(suite.server.baseUrl + "chat");
@@ -129,7 +121,6 @@ suite.define(() => {
           if (!bounds) {
             throw new Error("Terminal canvas is not visible");
           }
-          // The real terminal renderer owns cell metrics; use its public dimensions.
           const metrics = await readTerminalCanvasState(canvas);
           await page.mouse.move(bounds.x + 1, bounds.y + metrics.cellHeight * 1.5);
           await page.mouse.down();
@@ -145,27 +136,11 @@ suite.define(() => {
         await drag();
         expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("hello");
         await page.clock.runFor(32);
-        const artifactDir = process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR
-          ? createControlUiE2eArtifactDir("terminal-copy")
-          : undefined;
-        const capture = async (name: string) => {
-          if (!artifactDir) {
-            return;
-          }
-          const frame = await takeControlUiScreenshotFrame(
-            page,
-            panel.locator(".tp"),
-            [canvas, toast],
-            {
-              animations: "disabled",
-            },
-          );
-          await writeFile(path.join(artifactDir, name + ".png"), frame.png);
-        };
+
         const toast = page.locator('.app-toast[role="status"]');
         expect(await toast.textContent()).toContain("Copied to clipboard");
         expect(await toast.getAttribute("aria-live")).toBe("polite");
-        await capture("right-copy");
+
         expect(await panel.evaluate((element) => element.contains(document.activeElement))).toBe(
           true,
         );
@@ -192,11 +167,9 @@ suite.define(() => {
         await page.clock.runFor(32);
         await drag();
         expect(await toast.textContent()).toContain("Copied to clipboard");
-        await capture("bottom-copy");
+
         await page.clock.runFor(2_500);
 
-        // Retain the real API for the first copy above; control only the transport
-        // outcomes below, not the terminal's selection/copy/notification handlers.
         await page.evaluate(() => {
           const state = {
             fallback: false,
@@ -254,18 +227,14 @@ suite.define(() => {
         expect(await toast.textContent()).toContain("Copied to clipboard");
         await page.clock.runFor(2_500);
         await drag();
-        // A clipboard write settling after its terminal is hidden must not notify
-        // whichever conversation/tool has replaced that terminal.
         await panel.getByRole("button", { name: "Hide terminal", exact: true }).click();
         await canvas.waitFor({ state: "hidden" });
         await page.evaluate(() => (window as ClipboardWindow).terminalClipboard.settle!());
         expect(await toast.count()).toBe(0);
 
-        // The chrome-free terminal has its own toast host, including narrow screens.
         await page.clock.resume();
         await page.setViewportSize({ width: 420, height: 800 });
         await page.emulateMedia({ colorScheme: "dark" });
-        // A fresh mock document has no server-side PTY roster to restore.
         await page.evaluate(() => sessionStorage.removeItem("openclaw.terminal.sessions.v1"));
         await page.goto(suite.server.baseUrl + "focus/terminal");
         await canvas.waitFor();
@@ -276,25 +245,19 @@ suite.define(() => {
           data: output,
         });
         await panel.locator(".tabstrip-tab.is-live").waitFor();
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
         await pauseVirtualClock(page);
         await drag();
         expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("hello");
         expect(await toast.textContent()).toContain("Copied to clipboard");
-        await capture("focused-narrow-copy");
       },
     );
   });
-  it("keeps app-handled keys out of terminal input without suppressing terminal controls", async () => {
+  it("forwards committed text once while preserving app-handled keys and terminal controls", async () => {
     await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
       await loadRuntime(page);
       const result = await page.evaluate(async () => {
-        const runtime = await (
-          window as unknown as {
-            openclawTerminalRuntimeModule: Promise<
-              typeof import("../components/terminal/terminal-runtime.ts")
-            >;
-          }
-        ).openclawTerminalRuntimeModule;
+        const runtime = await (window as RuntimeWindow).openclawTerminalRuntimeModule;
         const host = document.body.appendChild(document.createElement("div"));
         const input: string[] = [];
         const controller = await runtime.createIsolatedGhosttyTerminal({
@@ -304,39 +267,120 @@ suite.define(() => {
           size: { columns: 80, rows: 24 },
           onData: (bytes) => input.push(new TextDecoder().decode(bytes)),
         });
-        const key = (value: string, ctrlKey = false) =>
+        const key = (value: string, ctrlKey = false, keyCode = 0, code?: string) =>
           host.dispatchEvent(
             new KeyboardEvent("keydown", {
               key: value,
-              code: value === "`" ? "Backquote" : `Key${value.toUpperCase()}`,
+              code:
+                code ??
+                (value === "Unidentified"
+                  ? ""
+                  : value === "Enter"
+                    ? "Enter"
+                    : value === "`"
+                      ? "Backquote"
+                      : `Key${value.toUpperCase()}`),
+              keyCode,
               ctrlKey,
               bubbles: true,
               cancelable: true,
             }),
           );
+        const beforeInput = (data: string | null, inputType = "insertText", isComposing = false) =>
+          host.dispatchEvent(
+            new InputEvent("beforeinput", {
+              data,
+              inputType,
+              isComposing,
+              bubbles: true,
+              cancelable: true,
+            }),
+          );
+        const committedText = (data: string) => {
+          key("Unidentified", false, 229);
+          beforeInput(data);
+        };
         const handleShortcut = (event: KeyboardEvent) => event.preventDefault();
         document.addEventListener("keydown", handleShortcut, { capture: true, once: true });
         key("`", true);
+        document.addEventListener("keydown", handleShortcut, { capture: true, once: true });
+        committedText("x");
         const handled = input.splice(0);
         key("a");
+        beforeInput("a");
         key("c", true);
         key("v", true);
         const controls = input.splice(0);
-        // Without an app handler (e.g. a focused terminal document), the same
-        // chord still belongs to the terminal rather than toggling a dock.
         key("`", true);
         const unhandled = input.splice(0);
+        key("Enter", false, 13);
+        const hardwareEnter = input.splice(0);
+        for (const character of "ls abc123") {
+          committedText(character);
+        }
+        key("Enter", false, 13, "");
+        beforeInput(null, "insertParagraph");
+        const committed = input.splice(0);
+        host.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+        key("Unidentified", false, 229);
+        beforeInput("あ", "insertCompositionText", true);
+        host.dispatchEvent(new CompositionEvent("compositionend", { data: "あ", bubbles: true }));
+        beforeInput("あ");
+        const clipboardData = new DataTransfer();
+        clipboardData.setData("text/plain", "paste");
+        host.dispatchEvent(
+          new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
+        );
+        beforeInput("paste", "insertFromPaste");
+        const compositionAndPaste = input.splice(0);
+        const multiline = "first\nsecond\r\nthird\r";
+        controller.write(new TextEncoder().encode("\x1b[?2004h"));
+        controller.terminal.paste(multiline);
+        const bracketedPaste = input.splice(0);
+        committedText(multiline);
+        beforeInput(multiline);
+        const bracketedCommit = input.splice(0);
+        committedText("z");
+        key("Enter", false, 13, "");
+        beforeInput(null, "insertParagraph");
+        const bracketedTyping = input.splice(0);
+        controller.write(new TextEncoder().encode("\x1b[?2004l"));
+        committedText(multiline);
+        const unbracketedCommit = input.splice(0);
+        controller.write(new TextEncoder().encode("\x1b[?2004h"));
         controller.setReadOnly(true);
         key("b");
+        committedText(multiline);
         const readOnly = input.splice(0);
         controller.dispose();
         key("d");
+        committedText(multiline);
         host.remove();
-        return { handled, controls, unhandled, readOnly, disposed: input };
+        return {
+          handled,
+          controls,
+          unhandled,
+          hardwareEnter,
+          committed,
+          compositionAndPaste,
+          bracketedPaste,
+          bracketedCommit,
+          bracketedTyping,
+          unbracketedCommit,
+          readOnly,
+          disposed: input,
+        };
       });
       expect(result.handled).toEqual([]);
       expect(result.controls).toEqual(["a", "\u0003"]);
       expect(result.unhandled.join("")).not.toBe("");
+      expect(result.hardwareEnter).toEqual(["\r"]);
+      expect(result.committed.join("")).toBe("ls abc123\r");
+      expect(result.compositionAndPaste).toEqual(["あ", "paste"]);
+      expect(result.bracketedPaste).toEqual(["\x1b[200~first\nsecond\r\nthird\r\x1b[201~"]);
+      expect(result.unbracketedCommit).toEqual(["first\nsecond\r\nthird\r"]);
+      expect(result.bracketedTyping).toEqual(["z", "\r"]);
+      expect(result.bracketedCommit).toEqual(result.bracketedPaste);
       expect(result.readOnly).toEqual([]);
       expect(result.disposed).toEqual([]);
     });
@@ -348,27 +392,9 @@ suite.define(() => {
       const sentinel = "CLOSE_RESET_SENTINEL";
       const result = await page.evaluate(
         async ({ staleText }) => {
-          const runtimeModule = await (
-            window as unknown as Window & {
-              openclawTerminalRuntimeModule: Promise<{
-                createIsolatedGhosttyTerminal: BrowserTerminalFactory;
-              }>;
-            }
-          ).openclawTerminalRuntimeModule;
-          const createTerminal = async () => {
-            const host = document.createElement("div");
-            host.style.height = "400px";
-            host.style.width = "800px";
-            document.body.append(host);
-            const controller = await runtimeModule.createIsolatedGhosttyTerminal({
-              autoFit: false,
-              parent: host,
-              readOnly: true,
-              size: { columns: 80, rows: 24 },
-            });
-            return { controller, host };
-          };
-          const lineText = (controller: BrowserTerminalController) =>
+          const createTerminal = () =>
+            (window as RuntimeWindow).createFixtureTerminal("width:800px;height:400px");
+          const lineText = (controller: GhosttyTerminalController) =>
             (controller.terminal.wasmTerm?.getLine(0) ?? [])
               .map((cell) =>
                 cell.codepoint > 0 && cell.codepoint <= 0x10ffff
@@ -405,7 +431,6 @@ suite.define(() => {
     await suite.withPage({ serviceWorkers: "block" }, async ({ page, context }) => {
       await loadRuntime(page);
       const cdp = await context.newCDPSession(page);
-      // Observe browser-owned roots without wrapping or retaining the callbacks.
       const documentListeners = async () => {
         try {
           const { result } = await cdp.send("Runtime.evaluate", {
@@ -424,44 +449,33 @@ suite.define(() => {
       let finalDocumentListeners: string[] = [];
       try {
         await page.evaluate(async () => {
-          const runtime = await (window as RuntimeWindow).openclawTerminalRuntimeModule;
-          const host = document.body.appendChild(document.createElement("div"));
-          host.style.cssText = "width:800px;height:400px";
-          const controller = await runtime.createIsolatedGhosttyTerminal({
-            parent: host,
-            autoFit: false,
-            readOnly: true,
-            size: { columns: 80, rows: 24 },
-          });
+          const { host, controller } = await (window as RuntimeWindow).createFixtureTerminal(
+            "width:800px;height:400px",
+          );
           controller.write(new TextEncoder().encode("MEMORY_LIFETIME_SENTINEL"));
           (window as RuntimeWindow).liveTerminal = { host, controller };
         });
         const liveDocumentListeners = await documentListeners();
         expect(liveDocumentListeners.length).toBeGreaterThan(emptyDocumentListeners.length);
         await page.evaluate(async () => {
-          const runtime = await (window as RuntimeWindow).openclawTerminalRuntimeModule;
           for (let index = 0; index < 3; index++) {
-            const host = document.body.appendChild(document.createElement("div"));
             const abort = new AbortController();
+            const { host, controller } = await (window as RuntimeWindow).createFixtureTerminal(
+              "",
+              abort.signal,
+            );
             try {
-              const controller = await runtime.createIsolatedGhosttyTerminal({
-                parent: host,
-                autoFit: false,
-                readOnly: true,
-                signal: abort.signal,
-                size: { columns: 80, rows: 24 },
-              });
+              controller.write(new TextEncoder().encode("DISPOSED_TERMINAL"));
+            } finally {
               try {
-                controller.write(new TextEncoder().encode("DISPOSED_TERMINAL"));
-              } finally {
                 if (index === 1) {
                   abort.abort();
                 }
                 controller.dispose();
                 controller.dispose();
+              } finally {
+                host.remove();
               }
-            } finally {
-              host.remove();
             }
           }
           (window as RuntimeWindow).liveTerminal!.controller.write(
@@ -520,5 +534,12 @@ type RuntimeWindow = typeof window & {
   openclawTerminalRuntimeModule: Promise<
     typeof import("../components/terminal/terminal-runtime.ts")
   >;
-  liveTerminal?: { host: HTMLElement; controller: BrowserTerminalController };
+  liveTerminal?: { host: HTMLElement; controller: GhosttyTerminalController };
+  createFixtureTerminal: (
+    style?: string,
+    signal?: AbortSignal,
+  ) => Promise<{
+    host: HTMLElement;
+    controller: GhosttyTerminalController;
+  }>;
 };

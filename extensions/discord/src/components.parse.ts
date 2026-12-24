@@ -6,6 +6,8 @@ import {
   normalizeOptionalString,
   readNonBlankString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { isDiscordAgentControlCustomId } from "./component-custom-id.js";
+import { DISCORD_COMPONENT_SELECT_TYPES } from "./components.types.js";
 import type {
   DiscordComponentBlock,
   DiscordComponentButtonSpec,
@@ -33,7 +35,6 @@ function requireObject(value: unknown, label: string): Record<string, unknown> {
   return record;
 }
 
-// Body whitespace carries Markdown; control labels still use trimmed values.
 function readRequiredString(value: unknown, label: string, trim = true): string {
   if (typeof value !== "string") {
     throw new Error(`${label} must be a string`);
@@ -141,14 +142,14 @@ export function resolveDiscordComponentAttachmentName(value: string): string {
   return readAttachmentName(value, "Attachment reference");
 }
 
-const buttonStyles = new Map<string, ButtonStyle>([
+const buttonStyles = new Map<string, Exclude<ButtonStyle, ButtonStyle.Premium>>([
   ["secondary", ButtonStyle.Secondary],
   ["success", ButtonStyle.Success],
   ["danger", ButtonStyle.Danger],
   ["link", ButtonStyle.Link],
 ]);
 
-export function mapButtonStyle(style?: DiscordComponentButtonStyle): ButtonStyle {
+export function mapButtonStyle(style?: DiscordComponentButtonStyle) {
   return (
     buttonStyles.get(normalizeLowercaseStringOrEmpty(style ?? "primary")) ?? ButtonStyle.Primary
   );
@@ -174,6 +175,11 @@ function parseSelectOptions(
   });
 }
 
+function readAgentControlCustomId(raw: unknown): string | undefined {
+  const customId = normalizeOptionalString(raw);
+  return isDiscordAgentControlCustomId(customId) ? customId : undefined;
+}
+
 function parseButtonSpec(raw: unknown, label: string): DiscordComponentButtonSpec {
   const obj = requireObject(raw, label);
   const style = normalizeOptionalString(obj.style) as DiscordComponentButtonStyle | undefined;
@@ -191,18 +197,13 @@ function parseButtonSpec(raw: unknown, label: string): DiscordComponentButtonSpe
     disabled: asBoolean(obj.disabled),
     reusable: asBoolean(obj.reusable),
     allowedUsers: readOptionalStringArray(obj.allowedUsers, `${label}.allowedUsers`),
+    internalCustomId: readAgentControlCustomId(obj.internalCustomId),
   };
 }
 
 function parseSelectSpec(raw: unknown, label: string): DiscordComponentSelectSpec {
   const obj = requireObject(raw, label);
-  const type = readOptionalEnum(obj.type, `${label}.type`, [
-    "string",
-    "user",
-    "role",
-    "mentionable",
-    "channel",
-  ]);
+  const type = readOptionalEnum(obj.type, `${label}.type`, DISCORD_COMPONENT_SELECT_TYPES);
   return {
     type,
     callbackData: normalizeOptionalString(obj.callbackData),
@@ -212,6 +213,7 @@ function parseSelectSpec(raw: unknown, label: string): DiscordComponentSelectSpe
     maxValues: readOptionalInteger(obj.maxValues, `${label}.maxValues`, { min: 1, max: 25 }),
     options: parseSelectOptions(obj.options, `${label}.options`),
     allowedUsers: readOptionalStringArray(obj.allowedUsers, `${label}.allowedUsers`),
+    internalCustomId: readAgentControlCustomId(obj.internalCustomId),
   };
 }
 

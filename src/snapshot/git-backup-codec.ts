@@ -2,10 +2,8 @@ import { createHash } from "node:crypto";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { createInterface } from "node:readline";
 import type { DatabaseSync } from "node:sqlite";
 import { finished } from "node:stream/promises";
-import { stripPluginModelCatalogCredentials } from "../agents/plugin-model-catalog-repair.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { applyPrivateModeSync } from "../infra/private-mode.js";
 import { repairCanonicalSqliteIndexes } from "../infra/sqlite-index-schema.js";
@@ -19,7 +17,9 @@ import {
   quoteSqliteIdentifier as quoteIdentifier,
 } from "../infra/sqlite-schema-sql.js";
 import { publishVerifiedSqliteFile } from "../infra/sqlite-snapshot.js";
+import { decodeUtf8Chunks } from "../infra/utf8-input.js";
 import { normalizeAgentId } from "../routing/session-key.js";
+import { defaultRuntime } from "../runtime.js";
 import { assertOpenClawAgentDatabaseOwner } from "../state/openclaw-agent-db-maintenance.js";
 import {
   assertAgentSchemaVersion,
@@ -27,17 +27,15 @@ import {
   getOpenClawAgentMigrationSchema,
 } from "../state/openclaw-agent-db-schema-helpers.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
-import { openClawStateMigrationAssertions } from "../state/openclaw-state-db-maintenance.js";
+import {
+  getOpenClawStateReplaySchema,
+  openClawStateMigrationAssertions,
+} from "../state/openclaw-state-db-maintenance.js";
 import {
   assertSupportedStateSchemaVersion,
   readStateSchemaContentVersion,
 } from "../state/openclaw-state-db-schema-version.js";
-import { getOpenClawStateRuntimeSchema } from "../state/openclaw-state-schema-compatibility.js";
-import {
-  AGENT_SECRET_TABLE_NAMES,
-  STATE_SECRET_CONFIG_STATE_KEY_PREFIXES,
-  STATE_SECRET_TABLE_NAMES,
-} from "../state/secret-state-tables.js";
+import { gitBackupRedaction, redactGitBackupRow } from "./git-backup-sanitizer.js";
 import { hashSnapshotArtifact } from "./manifest.js";
 import { buildSnapshotValidator } from "./openclaw-snapshot-copy.js";
 import { assertFreshRestoreTarget, assertNoSqliteSidecarsSync } from "./restore-paths.js";
@@ -49,10 +47,6 @@ export const GIT_BACKUP_SCHEMA = "schema.sql";
 export const GIT_BACKUP_TABLES = "tables";
 
 const SAFE_TABLE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
-// Transcript FTS identities and watermarks rebuild together on Gateway startup;
-// retaining identities without the omitted FTS content would leave dangling rows.
-// backup_runs: the backup outcome log is written by every backup run, so dumping
-// it would make each cycle dirty the next one and defeat no-change detection.
 const GIT_BACKUP_PROJECTION_TABLES = [
   "backup_runs",
   "session_transcript_fts_rows",
@@ -64,6 +58,7 @@ export type GitBackupIdentity = import("./snapshot-provider.js").SnapshotDatabas
 export type GitBackupManifest = {
   schemaVersion: 1 | 2;
   identity: GitBackupIdentity;
+  postgresSource?: { storeId: string; namespace: string };
   userVersion: number;
   excludedTables: string[];
   excludedConfigStateKeyPrefixes: string[];
@@ -104,7 +99,9 @@ function normalizeIdentity(identity: GitBackupIdentity): GitBackupIdentity {
     return identity;
   }
   if (identity.role === "generic") {
-    requireSafeTableName(identity.id);
+    if (!/^[A-Za-z_][A-Za-z0-9_-]*$/.test(identity.id)) {
+      throw new Error(`Git backup store id is not filesystem-safe: ${identity.id}`);
+    }
     return identity;
   }
   const agentId = normalizeAgentId(identity.agentId);
@@ -143,7 +140,6 @@ function isVirtualShadow(name: string, virtualTables: readonly string[]): boolea
   );
 }
 
-// Bound table I/O by a batch plus the largest row, never by the complete table.
 const TABLE_BATCH_BYTES = 1024 * 1024;
 type TableColumn = { name: string; pk: number };
 type GitBackupTableDigest = { rows: number; sha256: string };
@@ -166,7 +162,6 @@ async function serializeGitBackupTable(
   table: string,
   outputPath?: string,
   rowFilter?: (row: Record<string, unknown>) => boolean,
-  redactCatalogCredentials = false,
 ): Promise<GitBackupTableDigest> {
   const columns = readTableColumns(database, table);
   if (columns.length === 0) {
@@ -177,8 +172,6 @@ async function serializeGitBackupTable(
     .toSorted((left, right) => left.pk - right.pk)
     .map((column) => `source.${quoteIdentifier(column.name)}`);
   const orderBy = primaryKey.length > 0 ? primaryKey.join(", ") : "source.rowid";
-  // Escape TEXT before node:sqlite can truncate embedded NULs. Keep filtering
-  // on decoded values and sorting on source columns, not escaped result aliases.
   const projection = columns.map(({ name }) => {
     const column = quoteIdentifier(name);
     return `${escapedSqliteText(column)} AS ${column}`;
@@ -209,17 +202,6 @@ async function serializeGitBackupTable(
       if (rowFilter && !rowFilter(source)) {
         continue;
       }
-      if (
-        redactCatalogCredentials &&
-        (source.scope === "plugin-model-catalog-v1" ||
-          source.scope === "plugin-model-catalog-migration-v1") &&
-        typeof source.value_json === "string"
-      ) {
-        source.value_json = stripPluginModelCatalogCredentials(source.value_json);
-        if (source.value_json === null) {
-          continue;
-        }
-      }
       const encoded: Record<string, unknown> = {};
       for (const column of columns) {
         encoded[column.name] = encodeSqliteValue(source[column.name]);
@@ -249,7 +231,6 @@ function schemaText(entries: SchemaEntry[], userVersion: number): string {
   return `${statements.join("\n\n")}\n-- PRAGMA user_version = ${userVersion}\n`;
 }
 
-/** Dump one verified SQLite copy into the deterministic Git repository layout. */
 export async function dumpGitBackupDatabase(params: {
   snapshotPath: string;
   outputPath: string;
@@ -269,24 +250,14 @@ export async function dumpGitBackupDatabase(params: {
     const virtualTables = entries
       .filter((entry) => /^\s*CREATE\s+VIRTUAL\s+TABLE\b/iu.test(entry.sql))
       .map((entry) => entry.name);
-    const redacted =
-      params.excludeSecrets === true
-        ? identity.role === "global"
-          ? STATE_SECRET_TABLE_NAMES
-          : AGENT_SECRET_TABLE_NAMES
-        : [];
     const existingTables = new Set(
       entries.filter((entry) => entry.type === "table").map((entry) => entry.name),
     );
-    // manifest.excludedTables documents redaction only; operational projection
-    // tables are always omitted and converge on next gateway startup.
-    const excludedTables = [...redacted].filter((table) => existingTables.has(table)).toSorted();
-    const excludedConfigStateKeyPrefixes =
-      identity.role === "global" &&
-      params.excludeSecrets === true &&
-      existingTables.has("config_machine_state")
-        ? [...STATE_SECRET_CONFIG_STATE_KEY_PREFIXES]
-        : [];
+    const { excludedTables, excludedConfigStateKeyPrefixes } = gitBackupRedaction(
+      identity,
+      existingTables,
+      params.excludeSecrets === true,
+    );
     const excluded = new Set<string>([...excludedTables, ...GIT_BACKUP_PROJECTION_TABLES]);
     const includedSchema = entries.filter(
       (entry) => !excluded.has(entry.name) && !excluded.has(entry.tableName),
@@ -312,22 +283,15 @@ export async function dumpGitBackupDatabase(params: {
     const tables: Record<string, { rows: number; sha256: string }> = {};
     for (const table of dataTables) {
       const rowFilter =
-        table === "config_machine_state" && excludedConfigStateKeyPrefixes.length > 0
-          ? (row: Record<string, unknown>) => {
-              // Fail closed: a malformed state_key is dropped, never risked into a backup.
-              const stateKey = row.state_key;
-              return (
-                typeof stateKey === "string" &&
-                !excludedConfigStateKeyPrefixes.some((prefix) => stateKey.startsWith(prefix))
-              );
-            }
+        params.excludeSecrets === true
+          ? (row: Record<string, unknown>) =>
+              redactGitBackupRow(table, row, identity, excludedConfigStateKeyPrefixes)
           : undefined;
       tables[table] = await serializeGitBackupTable(
         database,
         table,
         path.join(tablesPath, `${table}.jsonl`),
         rowFilter,
-        identity.role === "agent" && params.excludeSecrets === true && table === "cache_entries",
       );
     }
     const manifest: GitBackupManifest = {
@@ -377,7 +341,15 @@ export function parseGitBackupManifest(value: string, source: string): GitBackup
       (!Array.isArray(manifest.excludedConfigStateKeyPrefixes) ||
         manifest.excludedConfigStateKeyPrefixes.some((prefix) => typeof prefix !== "string"))) ||
     !manifest.tables ||
-    typeof manifest.tables !== "object"
+    typeof manifest.tables !== "object" ||
+    (manifest.postgresSource !== undefined &&
+      (!manifest.postgresSource ||
+        typeof manifest.postgresSource !== "object" ||
+        Array.isArray(manifest.postgresSource) ||
+        typeof manifest.postgresSource.storeId !== "string" ||
+        !manifest.postgresSource.storeId ||
+        typeof manifest.postgresSource.namespace !== "string" ||
+        !manifest.postgresSource.namespace))
   ) {
     throw new Error(`Git backup manifest has unsupported fields: ${source}`);
   }
@@ -411,7 +383,6 @@ function splitSchemaStatements(schema: string): string[] {
     const segment = schema.slice(cursor, cursor + end + 1);
     cursor += end + 1;
     const candidate = schema.slice(start, cursor).trim();
-    // CASE expressions also end in END; a trigger needs a standalone END statement.
     if (
       /^CREATE\s+TRIGGER\b/iu.test(candidate) &&
       !/^END\s*;$/iu.test(normalizeSqlWhitespace(segment))
@@ -425,10 +396,19 @@ function splitSchemaStatements(schema: string): string[] {
   }
   const trailing = schema.slice(start).trim();
   if (/^CREATE\s+TRIGGER\b/iu.test(trailing)) {
-    // Let SQLite reject an incomplete trigger instead of silently dropping it.
     statements.push(trailing);
   }
   return statements;
+}
+
+function execSchemaStatements(database: DatabaseSync, statements: readonly string[]): void {
+  for (const sql of statements) {
+    const statement = database.prepare(sql);
+    if (statement.sourceSQL !== sql) {
+      throw new Error("Git backup schema entry is not a single SQL statement.");
+    }
+    statement.run();
+  }
 }
 
 function unquoteSqlIdentifier(value: string): string {
@@ -488,8 +468,6 @@ function validateRestoredOwner(
       pathname: databasePath,
     });
     assertSupportedAgentSchemaVersion(database, databasePath);
-    // Restore the recorded representation; current-runtime admission and migration
-    // belong to Doctor, not lossless verification of a historical Git snapshot.
     assertAgentSchemaVersion(
       database,
       { agentId: identity.agentId, pathname: databasePath, version: userVersion },
@@ -508,7 +486,6 @@ function validateRestoredOwner(
   }
 }
 
-/** Load and hash one JSONL table without retaining the whole artifact. */
 async function loadGitBackupTable(
   database: DatabaseSync,
   table: string,
@@ -520,7 +497,6 @@ async function loadGitBackupTable(
      VALUES (${columns.map(() => "?").join(", ")})`,
   );
   const input = fsSync.createReadStream(inputPath);
-  const lines = createInterface({ input, crlfDelay: Infinity });
   const hash = createHash("sha256");
   input.on("data", (chunk: Buffer) => hash.update(chunk));
   const pending: Array<ReturnType<typeof decodeSqliteValue>[]> = [];
@@ -530,8 +506,6 @@ async function loadGitBackupTable(
     if (pending.length === 0) {
       return;
     }
-    // This database is private staging. Only verified publication exposes it;
-    // disk reads stay outside these bounded synchronous insert transactions.
     database.exec("BEGIN IMMEDIATE;");
     try {
       for (const values of pending) {
@@ -545,29 +519,43 @@ async function loadGitBackupTable(
     pending.length = 0;
     pendingBytes = 0;
   };
-  try {
-    for await (const line of lines) {
-      if (!line) {
-        continue;
-      }
-      const parsed = JSON.parse(line) as Record<string, unknown>;
-      pending.push(columns.map((column) => decodeSqliteValue(parsed[column.name])));
-      pendingBytes += Buffer.byteLength(line);
-      rows += 1;
-      if (pendingBytes >= TABLE_BATCH_BYTES) {
-        flush();
-      }
+  const loadLine = (record: string) => {
+    const line = record.endsWith("\r") ? record.slice(0, -1) : record;
+    if (!line) {
+      return;
     }
+    const parsed = JSON.parse(line) as Record<string, unknown>;
+    pending.push(columns.map((column) => decodeSqliteValue(parsed[column.name])));
+    pendingBytes += Buffer.byteLength(line);
+    rows += 1;
+    if (pendingBytes >= TABLE_BATCH_BYTES) {
+      flush();
+    }
+  };
+  try {
+    let remainder = "";
+    for await (const decoded of decodeUtf8Chunks(input, inputPath)) {
+      remainder += decoded;
+      let start = 0;
+      for (
+        let newline = remainder.indexOf("\n");
+        newline !== -1;
+        newline = remainder.indexOf("\n", start)
+      ) {
+        loadLine(remainder.slice(start, newline));
+        start = newline + 1;
+      }
+      remainder = remainder.slice(start);
+    }
+    loadLine(remainder);
     flush();
     return { rows, sha256: hash.digest("hex") };
   } finally {
-    lines.close();
     input.destroy();
     await finished(input).catch(() => undefined);
   }
 }
 
-/** Restore one materialized Git snapshot scope into a fresh SQLite file. */
 export async function restoreGitBackupDirectory(params: {
   sourcePath: string;
   targetPath: string;
@@ -588,16 +576,16 @@ export async function restoreGitBackupDirectory(params: {
   }
   if (manifest.schemaVersion === 2) {
     const { createLocalSnapshotProvider } = await import("./local-repository.js");
-    await createLocalSnapshotProvider({ repositoryPath: params.sourcePath }).restoreFresh(
-      { path: path.join(params.sourcePath, "postgres") },
-      targetPath,
-    );
+    await createLocalSnapshotProvider({
+      repositoryPath: params.sourcePath,
+      expectedPostgresSource: manifest.postgresSource,
+    }).restoreFresh({ path: path.join(params.sourcePath, "postgres") }, targetPath);
     return {
       manifest,
       targetPath,
       tables: [],
-      excludedTables: [],
-      excludedConfigStateKeyPrefixes: [],
+      excludedTables: manifest.excludedTables,
+      excludedConfigStateKeyPrefixes: manifest.excludedConfigStateKeyPrefixes,
     };
   }
   const schema = await fs.readFile(path.join(params.sourcePath, GIT_BACKUP_SCHEMA), "utf8");
@@ -623,16 +611,15 @@ export async function restoreGitBackupDirectory(params: {
     targetDirectory,
     ".git-backup-restore-",
   );
-  applyPrivateModeSync(stagingDirectory, 0o700);
-  const stagedPath = path.join(stagingDirectory, SNAPSHOT_SQLITE_FILENAME);
-  const stagedHandle = await fs.open(stagedPath, "wx", 0o600);
-  await stagedHandle.close();
-  const database = openNodeSqliteDatabase(stagedPath);
+  let database: DatabaseSync | undefined;
   try {
+    applyPrivateModeSync(stagingDirectory, 0o700);
+    const stagedPath = path.join(stagingDirectory, SNAPSHOT_SQLITE_FILENAME);
+    const stagedHandle = await fs.open(stagedPath, "wx", 0o600);
+    await stagedHandle.close();
+    database = openNodeSqliteDatabase(stagedPath);
     database.exec("PRAGMA foreign_keys = OFF; PRAGMA journal_mode = DELETE;");
-    for (const statement of [...plainTables, ...indexes]) {
-      database.exec(statement);
-    }
+    execSchemaStatements(database, [...plainTables, ...indexes]);
     for (const [table, expected] of Object.entries(manifest.tables)) {
       requireSafeTableName(table);
       const actual = await loadGitBackupTable(
@@ -647,15 +634,10 @@ export async function restoreGitBackupDirectory(params: {
         throw new Error(`Git backup table row count mismatch: ${table}`);
       }
     }
-    for (const statement of virtual) {
-      if (/\bUSING\s+vec0\b/iu.test(statement)) {
-        continue;
-      }
-      database.exec(statement);
-    }
-    for (const statement of triggers) {
-      database.exec(statement);
-    }
+    execSchemaStatements(database, [
+      ...virtual.filter((statement) => !/\bUSING\s+vec0\b/iu.test(statement)),
+      ...triggers,
+    ]);
     for (const statement of virtual) {
       const name = schemaObjectName(statement, "virtual");
       if (name && /\bUSING\s+fts5\b/iu.test(statement) && /\bcontent\s*=/iu.test(statement)) {
@@ -666,34 +648,29 @@ export async function restoreGitBackupDirectory(params: {
           .run();
       }
     }
-    // Transcript FTS and its identities stay empty. Omission of the watermark makes
-    // Gateway startup reconciliation rebuild both from canonical transcripts.
     database.exec(`PRAGMA user_version = ${manifest.userVersion};`);
-    // Redacted and operational projection tables are absent from Git. Recreate
-    // their canonical empty schemas before enforcing database ownership.
     const ownerSchema =
       restoreIdentity.role === "global"
-        ? getOpenClawStateRuntimeSchema({ includeVersionLazyAdditiveTables: false })
-        : getOpenClawAgentMigrationSchema(manifest.userVersion);
+        ? getOpenClawStateReplaySchema(database, { includeVersionLazyAdditiveTables: false })
+        : restoreIdentity.role === "agent"
+          ? getOpenClawAgentMigrationSchema(manifest.userVersion)
+          : undefined;
     if (
+      ownerSchema &&
       restoreIdentity.role === "global" &&
       readStateSchemaContentVersion(database) < OPENCLAW_STATE_SCHEMA_VERSION
     ) {
-      // Historical tables already have their recorded DDL. Only recreate omitted
-      // tables here; current indexes can depend on columns owned by a later migration.
       const omitted = new Set([...manifest.excludedTables, ...GIT_BACKUP_PROJECTION_TABLES]);
       for (const table of getCanonicalSqliteTableNames(ownerSchema)) {
         if (omitted.has(table)) {
           database.exec(extractSqliteTableSchema(ownerSchema, table));
         }
       }
-    } else {
+    } else if (ownerSchema) {
       database.exec(ownerSchema);
     }
-    if (restoreIdentity.role === "agent") {
-      // Index definitions can improve without a schema-version bump. Normalize
-      // derived indexes only in private staging; rows and version markers stay intact.
-      repairCanonicalSqliteIndexes(database, stagedPath, ownerSchema);
+    if (restoreIdentity.role === "agent" && ownerSchema) {
+      repairCanonicalSqliteIndexes(database, stagedPath, ownerSchema, { integrity: {} });
     }
     validateRestoredOwner(database, stagedPath, restoreIdentity, manifest.userVersion);
     const tables: GitBackupTableResult[] = [];
@@ -740,11 +717,15 @@ export async function restoreGitBackupDirectory(params: {
       excludedConfigStateKeyPrefixes: manifest.excludedConfigStateKeyPrefixes,
     };
   } catch (error) {
-    if (database.isOpen) {
+    if (database?.isOpen) {
       database.close();
     }
     throw error;
   } finally {
-    await fs.rm(stagingDirectory, { recursive: true, force: true }).catch(() => undefined);
+    await fs.rm(stagingDirectory, { recursive: true, force: true }).catch(() => {
+      defaultRuntime.error(
+        `Warning: Git backup temporary files may remain under ${stagingDirectory}; cleanup failed: inspect and remove the directory when safe.`,
+      );
+    });
   }
 }

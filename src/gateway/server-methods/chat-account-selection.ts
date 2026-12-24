@@ -23,11 +23,8 @@ export async function prepareChatAccountSelection(params: {
   authStore: AuthProfileStore;
   sessionEntry?: ChatMetadataSessionEntry;
   requesterProfileId?: string;
-  readRequesterProfileId?: () => string | undefined;
 }): Promise<() => ChatAccountSelection> {
-  const requesterProfileId = params.readRequesterProfileId
-    ? params.readRequesterProfileId()
-    : params.requesterProfileId;
+  const requesterProfileId = params.requesterProfileId;
   const authProfileId = params.sessionEntry?.authProfileOverride?.trim();
   let personal: UserModelAccount | undefined;
   let ownerDisplayName: string | null | undefined;
@@ -69,8 +66,7 @@ export async function prepareChatAccountSelection(params: {
   return () => {
     if (
       isCurrent?.() === false ||
-      params.sessionEntry?.authProfileOverride?.trim() !== authProfileId ||
-      (params.readRequesterProfileId && params.readRequesterProfileId() !== requesterProfileId)
+      params.sessionEntry?.authProfileOverride?.trim() !== authProfileId
     ) {
       throw new PreparedModelRuntimePublicationSupersededError(
         "Personal account changed while preparing its metadata. Retry the request.",
@@ -80,7 +76,6 @@ export async function prepareChatAccountSelection(params: {
   };
 }
 
-/** The session owns this preference; it is not a receipt for the account that served a turn. */
 export function resolveChatAccountSelection(params: {
   authStore: AuthProfileStore;
   sessionEntry?: ChatMetadataSessionEntry;
@@ -105,8 +100,6 @@ export function resolveChatAccountSelection(params: {
   if (personal) {
     return { kind: "personal", authProfileId, label: personal.label, source };
   }
-  // Session access permits using its established selection, not inspecting
-  // another person's provider identity or discovering a credential locator.
   const rawDisplayName = params.ownerDisplayName?.trim();
   const displayName = rawDisplayName ? toUSVString(rawDisplayName) : undefined;
   return {

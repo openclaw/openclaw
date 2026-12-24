@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { resolveOpenClawCliInvocation } from "../../cli-invocation.mjs";
 import { scrubDoctorErrorMessage } from "../flows/doctor-error-message.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import {
@@ -17,7 +18,6 @@ import {
 } from "./signal-exit-barrier.js";
 import { runUpdateDoctorProcess } from "./update-cli/update-command-doctor-child.js";
 
-/** The native stdout adapter retains the existing file IPC and child settlement owner. */
 export async function tryRunDoctorResultBridge(argv: string[]): Promise<boolean> {
   if (process.env[UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH_ENV]?.trim() !== "-") {
     return false;
@@ -46,9 +46,10 @@ export async function tryRunDoctorResultBridge(argv: string[]): Promise<boolean>
   let exitCode = 1;
   let failed = false;
   try {
+    const invocation = resolveOpenClawCliInvocation({ entryPath: argv[1], args: argv.slice(2) });
     worker = runUpdateDoctorProcess(
       { root, runId: randomUUID(), onProcessSettlement: (step) => (settlement = step) },
-      [process.execPath, ...process.execArgv, ...argv.slice(1)],
+      [invocation.command, ...invocation.args],
       {
         cwd: process.cwd(),
         baseEnv: process.env,
@@ -57,7 +58,9 @@ export async function tryRunDoctorResultBridge(argv: string[]): Promise<boolean>
         maxOutputBytes: 4 * 1024 * 1024,
         terminateOnOutputLimit: true,
         terminateOnOutputError: true,
-        onOutputChunk: (chunk, stream) => process[stream].write(chunk),
+        onOutputChunk: (chunk, stream) => {
+          process[stream].write(chunk);
+        },
       },
     );
     try {
@@ -86,8 +89,6 @@ export async function tryRunDoctorResultBridge(argv: string[]): Promise<boolean>
       !failureFacts.length &&
       settlement?.exitCode === 0 &&
       settlement.advisory?.kind === "recoverable-maintenance";
-    // A missing classified result must remain missing at the native boundary;
-    // process settlement alone cannot certify that required Doctor work finished.
     if (captured) {
       await writeUpdatePostInstallDoctorResult({ resultPath: "-", result });
     }

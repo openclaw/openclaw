@@ -31,16 +31,18 @@ import {
   workspaceTransfer,
   workspaceSnapshot,
 } from "./node-worker-tunnel.test-support.js";
-import { WorkerEnvironmentInventoryClosedError } from "./store-errors.js";
+import {
+  WorkerEnvironmentInventoryClosedError,
+  WorkerEnvironmentMutationPendingError,
+} from "./store-errors.js";
 import { verifyReconciledWorkspaceFinal } from "./workspace-finalize.js";
 import { workerProjectSeedKey } from "./workspace-git-base.js";
-import type { WorkspaceReconcileMetrics } from "./workspace-hash-memo.js";
+import { useAgedWorkspaceHashClock } from "./workspace-hash-memo.test-support.js";
 import { captureWorkspaceManifest } from "./workspace-manifest-worker.js";
 import { serializeWorkerWorkspaceManifest } from "./workspace-manifest.js";
 import { workerWorkspaceResultRef } from "./workspace-result-staging.js";
 
 const workspaceInfo = vi.hoisted(() => vi.fn());
-const workspaceDebug = vi.hoisted(() => vi.fn());
 const tunnelWarn = vi.hoisted(() => vi.fn());
 vi.mock("../../logging/subsystem.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../logging/subsystem.js")>();
@@ -49,7 +51,7 @@ vi.mock("../../logging/subsystem.js", async (importOriginal) => {
     createSubsystemLogger: (subsystem: string) => {
       const logger = actual.createSubsystemLogger(subsystem);
       if (subsystem === "gateway/worker-workspace") {
-        return { ...logger, debug: workspaceDebug, info: workspaceInfo };
+        return { ...logger, info: workspaceInfo };
       }
       return subsystem === "gateway/worker-tunnel" ? { ...logger, warn: tunnelWarn } : logger;
     },
@@ -57,6 +59,7 @@ vi.mock("../../logging/subsystem.js", async (importOriginal) => {
 });
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+useAgedWorkspaceHashClock();
 
 describe("node worker tunnel manager", () => {
   it.for<[string, boolean]>([
@@ -86,8 +89,6 @@ describe("node worker tunnel manager", () => {
         "-c",
         "user.email=gateway-author@example.invalid",
       ];
-      // The real fallback reader must see the temporary source identity,
-      // without clearing inherited Git policy or changing process.env.
       const runCommand = runCommandWithTimeout;
       const sourceGit = vi
         .spyOn(await import("../../process/exec.js"), "runCommandWithTimeout")
@@ -163,8 +164,6 @@ describe("node worker tunnel manager", () => {
         getEnvironment: environment,
         listEnvironments: () => [environment()],
         getTransport: () => nodeTransport,
-        launchNodeWorker: vi.fn(),
-        validateWorkerTurn: () => true,
         workspaceTransfer: transfer,
       }).start(startRequest());
 
@@ -206,8 +205,6 @@ describe("node worker tunnel manager", () => {
         ).trim();
       const name = readRemoteAuthor("name");
       const email = readRemoteAuthor("email");
-      // The simulated node commits with the identity production persisted there;
-      // caller-owned author overrides must not replace that remote fixture context.
       const commitEnv = {
         ...gitEnv,
         GIT_AUTHOR_NAME: name,
@@ -289,8 +286,6 @@ describe("node worker tunnel manager", () => {
         attachedSessionIds: [environmentId === "environment-1" ? "session-1" : "session-2"],
       }),
       getTransport: transport,
-      launchNodeWorker: vi.fn(),
-      validateWorkerTurn: () => true,
       workspaceTransfer: {
         ...workspaceTransfer(),
         close,
@@ -347,7 +342,6 @@ describe("node worker tunnel manager", () => {
         workspaceTransfer: { ...workspaceTransfer(), close, closeAll },
       });
       await manager.start(startRequest());
-      // A terminal state-database failure revokes the inventory before Gateway shutdown.
       inventoryOpen = false;
 
       if (closed) {
@@ -357,6 +351,30 @@ describe("node worker tunnel manager", () => {
       }
       expect(manager.status(record.environmentId)).toBe("stopped");
       expect(close).toHaveBeenCalledWith(record.environmentId);
+      expect(closeAll).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each(["ordinary", "pending-without-settlement", "pending-after-settlement"] as const)(
+    "preserves %s stored-owner failures",
+    async (kind) => {
+      const record = environment();
+      const error =
+        kind === "ordinary"
+          ? new Error("Stored owner is unreadable")
+          : new WorkerEnvironmentMutationPendingError(record.environmentId);
+      const getEnvironment = vi.fn(() => {
+        throw error;
+      });
+      const closeAll = vi.fn(async () => {});
+      const manager = createManager(record, {
+        getEnvironment,
+        workspaceTransfer: workspaceTransfer({ closeAll }),
+      });
+      const settlement = kind === "pending-without-settlement" ? undefined : Promise.resolve();
+
+      await expect(manager.stopAll(settlement)).rejects.toBe(error);
+      expect(getEnvironment).toHaveBeenCalledTimes(kind === "pending-after-settlement" ? 2 : 1);
       expect(closeAll).toHaveBeenCalledOnce();
     },
   );
@@ -835,7 +853,7 @@ describe("node worker tunnel manager", () => {
   });
 
   it.each([640])(
-    "reuses the placement hash memo across node reconciliations (%s files)",
+    "checks final node workspace reconciliation after a same-size change (%s files)",
     async (fileCount) => {
       const record = environment();
       const localPath = tempDirs.make("node-worker-memo-persist-");
@@ -863,7 +881,6 @@ describe("node worker tunnel manager", () => {
       await fs.mkdir(remoteManifests, { recursive: true });
       await fs.writeFile(path.join(remoteManifests, `${manifestRef.slice(7)}.json`), raw);
       const nodeTransport = transport();
-      const memoInputs: Array<Array<[string, string]>> = [];
       const captureBytes: Array<{ input: number; output: number }> = [];
       nodeTransport.invoke = withWorkspaceDrain(async ({ command, params }) => {
         if (command === NODE_WORKER_ENVIRONMENT_STOP_COMMAND) {
@@ -879,15 +896,16 @@ describe("node worker tunnel manager", () => {
             }),
           };
         }
-        if (input.argv.at(-1) === "memo-v1") {
-          memoInputs.push(JSON.parse(input.input!));
-        }
-        const result = await runCommandWithTimeout([process.execPath, ...input.argv.slice(1)], {
-          input: input.input,
-          cwd: remoteWorkspaceDir,
-          timeoutMs: 10_000,
-          baseEnv: { PATH: process.env.PATH, HOME: remoteHome },
-        });
+        const clock = `data:text/javascript,Date.now=()=>${Date.now() + 60_000};`;
+        const result = await runCommandWithTimeout(
+          [process.execPath, "--import", clock, ...input.argv.slice(1)],
+          {
+            input: input.input,
+            cwd: remoteWorkspaceDir,
+            timeoutMs: 10_000,
+            baseEnv: { PATH: process.env.PATH, HOME: remoteHome },
+          },
+        );
         const { stdout, stderr, code, signal, killed, termination } = result;
         if (input.argv.at(-1) === "memo-v1") {
           captureBytes.push({
@@ -929,7 +947,6 @@ describe("node worker tunnel manager", () => {
         commit: vi.fn(async () => {}),
         abort: vi.fn(async () => {}),
       };
-      workspaceDebug.mockClear();
 
       for (let turn = 0; turn < 2; turn += 1) {
         const reconciliation = await handle.reconcileWorkspace({
@@ -945,42 +962,13 @@ describe("node worker tunnel manager", () => {
         await verifyReconciledWorkspaceFinal(reconciliation, quiescence);
       }
 
-      const reports = workspaceDebug.mock.calls
-        .filter(([message]) => message === "worker workspace reconcile completed")
-        .map(([, data]) => data as WorkspaceReconcileMetrics);
-      expect(reports).toHaveLength(2);
-      // Turn one hashes the managed worktree; turn two must reuse the
-      // placement-owned memo instead of re-hashing every file.
-      expect(reports[0]!.gateway.contentHashCount).toBeGreaterThan(0);
-      expect(reports[1]!.gateway.contentHashCount).toBe(0);
-      expect(reports[1]!.gateway.memoHitCount).toBeGreaterThan(0);
-      const retained = memoInputs[1]!.length;
-      const uncached = fileCount - retained;
-      expect(retained).toBeGreaterThan(0);
-      expect(reports[0]).toMatchObject({
-        remoteManifestCalls: 1,
-        remoteContentHashCount: fileCount,
-      });
-      expect(reports[1]).toMatchObject({
-        remoteManifestCalls: 1,
-        remoteContentHashCount: uncached,
-        remoteMemoHitCount: retained,
-      });
-      expect(memoInputs).toHaveLength(2);
-      expect(memoInputs[0]).toEqual([]);
-      expect(memoInputs.slice(1).every((entries) => entries.length === retained)).toBe(true);
-      expect(memoInputs.flat().every(([identity]) => identity.startsWith("worker:"))).toBe(true);
-      expect(reports[1]!.remoteManifestWallDurationMs).toBeGreaterThan(0);
+      expect(captureBytes).toHaveLength(2);
       expect(
         captureBytes.every((bytes) => bytes.input <= NODE_WORKER_WORKSPACE_STDIN_MAX_BYTES),
       ).toBe(true);
       expect(
         captureBytes.every((bytes) => bytes.output <= NODE_WORKER_WORKSPACE_STDOUT_MAX_BYTES),
       ).toBe(true);
-      if (fileCount > 1) {
-        expect(retained).toBeLessThan(fileCount);
-        expect(reports[1]!.remoteMemoTruncatedCount).toBeGreaterThan(0);
-      }
 
       await fs.writeFile(path.join(remoteWorkspaceDir, files[0]!), "next  turn\n");
       await fs.utimes(
@@ -1005,4 +993,22 @@ describe("node worker tunnel manager", () => {
       await handle.stop();
     },
   );
+
+  it("retries pending reads from a projection retained across module reloads", async () => {
+    vi.resetModules();
+    const reloaded = await import("./store-errors.js");
+    const record = environment();
+    const getEnvironment = vi
+      .fn(() => undefined)
+      .mockImplementationOnce(() => {
+        throw new reloaded.WorkerEnvironmentMutationPendingError(record.environmentId);
+      });
+    const manager = createManager(record, {
+      getEnvironment,
+      workspaceTransfer: workspaceTransfer({ closeAll: async () => {} }),
+    });
+
+    await manager.stopAll(Promise.resolve());
+    expect(getEnvironment).toHaveBeenCalledTimes(2);
+  });
 });

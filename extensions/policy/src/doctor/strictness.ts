@@ -1,4 +1,3 @@
-// Policy doctor strictness comparisons for scoped policy overlays.
 import { normalizeProviderId } from "openclaw/plugin-sdk/provider-model-shared";
 import { normalizeAccountId, normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import {
@@ -50,7 +49,7 @@ function routingProbesAtLeastAsStrict(candidate: unknown, baseline: unknown): bo
       return false;
     }
     const candidateEntry = candidateById.get(baselineEntry.id);
-    if (!isRecord(candidateEntry)) {
+    if (candidateEntry === undefined) {
       return false;
     }
     const candidateRoute = canonicalRoutingRoute(candidateEntry.route);
@@ -125,8 +124,6 @@ function canonicalRoutingRoute(value: unknown): string | undefined {
   }
   return JSON.stringify({
     channel: normalizeLowercaseStringOrEmpty(value.channel),
-    // Probe account ids are inbound values, not binding patterns, so "*" follows
-    // resolveAgentRoute and normalizes to the default account rather than a wildcard.
     accountId: normalizeAccountId(value.accountId as string | undefined),
     peer,
     parentPeer,

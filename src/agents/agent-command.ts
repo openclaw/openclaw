@@ -1,14 +1,12 @@
+import { randomUUID } from "node:crypto";
 import { addAbortListener } from "node:events";
+import { clearCommittedSessionResetRuntimeState } from "../auto-reply/reply/session-reset-cleanup.js";
 import type { VerboseLevel } from "../auto-reply/thinking.js";
 import type { CliDeps } from "../cli/deps.types.js";
+import { captureSessionGoalBudget } from "../config/sessions/goals-transitions.js";
 import { createSessionWorkStartChangedError } from "../config/sessions/lifecycle.js";
-import type { RestartRecoveryTerminalDeliveryEvidenceResult } from "../config/sessions/restart-recovery-types.js";
-import {
-  captureSessionActorStorageOwner,
-  readCapturedSessionActorEntry,
-} from "../config/sessions/session-actor-storage-binding.js";
-import { resolveSessionWorkStartBlock } from "../config/sessions/session-work-start.js";
-import { normalizeStoreSessionKey } from "../config/sessions/store-entry.js";
+import { composeSessionSourceAssertion } from "../config/sessions/session-source-authority.js";
+import type { InternalSessionEntry } from "../config/sessions/types.js";
 import {
   assertAgentRunLifecycleGenerationCurrent,
   captureAgentRunLifecycleGeneration,
@@ -17,29 +15,26 @@ import {
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
-import { isSubagentSessionKey } from "../routing/session-key.js";
-import { defaultRuntime, type RuntimeEnv } from "../runtime.js";
-import { isSubagentCoordinationInputProvenance } from "../sessions/input-provenance.js";
+import { defaultRuntime, type RuntimeEnv, withoutRuntimeOutput } from "../runtime.js";
+import { isCompletionReportInputProvenance } from "../sessions/input-provenance.js";
 import { resolveSendPolicy } from "../sessions/send-policy.js";
-import { beginSessionWorkAdmission } from "../sessions/session-lifecycle-admission.js";
+import { withSessionTurn } from "../sessions/session-controller.admission.js";
+import { getCurrentSessionControllerOwner } from "../sessions/session-controller.lifecycle.js";
 import { classifySessionStateActor } from "../sessions/session-state-events.js";
 import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
 import { sessionDeliveryChannel, type DeliveryContext } from "../utils/delivery-context.read.js";
 import {
   executionIdentity,
+  narrowToolsAllowToSenderCeiling,
   prepareAgentCommandExecutionIdentity,
   sanitizePublicAgentCommandIngressOpts,
   type AgentCommandAdmissionIngress,
 } from "./agent-command-execution-identity.js";
-import { runLocalAgentCommand } from "./agent-command-local.js";
-import { runWithAgentCommandRecoveryOwner } from "./agent-command-recovery-owner.js";
 import {
-  bindCommandHarnessCompletionAssertion,
-  resolveCommandRecoveryOptions,
-  shouldPersistRestartRecoveryContextClaim,
-} from "./agent-command-restart-recovery.js";
-import { runAcpAgentCommand } from "./command/acp-execution.js";
-import { repairPendingAssistantTranscriptTurns } from "./command/assistant-transcript-repair.js";
+  beginAgentCommandSessionEffect,
+  repairAgentCommandSessionTranscript,
+} from "./agent-command-session-effect.js";
+import { resolveAgentConfig } from "./agent-scope-config.js";
 import { persistAgentSession } from "./command/attempt-execution.shared.js";
 import { finishAgentCommandCleanup } from "./command/cleanup.js";
 import { createCompactionSessionIdReporter } from "./command/compaction-accounting.js";
@@ -52,27 +47,34 @@ import {
   type PreparedAgentCommandRuntimeContext,
 } from "./command/prepare.js";
 import { runEmbeddedAgentAttempt } from "./command/run-embedded-attempt.js";
-import { loadSessionStoreRuntime, resolveAgentCommandDeps } from "./command/runtime-loaders.js";
+import { resolveAgentCommandDeps } from "./command/runtime-loaders.js";
 import { prepareCurrentRunDelivery } from "./command/session-helpers.js";
 import {
   prepareCommandSessionDiffBaseline,
-  prepareCommandSessionRecoveryEntry,
   prepareEmbeddedSessionState,
 } from "./command/session-preparation.js";
-import { clearRotatedSessionMetadata } from "./command/session.js";
 import type {
   AgentCommandGatewayIngressOpts,
   AgentCommandIngressOpts,
   AgentCommandOpts,
 } from "./command/types.js";
+import {
+  hasRunEntryGoalUsage,
+  type RunEntryGoalUsage,
+} from "./embedded-agent-runner/run-entry-goal-usage.js";
 import { createInternalSessionEffectsCleanup } from "./internal-session-effects.js";
-import type { MainSessionRecoveryPendingTarget } from "./main-session-recovery/main-session-recovery-store.js";
+import {
+  isAgentRunDirectAbortReason,
+  isAgentRunRestartAbortReason,
+  isAgentRunSupersededAbortReason,
+} from "./run-termination.js";
 import { withAgentPluginRegistry } from "./runtime-plugins.js";
 import { beginForegroundSessionMaintenance } from "./session-maintenance/coordinator.js";
 import {
   scheduleSessionMaintenance,
   type SessionMaintenanceRequest,
 } from "./session-maintenance/run.js";
+import { clearRotatedSessionMetadata } from "./session-reset-metadata.js";
 import { measureAgentStartup } from "./startup-timing.js";
 
 const log = createSubsystemLogger("agents/agent-command");
@@ -84,33 +86,55 @@ async function agentCommandInternal(
   deps?: CliDeps,
   watchSkills = false,
 ) {
-  const sessionSource = prepared.sessionKey
-    ? captureSessionActorStorageOwner(
-        {
-          agentId: prepared.sessionAgentId,
-          storePath: prepared.storePath,
-          sessionKey: prepared.sessionKey,
+  let maintenanceRequest: SessionMaintenanceRequest | undefined;
+  return await withSessionTurn(
+    {
+      sessionKey: prepared.sessionKey,
+      sessionId: prepared.sessionId,
+      agentId: prepared.sessionAgentId,
+      storePath: prepared.storePath,
+      abortSignal: prepared.opts.abortSignal,
+      detached: prepared.opts.sessionEffects === "internal",
+    },
+    async (_operation, abortSignal) => {
+      prepared.opts.assertTurnAdmissionCurrent?.();
+      return await agentCommandInternalOwned(
+        { ...prepared, opts: { ...prepared.opts, abortSignal } },
+        admissionIngress,
+        runtime,
+        deps,
+        watchSkills,
+        (request) => {
+          maintenanceRequest = request;
         },
-        {
-          assertCurrent() {
-            prepared.opts.assertSourceCurrent?.();
-          },
-          authorize() {},
-        },
-      )
-    : undefined;
+      );
+    },
+  ).finally(() => {
+    if (maintenanceRequest) {
+      scheduleSessionMaintenance(maintenanceRequest);
+    }
+  });
+}
+
+async function agentCommandInternalOwned(
+  prepared: Awaited<ReturnType<typeof prepareAgentCommandExecution>>,
+  admissionIngress: AgentCommandAdmissionIngress,
+  runtime: RuntimeEnv = defaultRuntime,
+  deps?: CliDeps,
+  watchSkills = false,
+  retainMaintenanceRequest?: (request: SessionMaintenanceRequest) => void,
+) {
   const resolvedDeps = await resolveAgentCommandDeps(deps);
   const isRawModelRun = prepared.opts.modelRun === true || prepared.opts.promptMode === "none";
   const suppressVisibleSessionEffects = prepared.opts.sessionEffects === "internal";
   const preserveUserFacingSessionModelState =
     prepared.opts.preserveUserFacingSessionModelState === true;
   const lifecycleAbortController = new AbortController();
-  const preparedOpts = resolveCommandRecoveryOptions(prepared);
+  const preparedOpts = prepared.opts;
   const parentAbortSignal = preparedOpts.abortSignal;
   if (parentAbortSignal?.aborted) {
     lifecycleAbortController.abort(parentAbortSignal.reason);
   }
-  // Node 24's AbortSignal.any can replace an unread reason when another source aborts.
   using _ =
     parentAbortSignal && !parentAbortSignal.aborted
       ? addAbortListener(parentAbortSignal, () => {
@@ -121,9 +145,17 @@ async function agentCommandInternal(
     prepared.sessionId,
     preparedOpts.onSessionIdChanged,
   );
+  const turnOwner = getCurrentSessionControllerOwner();
+  const recordCompactionSessionId = (sessionId: string) => {
+    turnOwner?.updateSessionId(sessionId);
+    compactionSessionIdReporter.onCompactionCommitted(sessionId);
+  };
   let opts: AgentCommandOpts = {
     ...preparedOpts,
-    onSessionIdChanged: compactionSessionIdReporter.onSessionIdChanged,
+    onSessionIdChanged: (sessionId) => {
+      turnOwner?.updateSessionId(sessionId);
+      compactionSessionIdReporter.onSessionIdChanged(sessionId);
+    },
     abortSignal: lifecycleAbortController.signal,
   };
   const preparedContext = { ...prepared };
@@ -135,6 +167,7 @@ async function agentCommandInternal(
     sessionStore,
     storePath,
     isNewSession,
+    automaticReset,
     sessionAgentId,
     workspaceDir,
     cwd,
@@ -145,26 +178,18 @@ async function agentCommandInternal(
   } = preparedContext;
   const isIncognito =
     prepared.sessionEntry?.incognito === true || isIncognitoSessionKey(sessionKey);
-  // Provider and persistence errors can include temporary conversation content.
   const diagnosticError = (error: unknown) =>
     formatErrorMessage(isIncognito ? "Incognito agent error." : error);
   let lifecycleGeneration = opts.lifecycleGeneration ?? captureAgentRunLifecycleGeneration(runId);
   let sessionEntry = prepared.sessionEntry,
     runOwnedSessionId = sessionId;
-  // Subagent-lane turns are the parent's own task dispatch into the child (they
-  // carry no inter_session provenance today); classifying them as human would tell
-  // the parent a human interjected on every spawn, for embedded and ACP children alike.
   const sessionStateActor = classifySessionStateActor({
     inputProvenance: opts.inputProvenance,
     internalEvents: opts.internalEvents,
     sessionEffects: opts.sessionEffects,
   });
   let sessionReboundDuringRun = false;
-  let trackedRestartRecoveryDeliveryClaim = false;
   let currentRunDeliveryContext: DeliveryContext | undefined;
-  let restartRecoveryTerminalDeliveryEvidence:
-    | RestartRecoveryTerminalDeliveryEvidenceResult
-    | undefined;
   const preparedSessionId = sessionEntry?.sessionId;
   const { track: trackInternalModelRunTarget, cleanup: cleanupInternalModelRunTargets } =
     createInternalSessionEffectsCleanup({
@@ -177,7 +202,7 @@ async function agentCommandInternal(
       },
     });
 
-  let sessionWorkAdmission: Awaited<ReturnType<typeof beginSessionWorkAdmission>> | undefined;
+  let sessionWorkAdmission: Awaited<ReturnType<typeof beginAgentCommandSessionEffect>> | undefined;
   let releaseForeground: (() => void) | undefined;
   let maintenanceRequest: SessionMaintenanceRequest | undefined;
   let preparedRunAdmission: ReturnType<typeof prepareAgentCommandExecutionIdentity> | undefined;
@@ -197,97 +222,30 @@ async function agentCommandInternal(
       sessionStateActor.actorType === "human" &&
       !isSubagentLane &&
       !opts.internalEvents?.length &&
-      opts.bootstrapContextRunKind !== "heartbeat" &&
       opts.bootstrapContextRunKind !== "cron"
     ) {
       releaseForeground = await beginForegroundSessionMaintenance(sessionKey ?? sessionId);
     }
     assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
-    const sessionStoreRuntime =
-      storePath && sessionKey ? await loadSessionStoreRuntime() : undefined;
-    // Reset marks its mutation before interrupting work. An aborted run must not
-    // queue behind that mutation or reset would wait on the run holding the queue.
-    sessionWorkAdmission = await beginSessionWorkAdmission({
-      agentId: sessionAgentId,
-      scope: storePath ?? `agent:${sessionAgentId}`,
-      isSettling: opts.isTerminalOutcomeObserved,
-      identities: [sessionKey, sessionId],
-      run: {
-        runId,
-        sessionKey,
-        sessionId,
-        agentId: sessionAgentId,
-        controlUiVisible:
-          !suppressVisibleSessionEffects &&
-          !isSubagentCoordinationInputProvenance(opts.inputProvenance),
-      },
-      signal: opts.abortSignal,
-      onInterrupt: (reason) => {
-        if (opts.abortSignal?.aborted) {
-          return undefined;
-        }
-        lifecycleAbortController.abort(reason);
-        return { runId };
-      },
-      assertAllowed: async () => {
-        const scope = { agentId: sessionAgentId, storePath, sessionKey: sessionKey ?? "" };
-        const currentEntry =
-          sessionStoreRuntime && storePath && sessionKey
-            ? sessionSource
-              ? readCapturedSessionActorEntry(sessionSource, normalizeStoreSessionKey(sessionKey))
-              : await sessionStoreRuntime.readSessionEntryInWorker({
-                  ...scope,
-                  readConsistency: "latest",
-                })
-            : sessionEntry;
-        if (!currentEntry && preparedSessionId) {
-          throw createSessionWorkStartChangedError(sessionKey ?? sessionId);
-        }
-        const matchesIntentionalRollover =
-          isNewSession && currentEntry?.sessionId === preparedSessionId;
-        if (currentEntry && currentEntry.sessionId !== sessionId && !matchesIntentionalRollover) {
-          throw createSessionWorkStartChangedError(sessionKey ?? sessionId);
-        }
-        const workStartError = resolveSessionWorkStartBlock(sessionKey ?? sessionId, currentEntry);
-        if (workStartError) {
-          throw workStartError;
-        }
-        operatorSession?.assertAuthorized(currentEntry);
-        sessionEntry = currentEntry;
-        if (sessionStore && sessionKey) {
-          if (currentEntry) {
-            sessionStore[sessionKey] = currentEntry;
-          } else {
-            delete sessionStore[sessionKey];
-          }
-        }
+    sessionWorkAdmission = await beginAgentCommandSessionEffect({
+      prepared,
+      opts,
+      sessionEntry,
+      preparedSessionId,
+      operatorSession,
+      onInterrupt: (reason) => lifecycleAbortController.abort(reason),
+      onValidated: (entry) => {
+        sessionEntry = entry;
       },
     });
     return await sessionWorkAdmission.run(async () => {
-      if (sessionStore && sessionKey && !suppressVisibleSessionEffects) {
-        try {
-          await repairPendingAssistantTranscriptTurns({
-            context: {
-              sessionKey,
-              sessionEntry,
-              sessionStore,
-              storePath,
-              sessionAgentId,
-              config: cfg,
-            },
-          });
-          sessionEntry = sessionStore[sessionKey] ?? sessionEntry;
-        } catch (error) {
-          if (!isNewSession) {
-            throw error;
-          }
-          // A reset starts a fresh transcript. Do not let predecessor repair
-          // state leak into it when the old transcript remains unavailable.
-          log.warn(
-            `Could not repair predecessor transcript before session reset for ${sessionKey}: ${diagnosticError(error)}`,
-          );
-        }
-      }
+      sessionEntry = await repairAgentCommandSessionTranscript({
+        prepared,
+        sessionEntry,
+        suppressVisibleSessionEffects,
+        diagnosticError,
+        warn: (message) => log.warn(message),
+      });
       if (opts.deliver === true) {
         const sendPolicy = resolveSendPolicy({
           cfg,
@@ -342,33 +300,39 @@ async function agentCommandInternal(
         }
       };
 
-      if (
-        sessionStore &&
-        sessionKey &&
-        !suppressVisibleSessionEffects &&
-        !isSubagentSessionKey(sessionKey)
-      ) {
+      if (sessionStore && sessionKey && !suppressVisibleSessionEffects) {
         const now = Date.now();
         const currentStoreEntry = sessionStore[sessionKey];
         const allowCreate = currentStoreEntry === undefined && sessionEntry === undefined;
         const initialEntry = currentStoreEntry ??
-          sessionEntry ?? { sessionId, updatedAt: now, sessionStartedAt: now };
-        const isSessionRollover = isNewSession && initialEntry.sessionId !== sessionId;
-        const entry = isSessionRollover ? clearRotatedSessionMetadata(initialEntry) : initialEntry;
-        await prepareDeliveryForRun(entry);
-        const { nextEntry, guardedHarnessCompletion, isCompletionCurrent } =
-          prepareCommandSessionRecoveryEntry({
-            entry,
+          sessionEntry ?? {
             sessionId,
-            sessionKey,
-            runId,
-            agentId: sessionAgentId,
-            lifecycleGeneration,
-            opts,
-            deliveryContext: currentRunDeliveryContext,
-            now,
-            isSessionRollover,
-          });
+            updatedAt: now,
+            sessionStartedAt: now,
+            ...(opts.operatorDirectRoot ? { chatType: "direct" as const } : {}),
+          };
+        const isSessionRollover =
+          isNewSession && (initialEntry.sessionId !== sessionId || automaticReset !== undefined);
+        const entry = isSessionRollover ? clearRotatedSessionMetadata(initialEntry) : initialEntry;
+        if (automaticReset) {
+          entry.lifecycleRevision = randomUUID();
+          entry.agentHarnessId = undefined;
+        }
+        await prepareDeliveryForRun(entry);
+        const nextEntry = {
+          ...entry,
+          sessionId,
+          updatedAt: now,
+          status: undefined,
+          abortedLastRun: false,
+          endedAt:
+            entry.status === undefined && isCompletionReportInputProvenance(opts.inputProvenance)
+              ? entry.endedAt
+              : undefined,
+          lastRunError: undefined,
+          sessionStartedAt: isSessionRollover ? now : entry.sessionStartedAt,
+          lastInteractionAt: isSessionRollover ? now : entry.lastInteractionAt,
+        };
         assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
         const persisted = await persistAgentSession({
           agentId: sessionAgentId,
@@ -377,37 +341,64 @@ async function agentCommandInternal(
           storePath,
           initialEntry,
           entry: nextEntry,
+          ...(automaticReset
+            ? {
+                resetBoundary: {
+                  context: "preserve-tail" as const,
+                  reason: automaticReset.reason,
+                  cwd: cwd ?? workspaceDir,
+                },
+              }
+            : {}),
           creation: operatorSession?.creation,
           assertCommitAllowed: operatorSession?.assertCurrent,
           shouldPersist: (current) => {
             operatorSession?.assertAuthorized(current);
             return (
-              isCompletionCurrent(current) &&
-              (isSessionRollover
-                ? current?.sessionId === initialEntry.sessionId
-                : shouldPersistRestartRecoveryContextClaim(current, sessionId, runId, allowCreate))
+              (!automaticReset ||
+                current?.lifecycleRevision === automaticReset.expectedLifecycleRevision) &&
+              (current === undefined
+                ? allowCreate
+                : current.sessionId === (isSessionRollover ? initialEntry.sessionId : sessionId) &&
+                  current.lifecycleRevision === initialEntry.lifecycleRevision)
             );
           },
         });
-        // The commit already happened. Cleanup must retain ownership even if
-        // cancellation invalidates the task during the awaited session write.
         sessionEntry = persisted;
-        trackedRestartRecoveryDeliveryClaim = persisted?.restartRecoveryDeliveryRunId === runId;
-        const completion = bindCommandHarnessCompletionAssertion({
-          claim: guardedHarnessCompletion,
-          persisted,
-          sessionKey,
-          storePath,
-          opts,
-        });
-        opts = completion.opts;
+        if (automaticReset && persisted) {
+          clearCommittedSessionResetRuntimeState({
+            previousSessionEntry: initialEntry,
+            agentId: sessionAgentId,
+            sessionKey,
+            storePath,
+            signal: opts.abortSignal,
+            onError: (error) =>
+              log.warn(`Failed to clear reset runtime state: ${diagnosticError(error)}`),
+          });
+        }
         if (operatorSession && (!persisted || persisted.sessionId !== sessionId)) {
-          throw createSessionWorkStartChangedError(sessionKey);
+          throw createSessionWorkStartChangedError(
+            sessionKey,
+            persisted ? "session replaced" : "session removed",
+          );
         }
         operatorSession?.assertAuthorized(persisted);
       }
+      if (sessionEntry && sessionKey && !suppressVisibleSessionEffects && opts.operatorAuthority) {
+        const { recordSessionOperatorSource } =
+          await import("../gateway/session-operator-sources.js");
+        await recordSessionOperatorSource({
+          agentId: sessionAgentId,
+          sessionKey,
+          storePath,
+          authority: opts.operatorAuthority,
+          keepExisting: true,
+          log,
+        });
+      }
       if (sessionEntry && sessionKey && !suppressVisibleSessionEffects) {
         sessionEntry = await prepareCommandSessionDiffBaseline({
+          cfg,
           agentId: sessionAgentId,
           cwd: cwd ?? workspaceDir,
           entry: sessionEntry,
@@ -420,6 +411,7 @@ async function agentCommandInternal(
       await prepareDeliveryForRun(sessionEntry);
 
       if (!isRawModelRun && acpResolution?.kind === "ready" && sessionKey) {
+        const { runAcpAgentCommand } = await import("./command/acp-execution.js");
         assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
         preparedRunAdmission = prepareAgentCommandExecutionIdentity({
           opts,
@@ -427,6 +419,10 @@ async function agentCommandInternal(
           ingress: admissionIngress,
           lifecycleGeneration,
         });
+        if (preparedRunAdmission.executionGrant?.permissionCeiling) {
+          // ACP agents run their own tools, so every ceiling holds to the read-only allowlist.
+          opts = { ...opts, toolsAllow: narrowToolsAllowToSenderCeiling(opts.toolsAllow) };
+        }
         return await runAcpAgentCommand({
           ...preparedContext,
           deps: resolvedDeps,
@@ -443,6 +439,27 @@ async function agentCommandInternal(
         });
       }
 
+      if (!isRawModelRun && sessionKey && opts.inputProvenance?.sourceTool === "sessions_send") {
+        assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
+        const { drainFormattedSystemEvents } =
+          await import("../auto-reply/reply/session-system-events.js");
+        const eventsBlock = await drainFormattedSystemEvents({
+          cfg,
+          agentId: sessionAgentId,
+          sessionKey,
+          isMainSession: false,
+          isNewSession: false,
+        });
+        if (eventsBlock) {
+          opts = {
+            ...opts,
+            runtimeContextFragments: [
+              ...(opts.runtimeContextFragments ?? []),
+              { kind: "conversation-data", text: eventsBlock },
+            ],
+          };
+        }
+      }
       const embeddedSessionState = await measureAgentStartup(
         "session-state",
         () =>
@@ -455,7 +472,8 @@ async function agentCommandInternal(
             watchSkills,
             isSubagentLaneTurn: isSubagentLane,
             suppressVisibleSessionEffects,
-            verboseDefault: agentCfg?.verboseDefault as VerboseLevel | undefined,
+            verboseDefault: (resolveAgentConfig(cfg, sessionAgentId)?.verboseDefault ??
+              agentCfg?.verboseDefault) as VerboseLevel | undefined,
             sessionStateActor,
             ...(manifestMetadataSnapshot
               ? { pluginMetadataSnapshot: manifestMetadataSnapshot }
@@ -480,7 +498,7 @@ async function agentCommandInternal(
         { config: cfg },
       );
       sessionEntry = modelSelection.sessionEntry;
-      const { prepared: attemptPrepared, admission } = await prepareCommandForegroundRun({
+      const { prepared: attemptPrepared, admission } = prepareCommandForegroundRun({
         prepared,
         opts,
         sessionEntry,
@@ -488,19 +506,23 @@ async function agentCommandInternal(
         modelSelection,
         lifecycleGeneration,
         ingress: admissionIngress,
-        suppressVisibleSessionEffects,
-        onCommittedSessionId: (committedSessionId) => {
-          runOwnedSessionId = committedSessionId;
-          compactionSessionIdReporter.onCompactionCommitted(committedSessionId);
-        },
       });
       preparedRunAdmission = admission;
       sessionEntry = attemptPrepared.sessionEntry;
       if (attemptPrepared.sessionId !== runOwnedSessionId) {
         runOwnedSessionId = attemptPrepared.sessionId;
-        compactionSessionIdReporter.onCompactionCommitted(runOwnedSessionId);
+        recordCompactionSessionId(runOwnedSessionId);
       }
+      const admittedGoalBudget =
+        suppressVisibleSessionEffects || opts.bootstrapContextRunKind === "cron"
+          ? undefined
+          : captureSessionGoalBudget(sessionEntry?.goal);
+      const goalUsage: RunEntryGoalUsage = {};
+      let goalWriter:
+        | Pick<InternalSessionEntry, "sessionId" | "lifecycleRevision" | "activeWriterRunId">
+        | undefined = sessionEntry;
       const embeddedAttempt = await runEmbeddedAgentAttempt({
+        goalUsage,
         prepared: attemptPrepared,
         opts,
         sessionEntry,
@@ -510,9 +532,10 @@ async function agentCommandInternal(
         },
         onCompactionAccounting: (fact) => {
           if (fact.kind === "durable") {
+            goalWriter = fact.target;
             runOwnedSessionId = fact.target.sessionId;
             if (fact.previousSessionId !== undefined) {
-              compactionSessionIdReporter.onCompactionCommitted(fact.target.sessionId);
+              recordCompactionSessionId(fact.target.sessionId);
             }
           }
         },
@@ -522,6 +545,40 @@ async function agentCommandInternal(
         embeddedSessionState,
         trackInternalModelRunTarget,
         preparedRunAdmission,
+      }).catch(async (error: unknown) => {
+        if (
+          admittedGoalBudget &&
+          goalWriter &&
+          sessionKey &&
+          hasRunEntryGoalUsage(goalUsage) &&
+          !opts.abortSignal?.aborted &&
+          !isAgentRunDirectAbortReason(error) &&
+          !isAgentRunRestartAbortReason(error) &&
+          !isAgentRunSupersededAbortReason(error)
+        ) {
+          try {
+            const { settleRejectedCommandGoal } = await import("./command/session-store.js");
+            await settleRejectedCommandGoal({
+              agentId: sessionAgentId,
+              sessionKey,
+              storePath,
+              expected: goalWriter,
+              admitted: admittedGoalBudget,
+              tokens: goalUsage.goalUsageUnavailable ? undefined : goalUsage.goalTokens,
+              assertCurrent: composeSessionSourceAssertion(
+                [admission.assertSourceCurrent],
+                (assertSources) => {
+                  opts.abortSignal?.throwIfAborted();
+                  assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
+                  assertSources();
+                },
+              ),
+            });
+          } catch (settlementError) {
+            log.warn(`Failed to settle rejected command Goal: ${diagnosticError(settlementError)}`);
+          }
+        }
+        throw error;
       });
       if (embeddedAttempt.fallbackExhausted) {
         opts.onModelFallbackExhausted?.();
@@ -529,7 +586,8 @@ async function agentCommandInternal(
       sessionEntry = embeddedAttempt.sessionEntry;
       lifecycleGeneration = embeddedAttempt.lifecycleGeneration;
       const finalized = await finalizeEmbeddedAgentCommand({
-        admittedRecoverySource: preparedRunAdmission.pendingFinalRecoverySource,
+        admittedGoalBudget,
+        admittedDeliverySource: preparedRunAdmission.finalDeliverySource,
         prepared: attemptPrepared,
         opts,
         deps: resolvedDeps,
@@ -541,14 +599,12 @@ async function agentCommandInternal(
         preserveUserFacingSessionModelState,
         currentRunDeliveryContext,
         sessionOwnership: { runOwnedSessionId, sessionReboundDuringRun },
-        trackInternalModelRunTarget,
         onSessionOwnershipChanged: (ownership, committedCompactionSessionId) => {
           runOwnedSessionId = ownership.runOwnedSessionId;
           sessionReboundDuringRun = ownership.sessionReboundDuringRun;
-          compactionSessionIdReporter.onCompactionCommitted(committedCompactionSessionId);
-        },
-        onTerminalDeliveryEvidenceChanged: (evidence) => {
-          restartRecoveryTerminalDeliveryEvidence = evidence;
+          if (committedCompactionSessionId) {
+            recordCompactionSessionId(committedCompactionSessionId);
+          }
         },
       });
       sessionEntry = finalized.sessionEntry;
@@ -561,17 +617,12 @@ async function agentCommandInternal(
     commandError = error;
     throw error;
   } finally {
+    if (maintenanceRequest) {
+      retainMaintenanceRequest?.(maintenanceRequest);
+    }
     await finishAgentCommandCleanup({
       prepared,
-      sessionEntry,
-      runOwnedSessionId,
-      sessionReboundDuringRun,
-      trackedRestartRecoveryDeliveryClaim,
-      terminalDeliveryEvidence: restartRecoveryTerminalDeliveryEvidence,
-      terminalEvent: {
-        data: { phase: commandError === undefined ? "end" : "error", error: commandError },
-      },
-      abortSignal: opts.abortSignal,
+      terminalError: commandError,
       lifecycleGeneration,
       beforeTerminalDelivery: opts.beforeTerminalDelivery,
       reportCommitted: compactionSessionIdReporter.reportCommitted,
@@ -580,9 +631,6 @@ async function agentCommandInternal(
       cleanupInternalModelRunTargets,
       releaseForeground,
     });
-    if (maintenanceRequest) {
-      scheduleSessionMaintenance(maintenanceRequest);
-    }
   }
 }
 
@@ -592,6 +640,7 @@ async function agentCommandWithAdmissionIngress(
   runtime: RuntimeEnv = defaultRuntime,
   deps?: CliDeps,
 ) {
+  const { runLocalAgentCommand } = await import("./agent-command-local.js");
   return await runLocalAgentCommand({
     opts,
     runtime,
@@ -613,11 +662,10 @@ export async function agentCommand(
 
 export async function agentCommandFromSystem(
   opts: AgentCommandOpts,
-  admission: { boundary: string },
   runtime: RuntimeEnv = defaultRuntime,
   deps?: CliDeps,
 ) {
-  const ingress = executionIdentity.systemIngress(admission.boundary);
+  const ingress = executionIdentity.systemIngress("gateway.boot");
   return await agentCommandWithAdmissionIngress(opts, ingress, runtime, deps);
 }
 
@@ -625,55 +673,48 @@ async function agentCommandFromIngressInternal(
   opts: AgentCommandGatewayIngressOpts,
   runtime: RuntimeEnv = defaultRuntime,
   deps?: CliDeps,
-  recovery?: {
-    restoreAdmittedRecovery?: () => Promise<MainSessionRecoveryPendingTarget | undefined>;
-  },
   runtimeContext?: PreparedAgentCommandRuntimeContext,
 ) {
   if (typeof opts.allowModelOverride !== "boolean") {
     throw new Error("allowModelOverride must be explicitly set for ingress agent runs.");
   }
+  const ingressRuntime = withoutRuntimeOutput(runtime);
   const lifecycleGeneration =
     opts.lifecycleGeneration ?? captureAgentRunLifecycleGeneration(opts.runId ?? "");
   const generation = runtimeContext?.pluginGeneration;
   const executeIngress = () =>
     withAgentRunLifecycleGeneration(lifecycleGeneration, async () => {
-      let preparedAgentDir: string | undefined;
-      const result = await runWithAgentCommandRecoveryOwner({
-        lifecycleGeneration,
-        mode: "claim",
-        opts: {
-          ...opts,
-          lifecycleGeneration,
-          senderIsOwner: opts.senderIsOwner === true,
-        },
-        prepare: async (preparedOpts) =>
-          await prepareAgentCommandExecution(preparedOpts, runtime, runtimeContext),
-        restoreAdmittedRecovery: recovery?.restoreAdmittedRecovery,
-        run: async (prepared) => {
-          preparedAgentDir = prepared.agentDir;
-          const run = async () =>
-            await agentCommandInternal(
-              prepared,
-              { kind: "api", boundary: "agent-command.from-ingress", state: "unknown" },
-              runtime,
-              deps,
-              true,
-            );
-          return generation
-            ? await run()
-            : await withAgentPluginRegistry({
-                config: prepared.cfg,
-                workspaceDir: prepared.workspaceDir,
-                run,
-              });
-        },
-      });
+      const prepared = await prepareAgentCommandExecution(
+        { ...opts, lifecycleGeneration, senderIsOwner: opts.senderIsOwner === true },
+        ingressRuntime,
+        runtimeContext,
+      );
+      try {
+        const preparedAgentDir = prepared.agentDir;
+        const run = async () =>
+          await agentCommandInternal(
+            prepared,
+            { kind: "api", boundary: "agent-command.from-ingress", state: "unknown" },
+            ingressRuntime,
+            deps,
+            true,
+          );
+        const result = generation
+          ? await run()
+          : await withAgentPluginRegistry({
+              config: prepared.cfg,
+              workspaceDir: prepared.workspaceDir,
+              run,
+            });
 
-      if (result && preparedAgentDir) {
-        emitIngressModelUsageDiagnostic(result, opts, preparedAgentDir);
+        if (result && preparedAgentDir) {
+          await emitIngressModelUsageDiagnostic(result, opts, preparedAgentDir);
+        }
+        return result;
+      } finally {
+        prepared.releaseParticipation?.();
+        await prepared.runLease?.release();
       }
-      return result;
     });
   return generation && runtimeContext
     ? await withPluginRuntimeGenerationScope(
@@ -686,13 +727,11 @@ async function agentCommandFromIngressInternal(
     : await executeIngress();
 }
 
-/** Runs an agent turn from an inbound channel/gateway ingress context. */
 export async function agentCommandFromIngress(
   opts: AgentCommandIngressOpts,
   runtime: RuntimeEnv = defaultRuntime,
   deps?: CliDeps,
 ) {
-  // Enforce the private recovery boundary for JavaScript Plugin SDK callers.
   return await agentCommandFromIngressInternal(
     sanitizePublicAgentCommandIngressOpts(opts),
     runtime,
@@ -700,15 +739,11 @@ export async function agentCommandFromIngress(
   );
 }
 
-/** Internal Gateway entrypoint that restores a rejected restart-recovery admission. */
 export async function agentCommandFromGatewayIngress(
   opts: AgentCommandGatewayIngressOpts,
   runtime: RuntimeEnv,
   deps: CliDeps | undefined,
-  recovery: {
-    restoreAdmittedRecovery?: () => Promise<MainSessionRecoveryPendingTarget | undefined>;
-  },
   runtimeContext?: PreparedAgentCommandRuntimeContext,
 ) {
-  return await agentCommandFromIngressInternal(opts, runtime, deps, recovery, runtimeContext);
+  return await agentCommandFromIngressInternal(opts, runtime, deps, runtimeContext);
 }

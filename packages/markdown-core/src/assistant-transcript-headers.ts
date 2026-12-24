@@ -1,4 +1,4 @@
-export type AssistantTranscriptRole = "assistant" | "developer" | "system" | "user";
+export type AssistantTranscriptRole = (typeof TRANSCRIPT_ROLES)[number];
 
 export type AssistantTranscriptRoleHeaderKind =
   | "angle_role_header"
@@ -17,12 +17,7 @@ type TextRange = {
   end: number;
 };
 
-const TRANSCRIPT_ROLES: readonly AssistantTranscriptRole[] = [
-  "assistant",
-  "developer",
-  "system",
-  "user",
-];
+const TRANSCRIPT_ROLES = ["assistant", "developer", "system", "user"] as const;
 
 function isHorizontalWhitespace(char: string | undefined): boolean {
   return char === " " || char === "\t";
@@ -64,8 +59,6 @@ function findDelimitedEnd(
   const searchEnd = Math.min(lineEnd, contentStart + 160 + 1);
   for (let index = contentStart; index < searchEnd; index += 1) {
     const char = text[index];
-    // Paired backticks are parsed as code and excluded earlier. An unmatched
-    // delimiter leaves a header that target renderers cannot wrap consistently.
     if (char === "`") {
       return null;
     }
@@ -137,7 +130,6 @@ function rangesOverlap(left: TextRange, right: TextRange): boolean {
   return left.start < right.end && left.end > right.start;
 }
 
-/** Finds supported transcript-role headers in parser-visible text. */
 export function findAssistantTranscriptRoleHeaderSpans(
   text: string,
   excludedRanges: readonly TextRange[] = [],

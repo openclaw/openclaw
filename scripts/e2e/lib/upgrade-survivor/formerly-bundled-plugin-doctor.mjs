@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Exercise Doctor through the installed candidate CLI, without an update or consent flags.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -8,9 +7,25 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { createBuildSmokeEnv } from "../../../lib/build-smoke-env.mts";
 import { runManagedCommand, terminateManagedChild } from "../../../lib/managed-child-process.mts";
 import { readJson } from "../fixtures/common.mjs";
 import { readPluginInstallRecords } from "../plugin-index-sqlite.mjs";
+
+if (process.argv[2] === "--managed") {
+  const started = performance.now();
+  const status = await runManagedCommand({
+    bin: process.execPath,
+    args: [...process.execArgv, fileURLToPath(import.meta.url), ...process.argv.slice(3)],
+    stdio: "inherit",
+    requireProcessTreeExit: true,
+    waitForCleanupRelease: true,
+  });
+  console.log(
+    `Formerly bundled Doctor managed proof: exit=${status} durationMs=${Math.round(performance.now() - started)}`,
+  );
+  process.exit(status);
+}
 
 const expectedVersion = process.argv[2];
 const runtimeRoot = process.env.OPENCLAW_UPGRADE_SURVIVOR_RUNTIME_ROOT;
@@ -29,18 +44,12 @@ for (const directory of [stateDir, workspace, proofArtifacts]) {
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
 }
 const env = {
-  ...process.env,
-  HOME: home,
-  OPENCLAW_HOME: home,
-  OPENCLAW_STATE_DIR: stateDir,
-  OPENCLAW_CONFIG_PATH: configPath,
+  ...createBuildSmokeEnv(home, process.env),
   OPENCLAW_AGENT_DIR: path.join(stateDir, "agents", "main", "agent"),
   OPENCLAW_TEST_WORKSPACE_DIR: workspace,
-  XDG_CONFIG_HOME: path.join(home, ".config"),
-  XDG_CACHE_HOME: path.join(home, ".cache"),
-  XDG_DATA_HOME: path.join(home, ".local", "share"),
 };
 delete env.OPENCLAW_PROFILE;
+delete env.DISCORD_BOT_TOKEN;
 
 function writeJson(name, value) {
   fs.writeFileSync(path.join(proofArtifacts, name), `${JSON.stringify(value, null, 2)}\n`, {
@@ -58,8 +67,14 @@ function cli(name, args, { json = true, binary = "openclaw" } = {}) {
     maxBuffer: 8 * 1024 * 1024,
     killSignal: "SIGKILL",
   });
-  fs.writeFileSync(path.join(proofArtifacts, `${name}.out`), result.stdout ?? "");
-  fs.writeFileSync(path.join(proofArtifacts, `${name}.err`), result.stderr ?? "");
+  fs.writeFileSync(
+    path.join(artifactRoot, `formerly-bundled-doctor-${name}.out`),
+    result.stdout ?? "",
+  );
+  fs.writeFileSync(
+    path.join(artifactRoot, `formerly-bundled-doctor-${name}.err`),
+    result.stderr ?? "",
+  );
   writeJson(`${name}.command.json`, {
     binary,
     args,
@@ -124,18 +139,21 @@ assert.equal(
   "npm did not pack the published control version",
 );
 const portFile = path.join(proofRoot, "registry-port");
-const registryLog = fs.openSync(path.join(proofArtifacts, "registry.log"), "w", 0o600);
+const registryLog = fs.openSync(
+  path.join(artifactRoot, "formerly-bundled-doctor-registry.log"),
+  "w",
+  0o644,
+);
 const registryEnv = {
   ...env,
   OPENCLAW_NPM_REGISTRY_UPSTREAM: process.env.npm_config_registry || "https://registry.npmjs.org",
   OPENCLAW_NPM_REGISTRY_BIND_HOST: "127.0.0.1",
   OPENCLAW_NPM_REGISTRY_PORT: "0",
 };
-// Beta retains its tag policy; stable repair must ignore the stale latest tag.
 registryEnv.OPENCLAW_NPM_REGISTRY_DIST_TAGS = `beta=${expectedVersion}`;
 delete registryEnv.OPENCLAW_NPM_REGISTRY_MERGE_UPSTREAM;
-// The last version becomes latest. Both manifests and archives are real package bytes.
 let registry;
+const registryReady = Promise.withResolvers();
 const registryRun = runManagedCommand({
   bin: process.execPath,
   args: [
@@ -153,10 +171,16 @@ const registryRun = runManagedCommand({
   requireProcessTreeExit: true,
   onReady: (child) => {
     registry = child;
+    registryReady.resolve();
   },
 });
-fs.closeSync(registryLog);
 try {
+  await Promise.race([
+    registryReady.promise,
+    registryRun.then(() => {
+      throw new Error("Doctor proof registry exited before startup");
+    }),
+  ]);
   for (let attempt = 0; !fs.existsSync(portFile) && attempt < 100; attempt += 1) {
     assert.equal(registry.exitCode, null, "Doctor proof registry exited before readiness");
     await delay(100);
@@ -179,7 +203,6 @@ try {
   assert(metadata.versions[expectedVersion], "registry must retain the exact candidate");
   writeJson("registry-metadata.json", metadata);
 
-  // Keep Doctor's Gateway probes away from the survivor's running managed Gateway.
   const listener = net.createServer();
   await new Promise((resolve, reject) => {
     listener.once("error", reject);
@@ -209,7 +232,6 @@ try {
     tools: { web: { search: { provider: "duckduckgo", enabled: true } } },
     plugins: { allow: ["duckduckgo"], entries: { duckduckgo: { enabled: true } } },
   };
-  // Seed retained historical configuration without installing the missing payload.
   fs.writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
   assert(
     !readPluginInstallRecords({ stateDir, configPath }).duckduckgo,
@@ -226,7 +248,6 @@ try {
     "fixture did not report missing DuckDuckGo",
   );
   const missing = cli("before-plugins", ["plugins", "list", "--json"]);
-  // Negative control: the exact post-repair assertion must reject a skipped install.
   assert.throws(() => assertInstalled(missing), {
     message: "configured DuckDuckGo is missing from plugins list",
   });
@@ -294,6 +315,9 @@ try {
   });
   console.log(`Formerly bundled Doctor proof passed: ${proofArtifacts}/evidence.json`);
 } finally {
-  terminateManagedChild(registry, "SIGKILL");
+  fs.closeSync(registryLog);
+  if (registry) {
+    terminateManagedChild(registry, "SIGKILL");
+  }
   await registryRun;
 }

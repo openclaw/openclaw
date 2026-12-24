@@ -1,15 +1,13 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import {
   arrayItemSchema,
   arrayItemSchemaIndexes,
   collectAllOfSchemas,
-} from "./config-form.array-items.ts";
-import {
   objectAdditionalPropertiesSchema,
   objectPropertyKeys,
   objectPropertySchema,
   requiredPropertyKeys,
-} from "./config-form.constraints.ts";
+} from "./config-form.array-items.ts";
 import {
   pathKey,
   schemaMayAcceptString,
@@ -52,9 +50,6 @@ const SUPPORTED_CONSTRAINT_ONLY_KEYS = new Set([
   "minLength",
   "maxLength",
   "pattern",
-  // Zod emits `format` for .url()/.email(); isJsonSchemaValueValid enforces the
-  // formats TypeBox knows and admits unknown ones, so the field stays editable
-  // instead of pushing every plugin URL/email setting into Raw mode.
   "format",
   "minItems",
   "maxItems",
@@ -95,11 +90,7 @@ function uniqueSchemaValues(values: unknown[]): unknown[] {
   return unique;
 }
 
-function inferredSchemaTypes(schema: JsonSchema, seen = new Set<JsonSchema>()): Set<string> {
-  if (seen.has(schema)) {
-    return new Set();
-  }
-  seen.add(schema);
+function inferredSchemaTypes(schema: JsonSchema): Set<string> {
   const types = new Set<string>();
   const declared = Array.isArray(schema.type) ? schema.type : schema.type ? [schema.type] : [];
   for (const type of declared) {
@@ -111,11 +102,10 @@ function inferredSchemaTypes(schema: JsonSchema, seen = new Set<JsonSchema>()): 
     types.add("object");
   }
   for (const entry of schema.allOf ?? []) {
-    for (const type of inferredSchemaTypes(entry, seen)) {
+    for (const type of inferredSchemaTypes(entry)) {
       types.add(type);
     }
   }
-  seen.delete(schema);
   return types;
 }
 
@@ -160,9 +150,8 @@ function hasOnlySupportedFormKeywords(schema: JsonSchema): boolean {
   }
   const required = schema.not.required;
   return (
-    Array.isArray(required) &&
+    isStringArray(required) &&
     required.length > 0 &&
-    required.every((key) => typeof key === "string") &&
     Object.keys(schema.not).every((key) => key === "required" || META_KEYS.has(key))
   );
 }
@@ -171,8 +160,6 @@ function hasOnlySupportedKeywords(schema: JsonSchema, supported: ReadonlySet<str
   return Object.keys(schema).every(
     (key) =>
       supported.has(key) ||
-      // Key edits use the same value validator as fields. Admit its supported
-      // string constraints without hiding the whole map behind Raw mode.
       (key === "propertyNames" &&
         isRecord(schema.propertyNames) &&
         schemaMayAcceptString(schema.propertyNames) &&
@@ -181,11 +168,7 @@ function hasOnlySupportedKeywords(schema: JsonSchema, supported: ReadonlySet<str
   );
 }
 
-function schemaAllowsNull(schema: JsonSchema, seen = new Set<JsonSchema>()): boolean {
-  if (seen.has(schema)) {
-    return false;
-  }
-  seen.add(schema);
+function schemaAllowsNull(schema: JsonSchema): boolean {
   const declaredTypes = Array.isArray(schema.type) ? schema.type : schema.type ? [schema.type] : [];
   let allowsNull =
     schema.nullable === true || declaredTypes.length === 0 || declaredTypes.includes("null");
@@ -196,16 +179,14 @@ function schemaAllowsNull(schema: JsonSchema, seen = new Set<JsonSchema>()): boo
     allowsNull = allowsNull && schema.enum.some((entry) => entry === null);
   }
   if (schema.allOf) {
-    allowsNull = allowsNull && schema.allOf.every((entry) => schemaAllowsNull(entry, seen));
+    allowsNull = allowsNull && schema.allOf.every(schemaAllowsNull);
   }
   if (schema.anyOf) {
-    allowsNull = allowsNull && schema.anyOf.some((entry) => schemaAllowsNull(entry, seen));
+    allowsNull = allowsNull && schema.anyOf.some(schemaAllowsNull);
   }
   if (schema.oneOf) {
-    allowsNull =
-      allowsNull && schema.oneOf.filter((entry) => schemaAllowsNull(entry, seen)).length === 1;
+    allowsNull = allowsNull && schema.oneOf.filter(schemaAllowsNull).length === 1;
   }
-  seen.delete(schema);
   return allowsNull;
 }
 
@@ -240,8 +221,6 @@ function normalizeSchemaNode(
   inheritedCompositionType?: string,
   inheritedCompositionAllowsNull?: boolean,
 ): NormalizedConfigSchema {
-  // Plugins and Zod emit unions as type arrays; keep their branch editor and
-  // sibling constraints on the same normalization path as anyOf schemas.
   let schema = input;
   if (
     !compositionBranch &&
@@ -253,7 +232,6 @@ function normalizeSchemaNode(
     (input.type.every((type) => type === "null" || SCALAR_UNION_TYPES.has(type)) ||
       input.type.every((type) => ["string", "object", "null"].includes(type)))
   ) {
-    // Retain the declared array for plugin input selection. String-first avoids object drafts.
     const types = input.type.includes("object")
       ? ["string", ...input.type.filter((type) => type !== "string")]
       : input.type;
@@ -400,7 +378,6 @@ function normalizeSchemaNode(
     }
 
     if (schema.additionalProperties === true) {
-      // Treat `true` as an untyped map schema so dynamic object keys can still be edited.
       normalized.additionalProperties = {};
     } else if (schema.additionalProperties === false) {
       normalized.additionalProperties = false;
@@ -502,8 +479,6 @@ function normalizeUnion(
   schema: JsonSchema,
   path: Array<string | number>,
 ): NormalizedConfigSchema | null {
-  // Union normalization replaces the composition keywords, so mixed allOf schemas
-  // must stay unsupported instead of silently losing sibling restrictions.
   if (schema.allOf) {
     return null;
   }
@@ -542,8 +517,6 @@ function normalizeUnion(
   }
   nullable = nullable && schemaAllowsNull(schema);
 
-  // Config secrets accept either a raw key string or a structured secret ref object.
-  // The form only supports editing the string path for now.
   const singleBranch =
     secretInputStringVariant(remaining) ??
     (literals.length === 0 && remaining.length === 1 ? remaining[0] : undefined);
@@ -561,8 +534,6 @@ function normalizeUnion(
     );
   }
 
-  // An exact boolean branch is finite, except oneOf cannot absorb boolean literals
-  // that also match that branch. Open, nullable, or constrained branches stay in Raw mode.
   if (literals.length > 0 && remaining.length > 0) {
     const booleanBranch = remaining.length === 1 ? remaining[0] : undefined;
     const plainBooleanBranch =
@@ -573,8 +544,6 @@ function normalizeUnion(
       literals.includes("false") ||
       (schema.anyOf === undefined && literals.some((literal) => typeof literal === "boolean"))
     ) {
-      // The text editor can preserve string and boolean literals, but cannot
-      // recreate numeric, structured, or null sentinels from their displayed text.
       if (
         remaining.every((entry) => entry.type === "string") &&
         literals.every((literal) => typeof literal === "string" || typeof literal === "boolean") &&

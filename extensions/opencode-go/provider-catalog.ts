@@ -4,20 +4,22 @@ import {
   buildOpenAICompatibleLiveModels,
   createUpstreamProviderCatalog,
   listProviderCatalogSnapshotEntries,
+  normalizeProjectedCatalogModelCompat,
   projectProviderCatalogSnapshotRows,
+  toProjectedCatalogRuntimeModel,
   type ProviderCatalogSnapshot,
   type ProjectedUpstreamProviderCatalogModel as OpencodeGoModelDefinition,
 } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { normalizeBaseUrl } from "openclaw/plugin-sdk/provider-http";
-import { normalizeModelCompat } from "openclaw/plugin-sdk/provider-model-shared";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { isOpencodeGoKimiNoReasoningModelId } from "./provider-policy-api.js";
 
 const PROVIDER_ID = "opencode-go";
 
-const OPENCODE_GO_OPENAI_BASE_URL = "https://opencode.ai/zen/go/v1";
-const OPENCODE_GO_ANTHROPIC_BASE_URL = "https://opencode.ai/zen/go";
-const OPENCODE_GO_MODELS_ENDPOINT = "https://opencode.ai/zen/go/v1/models";
+const OPENCODE_GO_OPENAI_BASE_URL = "https://opencode.ai/inference/go/openai/v1";
+const OPENCODE_GO_ANTHROPIC_BASE_URL = "https://opencode.ai/inference/go/anthropic";
+const OPENCODE_GO_GOOGLE_BASE_URL = "https://opencode.ai/inference/go/google/v1beta";
+const OPENCODE_GO_MODELS_ENDPOINT = "https://opencode.ai/inference/go/v1/models";
 const OPENCODE_UPSTREAM_CATALOG_ENDPOINT = "https://models.opencode.ai/api.json";
 const OPENCODE_GO_MODELS_TIMEOUT_MS = 5_000;
 const OPENCODE_GO_MODELS_CACHE_TTL_MS = 60_000;
@@ -32,8 +34,7 @@ const OPENCODE_GO_SEED_CATALOG: ProviderCatalogSnapshot = new Map(
     };
     // SAFETY: Bundled rows and inherited transport supply the complete runtime model shape.
     const hydrated = inheritedTransport as OpencodeGoModelDefinition;
-    // SAFETY: Normalization preserves the hydrated model's transport and input shape.
-    const model = normalizeModelCompat(hydrated) as OpencodeGoModelDefinition;
+    const model = normalizeProjectedCatalogModelCompat(hydrated);
     return [
       model.id.toLowerCase(),
       {
@@ -50,9 +51,6 @@ const OPENCODE_GO_PROVIDER_ROUTE = {
   baseUrl: OPENCODE_GO_OPENAI_BASE_URL,
 } as const;
 
-// The account listing owns which Go models exist. Upstream metadata enriches the
-// ids it knows and its lifecycle hides deprecated ones; ids it does not know yet
-// keep the listing's default OpenAI-compatible route.
 function projectOpencodeGoListedRows(
   rows: readonly unknown[],
   snapshot: ProviderCatalogSnapshot,
@@ -62,15 +60,18 @@ function projectOpencodeGoListedRows(
     models: [],
   })
     .filter((model) => !snapshot.has(model.id.toLowerCase()))
-    .map((model) => {
-      const listed = normalizeModelCompat({
-        ...model,
-        ...OPENCODE_GO_PROVIDER_ROUTE,
-        provider: PROVIDER_ID,
-        input: model.input.includes("image") ? ["text", "image"] : ["text"],
-      });
-      // SAFETY: Normalization keeps the assigned Go route and text/image input.
-      return listed as OpencodeGoModelDefinition;
+    .map((model): OpencodeGoModelDefinition => {
+      const input: OpencodeGoModelDefinition["input"] = [
+        "text",
+        ...(model.input.includes("image") ? (["image"] as const) : []),
+        ...(model.input.includes("audio") ? (["audio"] as const) : []),
+      ];
+      return normalizeProjectedCatalogModelCompat(
+        Object.assign({}, model, OPENCODE_GO_PROVIDER_ROUTE, {
+          provider: PROVIDER_ID,
+          input,
+        }),
+      );
     });
   return [...projectProviderCatalogSnapshotRows(rows, snapshot), ...unknown];
 }
@@ -87,10 +88,14 @@ const opencodeGoCatalog = createUpstreamProviderCatalog({
   auditContext: "opencode-go-model-discovery",
   starterModelAuditContext: "opencode-go-onboarding-model-discovery",
   isStaticEntryActive: (entry) => !entry?.status,
-  decorateModel: (model) =>
-    model.api === "anthropic-messages" && model.id.startsWith("qwen")
-      ? { ...model, compat: { ...model.compat, thinkingFormat: "qwen" } }
-      : model,
+  decorateModel: (model) => ({
+    ...model,
+    baseUrl:
+      normalizeOpencodeGoBaseUrl({ api: model.api, baseUrl: model.baseUrl }) ?? model.baseUrl,
+    ...(model.api === "anthropic-messages" && model.id.startsWith("qwen")
+      ? { compat: { ...model.compat, thinkingFormat: "qwen" } }
+      : {}),
+  }),
 });
 
 export const {
@@ -104,8 +109,9 @@ export function listOpencodeGoModelCatalogEntries(): ModelCatalogEntry[] {
 }
 
 export function resolveOpencodeGoModel(modelId: string): ProviderRuntimeModel | undefined {
-  // Public upstream metadata does not establish another account's Go entitlement.
-  return OPENCODE_GO_SEED_CATALOG.get(modelId.trim().toLowerCase())?.model;
+  return toProjectedCatalogRuntimeModel(
+    OPENCODE_GO_SEED_CATALOG.get(modelId.trim().toLowerCase())?.model,
+  );
 }
 
 export function normalizeOpencodeGoResolvedModel(
@@ -114,10 +120,7 @@ export function normalizeOpencodeGoResolvedModel(
   if (!isOpencodeGoKimiNoReasoningModelId(model.id)) {
     return undefined;
   }
-  const compat =
-    model.compat && typeof model.compat === "object" && !Array.isArray(model.compat)
-      ? model.compat
-      : undefined;
+  const compat = model.compat;
   if (!model.reasoning && !compat?.supportsReasoningEffort) {
     return undefined;
   }
@@ -139,19 +142,29 @@ export function normalizeOpencodeGoBaseUrl(params: {
   if (!normalized) {
     return undefined;
   }
-  if (normalized === OPENCODE_GO_OPENAI_BASE_URL) {
+  const legacyRoot =
+    normalized === "https://opencode.ai/go" || normalized === "https://opencode.ai/zen/go";
+  const legacyVersioned =
+    normalized === "https://opencode.ai/go/v1" || normalized === "https://opencode.ai/zen/go/v1";
+  if (
+    !legacyRoot &&
+    !legacyVersioned &&
+    !manifest.providerEndpoints.some(({ baseUrls }) => baseUrls.includes(normalized))
+  ) {
+    return undefined;
+  }
+  if (params.api === "anthropic-messages" || (!params.api && legacyRoot)) {
+    return OPENCODE_GO_ANTHROPIC_BASE_URL;
+  }
+  if (params.api === "google-generative-ai") {
+    return OPENCODE_GO_GOOGLE_BASE_URL;
+  }
+  if (
+    params.api === "openai-completions" ||
+    params.api === "openai-responses" ||
+    (!params.api && legacyVersioned)
+  ) {
     return OPENCODE_GO_OPENAI_BASE_URL;
   }
-  if (normalized === OPENCODE_GO_ANTHROPIC_BASE_URL) {
-    return OPENCODE_GO_ANTHROPIC_BASE_URL;
-  }
-  if (normalized === "https://opencode.ai/go") {
-    return OPENCODE_GO_ANTHROPIC_BASE_URL;
-  }
-  if (normalized === "https://opencode.ai/go/v1") {
-    return params.api === "anthropic-messages"
-      ? OPENCODE_GO_ANTHROPIC_BASE_URL
-      : OPENCODE_GO_OPENAI_BASE_URL;
-  }
-  return undefined;
+  return normalized;
 }

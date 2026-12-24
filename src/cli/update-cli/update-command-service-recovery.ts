@@ -1,15 +1,16 @@
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { resolveStateDir } from "../../config/paths.js";
 import { withGatewayServiceOperationLock } from "../../daemon/service-operation-lock.js";
 import { resolveGatewayService, type GatewayService } from "../../daemon/service.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { readPackageVersion } from "../../infra/package-json.js";
+import { readUpdateStateSchemaVersions } from "../../infra/update-candidate-state.js";
 import {
-  readUpdateStateSchemaVersions,
   resolveUpdateStateContentVersion,
-} from "../../infra/update-candidate-state.js";
+  resolveUpdateStateTargetVersion,
+} from "../../infra/update-candidate-state.versions.js";
 import { readBuiltGatewayBuildId } from "../../infra/update-git-runtime.js";
+import { unsafeUpdateRecovery } from "../../infra/update-recovery.js";
 import {
   getUpdateRun,
   recordUpdateRunDiagnostics,
@@ -43,8 +44,9 @@ import {
   verifyPreviousGatewayForUpdate,
 } from "./update-command-readiness.js";
 import { UpdateCommandRecoveryPendingError } from "./update-command-recovery-error.js";
+import { resolveGatewayRecoverySchemaPaths } from "./update-command-recovery-schema-paths.js";
 import {
-  isPackageManagerUpdateMode,
+  GatewayRestartHealthError,
   restartRetainedUpdateGatewayService,
   runUpdatedInstallGatewayCommand,
 } from "./update-command-service-command.js";
@@ -55,9 +57,12 @@ import {
   type PreManagedServiceStop,
 } from "./update-command-service-maintenance.js";
 import {
+  inspectedUpdateUserUnit,
   readGatewayServiceStateForUpdate,
   resolveUpdatedGatewayRestartPort,
 } from "./update-command-service-plan.js";
+
+export { isPackageManagerUpdateMode } from "./update-command-service-command.js";
 
 const QUIET_SERVICE_STDOUT = createNullWriter();
 
@@ -110,7 +115,6 @@ export async function recoverLaunchAgentAndRecheckGatewayHealth(params: {
     },
   );
   assertCurrent();
-  // Native repair can succeed while readiness still fails; retain both observed outcomes.
   if (launchAgentRecovery.status !== "not-needed" && params.updateRun) {
     const endedAtMs = Date.now();
     const { runId, env } = params.updateRun;
@@ -127,7 +131,7 @@ export async function recoverLaunchAgentAndRecheckGatewayHealth(params: {
             ? launchAgentRecovery.message
             : launchAgentRecovery.detail,
       },
-      { env },
+      params.updateRun,
     );
   }
   if (launchAgentRecovery.status !== "recovered") {
@@ -142,45 +146,15 @@ export async function recoverLaunchAgentAndRecheckGatewayHealth(params: {
     signal: params.updateRun?.deadline?.signal,
     expectedVersion: params.expectedVersion,
     ...(params.expectedBuildId ? { expectedBuildId: params.expectedBuildId } : {}),
-    requirePluginHealth: false,
     requireChannelHealth: false,
     env: params.env,
     onObservation: params.onProgress
       ? (snapshot) => params.onProgress?.("recovery", renderRestartDiagnostics(snapshot).join("; "))
       : undefined,
     supervisorKeepsAlive: true,
-    settle: { probes: 12 },
   });
   assertCurrent();
   return { health, launchAgentRecovery };
-}
-
-export function formatPostUpdateGatewayRecoveryInstructions(
-  result: UpdateRunResult,
-  platform: NodeJS.Platform = process.platform,
-): string[] {
-  const restartCommand = formatCliCommand("openclaw gateway restart");
-  const installCommand = formatCliCommand("openclaw gateway install --force");
-  const statusCommand = formatCliCommand("openclaw gateway status --deep");
-  const condition =
-    platform === "darwin"
-      ? "LaunchAgent is installed but not loaded"
-      : platform === "linux"
-        ? "systemd user service is missing, stale, or not active"
-        : platform === "win32"
-          ? "gateway Scheduled Task or Windows login item is missing, stale, or not running"
-          : "local service manager reports the gateway service is missing, stale, or not running";
-  const session = platform === "darwin" ? "logged-in macOS user session" : "same user account";
-  const lines = [
-    `Recovery: run \`${restartCommand}\`; if the ${condition}, run \`${installCommand}\` from the ${session}, then rerun \`${statusCommand}\`.`,
-  ];
-  const beforeVersion = normalizeOptionalString(result.before?.version);
-  if (isPackageManagerUpdateMode(result.mode) && beforeVersion) {
-    lines.push(
-      `Rollback: reinstall OpenClaw ${beforeVersion} with the same package manager, then rerun \`${installCommand}\`.`,
-    );
-  }
-  return lines;
 }
 
 export function refuseUnsettledDoctorRecovery(
@@ -188,7 +162,6 @@ export function refuseUnsettledDoctorRecovery(
   root: string,
   assertCurrent: () => void,
 ): boolean {
-  // A failed or foreign receipt cannot inherit an earlier settlement or rollback refusal.
   const settlement = result.steps.findLast((step) => step.name === "doctor process settlement");
   if (
     settlement &&
@@ -197,7 +170,11 @@ export function refuseUnsettledDoctorRecovery(
       settlement.cwd !== root)
   ) {
     assertCurrent();
-    result.recovery = { serviceRestartSafe: false, reason: "runtime-verification-failed" };
+    result.recovery = {
+      serviceRestartSafe: false,
+      reason: "runtime-verification-failed",
+      dataAtRisk: "active-mutation",
+    };
     return true;
   }
   return false;
@@ -228,20 +205,22 @@ export async function admitInstalledGatewayRecovery(
   }
   const settlement = result.steps.findLast((step) => step.name === "doctor process settlement");
   const databaseRollback = result.steps.findLast((step) => step.name === "database rollback");
-  // Current-core maintenance has no package rollback, but still owns its Doctor park.
   const currentCore =
     params.coreAlreadyCurrent === true &&
     !params.packageTransaction &&
     result.status === "error" &&
-    settlement !== undefined;
+    (settlement !== undefined ||
+      result.steps.some((step) => step.name === "post-plugin doctor" && step.exitCode !== null));
   if (
     (!currentCore && result.reason !== "state-migrated-no-rollback") ||
-    (params.coreAlreadyCurrent && result.recovery?.serviceRestartSafe === false) ||
+    (result.recovery?.serviceRestartSafe === false &&
+      result.recovery.dataAtRisk &&
+      result.recovery.dataAtRisk !== "state-migrated-no-rollback") ||
     params.originalManagedServiceRuntime ||
     !params.shouldRestart ||
     !params.preManagedServiceStop?.stopped ||
     databaseRollback?.exitCode === 0 ||
-    (!settlement && !databaseRollback) ||
+    (!currentCore && !settlement && !databaseRollback && !params.candidateSchemaVersions) ||
     (result.recovery?.serviceRestartSafe === false &&
       result.recovery.reason === "source-rollback-failed")
   ) {
@@ -265,6 +244,7 @@ export async function admitInstalledGatewayRecovery(
       params.opts.run?.env ??
       process.env;
     const sharedPath = resolveOpenClawStateSqlitePath(env);
+    const schemaPaths = resolveGatewayRecoverySchemaPaths(env);
     const inspect = async () => {
       const databases = await readUpdateStateSchemaVersions({
         stateDir: resolveStateDir(env),
@@ -273,11 +253,25 @@ export async function admitInstalledGatewayRecovery(
         root,
         nodeRunner: params.packageUpdateNodeRunner,
         timeoutMs: params.updateStepTimeoutMs,
+        onInventory: (files) => {
+          for (const pathname of resolveGatewayRecoverySchemaPaths(env, files)) {
+            schemaPaths.add(pathname);
+          }
+        },
       });
       assertCurrent();
       return databases.flatMap((database) => {
+        if (!schemaPaths.has(database.path)) {
+          return [];
+        }
         const observed = resolveUpdateStateContentVersion(database);
-        const expected = database.path === sharedPath ? candidate.state : candidate.agent;
+        const expected = resolveUpdateStateTargetVersion(database.path, {
+          sharedPath,
+          candidateSchemaVersions: candidate,
+        });
+        if (expected === undefined) {
+          throw new Error(`Candidate schema version is unavailable for ${database.path}.`);
+        }
         return observed !== null && observed !== expected
           ? [{ ...database, observed, expected }]
           : [];
@@ -297,8 +291,6 @@ export async function admitInstalledGatewayRecovery(
     try {
       let pending = await inspect();
       if (pending.length && pending.every((database) => database.observed < database.expected)) {
-        // Settlement proves the old Doctor stopped, not that its migrations finished.
-        // Doctor retains exclusive maintenance and verified backups for this forward repair.
         const { runUpdateFinalizationDoctorInFreshProcess } =
           await import("./update-command-fresh-doctor.js");
         assertCurrent();
@@ -340,20 +332,33 @@ export async function admitInstalledGatewayRecovery(
       }
       assertCurrent();
       const message = `Run \`${formatCliCommand("openclaw doctor --fix", env)}\`, then \`${formatCliCommand("openclaw gateway start", env)}\`. Gateway migration recovery did not finish: ${formatErrorMessage(error)}.`;
-      result.recovery = { serviceRestartSafe: false, reason: "runtime-verification-failed" };
+      result.recovery = {
+        serviceRestartSafe: false,
+        reason: "runtime-verification-failed",
+        dataAtRisk: "incomplete-migration",
+      };
       recordMigrationRecovery(1, message);
       defaultRuntime.error(message);
       return false;
     }
   }
-  // Preserve later writes; the installed candidate's native startup still owns state admission.
+  if (result.reason === "state-migrated-no-rollback") {
+    result.reason = "post-update-failed";
+  }
   result.recovery = { serviceRestartSafe: true, version, ...(buildId ? { buildId } : {}) };
+  result.steps.push({
+    name: "installed gateway recovery admission",
+    command: "admit installed gateway recovery",
+    cwd: root,
+    durationMs: 0,
+    exitCode: 0,
+  });
   if (params.opts.run) {
     recordUpdateRunDiagnostics(
       params.opts.run.runId,
       { recovery: result.recovery },
       (message) => defaultRuntime.error(message),
-      { env: params.opts.run.env },
+      params.opts.run,
     );
   }
   return true;
@@ -361,6 +366,7 @@ export async function admitInstalledGatewayRecovery(
 
 export async function maybeRestartServiceAfterFailedMutableUpdate(params: {
   onGatewayStartAttempted?: () => void;
+  finalRecovery?: boolean;
   updateRun?: UpdateCommandOptions["run"];
   preManagedServiceStop: PreManagedServiceStop | undefined;
   recovery?: UpdateRunResult["recovery"];
@@ -383,8 +389,6 @@ export async function maybeRestartServiceAfterFailedMutableUpdate(params: {
   };
   const before = params.preManagedServiceStop;
   const original = params.originalManagedServiceRuntime;
-  // An own-rebind receipt also proves an activation effect if final stop
-  // inspection observed A already down and did not record a native stop.
   if (!before?.serviceEnv || (!before.stopped && !original?.definition.rebound)) {
     return undefined;
   }
@@ -443,8 +447,6 @@ export async function maybeRestartServiceAfterFailedMutableUpdate(params: {
         preManagedServiceStop: expectedService,
       });
       assertCurrent();
-      // Recovery preserves the current definition. Once observed, even a same-unit
-      // replacement during config or health awaits must not inherit this activation.
       expectedService = {
         serviceManagerUid: original?.service.serviceManagerUid ?? before.serviceManagerUid,
         serviceEnv: state.env,
@@ -459,15 +461,11 @@ export async function maybeRestartServiceAfterFailedMutableUpdate(params: {
       serviceCommand: state.command,
     });
     assertCurrent();
-    // Context resolution awaits config reads. Revalidate before the one activation;
-    // the installed CLI owns its config dialect and preserves the service definition.
     const current = await readCurrentService();
     await checkOriginal();
-    // Executor capability does not bind an installed receiver's restart to A's
-    // retained definition. Use the candidate owner, which revalidates that binding
-    // under its final native-operation lock while retaining both A/B authorities.
     if (original && run) {
       const restart = await restartRetainedUpdateGatewayService({
+        updateUserUnit: inspectedUpdateUserUnit(current),
         onGatewayStartAttempted: params.onGatewayStartAttempted,
         run,
         root: original.root,
@@ -482,12 +480,17 @@ export async function maybeRestartServiceAfterFailedMutableUpdate(params: {
           "Original service restart was scheduled; recovery remains unverified.",
         );
       }
-      // A platform owner may settle a previously suspended policy only after
-      // admitted activation; the native path refuses unsupported Windows custody
-      // before reaching this restoration. Recheck the retained identity throughout.
       await before.windowsTaskAutoStartRecovery?.restore(true, checkOriginal, assertOriginal);
       await checkOriginal();
     } else {
+      await before.windowsTaskAutoStartRecovery?.restore(
+        true,
+        async () => {
+          await readCurrentService();
+        },
+        assertCurrent,
+      );
+      assertCurrent();
       await runUpdatedInstallGatewayCommand(
         {
           onGatewayStartAttempted: params.onGatewayStartAttempted,
@@ -501,7 +504,11 @@ export async function maybeRestartServiceAfterFailedMutableUpdate(params: {
           assertCurrent,
         },
         "restart",
-      );
+      ).catch((error: unknown) => {
+        if (!params.finalRecovery || !(error instanceof GatewayRestartHealthError)) {
+          throw error;
+        }
+      });
     }
     assertCurrent();
     const { health } = await observeUpdateGatewayReadiness({
@@ -516,7 +523,6 @@ export async function maybeRestartServiceAfterFailedMutableUpdate(params: {
       assertCurrent,
       onProgress: (stage, reason) =>
         defaultRuntime[params.jsonMode ? "error" : "log"](`Gateway recovery (${stage}): ${reason}`),
-      settle: { probes: 12 },
     });
     assertCurrent();
     if (!health.healthy || health.runtime.status !== "running") {
@@ -539,7 +545,6 @@ export async function maybeRestartServiceAfterFailedMutableUpdate(params: {
         throw new Error("Original service independent readiness was not verified.");
       }
       try {
-        // Settle A's native restoration independently of B's failed activation.
         await before.windowsTaskAutoStartRecovery?.complete(true);
         assertCurrent();
       } catch (cause) {
@@ -565,9 +570,11 @@ export async function maybeRestartServiceAfterFailedMutableUpdate(params: {
     if (err instanceof UpdateCommandRecoveryPendingError) {
       throw err;
     }
-    defaultRuntime.error(
-      `Failed to restart managed gateway service after failed update: ${String(err)}. Run \`openclaw gateway status --deep\` before restarting it manually.`,
-    );
+    const message = `Failed to restart managed gateway service after failed update: ${String(err)}. Run \`openclaw update repair\` and \`openclaw gateway status --deep\`.`;
+    if (params.finalRecovery) {
+      throw new Error(message, { cause: err });
+    }
+    defaultRuntime.error(message);
     return "failed";
   }
 }
@@ -594,8 +601,6 @@ export async function compensateOriginalManagedService(
     throw new Error("Original service observation is missing.");
   }
   const { result, opts, preManagedServiceStop: before } = params;
-  // A is unchanged service code, not B's previous generation. Never reverse B
-  // or its current state merely to compensate the stop of compatible A.
   const healthy =
     params.allowGatewayRestart !== false &&
     (await maybeRestartServiceAfterFailedMutableUpdate({
@@ -614,14 +619,7 @@ export async function compensateOriginalManagedService(
   return {
     result: {
       ...result,
-      recovery: {
-        ...result.recovery,
-        serviceRestartSafe: false,
-        reason:
-          result.recovery?.serviceRestartSafe === false
-            ? result.recovery.reason
-            : "runtime-verification-failed",
-      },
+      recovery: unsafeUpdateRecovery(result.recovery),
       steps: [
         ...result.steps,
         {

@@ -1,11 +1,13 @@
 import type { ChildProcess } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { once } from "node:events";
+import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { Socket } from "node:net";
 import process from "node:process";
 import type { ChannelGatewayContext } from "openclaw/plugin-sdk/channel-contract";
 import { keepHttpServerTaskAlive, waitUntilAbort } from "openclaw/plugin-sdk/channel-outbound";
 import { channelReadyPatch } from "openclaw/plugin-sdk/gateway-runtime";
+import { sendJsonNoStore as sendJson } from "openclaw/plugin-sdk/http-response-runtime";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
 import { createChannelReplayGuard } from "openclaw/plugin-sdk/persistent-dedupe";
 import {
@@ -50,48 +52,14 @@ const WAKE_EVENT_ID_FIELDS = [
   "id",
 ] as const;
 
-type RaftWakeReplayEvent = { accountId: string; key: string };
-
 class WakeRequestError extends Error {
   constructor(
     readonly statusCode: number,
     message: string,
-    /** Body-limit rejections own the connection, so their answer goes through the transport. */
     readonly closeAfterResponse = false,
   ) {
     super(message);
   }
-}
-
-function spawnRaftBridge(params: {
-  profile: string;
-  endpoint: string;
-  token: string;
-}): ChildProcess {
-  // Raft owns the fixed bridge command. OpenClaw passes profile/loopback
-  // endpoint/token as separate argv/env fields; wake payloads never reach argv.
-  return spawn(
-    "raft",
-    [
-      "--profile",
-      params.profile,
-      "agent",
-      "bridge",
-      "--wake-adapter",
-      "wake-channel",
-      "--wake-channel-endpoint",
-      params.endpoint,
-    ],
-    {
-      env: {
-        ...process.env,
-        RAFT_CHANNEL_TOKEN: params.token,
-      },
-      detached: process.platform !== "win32",
-      stdio: "ignore",
-      windowsHide: true,
-    },
-  );
 }
 
 function hasMatchingToken(request: IncomingMessage, expected: string): boolean {
@@ -157,14 +125,6 @@ function resolveWakeDedupeKey(payload: Record<string, unknown>): string | undefi
   return eventId ? createHash("sha256").update(`id:${eventId}`).digest("hex") : undefined;
 }
 
-function sendJson(response: ServerResponse, statusCode: number, body: Record<string, unknown>) {
-  response.writeHead(statusCode, {
-    "content-type": "application/json; charset=utf-8",
-    "cache-control": "no-store",
-  });
-  response.end(JSON.stringify(body));
-}
-
 function closeServer(server: Server, sockets: Set<Socket>) {
   for (const socket of sockets) {
     socket.destroy();
@@ -185,13 +145,7 @@ function stopBridge(child: ChildProcess) {
 }
 
 async function listenLoopback(server: Server): Promise<number> {
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, BRIDGE_HOST, () => {
-      server.off("error", reject);
-      resolve();
-    });
-  });
+  await once(server.listen(0, BRIDGE_HOST), "listening");
   const address = server.address();
   if (!address || typeof address === "string") {
     throw new Error("Raft wake server did not bind a TCP port.");
@@ -215,7 +169,7 @@ export async function startRaftGatewayAccount(
   }
 
   const wakeQueue = new KeyedAsyncQueue();
-  const wakeDedupe = createChannelReplayGuard<RaftWakeReplayEvent>({
+  const wakeDedupe = createChannelReplayGuard<{ accountId: string; key: string }>({
     dedupe: {
       ttlMs: WAKE_DEDUPE_TTL_MS,
       memoryMaxSize: WAKE_DEDUPE_MEMORY_MAX_SIZE,
@@ -253,9 +207,6 @@ export async function startRaftGatewayAccount(
           sendJson(response, 401, { error: "unauthorized" });
           return;
         }
-        // Raft drains runtime activity after each wake pass. OpenClaw has no
-        // portable Raft activity events to export, but must acknowledge an
-        // empty batch so the bridge's current protocol remains healthy.
         sendJson(response, 200, {
           schema: RAFT_ACTIVITY_DRAIN_SCHEMA,
           events: [],
@@ -277,9 +228,6 @@ export async function startRaftGatewayAccount(
       if (containsMessageContent(payload)) {
         throw new WakeRequestError(400, "Wake payload must not include message content.");
       }
-      // Raft owns wake metadata and its schema evolution. OpenClaw accepts only
-      // content-free hints, then discards the payload so it cannot reach agent state.
-      // Hash delivery identities before durable retention because Raft can retry accepted wakes.
       ctx.setStatus({
         ...ctx.getStatus(),
         accountId: ctx.accountId,
@@ -298,7 +246,6 @@ export async function startRaftGatewayAccount(
             await dispatchRaftWake(ctx);
           },
         );
-        // The account FIFO settles each replay claim before admitting the next.
         return result.kind === "processed";
       });
       sendJson(response, 202, {
@@ -346,7 +293,28 @@ export async function startRaftGatewayAccount(
   try {
     const port = await listenLoopback(server);
     const endpoint = `http://${BRIDGE_HOST}:${port}${WAKE_PATH}`;
-    bridge = spawnRaftBridge({ profile, endpoint, token });
+    bridge = spawn(
+      "raft",
+      [
+        "--profile",
+        profile,
+        "agent",
+        "bridge",
+        "--wake-adapter",
+        "wake-channel",
+        "--wake-channel-endpoint",
+        endpoint,
+      ],
+      {
+        env: {
+          ...process.env,
+          RAFT_CHANNEL_TOKEN: token,
+        },
+        detached: process.platform !== "win32",
+        stdio: "ignore",
+        windowsHide: true,
+      },
+    );
     bridge.once("error", (error) => {
       if (!stopped) {
         bridgeExited = new Error(`Raft bridge failed to start: ${String(error)}`);
@@ -395,7 +363,6 @@ export async function startRaftGatewayAccount(
     stopped = true;
     requestBridgeStop();
     closeServer(server, sockets);
-    // Admission is closed; join dispatch and its replay settlement before retiring the account.
     await wakeQueue.enqueue(ctx.accountId, async () => {});
     ctx.setStatus({
       accountId: ctx.accountId,

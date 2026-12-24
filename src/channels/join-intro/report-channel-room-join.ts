@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { createDefaultDeps } from "../../cli/deps.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { admitEventOccurrence } from "../../cron/event-occurrence-admission.js";
 import type { CronJob } from "../../cron/types.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -23,8 +24,6 @@ export type ChannelJoinIntroOutcome =
     }
   | { kind: "failed"; reason: string };
 
-// Discord's message read caps at 100 per call, so this is the common ceiling across channels.
-// The snapshot character budget, not this count, is what usually bounds a busy room.
 const CHANNEL_JOIN_INTRO_MESSAGE_LIMIT = 100;
 const CHANNEL_JOIN_INTRO_TIMEOUT_SECONDS = 60;
 const CHANNEL_JOIN_INTRO_DEDUPE_TTL_MS = 90 * 24 * 60 * 60 * 1_000;
@@ -103,7 +102,6 @@ export async function reportChannelRoomJoin(
   if (!resolveChannelJoinIntroEnabled(params)) {
     return logChannelJoinIntroOutcome({ kind: "skipped", reason: "disabled" });
   }
-  // A self-join has no sender message to mention the bot; admission is room-only.
   if (!params.roomAllowed) {
     return logChannelJoinIntroOutcome({ kind: "skipped", reason: "room-not-allowed" });
   }
@@ -112,7 +110,6 @@ export async function reportChannelRoomJoin(
   const accountId = normalizeAccountId(params.accountId);
   const dedupeKey = JSON.stringify([params.channel, accountId, params.conversationId]);
   try {
-    // Reconnects can replay join events, so a durable claim must outlive the current process.
     const claim = await runClaimableDedupeClaimLoop(
       () => dedupe.claim(dedupeKey),
       (error) => {
@@ -160,7 +157,6 @@ export async function reportChannelRoomJoin(
           message,
           timeoutSeconds: CHANNEL_JOIN_INTRO_TIMEOUT_SECONDS,
           externalContentSource: "webhook",
-          // Untrusted room evidence can never authorize tools; cron owns message delivery.
           toolsAllow: [],
         },
         delivery: {
@@ -173,12 +169,21 @@ export async function reportChannelRoomJoin(
         state: { nextRunAtMs: nowMs },
       };
       const { runCronIsolatedAgentTurn } = await import("../../cron/isolated-agent.js");
+      const occurrence = await admitEventOccurrence({
+        cfg: params.cfg,
+        job,
+        agentId: params.route.agentId,
+      });
       const result = await runCronIsolatedAgentTurn({
+        occurrence,
         cfg: params.cfg,
         deps: createDefaultDeps(),
         job,
+        trigger: "event",
         deliveryAttemptFence: null,
         message,
+        // The turn has no tools, so its reply cannot attach files from the host either.
+        dropReplyMedia: true,
         sessionKey: params.route.sessionKey,
         agentId: params.route.agentId,
       });
@@ -196,7 +201,6 @@ export async function reportChannelRoomJoin(
       });
     }
 
-    // Delivery is already visible, so retain the settled memory claim if durable commit fails.
     await dedupe.commit(dedupeKey, {
       onDiskError: (error) =>
         log.warn("channel room join introduction was delivered but its durable commit failed", {

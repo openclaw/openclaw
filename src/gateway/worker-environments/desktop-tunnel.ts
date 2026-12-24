@@ -71,15 +71,12 @@ function desktopSshCommand(prepared: PreparedWorkerSsh, argv: readonly string[])
   ];
 }
 
-/** Owns worker-specific desktop SSH acquisition and app launch processes. */
 export function createWorkerDesktopTunnels(deps: {
   runner: WorkerSshRunner;
   registry?: DesktopSessionRegistry;
-  lingerMs?: number;
-  platform?: NodeJS.Platform;
 }) {
-  const platform = deps.platform ?? process.platform;
-  const sessions = deps.registry ?? createDesktopSessionRegistry({ lingerMs: deps.lingerMs });
+  const platform = process.platform;
+  const sessions = deps.registry ?? createDesktopSessionRegistry();
   const appLaunches = new Map<string, DesktopAppLaunchEntry>();
 
   const stopAppLaunches = async (
@@ -130,7 +127,6 @@ export function createWorkerDesktopTunnels(deps: {
         ssh: request.ssh,
         pinnedHostKey: request.ssh.hostKey,
         resolveIdentity: request.resolveIdentity,
-        // macOS Unix sockets allow 103 bytes; share one short private directory with SSH credentials.
         temporaryDirectoryPrefix: "/tmp/openclaw-worker-desktop-",
       });
       assertCurrent();
@@ -147,7 +143,6 @@ export function createWorkerDesktopTunnels(deps: {
           "-o",
           "PermitLocalCommand=yes",
           "-o",
-          // OpenSSH runs this after the pinned connection and local forward are ready.
           `LocalCommand=printf '${WORKER_TUNNEL_READY_MARKER}\\n'`,
           "-o",
           "ServerAliveInterval=15",
@@ -168,11 +163,8 @@ export function createWorkerDesktopTunnels(deps: {
       );
       void child.exited.then(({ code, signal }) => {
         try {
-          // Record the transport's terminal fact before registry cleanup requests a stop.
           log.info("desktop SSH tunnel exited", { code, signal, stopRequested });
-        } catch {
-          // Best-effort diagnostics must not prevent the existing owner cleanup.
-        }
+        } catch {}
         void stopOwner();
       });
       await child.ready;
@@ -201,7 +193,6 @@ export function createWorkerDesktopTunnels(deps: {
 
     try {
       sessions.claimOwnerEpoch(request.environmentId, request.ownerEpoch);
-      // Register before abort callbacks can reenter Stop; the registry defers source startup.
       const acquiring = sessions.acquire({
         sourceKey: request.environmentId,
         ownerEpoch: request.ownerEpoch,
@@ -292,8 +283,6 @@ export function createWorkerDesktopTunnels(deps: {
       try {
         assertCurrent();
         const remainingLaunchMs = Math.max(0, APP_LAUNCH_TIMEOUT_MS - (Date.now() - startedAtMs));
-        // Launchers are stateful: SSH exit 255 cannot prove the remote app did not start.
-        // Use the lifecycle-selected port once so an ambiguous disconnect cannot launch twice.
         const result = await deps.runner.run(
           desktopSshCommand(prepared, [request.app.executablePath, ...(request.app.args ?? [])]),
           workerSshCommandOptions({
@@ -324,7 +313,6 @@ export function createWorkerDesktopTunnels(deps: {
       operation,
     };
     appLaunches.set(key, completeEntry);
-    // The pending owner is now visible to teardown; only then may identity resolution or SSH run.
     startExecution();
     void operation
       .finally(() => {

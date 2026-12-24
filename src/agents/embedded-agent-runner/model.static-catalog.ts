@@ -1,3 +1,6 @@
+import { normalizeResolvedPricing } from "@openclaw/llm-core";
+import { canonicalModelKey } from "@openclaw/model-catalog-core";
+import type { ModelCatalogRef as BundledStaticCatalogLookup } from "@openclaw/model-catalog-core/model-catalog-refs";
 import type { NormalizedModelCatalogRow } from "@openclaw/model-catalog-core/model-catalog-types";
 import {
   findNormalizedProviderValue,
@@ -12,10 +15,9 @@ import { planEffectiveModelCatalogRows } from "../../model-catalog/index.js";
 import { normalizePluginsConfig } from "../../plugins/config-state.js";
 import { getCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-snapshot.js";
 import { getGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
-import { listOpenClawPluginManifestMetadata } from "../../plugins/manifest-metadata-scan.js";
 import { passesManifestOwnerBasePolicy } from "../../plugins/manifest-owner-policy.js";
+import { loadBundledPluginManifestRegistry } from "../../plugins/manifest-registry-build.js";
 import { loadPluginManifestRegistryCore } from "../../plugins/manifest-registry.js";
-import { loadPluginManifest } from "../../plugins/manifest.js";
 import { getPluginCache, getPluginMetadataSnapshotCache } from "../../plugins/plugin-cache.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { isProviderCatalogSourceAllowed } from "../../plugins/provider-config-owner.js";
@@ -34,16 +36,44 @@ import {
 import type { PluginRegistry } from "../../plugins/registry-types.js";
 import { dedupeByKey } from "../../shared/dedupe-by-key.js";
 import { getOrCreatePromise } from "../../shared/lazy-promise.js";
+import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
 import { modelTransportRoutesMatch } from "../model-compat-catalog.js";
 import { resolveBuiltInModelSuppressionFromManifest } from "../model-suppression.js";
-import { buildInlineProviderModels, completeInlineProviderModel } from "./model.inline-provider.js";
+import {
+  buildInlineProviderModels,
+  completeInlineProviderModel,
+  resolveProviderModelInput,
+} from "./model.inline-provider.js";
 import { resolveProviderTransport } from "./model.provider-transport.js";
-import { modelFromStaticCatalogRow } from "./model.static-catalog-row.js";
 import type { BundledStaticCatalogState } from "./model.static-catalog.types.js";
 import { createStaticModelIdMatcher, staticModelIdMatches } from "./model.static-id.js";
 
 export { resolveManifestModelCatalogProviderAliasMetadata } from "./model.manifest-alias.js";
 export type { ManifestModelCatalogProviderAliasMetadata } from "./model.manifest-alias.js";
+
+function modelFromStaticCatalogRow(row: NormalizedModelCatalogRow): ProviderRuntimeModel {
+  return {
+    id: row.id,
+    name: row.name || row.id,
+    provider: row.provider,
+    api: row.api ?? "openai-responses",
+    baseUrl: row.baseUrl ?? "",
+    reasoning: row.reasoning,
+    input: resolveProviderModelInput({ input: row.input }),
+    cost: normalizeResolvedPricing(row.cost ?? {}),
+    contextWindow: row.contextWindow ?? DEFAULT_CONTEXT_TOKENS,
+    contextWindows: row.contextWindows?.map((option) => ({ ...option })),
+    contextWindowDefault: row.contextWindowDefault,
+    contextTokens: row.contextTokens,
+    ...(row.parameterCount !== undefined ? { parameterCount: row.parameterCount } : {}),
+    ...(row.family ? { family: row.family } : {}),
+    maxTokens: row.maxTokens ?? DEFAULT_CONTEXT_TOKENS,
+    thinkingLevelMap: row.thinkingLevelMap ? { ...row.thinkingLevelMap } : undefined,
+    headers: row.headers,
+    compat: row.compat,
+    mediaInput: row.mediaInput,
+  };
+}
 
 type StaticCatalogPlugin = Parameters<
   typeof planEffectiveModelCatalogRows
@@ -61,8 +91,6 @@ const defaultBundledStaticCatalogConfig: OpenClawConfig = {};
 function resolveBundledStaticCatalogMetadataSnapshot(
   params: BundledStaticCatalogParams,
 ): PluginMetadataSnapshot | undefined {
-  // Lifecycle callers pin the catalog to the plugin generation they are publishing.
-  // Rediscovery here can mix generations and repeat manifest work for every model lookup.
   if (params.metadataSnapshot) {
     return params.metadataSnapshot;
   }
@@ -87,16 +115,10 @@ function listBundledStaticCatalogPlugins(
   metadataSnapshot?: PluginMetadataSnapshot,
 ): StaticCatalogPlugin[] {
   const normalizedConfig = normalizePluginsConfig(params.cfg?.plugins);
-  const plugins = metadataSnapshot
-    ? metadataSnapshot.plugins.filter((plugin) => plugin.origin === "bundled")
-    : listOpenClawPluginManifestMetadata(params.env).flatMap((record) => {
-        if (record.origin !== "bundled") {
-          return [];
-        }
-        const loaded = loadPluginManifest(record.pluginDir);
-        return loaded.ok ? [loaded.manifest] : [];
-      });
+  const plugins =
+    metadataSnapshot?.plugins ?? loadBundledPluginManifestRegistry({ env: params.env }).plugins;
   return plugins
+    .filter((plugin) => plugin.origin === "bundled")
     .map(({ id, providers, modelCatalog, providerEndpoints }) => ({
       id,
       providers,
@@ -137,11 +159,6 @@ function resolveBundledStaticCatalogState(
   return state;
 }
 
-type BundledStaticCatalogLookup = {
-  provider: string;
-  modelId: string;
-};
-
 type BundledStaticCatalogContext = {
   contextWindow?: number;
   contextTokens?: number;
@@ -158,10 +175,6 @@ type BundledProviderStaticCatalogResolverParams = Partial<BundledStaticCatalogPa
   providerIds?: readonly string[];
 };
 
-/**
- * Prepares a process-stable bundled manifest catalog lookup.
- * Manifest discovery runs once; provider-specific plans are cached on demand.
- */
 export function createBundledStaticCatalogModelResolver(
   params?: Partial<BundledStaticCatalogParams> & { includeRuntimeDiscovery?: boolean },
 ): (lookup: BundledStaticCatalogLookup) => ProviderRuntimeModel | undefined {
@@ -234,7 +247,6 @@ export function createBundledStaticCatalogModelResolver(
       return undefined;
     }
     const configuredRoute = { api: configured.api, baseUrl: configured.baseUrl };
-    // Cache donor facts and misses with the same config/plugin generation as catalog plans.
     const donorKey = JSON.stringify([
       provider,
       lookup.modelId.trim(),
@@ -286,7 +298,6 @@ export function createBundledStaticCatalogModelResolver(
   };
 }
 
-/** Resolves one bundled static-catalog model row for provider/model lookup. */
 export function resolveBundledStaticCatalogModel(
   params: BundledStaticCatalogLookup &
     Parameters<typeof createBundledStaticCatalogModelResolver>[0],
@@ -332,7 +343,8 @@ function resolveBundledProviderStaticCatalogPluginIds(
         : {}),
     }),
   );
-  return activatablePluginIds.filter((pluginId) => bundledPluginIds.has(pluginId)).toSorted();
+  // oxlint-disable-next-line unicorn/no-array-sort -- filter creates a private array.
+  return activatablePluginIds.filter((pluginId) => bundledPluginIds.has(pluginId)).sort();
 }
 
 async function loadBundledProviderStaticCatalogModels(
@@ -349,8 +361,6 @@ async function loadBundledProviderStaticCatalogModels(
     preparedProviders.flatMap((provider) => (provider.pluginId ? [provider.pluginId] : [])),
   );
   const missingPluginIds = params.pluginIds.filter((pluginId) => !preparedPluginIds.has(pluginId));
-  // Prepared provider lists are complete only for the plugin ids they name. Full catalog reads
-  // must still discover omitted plugins, while reusing cached hook results for covered providers.
   const discoveredProviders =
     missingPluginIds.length === 0
       ? []
@@ -409,7 +419,6 @@ async function loadBundledProviderStaticCatalogModels(
       });
     for (const [providerIdRaw, providerConfig] of Object.entries(normalized)) {
       const provider = normalizeProviderId(providerIdRaw);
-      // Empty catalogs never resolve request secrets or transport settings.
       if (
         !provider ||
         !includeProvider(provider) ||
@@ -431,7 +440,6 @@ async function loadBundledProviderStaticCatalogModels(
   return modelsByProvider;
 }
 
-/** Reads static rows from discovery entries and captured owners without activating runtimes. */
 export async function loadBundledProviderStaticCatalogContextModels(
   params: BundledProviderStaticCatalogResolverParams & {
     registeredProviders?: Readonly<PluginRegistry["providers"]>;
@@ -490,7 +498,8 @@ export async function loadBundledProviderStaticCatalogContextModels(
       : providerScopedPluginIds;
   const pluginIds = [...new Set(candidatePluginIds)]
     .filter((pluginId) => staticCatalogPluginIds.has(pluginId))
-    .toSorted((left, right) => left.localeCompare(right));
+    // oxlint-disable-next-line unicorn/no-array-sort -- filter creates a private array.
+    .sort((left, right) => left.localeCompare(right));
   if (pluginIds.length === 0) {
     return [];
   }
@@ -592,10 +601,6 @@ function resolveOwnedNestedProviderLookup(params: {
   };
 }
 
-/**
- * Prepares context-only provider catalog lookup.
- * Nested provider refs may reuse metadata only when both providers have the same plugin owner.
- */
 export function createBundledProviderStaticCatalogContextResolver(
   params: BundledProviderStaticCatalogResolverParams = {},
 ): (lookup: BundledStaticCatalogLookup) => Promise<BundledStaticCatalogContext | undefined> {
@@ -623,16 +628,55 @@ export function createBundledProviderStaticCatalogContextResolver(
   };
 }
 
-/**
- * Resolves one bundled provider static-catalog model row for provider/model lookup.
- *
- * Some bundled providers expose their canonical offline rows through
- * `providerCatalogEntry` instead of manifest `modelCatalog`. This keeps the
- * skip-discovery fallback aligned with model list/inspect without running live
- * discovery or untrusted workspace plugins.
- */
 export async function resolveBundledProviderStaticCatalogModel(
   params: BundledStaticCatalogLookup & Partial<BundledStaticCatalogParams>,
 ): Promise<ProviderRuntimeModel | undefined> {
   return createScopedBundledProviderStaticCatalogModelResolver(params)(params);
+}
+
+type BundledCatalogCanonicalRows = {
+  vendor: { provider: string; id: string } | null | undefined;
+  reasoning: boolean | null | undefined;
+};
+
+const canonicalRowsByState = new WeakMap<
+  BundledStaticCatalogState,
+  Map<string, BundledCatalogCanonicalRows>
+>();
+
+export function resolveBundledCatalogRowsByCanonicalKey(
+  modelId: string,
+): BundledCatalogCanonicalRows | undefined {
+  const params = { env: process.env };
+  const state = resolveBundledStaticCatalogState(
+    params,
+    resolveBundledStaticCatalogMetadataSnapshot(params),
+  );
+  let rows = canonicalRowsByState.get(state);
+  if (!rows) {
+    rows = new Map<string, BundledCatalogCanonicalRows>();
+    for (const plugin of state.plugins) {
+      for (const [provider, catalog] of Object.entries(plugin.modelCatalog?.providers ?? {})) {
+        const vendor =
+          catalog.family !== undefined &&
+          normalizeProviderId(catalog.family) === normalizeProviderId(provider);
+        for (const model of catalog.models ?? []) {
+          const key = canonicalModelKey(model.id);
+          const entry = rows.get(key) ?? { vendor: undefined, reasoning: undefined };
+          if (vendor) {
+            entry.vendor = entry.vendor === undefined ? { provider, id: model.id } : null;
+          }
+          if (typeof model.reasoning === "boolean") {
+            entry.reasoning =
+              entry.reasoning === undefined || entry.reasoning === model.reasoning
+                ? model.reasoning
+                : null;
+          }
+          rows.set(key, entry);
+        }
+      }
+    }
+    canonicalRowsByState.set(state, rows);
+  }
+  return rows.get(canonicalModelKey(modelId));
 }

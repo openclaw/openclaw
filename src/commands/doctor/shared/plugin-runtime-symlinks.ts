@@ -1,4 +1,3 @@
-// Doctor detection and cleanup for stale global plugin-runtime symlinks.
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -22,7 +21,6 @@ interface StalePluginRuntimeSymlink {
   readonly assertCurrent: () => void;
 }
 
-/** Find global node_modules symlinks that still point at stale plugin-runtime deps. */
 async function collectStalePluginRuntimeSymlinks(
   packageRoot: string | null = resolveOpenClawPackageRootSync({
     argv1: process.argv[1],
@@ -75,7 +73,6 @@ export async function collectStalePluginRuntimeSymlinkHealthFindings(
   );
 }
 
-/** Emit a doctor note describing stale plugin-runtime symlinks, if any exist. */
 export async function noteStalePluginRuntimeSymlinks(
   packageRoot: string | null | undefined,
 ): Promise<void> {
@@ -99,7 +96,6 @@ export async function noteStalePluginRuntimeSymlinks(
   note(lines.join("\n"), "Plugin-runtime symlinks");
 }
 
-/** Remove stale plugin-runtime symlinks and report changes/warnings. */
 export async function removeStalePluginRuntimeSymlinks(
   packageRoot?: string | null,
 ): Promise<{ changes: string[]; warnings: string[] }> {
@@ -135,7 +131,6 @@ async function inspectCandidate(
 ): Promise<Pick<StalePluginRuntimeSymlink, "target" | "assertCurrent"> | null> {
   let assertCurrent: () => void;
   try {
-    // Inspection yields; retain the original alias and parent before it can observe stale facts.
     const assertParent = capturePathRemovalGuard(path.dirname(fullPath));
     const assertLink = capturePathRemovalGuard(fullPath);
     if (!assertParent || !assertLink) {
@@ -165,9 +160,6 @@ async function inspectCandidate(
   if (!target || !target.includes(PLUGIN_RUNTIME_DEPS_MARKER)) {
     return null;
   }
-  // Paths and cache markers cannot authorize removal. Check the alias itself:
-  // lexical ".." normalization can erase an intermediate directory symlink
-  // and make a live shared-cache target appear missing.
   try {
     await fs.stat(fullPath);
     return null;

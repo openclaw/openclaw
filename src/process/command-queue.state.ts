@@ -1,40 +1,34 @@
-// Capacity policy reads this state without importing the queue runtime.
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
-import type { CommandQueueEnqueueOptions } from "./command-queue.types.js";
-import { CommandLane } from "./lanes.js";
+import type { CommandQueueAdmissionOptions, CommandQueueWait } from "./command-queue.types.js";
+import { CommandLane, SUBAGENT_LANE_PREFIX, SWARM_LANE_PREFIX } from "./lanes.js";
 
-export type CommandLaneTaskMarker = Readonly<{
-  lane: string;
-  taskId: number;
-  generation: number;
-}>;
+export function getDefaultLaneConcurrency(lane: string): number {
+  if (lane === "restart-recovery") {
+    return 4;
+  }
+  return lane.startsWith(SUBAGENT_LANE_PREFIX) && !lane.startsWith(SWARM_LANE_PREFIX)
+    ? (getQueueState().lanes.get(CommandLane.Subagent)?.maxConcurrent ?? 1)
+    : 1;
+}
 
 export type QueuePriority = -1 | 0 | 1;
 
 const PRIORITY_HEAD_START_MS = 15_000;
 
-export type QueueEntry = {
-  queued?: true;
+export type QueueEntry = CommandQueueWait & {
+  startedAt?: number;
   previous?: QueueEntry;
   next?: QueueEntry;
-  task: (marker: CommandLaneTaskMarker) => Promise<unknown>;
+  task: () => Promise<unknown>;
   resolve: (value: unknown) => void;
   reject: (reason?: unknown) => void;
-  /** Monotonic enqueue time; wall-clock corrections must not reorder work. */
   enqueuedAt: number;
   sequence: number;
   priority: QueuePriority;
   warnAfterMs: number;
-  queuedAheadAtEnqueue: number;
-  activeAheadAtEnqueue: number;
-  taskIdentity?: CommandQueueEnqueueOptions["taskIdentity"];
-  sessionTarget?: CommandQueueEnqueueOptions["sessionTarget"];
-  taskTimeoutMs?: number;
-  taskTimeoutProgressAtMs?: () => number | undefined;
-  taskTimeoutSubscribe?: CommandQueueEnqueueOptions["taskTimeoutSubscribe"];
-  taskTimeoutAbortSignal?: AbortSignal;
-  taskTimeoutAbortGraceMs?: number;
-  taskTimeoutReleaseSignal?: AbortSignal;
+  taskIdentity?: CommandQueueAdmissionOptions["taskIdentity"];
+  abortSignal?: AbortSignal;
+  sessionTarget?: CommandQueueAdmissionOptions["sessionTarget"];
   onWait?: (waitMs: number, queuedAhead: number) => void;
   releaseQueuedAbort?: () => void;
 };
@@ -54,11 +48,29 @@ type LaneQueue = {
 export type LaneState = {
   lane: string;
   queue: LaneQueue;
-  activeTaskIds: Set<number>;
+  activeTasks: Map<number, QueueEntry>;
   maxConcurrent: number;
   draining: boolean;
   generation: number;
 };
+
+export function getLaneState(lane: string): LaneState {
+  const queueState = getQueueState();
+  const existing = queueState.lanes.get(lane);
+  if (existing) {
+    return existing;
+  }
+  const created: LaneState = {
+    lane,
+    queue: createLaneQueue(),
+    activeTasks: new Map(),
+    maxConcurrent: getDefaultLaneConcurrency(lane),
+    draining: false,
+    generation: 0,
+  };
+  queueState.lanes.set(lane, created);
+  return created;
+}
 
 export type LaneGroupState = {
   group: string;
@@ -71,7 +83,7 @@ function createQueueFifo(): QueueFifo {
   return { head: undefined, tail: undefined };
 }
 
-export function createLaneQueue(): LaneQueue {
+function createLaneQueue(): LaneQueue {
   return {
     background: createQueueFifo(),
     normal: createQueueFifo(),
@@ -91,7 +103,6 @@ function getPriorityFifo(queue: LaneQueue, priority: QueuePriority): QueueFifo {
   }
 }
 
-/** Append to a priority FIFO; return enqueue-time backlog, not predicted admission order. */
 export function enqueueLaneQueue(queue: LaneQueue, entry: QueueEntry): number {
   const fifo = getPriorityFifo(queue, entry.priority);
   const queuedAhead = queue.length;
@@ -118,7 +129,6 @@ export function peekLaneQueue(queue: LaneQueue): QueueEntry | undefined {
   return selected;
 }
 
-/** Bound priority overtaking without timers, promotion, or scanning a backlog. */
 export function compareQueueEntries(left: QueueEntry, right: QueueEntry): number {
   return (
     left.enqueuedAt -
@@ -135,7 +145,6 @@ export function dequeueLaneQueue(queue: LaneQueue): QueueEntry | undefined {
   return entry;
 }
 
-/** Unlink without scanning successors, including when one abort cancels an entire backlog. */
 export function removeLaneQueueEntry(queue: LaneQueue, entry: QueueEntry): boolean {
   if (!entry.queued) {
     return false;
@@ -153,8 +162,6 @@ export function removeLaneQueueEntry(queue: LaneQueue, entry: QueueEntry): boole
   }
   entry.queued = undefined;
   queue.length -= 1;
-  // A completed entry must not retain its neighbours or expose stale membership
-  // if listener cleanup reenters the queue.
   const releaseQueuedAbort = entry.releaseQueuedAbort;
   entry.previous = undefined;
   entry.next = undefined;
@@ -163,20 +170,17 @@ export function removeLaneQueueEntry(queue: LaneQueue, entry: QueueEntry): boole
   return true;
 }
 
-/**
- * Keep queue runtime state on globalThis so every bundled entry/chunk shares
- * the same lanes, counters, and draining flag in production builds.
- */
 const COMMAND_QUEUE_STATE_KEY = Symbol.for("openclaw.commandQueueState");
+const queueState = resolveGlobalSingleton(COMMAND_QUEUE_STATE_KEY, () => ({
+  lanes: new Map<string, LaneState>(),
+  nextTaskId: 1,
+  nextQueueSequence: 1,
+  laneGroups: new Map<string, LaneGroupState>(),
+  laneGroupByLane: new Map<string, string>(),
+}));
 
 export function getQueueState() {
-  return resolveGlobalSingleton(COMMAND_QUEUE_STATE_KEY, () => ({
-    lanes: new Map<string, LaneState>(),
-    nextTaskId: 1,
-    nextQueueSequence: 1,
-    laneGroups: new Map<string, LaneGroupState>(),
-    laneGroupByLane: new Map<string, string>(),
-  }));
+  return queueState;
 }
 
 export function normalizeLane(lane: string): string {

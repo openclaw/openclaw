@@ -23,15 +23,15 @@ function records(...args) {
 }
 
 function tree(commit) {
-  return new Map(
-    records("ls-tree", "-r", "-z", commit).map((record) => {
-      const match = /^([0-7]{6}) (?:blob|commit) ([a-f0-9]{40})\t([\s\S]+)$/.exec(record);
-      if (!match) {
-        throw new Error("Invalid transition tree entry");
-      }
-      return [match[3], `${match[1]} ${match[2]}`];
-    }),
-  );
+  const entries = new Map();
+  for (const record of records("ls-tree", "-r", "-z", commit)) {
+    const match = /^([0-7]{6}) (?:blob|commit) ([a-f0-9]{40})\t([\s\S]+)$/.exec(record);
+    if (!match) {
+      throw new Error("Invalid transition tree entry");
+    }
+    entries.set(match[3], `${match[1]} ${match[2]}`);
+  }
+  return entries;
 }
 
 function mergeResolveUndoCandidate() {
@@ -57,7 +57,7 @@ function mergeResolveUndoCandidate() {
     }
     throw error;
   }
-  return bases.length === 1 ? [bases[0], ...parentIds] : undefined;
+  return bases.length === 1 ? { commits: [bases[0], ...parentIds], resolution: merge } : undefined;
 }
 
 function singleParentCommits(...args) {
@@ -86,7 +86,10 @@ function rebaseResolveUndoCandidates() {
   return originals.flatMap((commit) =>
     rewrites
       .filter((rewrite) => rewrite.identity === commit.identity)
-      .map((rewrite) => [commit.parent, rewrite.parent, commit.commit]),
+      .map((rewrite) => ({
+        commits: [commit.parent, rewrite.parent, commit.commit],
+        resolution: rewrite.commit,
+      })),
   );
 }
 
@@ -120,6 +123,36 @@ function committedResolveUndo(from, index) {
     }
     return cache.get(key);
   }
+  const renameCache = new Map();
+  function renamedSource(commit, resolution, pathname) {
+    const key = `${commit}\0${resolution}`;
+    if (!renameCache.has(key)) {
+      const changes = records(
+        "diff-tree",
+        "-r",
+        "--no-commit-id",
+        "--name-status",
+        "-z",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--find-renames",
+        "--diff-filter=R",
+        commit,
+        resolution,
+      );
+      const renames = new Map();
+      for (let offset = 0; offset < changes.length; offset += 3) {
+        const [kind, previous, next] = changes.slice(offset, offset + 3);
+        if (!/^R\d+$/.test(kind ?? "") || !previous || !next) {
+          throw new Error("Invalid transition rename entry");
+        }
+        renames.set(next, renames.has(next) ? null : previous);
+      }
+      renameCache.set(key, renames);
+    }
+    // Ambiguous or heavily rewritten renames that Git cannot detect stay unowned.
+    return renameCache.get(key).get(pathname);
+  }
   const paths = new Map();
   for (const record of undo) {
     const match = /^([0-7]{6}) ([a-f0-9]{40}) ([123])\t([\s\S]+)$/.exec(record);
@@ -135,7 +168,14 @@ function committedResolveUndo(from, index) {
   let rebases;
   for (const [pathname, entries] of paths) {
     const matches = (candidate) =>
-      candidate.every((commit, offset) => entry(commit, pathname) === entries.get(offset + 1));
+      candidate.commits.every((commit, offset) => {
+        const expected = entries.get(offset + 1);
+        if (entry(commit, pathname) === expected) {
+          return true;
+        }
+        const previous = renamedSource(commit, candidate.resolution, pathname);
+        return typeof previous === "string" && entry(commit, previous) === expected;
+      });
     if (
       index.get(pathname) !== from.get(pathname) ||
       !((merge && matches(merge)) || (rebases ??= rebaseResolveUndoCandidates()).some(matches))
@@ -220,16 +260,17 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
       throw new Error("Invalid transition endpoints");
     }
     const from = tree(source);
-    const to = tree(target);
-    const index = new Map(
-      records("ls-files", "--stage", "-z").map((record) => {
-        const match = /^([0-7]{6}) ([a-f0-9]{40}) 0\t([\s\S]+)$/.exec(record);
-        if (!match) {
-          throw new Error("Unmerged transition index");
-        }
-        return [match[3], `${match[1]} ${match[2]}`];
-      }),
-    );
+    const to = source === target ? from : tree(target);
+    const index = new Map();
+    let hasHiddenEntries = false;
+    for (const record of records("ls-files", "--stage", "-v", "-z")) {
+      const match = /^. ([0-7]{6} [a-f0-9]{40}) 0\t([\s\S]+)$/.exec(record);
+      if (!match) {
+        throw new Error("Unmerged transition index");
+      }
+      hasHiddenEntries ||= record[0] !== "H";
+      index.set(match[2], match[1]);
+    }
     // Intent-to-add has a normal H tag and can match an empty endpoint blob.
     // Compare both Git views; retain all hidden flags and conflict metadata on refusal.
     const indexDiff = [
@@ -242,7 +283,7 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
       "-z",
     ];
     if (
-      records("ls-files", "-v", "-z").some((record) => record[0] !== "H") ||
+      hasHiddenEntries ||
       git(...indexDiff, "--ita-visible-in-index", source) !==
         git(...indexDiff, "--ita-invisible-in-index", source)
     ) {

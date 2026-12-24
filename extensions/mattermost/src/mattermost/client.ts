@@ -3,12 +3,9 @@ import { createChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-i
 import {
   collectErrorGraphCandidates,
   PlatformMessageNotDispatchedError,
-  readErrorName,
 } from "openclaw/plugin-sdk/error-runtime";
-import { buildTimeoutAbortSignal } from "openclaw/plugin-sdk/extension-shared";
 import {
   captureChannelReadAuthority,
-  captureEffectAuthority,
   responseWithRelease,
 } from "openclaw/plugin-sdk/fetch-runtime";
 import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
@@ -20,7 +17,7 @@ import {
   readResponseTextPrefix,
   readResponseWithLimit,
 } from "openclaw/plugin-sdk/response-limit-runtime";
-import { retryAsync } from "openclaw/plugin-sdk/retry-runtime";
+import { isTransientNetworkError, retryAsync } from "openclaw/plugin-sdk/retry-runtime";
 import {
   fetchWithSsrFGuard,
   ssrfPolicyFromPrivateNetworkOptIn,
@@ -36,23 +33,11 @@ import type { MattermostAccountConfig } from "../types.js";
 
 const MATTERMOST_ERROR_BODY_LIMIT_BYTES = 8 * 1024;
 const MATTERMOST_REQUEST_TIMEOUT_MS = 30_000;
-// Mattermost REST control-plane JSON (posts, users, channels, file-upload
-// results) stays well under a megabyte; cap successful JSON the same way the
-// shared provider path is capped so an untrusted/self-hosted homeserver cannot
-// stream an unbounded body into the runtime before parsing.
-// Non-JSON success bodies are a rare fallback (the API is JSON-first); keep a
-// generous text budget but still bound it instead of buffering the whole stream.
 const MATTERMOST_TEXT_RESPONSE_LIMIT_BYTES = 64 * 1024;
 
-export type MattermostFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 type MattermostRequestInit = RequestInit & {
   timeoutMs?: number;
-  /**
-   * The caller discards the success receipt of this mutation. Once Mattermost
-   * accepted it, a lost or unreadable body must not report the mutation failed.
-   */
   discardResponse?: boolean;
-  /** Internal dispatch evidence; never forwarded to the HTTP transport. */
   isMessagePost?: boolean;
 };
 
@@ -113,7 +98,6 @@ export function parseMattermostApiStatus(error: unknown): number | undefined {
     return undefined;
   }
   const message = "message" in error && typeof error.message === "string" ? error.message : "";
-  // Read only the provider's status prefix; upstream details can mention other HTTP statuses.
   const match = /Mattermost API (\d{3})\b/.exec(message);
   return match ? Number(match[1]) : undefined;
 }
@@ -178,21 +162,14 @@ export async function readMattermostError(
         data.message
           ? data.message
           : JSON.stringify(data);
-    } catch {
-      // A mislabeled or truncated JSON response retains its bounded text diagnostic.
-    }
+    } catch {}
   }
-  // Decode first, then mask the active credential, including a clipped suffix.
   return redactProviderResponseErrorText(detail, requestHeaders, { sourceTruncated: truncated });
 }
 
 export function createMattermostClient(params: {
   baseUrl: string;
   botToken: string;
-  fetchImpl?: MattermostFetch;
-  /** Timeout for REST requests in milliseconds (default: 30000). */
-  timeoutMs?: number;
-  /** Allow requests to private/internal IPs (self-hosted/LAN deployments). */
   allowPrivateNetwork?: boolean;
   assertRequestCurrent?: () => void;
 }) {
@@ -202,7 +179,6 @@ export function createMattermostClient(params: {
   }
   const apiBaseUrl = `${baseUrl}/api/v4`;
   const token = params.botToken.trim();
-  const requestTimeoutMs = resolveTimerTimeoutMs(params.timeoutMs, MATTERMOST_REQUEST_TIMEOUT_MS);
   const assertSenderCurrent = params.assertRequestCurrent;
   let postDispatchStarted = false;
   const assertRequestCurrent = assertSenderCurrent
@@ -212,8 +188,6 @@ export function createMattermostClient(params: {
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           if (postDispatchStarted) {
-            // A redirected POST may already have had an effect. Keep that
-            // uncertainty even if the caller's assertion carries no-send proof.
             throw new AggregateError(
               [error, new Error("A Mattermost post request was already dispatched")],
               message,
@@ -224,12 +198,7 @@ export function createMattermostClient(params: {
         }
       }
     : undefined;
-  // When no custom fetchImpl is provided (production path), use an SSRF-guarded wrapper
-  // that validates the target URL before making the request (DNS rebinding protection etc.).
-  // A custom fetchImpl is accepted for testing and special cases.
-  const externalFetchImpl = params.fetchImpl;
-
-  const guardedFetchImpl = async (
+  const fetchImpl = async (
     input: RequestInfo | URL,
     init?: MattermostRequestInit,
   ): Promise<Response> => {
@@ -239,7 +208,7 @@ export function createMattermostClient(params: {
     const url =
       typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
     const { timeoutMs: initTimeoutMs, isMessagePost, ...requestInit } = init ?? {};
-    const timeoutMs = resolveTimerTimeoutMs(initTimeoutMs, requestTimeoutMs);
+    const timeoutMs = resolveTimerTimeoutMs(initTimeoutMs, MATTERMOST_REQUEST_TIMEOUT_MS);
     const { response, release } = await fetchWithSsrFGuard({
       url,
       init: requestInit,
@@ -257,47 +226,6 @@ export function createMattermostClient(params: {
     });
     return responseWithRelease(response, release);
   };
-
-  const timedExternalFetchImpl: typeof guardedFetchImpl | undefined = externalFetchImpl
-    ? async (input, init) => {
-        const effect = captureEffectAuthority();
-        const assertReadAuthority = captureChannelReadAuthority();
-        assertReadAuthority?.();
-        const url =
-          typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-        const { timeoutMs: initTimeoutMs, isMessagePost, ...requestInit } = init ?? {};
-        const timeoutMs = resolveTimerTimeoutMs(initTimeoutMs, requestTimeoutMs);
-        const { signal: timeoutSignal, cleanup } = buildTimeoutAbortSignal({
-          timeoutMs,
-          operation: "mattermost-api",
-          url,
-        });
-        const callerSignal = requestInit.signal ?? undefined;
-        const signal =
-          callerSignal && timeoutSignal
-            ? AbortSignal.any([callerSignal, timeoutSignal])
-            : (callerSignal ?? timeoutSignal);
-        try {
-          const response = await effect.initiate(() => {
-            assertReadAuthority?.();
-            assertRequestCurrent?.();
-            signal?.throwIfAborted();
-            if (isMessagePost) {
-              postDispatchStarted = true;
-            }
-            return externalFetchImpl(input, { ...requestInit, signal });
-          });
-          // Match guarded production fetches: retain cancellation and the
-          // request deadline until the custom response body is consumed.
-          return responseWithRelease(response, async () => cleanup());
-        } catch (error) {
-          cleanup();
-          throw error;
-        }
-      }
-    : undefined;
-
-  const fetchImpl = timedExternalFetchImpl ?? guardedFetchImpl;
 
   const request = async <T>(path: string, init?: MattermostRequestInit): Promise<T> => {
     const url = buildMattermostApiUrl(baseUrl, path);
@@ -323,9 +251,7 @@ export function createMattermostClient(params: {
     if (discardResponse) {
       try {
         await res.body?.cancel();
-      } catch {
-        // Ignore cancellation failures.
-      }
+      } catch {}
       // SAFETY: The caller declared a no-result mutation and discards the receipt.
       return undefined as T;
     }
@@ -338,7 +264,6 @@ export function createMattermostClient(params: {
       return (await readMattermostSuccessText(res, path)) as T;
     } catch (error) {
       if (isMessagePost) {
-        // POST already succeeded; a lost/unreadable receipt must never schedule another visible post.
         throw createChannelPartialDeliveryError(error, { messageIds: [], visibleReplySent: true });
       }
       throw error;
@@ -387,6 +312,7 @@ export async function fetchMattermostChannelPosts(
     limit?: number;
     before?: string;
     after?: string;
+    skipFetchThreads?: boolean;
   } = {},
 ): Promise<{ messages: MattermostPost[]; hasMore: boolean }> {
   const before = normalizeOptionalString(options.before);
@@ -406,6 +332,9 @@ export async function fetchMattermostChannelPosts(
   if (after) {
     query.set("after", after);
   }
+  if (options.skipFetchThreads) {
+    query.set("skipFetchThreads", "true");
+  }
   const response = await client.request<unknown>(
     `/channels/${encodeURIComponent(channelId)}/posts?${query.toString()}`,
   );
@@ -416,9 +345,6 @@ export async function fetchMattermostChannelPosts(
 
   return {
     messages: parsed.data.order.map((postId) => parsed.data.posts[postId] as MattermostPost),
-    // Mattermost returns the cursor for the opposite direction as well. For
-    // descending/default and `before` reads, `prev_post_id` points to older
-    // posts; for `after` reads, `next_post_id` points to newer posts.
     hasMore: Boolean(after ? parsed.data.next_post_id : parsed.data.prev_post_id),
   };
 }
@@ -455,33 +381,6 @@ export type CreateDmChannelRetryOptions = NonNullable<MattermostAccountConfig["d
   onRetry?: (attempt: number, delayMs: number, error: Error) => void;
 };
 
-const RETRYABLE_NETWORK_ERROR_CODES = new Set([
-  "ECONNRESET",
-  "ECONNREFUSED",
-  "ETIMEDOUT",
-  "ESOCKETTIMEDOUT",
-  "ECONNABORTED",
-  "ENOTFOUND",
-  "EAI_AGAIN",
-  "EHOSTUNREACH",
-  "ENETUNREACH",
-  "EPIPE",
-  "UND_ERR_CONNECT_TIMEOUT",
-  "UND_ERR_DNS_RESOLVE_FAILED",
-  "UND_ERR_CONNECT",
-  "UND_ERR_SOCKET",
-  "UND_ERR_HEADERS_TIMEOUT",
-  "UND_ERR_BODY_TIMEOUT",
-]);
-
-const RETRYABLE_NETWORK_ERROR_NAMES = new Set([
-  "AbortError",
-  "TimeoutError",
-  "ConnectTimeoutError",
-  "HeadersTimeoutError",
-  "BodyTimeoutError",
-]);
-
 const RETRYABLE_NETWORK_MESSAGE_SNIPPETS = [
   "network error",
   "timeout",
@@ -496,11 +395,6 @@ const RETRYABLE_NETWORK_MESSAGE_SNIPPETS = [
   "getaddrinfo",
 ];
 
-/**
- * Creates a Mattermost DM channel with exponential backoff retry logic.
- * Retries on transient errors (429, 5xx, network errors) but not on
- * client errors (4xx except 429) or permanent failures.
- */
 export async function createMattermostDirectChannelWithRetry(
   client: MattermostClient,
   userIds: string[],
@@ -516,28 +410,16 @@ export async function createMattermostDirectChannelWithRetry(
   const timeoutMs = resolveTimerTimeoutMs(rawTimeoutMs, 30000);
 
   return await retryAsync(
-    async () => {
-      try {
-        return await client.request<MattermostChannel>("/channels/direct", {
-          method: "POST",
-          body: JSON.stringify(userIds),
-          timeoutMs,
-        });
-      } catch (err) {
-        // Normalize before rethrowing so shouldRetry/onRetry below always see Errors.
-        throw err instanceof Error ? err : new Error(String(err));
-      }
-    },
+    () =>
+      client.request<MattermostChannel>("/channels/direct", {
+        method: "POST",
+        body: JSON.stringify(userIds),
+        timeoutMs,
+      }),
     {
       attempts: maxRetries + 1,
-      // Core retry raises maxDelayMs to the minDelayMs floor, but the schema
-      // allows initialDelayMs above the (defaulted) maxDelayMs cap. The cap is
-      // the documented contract here, so clamp the base instead of letting
-      // the floor win.
       minDelayMs: Math.min(initialDelayMs, maxDelayMs),
       maxDelayMs,
-      // Full jitter (uniform [delay, 2*delay) with maxDelayMs applied after
-      // the draw) preserves the schedule pinned by client.test.ts.
       jitter: "full",
       shouldRetry: (err) => isRetryableError(err as Error),
       onRetry: (info) => onRetry?.(info.attempt, info.delayMs, info.err as Error),
@@ -554,8 +436,6 @@ export function isRetryableError(error: Error): boolean {
     current.reason,
     ...(Array.isArray(current.errors) ? current.errors : []),
   ]);
-  // Provider status takes precedence over statuses mentioned in its details and network errors.
-  // The first status in the outermost provider error is authoritative, including wrapped errors.
   for (const candidate of candidates) {
     const status = parseMattermostApiStatus(candidate);
     if (status !== undefined) {
@@ -563,15 +443,7 @@ export function isRetryableError(error: Error): boolean {
     }
   }
 
-  if (
-    candidates.some((candidate) =>
-      RETRYABLE_NETWORK_ERROR_CODES.has(readErrorCode(candidate) ?? ""),
-    )
-  ) {
-    return true;
-  }
-
-  if (candidates.some((candidate) => RETRYABLE_NETWORK_ERROR_NAMES.has(readErrorName(candidate)))) {
+  if (isTransientNetworkError(error)) {
     return true;
   }
 
@@ -584,24 +456,6 @@ export function isRetryableError(error: Error): boolean {
       RETRYABLE_NETWORK_MESSAGE_SNIPPETS.some((pattern) => message.includes(pattern))
     );
   });
-}
-
-function readErrorCode(error: unknown): string | undefined {
-  if (!error || typeof error !== "object") {
-    return undefined;
-  }
-  const { code, errno } = error as {
-    code?: unknown;
-    errno?: unknown;
-  };
-  const raw = typeof code === "string" && code.trim() ? code : errno;
-  if (typeof raw === "string" && raw.trim()) {
-    return raw.trim().toUpperCase();
-  }
-  if (typeof raw === "number" && Number.isFinite(raw)) {
-    return String(raw);
-  }
-  return undefined;
 }
 
 export async function createMattermostPost(
@@ -633,7 +487,6 @@ export async function createMattermostPost(
   });
   const postId = post && typeof post === "object" ? normalizeOptionalString(post.id) : undefined;
   if (!postId) {
-    // Successful POST may already be visible; retrying because its receipt is malformed duplicates it.
     throw createChannelPartialDeliveryError(
       new Error("Mattermost post creation response did not include a post id"),
       { messageIds: [], visibleReplySent: true },
@@ -670,7 +523,6 @@ export async function updateMattermostPost(
   if (params.props !== undefined) {
     payload.props = params.props;
   } else if (params.message !== undefined && /\B@(channel|all|here)\b/i.test(params.message)) {
-    // PatchPost's mention suppression replaces omitted props with its own map.
     const current = MattermostPostSchema.parse(await client.request<unknown>(`/posts/${postId}`));
     if (current.id !== postId) {
       throw new Error("Mattermost post lookup returned a different post id");

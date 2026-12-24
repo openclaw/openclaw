@@ -1,4 +1,7 @@
-import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
+import {
+  asPositiveInteger,
+  resolveTimerTimeoutMs,
+} from "@openclaw/normalization-core/number-coercion";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { logVerbose } from "../globals.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -36,11 +39,6 @@ const getFireAndForgetHookState = () =>
     }),
   );
 
-function positiveIntegerOrDefault(value: number | undefined, fallback: number): number {
-  return typeof value === "number" && Number.isInteger(value) && value > 0 ? value : fallback;
-}
-
-/** Format hook errors as bounded single-line log messages with secrets redacted upstream. */
 export function formatHookErrorForLog(err: unknown): string {
   const formatted = formatErrorMessage(err)
     .replace(/\p{Cc}/gu, (char) => (char.charCodeAt(0) <= 0x7f ? " " : char))
@@ -64,12 +62,9 @@ function runFireAndForgetHookJob(
   { task, ...job }: FireAndForgetHookJob,
   maxConcurrency: number,
 ): void {
-  // Pending observers need logging metadata, not the invoked factory's captured inputs.
   state.active += 1;
   let didLogTimeout = false;
   const timeout = setTimeout(() => {
-    // Timeout is informational only; the hook promise may still settle
-    // later, but the log should not double-report an eventual rejection.
     didLogTimeout = true;
     job.logger(`${job.label}: timed out after ${job.timeoutMs}ms`);
   }, job.timeoutMs);
@@ -98,7 +93,6 @@ function drainFireAndForgetHookQueue(state: FireAndForgetHookState, maxConcurren
   }
 }
 
-/** Queue a fire-and-forget hook with bounded concurrency, queue depth, and timeout logs. */
 export function fireAndForgetBoundedHook(
   task: () => Promise<unknown>,
   label: string,
@@ -106,16 +100,11 @@ export function fireAndForgetBoundedHook(
   options: FireAndForgetBoundedHookOptions = {},
 ): void {
   const state = getFireAndForgetHookState();
-  const maxConcurrency = positiveIntegerOrDefault(
-    options.maxConcurrency,
-    DEFAULT_MAX_CONCURRENT_FIRE_AND_FORGET_HOOKS,
-  );
-  const maxQueue = positiveIntegerOrDefault(
-    options.maxQueue,
-    DEFAULT_MAX_QUEUED_FIRE_AND_FORGET_HOOKS,
-  );
+  const maxConcurrency =
+    asPositiveInteger(options.maxConcurrency) ?? DEFAULT_MAX_CONCURRENT_FIRE_AND_FORGET_HOOKS;
+  const maxQueue = asPositiveInteger(options.maxQueue) ?? DEFAULT_MAX_QUEUED_FIRE_AND_FORGET_HOOKS;
   const timeoutMs = resolveTimerTimeoutMs(
-    positiveIntegerOrDefault(options.timeoutMs, DEFAULT_FIRE_AND_FORGET_HOOK_TIMEOUT_MS),
+    asPositiveInteger(options.timeoutMs) ?? DEFAULT_FIRE_AND_FORGET_HOOK_TIMEOUT_MS,
     DEFAULT_FIRE_AND_FORGET_HOOK_TIMEOUT_MS,
   );
 

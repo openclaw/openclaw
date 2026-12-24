@@ -1,20 +1,18 @@
+import { omitNullRequestHeaders } from "@openclaw/llm-core";
 import { stableStringify } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type OpenAI from "openai";
-import type {
-  ResponseInput,
-  ResponsesClientEvent,
-  ResponsesServerEvent,
-} from "openai/resources/responses/responses.js";
+import type { ResponseInput, ResponsesServerEvent } from "openai/resources/responses/responses.js";
 import { ResponsesWS } from "openai/resources/responses/ws.js";
 import { racePromiseWithAbortSignal } from "../../../retry/src/index.js";
 import { getAiTransportHost, resolveAiTransportHeaderSentinels } from "../host.js";
 import {
   getSessionResourceOwnerId,
   registerSessionResourceCleanup,
+  type ProviderStateScope,
   type SessionResourceOwner,
 } from "../session-resources.js";
-import type { Model, StreamOptions, UserMessage } from "../types.js";
+import type { ModelRequestHeaders, StreamOptions, UserMessage } from "../types.js";
 import {
   recordResponsesContinuationState,
   resolveResponsesContinuationRequest,
@@ -24,20 +22,19 @@ import {
 } from "./openai-responses-continuation.js";
 import {
   parseOpenAIResponsesWebSocketServerError,
+  isResponsesTerminalEventType,
   OpenAIResponsesWebSocketPostDispatchError,
   OpenAIResponsesWebSocketPreDispatchError,
   OpenAIResponsesWebSocketSafeRetryError,
-  type OpenAIResponsesOptions,
 } from "./openai-responses-contracts.js";
-import {
-  isOfficialOpenAIResponsesBaseUrl,
-  supportsNativeOpenAIResponsesEndpoint,
-} from "./openai-responses-endpoint.js";
+import { isOfficialOpenAIResponsesBaseUrl } from "./openai-responses-endpoint.js";
 import {
   responsesInputFingerprint,
   type ResponsesInputReplay,
 } from "./openai-responses-input-replay.js";
+import { readOpenAIRequestServiceTier } from "./openai-responses-payload-policy.js";
 import { createResponsesSteering, omitAcceptedSteering } from "./openai-responses-steering.js";
+import type { OpenAIResponsesWebSocketMode } from "./openai-responses-websocket-options.js";
 import { transportAbortError } from "./transport-stream-shared.js";
 import { sha256Hex } from "./transport-utils.js";
 
@@ -67,37 +64,8 @@ type SteeringContinuation = {
   steering: ReturnType<typeof createResponsesSteering>;
   instructions: unknown;
   tools: unknown;
+  requestServiceTier: string | undefined;
 };
-
-export type OpenAIResponsesWebSocketMode = "websocket" | "websocket-cached" | "auto";
-
-export function resolveNativeOpenAIResponsesWebSocketMode(
-  model: Model,
-  transport: OpenAIResponsesOptions["transport"],
-): OpenAIResponsesWebSocketMode | undefined {
-  if (transport !== "websocket" && transport !== "websocket-cached" && transport !== "auto") {
-    return undefined;
-  }
-  if (getAiTransportHost().requiresManagedTransport(model)) {
-    return undefined;
-  }
-  return supportsNativeOpenAIResponsesEndpoint(model) ? transport : undefined;
-}
-
-export function combineWebSocketTimeoutSignal(
-  signal: AbortSignal,
-  model: Model,
-  timeoutMs: number | undefined,
-) {
-  const resolvedTimeoutMs =
-    timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs > 0
-      ? timeoutMs
-      : getAiTransportHost().resolveModelRequestTimeoutMs(model);
-  if (resolvedTimeoutMs === undefined || !Number.isFinite(resolvedTimeoutMs)) {
-    return signal;
-  }
-  return AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, resolvedTimeoutMs))]);
-}
 
 type OpenAIResponsesWebSocketStream = {
   stream: AsyncIterable<unknown>;
@@ -107,12 +75,10 @@ type OpenAIResponsesWebSocketStream = {
   continuationStatus: ResponsesContinuationStatus | "socket_not_cached";
   inputReplay?: ResponsesInputReplay;
   readonly hasActiveResponse: boolean;
+  readonly requestServiceTier: string | undefined;
   finish: (options?: { keep?: boolean }) => void;
 };
 
-// Keep this credential-keyed SDK/normalized-replay cache separate from ChatGPT/Codex's
-// raw-socket cache, which matches wire bodies and has sticky SSE fallback. Both use
-// session-resource cleanup.
 const websocketSessionCache = new Map<string, CachedWebSocketConnection>();
 type DegradedWebSocketConnection = {
   sessionId?: string;
@@ -133,35 +99,63 @@ function invalidateOwnedWebSocketSession(
   entry: CachedWebSocketConnection,
   reason = "done",
 ): void {
+  if (websocketSessionCache.get(cacheKey) === entry) {
+    websocketSessionCache.delete(cacheKey);
+  }
   if (entry.idleTimer) {
     clearTimeout(entry.idleTimer);
     entry.idleTimer = undefined;
   }
+  entry.continuation = undefined;
   closeWebSocketSilently(entry.socket, reason);
   entry.steeringContinuation?.steering.close(new Error("Responses steering connection closed"));
   void entry.steeringContinuation?.iterator.return?.().catch(() => undefined);
   entry.steeringContinuation = undefined;
-  if (websocketSessionCache.get(cacheKey) === entry) {
-    websocketSessionCache.delete(cacheKey);
-  }
 }
 
 function scheduleSessionWebSocketExpiry(cacheKey: string, entry: CachedWebSocketConnection): void {
   if (entry.idleTimer) {
     clearTimeout(entry.idleTimer);
   }
-  entry.idleTimer = setTimeout(() => {
-    if (entry.busy) {
-      return;
-    }
-    invalidateOwnedWebSocketSession(cacheKey, entry, "idle_timeout");
-  }, SESSION_WEBSOCKET_CACHE_TTL_MS);
+  entry.idleTimer = entry.owner.runInDetachedAsyncContext(() =>
+    setTimeout(() => {
+      if (entry.busy) {
+        return;
+      }
+      invalidateOwnedWebSocketSession(cacheKey, entry, "idle_timeout");
+    }, SESSION_WEBSOCKET_CACHE_TTL_MS),
+  );
   entry.idleTimer.unref?.();
+}
+
+function markDegradedWebSocketConnection(
+  key: string,
+  owner: SessionResourceOwner,
+  sessionId: string | undefined,
+  cooldownMs: number | undefined,
+): void {
+  if (cooldownMs === undefined || !Number.isFinite(cooldownMs) || cooldownMs <= 0) {
+    return;
+  }
+  const entry: DegradedWebSocketConnection = {
+    sessionId,
+    owner,
+    retryAt: Date.now() + cooldownMs,
+    expiryTimer: owner.runInDetachedAsyncContext(() =>
+      setTimeout(() => {
+        if (degradedWebSocketConnections.get(key) === entry) {
+          degradedWebSocketConnections.delete(key);
+        }
+      }, cooldownMs),
+    ),
+  };
+  entry.expiryTimer.unref?.();
+  degradedWebSocketConnections.set(key, entry);
 }
 
 type PreparedWebSocketConnection = ReturnType<typeof prepareWebSocketConnection>;
 
-function prepareWebSocketConnection(client: OpenAI, headers: Record<string, string> | undefined) {
+function prepareWebSocketConnection(client: OpenAI, headers: ModelRequestHeaders | undefined) {
   if (!isOfficialOpenAIResponsesBaseUrl(client.baseURL)) {
     throw new Error("OpenAI Responses WebSocket requires the official API endpoint");
   }
@@ -170,7 +164,7 @@ function prepareWebSocketConnection(client: OpenAI, headers: Record<string, stri
   }
   const owner = getAiTransportHost();
   const resolvedApiKey = owner.resolveSecretSentinel(client.apiKey);
-  const resolvedHeaders = { ...resolveAiTransportHeaderSentinels(headers) };
+  const resolvedHeaders = { ...omitNullRequestHeaders(resolveAiTransportHeaderSentinels(headers)) };
   for (const key of Object.keys(resolvedHeaders)) {
     const normalizedKey = key.toLowerCase();
     if (normalizedKey === "authorization" || normalizedKey === "traceparent") {
@@ -180,7 +174,11 @@ function prepareWebSocketConnection(client: OpenAI, headers: Record<string, stri
   if (!resolvedApiKey) {
     throw new Error("OpenAI Responses WebSocket requires a resolved API key");
   }
-  const resolvedClient = client.withOptions({ apiKey: resolvedApiKey });
+  const resolvedClient = client.withOptions({
+    apiKey: resolvedApiKey,
+    fetch: undefined,
+    logger: undefined,
+  });
   return {
     client: resolvedClient,
     headers: resolvedHeaders,
@@ -200,16 +198,13 @@ function createWebSocket(
   connection: PreparedWebSocketConnection,
   onError: (socket: ResponsesWS) => void,
 ): ResponsesWS {
-  // openai's dual ESM declaration paths give the same runtime client two nominal
-  // private-field types under NodeNext resolution. The SDK constructor receives
-  // the actual OpenAI instance; bridge only that declaration mismatch here.
-  const socket = new ResponsesWS(
-    connection.client as unknown as ConstructorParameters<typeof ResponsesWS>[0],
-    { headers: connection.headers, maxQueueSize: 1 },
+  const socket = connection.owner.runInDetachedAsyncContext(
+    () =>
+      new ResponsesWS(
+        connection.client as unknown as ConstructorParameters<typeof ResponsesWS>[0],
+        { headers: connection.headers, maxQueueSize: 1 },
+      ),
   );
-  // The SDK async iterator removes its own listeners after every response while
-  // cached sockets remain open. Keep one lifetime listener so an idle socket
-  // failure is handled rather than becoming an unhandled SDK rejection.
   socket.on("error", () => onError(socket));
   return socket;
 }
@@ -249,7 +244,8 @@ function createCachedWebSocketLease(
     entry,
     reusedConnection,
     steeringContinuation,
-    release: ({ keep } = {}) => {
+    release: (options = {}) => {
+      const { keep } = options;
       if (!keep || entry.socket.socket.readyState !== WEBSOCKET_OPEN_STATE) {
         invalidateOwnedWebSocketSession(cacheKey, entry);
         return;
@@ -303,6 +299,11 @@ function acquireWebSocket(
     busy: true,
     createdAt: Date.now(),
   };
+  socket.on("close", () => {
+    if (!entry.busy && websocketSessionCache.get(cacheKey) === entry) {
+      invalidateOwnedWebSocketSession(cacheKey, entry);
+    }
+  });
   websocketSessionCache.set(cacheKey, entry);
   return createCachedWebSocketLease(cacheKey, entry, false);
 }
@@ -345,8 +346,8 @@ export function createOpenAIResponsesWebSocketStream(params: {
   request: Record<string, unknown>;
   restoreRequest?: (request: ResponsesContinuationRequest) => ResponsesContinuationRequest;
   mode: OpenAIResponsesWebSocketMode;
-  sessionId?: string;
-  headers?: Record<string, string>;
+  providerState?: ProviderStateScope;
+  headers?: ModelRequestHeaders;
   signal?: AbortSignal;
   callerSignal?: AbortSignal;
   degradeCooldownMs?: number;
@@ -354,9 +355,10 @@ export function createOpenAIResponsesWebSocketStream(params: {
   steeringInput?: (messages: readonly UserMessage[]) => ResponseInput | Promise<ResponseInput>;
 }): OpenAIResponsesWebSocketStream {
   const connection = prepareWebSocketConnection(params.client, params.headers);
+  const sessionId = params.providerState?.sessionId;
   let fullRequest = sanitizeWebSocketRequest(params.request);
   const requestModel = typeof fullRequest.model === "string" ? fullRequest.model : "";
-  const degradationKey = `${connection.ownerId}\0${params.sessionId ?? ""}\0${connection.identity}\0${requestModel}`;
+  const degradationKey = `${connection.ownerId}\0${sessionId ?? ""}\0${connection.identity}\0${requestModel}`;
   const degraded = degradedWebSocketConnections.get(degradationKey);
   if (degraded && degraded.retryAt > Date.now()) {
     throw new OpenAIResponsesWebSocketPreDispatchError(
@@ -367,27 +369,16 @@ export function createOpenAIResponsesWebSocketStream(params: {
     clearTimeout(degraded.expiryTimer);
   }
   degradedWebSocketConnections.delete(degradationKey);
-  const markDegraded = () => {
-    const cooldownMs = params.degradeCooldownMs;
-    if (cooldownMs === undefined || !Number.isFinite(cooldownMs) || cooldownMs <= 0) {
-      return;
-    }
-    const entry: DegradedWebSocketConnection = {
-      sessionId: params.sessionId,
-      owner: connection.owner,
-      retryAt: Date.now() + cooldownMs,
-      expiryTimer: setTimeout(() => {
-        if (degradedWebSocketConnections.get(degradationKey) === entry) {
-          degradedWebSocketConnections.delete(degradationKey);
-        }
-      }, cooldownMs),
-    };
-    entry.expiryTimer.unref?.();
-    degradedWebSocketConnections.set(degradationKey, entry);
-  };
+  const markDegraded = () =>
+    markDegradedWebSocketConnection(
+      degradationKey,
+      connection.owner,
+      sessionId,
+      params.degradeCooldownMs,
+    );
   let lease: ReturnType<typeof acquireWebSocket>;
   try {
-    lease = acquireWebSocket(params, connection);
+    lease = acquireWebSocket({ mode: params.mode, sessionId }, connection);
   } catch (error) {
     markDegraded();
     throw new OpenAIResponsesWebSocketPreDispatchError(error);
@@ -404,7 +395,6 @@ export function createOpenAIResponsesWebSocketStream(params: {
   try {
     const continuation = (previousContinuation = lease.entry?.continuation);
     if (continuation && lease.entry) {
-      // Consume before dispatch so incomplete/error terminals cannot reuse stale state.
       lease.entry.continuation = undefined;
       prepared = resolveResponsesContinuationRequest(continuation, fullRequest, steeringMode);
     } else {
@@ -458,8 +448,6 @@ export function createOpenAIResponsesWebSocketStream(params: {
           after: resumedSteering.requiresInput ? [] : fingerprints,
         };
       }
-      // The server prepends accepted steering. An automatic response receives
-      // none of the later local input; transcript replay owns its eventual delivery.
       const delivered = resumedSteering.requiresInput ? input : [];
       prepared.fullRequest = {
         ...baseline,
@@ -477,13 +465,19 @@ export function createOpenAIResponsesWebSocketStream(params: {
       throw new OpenAIResponsesWebSocketPostDispatchError(error);
     }
   }
+  let requestServiceTier: string | undefined = resumedSteering?.requestServiceTier;
+  const sendRequest = () => {
+    const json = JSON.stringify({ ...prepared.request, type: "response.create" });
+    requestServiceTier = readOpenAIRequestServiceTier(json);
+    lease.socket.sendRaw(json);
+  };
   const steering =
     lease.entry && params.onActiveResponse && params.steeringInput
       ? createResponsesSteering({
           onActiveResponse: params.onActiveResponse,
           toInput: params.steeringInput,
           send: (event) => lease.socket.sendRaw(JSON.stringify(event)),
-          needsContinuation: () => deferredInput,
+          needsContinuation: deferredInput,
           assertActive: () => {
             if (released || terminalReceived || params.signal?.aborted) {
               throw new Error("Responses steering is no longer active");
@@ -519,15 +513,10 @@ export function createOpenAIResponsesWebSocketStream(params: {
           throw transportAbortError(params.signal);
         }
 
-        // An automatic continuation may start immediately after the old terminal.
-        // Retain the SDK iterator across the handoff so those events cannot be lost.
         if (resumedSteering) {
           requestDispatched = true;
           if (resumedSteering.requiresInput) {
-            lease.socket.send({
-              ...prepared.request,
-              type: "response.create",
-            } as ResponsesClientEvent); // SAFETY: Valid create request with newer SDK input items.
+            sendRequest();
           }
         }
         for (;;) {
@@ -540,12 +529,8 @@ export function createOpenAIResponsesWebSocketStream(params: {
           }
           if (next.value.type === "open") {
             if (!requestDispatched) {
-              // Set before send because a thrown send cannot prove the frame stayed local.
               requestDispatched = true;
-              lease.socket.send({
-                ...prepared.request,
-                type: "response.create",
-              } as ResponsesClientEvent);
+              sendRequest();
             }
             continue;
           }
@@ -570,10 +555,7 @@ export function createOpenAIResponsesWebSocketStream(params: {
           if (event.type === "response.completed") {
             terminalResponse = event.response;
           }
-          terminalReceived =
-            event.type === "response.completed" ||
-            event.type === "response.incomplete" ||
-            event.type === "response.failed";
+          terminalReceived = isResponsesTerminalEventType(event.type);
           if (terminalReceived) {
             steering?.seal();
             if (event.type === "response.failed") {
@@ -620,11 +602,10 @@ export function createOpenAIResponsesWebSocketStream(params: {
                 steering,
                 instructions: fullRequest.instructions,
                 tools: fullRequest.tools,
+                requestServiceTier,
               };
               retainIterator = true;
               if (isSteered) {
-                // A steered response is a successful segment, not a failed agent turn.
-                // The next stream consumes its already-running server continuation.
                 yield {
                   ...event,
                   type: "response.completed",
@@ -682,6 +663,9 @@ export function createOpenAIResponsesWebSocketStream(params: {
     inputReplay,
     get hasActiveResponse() {
       return Boolean(steering?.responseId || resumedSteering);
+    },
+    get requestServiceTier() {
+      return requestServiceTier;
     },
     finish,
   };

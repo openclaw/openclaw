@@ -6,279 +6,195 @@ read_when:
   - You need the meaning of a doctor flag or a flag combination rule
 ---
 
-This page covers how to invoke `openclaw doctor`: the supported postures, ready-to-run
-examples, and every option the command accepts.
-
-If a plugin fails to load during Doctor, the report includes an error finding
-with the plugin ID, source path, and error. `ENOSPC` failures name the disk-space
-cause. Standalone `doctor --non-interactive` exits `1` for these failures and
-reports that Doctor finished with plugin load errors. When an updater invokes
-Doctor, the same failures remain recorded warnings so an otherwise safe update
-can continue; rerun Doctor after resolving the reported cause.
-
-The CLI drains its shared-state database workers before exiting. Scripted callers
-must still check the process exit status: `Doctor complete.` records completion
-of the checks, but a subsequent crash remains a failed candidate-Doctor step
-during an update.
+Choose how to run `openclaw doctor`, and look up its options.
 
 ## Postures
 
-Doctor supports these postures:
-
-| Posture                   | Command                                   | Behavior                                                                              |
-| ------------------------- | ----------------------------------------- | ------------------------------------------------------------------------------------- |
-| Guided checks             | `openclaw doctor`                         | Interactive health flow; can copy legacy config and apply automatic state migrations. |
-| Advisory JSON             | `openclaw doctor --json`                  | Read-only findings; exits successfully after producing a report.                      |
-| Repair                    | `openclaw doctor --fix`                   | Applies supported repairs, using prompts unless non-interactive repair is safe.       |
-| Lint                      | `openclaw doctor --lint [--json]`         | Read-only findings with threshold-based exit codes for CI gates.                      |
-| Shared SQLite maintenance | `openclaw doctor --state-sqlite compact`  | Explicitly checkpoints, compacts, and verifies the shared state DB.                   |
-| Session SQLite tools      | `openclaw doctor --session-sqlite <mode>` | Inspects or maintains SQLite sessions and explicitly imports legacy history.          |
-
-Use `openclaw doctor --json` when an operator or script wants the advisory Doctor report as JSON. It exits successfully after producing a report; inspect `ok` and `findings` for health state. Use explicit `openclaw doctor --lint --json` when CI should exit nonzero for findings at the selected severity threshold. Prefer `--fix` when a human operator wants Doctor to edit config or state.
-
-For read-only diagnosis, use `--lint` or bare `--json`. Ordinary `doctor`, including `doctor --non-interactive`, can copy legacy config and migrate state even without `--fix`. `--non-interactive` suppresses prompts, not writes.
-
-Interactive `doctor` first checks shared schema compatibility and can offer a
-source update. If the update does not take over, Doctor checks all database
-schemas before asking to pause the matching managed Gateway while you review repairs. Accepting takes maintenance custody, keeps individual repair
-prompts, and restores the service's prior state after database handles close.
-Declining skips repairs and continues the same invocation with read-only
-`--lint` checks, without changing the service or persisted state or asking for
-repair approvals. The report exits `1` if it finds warnings or errors, otherwise
-`0`. Existing `--deep` and `--allow-exec` selections still apply. Externally supervised or
-unmatched Gateways remain subject to their existing maintenance ownership checks.
-
-When ordinary `doctor` asks **Apply recommended config repairs now?**, it checks
-that the selected root config file still matches the source of that proposal.
-If its contents or selected path changed before the write, Doctor preserves the newer file,
-leaves the pending config fixes unwritten, and exits with an error. Rerun
-`openclaw doctor` to review an updated proposal.
-
-If saving succeeds but later processing fails, Doctor stops with an error, names
-the file that was written, and reports whether the write was rolled back. When it was not rolled
-back or recovery could not be confirmed, inspect that file and the active config
-before rerunning Doctor.
-
-If the shared state database uses a newer schema, Doctor refuses before offering
-an interactive update because update admission also needs that database. Run
-Doctor from the OpenClaw install that wrote the state, or another compatible
-build. A readable shared database still permits an interactive source update
-when agent databases use newer schemas; if the update does not take over,
-Doctor checks all database schemas again before diagnostics or repair. See
-[Database schemas](/reference/database-schemas).
-
-After an exec-approval format upgrade, Doctor reports older generated approvals
-that are no longer active because they were not tied to a working directory.
-`openclaw doctor --fix` removes those inactive generated entries and leaves
-manual allowlist rules unchanged. Rerun affected workflows and choose
-**Always allow here** to renew trust for the intended directory. The normal
-`openclaw update` finalization runs this safe repair automatically.
-
-Explicit repair stops the matching managed Gateway and checks Gateway, state,
-and agent-database ownership before taking read-only schema snapshots. It
-excludes other processes during repair, then restarts the same service once
-and verifies readiness. Policy refresh preserves the installed launcher and
-environment. Separately, [eligible installation drift](/cli/doctor/recovery#gateway-service-recovery)
-in a previously running service is reconciled through the native installer.
-Automatic installation refresh covers installation-only drift; other operator
-edits or uncertain inspection still require interactive confirmation. Services
-confirmed offline before maintenance keep their launcher and stop state; Linux
-policy can refresh without activation as described below. Use the reported
-profile-aware `openclaw gateway install --force` command to reconcile their
-installation drift (installation may start the service). On Linux, Doctor also
-restores a previously running service if systemd unloads the stopped unit during
-repair; a changed service definition or manager still blocks restart. A loaded, enabled
-macOS job between respawns is not offline: Doctor stops it before repair and
-resumes it afterward. Run repair from a shell outside the Gateway process tree. For externally supervised or unmatched installations, stop
-and start the Gateway through its owning supervisor.
-
-After pre-repair backups complete, Doctor checks update conflicts against current
-committed rows through its retained read-only maintenance connection. These checks
-share Doctor's repair scope with managed-service continuation checks, avoiding
-repeated whole-database scans with or without a cached writer.
-Pre-repair inspections still preserve the source database and its sidecars.
-
-Before a Linux maintenance stop, Doctor backs up and refreshes outdated OpenClaw
-unit policy and confirms `daemon-reload`. Operator drop-ins remain unchanged.
-The current service stop policy is 330 seconds. A resident Gateway can still have
-an older, shorter shutdown budget: published 2026.9.5 cached that budget at startup.
-For a short or unreported resident budget, maintenance asks the Gateway to fence
-new admission and drain existing work, stopping as soon as it reports idle.
-The wait uses the update's existing per-step deadline (30 minutes by default).
-At that deadline, admitted turns may be interrupted with a warning; a reported
-write-custody phase, such as session mutation or terminal persistence, refuses the
-stop and names its owner phase. Older residents without the custody observation
-stop at the deadline with a warning naming active root requests and cron runs;
-unknown custody is not a refusal. An owned service confirmed offline can receive
-the policy refresh without being started.
-
-Unattended update and Gateway startup failures collect
-[diagnostics only](/cli/triage#automatic-failure-handoff). An older, already admitted
-managed repair handoff can remain active across an upgrade. In that subtree, repair can run
-against an offline target when schema and maintenance locks permit it. If repair
-needs to stop the managed Gateway, Doctor refuses inside its automatic fixing
-subtree because that stop would cancel recovery. Use read-only diagnosis or safe
-offline artifact repair followed by an atomic `openclaw gateway restart`, or ask
-an independent operator to run Doctor from a shell outside triage.
-
-Read-only database snapshots and initial integrity scans have a 30-second
-execution limit per database. A timeout names the database and asks you to stop
-its Gateway service and other OpenClaw processes before retrying. If all writers
-are stopped, inspect storage performance and the reported database; a timeout
-does not prove corruption.
-
-`openclaw doctor --fix --non-interactive` applies the supported migrations that
-block Gateway startup without prompting, including shared-state audit schema,
-legacy workspace setup, legacy session stores, and exec approvals. Malformed or
-conflicting input is retained and requires the manual action in the diagnostic.
-The updater uses this repair path before accepting the installed target.
-
-Update-time Doctor runs startup-required repairs before optional inspections.
-When the installed updater supports post-restart inspections, Doctor moves
-lint-backed, inspection-only checks out of the stopped Gateway window. The
-updater runs them after restart and saves their findings in the
-`post-activation doctor inspections` result step. Findings or an incomplete
-inspection remain advisory and do not fail an otherwise successful update.
-Repairs, migrations, readiness gates, and checks without equivalent lint
-coverage keep their existing ordering. Older installed updaters keep the
-inspections in their original Doctor pass.
-
-On large fleets it can defer auth and model diagnostics, plugin inspection,
-skills and workspace metadata, session-snapshot inspection, and advisory lint to
-reserve time for required repairs and update validation. Each deferred check
-appears as an `update-inspection-deferred` warning in Doctor output and the
-update outcome, with the reason and remaining inspection allowance. A deferred
-check did not pass or fail; it was not run.
-
-Run `openclaw doctor --fix` after activation to complete those checks and review
-optional repairs. An ordinary Doctor run does not retain the update's inspection
-limit. Required session, database, workspace-state, and exec-approval readiness
-checks still run during the update. Project-clone inspection, SQLite database-size
-advice, and workspace backup and memory suggestions retain their standalone scope.
-
-This maintenance window also applies when repair ultimately finds no changes.
-Non-interactive runs without `--fix`, `--repair`, or `--yes` do not enter
-maintenance. Ordinary interactive runs enter only after custody consent.
-Custom state directories remain runtime-only and do not adopt a native service.
-
-`--force` alone does not select repair mode: `openclaw doctor --force` remains
-guided and still requires interactive consent before an eligible service rewrite.
-With `--fix`, `--repair`, or `--yes`, it allows aggressive config/state repairs
-with the same installation-drift and Linux policy-refresh rules above. Force does
-not bypass service
-ownership, write-access, or interactive-only confirmation requirements.
+| Goal                         | Command                                   | Changes anything?                                       |
+| ---------------------------- | ----------------------------------------- | ------------------------------------------------------- |
+| Check and decide each repair | `openclaw doctor`                         | Yes. It can also update old config and state by itself. |
+| Repair                       | `openclaw doctor --fix`                   | Yes.                                                    |
+| Check only, for CI           | `openclaw doctor --lint [--json]`         | No. Fails when it finds problems.                       |
+| Check only, for a report     | `openclaw doctor --json`                  | No. Exits `0`; read `ok` and `findings`.                |
+| Compact the shared database  | `openclaw doctor --state-sqlite compact`  | Yes.                                                    |
+| Manage session databases     | `openclaw doctor --session-sqlite <mode>` | Depends on the mode.                                    |
 
 <Warning>
-  `doctor --fix` follows explicitly configured workspace and store paths, including
-  paths outside `OPENCLAW_STATE_DIR`. Setting `OPENCLAW_STATE_DIR` and
-  `OPENCLAW_CONFIG_PATH` to a copy does not redirect those paths. Before rehearsing
-  repairs on copied state, copy the external workspaces and stores too, then rewrite
-  their paths in the copied config to point to the copies. Otherwise, Doctor can
-  modify the originals.
+`--non-interactive` stops the questions, not the changes. Use `--lint` or `--json` when nothing may change.
 </Warning>
 
-During an update, Doctor respects the updater's service activation policy.
-If the running Gateway has an old version/build or cannot load its WebSocket
-handler after package replacement, Doctor stops that stale instance through
-the verified service manager and confirms its process and listener are gone.
-It retains service custody while running offline repairs, including legacy session
-imports, then restarts the service and verifies the candidate's version and build
-ID over RPC. Startup can require those imports, so candidate readiness is checked
-after maintenance. A warning names the replaced PID and verified serving build.
-HTTP health alone does not prove recovery. A refused stop or unverified restoration
-records the failed phase and exact recovery commands in the update result.
+### Exit codes
 
-Legacy post-core convergence retains service maintenance custody while its fresh
-Doctor processes run, then restores the Gateway before publishing completion.
-An ordinary healthy Gateway still follows the parent's activation policy;
-`openclaw update --no-restart` does not grant state-repair access to a live writer.
+| Exit  | Meaning                                                                                                       |
+| ----- | ------------------------------------------------------------------------------------------------------------- |
+| `0`   | Finished without blocking problems.                                                                           |
+| `1`   | Invalid config, an unfinished repair or migration, or, with `--non-interactive`, a plugin that does not load. |
+| `2`   | The config or the database cannot be read. Nothing was migrated.                                              |
+| `143` | Linux and macOS: the work finished, but the process did not stop by itself.                                   |
 
-Unavailable service inspection becomes a warning and grants no service-control
-authority. Doctor still checks Gateway/state coordinators, agent-database leases,
-and the temporary-file lock used by older Gateways such as 2026.6.33 before
-repair. A live or unverifiable legacy lock owner blocks repair and names its PID
-and lock path; stop that Gateway through its service owner, then run
-`openclaw doctor --fix` from an independent shell. An unmatched service that can
-still run also blocks maintenance; inspect it with `openclaw gateway status --deep`.
-Once the native manager confirms it is offline, Doctor can repair its selected
-state without changing or starting that service. A stopped or disabled systemd
-unit need not remain loaded in the manager for state repair to proceed.
+"Doctor complete." means only that the checks finished. Scripts must check the exit code.
 
-If migration or config repair cannot finish, Doctor leaves the stopped service
-stopped and reports an incomplete repair with exit code 1. When state requires
-manual recovery, the diagnosis names its path and the next action:
+### Interactive runs
 
-- **Unsupported workspace version:** use an OpenClaw build that supports
-  that version. Preserve the shared database unchanged.
-- **Unreadable or conflicting exec policy:** stop the Gateway and node hosts,
-  then reconcile the named legacy file or interrupted claim with a verified copy
-  of the intended policy. Preserve the existing SQLite policy.
+Doctor asks to pause the Gateway while you review repairs, and starts it again afterward. If you decline, it only checks, and exits `1` for warnings or errors. If the config changes while Doctor waits for your answer, it saves nothing; run it again.
 
-Doctor does not quarantine unsupported workspace state, discard future-version
-rows, or infer execution policy. Repeating the same repair invocation cannot
-resolve these conditions. After manual recovery, verify readiness before starting
-the service through its owner.
+### Repair runs
+
+`openclaw doctor --fix` stops the Gateway, repairs, and starts it again. Add `--non-interactive` for scripts.
+
+- Run it from a shell outside the Gateway, not from an agent's command tool.
+- If another supervisor runs the Gateway, stop it there first. See [Externally supervised Gateways](/cli/doctor/recovery#externally-supervised-gateways).
+- On Linux, Doctor can wait up to 30 minutes for active work. After that, replies in progress can be cut off.
+- Ctrl-C during a repair lets the current work finish and restores the service.
+- `--force` allows larger repairs, together with `--fix`. It does not skip confirmations that need you.
+
+If a repair cannot finish, Doctor exits `1`, leaves the Gateway stopped, and names the file and next step. Running it again does not fix these:
+
+- **Unsupported workspace version:** use an OpenClaw version that supports it. Do not change the database.
+- **Unreadable or conflicting exec policy:** stop the Gateway and nodes, then replace the named old file with a correct copy of your policy.
+
+If Doctor cannot check a database:
+
+- **A database check timed out:** stop everything that uses the database and run Doctor again. This does not mean that the database is damaged.
+- **A newer database schema:** run Doctor from the OpenClaw version that wrote it. See [Database schemas](/reference/database-schemas).
+
+If commands ask for approval again after an upgrade, run the workflow and choose **Always allow here**. Doctor removes old approvals that were not tied to a directory.
+
+<Warning>
+`doctor --fix` also changes workspaces and stores outside `OPENCLAW_STATE_DIR` if your config names them. To test a repair on a copy, copy those folders too and change their paths in the copied config. Otherwise Doctor changes the originals.
+</Warning>
+
+### Integrity checks
+
+Migrations check the whole database quickly and the changed tables fully. To check every table and index fully:
+
+```bash
+openclaw doctor --fix --full-integrity-check
+```
+
+### Client credentials
+
+Clients on this machine keep their identity in `client/credentials.sqlite`. If you moved to a new host with PostgreSQL state and lost that file, restore it from a backup. Without a backup, create new identities:
+
+```bash
+openclaw doctor --fix
+```
+
+Doctor asks first; add `--yes` to accept. Clients on this host must pair again. Remote devices stay paired.
+
+Native apps can prepare only these credentials with `openclaw doctor --client-credentials --repair --non-interactive`.
+
+### During updates
+
+`openclaw update` runs the repairs it needs. If it reports `update-inspection-deferred`, some checks did not run; run `openclaw doctor --fix` after the update. To check a running installation, use `openclaw doctor --lint`.
 
 ## Examples
 
 ```bash
 openclaw doctor
 openclaw doctor --lint
-openclaw doctor --json
 openclaw doctor --lint --json
 openclaw doctor --lint --severity-min warning
 openclaw doctor --lint --all
-openclaw doctor --lint --allow-exec
 openclaw doctor --deep
 openclaw doctor --fix
 openclaw doctor --fix --non-interactive
 openclaw doctor --generate-gateway-token
-openclaw doctor --post-upgrade
 openclaw doctor --post-upgrade --json
-openclaw doctor --state-sqlite compact
 openclaw doctor --state-sqlite compact --json
 openclaw doctor --session-sqlite inspect --session-sqlite-all-agents
 openclaw doctor --session-sqlite dry-run --session-sqlite-agent main --json
-openclaw doctor --session-sqlite import --session-sqlite-all-agents
-openclaw doctor --session-sqlite validate --session-sqlite-all-agents --json
-openclaw doctor --session-sqlite compact --session-sqlite-all-agents
 openclaw doctor --session-sqlite recover --github-issue
-openclaw doctor --session-sqlite restore --session-sqlite-all-agents
 ```
 
-For channel-specific permissions, use the channel checks instead of `doctor`:
+For permissions in one channel, use the channel commands instead:
 
 ```bash
 openclaw channels capabilities --channel discord --target channel:<channel-id>
 openclaw channels status --probe
 ```
 
-`channels capabilities` reports the bot's effective permissions for a specific channel target. `channels status --probe` audits all configured channels and voice auto-join targets.
-
 ## Options
 
-| Option                          | Effect                                                                                                                                                                                                                                                |
-| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--no-workspace-suggestions`    | Disable workspace memory/search suggestions.                                                                                                                                                                                                          |
-| `--yes`                         | Accept defaults and enter repair maintenance without prompting.                                                                                                                                                                                       |
-| `--repair` / `--fix`            | Apply recommended repairs while coordinating maintenance with the matching managed Gateway (`--fix` is an alias). Refresh outdated Linux policy and reconcile eligible running-service installation drift; preserve stopped launchers and stop state. |
-| `--force`                       | Allow aggressive repair choices. Alone, remains guided; with `--fix`, `--repair`, or `--yes`, uses the same policy-refresh and installation-drift rules.                                                                                              |
-| `--non-interactive`             | Run without prompts; safe automatic migrations still apply. Combine with `--fix`, `--repair`, or `--yes` to enter repair maintenance.                                                                                                                 |
-| `--generate-gateway-token`      | Generate and configure a gateway token.                                                                                                                                                                                                               |
-| `--allow-exec`                  | Allow doctor to execute configured `exec` SecretRefs while verifying secrets.                                                                                                                                                                         |
-| `--deep`                        | Scan system services for extra gateway installs; report recent Gateway supervisor restart handoffs.                                                                                                                                                   |
-| `--lint`                        | Run the [structured health checks](/cli/doctor/health-contract) in read-only mode and emit diagnostic findings.                                                                                                                                       |
-| `--post-upgrade`                | Run post-upgrade plugin compatibility checks; findings go to stdout; exit code 1 if any error-level finding is present.                                                                                                                               |
-| `--state-sqlite <mode>`         | Run explicit shared state SQLite maintenance. The only mode is `compact`.                                                                                                                                                                             |
-| `--session-sqlite <mode>`       | Run targeted session SQLite maintenance or legacy import: `inspect`, `dry-run`, `import`, `validate`, `compact`, `recover`, or `restore`.                                                                                                             |
-| `--session-sqlite-store <path>` | With `--session-sqlite`: select a SQLite database or legacy `sessions.json` source, subject to the mode's [selection rules](/cli/doctor/sqlite-maintenance#session-sqlite-migration).                                                                 |
-| `--session-sqlite-agent <id>`   | With `--session-sqlite`: select one configured agent.                                                                                                                                                                                                 |
-| `--session-sqlite-all-agents`   | With `--session-sqlite`: select configured and discovered agent stores.                                                                                                                                                                               |
-| `--github-issue`                | With `--session-sqlite recover`: prepare a sanitized openclaw/openclaw issue report; doctor creates it with `gh` after `--yes` or interactive confirmation.                                                                                           |
-| `--json`                        | Emit read-only JSON. Bare `--json` is advisory; combine with `--lint` for threshold-based exit codes. With another machine mode, emit that mode's existing JSON report.                                                                               |
-| `--severity-min <level>`        | With `--lint`: drop findings below `info`, `warning`, or `error`.                                                                                                                                                                                     |
-| `--all`                         | With `--lint`: run all registered checks, including opt-in checks excluded from the default set.                                                                                                                                                      |
-| `--skip <id>`                   | With `--lint`: skip a check id. Repeatable.                                                                                                                                                                                                           |
-| `--only <id>`                   | With `--lint`: run only the given check id(s). Repeatable.                                                                                                                                                                                            |
+| Option                          | Effect                                                                                                                                                            |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--fix` / `--repair`            | Apply the recommended repairs.                                                                                                                                    |
+| `--yes`                         | Repair and accept the defaults without asking.                                                                                                                    |
+| `--force`                       | Allow larger repairs. Needs `--fix`, `--repair`, or `--yes` to repair.                                                                                            |
+| `--non-interactive`             | Do not ask. Safe migrations still run.                                                                                                                            |
+| `--lint`                        | Check only. See [Lint mode](/cli/doctor/lint#lint-mode).                                                                                                          |
+| `--json`                        | JSON output. On its own, check only.                                                                                                                              |
+| `--severity-min <level>`        | With `--lint`: `info`, `warning`, or `error`.                                                                                                                     |
+| `--all`                         | With `--lint`: include optional checks.                                                                                                                           |
+| `--only <id>`                   | With `--lint`: run only this check. Repeatable.                                                                                                                   |
+| `--skip <id>`                   | With `--lint`: leave out this check. Repeatable.                                                                                                                  |
+| `--deep`                        | Also look for other Gateway services and recent restarts.                                                                                                         |
+| `--allow-exec`                  | Run the commands of `exec` secrets to check them.                                                                                                                 |
+| `--generate-gateway-token`      | Create and save a new Gateway token.                                                                                                                              |
+| `--full-integrity-check`        | Check databases fully during migrations.                                                                                                                          |
+| `--no-workspace-suggestions`    | Leave out suggestions about workspace memory and search.                                                                                                          |
+| `--post-upgrade`                | Check plugins after an upgrade. See [Post-upgrade mode](/cli/doctor/lint#post-upgrade-mode).                                                                      |
+| `--replace-model <json>`        | With `--fix`: replace a Daybreak alias. Repeatable. See [below](#daybreak-alias-migration).                                                                       |
+| `--client-credentials`          | Prepare only client credentials. Needs `--repair` or `--fix`, and `--non-interactive`.                                                                            |
+| `--state-sqlite <mode>`         | Maintain the shared database. The only mode is `compact`.                                                                                                         |
+| `--session-sqlite <mode>`       | `inspect`, `dry-run`, `import`, `validate`, `compact`, `recover`, or `restore`. See [session migration](/cli/doctor/sqlite-maintenance#session-sqlite-migration). |
+| `--session-sqlite-store <path>` | With `--session-sqlite`: one database or old `sessions.json` file.                                                                                                |
+| `--session-sqlite-agent <id>`   | With `--session-sqlite`: one agent.                                                                                                                               |
+| `--session-sqlite-all-agents`   | With `--session-sqlite`: all agents.                                                                                                                              |
+| `--github-issue`                | With `--session-sqlite recover`: prepare a cleaned issue report. It is created with `gh` after you confirm or pass `--yes`.                                       |
 
-`--severity-min`, `--all`, `--only`, and `--skip` are only accepted together with `--lint`. Bare `--json` uses the default read-only lint check selection but keeps Doctor's advisory exit behavior. Both read-only postures reject `--repair`, `--fix`, `--force`, `--yes`, and `--generate-gateway-token`. Explicit `--lint` also rejects `--session-sqlite` modes and their selectors, including `--github-issue`. Other machine modes can still use `--json` for their own output.
+`--lint` and `--json` alone cannot be combined with `--fix`, `--repair`, `--force`, `--yes`, or `--generate-gateway-token`. `--lint` also cannot be combined with the `--session-sqlite` options.
+
+## Understanding findings
+
+Doctor lists current problems under **Fix now**, each with a next step. It hides optional suggestions and old recovery notices. To see everything:
+
+```bash
+openclaw doctor --lint --all --json --severity-min info
+openclaw --log-level debug doctor
+```
+
+See [Other checks and repairs](/cli/doctor/checks) for specific findings.
+
+### Auth and browser findings
+
+- **Expired or invalid credentials:** run the sign-in command in the finding. See [OAuth](/concepts/oauth).
+- **Tokens that expire soon:** refresh them before they expire.
+- **Browser missing, too old, or cannot start:** see [browser setup](/tools/browser/setup) and [browser troubleshooting](/tools/browser/troubleshooting).
+- **Chrome extension not checked:** ignore it if the extension works. If not, run `openclaw browser extension status --json`, then `openclaw browser extension install`.
+
+### Auth migration recovery
+
+Older versions kept credentials in other files. Doctor moves them, but does not overwrite an account.
+
+- **An agent uses its own old credential instead of the shared one:** Doctor prints an `openclaw models auth logout <profile-id> --agent <agent-id> --yes` command. Run it only if you want to use the shared account.
+- **Two different accounts conflict:** compare `openclaw models status` with the accounts you expect. Keep both until you have changed `auth.profiles` or `auth.order`. Do not delete the credential database.
+- **A file cannot be read or verified:** fix access to the named file, then run `openclaw doctor --fix`.
+- **Historical recovery notices:** keep the copies. If `openclaw models status` shows the right accounts, you do not need to do anything.
+- **Credentials are gone:** run `openclaw models auth login --provider <provider-id>`.
+
+`openclaw doctor --fix` also imports the older `credentials/oauth.json`.
+
+## Daybreak alias migration
+
+The [Blue and Red aliases](/providers/openai/models#daybreak-alias-retirement) are deprecated. Doctor does not replace them until you choose a model. First see where you use them:
+
+```bash
+openclaw doctor --lint --only openai/daybreak-alias-retirement
+```
+
+Then replace the alias. This example is **only for accounts with this model and Blue Access**:
+
+```bash
+openclaw doctor --fix --replace-model '{"from":"openai/gpt-daybreak-blue-latest","to":"openai/gpt-6.1-sol","accessProgram":"daybreak_blue"}'
+```
+
+Repeat `--replace-model` for Red. `accessProgram` must be `standard`, `daybreak_blue`, or `daybreak_red`. It does not give your account access to a program. Both models must be `openai/` models, and the new one cannot be a Daybreak alias.
+
+Doctor changes config, saved sessions, and scheduled jobs. If a session is locked or a store cannot be read, fix that and run the same command again. Conflicting settings on the new model stop the change. Run the first command again afterward to find what is left. Doctor does not test whether your account can use the model.
+
+## Related
+
+- [Doctor CLI](/cli/doctor)
+- [Gateway and service recovery](/cli/doctor/recovery)
+- [Gateway doctor](/gateway/doctor)

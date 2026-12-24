@@ -262,6 +262,20 @@ export function registerDiscordComponentEntries(params: {
     for (const entry of normalizedModals) {
       discordComponentRegistryState.modalEntries.set(entry.id, entry);
     }
+    const pruneAt = Date.now();
+    for (const store of [
+      discordComponentRegistryState.componentEntries,
+      discordComponentRegistryState.modalEntries,
+    ]) {
+      for (const [id, entry] of store) {
+        if (
+          entry.expiresAt !== undefined &&
+          !isFutureDateTimestampMs(entry.expiresAt, { nowMs: pruneAt })
+        ) {
+          store.delete(id);
+        }
+      }
+    }
     await Promise.all([
       registerPersistentRegistryEntries({
         entries: normalizedEntries,
@@ -281,8 +295,6 @@ export async function resolveDiscordComponentEntryWithPersistence(params: {
   id: string;
   consume?: boolean;
 }): Promise<DiscordComponentEntry | null> {
-  // Group membership may only be known after lookup. Keep fallback reads behind
-  // the winning consume until every sibling's persistent deletion has settled.
   return discordComponentRegistryState.withRegistryLock(async () => {
     const store = discordComponentRegistryState.componentEntries;
     const inMemory = resolveEntry(store, params);

@@ -35,8 +35,6 @@ as the SSH password when prompted:
 ssh -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -L 18789:127.0.0.1:18789 <box-id>@us-east-1.box.upstash.com
 ```
 
-The keepalive options reduce idle tunnel drops during onboarding.
-
 ## Install OpenClaw
 
 Check the Box's runtime versions first, because the install command depends on
@@ -88,10 +86,6 @@ starts:
 nohup openclaw gateway run > gateway.log 2>&1 &
 ```
 
-Onboarding deliberately skips daemon installation in this guide. The Box init
-script is the single owner of Gateway startup, so two processes do not contend
-for the same lock and port.
-
 ## Troubleshooting
 
 If SSH freezes during onboarding, reconnect with a clean SSH config and
@@ -101,14 +95,10 @@ keepalives:
 ssh -F /dev/null -o ControlMaster=no -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -L 18789:127.0.0.1:18789 <box-id>@us-east-1.box.upstash.com
 ```
 
-This bypasses stale local `~/.ssh/config` settings and keeps the tunnel active
-through idle network periods.
-
 ## Next steps
 
 - Set up messaging channels: [Channels](/channels)
 - Configure the Gateway: [Gateway configuration](/gateway/configuration)
-- Keep OpenClaw up to date: [Updating](/install/updating)
 - Compare hosting options: [Linux server](/vps)
 
 ## Related

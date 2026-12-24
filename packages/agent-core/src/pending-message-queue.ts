@@ -1,0 +1,184 @@
+import { separateRequestInputs } from "./internal-hooks.js";
+import { isOpenClawSystemUpdateMessage } from "./operator-messages.js";
+import type { AgentMessage, QueueMode } from "./types.js";
+
+export class PendingMessageQueue {
+  private messages: AgentMessage[] = [];
+  onChange: (() => void) | undefined;
+  private readonly inputListeners = new Set<
+    (message: AgentMessage, timing?: "after-tool") => void
+  >();
+  private readonly afterTool = new WeakSet<AgentMessage>();
+  private readonly submitted = new Set<AgentMessage>();
+  private inFlight: AgentMessage[] = [];
+  private cancelled = new WeakSet<AgentMessage>();
+  public mode: QueueMode;
+
+  constructor(mode: QueueMode) {
+    this.mode = mode;
+  }
+
+  enqueue(message: AgentMessage): void {
+    this.admit(message)();
+  }
+
+  admit(message: AgentMessage, timing?: "after-tool"): () => void {
+    this.messages.push(message);
+    if (timing === "after-tool") {
+      this.afterTool.add(message);
+    } else {
+      this.afterTool.delete(message);
+    }
+    return () => {
+      const errors: unknown[] = [];
+      const listeners =
+        !timing && this.onChange
+          ? [this.onChange, ...this.inputListeners]
+          : [...this.inputListeners];
+      for (const listener of listeners) {
+        try {
+          listener(message, timing);
+        } catch (error) {
+          errors.push(error);
+        }
+      }
+      if (errors.length === 1) {
+        throw errors[0];
+      }
+      if (errors.length > 1) {
+        throw new AggregateError(errors, "Steering notifications failed");
+      }
+    };
+  }
+
+  subscribe(listener: (message: AgentMessage, timing?: "after-tool") => void): () => void {
+    this.inputListeners.add(listener);
+    return () => {
+      this.inputListeners.delete(listener);
+    };
+  }
+
+  peek(): readonly AgentMessage[] {
+    const messages = (this.inFlight.length > 0 ? this.inFlight : this.messages).filter(
+      (message) => !isOpenClawSystemUpdateMessage(message),
+    );
+    const boundary = messages.findIndex(
+      (message) => this.afterTool.has(message) || separateRequestInputs.has(message),
+    );
+    const end = boundary < 0 ? messages.length : boundary;
+    return messages.slice(0, this.mode === "all" ? end : Math.min(1, end));
+  }
+
+  reserve(messages: readonly AgentMessage[]): () => void {
+    for (const message of messages) {
+      this.submitted.add(message);
+    }
+    return () => {
+      for (const message of messages) {
+        this.submitted.delete(message);
+      }
+    };
+  }
+
+  hasItems(): boolean {
+    return this.messages.some((message) => !isOpenClawSystemUpdateMessage(message));
+  }
+
+  hasPending(predicate: (message: AgentMessage) => boolean): boolean {
+    const matches = (message: AgentMessage) =>
+      !this.submitted.has(message) && !this.cancelled.has(message) && predicate(message);
+    return this.messages.some(matches) || this.inFlight.some(matches);
+  }
+
+  hasUndeliveredInput(): boolean {
+    const input = (message: AgentMessage) =>
+      !isOpenClawSystemUpdateMessage(message) && !this.cancelled.has(message);
+    const held = this.inFlight.filter(input);
+    if (held.length > 0) {
+      return held.some((message) => !this.submitted.has(message));
+    }
+    const next = this.messages.find(input);
+    return next !== undefined && !this.submitted.has(next);
+  }
+
+  drain({ joiningPrompt = false } = {}): AgentMessage[] {
+    const input = this.messages.filter((message) => !isOpenClawSystemUpdateMessage(message));
+    let count = this.mode === "all" ? input.length : 1;
+    const separate = input.findIndex((message) => separateRequestInputs.has(message));
+    if (joiningPrompt && separate === 0) {
+      return [];
+    }
+    if (separate >= 0) {
+      count = Math.min(count, Math.max(1, separate));
+    }
+    const boundary = input.findIndex((message) => !this.submitted.has(message));
+    if (boundary > 0) {
+      count = Math.min(count, boundary);
+    }
+    return this.drainMatching(count, (message) => !isOpenClawSystemUpdateMessage(message));
+  }
+
+  drainContext(): AgentMessage[] {
+    return this.drainMatching(Infinity, isOpenClawSystemUpdateMessage);
+  }
+
+  private drainMatching(
+    count: number,
+    matches: (message: AgentMessage) => boolean,
+  ): AgentMessage[] {
+    const drained: AgentMessage[] = [];
+    this.messages = this.messages.filter((message) => {
+      if (drained.length >= count || !matches(message)) {
+        return true;
+      }
+      drained.push(message);
+      return false;
+    });
+    this.inFlight.push(...drained);
+    return drained;
+  }
+
+  commit(message: AgentMessage): void {
+    this.submitted.delete(message);
+    this.cancelled.delete(message);
+    const index = this.inFlight.indexOf(message);
+    if (index >= 0) {
+      this.inFlight.splice(index, 1);
+    }
+  }
+
+  restore(): void {
+    this.messages = [...this.inFlight, ...this.messages];
+    this.inFlight = [];
+    this.submitted.clear();
+  }
+
+  cancelFirst(predicate: (message: AgentMessage) => boolean): AgentMessage | undefined {
+    const pendingIndex = this.messages.findIndex(predicate);
+    const pendingMessage = this.messages[pendingIndex];
+    if (pendingMessage) {
+      if (this.submitted.has(pendingMessage)) {
+        return undefined;
+      }
+      return this.messages.splice(pendingIndex, 1)[0];
+    }
+    const inFlightIndex = this.inFlight.findIndex(predicate);
+    const message = this.inFlight[inFlightIndex];
+    if (!message || this.submitted.has(message)) {
+      return undefined;
+    }
+    this.inFlight.splice(inFlightIndex, 1);
+    this.cancelled.add(message);
+    return message;
+  }
+
+  consumeCancellation(message: AgentMessage): boolean {
+    return this.cancelled.delete(message);
+  }
+
+  clear(): void {
+    this.messages = this.messages.filter((message) => this.submitted.has(message));
+    this.inFlight = this.inFlight.filter((message) => this.submitted.has(message));
+    this.cancelled = new WeakSet<AgentMessage>();
+  }
+}

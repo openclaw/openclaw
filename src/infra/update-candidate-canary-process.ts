@@ -1,15 +1,22 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { resolveOpenClawCliInvocation } from "../../cli-invocation.mjs";
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
-import { redactSupportDiagnosticLine } from "../logging/diagnostic-support-redaction.js";
+import {
+  parsePublicConfigDiagnosticLines,
+  redactSupportDiagnosticLine,
+} from "../logging/diagnostic-support-redaction.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { signalProcessTree } from "../process/kill-tree.js";
 import { resolveRuntimeArgs } from "./runtime-worker-url.js";
 import { UPDATE_CANARY_PROGRESS_PREFIX } from "./update-candidate-canary-progress.js";
+import { createUpdateFailureFact, type UpdateFailureFact } from "./update-failure-facts.js";
+import { warnOnUpdateCleanupFailure } from "./update-maintenance.js";
+import { UPDATE_CANDIDATE_STARTUP_FAILURES } from "./update-preflight-details.js";
 import type { UpdateStepResult } from "./update-step-result.js";
 
 export function launchCanary(params: {
-  entry: string;
+  entryPath: string;
   args: string[];
   root: string;
   env: NodeJS.ProcessEnv;
@@ -18,20 +25,26 @@ export function launchCanary(params: {
   assertCurrent?: () => void;
   capture: (line: string) => void;
   onLine?: (line: string) => void;
-  /** Receipt lines reach onLine only; they never become logs or failure reasons. */
   hidesLine?: (line: string) => boolean;
   onStdout?: (stdout: string) => void;
 }) {
-  const { entry, args, env, capture } = params;
+  const { args, env, capture } = params;
   params.assertCurrent?.();
   const runtime = params.nodeRunner ?? process.execPath;
-  const child = spawn(runtime, [...resolveRuntimeArgs(runtime), entry, ...args], {
+  const invocation = resolveOpenClawCliInvocation({
+    execPath: runtime,
+    execArgv: resolveRuntimeArgs(runtime),
+    entryPath: params.entryPath,
+    args,
+  });
+  const child = spawn(invocation.command, invocation.args, {
     cwd: params.root,
     env,
     detached: process.platform !== "win32",
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
   });
+  const failureFacts: UpdateFailureFact[] = [];
   let stdout = "";
   let lastStderrLine: string | undefined;
   const stderrLines: string[] = [];
@@ -42,6 +55,30 @@ export function launchCanary(params: {
     if (!line.trim() || line.startsWith(UPDATE_CANARY_PROGRESS_PREFIX)) {
       return;
     }
+    const condition = UPDATE_CANDIDATE_STARTUP_FAILURES.find(([pattern]) => pattern.test(line));
+    const issue = failureFacts.some((fact) => fact.message === "Invalid configuration field")
+      ? parsePublicConfigDiagnosticLines(line)[0]
+      : undefined;
+    const message = issue?.message ?? condition?.[1];
+    if (
+      message &&
+      failureFacts.length < 5 &&
+      !failureFacts.some((fact) => fact.message === message && fact.affectedKey === issue?.path)
+    ) {
+      const match = condition?.[0].exec(line);
+      failureFacts.push(
+        createUpdateFailureFact(
+          {
+            check: issue ? "config" : "startupz",
+            code: issue ? "invalid-config" : "candidate-startup-failed",
+            message,
+            affectedKey: issue?.path,
+            pluginId: message === "plugin load failed" ? (match?.[1] ?? match?.[2]) : undefined,
+          },
+          env,
+        ),
+      );
+    }
     const safe = redactSupportDiagnosticLine(
       line,
       { env, stateDir: params.stateDir },
@@ -49,7 +86,6 @@ export function launchCanary(params: {
     );
     lastStderrLine = sliceUtf16Safe(safe, -200);
     if (safe.startsWith("FATAL ERROR:")) {
-      // A long native stack must not evict the fatal cause with earlier warnings.
       fatalHeader = sliceUtf16Safe(safe, 0, 512);
       stderrLines.length = 0;
     } else {
@@ -58,7 +94,6 @@ export function launchCanary(params: {
     while (stderrLines.length > (fatalHeader ? 79 : 80) || stderrTail().length > 8192) {
       stderrLines.shift();
     }
-    // The CLI prints a generic heading before its actual failure reason.
     if (line.startsWith("[openclaw] Reason: ")) {
       cliReason = sliceUtf16Safe(safe.replace(/^\[openclaw\] Reason: /u, ""), -200);
     }
@@ -66,7 +101,6 @@ export function launchCanary(params: {
   let stdoutBytes = 0;
   let outputExceeded = false;
   const flushers = [child.stdout, child.stderr].map((stream) => {
-    // Node entrypoints emit UTF-8; pipe chunks need not end at code-point boundaries.
     stream.setEncoding("utf8");
     let pending = "";
     let droppingLine = false;
@@ -96,7 +130,6 @@ export function launchCanary(params: {
         captureLine(line);
       }
       if (pending.length > 64 * 1024) {
-        // Discard an oversized unterminated line whole, never through a secret.
         pending = "";
         droppingLine = true;
         if (stream === child.stderr) {
@@ -126,7 +159,6 @@ export function launchCanary(params: {
   const result = new Promise<number | null>((resolve) => {
     child.once("exit", (code) => {
       processExited = true;
-      // A failed leader cannot become a successful timeout while inherited pipes stay open.
       if (code !== 0) {
         resolve(code);
       }
@@ -145,12 +177,12 @@ export function launchCanary(params: {
       resolve(code);
     });
   });
-  // Failed processes can settle validation before their inherited pipes close.
   const closed = new Promise<void>((resolve) => {
     child.once("close", () => resolve());
   });
   return {
     child,
+    failureFacts,
     result,
     closed,
     hasExited: () => exited,
@@ -193,7 +225,6 @@ export async function terminateCanary(
     Promise.all([term, closed]),
     Math.min(1_000, Math.max(0, deadline - Date.now())),
   );
-  // A reaped group leader does not prove its descendants have exited.
   const outcome = await waitBounded(
     Promise.all([term, signal("SIGKILL"), closed]),
     Math.min(1_000, Math.max(0, deadline - Date.now())),
@@ -234,6 +265,6 @@ export async function stopCanary(params: {
         { cause: cleanupError },
       );
     }
-    throw cleanupError;
+    await warnOnUpdateCleanupFailure(cleanupError, params.root, console.warn);
   }
 }

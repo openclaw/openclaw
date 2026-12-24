@@ -1,9 +1,5 @@
 import path from "node:path";
 import type { BaseProbeResult } from "openclaw/plugin-sdk/channel-contract";
-import {
-  asDateTimestampMs,
-  resolveExpiresAtMsFromDurationMs,
-} from "openclaw/plugin-sdk/number-runtime";
 import { runCommandWithTimeout } from "openclaw/plugin-sdk/process-runtime";
 import { captureRuntimeConfigAsyncReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
@@ -29,13 +25,6 @@ import {
   isAutoManagedIMessageCliPath,
 } from "./setup-core.js";
 
-// Re-export for backwards compatibility
-export { DEFAULT_IMESSAGE_PROBE_TIMEOUT_MS } from "./constants.js";
-export {
-  getCachedIMessagePrivateApiStatus,
-  imessageRpcSupportsMethod,
-} from "./private-api-status.js";
-
 export type IMessageProbe = BaseProbeResult & {
   fatal?: boolean;
   privateApi?: IMessagePrivateApiStatus;
@@ -56,11 +45,7 @@ type RpcSupportResult = {
   fatal?: boolean;
 };
 
-// 5-minute TTL on the rpc-support cache lets us cope with `brew upgrade imsg`
-// happening mid-process without forcing a gateway restart.
 const RPC_SUPPORT_CACHE_TTL_MS = 5 * 60 * 1000;
-// 10-second negative TTL on the private-api status cache lets a flurry of
-// agent actions during a bridge outage avoid serializing on probe RPC.
 const PRIVATE_API_NEGATIVE_TTL_MS = 10 * 1000;
 
 type RpcSupportCacheEntry = { result: RpcSupportResult; expiresAt: number };
@@ -71,29 +56,21 @@ function cacheIMessagePrivateApiStatus(
   cliPath: string,
   status: NonNullable<IMessageProbe["privateApi"]>,
 ): void {
-  if (status.available) {
-    setCachedIMessagePrivateApiStatus(cliPath, status, 0);
-    return;
-  }
-  const expiresAt = resolveExpiresAtMsFromDurationMs(PRIVATE_API_NEGATIVE_TTL_MS);
-  if (expiresAt !== undefined) {
-    setCachedIMessagePrivateApiStatus(cliPath, status, expiresAt);
-  }
+  setCachedIMessagePrivateApiStatus(
+    cliPath,
+    status,
+    status.available ? 0 : Date.now() + PRIVATE_API_NEGATIVE_TTL_MS,
+  );
 }
 
 function setCachedRpcSupport(cliPath: string, result: RpcSupportResult): void {
-  const expiresAt = resolveExpiresAtMsFromDurationMs(RPC_SUPPORT_CACHE_TTL_MS);
-  if (expiresAt === undefined) {
-    return;
-  }
-  rpcSupportCache.set(cliPath, { result, expiresAt });
+  rpcSupportCache.set(cliPath, { result, expiresAt: Date.now() + RPC_SUPPORT_CACHE_TTL_MS });
 }
 
 async function probeRpcSupport(cliPath: string, timeoutMs: number): Promise<RpcSupportResult> {
   const cached = rpcSupportCache.get(cliPath);
   if (cached) {
-    const now = asDateTimestampMs(Date.now());
-    if (now !== undefined && cached.expiresAt > now) {
+    if (cached.expiresAt > Date.now()) {
       return cached.result;
     }
     rpcSupportCache.delete(cliPath);
@@ -127,7 +104,6 @@ async function probeRpcSupport(cliPath: string, timeoutMs: number): Promise<RpcS
   }
 }
 
-// Inspect help without sending; failed probes leave the capability disabled.
 async function probeIMessageCliFlag(
   cliPath: string,
   timeoutMs: number,
@@ -161,6 +137,22 @@ export async function probeIMessagePrivateApi(
       return cached;
     }
   }
+  const unavailable = (error: string) => {
+    const status: NonNullable<IMessageProbe["privateApi"]> = {
+      available: false,
+      v2Ready: false,
+      selectors: {},
+      rpcMethods: [],
+      cliCapabilities: {
+        sendRichSupportsAttachment: false,
+        pollSendSupportsNoComment: false,
+      },
+      error,
+    };
+    cacheIMessagePrivateApiStatus(key, status);
+    return status;
+  };
+
   try {
     const result = await runCommandWithTimeout([expandIMessageUserPath(key), "status", "--json"], {
       timeoutMs,
@@ -172,19 +164,9 @@ export async function probeIMessagePrivateApi(
       normalized.includes("unknown subcommand") &&
       normalized.includes("status")
     ) {
-      const status: NonNullable<IMessageProbe["privateApi"]> = {
-        available: false,
-        v2Ready: false,
-        selectors: {},
-        rpcMethods: [],
-        cliCapabilities: {
-          sendRichSupportsAttachment: false,
-          pollSendSupportsNoComment: false,
-        },
-        error: `imsg CLI does not support the "status" subcommand. Update imsg on the Messages Mac: ${IMESSAGE_UPDATE_COMMAND}`,
-      };
-      cacheIMessagePrivateApiStatus(key, status);
-      return status;
+      return unavailable(
+        `imsg CLI does not support the "status" subcommand. Update imsg on the Messages Mac: ${IMESSAGE_UPDATE_COMMAND}`,
+      );
     }
     const lines = normalizeStringEntries(result.stdout.split(/\r?\n/));
     let payload: Record<string, unknown> | null = null;
@@ -195,11 +177,8 @@ export async function probeIMessagePrivateApi(
           payload = value as Record<string, unknown>;
           break;
         }
-      } catch {
-        // Continue scanning earlier JSONL records.
-      }
+      } catch {}
     }
-    // Preserve a bounded diagnostic when no status record can be read.
     const firstLineSnippet = !payload && lines[0] ? truncateUtf16Safe(lines[0], 120) : undefined;
     const rawSelectors = payload?.selectors;
     const selectors: Record<string, boolean> = {};
@@ -213,19 +192,13 @@ export async function probeIMessagePrivateApi(
     const rpcMethods = filterStringEntries(payload?.rpc_methods);
     const advancedFeatures = payload?.advanced_features === true;
     const v2Ready = payload?.v2_ready === true;
-    // imsg explains an unavailable bridge here (SIP, library validation, macOS
-    // 26 AMFI gate). Carry it forward so blocked actions can show the reason.
     const statusMessage = typeof payload?.message === "string" ? payload.message : undefined;
-    // CLI flags remain discoverable while the native bridge is unavailable.
     const sendRichSupportsAttachment = await probeIMessageCliFlag(
       key,
       timeoutMs,
       ["send-rich"],
       /(?:^|\s)--file\b/m,
     );
-    // Caption suppression is required for approval polls because OpenClaw
-    // renders the details first. Published imsg 0.13.1 lacks --no-comment, so
-    // probe the exact CLI contract instead of inferring it from poll selectors.
     const pollSendSupportsNoComment = await probeIMessageCliFlag(
       key,
       timeoutMs,
@@ -252,19 +225,7 @@ export async function probeIMessagePrivateApi(
     cacheIMessagePrivateApiStatus(key, status);
     return status;
   } catch (err) {
-    const status: NonNullable<IMessageProbe["privateApi"]> = {
-      available: false,
-      v2Ready: false,
-      selectors: {},
-      rpcMethods: [],
-      cliCapabilities: {
-        sendRichSupportsAttachment: false,
-        pollSendSupportsNoComment: false,
-      },
-      error: String(err),
-    };
-    cacheIMessagePrivateApiStatus(key, status);
-    return status;
+    return unavailable(String(err));
   }
 }
 

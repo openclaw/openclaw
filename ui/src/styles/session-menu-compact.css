@@ -1,4 +1,3 @@
-/* Shared by compact sidebar and chat-header menus. */
 .session-menu--compact .session-menu__back {
   z-index: 1;
   position: sticky;
@@ -6,12 +5,15 @@
   background: var(--popover);
 }
 
+.session-menu--compact .session-menu__group-search {
+  top: var(--menu-item-height);
+}
+
 html[dir="rtl"] .session-menu__chevron,
-html[dir="rtl"] .session-menu__back > .session-menu__icon {
+html[dir="rtl"] .session-menu__back .session-menu__icon {
   transform: scaleX(-1);
 }
 
-wa-dropdown.session-menu--compact::part(menu) {
-  max-height: calc(100dvh - 16px);
-  overflow-y: auto;
+.session-menu--compact > .oc-menu {
+  --oc-overlay-max-height: calc(100dvh - 16px);
 }

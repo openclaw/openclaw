@@ -2,22 +2,7 @@ import { hasIrcControlChars, stripIrcControlChars } from "./control-chars.js";
 
 const IRC_TARGET_PATTERN = /^[^\s:]+$/u;
 
-type ParsedIrcLine = {
-  raw: string;
-  prefix?: string;
-  command: string;
-  params: string[];
-  trailing?: string;
-};
-
-type ParsedIrcPrefix = {
-  nick?: string;
-  user?: string;
-  host?: string;
-  server?: string;
-};
-
-export function parseIrcLine(line: string): ParsedIrcLine | null {
+export function parseIrcLine(line: string) {
   const raw = line.replace(/[\r\n]+/g, "").trim();
   if (!raw) {
     return null;
@@ -63,7 +48,6 @@ export function parseIrcLine(line: string): ParsedIrcLine | null {
   }
 
   return {
-    raw,
     prefix,
     command: command.toUpperCase(),
     params,
@@ -71,7 +55,7 @@ export function parseIrcLine(line: string): ParsedIrcLine | null {
   };
 }
 
-export function parseIrcPrefix(prefix?: string): ParsedIrcPrefix {
+export function parseIrcPrefix(prefix?: string) {
   if (!prefix) {
     return {};
   }
@@ -94,14 +78,9 @@ export function parseIrcPrefix(prefix?: string): ParsedIrcPrefix {
     const [nick, user] = prefix.split("!", 2);
     return { nick, user };
   }
-  if (prefix.includes(".")) {
-    return { server: prefix };
-  }
-  return { nick: prefix };
+  return prefix.includes(".") ? {} : { nick: prefix };
 }
 
-// Only real CR/LF and control characters can break out of an IRC line. Literal
-// backslash sequences such as "\n" or "C:\temp" are ordinary text and pass through.
 export function sanitizeIrcOutboundText(text: string): string {
   return stripIrcControlChars(text.replace(/\r?\n/g, " ")).trim();
 }
@@ -110,7 +89,6 @@ export function sanitizeIrcTarget(raw: string): string {
   if (!raw) {
     throw new Error("IRC target is required");
   }
-  // Reject any surrounding whitespace instead of trimming it away.
   if (raw !== raw.trim() || hasIrcControlChars(raw) || !IRC_TARGET_PATTERN.test(raw)) {
     throw new Error(`Invalid IRC target: ${raw}`);
   }

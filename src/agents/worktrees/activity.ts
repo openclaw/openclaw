@@ -15,7 +15,6 @@ import type { ManagedWorktreeRecord, WorktreeMutationGuard } from "./types.js";
 export async function acquireManagedWorktree(
   env: NodeJS.ProcessEnv,
   id: string,
-  now: () => number,
   params: WorktreeMutationGuard = {},
 ): Promise<ManagedWorktreeRecord> {
   const assertCurrent = () => {
@@ -39,7 +38,6 @@ export async function acquireManagedWorktree(
         },
       },
       (guard) =>
-        // A run cannot adopt this lock until activity publication or its rollback settles.
         withGitLockTransition(id, async () => {
           const record = requireActiveWorktreeRecord(
             id,
@@ -55,7 +53,7 @@ export async function acquireManagedWorktree(
           });
           try {
             guard.commitGuard();
-            const lastActiveAt = now();
+            const lastActiveAt = Date.now();
             await updateRegistryWorktree(
               env,
               id,

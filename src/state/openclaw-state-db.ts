@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import type { DatabaseSync } from "node:sqlite";
+import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
 import { requireNativeDatabaseFile } from "../infra/database-engine/physical-facts.js";
 import {
   assertStateDatabaseAccessAllowed,
@@ -13,33 +13,35 @@ import {
   setSqliteBusyTimeout,
   type SqliteLockFailureReporting,
 } from "../infra/sqlite-busy-timeout.js";
-import { assertSqliteIntegrity } from "../infra/sqlite-integrity.js";
 import { createSqliteLifecycleAggregateError } from "../infra/sqlite-lifecycle-errors.js";
 import { captureSqliteReaderOwner } from "../infra/sqlite-reader-lifecycle.js";
-import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
+import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
+import {
+  getAdmittedSqliteSchemaFacts,
+  invalidateSqliteSchemaFacts,
+} from "../infra/sqlite-schema-facts.js";
 import {
   openSqliteReadOnlyDatabase,
-  prepareSqliteReadOnlyLocation,
+  prepareArtifactPreservingSqliteRead,
 } from "../infra/sqlite-snapshot-source.js";
-import {
-  assertTransactionUsable,
-  type SqliteTransactionOptions,
-} from "../infra/sqlite-transaction.js";
-import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
-import { createSqliteWalReclamationResult } from "../infra/sqlite-wal-reclamation.js";
+import { assertTransactionUsable } from "../infra/sqlite-transaction.js";
 import {
   StateSchemaMutationConflictError,
   withStateDatabaseSchemaMaintenance,
+  withStateDatabaseSchemaMaintenanceAsync,
 } from "../infra/state-database-maintenance.js";
+import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { isArtifactPreservingStateRead } from "./artifact-preserving-state-reads.js";
-import { getStateSchemaVersionAdmission } from "./openclaw-state-db-admission.js";
+import {
+  getStateSchemaVersionAdmission,
+  readPublishedStateSchemaVersion,
+} from "./openclaw-state-db-admission.js";
 import {
   getOpenClawDatabaseMaintenanceScope,
   observeOpenClawDatabaseMaintenanceResource,
 } from "./openclaw-state-db-async-lifecycle.js";
 import {
   closeOpenClawStateDatabaseByPathAsync,
-  confirmCachedOpenClawStateDatabaseIntegrity,
   openClawStateDatabaseCache as stateDbCache,
   recordOpenClawStateDatabaseOpenFailure,
 } from "./openclaw-state-db-cache.js";
@@ -49,21 +51,30 @@ import {
   OPENCLAW_STATE_SCHEMA_VERSION,
   type OpenClawStateDatabase,
   type OpenClawStateDatabaseOptions,
+  type StateWriteTransactionOptions,
 } from "./openclaw-state-db-contract.js";
+import {
+  repairDoctorStateSchema,
+  repairDoctorStateSchemaAsync,
+} from "./openclaw-state-db-doctor-repair.js";
 import { openDoctorStateSchemaReadAdmission } from "./openclaw-state-db-doctor-schema.js";
 import { assertStateFileSnapshotAllowed, isStatePostgres } from "./openclaw-state-db-engine.js";
-import { assertExistingOpenClawStateRuntimeSchema } from "./openclaw-state-db-existing-schema.js";
+import { assertStateDatabaseSchemaAdmission } from "./openclaw-state-db-existing-schema.js";
 import { needsOpenClawStateDatabaseSchemaRepair } from "./openclaw-state-db-fast-path.js";
-import { readTrackedStateDatabaseIdentity } from "./openclaw-state-db-handle.js";
 import {
   assertOpenClawStateDatabaseForMaintenance,
   markCurrentStateSchemaVersion,
 } from "./openclaw-state-db-maintenance.js";
-import { openUnpublishedStateDatabase } from "./openclaw-state-db-open.js";
+import {
+  openUnpublishedStateDatabase,
+  openUnpublishedStateDatabaseAsync,
+  runStateOpenSteps,
+  runStateOpenStepsAsync,
+} from "./openclaw-state-db-open.js";
 import { ensureOpenClawStatePermissions } from "./openclaw-state-db-permissions.js";
-import { openOpenClawStateReadConnection } from "./openclaw-state-db-read-connection.js";
+import { readOnlyStateDatabase } from "./openclaw-state-db-read-connection.js";
 import { withExistingOpenClawStateDatabaseReadOnly } from "./openclaw-state-db-readonly.js";
-import { repairStateSchema } from "./openclaw-state-db-repair.js";
+import { repairStateSchema, repairStateSchemaAsync } from "./openclaw-state-db-repair.js";
 import {
   assertOpenClawStateSchemaRepairAllowed,
   isExistingOpenClawStateSchema,
@@ -71,6 +82,7 @@ import {
 } from "./openclaw-state-db-schema-policy.js";
 import { ensureOpenClawStateRuntimeSchema as ensureSchema } from "./openclaw-state-db-schema-runtime.js";
 import {
+  admitStateSchemaFacts,
   assertSupportedStateSchemaVersion,
   readStateSchemaContentVersion,
 } from "./openclaw-state-db-schema-version.js";
@@ -80,11 +92,12 @@ import {
 } from "./openclaw-state-db-startup-checkpoint.js";
 import { runManagedStateTransaction } from "./openclaw-state-db-transaction.js";
 import { resolveDatabasePath } from "./openclaw-state-db.paths.js";
+import { assertOpenClawStateWriteAllowedAtPath } from "./openclaw-state-ownership-preflight.js";
 import {
   assertOpenClawStateWriteAllowed,
-  assertOpenClawStateWriteAllowedAtPath,
   isOpenClawStateWriteContentionError,
 } from "./openclaw-state-ownership.js";
+import { withPostgresSchemaAdmissionRetry } from "./openclaw-state-postgres-admission.js";
 import {
   readStateSchemaPublicationBlocker,
   type StateSchemaPublicationBlocker,
@@ -102,80 +115,53 @@ export { assertOpenClawStateDatabaseForMaintenance } from "./openclaw-state-db-m
 export { ensureOpenClawStatePermissions } from "./openclaw-state-db-permissions.js";
 export { detectOpenClawStateDatabaseSchemaMigrations } from "./openclaw-state-db-schema-discovery.js";
 
-/** Reject a fresh shared-state open after known corruption until repair clears it. */
-function assertOpenClawStateDatabaseFreshOpenAllowed(
-  options: OpenClawStateDatabaseOptions = {},
-): void {
-  const env = options.env ?? process.env;
-  stateDbCache.assertOpenClawStateDatabaseFreshOpenAllowedAtPath(resolveDatabasePath(options), env);
-}
-
 const deferredStateDatabases = new WeakSet<EngineConnection>();
 
-function readPublishedStateSchemaVersion(database: EngineConnection): number {
-  const admitted = getStateSchemaVersionAdmission(database);
-  if (admitted) {
-    return admitted.userVersion;
-  }
-  if (isPostgresSqlConnection(database)) {
-    requireNativeDatabaseFile("postgres", "repair");
-  }
-  return readSqliteUserVersion(database);
-}
+type StateSchemaRepairResult = { changes: string[]; warnings: string[]; failure?: unknown };
 
-function repairDoctorStateDatabase(
-  options: OpenClawStateDatabaseOptions,
-  scope: "doctor" | "indexes" | "readability",
-): { changes: string[]; warnings: string[] } {
+export function repairOpenClawStateDatabaseSchema(
+  options: OpenClawStateDatabaseOptions & {
+    versionMigrationOnly?: boolean;
+    integrityCheck?: "quick" | "full";
+  } = {},
+): StateSchemaRepairResult {
   if (isStatePostgres()) {
-    requireNativeDatabaseFile("postgres", "repair");
-  }
-  const env = options.env ?? process.env;
-  const pathname = resolveDatabasePath(options);
-  assertOpenClawStateSchemaRepairAllowed(pathname);
-  if (!existsSync(pathname)) {
+    openOpenClawStateDatabase(options);
     return { changes: [], warnings: [] };
   }
-  if (scope === "readability") {
-    // A writer close can checkpoint WAL and invalidate a generation-bound corruption refusal.
-    assertOpenClawStateDatabaseFreshOpenAllowed(options);
-  }
-  return withStateDatabaseSchemaMaintenance({ databasePath: pathname }, () =>
-    repairStateSchema(pathname, env, scope),
-  );
+  return repairDoctorStateSchema(options, options.versionMigrationOnly ? "version" : "doctor");
 }
 
-export function repairOpenClawStateDatabaseSchema(options: OpenClawStateDatabaseOptions = {}): {
-  changes: string[];
-  warnings: string[];
-} {
-  return repairDoctorStateDatabase(options, "doctor");
-}
-
-/** Explicit Doctor maintenance before config readers encounter a quarantined index. */
-export function repairOpenClawStateDatabaseIndexesForDoctor(
-  options: OpenClawStateDatabaseOptions = {},
-): { changes: string[]; warnings: string[] } {
-  return repairDoctorStateDatabase(options, "indexes");
-}
-
-/** Repair known catalog damage and preserve orphan rows before Doctor backs up or loads state. */
-export function repairOpenClawStateDatabaseReadabilityForDoctor(
-  options: OpenClawStateDatabaseOptions = {},
-): { changes: string[]; warnings: string[] } {
-  return repairDoctorStateDatabase(options, "readability");
-}
-
-/** Prepare schema and retire resources only when the admitted operation actually repairs it. */
-export async function prepareOpenClawStateDatabaseSchema(
-  options: OpenClawStateDatabaseOptions = {},
-  mode: "automatic" | "doctor-preparation" | "doctor" = "automatic",
-): Promise<{
-  changes: string[];
-  warnings: string[];
-}> {
+export async function repairOpenClawStateDatabaseIndexesForDoctor(
+  options: OpenClawStateDatabaseOptions & { integrityCheck?: "quick" | "full" } = {},
+): Promise<StateSchemaRepairResult> {
   if (isStatePostgres()) {
-    requireNativeDatabaseFile("postgres", "repair");
+    await openOpenClawStateDatabaseForDoctor(options);
+    return { changes: [], warnings: [] };
+  }
+  return repairDoctorStateSchemaAsync(options, "indexes");
+}
+
+export async function repairOpenClawStateDatabaseReadabilityForDoctor(
+  options: OpenClawStateDatabaseOptions & { integrityCheck?: "quick" | "full" } = {},
+): Promise<StateSchemaRepairResult> {
+  if (isStatePostgres()) {
+    await openOpenClawStateDatabaseForDoctor(options);
+    return { changes: [], warnings: [] };
+  }
+  return repairDoctorStateSchemaAsync(options, "readability");
+}
+
+export async function prepareOpenClawStateDatabaseSchema(
+  options: OpenClawStateDatabaseOptions & {
+    integrityCheck?: "quick" | "full";
+    legacyCronDefaultStoreKey?: string;
+  } = {},
+  mode: "automatic" | "doctor-preparation" | "doctor" = "automatic",
+): Promise<StateSchemaRepairResult> {
+  if (isStatePostgres()) {
+    await openOpenClawStateDatabaseForDoctor(options);
+    return { changes: [], warnings: [] };
   }
   const env = options.env ?? process.env;
   const pathname = resolveDatabasePath(options);
@@ -195,38 +181,73 @@ export async function prepareOpenClawStateDatabaseSchema(
   });
   let repairStarted = false;
   try {
-    let needsRepair = mode === "doctor";
+    let needsRepair =
+      mode === "doctor" &&
+      (
+        await (
+          await import("./openclaw-state-db-doctor-repair-plan.js")
+        ).planOpenClawStateDatabaseDoctorRepair({ env, integrityCheck: options.integrityCheck })
+      ).decision !== "none";
+    if (mode === "doctor" && !needsRepair) {
+      return { changes: [], warnings: [] };
+    }
     if (mode === "doctor-preparation") {
       try {
-        assertOpenClawStateDatabaseFreshOpenAllowed(options);
+        stateDbCache.assertOpenClawStateDatabaseFreshOpenAllowedAtPath(pathname, env);
       } catch {
-        // The full repair must clear quarantine before dependent readers can proceed.
         needsRepair = true;
       }
     }
-    return needsRepair || needsOpenClawStateDatabaseSchemaRepair(pathname, scope)
-      ? withStateDatabaseSchemaMaintenance({ databasePath: pathname }, () => {
-          repairStarted = true;
-          return repairStateSchema(pathname, env, scope);
-        })
-      : { changes: [], warnings: [] };
+    if (
+      !needsRepair &&
+      !(await needsOpenClawStateDatabaseSchemaRepair(pathname, scope, options.integrityCheck))
+    ) {
+      return { changes: [], warnings: [] };
+    }
+    repairStarted = true;
+    await closeOpenClawStateDatabaseByPathAsync(pathname);
+    const repairArgs: Parameters<typeof repairStateSchema> = [
+      pathname,
+      env,
+      scope,
+      options.integrityCheck,
+      options.legacyCronDefaultStoreKey,
+    ];
+    return scope === "automatic"
+      ? withStateDatabaseSchemaMaintenance({ databasePath: pathname }, () =>
+          repairStateSchema(...repairArgs),
+        )
+      : await withStateDatabaseSchemaMaintenanceAsync({ databasePath: pathname }, () =>
+          repairStateSchemaAsync(...repairArgs),
+        );
   } finally {
-    // Readiness checks borrow the live generation; only admitted repair retires it.
     if (repairStarted) {
       await closeOpenClawStateDatabaseByPathAsync(pathname);
     }
   }
 }
 
-/** Bootstrap fresh/native-only state canonically before startup checkpoint access. */
 export function withOpenClawStateStartupMigrationCheckpointDatabase<T>(
-  callback: (db: DatabaseSync) => T,
-  options: OpenClawStateDatabaseOptions & { atomic?: boolean; sealOnClose?: boolean } = {},
+  callback: (db: EngineConnection) => T,
+  options: OpenClawStateDatabaseOptions & {
+    atomic?: boolean;
+    retireOnClose?: boolean;
+    singleStatement?: true;
+  } = {},
 ): T {
-  if (isStatePostgres()) {
-    requireNativeDatabaseFile("postgres", "repair");
-  }
   assertOpenClawStateSchemaRepairAllowed(resolveDatabasePath(options));
+  if (isStatePostgres()) {
+    return withEngineStoreAdmission(() => {
+      const database = openOpenClawStateDatabase(options);
+      try {
+        return runOpenClawStateWriteTransaction(({ db }) => callback(db), { ...options, database });
+      } finally {
+        if (options.retireOnClose) {
+          stateDbCache.retireOpenClawStateDatabaseByPath(database.path);
+        }
+      }
+    });
+  }
   const database = getOpenClawStateDatabaseIfOpen(options);
   if (database && isPostgresSqlConnection(database.db)) {
     requireNativeDatabaseFile("postgres", "repair");
@@ -235,8 +256,6 @@ export function withOpenClawStateStartupMigrationCheckpointDatabase<T>(
     database &&
     getAdmittedSqliteSchemaFacts(database.db)?.userVersion === OPENCLAW_STATE_SCHEMA_VERSION
   ) {
-    // Lease rows use the admitted owner; legacy/native bootstrap still needs its
-    // separate integrity-proven connection before the full schema can be opened.
     const result = runOpenClawStateWriteTransaction(
       ({ db }) => {
         if (isPostgresSqlConnection(db)) {
@@ -245,17 +264,19 @@ export function withOpenClawStateStartupMigrationCheckpointDatabase<T>(
         return callback(db);
       },
       { env: options.env, path: database.path },
-      { operationLabel: "state.startup-checkpoint.write" },
+      {
+        operationLabel: "state.startup-checkpoint.write",
+        singleStatement: options.singleStatement,
+      },
     );
-    if (options.sealOnClose) {
-      stateDbCache.closeOpenClawStateDatabaseByPath(database.path);
+    if (options.retireOnClose) {
+      stateDbCache.retireOpenClawStateDatabaseByPath(database.path);
     }
     return result;
   }
   return withOpenClawStateStartupCheckpointConnection(callback, options, ensureSchema);
 }
 
-/** Complete native bootstrap without migrating mature shared state. */
 export function initializeNativeOpenClawStateDatabase(
   options: OpenClawStateDatabaseOptions = {},
 ): void {
@@ -267,71 +288,46 @@ export function initializeNativeOpenClawStateDatabase(
   );
 }
 
-/** Open existing shared state without creating, migrating, chmodding, or configuring it. */
-export async function openExistingOpenClawStateDatabaseReadOnly(
-  options: OpenClawStateDatabaseOptions & { requireCanonicalSchema?: boolean } = {},
-): Promise<OpenClawStateDatabase | undefined> {
-  const pathname = resolveDatabasePath(options);
-  isExistingOpenClawStateSchema(pathname);
-  if (!existsSync(pathname)) {
-    return undefined;
-  }
-  assertOpenClawStateDatabaseFreshOpenAllowed(options);
-  const prepared = isStatePostgres() ? pathname : await prepareSqliteReadOnlyLocation(pathname);
-  const connection = openOpenClawStateReadConnection(pathname, prepared);
-  const { db } = connection.database;
-  try {
-    if (isPostgresSqlConnection(db)) {
-      assertSupportedStateSchemaVersion(db, pathname);
-    } else if (isExistingOpenClawStateSchema(pathname, db) || options.requireCanonicalSchema) {
-      assertExistingOpenClawStateRuntimeSchema(db, pathname);
-    } else {
-      assertSupportedStateSchemaVersion(db, pathname);
-      assertSqliteIntegrity(db, pathname);
-      if (readStateSchemaContentVersion(db) === OPENCLAW_STATE_SCHEMA_VERSION) {
-        assertOpenClawStateDatabaseForMaintenance(db, { pathname });
-      }
-    }
-  } catch (error) {
-    try {
-      connection.close();
-    } catch {
-      // Preserve the verification failure that explains why the database was refused.
-    }
-    throw error;
-  }
-  return readOnlyStateDatabase(connection.database, connection.close);
-}
+export { openExistingOpenClawStateDatabaseReadOnly } from "./openclaw-state-db-read-connection.js";
 
-function readOnlyStateDatabase(
-  database: Pick<OpenClawStateDatabase, "db" | "path">,
-  close: () => boolean,
-): OpenClawStateDatabase {
-  return {
-    ...database,
-    walMaintenance: {
-      checkpoint: () => false,
-      stop: async () => {},
-      reclaimFreePages: createSqliteWalReclamationResult,
-      // Cleanup can fail transiently after the database closes. Keep the
-      // close contract retryable until one call finishes both responsibilities.
-      close,
-    },
-  };
-}
+type StateDatabaseOpenStep = {
+  run(): OpenClawStateDatabase;
+  runAsync(): Promise<OpenClawStateDatabase>;
+};
 
 function openOpenClawStateDatabaseWithBusyTimeout(
-  options: OpenClawStateDatabaseOptions = {},
+  ...args: Parameters<typeof openStateDatabaseSteps>
+): OpenClawStateDatabase {
+  return runStateOpenSteps(openStateDatabaseSteps(...args));
+}
+
+type DoctorStateDatabaseOpenOptions = OpenClawStateDatabaseOptions & {
+  clientCredentialMigrationFromVersion?: number;
+};
+
+export async function openOpenClawStateDatabaseForDoctor(
+  options: DoctorStateDatabaseOpenOptions = {},
+): Promise<OpenClawStateDatabase> {
+  const signal = resolveSqliteInspectionSignal(getAsyncWorkSignal());
+  await prepareArtifactPreservingSqliteRead(
+    options.database?.path ?? resolveDatabasePath(options),
+    signal,
+  );
+  return runStateOpenStepsAsync(openStateDatabaseSteps(options));
+}
+
+function* openStateDatabaseSteps(
+  options: DoctorStateDatabaseOpenOptions = {},
   busyTimeoutMs = OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
   lockFailureReporting: SqliteLockFailureReporting = "report",
   remainingColdAdmissionTimeout?: () => number,
-): OpenClawStateDatabase {
+): Generator<StateDatabaseOpenStep, OpenClawStateDatabase, OpenClawStateDatabase> {
   getOpenClawDatabaseMaintenanceScope()?.assertAdmission();
   const env = options.env ?? process.env;
   const pathname = options.database?.path ?? resolveDatabasePath(options);
   if (isArtifactPreservingStateRead("agent", pathname)) {
     assertStateFileSnapshotAllowed();
-    assertOpenClawStateDatabaseFreshOpenAllowed(options);
+    stateDbCache.assertOpenClawStateDatabaseFreshOpenAllowedAtPath(pathname, env);
     const db = openSqliteReadOnlyDatabase(pathname, { timeout: busyTimeoutMs });
     assertSupportedStateSchemaVersion(db, pathname);
     return readOnlyStateDatabase({ db, path: pathname }, () => {
@@ -343,8 +339,6 @@ function openOpenClawStateDatabaseWithBusyTimeout(
   const cached = options.database ?? stateDbCache.getCachedOpenClawStateDatabase(pathname);
   if (cached && (options.database || cached.db.isOpen)) {
     if (!options.database) {
-      // A refused cache borrow did not open or damage the database. Failure owners
-      // publish their own retirement events; caller admission must not retire it.
       stateDbCache.assertOpenClawStateDatabaseOpenAllowed(pathname);
     }
     assertStateDatabaseSchemaAdmission(cached);
@@ -369,29 +363,54 @@ function openOpenClawStateDatabaseWithBusyTimeout(
   }
   let unpublished: OpenClawStateDatabase | undefined;
   try {
-    const open = (remaining: () => number) => {
+    const open = <T>(
+      remaining: () => number,
+      acquire: (params: Parameters<typeof openUnpublishedStateDatabase>[0]) => T,
+    ) => {
       getOpenClawDatabaseMaintenanceScope()?.assertAdmission();
       stateDbCache.assertOpenClawStateDatabaseOpenAllowed(pathname);
-      assertOpenClawStateDatabaseFreshOpenAllowed(options);
+      stateDbCache.assertOpenClawStateDatabaseFreshOpenAllowedAtPath(pathname, env);
       if (cached) {
-        // A closed handle can leave Kysely and WAL helpers cached.
         stateDbCache.closeStaleCachedOpenClawStateDatabase(cached);
       }
-      return openUnpublishedStateDatabase({
+      return acquire({
         pathname,
         env,
         busyTimeoutMs: remaining(),
         lockFailureReporting,
         existingSchema,
         initializationAgentPaths: options.initializationAgentPaths,
-        ensureSchema: (database, initialization) =>
-          ensureSchema(database, pathname, env, initialization, remaining()),
+        clientCredentialMigrationFromVersion: options.clientCredentialMigrationFromVersion,
+        ensureSchema: (database, initialization, credentialCustody) =>
+          ensureSchema(
+            database,
+            pathname,
+            env,
+            initialization,
+            remaining(),
+            false,
+            undefined,
+            credentialCustody,
+          ),
         recordOpenFailure: recordOpenClawStateDatabaseOpenFailure,
       });
     };
-    unpublished = remainingColdAdmissionTimeout
-      ? open(remainingColdAdmissionTimeout)
-      : withStateDatabaseColdAdmission({ databasePath: pathname, busyTimeoutMs }, open);
+    const acquire = <T>(read: (params: Parameters<typeof openUnpublishedStateDatabase>[0]) => T) =>
+      remainingColdAdmissionTimeout
+        ? open(remainingColdAdmissionTimeout, read)
+        : withStateDatabaseColdAdmission({ databasePath: pathname, busyTimeoutMs }, (remaining) =>
+            open(remaining, read),
+          );
+    unpublished = yield {
+      run() {
+        return acquire(openUnpublishedStateDatabase);
+      },
+      runAsync() {
+        return acquire(openUnpublishedStateDatabaseAsync);
+      },
+    };
+    resolveSqliteInspectionSignal(getAsyncWorkSignal())?.throwIfAborted();
+    getOpenClawDatabaseMaintenanceScope()?.assertAdmission();
     if (!isPostgresSqlConnection(unpublished.db)) {
       setSqliteBusyTimeout(unpublished.db, busyTimeoutMs);
     }
@@ -425,8 +444,6 @@ function openOpenClawStateDatabaseWithBusyTimeout(
     }
     return database;
   } catch (error) {
-    // Failed publication can retain this cached handle before the caller can
-    // restore its temporary busy timeout. Ordinary later writes keep their policy.
     if (database.db.isOpen && !isPostgresSqlConnection(database.db)) {
       setSqliteBusyTimeout(database.db, OPENCLAW_SQLITE_BUSY_TIMEOUT_MS);
     }
@@ -440,7 +457,6 @@ export function openOpenClawStateDatabase(
   return openOpenClawStateDatabaseWithBusyTimeout(options);
 }
 
-/** The Gateway watcher also publishes without requiring a new physical database open. */
 export function reconcileOpenClawStateSchemaPublication(
   options: OpenClawStateDatabaseOptions = {},
 ): StateSchemaPublicationBlocker | undefined {
@@ -470,7 +486,6 @@ export function reconcileOpenClawStateSchemaPublication(
           if (isPostgresSqlConnection(db)) {
             requireNativeDatabaseFile("postgres", "repair");
           }
-          // The advisory read may race a new update. Re-read every driver under the write lock.
           const blocker = readStateSchemaPublicationBlocker(db);
           if (blocker) {
             return blocker;
@@ -484,7 +499,6 @@ export function reconcileOpenClawStateSchemaPublication(
       ),
     );
   } catch (error) {
-    // Current content is ready for readers; a live Gateway owns optional publication.
     if (error instanceof StateSchemaMutationConflictError) {
       return undefined;
     }
@@ -492,7 +506,6 @@ export function reconcileOpenClawStateSchemaPublication(
   }
 }
 
-/** Run one operation through the shared owner without waiting synchronously on SQLite locks. */
 export function runWithOpenClawStateBusyTimeout<T>(
   operation: (database: OpenClawStateDatabase) => T,
   options: OpenClawStateDatabaseOptions,
@@ -535,14 +548,10 @@ export function runWithOpenClawStateBusyTimeout<T>(
   }
 }
 
-/** Run an admitted shared-state write; complete single statements may use autocommit. */
 export function runOpenClawStateWriteTransaction<T>(
   operation: (database: OpenClawStateDatabase) => T,
   options: OpenClawStateDatabaseOptions = {},
-  transactionOptions: Pick<
-    SqliteTransactionOptions,
-    "beginLockFailureReporting" | "busyTimeoutMs" | "operationLabel" | "slowTransactionHoldMs"
-  > & { singleStatement?: true } = {},
+  transactionOptions: StateWriteTransactionOptions = {},
 ): T {
   if (
     isArtifactPreservingStateRead("agent", options.database?.path ?? resolveDatabasePath(options))
@@ -561,7 +570,6 @@ export function runOpenClawStateWriteTransaction<T>(
   let callbackEntered = false;
   let committed: { database: OpenClawStateDatabase; value: T };
   const execute = (remaining?: () => number) => {
-    // A supplied writer is already selected; its authoritative rows are read after BEGIN.
     const acquired =
       database ??
       openOpenClawStateDatabaseWithBusyTimeout(
@@ -571,37 +579,43 @@ export function runOpenClawStateWriteTransaction<T>(
         remaining,
       );
     database = acquired;
-    const value = runManagedStateTransaction(
-      acquired.db,
-      () => {
-        assertStateDatabaseSchemaAdmission(acquired);
-        // Recheck cached-path admission after a cold-open contention retry.
-        if (!options.database) {
-          getOpenClawStateDatabaseIfOpen(options);
-        }
-        assertOpenClawStateWriteAllowed({
-          database: acquired.db,
-          databasePath: acquired.path,
-          env: options.env ?? process.env,
-          schemaReady: stateDbCache.isOpenClawStateDatabaseSchemaReady(acquired),
-        });
-        observeOpenClawDatabaseMaintenanceResource(acquired.db);
-        if (options.database) {
-          stateDbCache.touchStateDatabase(acquired);
-        }
-        callbackEntered = true;
-        return operation(acquired);
-      },
-      {
-        databaseLabel: acquired.path,
-        ...transactionOptions,
-        ...(remaining ? { busyTimeoutMs: remaining() } : {}),
-        operationLabel:
-          transactionOptions.operationLabel ??
-          captureSqliteReaderOwner()?.operation ??
-          "state.write",
-      },
-    );
+    const write = () =>
+      runManagedStateTransaction(
+        acquired.db,
+        () => {
+          if (isPostgresSqlConnection(acquired.db)) {
+            admitStateSchemaFacts(acquired.db, acquired.path);
+          }
+          assertStateDatabaseSchemaAdmission(acquired);
+          if (!options.database) {
+            getOpenClawStateDatabaseIfOpen(options);
+          }
+          assertOpenClawStateWriteAllowed({
+            database: acquired.db,
+            databasePath: acquired.path,
+            env: options.env ?? process.env,
+            schemaReady: stateDbCache.isOpenClawStateDatabaseSchemaReady(acquired),
+          });
+          observeOpenClawDatabaseMaintenanceResource(acquired.db);
+          if (options.database) {
+            stateDbCache.touchStateDatabase(acquired);
+          }
+          callbackEntered = true;
+          return operation(acquired);
+        },
+        {
+          databaseLabel: acquired.path,
+          ...transactionOptions,
+          ...(remaining ? { busyTimeoutMs: remaining() } : {}),
+          operationLabel:
+            transactionOptions.operationLabel ??
+            captureSqliteReaderOwner()?.operation ??
+            "state.write",
+        },
+      );
+    const value = isPostgresSqlConnection(acquired.db)
+      ? withPostgresSchemaAdmissionRetry(acquired.db, write, () => !callbackEntered)
+      : write();
     return { database: acquired, value };
   };
   try {
@@ -620,6 +634,11 @@ export function runOpenClawStateWriteTransaction<T>(
               }
               if (database) {
                 assertTransactionUsable(database.db);
+                if (!isPostgresSqlConnection(database.db)) {
+                  invalidateSqliteSchemaFacts(database.db);
+                }
+                stateDbCache.closeOpenClawStateDatabaseByPath(database.path);
+                database = undefined;
               }
               return true;
             },
@@ -636,19 +655,10 @@ export function runOpenClawStateWriteTransaction<T>(
     if (!isExistingOpenClawStateSchema(committed.database.path, committed.database.db)) {
       ensureOpenClawStatePermissions(committed.database.path, options.env ?? process.env);
     }
-  } catch {
-    // The write already committed; permission hardening is best-effort here so
-    // callers never retry an operation that is durable in SQLite.
-  }
+  } catch {}
   return committed.value;
 }
 
-/**
- * Return a shared state handle this process already holds open, if any.
- *
- * Read-only callers use this to avoid opening a connection per call; it never
- * creates, repairs, or registers a handle.
- */
 function getOpenClawStateDatabaseIfOpen(
   options: OpenClawStateDatabaseOptions = {},
 ): OpenClawStateDatabase | undefined {
@@ -661,29 +671,7 @@ function getOpenClawStateDatabaseIfOpen(
   return cached?.db.isOpen ? cached : undefined;
 }
 
-function assertStateDatabaseSchemaAdmission(database: OpenClawStateDatabase): void {
-  if (isExistingOpenClawStateSchema(database.path, database.db)) {
-    const location = readTrackedStateDatabaseIdentity(database.db)?.canonicalPath;
-    if (!location) {
-      throw new Error(
-        "Existing shared-state schema admission requires a filesystem-backed database.",
-      );
-    }
-    if (!isExistingOpenClawStateSchema(location, database.db)) {
-      throw new Error(
-        "Existing shared-state schema admission requires its selected physical database.",
-      );
-    }
-    if (isPostgresSqlConnection(database.db)) {
-      assertSupportedStateSchemaVersion(database.db, database.path);
-      return;
-    }
-    assertExistingOpenClawStateRuntimeSchema(database.db, database.path);
-  }
-}
-
 export {
-  recordOpenClawStateDatabaseOpenFailure,
   clearOpenClawStateDatabaseOpenFailure,
   closeOpenClawStateDatabaseByPathAsync,
   closeOpenClawStateDatabase,
@@ -691,10 +679,3 @@ export {
   isOpenClawStateDatabaseOpen,
   closeOpenClawStateDatabaseForTest,
 } from "./openclaw-state-db-cache.js";
-
-export async function confirmOpenClawStateDatabaseIntegrity(pathname: string) {
-  if (isStatePostgres()) {
-    requireNativeDatabaseFile("postgres", "integrity");
-  }
-  return confirmCachedOpenClawStateDatabaseIntegrity(pathname);
-}

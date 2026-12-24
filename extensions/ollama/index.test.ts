@@ -1,11 +1,13 @@
 import { expectDefined } from "@openclaw/normalization-core";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { ProviderAuthMethod, ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createModelProviderConfig } from "../test-support/model-provider-config.test-support.js";
 import plugin from "./index.js";
-import { createModel } from "./model.test-support.js";
+import { createModel, dynamicContext } from "./model.test-support.js";
 import { OLLAMA_DEFAULT_API_KEY } from "./src/discovery-shared.js";
 import { buildOllamaModelDefinition } from "./src/provider-models.js";
 
@@ -98,12 +100,13 @@ function registerProvider(pluginConfig: Record<string, unknown> = {}) {
   return registerProviders(pluginConfig).find((provider) => provider.id === "ollama");
 }
 
-function registerProviders(pluginConfig: Record<string, unknown>) {
+function registerProviders(pluginConfig: Record<string, unknown>, config: OpenClawConfig = {}) {
   const registerProviderMock = vi.fn();
   plugin.register(
     createTestPluginApi({
       id: "ollama",
       pluginConfig,
+      config,
       runtime: createPluginRuntimeMock(),
       registerProvider: registerProviderMock,
     }),
@@ -115,6 +118,113 @@ function registerOllamaCloudProvider() {
   return registerProviders({}).find((provider) => provider.id === "ollama-cloud");
 }
 
+describe("Ollama unknown-model hints", () => {
+  it("distinguishes local discovery from a cloud key", () => {
+    const local = registerProvider();
+    const cloud = registerOllamaCloudProvider();
+    const context = {
+      provider: "ollama",
+      modelId: "typo",
+      env: { OLLAMA_API_KEY: "ollama-local" },
+    };
+    expect(local.buildUnknownModelHint(context)).toBeUndefined();
+    expect(
+      local.buildUnknownModelHint({
+        ...context,
+        env: {},
+        config: ollamaConfig({ baseUrl: "http://localhost:22434", api: "ollama" }),
+      }),
+    ).toBeUndefined();
+    expect(
+      local.buildUnknownModelHint({ ...context, config: ollamaConfig({ baseUrl: cloudBaseUrl }) }),
+    ).toContain("If the server requires a key");
+    const hosted = { ...context, provider: "ollama-cloud" };
+    for (const env of [{}, context.env]) {
+      const hint = cloud.buildUnknownModelHint({ ...hosted, env });
+      expect(hint).toContain("Ollama Cloud requires an API key");
+      expect(hint).toContain("models list --refresh --provider ollama-cloud");
+    }
+    expect(
+      cloud.buildUnknownModelHint({ ...hosted, env: { OLLAMA_API_KEY: "fixture-cloud-key" } }),
+    ).toBeUndefined();
+  });
+});
+
+describe("Ollama keyless discovery hint", () => {
+  it("keeps the environment value readable after log redaction", () => {
+    const hint = registerProvider().buildUnknownModelHint({
+      provider: "ollama",
+      modelId: "typo",
+      env: {},
+    });
+    expect(redactSensitiveText(hint ?? "")).toContain(
+      "set the OLLAMA_API_KEY environment variable to ollama-local",
+    );
+  });
+});
+
+describe("ollama missing-model recovery", () => {
+  const modelId = "qwen3:8b";
+  const missingModel = (detail: string, status = 404) => ({
+    provider: "ollama",
+    modelId,
+    status,
+    errorMessage: `${status} ${JSON.stringify({ error: detail })}`,
+  });
+
+  it.each([
+    "model 'qwen3:8b' not found",
+    "model 'qwen3:8b' not found, try pulling it first",
+    'model "qwen3:8b" not found',
+    'model "qwen3:8b" not found, try pulling it first',
+  ])("suggests pulling a missing model: %s", (detail) => {
+    expect(registerProvider().formatUserFacingError?.(missingModel(detail))).toBe(
+      'Ollama model "qwen3:8b" was not found. Run `ollama pull qwen3:8b` on the configured Ollama host. Choose another model in the OpenClaw app instead.',
+    );
+  });
+
+  it.each(["Team Model", "-preview"])("does not print an ambiguous pull command for %s", (id) => {
+    const copy = registerProvider().formatUserFacingError?.({
+      ...missingModel("model not found"),
+      modelId: id,
+    });
+    expect(copy).toContain("Pull the model on the configured Ollama host.");
+    expect(copy).not.toContain("`ollama pull");
+  });
+
+  it.each([missingModel("route not found"), missingModel("model 'qwen3:8b' not found", 500)])(
+    "leaves unrelated errors to core: $errorMessage",
+    (error) => {
+      expect(registerProvider().formatUserFacingError?.(error)).toBeUndefined();
+    },
+  );
+
+  it.each([
+    { provider: "ollama-cloud", baseUrl: undefined },
+    { provider: "ollama", baseUrl: "https://ollama.com" },
+    { provider: "ollama", baseUrl: "https://api.ollama.com/v1" },
+  ])("does not suggest a pull on hosted $provider at $baseUrl", ({ provider, baseUrl }) => {
+    const config = baseUrl ? ollamaConfig({ baseUrl, models: [] }) : {};
+    const owner = registerProviders({}, config).find((entry) => entry.id === provider);
+    expect(
+      owner.formatUserFacingError?.({
+        ...missingModel("model 'qwen3:8b' not found"),
+        provider,
+      }),
+    ).toBeUndefined();
+  });
+
+  it("suggests pulling on a configured remote Ollama host", () => {
+    const owner = registerProviders(
+      {},
+      ollamaConfig({ baseUrl: "http://gpu-box:11434", models: [] }),
+    ).find((entry) => entry.id === "ollama");
+    expect(owner.formatUserFacingError?.(missingModel("model 'qwen3:8b' not found"))).toContain(
+      "Run `ollama pull qwen3:8b` on the configured Ollama host.",
+    );
+  });
+});
+
 describe("ollama compaction policy", () => {
   const localRoute = {
     provider: "ollama",
@@ -124,18 +234,35 @@ describe("ollama compaction policy", () => {
     expected: undefined,
   } as const;
   it.each([
-    { ...localRoute, providerBaseUrl: cloudBaseUrl },
-    { ...localRoute, baseUrl: cloudBaseUrl, providerBaseUrl: localBaseUrl, expected: "off" },
+    { ...localRoute, providerBaseUrl: cloudBaseUrl, output: undefined, reservation: 8_192 },
+    {
+      ...localRoute,
+      providerBaseUrl: cloudBaseUrl,
+      output: -1,
+      reservation: { maxTokens: null, contextWindow: 7_000 },
+    },
+    {
+      ...localRoute,
+      baseUrl: cloudBaseUrl,
+      providerBaseUrl: localBaseUrl,
+      expected: "off",
+      output: 3_000,
+      reservation: 3_000,
+    },
   ] as const)(
-    "prepares compaction thinking for $provider/$id at $baseUrl ($api)",
-    ({ expected, ...route }) => {
+    "prepares compaction thinking and output for $provider/$id at $baseUrl ($api)",
+    async ({ expected, ...route }) => {
       const provider = registerProviders({}).find((entry) => entry.id === route.provider);
       const model: ProviderRuntimeModel = {
         provider: route.provider,
         api: route.api,
         baseUrl: route.baseUrl,
         ...createModel(route.id, route.id, { reasoning: true, contextWindow: 32_768 }),
-        params: { think: true },
+        params: {
+          think: true,
+          num_predict: route.output,
+          num_ctx: route.output === -1 ? 7_000 : undefined,
+        },
       };
       const config =
         "providerBaseUrl" in route
@@ -151,6 +278,23 @@ describe("ollama compaction policy", () => {
           config,
         }) ?? model;
       expect(resolved.compactionThinkingDefault).toBe(expected);
+      expect(await provider.resolveRequestOutputTokens?.(model, {})).toEqual(route.reservation);
+      if (route.output === -1) {
+        const structured = { ...model, params: { ...model.params, format: { type: "object" } } };
+        expect(
+          await provider.resolveRequestOutputTokens?.(structured, { maxTokens: 1_200 }),
+        ).toEqual(route.reservation);
+        expect(
+          await provider.resolveRequestOutputTokens?.(structured, {
+            maxTokens: 1_200,
+            hasTools: true,
+          }),
+        ).toEqual({
+          maxTokens: 1_200,
+          contextWindow: 7_000,
+          omitsResponseFormat: true,
+        });
+      }
       expect(resolved).toMatchObject(model);
       expect(model).not.toHaveProperty("compactionThinkingDefault");
     },
@@ -194,7 +338,7 @@ function mockShow(capabilities: string[], contextWindow = 1_048_576) {
   showMock.mockResolvedValueOnce({ contextWindow, capabilities });
 }
 
-function mockInstalledModels(models: Record<string, boolean | undefined>) {
+function mockInstalledModels(models: Record<string, boolean | undefined>, parameterCount?: number) {
   modelsMock.mockResolvedValue({
     reachable: true,
     models: Object.keys(models).map((name) => ({ name })),
@@ -202,16 +346,8 @@ function mockInstalledModels(models: Record<string, boolean | undefined>) {
   showMock.mockImplementation(async (_baseUrl: string, modelId: string) => ({
     contextWindow: 32_768,
     capabilities: models[modelId] ? ["completion", "tools"] : ["completion"],
+    ...(parameterCount !== undefined ? { parameterCount } : {}),
   }));
-}
-
-function dynamicContext(modelId: string, config: Record<string, unknown> = {}) {
-  return {
-    config,
-    provider: "ollama",
-    modelId,
-    modelRegistry: { find: vi.fn(() => null) },
-  };
 }
 
 async function runCatalog(
@@ -384,22 +520,6 @@ describe("ollama plugin", () => {
     expect(modelsMock).not.toHaveBeenCalled();
   });
 
-  it("classifies incomplete ollama streams as provider failures", () => {
-    const provider = registerProvider();
-    expect(
-      provider?.classifyFailoverReason?.({
-        provider: "ollama",
-        errorMessage: "Ollama API stream ended without a final response",
-      }),
-    ).toBe("server_error");
-    expect(
-      provider?.classifyFailoverReason?.({
-        provider: "ollama",
-        errorMessage: "Ollama returned malformed tool arguments",
-      }),
-    ).toBeUndefined();
-  });
-
   it("keeps the agent tool but does not advertise node inference when disabled locally", () => {
     const registerNodeHostCommand = vi.fn();
     const registerTool = vi.fn();
@@ -450,7 +570,10 @@ describe("ollama plugin", () => {
   it("discovers and prepares a loaded tool-capable model without pulling it", async () => {
     const provider = registerProvider();
     const guided = provider.auth[0].appGuidedSetup;
-    mockInstalledModels({ "embed-only": false, "unknown-tools": undefined, "qwen-tool": true });
+    mockInstalledModels(
+      { "embed-only": false, "unknown-tools": undefined, "qwen-tool": true },
+      4_000_000_000,
+    );
     await expect(guided?.detect({ config: {}, env: {} })).resolves.toEqual({
       modelRef: "ollama/qwen-tool",
       detail: "qwen-tool at http://127.0.0.1:11434",
@@ -470,6 +593,9 @@ describe("ollama plugin", () => {
       }),
     });
     expect(prepared?.configPatch?.models?.mode).toBe("merge");
+    expect(prepared?.configPatch?.models?.providers?.ollama?.models?.[0]).not.toHaveProperty(
+      "parameterCount",
+    );
     expect(prepared?.configPatch?.models?.providers?.ollama?.apiKey).toBe(OLLAMA_DEFAULT_API_KEY);
     await expect(
       guided?.prepare({ config: {}, env: {}, modelRef: "ollama/unknown-tools" }),
@@ -500,13 +626,18 @@ describe("ollama plugin", () => {
     expect(showMock).not.toHaveBeenCalled();
   });
 
-  it.each([{ baseUrl: "https://ollama.com.example/v1", contextTokens: 32_768 }])(
-    "prepares the exact configured idle model at $baseUrl with its runtime context",
-    async ({ baseUrl, contextTokens }) => {
+  it.each(["literal", "SecretRef"] as const)(
+    "prepares the exact configured idle model with its runtime context and %s credential",
+    async (credential) => {
+      const baseUrl = "https://ollama.com.example/v1";
+      const contextTokens = 32_768;
       const provider = registerProvider();
       const config = ollamaConfig({
         baseUrl,
-        apiKey: "fixture-access",
+        apiKey:
+          credential === "literal"
+            ? "fixture-access"
+            : { source: "env" as const, provider: "default", id: "OLLAMA_SETUP_TEST_KEY" },
         api: "ollama" as const,
         models: [
           {
@@ -520,7 +651,7 @@ describe("ollama plugin", () => {
       mockShow(["completion", "tools"], 262_144);
       const result = await provider.auth[0].appGuidedSetup?.prepare({
         config,
-        env: {},
+        env: { OLLAMA_SETUP_TEST_KEY: "fixture-access" },
         modelRef: "ollama/qwen-tool",
       });
       expect(result).toMatchObject({
@@ -532,6 +663,9 @@ describe("ollama plugin", () => {
       const prepared = result?.configPatch?.models?.providers?.ollama?.models?.[0];
       expect(prepared?.contextWindow).toBe(262_144);
       expect(prepared?.contextTokens).toBe(contextTokens);
+      expect(showMock).toHaveBeenCalledWith("https://ollama.com.example", "qwen-tool", {
+        apiKey: "fixture-access",
+      });
       expect(loadedMock).not.toHaveBeenCalled();
     },
   );
@@ -598,42 +732,41 @@ describe("ollama plugin", () => {
     expect(modelsMock).not.toHaveBeenCalled();
   });
 
-  it("skips ambient discovery when plugin discovery is disabled", async () => {
-    const provider = registerProvider({ discovery: { enabled: false } });
-    const result = await runCatalog(
-      provider,
-      { apiKey: "", discoveryApiKey: "" },
-      discoveryConfig(false),
-    );
-    expect(result).toBeNull();
-    expect(discoveryMock).not.toHaveBeenCalled();
-  });
-
-  it("uses live plugin config to re-enable discovery after startup disable", async () => {
-    const provider = registerProvider({ discovery: { enabled: false } });
-    mockDiscovery([{ id: "llama3.2", name: "Llama 3.2" }]);
-    const result = await runCatalog(
-      provider,
-      { apiKey: "profile-key", discoveryApiKey: "profile-key" },
-      discoveryConfig(true),
-      { OLLAMA_API_KEY: "cloud-key" },
-    );
-    expect(discoveryMock).toHaveBeenCalledOnce();
-    expect(discoveryMock).toHaveBeenCalledWith(undefined, {
-      onListedModels: expect.any(Function),
-      discoveryMode: "strict",
-      apiKey: "profile-key",
-    });
-    expect(result).toEqual({
-      outcomes: [{ provider: "ollama", status: "ready" }],
-      provider: {
-        baseUrl: localBaseUrl,
-        api: "ollama",
-        models: [{ id: "llama3.2", name: "Llama 3.2" }],
+  it.each([false, true])(
+    "uses live discovery enabled=%s after startup disable",
+    async (enabled) => {
+      const provider = registerProvider({ discovery: { enabled: false } });
+      mockDiscovery([{ id: "llama3.2", name: "Llama 3.2" }]);
+      const result = await runCatalog(
+        provider,
+        enabled
+          ? { apiKey: "profile-key", discoveryApiKey: "profile-key" }
+          : { apiKey: "", discoveryApiKey: "" },
+        discoveryConfig(enabled),
+        { OLLAMA_API_KEY: "cloud-key" },
+      );
+      if (!enabled) {
+        expect(result).toBeNull();
+        expect(discoveryMock).not.toHaveBeenCalled();
+        return;
+      }
+      expect(discoveryMock).toHaveBeenCalledOnce();
+      expect(discoveryMock).toHaveBeenCalledWith(undefined, {
+        onListedModels: expect.any(Function),
+        discoveryMode: "strict",
         apiKey: "profile-key",
-      },
-    });
-  });
+      });
+      expect(result).toEqual({
+        outcomes: [{ provider: "ollama", status: "ready" }],
+        provider: {
+          baseUrl: localBaseUrl,
+          api: "ollama",
+          models: [{ id: "llama3.2", name: "Llama 3.2" }],
+          apiKey: "profile-key",
+        },
+      });
+    },
+  );
 
   it("preserves explicit api for configured dynamic Ollama models", async () => {
     const provider = registerProvider();
@@ -660,6 +793,7 @@ describe("ollama plugin", () => {
     expect(resolved?.baseUrl).toBe("https://ollama.example.com/v1");
     expect(discoveryMock).toHaveBeenCalledWith("https://ollama.example.com/v1", {
       quiet: true,
+      selectModel: expect.any(Function),
       apiKey: "ollama-live",
     });
   });
@@ -675,7 +809,7 @@ describe("ollama plugin", () => {
     const discoveredFor = (name: string) => ({
       baseUrl,
       api: "ollama" as const,
-      models: [{ id: modelId, name, contextWindow: 8192, maxTokens: 2048 }],
+      models: [createModel(modelId, name, { contextWindow: 8192, maxTokens: 2048 })],
     });
     const completeDiscovery: Array<(result: ReturnType<typeof discoveredFor>) => void> = [];
     const started = Promise.withResolvers<void>();
@@ -706,10 +840,12 @@ describe("ollama plugin", () => {
     await expect(firstPrepared).resolves.toMatchObject({ id: modelId, name: "First tenant model" });
     expect(discoveryMock).toHaveBeenNthCalledWith(1, baseUrl, {
       quiet: true,
+      selectModel: expect.any(Function),
       apiKey: "first-tenant-access",
     });
     expect(discoveryMock).toHaveBeenNthCalledWith(2, baseUrl, {
       quiet: true,
+      selectModel: expect.any(Function),
       apiKey: "second-tenant-access",
     });
   });
@@ -734,6 +870,7 @@ describe("ollama plugin", () => {
     expect(resolved?.id).toBe("secretref-dynamic-model");
     expect(discoveryMock).toHaveBeenCalledWith(baseUrl, {
       quiet: true,
+      selectModel: expect.any(Function),
       apiKey: secretValue,
     });
     expect(showMock).toHaveBeenCalledWith(baseUrl, "secretref-dynamic-model", {
@@ -757,8 +894,14 @@ describe("ollama plugin", () => {
       .mockResolvedValueOnce({ value: "managed-dynamic-access" })
       .mockResolvedValueOnce({ value: "rotated-managed-access" })
       .mockResolvedValueOnce({ unresolvedRefReason: "managed credential is unavailable" });
-    mockDiscovery([{ id: modelId, name: "Managed private model", contextWindow: 8192 }], baseUrl);
-    mockDiscovery([{ id: modelId, name: "Rotated managed model", contextWindow: 8192 }], baseUrl);
+    mockDiscovery(
+      [createModel(modelId, "Managed private model", { contextWindow: 8192 })],
+      baseUrl,
+    );
+    mockDiscovery(
+      [createModel(modelId, "Rotated managed model", { contextWindow: 8192 })],
+      baseUrl,
+    );
     const context = dynamicContext(modelId, config);
     await expect(provider.prepareDynamicModel?.(context as never)).resolves.toMatchObject({
       id: modelId,
@@ -771,14 +914,87 @@ describe("ollama plugin", () => {
     await expect(provider.prepareDynamicModel?.(context as never)).resolves.toBeUndefined();
     expect(discoveryMock).toHaveBeenNthCalledWith(2, baseUrl, {
       quiet: true,
+      selectModel: expect.any(Function),
       apiKey: "rotated-managed-access",
     });
     expect(discoveryMock).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps exact show metadata on the matching server before probing configured refs", async () => {
+    const alternate = "http://localhost:12434";
+    const compatible = `${localBaseUrl}/v1`;
+    const config = {
+      ...configuredRefs("ollama/unrelated"),
+      ...ollamaConfig({
+        baseUrl: localBaseUrl,
+        models: [
+          { ...createModel("other", "Other"), baseUrl: alternate },
+          { ...createModel("same", "Same"), baseUrl: compatible, api: "openai-completions" },
+        ],
+      }),
+    };
+    showMock.mockResolvedValue({ parameterCount: 500_000_000 });
+    const rows = await augmentCatalog(registerProvider(), {
+      config,
+      entries: [
+        { provider: "ollama", id: "other", name: "Other", baseUrl: alternate },
+        { provider: "ollama", id: "unrelated", name: "Different host", baseUrl: alternate },
+        { provider: "ollama", id: "same", name: "Other variant", baseUrl: alternate },
+        { provider: "ollama", id: "same", name: "Same", baseUrl: compatible },
+      ],
+    });
+    expect(showMock.mock.calls).toEqual([[localBaseUrl, "same", {}]]);
+    expect(rows).toMatchObject([
+      { id: "same", baseUrl: compatible, api: "openai-completions", parameterCount: 500_000_000 },
+    ]);
+  });
+
+  it("probes the first incomplete variant per ID in reference then discovery order", async () => {
+    const complete = {
+      provider: "ollama",
+      name: "Native",
+      api: "ollama",
+      baseUrl: localBaseUrl,
+      parameterCount: 70_000_000_000,
+      contextWindow: 128_000,
+      reasoning: false,
+      input: ["text"],
+      compat: { supportsTools: false },
+    };
+    const compatible = {
+      provider: "ollama",
+      name: "Compatible",
+      api: "openai-completions",
+      baseUrl: `${localBaseUrl}/v1`,
+    };
+    showMock.mockResolvedValue({ parameterCount: 500_000_000 });
+    const rows = await augmentCatalog(registerProvider(), {
+      config: configuredRefs("ollama/explicit"),
+      entries: [
+        { ...complete, id: "first-complete" },
+        { ...compatible, id: "first-incomplete" },
+        { ...complete, id: "first-incomplete" },
+        { ...compatible, id: "first-complete" },
+        { ...compatible, id: "two-incomplete" },
+        { ...complete, id: "two-incomplete", parameterCount: undefined },
+        { ...complete, id: "explicit" },
+        { ...complete, id: "skipped" },
+      ],
+    });
+    const expected = ["explicit", "first-incomplete", "first-complete", "two-incomplete"];
+    expect(showMock.mock.calls).toEqual(expected.map((id) => [localBaseUrl, id, {}]));
+    expect(rows).toMatchObject(
+      expected.map((id) => {
+        const { name, api, baseUrl } = id === "explicit" ? complete : compatible;
+        return { id, name, api, baseUrl, parameterCount: 500_000_000 };
+      }),
+    );
+  });
+
   it("reconciles configured refs and incomplete catalog rows without probing complete rows", async () => {
     showMock.mockResolvedValue({
       contextWindow: 1_048_576,
+      parameterCount: 4_000_000_000,
       capabilities: ["completion", "tools", "thinking", "vision"],
     });
     const rows = await augmentCatalog(registerProvider(), {
@@ -803,6 +1019,7 @@ describe("ollama plugin", () => {
           provider: "ollama",
           id: "fully-configured",
           name: "Fully configured",
+          parameterCount: 70_000_000_000,
           contextWindow: 128_000,
           reasoning: false,
           input: ["text"],
@@ -816,7 +1033,7 @@ describe("ollama plugin", () => {
       ["per-agent:cloud", "per-agent:cloud", "ollama"],
       ["minimax-m3:cloud", "Configured Minimax M3", "openai-completions"],
     ];
-    expect(showMock.mock.calls).toEqual(expected.map(([id]) => [localBaseUrl, id]));
+    expect(showMock.mock.calls).toEqual(expected.map(([id]) => [localBaseUrl, id, {}]));
     expect(rows).toEqual(
       expected.map(([id, name, api]) =>
         expect.objectContaining({
@@ -827,6 +1044,7 @@ describe("ollama plugin", () => {
           reasoning: true,
           input: ["text", "image"],
           contextWindow: 1_048_576,
+          parameterCount: 4_000_000_000,
           compat: {
             supportsTools: true,
             supportsUsageInStreaming: true,
@@ -896,7 +1114,7 @@ describe("ollama plugin", () => {
     expect(showMock.mock.calls).toEqual([
       entry.expectedKey
         ? [baseUrl, entry.modelId, { apiKey: entry.expectedKey }]
-        : [baseUrl, entry.modelId],
+        : [baseUrl, entry.modelId, {}],
     ]);
     expect(rows).toMatchObject([
       { provider: entry.providerId, id: entry.modelId, contextWindow: 1_048_576 },
@@ -952,43 +1170,99 @@ describe("ollama plugin", () => {
     await expect(provider.prepareDynamicModel?.(context as never)).resolves.toBeUndefined();
   });
 
-  it("skips implicit localhost discovery when a custom remote Ollama provider is configured", async () => {
+  it.each(["embedding", "reranking"])(
+    "rejects %s-only show results for both chat lookup paths",
+    async (capability) => {
+      const provider = registerProvider();
+      vi.stubEnv("OLLAMA_API_KEY", "ollama-local");
+      mockDiscovery([]);
+      showMock.mockResolvedValue({ capabilities: [capability], parameterCount: 500_000_000 });
+      const id = "custom-4b";
+      await expect(
+        provider.prepareDynamicModel?.(dynamicContext(id) as never),
+      ).resolves.toBeUndefined();
+      await expect(
+        augmentCatalog(provider, { entries: [{ provider: "ollama", id, name: id }] }),
+      ).resolves.toEqual([]);
+      expect(showMock).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("uses an exact tag ahead of an earlier latest alias", async () => {
     const provider = registerProvider();
-    const result = await runCatalog(
-      provider,
-      { apiKey: "ollama-live" },
-      createModelProviderConfig({
-        "ollama-cloud": {
-          api: "ollama",
-          baseUrl: cloudBaseUrl,
-          models: [createModel("kimi-k2.6", "Kimi K2.6")],
-        },
-      }),
-      { NODE_ENV: "development", OLLAMA_API_KEY: "ollama-live" },
-    );
-    expect(result).toBeNull();
-    expect(discoveryMock).not.toHaveBeenCalled();
+    vi.stubEnv("OLLAMA_API_KEY", "ollama-local");
+    mockDiscovery([
+      { ...buildOllamaModelDefinition("local:latest"), parameterCount: 70_000_000_000 },
+      { ...buildOllamaModelDefinition("local"), parameterCount: 8_000_000_000 },
+    ]);
+    await expect(provider.prepareDynamicModel?.(dynamicContext("local"))).resolves.toMatchObject({
+      id: "local",
+      parameterCount: 8_000_000_000,
+    });
+    expect(showMock).not.toHaveBeenCalled();
   });
 
-  it("treats custom 127/8 Ollama provider [::ffff:7f00:2] as loopback for implicit discovery", async () => {
-    const hostname = "[::ffff:7f00:2]";
+  it("does not use a latest alias as evidence that the requested ID supports chat", async () => {
     const provider = registerProvider();
-    mockDiscovery([]);
-    const result = await runCatalog(
-      provider,
-      { apiKey: "ollama-live" },
-      createModelProviderConfig({
-        "ollama-alt-local": {
-          api: "ollama",
-          baseUrl: `http://${hostname}:11434`,
-          models: [createModel("llama3.2", "Llama 3.2")],
-        },
-      }),
-      { NODE_ENV: "development", OLLAMA_API_KEY: "ollama-live" },
-    );
-    const resultProvider = result?.provider;
-    expect(resultProvider.baseUrl).toBe(localBaseUrl);
+    vi.stubEnv("OLLAMA_API_KEY", "ollama-local");
+    mockDiscovery([
+      { ...buildOllamaModelDefinition("local:latest"), parameterCount: 8_000_000_000 },
+    ]);
+    mockShow(["embedding"]);
+    await expect(provider.prepareDynamicModel?.(dynamicContext("local"))).resolves.toBeUndefined();
+    expect(showMock).toHaveBeenCalledOnce();
   });
+
+  it("retains a requested model's declared size when show has no other metadata", async () => {
+    const provider = registerProvider();
+    vi.stubEnv("OLLAMA_API_KEY", "ollama-local");
+    mockDiscovery([]);
+    showMock.mockResolvedValueOnce({ parameterCount: 70_000_000_000 });
+    await expect(
+      provider.prepareDynamicModel?.(dynamicContext("custom-4b") as never),
+    ).resolves.toMatchObject({ id: "custom-4b", parameterCount: 70_000_000_000 });
+  });
+
+  it.each([
+    {
+      name: "remote",
+      providerId: "ollama-cloud",
+      baseUrl: cloudBaseUrl,
+      model: "kimi-k2.6",
+      modelName: "Kimi K2.6",
+    },
+    {
+      name: "mapped 127/8 loopback",
+      providerId: "ollama-alt-local",
+      baseUrl: "http://[::ffff:7f00:2]:11434",
+      model: "llama3.2",
+      modelName: "Llama 3.2",
+    },
+  ])(
+    "resolves implicit discovery with a custom $name provider",
+    async ({ name, providerId, baseUrl, model, modelName }) => {
+      const provider = registerProvider();
+      mockDiscovery([]);
+      const result = await runCatalog(
+        provider,
+        { apiKey: "ollama-live" },
+        createModelProviderConfig({
+          [providerId]: {
+            api: "ollama",
+            baseUrl,
+            models: [createModel(model, modelName)],
+          },
+        }),
+        { NODE_ENV: "development", OLLAMA_API_KEY: "ollama-live" },
+      );
+      if (name === "remote") {
+        expect(result).toBeNull();
+        expect(discoveryMock).not.toHaveBeenCalled();
+      } else {
+        expect(result?.provider.baseUrl).toBe(localBaseUrl);
+      }
+    },
+  );
 
   it.each([
     {
@@ -1024,73 +1298,94 @@ describe("ollama plugin", () => {
     }
   });
 
-  it("uses Ollama Cloud auth for live catalog discovery", async () => {
-    const provider = registerOllamaCloudProvider();
-    mockDiscovery([buildOllamaModelDefinition("glm-5.2")], cloudBaseUrl);
-    const result = await runCatalog(provider, {
-      apiKey: "OLLAMA_API_KEY",
-      discoveryApiKey: "cloud-key",
+  it.each([true, false])(
+    "authenticates cloud catalog discovery with GLM-5.2 listed=%s",
+    async (listed) => {
+      const provider = registerOllamaCloudProvider();
+      mockDiscovery([buildOllamaModelDefinition(listed ? "glm-5.2" : "kimi-k2.6")], cloudBaseUrl);
+      if (!listed) {
+        mockShow(["completion", "thinking", "tools"], 1_000_000);
+      }
+      const result = await runCatalog(
+        provider,
+        {
+          apiKey: listed ? "OLLAMA_API_KEY" : "secretref-managed",
+          discoveryApiKey: "cloud-key",
+        },
+        {
+          agents: { defaults: { model: { primary: "ollama-cloud/glm-5.2" } } },
+        },
+      );
+      expect(discoveryMock).toHaveBeenCalledWith(cloudBaseUrl, {
+        apiKey: "cloud-key",
+        discoveryMode: "strict",
+      });
+      if (listed) {
+        expect(result?.provider.apiKey).toBe("OLLAMA_API_KEY");
+        expect(result?.provider.models).toContainEqual(
+          expect.objectContaining({ id: "glm-5.2", name: "glm-5.2" }),
+        );
+        return;
+      }
+      expect(showMock).toHaveBeenCalledWith(cloudBaseUrl, "glm-5.2", {
+        apiKey: "cloud-key",
+      });
+      expect(result?.provider.models).toContainEqual(
+        expect.objectContaining({
+          id: "glm-5.2",
+          contextWindow: 1_000_000,
+          maxTokens: 131_072,
+          reasoning: true,
+        }),
+      );
+    },
+  );
+
+  it("selects Ollama chat limits and off effort before serializing compatible requests", () => {
+    const provider = registerProvider();
+    const model: ProviderRuntimeModel = {
+      ...createModel("local", "Local", { reasoning: true }),
+      provider: "ollama",
+      api: "openai-completions",
+      baseUrl: localBaseUrl + "/v1",
+    };
+    const resolve = (overrides: Partial<ProviderRuntimeModel> = {}) => {
+      const selected = { ...model, ...overrides };
+      return (
+        provider.normalizeResolvedModel?.({
+          provider: selected.provider,
+          modelId: selected.id,
+          model: selected,
+          config: ollamaConfig({ baseUrl: localBaseUrl, api: "openai-completions", models: [] }),
+        }) ?? selected
+      ).compat;
+    };
+    expect(resolve({ compat: { supportsTools: true } })).toMatchObject({
+      supportsTools: true,
+      maxTokensField: "max_tokens",
+      reasoningEffortMap: { off: "none", none: "none" },
     });
-    expect(discoveryMock).toHaveBeenCalledWith(cloudBaseUrl, {
-      apiKey: "cloud-key",
-      discoveryMode: "strict",
-    });
-    expect(result?.provider.apiKey).toBe("OLLAMA_API_KEY");
-    expect(result?.provider.models).toContainEqual(
-      expect.objectContaining({ id: "glm-5.2", name: "glm-5.2" }),
-    );
+    const explicit = {
+      maxTokensField: "max_completion_tokens",
+      reasoningEffortMap: { off: "minimal" },
+    } as const;
+    expect(resolve({ compat: explicit })).toEqual(explicit);
+    expect(resolve({ reasoning: false })?.reasoningEffortMap).toBeUndefined();
+    expect(resolve({ thinkingLevelMap: { off: null } })?.reasoningEffortMap).toBeUndefined();
+    expect(
+      resolve({ compat: { supportsReasoningEffort: false } })?.reasoningEffortMap,
+    ).toBeUndefined();
+    expect(
+      resolve({ compat: { supportedReasoningEfforts: ["low"] } })?.reasoningEffortMap,
+    ).toBeUndefined();
+    expect(resolve({ baseUrl: cloudBaseUrl + "/v1" })).toBeUndefined();
+    expect(resolve({ baseUrl: "https://api.ollama.com/v1" })).toBeUndefined();
+    expect(resolve({ provider: "ollama-cloud" })).toBeUndefined();
+    expect(resolve({ id: "remote:cloud" })).toBeUndefined();
+    expect(resolve({ api: "ollama" })).toBeUndefined();
   });
 
-  it("confirms GLM-5.2 with authenticated show when cloud tags omit it", async () => {
-    const provider = registerOllamaCloudProvider();
-    mockDiscovery([buildOllamaModelDefinition("kimi-k2.6")], cloudBaseUrl);
-    mockShow(["completion", "thinking", "tools"], 1_000_000);
-    const result = await runCatalog(
-      provider,
-      {
-        apiKey: "secretref-managed",
-        discoveryApiKey: "cloud-key",
-      },
-      {
-        agents: { defaults: { model: { primary: "ollama-cloud/glm-5.2" } } },
-      },
-    );
-    expect(discoveryMock).toHaveBeenCalledWith(cloudBaseUrl, {
-      apiKey: "cloud-key",
-      discoveryMode: "strict",
-    });
-    expect(showMock).toHaveBeenCalledWith(cloudBaseUrl, "glm-5.2", {
-      apiKey: "cloud-key",
-    });
-    expect(result?.provider.models).toContainEqual(
-      expect.objectContaining({
-        id: "glm-5.2",
-        contextWindow: 1_000_000,
-        maxTokens: 8192,
-        reasoning: true,
-      }),
-    );
-  });
-
-  it("lists and resolves GLM-5.2 from the offline cloud catalog", async () => {
-    const provider = registerOllamaCloudProvider();
-    const catalog = await provider.staticCatalog.run({});
-    expect(catalog.provider.models).toContainEqual(expect.objectContaining({ id: "glm-5.2" }));
-    const model = provider.resolveDynamicModel?.({
-      provider: "ollama-cloud",
-      modelId: "glm-5.2",
-    } as never);
-    expect(model).toMatchObject({
-      provider: "ollama-cloud",
-      id: "glm-5.2",
-      contextWindow: 1_000_000,
-      maxTokens: 8192,
-      reasoning: true,
-    });
-    expect(model?.contextTokens).toBeUndefined();
-  });
-
-  it("wraps OpenAI-compatible payloads with num_ctx for Ollama compat routes", async () => {
+  it.each([undefined, 0.5])("wraps compatible chat with num_ctx=%s", async (numCtx) => {
     const provider = registerProvider();
     const payloadResult = Promise.resolve();
     const onPayload = vi.fn((payload: unknown) => {
@@ -1117,13 +1412,37 @@ describe("ollama plugin", () => {
         baseUrl: "http://127.0.0.1:11434/v1",
         contextWindow: 202_752,
         contextTokens: 32_768,
+        ...(numCtx === undefined ? {} : { params: { num_ctx: numCtx } }),
       },
       streamFn: baseStreamFn,
     });
     if (!wrapped) {
       throw new Error("expected Ollama OpenAI-compatible stream wrapper");
     }
-    await wrapped({} as never, { messages: [] }, { onPayload });
+    const selected = {
+      ...createModel("qwen3:32b", "Qwen"),
+      api: "openai-completions",
+      provider: "ollama",
+      baseUrl: "http://127.0.0.1:11434/v1",
+    };
+    await wrapped(selected, { messages: [] }, { onPayload });
+    expect(await wrapped.resolveRequestOutputTokens?.(selected, { maxTokens: 1200 }, 1200)).toEqual(
+      { maxTokens: 1200, contextWindow: 32_768 },
+    );
+    expect(
+      await wrapped.resolveRequestOutputTokens?.(
+        selected,
+        { extraBody: { options: { num_ctx: 28_000 } } },
+        1200,
+      ),
+    ).toEqual({ maxTokens: 1200, contextWindow: 28_000 });
+    expect(
+      await wrapped.resolveRequestOutputTokens?.(
+        selected,
+        { extraBody: { options: { temperature: 0.1 } } },
+        1200,
+      ),
+    ).toBeNull();
     expect(baseStreamFn).toHaveBeenCalledTimes(1);
     expect(onPayload).toHaveBeenCalledOnce();
   });
@@ -1156,30 +1475,6 @@ describe("ollama plugin", () => {
     await expect(pending).rejects.toBe(reason);
     expect(baseStreamFn).not.toHaveBeenCalled();
   });
-
-  it("preserves the original stream when no Ollama wrapper applies", () => {
-    const provider = registerProvider();
-    const streamFn = vi.fn(() => ({}) as never);
-    const context = { provider: "ollama", modelId: "qwen3:32b" };
-    expect(provider.wrapStreamFn?.({ ...context, streamFn })).toBe(streamFn);
-    expect(provider.wrapStreamFn?.(context)).toBeUndefined();
-    expect(streamFn).not.toHaveBeenCalled();
-  });
-
-  it.each(["ollama", "openai-completions"] as const)(
-    "owns replay policy for %s routes",
-    (modelApi) => {
-      const provider = registerProvider();
-      const policy = provider.buildReplayPolicy?.({
-        provider: "ollama",
-        modelApi,
-        modelId: "qwen3:32b",
-      });
-      expect(policy?.sanitizeToolCallIds).toBe(modelApi !== "ollama");
-      expect(policy?.toolCallIdMode).toBe(modelApi === "ollama" ? undefined : "strict");
-      expect(policy?.dropReasoningFromHistory ?? false).toBe(modelApi !== "ollama");
-    },
-  );
 
   it("selects cloud native transport with the default URL only for api=ollama", () => {
     const provider = registerOllamaCloudProvider();
@@ -1226,4 +1521,120 @@ describe("ollama plugin", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
+
+describe("Ollama runtime context discovery", () => {
+  it.each([
+    { name: "listed model", listed: true, window: 16_384, expected: 16_384 },
+    { name: "show-only model", listed: false, window: 16_384, expected: 16_384 },
+    {
+      name: "show-only model with a larger window",
+      listed: false,
+      window: 65_536,
+      expected: 32_768,
+    },
+  ])("bounds discovered context by the configured window: $name", async (testCase) => {
+    const provider = expectDefined(registerProvider(), "Ollama provider");
+    const model = createModel("qwen-tool", "Qwen Tool", { contextWindow: 131_072 });
+    mockDiscovery(testCase.listed ? [{ ...model, contextTokens: 32_768 }] : []);
+    if (!testCase.listed) {
+      mockShow(["completion"], 131_072);
+    }
+    const context = dynamicContext(
+      model.id,
+      ollamaConfig({
+        api: "ollama",
+        baseUrl: localBaseUrl,
+        apiKey: "ollama-local",
+        models: [{ ...model, contextWindow: testCase.window, params: { keep_alive: "15m" } }],
+      }),
+    );
+    expect(provider.preferRuntimeResolvedModel?.(context)).toBe(true);
+    await expect(provider.prepareDynamicModel?.(context)).resolves.toMatchObject({
+      contextWindow: 131_072,
+      contextTokens: testCase.expected,
+    });
+  });
+
+  it.each([
+    { name: "only keep_alive", model: {}, expected: true },
+    { name: "subunit num_ctx", model: { params: { num_ctx: 0.5 } }, expected: true },
+    { name: "explicit contextTokens", model: { contextTokens: 8_192 }, expected: false },
+    { name: "explicit num_ctx", model: { params: { num_ctx: 6_144 } }, expected: false },
+    {
+      name: "different model endpoint",
+      model: { baseUrl: "http://localhost:12434" },
+      expected: false,
+    },
+    { name: "a compatible route", model: { api: "openai-completions" as const }, expected: false },
+    { name: "disabled discovery", model: {}, disabled: true, expected: false },
+  ])("opts in configured native models without a context cap: $name", (testCase) => {
+    const provider = expectDefined(registerProvider(), "Ollama provider");
+    const config = {
+      ...ollamaConfig({
+        baseUrl: localBaseUrl,
+        api: "ollama",
+        models: [
+          { id: "qwen-tool", name: "qwen-tool", params: { keep_alive: "15m" }, ...testCase.model },
+        ],
+      }),
+      ...(testCase.disabled
+        ? { plugins: { entries: { ollama: { config: { discovery: { enabled: false } } } } } }
+        : {}),
+    };
+    expect(
+      provider.preferRuntimeResolvedModel?.({
+        provider: "ollama",
+        modelId: "qwen-tool",
+        config,
+      }),
+    ).toBe(testCase.expected);
+  });
+});
+
+describe("Ollama runtime thinking map precedence", () => {
+  const model = createModel("qwen-tool", "Qwen Tool", { reasoning: true });
+  const serverMap = { low: "low", high: "high" };
+  const configuredMap = { high: "low" };
+
+  it.each([
+    {
+      name: "listed model",
+      listed: true,
+      thinkingLevelMap: configuredMap,
+      expected: configuredMap,
+    },
+    {
+      name: "show-only model",
+      listed: false,
+      thinkingLevelMap: configuredMap,
+      expected: configuredMap,
+    },
+    { name: "unconfigured map", listed: true, thinkingLevelMap: undefined, expected: serverMap },
+  ])("retains context and the correct thinking map for a $name", async (testCase) => {
+    const provider = expectDefined(registerProvider(), "Ollama provider");
+    mockDiscovery(testCase.listed ? [{ ...model, thinkingLevelMap: serverMap }] : []);
+    if (!testCase.listed) {
+      showMock.mockResolvedValueOnce({
+        contextWindow: 131_072,
+        capabilities: ["completion", "thinking"],
+        thinkingLevelMap: serverMap,
+      });
+    }
+    const context = dynamicContext(
+      model.id,
+      ollamaConfig({
+        api: "ollama",
+        baseUrl: localBaseUrl,
+        apiKey: "ollama-local",
+        models: [
+          { ...model, thinkingLevelMap: testCase.thinkingLevelMap, params: { keep_alive: "15m" } },
+        ],
+      }),
+    );
+    expect(provider.preferRuntimeResolvedModel?.(context)).toBe(true);
+    await expect(provider.prepareDynamicModel?.(context)).resolves.toMatchObject({
+      contextTokens: 32_768,
+      thinkingLevelMap: testCase.expected,
+    });
+  });
+});

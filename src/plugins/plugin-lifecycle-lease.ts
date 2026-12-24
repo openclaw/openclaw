@@ -1,17 +1,24 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
+import { throwCollectedErrors } from "../infra/error-graph-internal.js";
 import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import type {
+  OpenClawStateLeasePreparedCommand,
+  OpenClawStateWorkerLeaseContext,
+} from "../state/openclaw-state-lease-context.js";
 import {
   OpenClawStateLeaseError,
   withOpenClawStateLease,
   withOpenClawStateLeaseAsync,
+  type OpenClawStateAsyncLeaseContext,
   type OpenClawStateLeaseContext,
 } from "../state/openclaw-state-lease.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import {
   createPluginCache,
   retirePluginCache,
+  runOutsidePluginCache,
   waitForPluginCacheRetirement,
   withPluginCache,
 } from "./plugin-cache.js";
@@ -20,18 +27,20 @@ import { PLUGIN_LIFECYCLE_LEASE_IDENTITY } from "./plugin-lifecycle-lease-identi
 const DEFAULT_PLUGIN_LIFECYCLE_LEASE_MS = 5 * 60_000;
 const DEFAULT_PLUGIN_LIFECYCLE_WAIT_MS = 10 * 60_000;
 
-export type PluginLifecycleLeaseContext = Omit<OpenClawStateLeaseContext, "assertOwned"> & {
-  assertOwned: () => void;
+export type PluginMetadataLeaseContext = {
   databasePath: string;
-  /** Original state owner; wrapper identity cannot authorize worker writes. */
+  stateLease: OpenClawStateWorkerLeaseContext;
+  assertCurrent(this: void): void;
+  assertOwned(this: void): void | Promise<void>;
+};
+
+export type PluginLifecycleLeaseContext = OpenClawStateLeaseContext & {
+  databasePath: string;
   stateLease: OpenClawStateLeaseContext;
-  /** Live requester checks without synchronous lease SQL inside worker admission. */
-  assertCurrent(): void;
 };
 
 type PluginLifecycleRefusal = { current?: { error: unknown } };
 
-// Escaped lease capabilities must not capture the operation's cache-owning activation.
 function createPluginLifecycleLeaseContext(
   databasePath: string,
   lease: OpenClawStateLeaseContext,
@@ -40,7 +49,7 @@ function createPluginLifecycleLeaseContext(
   return {
     databasePath,
     stateLease: lease,
-    assertCurrent: () => assertAuthority(() => lease.signal.throwIfAborted()),
+    assertCurrent: () => assertAuthority(() => lease.assertCurrent()),
     signal: lease.signal,
     ...(lease.renew ? { renew: () => lease.renew?.() } : {}),
     assertOwned: () => lease.assertOwned(),
@@ -50,9 +59,11 @@ function createPluginLifecycleLeaseContext(
 
 type ActivePluginLifecycleLease = {
   databasePath: string;
-  lease: PluginLifecycleLeaseContext;
   refusal: PluginLifecycleRefusal;
-};
+} & (
+  | { kind: "native"; lease: PluginLifecycleLeaseContext }
+  | { kind: "worker"; lease: PluginMetadataLeaseContext }
+);
 
 type PluginLifecycleLeaseOptions = Pick<
   OpenClawStateDatabaseOptions,
@@ -62,9 +73,8 @@ type PluginLifecycleLeaseOptions = Pick<
   signal?: AbortSignal;
   leaseMs?: number;
   waitMs?: number;
-  /** Opt in only when protected mutations cannot outlive this process. */
   processBound?: boolean;
-  /** Additional live caller authority; never replaces the plugin lease. */
+  prepareCommand?: OpenClawStateLeasePreparedCommand;
   assertCurrent?: () => void;
 };
 
@@ -74,7 +84,57 @@ const lifecycleLeaseDemand = new Map<
   { acquisitions: number; holders: number; waiters: number }
 >();
 
-/** Lease holders use this to stop waiting on work that may be queued behind their lease. */
+function createPluginLifecycleAuthority(refusal: PluginLifecycleRefusal) {
+  const assert = (check: () => void) => {
+    if (refusal.current) {
+      throw refusal.current.error;
+    }
+    try {
+      check();
+    } catch (error) {
+      refusal.current = { error };
+      throw error;
+    }
+  };
+  return {
+    assert,
+    async assertAsync(check: () => void | Promise<void>) {
+      assert(() => {});
+      try {
+        await check();
+        assert(() => {});
+      } catch (error) {
+        assert(() => {
+          throw error;
+        });
+      }
+    },
+  };
+}
+
+async function withPluginLifecycleCache<T>(run: () => Promise<T>): Promise<T> {
+  const cache = createPluginCache();
+  const failures: unknown[] = [];
+  let result!: T;
+  try {
+    result = await withPluginCache(cache, run);
+  } catch (error) {
+    failures.push(error);
+  }
+  for (const cleanup of [
+    () => (cache.kind === "operation" ? retirePluginCache(cache) : undefined),
+    waitForPluginCacheRetirement,
+  ]) {
+    try {
+      await cleanup();
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  throwCollectedErrors(failures, "Plugin lifecycle work failed");
+  return result;
+}
+
 export function hasPluginLifecycleLeaseDemand(): boolean {
   return [...lifecycleLeaseDemand.values()].some(
     ({ holders, waiters }) => holders > 0 && waiters > 0,
@@ -85,9 +145,12 @@ export function hasPluginLifecycleLease(): boolean {
   return activePluginLifecycleLease.getStore() !== undefined;
 }
 
-/** Detached observers must acquire ownership rather than borrow their writer's lease. */
 export function runOutsidePluginLifecycleLease<T>(run: () => T): T {
   return activePluginLifecycleLease.exit(run);
+}
+
+export function runAfterPluginLifecycleCommit<T>(run: () => T): T {
+  return runOutsidePluginCache(run);
 }
 
 function resolveLifecycleLeaseEnv(env: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv {
@@ -103,7 +166,6 @@ function resolveLifecycleLeaseEnv(env: NodeJS.ProcessEnv | undefined): NodeJS.Pr
   };
 }
 
-/** Keep reload's deadlock escape aware of both runtime writers and filesystem cleanup. */
 async function withPluginLifecycleLeaseDemand<T>(
   databasePath: string,
   waitMs: number,
@@ -141,7 +203,6 @@ async function withPluginLifecycleLeaseDemand<T>(
   }
 }
 
-/** Standalone retired-file cleanup uses worker-owned acquisition, verification and release. */
 export async function withPluginArtifactCleanupLease<T>(
   options: Pick<PluginLifecycleLeaseOptions, "env" | "signal" | "assertCurrent">,
   run: (assertOwned: () => Promise<void>) => Promise<T>,
@@ -181,31 +242,22 @@ export async function withPluginArtifactCleanupLease<T>(
             assertCurrent();
           };
           await assertOwned();
-          // Deletion owners check each effect; completed cleanup needs no new admission.
           return await run(assertOwned);
         },
       ),
   );
 }
 
-/** Serialize plugin artifact, install-index, and config mutations across processes. */
 export async function withPluginLifecycleLease<T>(
   options: PluginLifecycleLeaseOptions,
   run: (lease: PluginLifecycleLeaseContext) => Promise<T>,
 ): Promise<T> {
   const active = activePluginLifecycleLease.getStore();
   const refusal: PluginLifecycleRefusal = active?.refusal ?? {};
-  const assertAuthority = (check: () => void) => {
-    if (refusal.current) {
-      throw refusal.current.error;
-    }
-    try {
-      check();
-    } catch (error) {
-      refusal.current = { error };
-      throw error;
-    }
-  };
+  const { assert: assertAuthority } = createPluginLifecycleAuthority(refusal);
+  if (active?.kind === "worker") {
+    throw new Error("Native plugin lifecycle work cannot borrow an awaited worker lease");
+  }
   const assertCurrent = options.assertCurrent;
   assertAuthority(() => assertCurrent?.());
   const runWithLease = async (lease: PluginLifecycleLeaseContext) => {
@@ -228,10 +280,8 @@ export async function withPluginLifecycleLease<T>(
     if (assertCurrent) {
       owned.assertOwned();
     }
-    // Package settlement and nested metadata writers share the first refusal.
-    // A recovered read cannot authorize rollback beneath retained inventory.
     return activePluginLifecycleLease.run(
-      { databasePath: owned.databasePath, lease: owned, refusal },
+      { kind: "native", databasePath: owned.databasePath, lease: owned, refusal },
       () => run(owned),
     );
   };
@@ -267,6 +317,7 @@ export async function withPluginLifecycleLease<T>(
     withOpenClawStateLease(
       {
         ...PLUGIN_LIFECYCLE_LEASE_IDENTITY,
+        prepareCommand: options.prepareCommand,
         database: {
           scope: "shared",
           schemaPolicy: options.schemaPolicy,
@@ -278,6 +329,7 @@ export async function withPluginLifecycleLease<T>(
         },
         leaseMs: options.leaseMs ?? DEFAULT_PLUGIN_LIFECYCLE_LEASE_MS,
         waitMs,
+        heartbeat: "worker",
         processBound: options.processBound,
         ...(options.signal ? { signal: options.signal } : {}),
         leaseLabel: "plugin lifecycle lease",
@@ -286,33 +338,91 @@ export async function withPluginLifecycleLease<T>(
       async (lease) => {
         markAcquired();
         const pluginLease = createPluginLifecycleLeaseContext(databasePath, lease, assertAuthority);
-        // Capture fresh facts only after ownership: another process may have committed while we waited.
-        const cache = createPluginCache();
-        const failures: unknown[] = [];
-        let result!: T;
-        try {
-          result = await withPluginCache(cache, () => runWithLease(pluginLease));
-        } catch (error) {
-          failures.push(error);
-        }
-        // Both owners must settle before releasing the lease, even when the operation or cleanup fails.
-        for (const cleanup of [
-          () => (cache.kind === "operation" ? retirePluginCache(cache) : undefined),
-          waitForPluginCacheRetirement,
-        ]) {
-          try {
-            await cleanup();
-          } catch (error) {
-            failures.push(error);
-          }
-        }
-        if (failures.length === 1) {
-          throw failures[0];
-        }
-        if (failures.length > 1) {
-          throw new AggregateError(failures, "Plugin lifecycle work failed");
-        }
-        return result;
+        return withPluginLifecycleCache(() => runWithLease(pluginLease));
+      },
+    ),
+  );
+}
+
+export async function withPluginLifecycleLeaseAsync<T>(
+  options: Omit<PluginLifecycleLeaseOptions, "schemaPolicy"> & {
+    onHeld?: (elapsedMs: number) => void;
+  },
+  run: (lease: PluginMetadataLeaseContext) => Promise<T>,
+): Promise<T> {
+  const active = activePluginLifecycleLease.getStore();
+  const refusal = active?.refusal ?? {};
+  const authority = createPluginLifecycleAuthority(refusal);
+  const assertCurrent = () => {
+    authority.assert(() => {
+      options.signal?.throwIfAborted();
+      options.assertCurrent?.();
+    });
+  };
+  assertCurrent();
+  const env = resolveLifecycleLeaseEnv(options.env);
+  const databasePath = path.resolve(
+    options.database?.path ?? options.path ?? resolveOpenClawStateSqlitePath(env),
+  );
+  const runWithLease = async (lease: PluginMetadataLeaseContext) => {
+    const owned: PluginMetadataLeaseContext = {
+      databasePath: lease.databasePath,
+      stateLease: lease.stateLease,
+      assertCurrent: () => {
+        assertCurrent();
+        authority.assert(() => lease.assertCurrent());
+      },
+      assertOwned: () =>
+        authority.assertAsync(async () => {
+          assertCurrent();
+          await lease.assertOwned();
+          assertCurrent();
+        }),
+    };
+    owned.assertCurrent();
+    return activePluginLifecycleLease.run(
+      { kind: "worker", databasePath: owned.databasePath, lease: owned, refusal },
+      () => run(owned),
+    );
+  };
+  if (active) {
+    if (
+      (options.env !== undefined || options.path !== undefined || options.database !== undefined) &&
+      active.databasePath !== databasePath
+    ) {
+      throw new OpenClawStateLeaseError(
+        "nested plugin lifecycle lease cannot switch the shared state database",
+        { code: "OPENCLAW_STATE_LEASE_INVALID_INPUT" },
+      );
+    }
+    await active.lease.assertOwned();
+    return runWithLease(active.lease);
+  }
+  const context = captureOpenClawStateWorkerContext({ env, path: databasePath });
+  const waitMs = options.waitMs ?? DEFAULT_PLUGIN_LIFECYCLE_WAIT_MS;
+  return withPluginLifecycleLeaseDemand(databasePath, waitMs, (markAcquired) =>
+    withOpenClawStateLeaseAsync(
+      {
+        ...PLUGIN_LIFECYCLE_LEASE_IDENTITY,
+        prepareCommand: options.prepareCommand,
+        onHeld: options.onHeld,
+        leaseMs: options.leaseMs ?? DEFAULT_PLUGIN_LIFECYCLE_LEASE_MS,
+        waitMs,
+        processBound: options.processBound,
+        signal: options.signal,
+        leaseLabel: "plugin lifecycle lease",
+        operationLabel: "plugins.lifecycle.lease",
+      },
+      context,
+      async (lease: OpenClawStateAsyncLeaseContext) => {
+        markAcquired();
+        const pluginLease: PluginMetadataLeaseContext = {
+          databasePath,
+          stateLease: lease,
+          assertCurrent: () => authority.assert(() => lease.assertCurrent()),
+          assertOwned: () => lease.assertOwned(),
+        };
+        return withPluginLifecycleCache(() => runWithLease(pluginLease));
       },
     ),
   );

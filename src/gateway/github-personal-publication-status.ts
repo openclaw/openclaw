@@ -1,10 +1,9 @@
 import type { SessionGitHubStatusResult } from "../../packages/gateway-protocol/src/schema/session-github-publication.js";
-import type { GitHubPublicationSessionLifecycle } from "../state/github-publication-read.types.js";
 import { readGitHubPublicationSessionLifecycleInWorker } from "../state/github-publication-session-lifecycles.js";
 import type { PersonalGitHubPublicationRow } from "./github-personal-publication-store.js";
 import { personalGitHubStatusAsync, type PersonalGitHubAction } from "./github-personal-status.js";
-import type { PublicationSessionIdentity as SessionIdentity } from "./github-publication-availability.js";
 import { projectGitHubPublicationResult } from "./github-publication-receipt.js";
+import type { PublicationSessionIdentity as SessionIdentity } from "./github-publication-session.types.js";
 import { readRepositoryGitHubPublicationAsync } from "./github-publication-store-async.js";
 import { terminalRepositoryGitHubPublication } from "./github-repository-publication-store.js";
 import {
@@ -50,20 +49,27 @@ export async function preparePersonalRepositoryPublicationStatus(requestId: stri
   };
 }
 
-/** Source owners supply liveness; personal status never grants execution authority. */
-function presentPersonalGitHubPublicationStatus(
+export async function presentPersonalGitHubPublicationStatusAsync(
   receipt: PersonalPublicationReceipt,
   action: PersonalGitHubAction,
   session: SessionIdentity & { archivedAt?: number | null },
   executing: boolean,
-  connection: Awaited<ReturnType<typeof personalGitHubStatusAsync>> | null,
-  lifecycle: GitHubPublicationSessionLifecycle | null,
-): SessionGitHubStatusResult {
+): Promise<SessionGitHubStatusResult> {
+  const shouldRead = isPendingPersonalPublication(receipt, executing);
+  const [connection, lifecycle] = await Promise.all([
+    shouldRead ? personalGitHubStatusAsync(action) : null,
+    shouldRead && receipt.kind === "worktree"
+      ? readGitHubPublicationSessionLifecycleInWorker({
+          publicationKind: "personal",
+          requestId: receipt.row.request_id,
+        })
+      : null,
+  ]);
+  action.assertCurrent();
   const { row } = receipt;
   const pending = isPendingPersonalPublication(receipt, executing);
   let repositoryOwner: ReturnType<typeof resolveReceiptOwner>;
   if (receipt.kind === "repository") {
-    action.assertCurrent();
     if (
       row.owner_profile_id !== action.owner ||
       row.session_key !== session.sessionKey ||
@@ -127,12 +133,10 @@ function presentPersonalGitHubPublicationStatus(
         !row.repository ||
         !row.base_branch ||
         !row.source_head_commit ||
-        !row.source_index_tree ||
         !row.workspace_tree))
   ) {
     return { result, confirmation: null };
   }
-  // Worktree fields are non-null; repository fields passed the guard above.
   return {
     result,
     confirmation: {
@@ -144,37 +148,9 @@ function presentPersonalGitHubPublicationStatus(
       branch: row.branch,
       baseBranch: row.base_branch!,
       sourceHeadCommit: row.source_head_commit!,
-      sourceIndexTree: row.source_index_tree!,
       workspaceTree: row.workspace_tree!,
     },
   };
-}
-
-export async function presentPersonalGitHubPublicationStatusAsync(
-  receipt: PersonalPublicationReceipt,
-  action: PersonalGitHubAction,
-  session: SessionIdentity & { archivedAt?: number | null },
-  executing: boolean,
-): Promise<SessionGitHubStatusResult> {
-  const pending = isPendingPersonalPublication(receipt, executing);
-  const [connection, lifecycle] = await Promise.all([
-    pending ? personalGitHubStatusAsync(action) : null,
-    pending && receipt.kind === "worktree"
-      ? readGitHubPublicationSessionLifecycleInWorker({
-          publicationKind: "personal",
-          requestId: receipt.row.request_id,
-        })
-      : null,
-  ]);
-  action.assertCurrent();
-  return presentPersonalGitHubPublicationStatus(
-    receipt,
-    action,
-    session,
-    executing,
-    connection,
-    lifecycle ?? null,
-  );
 }
 
 export function createRepositoryPersonalPublicationStatus(

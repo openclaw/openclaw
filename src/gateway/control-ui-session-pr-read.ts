@@ -1,23 +1,55 @@
 import { resolveConfiguredGitHubHost } from "../agents/github-host.js";
+import { getRuntimeConfigSnapshotMetadata } from "../config/runtime-snapshot.js";
+import type { SessionGitHubPullRequestBinding } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GitCheckoutContext } from "../infra/git-read-operations.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
+import {
+  resolveSessionGitWorkspace,
+  type SessionGitWorkspace,
+} from "../sessions/session-git-workspace.js";
 import { roleScopesAllow } from "../shared/operator-scope-compat.js";
-import { readUserProfileAliasRevision } from "../state/user-profile-events.js";
+import { getOrCreateWeakOwnerMap } from "../shared/weak-owner-map.js";
+import { captureAgentDatabaseAdmission } from "../state/agent-database-admission.js";
+import type { TaskPublicationRead } from "../state/github-publication-task-reads.worker.js";
+import {
+  readUserProfileAliasRevision,
+  readUserProfileVersion,
+} from "../state/user-profile-events.js";
 import { readResidentUserProfileId } from "../state/user-profile-list.js";
+import type { ControlUiSessionPullRequests } from "./control-ui-contract.js";
+import type { SessionPullRequestReadCredential } from "./control-ui-session-pr-request.js";
+import { prepareTaskPublicationSessions } from "./control-ui-session-task-prs.js";
+import { captureOwnGitHubPullRequestReader } from "./github-publication-inspect-reader.js";
 import { parseGitHubRemoteUrl } from "./github-remote.js";
 import { hasCurrentGatewayOperatorAccess } from "./operator-access-policy.js";
 import {
+  isNamedOperatorRoleEnforcementEnabled,
+  operatorRoleSubject,
+} from "./operator-role-enforcement.js";
+import {
+  resolveOperatorRolePolicy,
   authorizeCurrentOperatorRoleScopes,
   resolveGatewayOperatorRoleActor,
 } from "./operator-role-policy.js";
-import { READ_SCOPE } from "./operator-scopes.js";
+import { READ_SCOPE, SESSION_READ_SCOPE } from "./operator-scopes.js";
 import { isGatewayClientProfilePending } from "./server-methods/gateway-client-identity.js";
 import type { GatewayClient } from "./server-methods/types.js";
+import { isSessionCreatorProfile, prepareSessionCreatorProfile } from "./session-creator.js";
 import { resolveRequestedSessionAgentId } from "./session-request-agent.js";
-import { withReadySessionRows, type SessionRowReadView } from "./session-row-prepared-read.js";
-import type { MaterializedRow } from "./session-row-projection-record.js";
+import {
+  SessionRowFactsPending,
+  withReadySessionRows,
+  type SessionRowReadView,
+} from "./session-row-prepared-read.js";
+import {
+  hasEntry,
+  isPreparedSessionRowDatabaseFacts,
+  type EntryRow,
+  type MaterializedRow,
+} from "./session-row-projection-record.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
+import { sharingIdentity } from "./session-sharing-policy.js";
 import { createSessionListEntryFilter, resolveSessionVisibility } from "./session-sharing.js";
 import type { GatewaySessionEntryRead } from "./session-utils-store.js";
 import type { GatewaySessionRow } from "./session-utils.types.js";
@@ -28,12 +60,31 @@ type SelectedSession = Pick<
   "cfg" | "agentId" | "canonicalKey" | "storePath" | "readSource" | "entry"
 >;
 
+const projectedTargets = new WeakMap<
+  object,
+  Map<MaterializedRow, ControlUiSessionPrTarget | undefined>
+>();
+const boundProjectedTargets = new WeakMap<
+  object,
+  Map<MaterializedRow, ControlUiSessionPrTarget | undefined>
+>();
+
 export type ControlUiSessionPrTarget = {
+  sessionId?: string;
+  lifecycleRevision?: string;
   params: { sessionKey: string; agentId: string };
   identity: string;
+  branchIdentity?: string;
+  taskReceipts?: TaskPublicationRead;
+  taskReceiptsOnly?: boolean;
   readSource: { agentId: string; path: string };
   source: string | GitCheckoutContext | null;
+  workspaceRoot?: string;
+  readManaged?: SessionGitWorkspace["readManaged"];
   githubHost?: string;
+  githubPullRequest?: SessionGitHubPullRequestBinding;
+  ownGitHubProfileId?: string;
+  ownGitHubIdentity?: string;
   refreshIndex?: boolean;
   assertCurrent?: () => void;
 };
@@ -41,22 +92,29 @@ export type ControlUiSessionPrTarget = {
 export type ControlUiSessionPrReadContext = {
   target: ControlUiSessionPrTarget;
   sourceIdentity: string;
-  // Internal consumers can inspect all fetched PRs without expanding the UI.
   projection?: "publication";
+  onBranchRead?: (snapshot: ControlUiSessionPullRequests) => void;
+  branchSnapshot?: ControlUiSessionPullRequests;
+  retainReadAuthority?: (
+    assertCurrent: () => void,
+    credential?: SessionPullRequestReadCredential,
+  ) => void;
   assertCurrent: () => void;
 };
 
-/** Git facts and cached snapshots belong to the recorded session and workspace source. */
 export function resolveControlUiSessionPrTarget(
   selected: SelectedSession,
   preparedRepository: GatewaySessionRow["repository"] | null,
+  options: { includeBoundPullRequest?: boolean } = {},
 ): ControlUiSessionPrTarget | undefined {
   const { cfg, agentId, canonicalKey, storePath, readSource, entry } = selected;
   if (!entry?.sessionId || !storePath || !readSource) {
     return undefined;
   }
   let source: ControlUiSessionPrTarget["source"];
+  let workspace: SessionGitWorkspace | undefined;
   const githubHost = resolveConfiguredGitHubHost(cfg);
+  const binding = options.includeBoundPullRequest ? entry.worktree?.githubPullRequest : undefined;
   if (entry.repositoryWorkspaceId) {
     const repository = preparedRepository;
     const publicRemote = repository ? parseGitHubRemoteUrl(repository.url) : null;
@@ -67,9 +125,15 @@ export function resolveControlUiSessionPrTarget(
         ? { ...remote, ...(!publicRemote ? { host: githubHost } : {}), branch: repository.branch }
         : null;
   } else {
-    source = resolveSessionWorkspaceRoots(cfg, agentId, entry).diffCwd ?? null;
+    const { diffCwd } = resolveSessionWorkspaceRoots(cfg, agentId, entry);
+    workspace = diffCwd
+      ? resolveSessionGitWorkspace({ cfg, agentId, sessionKey: canonicalKey, entry, cwd: diffCwd })
+      : undefined;
+    source = workspace?.cwd ?? null;
   }
   return {
+    sessionId: entry.sessionId,
+    lifecycleRevision: entry.lifecycleRevision,
     params: { sessionKey: canonicalKey, agentId },
     githubHost,
     readSource,
@@ -83,10 +147,18 @@ export function resolveControlUiSessionPrTarget(
       entry.lifecycleRevision,
       entry.repositoryWorkspaceId,
       entry.worktree?.id,
+      entry.worktree?.branch,
+      entry.worktree?.repoRoot,
+      binding,
       source,
+      workspace?.workspaceRoot,
+      Boolean(workspace?.readManaged),
       githubHost,
     ]),
     source,
+    workspaceRoot: workspace?.workspaceRoot,
+    readManaged: workspace?.readManaged,
+    githubPullRequest: binding,
     refreshIndex: Boolean(entry.worktree && !entry.repositoryWorkspaceId),
   };
 }
@@ -94,6 +166,7 @@ export function resolveControlUiSessionPrTarget(
 export function resolveProjectedControlUiSessionPrTarget(
   cfg: OpenClawConfig,
   record: MaterializedRow,
+  options: { includeBoundPullRequest?: boolean } = {},
 ) {
   const { storePath, agentId } = record.storeTarget;
   return resolveControlUiSessionPrTarget(
@@ -106,12 +179,44 @@ export function resolveProjectedControlUiSessionPrTarget(
       entry: record.entry,
     },
     record.materialized.row.repository ?? null,
+    options,
   );
+}
+
+function withControlUiTaskPrTarget(
+  target: ControlUiSessionPrTarget,
+  projection: SessionRowProjection,
+  root: EntryRow,
+  getAllows: Parameters<typeof prepareTaskPublicationSessions>[2],
+  ownerProfileId?: string,
+): ControlUiSessionPrTarget {
+  if (root.entry.incognito || isIncognitoSessionKey(root.key)) {
+    return target;
+  }
+  const selected = {
+    agentId: root.agentId,
+    key: root.key,
+    storeTarget: root.storeTarget,
+    generation: root.generation,
+    entry: { sessionId: root.entry.sessionId, lifecycleRevision: root.entry.lifecycleRevision },
+  };
+  const selection = prepareTaskPublicationSessions(projection, selected, getAllows);
+  const sessions = selection.sessions;
+  const taskReceipts = { sessions, ...(ownerProfileId ? { ownerProfileId } : {}) };
+  return {
+    ...target,
+    branchIdentity: target.branchIdentity ?? target.identity,
+    taskReceipts,
+    identity: JSON.stringify([target.identity, JSON.stringify(taskReceipts)]),
+    assertCurrent: selection.assertCurrent,
+  };
 }
 
 export type ControlUiSessionPrRead = () => Promise<ControlUiSessionPrTarget | undefined>;
 
-/** Background facts use the Gateway's current row owner, never a completed caller's grant. */
+export const receiptsOnlyTargetIdentity = (identity: string) =>
+  JSON.stringify([identity, "receipts-only"]);
+
 export async function prepareControlUiSessionPrServiceTarget(
   getProjection: () => SessionRowProjection | undefined,
   query: { sessionKey: string; agentId: string },
@@ -153,15 +258,16 @@ export async function prepareControlUiSessionPrServiceTarget(
   );
 }
 
-/** A watcher may follow a replaced target, but never a replacement person or access grant. */
-export async function prepareControlUiSessionPrRead(params: {
+export function createControlUiSessionPrRead(params: {
+  allowOwnImportedPullRequest?: boolean;
+  taskReceiptsOnly?: boolean;
   client: GatewayClient;
   sessionKey: string;
   agentId?: string;
   getRuntimeConfig: () => OpenClawConfig;
   getSessionRowProjection: () => SessionRowProjection | undefined;
   isCurrentClient: () => boolean;
-}): Promise<ControlUiSessionPrRead | undefined> {
+}): ControlUiSessionPrRead | undefined {
   const {
     client,
     sessionKey,
@@ -175,7 +281,20 @@ export async function prepareControlUiSessionPrRead(params: {
   const actorProfile = actor?.kind === "operator" ? actor.profileId : undefined;
   const profileInput = client.authenticatedUserProfile?.profileId;
   const userInput = client.authenticatedUserId;
-  const scopes = [...(client.connect.scopes ?? [])].toSorted().join("\0");
+  const scopes = [...(client.connect.scopes ?? [])];
+  const scopeKey = scopes.toSorted().join("\0");
+  const hasCurrentScopes = () => {
+    const current = client.connect.scopes;
+    if ((current?.length ?? 0) !== scopes.length) {
+      return false;
+    }
+    for (let index = 0; index < scopes.length; index++) {
+      if (current![index] !== scopes[index]) {
+        return current!.toSorted().join("\0") === scopeKey;
+      }
+    }
+    return true;
+  };
   const access = client.internal?.operatorAccessAuthority;
   const connectionSignal = client.connectionSignal;
   const projection = getSessionRowProjection();
@@ -183,6 +302,21 @@ export async function prepareControlUiSessionPrRead(params: {
     return undefined;
   }
   let aliasRevision = -1;
+  let retained: ControlUiSessionPrTarget | undefined;
+  let capture:
+    | {
+        cfg: OpenClawConfig;
+        query: { key: string; agentId: string };
+        selected: EntryRow;
+        sharing: object | undefined;
+        viewer: object;
+        configRevision: ReturnType<typeof getRuntimeConfigSnapshotMetadata>;
+        profileVersion: number;
+        member: boolean;
+        profile: GatewayClient["preparedSessionProfile"];
+        assertAgentAdmitted: () => void;
+      }
+    | undefined;
   const captureCurrent = () => {
     try {
       const currentActor = resolveGatewayOperatorRoleActor(client);
@@ -197,7 +331,7 @@ export async function prepareControlUiSessionPrRead(params: {
         client.authenticatedUserId !== userInput ||
         currentActor?.kind !== actorKind ||
         (currentActor?.kind === "operator" ? currentActor.profileId : undefined) !== actorProfile ||
-        [...(client.connect.scopes ?? [])].toSorted().join("\0") !== scopes ||
+        !hasCurrentScopes() ||
         client.internal?.operatorAccessAuthority !== access ||
         !hasCurrentGatewayOperatorAccess(access)
       ) {
@@ -205,17 +339,47 @@ export async function prepareControlUiSessionPrRead(params: {
       }
       const currentAliasRevision = readUserProfileAliasRevision();
       if (currentAliasRevision !== aliasRevision) {
+        capture = undefined;
         if (actorProfile && readResidentUserProfileId(actorProfile) !== actorProfile) {
           return undefined;
         }
         aliasRevision = currentAliasRevision;
       }
       const cfg = getRuntimeConfig();
+      if (getSessionRowProjection() !== projection) {
+        return undefined;
+      }
+      void projection.state;
+      const sharing = projection.sharingRevision;
+      const configRevision = getRuntimeConfigSnapshotMetadata();
+      const profileVersion = readUserProfileVersion();
+      const member = operatorRoleSubject(client.preparedSessionProfile).openclawIdMember;
+      const viewer =
+        capture &&
+        sharing &&
+        capture.cfg === cfg &&
+        capture.configRevision === configRevision &&
+        capture.profileVersion === profileVersion &&
+        capture.member === member &&
+        capture.profile === client.preparedSessionProfile &&
+        !client.internal?.operatorRunAuthority &&
+        (!(
+          isNamedOperatorRoleEnforcementEnabled(cfg) ||
+          resolveOperatorRolePolicy(client, cfg) !== undefined
+        ) ||
+          actorKind === "system" ||
+          (actorProfile && client.preparedSessionProfile?.aliases.has(actorProfile)))
+          ? capture.viewer
+          : {};
+      if (capture?.viewer === viewer && capture.sharing === sharing) {
+        capture.assertAgentAdmitted();
+        return capture;
+      }
       if (
         authorizeCurrentOperatorRoleScopes(client, cfg) ||
         !roleScopesAllow({
           role: "operator",
-          requestedScopes: [READ_SCOPE],
+          requestedScopes: [params.allowOwnImportedPullRequest ? SESSION_READ_SCOPE : READ_SCOPE],
           allowedScopes: client.connect.scopes ?? [],
         })
       ) {
@@ -225,23 +389,41 @@ export async function prepareControlUiSessionPrRead(params: {
       if (!requested.ok) {
         return undefined;
       }
-      if (getSessionRowProjection() !== projection) {
-        return undefined;
-      }
       const query = { key: sessionKey, agentId: requested.agentId };
       const selected = projection.capture(query);
-      // Exact reads prepare this session; unrelated pending membership must not hide it.
       if (
-        !selected?.entry ||
+        !hasEntry(selected) ||
         !projection.isCurrent(selected) ||
         (isIncognitoSessionKey(selected.key)
           ? projection.needsMembershipPreparation()
           : projection.sharingTargetState(query).status !== "ready") ||
-        createSessionListEntryFilter({ cfg, client })?.(selected.key, selected.entry) === false
+        createSessionListEntryFilter({
+          cfg,
+          client,
+          membership: isIncognitoSessionKey(selected.key)
+            ? undefined
+            : projection.readMembership({
+                ...query,
+                storePath: selected.storeTarget.storePath,
+              }),
+        })?.(selected.key, selected.entry) === false
       ) {
         return undefined;
       }
-      return { cfg, query, selected };
+      const current = {
+        cfg,
+        query,
+        selected,
+        sharing,
+        viewer,
+        configRevision,
+        profileVersion,
+        member,
+        profile: client.preparedSessionProfile,
+        assertAgentAdmitted: captureAgentDatabaseAdmission(requested.agentId),
+      };
+      capture = isIncognitoSessionKey(selected.key) ? undefined : current;
+      return current;
     } catch {
       return undefined;
     }
@@ -251,23 +433,104 @@ export async function prepareControlUiSessionPrRead(params: {
     captured: NonNullable<ReturnType<typeof captureCurrent>>,
   ) => {
     try {
-      // Authorize transient private rows before preparing presentation; resident rows reuse it.
       const current = read.describe(captured.query, captured.selected);
       const storePath = current?.storeTarget.storePath;
       if (!current || !storePath) {
         return undefined;
       }
       const repository = current.materialized.row.repository ?? null;
-      const target = resolveProjectedControlUiSessionPrTarget(captured.cfg, current);
-      return target ? { target, repository } : undefined;
-    } catch {
+      const revision = projection.sharingRevision;
+      const targets =
+        revision && !isIncognitoSessionKey(current.key)
+          ? getOrCreateWeakOwnerMap(
+              params.allowOwnImportedPullRequest ? boundProjectedTargets : projectedTargets,
+              revision,
+            )
+          : undefined;
+      let projectedTarget = targets?.get(current);
+      if (!targets?.has(current)) {
+        projectedTarget = resolveProjectedControlUiSessionPrTarget(captured.cfg, current, {
+          includeBoundPullRequest: params.allowOwnImportedPullRequest,
+        });
+        targets?.set(current, projectedTarget);
+      }
+      if (!projectedTarget) {
+        return undefined;
+      }
+      const sessionOnly = !roleScopesAllow({
+        role: "operator",
+        requestedScopes: [READ_SCOPE],
+        allowedScopes: client.connect.scopes ?? [],
+      });
+      if (sessionOnly) {
+        if (
+          !actorProfile ||
+          !projectedTarget.githubPullRequest?.preparedHeadCommit ||
+          !isSessionCreatorProfile(current.entry.createdActor, actorProfile)
+        ) {
+          return undefined;
+        }
+        const ownReader = captureOwnGitHubPullRequestReader(actorProfile, () =>
+          resolveConfiguredGitHubHost(getRuntimeConfig()),
+        );
+        const identity = JSON.stringify([projectedTarget.identity, ownReader.identity]);
+        return {
+          target: {
+            ...projectedTarget,
+            ownGitHubProfileId: actorProfile,
+            ownGitHubIdentity: ownReader.identity,
+            identity,
+            branchIdentity: identity,
+            assertCurrent: ownReader.assertCurrent,
+          },
+          repository,
+          projectedIdentity: projectedTarget.identity,
+        };
+      }
+      const target = withControlUiTaskPrTarget(
+        projectedTarget,
+        projection,
+        current,
+        () => {
+          const cfg = getRuntimeConfig();
+          const isCreator = prepareSessionCreatorProfile(profileInput ?? actorProfile);
+          const filter = createSessionListEntryFilter({ cfg, client }, isCreator);
+          const identity = sharingIdentity(client, resolveGatewayOperatorRoleActor(client));
+          return filter
+            ? (row) =>
+                filter(
+                  row.key,
+                  row.entry,
+                  identity !== undefined &&
+                    projection.hasMembership(row.storeTarget.storePath, row.key, identity.id),
+                )
+            : undefined;
+        },
+        actorProfile,
+      );
+      return { target, repository, projectedIdentity: projectedTarget.identity };
+    } catch (error) {
+      if (error instanceof SessionRowFactsPending) {
+        throw error;
+      }
       return undefined;
     }
   };
-  const readCurrent: ControlUiSessionPrRead = async () => {
+  return async () => {
     try {
       if (getSessionRowProjection() !== projection) {
         return undefined;
+      }
+      if (retained) {
+        try {
+          retained.assertCurrent?.();
+          return retained;
+        } catch {
+          retained = undefined;
+        }
+      }
+      if (projection.needsMembershipPreparation()) {
+        await projection.prepareMembership();
       }
       const target = await withReadySessionRows(
         projection,
@@ -291,6 +554,9 @@ export async function prepareControlUiSessionPrRead(params: {
           }
           return {
             ...prepared,
+            cfg: captured.cfg,
+            taskRevision: projection.readTaskPublicationRevision(),
+            factsRevision: captured.selected.databaseFactsRevision,
             captured: privateRow ? undefined : captured.selected,
             privateSource: privateRow
               ? {
@@ -303,26 +569,66 @@ export async function prepareControlUiSessionPrRead(params: {
           };
         },
       );
-      return target
+      let validatedViewer: object | undefined;
+      const result = target
         ? {
             ...target.target,
+            ...(params.taskReceiptsOnly
+              ? {
+                  taskReceiptsOnly: true,
+                  identity: receiptsOnlyTargetIdentity(target.target.identity),
+                }
+              : {}),
             assertCurrent: () => {
               const current = captureCurrent();
               const original = target.privateSource;
+              let refreshedRow: MaterializedRow | undefined;
               if (!current) {
                 throw new Error("Session pull-request target changed");
               }
-              if (!original) {
+              if (
+                !original &&
+                (current.selected !== target.captured ||
+                  current.selected.databaseFactsRevision !== target.factsRevision ||
+                  current.cfg !== target.cfg ||
+                  (current.selected.materialized?.row.repository ?? null) !== target.repository)
+              ) {
+                if (current.selected.generation !== target.captured?.generation) {
+                  throw new Error("Session pull-request target changed");
+                }
+                if (!isPreparedSessionRowDatabaseFacts(current.selected.retainedDatabaseFacts)) {
+                  throw new SessionRowFactsPending([current.query]);
+                }
+                const row = projection.describe(current.query, current.selected);
                 if (
-                  current.selected !== target.captured ||
-                  !target.captured ||
-                  !projection.isCurrent(target.captured)
+                  !row ||
+                  resolveProjectedControlUiSessionPrTarget(current.cfg, row, {
+                    includeBoundPullRequest: params.allowOwnImportedPullRequest,
+                  })?.identity !== target.projectedIdentity
                 ) {
                   throw new Error("Session pull-request target changed");
                 }
+                refreshedRow = row;
+              }
+              if (
+                original ||
+                target.target.ownGitHubProfileId ||
+                current.viewer !== validatedViewer ||
+                projection.readTaskPublicationRevision() !== target.taskRevision
+              ) {
+                target.target.assertCurrent?.();
+                validatedViewer = current.viewer;
+              }
+              if (!original) {
+                target.taskRevision = projection.readTaskPublicationRevision();
+                if (refreshedRow) {
+                  target.captured = refreshedRow;
+                  target.factsRevision = refreshedRow.databaseFactsRevision;
+                  target.cfg = current.cfg;
+                  target.repository = refreshedRow.materialized.row.repository ?? null;
+                }
                 return;
               }
-              // Private acquisition creates a new Row; retain only its native incarnation and facts.
               const { selected } = current;
               if (
                 selected.generation !== original.generation ||
@@ -344,6 +650,7 @@ export async function prepareControlUiSessionPrRead(params: {
                     entry: selected.entry,
                   },
                   target.repository,
+                  { includeBoundPullRequest: params.allowOwnImportedPullRequest },
                 )?.identity !== target.target.identity
               ) {
                 throw new Error("Session pull-request target changed");
@@ -351,9 +658,10 @@ export async function prepareControlUiSessionPrRead(params: {
             },
           }
         : undefined;
+      retained = target?.privateSource || target?.target.ownGitHubProfileId ? undefined : result;
+      return result;
     } catch {
       return undefined;
     }
   };
-  return (await readCurrent()) ? readCurrent : undefined;
 }

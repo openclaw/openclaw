@@ -31,14 +31,12 @@ export function updateSidebarSessionLayout(
   },
 ): SidebarSessionLayouts {
   const key = sessionKey.trim();
-  const layouts = normalizeSidebarSessionLayouts(current);
+  const layouts = { ...current };
   if (!key) {
     return layouts;
   }
   const previous = layouts[key];
   const normalized = normalizeSidebarLayout(layout);
-  // Width/dock changes must not save a route/tool’s one-off presentation over
-  // an existing preference, particularly an unmarked legacy layout.
   const next =
     options?.geometryOnly && previous
       ? {
@@ -58,17 +56,15 @@ export function updateSidebarSessionLayout(
         }
       : normalized;
   delete layouts[key];
-  layouts[key] = normalizeSidebarLayout({
+  layouts[key] = {
     ...next,
-    // Only an explicit presentation choice may replace the stored preference.
-    // Other layout writes can carry stale metadata from a retained pane.
     dashboardPresentationOverride:
       options?.dashboardPresentationOverride !== undefined
         ? options.dashboardPresentationOverride
         : previous
           ? previous.dashboardPresentationOverride
           : null,
-  });
+  };
   return Object.fromEntries(Object.entries(layouts).slice(-MAX_SIDEBAR_SESSION_LAYOUTS));
 }
 
@@ -93,7 +89,7 @@ export function updateSidebarSessionActivePanel(
 ): SidebarSessionActivePanels {
   const key = sessionKey.trim();
   const id = panelId.trim();
-  const selections = normalizeSidebarSessionActivePanels(current);
+  const selections = { ...current };
   if (!key || !id) {
     return selections;
   }

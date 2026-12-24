@@ -1,14 +1,15 @@
 import { isFallbackSummaryError } from "../../agents/model-fallback-attempt.js";
 import {
   isAgentRunDirectAbortReason,
+  isAgentRunResetAbortReason,
   isAgentRunRestartAbortReason,
   isAgentRunSupersededAbortReason,
   isSessionPlacementSettlementClosedError,
   resolveAgentRunAbortLifecycleFields,
   resolveAgentRunErrorLifecycleFields,
 } from "../../agents/run-termination.js";
-import { CommandLaneClearedError, GatewayDrainingError } from "../../process/command-queue.js";
-import type { ReplyOperation } from "./reply-run-registry.js";
+import { GatewayDrainingError } from "../../process/command-queue.js";
+import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 
 export function buildRestartLifecycleReplyText(): string {
   return "⚠️ Gateway is restarting. Please wait a few seconds and try again.";
@@ -51,6 +52,9 @@ export function resolveReplyOperationTerminationFields(
   signal: AbortSignal | undefined,
   replyOperation?: ReplyOperation,
 ) {
+  if (isAgentRunResetAbortReason(replyOperation?.abortSignal?.reason)) {
+    return resolveAgentRunAbortLifecycleFields(replyOperation?.abortSignal);
+  }
   const ownerReason = resolveReplyOperationAbortReason(replyOperation);
   return {
     ...resolveAgentRunErrorLifecycleFields(error, signal),
@@ -73,8 +77,10 @@ export function resolveReplyOperationAbortReason(
   error?: unknown,
   signal: AbortSignal | undefined = replyOperation?.abortSignal,
 ): "user" | "restart" | "superseded" | undefined {
+  if (isAgentRunResetAbortReason(replyOperation?.abortSignal?.reason)) {
+    return "user";
+  }
   const errorStopReason = resolveAgentRunErrorLifecycleFields(error, undefined).stopReason;
-  // Operation-owned settlement precedes the caller signal, which precedes thrown markers.
   return hasReplyOperationAbort(replyOperation, "aborted_for_restart", isAgentRunRestartAbortReason)
     ? "restart"
     : isReplyOperationSuperseded(replyOperation)
@@ -84,14 +90,14 @@ export function resolveReplyOperationAbortReason(
           ? "restart"
           : errorStopReason === "superseded"
             ? "superseded"
-            : isAgentRunDirectAbortReason(error) || isReplyOperationUserAbort(replyOperation)
+            : isAgentRunDirectAbortReason(error) ||
+                isAgentRunResetAbortReason(error) ||
+                isReplyOperationUserAbort(replyOperation)
               ? "user"
               : undefined));
 }
 
-export function resolveRestartLifecycleError(
-  error: unknown,
-): GatewayDrainingError | CommandLaneClearedError | undefined {
+export function resolveRestartLifecycleError(error: unknown): GatewayDrainingError | undefined {
   const pending = [error];
   const seen = new Set<unknown>();
   for (const candidate of pending) {
@@ -99,7 +105,7 @@ export function resolveRestartLifecycleError(
       continue;
     }
     seen.add(candidate);
-    if (candidate instanceof GatewayDrainingError || candidate instanceof CommandLaneClearedError) {
+    if (candidate instanceof GatewayDrainingError) {
       return candidate;
     }
     if (isFallbackSummaryError(candidate)) {

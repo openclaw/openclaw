@@ -9,10 +9,6 @@ export type NativeChatDrafts = {
   dispose: () => void;
 };
 
-function getWebview(): WebView2Bridge | undefined {
-  return (window as Window & { chrome?: { webview?: WebView2Bridge } }).chrome?.webview;
-}
-
 function readNativeDraft(raw: unknown): string | null {
   if (!raw || typeof raw !== "object" || !("type" in raw) || raw.type !== "draft-text") {
     return null;
@@ -22,14 +18,8 @@ function readNativeDraft(raw: unknown): string | null {
   return typeof text === "string" ? text : null;
 }
 
-/**
- * Subscribes to WebView2 native messages and sends the ready handshake.
- * addEventListener is called BEFORE the ready handshake so no messages
- * are missed between the handshake and the first listen.
- * Drafts received while Chat is not mounted are retained for its next subscriber.
- */
 export function createNativeChatDrafts(): NativeChatDrafts {
-  const bridge = getWebview();
+  const bridge = (window as Window & { chrome?: { webview?: WebView2Bridge } }).chrome?.webview;
   if (!bridge) {
     return {
       subscribe: () => () => {},
@@ -54,8 +44,8 @@ export function createNativeChatDrafts(): NativeChatDrafts {
   };
 
   bridge.addEventListener("message", handler);
-  // WebView2's one-argument host API is distinct from Window.postMessage.
-  getWebview()?.postMessage({ type: "ready" });
+  // oxlint-disable-next-line unicorn/require-post-message-target-origin
+  bridge.postMessage({ type: "ready" });
 
   return {
     subscribe(listener) {

@@ -5,47 +5,33 @@ import {
   stripInternalRuntimeContext,
 } from "../agents/internal-runtime-context.js";
 import { splitTrailingDirective } from "../auto-reply/reply/streaming-directives.js";
-import {
-  SILENT_REPLY_TOKEN,
-  startsWithSilentToken,
-  stripLeadingSilentToken,
-} from "../auto-reply/tokens.js";
 import { isRelativeAssistantMediaReference, splitMediaOutput } from "../media/parse-output.js";
 import { resolveAssistantEventPhase } from "../shared/chat-message-content.js";
 import {
-  createActivatedProjector,
   createConditionalTextProjector,
   createTextProjection,
   type TextFilter,
   type TextProjection,
 } from "../shared/text/text-projection.js";
+import { cleanDeferredFinalText } from "../tts/captioned-final.js";
 import {
   inlineDirectiveDisplayTextFilter,
   stripInlineDirectiveTagsForDisplay,
 } from "../utils/directive-tags.js";
 import type { AssistantTextSnapshot } from "./agent-event-assistant-text.js";
 import { stripAssistantMediaDirectivesForDisplay } from "./chat-display-projection.helpers.js";
-import {
-  isSuppressedControlReplyLeadFragment,
-  isSuppressedControlReplyText,
-  stripSuppressedControlReplyToken,
-  SUPPRESSED_CONTROL_REPLY_TOKENS,
-} from "./control-reply-text.js";
 
-const MAX_LIVE_CHAT_BUFFER_CHARS = 500_000;
+export const MAX_LIVE_CHAT_BUFFER_CHARS = 500_000;
 
-/** Cap live display text without letting later snapshots resurrect the retired prefix. */
 export function capLiveAssistantText(snapshot: AssistantTextSnapshot): string {
   const { text, scope } = snapshot;
-  const capped =
-    text.length > MAX_LIVE_CHAT_BUFFER_CHARS
-      ? sliceUtf16Safe(text, -MAX_LIVE_CHAT_BUFFER_CHARS)
-      : text;
+  if (text.length <= MAX_LIVE_CHAT_BUFFER_CHARS) {
+    return text;
+  }
+  const capped = sliceUtf16Safe(text, -MAX_LIVE_CHAT_BUFFER_CHARS);
   if (scope) {
     const retired = text.length - capped.length;
     const retiredAfterPrefix = Math.max(0, retired - scope.prefix.length);
-    // Retire padding with its prefix, including a cap that cuts through the
-    // separator. Later deltas must not recreate or consume those newlines.
     scope.boundaryNewlines =
       retiredAfterPrefix > scope.separatorLength
         ? 0
@@ -56,7 +42,10 @@ export function capLiveAssistantText(snapshot: AssistantTextSnapshot): string {
   return capped;
 }
 
-/** Removes runtime-only context/directive tags from the merged live assistant buffer. */
+function stripLiveSpeech(text: string): string {
+  return text.includes("[[") ? cleanDeferredFinalText(text) : text;
+}
+
 export function normalizeLiveAssistantBufferedText(
   text: string,
   options?: {
@@ -64,7 +53,8 @@ export function normalizeLiveAssistantBufferedText(
     managedMediaUrls?: readonly string[];
   },
 ): string {
-  const normalized = stripInternalRuntimeContext(stripInlineDirectiveTagsForDisplay(text).text);
+  const stripped = stripInternalRuntimeContext(stripInlineDirectiveTagsForDisplay(text).text);
+  const normalized = stripLiveSpeech(stripped);
   return stripAssistantMediaDirectivesForDisplay(
     options?.final ? normalized : stripPendingLiveAssistantTail(normalized),
     options?.managedMediaUrls ?? [],
@@ -78,8 +68,6 @@ function stripPendingLiveAssistantTail(text: string): string {
         extractAudioDirectives: false,
       })
     : undefined;
-  // Hold an ambiguous final line until it is either a client-renderable legacy
-  // reference or a relative pipeline directive that the display projection removes.
   return parsedTail?.mediaUrls?.length &&
     parsedTail.mediaUrls.every((url) => !isRelativeAssistantMediaReference(url))
     ? text
@@ -108,54 +96,25 @@ const pendingLiveAssistantTailFilter: TextFilter = {
           if (mediaPrefixLength === 0 && /\s/u.test(char)) {
             continue;
           }
+          if (mediaPrefixLength === 0 && "*_`".includes(char)) {
+            continue;
+          }
           possibleMediaLine = char.toUpperCase() === "MEDIA"[mediaPrefixLength];
           if (possibleMediaLine) {
             mediaPrefixLength += 1;
           }
         }
       }
-      // These are negative probes only. The canonical parser still decides whether
-      // a bracket or a MEDIA-prefixed line is an incomplete directive or visible text.
       return openBrackets || previousChar === "[" || (possibleMediaLine && mediaPrefixLength > 0);
     });
   },
 };
 
-/** One run-owned display chain; replacements rebuild every syntax and visibility probe. */
 export function createLiveAssistantTextProjection(options?: {
   managedMediaUrls?: readonly string[];
   final?: boolean;
 }) {
   const managedMediaUrls = [...(options?.managedMediaUrls ?? [])];
-  let classified = projectLiveAssistantBufferedText("");
-  const controlFilter: TextFilter = {
-    transform: (text) => projectLiveAssistantBufferedText(text).text,
-    create: () => {
-      let active = false;
-      let ordinary = false;
-      let hasContent = false;
-      const project = createActivatedProjector({
-        activationTokens: SUPPRESSED_CONTROL_REPLY_TOKENS,
-        transform: (text) => {
-          active = true;
-          classified = projectLiveAssistantBufferedText(text);
-          return classified.text;
-        },
-      });
-      return (input) => {
-        const result = project(input);
-        if (!active) {
-          hasContent ||= /\S/u.test(input.delta ?? input.text);
-          classified =
-            !ordinary && hasContent
-              ? projectLiveAssistantBufferedText(input.text)
-              : { text: input.text, suppress: !input.text, pendingLeadFragment: false };
-          ordinary ||= hasContent && !classified.suppress && !classified.pendingLeadFragment;
-        }
-        return result;
-      };
-    },
-  };
   const projection = createTextProjection([
     inlineDirectiveDisplayTextFilter,
     {
@@ -166,6 +125,7 @@ export function createLiveAssistantTextProjection(options?: {
       ],
       transform: stripInternalRuntimeContext,
     },
+    { activationTokens: ["tts"], transform: stripLiveSpeech },
     ...(options?.final ? [] : [pendingLiveAssistantTailFilter]),
     ...(managedMediaUrls.length
       ? [
@@ -176,24 +136,13 @@ export function createLiveAssistantTextProjection(options?: {
           },
         ]
       : []),
-    controlFilter,
   ]);
-  let previousVisible = "";
-  let previousSuppressed = true;
   const present = (result: TextProjection, replace = false) => {
-    const visible = classified.suppress ? "" : result.text;
-    const delta = replace
-      ? null
-      : classified.suppress
-        ? previousVisible
-          ? null
-          : ""
-        : previousSuppressed
-          ? visible
-          : result.delta;
-    previousVisible = visible;
-    previousSuppressed = classified.suppress;
-    return { ...classified, text: result.text, delta };
+    return {
+      text: result.text,
+      suppress: !result.text,
+      delta: replace ? null : result.delta,
+    };
   };
   return {
     get source() {
@@ -205,29 +154,13 @@ export function createLiveAssistantTextProjection(options?: {
   };
 }
 
-/** Projects buffered assistant text into display text or a suppressed/pending state. */
-export function projectLiveAssistantBufferedText(
-  rawText: string,
-  options?: { suppressLeadFragments?: boolean },
-): {
+export function projectLiveAssistantBufferedText(rawText: string): {
   text: string;
   suppress: boolean;
-  pendingLeadFragment: boolean;
 } {
-  const withoutTrailingControlToken = stripSuppressedControlReplyToken(rawText);
-  const text = startsWithSilentToken(withoutTrailingControlToken, SILENT_REPLY_TOKEN)
-    ? stripLeadingSilentToken(withoutTrailingControlToken, SILENT_REPLY_TOKEN)
-    : withoutTrailingControlToken;
-  if (!text || isSuppressedControlReplyText(text)) {
-    return { text: "", suppress: true, pendingLeadFragment: false };
-  }
-  if (options?.suppressLeadFragments !== false && isSuppressedControlReplyLeadFragment(text)) {
-    return { text, suppress: true, pendingLeadFragment: true };
-  }
-  return { text, suppress: false, pendingLeadFragment: false };
+  return { text: rawText, suppress: !rawText };
 }
 
-/** Returns true when an assistant event phase should not appear in live chat. */
 export function shouldSuppressAssistantEventForLiveChat(data: unknown): boolean {
   return resolveAssistantEventPhase(data) === "commentary";
 }

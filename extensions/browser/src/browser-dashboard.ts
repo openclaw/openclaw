@@ -1,3 +1,4 @@
+import { enqueueKeyedTask } from "openclaw/plugin-sdk/keyed-async-queue";
 import type { SessionEntryCurrentPreparation } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { readRuntimeConfig as getRuntimeConfig } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import {
@@ -23,7 +24,6 @@ import {
   getBrowserStateRuntime,
   getOptionalBrowserStateRuntime,
   isBrowserStateRuntimeCurrent,
-  readCurrentBrowserState,
   type BrowserSessionTabAuthority,
   type BrowserStateRuntime,
 } from "./browser-runtime-state.js";
@@ -252,8 +252,6 @@ async function materialize(
             `Browser dashboard ${definition.name} was temporarily unreachable. Retry; its existing tab has been kept.`,
           );
         }
-        // Opening first revives a stopped managed browser, making its old fingerprint
-        // provably stale. A failed retirement compensates only this new target.
         for (const candidate of superseded) {
           if (
             candidate.tab.dashboard?.state === "stopping" &&
@@ -305,7 +303,6 @@ async function materialize(
       },
     );
   } catch (error) {
-    // Creation owns this exact tab even if the caller or board disappears while opening it.
     if (ownership?.status === "durable") {
       try {
         const outcome = await closeTrackedCdpTarget({
@@ -321,8 +318,6 @@ async function materialize(
           throw new Error(`New dashboard tab cleanup ${outcome.status}`, { cause: error });
         }
       } catch (cleanupError) {
-        // A simultaneous creation and close failure leaves only this new tab,
-        // not a speculative durable cleanup workflow.
         throw new AggregateError(
           [error, cleanupError],
           "Dashboard creation failed; close its newly opened tab manually.",
@@ -332,8 +327,6 @@ async function materialize(
     }
     throw error;
   }
-  // Accepted registration transfers cleanup to the durable owner. Later caller
-  // cancellation or definition changes must not compensate a committed target.
   assertAuthority(authority);
   emitDashboardChanged(definition, authority);
   for (const { tab: previous } of superseded) {
@@ -348,7 +341,6 @@ async function materialize(
   return responseFor(definition, materialized);
 }
 
-/** Re-resolve immediately before a model action crosses into Browser's normal dispatch. */
 export async function assertBrowserDashboardTargetCurrent(
   response: BrowserDashboardResponse,
   agentId: string | undefined,
@@ -381,6 +373,7 @@ export async function assertBrowserDashboardTargetCurrent(
       cdpUrl: profile.cdpUrl,
       nativeTargetId: current.nativeTargetId,
       signal: authority.signal,
+      ssrfPolicy: resolveCdpControlPolicy(profile),
     });
     await assertDefinitionCurrent(definition, authority);
     const retained = (await tabsForDefinition(definition, authority, current.storageKey)).find(
@@ -413,39 +406,28 @@ async function serializeDashboardOperation(
   const definition = await requireDefinition(request, boundAuthority);
   const operations = runtime.dashboardOperations;
   const key = operationKey(definition);
-  const previous = operations.get(key);
-  const promise = (async () => {
-    // A failed open does not poison queued callers; each gets its own attempt.
-    await previous?.promise.catch(() => undefined);
-    const current = await requireDefinition(definition, boundAuthority);
-    return await execute(current, boundAuthority);
-  })();
-  const pending = { promise };
-  // Publish each admitted successor before awaiting it, so Stop follows the full queue.
-  operations.set(key, pending);
-  try {
-    return await promise;
-  } finally {
-    if (operations.get(key) === pending) {
-      operations.delete(key);
-    }
-  }
+  return await enqueueKeyedTask({
+    tails: operations,
+    key,
+    task: async () => {
+      const current = await requireDefinition(definition, boundAuthority);
+      return await execute(current, boundAuthority);
+    },
+  });
 }
 
-/** Materialize once per board instance; hidden views do not own the target lifetime. */
 export async function requestBrowserDashboard(
   request: BrowserDashboardRequest & { resume?: boolean },
   authority: BrowserDashboardAuthority = {},
 ): Promise<BrowserDashboardResponse> {
   return await serializeDashboardOperation(request, authority, (definition, current) =>
     withBrowserRequestScope(
-      { managedOnly: true, assertCurrent: () => assertDefinitionCurrent(definition, current) },
+      { assertCurrent: () => assertDefinitionCurrent(definition, current) },
       async () => await materialize(definition, request.resume === true, current),
     ),
   );
 }
 
-/** Read saved Browser lifetime without opening or resuming a target. */
 export async function inspectBrowserDashboard(
   request: BrowserDashboardRequest,
   suppliedAuthority: BrowserDashboardAuthority = {},
@@ -460,7 +442,6 @@ export async function inspectBrowserDashboard(
   return responseFor(definition, tab, sameBrowserDashboardDefinition(definition, stoppedIntent));
 }
 
-/** Explicit Stop follows all admitted opens and resumes before closing the owned target. */
 export async function stopBrowserDashboard(
   request: BrowserDashboardRequest,
   authority: BrowserDashboardAuthority = {},
@@ -515,7 +496,6 @@ async function stopMaterializedDashboard(
   return responseFor(definition, current, !current);
 }
 
-/** Existing cleanup cycle reconciles dashboard removal, replacement, and explicit stop. */
 export async function reconcileBrowserDashboards(
   params: {
     sessionKeys?: Array<string | undefined>;
@@ -540,12 +520,8 @@ export async function reconcileBrowserDashboards(
   if (!isCurrent()) {
     return closed;
   }
-  const tabs = await readCurrentBrowserState(
-    runtime,
-    () => readBrowserDashboardTabs(undefined, { runtime }),
-    params.isCurrent,
-  );
-  if (!tabs || !isCurrent()) {
+  const tabs = await readBrowserDashboardTabs(undefined, { runtime });
+  if (!isCurrent()) {
     return closed;
   }
   for (const tab of tabs) {
@@ -588,12 +564,8 @@ export async function reconcileBrowserDashboards(
   if (!isCurrent()) {
     return closed;
   }
-  const intents = await readCurrentBrowserState(
-    runtime,
-    () => readBrowserDashboardStopIntents({ runtime }),
-    params.isCurrent,
-  );
-  if (!intents || !isCurrent()) {
+  const intents = await readBrowserDashboardStopIntents({ runtime });
+  if (!isCurrent()) {
     return closed;
   }
   for (const intent of intents) {

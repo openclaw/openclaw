@@ -1,12 +1,13 @@
+import { enqueueKeyedTask } from "openclaw/plugin-sdk/keyed-async-queue";
 import { createPluginStateErrorReporter } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { getDiscordRuntime } from "../runtime.js";
+import { stripUndefinedFields } from "../internal/undefined-fields.js";
 import {
   BINDINGS_BY_THREAD_ID,
   PERSIST_BY_ACCOUNT_ID,
   THREAD_BINDINGS_STATE,
-  normalizePersistedBinding,
+  getThreadBindingsRuntime,
   openThreadBindingsStore,
   openThreadBindingsStoreAsync,
   removeBindingRecord,
@@ -28,15 +29,7 @@ function snapshotThreadBindingJson(value: unknown): unknown {
 }
 
 export function snapshotThreadBindingMetadata(input: { metadata?: Record<string, unknown> }) {
-  return asOptionalObjectRecord(
-    snapshotThreadBindingJson(input.metadata ? { ...input.metadata } : undefined),
-  );
-}
-
-function toPersistedBindingRecord(record: ThreadBindingRecord): ThreadBindingRecord {
-  return (
-    normalizePersistedBinding(record.threadId, snapshotThreadBindingJson(record)) ?? { ...record }
-  );
+  return asOptionalObjectRecord(snapshotThreadBindingJson(input.metadata));
 }
 
 export function runThreadBindingAccountOperation<T>(
@@ -46,26 +39,11 @@ export function runThreadBindingAccountOperation<T>(
   if (managers.length === 0) {
     return operation();
   }
-  const tails = THREAD_BINDINGS_STATE.accountOperationTails;
-  const predecessors = managers.map((manager) => tails.get(manager) ?? Promise.resolve());
-  const result = Promise.all(predecessors).then(operation);
-  const settled = result.then(
-    () => {},
-    () => {},
-  );
-  // Reserve every account before yielding; shared persistence is acquired only afterward.
-  for (const manager of managers) {
-    tails.set(manager, settled);
-  }
-  // Idle accounts must not retain the completed caller's async context.
-  void settled.then(() => {
-    for (const manager of managers) {
-      if (tails.get(manager) === settled) {
-        tails.delete(manager);
-      }
-    }
+  return enqueueKeyedTask({
+    tails: THREAD_BINDINGS_STATE.accountOperationTails,
+    keys: managers,
+    task: operation,
   });
-  return result;
 }
 
 export function drainThreadBindingAccountOperations(manager: ThreadBindingManager): Promise<void> {
@@ -123,11 +101,9 @@ export async function commitBindingRecord(params: {
     }
     try {
       const store = openThreadBindingsStoreAsync();
-      // Preserve the namespace's registration order and bounded eviction recency.
       for (const [key, record] of records) {
         assertCurrent();
-        const persisted = toPersistedBindingRecord(record);
-        await store.register(key, persisted, { assertCurrent });
+        await store.register(key, stripUndefinedFields(record), { assertCurrent });
         committedWrites += 1;
         targetCommitted ||= key === params.bindingKey;
       }
@@ -158,7 +134,7 @@ export async function commitBindingRecord(params: {
       }
       if (authorityRefused) {
         createPluginStateErrorReporter(
-          getDiscordRuntime,
+          getThreadBindingsRuntime,
           "discord",
           "thread-bindings",
           "Discord thread binding save interrupted; acknowledged writes were retained.",
@@ -182,7 +158,6 @@ export async function commitBindingRecord(params: {
   if (!targetCommitted) {
     assertCurrent();
   }
-  // Deprecated synchronous calls overlapping worker writes are best effort.
   if (BINDINGS_BY_THREAD_ID.get(params.bindingKey) !== params.previous) {
     return;
   }
@@ -205,13 +180,13 @@ function persistBindingsSync(update?: {
         throw new Error("Discord synchronous compatibility requires atomic state update");
       }
       const next = update.transform(record);
-      store.update(key, () => toPersistedBindingRecord(next));
+      store.update(key, () => stripUndefinedFields(next));
       updatedRecord = next;
       if (next !== record) {
         setBindingRecord(next);
       }
     } else {
-      store.register(key, toPersistedBindingRecord(record));
+      store.register(key, stripUndefinedFields(record));
     }
   }
   for (const entry of store.entries()) {
@@ -224,7 +199,6 @@ function persistBindingsSync(update?: {
   return updatedRecord;
 }
 
-/** Public SDK compatibility only; bundled callers await worker mutations. */
 export function updateBindingRecordSync(params: {
   bindingKey: string;
   transform: (record: ThreadBindingRecord) => ThreadBindingRecord;
@@ -259,7 +233,6 @@ export function updateBindingRecordSync(params: {
   return next;
 }
 
-/** Public SDK compatibility only; bundled callers await worker mutations. */
 export function removeBindingRecordSync(bindingKey: string): ThreadBindingRecord | null {
   const record = BINDINGS_BY_THREAD_ID.get(bindingKey);
   if (!record) {

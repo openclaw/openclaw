@@ -4,12 +4,12 @@ import type {
   ChannelDirectoryEntry,
   ChannelDirectoryEntryKind,
   ChannelId,
+  ChannelMessageActionName,
 } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { defaultRuntime, type RuntimeEnv } from "../../runtime.js";
 import { captureChannelReadAuthority } from "../../shared/channel-read-authority.js";
 import { buildDirectoryCacheKey, DirectoryCache } from "./directory-cache.js";
-// Message CLI actions use scoped registries without activating the process-root registry.
 import { getRuntimeVisibleChannelPlugin } from "./runtime-visible-channels.js";
 import {
   ambiguousTargetError,
@@ -18,7 +18,6 @@ import {
   unknownTargetError,
 } from "./target-errors.js";
 import {
-  buildTargetResolverSignature,
   looksLikeTargetId,
   maybeResolvePluginMessagingTarget,
   normalizeTargetForProvider,
@@ -38,6 +37,8 @@ type ResolveMessagingTargetResult =
 
 const CACHE_TTL_MS = 30 * 60 * 1000;
 const directoryCache = new DirectoryCache<ChannelDirectoryEntry[]>(CACHE_TTL_MS);
+const directoryPluginIds = new WeakMap<ChannelPlugin, number>();
+let nextDirectoryPluginId = 1;
 
 export function resetDirectoryCache(params?: {
   cfg: OpenClawConfig;
@@ -72,32 +73,26 @@ export function formatTargetDisplay(params: {
   channel: ChannelId;
   target: string;
   display?: string;
-  kind?: ChannelDirectoryEntryKind;
 }): string {
   const plugin = getRuntimeVisibleChannelPlugin(params.channel);
   if (plugin?.messaging?.formatTargetDisplay) {
     return plugin.messaging.formatTargetDisplay({
       target: params.target,
       display: params.display,
-      kind: params.kind,
     });
   }
 
   const trimmedTarget = params.target.trim();
   const lowered = trimmedTarget.toLowerCase();
   const display = params.display?.trim();
-  const kind =
-    params.kind ??
-    (lowered.startsWith("user:") ? "user" : lowered.startsWith("channel:") ? "group" : undefined);
-
   if (display) {
     if (display.startsWith("#") || display.startsWith("@")) {
       return display;
     }
-    if (kind === "user") {
+    if (lowered.startsWith("user:")) {
       return `@${display}`;
     }
-    if (kind === "group" || kind === "channel") {
+    if (lowered.startsWith("channel:")) {
       return `#${display}`;
     }
     return display;
@@ -170,13 +165,18 @@ async function getDirectoryEntries(params: {
   preferLiveOnMiss?: boolean;
   plugin?: ChannelPlugin;
 }): Promise<ChannelDirectoryEntry[]> {
-  const signature = buildTargetResolverSignature(params.channel, params.plugin);
+  const plugin = params.plugin ?? getRuntimeVisibleChannelPlugin(params.channel);
+  let pluginId = plugin ? directoryPluginIds.get(plugin) : undefined;
+  if (plugin && pluginId === undefined) {
+    pluginId = nextDirectoryPluginId++;
+    directoryPluginIds.set(plugin, pluginId);
+  }
   const cacheQuery = normalizeLowercaseStringOrEmpty(params.query ?? "");
   const cacheKey = buildDirectoryCacheKey({
     channel: params.channel,
     accountId: params.accountId,
     kind: params.kind,
-    signature,
+    signature: pluginId?.toString(),
     query: cacheQuery,
   });
   const cached = directoryCache.get(cacheKey, params.cfg);
@@ -184,7 +184,6 @@ async function getDirectoryEntries(params: {
     return cached;
   }
   const listEntries = async (useLive: boolean): Promise<ChannelDirectoryEntry[]> => {
-    const plugin = params.plugin ?? getRuntimeVisibleChannelPlugin(params.channel);
     const directory = plugin?.directory;
     if (!directory) {
       return [];
@@ -206,7 +205,6 @@ async function getDirectoryEntries(params: {
   };
   let entries = await listEntries(false);
   if (entries.length === 0 && params.preferLiveOnMiss) {
-    // Empty directory results get one live lookup before caching the final result.
     entries = await listEntries(true);
   }
   directoryCache.set(cacheKey, entries, params.cfg);
@@ -219,13 +217,14 @@ export async function resolveChannelTarget(params: {
   input: string;
   accountId?: string | null;
   preferredKind?: ChannelDirectoryEntryKind;
+  messageAction?: ChannelMessageActionName;
   runtime?: RuntimeEnv;
   unknownTargetMode?: "error" | "normalized";
   plugin?: ChannelPlugin;
 }): Promise<ResolveMessagingTargetResult> {
   const raw = params.input.trim();
   const plugin = params.plugin ?? getRuntimeVisibleChannelPlugin(params.channel);
-  const providerLabel = plugin?.meta?.label ?? params.channel;
+  const providerLabel = plugin?.meta.label ?? params.channel;
   const hint = plugin?.messaging?.targetResolver?.hint;
   if (!raw) {
     return {
@@ -309,7 +308,6 @@ export async function resolveChannelTarget(params: {
       candidates: matches,
     };
   }
-  // Directory misses are the fail-closed boundary for reserved literals.
   if (reservedLiteral) {
     return { ok: false, error: reservedTargetLiteralError(providerLabel, reservedLiteral, hint) };
   }
@@ -336,11 +334,9 @@ export async function lookupDirectoryDisplay(params: {
   channel: ChannelId;
   targetId: string;
   accountId?: string | null;
-  runtime?: RuntimeEnv;
 }): Promise<string | undefined> {
   const normalized = normalizeTargetForProvider(params.channel, params.targetId) ?? params.targetId;
 
-  // Targets can resolve to either peers (DMs) or groups. Try both.
   const directories = await Promise.all(
     (["group", "user"] as const).map((kind) =>
       getDirectoryEntries({
@@ -348,7 +344,6 @@ export async function lookupDirectoryDisplay(params: {
         channel: params.channel,
         accountId: params.accountId,
         kind,
-        runtime: params.runtime,
         preferLiveOnMiss: false,
       }),
     ),

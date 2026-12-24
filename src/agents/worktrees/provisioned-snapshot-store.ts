@@ -10,16 +10,13 @@ type ProvisionedSnapshotEffect = Extract<
   { type: "worktree.snapshot-provisioned-reset" | "worktree.snapshot-provisioned-chunk" }
 >;
 
-/** One captured database generation owns every chunk and cleanup in a snapshot. */
 export function createProvisionedSnapshotWriter(
   env: NodeJS.ProcessEnv,
   worktreeId: string,
   authority: WorktreeWorkerAuthority = {},
 ) {
   const context = captureWorktreeRunEndContext(env);
-  const predicates = structuredClone(authority.predicates);
-  const leaseSet = authority.leaseSet;
-  const assertCurrent = authority.assertCurrent;
+  const { predicates, leaseSet, assertCurrent } = authority;
   let uncertain: { error: unknown } | undefined;
   return async (
     effect: ProvisionedSnapshotEffect,
@@ -52,7 +49,6 @@ export function createProvisionedSnapshotWriter(
         },
       );
     } catch (error) {
-      // Git transports an error's code, while this host retains its native settlement identity.
       if (hasSqliteWorkerOutcomeUnknown(error)) {
         uncertain = { error };
       }

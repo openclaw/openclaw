@@ -1,12 +1,15 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { TelegramNetworkConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   createCpuTrackedWorker,
+  createPluginRuntimeProcessEntrypoint,
   resolveRuntimeWorkerArgv,
   resolveRuntimeWorkerUrl,
 } from "openclaw/plugin-sdk/process-runtime";
+import { resolveDebugProxySettings } from "openclaw/plugin-sdk/proxy-capture";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { TELEGRAM_INGRESS_WORKER_RUNTIME_MARKER } from "./telegram-ingress-worker.protocol.js";
 
-export const TELEGRAM_INGRESS_WORKER_RUNTIME_MARKER = "openclaw.telegram-ingress-worker";
 const TELEGRAM_INGRESS_WORKER_STOP_GRACE_MS = 2_000;
 
 export type TelegramIngressWorkerMessage =
@@ -24,9 +27,7 @@ export type TelegramIngressWorkerMessage =
   | {
       type: "poll-error";
       message: string;
-      /** Telegram Bot API error_code (e.g. 409 for getUpdates conflicts). */
       errorCode?: number;
-      /** Actual server-directed flood wait currently being honored by the worker. */
       retryAfterMs?: number;
       finishedAt: number;
     }
@@ -36,9 +37,9 @@ export type TelegramIngressWorkerMessage =
       queued: number;
     }
   | {
-      type: "update";
+      type: "updates";
       requestId: string;
-      update: unknown;
+      updates: unknown[];
       queued: number;
     };
 
@@ -68,10 +69,11 @@ export type TelegramIngressWorkerOptions = {
   timeoutSeconds?: number;
   network?: TelegramNetworkConfig;
   proxy?: string;
+  debugProxyCapture?: boolean;
 };
 
 type TelegramIngressWorkerHandle = {
-  onMessage(listener: (message: TelegramIngressWorkerMessage) => void): () => void;
+  onMessage?: (message: TelegramIngressWorkerMessage) => void;
   ackSpooledUpdate?(
     requestId: string,
     result: Extract<TelegramIngressWorkerCommand, { type: "spool-ack" }>["result"],
@@ -85,19 +87,16 @@ export type TelegramIngressWorkerFactory = (
 ) => TelegramIngressWorkerHandle;
 
 export const createTelegramIngressWorker: TelegramIngressWorkerFactory = (options) => {
-  const listeners = new Set<(message: TelegramIngressWorkerMessage) => void>();
-  const workerUrl = resolveRuntimeWorkerUrl({
-    currentModuleUrl: import.meta.url,
-    sourceWorkerName: "telegram-ingress-worker.runtime",
-    distWorkerPath: "telegram-ingress-worker.runtime.js",
-    package: {
-      name: "@openclaw/telegram",
-      distWorkerPath: "src/telegram-ingress-worker.runtime.js",
-    },
-  });
+  const workerUrl = resolveRuntimeWorkerUrl(
+    createPluginRuntimeProcessEntrypoint("telegramIngress", import.meta.url),
+  );
   const worker = createCpuTrackedWorker(workerUrl, {
     execArgv: resolveRuntimeWorkerArgv(workerUrl).slice(0, -1),
-    workerData: { ...options, runtime: TELEGRAM_INGRESS_WORKER_RUNTIME_MARKER },
+    workerData: {
+      ...options,
+      debugProxyCapture: resolveDebugProxySettings().enabled,
+      runtime: TELEGRAM_INGRESS_WORKER_RUNTIME_MARKER,
+    },
   });
   const taskPromise = new Promise<void>((resolve, reject) => {
     worker.once("error", reject);
@@ -109,19 +108,14 @@ export const createTelegramIngressWorker: TelegramIngressWorkerFactory = (option
       reject(new Error(`Telegram ingress worker exited with code ${code}`));
     });
   });
-  worker.on("message", (message: TelegramIngressWorkerMessage) => {
-    for (const listener of listeners) {
-      listener(message);
-    }
-  });
+  worker.on(
+    "message",
+    AsyncLocalStorage.bind((message: TelegramIngressWorkerMessage) => {
+      handle.onMessage?.(message);
+    }),
+  );
 
-  return {
-    onMessage(listener) {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
+  const handle: TelegramIngressWorkerHandle = {
     ackSpooledUpdate(requestId, result) {
       try {
         worker.postMessage(
@@ -132,12 +126,9 @@ export const createTelegramIngressWorker: TelegramIngressWorkerFactory = (option
           } satisfies TelegramIngressWorkerCommand,
           [],
         );
-      } catch {
-        // Worker may have exited after the parent committed the queue write.
-      }
+      } catch {}
     },
     async stop() {
-      // Forced termination is replay-safe: the parent commits each update before its ACK.
       await raceWithTimeout(
         () => {
           worker.postMessage({ type: "stop" } satisfies TelegramIngressWorkerCommand, []);
@@ -152,4 +143,5 @@ export const createTelegramIngressWorker: TelegramIngressWorkerFactory = (option
       return taskPromise;
     },
   };
+  return handle;
 };

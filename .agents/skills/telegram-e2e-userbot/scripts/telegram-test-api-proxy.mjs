@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import http from "node:http";
+import net from "node:net";
 import { Readable } from "node:stream";
 
 // grammY supports client.environment="test", but OpenClaw does not expose it
@@ -55,7 +56,9 @@ function telegramApiMethod(pathname) {
   return pathname.match(/^\/bot[^/]+\/([^/?]+)/u)?.[1];
 }
 
-function reportProxyFailure(error, phase, method) {
+// Error messages, URLs, and arbitrary names/codes can contain bot tokens. Diagnostics emit
+// only fixed phases, allowlisted atoms, and integers so retained QA logs remain safe to publish.
+function safeErrorAtoms(error) {
   let current = error;
   let errorCode;
   for (let depth = 0; depth < 4 && current && typeof current === "object"; depth += 1) {
@@ -65,8 +68,14 @@ function reportProxyFailure(error, phase, method) {
     }
     current = current.cause;
   }
-  // Error messages, URLs, and arbitrary names/codes can contain bot tokens. Emit only
-  // fixed phases and allowlisted atoms so retained QA logs remain safe to publish.
+  return {
+    errorClass:
+      error instanceof TypeError ? "TypeError" : error instanceof Error ? "Error" : "unknown",
+    errorCode: errorCode ?? (error?.name === "TimeoutError" ? "TIMEOUT" : "unknown"),
+  };
+}
+
+function reportProxyFailure(error, phase, method) {
   const safeMethod =
     typeof method === "string" && /^[A-Za-z][A-Za-z0-9_]{0,63}$/u.test(method) ? method : "unknown";
   console.error(
@@ -74,41 +83,139 @@ function reportProxyFailure(error, phase, method) {
       event: "telegram_test_api_proxy_failure",
       phase,
       method: safeMethod,
-      errorClass:
-        error instanceof TypeError ? "TypeError" : error instanceof Error ? "Error" : "unknown",
-      errorCode: errorCode ?? "unknown",
+      ...safeErrorAtoms(error),
     }),
   );
 }
 
-async function drainTelegramTestUpdates(apiRoot, token) {
+const safeInteger = (value) => (Number.isSafeInteger(value) ? value : undefined);
+
+// Stale-update draining runs once per scenario transport setup, right after earlier scenarios
+// may have left Telegram flood control (429), a releasing long poll (409), or a transient
+// upstream failure behind. The budget is wall-clock and sized for slow CI runners; each
+// attempt keeps its own abort so one hung request cannot consume the whole budget.
+const DRAIN_BUDGET_MS = 120_000;
+const DRAIN_ATTEMPT_TIMEOUT_MS = 15_000;
+const DRAIN_INITIAL_BACKOFF_MS = 1_000;
+const DRAIN_MAX_BACKOFF_MS = 10_000;
+
+function sleepUntilStopped(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(signal.reason);
+      return;
+    }
+    const stopped = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", stopped);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", stopped, { once: true });
+  });
+}
+
+async function drainTelegramTestUpdates(apiRoot, token, { sleep, stopSignal, assertLeaseHealthy }) {
+  const deadline = Date.now() + DRAIN_BUDGET_MS;
   let offset = 0;
+  let attempt = 0;
+  let backoffMs = DRAIN_INITIAL_BACKOFF_MS;
+  let lastResult = "no failed attempt";
+  const failed = (reason) =>
+    new Error(
+      `Telegram Test Bot API getUpdates failed while draining stale updates after ${attempt} attempt(s); last result ${lastResult}${reason}. Check telegram_test_api_drain_failure log lines and confirm no other process polls this bot.`,
+    );
   for (;;) {
-    const response = await fetch(`${apiRoot}/bot${token}/getUpdates`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ offset, timeout: 0, allowed_updates: ["message", "edited_message"] }),
-      signal: AbortSignal.timeout(15_000),
-    });
-    const payload = await response.json();
-    if (!response.ok || payload?.ok !== true || !Array.isArray(payload.result)) {
-      throw new Error("Telegram Test Bot API getUpdates failed while draining stale updates.");
+    assertLeaseHealthy();
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) throw failed(` within the ${DRAIN_BUDGET_MS / 1_000}s retry budget`);
+    attempt += 1;
+    let status;
+    let telegramErrorCode;
+    let retryAfterMs;
+    let failure;
+    try {
+      const response = await fetch(`${apiRoot}/bot${token}/getUpdates`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          offset,
+          timeout: 0,
+          allowed_updates: ["message", "edited_message"],
+        }),
+        // Proxy teardown cancels the attempt; the remaining budget caps how long it may hang.
+        signal: AbortSignal.any([
+          stopSignal,
+          AbortSignal.timeout(Math.min(DRAIN_ATTEMPT_TIMEOUT_MS, remainingMs)),
+        ]),
+      });
+      status = response.status;
+      const payload = await response.json().catch(() => undefined);
+      if (response.ok && payload?.ok === true && Array.isArray(payload.result)) {
+        if (payload.result.length === 0) return;
+        const updateId = payload.result.at(-1)?.update_id;
+        if (!Number.isSafeInteger(updateId)) {
+          throw new Error("Telegram Test Bot API getUpdates returned an invalid update.");
+        }
+        offset = updateId + 1;
+        backoffMs = DRAIN_INITIAL_BACKOFF_MS;
+        continue;
+      }
+      telegramErrorCode = safeInteger(payload?.error_code);
+      const retryAfter = safeInteger(payload?.parameters?.retry_after);
+      if (retryAfter !== undefined && retryAfter > 0) retryAfterMs = retryAfter * 1_000;
+    } catch (error) {
+      if (status !== undefined) throw error;
+      // Network failures and per-attempt timeouts never reached a Bot API status.
+      failure = error;
     }
-    if (payload.result.length === 0) return;
-    const updateId = payload.result.at(-1)?.update_id;
-    if (!Number.isSafeInteger(updateId)) {
-      throw new Error("Telegram Test Bot API getUpdates returned an invalid update.");
+    // A revoked lease or closed proxy fails every later attempt; stop instead of spending the budget.
+    assertLeaseHealthy();
+    const retryable = status === undefined || status === 409 || status === 429 || status >= 500;
+    console.error(
+      JSON.stringify({
+        event: "telegram_test_api_drain_failure",
+        attempt,
+        status: status ?? "none",
+        telegramErrorCode: telegramErrorCode ?? "none",
+        retryAfterSeconds: retryAfterMs === undefined ? "none" : retryAfterMs / 1_000,
+        retryable,
+        ...(failure === undefined ? {} : safeErrorAtoms(failure)),
+      }),
+    );
+    lastResult =
+      status === undefined
+        ? `no HTTP response (${safeErrorAtoms(failure).errorCode})`
+        : `HTTP ${status}${telegramErrorCode === undefined ? "" : `, error_code ${telegramErrorCode}`}`;
+    if (!retryable) throw failed(" (not retryable)");
+    const delayMs = retryAfterMs ?? backoffMs;
+    if (Date.now() + delayMs >= deadline) {
+      throw failed(` within the ${DRAIN_BUDGET_MS / 1_000}s retry budget`);
     }
-    offset = updateId + 1;
+    await sleep(delayMs, stopSignal);
+    if (retryAfterMs === undefined) backoffMs = Math.min(backoffMs * 2, DRAIN_MAX_BACKOFF_MS);
   }
+}
+
+// IPv6 loopback, or (`dualStackLoopback`) the client's address family, so a
+// rejection can fault one route of the Gateway's IPv6/IPv4 transport ladder.
+function socketFamily(socket) {
+  const address = socket.remoteAddress ?? "";
+  return address.includes(":") && !address.startsWith("::ffff:") ? "ipv6" : "ipv4";
 }
 
 export async function startTelegramTestApiProxy({
   host = "127.0.0.1",
+  // Serve `localhost` on both ::1 and 127.0.0.1 so the Gateway's auto-select
+  // route connects over IPv6 and its IPv4-only fallback over IPv4.
+  dualStackLoopback = false,
   port = 0,
   upstream = "https://api.telegram.org",
   fetchImpl = fetch,
   leaseHealth,
+  sleep = sleepUntilStopped,
 } = {}) {
   let responseHold;
   let requestRejection;
@@ -129,8 +236,10 @@ export async function startTelegramTestApiProxy({
     leaseHealth?.assertHealthy();
   };
 
+  const stopController = new AbortController();
   const stop = (error) => {
     leaseError ??= error;
+    stopController.abort(leaseError);
     responseHold = undefined;
     requestRejection = undefined;
     heldResponse?.release.resolve();
@@ -173,6 +282,9 @@ export async function startTelegramTestApiProxy({
     let logged;
     let method;
     let failurePhase = "request";
+    let resetAfterForward = false;
+    let resetMidBody = false;
+    const family = socketFamily(request.socket);
     const recordDoneAt = () => {
       if (logged) {
         logged.doneAt ??= Date.now();
@@ -196,7 +308,7 @@ export async function startTelegramTestApiProxy({
         method ?? (incoming.pathname.startsWith("/file/bot") ? "file" : undefined);
       const ordinal = (methodOrdinals.get(method) ?? 0) + 1;
       // File rows are timing facts only; controls still match the Bot API method.
-      logged = loggedMethod ? { method: loggedMethod, at: Date.now() } : undefined;
+      logged = loggedMethod ? { method: loggedMethod, family, at: Date.now() } : undefined;
       if (logged) {
         if (method !== "getUpdates") {
           requestLog.push(logged);
@@ -231,7 +343,12 @@ export async function startTelegramTestApiProxy({
         }
       }
       const rejection = requestRejection;
-      if (rejection && rejection.method === method) {
+      // "file" matches file downloads, which have no Bot API method.
+      if (
+        rejection &&
+        rejection.method === loggedMethod &&
+        (rejection.family === undefined || rejection.family === family)
+      ) {
         if (rejection.bodyIncludes !== undefined) await readBody();
         const matches =
           requestRejection === rejection &&
@@ -239,6 +356,51 @@ export async function startTelegramTestApiProxy({
             (Buffer.isBuffer(body) && body.includes(rejection.bodyIncludes)));
         if (matches && rejection.skip > 0) {
           rejection.skip -= 1;
+        } else if (matches && rejection.reset) {
+          failurePhase = "lease";
+          assertLeaseHealthy();
+          rejection.times -= 1;
+          if (rejection.times <= 0) requestRejection = undefined;
+          if (rejection.reset === "hang") {
+            // Models a server that accepts the request and never answers: only the
+            // client's own timeout ends it (or proxy shutdown).
+            rejectionEvents.push({
+              method: loggedMethod,
+              ordinal,
+              rejectedAt: Date.now(),
+              upstreamForwarded: false,
+              hang: true,
+            });
+            await readBody();
+            if (logged) logged.status = "hang";
+            await new Promise((resolve) => {
+              const done = () => {
+                stopController.signal.removeEventListener("abort", done);
+                resolve();
+              };
+              response.once("close", done);
+              stopController.signal.addEventListener("abort", done, { once: true });
+            });
+            request.socket.destroy();
+            return;
+          }
+          resetAfterForward = rejection.reset === "after-forward";
+          resetMidBody = rejection.reset === "mid-body";
+          if (rejection.reset === "before-forward") {
+            // Models a request lost on the way: Telegram never sees it.
+            rejectionEvents.push({
+              method: loggedMethod,
+              family,
+              ordinal,
+              rejectedAt: Date.now(),
+              upstreamForwarded: false,
+              reset: true,
+            });
+            await readBody();
+            if (logged) logged.status = "reset";
+            request.socket.resetAndDestroy();
+            return;
+          }
         } else if (matches) {
           failurePhase = "lease";
           assertLeaseHealthy();
@@ -247,7 +409,7 @@ export async function startTelegramTestApiProxy({
           const flood = rejection.retryAfter !== undefined;
           const errorCode = flood ? 429 : 400;
           rejectionEvents.push({
-            method,
+            method: loggedMethod,
             ordinal,
             rejectedAt: Date.now(),
             upstreamForwarded: false,
@@ -274,7 +436,8 @@ export async function startTelegramTestApiProxy({
                 : {
                     ok: false,
                     error_code: 400,
-                    description: "Bad Request: synthetic Telegram E2E rejection",
+                    description:
+                      rejection.description ?? "Bad Request: synthetic Telegram E2E rejection",
                   },
             ),
           );
@@ -289,6 +452,43 @@ export async function startTelegramTestApiProxy({
         signal: upstreamController.signal,
       });
       if (logged) logged.status = result.status;
+      if (resetAfterForward) {
+        // Models the 08:38 incident: Telegram accepted the send, then the
+        // connection reset before its response reached the Gateway (read ECONNRESET).
+        await result.arrayBuffer();
+        rejectionEvents.push({
+          method: loggedMethod,
+          ordinal,
+          rejectedAt: Date.now(),
+          upstreamForwarded: true,
+          upstreamStatus: result.status,
+          reset: true,
+        });
+        request.socket.resetAndDestroy();
+        return;
+      }
+      if (resetMidBody) {
+        // Models a download that drops mid-file: headers and part of the body
+        // reach the Gateway, then the connection resets.
+        const body = Buffer.from(await result.arrayBuffer());
+        rejectionEvents.push({
+          method: loggedMethod,
+          family,
+          ordinal,
+          rejectedAt: Date.now(),
+          upstreamForwarded: true,
+          upstreamStatus: result.status,
+          reset: "mid-body",
+          bytesSent: Math.floor(body.length / 2),
+        });
+        if (logged) logged.status = "reset-mid-body";
+        response.writeHead(result.status, responseHeaders(result.headers));
+        await new Promise((resolve) =>
+          response.write(body.subarray(0, Math.floor(body.length / 2)), resolve),
+        );
+        request.socket.resetAndDestroy();
+        return;
+      }
       failurePhase = "lease";
       assertLeaseHealthy();
       failurePhase = "response-stream";
@@ -372,26 +572,61 @@ export async function startTelegramTestApiProxy({
       upstreamControllers.delete(upstreamController);
     }
   }
-  await new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(port, host, () => {
-      server.off("error", reject);
-      resolve();
+  const listen = (target, listenHost, listenPort) =>
+    new Promise((resolve, reject) => {
+      target.once("error", reject);
+      target.listen(listenPort, listenHost, () => {
+        target.off("error", reject);
+        resolve();
+      });
     });
-  });
+  await listen(server, dualStackLoopback ? "::1" : host, port);
   const address = server.address();
   if (!address || typeof address === "string") {
     server.close();
     throw new Error("Telegram Test Server proxy did not bind a TCP port.");
   }
-  const apiRoot = `http://${host}:${address.port}`;
+  let ipv4Listener;
+  if (dualStackLoopback) {
+    ipv4Listener = net.createServer((socket) => server.emit("connection", socket));
+    try {
+      await listen(ipv4Listener, "127.0.0.1", address.port);
+    } catch (error) {
+      server.close();
+      throw error;
+    }
+  }
+  const apiRoot = `http://${dualStackLoopback ? "localhost" : host}:${address.port}`;
   return {
     apiRoot,
-    drainUpdates: (token) => drainTelegramTestUpdates(apiRoot, token),
-    rejectNextRequest({ method, skip = 0, bodyIncludes, times = 1, retryAfter }) {
+    drainUpdates: (token) =>
+      drainTelegramTestUpdates(apiRoot, token, {
+        sleep,
+        stopSignal: stopController.signal,
+        assertLeaseHealthy,
+      }),
+    rejectNextRequest({
+      method,
+      family,
+      skip = 0,
+      bodyIncludes,
+      times = 1,
+      retryAfter,
+      reset,
+      description,
+    }) {
       assertLeaseHealthy();
       if (requestRejection) throw new Error("A Telegram API request rejection is active.");
-      requestRejection = { method, skip, bodyIncludes, times, retryAfter };
+      requestRejection = {
+        method,
+        family,
+        skip,
+        bodyIncludes,
+        times,
+        retryAfter,
+        reset,
+        description,
+      };
     },
     holdNextResponse({ method, skip = 0 }) {
       assertLeaseHealthy();
@@ -437,7 +672,11 @@ export async function startTelegramTestApiProxy({
     close: () => {
       closing ??= (async () => {
         stop(new Error("Telegram Test Server proxy closed."));
-        await new Promise((resolve) => server.close(() => resolve()));
+        await Promise.all(
+          [server, ipv4Listener]
+            .filter(Boolean)
+            .map((target) => new Promise((resolve) => target.close(() => resolve()))),
+        );
         await Promise.allSettled([...requests]);
       })();
       return closing;

@@ -1,4 +1,3 @@
-/** Shared launchctl execution and result classification for macOS service owners. */
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
@@ -38,7 +37,6 @@ export function launchctlInspectionReason(
   if (result.termination === "error" && ["EACCES", "EPERM"].includes(result.errorCode ?? "")) {
     return "service-manager-access-denied";
   }
-  // Native EPERM/EACCES and launchd's unsupported-domain exit are not absent jobs.
   if (result.termination === "exit" && [1, 13, 125].includes(result.code)) {
     return target.startsWith("system/")
       ? "launchd-system-domain-unavailable"

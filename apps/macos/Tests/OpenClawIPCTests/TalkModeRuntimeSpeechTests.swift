@@ -1,6 +1,5 @@
 import Foundation
 import OpenClawProtocol
-import Speech
 import Testing
 @testable import OpenClaw
 @testable import OpenClawKit
@@ -34,16 +33,24 @@ private final class RuntimeTestAudioCapture: RealtimeTalkAudioCapturing {
 private actor RuntimeTestRelayRequestLog {
     private var methods: [String] = []
     private var sessionIds: [String?] = []
+    private var closeDispositions: [String?] = []
     private nonisolated let changed = AsyncTestSignal()
 
     func record(method: String, params: [String: AnyCodable]?) {
         self.methods.append(method)
         self.sessionIds.append(params?["sessionId"]?.stringValue)
+        if method == "talk.session.close" {
+            self.closeDispositions.append(params?["disposition"]?.stringValue)
+        }
         self.changed.notify()
     }
 
     func snapshot() -> (methods: [String], sessionIds: [String?]) {
         (self.methods, self.sessionIds)
+    }
+
+    func closeDispositionSnapshot() -> [String?] {
+        self.closeDispositions
     }
 
     func waitForCount(_ count: Int, sourceLocation: SourceLocation = #_sourceLocation) async throws {
@@ -58,7 +65,8 @@ private actor RuntimeTestRelayRequestLog {
 @MainActor
 private func makeRecordingRelaySession(
     requests: RuntimeTestRelayRequestLog,
-    audioCapture: RuntimeTestAudioCapture) -> RealtimeTalkRelaySession
+    audioCapture: RuntimeTestAudioCapture,
+    supportsCloseDisposition: Bool = false) -> RealtimeTalkRelaySession
 {
     let session = RealtimeTalkRelaySession(
         transport: RealtimeTalkRelayTransport(
@@ -66,7 +74,8 @@ private func makeRecordingRelaySession(
             request: { method, params, _ in
                 await requests.record(method: method, params: params)
                 return Data("{\"ok\":true}".utf8)
-            }),
+            },
+            supportsCloseDisposition: { supportsCloseDisposition }),
         options: .init(sessionKey: "main", provider: "openai", model: "gpt-realtime-2", voice: nil),
         audioCapture: audioCapture,
         pcmPlayer: RuntimeTestPCMPlayer(),
@@ -209,9 +218,26 @@ private func makeRuntimeTestRealtimeSession(
 
 private func makeRuntimeTestConfigSnapshot(
     sessionKey: String = "main",
-    realtimeModel: String = "gpt-realtime-2") -> ConfigSnapshot
+    realtimeModel: String = "gpt-realtime-2",
+    resolvedSpeech: [String: AnyCodable]? = nil) -> ConfigSnapshot
 {
-    ConfigSnapshot(
+    var talk: [String: AnyCodable] = [
+        "realtime": AnyCodable([
+            "provider": AnyCodable("openai"),
+            "providers": AnyCodable([
+                "openai": AnyCodable([
+                    "model": AnyCodable(realtimeModel),
+                ]),
+            ]),
+            "mode": AnyCodable("realtime"),
+            "transport": AnyCodable("gateway-relay"),
+            "brain": AnyCodable("agent-consult"),
+        ]),
+    ]
+    if let resolvedSpeech {
+        talk["resolved"] = AnyCodable(resolvedSpeech)
+    }
+    return ConfigSnapshot(
         path: nil,
         exists: true,
         raw: nil,
@@ -220,19 +246,7 @@ private func makeRuntimeTestConfigSnapshot(
         valid: true,
         config: [
             "session": AnyCodable(["mainKey": AnyCodable(sessionKey)]),
-            "talk": AnyCodable([
-                "realtime": AnyCodable([
-                    "provider": AnyCodable("openai"),
-                    "providers": AnyCodable([
-                        "openai": AnyCodable([
-                            "model": AnyCodable(realtimeModel),
-                        ]),
-                    ]),
-                    "mode": AnyCodable("realtime"),
-                    "transport": AnyCodable("gateway-relay"),
-                    "brain": AnyCodable("agent-consult"),
-                ]),
-            ]),
+            "talk": AnyCodable(talk),
         ],
         issues: nil)
 }
@@ -362,7 +376,7 @@ private func runtimeTestDependencies(
 {
     let live = TalkModeRuntime.Dependencies.live
     return .init(
-        permissions: .init(supported: { true }, granted: { true }, ensure: { _ in true }),
+        permissions: .init(granted: { true }, ensure: { _ in true }),
         audioCapture: audioCapture,
         pcmPlayer: { RuntimeTestPCMPlayer() },
         selectedSession: live.selectedSession,
@@ -382,16 +396,6 @@ struct TalkModeRuntimeSpeechTests {
         await TestIsolation.withUserDefaultsValues([talkRealtimeRelayEnabledKey: true]) {
             #expect(AppState(preview: true).talkRealtimeRelayEnabled)
         }
-    }
-
-    @Test func `speech request uses dictation defaults`() {
-        let request = SFSpeechAudioBufferRecognitionRequest()
-
-        SpeechRecognitionRequestPolicy.configureInteractiveTranscription(request)
-
-        #expect(request.shouldReportPartialResults)
-        #expect(request.taskHint == .dictation)
-        #expect(!request.requiresOnDeviceRecognition)
     }
 
     @Test func `playback plan routes unsupported local providers through gateway speak`() {
@@ -467,7 +471,10 @@ struct TalkModeRuntimeSpeechTests {
                     return recoveryCapture
                 }))
             let audioCapture = RuntimeTestAudioCapture()
-            let session = makeRecordingRelaySession(requests: requests, audioCapture: audioCapture)
+            let session = makeRecordingRelaySession(
+                requests: requests,
+                audioCapture: audioCapture,
+                supportsCloseDisposition: true)
             defer { session.stop() }
             let generation = await runtime._test_prepareEnabledRealtimeSessionForClose(session)
 
@@ -494,6 +501,8 @@ struct TalkModeRuntimeSpeechTests {
                 let recorded = try await waitForRelayClose(requests)
                 #expect(recorded == ["talk.session.close"])
                 #expect(await requests.snapshot().sessionIds == ["relay-1"])
+                // A failed microphone is not an explicit Stop, so accepted agent work continues.
+                #expect(await requests.closeDispositionSnapshot() == ["detach"])
                 recordRecovery("awaiting microphone signal")
                 try await recoveryStarted.wait("replacement realtime microphone")
                 #expect(recoveryCapture.startCount == 1)
@@ -683,6 +692,10 @@ struct TalkModeRuntimeSpeechTests {
         let player = RuntimeTestPCMPlayer()
         let session = makeRuntimeTestRealtimeSession(player: player)
         let relayGeneration = await runtime._test_prepareEnabledRealtimeSessionForClose(session)
+        TalkModeController.shared.updatePhase(.idle)
+        await runtime.handleRealtimeSpeakingChanged(false, relayGeneration: relayGeneration)
+        #expect(await runtime.phase == .idle)
+        #expect(TalkModeController.shared.phase == .idle)
         TalkModeController.shared.updatePhase(.speaking)
         TalkModeController.shared.updateLevel(0.8)
         TalkModeController.shared.updatePartialTranscript("stale")
@@ -790,11 +803,51 @@ struct TalkModeRuntimeSpeechTests {
         #expect(await requests.snapshot().methods.contains("talk.session.create"))
     }
 
+    @Test func `stale relay startup does not clear a successor listening phase`() async throws {
+        let barrier = RuntimeContinuationBarrier()
+        let requests = RuntimeTestRelayRequestLog()
+        let bootstrap = try makeRuntimeTestBootstrap(
+            requests: requests,
+            createBarrier: barrier)
+        let runtime = TalkModeRuntime(realtimeTalkBootstrapProvider: { bootstrap })
+        let lifecycleGeneration = await runtime._test_prepareEnabledLifecycle()
+        await runtime._test_enableRealtimeRelaySelection()
+        let attempt = Task {
+            do {
+                try await runtime.startRealtimeRelay(generation: lifecycleGeneration)
+                return true
+            } catch {
+                return false
+            }
+        }
+
+        try await waitForRuntimeBarrier(barrier, cleaningUp: attempt)
+        await runtime.setEnabled(false)
+        let successorLifecycle = await runtime._test_prepareEnabledLifecycle()
+        let recognition = try #require(await runtime._test_beginRecognitionAttempt(
+            lifecycleGeneration: successorLifecycle))
+        let relayGeneration = await runtime.realtimeRelayGeneration
+        let accepted = await runtime.commitNativeFallback(
+            recognitionStarted: true,
+            lifecycleGeneration: successorLifecycle,
+            recognitionGeneration: recognition,
+            relayGeneration: relayGeneration,
+            status: nil)
+        #expect(accepted)
+        #expect(await runtime.phase == .listening)
+
+        await barrier.release()
+        #expect(await attempt.value == false)
+        #expect(await runtime.phase == .listening)
+        await runtime.setEnabled(false)
+    }
+
     @Test func `failed realtime bootstrap clears prior Gateway selection`() async throws {
+        let state = await AppState(preview: true)
         let runtime = TalkModeRuntime(realtimeTalkBootstrapProvider: {
             throw RuntimeRelayStartError.failed
-        }, dependencies: .init(
-            permissions: .init(supported: { true }, granted: { true }, ensure: { _ in true }),
+        }, state: { state }, controller: { nil }, dependencies: .init(
+            permissions: .init(granted: { true }, ensure: { _ in true }),
             audioCapture: { RuntimeTestAudioCapture() },
             pcmPlayer: { RuntimeTestPCMPlayer() },
             selectedSession: { nil },
@@ -804,8 +857,19 @@ struct TalkModeRuntimeSpeechTests {
             stopSystem: {},
             stopMLX: {}))
         let staleConfig = await runtime.parseTalkConfig(
-            makeRuntimeTestConfigSnapshot(realtimeModel: "stale-model"))
+            makeRuntimeTestConfigSnapshot(
+                realtimeModel: "stale-model",
+                resolvedSpeech: [
+                    "provider": AnyCodable("openai"),
+                    "config": AnyCodable([
+                        "voiceId": "alloy",
+                        "modelId": "gpt-4o-mini-tts",
+                        "outputFormat": "mp3",
+                        "baseUrl": "https://api.openai.com/v1",
+                    ]),
+                ]))
         await runtime.applyTalkConfig(staleConfig)
+        try #require(await runtime.config?.snapshot.activeProvider == "openai")
         let lifecycleGeneration = await runtime._test_prepareEnabledLifecycle()
         await runtime._test_enableRealtimeRelaySelection()
 
@@ -814,6 +878,12 @@ struct TalkModeRuntimeSpeechTests {
             Issue.record("expected bootstrap failure")
         } catch {}
 
+        let nativeConfig = try #require(await runtime.config)
+        #expect(nativeConfig.snapshot.activeProvider == "openai")
+        #expect(nativeConfig.voiceId == "alloy")
+        #expect(nativeConfig.modelId == "gpt-4o-mini-tts")
+        #expect(nativeConfig.outputFormat == "mp3")
+        #expect(nativeConfig.snapshot.providerConfig?["baseUrl"]?.stringValue == "https://api.openai.com/v1")
         #expect(await runtime.config?.snapshot.realtime.provider == nil)
         #expect(await runtime.config?.snapshot.realtime.modelId == nil)
         #expect(await !runtime.hasGatewayRealtimeRelayTuple)
@@ -1014,13 +1084,18 @@ struct TalkModeRuntimeSpeechTests {
             lifecycleGeneration: lifecycleGeneration))
         let relayGeneration = await runtime.realtimeRelayGeneration
 
+        let controller = TalkModeController.shared
+        controller.updateActiveRoute(isRealtime: true)
+        #expect(!controller.talkReplyChimeAvailable)
+
         #expect(await runtime.commitNativeFallback(
             recognitionStarted: true,
             lifecycleGeneration: lifecycleGeneration,
             recognitionGeneration: recognitionGeneration,
             relayGeneration: relayGeneration,
             status: "native"))
-        #expect(TalkModeController.shared.partialTranscript == "native")
+        #expect(controller.partialTranscript == "native")
+        #expect(controller.talkReplyChimeAvailable)
 
         await runtime.setEnabled(false)
     }
@@ -1040,7 +1115,28 @@ struct TalkModeRuntimeSpeechTests {
             status: "unused"))
         #expect(await runtime.phase == .idle)
         #expect(TalkModeController.shared.phase == .idle)
-        #expect(TalkModeController.shared.partialTranscript ==
+        let message = String(localized: "Talk could not start — check microphone and speech recognition")
+        #expect(TalkModeController.shared.partialTranscript == message)
+        #expect(TalkModeController.shared.failureMessage == message)
+
+        await runtime.setEnabled(false)
+    }
+
+    @Test @MainActor func `failed fallback after relay opt in names realtime`() async throws {
+        let runtime = TalkModeRuntime()
+        let lifecycleGeneration = await runtime._test_prepareEnabledLifecycle()
+        await runtime._test_enableRealtimeRelaySelection()
+        let recognitionGeneration = try #require(await runtime._test_beginRecognitionAttempt(
+            lifecycleGeneration: lifecycleGeneration))
+        let relayGeneration = await runtime.realtimeRelayGeneration
+
+        #expect(await runtime.commitNativeFallback(
+            recognitionStarted: false,
+            lifecycleGeneration: lifecycleGeneration,
+            recognitionGeneration: recognitionGeneration,
+            relayGeneration: relayGeneration,
+            status: nil))
+        #expect(TalkModeController.shared.failureMessage ==
             String(localized: "Realtime unavailable — native speech could not start"))
 
         await runtime.setEnabled(false)

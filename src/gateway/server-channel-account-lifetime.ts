@@ -1,8 +1,10 @@
 import { resolveChannelAccount } from "../channels/account-resolution.js";
 import type { ChannelGatewayContextV2 } from "../channels/plugins/types.adapters.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../channels/plugins/types.plugin.js";
+import type { ChannelAccountSnapshot, ChannelId } from "../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
+import type { SubsystemLogger } from "../logging/subsystem.js";
 import {
   createPluginRuntimeCapabilityLease,
   type PluginRuntimeCapabilityLease,
@@ -14,21 +16,89 @@ import { withPluginServiceScheduler } from "../plugins/service-scheduler-binding
 import { createPluginServiceSchedulerRunner } from "../plugins/service-scheduler-context.js";
 import { createPluginServiceScheduler } from "../plugins/service-scheduler.js";
 import type { PluginServiceSchedulerV1 } from "../plugins/service-scheduler.types.js";
+import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
+import type {
+  ChannelAccountLifecycle,
+  ChannelAccountLifetime,
+  ChannelAccountStopOutcome,
+  StartChannelOptions,
+} from "./server-channel-runtime.types.js";
 
-export type ChannelAccountLifetime = {
-  plugin: ChannelPlugin;
-  abort: AbortController;
-  capabilityLease: PluginRuntimeCapabilityLease;
-  scheduler: PluginServiceSchedulerV1;
-  teardown?: {
-    context: Omit<ChannelGatewayContextV2, "setStatus">;
-    run: (context: ChannelGatewayContextV2) => Promise<void>;
+export function captureChannelAccountRestart(params: {
+  store:
+    | {
+        lifetimes: ReadonlyMap<string, ChannelAccountLifetime>;
+        runtimes: ReadonlyMap<string, ChannelAccountSnapshot>;
+      }
+    | undefined;
+  channelId: ChannelId;
+  accountId: string;
+  reason: StartChannelOptions["reason"];
+  resetRestartAttempts?: boolean;
+  manager: Pick<
+    ChannelAccountLifecycle,
+    | "stopChannel"
+    | "startChannel"
+    | "isAccountListed"
+    | "isManuallyStopped"
+    | "resetRestartAttempts"
+  >;
+  log: SubsystemLogger;
+}): ReturnType<ChannelAccountLifecycle["captureAccountRestart"]> {
+  const { store, channelId, accountId, reason, manager, log } = params;
+  let expectedLifetime = store?.lifetimes.get(accountId);
+  if (!store || !expectedLifetime) {
+    return undefined;
+  }
+  let stopRequested = false;
+  return async (shouldContinue) => {
+    const lifetimeBeforeStop = store.lifetimes.get(accountId);
+    if (
+      (lifetimeBeforeStop !== expectedLifetime && (lifetimeBeforeStop || !stopRequested)) ||
+      manager.isManuallyStopped(channelId, accountId) ||
+      !manager.isAccountListed(channelId, accountId)
+    ) {
+      return true;
+    }
+    if (!shouldContinue()) {
+      return false;
+    }
+    if (lifetimeBeforeStop) {
+      stopRequested = true;
+      await manager.stopChannel(channelId, accountId, { manual: false });
+    }
+    const currentLifetime = store.lifetimes.get(accountId);
+    if (currentLifetime && currentLifetime !== expectedLifetime) {
+      return true;
+    }
+    expectedLifetime = currentLifetime;
+    if (!shouldContinue()) {
+      return false;
+    }
+    if (
+      manager.isManuallyStopped(channelId, accountId) ||
+      !manager.isAccountListed(channelId, accountId)
+    ) {
+      return true;
+    }
+    if (params.resetRestartAttempts) {
+      manager.resetRestartAttempts(channelId, accountId);
+    }
+    const outcomes = await manager.startChannel(channelId, accountId, {
+      reason,
+      preserveManualStop: true,
+    });
+    const outcome = outcomes.get(accountId);
+    if (outcome?.status === "retry") {
+      const lastError = store.runtimes.get(accountId)?.lastError;
+      log.warn?.(
+        `[${accountId}] ${reason} restart failed: replacement was not handed off (${outcome.reason})${lastError ? `: ${lastError}` : ""}`,
+      );
+      return false;
+    }
+    return true;
   };
-};
-
-export type ChannelAccountStopOutcome =
-  | { status: "fulfilled" }
-  | { status: "rejected"; error: unknown };
+}
 
 export function createChannelAccountLifetime(
   plugin: ChannelPlugin,
@@ -38,14 +108,14 @@ export function createChannelAccountLifetime(
   const abort = new AbortController();
   const capabilityLease = createPluginRuntimeCapabilityLease("channel account");
   const instance = getPluginValueInstance(plugin);
-  const { scheduler } = createPluginServiceScheduler(
-    rootScheduler,
-    createPluginServiceSchedulerRunner({
-      registry,
-      record: instance?.owner?.record,
-      instance,
-      lease: capabilityLease,
-    }),
+  const runScheduled = createPluginServiceSchedulerRunner({
+    registry,
+    record: instance?.owner?.record,
+    instance,
+    lease: capabilityLease,
+  });
+  const { scheduler } = createPluginServiceScheduler(rootScheduler, (run) =>
+    runOutsideAsyncWorkScope(() => runScheduled(run)),
   );
   abort.signal.addEventListener("abort", scheduler.beginClose, { once: true });
   return { plugin, abort, capabilityLease, scheduler };
@@ -94,7 +164,6 @@ export async function runChannelAccountStop(params: {
           return;
         }
         const { context, run } = teardown;
-        // The owner cancels transport and flushes admitted delivery before its work can join.
         const cleanup = Promise.resolve().then(() => {
           params.lease.assertActive("account cleanup");
           params.onCleanupStarted();

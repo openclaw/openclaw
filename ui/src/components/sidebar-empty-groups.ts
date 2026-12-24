@@ -1,0 +1,75 @@
+import { gatewayOriginScope } from "@openclaw/gateway-client/browser";
+import { getSafeLocalStorage } from "../local-storage.ts";
+import type { SidebarEmptyGroupsMode } from "./app-sidebar-session-types.ts";
+
+const STORAGE_PREFIX = "openclaw.control.sidebarEmptyGroups.v1:";
+const LEGACY_STORAGE_KEY = "openclaw:sidebar:sessions:hide-empty-groups";
+
+type PreferenceContext = {
+  gateway: {
+    connection: { gatewayUrl: string };
+    connectionRevision: number;
+    snapshot: { phase: string; selfUser?: { id: string } | null };
+  };
+};
+
+export class SidebarEmptyGroupsPreference {
+  mode: SidebarEmptyGroupsMode = "filtering";
+  private storageKey: string | null = null;
+  private connectionKey: string | null = null;
+
+  constructor(private readonly getContext: () => PreferenceContext | undefined) {}
+
+  set(mode: SidebarEmptyGroupsMode): void {
+    if (this.reconcile()) {
+      return;
+    }
+    this.mode = mode;
+    try {
+      if (this.storageKey) {
+        getSafeLocalStorage()?.setItem(this.storageKey, mode);
+      }
+    } catch {}
+  }
+
+  reconcile(): boolean {
+    const gateway = this.getContext()?.gateway;
+    const origin = gateway ? gatewayOriginScope(gateway.connection.gatewayUrl) : "";
+    const connectionKey =
+      gateway && gateway.snapshot.phase !== "stopped"
+        ? `${origin}:${gateway.connectionRevision}`
+        : null;
+    let changed = false;
+    if (connectionKey !== this.connectionKey) {
+      changed = this.storageKey !== null;
+      this.storageKey = null;
+      this.mode = "filtering";
+      this.connectionKey = connectionKey;
+    }
+    if (!gateway || gateway.snapshot.phase !== "connected") {
+      return changed;
+    }
+    const userId = gateway.snapshot.selfUser?.id.trim();
+    const key = `${STORAGE_PREFIX}${origin}:${userId ? `user:${encodeURIComponent(userId)}` : "browser"}`;
+    if (key === this.storageKey) {
+      return changed;
+    }
+    this.storageKey = key;
+    this.mode = "filtering";
+    try {
+      const storage = getSafeLocalStorage();
+      const stored = storage?.getItem(key);
+      if (stored === "filtering" || stored === "always" || stored === "never") {
+        this.mode = stored;
+        return true;
+      }
+      const legacy = storage?.getItem(LEGACY_STORAGE_KEY);
+      if (stored == null && (legacy === "true" || legacy === "false")) {
+        this.mode = legacy === "true" ? "always" : "filtering";
+        storage?.setItem(key, this.mode);
+        storage?.removeItem(LEGACY_STORAGE_KEY);
+      }
+    } catch {}
+    return true;
+  }
+}

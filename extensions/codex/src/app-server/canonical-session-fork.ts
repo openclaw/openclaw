@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import type { AgentHarnessV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { embeddedAgentLog, type AgentHarnessV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
@@ -7,15 +7,17 @@ import { appendSessionTranscriptMessagesByIdentity } from "openclaw/plugin-sdk/s
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { readCodexSessionMeta } from "../session-catalog-provenance.js";
 import type { CodexSessionCatalogControl } from "../session-catalog-types.js";
-import { readCodexRolloutSnapshot } from "../session-rollout-snapshot.js";
 import { codexUpstreamBaseline } from "../session-upstream-marker.js";
+import { CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS } from "./attempt-client-cleanup.js";
 import { prepareCanonicalCodexFork } from "./canonical-fork-preparation.js";
 import { claimCodexAppServerLiveThread, hasCodexAppServerLiveThread } from "./client-runtime.js";
+import { wasCodexAppServerThreadClosed } from "./client-thread-closure.js";
 import type { CodexAppServerLiveThreadOwnership } from "./client-thread-owner.js";
+import type { CodexAppServerClient } from "./client.js";
 import { parseCodexNativeToolCatalog } from "./native-tool-catalog.js";
 import { checkCodexThreadAppAvailability } from "./plugin-thread-attestation.js";
 import { assertCodexThreadForkResponse } from "./protocol-validators.js";
-import { flattenCodexDynamicToolFunctions } from "./protocol.js";
+import { flattenCodexDynamicToolFunctions, isJsonObject } from "./protocol.js";
 import { CodexAppServerScopedRequestRejectedError } from "./request.js";
 import {
   sessionBindingIdentity,
@@ -35,7 +37,31 @@ type Boundary = Extract<CodexUpstreamForkBoundaryResult, { ok: true }> & {
   canonical: NonNullable<Extract<CodexUpstreamForkBoundaryResult, { ok: true }>["canonical"]>;
 };
 
-/** Native history stays native; only the verified local display prefix is copied. */
+function waitForCodexForkUnload(client: CodexAppServerClient, threadId: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const finish = (unloaded: boolean) => {
+      clearTimeout(timer);
+      stopNotifications();
+      stopClose();
+      resolve(unloaded);
+    };
+    const timer = setTimeout(() => finish(false), CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS);
+    const stopNotifications = client.addNotificationHandler((notification) => {
+      if (
+        notification.method === "thread/closed" &&
+        isJsonObject(notification.params) &&
+        notification.params.threadId === threadId
+      ) {
+        finish(true);
+      }
+    });
+    const stopClose = client.addCloseHandler(() => finish(true));
+    if (wasCodexAppServerThreadClosed(client, threadId) || client.getCloseError()) {
+      finish(true);
+    }
+  });
+}
+
 export async function forkCanonicalCodexSession(params: {
   fork: Parameters<NonNullable<AgentHarnessV2["sessionForkV2"]>["fork"]>[0];
   resolved: Boundary;
@@ -91,8 +117,6 @@ export async function forkCanonicalCodexSession(params: {
               config,
             }),
             assertCleanupAllowed: () => {
-              // Unsubscribe/archive ACK cannot prove an in-flight injection stopped.
-              // Keep the host's existing non-ready cleanup outcome for inspection.
               if (policyWriteUncertain) {
                 throw new Error(
                   "Fresh Codex policy delivery is uncertain; cleanup could not be verified. Inspect the retained thread before retrying.",
@@ -127,7 +151,6 @@ export async function forkCanonicalCodexSession(params: {
                     { cause },
                   );
                 }
-                // Archive completed; its later notification owns local claim removal.
                 subscriptionReleased = true;
                 assertCurrent();
               });
@@ -140,18 +163,21 @@ export async function forkCanonicalCodexSession(params: {
               ownership.assertCurrent();
             }
           };
-          const snapshot = await readCodexRolloutSnapshot({
-            sessionsRoot: context.localSessionsRoot!,
-            rolloutPath: resolved.canonical.thread.path!,
-            threadId: sourceBinding.threadId,
-            assertCurrent,
-          });
+          const metadata = await readCodexSessionMeta(
+            context.localSessionsRoot!,
+            resolved.canonical.thread.path!.replace(/\.zst$/, ""),
+            sourceBinding.threadId,
+            { canonicalSource: true },
+          );
           assertCurrent();
+          if (!metadata) {
+            throw new Error("The source Codex rollout metadata could not be verified");
+          }
           if (!sourceBinding.dynamicToolsFingerprint) {
             throw new Error("The source session has no verified native catalog binding");
           }
           const sourceCatalog = parseCodexNativeToolCatalog(
-            snapshot.metadata,
+            metadata,
             sourceBinding.threadId,
             sourceBinding.dynamicToolsFingerprint,
           );
@@ -166,19 +192,12 @@ export async function forkCanonicalCodexSession(params: {
             dynamicTools: sourceCatalog,
           });
           assertCurrent();
-          await snapshot.assertUnchanged();
-          assertCurrent();
-          await resolved.canonical.assertUnchanged();
-          assertCurrent();
-          if (!isDeepStrictEqual(bindingStore.read(sourceIdentity), sourceBinding)) {
-            throw new Error("Codex source binding changed during preparation");
-          }
-          assertCurrent();
           let raw: unknown;
           try {
             raw = await control.forkThread(
               {
                 ...prepared.request,
+                config: { ...prepared.request.config, thread_unload_delay_secs: 0 },
                 threadId: sourceBinding.threadId,
                 beforeTurnId: resolved.boundary.beforeTurnId,
                 model,
@@ -189,7 +208,6 @@ export async function forkCanonicalCodexSession(params: {
               assertCurrent,
             );
           } catch (error) {
-            // Rejected ownership never entered the wire; an unknown native outcome must retire it.
             if (!(error instanceof CodexAppServerScopedRequestRejectedError)) {
               control.retireConnection?.();
             }
@@ -218,7 +236,6 @@ export async function forkCanonicalCodexSession(params: {
             throw new Error("Codex fork subscription ownership could not be acquired");
           }
           assertCurrent();
-          // The initial selection and the child's current live settings must both match.
           if (
             response.model !== model ||
             response.thread.model !== model ||
@@ -239,7 +256,7 @@ export async function forkCanonicalCodexSession(params: {
               "Codex did not apply the exact beforeTurnId cut. Reconnect to a compatible server and retry.",
             );
           }
-          const metadata = response.thread.path
+          const childMetadata = response.thread.path
             ? await readCodexSessionMeta(
                 context.localSessionsRoot!,
                 response.thread.path,
@@ -247,22 +264,18 @@ export async function forkCanonicalCodexSession(params: {
               )
             : undefined;
           assertCurrent();
-          if (!metadata || metadata.model_provider !== modelProvider) {
+          if (!childMetadata || childMetadata.model_provider !== modelProvider) {
             throw new Error("The fresh Codex fork metadata could not be verified");
           }
-          const childCatalog = parseCodexNativeToolCatalog(metadata, freshThreadId);
+          const childCatalog = parseCodexNativeToolCatalog(childMetadata, freshThreadId);
           if (!isDeepStrictEqual(sourceCatalog, childCatalog)) {
             throw new Error("Codex fork did not preserve the actual native tool catalog");
           }
-          await snapshot.assertUnchanged();
-          assertCurrent();
           await checkCodexThreadAppAvailability({
             client: context.client,
             threadId: freshThreadId,
             appIds: prepared.provisionalAppIds,
           });
-          assertCurrent();
-          await resolved.canonical.assertUnchanged();
           assertCurrent();
           try {
             await refreshCodexThreadPolicy({
@@ -279,29 +292,18 @@ export async function forkCanonicalCodexSession(params: {
             }
             throw error;
           }
-          const appended = await appendSessionTranscriptMessagesByIdentity({
+          await appendSessionTranscriptMessagesByIdentity({
             config,
             storePath: resolveStorePath(config.session?.store, { agentId: created.agentId }),
             agentId: created.agentId,
             sessionKey: created.key,
             sessionId: created.sessionId,
             messages: resolved.canonical.prefix.map((entry) => ({
-              message: structuredClone(entry.message),
+              message: entry.message,
               idempotencyLookup: "scan" as const,
             })),
           });
           assertCurrent();
-          if (
-            appended.length !== resolved.canonical.prefix.length ||
-            appended.some(
-              (item, index) =>
-                !item.appended ||
-                !isDeepStrictEqual(item.message, resolved.canonical.prefix[index]?.message) ||
-                (index > 0 && item.effectiveParentId !== appended[index - 1]?.messageId),
-            )
-          ) {
-            throw new Error("The saved Codex display prefix could not be copied completely");
-          }
           await initialization.linkAsync({
             sessionKey: created.key,
             agentId: created.agentId,
@@ -331,21 +333,22 @@ export async function forkCanonicalCodexSession(params: {
             historyCoveredThrough: new Date().toISOString(),
           });
           assertCurrent();
-          await ownership.release(freshThreadId, assertCurrent);
+          const unloaded = waitForCodexForkUnload(context.client, freshThreadId);
+          await ownership.release(freshThreadId, () => {
+            fork.assertCurrent();
+            initialization.assertCurrent();
+          });
           subscriptionReleased = true;
-          initialization.assertCurrent();
-          await resolved.canonical.assertUnchanged();
-          initialization.assertCurrent();
-          if (!isDeepStrictEqual(bindingStore.read(sourceIdentity), sourceBinding)) {
-            throw new Error("Codex source binding changed before fork readiness");
+          if (!(await unloaded)) {
+            embeddedAgentLog.warn("codex canonical fork did not unload before readiness", {
+              threadId: freshThreadId,
+            });
           }
           initialization.assertCurrent();
           return { pluginExtensions: created.entry.pluginExtensions };
         },
       })
       .finally(() => {
-        // Host rollback may lose archive authority. Retire the captured subscription separately;
-        // archive notifications already clear ordinary cleanup, and sibling leases still drain.
         if (
           freshThreadId &&
           !subscriptionReleased &&

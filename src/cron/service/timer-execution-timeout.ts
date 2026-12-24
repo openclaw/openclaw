@@ -1,5 +1,4 @@
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
-import type { HeartbeatWakeRequest } from "../../infra/heartbeat-wake.js";
 import { normalizeAgentId, resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
 import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
@@ -19,26 +18,15 @@ import type {
   CronRunDeliveryResult,
   CronRunTelemetry,
 } from "../types.js";
-import type { CronServiceState } from "./state.js";
+import type { CronIdleAdmissionSource, CronIdleAdmissionWait, CronServiceState } from "./state.js";
 
-export const MAX_CRON_TIMER_DELAY_MS = 60_000;
-
-/**
- * Minimum gap between consecutive fires of the same cron job.  This is a
- * safety net that prevents spin-loops when `computeJobNextRunAtMs` returns
- * a value within the same second as the just-completed run.  The guard
- * is intentionally generous (2 s) so it never masks a legitimate schedule
- * but always breaks an infinite re-trigger cycle.  (See #17821)
- */
-export const MIN_REFIRE_GAP_MS = 2_000;
-
-export const DEFAULT_MISSED_JOB_STAGGER_MS = 5_000;
-
-export const DEFAULT_MAX_MISSED_JOBS_PER_RESTART = 5;
-
-export const DEFAULT_STARTUP_DEFERRED_MISSED_AGENT_JOB_DELAY_MS = 2 * 60_000;
+export type CronExecutionSettlement = Pick<
+  CronRunOutcome & CronRunTelemetry,
+  "hadPotentialSideEffects" | "sessionId" | "sessionKey" | "usage"
+>;
 
 export type TimedCronRunOutcome = CronJobExecutionResult & {
+  remainingTimeoutMs?: number;
   jobId: string;
   job: CronJob;
   taskRunId?: string;
@@ -48,6 +36,8 @@ export type TimedCronRunOutcome = CronJobExecutionResult & {
   activeJobMarker?: CronActiveJobMarker;
   runReceipt?: CronRunReceiptHandle;
   runReceiptContext?: OpenClawStateWorkerContext;
+  executionSettlement?: Promise<CronExecutionSettlement | void>;
+  effectReported?: Promise<void>;
   request?: {
     executionJob: CronJob;
     preserveCadence: boolean;
@@ -81,30 +71,40 @@ export type IsolatedAgentSetupTimeoutResult = {
   isolatedAgentSetupTimeout?: IsolatedAgentSetupTimeoutSignal;
 };
 
+export type ConditionFiredWait = {
+  signal?: AbortSignal;
+  onWait?: (waiting: boolean) => void;
+};
+
+export type CronProviderRunSlot = {
+  tryStart: (provider: string) => boolean;
+  wait: (provider: string, signal: AbortSignal) => Promise<void>;
+};
+
+export type ConditionFiredRunSlot = "taken" | "stopped";
+
 export type ExecuteJobCoreOptions = {
+  manualRun?: boolean;
+  migrationPending?: boolean;
+  idleAdmission?: CronIdleAdmissionSource;
+  waitForIdle?: CronIdleAdmissionWait;
   deliveryAttemptFence?: CronCompletionDeliveryFence;
   activeJobMarker?: CronActiveJobMarker;
-  onPayloadExecutionStarted?: () => void;
   onExecutionStarted?: (info?: CronAgentExecutionStarted) => void;
   onExecutionPhase?: (info: CronAgentExecutionPhaseUpdate) => void;
+  onPotentialSideEffects?: () => void;
+  onSessionAbort?: (reason: Error) => void;
   onLaneWait?: (info?: { waiting?: boolean }) => void;
-  onHeartbeatExecutionStarted?: (opts: HeartbeatWakeRequest & { agentId: string }) =>
-    | {
-        onAttemptStarted?: () => void;
-        onQueued?: () => void;
-      }
-    | undefined;
+  onReplyCommitted?: (result: CronJobExecutionResult) => void;
+  onConditionFired?: (wait: ConditionFiredWait) => Promise<ConditionFiredRunSlot>;
+  providerRunSlot?: CronProviderRunSlot;
   executionIdentity?: import("./state.js").CronExecutionIdentityAdmission;
-  /** Revalidates live Gateway admission after awaited planning and before effects. */
   assertRunCurrent?: () => Promise<void>;
   streamBatch?: string;
-  // Source definition and logical identity are an inseparable admission claim.
-  // The key catches edits; the identity catches disable→re-enable and A→B→A.
   streamScheduleKey?: string;
   streamSourceIdentity?: string;
 };
 
-/** Payloads that execute outside the main session own cancellable task-run state. */
 export function runsDetachedFromMainSession(job: CronJob): boolean {
   return job.sessionTarget !== "main" || job.payload.kind === "script";
 }
@@ -134,6 +134,7 @@ export async function resolveMainSessionCronDeliveryContext(
       agentId,
       sessionKey: targetSessionKey,
       storePath,
+      projection: "list",
     });
     return deliveryContextFromSession(sessionEntry);
   } catch {

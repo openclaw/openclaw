@@ -1,31 +1,31 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
-import { readStringValue } from "@openclaw/normalization-core/string-coerce";
-import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
   emitAgentActivityEvent,
   projectAgentToolActivity,
   type AgentItemEventData,
 } from "../infra/agent-activity-events.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
+import { readAutomationDisplayState } from "../infra/agent-run-registry.automation.js";
 import { isAgentPlanProgressToolName } from "../session-cards/progress-card-input.js";
-import { isDeliverableMessageChannel } from "../utils/message-channel-normalize.js";
-import { resolveCompletedActivityWrappers } from "./agent-activity-presentation.js";
 import {
-  missingRequiredParamLabels,
-  REQUIRED_PARAM_GROUPS,
-  type RequiredParamGroup,
-} from "./agent-tools.params.js";
+  isAssistantTextContentBlockType,
+  normalizeAssistantPhase,
+  parseAssistantTextSignature,
+} from "../shared/chat-message-content.js";
+import { isDeliverableMessageChannel } from "../utils/message-channel-normalize.js";
 import { sanitizeForConsole } from "./console-sanitize.js";
 import { runBestEffortCallback } from "./embedded-agent-subscribe.callback.js";
 import type {
   ToolCallSummary,
   ToolHandlerContext,
 } from "./embedded-agent-subscribe.handlers.types.js";
+import { type AssistantTextSource, extractAssistantVisibleText } from "./embedded-agent-utils.js";
 import type { AgentEvent } from "./runtime/index.js";
 import { inferToolMetaFromArgsCore, isCommandBearingToolCall } from "./tool-display.js";
 import { buildToolMutationState } from "./tool-mutation.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
+import { buildToolStartKey, toolStartData } from "./tool-start-data.js";
 import {
   cancelAskUserPromptDelivery,
   normalizeAskUserParams,
@@ -35,12 +35,6 @@ import {
 } from "./tools/ask-user-tool.js";
 import { sendQuestionToolPrompt } from "./tools/question-prompt-send.js";
 import { normalizeSecretsRequestParams } from "./tools/secrets-tool.js";
-
-const TRACE_REQUIRED_PARAM_GROUPS = {
-  read: [{ keys: ["path", "file_path"], label: "path" }],
-  write: REQUIRED_PARAM_GROUPS.write,
-  edit: REQUIRED_PARAM_GROUPS.edit,
-} satisfies Record<string, readonly RequiredParamGroup[]>;
 
 function reserveQuestionPromptDelivery(
   toolName: "ask_user" | "secrets",
@@ -62,71 +56,8 @@ function reserveQuestionPromptDelivery(
       timeoutSeconds,
     });
   } catch {
-    // Argument validation owns malformed calls; do not deliver an unusable prompt first.
     return undefined;
   }
-}
-
-function traceToolExecutionStart(params: {
-  ctx: ToolHandlerContext;
-  toolName: string;
-  toolCallId: string;
-  args: unknown;
-}) {
-  if (!params.ctx.log.trace || params.ctx.log.isEnabled?.("trace") !== true) {
-    return;
-  }
-  const args = params.args;
-  const argsType = Array.isArray(args) ? "array" : typeof args;
-  const argsKeys =
-    args && typeof args === "object" && !Array.isArray(args)
-      ? Object.keys(args as Record<string, unknown>).toSorted()
-      : undefined;
-  const groups =
-    TRACE_REQUIRED_PARAM_GROUPS[params.toolName as keyof typeof TRACE_REQUIRED_PARAM_GROUPS];
-  const record = args && typeof args === "object" ? (args as Record<string, unknown>) : undefined;
-  const requiredParamsMissing = groups?.length ? missingRequiredParamLabels(record, groups) : [];
-  params.ctx.log.trace("embedded run tool start", {
-    event: "embedded_tool_execution_start",
-    tags: ["tool_start", "embedded", "trace"],
-    runId: params.ctx.params.runId,
-    toolName: params.toolName,
-    toolCallId: params.toolCallId,
-    argsType,
-    ...(argsKeys?.length ? { argsKeys } : {}),
-    ...(params.ctx.params.sessionKey ? { sessionKey: params.ctx.params.sessionKey } : {}),
-    ...(params.ctx.params.sessionId ? { sessionId: params.ctx.params.sessionId } : {}),
-    ...(params.ctx.params.agentId ? { agentId: params.ctx.params.agentId } : {}),
-    ...(requiredParamsMissing.length ? { requiredParamsMissing } : {}),
-  });
-}
-
-const TOOL_START_WARNING_PREVIEW_MAX_CHARS = 200;
-
-function buildToolStartWarningArgsPreview(rawArgsPreview: string | undefined): string | undefined {
-  if (rawArgsPreview == null) {
-    return undefined;
-  }
-  // Bound before regex normalization so malformed tool args cannot make warning work unbounded.
-  const wasTruncated = rawArgsPreview.length > TOOL_START_WARNING_PREVIEW_MAX_CHARS;
-  const bounded = truncateUtf16Safe(rawArgsPreview, TOOL_START_WARNING_PREVIEW_MAX_CHARS);
-  const preview = sanitizeForConsole(bounded, TOOL_START_WARNING_PREVIEW_MAX_CHARS);
-  return wasTruncated && preview ? `${preview}…` : preview;
-}
-
-type ToolStartRecord = {
-  startTime: number;
-  args: unknown;
-  hideFromChannelProgress?: boolean;
-  parentToolCallId?: string;
-  hasRepliedRef?: { value: boolean };
-};
-
-/** Track tool execution start data for after_tool_call hook. */
-export const toolStartData = new Map<string, ToolStartRecord>();
-
-export function buildToolStartKey(runId: string, toolCallId: string): string {
-  return `${runId}:${toolCallId}`;
 }
 
 function* iterateRunToolStarts(runId: string) {
@@ -147,7 +78,6 @@ export function countActiveToolExecutions(runId: string): number {
   return count;
 }
 
-/** Cleans up tool start data for a run that has been unsubscribed or aborted. */
 export function cleanupRunToolStartData(runId: string): void {
   for (const [key] of iterateRunToolStarts(runId)) {
     toolStartData.delete(key);
@@ -167,7 +97,6 @@ export function buildToolCallSummary(
     meta,
     commandBearing: isCommandBearingToolCall(toolName, args),
     instanceReplaySafe,
-    mutatingAction: mutation.mutatingAction,
     ...(ownerKey ? { ownerKey } : {}),
     replaySafe:
       (instanceReplaySafe && !mutation.mutatingAction) ||
@@ -195,11 +124,7 @@ export function emitTrackedItemEvent(
   if (itemData.phase === "start") {
     ctx.state.itemActiveIds.add(itemData.itemId);
     ctx.state.itemStartedCount += 1;
-  } else if (itemData.phase === "end") {
-    ctx.state.itemActiveIds.delete(itemData.itemId);
-    ctx.state.itemCompletedCount += 1;
   }
-  // Reply liveness and channel delivery still consume every original callback.
   if (itemData.phase !== "update" || emitLiveUpdate) {
     emitToolActivityEvent(ctx, { stream: "item", data: itemData });
   } else {
@@ -232,38 +157,16 @@ export function emitToolActivityEvent(ctx: ToolHandlerContext, event: ActivityWi
 }
 
 export function finalizeToolActivity(ctx: ToolHandlerContext): void {
-  const runId = ctx.params.runId;
-  const active = [...iterateRunToolStarts(runId)].map(([key, start]) => ({
-    runId: ctx.params.runId,
-    callId: key.slice(runId.length + 1),
-    parentToolCallId: start.parentToolCallId,
-    activity: undefined,
-  }));
-  // Keyed active state cannot represent overlapping duplicate starts. Keep the
-  // original summaries when lifecycle accounting cannot prove a complete graph.
+  const active = ctx.state.toolMetaById.size;
   if (
-    active.length !== ctx.state.itemActiveIds.size ||
-    ctx.state.itemStartedCount !== ctx.state.itemCompletedCount + active.length ||
+    active !== ctx.state.itemActiveIds.size ||
+    ctx.state.itemStartedCount !== ctx.state.itemCompletedCount + active ||
     ctx.state.toolMetas.length !== ctx.state.itemCompletedCount
   ) {
     return;
   }
-  const calls = [
-    ...ctx.state.toolMetas.map((meta) => ({
-      runId: ctx.params.runId,
-      callId: meta.toolCallId,
-      parentToolCallId: meta.parentToolCallId,
-      activity: meta.activity,
-    })),
-    ...active,
-  ];
-  for (const call of resolveCompletedActivityWrappers(calls)) {
-    if (call.activity && !call.activity.hideFromChannelProgress) {
-      emitToolActivityEvent(ctx, {
-        stream: "item",
-        data: { ...call.activity, hideFromChannelProgress: true },
-      });
-    }
+  for (const activity of ctx.state.toolActivityPresentation.drain()) {
+    emitToolActivityEvent(ctx, { stream: "item", data: activity });
   }
 }
 
@@ -278,6 +181,45 @@ function extendExecMeta(toolName: string, args: unknown, meta?: string): string 
   }
   const suffix = flags.join(" · ");
   return meta ? `${meta} · ${suffix}` : suffix;
+}
+
+function readPreToolCommentary(message: AssistantTextSource | undefined): string {
+  if (!message || !Array.isArray(message.content) || normalizeAssistantPhase(message.phase)) {
+    return "";
+  }
+  const blocks: Array<{ type?: unknown; textSignature?: unknown } | null> = message.content;
+  const toolIndex = blocks.findIndex((block) => block?.type === "toolCall");
+  const content = toolIndex < 0 ? blocks : blocks.slice(0, toolIndex);
+  const phased = content.some(
+    (block) =>
+      block &&
+      isAssistantTextContentBlockType(block.type) &&
+      parseAssistantTextSignature(block)?.phase,
+  );
+  return phased ? "" : extractAssistantVisibleText({ ...message, content });
+}
+
+function emitPreToolCommentary(ctx: ToolHandlerContext): void {
+  const onCommentaryText = ctx.params.onCommentaryText;
+  const messageIndex = ctx.state.assistantMessageStartIndex;
+  if (
+    !onCommentaryText ||
+    ctx.params.silentExpected ||
+    ctx.state.commentaryMessageStartIndex === messageIndex
+  ) {
+    return;
+  }
+  ctx.state.commentaryMessageStartIndex = messageIndex;
+  const text = readPreToolCommentary(ctx.state.lastAssistant);
+  if (!text) {
+    return;
+  }
+  runBestEffortCallback({
+    label: "pre-tool commentary",
+    log: ctx.log,
+    callback: () =>
+      onCommentaryText({ itemId: `commentary-${ctx.params.runId}-${messageIndex}`, text }),
+  });
 }
 
 export function handleToolExecutionStart(
@@ -304,7 +246,6 @@ export function handleToolExecutionStart(
   const questionPromptReservation =
     isQuestionTool &&
     ctx.params.onToolResult &&
-    // Native credential cards arrive through question.requested, not a public link.
     (startToolName === "ask_user" || isDeliverableMessageChannel(ctx.params.messageChannel ?? ""))
       ? reserveQuestionPromptDelivery(
           startToolName === "ask_user" ? "ask_user" : "secrets",
@@ -367,14 +308,17 @@ export function handleToolExecutionStart(
     const startedAt = Date.now();
     toolStartData.set(buildToolStartKey(runId, toolCallId), {
       startTime: startedAt,
+      ...(ctx.params.toolUsageRecorder
+        ? { toolUsageId: ctx.params.toolUsageIdsByName?.get(rawToolName) }
+        : {}),
       args,
       hideFromChannelProgress: evt.hideFromChannelProgress,
       parentToolCallId: evt.parentToolCallId,
+      issuingAssistant: ctx.state.lastAssistant,
       ...(ctx.params.hasRepliedRef
         ? { hasRepliedRef: { value: ctx.params.hasRepliedRef.value } }
         : {}),
     });
-    traceToolExecutionStart({ ctx, toolName, toolCallId, args });
 
     if (toolName === "read") {
       const record = args && typeof args === "object" ? (args as Record<string, unknown>) : {};
@@ -387,8 +331,6 @@ export function handleToolExecutionStart(
       const filePath = filePathValue.trim();
       if (!filePath) {
         const argsType = typeof args;
-        const rawArgsPreview = readStringValue(args);
-        const argsPreview = buildToolStartWarningArgsPreview(rawArgsPreview);
         const safeRunId = sanitizeForConsole(runId) ?? "-";
         const safeSessionKey = sanitizeForConsole(ctx.params.sessionKey);
         const safeSessionId = sanitizeForConsole(ctx.params.sessionId);
@@ -408,13 +350,8 @@ export function handleToolExecutionStart(
         if (safeAgentId) {
           consoleMessageParts.push(`agentId=${safeAgentId}`);
         }
-        if (argsPreview) {
-          consoleMessageParts.push(`argsPreview=${argsPreview}`);
-        }
         const consoleMessage = consoleMessageParts.join(" ");
-        const message = `read tool called without path: toolCallId=${toolCallId} argsType=${argsType}${
-          argsPreview ? ` argsPreview=${argsPreview}` : ""
-        }`;
+        const message = `read tool called without path: toolCallId=${toolCallId} argsType=${argsType}`;
         ctx.log.warn(message, {
           event: "embedded_read_tool_start_warning",
           tags: ["tool_start", "read", "embedded", "validation"],
@@ -424,7 +361,6 @@ export function handleToolExecutionStart(
           ...(safeSessionKey ? { sessionKey: ctx.params.sessionKey } : {}),
           ...(safeSessionId ? { sessionId: ctx.params.sessionId } : {}),
           ...(safeAgentId ? { agentId: ctx.params.agentId } : {}),
-          ...(argsPreview ? { argsPreview } : {}),
           consoleMessage,
         });
       }
@@ -450,11 +386,11 @@ export function handleToolExecutionStart(
       false,
     );
     ctx.state.toolMetaById.set(toolCallId, callSummary);
-    ctx.log.debug(
-      `embedded run tool start: runId=${ctx.params.runId} tool=${toolName} toolCallId=${toolCallId}`,
-    );
+    ctx.state.toolActivityPresentation.start(toolCallId, evt.parentToolCallId);
 
     const shouldEmitToolEvents = ctx.shouldEmitToolResult();
+    const hideFromChannelProgress =
+      evt.hideFromChannelProgress === true || readAutomationDisplayState(runId) !== "ordinary";
     const itemData = {
       ...projectAgentToolActivity({
         toolCallId,
@@ -462,11 +398,13 @@ export function handleToolExecutionStart(
         phase: "start",
         args,
         meta,
-        hideFromChannelProgress: evt.hideFromChannelProgress,
+        hideFromChannelProgress,
       }),
       startedAt,
     };
-    const hideFromChannelProgress = evt.hideFromChannelProgress === true;
+    if (!hideFromChannelProgress && evt.lifecycleProvenance !== "nested") {
+      emitPreToolCommentary(ctx);
+    }
     emitTrackedItemEvent(ctx, itemData);
     const createStartEvent = () => ({
       stream: "tool" as const,
@@ -480,12 +418,12 @@ export function handleToolExecutionStart(
       },
     });
     emitAgentEvent({ runId: ctx.params.runId, ...createStartEvent() });
-    // Best-effort typing signal; do not block tool summaries on slow emitters.
     emitAgentEventCallbackBestEffort(ctx, createStartEvent());
 
     if (
       ctx.params.onToolResult &&
       shouldEmitToolEvents &&
+      !hideFromChannelProgress &&
       !isAgentPlanProgressToolName(toolName) &&
       !ctx.state.toolSummaryById.has(toolCallId)
     ) {
@@ -519,7 +457,6 @@ export function handleToolExecutionStart(
     }
   };
 
-  // Only the outer provider tool owns the block-reply presentation boundary.
   if (evt.lifecycleProvenance === "nested") {
     return continueToolExecutionStart();
   }

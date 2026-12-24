@@ -25,7 +25,7 @@ export type ChannelAccountInspectionResult = {
 };
 
 export async function inspectChannelAccount(params: {
-  plugin: ChannelPlugin;
+  plugin: Pick<ChannelPlugin, "id" | "config">;
   cfg: OpenClawConfig;
   accountId: string;
 }): Promise<unknown> {
@@ -62,11 +62,12 @@ export async function resolveInspectedChannelAccount(params: {
     ...params,
     cfg: params.sourceConfig,
   });
-  const resolvedInspectedAccount = await inspectChannelAccount(params);
+  const resolvedInspectedAccount =
+    params.sourceConfig === params.cfg
+      ? sourceInspectedAccount
+      : await inspectChannelAccount(params);
   const resolvedInspection = asNullableRecord(resolvedInspectedAccount);
   const sourceInspection = asNullableRecord(sourceInspectedAccount);
-  // When a source config says a credential exists but this process cannot resolve it, keep the
-  // unavailable source snapshot so status can distinguish "configured" from "missing".
   const useSourceUnavailableAccount = Boolean(
     sourceInspectedAccount &&
     hasConfiguredUnavailableCredentialStatus(sourceInspectedAccount) &&
@@ -93,7 +94,6 @@ export async function resolveInspectedChannelAccount(params: {
     plugin: params.plugin,
     account,
     cfg: params.cfg,
-    readAccountConfiguredField: true,
   });
   const snapshot = await buildChannelAccountSummary({ ...params, account, enabled, configured });
   return { kind: "resolved", account, enabled, configured, snapshot };

@@ -18,7 +18,45 @@ const binding = {
   sessionId: identifier("sessionId"),
   ownerEpoch: z.number().int().nonnegative(),
 };
+export const NodeWorkerProcessesChangedSchema = workerProtocolObject({
+  ...binding,
+  placementGeneration: z.number().int().nonnegative(),
+});
+export type NodeWorkerProcessesChanged = z.infer<typeof NodeWorkerProcessesChangedSchema>;
+const grant = workerProtocolObject({
+  pluginId: identifier("pluginId"),
+  grantId: identifier("grantId"),
+});
+export const WorkerProcessRequesterSchema = workerProtocolObject({
+  profileId: identifier("profileId"),
+  gatewayAccessGrant: grant.nullable().optional(),
+  sessionWrite: workerProtocolObject({
+    scopes: z.array(z.string()),
+    sessions: workerProtocolObject({
+      others: z.enum(["none", "invited", "view", "suggest", "write"]),
+      maxInvitedAccess: z.enum(["read", "suggest", "send"]).optional(),
+    }).optional(),
+    principalKind: z.enum(["owner", "member", "node"]).optional(),
+    admittedSend: z.boolean(),
+  }).optional(),
+});
+const requesterSelector = z.union([
+  workerProtocolObject({ profileId: identifier("profileId") }),
+  workerProtocolObject({ gatewayAccessGrant: grant }),
+]);
+export const WorkerProcessRequestersResultSchema = workerProtocolObject({
+  requesters: z.array(
+    workerProtocolObject({ runId: identifier("runId"), requester: WorkerProcessRequesterSchema }),
+  ),
+});
+export type WorkerProcessRequestersResult = z.infer<typeof WorkerProcessRequestersResultSchema>;
 const operation = z.union([
+  workerProtocolObject({ action: z.literal("list-requesters"), requester: requesterSelector }),
+  workerProtocolObject({
+    action: z.literal("stop-requester"),
+    requester: requesterSelector,
+    runId: identifier("runId").optional(),
+  }),
   workerProtocolObject({ action: z.literal("list") }),
   workerProtocolObject({
     action: z.literal("stop"),
@@ -52,6 +90,7 @@ export const WorkerProcessObservationResultSchema = workerProtocolObject({
   requestId: identifier("requestId"),
   result: z
     .union([
+      WorkerProcessRequestersResultSchema,
       z.custom<SessionsProcessesListResult>((value) =>
         Value.Check(SessionsProcessesListResultSchema, value),
       ),

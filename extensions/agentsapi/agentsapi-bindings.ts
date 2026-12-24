@@ -2,11 +2,7 @@ import type {
   AgentHarnessSessionDeletionMutation,
   AgentHarnessSessionDeletionParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import {
-  createNativeSessionBindingLifecycleV2,
-  isNativeSessionDeletionUnresolved,
-  wrapNativeSessionDeletionMutation,
-} from "openclaw/plugin-sdk/agent-harness-session-runtime";
+import { createNativeSessionBindingLifecycleV2 } from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import {
   bindingSchema,
@@ -19,7 +15,6 @@ import {
 
 export type { AgentsApiBinding } from "./agentsapi-binding-record.js";
 
-/** Native identity is plugin-owned; shared runtime owns mutation and lease coordination. */
 export function createAgentsApiBindings(
   runtime: PluginRuntime,
   nativeCleanup?: {
@@ -28,11 +23,6 @@ export function createAgentsApiBindings(
       binding: AgentsApiCleanupBinding,
       assertCurrent: () => void,
       agentId?: string,
-    ) => Promise<void>;
-    retire: (
-      localSessionId: string,
-      binding: AgentsApiCleanupBinding,
-      assertCurrent: () => void,
     ) => Promise<void>;
   },
 ) {
@@ -62,7 +52,6 @@ export function createAgentsApiBindings(
         retryIntervalMs: 1_000,
         renewIntervalMs: 21_000,
       },
-      // Reset removes the old binding; keep an empty row only until its lease releases.
       releaseTtlMs: (_key, current) => (current.sessionId ? undefined : 1),
       errors: {
         atomicUpdatesRequired: "Agents API bindings require atomic plugin-state updates",
@@ -164,7 +153,10 @@ export function createAgentsApiBindings(
                 });
                 assertMigrationCurrent();
               } else if (stored?.sessionId && stored.configFingerprint) {
-                binding = bindingSchema.parse(stored);
+                binding = {
+                  sessionId: stored.sessionId,
+                  configFingerprint: stored.configFingerprint,
+                };
               }
               return await run(binding, bind, assertLeaseCurrent);
             } finally {
@@ -197,10 +189,6 @@ export function createAgentsApiBindings(
               }
               await nativeCleanup.settle(localSessionId, binding, assertResetCurrent, agentId);
               assertResetCurrent();
-              if (binding.executor) {
-                await nativeCleanup.retire(localSessionId, binding, assertResetCurrent);
-                assertResetCurrent();
-              }
             }
             await lifecycle.transact(
               localSessionId,
@@ -220,7 +208,6 @@ export function createAgentsApiBindings(
       sessionId: string,
       previousSessionId?: string,
     ): Promise<string> {
-      // Only the host-recorded predecessor can retain a binding across a history cut.
       const raw = await state.lookup(sessionId);
       const current = readRecord(raw);
       if (raw !== undefined && !current) {
@@ -231,7 +218,6 @@ export function createAgentsApiBindings(
     async withSessionDeletion<T>(
       params: AgentHarnessSessionDeletionParams,
       run: (mutation: AgentHarnessSessionDeletionMutation) => Promise<T>,
-      retireAfterCommit = false,
     ): Promise<T> {
       return await lifecycle.withDeletion(
         params.sessionId,
@@ -253,38 +239,8 @@ export function createAgentsApiBindings(
             }
             await cleanup.settle(params.sessionId, binding, assertDeletionCurrent, params.agentId);
             assertDeletionCurrent();
-            if (binding.executor && !retireAfterCommit) {
-              // Give the controller a chance to stop its executor before deleting the binding.
-              await cleanup.retire(params.sessionId, binding, assertDeletionCurrent);
-              assertDeletionCurrent();
-            }
           }
-          if (!retireAfterCommit || !binding?.executor) {
-            return await run(mutation);
-          }
-          let committed = false;
-          try {
-            return await run(
-              wrapNativeSessionDeletionMutation(mutation, {
-                assertCurrent: params.assertCurrent,
-                committed: () => {
-                  committed = true;
-                },
-                rolledBack: () => {
-                  committed = false;
-                },
-              }),
-            );
-          } finally {
-            // A rejected/rolled-back cut keeps its executor. After confirmed commit
-            // the removed binding is captured here; its deleted lease cannot authorize
-            // cleanup, so only this still-active host mutation retains that custody.
-            if (committed && !isNativeSessionDeletionUnresolved(mutation)) {
-              params.assertCurrent();
-              await nativeCleanup!.retire(params.sessionId, binding, params.assertCurrent);
-              params.assertCurrent();
-            }
-          }
+          return await run(mutation);
         },
       );
     },
@@ -296,8 +252,6 @@ function nativeBinding(row: StoredBinding | undefined): AgentsApiCleanupBinding 
     ? {
         sessionId: row.sessionId,
         configFingerprint: row.configFingerprint,
-        executorControllerPluginId: row.executorControllerPluginId,
-        executor: row.executor,
       }
     : undefined;
 }

@@ -14,7 +14,6 @@ export type ChannelTurnDispatchResultLike =
   | null
   | undefined;
 
-/** Extra delivery signals observed outside the normal dispatch count payload. */
 export type ChannelTurnVisibleDeliverySignals = {
   observedReplyDelivery?: boolean;
   fallbackDelivered?: boolean;
@@ -42,7 +41,7 @@ export const EMPTY_CHANNEL_TURN_DISPATCH_COUNTS: Record<ReplyDispatchKind, numbe
   final: 0,
 };
 
-export function hasVisibleChannelTurnDispatchFromReceipt(
+function hasVisibleChannelTurnDispatchFromReceipt(
   result: ChannelTurnDispatchResultLike,
   signals: ChannelTurnVisibleDeliverySignals = {},
 ): boolean {

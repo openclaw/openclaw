@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { EngineConnection } from "../../infra/sql-connection.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import {
   publishSqliteCommittedState,
@@ -20,13 +20,7 @@ export type SqliteSessionEntryCache = SessionEntryCacheSnapshot & {
   validityToken: SqliteSessionEntryRevision;
 };
 
-// Retain listing metadata only; complete prompt snapshots belong to the caller's full read.
-// Weak connection ownership lets closed read-only and evicted database handles release their
-// snapshots. The connection-local validity token plus tracked-write invalidation keeps live
-// snapshots current; narrow tracked upserts patch one authoritative row after commit, while
-// structural/unknown writes invalidate. Without both, every read would re-query and re-parse
-// every entry_json document.
-export const sessionEntryCaches = new WeakMap<DatabaseSync, SqliteSessionEntryCache>();
+export const sessionEntryCaches = new WeakMap<EngineConnection, SqliteSessionEntryCache>();
 
 export function publishTrackedCacheUpdate(
   database: SessionEntryCacheDatabase,
@@ -44,7 +38,6 @@ export function publishTrackedCacheUpdate(
     invalidateFacts?.();
     settle?.();
   };
-  // Committed cache state must settle before observers can reenter with newer writes.
   if (
     stageSqliteTransactionState(
       isPostgresSqlConnection(database.db) ? database.db.anchor : database.db,
@@ -69,9 +62,8 @@ export function publishTrackedCacheUpdate(
   return false;
 }
 
-/** Participant display facts may be borrowed in a transaction only at its native revision. */
 export function readCurrentSessionEntryCacheParticipants(
-  database: DatabaseSync,
+  database: EngineConnection,
   sessionKey: string,
 ): SessionParticipantProjection | undefined {
   const cached = sessionEntryCaches.get(database);

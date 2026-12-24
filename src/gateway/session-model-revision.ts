@@ -1,24 +1,29 @@
 import { createHash } from "node:crypto";
+import type { AgentHarnessSessionRuntimeOwnership } from "../agents/harness/types.js";
 import { resolveSessionPinnedHarnessId } from "../sessions/agent-harness-session-key.js";
 import {
   chatMetadataSessionFields,
   type ChatMetadataSessionEntry,
+  readChatMetadataSessionField,
 } from "./server-methods/chat-metadata-contract.js";
 
-/** Compare saved catalog inputs without exposing private account locators. */
 export function sessionModelRevision(
   entry: ChatMetadataSessionEntry | undefined,
   workerInference?: "worker",
+  runtimeOwnership?: AgentHarnessSessionRuntimeOwnership | null,
 ): string | undefined {
-  // Native owners can replace private model bindings without changing the saved row.
-  if (resolveSessionPinnedHarnessId(entry)) {
+  // Native bindings live outside the row; only their owner can certify an unchanged selection.
+  if (resolveSessionPinnedHarnessId(entry) && runtimeOwnership === undefined) {
     return undefined;
   }
   return createHash("sha256")
     .update(
       JSON.stringify([
-        ...chatMetadataSessionFields.map((field) => entry?.[field]),
+        ...chatMetadataSessionFields.map((field) => readChatMetadataSessionField(entry, field)),
         workerInference,
+        runtimeOwnership?.auth,
+        runtimeOwnership?.modelRef?.provider,
+        runtimeOwnership?.modelRef?.model,
       ]),
     )
     .digest("base64url");

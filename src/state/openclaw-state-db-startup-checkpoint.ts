@@ -5,12 +5,8 @@ import { assertStateDatabaseAccessAllowed } from "../infra/gateway-state-owner.j
 import { clearNodeSqliteKyselyCacheForDatabase } from "../infra/kysely-sync-cache-state.js";
 import { openNodeSqliteDatabase, resolveExistingSqliteFileUri } from "../infra/node-sqlite.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
-import { setSqliteBusyTimeout } from "../infra/sqlite-busy-timeout.js";
-import { prepareSqliteDatabaseCleanClose } from "../infra/sqlite-database-admission.js";
 import { quarantineOrphanedSqliteSidecars } from "../infra/sqlite-files.js";
-import { assertSqliteIntegrity } from "../infra/sqlite-integrity.js";
 import { withSqlitePostCommitPublications } from "../infra/sqlite-post-commit.js";
-import { readSqliteSchemaCookie } from "../infra/sqlite-schema-contract.js";
 import { admitSqliteSchema, getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import {
   runSqliteDeferredTransactionSync,
@@ -34,16 +30,17 @@ import {
   prepareStateDatabaseInitialization,
   type StateDatabaseInitialization,
 } from "./openclaw-state-db-initialization.js";
-import { assertStateDatabaseIntegrityOnce } from "./openclaw-state-db-integrity-admission.js";
 import { ensureOpenClawStatePermissions } from "./openclaw-state-db-permissions.js";
 import { withExistingOpenClawStateDatabaseReadOnly } from "./openclaw-state-db-readonly.js";
 import { ensureColumn, tableHasColumn } from "./openclaw-state-db-schema-helpers.js";
 import { assertOpenClawStateSchemaRepairAllowed } from "./openclaw-state-db-schema-policy.js";
-import { assertSupportedStateSchemaVersion } from "./openclaw-state-db-schema-version.js";
+import {
+  admitStateSchemaFacts,
+  assertSupportedStateSchemaVersion,
+} from "./openclaw-state-db-schema-version.js";
 import { resolveDatabasePath } from "./openclaw-state-db.paths.js";
 import { assertOpenClawStateWriteAllowed } from "./openclaw-state-ownership.js";
 
-// Native Swift stores may create only these canonical objects before Node owns schema bootstrap.
 const NATIVE_STARTUP_BOOTSTRAP_OBJECTS = new Set([
   "table:device_auth_tokens",
   "index:idx_device_auth_tokens_updated",
@@ -83,19 +80,35 @@ const STARTUP_CHECKPOINT_SCHEMA = `
     ON state_leases(expires_at, scope, lease_key)
     WHERE expires_at IS NOT NULL;
   CREATE INDEX IF NOT EXISTS idx_state_leases_owner
-    ON state_leases(owner, updated_at DESC);
+    ON state_leases(owner);
 `;
 const checkpointAdmission = createStateSchemaAdmission("state.startup-checkpoint", (value) =>
   value === true ? true : undefined,
 );
 
-export function isUninitializedNativeStartupDatabase(db: DatabaseSync): boolean {
-  if ((getStateSchemaVersionAdmission(db)?.userVersion ?? readSqliteUserVersion(db)) !== 0) {
+export function isUninitializedNativeStartupDatabase(
+  db: DatabaseSync,
+  physicalUserVersion?: number,
+): boolean {
+  const schema = getAdmittedSqliteSchemaFacts(db);
+  if (
+    (physicalUserVersion ??
+      getStateSchemaVersionAdmission(db)?.userVersion ??
+      schema?.userVersion ??
+      readSqliteUserVersion(db)) !== 0
+  ) {
     return false;
   }
-  const objects = db // sqlite-allow-raw -- Pre-bootstrap schema ownership is checked before Kysely exposure.
-    .prepare("SELECT type, name FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'")
-    .all();
+  const objects = schema
+    ? [
+        ...[...schema.tables].map((name) => ({ type: "table", name })),
+        ...[...schema.indexes].map((name) => ({ type: "index", name })),
+        ...[...schema.views].map((name) => ({ type: "view", name })),
+        ...[...schema.triggers.keys()].map((name) => ({ type: "trigger", name })),
+      ].filter(({ name }) => !name.startsWith("sqlite_"))
+    : db // sqlite-allow-raw -- Cold checkpoint admission can precede the shared catalog.
+        .prepare("SELECT type, name FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'")
+        .all();
   if (
     objects.some(
       ({ type, name }) =>
@@ -201,12 +214,13 @@ export function withOpenClawStateStartupCheckpointConnection<T>(
       quarantineOrphanedSqliteSidecars(pathname);
       ensureOpenClawStatePermissions(pathname, env, { createDirectory: true });
     }
-    const db = openNodeSqliteDatabase(existing ? resolveExistingSqliteFileUri(pathname) : pathname);
+    const db = openNodeSqliteDatabase(
+      existing ? resolveExistingSqliteFileUri(pathname) : pathname,
+      { timeout: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS },
+    );
     let ownershipAdmitted = false;
     let result: { value: T } | undefined;
-    let seal: ReturnType<typeof prepareSqliteDatabaseCleanClose> | undefined;
     try {
-      setSqliteBusyTimeout(db, OPENCLAW_SQLITE_BUSY_TIMEOUT_MS);
       if (getStateRuntimeSchemaAdmission(db) || checkpointAdmission.get(db)) {
         admitSqliteSchema(db);
       }
@@ -223,31 +237,22 @@ export function withOpenClawStateStartupCheckpointConnection<T>(
         if (getStateRuntimeSchemaAdmission(db) || checkpointAdmission.get(db)) {
           return { value: callback(db) };
         }
-        assertStateDatabaseIntegrityOnce(db, pathname);
-        assertSupportedStateSchemaVersion(db, pathname);
-        const initialize = isUninitializedNativeStartupDatabase(db);
+        const userVersion = assertSupportedStateSchemaVersion(db, pathname);
+        const initialize = isUninitializedNativeStartupDatabase(db, userVersion);
         const needsSchema = initialize || !hasStartupMigrationCheckpointSchema(db);
         if (needsSchema && !schemaOwned) {
           return undefined;
         }
-        const schemaCookie = options.atomic && needsSchema ? readSqliteSchemaCookie(db) : undefined;
         if (initialize) {
           initializeCanonicalSchema(db, pathname, env, initialization);
         }
         if (needsSchema) {
           ensureStartupMigrationCheckpointSchema(db, pathname, env);
         }
-        // Bootstrap/additive repair is a separate mutation boundary. Only unchanged
-        // schema can share the initial proof with a subsequent lease claim.
-        if (schemaCookie !== undefined && readSqliteSchemaCookie(db) !== schemaCookie) {
-          assertSqliteIntegrity(db, pathname);
-        }
         admitSqliteSchema(db);
         checkpointAdmission.publish(db, true);
         return { value: callback(db) };
       };
-      // Native bootstrap can rebuild checkpoint tables as STRICT. Foreign keys
-      // must be disabled before the enclosing inspection transaction begins.
       const restoreForeignKeys =
         options.atomic === true &&
         !getStateRuntimeSchemaAdmission(db) &&
@@ -258,9 +263,6 @@ export function withOpenClawStateStartupCheckpointConnection<T>(
         db.exec("PRAGMA foreign_keys = OFF;");
       }
       try {
-        // Inspection and conditional claim must see the same integrity-proven generation.
-        // A deferred snapshot lets WAL writers proceed during verification. A changed
-        // snapshot cannot upgrade to a writer, so no proof crosses an intervening commit.
         result = options.atomic
           ? withSqlitePostCommitPublications(db, () =>
               runSqliteDeferredTransactionSync(db, operate, {
@@ -276,19 +278,14 @@ export function withOpenClawStateStartupCheckpointConnection<T>(
         }
       }
       if (result) {
-        // This private connection closes below; carry its proof across metadata retirement.
-        // A blocked checkpoint merely leaves the next boot to validate normally.
         try {
           truncateSqliteWal(db, pathname);
-          seal = prepareSqliteDatabaseCleanClose(db);
         } catch (error) {
           process.emitWarning(`Shared-state clean-close checkpoint failed: ${String(error)}`);
         }
       }
     } finally {
-      using closingSeal = seal;
       db.close();
-      closingSeal?.publish();
       if (ownershipAdmitted) {
         ensureOpenClawStatePermissions(pathname, env);
       }
@@ -296,14 +293,11 @@ export function withOpenClawStateStartupCheckpointConnection<T>(
     if (result) {
       return result.value;
     }
-    // No callback ran. Reopen and revalidate under schema ownership, retaining
-    // that owner until the atomic checkpoint transaction commits or rolls back.
     return withStateDatabaseSchemaMaintenance({ databasePath: pathname }, () => open(true));
   };
   return open(false);
 }
 
-/** Admit only recognized native bootstrap; versioned state stays on the read-only path. */
 export function initializeNativeOpenClawStateConnection(
   options: OpenClawStateDatabaseOptions,
   initializeCanonicalSchema: (
@@ -327,14 +321,19 @@ export function initializeNativeOpenClawStateConnection(
   const env = options.env ?? process.env;
   const pathname = resolveDatabasePath(options);
   withStateDatabaseSchemaMaintenance({ databasePath: pathname }, () => {
+    const initialization = prepareStateDatabaseInitialization(
+      pathname,
+      env,
+      options.initializationAgentPaths,
+    );
     const db = openNodeSqliteDatabase(pathname);
     try {
       assertOpenClawStateWriteAllowed({ database: db, databasePath: pathname, env });
+      admitStateSchemaFacts(db, pathname);
       if (!isUninitializedNativeStartupDatabase(db)) {
         return;
       }
-      assertStateDatabaseIntegrityOnce(db, pathname);
-      initializeCanonicalSchema(db, pathname, env, { kind: "existing" });
+      initializeCanonicalSchema(db, pathname, env, initialization);
     } finally {
       clearNodeSqliteKyselyCacheForDatabase(db);
       db.close();

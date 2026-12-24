@@ -1,5 +1,3 @@
-/** Handles /new and /reset command flows, including soft reset and ACP-bound sessions. */
-import { clearBootstrapSnapshot } from "../../agents/bootstrap-cache.js";
 import { clearAllCliSessions } from "../../agents/cli-session.js";
 import { resetConfiguredBindingTargetInPlace } from "../../channels/plugins/binding-targets.js";
 import { updateSessionEntry } from "../../config/sessions/session-accessor.js";
@@ -27,7 +25,6 @@ type InternalResetCommandOptions = NonNullable<HandleCommandsParams["opts"]> & {
 
 function applyAcpResetTailContext(ctx: HandleCommandsParams["ctx"], resetTail: string): void {
   applyCommandTextToContext(ctx, resetTail);
-  // Mark the context so ACP dispatch continues with the post-reset tail, not the reset command.
   ctx.AcpDispatchTailAfterReset = true;
 }
 
@@ -39,7 +36,6 @@ async function isResetAuthorized(params: ResetCommandParams): Promise<boolean> {
   });
 }
 
-/** Handles reset/new commands or returns null when another command handler should continue. */
 export async function maybeHandleResetCommand(
   params: ResetCommandParams,
 ): Promise<CommandHandlerResult | null> {
@@ -51,7 +47,6 @@ export async function maybeHandleResetCommand(
     logVerbose(
       `Ignoring /${resetMatch[1]} from unauthorized sender: ${params.command.senderId || "<unknown>"}`,
     );
-    // Internal ingress can forward replies externally; keep those denials silent too.
     return isInternalMessageChannel(params.ctx.Provider || params.ctx.Surface) &&
       isInternalMessageChannel(params.command.channel)
       ? commandReply(
@@ -85,9 +80,6 @@ export async function maybeHandleResetCommand(
         clearAllCliSessions(params.sessionEntry);
         params.sessionEntry.updatedAt = now;
         params.sessionEntry.lastInteractionAt = now;
-      }
-      if (params.sessionKey) {
-        clearBootstrapSnapshot(params.sessionKey);
       }
       targetSessionEntry.updatedAt = now;
       targetSessionEntry.lastInteractionAt = now;

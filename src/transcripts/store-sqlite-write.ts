@@ -2,7 +2,6 @@ import type { Selectable } from "kysely";
 import { executeSqliteQuerySync, executeSqliteQueryTakeFirstSync } from "../infra/kysely-sync.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import type { DB } from "../state/openclaw-state-db.generated.js";
-import type { TranscriptSessionDescriptor } from "./provider-types.js";
 import {
   deriveMeetingTranscriptSessionColumns,
   deriveMeetingTranscriptSummaryColumns,
@@ -27,9 +26,11 @@ import {
   transcriptSummaryInputRevisionFromRow,
 } from "./store-sqlite.js";
 import type { TranscriptSummaryWriteGuard } from "./store-types.js";
+import type { TranscriptSessionDescriptor } from "./types.js";
 
 type TranscriptSessionValues = Pick<
   MeetingTranscriptSessionRow,
+  | "started_at_ms"
   | "selector"
   | "export_key"
   | "session_slug"
@@ -72,7 +73,6 @@ export function writeMeetingTranscriptSessionInDatabase(
     throw new TranscriptSessionConflictError();
   }
   if (previous) {
-    // ID origin belongs to admission, including the absence of that fact in legacy rows.
     const admittedMetadata = sessionFromRow(previous).metadata;
     let metadata = parseOptionalJsonRecord(sessionValues.metadata_json);
     if (admittedMetadata && Object.hasOwn(admittedMetadata, "sessionIdOrigin")) {
@@ -82,8 +82,9 @@ export function writeMeetingTranscriptSessionInDatabase(
     }
     sessionValues.metadata_json = metadata ? JSON.stringify(metadata) : null;
   }
+  const { started_at_ms, ...mutableValues } = sessionValues;
   const values = {
-    ...sessionValues,
+    ...mutableValues,
     ...deriveMeetingTranscriptSessionColumns(
       sessionValues.source_json,
       sessionValues.metadata_json,
@@ -96,6 +97,7 @@ export function writeMeetingTranscriptSessionInDatabase(
       .values({
         session_id: session.sessionId,
         started_at: session.startedAt,
+        started_at_ms,
         ...values,
         export_manifest_json: "{}",
         export_pending_json: "[]",
@@ -114,8 +116,6 @@ export function writeMeetingTranscriptSessionInDatabase(
   if (!written) {
     throw new Error("Transcript session write did not return its stored revision");
   }
-  // SQLite normalizes bound text. Return this write's persisted tuple, not its inputs
-  // or a later reader's observation after another writer can change the row.
   return {
     inserted: previous === undefined,
     inputRevision: transcriptSummaryInputRevisionFromRow(written),
@@ -132,7 +132,6 @@ export function deleteEmptyMeetingTranscriptCandidateInDatabase(
     database,
     meetingTranscriptSessionQuery(database, session).selectAll(),
   );
-  // The retry owner may abandon only its unchanged, unaccepted admission.
   if (
     !stored ||
     stored.stopped_at === null ||
@@ -171,7 +170,6 @@ export function writeMeetingTranscriptSummaryInDatabase(
   guard?: TranscriptSummaryWriteGuard,
 ): void {
   if (guard) {
-    // Recheck both transcript and prior notes under the same writer lock as publication.
     const row = executeSqliteQueryTakeFirstSync(
       database,
       meetingTranscriptSessionQuery(database, session).selectAll(),

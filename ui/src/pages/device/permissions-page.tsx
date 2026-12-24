@@ -12,22 +12,33 @@ import {
   SettingsSegmented,
   SettingsStatus,
   SettingsToggleRow,
+  SettingsUnavailable,
 } from "../../components/solid/settings-ui.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { projectNativeDeviceSettings } from "../../lib/reactive/application-native.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
-import { defineSolidBridge } from "../../lit/solid-bridge.ts";
 
 registerEnglishCatalog(registerSettingsEnglish);
 
-function DevicePermissionsPageContent() {
+export function DevicePermissionsPage() {
   const capability = useApplication().nativeDeviceSettings;
   const projection = capability ? projectNativeDeviceSettings(capability) : null;
   const snapshot = () => projection?.read();
 
   function Permissions(props: { snapshot: NativeDeviceSettingsSnapshot }) {
+    const visiblePermissions = () => {
+      const entries = props.snapshot.permissions.entries;
+      const access = entries.find((entry) => entry.id === "accessibility")?.status;
+      if (access !== "granted" && access !== "notDetermined") {
+        return entries;
+      }
+      return entries.filter(
+        (entry) =>
+          entry.id !== "eventPosting" || (entry.status !== "granted" && entry.status !== access),
+      );
+    };
     const location = () => props.snapshot.permissions.location;
     const preciseEditable = () =>
       location()?.preciseEditable ?? props.snapshot.device.platform === "macos";
@@ -35,9 +46,8 @@ function DevicePermissionsPageContent() {
       <>
         <Show when={props.snapshot.permissions.entries.length > 0}>
           <SettingsSection title={t("configPage.deviceSettings.systemAccess")}>
-            <For each={props.snapshot.permissions.entries} keyed={(entry) => entry.id}>
-              {(_entry, index) => {
-                const permission = () => props.snapshot.permissions.entries[index()]!;
+            <For each={visiblePermissions()} keyed={(entry) => entry.id}>
+              {(permission) => {
                 const permissionTitle = () =>
                   t(`configPage.deviceSettings.permissions.${permission().id}.title`);
                 const requestableBinaryPermission = () =>
@@ -46,8 +56,13 @@ function DevicePermissionsPageContent() {
                   permission().status === "notDetermined";
                 return (
                   <SettingsRow
+                    setting={`device.permissions.${permission().id}`}
                     title={permissionTitle()}
-                    description={t(`configPage.deviceSettings.permissions.${permission().id}.hint`)}
+                    description={
+                      permission().id === "eventPosting" && permission().status === "limited"
+                        ? t("configPage.deviceSettings.permissions.eventPosting.limitedHint")
+                        : t(`configPage.deviceSettings.permissions.${permission().id}.hint`)
+                    }
                     stackedOnNarrow
                     control={
                       <div class="settings-permission-control">
@@ -70,7 +85,13 @@ function DevicePermissionsPageContent() {
                         <Show
                           when={permission().status === "notDetermined"}
                           fallback={
-                            <Show when={permission().status === "denied"}>
+                            <Show
+                              when={
+                                permission().status === "denied" ||
+                                (permission().id === "eventPosting" &&
+                                  permission().status === "limited")
+                              }
+                            >
                               <button
                                 type="button"
                                 class="btn"
@@ -112,8 +133,17 @@ function DevicePermissionsPageContent() {
         <Show when={Boolean(location())}>
           <SettingsSection title={t("configPage.deviceSettings.location")}>
             <SettingsRow
+              setting="device.permissions.location.mode"
               title={t("configPage.deviceSettings.locationAccess")}
-              description={t("configPage.deviceSettings.locationHint")}
+              description={
+                <>
+                  {t("configPage.deviceSettings.locationHint")}
+                  <Show when={props.snapshot.device.platform === "macos"}>
+                    {" "}
+                    {t("configPage.deviceSettings.locationAlwaysHint")}
+                  </Show>
+                </>
+              }
               stackedOnNarrow
               control={
                 <SettingsSegmented
@@ -123,7 +153,7 @@ function DevicePermissionsPageContent() {
                     value,
                     label: t(`configPage.deviceSettings.locationModes.${value}`),
                   }))}
-                  onChange={(value) => capability?.set("permissions.location.mode", value)}
+                  onChange={(value) => void capability?.set("permissions.location.mode", value)}
                 />
               }
             />
@@ -131,6 +161,7 @@ function DevicePermissionsPageContent() {
               when={preciseEditable()}
               fallback={
                 <SettingsRow
+                  info
                   title={t("configPage.deviceSettings.preciseLocation")}
                   description={t("configPage.deviceSettings.preciseLocationReadOnlyHint")}
                   stackedOnNarrow
@@ -159,11 +190,12 @@ function DevicePermissionsPageContent() {
               }
             >
               <SettingsToggleRow
+                setting="device.permissions.location.precise"
                 title={t("configPage.deviceSettings.preciseLocation")}
                 description={t("configPage.deviceSettings.preciseLocationHint")}
                 checked={location()!.precise}
                 disabled={location()!.mode === "off"}
-                onChange={(value) => capability?.set("permissions.location.precise", value)}
+                onChange={(value) => void capability?.set("permissions.location.precise", value)}
               />
             </Show>
           </SettingsSection>
@@ -171,11 +203,12 @@ function DevicePermissionsPageContent() {
         <Show when={props.snapshot.capabilities?.activeComputerPresenceEnabled !== undefined}>
           <SettingsSection title={t("configPage.deviceSettings.privacy")}>
             <SettingsToggleRow
+              setting="device.capabilities.activeComputerPresenceEnabled"
               title={t("configPage.deviceSettings.activePresence")}
               description={t("configPage.deviceSettings.activePresenceHint")}
               checked={props.snapshot.capabilities?.activeComputerPresenceEnabled ?? false}
               onChange={(value) =>
-                capability?.set("capabilities.activeComputerPresenceEnabled", value)
+                void capability?.set("capabilities.activeComputerPresenceEnabled", value)
               }
             />
           </SettingsSection>
@@ -184,7 +217,7 @@ function DevicePermissionsPageContent() {
     );
   }
   return (
-    <>
+    <openclaw-device-permissions-page>
       <SettingsPageHeader
         title={titleForRoute("device-permissions", t)}
         subtitle={
@@ -204,7 +237,11 @@ function DevicePermissionsPageContent() {
         <SettingsPage>
           <Show
             when={capability}
-            fallback={<SettingsEmpty message={t("configPage.deviceSettings.appOnly")} />}
+            fallback={
+              <SettingsSection>
+                <SettingsUnavailable message={t("configPage.deviceSettings.appOnly")} />
+              </SettingsSection>
+            }
           >
             <Show
               when={Boolean(snapshot())}
@@ -215,12 +252,6 @@ function DevicePermissionsPageContent() {
           </Show>
         </SettingsPage>
       </SettingsWorkspace>
-    </>
+    </openclaw-device-permissions-page>
   );
 }
-
-export const DevicePermissionsPage = defineSolidBridge(
-  "openclaw-device-permissions-page",
-  DevicePermissionsPageContent,
-  { properties: {} },
-);

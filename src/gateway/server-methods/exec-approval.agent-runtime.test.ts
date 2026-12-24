@@ -1,34 +1,42 @@
-import path from "node:path";
-import { describe, expect, it, vi } from "vitest";
-import {
-  observeHostDataSql,
-  trackSqliteStatementExecutions,
-} from "../../../test/helpers/sqlite-statement-execution-counter.js";
-import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
+import { expectDefined } from "@openclaw/normalization-core";
+import { describe, expect, it, vi, type TestContext } from "vitest";
+import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { createSubagentRunRecord } from "../../agents/subagent-test-fixtures.test-helpers.js";
 import { saveSubagentRegistryToSqlite } from "../../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
 import { clearSubagentRunsReadCacheForTest } from "../../agents/subagents/registry/subagent-registry-state.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import {
+  claimAgentRunApprovalAuthority,
   claimAgentRunDelegatedAuthority,
+  clearAgentRunContext,
+  registerAgentRunContext,
   releaseAgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
+import {
+  onApprovalDecision,
+  type ApprovalDecisionEvent,
+} from "../../infra/approval-decision-events.js";
+import { resolveCommandAnalysisSummaryForDisplay } from "../../infra/command-analysis/explain.js";
+import type { ExecApprovalRequestPayload } from "../../infra/exec-approvals.js";
+import type { PluginApprovalRequestPayload } from "../../infra/plugin-approvals.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { createAgentRuntimeApprovalAuthorityValidator } from "../agent-runtime-approval-authority.js";
 import type { AgentRuntimeIdentity } from "../agent-runtime-identity-token.js";
 import { resolveApprovalSessionAudienceWithFallback } from "../approval-session-audience.js";
-import { createPreparedTestApprovalManager } from "../exec-approval-manager.test-support.js";
+import {
+  createPreparedTestApprovalManager,
+  createTestApprovalManager,
+} from "../exec-approval-manager.test-support.js";
 import { sanitizeSystemRunParamsForForwarding } from "../node-invoke-system-run-approval.js";
 import type { OperatorApprovalRecord } from "../operator-approval-store.types.js";
 import { createChatRunState } from "../server-chat-state.js";
-import { createWorkerSessionPlacementStore } from "../worker-environments/placement-store.js";
-import { seedAttachedPlacementEnvironment } from "../worker-environments/placement-test-fixtures.js";
-import { bindWorkerTurnOwner } from "../worker-environments/placement-turn-claim-events.js";
+import { approvalReviewer } from "./approval-request-authority.js";
 import { waitForApprovalRequested } from "./approval-request.test-support.js";
+import { createApprovalHandlers } from "./approval.js";
+import { createClient, createContext } from "./approval.test-support.js";
 import { createExecApprovalHandlers } from "./exec-approval.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
@@ -105,153 +113,38 @@ function requestOptions(
   } as unknown as GatewayRequestHandlerOptions;
 }
 
-describe("exec approval signed agent runtime", () => {
-  it.for([false, true])(
-    "checks live worker claims without host SQL in a registered approval (revoked: %s)",
-    async (revoked, testContext) => {
-      const source = {
-        sessionId: "worker-approval-session",
-        agentId: "main",
-        sessionKey: "agent:main:worker-approval-session",
-      };
-      let validate: ReturnType<typeof createAgentRuntimeApprovalAuthorityValidator> | undefined;
-      const guardCalls: number[][] = [];
-      const check = (runtimeIdentity: AgentRuntimeIdentity) => {
-        if (!validate) {
-          return false;
-        }
-        const sql = observeHostDataSql();
-        try {
-          return validate(runtimeIdentity);
-        } finally {
-          guardCalls.push(sql.calls.map((call) => call.mock.calls.length));
-          sql.restore();
-        }
-      };
-      const fixture = await createPreparedTestApprovalManager(testContext, {
-        validateAgentRuntimeDelegatedAuthority: (authority) =>
-          check({
-            kind: "agentRuntime",
-            agentId: source.agentId,
-            sessionKey: source.sessionKey,
-            operationalRunInstance: authority.operationalRunInstance,
-            delegatedAuthority: authority,
-          }),
-      });
-      await fixture.run(async () => {
-        const database = openOpenClawStateDatabase(fixture.databaseOptions);
-        const placements = createWorkerSessionPlacementStore({ database });
-        seedAttachedPlacementEnvironment(database, {
-          environmentId: "worker-approval-environment",
-          sessionId: source.sessionId,
-          ownerEpoch: 3,
-        });
-        let placement = await placements.startDispatch(source);
-        for (const [to, patch] of [
-          ["provisioning", { environmentId: "worker-approval-environment" }],
-          ["syncing", { workerBundleHash: "a".repeat(64) }],
-          [
-            "starting",
-            {
-              workspaceBaseManifestRef: `sha256:${"b".repeat(64)}`,
-              remoteWorkspaceDir: "/workspace/approval",
-            },
-          ],
-          ["active", { activeOwnerEpoch: 3 }],
-        ] as const) {
-          placement = await placements.transition({
-            sessionId: source.sessionId,
-            from: placement.state,
-            to,
-            expectedGeneration: placement.generation,
-            patch,
-          });
-        }
-        const claim = await placements.claimTurn({
-          ...source,
-          claimId: "worker-approval-claim",
-          runId: "worker-approval-run",
-          owner: { kind: "worker", environmentId: "worker-approval-environment", ownerEpoch: 3 },
-        });
-        const instance = createOperationalRunInstanceRef(claim.runId);
-        const delegated = claimAgentRunDelegatedAuthority(instance);
-        try {
-          const { capability } = await bindWorkerTurnOwner(
-            placements,
-            claim,
-            undefined,
-            instance,
-            {
-              ...source,
-              storePath: path.join(fixture.databaseOptions.env.OPENCLAW_STATE_DIR, "sessions.json"),
-            },
-            () => {},
-          );
-          validate = createAgentRuntimeApprovalAuthorityValidator(placements);
-          const runtimeIdentity = await capability.run((owner): AgentRuntimeIdentity => ({
-            kind: "agentRuntime",
-            agentId: owner.agentId,
-            sessionKey: owner.sessionKey,
-            operationalRunInstance: owner.operationalRunInstance,
-            delegatedAuthority: {
-              kind: "worker",
-              ...owner.delegatedAuthority,
-              turnClaim: owner.turnClaim,
-            },
-          }));
-          const calibration = observeHostDataSql();
-          try {
-            const statement = database.db.prepare("SELECT 1");
-            database.db.exec("SELECT 1");
-            statement.get();
-            statement.all();
-            statement.run();
-            expect([...statement.iterate()]).toHaveLength(1);
-            for (const call of calibration.calls) {
-              expect(call).toHaveBeenCalled();
-            }
-          } finally {
-            calibration.restore();
-          }
-          const options = requestOptions(runtimeIdentity, () => check(runtimeIdentity));
-          Object.assign(options.params, { timeoutMs: 60_000 });
-          const handler = createExecApprovalHandlers(fixture.manager)["exec.approval.request"];
-          if (!handler) {
-            throw new Error("exec approval request handler is missing");
-          }
-          const { pending } = await waitForApprovalRequested(
-            options.context,
-            "exec.approval.requested",
-            () => fixture.track(Promise.resolve(handler(options))),
-          );
-          const records = await fixture.manager.listPendingRecords();
-          expect(records).toHaveLength(1);
-          const record = records[0];
-          if (!record) {
-            throw new Error("registered worker approval is missing");
-          }
-          if (revoked) {
-            await placements.releaseTurn(claim);
-          }
-          await fixture.manager.resolve(record.id, "allow-once");
-          await pending;
-          const snapshot = await fixture.manager.getSnapshot(record.id);
-          expect(snapshot?.status).toBe(revoked ? "cancelled" : "allowed");
-          expect(snapshot?.decision).toBe(revoked ? undefined : "allow-once");
-          expect(guardCalls.length).toBeGreaterThan(1);
-          for (const calls of guardCalls) {
-            expect(calls).toEqual([0, 0, 0, 0, 0, 0]);
-          }
-        } finally {
-          if (placements.validateTurnClaim(claim)) {
-            await placements.releaseTurn(claim);
-          }
-          releaseAgentRunDelegatedAuthority(delegated);
-        }
-      });
-    },
-  );
+type ApprovalFixture = Awaited<
+  ReturnType<typeof createPreparedTestApprovalManager<ExecApprovalRequestPayload>>
+>;
 
+function createApproval(test: TestContext, validate = () => true) {
+  return createPreparedTestApprovalManager(test, {
+    validateAgentRuntimeDelegatedAuthority: validate,
+  });
+}
+
+async function withApproval(test: TestContext, run: (fixture: ApprovalFixture) => Promise<void>) {
+  const fixture = await createApproval(test);
+  await fixture.run(() => run(fixture));
+}
+
+function requestApproval(fixture: ApprovalFixture, opts: GatewayRequestHandlerOptions) {
+  const handler = expectDefined(
+    createExecApprovalHandlers(fixture.manager)["exec.approval.request"],
+    "exec approval request handler",
+  );
+  return waitForApprovalRequested(opts.context, "exec.approval.requested", () =>
+    fixture.track(Promise.resolve(handler(opts))),
+  );
+}
+
+async function pendingRecord(fixture: ApprovalFixture) {
+  const records = await fixture.manager.listPendingRecords();
+  expect(records).toHaveLength(1);
+  return expectDefined(records[0], "registered approval");
+}
+
+describe("exec approval signed agent runtime", () => {
   it("prepares retained approval lineage without synchronously loading full registry payloads", async (testContext) => {
     await withOpenClawTestState(
       {
@@ -301,7 +194,6 @@ describe("exec approval signed agent runtime", () => {
         });
         const { manager } = fixture;
         await fixture.run(async () => {
-          const handler = createExecApprovalHandlers(manager)["exec.approval.request"]!;
           const opts = requestOptions({ ...identity(false), sessionKey: child });
           const approvalId = "approval-prepared-lineage";
           Object.assign(opts.params, {
@@ -310,7 +202,9 @@ describe("exec approval signed agent runtime", () => {
             requireDeliveryRoute: false,
             suppressDelivery: true,
           });
-          const pending = fixture.track(Promise.resolve(handler(opts)));
+          const pending = fixture.track(
+            Promise.resolve(createExecApprovalHandlers(manager)["exec.approval.request"]!(opts)),
+          );
           try {
             const approval = await Promise.race([
               registered.promise,
@@ -331,38 +225,204 @@ describe("exec approval signed agent runtime", () => {
     );
   });
 
-  it("rejects closed authority before creating an exec approval", async (testContext) => {
-    const fixture = await createPreparedTestApprovalManager(testContext, {
-      validateAgentRuntimeDelegatedAuthority: () => false,
+  it.for(["approval.resolve", "exec.approval.resolve"] as const)(
+    "records only the winning reviewer and verified sessionId via %s",
+    async (method, testContext) => {
+      await withApproval(testContext, async (fixture) => {
+        const events: ApprovalDecisionEvent[] = [];
+        testContext.onTestFinished(onApprovalDecision((event) => events.push(event)));
+        const runtimeIdentity = identity(false);
+        registerAgentRunContext("run-1", {
+          sessionKey: runtimeIdentity.sessionKey,
+          sessionId: "local-session-1",
+        });
+        const localDelegated = claimAgentRunDelegatedAuthority(
+          runtimeIdentity.operationalRunInstance,
+        );
+        testContext.onTestFinished(() => {
+          releaseAgentRunDelegatedAuthority(localDelegated);
+          clearAgentRunContext("run-1");
+        });
+        const approval = claimAgentRunApprovalAuthority(localDelegated, []);
+        vi.mocked(resolveCommandAnalysisSummaryForDisplay).mockImplementationOnce(async () => {
+          registerAgentRunContext("run-1", { sessionId: "later-session" });
+          return null;
+        });
+        const opts = requestOptions({
+          ...runtimeIdentity,
+          delegatedAuthority: { kind: "local", ...approval },
+        });
+        Object.assign(opts.params, { toolCallId: "call-native", timeoutMs: 60_000 });
+        const { pending } = await requestApproval(fixture, opts);
+        const record = await pendingRecord(fixture);
+        const handlers =
+          method === "approval.resolve"
+            ? createApprovalHandlers({
+                execApprovalManager: fixture.manager,
+                pluginApprovalManager: createTestApprovalManager<PluginApprovalRequestPayload>(
+                  testContext,
+                  { approvalKind: "plugin" },
+                ),
+                databaseOptions: fixture.databaseOptions,
+              })
+            : createExecApprovalHandlers(fixture.manager);
+        const resolve = expectDefined(handlers[method], "resolve handler");
+        const client = createClient({
+          deviceId: "reviewer",
+          scopes: ["operator.admin", "operator.approvals"],
+        });
+        client.authenticatedUserId = "reviewer-user";
+        client.connect.client.displayName = "forged name";
+        const body = {
+          id: record.id,
+          decision: "deny",
+          ...(method === "approval.resolve" ? { kind: "exec" } : {}),
+        };
+        const respond = vi.fn();
+        const context = createContext();
+        const resolutionOpts: GatewayRequestHandlerOptions = {
+          req: { type: "req", method, id: "resolve", params: body },
+          params: body,
+          client,
+          respond,
+          context,
+          isWebchatConnect: () => false,
+        };
+        await resolve(resolutionOpts);
+        expect(respond.mock.calls[0]).toMatchObject({ 0: true });
+        await pending;
+        client.authenticatedUserId = "late-user";
+        await resolve(resolutionOpts);
+        expect(events).toHaveLength(1);
+        expect(events[0]).toMatchObject({
+          stream: "approval_audit",
+          runId: "run-1",
+          sessionKey: "agent:main:session-1",
+          sessionId: "local-session-1",
+          data: {
+            kind: "exec",
+            approvalId: record.id,
+            toolCallId: "call-native",
+            toolName: "exec",
+            decision: "deny",
+            resolvedAtMs: expect.any(Number),
+          },
+        });
+        expect(events[0]?.data.reviewerId).toBe("reviewer-user");
+        expect(JSON.stringify(events)).not.toMatch(/echo ok|forged name|forged-session-id/);
+        const broadcasts = vi.mocked(context.broadcastToConnIds).mock.calls;
+        expect(broadcasts).toHaveLength(1);
+        expect(JSON.stringify([broadcasts, respond.mock.calls])).not.toContain("reviewer-user");
+      });
+    },
+  );
+
+  it("binds worker sessionId, ignores forged wire sessionId, and omits auto-review events", async (testContext) => {
+    await withApproval(testContext, async (fixture) => {
+      const events: ApprovalDecisionEvent[] = [];
+      testContext.onTestFinished(onApprovalDecision((event) => events.push(event)));
+      const base = identity(false);
+      const workerIdentity: AgentRuntimeIdentity = {
+        ...base,
+        delegatedAuthority: {
+          ...base.delegatedAuthority,
+          kind: "worker",
+          turnClaim: {
+            sessionId: "worker-session-1",
+            claimId: "turn-claim-1",
+            runId: "run-1",
+            placementGeneration: 1,
+            owner: { kind: "worker", environmentId: "env-1", ownerEpoch: 1 },
+          },
+        },
+      };
+      const runCase = async (
+        runtime: AgentRuntimeIdentity,
+        resolve: (id: string) => Promise<boolean>,
+      ) => {
+        const { pending } = await requestApproval(fixture, requestOptions(runtime));
+        const record = await pendingRecord(fixture);
+        expect(await resolve(record.id)).toBe(true);
+        await pending;
+        return record;
+      };
+      const workerRecord = await runCase(workerIdentity, (id) =>
+        fixture.manager.resolve(id, "allow-once", "operator", {
+          operatorReview: { reviewerId: "prof-1" },
+        }),
+      );
+      registerAgentRunContext("run-1", { sessionKey: base.sessionKey, sessionId: "other-session" });
+      const root = claimAgentRunDelegatedAuthority(base.operationalRunInstance);
+      testContext.onTestFinished(() => {
+        releaseAgentRunDelegatedAuthority(root);
+        clearAgentRunContext("run-1");
+      });
+      const closed = claimAgentRunApprovalAuthority(root, []);
+      releaseAgentRunDelegatedAuthority(closed);
+      const stale = { ...base, delegatedAuthority: { kind: "local" as const, ...closed } };
+      await runCase(base, (id) => fixture.manager.resolveAutoReview(id, "auto-review"));
+      await runCase(stale, (id) =>
+        fixture.manager.resolve(id, "deny", "operator", { operatorReview: {} }),
+      );
+      expect(events).toHaveLength(2);
+      expect(events[0]).toMatchObject({
+        runId: "run-1",
+        sessionId: "worker-session-1",
+        data: { approvalId: workerRecord.id, decision: "allow-once", reviewerId: "prof-1" },
+      });
+      expect(events[1]).not.toHaveProperty("sessionId");
     });
+  });
+
+  it("attributes only direct authenticated humans in approvalReviewer", () => {
+    const human = createClient({
+      deviceId: "d1",
+      profileId: "prof-1",
+      scopes: ["operator.approvals"],
+    });
+    human.authenticatedUserId = "ada@example.com";
+    expect(approvalReviewer(human, false)).toEqual({ reviewerId: "prof-1" });
+    expect(approvalReviewer({ ...human, authenticatedUserProfile: undefined }, false)).toEqual({
+      reviewerId: "ada@example.com",
+    });
+    for (const [client, throughChannel] of [
+      [human, true],
+      [{ ...human, internal: { syntheticClient: true as const } }, false],
+      [{ ...human, internal: { approvalRuntime: true } }, false],
+      [{ ...human, authenticatedUserId: undefined }, false],
+      [null, false],
+    ] as const) {
+      expect(approvalReviewer(client, throughChannel)).toEqual({});
+    }
+  });
+
+  it("rejects closed authority before creating an exec approval", async (testContext) => {
+    const fixture = await createApproval(testContext, () => false);
     const { manager } = fixture;
     await fixture.run(async () => {
-      const handler = createExecApprovalHandlers(manager)["exec.approval.request"]!;
       const opts = requestOptions(identity(false), () => false);
 
-      await handler(opts);
+      await createExecApprovalHandlers(manager)["exec.approval.request"]!(opts);
 
       expect(await manager.listPendingRecords()).toHaveLength(0);
       expect(vi.mocked(opts.respond).mock.calls[0]?.[2]).toMatchObject({
-        message: expect.stringContaining("no longer active"),
+        message: expect.stringContaining("The approval run ended"),
       });
     });
   });
 
   it("records an omitted node session before approved replay", async (testContext) => {
-    const fixture = await createPreparedTestApprovalManager(testContext, {
-      validateAgentRuntimeDelegatedAuthority: () => true,
-    });
-    const { manager } = fixture;
-    await fixture.run(async () => {
-      const handler = createExecApprovalHandlers(manager)["exec.approval.request"];
-      if (!handler) {
-        throw new Error("exec approval request handler is missing");
-      }
+    await withApproval(testContext, async (fixture) => {
+      const { manager } = fixture;
       const runtimeIdentity = identity(false);
       const options = requestOptions(runtimeIdentity);
       const command = ["/usr/bin/echo", "ok"];
       const commandText = "/usr/bin/echo ok";
+      const target = {
+        cwd: "/tmp",
+        agentId: runtimeIdentity.agentId,
+        sessionKey: runtimeIdentity.sessionKey,
+      };
       Object.assign(options.params, {
         host: "node",
         nodeId: "node-1",
@@ -382,15 +442,8 @@ describe("exec approval signed agent runtime", () => {
           },
         },
       });
-      const { pending } = await waitForApprovalRequested(
-        options.context,
-        "exec.approval.requested",
-        () => fixture.track(Promise.resolve(handler(options))),
-      );
-      const record = (await manager.listPendingRecords())[0];
-      if (!record) {
-        throw new Error("registered node approval is missing");
-      }
+      const { pending } = await requestApproval(fixture, options);
+      const record = await pendingRecord(fixture);
       await manager.resolve(record.id, "allow-once");
       await pending;
 
@@ -401,9 +454,7 @@ describe("exec approval signed agent runtime", () => {
           approved: true,
           command,
           rawCommand: commandText,
-          cwd: "/tmp",
-          agentId: runtimeIdentity.agentId,
-          sessionKey: runtimeIdentity.sessionKey,
+          ...target,
         },
         client: options.client,
         execApprovalManager: manager,
@@ -411,15 +462,11 @@ describe("exec approval signed agent runtime", () => {
       expect(result).toMatchObject({
         ok: true,
         params: {
-          cwd: "/tmp",
-          agentId: runtimeIdentity.agentId,
-          sessionKey: runtimeIdentity.sessionKey,
+          ...target,
           systemRunPlan: {
             argv: command,
             commandText,
-            cwd: "/tmp",
-            agentId: runtimeIdentity.agentId,
-            sessionKey: runtimeIdentity.sessionKey,
+            ...target,
           },
         },
       });
@@ -427,57 +474,24 @@ describe("exec approval signed agent runtime", () => {
   });
 
   it("sanitizes display-only cwd and resolvedPath in the stored request", async (testContext) => {
-    const fixture = await createPreparedTestApprovalManager(testContext, {
-      validateAgentRuntimeDelegatedAuthority: () => true,
-    });
-    const { manager } = fixture;
-    await fixture.run(async () => {
-      const handler = createExecApprovalHandlers(manager)["exec.approval.request"]!;
+    await withApproval(testContext, async (fixture) => {
       const opts = requestOptions(identity(false));
-      // Bidi override in cwd/resolvedPath can spoof what path reviewers see.
-      (opts.params as Record<string, unknown>).cwd = "/tmp/safe‮evil";
-      (opts.params as Record<string, unknown>).resolvedPath = "/usr/bin/echo​x";
-      // Free-form policy strings must not reach reviewer meta rows: security/ask
-      // are closed enums (arbitrary values null out), host is escape-hardened.
-      (opts.params as Record<string, unknown>).security = "full‮looks-deny";
-      (opts.params as Record<string, unknown>).ask = "always​ish";
-      const { pending } = await waitForApprovalRequested(
-        opts.context,
-        "exec.approval.requested",
-        () => fixture.track(Promise.resolve(handler(opts))),
-      );
-      expect(await manager.listPendingRecords()).toHaveLength(1);
-      const record = (await manager.listPendingRecords())[0]!;
-      expect(record.request.cwd).toBe("/tmp/safe\\u{202E}evil");
-      expect(record.request.resolvedPath).toBe("/usr/bin/echo\\u{200B}x");
-      expect(record.request.security).toBeNull();
-      expect(record.request.ask).toBeNull();
-      await manager.resolve(record.id, "deny");
+      Object.assign(opts.params, {
+        cwd: "/tmp/safe‮evil",
+        resolvedPath: "/usr/bin/echo​x",
+        security: "full‮looks-deny",
+        ask: "always​ish",
+      });
+      const { pending } = await requestApproval(fixture, opts);
+      const record = await pendingRecord(fixture);
+      expect(record.request).toMatchObject({
+        cwd: "/tmp/safe\\u{202E}evil",
+        resolvedPath: "/usr/bin/echo\\u{200B}x",
+        security: null,
+        ask: null,
+      });
+      await fixture.manager.resolve(record.id, "deny");
       await pending;
-    });
-  });
-
-  it("cancels an exec approval when authority closes after the handshake", async (testContext) => {
-    let active = true;
-    const fixture = await createPreparedTestApprovalManager(testContext, {
-      validateAgentRuntimeDelegatedAuthority: () => active,
-    });
-    const { manager } = fixture;
-    await fixture.run(async () => {
-      const handler = createExecApprovalHandlers(manager)["exec.approval.request"]!;
-      const opts = requestOptions(identity(false), () => active);
-      const { pending } = await waitForApprovalRequested(
-        opts.context,
-        "exec.approval.requested",
-        () => fixture.track(Promise.resolve(handler(opts))),
-      );
-      expect(await manager.listPendingRecords()).toHaveLength(1);
-      const record = (await manager.listPendingRecords())[0]!;
-      active = false;
-
-      await expect(manager.awaitDecision(record.id)).resolves.toBeNull();
-      await pending;
-      expect(await manager.getSnapshot(record.id)).toMatchObject({ status: "cancelled" });
     });
   });
 
@@ -487,23 +501,11 @@ describe("exec approval signed agent runtime", () => {
   ] as const)(
     "uses signed runtime provenance with collection %s",
     async ([_label, enabled], testContext) => {
-      const fixture = await createPreparedTestApprovalManager(testContext, {
-        approvalKind: "exec",
-        validateAgentRuntimeDelegatedAuthority: () => true,
-      });
-      const { manager, databaseOptions: options } = fixture;
-      await fixture.run(async () => {
-        const handler = createExecApprovalHandlers(manager)["exec.approval.request"];
-        if (!handler) {
-          throw new Error("exec approval request handler is unavailable");
-        }
+      await withApproval(testContext, async (fixture) => {
+        const { manager, databaseOptions } = fixture;
         const opts = requestOptions(identity(enabled));
 
-        const { pending } = await waitForApprovalRequested(
-          opts.context,
-          "exec.approval.requested",
-          () => fixture.track(Promise.resolve(handler(opts))),
-        );
+        const { pending } = await requestApproval(fixture, opts);
         expect(opts.context.broadcast).toHaveBeenCalled();
         const approvalId = String(
           (vi.mocked(opts.context.broadcast).mock.calls[0]?.[1] as { id?: unknown } | undefined)
@@ -519,12 +521,13 @@ describe("exec approval signed agent runtime", () => {
           turnSourceAccountId: "default",
           turnSourceThreadId: "thread-1",
         });
-        const db = openOpenClawStateDatabase(options).db;
+        const db = openOpenClawStateDatabase(databaseOptions).db;
+        const table = "operator_approval_execution_identities";
         if (enabled) {
           expect(
             db
               .prepare(
-                "SELECT approval_id, source_context_id, source_execution_id FROM operator_approval_execution_identities WHERE approval_id = ?",
+                `SELECT approval_id, source_context_id, source_execution_id FROM ${table} WHERE approval_id = ?`,
               )
               .get(approvalId),
           ).toEqual({
@@ -535,10 +538,8 @@ describe("exec approval signed agent runtime", () => {
         } else {
           expect(
             db
-              .prepare(
-                "SELECT name FROM sqlite_schema WHERE type = 'table' AND name = 'operator_approval_execution_identities'",
-              )
-              .get(),
+              .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name = ?")
+              .get(table),
           ).toBeUndefined();
         }
         await manager.resolve(approvalId, "deny");

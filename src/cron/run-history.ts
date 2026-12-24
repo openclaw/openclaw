@@ -1,4 +1,3 @@
-/** Cron run-history reads backed by authoritative cron-owned history rows. */
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
@@ -22,6 +21,7 @@ type CronRunHistoryStatusFilter = "all" | CronRunStatus;
 
 export type ReadCronRunHistoryPageOptions = {
   storeKey: string;
+  view?: "full" | "summary";
   limit?: number;
   offset?: number;
   jobId?: string;
@@ -32,9 +32,9 @@ export type ReadCronRunHistoryPageOptions = {
   deliveryStatus?: CronDeliveryStatus;
   deliveryStatuses?: CronDeliveryStatus[];
   query?: string;
+  queryMatchedTaskIds?: ReadonlySet<string>;
   sortDir?: CronRunHistorySortDir;
   jobNameById?: Record<string, string>;
-  /** Filter before paging so hidden runs cannot consume page slots or inflate totals. */
   entryFilter?: (entry: CronRunLogEntry) => boolean;
 };
 
@@ -91,6 +91,16 @@ function queryText(entry: CronRunLogEntry, jobNameById?: Record<string, string>)
   ].join(" ");
 }
 
+export function cronRunHistoryMatchesQuery(
+  entry: CronRunLogEntry,
+  query: string,
+  jobNameById?: Record<string, string>,
+): boolean {
+  return normalizeLowercaseStringOrEmpty(queryText(entry, jobNameById))
+    .normalize("NFC")
+    .includes(normalizeLowercaseStringOrEmpty(query).normalize("NFC"));
+}
+
 function attachJobNames(entries: CronRunLogEntry[], jobNameById?: Record<string, string>): void {
   for (const entry of entries) {
     const jobName = jobNameById?.[entry.jobId];
@@ -104,6 +114,13 @@ export function projectCronRunHistoryPage(
   records: readonly CronRunRecord[],
   options: ReadCronRunHistoryPageOptions,
 ): CronRunHistoryPage {
+  return selectCronRunHistoryPage(records, options).page;
+}
+
+export function selectCronRunHistoryPage(
+  records: readonly CronRunRecord[],
+  options: ReadCronRunHistoryPageOptions,
+): { page: CronRunHistoryPage; records: CronRunRecord[] } {
   const jobId = options.jobId ? normalizeCronRunJobId(options.jobId) : undefined;
   const limit = Math.max(1, Math.min(200, Math.floor(options.limit ?? 50)));
   const offset = Math.max(0, Math.floor(options.offset ?? 0));
@@ -130,11 +147,10 @@ export function projectCronRunHistoryPage(
     const aliases = exact.length
       ? []
       : rows.filter(({ entry }) => cronRunEntryMatchesLink(runId, entry));
-    // Public ids retain precedence; a reused session or start time cannot select another run.
     rows = exact.length ? exact : aliases.length === 1 ? aliases : [];
   }
   rows = rows
-    .filter(({ entry }) => {
+    .filter(({ record, entry }) => {
       if (statuses && (!entry.status || !statuses.includes(entry.status))) {
         return false;
       }
@@ -143,7 +159,9 @@ export function projectCronRunHistoryPage(
       }
       return (
         (!query ||
-          normalizeLowercaseStringOrEmpty(queryText(entry, options.jobNameById)).includes(query)) &&
+          (options.queryMatchedTaskIds
+            ? options.queryMatchedTaskIds.has(record.id)
+            : cronRunHistoryMatchesQuery(entry, query, options.jobNameById))) &&
         (!options.entryFilter || options.entryFilter(entry))
       );
     })
@@ -152,15 +170,26 @@ export function projectCronRunHistoryPage(
     );
   const total = rows.length;
   const boundedOffset = Math.min(total, offset);
-  const entries = rows.slice(boundedOffset, boundedOffset + limit).map(({ entry }) => entry);
+  const selected = rows.slice(boundedOffset, boundedOffset + limit);
+  const entries = selected.map(({ entry }) => entry);
   attachJobNames(entries, options.jobNameById);
+  if (options.view === "summary") {
+    for (const entry of entries) {
+      delete entry.diagnostics;
+      delete entry.delivery;
+      delete entry.failureNotificationDelivery;
+    }
+  }
   const nextOffset = boundedOffset + entries.length;
   return {
-    entries,
-    total,
-    offset: boundedOffset,
-    limit,
-    hasMore: nextOffset < total,
-    nextOffset: nextOffset < total ? nextOffset : null,
+    records: selected.map(({ record }) => record),
+    page: {
+      entries,
+      total,
+      offset: boundedOffset,
+      limit,
+      hasMore: nextOffset < total,
+      nextOffset: nextOffset < total ? nextOffset : null,
+    },
   };
 }

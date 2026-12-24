@@ -10,7 +10,6 @@ import {
 } from "openclaw/plugin-sdk/channel-actions";
 import type {
   ChannelMessageActionAdapter,
-  ChannelMessageActionContext,
   ChannelMessageActionName,
 } from "openclaw/plugin-sdk/channel-contract";
 import { createLazyRuntimeNamedExport } from "openclaw/plugin-sdk/lazy-runtime";
@@ -32,10 +31,14 @@ import {
   rememberIMessageReplyCache,
   type IMessageChatContext,
 } from "./monitor-reply-cache.js";
-import { imessageRpcSupportsMethod } from "./private-api-status.js";
-import { getCachedIMessagePrivateApiStatus, probeIMessagePrivateApi } from "./probe.js";
+import {
+  getCachedIMessagePrivateApiStatus,
+  imessageRpcSupportsMethod,
+} from "./private-api-status.js";
+import { probeIMessagePrivateApi } from "./probe.js";
 import { resolveIMessageRemoteHost } from "./remote-host.js";
-import { parseIMessageTarget, type IMessageService, type IMessageTarget } from "./targets.js";
+import { clearIMessageSendFailure, withIMessageSendFailureStatus } from "./send-status.js";
+import { parseIMessageTarget, type IMessageTarget } from "./targets.js";
 
 const loadIMessageActionsRuntime = createLazyRuntimeNamedExport(
   () => import("./actions.runtime.js"),
@@ -57,10 +60,6 @@ const GROUP_MANAGEMENT_ACTIONS = new Set<ChannelMessageActionName>([
   "removeParticipant",
   "leaveGroup",
 ]);
-
-type IMessageConversationReadOrigin = NonNullable<
-  ChannelMessageActionContext["conversationReadOrigin"]
->;
 
 function readMessageText(params: Record<string, unknown>): string | undefined {
   return readStringParam(params, "text") ?? readStringParam(params, "message");
@@ -142,7 +141,6 @@ function createIMessageTargetAliases(resourceAliases: string[] = []) {
   };
 }
 
-/** An omitted action reference targets the most recent inbound in the same chat. */
 function readMessageIdWithChatFallback(
   params: Record<string, unknown>,
   chatContext: IMessageChatContext & { accountId: string },
@@ -158,77 +156,10 @@ function readMessageIdWithChatFallback(
   return readStringParam(params, "messageId", { required: true });
 }
 
-type IMessageActionsRuntime = Awaited<ReturnType<typeof loadIMessageActionsRuntime>>;
-
-async function resolveChatGuid(params: {
-  action: ChannelMessageActionName;
-  actionParams: Record<string, unknown>;
-  currentChannelId?: string;
-  conversationReadOrigin: IMessageConversationReadOrigin;
-  runtime: IMessageActionsRuntime;
-  options: {
-    cliPath: string;
-    dbPath?: string;
-    remoteHost?: string;
-    timeoutMs?: number;
-  };
-}): Promise<string> {
-  const target = resolveIMessageActionTarget(params);
-  if (!target) {
-    throw new Error(
-      `iMessage ${params.action} requires chatGuid, chatId, chatIdentifier, or a chat target.`,
-    );
-  }
-  if (target.kind === "chat_guid") {
-    return target.chatGuid;
-  }
-  // Messages identifies direct chats by service and handle; resolve all other
-  // target shapes through the same account-scoped chat lookup.
-  const synthesizedIdentifier =
-    target.kind === "handle"
-      ? `${target.service === "sms" ? "SMS" : "iMessage"};-;${target.to}`
-      : "";
-  const lookupTarget =
-    target.kind === "handle"
-      ? { kind: "chat_identifier" as const, chatIdentifier: synthesizedIdentifier }
-      : target;
-  const resolved = await params.runtime.resolveChatGuidForTarget({
-    target: lookupTarget,
-    options: params.options,
-    conversationReadOrigin: params.conversationReadOrigin,
-  });
-  if (resolved) {
-    return resolved;
-  }
-  if (target.kind !== "handle") {
-    throw new Error(
-      `iMessage ${params.action} failed: chatGuid not found for ${formatUnresolvedTarget(target)}.`,
-    );
-  }
-  // Sends may create a DM; mutations require a registered chat and message.
-  if (params.action === "react" || params.action === "edit" || params.action === "unsend") {
-    throw new Error(
-      `iMessage ${params.action} requires a known chat. ` +
-        `No registered chat for the supplied target; send a message first or pass an explicit chatGuid.`,
-    );
-  }
-  return synthesizedIdentifier;
-}
-
 function formatUnresolvedTarget(
   target: Extract<IMessageTarget, { kind: "chat_id" | "chat_identifier" }>,
 ): string {
-  // Tool errors must not expose conversation handles.
   return target.kind === "chat_id" ? "chat_id:<redacted>" : "chat_identifier:<redacted>";
-}
-
-function buildChatContextFromActionParams(params: {
-  actionParams: Record<string, unknown>;
-  currentChannelId?: string;
-  service?: IMessageService;
-}): IMessageChatContext {
-  const target = resolveIMessageActionTarget(params);
-  return target ? chatContextFromIMessageTarget(target, params.service) : {};
 }
 
 function mapTapbackReaction(emoji?: string): string | undefined {
@@ -254,10 +185,9 @@ function decodeBase64Buffer(params: Record<string, unknown>, action: string): Ui
   if (!canonical) {
     throw new Error(`iMessage ${action} buffer must be valid base64.`);
   }
-  return Uint8Array.from(Buffer.from(canonical, "base64"));
+  return Buffer.from(canonical, "base64");
 }
 
-// Hydration must admit raw paths before this adapter receives attachment bytes.
 const REPLY_ATTACHMENT_PATH_PARAM_NAMES: readonly string[] = [
   "filePath",
   "path",
@@ -267,28 +197,6 @@ const REPLY_ATTACHMENT_PATH_PARAM_NAMES: readonly string[] = [
 ] as const;
 
 type ReplyAttachmentSpec = { kind: "buffer"; buffer: Uint8Array; filename: string };
-
-function extractReplyAttachment(
-  params: Record<string, unknown>,
-): { spec: ReplyAttachmentSpec } | { spec: null; bypassParam: string } | null {
-  const buffer = readStringParam(params, "buffer");
-  if (buffer) {
-    const filename = readStringParam(params, "filename") ?? "attachment.bin";
-    return {
-      spec: {
-        kind: "buffer",
-        buffer: decodeBase64Buffer(params, "reply attachment"),
-        filename,
-      },
-    };
-  }
-  for (const name of REPLY_ATTACHMENT_PATH_PARAM_NAMES) {
-    if (readStringParam(params, name)) {
-      return { spec: null, bypassParam: name };
-    }
-  }
-  return null;
-}
 
 const EFFECT_ALIASES: Record<string, string> = {
   slam: "com.apple.MobileSMS.expressivesend.impact",
@@ -373,8 +281,6 @@ export const imessageMessageActions: ChannelMessageActionAdapter = {
     gatewayClientScopes,
     conversationReadOrigin,
   }) => {
-    // Group administration mutates the host's Messages identity, so model-driven
-    // actions need owner provenance or an admin-scoped Gateway caller.
     if (
       GROUP_MANAGEMENT_ACTIONS.has(action) &&
       senderIsOwner !== true &&
@@ -403,11 +309,9 @@ export const imessageMessageActions: ChannelMessageActionAdapter = {
     };
     const assertPrivateApiEnabled = async () => {
       if (privateApiStatus?.available !== true) {
-        // The first action may precede any status probe after imsg launch.
         await probePrivateApiStatus();
       }
       if (!privateApiStatus?.available) {
-        // Keep bridge rejection visible even if the model omits the tool error.
         const reason = privateApiStatus?.statusMessage
           ? ` imsg reports: ${privateApiStatus.statusMessage}`
           : "";
@@ -426,21 +330,55 @@ export const imessageMessageActions: ChannelMessageActionAdapter = {
       timeoutMs: account.config.probeTimeoutMs,
     };
     const attestedConversationReadOrigin = conversationReadOrigin ?? "delegated";
-    const chatGuid = async () =>
-      await resolveChatGuid({
-        action,
+    const chatGuid = async (): Promise<string> => {
+      const target = resolveIMessageActionTarget({
         actionParams: params,
         currentChannelId: toolContext?.currentChannelId,
-        conversationReadOrigin: attestedConversationReadOrigin,
-        runtime,
+      });
+      if (!target) {
+        throw new Error(
+          `iMessage ${action} requires chatGuid, chatId, chatIdentifier, or a chat target.`,
+        );
+      }
+      if (target.kind === "chat_guid") {
+        return target.chatGuid;
+      }
+      const synthesizedIdentifier =
+        target.kind === "handle"
+          ? `${target.service === "sms" ? "SMS" : "iMessage"};-;${target.to}`
+          : "";
+      const lookupTarget =
+        target.kind === "handle"
+          ? { kind: "chat_identifier" as const, chatIdentifier: synthesizedIdentifier }
+          : target;
+      const resolved = await runtime.resolveChatGuidForTarget({
+        target: lookupTarget,
         options: opts,
+        conversationReadOrigin: attestedConversationReadOrigin,
       });
+      if (resolved) {
+        return resolved;
+      }
+      if (target.kind !== "handle") {
+        throw new Error(
+          `iMessage ${action} failed: chatGuid not found for ${formatUnresolvedTarget(target)}.`,
+        );
+      }
+      if (action === "react" || action === "edit" || action === "unsend") {
+        throw new Error(
+          `iMessage ${action} requires a known chat. ` +
+            `No registered chat for the supplied target; send a message first or pass an explicit chatGuid.`,
+        );
+      }
+      return synthesizedIdentifier;
+    };
     const messageReference = async (input?: { messageId?: string; requireFromMe?: boolean }) => {
-      const inputChatContext = buildChatContextFromActionParams({
+      const service = account.config.service;
+      const target = resolveIMessageActionTarget({
         actionParams: params,
         currentChannelId: toolContext?.currentChannelId,
-        service: account.config.service,
       });
+      const inputChatContext = target ? chatContextFromIMessageTarget(target, service) : {};
       return await resolveAuthorizedIMessageActionReference({
         messageId: input?.messageId,
         inputChatContext,
@@ -482,6 +420,9 @@ export const imessageMessageActions: ChannelMessageActionAdapter = {
           isFromMe: true,
         });
       }
+      if (result.messageId !== "unknown") {
+        clearIMessageSendFailure(account.accountId);
+      }
       return jsonResult({ ok: true, messageId: result.messageId, ...details });
     };
 
@@ -493,7 +434,6 @@ export const imessageMessageActions: ChannelMessageActionAdapter = {
       });
       const reaction = mapTapbackReaction(emoji);
       const TAPBACK_KINDS = ["love", "like", "dislike", "laugh", "emphasize", "question"] as const;
-      // Unknown removal fans out: the bridge no-ops tapback kinds that are absent.
       if (!remove && (isEmpty || !reaction)) {
         throw new Error(
           "iMessage react supports love, like, dislike, laugh, emphasize, and question tapbacks.",
@@ -501,7 +441,7 @@ export const imessageMessageActions: ChannelMessageActionAdapter = {
       }
       const partIndex = readNonNegativeIntegerParam(params, "partIndex");
       const reference = await messageReference();
-      const reactionsToSend = remove && !reaction ? [...TAPBACK_KINDS] : reaction ? [reaction] : [];
+      const reactionsToSend = remove && !reaction ? TAPBACK_KINDS : reaction ? [reaction] : [];
       for (const kind of reactionsToSend) {
         await runtime.sendReaction({
           chatGuid: reference.chatGuid,
@@ -555,16 +495,27 @@ export const imessageMessageActions: ChannelMessageActionAdapter = {
         throw new Error("iMessage reply requires text or message.");
       }
       const reference = await messageReference();
-      const attachment = extractReplyAttachment(params);
-      if (attachment) {
-        if (attachment.spec === null) {
-          throw new Error(
-            `iMessage reply rejected \`${attachment.bypassParam}\` because it did not pass through the outbound media resolver. ` +
-              'Pass a base64 `buffer` + `filename` directly, or invoke message(action: "reply") through the runner so the resolver ' +
-              "can validate the path against mediaLocalRoots/sandbox/size before sending.",
-          );
+      let attachment: ReplyAttachmentSpec | undefined;
+      const buffer = readStringParam(params, "buffer");
+      if (buffer) {
+        const filename = readStringParam(params, "filename") ?? "attachment.bin";
+        attachment = {
+          kind: "buffer",
+          buffer: decodeBase64Buffer(params, "reply attachment"),
+          filename,
+        };
+      } else {
+        for (const name of REPLY_ATTACHMENT_PATH_PARAM_NAMES) {
+          if (readStringParam(params, name)) {
+            throw new Error(
+              `iMessage reply rejected \`${name}\` because it did not pass through the outbound media resolver. ` +
+                'Pass a base64 `buffer` + `filename` directly, or invoke message(action: "reply") through the runner so the resolver ' +
+                "can validate the path against mediaLocalRoots/sandbox/size before sending.",
+            );
+          }
         }
-        // Older local imsg builds cannot attach files to send-rich; never drop the file.
+      }
+      if (attachment) {
         if (
           !opts.remoteHost &&
           privateApiStatus?.cliCapabilities?.sendRichSupportsAttachment !== true
@@ -582,7 +533,7 @@ export const imessageMessageActions: ChannelMessageActionAdapter = {
         text,
         replyToMessageId: reference.messageId,
         partIndex,
-        attachment: attachment?.spec ?? undefined,
+        attachment,
         options: opts,
       });
       return await completeOutboundBridgeMessage(result, reference.chatGuid, {
@@ -666,13 +617,15 @@ export const imessageMessageActions: ChannelMessageActionAdapter = {
       const filename = readStringParam(params, "filename", { required: true });
       const asVoice = readBooleanParam(params, "asVoice");
       const resolvedChatGuid = await chatGuid();
-      const result = await runtime.sendAttachment({
-        chatGuid: resolvedChatGuid,
-        buffer: decodeBase64Buffer(params, action),
-        filename,
-        asVoice: asVoice ?? undefined,
-        options: opts,
-      });
+      const result = await withIMessageSendFailureStatus(account.accountId, () =>
+        runtime.sendAttachment({
+          chatGuid: resolvedChatGuid,
+          buffer: decodeBase64Buffer(params, action),
+          filename,
+          asVoice: asVoice ?? undefined,
+          options: opts,
+        }),
+      );
       return await completeOutboundBridgeMessage(result, resolvedChatGuid);
     }
 
@@ -710,14 +663,11 @@ export const imessageMessageActions: ChannelMessageActionAdapter = {
           "iMessage poll-vote requires an imsg bridge that advertises the pollVoteMessage selector. Update imsg, run imsg launch to re-inject the bridge, then run openclaw channels status --probe to refresh capability detection.",
         );
       }
-      // A previously injected helper can be newer than cliPath. The selector
-      // proves native construction; rpc_methods proves this binary has vote.
       if (!imessageRpcSupportsMethod(privateApiStatus, "poll.vote")) {
         throw new Error(
           "iMessage poll-vote requires an imsg build that advertises the poll.vote capability. Update imsg, then run openclaw channels status --probe to refresh capability detection.",
         );
       }
-      // An omitted reference means the current inbound poll, as for reactions.
       const pollRef =
         readStringParam(params, "pollId") ??
         readStringParam(params, "pollGuid") ??
@@ -726,7 +676,6 @@ export const imessageMessageActions: ChannelMessageActionAdapter = {
       if (!pollRef) {
         throw new Error("iMessage poll-vote requires the poll message id (pollId or messageId).");
       }
-      // Require one selector so conflicting choices cannot silently win by precedence.
       const optionIndex = readPositiveIntegerParam(params, "pollOptionIndex");
       const optionId = readStringParam(params, "pollOptionId");
       const optionText = readStringParam(params, "pollOptionText");
@@ -764,4 +713,3 @@ export const imessageMessageActions: ChannelMessageActionAdapter = {
     throw new Error(`Action ${action} is not supported for provider ${providerId}.`);
   },
 };
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

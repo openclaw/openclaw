@@ -23,7 +23,8 @@ type ConfiguredPluginInstallHealthIssue =
       kind:
         | "missing-installed-payload"
         | "repairable-installed-plugin"
-        | "stale-version-bound-runtime";
+        | "stale-version-bound-runtime"
+        | "source-checkout-copy";
       pluginId: string;
       installPath?: string;
       installSpec?: string;
@@ -50,11 +51,9 @@ function recordedInstallIdentity(record: PluginInstallRecord | undefined) {
   };
 }
 
-/** Detect configured plugin installs that Doctor can repair without mutating package state. */
 export async function detectConfiguredPluginInstallHealthIssues(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
-  baselineRecords?: Record<string, PluginInstallRecord>;
 }): Promise<ConfiguredPluginInstallHealthIssue[]> {
   const env = params.env ?? process.env;
   const pluginIds = collectConfiguredPluginIds(params.cfg, env);
@@ -66,7 +65,6 @@ export async function detectConfiguredPluginInstallHealthIssues(params: {
     configuredPluginIds: pluginIds,
     configuredChannelIds: channelIds,
     blockedPluginIds,
-    baselineRecords: params.baselineRecords,
   });
   const {
     configuredPluginIdsWithStaleDescriptors: staleDescriptorPluginIds,
@@ -127,7 +125,15 @@ export async function detectConfiguredPluginInstallHealthIssues(params: {
     }
     const record = records[candidate.pluginId];
     const installSpec = resolvePluginInstallSources(candidate)[0]?.spec;
-    if (repair.shouldReplaceBrokenOfficialInstall || record) {
+    if (repair.repairReason === "source-checkout-replacement") {
+      issues.push({
+        kind: "source-checkout-copy",
+        pluginId: candidate.pluginId,
+        installPath: context.sourceCheckoutReplacements.get(candidate.pluginId),
+        installSpec,
+        installSource: "path",
+      });
+    } else if (repair.shouldReplaceBrokenOfficialInstall || record) {
       const installPath = resolveRecordInstallPath(record, env);
       issues.push({
         kind: repair.shouldReplaceBrokenOfficialInstall
@@ -177,6 +183,12 @@ const CONFIGURED_PLUGIN_INSTALL_ISSUE_DETAILS = {
     fixHint: "Run `openclaw doctor --fix` to refresh the configured runtime plugin.",
     action: "would-refresh-configured-runtime-plugin",
   },
+  "source-checkout-copy": {
+    message:
+      "still uses a copy from an OpenClaw source checkout that this install does not bundle.",
+    fixHint: null,
+    action: "would-reinstall-configured-plugin",
+  },
   "stale-channel-config-descriptor": {
     message: "has stale channel config metadata.",
     fixHint: "Run `openclaw doctor --fix` to repair the configured plugin install metadata.",
@@ -194,6 +206,8 @@ export function configuredPluginInstallIssueToHealthFinding(
 ): HealthFinding {
   const detail = CONFIGURED_PLUGIN_INSTALL_ISSUE_DETAILS[issue.kind];
   const installSpec = "installSpec" in issue ? issue.installSpec : undefined;
+  const installTarget =
+    "installSource" in issue && issue.installSource === "npm" ? `npm:${installSpec}` : installSpec;
   const subject = issue.kind === "stale-version-bound-runtime" ? "runtime plugin" : "plugin";
   const message = `Configured ${subject} ${issue.pluginId} ${detail.message}`;
   return {
@@ -211,7 +225,7 @@ export function configuredPluginInstallIssueToHealthFinding(
         ? `Run \`openclaw doctor --fix\` to install ${issue.installSpec}.`
         : (detail.fixHint ??
           (installSpec
-            ? `Run \`openclaw plugins install ${installSpec} --force\` to reinstall the configured plugin package.`
+            ? `Run \`openclaw plugins install ${installTarget} --force\` to reinstall the configured plugin package.`
             : "Run `openclaw doctor --fix` to repair the configured plugin install. An exact reinstall command is unavailable because the install record has no package spec.")),
   };
 }

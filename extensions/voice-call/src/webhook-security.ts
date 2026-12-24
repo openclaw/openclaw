@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { isIP } from "node:net";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { isLoopbackHost } from "openclaw/plugin-sdk/gateway-runtime";
+import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { safeEqualSecret } from "openclaw/plugin-sdk/security-runtime";
 import {
   normalizeLowercaseStringOrEmpty,
@@ -16,10 +17,6 @@ const twilioReplayCache = createWebhookReplayCache();
 const plivoReplayCache = createWebhookReplayCache();
 const telnyxReplayCache = createWebhookReplayCache();
 
-function sha256Hex(input: string): string {
-  return crypto.createHash("sha256").update(input).digest("hex");
-}
-
 function skipWebhookVerification(
   provider: string,
   ctx: WebhookContext,
@@ -33,14 +30,6 @@ function skipWebhookVerification(
   };
 }
 
-/**
- * Validate Twilio webhook signature using HMAC-SHA1.
- *
- * Twilio signs requests by concatenating the URL with sorted POST params,
- * then computing HMAC-SHA1 with the auth token.
- *
- * @see https://www.twilio.com/docs/usage/webhooks/webhooks-security
- */
 function validateTwilioSignature(
   authToken: string,
   signature: string | undefined,
@@ -80,31 +69,9 @@ function buildCanonicalTwilioParamString(params: URLSearchParams): string {
 }
 
 interface WebhookUrlOptions {
-  /**
-   * Whitelist of allowed hostnames. If provided, only these hosts will be
-   * accepted from forwarding headers. This prevents host header injection attacks.
-   *
-   * SECURITY: You must provide this OR set trustForwardingHeaders=true to use
-   * X-Forwarded-Host headers. Without either, forwarding headers are ignored.
-   */
   allowedHosts?: string[];
-  /**
-   * Explicitly trust X-Forwarded-* headers without a whitelist.
-   * WARNING: Only set this to true if you trust your proxy configuration
-   * and understand the security implications.
-   *
-   * @default false
-   */
   trustForwardingHeaders?: boolean;
-  /**
-   * List of trusted proxy IP addresses. X-Forwarded-* headers will only be
-   * trusted if the request comes from one of these IPs.
-   * Requires remoteIP to be set for validation.
-   */
   trustedProxyIPs?: string[];
-  /**
-   * The IP address of the incoming request (for proxy validation).
-   */
   remoteIP?: string;
 }
 
@@ -122,7 +89,6 @@ function extractHostname(hostHeader: string): string | null {
     return null;
   }
 
-  // Handle IPv6 addresses: [::1]:8080
   if (hostHeader.startsWith("[")) {
     const endBracket = hostHeader.indexOf("]");
     if (endBracket === -1) {
@@ -147,10 +113,8 @@ function extractHostname(hostHeader: string): string | null {
     }
   }
 
-  // Handle IPv4/domain with optional port
-  // Check for @ which could indicate user info injection attempt
   if (hostHeader.includes("@")) {
-    return null; // Reject potential injection: attacker.com:80@legitimate.com
+    return null;
   }
 
   const hostname = hostHeader.split(":").at(0);
@@ -188,28 +152,11 @@ function formatHostnameForUrl(hostname: string): string {
   return isIP(hostname) === 6 ? `[${hostname}]` : hostname;
 }
 
-/**
- * Reconstruct the public webhook URL from request headers.
- *
- * SECURITY: This function validates host headers to prevent host header
- * injection attacks. When using forwarding headers (X-Forwarded-Host, etc.),
- * always provide allowedHosts to whitelist valid hostnames.
- *
- * When behind a reverse proxy (Tailscale, nginx, ngrok), the original URL
- * used by Twilio differs from the local request URL. We use standard
- * forwarding headers to reconstruct it.
- *
- * Priority order:
- * 1. X-Forwarded-Proto + X-Forwarded-Host (standard proxy headers)
- * 2. X-Original-Host (nginx)
- * 3. Ngrok-Forwarded-Host (ngrok specific)
- * 4. Host header (direct connection)
- */
 export function reconstructWebhookUrl(ctx: WebhookContext, options?: WebhookUrlOptions): string {
   const { headers } = ctx;
 
   const allowedHosts = normalizeAllowedHosts(options?.allowedHosts);
-  const hasAllowedHosts = allowedHosts !== null;
+  const hasForwardedHostAllowlist = allowedHosts !== null;
   const explicitlyTrusted = options?.trustForwardingHeaders === true;
 
   const trustedProxyIPs = options?.trustedProxyIPs?.filter(Boolean) ?? [];
@@ -223,7 +170,8 @@ export function reconstructWebhookUrl(ctx: WebhookContext, options?: WebhookUrlO
     !hasTrustedProxyIPs ||
     (normalizedRemoteIp ? normalizedTrustedProxyIps.has(normalizedRemoteIp) : false);
 
-  const shouldTrustForwardingHeaders = (hasAllowedHosts || explicitlyTrusted) && fromTrustedProxy;
+  const shouldTrustForwardingHeaders =
+    (hasForwardedHostAllowlist || explicitlyTrusted) && fromTrustedProxy;
 
   const isAllowedForwardedHost = (host: string): boolean => !allowedHosts || allowedHosts.has(host);
 
@@ -278,9 +226,7 @@ export function reconstructWebhookUrl(ctx: WebhookContext, options?: WebhookUrlO
   try {
     const parsed = new URL(ctx.url);
     path = parsed.pathname + parsed.search;
-  } catch {
-    // URL parsing failed
-  }
+  } catch {}
 
   return `${proto}://${formatHostnameForUrl(host ?? "")}${path}`;
 }
@@ -297,8 +243,6 @@ function buildTwilioVerificationUrl(
   try {
     const base = new URL(publicUrl);
     const requestUrl = new URL(ctx.url);
-    // Proxies may rewrite the local request path. Preserve the provider-facing
-    // publicUrl path and apply only per-request query parameters.
     base.search = requestUrl.search;
     return base.toString();
   } catch {
@@ -346,13 +290,6 @@ function extractPortFromHostHeader(hostHeader?: string): string | undefined {
   }
 }
 
-interface TwilioVerificationResult extends WebhookVerificationResult {
-  /** The original URL that passed signature verification; never set on failures. */
-  verificationUrl?: string;
-  /** Whether we're running behind ngrok free tier */
-  isNgrokFreeTier?: boolean;
-}
-
 function createTwilioReplayKey(params: {
   verificationUrl: string;
   signature: string;
@@ -367,15 +304,12 @@ function createTwilioReplayKey(params: {
 function importEd25519PublicKey(publicKey: string): crypto.KeyObject | string {
   const trimmed = publicKey.trim();
 
-  // PEM (spki) support.
   if (trimmed.startsWith("-----BEGIN")) {
     return trimmed;
   }
 
-  // Base64-encoded raw Ed25519 key (32 bytes) or Base64-encoded DER SPKI key.
   const decoded = Buffer.from(trimmed, "base64");
   if (decoded.length === 32) {
-    // JWK is the easiest portable way to import raw Ed25519 keys in Node crypto.
     return crypto.createPublicKey({
       key: { kty: "OKP", crv: "Ed25519", x: decoded.toString("base64url") },
       format: "jwk",
@@ -389,21 +323,11 @@ function importEd25519PublicKey(publicKey: string): crypto.KeyObject | string {
   });
 }
 
-/**
- * Verify Telnyx webhook signature using Ed25519.
- *
- * Telnyx signs `timestamp|payload` and provides:
- * - `telnyx-signature-ed25519` (Base64 signature)
- * - `telnyx-timestamp` (Unix seconds)
- */
 export function verifyTelnyxWebhook(
   ctx: WebhookContext,
   publicKey: string | undefined,
   options?: {
-    /** Skip verification entirely (only for development) */
     skipVerification?: boolean;
-    /** Maximum allowed clock skew (ms). Defaults to 5 minutes. */
-    maxSkewMs?: number;
   },
 ): WebhookVerificationResult {
   if (options?.skipVerification) {
@@ -429,7 +353,6 @@ export function verifyTelnyxWebhook(
   try {
     const signedPayload = `${timestamp}|${ctx.rawBody}`;
     const signatureBuffer = Buffer.from(signature, "base64");
-    // Canonicalize equivalent Base64/Base64URL encodings before replay hashing.
     const canonicalSignature = signatureBuffer.toString("base64");
     const key = importEd25519PublicKey(publicKey);
 
@@ -438,10 +361,9 @@ export function verifyTelnyxWebhook(
       return { ok: false, reason: "Invalid signature" };
     }
 
-    const maxSkewMs = options?.maxSkewMs ?? 5 * 60 * 1000;
     const eventTimeMs = eventTimeSec * 1000;
     const now = Date.now();
-    if (Math.abs(now - eventTimeMs) > maxSkewMs) {
+    if (Math.abs(now - eventTimeMs) > 5 * 60 * 1000) {
       return { ok: false, reason: "Timestamp too old" };
     }
 
@@ -459,20 +381,11 @@ export function verifyTwilioWebhook(
   ctx: WebhookContext,
   authToken: string,
   options?: WebhookUrlOptions & {
-    /** Override the public URL (e.g., from config) */
     publicUrl?: string;
-    /**
-     * Allow ngrok free tier compatibility mode (loopback only).
-     *
-     * IMPORTANT: This does NOT bypass signature verification.
-     * It only enables trusting forwarded headers on loopback so we can
-     * reconstruct the public ngrok URL that Twilio used for signing.
-     */
     allowNgrokFreeTierLoopbackBypass?: boolean;
-    /** Skip verification entirely (only for development) */
     skipVerification?: boolean;
   },
-): TwilioVerificationResult {
+): WebhookVerificationResult {
   if (options?.skipVerification) {
     return skipWebhookVerification("twilio", ctx, twilioReplayCache);
   }
@@ -495,7 +408,7 @@ export function verifyTwilioWebhook(
 
   const params = new URLSearchParams(ctx.rawBody);
 
-  const verifyUrl = (candidateUrl: string): TwilioVerificationResult | undefined => {
+  const verifyUrl = (candidateUrl: string): WebhookVerificationResult | undefined => {
     if (!validateTwilioSignature(authToken, signature, candidateUrl, params)) {
       return undefined;
     }
@@ -506,7 +419,6 @@ export function verifyTwilioWebhook(
     });
     return {
       ok: true,
-      verificationUrl: candidateUrl,
       ...reserveWebhookReplay(twilioReplayCache, replayKey),
     };
   };
@@ -515,8 +427,6 @@ export function verifyTwilioWebhook(
     return verified;
   }
 
-  // Twilio webhook signatures can differ in whether port is included.
-  // Retry a small, deterministic set of URL variants before failing closed.
   const variants = new Set<string>();
   variants.add(verificationUrl);
   variants.add(setPortOnUrl(verificationUrl, ""));
@@ -527,9 +437,7 @@ export function verifyTwilioWebhook(
       if (publicPort) {
         variants.add(setPortOnUrl(verificationUrl, publicPort));
       }
-    } catch {
-      // ignore invalid publicUrl; primary verification already used best effort
-    }
+    } catch {}
   }
 
   const hostHeaderPort = extractPortFromHostHeader(getHeader(ctx.headers, "host"));
@@ -547,25 +455,15 @@ export function verifyTwilioWebhook(
     }
   }
 
-  const isNgrokFreeTier =
-    verificationUrl.includes(".ngrok-free.app") || verificationUrl.includes(".ngrok.io");
   const diagnosticVerificationUrl = redactTwilioVerificationUrlForDiagnostics(verificationUrl);
 
   return {
     ok: false,
     reason: `Invalid signature for URL: ${diagnosticVerificationUrl}`,
-    isNgrokFreeTier,
   };
 }
 
-interface PlivoVerificationResult extends WebhookVerificationResult {
-  verificationUrl?: string;
-  /** Signature version used for verification */
-  version?: "v3" | "v2";
-}
-
 function normalizeSignatureBase64(input: string): string {
-  // Canonicalize base64 to match Plivo SDK behavior (decode then re-encode).
   return Buffer.from(input, "base64").toString("base64");
 }
 
@@ -596,8 +494,6 @@ function constructPlivoV3BaseUrl(params: {
 
   const queryString = sortedPlivoParams(u.searchParams, "query");
 
-  // In the Plivo V3 algorithm, the query portion is always sorted, and if we
-  // have POST params we add a '.' separator after the query string.
   let baseUrl = baseNoQuery;
   if (queryString.length > 0 || hasPostParams) {
     baseUrl = `${baseNoQuery}?${queryString}`;
@@ -616,44 +512,33 @@ function constructPlivoV3BaseUrl(params: {
 function verifyPlivoSignature(params: {
   authToken: string;
   version: "v2" | "v3";
-  verificationUrl: string;
   signatures: string[];
   nonce: string;
   baseUrl: string;
-}): PlivoVerificationResult {
+}): WebhookVerificationResult {
   const hmacBase = `${params.baseUrl}${params.version === "v3" ? "." : ""}${params.nonce}`;
   const digest = crypto.createHmac("sha256", params.authToken).update(hmacBase).digest("base64");
   const expected = normalizeSignatureBase64(digest);
   const provided = params.signatures.map(normalizeSignatureBase64);
   const ok = provided.some((signature) => safeEqualSecret(expected, signature));
-  const result = { ok, version: params.version, verificationUrl: params.verificationUrl };
   if (!ok) {
-    return { ...result, reason: `Invalid Plivo ${params.version.toUpperCase()} signature` };
+    return { ok: false, reason: `Invalid Plivo ${params.version.toUpperCase()} signature` };
   }
   const replayKey = `plivo:${params.version}:${sha256Hex(`${params.baseUrl}\n${params.nonce}`)}`;
   return {
-    ...result,
+    ok: true,
     ...reserveWebhookReplay(plivoReplayCache, replayKey),
   };
 }
 
-/**
- * Verify Plivo webhooks using V3 signature if present; fall back to V2.
- *
- * Header names (case-insensitive; Node provides lower-case keys):
- * - V3: X-Plivo-Signature-V3 / X-Plivo-Signature-V3-Nonce
- * - V2: X-Plivo-Signature-V2 / X-Plivo-Signature-V2-Nonce
- */
 export function verifyPlivoWebhook(
   ctx: WebhookContext,
   authToken: string,
   options?: WebhookUrlOptions & {
-    /** Override the public URL origin (host) used for verification */
     publicUrl?: string;
-    /** Skip verification entirely (only for development) */
     skipVerification?: boolean;
   },
-): PlivoVerificationResult {
+): WebhookVerificationResult {
   if (options?.skipVerification) {
     return skipWebhookVerification("plivo", ctx, plivoReplayCache);
   }
@@ -687,8 +572,6 @@ export function verifyPlivoWebhook(
     if (!method) {
       return {
         ok: false,
-        version: "v3",
-        verificationUrl,
         reason: `Unsupported HTTP method for Plivo V3 signature: ${ctx.method}`,
       };
     }
@@ -698,8 +581,6 @@ export function verifyPlivoWebhook(
     return verifyPlivoSignature({
       authToken,
       version: "v3",
-      verificationUrl,
-      // Only V3 permits a comma-separated list of signatures.
       signatures: normalizeStringEntries(signatureV3.split(",")),
       nonce: nonceV3,
       baseUrl,
@@ -710,7 +591,6 @@ export function verifyPlivoWebhook(
     return verifyPlivoSignature({
       authToken,
       version: "v2",
-      verificationUrl,
       signatures: [signatureV2],
       nonce: nonceV2,
       baseUrl: getBaseUrlNoQuery(verificationUrl),
@@ -720,6 +600,5 @@ export function verifyPlivoWebhook(
   return {
     ok: false,
     reason: "Missing Plivo signature headers (V3 or V2)",
-    verificationUrl,
   };
 }

@@ -1,3 +1,4 @@
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import {
   ErrorCodes,
   errorShape,
@@ -7,6 +8,7 @@ import {
   validateNodePairRejectParams,
   validateNodePairRemoveParams,
   validateNodeRenameParams,
+  validateNodeUpdateParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import {
   approveNodePairing,
@@ -20,11 +22,14 @@ import {
   listApprovedPairedDeviceRoles,
   removePairedDeviceRole,
 } from "../../infra/device-pairing.js";
+import { VERSION } from "../../version.js";
 import { reconcileRevokedDeviceWorker } from "../device-worker-revocation.js";
+import { canRequestNodeUpdate, invokeNodeUpdate } from "../node-registry-private.js";
 import { clearRemovedNodeRuntimeState } from "../node-runtime-state.js";
 import type { NodeSession } from "../node-session.types.js";
 import { invalidateNodeWakeState } from "../node-wake-state.js";
 import { PAIRING_SCOPE } from "../operator-scopes.js";
+import { broadcastRejectedNodePairing } from "../pairing-events.js";
 import {
   deniesCrossDeviceManagement,
   pairedDeviceHasNonOperatorRole,
@@ -42,8 +47,7 @@ import { assertValidParams } from "./validation.js";
 function emitNodePairingDeniedSecurityEvent(params: {
   authz: DeviceManagementAuthz;
   nodeId: string;
-  controlId: "node.pair.approve" | "node.pair.reject" | "node.rename";
-  reason: string;
+  controlId: "node.pair.approve" | "node.pair.reject" | "node.rename" | "node.update";
 }): void {
   emitDeviceManagementSecurityEvent({
     action: "device.pairing.denied",
@@ -54,7 +58,7 @@ function emitNodePairingDeniedSecurityEvent(params: {
     policyId: "gateway.device-pairing",
     decision: "deny",
     controlId: params.controlId,
-    reason: params.reason,
+    reason: "device-ownership-mismatch",
     attributes: { role: "node" },
   });
 }
@@ -90,7 +94,6 @@ async function enforcePendingNodePairingOwnership(params: {
     authz,
     nodeId: pending.nodeId,
     controlId,
-    reason: "device-ownership-mismatch",
   });
   params.respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, deniedMessage));
   return false;
@@ -120,6 +123,9 @@ function emitNodeRoleRemovalSecurityEvent(params: {
   });
 }
 
+const UPDATE_BY_HAND =
+  "On the device, stop the node, run openclaw update, then start the node again.";
+
 export const nodePairingHandlers: GatewayRequestHandlers = {
   "node.pair.list": async ({ params, respond, client }) => {
     if (!assertValidParams(params, validateNodePairListParams, "node.pair.list", respond)) {
@@ -145,8 +151,7 @@ export const nodePairingHandlers: GatewayRequestHandlers = {
       return;
     }
     const requestId = params.requestId.trim();
-    // Intentionally fail closed for RPC callers without an explicit scoped session.
-    const callerScopes = Array.isArray(client?.connect?.scopes) ? client.connect.scopes : [];
+    const callerScopes = client?.connect.scopes ?? [];
     await respondUnavailableOnThrow(respond, async () => {
       if (
         !(await enforcePendingNodePairingOwnership({
@@ -159,19 +164,14 @@ export const nodePairingHandlers: GatewayRequestHandlers = {
       ) {
         return;
       }
-      const pendingApproval = await getPendingNodePairing(requestId);
-      const sessionBeforeApproval = pendingApproval
-        ? context.nodeRegistry.get(pendingApproval.nodeId)
-        : undefined;
       const promotion: { node: NodeSession | null } = { node: null };
       const approved = await approveNodePairing(requestId, {
         callerScopes,
         onApproved: (committed) => {
-          // Publish the live surface with its committed binding, before background
-          // readers can mistake this approval for a replacement of the device.
-          promotion.node = sessionBeforeApproval
+          const session = context.nodeRegistry.get(committed.nodeId);
+          promotion.node = session
             ? context.nodeRegistry.updateSurface(committed.nodeId, committed.surface, {
-                expectedConnId: sessionBeforeApproval.connId,
+                expectedConnId: session.connId,
                 expectedPairingIdentity: committed.pairingIdentity,
                 ...(committed.previousPairingGeneration
                   ? { expectedPairingGeneration: committed.previousPairingGeneration }
@@ -179,7 +179,6 @@ export const nodePairingHandlers: GatewayRequestHandlers = {
                 nextPairingGeneration: committed.nextPairingGeneration,
               })
             : null;
-          // Abort wakes admitted under the retired surface before they can send.
           invalidateNodeWakeState(committed.nodeId);
         },
       });
@@ -254,27 +253,14 @@ export const nodePairingHandlers: GatewayRequestHandlers = {
         respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, "unknown requestId"));
         return;
       }
-      context.broadcast(
-        "node.pair.resolved",
-        {
-          requestId,
-          nodeId: rejected.nodeId,
-          decision: "rejected",
-          ts: Date.now(),
-        },
-        { dropIfSlow: true },
+      broadcastRejectedNodePairing(
+        context.broadcast,
+        { requestId, nodeId: rejected.nodeId },
+        Date.now(),
       );
       respond(true, rejected, undefined);
     });
   },
-  // Remove a node pairing (CLI: `openclaw nodes remove`). This revokes the
-  // device's `node` role in the paired-device store, which drops the approved node
-  // surface with it, and disconnects the device's node-role sessions: a
-  // mixed-role device keeps its row and only loses the `node` role, a
-  // node-only device row is deleted. Authz mirrors device.pair.remove:
-  // operator.pairing may remove non-operator node rows; a device-token caller
-  // revoking its own node role on a mixed-role device additionally needs
-  // operator.admin.
   "node.pair.remove": async ({ params, respond, context, client }) => {
     if (!assertValidParams(params, validateNodePairRemoveParams, "node.pair.remove", respond)) {
       return;
@@ -287,8 +273,6 @@ export const nodePairingHandlers: GatewayRequestHandlers = {
         return;
       }
       const authz = resolveDeviceManagementAuthz(client, nodeId);
-      // Shared-auth operators manage node roles on others' behalf. Only device-token
-      // self-service callers need admin scope to remove a mixed-role pairing.
       const reason = deniesCrossDeviceManagement(authz)
         ? "device-ownership-mismatch"
         : authz.callerDeviceId && !authz.isAdminCaller && pairedDeviceHasNonOperatorRole(paired)
@@ -304,7 +288,7 @@ export const nodePairingHandlers: GatewayRequestHandlers = {
         );
         return;
       }
-      const removed = await removePairedDeviceRole({ deviceId: nodeId, role: "node" });
+      const removed = await removePairedDeviceRole({ deviceId: nodeId });
       if (!removed) {
         respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, "unknown nodeId"));
         return;
@@ -315,8 +299,6 @@ export const nodePairingHandlers: GatewayRequestHandlers = {
         deviceId: removed.deviceId,
         removedDevice: removed.removedDevice,
       });
-      // Invalidate before responding so pipelined frames using the retired token fail.
-      // The hard close below stays after the success response.
       context.invalidateClientsForDevice?.(removed.deviceId, {
         role: "node",
         reason: "device-pair-removed",
@@ -336,8 +318,6 @@ export const nodePairingHandlers: GatewayRequestHandlers = {
         );
         respond(true, { nodeId: removed.deviceId }, undefined);
       } finally {
-        // Preserve response-first shutdown on success, while guaranteeing the
-        // hard close when runtime cleanup or later bookkeeping throws.
         queueMicrotask(() => {
           context.disconnectClientsForDevice?.(removed.deviceId, {
             role: "node",
@@ -361,7 +341,6 @@ export const nodePairingHandlers: GatewayRequestHandlers = {
           authz,
           nodeId: authz.normalizedTargetDeviceId,
           controlId: "node.rename",
-          reason: "device-ownership-mismatch",
         });
         respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, "node rename denied"));
         return;
@@ -377,6 +356,73 @@ export const nodePairingHandlers: GatewayRequestHandlers = {
         return;
       }
       respond(true, { nodeId: updated.nodeId, displayName: updated.displayName }, undefined);
+    });
+  },
+  "node.update": async ({ params, respond, context, client }) => {
+    if (!assertValidParams(params, validateNodeUpdateParams, "node.update", respond)) {
+      return;
+    }
+    const nodeId = params.nodeId.trim();
+    await respondUnavailableOnThrow(respond, async () => {
+      const authz = resolveDeviceManagementAuthz(client, nodeId);
+      if (deniesCrossDeviceManagement(authz)) {
+        context.logGateway.warn(
+          `node update denied node=${authz.normalizedTargetDeviceId} reason=device-ownership-mismatch`,
+        );
+        emitNodePairingDeniedSecurityEvent({
+          authz,
+          nodeId: authz.normalizedTargetDeviceId,
+          controlId: "node.update",
+        });
+        respond(
+          false,
+          undefined,
+          errorShape(
+            ErrorCodes.INVALID_REQUEST,
+            `Only an admin can update another device from here. ${UPDATE_BY_HAND}`,
+          ),
+        );
+        return;
+      }
+      const session = await context.nodeRegistry.getCurrentConnected(nodeId);
+      if (!session) {
+        respond(
+          false,
+          undefined,
+          errorShape(ErrorCodes.UNAVAILABLE, "This device is offline. Connect it and try again."),
+        );
+        return;
+      }
+      if (!canRequestNodeUpdate(context.nodeRegistry, session)) {
+        respond(
+          false,
+          undefined,
+          errorShape(
+            ErrorCodes.INVALID_REQUEST,
+            `This device cannot update itself from here. ${UPDATE_BY_HAND}`,
+          ),
+        );
+        return;
+      }
+      const result = await invokeNodeUpdate(context.nodeRegistry, {
+        nodeId,
+        expectedConnId: session.connId,
+        params: { targetVersion: VERSION },
+        timeoutMs: 30_000,
+      });
+      if (!result.ok) {
+        respond(
+          false,
+          undefined,
+          errorShape(
+            ErrorCodes.UNAVAILABLE,
+            result.error?.message ?? "The device did not accept the update request.",
+          ),
+        );
+        return;
+      }
+      const requestId = safeParseJsonRecord(result.payloadJSON ?? "")?.requestId;
+      respond(true, { nodeId, requestId }, undefined);
     });
   },
 };

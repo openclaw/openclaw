@@ -36,11 +36,26 @@ struct StatusMenuDescriptorTests {
         ])
     }
 
+    @Test func `local credential help is a native action next to the issue`() {
+        let warning = ControlChannel.storedGatewayTokenMessage
+        let withIssue = StatusMenuDescriptor.build(from: .init(
+            connection: .connecting,
+            showsTokenHelp: ControlChannel.protectedTokenFailure(.connecting, in: .local, healthSummary: warning) != nil))
+        let withoutIssue = StatusMenuDescriptor.build(from: .init(
+            connection: .connecting, showsTokenHelp: ControlChannel.protectedTokenFailure(.connecting, in: .local) != nil))
+
+        #expect(Self.entries(in: "header", descriptor: withIssue).map(\.id) == [
+            "header", "action.localGatewayCredentialHelp",
+        ])
+        #expect(Self.entries(in: "header", descriptor: withoutIssue).map(\.id) == ["header"])
+    }
+
     @Test func `connection states replace sessions with visible explanations`() {
         let states: [(StatusMenuDescriptor.Connection, String)] = [
             (.unconfigured, "Gateway not configured"),
             (.disconnected, "Gateway disconnected"),
             (.connecting, "Connecting…"),
+            (.dashboardOnly, "Connected"),
             (.degraded, "Gateway needs attention"),
         ]
 
@@ -63,7 +78,6 @@ struct StatusMenuDescriptorTests {
     @Test func `paused menu preserves cached sessions and available actions`() {
         let descriptor = StatusMenuDescriptor.build(from: StatusMenuDescriptor.Snapshot(
             isPaused: true,
-            voiceWakeSupported: false,
             sessions: [Self.session("main")],
             now: Self.referenceDate))
 

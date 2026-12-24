@@ -5,7 +5,6 @@ import {
   parseCrabboxJson,
   runCrabboxCommand,
   sanitizeCrabboxNotice,
-  type CrabboxCommandRunner,
   type LeaseCommandContext,
 } from "./crabbox-worker-command.js";
 import { parseCrabboxLeaseLifetime, type ParsedInspect } from "./crabbox-worker-inspect.js";
@@ -24,12 +23,9 @@ type CaptureContext = LeaseCommandContext & {
   sourcePreparationTimeoutMs: number;
 };
 
-// Admission only: the existing heartbeat owner protects idle time. No recurring
-// extension, replacement lease, or independent lifetime policy is created here.
 export async function prepareCrabboxCaptureLifetime(
   context: CaptureContext,
   dependencies: {
-    runCommand: CrabboxCommandRunner;
     observe: (inspect: ParsedInspect) => void;
   },
 ): Promise<void> {
@@ -43,13 +39,12 @@ export async function prepareCrabboxCaptureLifetime(
       ...context,
       action,
       args,
-      runCommand: dependencies.runCommand,
       timeoutMs: resolveCrabboxLifecycleTimeoutMs(context.provider),
     });
   };
   const inspect = async () => {
     assertCurrent();
-    const observed = await inspectWithContext({ ...context, runCommand: dependencies.runCommand });
+    const observed = await inspectWithContext(context);
     assertCurrent();
     if (!observed || isNonRunnableState(observed.state)) {
       throw new Error(
@@ -59,8 +54,6 @@ export async function prepareCrabboxCaptureLifetime(
     dependencies.observe(observed);
     return observed;
   };
-  // Scrub, native capture/source recovery, and runtime preparation each keep
-  // their existing budgets. Image collection has already run before admission.
   const windowMs =
     context.sourcePreparationTimeoutMs +
     WARM_IMAGE_COMMAND_ROUND_TRIP_TIMEOUT_MS +
@@ -97,8 +90,6 @@ export async function prepareCrabboxCaptureLifetime(
         lifetime.createdAtMs + Math.min(lifetime.ttlMs, lifetime.maxLifetimeMs ?? lifetime.ttlMs)
       );
     }
-    // Coordinator inspect's expiry can be idle-limited and omits the creation
-    // anchor. Its live list exposes both; retain only this exact lease's fields.
     const result = await command("capture lifetime", [
       "list",
       "--provider",
@@ -120,7 +111,6 @@ export async function prepareCrabboxCaptureLifetime(
       return undefined;
     }
     const facts = parseCrabboxLeaseLifetime(matches[0]);
-    // Never carry unrelated list/connection material into the lifecycle owner.
     const effective = { ...current.lifetime, ...facts };
     observed = { ...current, lifetime: effective };
     dependencies.observe(observed);
@@ -132,7 +122,6 @@ export async function prepareCrabboxCaptureLifetime(
   let deadline = await totalDeadline(observed);
   assertCurrent();
   if (deadline === undefined) {
-    // An expiry beyond the complete source window is a sufficient lower bound.
     deadline = observed.lifetime?.expiresAtMs;
   }
   if (deadline !== undefined && deadline - Date.now() >= windowMs) {
@@ -149,8 +138,6 @@ export async function prepareCrabboxCaptureLifetime(
     return failure("cannot establish the remaining total lifetime", observed);
   }
   const requestedMs = parseCrabboxDurationMs(context.profile.ttl)!;
-  // Reserve both bounded extension attempts and the following inspect/list
-  // readback; those calls consume lifetime before source capture can begin.
   const settlementMs = 4 * resolveCrabboxLifecycleTimeoutMs(context.provider);
   const desiredMs =
     Math.ceil((Date.now() + windowMs + settlementMs - lifetime.createdAtMs) / 1000) * 1000;
@@ -169,8 +156,6 @@ export async function prepareCrabboxCaptureLifetime(
     `${desiredMs / 1000}s`,
     "--json",
   ];
-  // A partial direct guest refresh is the one retryable write: replay the exact
-  // total target once, never --by. Crabbox retains its pending local claim.
   for (let attempt = 0; attempt < 2; attempt++) {
     let result;
     try {
@@ -190,9 +175,7 @@ export async function prepareCrabboxCaptureLifetime(
       let value: unknown;
       try {
         value = JSON.parse(result.stdout);
-      } catch {
-        /* Normal CLI errors need not be JSON. */
-      }
+      } catch {}
       if (isRecord(value)) {
         if (value.id !== context.id) {
           failure("extension returned a different lease id", observed);
@@ -218,8 +201,6 @@ export async function prepareCrabboxCaptureLifetime(
         "lease_extension_not_advancing",
         "lease_not_active",
       ].find((name) => detail.includes(name));
-      // Even a timeout may have committed the write. Observe it once, but do
-      // not treat provider metadata alone as proof of a direct guest refresh.
       observed = await inspect();
       await totalDeadline(observed);
       failure(code ?? detail, observed);

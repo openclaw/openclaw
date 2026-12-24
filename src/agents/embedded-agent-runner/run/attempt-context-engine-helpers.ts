@@ -1,60 +1,10 @@
 import { parseDateFirstTimestampMs } from "@openclaw/normalization-core/number-coercion";
-import type { AssistantMessage } from "../../../llm/types.js";
-import type { resolveBootstrapContextForRun } from "../../bootstrap-files.js";
-import {
-  isHeartbeatLifecycleRunKind,
-  type BootstrapContextRunKind,
-  type BootstrapMode,
-} from "../../bootstrap-mode.js";
+import type { AssistantHistoryMessage } from "../../../llm/types.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { hasNonzeroUsage, normalizeUsage, type NormalizedUsage } from "../../usage.js";
-import { isUnreadableWorkspaceBootstrapFile } from "../../workspace-bootstrap-read.js";
 import type { PromptCacheChange } from "../prompt-cache-observability.js";
 import type { EmbeddedRunAttemptResult } from "./types.js";
 
-/**
- * Resolves bootstrap/context files for this attempt and reports whether the
- * caller should persist a completed bootstrap marker. Continuation-skip mode
- * intentionally suppresses reinjection after a full bootstrap turn has already
- * been recorded for the session.
- */
-export async function resolveAttemptBootstrapContext(params: {
-  contextInjectionMode: "always" | "continuation-skip" | "never";
-  bootstrapContextMode?: string;
-  bootstrapContextRunKind?: BootstrapContextRunKind;
-  bootstrapMode?: BootstrapMode;
-  deliversCompleteWorkspaceContext: boolean;
-  hasCompletedBootstrapTurn: () => Promise<boolean>;
-  resolveBootstrapContextForRun: () => ReturnType<typeof resolveBootstrapContextForRun>;
-}) {
-  const isHeartbeatLifecycleRun = isHeartbeatLifecycleRunKind(params.bootstrapContextRunKind);
-  const isContinuationTurn =
-    params.bootstrapMode !== "full" &&
-    params.contextInjectionMode === "continuation-skip" &&
-    !isHeartbeatLifecycleRun &&
-    (await params.hasCompletedBootstrapTurn());
-  const shouldSkipBootstrapInjection =
-    params.contextInjectionMode === "never" || isContinuationTurn;
-  const context = shouldSkipBootstrapInjection
-    ? { bootstrapFiles: [], contextFiles: [] }
-    : await params.resolveBootstrapContextForRun();
-  // Check both workspace layers after loading: an unreadable file must be retried next turn.
-  const shouldRecordCompletedBootstrapTurn =
-    !shouldSkipBootstrapInjection &&
-    params.bootstrapContextMode !== "lightweight" &&
-    !isHeartbeatLifecycleRun &&
-    params.bootstrapContextRunKind !== "cron" &&
-    params.deliversCompleteWorkspaceContext &&
-    !context.bootstrapFiles.some(isUnreadableWorkspaceBootstrapFile) &&
-    (params.bootstrapMode === "full" || params.contextInjectionMode === "continuation-skip");
-
-  return { ...context, isContinuationTurn, shouldRecordCompletedBootstrapTurn };
-}
-
-/**
- * Builds the compact prompt-cache metadata stored on an attempt result. Empty
- * inputs return undefined so callers do not serialize meaningless cache fields.
- */
 export function buildContextEnginePromptCacheInfo(params: {
   retention?: "none" | "short" | "long";
   lastCallUsage?: NormalizedUsage;
@@ -67,6 +17,7 @@ export function buildContextEnginePromptCacheInfo(params: {
       }
     | undefined;
   lastCacheTouchAt?: number | null;
+  expiresAt?: number;
 }): EmbeddedRunAttemptResult["promptCache"] {
   const promptCache: NonNullable<EmbeddedRunAttemptResult["promptCache"]> = {};
   if (params.retention) {
@@ -76,8 +27,6 @@ export function buildContextEnginePromptCacheInfo(params: {
     promptCache.lastCallUsage = { ...params.lastCallUsage };
   }
   if (params.observation) {
-    // Copy only the stable, serializable observation fields into attempt
-    // results; runtime-only diagnostic objects stay out of persisted metadata.
     promptCache.observation = {
       broke: params.observation.broke,
       ...(typeof params.observation.previousCacheRead === "number"
@@ -99,26 +48,27 @@ export function buildContextEnginePromptCacheInfo(params: {
   if (typeof params.lastCacheTouchAt === "number" && Number.isFinite(params.lastCacheTouchAt)) {
     promptCache.lastCacheTouchAt = params.lastCacheTouchAt;
   }
+  if (params.expiresAt !== undefined) {
+    promptCache.expiresAt = params.expiresAt;
+  }
   return Object.keys(promptCache).length > 0 ? promptCache : undefined;
 }
 
-/** Excludes history that predates this attempt's prompt submission. */
 export function findCurrentAttemptAssistantMessage(params: {
   messagesSnapshot: AgentMessage[];
   prePromptMessageCount: number;
-}): AssistantMessage | undefined {
+}): AssistantHistoryMessage | undefined {
   const firstAttemptIndex = Math.max(0, params.prePromptMessageCount);
   return params.messagesSnapshot.findLast(
-    (message, index): message is AssistantMessage =>
+    (message, index): message is AssistantHistoryMessage =>
       index >= firstAttemptIndex && message?.role === "assistant",
   );
 }
 
-/** Finds the newest usable per-call usage without letting a zero-usage abort erase it. */
 function findLatestCurrentAttemptUsageSnapshot(params: {
   messagesSnapshot: AgentMessage[];
   prePromptMessageCount: number;
-}): { assistant: AssistantMessage; usage: NormalizedUsage } | undefined {
+}): { assistant: AssistantHistoryMessage; usage: NormalizedUsage } | undefined {
   const firstAttemptIndex = Math.max(0, params.prePromptMessageCount);
   for (let i = params.messagesSnapshot.length - 1; i >= firstAttemptIndex; i--) {
     const message = params.messagesSnapshot[i];
@@ -133,20 +83,14 @@ function findLatestCurrentAttemptUsageSnapshot(params: {
   return undefined;
 }
 
-/** Prevents transcript fallback from crossing a compaction-owned context boundary. */
 export function findLatestUncompactedAttemptUsageSnapshot(params: {
   messagesSnapshot: AgentMessage[];
   prePromptMessageCount: number;
   compactionOccurred: boolean;
-}): { assistant: AssistantMessage; usage: NormalizedUsage } | undefined {
+}): { assistant: AssistantHistoryMessage; usage: NormalizedUsage } | undefined {
   return params.compactionOccurred ? undefined : findLatestCurrentAttemptUsageSnapshot(params);
 }
 
-/**
- * Resolves the effective prompt-cache touch timestamp for the current assistant
- * turn. Cache-read/write usage is required before an assistant timestamp can
- * advance the touch time; otherwise the previous touch is carried forward.
- */
 export function resolvePromptCacheTouchTimestamp(params: {
   lastCallUsage?: NormalizedUsage;
   assistantTimestamp?: unknown;

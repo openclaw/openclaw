@@ -1,10 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import {
-  assertSessionStoreReadCandidate,
-  captureSessionStoreCandidateIdentities,
-} from "../config/sessions/session-store-read-candidates.js";
-import { prepareSessionStoreTargetInventory } from "../config/sessions/session-store-target-inventory.js";
-import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
+import { captureSessionStoreEnvironment } from "../config/sessions/session-store-target-routing.js";
 import type { SessionObserverDeps, SessionObserverRead } from "./session-observer-model.js";
 import { defaultPersistDigest } from "./session-observer-model.js";
 import { captureSessionMutationRouting } from "./session-sharing-preparation.js";
@@ -16,28 +11,18 @@ import {
 import { findCanonicalStoreMatch } from "./session-utils-store-selection.js";
 import type { GatewaySessionStoreTargetWithStore } from "./session-utils-store.types.js";
 
-/** One observation retains its physical sources; every read still fetches current rows. */
 export function captureSessionObserverRead(
-  deps: Pick<SessionObserverDeps, "getConfig" | "readSession" | "persistDigest">,
+  deps: Pick<SessionObserverDeps, "getConfig" | "readSession" | "persistDigest" | "onChanged">,
   sessionKey: string,
   agentId: string,
 ): SessionObserverRead {
   const cfg = deps.getConfig();
   const routing = captureSessionMutationRouting(cfg, undefined, [{ sessionKey, agentId }]);
-  const inventory = prepareSessionStoreTargetInventory(cfg, [agentId]);
-  const identities = captureSessionStoreCandidateIdentities(inventory.candidates);
+  const { config, serialized: env } = captureSessionStoreEnvironment(cfg);
   let target: GatewaySessionStoreTargetWithStore | undefined;
   let selection: GatewaySessionStoreSelection | undefined;
   const assertCurrent = () => {
     routing(deps.getConfig());
-    for (const candidate of inventory.candidates) {
-      assertSessionStoreReadCandidate(candidate.path, [candidate]);
-    }
-    for (const [pathname, expected] of identities) {
-      if (!isDeepStrictEqual(readDatabasePathIdentitySync(pathname), expected)) {
-        throw new Error("Session observer storage changed during observation");
-      }
-    }
   };
   const reader: SessionObserverRead = {
     assertCurrent,
@@ -63,7 +48,6 @@ export function captureSessionObserverRead(
         ) {
           throw new Error("Session observer source changed during observation");
         }
-        // Keep only locators between reads; acceptance retains the live reader and writer FIFO.
         target = { ...loaded, store: {} };
         selection ??= selected;
         return consume(findCanonicalStoreMatch(loaded.store, loaded.storeKeys)?.entry);
@@ -80,8 +64,8 @@ export function captureSessionObserverRead(
       }
       return withGatewaySessionStoreTarget(
         {
-          cfg: inventory.config,
-          env: inventory.env,
+          cfg: config,
+          env,
           key: sessionKey,
           agentId,
           projection: "full",
@@ -97,14 +81,13 @@ export function captureSessionObserverRead(
         return deps.persistDigest(params);
       }
       if (!target) {
-        // Legacy event admission is synchronous; its asynchronous write still prepares the source.
         await reader.withRead(() => undefined);
         assertCurrent();
       }
       if (!target) {
         throw new Error("Session observer persistence requires an admitted source");
       }
-      return defaultPersistDigest({
+      const accepted = await defaultPersistDigest({
         ...params,
         storePath: target.storePath,
         target: {
@@ -112,13 +95,21 @@ export function captureSessionObserverRead(
           storePath: target.storePath,
           readSource: target.capturedReadSource,
           target: { canonicalKey: target.canonicalKey, storeKeys: target.storeKeys },
-          env: inventory.env,
+          env,
         },
         stillCurrent: () => {
           assertCurrent();
           return params.stillCurrent?.() !== false;
         },
       });
+      if (accepted && params.digest.health !== "done" && params.digest.health !== "failed") {
+        deps.onChanged?.({
+          key: target.canonicalKey,
+          agentId: target.agentId,
+          storePath: target.storePath,
+        });
+      }
+      return accepted;
     },
   };
   return reader;

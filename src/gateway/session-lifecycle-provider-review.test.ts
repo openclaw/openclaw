@@ -1,4 +1,4 @@
-import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import {
   isSessionEntryDataSql,
@@ -24,7 +24,6 @@ import {
   readAgentRunProviderReview,
 } from "../sessions/provider-review-terminal.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
-import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createSessionLifecyclePersistenceOwner } from "./session-lifecycle-persistence-owner.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
@@ -109,24 +108,21 @@ it("keeps embedded completion pending until its incognito pause fences the next 
           runtimeId: "codex",
         },
       });
-      // This is the production capture path, with no CLI-specific context binding.
       const captured = captureAgentRunTerminalPersistence(runId).writeContext;
       if (!captured) {
         throw new Error("Embedded terminal persistence was not retained");
       }
       const entered = createDeferred();
       const release = createDeferred();
-      const patchEntry = sessionEntries.patchSessionEntryTarget;
-      vi.spyOn(sessionEntries, "patchSessionEntryTarget").mockImplementationOnce(
+      const patchEntry = sessionEntries.applySessionEntryTargetOperation;
+      vi.spyOn(sessionEntries, "applySessionEntryTargetOperation").mockImplementationOnce(
         async (...args) => {
           entered.resolve();
           await release.promise;
           return patchEntry(...args);
         },
       );
-      const scheduler = createTestGatewayScheduler();
-      onTestFinished(() => scheduler.stop());
-      const owner = createSessionLifecyclePersistenceOwner(scheduler);
+      const owner = createSessionLifecyclePersistenceOwner();
       const persistence = owner.observe({
         sessionKey: target.sessionKey,
         agentId: "main",
@@ -275,7 +271,6 @@ it("records an incognito pause in actor state without SQL and rejects stale fact
           sessionId: target.sessionId,
           lifecycleGeneration,
           ts: variant === "old-event" ? (fact?.capturedAtMs ?? 0) - 1 : Date.now(),
-          // A refusal fact is trusted runtime state; event payload alone cannot author it.
           data: {
             phase: "end",
             stopReason: "error",

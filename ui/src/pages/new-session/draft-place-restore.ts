@@ -1,7 +1,7 @@
 import { parseProjectGitUrl } from "../../../../src/projects/project-git-url.ts";
 import type { DraftGatewayState } from "./draft-gateway-state.ts";
 import type { DraftPlaceBrowser } from "./draft-place-browser.ts";
-import type { DraftRepositoryController } from "./draft-repository-state.ts";
+import type { DraftRepositoryStateOwner } from "./draft-repository-state.ts";
 import type { NewSessionModelControl } from "./model-control.ts";
 import {
   resolveNewSessionWhere,
@@ -10,7 +10,7 @@ import {
 } from "./preferences.ts";
 import type { DraftRemoteProject } from "./project-chip.ts";
 
-export type DraftPlaceRestoreState = {
+type DraftPlaceRestoreState = {
   deviceId: string;
   autoDevice: boolean;
   cloudProfileId: string;
@@ -47,11 +47,10 @@ export function createDraftPlaceRestoreState(): DraftPlaceRestoreState {
 export function resolveDraftPlacePreferenceSelection(
   state: DraftPlaceRestoreState,
   browser: DraftPlaceBrowser,
-  repository: DraftRepositoryController,
+  repository: DraftRepositoryStateOwner,
   workspace: string,
   folder: string,
 ): NewSessionPreference {
-  // Remember selection intent, not temporary hosted or required-placement projections.
   const where = state.preferredWhereRestore ?? resolveNewSessionWhere(state);
   return {
     workspace,
@@ -70,7 +69,7 @@ export function resolveDraftPlacePreferenceSelection(
 
 export function canAdoptDraftPlaceDefaults(
   state: DraftPlaceRestoreState,
-  repository: DraftRepositoryController,
+  repository: DraftRepositoryStateOwner,
 ): boolean {
   return (
     !state.folderSelectedByUser &&
@@ -135,10 +134,10 @@ export function restoreDraftPlacePreferences(params: {
   gateway: DraftGatewayState;
   where: NewSessionWhere;
   modelControl: NewSessionModelControl;
-  repositoryState: DraftRepositoryController;
+  repositoryState: DraftRepositoryStateOwner;
   isAdmin: () => boolean;
   persistPreference: (patch: Parameters<DraftGatewayState["persistPreference"]>[2]) => void;
-  requestUpdate: () => void;
+  changed: () => void;
   requiredPlacement: boolean;
   loadConfiguredDefaults: (configuredDefaults: boolean) => void;
 }) {
@@ -150,7 +149,7 @@ export function restoreDraftPlacePreferences(params: {
     repositoryState,
     isAdmin,
     persistPreference,
-    requestUpdate,
+    changed: notify,
   } = params;
   if (state.requiredModelDefaults !== params.requiredPlacement) {
     state.requiredModelDefaults = params.requiredPlacement;
@@ -232,10 +231,13 @@ export function restoreDraftPlacePreferences(params: {
       state.preferredRemoteProjectRestore = null;
       changed = true;
     }
-    requestUpdate();
+    notify();
   }
 
-  if (preferredRemoteProject) {
+  if (preferredRemoteProject && !browser.canOpenRemoteProjects) {
+    state.preferredRemoteProjectRestore = null;
+    changed = true;
+  } else if (preferredRemoteProject) {
     const selectingConfiguredRemoteProject =
       configuredDefaultRequested &&
       preferredRemoteProject.cloneUrl === configuredRemoteProject?.cloneUrl;
@@ -267,7 +269,7 @@ export function restoreDraftPlacePreferences(params: {
   if (preferredProject && !preferredRemoteProject) {
     const project = browser.projects.find((candidate) => candidate.id === preferredProject);
     if (project) {
-      browser.selectProject({ kind: "local", id: project.id });
+      browser.selectProject({ kind: "local", project });
       state.folderSelectedByUser = false;
     }
     if (project || browser.projectsReady) {
@@ -276,7 +278,11 @@ export function restoreDraftPlacePreferences(params: {
     }
   }
 
-  if (preferredWhere && preferredWhere.kind !== "local" && gateway.cloudProfilesReady) {
+  if (
+    preferredWhere &&
+    preferredWhere.kind !== "local" &&
+    (preferredWhere.kind === "cloud" ? gateway.cloudProfilesReady : gateway.inventory.ready)
+  ) {
     if (preferredWhere.kind === "cloud") {
       const preferredProfile = gateway.cloudProfiles.find(
         (profile) => profile.id === preferredWhere.id,
@@ -304,6 +310,6 @@ export function restoreDraftPlacePreferences(params: {
 
   if (changed) {
     repositoryState.synchronize();
-    requestUpdate();
+    notify();
   }
 }

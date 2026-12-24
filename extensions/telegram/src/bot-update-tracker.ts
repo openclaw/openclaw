@@ -1,9 +1,4 @@
 import {
-  createMessageReceiveContext,
-  type MessageAckPolicy,
-  type MessageReceiveContext,
-} from "openclaw/plugin-sdk/channel-outbound";
-import {
   buildTelegramUpdateKey,
   createTelegramUpdateDedupe,
   resolveTelegramUpdateId,
@@ -15,7 +10,6 @@ type PersistUpdateId = (updateId: number) => void | Promise<void>;
 type TelegramUpdateTrackerOptions = {
   initialUpdateId?: number | null;
   persistenceFloorUpdateId?: number | null;
-  ackPolicy?: MessageAckPolicy;
   onAcceptedUpdateId?: PersistUpdateId;
   onPersistError?: (error: unknown) => void;
   onSkip?: (key: string) => void;
@@ -24,7 +18,6 @@ type TelegramUpdateTrackerOptions = {
 type AcceptedTelegramUpdate = {
   key?: string;
   updateId?: number;
-  receiveContext?: MessageReceiveContext<TelegramUpdateKeyContext>;
 };
 
 type BeginUpdateResult =
@@ -34,17 +27,13 @@ type BeginUpdateResult =
     }
   | {
       accepted: false;
-      reason: "accepted-watermark" | "semantic-dedupe";
+      reason: "accepted-watermark" | "semantic-dedupe" | "pending";
     };
 
 type FinishUpdateOptions = {
   completed: boolean;
 };
 
-// Bound for per-id numeric dedupe when the persisted Bot API offset does not
-// advance (no onAcceptedUpdateId) or lags. Only the realistic in-process
-// redelivery window needs numeric retention; semantic keys + spool tombstones
-// cover older ids.
 const ACCEPTED_UPDATE_ID_RETENTION = 10_000;
 
 export function createTelegramUpdateTracker(options: TelegramUpdateTrackerOptions = {}) {
@@ -54,13 +43,10 @@ export function createTelegramUpdateTracker(options: TelegramUpdateTrackerOption
     typeof options.persistenceFloorUpdateId === "number"
       ? options.persistenceFloorUpdateId
       : initialUpdateId;
-  const ackPolicy = options.ackPolicy ?? "after_receive_record";
   const recentUpdates = createTelegramUpdateDedupe();
   const activeHandledUpdateKeys = new Map<string, boolean>();
   const pendingUpdateIds = new Set<number>();
   const failedUpdateIds = new Set<number>();
-  // Per-id acceptance, not a global high-water mark: multi-lane spool drains can
-  // finish newer update IDs before an older delayed id from another chat replays.
   const acceptedUpdateIds = new Set<number>();
   let highestAcceptedUpdateId: number | null = initialUpdateId;
   let highestPersistedAcceptedUpdateId: number | null = persistenceFloorUpdateId;
@@ -72,10 +58,6 @@ export function createTelegramUpdateTracker(options: TelegramUpdateTrackerOption
     options.onPersistError?.(error);
   };
 
-  // One prune rule: drop accepted ids at or below max(persisted offset,
-  // highestAccepted - retention) unless still pending or failed. Persisted
-  // floor is safe (getUpdates cannot redeliver below it); retention bounds
-  // trackers that never advance a persisted floor.
   const pruneAcceptedUpdateIds = () => {
     const windowFloor =
       (highestAcceptedUpdateId ?? Number.NEGATIVE_INFINITY) - ACCEPTED_UPDATE_ID_RETENTION;
@@ -117,29 +99,6 @@ export function createTelegramUpdateTracker(options: TelegramUpdateTrackerOption
     }
   };
 
-  const requestPersistAcceptedUpdateId = (updateId: number) => {
-    if (typeof options.onAcceptedUpdateId !== "function") {
-      return;
-    }
-    if (
-      highestPersistenceRequestedUpdateId !== null &&
-      updateId <= highestPersistenceRequestedUpdateId
-    ) {
-      return;
-    }
-    highestPersistenceRequestedUpdateId = updateId;
-    persistTargetUpdateId = updateId;
-    void drainPersistQueue().catch(reportPersistError);
-  };
-
-  const acceptUpdateId = (updateId: number) => {
-    acceptedUpdateIds.add(updateId);
-    if (highestAcceptedUpdateId === null || updateId > highestAcceptedUpdateId) {
-      highestAcceptedUpdateId = updateId;
-    }
-    pruneAcceptedUpdateIds();
-  };
-
   function resolveSafeCompletedUpdateId() {
     if (highestCompletedUpdateId === null) {
       return null;
@@ -158,63 +117,46 @@ export function createTelegramUpdateTracker(options: TelegramUpdateTrackerOption
     return safeCompletedUpdateId;
   }
 
-  const ackUpdateAfterStage = (
-    receiveContext: MessageReceiveContext<TelegramUpdateKeyContext> | undefined,
-    stage: "receive_record" | "agent_dispatch",
-  ) => {
-    if (!receiveContext?.shouldAckAfter(stage)) {
-      return;
-    }
-    void receiveContext.ack().catch(reportPersistError);
-  };
-
   const beginUpdate = (ctx: TelegramUpdateKeyContext): BeginUpdateResult => {
     const updateId = resolveTelegramUpdateId(ctx);
     const updateKey = buildTelegramUpdateKey(ctx);
     if (typeof updateId === "number") {
-      if (failedUpdateIds.has(updateId)) {
-        failedUpdateIds.delete(updateId);
-      } else if (
-        (initialUpdateId !== null && updateId <= initialUpdateId) ||
-        acceptedUpdateIds.has(updateId)
+      if (
+        !failedUpdateIds.delete(updateId) &&
+        ((initialUpdateId !== null && updateId <= initialUpdateId) ||
+          acceptedUpdateIds.has(updateId))
       ) {
-        // Suppress restored offsets and exact ids already accepted in this process.
         options.onSkip?.(`update:${updateId}`);
-        return { accepted: false, reason: "accepted-watermark" };
+        return {
+          accepted: false,
+          reason: pendingUpdateIds.has(updateId) ? "pending" : "accepted-watermark",
+        };
       }
     }
     if (updateKey) {
-      if (activeHandledUpdateKeys.has(updateKey) || recentUpdates.peek(updateKey)) {
+      if (activeHandledUpdateKeys.has(updateKey)) {
+        options.onSkip?.(updateKey);
+        return { accepted: false, reason: "pending" };
+      }
+      if (recentUpdates.peek(updateKey)) {
         options.onSkip?.(updateKey);
         return { accepted: false, reason: "semantic-dedupe" };
       }
       activeHandledUpdateKeys.set(updateKey, false);
     }
-    let receiveContext: MessageReceiveContext<TelegramUpdateKeyContext> | undefined;
     if (typeof updateId === "number") {
       pendingUpdateIds.add(updateId);
-      acceptUpdateId(updateId);
-      receiveContext = createMessageReceiveContext({
-        id: updateKey ?? `telegram:update:${updateId}`,
-        channel: "telegram",
-        message: ctx,
-        ackPolicy,
-        onAck: async () => {
-          const persistUpdateId =
-            ackPolicy === "after_agent_dispatch" ? resolveSafeCompletedUpdateId() : updateId;
-          if (persistUpdateId !== null) {
-            requestPersistAcceptedUpdateId(persistUpdateId);
-          }
-        },
-      });
-      ackUpdateAfterStage(receiveContext, "receive_record");
+      acceptedUpdateIds.add(updateId);
+      if (highestAcceptedUpdateId === null || updateId > highestAcceptedUpdateId) {
+        highestAcceptedUpdateId = updateId;
+      }
+      pruneAcceptedUpdateIds();
     }
     return {
       accepted: true,
       update: {
         ...(updateKey ? { key: updateKey } : {}),
         ...(typeof updateId === "number" ? { updateId } : {}),
-        ...(receiveContext ? { receiveContext } : {}),
       },
     };
   };
@@ -233,12 +175,22 @@ export function createTelegramUpdateTracker(options: TelegramUpdateTrackerOption
         if (highestCompletedUpdateId === null || update.updateId > highestCompletedUpdateId) {
           highestCompletedUpdateId = update.updateId;
         }
-        ackUpdateAfterStage(update.receiveContext, "agent_dispatch");
+        const persistUpdateId = resolveSafeCompletedUpdateId();
+        if (persistUpdateId !== null) {
+          if (
+            typeof options.onAcceptedUpdateId === "function" &&
+            !(
+              highestPersistenceRequestedUpdateId !== null &&
+              persistUpdateId <= highestPersistenceRequestedUpdateId
+            )
+          ) {
+            highestPersistenceRequestedUpdateId = persistUpdateId;
+            persistTargetUpdateId = persistUpdateId;
+            void drainPersistQueue().catch(reportPersistError);
+          }
+        }
       } else {
         failedUpdateIds.add(update.updateId);
-        void update.receiveContext
-          ?.nack(new Error("Telegram update handler did not complete"))
-          .catch(reportPersistError);
       }
       pruneAcceptedUpdateIds();
     }

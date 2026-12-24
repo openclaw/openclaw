@@ -1,4 +1,3 @@
-/** Tests plugin-owned CLI backend resolution and runtime bindings. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
 import type {
@@ -42,7 +41,7 @@ const runtimeArtifact: CliBackendRuntimeArtifactPolicy = {
   packageName: "@fixture/acme-cli",
   entrypoint: "command",
 };
-function createBackend(overrides: CliBackendOverrides = {}): CliBackendPlugin {
+function createBackend(overrides: CliBackendOverrides): CliBackendPlugin {
   const base = {
     id: "acme-cli",
     modelProvider: "acme",
@@ -74,28 +73,22 @@ function createBackend(overrides: CliBackendOverrides = {}): CliBackendPlugin {
     : { ...base, ...overrides, ownsNativeCompaction: false };
 }
 
-function runtimeEntry(
-  overrides: CliBackendOverrides = {},
-  pluginId = "acme-plugin",
-): RuntimeBackendEntry {
-  return { ...createBackend(overrides), pluginId } as RuntimeBackendEntry;
+function runtimeEntry(overrides: CliBackendOverrides = {}): RuntimeBackendEntry {
+  return { ...createBackend(overrides), pluginId: "acme-plugin" } as RuntimeBackendEntry;
 }
 
-function setupEntry(
-  overrides: CliBackendOverrides = {},
-  pluginId = "acme-plugin",
-): SetupBackendEntry {
+function setupEntry(overrides: CliBackendOverrides = {}): SetupBackendEntry {
   return {
-    pluginId,
+    pluginId: "acme-plugin",
     source: "test",
     backend: createBackend(overrides),
   } as SetupBackendEntry;
 }
 
-function requireBackend(provider = "acme-cli", cfg?: OpenClawConfig) {
-  const resolved = resolveCliBackendConfig(provider, cfg);
+function requireBackend() {
+  const resolved = resolveCliBackendConfig("acme-cli");
   if (!resolved) {
-    throw new Error(`Expected CLI backend ${provider}`);
+    throw new Error("Expected CLI backend acme-cli");
   }
   return resolved;
 }
@@ -139,15 +132,17 @@ describe("resolveCliBackendConfig", () => {
   it("preserves the plugin-owned JSONL parser through runtime resolution", () => {
     const parseJsonlEvent = vi.fn();
     const parseJsonlLifecycleEvent = vi.fn();
+    const classifyErrorCode = vi.fn();
     cliBackendsTesting.setDepsForTest({
       resolveRuntimeCliBackends: () => [
-        runtimeEntry({ parseJsonlEvent, parseJsonlLifecycleEvent }),
+        runtimeEntry({ parseJsonlEvent, parseJsonlLifecycleEvent, classifyErrorCode }),
       ],
       resolvePluginSetupCliBackend: () => undefined,
     });
 
     expect(requireBackend().parseJsonlEvent).toBe(parseJsonlEvent);
     expect(requireBackend().parseJsonlLifecycleEvent).toBe(parseJsonlLifecycleEvent);
+    expect(requireBackend().classifyErrorCode).toBe(classifyErrorCode);
   });
 
   it("normalizes the registered adapter with agent and runtime config context", () => {

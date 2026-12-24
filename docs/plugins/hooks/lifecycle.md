@@ -13,20 +13,16 @@ projection. Part of the [Plugin hooks](/plugins/hooks) guide.
 
 ## Install hooks
 
-Use `security.installPolicy` for operator-owned allow/warn/block decisions. That
-policy runs from OpenClaw config, covers CLI install and update paths, and
-blocks installation when enabled but unavailable.
+To allow, warn about, or block installs, use the operator setting
+`security.installPolicy`. It covers CLI installs and updates, and blocks installation
+when it is enabled but unavailable.
 
-`before_install` is a plugin-runtime lifecycle hook. It can run after
-`security.installPolicy` in a process where plugin hooks have already been
-loaded, such as Gateway-backed install flows. Trusted official and bundled
-install paths can skip this hook; they still run the operator install policy.
-It is useful for plugin-owned observations, warnings, and compatibility checks,
-but it is not the primary enterprise or host security boundary for installs. The
-`builtinScan` field remains in the event payload for compatibility, but
-OpenClaw no longer runs built-in install-time dangerous-code blocking, so it
-is an empty `ok` result. Return additional findings or
-`{ block: true, blockReason }` to stop the install in that process.
+`before_install` runs after that policy, and only in a process that has loaded plugin
+hooks, such as an install through the Gateway. Official and bundled plugins, bundled
+skills, and skills tracked by ClawHub can skip it. Use it for warnings and compatibility
+checks, not as your security boundary. Return findings, or
+`{ block: true, blockReason }` to stop the install. The `builtinScan` field is always an
+empty `ok` result.
 
 `block: true` is terminal. `block: false` is treated as no decision. Handler
 failures block the install.
@@ -38,57 +34,48 @@ clean up long-running resources. The cron scheduler can still be loading when
 `gateway_start` runs, so do not use it as the baseline signal for an external
 cron projection.
 
-Gateway hosts pass an optional `ctx.abortSignal` to `gateway_start`. It aborts
-when restart drain or Gateway close begins, before shutdown joins admitted work.
-Use it to stop periodic scheduling and prevent pending callbacks from rearming
-their timers. Check an already-aborted signal before starting work, and remove
-listeners when a service stops or reloads. Keep shared-resource disposal in
-`gateway_stop` or the service's `stop()` method so admitted work retains its
-dependencies until it settles. Plugin replacement and recovery start hooks receive
-the same Gateway drain lifetime; plugin-only replacement does not abort it.
+`gateway_start` can receive `ctx.abortSignal`, which aborts when the Gateway starts to
+restart or close. Use it to stop timers. Check whether it is already aborted before you
+start work. Close shared resources in `gateway_stop` or the service's `stop()` method,
+because running work can still need them. Reloading only your plugin does not abort the
+signal.
 
-The legacy `api.on("deactivate", ...)` alias was removed in August 2026. Use
-`gateway_stop` for cleanup; see the
+The `api.on("deactivate", ...)` alias was removed. Use `gateway_stop`; see the
 [migration note](/plugins/sdk-migration#deactivate-hook-alias).
 
 Do not rely on the internal `gateway:startup` hook for plugin-owned runtime
 services.
 
-`cron_reconciled` fires after the Gateway cron scheduler and its on-exit
-watchers have reconciled their durable state. It fires for both initial
-startup and scheduler replacement during config reload. The event reports
-`reason` (`startup` or `reload`) and the effective `enabled` state. Disabled
-cron still emits with `enabled: false`, allowing an external projection to
-clear stale wakes. Use `ctx.getCron?.()` for the exact scheduler instance that
-completed reconciliation; a later reload does not retarget that callback.
-`ctx.abortSignal` owns that same scheduler snapshot. The Gateway aborts it as
-soon as a newer scheduler is armed or shutdown starts. Pass it through every
-durable side effect and do not accept the snapshot after it aborts.
-This is a scheduler lifecycle signal, not a plugin-activation signal: a
-plugin-only hot reload does not replay it. A newly enabled consumer receives
-its first baseline on the next scheduler replacement or Gateway start.
+`cron_reconciled` fires when the cron scheduler is ready: at startup and when a config
+reload replaces the scheduler. The event reports `reason` (`startup` or `reload`) and
+`enabled`. It also fires when cron is disabled, so you can clear old wakes.
 
-Like other observation hooks, `gateway_start` and `cron_reconciled` callbacks
-can overlap. If both handlers share plugin initialization, coordinate them
-with a plugin-local readiness promise rather than depending on callback order.
+- `ctx.getCron?.()` returns the scheduler for this event.
+- `ctx.abortSignal` aborts when a newer scheduler replaces it or shutdown starts. Pass
+  it to every write, and drop the result after it aborts.
+- Reloading only your plugin does not fire the event. A newly enabled plugin gets it at
+  the next scheduler replacement or Gateway start.
+- `gateway_start` and `cron_reconciled` handlers can overlap. Do not depend on their
+  order.
 
 `cron_changed` fires for Gateway-owned cron lifecycle events with a typed
 event payload covering `added`, `updated`, `removed`, `started`, `finished`,
 and `scheduled` reasons. The event can include a `PluginHookGatewayCronJob`
 snapshot (including `state.nextRunAtMs`, `state.lastRunStatus`, and
 `state.lastError` when present) plus an optional `PluginHookGatewayCronDeliveryStatus`
-of `not-requested` | `delivered` | `not-delivered` | `unknown`. Removed events
-are post-commit: they fire only after durable deletion succeeds and still carry
-the deleted job snapshot so external schedulers can reconcile state.
+of `not-requested` | `delivered` | `not-delivered` | `unknown`. `removed` events fire
+after the job is deleted and still include its last snapshot.
 
-A `scheduled` event is post-commit: it fires only after a successful durable
-write changes an existing job's effective `nextRunAtMs`, excluding that job's
-explicit `added`, `updated`, or `removed` lifecycle event. The top-level
-`event.nextRunAtMs` is the committed next wake; when it is absent, the job has
-no next wake. Treat these events as reconciliation hints, not an ordered delta
-log. Use them as coalescible hints to reread the scheduler last captured by
-`cron_reconciled`; do not adopt the scheduler from a `cron_changed` context.
-Keep OpenClaw as the source of truth for due checks and execution.
+A failed `finished` event can include `agentTerminal` (version 1): agent success, terminal message
+role, final text state, error source, assistant stop reason, and observed media, without
+message content. Its boolean fields are the strings `"true"`, `"false"`, and
+`"unknown"`. The field can be absent.
+
+A `scheduled` event fires when a job's next run time changes outside an `added`,
+`updated`, or `removed` event. `event.nextRunAtMs` is the new time; if it is absent, the
+job has no next run. Do not rely on event order. Treat each event as a hint to read the
+scheduler from the last `cron_reconciled` again. OpenClaw still decides when jobs are due
+and runs them.
 
 ### Safe external cron projection
 
@@ -97,12 +84,6 @@ external adapter's `replaceAll` operation must be atomic and safe to repeat, and
 must resolve only after the host has durably accepted the snapshot. It must
 also honor the supplied abort signal: if the signal aborts before durable
 acceptance, the adapter must not accept that snapshot.
-
-This pattern keeps one latest-state worker in flight. Only `cron_reconciled`
-adopts a scheduler instance; `cron_changed` merely asks that worker to reread
-the authoritative instance, so a late hint cannot restore an older scheduler.
-A newer revision aborts the active host attempt before it can accept a stale
-snapshot.
 
 ```typescript
 import { setTimeout as sleep } from "node:timers/promises";
@@ -232,11 +213,6 @@ export function registerCronProjection(api: OpenClawPluginApi, host: ExternalWak
 }
 ```
 
-When `cron_reconciled` reports `enabled: false`, the same path calls
-`replaceAll([])` and clears stale external wakes. Retry/backoff in this example
-is process-local and treats runtime adapter failures as transient; validate
-non-retryable configuration before registration. OpenClaw does not provide an
-outbox for plugin hook effects. If the process exits before durable acceptance,
-the next Gateway start emits a new authoritative `cron_reconciled` snapshot.
-`gateway_stop` aborts in-flight host work, waits for the worker to settle, then
-closes the adapter.
+When cron is disabled, this example calls `replaceAll([])` to clear external wakes. It
+retries every adapter failure, so validate your configuration before you register. If the
+Gateway stops before the host accepts a snapshot, the next start sends a new one.

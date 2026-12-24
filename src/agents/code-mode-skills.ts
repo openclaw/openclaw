@@ -16,11 +16,9 @@ export type CodeModeSkillReader = (params: {
   signal?: AbortSignal;
 }) => Promise<string>;
 
-/** Select Code Mode skills from the exact catalog rendered into this run's prompt. */
 export function resolveCodeModeSkills(params: {
   skillsPrompt: string;
   candidates: readonly Skill[];
-  reader?: CodeModeSkillReader;
 }): CodeModeSkill[] {
   const catalog = parseSkillsPromptCatalog(params.skillsPrompt);
   if (catalog.length === 0) {
@@ -42,7 +40,6 @@ export function resolveCodeModeSkills(params: {
         filePath: source.filePath,
         readContent: source.readContent,
       },
-      reader: params.reader,
     });
   }
   return result;

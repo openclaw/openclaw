@@ -13,16 +13,20 @@ const MAX_GLOBAL_ITEMS = 10_000;
 
 export type StoredMention = {
   id: string;
+  targetKey: string;
   recipientProfileId: string;
   source: ProcessedSource;
   message: MentionStoreMessage;
 };
 
+export function mentionTargetKey(sessionKey: string, agentId?: string): string {
+  return JSON.stringify([agentId, sessionKey]);
+}
+
 export type ProcessedSource = {
   key: string;
   sequence: number;
   expiresAt: number;
-  /** Null retains consumption after dismissal, eviction, or intentional non-delivery. */
   recipients: Map<string, StoredMention | null>;
 };
 
@@ -58,7 +62,16 @@ export function createMentionProjection(snapshot: MentionStoreSnapshot): InboxSt
     for (const [profileId, id] of stored.recipients) {
       const item: StoredMention | null =
         id && stored.message
-          ? { id, recipientProfileId: profileId, source, message: stored.message }
+          ? {
+              id,
+              targetKey: mentionTargetKey(
+                stored.message.content.sessionKey,
+                stored.message.content.agentId,
+              ),
+              recipientProfileId: profileId,
+              source,
+              message: stored.message,
+            }
           : null;
       source.recipients.set(profileId, item);
       if (item) {
@@ -82,7 +95,7 @@ export function createMentionMutationProjection(
   if (!profileIds) {
     const draft = createMentionProjection({
       head: state.head,
-      sources: [...state.processed.values()].map(serializeMentionSource),
+      sources: Array.from(state.processed.values(), serializeMentionSource),
     });
     draft.profileVersion = state.profileVersion;
     return {
@@ -118,7 +131,6 @@ export function createMentionMutationProjection(
     draft.items.set(item.id, copy);
     indexMentionItem(draft, copy, false);
   };
-  // One input adds at most this many items; cohort evictions also reduce global demand.
   const oldest = state.items.values();
   for (let index = 0; index < MAX_HUMAN_MENTIONS; index++) {
     const item = oldest.next().value;
@@ -187,7 +199,7 @@ export function serializeMentionSource(source: ProcessedSource): MentionStoreSou
     key: source.key,
     sequence: source.sequence,
     expiresAt: source.expiresAt,
-    recipients: [...source.recipients].map(([profileId, item]) => [profileId, item?.id ?? null]),
+    recipients: Array.from(source.recipients, ([profileId, item]) => [profileId, item?.id ?? null]),
     ...(message ? { message } : {}),
   };
 }
@@ -228,7 +240,6 @@ export function indexMentionItem(draft: InboxState, item: StoredMention, trim = 
 
 export function expireMentionItems(draft: InboxState, now: number): void {
   const { processed, dirtySources, nextExpiryAt } = draft;
-  // Retention is bounded, but scanning it on every read and delivery makes a burst quadratic.
   if (now < nextExpiryAt) {
     return;
   }
@@ -272,7 +283,6 @@ export function reconcileMentionProfiles(
         continue;
       }
       const previous = recipients.get(canonical);
-      // An acknowledgement remains acknowledged when two aliases become one person.
       if (item === null && previous) {
         items.delete(previous.id);
         recipients.set(canonical, null);
@@ -284,8 +294,6 @@ export function reconcileMentionProfiles(
   }
   itemsByProfile.clear();
   for (const item of items.values()) {
-    // An unresolved display can mean a transient read failure, not a deleted profile.
-    // Current authorization hides it; original retention still owns durable deletion.
     indexMentionItem(draft, item);
   }
 }

@@ -1,31 +1,25 @@
-/** Acyclic contracts for capabilities stored in the installed plugin registry. */
-import type { EmbeddingInput } from "../../packages/memory-host-sdk/src/engine-embeddings.js";
+import type { SessionDiscussionInfo } from "../../packages/gateway-protocol/src/schema/session-discussion.js";
+import type {
+  MemoryCliSearchParams,
+  MemorySearchManager,
+} from "../../packages/memory-host-sdk/src/host/search-manager.types.js";
 import type { ConversationRecallContext } from "../agents/conversation-recall.types.js";
 import type { MemoryCitationsMode } from "../config/types.memory.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ContextEngine } from "../context-engine/types.js";
 import type {
   LegacyMemoryReadResult,
-  MemoryCliSearchParams,
   MemoryCliSearchResult,
   MemoryOriginClass,
   MemoryReadResult,
-  MemorySearchManager,
   MemorySearchResult,
 } from "../memory-host-sdk/host/types.js";
 import type {
-  EmbeddingBatchChunk,
-  EmbeddingBatchOptions,
-} from "./embedding-provider-runtime-types.js";
-import type {
-  EmbeddingProvider,
   EmbeddingProviderAdapter,
-  EmbeddingProviderCallOptions,
   EmbeddingProviderCreateOptions,
   EmbeddingProviderCreateResult,
-  EmbeddingProviderIndexIdentity,
-  EmbeddingProviderRuntime,
 } from "./embedding-provider-types.js";
+import type { MemoryEmbeddingProviderRuntime } from "./memory-embedding-providers.js";
 import type {
   MemoryProviderOpenParams,
   MemoryProviderOpenResult,
@@ -46,47 +40,6 @@ export type ContextEngineRegistration = {
   lifecycle: ContextEngineRegistrationLifecycle;
 };
 
-type CompactionProviderSummarizationInstructions = {
-  identifierPolicy?: "strict" | "off" | "custom";
-  identifierInstructions?: string;
-};
-
-export interface CompactionProvider {
-  id: string;
-  label: string;
-  summarize(params: {
-    messages: unknown[];
-    signal?: AbortSignal;
-    compressionRatio?: number;
-    customInstructions?: string;
-    summarizationInstructions?: CompactionProviderSummarizationInstructions;
-    previousSummary?: string;
-  }): Promise<string>;
-}
-
-export type RegisteredCompactionProvider = {
-  provider: CompactionProvider;
-  ownerPluginId?: string;
-};
-
-export type MemoryEmbeddingBatchChunk = EmbeddingBatchChunk & {
-  embeddingInput?: EmbeddingInput;
-};
-
-export type MemoryEmbeddingBatchOptions = Omit<EmbeddingBatchOptions, "chunks"> & {
-  chunks: MemoryEmbeddingBatchChunk[];
-};
-
-export type MemoryEmbeddingProviderCallOptions = Pick<EmbeddingProviderCallOptions, "signal">;
-
-export type MemoryEmbeddingProviderRuntime = Omit<EmbeddingProviderRuntime, "batchEmbed"> & {
-  batchEmbed?: (options: MemoryEmbeddingBatchOptions) => Promise<number[][] | null>;
-};
-
-export type MemoryEmbeddingProviderIndexIdentity = EmbeddingProviderIndexIdentity;
-
-export type MemoryEmbeddingProvider = EmbeddingProvider;
-
 export type MemoryEmbeddingProviderCreateOptions = Omit<EmbeddingProviderCreateOptions, "local"> & {
   fallback?: string;
   local?: NonNullable<EmbeddingProviderCreateOptions["local"]> & {
@@ -101,6 +54,11 @@ export type MemoryEmbeddingProviderCreateResult = Omit<EmbeddingProviderCreateRe
 export type MemoryEmbeddingProviderAdapter = Omit<EmbeddingProviderAdapter, "create"> & {
   autoSelectPriority?: number;
   allowExplicitWhenConfiguredAuto?: boolean;
+  /**
+   * @deprecated Use `mediaModalities`. A true answer still means image and audio, for
+   * published ClawHub embedding plugins that predate it. Remove once they declare
+   * `mediaModalities`.
+   */
   supportsMultimodalEmbeddings?: (params: { model: string }) => boolean;
   create: (
     options: MemoryEmbeddingProviderCreateOptions,
@@ -114,6 +72,7 @@ export type MemoryPromptSectionParams = {
   agentId?: string;
   agentSessionKey?: string;
   sandboxed?: boolean;
+  projectKey?: string;
 };
 
 export type MemoryPromptSectionBuilder = (params: MemoryPromptSectionParams) => string[];
@@ -129,6 +88,7 @@ export type PreparedMemoryPromptSection = Readonly<{
     agentId?: string;
     agentSessionKey?: string;
     sandboxed: boolean;
+    projectKey?: string;
   }>;
   lines: readonly string[];
 }>;
@@ -199,45 +159,28 @@ export type MemoryPromptPreparationRegistration = {
   prepare: MemoryPromptSectionPreparer;
 };
 
-/**
- * A file-persistence flush plan with its resolved timing. Its shape is unchanged from earlier
- * releases, so existing producers and readers keep compiling and behaving the same.
- */
 export type MemoryFlushPlan = {
   softThresholdTokens: number;
   forceFlushTranscriptBytes: number;
   reserveTokensFloor: number;
-  model?: string;
   prompt: string;
   systemPrompt: string;
   relativePath: string;
 };
 
-/** Flush timing the host resolves from memory-flush config and the model context window. */
 type MemoryFlushPlanTiming = Pick<
   MemoryFlushPlan,
   "softThresholdTokens" | "forceFlushTranscriptBytes" | "reserveTokensFloor"
 >;
 
-/**
- * A file plan as a resolver may return it: omitted timing fields are filled by the host, and
- * defined ones deliberately override it. A file plan without a model keeps the session's model.
- */
 export type MemoryFlushFilePlanDraft = Omit<MemoryFlushPlan, keyof MemoryFlushPlanTiming> &
   Partial<MemoryFlushPlanTiming> & { persistenceToolNames?: never; lookupToolNames?: never };
 
-/**
- * Tool persistence for the selected memory slot owner. The host fills omitted timing and the
- * configured flush model; defined values deliberately override them.
- */
 export type MemoryFlushToolsPlan = Partial<MemoryFlushPlanTiming> & {
-  model?: string;
   prompt: string;
   systemPrompt: string;
-  /** Absent on every tools plan; a tools plan never names a workspace file. */
   relativePath?: never;
   persistenceToolNames: readonly string[];
-  /** Read-only helper tools the flush may use to inspect existing provider memory. */
   lookupToolNames?: readonly string[];
 };
 
@@ -247,15 +190,10 @@ type MemoryFlushPlanResolverParams = {
   contextWindowTokens?: number;
 };
 
-/** Resolves a complete file flush plan; its contract is unchanged from earlier releases. */
 export type MemoryFlushPlanResolver = (
   params: MemoryFlushPlanResolverParams,
 ) => MemoryFlushPlan | null;
 
-/**
- * Resolves a flush plan the host completes: a file plan whose omitted timing the host fills,
- * or a tools plan that persists through the selected slot owner's own tools.
- */
 export type MemoryProviderFlushPlanResolver = (
   params: MemoryFlushPlanResolverParams,
 ) => MemoryFlushFilePlanDraft | MemoryFlushToolsPlan | null;
@@ -269,13 +207,11 @@ export type RegisteredMemorySearchManager = Omit<MemorySearchManager, "readFile"
 type MemoryRuntimeBackendConfig = { backend: "builtin" };
 
 export type MemoryPluginRuntime = {
-  /** CLI search and recall recording run under the same plugin instance. */
   searchForCli?(params: MemoryCliSearchParams): Promise<MemoryCliSearchResult>;
   getMemorySearchManager(params: {
     cfg: OpenClawConfig;
     agentId: string;
     purpose?: "default" | "status" | "cli";
-    /** Request a read-only source freshness scan; runtimes may ignore unsupported diagnostics. */
     inspectSources?: boolean;
   }): Promise<{
     manager: RegisteredMemorySearchManager | null;
@@ -290,29 +226,25 @@ export type MemoryPluginRuntime = {
     cfg: OpenClawConfig;
     agentId: string;
   }): MemoryRuntimeBackendConfig;
-  /** Authorize raw hits before caller-visible use; absent runtimes must not expose session hits. */
   authorizeSearchHits?(params: {
     cfg: OpenClawConfig;
     agentId: string;
     requesterSessionKey: string | undefined;
     sandboxed: boolean;
     hits: MemorySearchResult[];
-    /** A sessionless host or operator caller acting for `agentId` may keep only that agent's hits. */
     trustedAgentScope?: boolean;
-    /** The session caller's host-granted recall pass, exactly as its tool context received it. */
     conversationRecall?: ConversationRecallContext;
   }): Promise<MemorySearchResult[]>;
-  /** The classifier consumes pinned read sources without probing Gateway-local paths. */
+  /** @deprecated Unused: OpenClaw no longer classifies workspace memory files. */
   supportsWorkspaceMemoryReadSources?: true;
+  /** @deprecated Unused: OpenClaw no longer classifies workspace memory files. */
   classifyWorkspaceMemoryPaths?(params: {
     cfg: OpenClawConfig;
     agentId: string;
     workspaceDir: string;
     relativePaths: string[];
-    /** Already-read remote files; an absent canonical path must remain untrusted. */
     readSources?: readonly { relativePath: string; canonicalRelativePath?: string }[];
   }): Promise<Array<{ relativePath: string; originClass: MemoryOriginClass }>>;
-  /** Fence and drain managers consuming these exact retiring capability objects. */
   prepareReload?(change: {
     retireRuntime: boolean;
     retiringEmbeddingProviders: readonly MemoryEmbeddingProviderAdapter[];
@@ -324,7 +256,6 @@ export type MemoryPluginRuntime = {
   closeAllMemorySearchManagers?(): Promise<void>;
 };
 
-/** Additive runtime; lifecycle hooks share the existing memory runtime cleanup owner. */
 export type MemoryProviderRuntime = Pick<
   MemoryPluginRuntime,
   "prepareReload" | "closeMemorySearchManager" | "closeAllMemorySearchManagers"
@@ -349,38 +280,78 @@ export type MemoryPluginPublicArtifactsProvider = {
 
 export type MemoryPluginCapability = {
   promptBuilder?: MemoryPromptSectionBuilder;
+  workspacePromptBuilder?: MemoryPromptSectionBuilder;
   flushPlanResolver?: MemoryFlushPlanResolver;
-  /** Host-completed flush plans, including tool persistence; preferred over flushPlanResolver. */
   providerFlushPlanResolver?: MemoryProviderFlushPlanResolver;
   runtime?: MemoryPluginRuntime;
-  /** Provider-neutral host integration; preferred over runtime when present. */
   providerRuntime?: MemoryProviderRuntime;
   publicArtifacts?: MemoryPluginPublicArtifactsProvider;
-  /** Agent-facing tools Active Memory may use for provider-owned deep recall. */
   recallToolNames?: readonly string[];
-  /** Local deterministic recall tool required by provider-owned direct lookup. */
   deterministicRecallToolName?: string;
-  /** Whether recall may read protected same-agent private session transcripts. */
   supportsPrivateTranscriptRecall?: boolean;
+};
+
+export type LearnMedium = "skills" | "memory";
+
+type LearnGuidance = {
+  lines: readonly string[];
+  appendix?: readonly string[];
+};
+
+type LearnSubcommandContext = {
+  args: string;
+  config: OpenClawConfig;
+  agentId: string;
+  sessionKey?: string;
+  assertOwnerCurrent?: () => void;
+};
+
+type LearnSubcommandResult = { text: string } | { prompt: string };
+
+export type LearnSubcommand = {
+  name: string;
+  matchArgs?: (args: string) => boolean;
+  direct?: boolean;
+  handle: (
+    context: LearnSubcommandContext,
+  ) => LearnSubcommandResult | Promise<LearnSubcommandResult>;
+};
+
+export type LearnContribution = {
+  medium: LearnMedium;
+  toolNames: readonly string[];
+  requiredToolNames?: readonly string[];
+  buildGuidance: (params: {
+    availableTools: Set<string>;
+    media: ReadonlySet<LearnMedium>;
+  }) => LearnGuidance;
+  subcommands?: readonly LearnSubcommand[];
+  unavailableText?: string;
+};
+
+export type LearnContributionRegistration = {
+  pluginId: string;
+  contribution: LearnContribution;
+};
+
+export type MemoryBackendRegistration = {
+  pluginId: string;
+  pluginName?: string;
+  providerRuntime: MemoryProviderRuntime;
+  adapter?: "native" | "legacy";
+  instanceOwner?: object;
 };
 
 export type MemoryPluginCapabilityRegistration = {
   pluginId: string;
   capability: MemoryPluginCapability;
-  /**
-   * Registrar-provided memory slot ownership. Only the slot owner may displace
-   * earlier fields during resolution; undeclared registrations contribute what
-   * the owner lacks but never take over its runtime or consolidation surface.
-   */
   memorySlotSelected?: boolean;
 };
 
-export type SessionDiscussionState = "none" | "available" | "open";
-export type SessionDiscussionInfo = {
-  state: SessionDiscussionState;
-  embedUrl?: string;
-  openUrl?: string;
-};
+export type {
+  SessionDiscussionInfo,
+  SessionDiscussionState,
+} from "../../packages/gateway-protocol/src/schema/session-discussion.js";
 
 export type SessionDiscussionProvider = {
   id: string;

@@ -2,6 +2,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import {
   MessagePort,
   MessageChannel,
+  getEnvironmentData,
   parentPort,
   SHARE_ENV,
   setEnvironmentData,
@@ -12,15 +13,29 @@ import {
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { attachBrokerNativeResource } from "../process/spawn-broker/resource-client.js";
 import { BrokerNativeResourceCloseError } from "../process/spawn-broker/resource-protocol.js";
+import { SQLITE_DATABASE_ADMISSIONS_KEY } from "./sqlite-database-admission-key.js";
+import {
+  readSqliteDatabaseAdmissions,
+  SqliteDatabaseAdmissionRegistry,
+} from "./sqlite-database-admission-record.js";
+import { withWorkerRoleName } from "./worker-diagnostic-script.js";
 import { serveWorkerMemorySamples } from "./worker-memory.js";
 import { encodeNativeWorkerFailure } from "./worker-native-error.js";
 import type { NativeWorkerReply, NativeWorkerRequest } from "./worker-native-lifecycle.types.js";
+import { drainWorkerRoutes } from "./worker-route-drain.js";
 import { WORKER_TASK_PORT_MESSAGE } from "./worker-task-transport.js";
 
 if (!isRecord(workerData) || !(workerData.port instanceof MessagePort)) {
   throw new Error("Native worker lifetime owner requires its private port");
 }
 const port = workerData.port;
+const databaseAdmissions = new SqliteDatabaseAdmissionRegistry();
+const inheritedDatabaseAdmissions = readSqliteDatabaseAdmissions(
+  getEnvironmentData(SQLITE_DATABASE_ADMISSIONS_KEY),
+);
+if (inheritedDatabaseAdmissions) {
+  databaseAdmissions.install(inheritedDatabaseAdmissions);
+}
 if (parentPort) {
   serveWorkerMemorySamples(parentPort);
 }
@@ -49,7 +64,6 @@ function send(reply: NativeWorkerReplyInput, transferList: Transferable[] = []):
   port.postMessage(message, transferList);
 }
 
-/** Values have already crossed a structured-clone boundary; forward transferred ownership. */
 function transfers(value: unknown): Transferable[] {
   const transferred = new Set<Transferable>();
   const visited = new Set<object>();
@@ -110,7 +124,6 @@ function finishJoined(id: number, lifetime: NativeLifetime): void {
   lifetime.closing = (async () => {
     const resource = lifetime.resource;
     if (resource) {
-      // No new requests can enter after the disposable Worker has joined.
       resource.port.close();
       await resource.owner.close();
     }
@@ -123,7 +136,6 @@ function finishJoined(id: number, lifetime: NativeLifetime): void {
     },
     (error: unknown) => {
       lifetime.closing = undefined;
-      // Keep the same owner for a later stop retry; a failed close is not a receipt.
       if (error instanceof BrokerNativeResourceCloseError) {
         send({ type: "stop-error", id, error: error.payload, resourceError: true });
       } else {
@@ -143,6 +155,16 @@ function create(request: Extract<NativeWorkerRequest, { type: "create" }>): void
   let workerTransfers = request.transferList;
   let worker: Worker;
   try {
+    for (const [key, value] of request.environmentData) {
+      if (key === SQLITE_DATABASE_ADMISSIONS_KEY) {
+        const admissions = readSqliteDatabaseAdmissions(value);
+        if (admissions) {
+          databaseAdmissions.install(admissions, "bootstrap");
+          continue;
+        }
+      }
+      setEnvironmentData(key, value);
+    }
     if (descriptor) {
       if (
         (options.workerData !== undefined && !isRecord(options.workerData)) ||
@@ -154,18 +176,16 @@ function create(request: Extract<NativeWorkerRequest, { type: "create" }>): void
       childData = { ...options.workerData, [descriptor.workerDataKey]: resourcePorts.port2 };
       workerTransfers = [...request.transferList, resourcePorts.port2];
     }
-    // The carrier may predate admission; each child inherits the spawning caller's current facts.
-    for (const [key, value] of request.environmentData) {
-      setEnvironmentData(key, value);
-    }
+    const filename =
+      request.filename.kind === "url" ? new URL(request.filename.value) : request.filename.value;
     worker = new Worker(
-      request.filename.kind === "url" ? new URL(request.filename.value) : request.filename.value,
-      {
+      filename,
+      withWorkerRoleName(filename, {
         ...options,
         env: shareEnvironment ? SHARE_ENV : environment,
         workerData: childData,
         transferList: workerTransfers,
-      },
+      }),
     );
   } catch (error) {
     resourcePorts?.port1.close();
@@ -180,22 +200,17 @@ function create(request: Extract<NativeWorkerRequest, { type: "create" }>): void
     send({ type: "error", id, error });
     stop(id, lifetime);
   };
-  try {
-    if (resourcePorts && descriptor) {
-      const resourcePort = resourcePorts.port1;
-      lifetime.resource = {
-        port: resourcePort,
-        owner: attachBrokerNativeResource(
-          descriptor.attachment,
-          resourcePort,
-          (response) => send({ type: "resource-message", id, response }),
-          fail,
-        ),
-      };
-    }
-  } catch (error) {
-    taskPort?.close();
-    throw error;
+  if (resourcePorts && descriptor) {
+    const resourcePort = resourcePorts.port1;
+    lifetime.resource = {
+      port: resourcePort,
+      owner: attachBrokerNativeResource(
+        descriptor.attachment,
+        resourcePort,
+        (response) => send({ type: "resource-message", id, response }),
+        fail,
+      ),
+    };
   }
   worker.on("message", (value: unknown) => {
     send({ type: "message", id, value }, transfers(value));
@@ -205,14 +220,14 @@ function create(request: Extract<NativeWorkerRequest, { type: "create" }>): void
   });
   worker.on("error", fail);
   worker.once("exit", (code) => {
-    // A child can exit before postMessage transfers its startup endpoint.
     taskPort?.close();
-    // Bun finishes its parent-side thread join after delivering the close callback.
-    // The next owner turn is after that native stack returns, including natural exit.
     void (async () => {
       await nextTurn();
+      await drainWorkerRoutes();
       lifetime.nativeJoined = { code };
-      send({ type: "execution-exit", id, code });
+      if (lifetime.resource) {
+        send({ type: "execution-exit", id, code });
+      }
       finishJoined(id, lifetime);
     })().catch((error: unknown) => send({ type: "stop-error", id, error }));
   });
@@ -223,7 +238,6 @@ function create(request: Extract<NativeWorkerRequest, { type: "create" }>): void
     }
   } catch (error) {
     taskPort?.close();
-    // Construction succeeded: only the real worker/resource join can release custody.
     fail(error);
   }
 }
@@ -238,7 +252,7 @@ port.on("message", (message: NativeWorkerRequest) => {
     return;
   }
   if (message.type === "release") {
-    if (lifetime.joined) {
+    if (lifetime.joined || lifetime.nativeJoined) {
       lifetime.resource?.owner.dispose();
       workers.delete(message.id);
     }
@@ -250,14 +264,6 @@ port.on("message", (message: NativeWorkerRequest) => {
   }
   if (message.type === "resource-owner") {
     lifetime.resource?.owner.ownerMessage(message.value, message.sequence);
-    return;
-  }
-  if (message.type === "ref") {
-    if (message.referenced) {
-      lifetime.worker.ref();
-    } else {
-      lifetime.worker.unref();
-    }
     return;
   }
   if (message.type === "post") {

@@ -4,9 +4,9 @@ import {
   embeddedAgentLog,
   loadCodexBundleMcpThreadConfig,
   supportsModelTools,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { resolveCodexMcpToolOverridesForAgent } from "openclaw/plugin-sdk/codex-mcp-projection";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import { prepareCodexAppServerAuthBinding } from "./auth-binding.js";
 import { resolveCodexAppServerAuthAccountCacheKey } from "./auth-bridge.js";
 import {
@@ -16,6 +16,7 @@ import {
 import { isCodexSandboxExecServerEnabled } from "./config.js";
 import {
   resolveCodexAppServerHookChannelId,
+  shouldEnableCodexAppServerHostedWebSearchSurface,
   shouldEnableCodexAppServerNativeToolSurface,
 } from "./dynamic-tool-build.js";
 import { prepareCodexNativeExecutionPolicyForRun } from "./native-execution-policy.js";
@@ -32,14 +33,14 @@ import {
 } from "./scheduled-app-authority.js";
 import { canResolveScheduledConfiguredMcpCreatorAuthority } from "./scheduled-configured-mcp-authority.js";
 import {
-  createIsolatedCodexAppServerClient,
   getLeasedSharedCodexAppServerClient,
   getSharedCodexAppServerClient,
-  releaseLeasedSharedCodexAppServerClient,
+  releaseCodexProbeClient,
   type CodexAppServerClientOptions,
 } from "./shared-client.js";
 import { fingerprintJsonObject } from "./thread-fingerprints.js";
 import { resolveCodexAppServerThreadModelSelection } from "./thread-model-selection.js";
+import { prepareCodexThreadPrompt } from "./thread-prompt.js";
 import { resolveCodexWebSearchPlan, type CodexNativeWebSearchSupport } from "./web-search.js";
 
 export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnection) {
@@ -102,29 +103,34 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
     attemptClientFactory === getLeasedSharedCodexAppServerClient &&
     !connection.runtimeArtifactRequest
   ) {
-    // Startup later leases this same keyed client. Start process/auth initialization
-    // while tools and prompt context are still being prepared.
     void getSharedCodexAppServerClient({
       ...clientOptions,
-      // Process startup retains the existing synchronous boot-admission guard.
       assertCurrent: connection.assertLegacyCurrent,
     }).catch((error: unknown) => {
-      // Startup owns retry/error handling; prewarm failure cannot fail the turn early.
       embeddedAgentLog.debug("codex app-server client prewarm failed", { error });
     });
   }
   const effectiveContextWindowInfo = usesSupervisionConnection
     ? undefined
     : params.contextWindowInfo;
-  const effectiveContextTokenBudget = usesSupervisionConnection
-    ? undefined
-    : params.contextTokenBudget;
   const effectiveRuntimeProviderId = usesSupervisionConnection
     ? (mutable.startupBinding?.modelProvider ?? "codex")
     : params.provider;
   const effectiveRuntimeModelId = usesSupervisionConnection
     ? (mutable.startupBinding?.model ?? "codex-native")
     : (connection.options.runtimeModelId ?? params.modelId);
+  const threadReportedContextTokens = isSameCodexModelId(
+    mutable.startupBinding?.model,
+    effectiveRuntimeModelId,
+  )
+    ? mutable.startupContextTokens
+    : undefined;
+  const effectiveContextTokenBudget = usesSupervisionConnection
+    ? undefined
+    : (params.contextTokenBudget ??
+      (threadReportedContextTokens !== undefined && params.authoredContextTokenCap !== undefined
+        ? Math.min(threadReportedContextTokens, params.authoredContextTokenCap)
+        : (threadReportedContextTokens ?? params.authoredContextTokenCap)));
   const {
     authProfileId: _outerAuthProfileId,
     authoredContextTokenCap: _outerAuthoredContextTokenCap,
@@ -137,7 +143,6 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
     requestedModelId: _outerRequestedModelId,
     fallbackReason: _outerFallbackReason,
     degradedReason: _outerDegradedReason,
-    thinkLevel: _outerThinkLevel,
     fastMode: _outerFastMode,
     ...paramsWithoutOuterNativeOwnership
   } = params;
@@ -151,15 +156,14 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: undefined,
     maxTokens: undefined,
-  } as unknown as EmbeddedRunAttemptParams["model"];
+  } as unknown as CodexRunAttemptParams["model"];
   const legacyScheduledAppRecoveryPrompt = buildLegacyScheduledCodexAppRecoveryPrompt(params);
-  const runtimeParams: EmbeddedRunAttemptParams = usesSupervisionConnection
+  const runtimeParams: CodexRunAttemptParams = usesSupervisionConnection
     ? {
         ...paramsWithoutOuterNativeOwnership,
         provider: "codex",
         modelId: effectiveRuntimeModelId,
         model: supervisedRuntimeModel,
-        thinkLevel: _outerThinkLevel,
         fastMode: _outerFastMode,
         sessionKey: contextSessionKey,
       }
@@ -176,20 +180,35 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
           : {}),
         ...(startupAuthProfileId ? { authProfileId: startupAuthProfileId } : {}),
       };
-  const startupAuthAccountCacheKey = usesSupervisionConnection
-    ? undefined
-    : startupPreparedAuth?.kind === "api-key"
-      ? resolveCodexAppServerPreparedApiKeyCacheKey(startupPreparedAuth.apiKey)
-      : startupPreparedAuth?.kind === "profile"
-        ? startupPreparedAuth.snapshot?.secretFreeCacheKey
-        : await resolveCodexAppServerAuthAccountCacheKey({
-            authProfileId: startupAuthProfileId,
-            authProfileStore: attemptAuthProfileStore,
-            agentDir,
-            config: params.config,
-          });
+  const nativeBinding =
+    usesSupervisionConnection && !mutable.startupBinding?.pendingSupervisionBranch
+      ? mutable.startupBinding
+      : undefined;
+  const nativeModel = nativeBinding?.model?.trim();
+  const nativeProvider = nativeBinding?.modelProvider?.trim();
+  const preparedRuntimePrompt =
+    nativeModel && nativeProvider
+      ? prepareCodexThreadPrompt(runtimeParams, { provider: nativeProvider, modelId: nativeModel })
+      : undefined;
+  const startupAuthAccountCacheKey =
+    usesSupervisionConnection || connection.workerHostedCloud || connection.nativeCommandAuth
+      ? undefined
+      : startupPreparedAuth?.kind === "api-key"
+        ? resolveCodexAppServerPreparedApiKeyCacheKey(startupPreparedAuth.apiKey)
+        : startupPreparedAuth?.kind === "profile"
+          ? startupPreparedAuth.snapshot?.secretFreeCacheKey
+          : await resolveCodexAppServerAuthAccountCacheKey({
+              authProfileId: startupAuthProfileId,
+              authProfileStore: attemptAuthProfileStore,
+              agentDir,
+              config: params.config,
+            });
   const startupEnvApiKeyCacheKey =
-    usesSupervisionConnection || startupPreparedAuth || startupAuthProfileId
+    usesSupervisionConnection ||
+    connection.workerHostedCloud ||
+    connection.nativeCommandAuth ||
+    startupPreparedAuth ||
+    startupAuthProfileId
       ? undefined
       : resolveCodexAppServerFallbackApiKeyCacheKey({ startOptions: appServer.start });
   preDynamicStartupStages.mark("auth-cache");
@@ -198,30 +217,28 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
     toolOverrides: params.toolOverrides,
   });
   const metadataSnapshot = params.preparedModelRuntime?.metadataSnapshot;
-  // Scoped snapshots are partial views and cannot replace complete bundle discovery.
   const bundleManifestRegistry =
     metadataSnapshot?.pluginIds === undefined ? metadataSnapshot?.manifestRegistry : undefined;
+  const toolsAllow = params.exactToolGrant?.allow ?? params.toolsAllow;
   const bundleMcpThreadConfig = await loadCodexBundleMcpThreadConfig({
     workspaceDir: effectiveWorkspace,
     agentId: sessionAgentId,
     cfg: params.config,
     toolsEnabled: usesSupervisionConnection || supportsModelTools(params.model),
     disableTools: params.disableTools || params.requireWorkspaceOnly === true,
-    toolsAllow: params.toolsAllow,
+    toolsAllow,
     manifestRegistry: bundleManifestRegistry,
     toolOverrides: codexMcpToolOverrides,
   });
   const authenticatedScheduledMode =
     params.trigger === "cron" &&
     params.scheduledToolPolicy !== undefined &&
-    Array.isArray(params.toolsAllow);
+    toolsAllow !== undefined;
   const scheduledConfiguredMcpSurface =
     authenticatedScheduledMode &&
     (bundleMcpThreadConfig.staticServerNames.length > 0 ||
       mutable.startupBinding?.configuredMcpOwnershipVersion === 1);
   const cronCreatorAuthorityCapability = params.cronCreatorAuthorityCapability;
-  // Senderless local operator RPCs prove freshness with the host-minted exact-run
-  // capability; do not promote that fact to general sender ownership.
   const hasFreshCreatorAuthority =
     cronCreatorAuthorityCapability?.active === true &&
     !(
@@ -272,6 +289,14 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
         nativeExecutionPolicy,
       },
     );
+    let hostedWebSearchSurfaceEnabled =
+      nativeToolSurfaceEnabled ||
+      shouldEnableCodexAppServerHostedWebSearchSurface(runtimeParams, sandbox, {
+        agentId: policyAgentId,
+        runtimeSessionKey: sandboxSessionKey,
+        sandboxExecServerEnabled,
+        nativeExecutionPolicy,
+      });
     if (
       nativeToolSurfaceEnabled &&
       sandbox?.enabled &&
@@ -296,15 +321,15 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
           throw error;
         }
         connection.assertCurrent();
-        // Choose the existing sandbox-backed tools before their catalog and prompt are built.
         nativeToolSurfaceEnabled = false;
+        hostedWebSearchSurfaceEnabled = false;
         embeddedAgentLog.info("Codex managed-only hooks require sandbox-backed OpenClaw tools");
       } finally {
-        if (attemptClientFactory === createIsolatedCodexAppServerClient) {
-          await client.closeAndWait();
-        } else {
-          releaseLeasedSharedCodexAppServerClient(client);
-        }
+        await releaseCodexProbeClient(
+          client,
+          attemptClientFactory,
+          connection.callerOwnedAttemptClient,
+        );
       }
     }
     const configuredMcpSurface =
@@ -319,15 +344,13 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
     const webSearchPlan = resolveCodexWebSearchPlan({
       config: params.config,
       disableTools: params.disableTools,
-      nativeToolSurfaceEnabled,
+      nativeToolSurfaceEnabled: hostedWebSearchSurfaceEnabled,
     });
     const supervisedSearchFingerprint =
       usesSupervisionConnection && !mutable.startupBinding?.pendingSupervisionBranch
         ? mutable.startupBinding?.webSearchThreadConfigFingerprint
         : undefined;
     let nativeProviderWebSearchSupport: CodexNativeWebSearchSupport;
-    // The bound thread owns its established search policy, not the daemon's current
-    // provider defaults. Explicit OpenClaw policy changes still pass the lifecycle checks.
     if (isCodexResponsesOAuth(startupPreparedAuth)) {
       nativeProviderWebSearchSupport = "supported";
     } else if (
@@ -341,6 +364,7 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
     } else {
       nativeProviderWebSearchSupport = await resolveCodexProviderWebSearchSupport({
         clientFactory: attemptClientFactory,
+        callerOwnedClient: connection.callerOwnedAttemptClient,
         appServer,
         authProfileId: startupClientAuthProfileId,
         preparedAuth: startupPreparedAuth,
@@ -385,6 +409,7 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
       clientOptions,
       preparedAuthBinding,
       runtimeParams,
+      preparedRuntimePrompt,
       effectiveContextWindowInfo,
       effectiveContextTokenBudget,
       effectiveRuntimeProviderId,
@@ -400,6 +425,7 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
       codexMcpToolOverrides,
       sandboxExecServerEnabled,
       nativeToolSurfaceEnabled,
+      hostedWebSearchSurfaceEnabled,
       nativeExecutionPolicy,
       nativeProviderWebSearchSupport,
       hookChannelId,
@@ -412,3 +438,12 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
 }
 
 export type CodexAttemptRuntime = Awaited<ReturnType<typeof prepareCodexAttemptRuntime>>;
+
+function isSameCodexModelId(a: string | undefined, b: string | undefined): boolean {
+  const left = a?.trim().toLowerCase();
+  const right = b?.trim().toLowerCase();
+  if (!left || !right) {
+    return false;
+  }
+  return left === right || left.endsWith(`/${right}`) || right.endsWith(`/${left}`);
+}

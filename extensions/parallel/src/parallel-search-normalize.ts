@@ -1,5 +1,8 @@
+import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { resolveIntegerOption } from "openclaw/plugin-sdk/number-runtime";
 import {
+  externalContentStamp,
+  nativeWebSearchCodecs,
   buildSearchCacheKey,
   DEFAULT_SEARCH_COUNT,
   readCachedSearchPayload,
@@ -8,31 +11,17 @@ import {
   readStringParam,
   resolveSearchCacheTtlMs,
   resolveSearchTimeoutSeconds,
-  resolveSiteName,
   type SearchConfigRecord,
-  wrapWebContent,
   writeCachedSearchPayload,
 } from "openclaw/plugin-sdk/provider-web-search";
-import {
-  asOptionalObjectRecord,
-  filterStringEntries,
-  isRecord,
-  normalizeBoundedOptionalString,
-} from "openclaw/plugin-sdk/string-coerce-runtime";
+import { normalizeBoundedOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { PARALLEL_FREE_SESSION_ID_MAX_LENGTH } from "./parallel-free-web-search-provider.shared.js";
 
-// Internal-only bounds (the model-facing tool schema declares its own copies).
 const PARALLEL_MAX_SEARCH_COUNT = 40;
-// Parallel v1 Search caps each search_queries entry at 200 chars, the objective
-// field at 5000, and accepts up to 5 search queries. See
-// https://docs.parallel.ai/search/best-practices.
 const PARALLEL_MAX_SEARCH_QUERY_CHARS = 200;
 const PARALLEL_MAX_OBJECTIVE_CHARS = 5000;
 const PARALLEL_MAX_SEARCH_QUERIES = 5;
-// Paid v1 REST accepts session ids up to 1000 chars, but the free Search MCP
-// `tools/list` schema caps session_id at 100. Each runtime passes its own limit
-// (and advertises it in the tool schema) so callers never send an out-of-contract id.
 const PARALLEL_SESSION_ID_MAX_LENGTH = 1000;
 const PARALLEL_CLIENT_MODEL_MAX_LENGTH = 100;
 
@@ -52,11 +41,19 @@ type NormalizedParallelSearchRequest = {
   clientModel?: string;
 };
 
-function normalizeParallelSearchRequest(
-  args: Record<string, unknown>,
-  configuredCount: unknown,
-  sessionIdMaxLength: number,
-): { error: ReturnType<typeof invalidSearchQueriesPayload> } | NormalizedParallelSearchRequest {
+export async function executeParallelSearchRequest(params: {
+  provider: "parallel" | "parallel-free";
+  endpoint: string;
+  apiKey?: string;
+  args: Record<string, unknown>;
+  searchConfig: SearchConfigRecord | undefined;
+  search: (
+    request: NormalizedParallelSearchRequest,
+    timeoutSeconds: number,
+  ) => Promise<ParallelSearchResponse>;
+}): Promise<Record<string, unknown>> {
+  const { args } = params;
+  const configuredCount = params.searchConfig?.maxResults;
   const objective =
     truncateUtf16Safe(readStringParam(args, "objective") ?? "", PARALLEL_MAX_OBJECTIVE_CHARS) ||
     undefined;
@@ -68,15 +65,32 @@ function normalizeParallelSearchRequest(
     searchQueries = normalizeParallelSearchQueries([cliQuery]);
   }
   if (searchQueries.length === 0) {
-    return { error: invalidSearchQueriesPayload() };
+    return {
+      error: "invalid_search_queries",
+      message:
+        "search_queries must be a non-empty array of keyword strings (max 5, max 200 chars each). See https://docs.parallel.ai/search/best-practices.",
+      docs: "https://docs.openclaw.ai/tools/parallel-search",
+    };
   }
-  return {
+  const requestedCount = readPositiveIntegerParam(args, "count", {
+    max: PARALLEL_MAX_SEARCH_COUNT,
+    message: `count must be an integer from 1 to ${PARALLEL_MAX_SEARCH_COUNT}.`,
+  });
+  const value =
+    requestedCount ??
+    (typeof configuredCount === "number" ? configuredCount : DEFAULT_SEARCH_COUNT);
+  const request: NormalizedParallelSearchRequest = {
     objective,
     searchQueries,
-    count: resolveParallelSearchCount(args, configuredCount),
+    count: resolveIntegerOption(value, DEFAULT_SEARCH_COUNT, {
+      min: 1,
+      max: PARALLEL_MAX_SEARCH_COUNT,
+    }),
     sessionId: normalizeBoundedOptionalString(
       readStringParam(args, "session_id"),
-      sessionIdMaxLength,
+      params.provider === "parallel"
+        ? PARALLEL_SESSION_ID_MAX_LENGTH
+        : PARALLEL_FREE_SESSION_ID_MAX_LENGTH,
     ),
     clientModel:
       truncateUtf16Safe(
@@ -84,31 +98,9 @@ function normalizeParallelSearchRequest(
         PARALLEL_CLIENT_MODEL_MAX_LENGTH,
       ) || undefined,
   };
-}
-
-export async function executeParallelSearchRequest(params: {
-  provider: "parallel" | "parallel-free";
-  endpoint: string;
-  args: Record<string, unknown>;
-  searchConfig: SearchConfigRecord | undefined;
-  signal?: AbortSignal;
-  search: (
-    request: NormalizedParallelSearchRequest,
-    timeoutSeconds: number,
-  ) => Promise<ParallelSearchResponse>;
-}): Promise<Record<string, unknown>> {
-  const request = normalizeParallelSearchRequest(
-    params.args,
-    params.searchConfig?.maxResults,
-    params.provider === "parallel"
-      ? PARALLEL_SESSION_ID_MAX_LENGTH
-      : PARALLEL_FREE_SESSION_ID_MAX_LENGTH,
-  );
-  if ("error" in request) {
-    return request.error;
-  }
   const cacheKey = buildSearchCacheKey([
-    "parallel",
+    params.provider,
+    params.apiKey ? sha256Hex(params.apiKey) : undefined,
     JSON.stringify({ endpoint: params.endpoint, ...request }),
   ]);
   const cacheTtlMs = resolveSearchCacheTtlMs(params.searchConfig);
@@ -119,21 +111,15 @@ export async function executeParallelSearchRequest(params: {
 
   const start = Date.now();
   const response = await params.search(request, resolveSearchTimeoutSeconds(params.searchConfig));
-  // A provider can finish after its caller aborts; never cache that stale result.
-  params.signal?.throwIfAborted();
-  const results = mapParallelResults(response, request.count);
+  const count = request.count;
+  const results = nativeWebSearchCodecs["parallel.search"].results(response, count);
   const payload: Record<string, unknown> = {
     ...(request.objective ? { objective: request.objective } : {}),
     searchQueries: request.searchQueries,
     provider: params.provider,
     count: results.length,
     tookMs: Date.now() - start,
-    externalContent: {
-      untrusted: true,
-      source: "web_search",
-      provider: params.provider,
-      wrapped: true,
-    },
+    externalContent: externalContentStamp(params.provider),
     results,
   };
   if (typeof response.search_id === "string") {
@@ -148,7 +134,6 @@ export async function executeParallelSearchRequest(params: {
   if (Array.isArray(response.usage) && response.usage.length > 0) {
     payload.usage = response.usage;
   }
-  // Generated session ids belong to this call, never to unrelated cache hits.
   const cachePayload = !request.sessionId && "sessionId" in payload ? { ...payload } : payload;
   if (!request.sessionId) {
     delete cachePayload.sessionId;
@@ -157,27 +142,6 @@ export async function executeParallelSearchRequest(params: {
   return payload;
 }
 
-function resolveParallelSearchCount(
-  args: Record<string, unknown>,
-  configuredCount: unknown,
-): number {
-  const requestedCount = readPositiveIntegerParam(args, "count", {
-    max: PARALLEL_MAX_SEARCH_COUNT,
-    message: `count must be an integer from 1 to ${PARALLEL_MAX_SEARCH_COUNT}.`,
-  });
-  const value =
-    requestedCount ??
-    (typeof configuredCount === "number" ? configuredCount : DEFAULT_SEARCH_COUNT);
-  return resolveIntegerOption(value, DEFAULT_SEARCH_COUNT, {
-    min: 1,
-    max: PARALLEL_MAX_SEARCH_COUNT,
-  });
-}
-
-// Parallel's API caps each entry at 200 chars and accepts up to 5 queries. We
-// trim, drop empties/duplicates, truncate over-long entries to the API's hard
-// limit, and cap to the API's maximum so a malformed call from the model
-// doesn't 422 the request. See https://docs.parallel.ai/search/best-practices.
 function normalizeParallelSearchQueries(candidates: string[] = []): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
@@ -197,38 +161,4 @@ function normalizeParallelSearchQueries(candidates: string[] = []): string[] {
     }
   }
   return out;
-}
-
-function invalidSearchQueriesPayload() {
-  return {
-    error: "invalid_search_queries",
-    message:
-      "search_queries must be a non-empty array of keyword strings (max 5, max 200 chars each). See https://docs.parallel.ai/search/best-practices.",
-    docs: "https://docs.openclaw.ai/tools/parallel-search",
-  };
-}
-
-function mapParallelResults(response: ParallelSearchResponse, count: number) {
-  const rawResults = asOptionalObjectRecord(response)?.results;
-  const results = Array.isArray(rawResults) ? rawResults.filter(isRecord) : [];
-  return results.slice(0, count).map((entry) => {
-    const title = typeof entry.title === "string" ? entry.title : "";
-    const url = typeof entry.url === "string" ? entry.url : "";
-    const published =
-      typeof entry.publish_date === "string" && entry.publish_date ? entry.publish_date : undefined;
-    const excerpts = filterStringEntries(entry.excerpts).map((e) =>
-      wrapWebContent(e, "web_search"),
-    );
-    const description = excerpts.join("\n\n");
-    return Object.assign(
-      {
-        title: title ? wrapWebContent(title, "web_search") : "",
-        url,
-        description,
-        siteName: resolveSiteName(url) || undefined,
-      },
-      published ? { published } : {},
-      excerpts.length > 0 ? { excerpts } : {},
-    );
-  });
 }

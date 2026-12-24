@@ -12,13 +12,16 @@ import {
   resolveAgentHarnessPreparedAuthSupport,
   resolveAgentHarnessPreparedRouteSupport,
 } from "../../harness/support.js";
-import type { AgentHarness } from "../../harness/types.js";
-import { resolveModelExtraParamSources } from "../../model-extra-params.js";
-import { resolveContextConfigProviderForRuntime } from "../../openai-routing.js";
-import { resolveProviderRequestCapabilities } from "../../provider-attribution.js";
-import { getModelProviderRequestRouteFacts } from "../../provider-request-config.js";
-import type { PreparedAgentRuntimeAuthAttempt } from "../../runtime-plan/prepare-auth.js";
-import type { AgentRuntimeAuthPlan } from "../../runtime-plan/types.js";
+import type { AgentHarnessImplementation } from "../../harness/types.js";
+import {
+  resolveAliasedParamValue,
+  resolveModelExtraParamSources,
+} from "../../model-extra-params.js";
+import { buildModelSpeedPolicyContext } from "../../model-fast-mode.js";
+import type {
+  PreparedAgentRuntimeAuthAttempt,
+  AgentRuntimeAuthPlan,
+} from "../../runtime-plan/types.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
 import { resolveEmbeddedRuntimeModelPolicy } from "./setup.js";
 
@@ -38,58 +41,62 @@ export function resolveEmbeddedRunEffectiveModel(
     nativeModelOwned: boolean;
   },
 ) {
-  const contextConfigProvider = resolveContextConfigProviderForRuntime({
-    provider: params.modelConfigProvider,
-    runtimeId: params.agentHarnessId,
-    config: params.runParams.config,
-  });
-  const { defaultParams, modelParams, agentModelParams, agentParams } =
+  const { defaultParams, modelParams, agentModelParams, agentParams, continueAfterRepetition } =
     resolveModelExtraParamSources({
       config: params.runParams.config,
-      provider: contextConfigProvider,
+      provider: params.modelConfigProvider,
       modelId: params.modelId,
       agentId: params.runParams.agentId,
     });
-  const requestExtraParams = {
-    ...defaultParams,
-    ...modelParams,
-    ...agentModelParams,
-    ...agentParams,
-    ...Object.fromEntries(
+  const sources = [
+    defaultParams,
+    modelParams,
+    agentModelParams,
+    agentParams,
+    Object.fromEntries(
       Object.entries(params.runParams.streamParams ?? {}).filter(
         ([, value]) => value !== undefined,
       ),
     ),
-    ...(params.runParams.fastMode === undefined ? {} : { fastMode: params.runParams.fastMode }),
-  };
+    ...(params.runParams.fastMode === undefined ? [] : [{ fastMode: params.runParams.fastMode }]),
+  ];
+  const requestExtraParams: Record<string, unknown> = Object.assign({}, ...sources);
+  requestExtraParams.serviceTier = resolveAliasedParamValue(sources, [
+    "serviceTier",
+    "service_tier",
+  ]);
+  requestExtraParams.fastMode = resolveAliasedParamValue(sources, ["fastMode", "fast_mode"]);
+  delete requestExtraParams.service_tier;
+  delete requestExtraParams.fast_mode;
   const requestServiceTiers =
     params.nativeModelOwned || params.provider !== "openai"
       ? undefined
       : resolveProviderPolicySurface(params.provider, {
           config: params.runParams.config,
-        })?.resolveServiceTiers?.({
-          provider: params.provider,
-          modelId: params.runtimeModel.id,
-          api: params.runtimeModel.api,
-          baseUrl: params.runtimeModel.baseUrl,
-          runtimeId: params.agentHarnessId,
-          params: requestExtraParams,
-          requestCapabilities:
-            getModelProviderRequestRouteFacts(params.runtimeModel)?.capabilities ??
-            resolveProviderRequestCapabilities({
-              provider: params.provider,
-              modelId: params.runtimeModel.id,
-              api: params.runtimeModel.api,
-              baseUrl: params.runtimeModel.baseUrl,
-            }),
+        })?.resolveServiceTiers?.(
+          buildModelSpeedPolicyContext({
+            provider: params.provider,
+            model: params.runtimeModel,
+            runtimeId: params.agentHarnessId,
+            params: requestExtraParams,
+          }),
+        );
+  const authoredContextTokenCap =
+    params.pinnedHarnessId || params.agentHarnessId === OPENCLAW_AGENT_RUNTIME_ID
+      ? undefined
+      : resolveAuthoredModelContextTokens({
+          cfg: params.runParams.config,
+          provider: params.modelConfigProvider,
+          model: params.modelId,
         });
   const resolved = resolveEmbeddedRuntimeModelPolicy({
     cfg: params.runParams.config,
     provider: params.provider,
-    contextConfigProvider,
+    contextConfigProvider: params.modelConfigProvider,
     modelId: params.modelId,
     runtimeModel: params.runtimeModel,
     nativeModelOwned: params.nativeModelOwned,
+    authoredContextTokenCap,
     requestExtraParams,
     requestServiceTiers,
     ...(params.runParams.contextWindow ? { contextWindow: params.runParams.contextWindow } : {}),
@@ -97,16 +104,9 @@ export function resolveEmbeddedRunEffectiveModel(
       ? {}
       : { contextTokenBudget: params.runParams.contextTokenBudget }),
   });
-  const authoredContextTokenCap =
-    params.pinnedHarnessId || params.agentHarnessId === OPENCLAW_AGENT_RUNTIME_ID
-      ? undefined
-      : resolveAuthoredModelContextTokens({
-          cfg: params.runParams.config,
-          provider: contextConfigProvider,
-          model: params.modelId,
-        });
   return {
     ...resolved,
+    ...(continueAfterRepetition ? { continueAfterRepetition: true } : {}),
     ...(authoredContextTokenCap === undefined ? {} : { authoredContextTokenCap }),
   };
 }
@@ -145,7 +145,7 @@ export function selectEmbeddedRunHarness(
   params: Parameters<typeof buildHarnessModelProvider>[0] & {
     attempts?: readonly PreparedAgentRuntimeAuthAttempt[];
   },
-): AgentHarness {
+): AgentHarnessImplementation {
   const selection = {
     provider: params.provider,
     modelId: params.modelId,

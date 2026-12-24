@@ -197,7 +197,7 @@ async function cancelMatrixSelfVerificationOnFailure(params: {
   crypto: MatrixCryptoActionFacade;
   request: MatrixVerificationSummary | undefined;
 }): Promise<void> {
-  if (!params.request || typeof params.crypto.cancelVerification !== "function") {
+  if (!params.request) {
     return;
   }
   await params.crypto
@@ -220,7 +220,7 @@ async function completeMatrixSelfVerification(params: {
   let ownerVerification = initial[0];
   if (!ownerVerification.verified || !initial[1].published) {
     if (!ownerVerification.verified) {
-      await params.client.trustOwnIdentityAfterSelfVerification?.();
+      await params.client.trustOwnIdentityAfterSelfVerification();
     }
     ownerVerification = await waitForMatrixSelfVerificationTrustStatus({
       client: params.client,
@@ -419,13 +419,8 @@ export async function confirmMatrixVerificationSas(
 ) {
   return await withTrackedMatrixVerification(opts, async (crypto, client) => {
     const summary = await crypto.confirmVerificationSas(resolveVerificationId(requestId));
-    // For self-verifications, mirror the trust-own-identity step that the
-    // higher-level runMatrixSelfVerification path already performs at
-    // completeMatrixSelfVerification: cross-sign the operator's master key
-    // from the bot side so Element X clears the "Verify" prompt without
-    // waiting for a passive sync tick. Non-self verifications are a no-op.
     if (summary.isSelfVerification && summary.completed && !summary.error) {
-      await client.trustOwnIdentityAfterSelfVerification?.();
+      await client.trustOwnIdentityAfterSelfVerification();
     }
     return summary;
   });
@@ -459,25 +454,19 @@ export async function getMatrixVerificationStatus(
   opts: MatrixActionClientOpts & { includeRecoveryKey?: boolean } = {},
 ) {
   const readiness = opts.readiness ?? "prepared";
-  return await withResolvedActionClient(
-    { ...opts, readiness: "none" },
-    async (client) => {
-      const preflight = await readMatrixVerificationStatus(client, opts);
-      if (readiness === "none" || preflight.serverDeviceKnown === false) {
-        return preflight;
-      }
-      if (readiness === "started") {
-        await client.start();
-      } else {
-        await client.prepareForOneOff();
-      }
-      await client.refreshOwnDeviceKeys();
-      return await readMatrixVerificationStatus(client, opts);
-    },
-    // Even a diagnostic read may initialize Rust crypto and mutate its store.
-    // A normal close must publish that state and clear durable refusal.
-    "persist",
-  );
+  return await withResolvedActionClient({ ...opts, readiness: "none" }, async (client) => {
+    const preflight = await readMatrixVerificationStatus(client, opts);
+    if (readiness === "none" || preflight.serverDeviceKnown === false) {
+      return preflight;
+    }
+    if (readiness === "started") {
+      await client.start();
+    } else {
+      await client.prepareForOneOff();
+    }
+    await client.refreshOwnDeviceKeys();
+    return await readMatrixVerificationStatus(client, opts);
+  });
 }
 
 async function readMatrixVerificationStatus(

@@ -8,27 +8,19 @@ read_when:
 title: "OpenAI"
 ---
 
-OpenClaw uses one provider id, `openai`, for both direct API-key auth and
-ChatGPT/Codex subscription auth. `openai/*` is the standard model route.
-For embedded agent turns with runtime policy unset or `auto`, OpenAI's route
-facts decide whether OpenClaw may select the bundled Codex app-server runtime
-implicitly. The `openai/*` prefix alone does not select a runtime.
+OpenClaw uses one provider id, `openai`, for both API keys and ChatGPT/Codex
+subscriptions. Model refs look like `openai/gpt-6-astra`.
 
-- **Agent models** - `openai/*` through the runtime selected by explicit
-  `agentRuntime` config or OpenAI's implicit route policy. Sign in with Codex
-  auth for ChatGPT/Codex subscription use, or configure an API-key auth
-  profile when you want key-based billing.
-- **Non-agent OpenAI APIs** - direct OpenAI Platform access, billed per use,
-  through `OPENAI_API_KEY` or an `openai` API-key auth profile.
-- **Legacy config** - `codex/*` and `openai-codex/*` refs are repaired to
-  `openai/*` plus model-scoped `agentRuntime.id: "codex"` by
-  `openclaw doctor --fix`.
+- **Agent models:** sign in with your ChatGPT/Codex subscription, or use an API-key
+  auth profile for usage-based billing. OpenAI supports using a subscription in
+  external tools such as OpenClaw.
+- **Other OpenAI APIs:** set `OPENAI_API_KEY` or an `openai` API-key auth profile.
+  Usage is billed.
+- **Older configs:** run `openclaw doctor --fix` to change `codex/*` and
+  `openai-codex/*` refs to `openai/*`.
 
-OpenAI explicitly supports subscription OAuth usage in external tools and
-workflows like OpenClaw.
-
-This page is an index. OpenAI is documented on nine pages, one per reader
-job. Open the page that matches your task.
+The `openai/*` prefix does not select a runtime. See
+[OpenAI runtimes](/providers/openai/runtimes#implicit-agent-runtime).
 
 | Page                                                            | Read it when                                                                                                                           |
 | --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
@@ -44,9 +36,7 @@ job. Open the page that matches your task.
 
 ## Where each section moved
 
-Every anchor the single-page version published still resolves here, so an
-existing link such as `/providers/openai#implicit-agent-runtime` keeps
-working. Each entry points at the page that now holds the content.
+Links to sections of the former single page resolve here.
 
 **[OpenAI setup](/providers/openai/setup)**
 
@@ -73,8 +63,7 @@ working. Each entry points at the page that now holds the content.
 
 **[OpenAI models](/providers/openai/models)**
 
-- <a id="quick-choice" />[Quick choice](/providers/openai/models#quick-choice)
-- <a id="retired-subscription-model-references" />[Retired subscription model references](/providers/openai/models#retired-subscription-model-references)
+- <a id="quick-choice" /><a id="retired-subscription-model-references" />[Quick choice](/providers/openai/models#quick-choice)
 - <a id="gpt-6-astra" />[GPT-6 Astra](/providers/openai/models#gpt-6-astra)
 - <a id="async-tools%2C-steering%2C-and-reasoning-changes" /><a id="async-tools-steering-and-reasoning-changes" />[Async tools, steering, and reasoning changes](/providers/openai/models#async-tools-steering-and-reasoning-changes)
 - <a id="gpt-5.6-limited-preview" /><a id="gpt-5-6-limited-preview" />[GPT-5.6 limited preview](/providers/openai/models#gpt-5-6-limited-preview)
@@ -126,12 +115,49 @@ working. Each entry points at the page that now holds the content.
 - <a id="transport-websocket-vs-sse" />[Transport (WebSocket vs SSE)](/providers/openai/advanced#transport-websocket-vs-sse)
 - <a id="fast-mode" />[Fast mode](/providers/openai/advanced#fast-mode)
 - <a id="openai-api-fast-mode-with-service-tier" />[OpenAI API Fast mode with service_tier](/providers/openai/advanced#openai-api-fast-mode-with-service-tier)
-- <a id="server-side-compaction-responses-api" />[Server-side compaction (Responses API)](/providers/openai/advanced#server-side-compaction-responses-api)
-- <a id="enable-explicitly" />[Enable explicitly](/providers/openai/advanced#enable-explicitly)
-- <a id="custom-threshold" />[Custom threshold](/providers/openai/advanced#custom-threshold)
-- <a id="disable" />[Disable](/providers/openai/advanced#disable)
+- <a id="saved-item-conflicts-responses-api" />[Saved item conflicts (Responses API)](/providers/openai/advanced#saved-item-conflicts-responses-api)
 - <a id="strict-agentic-gpt-mode" />[Strict-agentic GPT mode](/providers/openai/advanced#strict-agentic-gpt-mode)
 - <a id="native-vs-openai-compatible-routes" />[Native vs OpenAI-compatible routes](/providers/openai/advanced#native-vs-openai-compatible-routes)
+
+## Decision models
+
+The bundled `openai` plugin supports the beta
+[OpenAI Decisions API](https://developers.openai.com/api/docs/guides/decisions)
+as a [Decision model](/concepts/decision-models). Select `openai/gpt-6-luna` in the
+Decision picker or set:
+
+```json5
+{
+  agents: { defaults: { decisionModel: "openai/gpt-6-luna" } },
+}
+```
+
+<a id="harness-and-authentication" />
+
+Decisions need a Platform API key: `OPENAI_API_KEY` or an `openai` API-key auth
+profile. Your account and model must have Decisions API access. ChatGPT/Codex sign-in
+and Sign in with ChatGPT do not work. This is true with both the OpenClaw and Codex
+runtimes. Without an API key, an evaluation returns `credentials-unavailable`.
+
+OpenClaw uses the model's `baseUrl`, then the provider's, then `OPENAI_BASE_URL`, then
+the Platform default. A custom endpoint must implement `POST /decisions`, and you must
+declare its models under `models.providers.openai.models`. ChatGPT backend URLs are
+rejected.
+
+| Limit or input      | Value                                                                                     |
+| ------------------- | ----------------------------------------------------------------------------------------- |
+| Questions per batch | 400 with `contractVersion: 2` (V1: 256); larger batches return `unsupported-input`        |
+| Choice alternatives | Up to 255                                                                                 |
+| State               | Tagged text, JSON, or one inline PNG, JPEG, or WebP image up to 4 MiB, with optional text |
+| Reasoning           | Omit or `auto`; explicit `on`/`off` are unsupported                                       |
+
+Boolean, Choice, and Score questions work with image evidence. Remote image URLs are
+not fetched. Score levels start at zero. A refused question returns an error answer
+with `providerCode: "refusal"`; the other answers remain. Malformed answers return
+`invalid-response`.
+
+Selecting a Decision model does not change your chat model. Evaluations send the
+supplied evidence to OpenAI and use Platform billing.
 
 ## Related
 
@@ -152,35 +178,3 @@ For hosted execution, file handling, and connected tools in chat, see the
     Auth details and credential reuse rules.
   </Card>
 </CardGroup>
-
-## Decision models
-
-The bundled `openai` plugin supports the beta
-[OpenAI Decisions API](https://developers.openai.com/api/docs/guides/decisions)
-through OpenClaw's [Decision model role](/concepts/decision-models).
-Configure `OPENAI_API_KEY` or an `openai` API-key auth profile, then select
-`openai/gpt-6-luna` in the Decision picker or set:
-
-```json5
-{
-  agents: { defaults: { decisionModel: "openai/gpt-6-luna" } },
-}
-```
-
-The account and selected model must have Decisions API access. ChatGPT/Codex
-subscription profiles and Sign in with ChatGPT token-sharing grants do not
-authorize this endpoint. Requests use the configured OpenAI provider headers
-and transport settings. A custom Platform-compatible `baseUrl` must implement
-`POST /decisions`; ChatGPT backend URLs are rejected.
-
-Boolean questions map to predicates; choices retain their string labels; score
-levels use zero-based rubric positions. Structured evidence and criteria are
-serialized as JSON text. The current Decision V1 contract carries text/JSON
-evidence, so this adapter does not send image parts. A per-question refusal
-makes the entire batch unavailable with `unsupported-input`; malformed or
-incomplete answers return `invalid-response`. Probabilities, fractional scores,
-provider confidence, and input/output token usage are preserved.
-
-Selecting a Decision model does not replace the primary chat model or enable
-automatic Decision assistance. Explicit evaluations send the supplied evidence
-to OpenAI and use Platform billing.

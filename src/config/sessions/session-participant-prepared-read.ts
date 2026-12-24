@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { EngineConnection } from "../../infra/sql-connection.js";
 import { findOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import type { SessionParticipantProjection } from "./session-membership-facts.types.js";
 
@@ -8,7 +8,6 @@ type ParticipantRead = (
 ) => SessionParticipantProjection | undefined;
 let preparedRead: ParticipantRead | undefined;
 
-/** Only synchronous materialization borrows facts; transaction authority always reads its owner. */
 export function withPreparedSessionParticipants<T>(read: ParticipantRead, consume: () => T): T {
   const previous = preparedRead;
   preparedRead = read;
@@ -20,7 +19,7 @@ export function withPreparedSessionParticipants<T>(read: ParticipantRead, consum
 }
 
 export function readPreparedSessionParticipants(
-  database: DatabaseSync,
+  database: EngineConnection,
   sessionKey: string,
 ): SessionParticipantProjection | undefined {
   if (!preparedRead || database.isTransaction) {

@@ -5,7 +5,7 @@ type SessionRunState = {
   status?: SessionRunStatus;
 };
 
-export function isSessionRunActive(state: SessionRunState): boolean {
+export function isSessionRunStateActive(state: SessionRunState): boolean {
   if (state.status && state.status !== "queued" && state.status !== "running") {
     return false;
   }
@@ -13,4 +13,20 @@ export function isSessionRunActive(state: SessionRunState): boolean {
     return state.hasActiveRun;
   }
   return state.status === "queued" || state.status === "running";
+}
+
+export function isSessionWorking(
+  state: SessionRunState & { waitingForBackgroundProcess?: boolean },
+): boolean {
+  return isSessionRunStateActive(state) || state.waitingForBackgroundProcess === true;
+}
+
+export function isUnfinishedSubagent(
+  row: SessionRunState & { hasActiveSubagentRun?: boolean; subagentRunState?: string },
+): boolean {
+  return (
+    isSessionRunStateActive(row) ||
+    row.hasActiveSubagentRun === true ||
+    row.subagentRunState === "paused"
+  );
 }

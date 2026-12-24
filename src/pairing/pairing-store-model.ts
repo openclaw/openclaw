@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { parseDateStringTimestampMs } from "@openclaw/normalization-core/number-coercion";
+import { groupPluginRecords as groupRecords } from "../plugins/record-groups.js";
 import { resolvePairingRequestAccountId } from "./pairing-store-keys.js";
 import type { PairingChannel, PairingRequestRecord } from "./pairing-store.types.js";
 
@@ -11,7 +12,6 @@ export const CHANNEL_PAIRING_PENDING_MAX = 3;
 
 type PairingRequest = PairingRequestRecord;
 
-/** Stable opaque id for approving a request without exposing its human pairing code. */
 export function resolveChannelPairingRequestId(
   channel: PairingChannel,
   request: PairingRequest,
@@ -48,13 +48,9 @@ export function requestMatchesAccountId(
 }
 
 export function pruneExcessRequestsByAccount(reqs: PairingRequest[]) {
-  const grouped = new Map<string, Array<[number, PairingRequest]>>();
-  for (const [index, entry] of reqs.entries()) {
-    const accountId = resolvePairingRequestAccountId(entry);
-    const entries = grouped.get(accountId) ?? [];
-    entries.push([index, entry]);
-    grouped.set(accountId, entries);
-  }
+  const grouped = groupRecords(reqs.entries(), ([, entry]) =>
+    resolvePairingRequestAccountId(entry),
+  );
 
   const droppedIndexes = new Set<number>();
   for (const entries of grouped.values()) {
@@ -71,7 +67,6 @@ export function pruneExcessRequestsByAccount(reqs: PairingRequest[]) {
 }
 
 function randomCode(): string {
-  // Human-friendly: 8 chars, upper, no ambiguous chars (0O1I).
   let out = "";
   for (let i = 0; i < PAIRING_CODE_LENGTH; i++) {
     out += PAIRING_CODE_ALPHABET[crypto.randomInt(0, PAIRING_CODE_ALPHABET.length)];

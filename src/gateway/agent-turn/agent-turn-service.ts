@@ -1,73 +1,63 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { ErrorCodes, type AgentWaitParams } from "../../../packages/gateway-protocol/src/index.js";
-import { MAIN_SESSION_RECOVERY_WORK_ADMISSION_OWNER } from "../../agents/main-session-recovery/main-session-recovery-admission.js";
-import { scheduleMainSessionRecoveryPendingTarget } from "../../agents/main-session-recovery/main-session-recovery-owner-release.js";
-import {
-  releaseMainSessionRecoveryOwner,
-  type MainSessionRecoveryOwnerLease,
-} from "../../agents/main-session-recovery/main-session-recovery-store.js";
-import type { ReplyExpectation } from "../../agents/reply-completion.js";
+import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
 import { mergeSessionEntry, type SessionEntry } from "../../config/sessions.js";
-import {
-  acquireSessionActorStorage,
-  runWithSessionActorStorage,
-} from "../../config/sessions/session-actor-storage-binding.js";
+import { acquireSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
+import { runWithSessionActorStorage } from "../../config/sessions/session-actor-storage-binding.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
+import { withPluginRetentionOwner } from "../../plugins/plugin-retention-diagnostics.js";
+import {
+  getRpcSourceForGateway,
+  isRpcSourceRegistered,
+  updateRpcSourceSessionId,
+} from "../../sessions/session-controller.rpc-sources.js";
 import { normalizeDeliveryContext } from "../../utils/delivery-context.shared.js";
+import { registerChatAbortController } from "../chat-abort.js";
 import { discardPreparedInboundMedia, type OffloadedRef } from "../chat-attachments.js";
 import { errorShapeFromError } from "../error-shape.js";
-import { authorizeGatewaySessionCreation } from "../operator-role-policy.js";
-import { createCronContinuationController } from "../server-methods/agent-cron-continuation.js";
+import { readInProcessSubagentResume } from "../in-process-subagent-resume.js";
 import { runAgentResetPhase } from "../server-methods/agent-reset-phase.js";
 import { buildAgentSessionPatch } from "../server-methods/agent-session-patch.js";
 import { prepareAgentSession } from "../server-methods/agent-session-prepare.js";
 import type { GatewayRequestHandlerOptions, RespondFn } from "../server-methods/shared-types.js";
 import { resolveAgentRunSessionCreation } from "../session-creation-provenance.js";
-import { authorizeResolvedSessionMutationAsync } from "../session-sharing.js";
 import { prepareSkillLibrarySessionCreation } from "../skill-library-session.js";
 import { createAgentAdmissionController } from "./agent-admission-controller.js";
 import { prepareAgentContentPhase } from "./agent-content-phase.js";
 import { createAgentDedupeLifecycle } from "./agent-dedupe-lifecycle.js";
 import { AgentRequestReservationEndedError, replayAgentTurnIfCached } from "./agent-dedupe.js";
 import { resolveAgentDeliveryPhase } from "./agent-delivery-phase.js";
-import type { RestoredCronContinuation } from "./agent-handler-helpers.js";
-import type { AgentRequestPreflight } from "./agent-request-preflight.js";
 import { prepareAgentRequestRouting } from "./agent-request-routing.js";
 import { prepareAgentRunDispatch } from "./agent-run-admission-phase.js";
+import { isGatewayAgentAbortRejection } from "./agent-run-dispatch-outcome.js";
 import { startAgentRunExecution } from "./agent-run-execution-phase.js";
 import {
   persistAgentSessionPhase,
   type AgentSessionPersistResult,
 } from "./agent-session-persist.js";
-import { prepareAgentWaitForTurn } from "./agent-wait.js";
-import type { RequesterSettleWakeReplay } from "./internal-facade.types.js";
-import type { AgentTurnIo, AgentTurnPrincipal } from "./types.js";
-
-type AgentTurnStartRequest = {
-  privateCompletion?: true;
-  /** Trusted input-owner policy; not accepted from the wire request. */
-  replyExpectation?: ReplyExpectation;
-  settleWakeReplay?: RequesterSettleWakeReplay;
-  assertAdmissionCurrent?: () => void;
-  assertInputCommitAllowed?: () => void;
-  hasCurrentClientAuthority?: () => boolean;
-  preflight: AgentRequestPreflight;
-  principal: AgentTurnPrincipal | null;
-  io: AgentTurnIo;
-  onRunObserved?: (runId: string) => void;
-};
+import { createAgentTurnPreparationSource } from "./agent-turn-preparation-source.js";
+import {
+  authorizeAgentTurnSession,
+  registerAgentTurnRunAbort,
+  registerAgentTurnSourceAdmission,
+} from "./agent-turn-source-admission.js";
+import type { AgentTurnStartRequest } from "./agent-turn-start-request.types.js";
 
 export function createAgentTurnService(
   { context, isWebchatConnect }: Pick<GatewayRequestHandlerOptions, "context" | "isWebchatConnect">,
-  assertContextCurrent?: () => void,
+  assertGatewayLifetimeCurrent?: () => void,
 ) {
   const startTurn = async ({
+    admissionSignal,
+    controllerInput,
     privateCompletion,
     replyExpectation,
     settleWakeReplay,
+    subagentCompletions,
     assertAdmissionCurrent,
+    assertCancellationCurrent,
+    executionSource,
     assertInputCommitAllowed,
     hasCurrentClientAuthority,
     preflight,
@@ -77,57 +67,98 @@ export function createAgentTurnService(
   }: AgentTurnStartRequest): Promise<void> => {
     const promptedAt = Date.now();
     assertAdmissionCurrent?.();
-    if (replayAgentTurnIfCached({ preflight, context, io, acceptedOnly: privateCompletion })) {
+    const reconcileDurableInput =
+      privateCompletion === true || readInProcessSubagentResume(principal?.internal) !== undefined;
+    if (replayAgentTurnIfCached({ preflight, context, io, acceptedOnly: reconcileDurableInput })) {
+      return;
+    }
+    const existingSource = getRpcSourceForGateway(preflight.runId, context.resolveGatewayContext);
+    if (existingSource && existingSource.input !== controllerInput) {
+      io.emitAcceptance([true, { runId: preflight.runId, status: "in_flight" }, undefined], {
+        cached: true,
+        runId: preflight.runId,
+      });
       return;
     }
     assertInputCommitAllowed?.();
     const respond: RespondFn = (ok, payload, error, meta) =>
       io.emitAcceptance([ok, payload, error], meta);
-    const runFacts = { ...preflight };
     const {
       request,
       cfg,
       runId,
-      canUseCronRunContinuation,
       expectedSession,
       expectedExistingSessionId,
       normalizedSpawned,
-      isRestartRecoveryResumeRun,
       suppressVisibleSessionEffects,
       agentDedupeKeys,
-    } = runFacts;
-    // Cached replay returns before a new lifecycle generation is observed, matching
-    // the idempotency path that preceded this service extraction.
+    } = preflight;
     const lifecycleGeneration = getAgentEventLifecycleGeneration();
-    const initialSessionGroups = {
-      groupId: normalizedSpawned.groupId,
-      groupChannel: normalizedSpawned.groupChannel,
-      groupSpace: normalizedSpawned.groupSpace,
-    };
     const ownerConnId = typeof principal?.connId === "string" ? principal.connId : undefined;
     const ownerDeviceId =
       typeof principal?.connect?.device?.id === "string" ? principal.connect.device.id : undefined;
     const dedupeLifecycle = createAgentDedupeLifecycle({
       ...preflight,
-      privateCompletion,
-      lifecycleGeneration,
+      reconcileDurableInput,
+      assertAdmissionCurrent,
+      assertCancellationCurrent,
       ownerConnId,
       ownerDeviceId,
       context,
       io,
     });
+    let sourcePreparationComplete = false;
+    let earlyRunAbort: ReturnType<typeof registerChatAbortController> | undefined;
+    using preparationSource = createAgentTurnPreparationSource({
+      runId,
+      context,
+      controllerInput,
+      requester: { connectionId: ownerConnId, deviceId: ownerDeviceId },
+      assertAdmissionCurrent,
+      onCancelled: dedupeLifecycle.cancelOwnedReservation,
+    });
+    const assertRequestCurrent = composeSessionSourceAssertion([
+      assertGatewayLifetimeCurrent,
+      assertAdmissionCurrent,
+      () => {
+        const signal = preparationSource.input?.abortSignal;
+        if (signal?.aborted && !isGatewayAgentAbortRejection(signal.reason, signal)) {
+          signal.throwIfAborted();
+        }
+        dedupeLifecycle.assertReservationCurrent();
+      },
+      preparationSource.assertCurrent,
+      () => {
+        if (earlyRunAbort?.entry && !isRpcSourceRegistered(earlyRunAbort.entry)) {
+          throw new Error("Agent request no longer owns its RPC source");
+        }
+      },
+      assertInputCommitAllowed,
+    ]);
     const routing = await prepareAgentRequestRouting({
       ...preflight,
+      admissionSignal,
       context,
       respond,
-      reserveDedupe: dedupeLifecycle.reserve,
+      reserveDedupe: (sessionKey, agentId) => {
+        dedupeLifecycle.reserve(sessionKey, agentId);
+        dedupeLifecycle.assertReservationCurrent();
+        preparationSource.reserve(sessionKey, agentId);
+      },
       bindDedupeSessionTarget: dedupeLifecycle.bindSessionTarget,
       clearDedupe: dedupeLifecycle.clearUnaccepted,
-      assertCurrent: composeSessionSourceAssertion([
-        assertContextCurrent,
-        assertAdmissionCurrent,
-        assertInputCommitAllowed,
-      ]),
+      authorizeSession: (loaded) =>
+        authorizeAgentTurnSession({
+          cfg: loaded.cfg,
+          principal,
+          sessionKey: loaded.canonicalKey,
+          agentId: loaded.agentId,
+          entry: loaded.entry,
+        }),
+      assertCurrent: assertRequestCurrent,
+    }).catch((error: unknown) => {
+      dedupeLifecycle.clearUnaccepted();
+      return dedupeLifecycle.handlePreparationFailure(assertAdmissionCurrent)(error);
     });
     if (!routing) {
       return;
@@ -138,7 +169,7 @@ export function createAgentTurnService(
       if (!storageActive) {
         throw new Error("Agent session storage admission ended");
       }
-      assertContextCurrent?.();
+      assertGatewayLifetimeCurrent?.();
     };
     const sessionStorage = await acquireSessionActorStorage(
       { sessionKey: routing.requestedSessionKey, agentId: routing.agentId },
@@ -166,22 +197,23 @@ export function createAgentTurnService(
         preAcceptedReservedSessionKey,
         preAttachmentSession,
       } = routing;
-      const assertRequestCurrent = composeSessionSourceAssertion([
+      const runAbortSource = {
+        preflight,
+        io,
+        sourceWork: preparationSource.work,
+        lifecycleGeneration,
+        ownerConnId,
+        ownerDeviceId,
         assertAdmissionCurrent,
-        () => dedupeLifecycle.assertReservationCurrent(),
-        assertInputCommitAllowed,
-      ]);
+        isSourcePreparationComplete: () => sourcePreparationComplete,
+        onCancelled: dedupeLifecycle.cancelOwnedReservation,
+        controllerInput: preparationSource.input,
+      };
       let agentId = routing.agentId;
       let requestedSessionKey = routing.requestedSessionKey;
       let preparedOffloadedRefs: OffloadedRef[] = [];
-      let mainRestartRecoveryOwnerLease: MainSessionRecoveryOwnerLease | undefined;
       let releaseGatewayAdmission = () => {};
       let respondToAdmissionOutcome = () => false;
-      const cronContinuation = createCronContinuationController({
-        runId,
-        lifecycleGeneration,
-        context,
-      });
       try {
         assertAdmissionCurrent?.();
         const content = await prepareAgentContentPhase({
@@ -192,6 +224,16 @@ export function createAgentTurnService(
           respond,
           requestedSessionKey,
           agentId,
+          onTargetResolved: (target) =>
+            registerAgentTurnSourceAdmission({
+              ...target,
+              ...runAbortSource,
+              principal,
+              assertRequestCurrent,
+              onRegistered: (registration) => {
+                earlyRunAbort = registration;
+              },
+            }),
         }).catch(dedupeLifecycle.handlePreparationFailure(assertAdmissionCurrent));
         if (!content) {
           return;
@@ -200,10 +242,6 @@ export function createAgentTurnService(
         assertAdmissionCurrent?.();
         agentId = content.agentId;
         requestedSessionKey = content.requestedSessionKey;
-        // Participation is authorized below against the canonical session the run
-        // actually targets (see prepareAgentSession). A keyless request resolves its
-        // default/effective session there, so authorizing only an explicit key here
-        // would let a non-member drive a restricted default session.
         let effectiveTranscriptInputText = content.effectiveTranscriptInputText;
         let message = content.message;
         const {
@@ -223,26 +261,22 @@ export function createAgentTurnService(
           isNewSession: false,
           skipAgentInitialSessionTouch: false,
           admittedSessionId: requestedSessionId ?? runId,
-          ...initialSessionGroups,
+          groupId: normalizedSpawned.groupId,
+          groupChannel: normalizedSpawned.groupChannel,
+          groupSpace: normalizedSpawned.groupSpace,
         };
-        let effectiveBootstrapContextRunKind = request.bootstrapContextRunKind;
-        let restoredCronContinuationIdentity:
-          | Pick<RestoredCronContinuation, "lifecycleRevision" | "sessionId">
-          | undefined;
+        let effectiveBootstrapContextRunKind = preflight.bootstrapContextRunKind;
         let cfgForAgent: OpenClawConfig | undefined;
+        let freshChild = false;
         let sessionStorePath: string | undefined;
         let resolvedSessionKey = requestedSessionKey;
         let resolvedSessionAgentId: string | undefined;
         const admissionController = createAgentAdmissionController({
           assertAdmissionCurrent,
           runId,
-          lifecycleGeneration,
           agentDedupeKeys,
           preAcceptedReservedSessionKey,
           expectedSession,
-          ...(isRestartRecoveryResumeRun
-            ? { admissionOwner: MAIN_SESSION_RECOVERY_WORK_ADMISSION_OWNER }
-            : {}),
           context,
           io,
           dedupeLifecycle,
@@ -261,6 +295,9 @@ export function createAgentTurnService(
             session.admittedSessionId = sessionId;
           },
         });
+        if (earlyRunAbort) {
+          admissionController.setAdmittedRunAbort(earlyRunAbort);
+        }
         releaseGatewayAdmission = admissionController.release;
         respondToAdmissionOutcome = () => {
           admissionController.assertAllowed();
@@ -282,7 +319,6 @@ export function createAgentTurnService(
           client: principal,
           context,
           respond,
-          abortForLifecycleRotation: dedupeLifecycle.abortForLifecycleRotation,
           setCommittedResetCompletion: dedupeLifecycle.setCommittedResetCompletion,
         });
         requestedSessionKey = resetPhase.requestedSessionKey;
@@ -305,8 +341,6 @@ export function createAgentTurnService(
             agentId,
             recipientChannel,
             request,
-            canUseCronRunContinuation,
-            lifecycleGeneration,
             effectiveBootstrapContextRunKind,
             preAttachmentSession,
             respond,
@@ -319,52 +353,46 @@ export function createAgentTurnService(
           const {
             cfg: cfgLocal,
             storePath,
-            entry,
             canonicalKey: canonicalSessionKey,
             storeKeys,
             maintenanceConfig: sessionMaintenanceConfig,
             canonicalSessionAgentId: sessionAgentId,
             mainSessionKey,
-            sessionId,
-            touchInteraction,
           } = preparedSession;
+          const touchInteraction =
+            preparedSession.touchInteraction && !preflight.preserveUserFacingSessionModelState;
+          const { entry } = preparedSession;
           cfgForAgent = cfgLocal;
+          freshChild = preparedSession.freshChild;
           sessionStorePath = storePath;
-          // Authorize the canonical session the run will actually target — covering
-          // keyless requests whose default/effective session is resolved only here —
-          // before any run side effects (admission, dispatch).
-          const sessionAuthorizationError =
-            authorizeGatewaySessionCreation({
-              cfg: cfgLocal,
-              client: principal,
-              agentId: sessionAgentId,
-            }) ??
-            (await authorizeResolvedSessionMutationAsync({
-              cfg: cfgLocal,
-              client: principal,
-              sessionKey: canonicalSessionKey,
-              agentId: sessionAgentId,
-            }));
+          const sessionAuthorizationError = await authorizeAgentTurnSession({
+            cfg: cfgLocal,
+            principal,
+            sessionKey: canonicalSessionKey,
+            agentId: sessionAgentId,
+            entry,
+          });
           if (sessionAuthorizationError) {
             io.emitAcceptance([false, undefined, sessionAuthorizationError]);
             return;
           }
           effectiveBootstrapContextRunKind = preparedSession.effectiveBootstrapContextRunKind;
-          restoredCronContinuationIdentity = preparedSession.restoredCronContinuationIdentity;
           session.sessionPersistedBeforeGatewayAdmission =
             preparedSession.sessionPersistedBeforeGatewayAdmission;
           const requestDeliveryHint = normalizeDeliveryContext({
             channel: recipientChannel?.trim(),
             to,
             accountId: recipientAccountId?.trim(),
-            // Pass threadId directly — normalizeDeliveryContext handles both
-            // string and numeric threadIds (e.g., Matrix uses integers).
             threadId: recipientThreadId,
           });
           const explicitSessionKey = normalizeOptionalString(request.sessionKey);
-          const buildSessionPatch = (freshEntry: SessionEntry | undefined) =>
+          const buildSessionPatch = (
+            freshEntry: SessionEntry | undefined,
+            fallbackSessionId?: string,
+          ) =>
             buildAgentSessionPatch({
               ...preparedSession,
+              touchInteraction,
               freshEntry,
               initialEntry: entry,
               sessionAgentId,
@@ -378,9 +406,8 @@ export function createAgentTurnService(
                   ? normalizeOptionalString(principal?.internal?.pluginRuntimeOwnerId)
                   : undefined,
               expectedExistingSessionId,
-              hasRestoredCronContinuation: restoredCronContinuationIdentity !== undefined,
               requestedSessionId,
-              fallbackSessionId: sessionId,
+              fallbackSessionId,
             });
           const patchBuild = preparedSession.freshChild
             ? {
@@ -398,11 +425,32 @@ export function createAgentTurnService(
             : await buildSessionPatch(entry);
           assertRequestCurrent();
           session.sessionEntry = entry;
-          session.resolvedSessionId =
-            mergeSessionEntry(entry, patchBuild.patch)?.sessionId ?? sessionId;
+          session.resolvedSessionId = mergeSessionEntry(entry, patchBuild.patch).sessionId;
+          const fallbackSessionId = session.resolvedSessionId;
           session.admittedSessionId = session.resolvedSessionId ?? runId;
           resolvedSessionKey = canonicalSessionKey;
           resolvedSessionAgentId = sessionAgentId;
+          if (!admissionController.getAdmittedRunAbort()) {
+            registerAgentTurnRunAbort(
+              {
+                ...runAbortSource,
+                onRegistered: (registration) => {
+                  earlyRunAbort = registration;
+                  admissionController.setAdmittedRunAbort(registration);
+                },
+              },
+              {
+                cfg: cfgLocal,
+                storeScope: storePath,
+                physicalStorePath: preparedSession.physicalStorePath,
+                sessionKey: canonicalSessionKey,
+                aliases: [requestedSessionKey],
+                agentId: sessionAgentId,
+                sessionId: session.resolvedSessionId,
+                incarnation: entry?.sessionId,
+              },
+            );
+          }
           try {
             await admissionController.acquire(storePath ?? `agent:${sessionAgentId}`);
           } catch (err) {
@@ -417,9 +465,13 @@ export function createAgentTurnService(
             return;
           }
           const persistedSession = await persistAgentSessionPhase({
+            controllerInput: earlyRunAbort?.entry?.input,
             freshChild: preparedSession.freshChild,
             onSessionCommitted: (committedEntry) => {
               session.sessionEntry = committedEntry;
+              if (earlyRunAbort?.entry) {
+                updateRpcSourceSessionId(earlyRunAbort.entry, committedEntry.sessionId);
+              }
               dedupeLifecycle.bindSessionTarget({
                 sessionKey: canonicalSessionKey,
                 agentId: sessionAgentId,
@@ -447,25 +499,18 @@ export function createAgentTurnService(
               ? { operatorRoleActor: principal.internal.operatorRoleActor }
               : {}),
             lifecycleGeneration,
-            isRestartRecoveryResumeRun,
             runId,
             agentId,
             suppressVisibleSessionEffects,
-            restoredCronContinuationIdentity,
             initialPatchBuild: patchBuild,
-            buildSessionPatch,
+            buildSessionPatch: (freshEntry) => buildSessionPatch(freshEntry, fallbackSessionId),
             state: session,
             touchInteraction,
             requestedBestEffortDeliver,
             expectedSession,
             maintenanceConfig: sessionMaintenanceConfig,
-            abortForLifecycleRotation: dedupeLifecycle.abortForLifecycleRotation,
             assertGatewayWorkAdmissionAllowed: admissionController.assertAllowed,
             respondToGatewayAdmissionOutcome: admissionController.respondToOutcome,
-            setCronContinuationClaim: cronContinuation.setClaim,
-            setMainRestartRecoveryOwnerLease: (lease) => {
-              mainRestartRecoveryOwnerLease = lease;
-            },
             respond,
           });
           if (!persistedSession) {
@@ -481,6 +526,7 @@ export function createAgentTurnService(
           cfg,
           cfgForAgent,
           resolvedSessionKey,
+          storePath: sessionStorePath,
           resolvedSessionAgentId,
           agentId,
           runId,
@@ -496,9 +542,10 @@ export function createAgentTurnService(
         const { activeSessionAgentId } = delivery;
 
         const runParams = {
-          ...runFacts,
+          ...preflight,
           ...session,
           cfgForAgent,
+          freshChild,
           resolvedSessionKey,
           requestedSessionKey,
           activeSessionAgentId,
@@ -511,13 +558,14 @@ export function createAgentTurnService(
         };
         const preparedDispatch = await prepareAgentRunDispatch({
           ...runParams,
+          sourceWork: preparationSource.work,
+          needsImageUnderstanding: content.needsImageUnderstanding,
           lifecycleStorePath: sessionStorePath ?? `agent:${activeSessionAgentId}`,
           assertAdmissionCurrent: assertRequestCurrent,
           hasCurrentClientAuthority,
           promptedAt,
           requestedSessionKeyRaw,
           preAcceptedReservedSessionKey,
-          restoredCronContinuationIdentity,
           getAdmittedSessionId: () => session.admittedSessionId,
           ownerConnId,
           ownerDeviceId,
@@ -530,7 +578,7 @@ export function createAgentTurnService(
           privateCompletion,
           replyExpectation,
           settleWakeReplay,
-          abortForLifecycleRotation: dedupeLifecycle.abortForLifecycleRotation,
+          subagentCompletions,
           acquireGatewayWorkAdmission: admissionController.acquire,
           assertGatewayWorkAdmissionAllowed: admissionController.assertAllowed,
           hasGatewayAdmissionOutcome: admissionController.hasOutcome,
@@ -539,33 +587,35 @@ export function createAgentTurnService(
           getGatewayWorkAdmission: admissionController.getAdmission,
           setAdmittedRunAbort: admissionController.setAdmittedRunAbort,
           getAdmittedRunAbort: admissionController.getAdmittedRunAbort,
-          markAgentRunAccepted: dedupeLifecycle.markAccepted,
+          markAgentRunAccepted: (accepted) => {
+            if (accepted) {
+              sourcePreparationComplete = true;
+            }
+            dedupeLifecycle.markAccepted(accepted);
+          },
           getOwnedAgentDedupeKeys: dedupeLifecycle.ownedReservationKeys,
+          releaseUnacceptedReservation: dedupeLifecycle.releaseUnacceptedReservation,
         });
         if (!preparedDispatch) {
           return;
         }
         session.resolvedSessionId = session.admittedSessionId;
-        // The prepared dispatch now owns either transcript-persisted media or its
-        // closed unpersisted ref set; admission must not retain a second owner.
         preparedOffloadedRefs = [];
-        gatewayAdmissionTransferred = true;
-        // Retain the original command and cleanup after the caller receives acceptance.
+        sourcePreparationComplete = true;
         void (async () => {
           try {
             await context.trackExecution(() =>
               startAgentRunExecution({
                 ...runParams,
                 ...session,
-                assertContextCurrent,
+                assertGatewayLifetimeCurrent,
+                executionSource,
                 prepared: preparedDispatch,
-                mainRestartRecoveryOwnerLease,
                 agentId,
                 imageOrder,
                 media,
                 inputProvenance: preparedDispatch.userTurn.inputProvenance,
                 effectiveBootstrapContextRunKind,
-                releaseCronContinuationClaimWithRecovery: cronContinuation.releaseWithRecovery,
               }),
             );
           } finally {
@@ -575,7 +625,8 @@ export function createAgentTurnService(
           preparedDispatch.releaseCallerAuthority?.();
           context.logGateway.warn(`agent execution cleanup failed: ${String(error)}`);
         });
-        mainRestartRecoveryOwnerLease = undefined;
+        preparationSource.transfer();
+        gatewayAdmissionTransferred = true;
       } catch (error) {
         if (!(error instanceof AgentRequestReservationEndedError)) {
           throw error;
@@ -586,32 +637,25 @@ export function createAgentTurnService(
       } finally {
         try {
           if (!gatewayAdmissionTransferred) {
-            let pendingRecovery: Awaited<ReturnType<typeof releaseMainSessionRecoveryOwner>> =
-              undefined;
-            try {
-              pendingRecovery = await releaseMainSessionRecoveryOwner(
-                mainRestartRecoveryOwnerLease,
-              );
-            } finally {
-              try {
-                releaseGatewayAdmission();
-              } finally {
-                try {
-                  await cronContinuation.releaseWithRecovery();
-                } finally {
-                  scheduleMainSessionRecoveryPendingTarget(pendingRecovery);
-                }
-              }
-            }
+            earlyRunAbort?.cleanup();
+            releaseGatewayAdmission();
           }
         } finally {
-          await discardPreparedInboundMedia(preparedOffloadedRefs);
-          dedupeLifecycle.clearUnaccepted();
+          try {
+            await discardPreparedInboundMedia(preparedOffloadedRefs);
+            dedupeLifecycle.clearUnaccepted();
+          } finally {
+            if (!gatewayAdmissionTransferred) {
+              preparationSource.settle();
+            }
+          }
         }
       }
     };
     try {
-      await (sessionStorage ? runWithSessionActorStorage(sessionStorage, execute) : execute());
+      await withPluginRetentionOwner({ runId, serviceId: "gateway-agent-turn" }, () =>
+        sessionStorage ? runWithSessionActorStorage(sessionStorage, execute) : execute(),
+      );
     } finally {
       if (!gatewayAdmissionTransferred) {
         await releaseSessionStorage();
@@ -619,8 +663,5 @@ export function createAgentTurnService(
     }
   };
 
-  const prepareWaitForTurn = (params: AgentWaitParams) => prepareAgentWaitForTurn(context, params);
-  const waitForTurn = async (params: AgentWaitParams) => await prepareWaitForTurn(params).wait();
-
-  return { startTurn, prepareWaitForTurn, waitForTurn };
+  return { startTurn };
 }

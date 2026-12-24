@@ -1,5 +1,6 @@
 import { asNonNegativeFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { resolveEffectiveCompactionReserveTokens } from "../../agents/agent-compaction-constants.js";
+import type { AgentRunTerminalReplySnapshot } from "../../agents/agent-run-terminal-reply.types.js";
 import { DEFAULT_AGENT_COMPACTION_RESERVE_TOKENS_FLOOR } from "../../agents/agent-settings.js";
 import { parseNonNegativeByteSize } from "../../config/byte-size.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -9,7 +10,6 @@ import {
   type MemoryFlushPlanResolution,
   type MemoryFlushToolsPlan,
 } from "../../plugins/memory-state.js";
-import { isSilentReplyPayloadText } from "../tokens.js";
 import type { ReplyPayload } from "../types.js";
 
 const log = createSubsystemLogger("auto-reply/memory-flush");
@@ -20,7 +20,6 @@ type MemoryFlushTiming = {
   softThresholdTokens: number;
   forceFlushTranscriptBytes: number;
   reserveTokensFloor: number;
-  model?: string;
 };
 
 type ResolvedMemoryFlushPlan = MemoryFlushPlanResolution["plan"] & MemoryFlushTiming;
@@ -38,10 +37,7 @@ function resolveMemoryFlushTiming(params: {
     return null;
   }
 
-  // Invalid config values retain the established defaults instead of changing flush admission.
-  let softThresholdTokens = Math.floor(
-    asNonNegativeFiniteNumber(defaults?.softThresholdTokens) ?? DEFAULT_MEMORY_FLUSH_SOFT_TOKENS,
-  );
+  let softThresholdTokens = defaults?.softThresholdTokens ?? DEFAULT_MEMORY_FLUSH_SOFT_TOKENS;
   const forceFlushTranscriptBytes =
     parseNonNegativeByteSize(defaults?.forceFlushTranscriptBytes) ??
     DEFAULT_MEMORY_FLUSH_FORCE_TRANSCRIPT_BYTES;
@@ -50,7 +46,6 @@ function resolveMemoryFlushTiming(params: {
     asNonNegativeFiniteNumber(params.contextWindowTokens) ?? 0,
   );
   if (contextWindowTokens > 0) {
-    // Small model windows cap both reserved compaction space and the earlier flush margin.
     reserveTokensFloor = resolveEffectiveCompactionReserveTokens({
       contextTokenBudget: contextWindowTokens,
       reserveTokens: reserveTokensFloor,
@@ -61,23 +56,19 @@ function resolveMemoryFlushTiming(params: {
     );
   }
 
-  const model = defaults?.model?.trim() || undefined;
   return {
     softThresholdTokens,
     forceFlushTranscriptBytes,
     reserveTokensFloor,
-    ...(model ? { model } : {}),
   };
 }
 
-/** Narrow the provider-tool persistence arm; file plans never name persistence tools. */
 export function isToolsMemoryFlushPlan<Plan extends MemoryFlushPlanResolution["plan"]>(
   plan: Plan,
 ): plan is Extract<Plan, MemoryFlushToolsPlan> {
   return plan.persistenceToolNames !== undefined;
 }
 
-/** Admit file plans and only the selected slot owner's tool plans for execution. */
 export function resolveMemoryFlushPlanForRun(
   params: Parameters<typeof resolveMemoryFlushPlan>[0],
 ): MemoryFlushPlanForRunResolution | null {
@@ -85,7 +76,7 @@ export function resolveMemoryFlushPlanForRun(
   if (!timing) {
     return null;
   }
-  const resolution = resolveMemoryFlushPlan(params);
+  const resolution = resolveMemoryFlushPlan({ ...params, nowMs: params.nowMs ?? Date.now() });
   if (resolution && isToolsMemoryFlushPlan(resolution.plan) && !resolution.selectedSlotOwner) {
     log.warn(
       `memory flush skipped: plugin "${resolution.pluginId}" supplied a tools-arm plan but is not the selected memory slot owner`,
@@ -109,7 +100,6 @@ export function resolveMemoryFlushPlanForRun(
       return null;
     }
   }
-  // Providers own content and persistence; defined timing values deliberately override the host.
   return {
     ...resolution,
     plan: {
@@ -118,20 +108,13 @@ export function resolveMemoryFlushPlanForRun(
       forceFlushTranscriptBytes:
         resolution.plan.forceFlushTranscriptBytes ?? timing.forceFlushTranscriptBytes,
       reserveTokensFloor: resolution.plan.reserveTokensFloor ?? timing.reserveTokensFloor,
-      // A file plan's omitted model keeps the session's model, as file plans always have;
-      // tool plans inherit the configured flush model.
-      model: isToolsMemoryFlushPlan(resolution.plan)
-        ? (resolution.plan.model ?? timing.model)
-        : resolution.plan.model,
     },
   };
 }
 
-/** Recognize deliberate silence only in the final assistant output. */
 export function memoryFlushResultIsSilent(result: {
   payloads?: readonly ReplyPayload[];
-  meta?: { finalAssistantRawText?: string; finalAssistantVisibleText?: string };
+  meta?: { terminalReply?: AgentRunTerminalReplySnapshot };
 }): boolean {
-  const finalText = result.meta?.finalAssistantVisibleText ?? result.meta?.finalAssistantRawText;
-  return isSilentReplyPayloadText(finalText ?? result.payloads?.at(-1)?.text);
+  return result.meta?.terminalReply?.disposition === "silent";
 }

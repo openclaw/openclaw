@@ -2,9 +2,11 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
-  assertNoRetiredOAuthSidecarsBeforeConfigRecovery,
+  inspectLegacyOAuthSidecarsBeforeConfigRecovery,
   listReferencedLegacyOAuthSidecarPaths,
 } from "../../commands/doctor-auth-legacy-paths.js";
+import { projectLegacyConfigForUpdateAdmission } from "../../commands/doctor-automatic-heartbeat-repair.js";
+import { assertHeartbeatScratchMigrationUnambiguous } from "../../commands/doctor-heartbeat-scratch-preflight.js";
 import { planLegacyConfigForUpdateChannel } from "../../commands/doctor/legacy-config-repair.js";
 import { findRetiredConfigUpgradeRequirement } from "../../commands/doctor/shared/retired-config-formats.js";
 import { cloneEnvWithPlatformSemantics } from "../../config/env-vars.js";
@@ -13,25 +15,36 @@ import { resolveStateDir } from "../../config/paths.js";
 import type { PluginInstallRecord } from "../../config/types.plugins.js";
 import { compareOpenClawVersions, normalizeOpenClawVersionBase } from "../../config/version.js";
 import { resolveCronJobsStorePathFromConfig } from "../../cron/store/paths.js";
+import { resolveGatewayService } from "../../daemon/service.js";
+import { resolveDatabaseEngineSelection } from "../../infra/database-engine/config.js";
+import { withDatabaseEngineSelection } from "../../infra/database-engine/context.js";
+import { resolveDatabaseFamilyEngines } from "../../infra/database-engine/registry.js";
 import { readDeferredPluginMigrationsAsync } from "../../infra/deferred-plugin-migrations.js";
+import { readActiveGatewayLockIdentity } from "../../infra/gateway-lock.js";
 import { tryReadJson } from "../../infra/json-files.js";
 import { parseRegistryNpmSpec } from "../../infra/npm-registry-spec.js";
 import { resolveOpenClawPackageRootSync } from "../../infra/openclaw-root.js";
 import { readPackageVersion } from "../../infra/package-json.js";
+import { getSelfAndAncestorPidsSync } from "../../infra/restart-stale-pids.js";
 import { nodeVersionSatisfiesEngine } from "../../infra/runtime-guard.js";
 import { listRetiredCronStateFiles } from "../../infra/state-migrations.retired-cron-files.js";
 import { listRetiredDeliveryQueueFiles } from "../../infra/state-migrations.retired-delivery-files.js";
 import {
   assertNoRetiredStateFiles,
+  listExistingRetiredStateFiles,
   RetiredStateFormatError,
 } from "../../infra/state-migrations.retired-files.js";
-import { assertNoRetiredRuntimeStateFiles } from "../../infra/state-migrations.retired-runtime-files.js";
+import {
+  listImportableRetiredRuntimeStateFiles,
+  listRetiredRuntimeStateFiles,
+} from "../../infra/state-migrations.retired-runtime-files.js";
 import {
   isUpdateAdmissionAuthorityEnvKey,
   parseUpdateAdmissionContext,
   type UpdateAdmissionContext,
 } from "../../infra/update-admission-contract.js";
 import { channelToNpmTag } from "../../infra/update-channels.js";
+import { assertUpdateDatabaseEngineContexts } from "../../infra/update-database-engine-admission.js";
 import {
   UPDATE_ADMISSION_PROTOCOL,
   type UpdateAdmissionVerdict,
@@ -47,6 +60,7 @@ import { resolveLegacyInstalledPluginIndexStorePath } from "../../plugins/instal
 import { defaultRuntime } from "../../runtime.js";
 import { parsePackageOpenClawSchemaVersions } from "../../state/openclaw-schema-versions.js";
 import { withArtifactPreservingStateReads } from "../../state/openclaw-state-db-readonly.js";
+import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { quoteCliArg } from "../quote-cli-arg.js";
 import {
   captureTargetDatabaseSchemaContext,
@@ -55,22 +69,25 @@ import {
   hasSchemaRefusal,
 } from "./schema-preflight.js";
 import { resolveUpdateRoot, UpdatePreMutationError } from "./shared.js";
-import { createUpdateConfigFailure } from "./update-command-config-failure.js";
+import { findMacAppStateReader } from "./update-command-admit-mac-worker.js";
+import { inspectSystemServiceAccountForAdmission } from "./update-command-admit-service-account.js";
 import { preflightConfiguredNpmPluginTargets } from "./update-command-plugin-preflight.js";
+import {
+  assertPendingMigrationsAdmitted,
+  captureUpdateActivationSchemas,
+} from "./update-command-schema.js";
 import { withOwnedManagedUpdateEnv } from "./update-command-service-env.js";
 
 async function reachesShippedUpdaterTreeLimit(root: string): Promise<boolean> {
   if (!(await fs.lstat(root)).isDirectory()) {
     throw new Error("Candidate package root is not a directory.");
   }
-  // Published drivers count the root and every entry, including hidden npm lockfiles.
   let entries = 1;
   const pending = [root];
   for (let directoryPath = pending.pop(); directoryPath; directoryPath = pending.pop()) {
     const directory = await fs.opendir(directoryPath);
     try {
       for (let entry = await directory.read(); entry; entry = await directory.read()) {
-        // Shipped readers admit exactly 50,000 entries, root included, and refuse the next one.
         if (++entries > 50_000) {
           return true;
         }
@@ -85,16 +102,15 @@ async function reachesShippedUpdaterTreeLimit(root: string): Promise<boolean> {
   return false;
 }
 
-/** Inspect live inputs using this candidate's contracts, without admitting a mutable run. */
 async function inspectUpdateAdmission(
   context: UpdateAdmissionContext,
 ): Promise<UpdateAdmissionVerdict> {
   return await withArtifactPreservingStateReads(async () => {
     if (
       !path.isAbsolute(context.installation.root) ||
-      context.installation.installKind !== "package"
+      !["package", "git"].includes(context.installation.installKind)
     ) {
-      throw new Error("Candidate admission requires an explicit package installation root.");
+      throw new Error("Candidate admission requires an explicit package or Git installation root.");
     }
     const root = await resolveUpdateRoot({ root: context.installation.root });
     const candidateRoot = resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url });
@@ -113,6 +129,27 @@ async function inspectUpdateAdmission(
       throw new Error("Candidate package schema declarations are unavailable.");
     }
     const installedVersion = await readPackageVersion(root, { maxBytes: 1024 * 1024 });
+    const serviceAccount = await inspectSystemServiceAccountForAdmission({
+      env: process.env,
+      root,
+      installation: context.installation,
+      target: context.target,
+    });
+    if (serviceAccount) {
+      return {
+        protocol: UPDATE_ADMISSION_PROTOCOL,
+        verdict: "refuse",
+        reasons: [{ code: "service-account-mismatch", ...serviceAccount }],
+        warnings: [],
+        facts: {
+          candidateVersion,
+          installedVersion,
+          checks: [
+            { name: "managed-service-account", status: "refuse", detail: serviceAccount.message },
+          ],
+        },
+      };
+    }
     const env = cloneEnvWithPlatformSemantics(process.env);
     env.OPENCLAW_VERSION = candidateVersion;
     env.OPENCLAW_DEV_SOURCE_ROOT = candidateRoot;
@@ -121,7 +158,6 @@ async function inspectUpdateAdmission(
     return await withOwnedManagedUpdateEnv(env, async () => {
       const timeoutMs = context.request.timeoutMs ?? 120_000;
       const readConfigSnapshot = async (coreOnly = false) => {
-        // Pending facts belong to update admission after its storage compatibility check.
         const deferredPluginMigrations = coreOnly
           ? undefined
           : await readDeferredPluginMigrationsAsync({ env });
@@ -140,11 +176,6 @@ async function inspectUpdateAdmission(
       >();
       const reasons: UpdateAdmissionVerdict["reasons"] = [];
       const warnings: UpdateAdmissionVerdict["warnings"] = [];
-      const legacyConfigWarning = {
-        code: "config-warning",
-        message:
-          "Configuration contains legacy fields that candidate Doctor can repair after installation.",
-      };
       const refuse = (name: string, code: string, message: string, nextAction?: string) => {
         checks.set(name, { status: "refuse", detail: message });
         reasons.push({ code, message, ...(nextAction ? { nextAction } : {}) });
@@ -179,8 +210,7 @@ async function inspectUpdateAdmission(
         | Awaited<ReturnType<typeof captureTargetDatabaseSchemaContext>>
         | undefined;
       try {
-        assertNoRetiredOAuthSidecarsBeforeConfigRecovery({ env });
-        // Doctor's existing planner supplies a source-bound projection; it never applies it here.
+        inspectLegacyOAuthSidecarsBeforeConfigRecovery({ env });
         const { snapshot, writeOptions } = await readConfigSnapshot(true);
         const retired = findRetiredConfigUpgradeRequirement(
           snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig,
@@ -194,11 +224,14 @@ async function inspectUpdateAdmission(
           !snapshot.valid && snapshot.legacyIssues.length
             ? planLegacyConfigForUpdateChannel(snapshot, writeOptions)
             : undefined;
-        databaseContext = await captureTargetDatabaseSchemaContext(env, { legacyConfigPlan });
-        if (legacyConfigPlan) {
-          warnings.push(legacyConfigWarning);
-        }
-        checks.set("config", { status: warnings.length ? "warn" : "ok" });
+        databaseContext = await captureTargetDatabaseSchemaContext(env, {
+          legacyConfigPlan,
+          validateConfigForAdmission: (current) =>
+            projectLegacyConfigForUpdateAdmission(current, env, false),
+        });
+        checks.set("config", {
+          status: legacyConfigPlan || databaseContext.configProjectedForAdmission ? "warn" : "ok",
+        });
       } catch (error) {
         if (error instanceof RetiredStateFormatError) {
           refuse("state-format", "retired-state-format", error.message);
@@ -243,37 +276,53 @@ async function inspectUpdateAdmission(
         return false;
       };
       if (databaseContext) {
+        if (databaseContext.config.database?.families) {
+          try {
+            const declaration = isRecord(manifest.openclaw) ? manifest.openclaw : {};
+            await assertUpdateDatabaseEngineContexts(
+              [databaseContext],
+              declaration.databaseEngines,
+              declaration.postgresFamilies,
+            );
+            checks.set("database-families", { status: "ok" });
+          } catch (error) {
+            if (!(error instanceof UpdatePreMutationError)) {
+              throw error;
+            }
+            refuse("database-families", error.reason, error.message);
+          }
+        }
         schemasAccepted = await checkDatabaseSchemas(databaseContext);
         if (schemasAccepted) {
           const snapshot = databaseContext.configSnapshot;
           try {
-            // The saved partition reads SQLite; admit its schema before inspecting live files
-            // that published updaters omit from their later rehearsal snapshots.
             const stateDir = resolveStateDir(databaseContext.env);
-            assertNoRetiredRuntimeStateFiles(stateDir, databaseContext.env);
-            assertNoRetiredStateFiles(
-              "JSON delivery queues",
-              listRetiredDeliveryQueueFiles(stateDir),
+            const cronFiles = await listRetiredCronStateFiles(
+              resolveCronJobsStorePathFromConfig(
+                snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig ?? snapshot.config,
+                databaseContext.env,
+              ),
             );
-            assertNoRetiredStateFiles("Plugin install index", [
-              resolveLegacyInstalledPluginIndexStorePath({ stateDir }),
-            ]);
-            assertNoRetiredStateFiles("OAuth credential sidecars", [
+            assertNoRetiredStateFiles("Unmigrated user state", [
+              ...listImportableRetiredRuntimeStateFiles(stateDir, databaseContext.env),
+              ...cronFiles.slice(0, 2),
               ...listReferencedLegacyOAuthSidecarPaths(
                 env,
                 snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig ?? snapshot.config,
               ),
               ...listReferencedLegacyOAuthSidecarPaths(databaseContext.env, databaseContext.config),
             ]);
-            assertNoRetiredStateFiles(
-              "Cron state",
-              await listRetiredCronStateFiles(
-                resolveCronJobsStorePathFromConfig(
-                  snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig ?? snapshot.config,
-                  databaseContext.env,
-                ),
-              ),
-            );
+            const retired = listExistingRetiredStateFiles([
+              ...listRetiredRuntimeStateFiles(stateDir, databaseContext.env),
+              ...listRetiredDeliveryQueueFiles(stateDir),
+              resolveLegacyInstalledPluginIndexStorePath({ stateDir }),
+              ...cronFiles.slice(2),
+            ]);
+            if (retired.length > 0) {
+              const message = `Doctor will migrate or archive retired state with original bytes preserved: ${retired.join(", ")}`;
+              warnings.push({ code: "retired-state-format", message });
+              checks.set("state-format", { status: "warn", detail: message });
+            }
           } catch (error) {
             if (!(error instanceof RetiredStateFormatError)) {
               throw error;
@@ -281,6 +330,30 @@ async function inspectUpdateAdmission(
             refuse("state-format", "retired-state-format", error.message);
             schemasAccepted = false;
           }
+        }
+      }
+      if (databaseContext && schemasAccepted) {
+        const admittedContext = databaseContext;
+        try {
+          const snapshot = admittedContext.configSnapshot;
+          const selection = await resolveDatabaseEngineSelection(
+            admittedContext.config,
+            admittedContext.env,
+          );
+          await withDatabaseEngineSelection(selection, () =>
+            assertHeartbeatScratchMigrationUnambiguous(
+              snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig ?? snapshot.config,
+              admittedContext.env,
+            ),
+          );
+        } catch (error) {
+          refuse(
+            "heartbeat-migration",
+            "heartbeat-migration",
+            String(error),
+            "Reconcile the reported heartbeat source and automation scratch, preserving both originals, then retry the update.",
+          );
+          schemasAccepted = false;
         }
       }
       if (databaseContext && schemasAccepted) {
@@ -299,12 +372,10 @@ async function inspectUpdateAdmission(
           }).filter(isTrustedForDurableStores);
           await assertPluginStateRetention(records, retention);
         } catch (error) {
-          // Published updaters fall back on exit 2; inspection errors need a refusal verdict.
           refuse("plugin-state-retention", "plugin-state-retention", String(error));
           schemasAccepted = false;
         }
       }
-      // Plugin metadata reads require compatible stores; never let them mask a schema refusal.
       if (databaseContext && schemasAccepted && !databaseContext.legacyConfigPlan) {
         const { snapshot, writeOptions } = await readConfigSnapshot();
         try {
@@ -312,13 +383,12 @@ async function inspectUpdateAdmission(
             const legacyConfigPlan = !snapshot.readError
               ? planLegacyConfigForUpdateChannel(snapshot, writeOptions)
               : undefined;
-            if (!legacyConfigPlan) {
-              throw createUpdateConfigFailure(snapshot);
-            }
-            databaseContext = await captureTargetDatabaseSchemaContext(env, { legacyConfigPlan });
-            // Plugin repairs can change configured stores; validate the source-bound projection too.
+            databaseContext = await captureTargetDatabaseSchemaContext(env, {
+              legacyConfigPlan,
+              validateConfigForAdmission: (current) =>
+                projectLegacyConfigForUpdateAdmission(current, env, true),
+            });
             schemasAccepted = await checkDatabaseSchemas(databaseContext);
-            warnings.push(legacyConfigWarning);
           }
           pluginInstallRecords = writeOptions.basePluginMetadataSnapshot?.index.installRecords;
           warnings.push(
@@ -327,7 +397,11 @@ async function inspectUpdateAdmission(
               message: `${warning.path}: ${warning.message}`,
             })),
           );
-          if (snapshot.warnings.length || databaseContext.legacyConfigPlan) {
+          if (
+            snapshot.warnings.length ||
+            databaseContext.legacyConfigPlan ||
+            databaseContext.configProjectedForAdmission
+          ) {
             checks.set("config", { status: "warn" });
           }
         } catch (error) {
@@ -338,13 +412,69 @@ async function inspectUpdateAdmission(
           databaseContext = undefined;
         }
       }
+      if (
+        databaseContext &&
+        schemasAccepted &&
+        resolveDatabaseFamilyEngines(databaseContext.config).state === "sqlite"
+      ) {
+        const pid = await findMacAppStateReader(
+          resolveOpenClawStateSqlitePath(databaseContext.env),
+        );
+        if (pid) {
+          refuse(
+            "database-schema",
+            "database-migration-owner-live",
+            `OpenClaw.app's node worker (PID ${pid}) still has the Gateway's state database open.`,
+            "Quit OpenClaw.app, retry the Gateway update, then reopen the app.",
+          );
+          schemasAccepted = false;
+        }
+      }
+      const owner =
+        databaseContext && schemasAccepted
+          ? await readActiveGatewayLockIdentity({ env: databaseContext.env, timeoutMs }).catch(
+              () => undefined,
+            )
+          : undefined;
+      if (
+        databaseContext &&
+        owner &&
+        !getSelfAndAncestorPidsSync().has(owner.pid) &&
+        (
+          await resolveGatewayService()
+            .readRuntime(databaseContext.env)
+            .catch(() => undefined)
+        )?.status !== "running"
+      ) {
+        try {
+          const { pendingMigrations } = await captureUpdateActivationSchemas({
+            root,
+            env: databaseContext.env,
+            config: databaseContext.config,
+            run: undefined,
+            candidateSchemaVersions: schemaVersions,
+            gatewayRestartCompletion: false,
+            timeoutMs,
+          });
+          await assertPendingMigrationsAdmitted({
+            pendingMigrations,
+            env: databaseContext.env,
+            timeoutMs,
+          });
+        } catch (error) {
+          if (!(error instanceof UpdatePreMutationError)) {
+            throw error;
+          }
+          refuse("database-schema", error.reason, error.message);
+          schemasAccepted = false;
+        }
+      }
       const nodeEngines =
         isRecord(manifest.engines) && typeof manifest.engines.node === "string"
           ? manifest.engines.node
           : undefined;
       const runtimeCompatible =
         !nodeEngines || nodeVersionSatisfiesEngine(process.versions.node, nodeEngines) === true;
-      // Selection and provisioning require the installed supervisor's execution authority.
       checks.set("node-runtime", {
         status: runtimeCompatible ? "ok" : "warn",
         ...(!runtimeCompatible
@@ -391,7 +521,6 @@ async function inspectUpdateAdmission(
   });
 }
 
-/** Internal protocol receiver; failures return no verdict and cannot inherit update authority. */
 export async function updateAdmitCommand(contextPath?: string): Promise<void> {
   try {
     if (Object.keys(process.env).some(isUpdateAdmissionAuthorityEnvKey)) {

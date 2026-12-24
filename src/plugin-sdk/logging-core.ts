@@ -1,6 +1,3 @@
-/**
- * Public SDK subpath for logging, diagnostics, and redaction helpers.
- */
 import { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import {
   startGatewayDiagnosticHeartbeat,
@@ -10,7 +7,6 @@ import { getBoundLegacyPluginSdkResourceHost } from "../plugins/legacy-sdk-resou
 
 let standaloneDiagnosticScheduler: GatewayScheduler | undefined;
 
-/** Standalone SDK callers own this schedule; Gateway plugins use their bound host. */
 export function startDiagnosticHeartbeat(
   config?: Parameters<typeof startGatewayDiagnosticHeartbeat>[1],
   opts?: Parameters<typeof startGatewayDiagnosticHeartbeat>[2],

@@ -1,4 +1,3 @@
-/** Prunes expired per-run cron sessions and archives unreferenced transcripts. */
 import path from "node:path";
 import {
   buildPendingGeneratedMediaSessionKeySet,
@@ -12,12 +11,11 @@ import {
 } from "../config/sessions/session-accessor.js";
 import { readExpiredCronRunEntriesInWorker } from "../config/sessions/session-entry-read-maintenance.js";
 import { readSessionEntriesFromStoreInWorker } from "../config/sessions/session-entry-read-runtime.js";
-import { resolveMaintenanceConfig } from "../config/sessions/store-maintenance-runtime.js";
 import type { CronConfig } from "../config/types.cron.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
+import { isCompetingSessionControllerWorkActive } from "../sessions/session-controller.lifecycle.js";
 import { isCronRunSessionKey } from "../sessions/session-key-utils.js";
-import { isCompetingSessionWorkAdmissionActive } from "../sessions/session-lifecycle-admission.js";
 import {
   sessionChanges,
   sessionChangeScopeAffectsStoredRows,
@@ -31,10 +29,9 @@ import { deleteCronSessionViaGateway } from "./isolated-agent/session-cleanup.js
 import { resolveCronAgentSessionKey } from "./isolated-agent/session-key.js";
 import type { Logger } from "./service/state.js";
 
-const DEFAULT_RETENTION_MS = 24 * 3_600_000; // 24 hours
+const DEFAULT_RETENTION_MS = 24 * 3_600_000;
 
-/** Minimum interval between reaper sweeps (avoid running every timer tick). */
-const MIN_SWEEP_INTERVAL_MS = 5 * 60_000; // 5 minutes
+const MIN_SWEEP_INTERVAL_MS = 5 * 60_000;
 
 type ReaperTarget = {
   agentId: string;
@@ -65,7 +62,6 @@ function ensureReaperSubscription(): void {
       return;
     }
     const agentId = "all" in change ? undefined : parseAgentSessionKey(change.sessionKey)?.agentId;
-    // Logical ownership comes from the key even when an agent shares another agent's store.
     for (const target of reaper.targets.values()) {
       if (!agentId || target.agentId === normalizeAgentId(agentId)) {
         target.nextSweepAtMs = 0;
@@ -78,19 +74,14 @@ function reaperTargetKey(agentId: string, storePath: string): string {
   return `${normalizeAgentId(agentId)}\0${path.resolve(storePath)}`;
 }
 
-/** Resolves cron run-session retention; `false` disables pruning, bad strings fall back safely. */
 function resolveRetentionMs(cronConfig?: CronConfig): number | null {
   if (cronConfig?.sessionRetention === false) {
-    return null; // pruning disabled
+    return null;
   }
   const raw = cronConfig?.sessionRetention;
   if (typeof raw === "string" && raw.trim()) {
     try {
       const ms = parseDurationMs(raw.trim(), { defaultUnit: "h" });
-      // A zero retention ("0h") is a disable signal, not "prune everything":
-      // cutoff would equal now and the next sweep would delete every cron run
-      // session. Negative durations never get here (the parser rejects them);
-      // the <= 0 check stays defensive.
       if (ms <= 0) {
         return null;
       }
@@ -107,7 +98,6 @@ type ReaperResult = {
   pruned: number;
 };
 
-/** Removes the reusable base session whose owning isolated cron job was deleted. */
 export async function removeCronJobBaseSession(params: {
   agentId: string;
   jobId: string;
@@ -148,16 +138,9 @@ export async function removeCronJobBaseSession(params: {
   return result.removedEntries > 0;
 }
 
-/**
- * Sweeps completed isolated cron run sessions while preserving base cron sessions.
- *
- * Run outside the cron service `locked()` section: cleanup acquires session
- * lifecycle and writer ownership, so nesting the queues can deadlock timer ticks.
- */
 export async function sweepCronRunSessions(params: {
   cronConfig?: CronConfig;
   agentId: string;
-  /** Resolved session-store target, interpreted by the SQLite accessor. */
   sessionStorePath: string;
   isAgentAvailable?: CronAgentAvailability;
   nowMs?: number;
@@ -170,13 +153,9 @@ export async function sweepCronRunSessions(params: {
 
   const now = params.nowMs ?? Date.now();
   const storePath = params.sessionStorePath;
-  // Shared physical stores still hold agent-scoped rows. The throttle also
-  // suppresses in-flight attempts, so its identity must retain both scopes.
   const targetKey = reaperTargetKey(params.agentId, storePath);
   const previous = reaper.targets.get(targetKey);
 
-  // Timer ticks can be frequent; throttle per agent/store target to avoid
-  // repeated session-store I/O.
   if (
     previous?.retentionMs === retentionMs &&
     now >= previous.lastSweepAtMs &&
@@ -185,8 +164,6 @@ export async function sweepCronRunSessions(params: {
     return { swept: false, pruned: 0 };
   }
 
-  // Throttle attempts, not only successful sweeps. A broken session store must
-  // not turn frequent timer ticks into an unbounded persistence-error loop.
   ensureReaperSubscription();
   const target: ReaperTarget = {
     agentId: normalizeAgentId(params.agentId),
@@ -215,8 +192,6 @@ export async function sweepCronRunSessions(params: {
     const cutoff = now - retentionMs;
     let pendingMediaSessionKeys: Set<string> | undefined;
     const removals: SessionEntryLifecycleRemoval[] = [];
-    // Discovery validates the physical store in its reader worker and returns only full
-    // expired candidates. Live continuation/admission checks remain with this owner.
     const { entries: expiredEntries, nextCronRunUpdatedAt } =
       await readExpiredCronRunEntriesInWorker({
         agentId: params.agentId,
@@ -224,7 +199,6 @@ export async function sweepCronRunSessions(params: {
         env: context.environment,
         updatedBefore: cutoff,
       });
-    // A receipt during discovery can only bring the next attempt forward.
     target.nextSweepAtMs = Math.min(
       target.nextSweepAtMs,
       nextCronRunUpdatedAt === null
@@ -242,18 +216,14 @@ export async function sweepCronRunSessions(params: {
         : undefined;
     for (const { sessionKey, entry } of expiredEntries) {
       if (entry.cronRunContinuation) {
-        // Build one unordered snapshot only when an expired continuation needs it.
-        // Fresh rows and stores without continuations never read media operation state.
         pendingMediaSessionKeys ??= buildPendingGeneratedMediaSessionKeySet();
         if (pendingMediaSessionKeys.has(sessionKey) || descendants?.hasUnsettled(sessionKey)) {
           continue;
         }
       }
-      // Skip known-busy rows so one active generation cannot abort idle sibling cleanup.
-      // The shared deletion guard still closes the race between selection and commit.
       if (
         entry.sessionId &&
-        isCompetingSessionWorkAdmissionActive(storePath, [sessionKey, entry.sessionId])
+        isCompetingSessionControllerWorkActive(storePath, [sessionKey, entry.sessionId])
       ) {
         continue;
       }
@@ -266,11 +236,6 @@ export async function sweepCronRunSessions(params: {
       });
     }
     if (removals.length > 0) {
-      // Archive-age cleanup follows the session maintenance retention knob:
-      // the reaper's cron retention decides which rows die, but archived
-      // transcript files are conversation history owned by the archive
-      // retention policy (null = keep until the disk budget evicts).
-      const archiveRetentionMs = resolveMaintenanceConfig().resetArchiveRetentionMs;
       const result = await applySessionEntryLifecycleMutation({
         agentId: params.agentId,
         env: context.environment,
@@ -278,7 +243,6 @@ export async function sweepCronRunSessions(params: {
         removals,
         commitGuard: () => {
           assertCurrent();
-          // Descendants can acquire the continuation while deletion preparation awaits.
           for (const removal of removals) {
             if (
               removal.expectedEntry?.cronRunContinuation &&
@@ -291,14 +255,6 @@ export async function sweepCronRunSessions(params: {
             }
           }
         },
-        ...(archiveRetentionMs == null
-          ? {}
-          : {
-              cleanupArchivedTranscripts: {
-                rules: [{ reason: "deleted", olderThanMs: archiveRetentionMs }],
-                nowMs: now,
-              },
-            }),
         captureArtifactCleanupError: true,
       });
       pruned = result.removedEntries;
@@ -327,7 +283,6 @@ export async function sweepCronRunSessions(params: {
   return { swept: true, pruned };
 }
 
-/** Resets per-target reaper throttles between tests. */
 function resetReaperThrottle(): void {
   reaper.unsubscribe?.();
   reaper.unsubscribe = undefined;

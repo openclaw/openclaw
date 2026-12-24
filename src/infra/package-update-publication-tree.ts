@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
-import { isDeepStrictEqual } from "node:util";
 import { root as openRoot } from "@openclaw/fs-safe/root";
 import { requireDirectorySync, syncDirectory } from "./directory-durability.js";
 import { retainMutationAuthority } from "./mutation-authority.js";
@@ -15,11 +14,12 @@ import {
 import {
   createPackageIntegrityReader,
   packageIntegrityDifferences,
+  packageIntegrityMatches,
+  repairPackageIntegrityPermissions,
   type PackageIntegrityFingerprint,
   PackageIntegrityMismatchError,
 } from "./package-update-integrity.js";
 
-/** Fill an already journal-owned directory without changing the live tree. */
 export async function copyPackagePublicationTree(
   source: string,
   destination: string,
@@ -28,7 +28,6 @@ export async function copyPackagePublicationTree(
   const assertCurrent = retainMutationAuthority(assertion);
   assertCurrent();
   const root = await openRoot(destination, { assertBeforeMutation: assertCurrent });
-  assertCurrent();
   const copy = async (relative: string, assertParents: () => void): Promise<void> => {
     assertParents();
     const from = path.join(source, relative);
@@ -115,9 +114,11 @@ export function createPackagePublicationTreeMatcher(
   descriptor: Pick<PackageActivationDescriptor, "candidate" | "previous" | "helperDigest">,
   onWarning: (message: string) => void,
   privateCandidate: () => boolean = () => false,
+  assertCurrent: () => void = () => {},
 ) {
   let candidateWarningRecorded = false;
   const verified = new WeakMap<PackageIntegrityFingerprint, PackageIntegrityFingerprint>();
+  const permissionsWarned = new Set<string>();
   let legacyWarning: string | undefined;
   const legacy = descriptor.helperDigest === LEGACY_PACKAGE_RECOVERY_HELPER;
   const matches = async (
@@ -136,9 +137,7 @@ export function createPackagePublicationTreeMatcher(
     if (!contents) {
       return true;
     }
-    // Legacy package code is reinstallable; accept its previous identity/version without the stale seal.
     const legacyPrevious = legacy && expected === descriptor.previous;
-    // Same-window content drift of our own private candidate is not detected; recovery still verifies fully.
     const checkContents = !(expected === descriptor.candidate && privateCandidate());
     if (checkContents && "digest" in expected && !legacyPrevious) {
       const observed = await createPackageIntegrityReader().tree(
@@ -147,14 +146,25 @@ export function createPackagePublicationTreeMatcher(
         verified.get(expected) ?? expected,
         legacy,
       );
-      if (!isDeepStrictEqual(observed, expected)) {
+      if (!packageIntegrityMatches(expected, observed)) {
         throw new PackageIntegrityMismatchError(
           `Package publication object changed: ${file}`,
           packageIntegrityDifferences(expected, observed),
         );
       }
-      // A fresh preparation read may predate digest reuse eligibility. Keep
-      // later settled observations, but always compare with the original bytes.
+      const warnPermissions = (message: string) => {
+        if (!permissionsWarned.has(expected.identity)) {
+          onWarning(message);
+          permissionsWarned.add(expected.identity);
+        }
+      };
+      if (observed.digest === expected.digest) {
+        repairPackageIntegrityPermissions(observed, assertCurrent, warnPermissions);
+      } else {
+        warnPermissions(
+          "Retained package matched its original full-mode fingerprint; existing group/other permissions were preserved for recovery compatibility.",
+        );
+      }
       verified.set(expected, observed);
       return true;
     }

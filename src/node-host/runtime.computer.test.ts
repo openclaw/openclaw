@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NODE_WORKER_DESKTOP_COMPUTER_COMMAND } from "../infra/node-commands.js";
 import type { ComputerUseCapabilityDescriptor } from "../plugins/computer-use-contract.js";
@@ -28,7 +29,7 @@ const otherExecutionId = "223e4567-e89b-42d3-a456-426614174000";
 const descriptor: ComputerUseCapabilityDescriptor = {
   contractVersion: 2,
   provider: { id: "fixture", label: "Fixture", generation: "generation-1" },
-  actions: ["screenshot", "type"],
+  actions: ["screenshot", "type", "run_steps"],
   targets: ["screen"],
   deliveryModes: ["foreground"],
   observations: ["image"],
@@ -78,8 +79,11 @@ async function startComputer(ephemeral = true, prepare?: () => Promise<void>) {
     requests.push(args);
     return {};
   }
-  const onManifestChanged = vi.fn();
-  const runtime = prepared.start({ client: { request }, onManifestChanged });
+  const serverCapabilities = new Set<string>();
+  const runtime = prepared.start({
+    client: { request, serverCapabilities },
+    onManifestChanged: vi.fn(),
+  });
   let invokeId = 0;
   const invoke = async (input: unknown, command = NODE_WORKER_DESKTOP_COMPUTER_COMMAND) => {
     const id = `invoke-${++invokeId}`;
@@ -97,6 +101,7 @@ async function startComputer(ephemeral = true, prepare?: () => Promise<void>) {
   };
   return {
     prepared,
+    serverCapabilities,
     runtime,
     invoke,
     snapshot,
@@ -104,7 +109,6 @@ async function startComputer(ephemeral = true, prepare?: () => Promise<void>) {
     close,
     stopWatching,
     openExecution,
-    onManifestChanged,
     setProviderGeneration(value: string) {
       providerGeneration = value;
     },
@@ -183,9 +187,7 @@ describe("private worker computer runtime", () => {
         closed = true;
       });
       await vi.waitFor(() => expect(host.close).toHaveBeenCalledOnce());
-      await new Promise<void>((resolve) => {
-        setImmediate(resolve);
-      });
+      await setImmediate();
       expect(physicalCloseFinished).toBe(false);
       expect(closed).toBe(false);
 
@@ -225,9 +227,7 @@ describe("private worker computer runtime", () => {
     );
     try {
       await entered.promise;
-      await new Promise<void>((resolve) => {
-        setImmediate(resolve);
-      });
+      await setImmediate();
       expect(closed).toBe(false);
       expect(host.runtime.close()).toBe(closing);
       expect(reentrant).toBe(closing);
@@ -279,6 +279,13 @@ describe("private worker computer runtime", () => {
         expect(host.prepared.manifest.commands).not.toContain(NODE_WORKER_DESKTOP_COMPUTER_COMMAND);
         const privateResult = await host.invoke({ operation: "capabilities" });
         expect(privateResult.ok).toBe(ephemeral);
+        if (ephemeral) {
+          expect(privateResult.payload.actions).toEqual(["screenshot", "type"]);
+          host.serverCapabilities.add("computer-run-steps");
+          expect((await host.invoke({ operation: "capabilities" })).payload.actions).toEqual(
+            descriptor.actions,
+          );
+        }
         const publicResult = await host.invoke({ executionId }, "screen.snapshot");
         expect(publicResult.ok).toBe(!ephemeral);
         expect(host.snapshot).toHaveBeenCalledTimes(ephemeral ? 0 : 1);

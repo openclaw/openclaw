@@ -1,32 +1,32 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { EngineConnection } from "openclaw/plugin-sdk/database-engine-worker-runtime";
 import {
   ensureMemoryEntryOriginsSchema,
+  isPostgresSqlConnection,
   loadSqliteVecExtensionFromPath,
   readMemoryEntryOriginsInDatabase,
   recordMemoryEntryOriginsInDatabase,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import {
-  assertTransactionUsable,
+  bindSqliteWorkerDatabase,
   executeSqliteQuerySync,
   getNodeSqliteKysely,
   runSqliteImmediateTransactionSync,
   tableExists,
   withSqlitePostCommitPublications,
-  type SqliteWorkerBackend,
+  type SynchronousSqliteCallback,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { deleteMemoryEntryOriginsInDatabase } from "./memory-entry-origins-delete.js";
 import type {
   MemoryEntryOriginBinding,
   MemoryEntryOriginOperations,
 } from "./memory-entry-origins-task.js";
+import { extractPromotionKeys } from "./memory-file-write.js";
 import { markMemoryForgotten, purgeForgottenMemory } from "./memory-forget-kernel.js";
 import { ensureMemorySessionTombstones } from "./memory-session-tombstones.js";
-import { extractPromotionKeys } from "./short-term-promotion-memory-write.js";
 
-/** The existing agent executor owns this connection and its native lifetime. */
 export function bindSqliteWorkerBackend(
   input: MemoryEntryOriginBinding,
-  context: { database: DatabaseSync; admit(stage: "transaction" | "commit"): void },
+  context: { database: EngineConnection; admit(stage: "transaction" | "commit"): void },
 ) {
   const db = context.database;
   const admission = {
@@ -36,7 +36,7 @@ export function bindSqliteWorkerBackend(
       commit();
     },
   };
-  const transact = <T>(run: () => T): T =>
+  const transact = <T>(run: SynchronousSqliteCallback<T>): T =>
     runSqliteImmediateTransactionSync(
       db,
       () => {
@@ -46,7 +46,7 @@ export function bindSqliteWorkerBackend(
       { withCommit: admission.withCommit },
     );
   if (input.kind === "forget") {
-    if (input.extensionPath) {
+    if (input.extensionPath && !isPostgresSqlConnection(db)) {
       try {
         loadSqliteVecExtensionFromPath(db, input.extensionPath);
       } catch (error) {
@@ -56,19 +56,22 @@ export function bindSqliteWorkerBackend(
         );
       }
     }
-    if (input.prepareTombstones && !tableExists(db, "memory_session_tombstones")) {
+    if (
+      input.prepareTombstones &&
+      !isPostgresSqlConnection(db) &&
+      !tableExists(db, "memory_session_tombstones")
+    ) {
       withSqlitePostCommitPublications(db, () => transact(() => ensureMemorySessionTombstones(db)));
     }
-  } else if (input.kind === "origin" && !tableExists(db, "memory_entry_origins")) {
-    // A rejected origin batch must not undo the original additive schema preparation.
+  } else if (
+    input.kind === "origin" &&
+    !isPostgresSqlConnection(db) &&
+    !tableExists(db, "memory_entry_origins")
+  ) {
     withSqlitePostCommitPublications(db, () => transact(() => ensureMemoryEntryOriginsSchema(db)));
   }
-  let closed = false;
-  return {
+  return bindSqliteWorkerDatabase<MemoryEntryOriginOperations>(db, {
     execute(command) {
-      if (closed) {
-        throw new Error("Memory origin worker binding is closed");
-      }
       if (command.type === "record") {
         return transact(() => recordMemoryEntryOriginsInDatabase(db, command.input));
       }
@@ -134,14 +137,5 @@ export function bindSqliteWorkerBackend(
           : purgeForgottenMemory(db, command.input),
       );
     },
-    assertSettled() {
-      assertTransactionUsable(db);
-      if (!db.isOpen || db.isTransaction) {
-        throw new Error("Memory origin operation left an unsettled native connection");
-      }
-    },
-    close() {
-      closed = true;
-    },
-  } satisfies SqliteWorkerBackend<MemoryEntryOriginOperations>;
+  });
 }

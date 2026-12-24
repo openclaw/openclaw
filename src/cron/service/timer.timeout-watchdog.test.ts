@@ -1,25 +1,28 @@
-import { describe, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
   createCronRegressionState,
   createIsolatedRegressionJob,
   setupCronRegressionFixtures,
 } from "../../../test/helpers/cron/service-regression-fixtures.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import { enqueueCommandInLane } from "../../process/command-queue.js";
-import { CommandLane } from "../../process/lanes.js";
 import { AsyncWorkScope, trackAsyncWork } from "../../shared/async-work-scope.js";
 import {
   clearCronJobActive,
   markCronJobActive,
   requestActiveCronJobCancellation,
 } from "../active-jobs.js";
+import { resolveCronRecoveryFailureDetail } from "../isolated-agent/run-finalize.js";
 import { readCronRunRecordsForTests } from "../run-history.test-support.js";
 import { saveCronStore } from "../store.js";
 import { inspectActiveCronRunReceipt } from "../store/run-receipt-store.test-support.js";
 import type { CronJob } from "../types.js";
-import { getSuspensionVisibleCronTaskRunCount } from "./active-run-cancellation.js";
+import {
+  abortActiveCronTaskRuns,
+  getSuspensionVisibleCronTaskRunCount,
+} from "./active-run-cancellation.js";
 import { resetActiveCronTaskRunsForTests } from "./active-run-cancellation.test-support.js";
 import { stop } from "./ops-lifecycle.js";
+import { waitForCronJobRun } from "./run-queue.js";
 import type { CronServiceDeps, CronServiceState } from "./state.js";
 import { executeJobCoreWithTimeout } from "./timer-job-runner.js";
 import { onTimer, runMissedJobs } from "./timer.test-support.js";
@@ -30,6 +33,18 @@ const fixtures = setupCronRegressionFixtures({
   baseTimeIso: new Date(SCHEDULED_AT).toISOString(),
 });
 type RunnerArgs = Parameters<CronServiceDeps["runIsolatedAgentJob"]>[0];
+const agentIdentity = {
+  provider: "deepseek",
+  model: "deepseek-v4-pro",
+  sessionId: "sess-attrib",
+  sessionKey: "key-attrib",
+} as const;
+const done = { status: "ok", summary: "done" } as const;
+type FixtureDeps = Partial<Parameters<typeof createCronRegressionState>[0]>;
+
+function attribution(jobId: string) {
+  return { jobId, phase: "tool_execution_started" as const, ...agentIdentity };
+}
 
 function dueJob(id: string, overrides?: Partial<CronJob>): CronJob {
   return {
@@ -45,10 +60,21 @@ function dueJob(id: string, overrides?: Partial<CronJob>): CronJob {
   };
 }
 
-async function fixture(
-  job: CronJob,
-  deps: Partial<Parameters<typeof createCronRegressionState>[0]>,
-) {
+function agentJob(id: string, timeoutSeconds: number) {
+  return dueJob(id, { payload: { kind: "agentTurn", message: "work", timeoutSeconds } });
+}
+
+function sessionEventJob(id: string, overrides: Partial<CronJob> = {}) {
+  return dueJob(id, {
+    sessionTarget: "main",
+    wakeMode: "now",
+    payload: { kind: "systemEvent", text: "check scheduled work" },
+    schedule: { kind: "every", everyMs: 60_000, anchorMs: SCHEDULED_AT - 60_000 },
+    ...overrides,
+  });
+}
+
+async function fixture(job: CronJob, deps: FixtureDeps) {
   const { storePath } = fixtures.makeStorePath();
   await saveCronStore(storePath, { version: 1, jobs: [job] });
   let now = SCHEDULED_AT;
@@ -60,6 +86,7 @@ async function fixture(
   });
   return {
     state,
+    jobState: () => requireJob(state, job.id).state,
     advance: async (ms: number) => {
       await vi.advanceTimersByTimeAsync(ms);
       now += ms;
@@ -91,401 +118,690 @@ async function drain(...runs: Promise<unknown>[]) {
   await vi.waitFor(() => expect(getSuspensionVisibleCronTaskRunCount()).toBe(0));
 }
 
-describe("cron execution watchdogs", () => {
-  it("keeps timed-out cron runs from being overwritten by late cancellation", async () => {
-    resetActiveCronTaskRunsForTests();
-    const job = dueJob("late-cancel-after-timeout", {
-      payload: { kind: "agentTurn", message: "work", timeoutSeconds: 1 },
-    });
-    const runner = pendingRunner(({ onExecutionStarted }) =>
-      onExecutionStarted?.({
-        jobId: job.id,
-        phase: "tool_execution_started",
-        provider: "deepseek",
-        model: "deepseek-v4-pro",
-        sessionId: "sess-attrib",
-        sessionKey: "key-attrib",
-      }),
-    );
-    const cleanupStarted = createDeferred();
-    const releaseCleanup = createDeferred();
-    const cleanupTimedOutAgentRun = vi.fn(async () => {
-      cleanupStarted.resolve();
-      await releaseCleanup.promise;
-    });
-    const { state, advance } = await fixture(job, {
-      cleanupTimedOutAgentRun,
-      runIsolatedAgentJob: runner.run,
+async function settleRunner(
+  state: CronServiceState,
+  job: CronJob,
+  runner: ReturnType<typeof pendingRunner>,
+) {
+  runner.result.resolve(done);
+  await waitForCronJobRun(state, job.id);
+  expect(
+    inspectActiveCronRunReceipt({ storePath: state.deps.storePath, jobId: job.id }),
+  ).toBeUndefined();
+  expect(requireJob(state, job.id).state.runningAtMs).toBeUndefined();
+}
+
+it.each([false, true])(
+  "bounds session adoption without charging lane wait to the payload (lane wait: %s)",
+  async (waiting) => {
+    const runner = pendingRunner();
+    let admitLane: (() => void) | undefined;
+    let waitAgain: (() => void) | undefined;
+    const job = agentJob(`unstarted-session-${waiting}`, 1);
+    job.sessionTarget = "main";
+    const { state, advance, jobState } = await fixture(job, {
+      runSessionEvent: async ({ onLaneWait, onExecutionStarted, abortSignal }) => {
+        onLaneWait?.({ waiting });
+        admitLane = () => onLaneWait?.({ waiting: false });
+        waitAgain = () => {
+          onExecutionStarted?.();
+          onLaneWait?.({ waiting: true });
+        };
+        runner.started.resolve(abortSignal);
+        return await runner.result.promise;
+      },
     });
     const timer = onTimer(state);
+    try {
+      const signal = await runner.started.promise;
+      if (waiting) {
+        await advance(20 * 60_000);
+        expect(signal?.aborted).toBe(false);
+        expect(jobState().runningAtMs).toBeDefined();
+        admitLane?.();
+        await advance(250);
+        waitAgain?.();
+        await advance(20 * 60_000);
+        expect(signal?.aborted).toBe(false);
+        admitLane?.();
+        await advance(749);
+        expect(signal?.aborted).toBe(false);
+      }
+      await advance(waiting ? 1 : 1_000);
+      expect(signal?.reason).toMatchObject({ name: "TimeoutError" });
+      await timer;
+      await settleRunner(state, job, runner);
+      expect(jobState().runningAtMs).toBeUndefined();
+      expect(readCronRunRecordsForTests(job.id)).toEqual([
+        expect.objectContaining({ status: "timed_out", error: "cron: job execution timed out" }),
+      ]);
+    } finally {
+      stop(state);
+      runner.result.resolve(done);
+      await drain(timer);
+    }
+  },
+);
+
+it("keeps a saved one-shot reminder when its outbound delivery times out", async () => {
+  const job = sessionEventJob("saved-reminder", {
+    schedule: { kind: "at", at: new Date(SCHEDULED_AT).toISOString() },
+  });
+  const runner = pendingRunner();
+  const { state, advance, jobState } = await fixture(job, {
+    runSessionEvent: async ({ onExecutionStarted, onReplyCommitted, abortSignal }) => {
+      onExecutionStarted?.(attribution(job.id));
+      onReplyCommitted?.(done);
+      runner.started.resolve(abortSignal);
+      return runner.result.promise;
+    },
+  });
+  const timer = onTimer(state);
+  try {
+    await runner.started.promise;
+    await advance(600_001);
+    await timer;
+    expect(jobState()).toMatchObject({ lastRunStatus: "ok", lastDeliveryStatus: "unknown" });
+    expect(jobState().nextRunAtMs).toBeUndefined();
+  } finally {
+    stop(state);
+    runner.result.resolve(done);
+    await drain(timer, runner.result.promise);
+  }
+});
+
+it.each(["announce", "webhook"] as const)(
+  "states a confirmed scheduler deadline only on human alerts after a started run hangs (%s)",
+  async (mode) => {
+    const initial = agentJob("hung-after-start-" + mode, 1);
+    const job = {
+      ...initial,
+      schedule: { kind: "every", everyMs: 10_000, anchorMs: SCHEDULED_AT - 10_000 } as const,
+      failureAlert:
+        mode === "webhook"
+          ? { mode, to: "https://example.invalid/alerts", after: 1 }
+          : { mode, channel: "matrix", to: "!confirmed-deadline:matrix-qa.test", after: 1 },
+    };
+    const runner = pendingRunner(({ onExecutionStarted }) =>
+      onExecutionStarted?.({ jobId: job.id, phase: "model_call_started" }),
+    );
+    const sendCronFailureAlert = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(
+      async () => {},
+    );
+    const { state, advance, jobState } = await fixture(job, {
+      runIsolatedAgentJob: runner.run,
+      sendCronFailureAlert,
+    });
+    const timer = onTimer(state);
+    try {
+      const signal = await runner.started.promise;
+      await advance(999);
+      expect(signal?.aborted).toBe(false);
+      await advance(11);
+      await timer;
+      expect(signal?.reason).toMatchObject({ name: "TimeoutError" });
+      await settleRunner(state, job, runner);
+      expect(jobState().lastErrorReason).toBe("timeout");
+      expect(requireJob(state, job.id).enabled).toBe(true);
+      expect(jobState().nextRunAtMs).toBeGreaterThan(SCHEDULED_AT);
+      expect(sendCronFailureAlert).toHaveBeenCalledOnce();
+      const text = sendCronFailureAlert.mock.calls[0]?.[0].payload.text;
+      if (mode === "webhook") {
+        expect(text).toContain("Cause: timeout");
+        expect(text).toContain(jobState().lastError);
+        expect(text).not.toContain("The automation ran out of time.");
+        expect(text).not.toContain("Check automation history");
+      } else {
+        expect(text).toContain(
+          "The automation ran out of time.\nCheck automation history to see where it stopped.",
+        );
+        expect(text).not.toMatch(/retry|run it again/i);
+      }
+    } finally {
+      stop(state);
+      runner.result.resolve(done);
+      await drain(timer, runner.result.promise);
+    }
+  },
+);
+
+it.each([
+  { first: "proxy", latest: "scheduler", mode: "announce" },
+  { first: "scheduler", latest: "proxy", mode: "announce" },
+  { first: "proxy", latest: "scheduler", mode: "webhook" },
+  { first: "scheduler", latest: "proxy", mode: "webhook" },
+  { first: "proxy", latest: "agent", mode: "announce" },
+  { first: "agent", latest: "proxy", mode: "announce" },
+] as const)(
+  "describes only the latest result in a timeout streak ($first → $latest, $mode)",
+  async ({ first, latest, mode }) => {
+    const job = agentJob("timeout-streak-" + first + "-" + latest + "-" + mode, 1);
+    job.schedule = { kind: "every", everyMs: 10_000, anchorMs: SCHEDULED_AT - 10_000 };
+    job.failureAlert =
+      mode === "webhook"
+        ? { mode, to: "https://example.invalid/alerts", after: 2 }
+        : { mode, channel: "matrix", to: "!timeout-streak:matrix-qa.test", after: 2 };
+    const pending = pendingRunner(({ onExecutionStarted }) =>
+      onExecutionStarted?.({ jobId: job.id, phase: "model_call_started" }),
+    );
+    const run = vi.fn<CronServiceDeps["runIsolatedAgentJob"]>();
+    const runs = latest === "scheduler" ? [first, latest] : [first, latest, latest, latest];
+    for (const kind of runs) {
+      run.mockImplementationOnce(async (args) => {
+        if (kind === "scheduler") {
+          return await pending.run(args);
+        }
+        args.onExecutionStarted?.({ jobId: job.id, phase: "model_call_started" });
+        return {
+          status: "error",
+          executionStarted: true,
+          error:
+            kind === "proxy"
+              ? "Proxy notice: Status: Internal Server Error; code:500"
+              : "execution_deadline",
+          errorClassification: { kind: "reason", reason: "timeout" },
+          ...(kind === "agent"
+            ? { failureNotificationDetail: resolveCronRecoveryFailureDetail("execution_deadline") }
+            : {}),
+        };
+      });
+    }
+    const sendCronFailureAlert = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(
+      async () => {},
+    );
+    const { state, advance, jobState } = await fixture(job, {
+      runIsolatedAgentJob: run,
+      sendCronFailureAlert,
+    });
+    const running: Promise<void>[] = [];
+    try {
+      for (const [index, kind] of runs.entries()) {
+        const round = onTimer(state);
+        running.push(round);
+        if (kind === "scheduler") {
+          const signal = await Promise.race([
+            pending.started.promise,
+            round.then(() => {
+              throw new Error("Watchdog run never began");
+            }),
+          ]);
+          await advance(1_010);
+          expect(signal?.reason).toMatchObject({ name: "TimeoutError" });
+        }
+        await round;
+        if (kind === "scheduler") {
+          await settleRunner(state, job, pending);
+        }
+        expect(run).toHaveBeenCalledTimes(index + 1);
+        expect(jobState()).toMatchObject({
+          lastErrorReason: "timeout",
+          consecutiveErrors: index + 1,
+        });
+        if (index < runs.length - 1) {
+          expect(sendCronFailureAlert).not.toHaveBeenCalled();
+          const next = jobState().nextRunAtMs;
+          expect(next).toBeGreaterThan(state.deps.nowMs());
+          await advance(next! - state.deps.nowMs());
+        }
+      }
+      expect(requireJob(state, job.id).enabled).toBe(true);
+      expect(jobState().nextRunAtMs).toBeGreaterThan(state.deps.nowMs());
+      expect(sendCronFailureAlert).toHaveBeenCalledOnce();
+      const alert = sendCronFailureAlert.mock.calls[0]?.[0];
+      const headline = 'Automation "' + job.name + '" failed ' + runs.length + " times in a row";
+      if (mode === "webhook") {
+        expect(alert?.payload.text).toBe(
+          [headline, "Cause: timeout", "Last error: " + jobState().lastError].join("\n"),
+        );
+      } else {
+        const cause =
+          latest === "proxy"
+            ? "The run was interrupted before it finished."
+            : "The automation ran out of time.";
+        expect(alert?.payload.text).toContain(
+          [
+            headline,
+            "Latest run: " + cause,
+            "Check automation history to see where it stopped.",
+          ].join("\n"),
+        );
+        expect(alert?.payload.text).not.toMatch(/retry|run it again/i);
+      }
+    } finally {
+      stop(state);
+      pending.result.resolve(done);
+      await drain(...running, pending.result.promise);
+    }
+  },
+);
+
+it("keeps timed-out cron runs from being overwritten by late cancellation", async () => {
+  resetActiveCronTaskRunsForTests();
+  const job = agentJob("late-cancel-after-timeout", 1);
+  const runner = pendingRunner(({ onExecutionStarted }) =>
+    onExecutionStarted?.(attribution(job.id)),
+  );
+  const cleanupStarted = createDeferred();
+  const releaseCleanup = createDeferred();
+  const cleanupTimedOutAgentRun = vi.fn(async () => {
+    cleanupStarted.resolve();
+    await releaseCleanup.promise;
+  });
+  const { state, advance } = await fixture(job, {
+    cleanupTimedOutAgentRun,
+    runIsolatedAgentJob: runner.run,
+  });
+  const timer = onTimer(state);
+  try {
+    await runner.started.promise;
+    await advance(1_010);
+    await cleanupStarted.promise;
+    const receipt = inspectActiveCronRunReceipt({
+      storePath: state.deps.storePath,
+      jobId: job.id,
+    });
+    if (!receipt) {
+      throw new Error("Expected an admitted cron receipt");
+    }
+    const runId = `cron:${job.id}:${receipt.startedAtMs}:${receipt.receiptId}`;
+    requestActiveCronJobCancellation(job.id, "Cancelled by operator.");
+    expect(readCronRunRecordsForTests(job.id)).toEqual([]);
+    releaseCleanup.resolve();
+    await timer;
+    await settleRunner(state, job, runner);
+    const record = readCronRunRecordsForTests(job.id).find((entry) => entry.runId === runId);
+    expect(cleanupTimedOutAgentRun).toHaveBeenCalledOnce();
+    expect(record).toMatchObject({
+      status: "timed_out",
+      sessionKey: "key-attrib",
+      detail: { provider: "deepseek", model: "deepseek-v4-pro", sessionId: "sess-attrib" },
+    });
+    expect(record?.error).toContain("timed out");
+    expect(requireJob(state, job.id)).toMatchObject({
+      enabled: true,
+      state: { lastErrorReason: "timeout" },
+    });
+    expect(requireJob(state, job.id).state.autoDisabled).toBeUndefined();
+    expect(requireJob(state, job.id).state.nextRunAtMs).toBeGreaterThan(SCHEDULED_AT);
+  } finally {
+    stop(state);
+    runner.result.resolve(done);
+    releaseCleanup.resolve();
+    await drain(timer, runner.result.promise, releaseCleanup.promise);
+    resetActiveCronTaskRunsForTests();
+  }
+});
+
+it.each([false, true])(
+  "retries a timed-out one-shot only without reported effects (effects: %s)",
+  async (effects) => {
+    const job = agentJob("prompt-settlement-timeout", 1);
+    job.delivery = { mode: "none" };
+    const runner = pendingRunner(({ onExecutionStarted, onPotentialSideEffects }) => {
+      onExecutionStarted?.(attribution(job.id));
+      if (effects) {
+        onPotentialSideEffects?.();
+      }
+    });
+    const { state, advance, jobState } = await fixture(job, { runIsolatedAgentJob: runner.run });
+    const first = onTimer(state);
     try {
       await runner.started.promise;
       await advance(1_010);
-      await cleanupStarted.promise;
-      const receipt = inspectActiveCronRunReceipt({
-        storePath: state.deps.storePath,
-        jobId: job.id,
-      });
-      if (!receipt) {
-        throw new Error("Expected an admitted cron receipt");
-      }
-      const runId = `cron:${job.id}:${receipt.startedAtMs}:${receipt.receiptId}`;
-      requestActiveCronJobCancellation(job.id, "Cancelled by operator.");
-      expect(readCronRunRecordsForTests(job.id)).toEqual([]);
-      releaseCleanup.resolve();
-      await timer;
-      const record = readCronRunRecordsForTests(job.id).find((entry) => entry.runId === runId);
-      expect(cleanupTimedOutAgentRun).toHaveBeenCalledOnce();
-      expect(record?.status).toBe("timed_out");
-      expect(record?.error).toContain("timed out");
-      expect(requireJob(state, job.id)).toMatchObject({ enabled: true });
-      expect(requireJob(state, job.id).state.nextRunAtMs).toBeGreaterThan(SCHEDULED_AT);
-      expect(requireJob(state, job.id).state.autoDisabled).toBeUndefined();
-      expect(requireJob(state, job.id).state.lastErrorReason).toBe("timeout");
-      expect(record?.sessionKey).toBe("key-attrib");
-      expect(record?.detail).toMatchObject({
-        provider: "deepseek",
-        model: "deepseek-v4-pro",
-        sessionId: "sess-attrib",
-      });
+      await first;
+      await settleRunner(state, job, runner);
+      expect(jobState().lastErrorReason).toBe("timeout");
+      expect(requireJob(state, job.id).enabled).toBe(!effects);
+      expect(jobState().nextRunAtMs).toBe(effects ? undefined : SCHEDULED_AT + 30_000);
     } finally {
       stop(state);
-      runner.result.resolve({ status: "ok", summary: "done" });
-      releaseCleanup.resolve();
-      await drain(timer, runner.result.promise, releaseCleanup.promise);
-      resetActiveCronTaskRunsForTests();
+      runner.result.resolve(done);
+      await drain(first, runner.result.promise);
     }
-  });
+  },
+);
 
-  it("returns cancellation attribution before the core finishes its owned cleanup (#95873)", async () => {
-    resetActiveCronTaskRunsForTests();
-    const job = dueJob("cancel-attribution", {
-      payload: { kind: "agentTurn", message: "work", timeoutSeconds: 0 },
-    });
-    const { storePath } = fixtures.makeStorePath();
-    const activeJobMarker = markCronJobActive(job.id);
-    const entered = createDeferred();
-    const release = createDeferred<{ status: "ok"; summary: string }>();
-    const runIsolatedAgentJob = vi.fn<CronServiceDeps["runIsolatedAgentJob"]>(
-      async ({ onExecutionStarted }) => {
-        onExecutionStarted?.({
-          jobId: job.id,
-          phase: "tool_execution_started",
-          provider: "deepseek",
-          model: "deepseek-v4-pro",
-          sessionId: "sess-attrib",
-          sessionKey: "key-attrib",
-        });
-        entered.resolve();
-        const result = await release.promise;
-        return await trackAsyncWork(() => result);
-      },
-    );
-    const state = createCronRegressionState({
-      storePath,
-      nowMs: () => SCHEDULED_AT,
-      runIsolatedAgentJob,
-    });
-    const work = new AsyncWorkScope();
-    const resultPromise = work.run(() =>
-      executeJobCoreWithTimeout(state, job, {
-        activeJobMarker,
-        runId: `cron:${job.id}:${SCHEDULED_AT}`,
-      }),
-    );
-    try {
-      await entered.promise;
-      requestActiveCronJobCancellation(job.id, "Cancelled by operator.");
-      const result = await resultPromise;
-      expect(result.status).toBe("error");
-      expect(result.error).toBe("Cancelled by operator.");
-      expect(result.provider).toBe("deepseek");
-      expect(result.model).toBe("deepseek-v4-pro");
-      expect(result.sessionId).toBe("sess-attrib");
-      expect(result.sessionKey).toBe("key-attrib");
-      const drained = work.drain();
-      release.resolve({ status: "ok", summary: "done" });
-      await expect(runIsolatedAgentJob.mock.results[0]?.value).resolves.toEqual({
-        status: "ok",
-        summary: "done",
-      });
-      await drained;
-    } finally {
-      stop(state);
-      release.resolve({ status: "ok", summary: "done" });
-      await drain(resultPromise, release.promise);
-      await work.drain();
-      clearCronJobActive(job.id, activeJobMarker);
-      resetActiveCronTaskRunsForTests();
+it.each([
+  { recurring: false, cancel: false },
+  { recurring: true, cancel: false },
+  { recurring: false, cancel: true },
+])(
+  "does not repeat a late interrupted write ($recurring, cancelled: $cancel)",
+  async ({ recurring, cancel }) => {
+    const job = agentJob("late-write-after-timeout", 1);
+    job.delivery = { mode: "none" };
+    job.failureAlert = { mode: "webhook", to: "https://example.invalid/alerts", after: 1 };
+    if (recurring) {
+      job.schedule = { kind: "every", everyMs: 60_000, anchorMs: SCHEDULED_AT };
     }
-  });
-
-  it("notifies setup timeout after startup catch-up finalization", async () => {
-    const job = dueJob("startup-setup-timeout", {
-      payload: { kind: "agentTurn", message: "work", timeoutSeconds: 120 },
-    });
+    let writes = 0;
     const runner = pendingRunner();
-    const onIsolatedAgentSetupTimeout = vi.fn();
-    const { state, advance } = await fixture(job, {
-      onIsolatedAgentSetupTimeout,
-      runIsolatedAgentJob: runner.run,
-    });
-    const catchup = runMissedJobs(state);
-    try {
-      const signal = await runner.started.promise;
-      await advance(60_100);
-      await catchup;
-      expect(signal?.aborted).toBe(true);
-      expect(requireJob(state, job.id).state.lastStatus).toBe("error");
-      expect(requireJob(state, job.id).state.lastError).toContain(
-        "setup timed out before runner start",
-      );
-      expect(onIsolatedAgentSetupTimeout).toHaveBeenCalledWith({
-        job: expect.objectContaining({ id: job.id }),
-        error: expect.stringContaining("setup timed out before runner start"),
-        timeoutMs: 60_000,
+    runner.run
+      .mockImplementationOnce(async (args) => {
+        args.onExecutionStarted?.(attribution(job.id));
+        runner.started.resolve(args.abortSignal);
+        await runner.result.promise;
+        writes += 1;
+        args.onPotentialSideEffects?.();
+        return { ...done, hadPotentialSideEffects: true };
+      })
+      .mockImplementation(async () => {
+        writes += 1;
+        return done;
       });
-    } finally {
-      stop(state);
-      runner.result.resolve({ status: "ok", summary: "done" });
-      await drain(catchup, runner.result.promise);
-    }
-  });
-
-  it.each(["heartbeat"] as const)(
-    "restarts the %s watchdog from the effective heartbeat timeout at handoff",
-    async (kind) => {
-      const job = dueJob(`heartbeat-handoff-${kind}`, {
-        sessionTarget: "main",
-        wakeMode: "now",
-        payload: { kind: "heartbeat" },
-        agentId: "   ",
-        sessionKey: "agent:ops:main",
-        schedule: { kind: "every", everyMs: 60_000, anchorMs: SCHEDULED_AT - 60_000 },
-      });
-      const started = createDeferred<AbortSignal | undefined>();
-      const resolveHeartbeatTimeoutMs = vi.fn(() => 15 * 60_000);
-      const requestHeartbeatAndWait = vi.fn<
-        NonNullable<CronServiceDeps["requestHeartbeatAndWait"]>
-      >(async (_wake, { abortSignal, onAttemptStarted }) => {
-        onAttemptStarted?.();
-        started.resolve(abortSignal);
-        await new Promise<void>((resolve) => {
-          if (abortSignal?.aborted) {
-            resolve();
-          } else {
-            abortSignal?.addEventListener("abort", () => resolve(), { once: true });
-          }
-        });
-        return { status: "failed", reason: "aborted" };
-      });
-      const { state, advance } = await fixture(job, {
-        nowMs: Date.now,
-        defaultAgentId: "main",
-        resolveHeartbeatTimeoutMs,
-        requestHeartbeatAndWait,
-      });
-      const timer = onTimer(state);
-      let settled = false;
-      void timer.then(() => {
-        settled = true;
-      });
-      const signal = await started.promise;
-      await advance(10 * 60_000 + 1);
-      expect(signal?.aborted).toBe(false);
-      expect(settled).toBe(false);
-      await advance(5 * 60_000);
-      await timer;
-      expect(signal?.aborted).toBe(true);
-      expect(settled).toBe(true);
-      expect(resolveHeartbeatTimeoutMs).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ source: "interval", intent: "scheduled", agentId: "ops" }),
-      );
-      expect(requireJob(state, job.id).state.lastError).toContain("job execution timed out");
-    },
-  );
-
-  it("does not spend setup or execution timeout while waiting for cron-nested admission (#41783)", async () => {
-    const job = dueJob("isolated-setup-timeout-lane-wait", {
-      payload: { kind: "agentTurn", message: "work", timeoutSeconds: 1 },
-    });
-    const entered = createDeferred();
-    const release = createDeferred();
-    const blocker = enqueueCommandInLane(CommandLane.CronNested, async () => {
-      entered.resolve();
-      await release.promise;
-    });
-    await entered.promise;
-    const onIsolatedAgentSetupTimeout = vi.fn();
-    const { state, advance } = await fixture(job, {
-      cleanupTimedOutAgentRun: vi.fn(async () => {}),
-      onIsolatedAgentSetupTimeout,
-      runIsolatedAgentJob: vi.fn(async ({ onLaneWait, onExecutionStarted }) => {
-        onLaneWait?.({ waiting: true });
-        return await enqueueCommandInLane(CommandLane.CronNested, async () => {
-          onLaneWait?.({ waiting: false });
-          onExecutionStarted?.();
-          return { status: "ok" as const, summary: "lane released" };
-        });
-      }),
-    });
-    const timer = onTimer(state);
-    let settled = false;
-    void timer.then(() => {
-      settled = true;
-    });
-    try {
-      await advance(60_100);
-      expect(settled).toBe(false);
-      expect(onIsolatedAgentSetupTimeout).not.toHaveBeenCalled();
-      release.resolve();
-      await blocker;
-      await timer;
-      expect(requireJob(state, job.id).state.lastStatus).toBe("ok");
-      expect(requireJob(state, job.id).state.lastError).toBeUndefined();
-    } finally {
-      release.resolve();
-      await blocker;
-      await timer;
-    }
-  });
-
-  it("gives setup progress the full configured timeout and cleans up an abort-ignoring runner (#93912, #29774)", async () => {
-    const job = dueJob("isolated-pre-model-timeout");
-    const execution = {
-      jobId: job.id,
-      agentId: "main",
-      sessionId: "cron-run-session",
-      sessionKey: `agent:main:cron:${job.id}:run:cron-run-session`,
-    };
-    const runner = pendingRunner(({ onExecutionStarted, onExecutionPhase }) => {
-      onExecutionStarted?.({ ...execution, phase: "runner_entered" });
-      for (const phase of [
-        "workspace",
-        "runtime_plugins",
-        "before_agent_reply",
-        "runtime_plugins",
-        "model_resolution",
-        "auth",
-        "context_engine",
-      ] as const) {
-        onExecutionPhase?.({ ...execution, phase });
-      }
-    });
-    const cleanupTimedOutAgentRun = vi.fn<NonNullable<CronServiceDeps["cleanupTimedOutAgentRun"]>>(
-      async () => {},
-    );
-    const onIsolatedAgentSetupTimeout = vi.fn();
-    const { state, advance } = await fixture(job, {
-      cleanupTimedOutAgentRun,
-      onIsolatedAgentSetupTimeout,
-      runIsolatedAgentJob: runner.run,
-    });
-    const timer = onTimer(state);
-    const signal = await runner.started.promise;
-    await advance(60_100);
-    expect(signal?.aborted).toBe(false);
-    expect(cleanupTimedOutAgentRun).not.toHaveBeenCalled();
-    await advance(539_900);
-    expect(signal?.aborted).toBe(false);
-    expect(cleanupTimedOutAgentRun).not.toHaveBeenCalled();
-    await advance(600_000);
-    await timer;
-    expect(signal?.aborted).toBe(true);
-    expect(signal?.reason).toMatchObject({
-      name: "TimeoutError",
-      message: expect.stringContaining("job execution timed out"),
-    });
-    expect(requireJob(state, job.id).state.lastStatus).toBe("error");
-    expect(requireJob(state, job.id).state.lastError).toContain("job execution timed out");
-    expect(requireJob(state, job.id).state.lastError).toContain("context-engine");
-    expect(cleanupTimedOutAgentRun).toHaveBeenCalledExactlyOnceWith({
-      job: expect.objectContaining({ id: job.id }),
-      timeoutMs: 1_200_000,
-      execution: { ...execution, phase: "context_engine" },
-    });
-    expect(onIsolatedAgentSetupTimeout).not.toHaveBeenCalled();
-  });
-
-  it("re-arms the pre-execution watchdog when a fallback runner returns to setup (#82811)", async () => {
-    const job = dueJob("isolated-before-agent-reply-unhandled", {
-      name: "before agent reply unhandled regression",
-      delivery: { mode: "announce", channel: "telegram", to: "19098680", bestEffort: true },
-      failureAlert: { after: 1, mode: "announce", channel: "telegram", to: "12345" },
-    });
-    const runner = pendingRunner(({ onExecutionStarted, onExecutionPhase }) => {
-      onExecutionStarted?.({ jobId: job.id, phase: "runner_entered" });
-      onExecutionPhase?.({ jobId: job.id, phase: "before_agent_reply" });
-      onExecutionStarted?.({
-        jobId: job.id,
-        phase: "runner_entered",
-        isFallback: true,
-        provider: "fallback-provider",
-        model: "fallback-model",
-      });
-      onExecutionPhase?.({ jobId: job.id, phase: "runtime_plugins" });
-    });
-    const cleanupTimedOutAgentRun = vi.fn(async () => {});
     const sendCronFailureAlert = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(
       async () => {},
     );
     const { state, advance } = await fixture(job, {
-      cleanupTimedOutAgentRun,
-      sendCronFailureAlert,
+      nowMs: Date.now,
       runIsolatedAgentJob: runner.run,
+      sendCronFailureAlert,
     });
-    const timer = onTimer(state);
+    const first = onTimer(state);
+    try {
+      await runner.started.promise;
+      if (cancel) {
+        requestActiveCronJobCancellation(job.id, "synthetic cancellation");
+      }
+      await advance(1_010);
+      await first;
+      await advance(30_000);
+      await onTimer(state);
+      expect(runner.run).toHaveBeenCalledTimes(1);
+      const pendingNextRunAtMs = requireJob(state, job.id).state.nextRunAtMs;
+      runner.result.resolve(done);
+      await vi.waitFor(() =>
+        expect(
+          inspectActiveCronRunReceipt({ storePath: state.deps.storePath, jobId: job.id }),
+        ).toBeUndefined(),
+      );
+      await onTimer(state);
+      expect(writes).toBe(1);
+      expect(pendingNextRunAtMs !== undefined && pendingNextRunAtMs > SCHEDULED_AT).toBe(false);
+      const stored = requireJob(state, job.id);
+      expect(stored.enabled).toBe(recurring);
+      if (recurring) {
+        expect(stored.state.nextRunAtMs).toBe(SCHEDULED_AT + 60_000);
+      } else {
+        expect(stored.state.nextRunAtMs).toBeUndefined();
+      }
+      await vi.waitFor(() => expect(sendCronFailureAlert).toHaveBeenCalledOnce());
+      expect(sendCronFailureAlert.mock.calls[0]?.[0].payload.text).toContain(
+        "may have made changes",
+      );
+    } finally {
+      stop(state);
+      runner.result.resolve(done);
+      await drain(first);
+    }
+  },
+);
+
+it.each(["one-shot", "recurring"])(
+  "fences %s timeout retries until the original execution settles",
+  async (mode) => {
+    const job = agentJob(`timeout-retry-settlement-${mode}`, 1);
+    job.delivery = { mode: "none" };
+    if (mode === "recurring") {
+      job.schedule = { kind: "every", everyMs: 60_000, anchorMs: SCHEDULED_AT };
+    }
+    const cleanup = createDeferred();
+    const runner = pendingRunner();
+    runner.run
+      .mockImplementationOnce(async (args) => {
+        args.onExecutionStarted?.(attribution(job.id));
+        runner.started.resolve(args.abortSignal);
+        return await runner.result.promise;
+      })
+      .mockResolvedValue(done);
+    const { state, advance, jobState } = await fixture(job, {
+      nowMs: Date.now,
+      runIsolatedAgentJob: runner.run,
+      cleanupTimedOutAgentRun: async () => {
+        if (mode === "one-shot") {
+          throw new Error("cleanup unavailable");
+        }
+        await cleanup.promise;
+      },
+    });
+    const first = onTimer(state);
+    try {
+      await runner.started.promise;
+      await advance(mode === "recurring" ? 21_010 : 1_010);
+      await first;
+      expect(jobState().runningAtMs).toBeDefined();
+      expect(requireJob(state, job.id).enabled).toBe(true);
+      expect(
+        inspectActiveCronRunReceipt({ storePath: state.deps.storePath, jobId: job.id }),
+      ).toBeDefined();
+      expect(jobState().nextRunAtMs).toBeLessThanOrEqual(SCHEDULED_AT);
+      vi.setSystemTime(SCHEDULED_AT + 120_000);
+      await onTimer(state);
+      expect(runner.run).toHaveBeenCalledTimes(1);
+      await settleRunner(state, job, runner);
+      expect(jobState().lastStatus).toBe("error");
+      expect(jobState().nextRunAtMs).toBeGreaterThan(SCHEDULED_AT);
+      expect(jobState().nextRunAtMs).toBeLessThan(Date.now());
+      expect(readCronRunRecordsForTests(job.id)).toHaveLength(1);
+      expect(jobState().consecutiveErrors).toBe(1);
+      await onTimer(state);
+      expect(runner.run).toHaveBeenCalledTimes(2);
+      expect(jobState().lastStatus).toBe("ok");
+      expect(readCronRunRecordsForTests(job.id)).toHaveLength(2);
+      expect(readCronRunRecordsForTests(job.id)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ status: "timed_out" }),
+          expect.objectContaining({ status: "succeeded" }),
+        ]),
+      );
+    } finally {
+      stop(state);
+      runner.result.resolve(done);
+      cleanup.resolve();
+      await drain(first);
+    }
+  },
+);
+
+it.each([true, false])(
+  "uses the settled restart transcript only for the same run key (same: %s)",
+  async (sameKey) => {
+    const job = dueJob("restart-compaction", { delivery: { mode: "none" } });
+    const entered = createDeferred();
+    const release = createDeferred();
+    const sessionKey = "agent:main:cron:restart-compaction:run:original";
+    const { state, jobState } = await fixture(job, {
+      runIsolatedAgentJob: async ({ onExecutionStarted }) => {
+        onExecutionStarted?.({ jobId: job.id, sessionKey, sessionId: "original" });
+        entered.resolve();
+        await release.promise;
+        return {
+          status: "error",
+          interruptedByRestart: true,
+          sessionKey: sameKey ? sessionKey : "agent:main:cron:other:run:other",
+          sessionId: "compacted",
+        };
+      },
+    });
+    const tick = onTimer(state);
+    try {
+      await entered.promise;
+      expect(abortActiveCronTaskRuns()).toBe(1);
+      await tick;
+      release.resolve();
+      await waitForCronJobRun(state, job.id);
+      expect(jobState().restartResume?.sessionId).toBe(sameKey ? "compacted" : "original");
+    } finally {
+      release.resolve();
+      stop(state);
+      await drain(tick);
+    }
+  },
+);
+
+it("returns cancellation attribution before the core finishes its owned cleanup (#95873)", async () => {
+  resetActiveCronTaskRunsForTests();
+  const job = agentJob("cancel-attribution", 0);
+  const { storePath } = fixtures.makeStorePath();
+  const activeJobMarker = markCronJobActive(job.id);
+  const entered = createDeferred();
+  const release = createDeferred<{ status: "ok"; summary: string }>();
+  const runIsolatedAgentJob = vi.fn<CronServiceDeps["runIsolatedAgentJob"]>(
+    async ({ onExecutionStarted }) => {
+      onExecutionStarted?.(attribution(job.id));
+      entered.resolve();
+      const result = await release.promise;
+      return await trackAsyncWork(() => result);
+    },
+  );
+  const state = createCronRegressionState({
+    storePath,
+    nowMs: () => SCHEDULED_AT,
+    runIsolatedAgentJob,
+  });
+  const work = new AsyncWorkScope();
+  const resultPromise = work.run(() =>
+    executeJobCoreWithTimeout(state, job, {
+      activeJobMarker,
+      runId: `cron:${job.id}:${SCHEDULED_AT}`,
+    }),
+  );
+  try {
+    await entered.promise;
+    requestActiveCronJobCancellation(job.id, "Cancelled by operator.");
+    const result = await resultPromise;
+    expect(result).toMatchObject({
+      status: "error",
+      error: "Cancelled by operator.",
+      ...agentIdentity,
+    });
+    const drained = work.drain();
+    release.resolve(done);
+    await expect(runIsolatedAgentJob.mock.results[0]?.value).resolves.toEqual({
+      status: "ok",
+      summary: "done",
+    });
+    await drained;
+  } finally {
+    stop(state);
+    release.resolve(done);
+    await drain(resultPromise, release.promise);
+    await work.drain();
+    clearCronJobActive(job.id, activeJobMarker);
+    resetActiveCronTaskRunsForTests();
+  }
+});
+
+it("gives CPU-starved isolated setup time to run but still bounds a hung runner", async () => {
+  const job = agentJob("busy-setup", 600);
+  const runner = pendingRunner();
+  const { state, advance } = await fixture(job, { runIsolatedAgentJob: runner.run });
+  const cpu = vi.spyOn(process, "threadCpuUsage").mockImplementation(() => ({
+    user: performance.now() * 1_000,
+    system: 0,
+  }));
+  const run = executeJobCoreWithTimeout(state, job);
+  try {
+    const signal = await runner.started.promise;
+    await advance(175_000);
+    expect(signal?.aborted).toBe(false);
+    await advance(65_000);
+    expect(signal?.aborted).toBe(true);
+    expect((await run).isolatedAgentSetupTimeout?.timeoutMs).toBe(240_000);
+  } finally {
+    cpu.mockRestore();
+    runner.result.resolve(done);
+    await drain(run, runner.result.promise);
+  }
+});
+
+it("notifies setup timeout while execution settlement is pending", async () => {
+  const job = agentJob("startup-setup-timeout", 120);
+  const runner = pendingRunner();
+  const onIsolatedAgentSetupTimeout = vi.fn();
+  const { state, advance, jobState } = await fixture(job, {
+    onIsolatedAgentSetupTimeout,
+    runIsolatedAgentJob: runner.run,
+  });
+  const catchup = runMissedJobs(state);
+  try {
     const signal = await runner.started.promise;
     await advance(60_100);
-    await timer;
-    const diagnostic =
-      "cron: isolated agent run stalled before execution start (last phase: runtime-plugins)";
-    const result = requireJob(state, job.id);
+    await catchup;
     expect(signal?.aborted).toBe(true);
-    expect(result.state.lastStatus).toBe("error");
-    expect(result.state.lastError).toBe(diagnostic);
-    expect(result.state.lastDiagnosticSummary).toBe(diagnostic);
-    expect(result.state.lastDiagnostics).toEqual({
-      summary: diagnostic,
-      entries: [{ source: "cron-setup", severity: "error", message: diagnostic, ts: SCHEDULED_AT }],
-    });
-    expect(cleanupTimedOutAgentRun).toHaveBeenCalledOnce();
-    expect(sendCronFailureAlert).toHaveBeenCalledExactlyOnceWith({
+    expect(jobState().runningAtMs).toBeDefined();
+    expect(onIsolatedAgentSetupTimeout).toHaveBeenCalledWith({
       job: expect.objectContaining({ id: job.id }),
-      routing: { defaultAgentId: "main" },
-      payload: {
-        text: 'Automation "before agent reply unhandled regression" failed 1 times\nCause: timeout',
-      },
-      runAtMs: expect.any(Number),
-      channel: "telegram",
-      to: "12345",
-      mode: "announce",
-      accountId: undefined,
-      threadId: undefined,
-      inheritSessionThread: false,
-      onDeliverySettled: expect.any(Function),
+      error: expect.stringContaining("setup timed out before runner start"),
+      timeoutMs: 60_000,
     });
-  });
+    await settleRunner(state, job, runner);
+    expect(jobState()).toMatchObject({
+      lastStatus: "error",
+      lastError: expect.stringContaining("setup timed out before runner start"),
+    });
+    expect(onIsolatedAgentSetupTimeout).toHaveBeenCalledOnce();
+  } finally {
+    stop(state);
+    runner.result.resolve(done);
+    await drain(catchup, runner.result.promise);
+  }
+});
 
-  it("disables the outer watchdog for an unlimited main system-event heartbeat", async () => {
-    const job = dueJob("unlimited-systemEvent", {
-      sessionTarget: "main",
-      wakeMode: "now",
-      payload: { kind: "systemEvent", text: "check heartbeat work" },
-    });
-    const started = createDeferred();
+it.each(["finite", "unlimited", "trigger evaluating"] as const)(
+  "keeps the correct execution deadline: %s",
+  async (mode) => {
+    const finite = mode === "finite";
+    const unlimited = mode === "unlimited";
+    const job =
+      finite || unlimited
+        ? dueJob(`session-deadline-${mode}`, {
+            agentId: "ops",
+            sessionKey: "agent:ops:main",
+            sessionTarget: "main",
+            wakeMode: "now",
+            payload: {
+              kind: "agentTurn",
+              message: "check scheduled work",
+              timeoutSeconds: finite ? 15 * 60 : 0,
+            },
+          })
+        : sessionEventJob("session-trigger-watchdog", {
+            trigger: { script: "return { fire: true };" },
+          });
+    const started = createDeferred<AbortSignal | undefined>();
     const release = createDeferred();
+    const runSessionEvent = vi.fn<NonNullable<CronServiceDeps["runSessionEvent"]>>(
+      async ({ abortSignal, onExecutionStarted }) => {
+        onExecutionStarted?.({ jobId: job.id, phase: "model_call_started" });
+        started.resolve(abortSignal);
+        if (unlimited) {
+          await release.promise;
+        } else {
+          await new Promise<void>((resolve) => {
+            if (abortSignal?.aborted) {
+              resolve();
+            } else {
+              abortSignal?.addEventListener("abort", () => resolve(), { once: true });
+            }
+          });
+        }
+        return finite ? { status: "error", error: "aborted" } : { status: "ok" };
+      },
+    );
     const { state, advance } = await fixture(job, {
       nowMs: Date.now,
       defaultAgentId: "main",
-      resolveHeartbeatTimeoutMs: vi.fn(() => undefined),
-      requestHeartbeatAndWait: vi.fn(async (_wake, { onQueued, onAttemptStarted }) => {
-        onQueued?.();
-        onAttemptStarted?.();
-        started.resolve();
-        await release.promise;
-        return { status: "ran" as const, durationMs: 1 };
-      }),
+      runSessionEvent,
+      ...(!finite && !unlimited
+        ? {
+            evaluateCronTrigger: vi.fn(async () => {
+              started.resolve(undefined);
+              await release.promise;
+              throw new Error("synthetic trigger interrupted");
+            }),
+          }
+        : {}),
     });
     const timer = onTimer(state);
     let settled = false;
@@ -493,44 +809,151 @@ describe("cron execution watchdogs", () => {
       settled = true;
     });
     try {
-      await started.promise;
-      await advance(20 * 60_000);
-      expect(settled).toBe(false);
-      release.resolve();
-      await timer;
-      expect(requireJob(state, job.id).state.lastStatus).toBe("ok");
+      const signal = await started.promise;
+      await advance(unlimited ? 20 * 60_000 : 10 * 60_000 + 1);
+      if (finite) {
+        expect(signal?.aborted).toBe(false);
+        expect(settled).toBe(false);
+        await advance(5 * 60_000);
+        await timer;
+        expect(signal?.aborted).toBe(true);
+        expect(settled).toBe(true);
+        expect(runSessionEvent).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            job: expect.objectContaining({ agentId: "ops", sessionKey: "agent:ops:main" }),
+          }),
+        );
+      } else if (unlimited) {
+        expect(settled).toBe(false);
+        release.resolve();
+        await timer;
+        expect(requireJob(state, job.id).state.lastStatus).toBe("ok");
+        return;
+      } else {
+        await timer;
+        expect(runSessionEvent).not.toHaveBeenCalled();
+        release.resolve();
+      }
+      await vi.waitFor(() =>
+        expect(requireJob(state, job.id).state.lastError).toContain(
+          finite ? "job execution timed out" : "setup timed out before runner start",
+        ),
+      );
     } finally {
       release.resolve();
-      await timer;
+      if (unlimited) {
+        await timer;
+      }
+    }
+  },
+);
+
+it("gives setup progress the full configured timeout and cleans up an abort-ignoring runner (#93912, #29774)", async () => {
+  const job = dueJob("isolated-pre-model-timeout");
+  const execution = {
+    jobId: job.id,
+    agentId: "main",
+    sessionId: "cron-run-session",
+    sessionKey: `agent:main:cron:${job.id}:run:cron-run-session`,
+  };
+  const runner = pendingRunner(({ onExecutionStarted, onExecutionPhase }) => {
+    onExecutionStarted?.({ ...execution, phase: "runner_entered" });
+    for (const phase of [
+      "workspace",
+      "runtime_plugins",
+      "before_agent_reply",
+      "runtime_plugins",
+      "model_resolution",
+      "auth",
+      "context_engine",
+    ] as const) {
+      onExecutionPhase?.({ ...execution, phase });
     }
   });
-
-  it("keeps the cron deadline while a heartbeat-backed trigger is still evaluating", async () => {
-    const job = dueJob("heartbeat-trigger-watchdog", {
-      sessionTarget: "main",
-      wakeMode: "now",
-      payload: { kind: "systemEvent", text: "check heartbeat work" },
-      schedule: { kind: "every", everyMs: 60_000, anchorMs: SCHEDULED_AT - 60_000 },
-      trigger: { script: "return { fire: true };" },
-    });
-    const started = createDeferred();
-    const resolveHeartbeatTimeoutMs = vi.fn(() => 15 * 60_000);
-    const { state, advance } = await fixture(job, {
-      nowMs: Date.now,
-      defaultAgentId: "main",
-      resolveHeartbeatTimeoutMs,
-      requestHeartbeatAndWait: vi.fn(async () => ({ status: "ran" as const, durationMs: 1 })),
-      evaluateCronTrigger: vi.fn(async () => {
-        started.resolve();
-        return await new Promise<never>(() => {});
-      }),
-    });
-    const timer = onTimer(state);
-    await started.promise;
-    await advance(10 * 60_000 + 1);
-    await timer;
-    expect(resolveHeartbeatTimeoutMs).not.toHaveBeenCalled();
-    expect(state.deps.requestHeartbeatAndWait).not.toHaveBeenCalled();
-    expect(requireJob(state, job.id).state.lastError).toContain("job execution timed out");
+  const cleanupTimedOutAgentRun = vi.fn<NonNullable<CronServiceDeps["cleanupTimedOutAgentRun"]>>(
+    async () => {},
+  );
+  const onIsolatedAgentSetupTimeout = vi.fn();
+  const { state, advance } = await fixture(job, {
+    cleanupTimedOutAgentRun,
+    onIsolatedAgentSetupTimeout,
+    runIsolatedAgentJob: runner.run,
   });
+  const timer = onTimer(state);
+  const signal = await runner.started.promise;
+  for (const elapsed of [60_100, 539_900]) {
+    await advance(elapsed);
+    expect(signal?.aborted).toBe(false);
+    expect(cleanupTimedOutAgentRun).not.toHaveBeenCalled();
+  }
+  await advance(600_000);
+  await timer;
+  expect(signal?.aborted).toBe(true);
+  expect(signal?.reason).toMatchObject({
+    name: "TimeoutError",
+    message: expect.stringContaining("job execution timed out"),
+  });
+  await settleRunner(state, job, runner);
+  expect(requireJob(state, job.id).state.lastStatus).toBe("error");
+  expect(requireJob(state, job.id).state.lastError).toContain("job execution timed out");
+  expect(requireJob(state, job.id).state.lastError).toContain("context-engine");
+  expect(cleanupTimedOutAgentRun).toHaveBeenCalledExactlyOnceWith({
+    job: expect.objectContaining({ id: job.id }),
+    timeoutMs: 1_200_000,
+    execution: { ...execution, phase: "context_engine" },
+  });
+  expect(onIsolatedAgentSetupTimeout).not.toHaveBeenCalled();
+});
+
+it("re-arms the pre-execution watchdog when a fallback runner returns to setup (#82811)", async () => {
+  const job = dueJob("isolated-before-agent-reply-unhandled", {
+    name: "before agent reply unhandled regression",
+    delivery: { mode: "announce", channel: "telegram", to: "19098680", bestEffort: true },
+    failureAlert: { after: 1, mode: "announce", channel: "telegram", to: "12345" },
+  });
+  const runner = pendingRunner(({ onExecutionStarted, onExecutionPhase }) => {
+    onExecutionStarted?.({ jobId: job.id, phase: "runner_entered" });
+    onExecutionPhase?.({ jobId: job.id, phase: "before_agent_reply" });
+    onExecutionStarted?.({
+      jobId: job.id,
+      phase: "runner_entered",
+      isFallback: true,
+      provider: "fallback-provider",
+      model: "fallback-model",
+    });
+    onExecutionPhase?.({ jobId: job.id, phase: "runtime_plugins" });
+  });
+  const cleanupTimedOutAgentRun = vi.fn(async () => {});
+  const sendCronFailureAlert = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(
+    async () => {},
+  );
+  const onIsolatedAgentSetupTimeout = vi.fn();
+  const { state, advance } = await fixture(job, {
+    cleanupTimedOutAgentRun,
+    sendCronFailureAlert,
+    onIsolatedAgentSetupTimeout,
+    runIsolatedAgentJob: runner.run,
+  });
+  const timer = onTimer(state);
+  const signal = await runner.started.promise;
+  await advance(60_100);
+  await timer;
+  await settleRunner(state, job, runner);
+  const diagnostic =
+    "cron: agent run stalled before execution start (last phase: runtime-plugins) — check this automation's run history for a later attempt before retrying.";
+  const result = requireJob(state, job.id);
+  expect(signal?.aborted).toBe(true);
+  expect(result.state.lastStatus).toBe("error");
+  expect(result.state.lastError).toBe(diagnostic);
+  expect(result.state.lastDiagnosticSummary).toBe(diagnostic);
+  expect(result.state.lastDiagnostics).toEqual({
+    summary: diagnostic,
+    entries: [{ source: "cron-setup", severity: "error", message: diagnostic, ts: SCHEDULED_AT }],
+  });
+  expect(cleanupTimedOutAgentRun).toHaveBeenCalledOnce();
+  expect(sendCronFailureAlert).toHaveBeenCalledOnce();
+  expect(sendCronFailureAlert.mock.calls[0]?.[0].payload.text).toContain(
+    "The run was interrupted before it finished.",
+  );
+  expect(onIsolatedAgentSetupTimeout).not.toHaveBeenCalled();
 });

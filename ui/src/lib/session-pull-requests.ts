@@ -9,11 +9,15 @@ import type {
 import {
   CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT,
   CONTROL_UI_SESSION_PULL_REQUESTS_MAX_KEYS,
+  SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
 } from "../../../src/gateway/control-ui-contract.js";
+import { operatorScopeSatisfied } from "../../../src/shared/operator-scope-compat.js";
+import { pendingReconnectReply } from "../app/connection-bootstrap.ts";
 import type { ApplicationGateway } from "../app/gateway.ts";
 import { createGatewayConnectionLifecycle } from "./gateway-connection-lifecycle.ts";
 import { canCallGatewayMethod } from "./gateway-methods.ts";
 import { createGatewaySetSyncLifecycle } from "./gateway-set-sync-lifecycle.ts";
+import { primarySessionPullRequest } from "./session-pull-request-presentation.ts";
 import { readSessionChangedEvent } from "./sessions/reconcile.ts";
 import { uiSessionEventMatches } from "./sessions/session-key.ts";
 
@@ -28,12 +32,7 @@ export function summarizeSessionPullRequests(
   pullRequests: readonly ControlUiSessionPullRequest[],
   previous?: SessionCatalogPullRequestSummary,
 ): SessionCatalogPullRequestSummary | undefined {
-  // Keep active work ahead of newer merged/closed history, as the sidebar and PR menu do.
-  const current =
-    pullRequests.find(({ state }) => state === "open") ??
-    pullRequests.find(({ state }) => state === "draft") ??
-    pullRequests.find(({ state }) => state === "merged") ??
-    pullRequests[0];
+  const current = primarySessionPullRequest(pullRequests);
   if (!current) {
     return undefined;
   }
@@ -44,8 +43,6 @@ export function summarizeSessionPullRequests(
     ? previous
     : { numbers, state: current.state };
 }
-
-export const SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD = "controlUi.sessionPullRequests.subscribe";
 
 const STRUCTURAL_SESSION_REASONS = new Set<unknown>([
   "new",
@@ -59,7 +56,7 @@ export type SessionPullRequestSnapshotStore = {
   watch: (
     owner: object,
     sessionKeys: readonly string[],
-    options?: { foreground?: boolean; passive?: boolean },
+    options?: { foreground?: boolean; passive?: boolean; automatic?: boolean },
   ) => void;
   unwatch: (owner: object) => void;
   load: (
@@ -92,10 +89,11 @@ export function sessionPullRequestsForGateway(
   }
   const watchedByOwner = new Map<
     object,
-    { keys: Set<string>; foreground: boolean; passive: boolean }
+    { keys: Set<string>; foreground: boolean; passive: boolean; explicit: boolean }
   >();
   let orderedWatchedKeys: string[] | undefined;
   let orderedRequestedKeys: string[] = [];
+  let orderedPassiveKeys: string[] = [];
   const loadTokens = new WeakMap<object, object>();
   const snapshots = new Map<string, ControlUiSessionPullRequestSnapshot>();
   const listeners = new Set<() => void>();
@@ -103,14 +101,18 @@ export function sessionPullRequestsForGateway(
     string,
     Set<(snapshot: ControlUiSessionPullRequestSnapshot | undefined) => void>
   >();
-  const pendingRefreshKeys = new Set<string>();
+  const pendingRefreshes = new Map<string, boolean>();
   const automaticRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const connection = createGatewayConnectionLifecycle(gateway.snapshot);
   let subscriptionMayExist = false;
-  let refreshing: readonly string[] | null = null;
+  let refreshing: Map<string, boolean> | null = null;
+  let deferred: Promise<boolean> | undefined;
 
   const canReadPullRequests = () =>
     canCallGatewayMethod(gateway.snapshot, SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD, "operator.read");
+  const canReadAllPullRequests = () =>
+    operatorScopeSatisfied("operator.read", gateway.snapshot.hello?.auth?.scopes ?? []);
+  let broadRead = canReadAllPullRequests();
 
   const notify = () => Array.from(listeners).forEach((listener) => listener());
 
@@ -153,6 +155,9 @@ export function sessionPullRequestsForGateway(
     }
     const keys = new Map<string, number>();
     for (const watched of watchedByOwner.values()) {
+      if (watched.passive && !canReadAllPullRequests()) {
+        continue;
+      }
       for (const key of watched.keys) {
         const priority = watched.passive ? 0 : watched.foreground ? 2 : 1;
         keys.set(key, Math.max(keys.get(key) ?? 0, priority));
@@ -166,10 +171,10 @@ export function sessionPullRequestsForGateway(
       .slice(0, CONTROL_UI_SESSION_PULL_REQUESTS_MAX_KEYS);
     orderedWatchedKeys = ordered.map(([key]) => key);
     orderedRequestedKeys = ordered.filter(([, priority]) => priority > 0).map(([key]) => key);
+    orderedPassiveKeys = ordered.filter(([, priority]) => priority === 0).map(([key]) => key);
     return orderedWatchedKeys;
   };
 
-  // Passive row decoration retains snapshots without asking the Gateway to poll Git.
   const requestedKeys = () => {
     watchedKeys();
     return orderedRequestedKeys;
@@ -178,15 +183,18 @@ export function sessionPullRequestsForGateway(
   const pruneUnwatched = () => {
     const watched = new Set(watchedKeys());
     const requested = new Set(requestedKeys());
+    let removed = false;
     for (const [key, timer] of automaticRefreshTimers) {
       if (!requested.has(key)) {
         clearTimeout(timer);
         automaticRefreshTimers.delete(key);
       }
     }
-    for (const key of pendingRefreshKeys) {
-      if (!requested.has(key)) {
-        pendingRefreshKeys.delete(key);
+    for (const refreshes of [pendingRefreshes, refreshing]) {
+      for (const key of refreshes?.keys() ?? []) {
+        if (!requested.has(key)) {
+          refreshes?.delete(key);
+        }
       }
     }
     for (const key of waiters.keys()) {
@@ -197,23 +205,35 @@ export function sessionPullRequestsForGateway(
     for (const key of snapshots.keys()) {
       if (!watched.has(key)) {
         snapshots.delete(key);
+        removed = true;
       }
+    }
+    if (removed) {
+      notify();
     }
   };
 
   const isActive = () => watchedByOwner.size > 0 || listeners.size > 0 || waiters.size > 0;
 
+  const rememberRefresh = (key: string, explicit: boolean) => {
+    pendingRefreshes.set(key, explicit || pendingRefreshes.get(key) === true);
+  };
+
   const retainRefreshIntent = (keys: readonly string[]) => {
-    for (const key of refreshing ?? []) {
+    for (const [key, explicit] of refreshing ?? []) {
       if (keys.includes(key)) {
-        pendingRefreshKeys.add(key);
+        rememberRefresh(key, explicit);
       }
     }
   };
 
   const retireConnection = () => {
+    deferred = undefined;
     subscriptionMayExist = false;
     retainRefreshIntent(watchedKeys());
+    for (const key of pendingRefreshes.keys()) {
+      pendingRefreshes.set(key, false);
+    }
     lifecycle.clearRequest();
     refreshing = null;
     clearSnapshotsAndWaiters();
@@ -221,11 +241,15 @@ export function sessionPullRequestsForGateway(
 
   const handleGatewaySnapshot = (snapshot: ApplicationGateway["snapshot"]) => {
     const changed = connection.transition(snapshot);
-    if (changed) {
+    const nextBroadRead = canReadAllPullRequests();
+    const readScopeChanged = broadRead !== nextBroadRead;
+    broadRead = nextBroadRead;
+    if (changed || readScopeChanged) {
+      orderedWatchedKeys = undefined;
       retireConnection();
     }
-    if (changed || snapshot.hello !== lifecycle.requestHello) {
-      retry.reset();
+    if (changed || readScopeChanged || snapshot.hello !== lifecycle.requestHello) {
+      lifecycle.resetRetry();
       lifecycle.schedule();
     }
   };
@@ -259,6 +283,17 @@ export function sessionPullRequestsForGateway(
     if (event.event === "sessions.changed") {
       const changed = readSessionChangedEvent(event.payload);
       const reason = asNullableRecord(event.payload)?.reason;
+      if (
+        !changed &&
+        ["delete", "sharing", "profile-identity"].includes(String(reason)) &&
+        !operatorScopeSatisfied("operator.read", gateway.snapshot.hello?.auth?.scopes ?? [])
+      ) {
+        clearSnapshotsAndWaiters();
+        for (const key of requestedKeys()) {
+          enqueueRefresh(key);
+        }
+        return;
+      }
       if (!changed || !STRUCTURAL_SESSION_REASONS.has(reason)) {
         return;
       }
@@ -303,8 +338,11 @@ export function sessionPullRequestsForGateway(
       let next = snapshot;
       if (
         current &&
+        !snapshot.discardPrevious &&
         canRetainCurrent &&
-        (snapshot.status === "rate-limited" || snapshot.status === "unavailable") &&
+        (snapshot.branchRead === false ||
+          snapshot.status === "rate-limited" ||
+          snapshot.status === "unavailable") &&
         snapshot.pullRequests.length === 0
       ) {
         next = {
@@ -312,6 +350,23 @@ export function sessionPullRequestsForGateway(
           pullRequests: current.pullRequests,
           branch: snapshot.branch ?? current.branch,
           repository: snapshot.repository ?? current.repository,
+        };
+      }
+      if (snapshot.branchRead === false && current?.taskPullRequests) {
+        const retained = new Map(
+          current.taskPullRequests.map((task) => [task.url, task.pullRequest]),
+        );
+        next = {
+          ...next,
+          taskPullRequests: snapshot.taskPullRequests?.map((task) => {
+            const prior = retained.get(task.url);
+            return Object.assign({}, task, {
+              pullRequest:
+                prior && prior.state === (task.pullRequest?.state ?? prior.state)
+                  ? prior
+                  : task.pullRequest,
+            });
+          }),
         };
       }
       snapshots.set(sessionKey, next);
@@ -328,12 +383,12 @@ export function sessionPullRequestsForGateway(
     onSnapshot: handleGatewaySnapshot,
     onEvent: handleGatewayEvent,
     onAttach: () => {
-      if (connection.transition(gateway.snapshot)) {
-        retireConnection();
-      }
+      handleGatewaySnapshot(gateway.snapshot);
       lifecycle.clearRequest();
     },
     onDetach: () => {
+      deferred = undefined;
+      pendingRefreshes.clear();
       refreshing = null;
       snapshots.clear();
       for (const timer of automaticRefreshTimers.values()) {
@@ -342,7 +397,6 @@ export function sessionPullRequestsForGateway(
       automaticRefreshTimers.clear();
     },
   });
-  const { retry } = lifecycle;
 
   function sync() {
     const snapshot = gateway.snapshot;
@@ -357,11 +411,11 @@ export function sessionPullRequestsForGateway(
       return;
     }
     const desiredKeys = requestedKeys();
-    const sessionKeys =
-      typeof document !== "undefined" && document.visibilityState === "hidden" ? [] : desiredKeys;
-    const signature = JSON.stringify(sessionKeys.toSorted());
-    // Capability changes do not clear a subscription already sent on this connection.
-    if (sessionKeys.length === 0 && !subscriptionMayExist) {
+    const hidden = typeof document !== "undefined" && document.visibilityState === "hidden";
+    const sessionKeys = hidden ? [] : desiredKeys;
+    const passiveSessionKeys = hidden ? [] : orderedPassiveKeys;
+    const signature = JSON.stringify([sessionKeys.toSorted(), passiveSessionKeys.toSorted()]);
+    if (sessionKeys.length === 0 && passiveSessionKeys.length === 0 && !subscriptionMayExist) {
       if (!isActive()) {
         lifecycle.detach();
       }
@@ -369,42 +423,59 @@ export function sessionPullRequestsForGateway(
     }
     const sameRequest = lifecycle.matchesRequest(signature);
     if (refreshing !== null && !sameRequest) {
-      // A replacement retires the old acknowledgement, not its retained intent.
-      // Hidden tabs keep desired keys so their refresh resumes when shown again.
       retainRefreshIntent(desiredKeys);
     }
-    const sessionKeySet = new Set(sessionKeys);
-    const refreshSessionKeys = [...pendingRefreshKeys].filter((key) => sessionKeySet.has(key));
-    if (sameRequest && refreshSessionKeys.length === 0) {
+    const reply = pendingReconnectReply(client);
+    const refreshSessionKeys = sessionKeys.filter((key) =>
+      reply ? pendingRefreshes.get(key) : pendingRefreshes.has(key),
+    );
+    if (reply && (sessionKeys.length || passiveSessionKeys.length)) {
+      if (deferred !== reply) {
+        deferred = reply;
+        void reply.then((resume) => {
+          if (deferred === reply) {
+            deferred = undefined;
+            if (resume && gateway.snapshot.client === client) {
+              lifecycle.schedule();
+            }
+          }
+        });
+      }
+      if (
+        !refreshSessionKeys.length &&
+        ![...watchedByOwner.values()].some((watch) => watch.explicit)
+      ) {
+        return;
+      }
+    }
+    if (sameRequest && (refreshing || !refreshSessionKeys.length)) {
       if (!isActive()) {
         lifecycle.detach();
       }
       return;
     }
-    // Repeated hints for the same watched union coalesce behind its current
-    // request. Membership changes still supersede immediately (notably hide).
-    if (refreshing !== null && sameRequest) {
-      return;
-    }
-    refreshing = refreshSessionKeys;
+    refreshing = new Map();
     for (const key of refreshSessionKeys) {
-      pendingRefreshKeys.delete(key);
+      refreshing.set(key, pendingRefreshes.get(key) === true);
+      pendingRefreshes.delete(key);
     }
-    subscriptionMayExist ||= sessionKeys.length > 0;
+    subscriptionMayExist ||= sessionKeys.length > 0 || passiveSessionKeys.length > 0;
     lifecycle.send(
       client,
       SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
-      { sessionKeys, ...(refreshSessionKeys.length > 0 ? { refreshSessionKeys } : {}) },
+      {
+        sessionKeys,
+        ...(passiveSessionKeys.length > 0 ? { passiveSessionKeys } : {}),
+        ...(refreshSessionKeys.length > 0 ? { refreshSessionKeys } : {}),
+      },
       signature,
       {
         onSuccess: () => {
-          subscriptionMayExist = sessionKeys.length > 0;
+          subscriptionMayExist = sessionKeys.length > 0 || passiveSessionKeys.length > 0;
         },
         onError: () => {
-          for (const key of refreshSessionKeys) {
-            pendingRefreshKeys.add(key);
-          }
-          retry.schedule(() => {
+          retainRefreshIntent(requestedKeys());
+          lifecycle.scheduleRetry(() => {
             if (lifecycle.attached && isActive()) {
               lifecycle.schedule();
             }
@@ -415,7 +486,7 @@ export function sessionPullRequestsForGateway(
         },
         onSettled: (acknowledged) => {
           refreshing = null;
-          if (acknowledged && pendingRefreshKeys.size > 0) {
+          if (acknowledged && pendingRefreshes.size > 0) {
             lifecycle.schedule();
           }
         },
@@ -429,16 +500,18 @@ export function sessionPullRequestsForGateway(
   const watch = (
     owner: object,
     sessionKeys: readonly string[],
-    options: { foreground?: boolean; passive?: boolean } = {},
+    options: { foreground?: boolean; passive?: boolean; automatic?: boolean } = {},
   ) => {
     const wasActive = isActive();
     const next = new Set(sessionKeys.map((key) => key.trim()).filter(Boolean));
     const current = watchedByOwner.get(owner);
+    const explicit = options.foreground === true && !options.automatic;
     const unchanged =
       current === undefined
         ? next.size === 0
         : current.keys.size === next.size &&
           current.foreground === (options.foreground === true) &&
+          current.explicit === explicit &&
           current.passive === (options.passive === true) &&
           [...next].every((sessionKey) => current.keys.has(sessionKey));
     if (unchanged) {
@@ -450,11 +523,12 @@ export function sessionPullRequestsForGateway(
       watchedByOwner.set(owner, {
         keys: next,
         foreground: options.foreground === true,
+        explicit,
         passive: options.passive === true,
       });
     }
     orderedWatchedKeys = undefined;
-    retry.reset();
+    lifecycle.resetRetry();
     pruneUnwatched();
     if (isActive()) {
       if (!wasActive) {
@@ -467,22 +541,27 @@ export function sessionPullRequestsForGateway(
     }
   };
 
+  function enqueueRefresh(key: string, explicit = false) {
+    clearTimeout(automaticRefreshTimers.get(key));
+    automaticRefreshTimers.delete(key);
+    rememberRefresh(key, explicit);
+    lifecycle.resetRetry();
+    lifecycle.schedule();
+  }
+
   function refresh(sessionKey: string, options: { automatic?: boolean } = {}): boolean {
     const key = sessionKey.trim();
     if (!key || !requestedKeys().includes(key)) {
       return false;
     }
-    clearTimeout(automaticRefreshTimers.get(key));
-    automaticRefreshTimers.delete(key);
     if (options.automatic) {
+      clearTimeout(automaticRefreshTimers.get(key));
       automaticRefreshTimers.set(
         key,
-        setTimeout(() => refresh(key), 5_000),
+        setTimeout(() => enqueueRefresh(key), 5_000),
       );
     } else {
-      pendingRefreshKeys.add(key);
-      retry.reset();
-      lifecycle.schedule();
+      enqueueRefresh(key, true);
     }
     return true;
   }
@@ -501,8 +580,6 @@ export function sessionPullRequestsForGateway(
       const loadToken = {};
       loadTokens.set(owner, loadToken);
       const alreadyRequested = requestedKeys().includes(key);
-      // A one-shot load owns a foreground watch until it settles, which attaches the store
-      // before the waiter is registered and keeps gateway events available for resolution.
       watch(owner, [key], { foreground: true });
       try {
         if (!canReadPullRequests()) {

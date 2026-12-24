@@ -8,7 +8,6 @@ import {
   getGroupThreadTurn,
   recordGroupThreadReply,
 } from "../../auto-reply/group-thread-context.js";
-import { isSilentReplyPayloadText } from "../../auto-reply/tokens.js";
 import type { PreparedMessageToolCatalog } from "../../channels/plugins/message-action-discovery.js";
 import type {
   ChannelMessageActionName,
@@ -24,7 +23,6 @@ import { projectEmbeddedMessageDeliveryFact } from "../embedded-agent-message-de
 import { readStringArrayParam } from "./common.js";
 import { hasSanitizedSendPayloadContent } from "./message-tool-visible-content.js";
 
-/** Owns source-only labels and final observations for one message action. */
 export function prepareMessageToolGroupThread(
   args: Record<string, unknown>,
   options: {
@@ -97,9 +95,7 @@ export function prepareMessageToolGroupThread(
         mediaUrls: readStringArrayParam(args, "mediaUrls"),
       }
     : undefined;
-  const silent = Boolean(text && isSilentReplyPayloadText(text));
-  if (sourceAction && !silent) {
-    // Native locations cannot carry the attribution caption used by other payloads.
+  if (sourceAction) {
     if (!text && hasSanitizedSendPayloadContent({ ...args, location: undefined })) {
       args.message = formatGroupThreadReply("");
     }
@@ -112,7 +108,6 @@ export function prepareMessageToolGroupThread(
   let capturedReply: { observed: boolean; text?: string } | undefined;
   const threadAddressing = sourceAction ? resolveChannelThreadAddressing(channel) : undefined;
   return {
-    silent,
     async run(runAction: () => Promise<MessageActionResult>): Promise<MessageActionResult> {
       const captured = await captureGroupThreadToolReply(
         runAction,
@@ -155,7 +150,6 @@ export function prepareMessageToolGroupThread(
       currentSourceReply: boolean,
       final: boolean | undefined,
     ): void {
-      // Edits share the send destination contract without claiming a new source reply.
       const delivery =
         reply &&
         (currentSourceReply ||

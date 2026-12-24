@@ -1,4 +1,3 @@
-// Resolves effective exec approval policy from config and policy files.
 import { sortUniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import {
   listAgentEntries,
@@ -138,13 +137,11 @@ export function collectExecPolicyScopeSnapshots(params: {
   ];
   const globalExecConfig = params.cfg.tools?.exec;
   const configuredAgents = listAgentEntries(params.cfg);
-  const configAgentIds = new Set(
-    configuredAgents
-      .filter((agent) => agent.id !== defaultAgentId || agent.tools?.exec !== undefined)
-      .map((agent) => agent.id),
-  );
+  const configAgentIds = configuredAgents
+    .filter((agent) => agent.id !== defaultAgentId || agent.tools?.exec !== undefined)
+    .map((agent) => agent.id);
   const approvalAgentIds = Object.keys(params.approvals.agents ?? {}).filter(
-    (agentId) => agentId !== "*" && agentId !== "default" && agentId !== defaultAgentId,
+    (agentId) => agentId !== "*" && agentId !== defaultAgentId,
   );
   const agentIds = sortUniqueStrings([...configAgentIds, ...approvalAgentIds]);
   for (const agentId of agentIds) {
@@ -262,6 +259,9 @@ export function resolveExecPolicyScopeSnapshot(params: {
       effective: effectiveAskFallback,
       source: formatHostFieldSource("askFallback", resolved.agentSources.askFallback),
     },
-    allowedDecisions: resolveExecApprovalAllowedDecisions({ ask: effectiveAsk }),
+    allowedDecisions: resolveExecApprovalAllowedDecisions({
+      ask: effectiveAsk,
+      allowAlways: resolved.agent.allowAlways,
+    }),
   };
 }

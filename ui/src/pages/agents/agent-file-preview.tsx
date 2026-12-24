@@ -1,11 +1,10 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, flush, onSettled, type Accessor } from "solid-js";
-import type { OpenClawModalDialog } from "../../components/modal-dialog.ts";
+import { createMemo, createSignal, onSettled, type Accessor } from "solid-js";
+import type { OpenClawModalDialog } from "../../components/modal-dialog.tsx";
+import { listen } from "../../lib/reactive/listener.ts";
 
 type PreviewScope = readonly [agentId: string, fileName: string, loaded: boolean];
 
-// Prepare each newly selected file once, then park the rendered snapshot while
-// closed. The show event refreshes it before the modal takes focus.
 export function AgentFilePreview<T>(props: {
   scope: PreviewScope;
   snapshot: () => T;
@@ -25,13 +24,11 @@ export function AgentFilePreview<T>(props: {
   const show = (event: Event) => {
     if (event.target === modal) {
       setOpen(true);
-      flush();
     }
   };
   const hide = (event: Event) => {
     if (event.target === modal) {
       setOpen(false);
-      flush();
     }
   };
   onSettled(() => {
@@ -40,12 +37,8 @@ export function AgentFilePreview<T>(props: {
       throw new Error("Agent file preview must be a modal child");
     }
     setOpen(modal.open);
-    modal.addEventListener("overlay-show", show);
-    modal.addEventListener("overlay-hide", hide);
-    return () => {
-      modal?.removeEventListener("overlay-show", show);
-      modal?.removeEventListener("overlay-hide", hide);
-    };
+    const stops = [listen(modal, "overlay-show", show), listen(modal, "overlay-hide", hide)];
+    return () => stops.forEach((stop) => stop());
   });
   return (
     <span

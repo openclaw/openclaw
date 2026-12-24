@@ -2,22 +2,25 @@ import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ControlUiPublicSessionRequestGate } from "./control-ui-public-session-admission.js";
+import { publicSessionTitle } from "./control-ui-public-session-card-input.js";
 import type { PublicSessionCardRenderer } from "./control-ui-public-session-card.js";
 import {
   publicSessionMessageEntry,
   publicSessionMessageText,
 } from "./control-ui-public-session-message.js";
 import {
+  publicSessionCardMediaMaxAge,
+  readPublicSessionCardMedia,
+} from "./control-ui-public-session-player.js";
+import {
   isPublicSessionShareActive,
   readPublicSessionShare,
 } from "./control-ui-public-session-read.js";
-import { publicSessionTitle } from "./control-ui-public-session-render.js";
 import type { PublicSessionShareLocator } from "./control-ui-public-session-token.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { withReadySessionRows } from "./session-row-prepared-read.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 
-/** Uses the document's admission/cache owner; PNG bytes are cached as base64 text. */
 export async function servePublicSessionCardRepresentation(params: {
   req: IncomingMessage;
   res: ServerResponse;
@@ -34,7 +37,10 @@ export async function servePublicSessionCardRepresentation(params: {
   };
 }): Promise<true> {
   const { res, config, gate, locator, projection, card } = params;
+  let cardMaxAgeMs: number | undefined;
   const result = await gate.run({
+    cacheMaxAgeMs: () => cardMaxAgeMs,
+    kind: "card",
     publicationKey: locator.shareId,
     sessionKey: locator.sessionKey,
     config,
@@ -44,6 +50,11 @@ export async function servePublicSessionCardRepresentation(params: {
       params.host,
     ]),
     work: async () => {
+      const media = await readPublicSessionCardMedia(params);
+      cardMaxAgeMs = publicSessionCardMediaMaxAge(media);
+      if (media) {
+        return Buffer.from(media.poster);
+      }
       const session = await readPublicSessionShare(config, locator, {
         projection,
         card: true,
@@ -58,43 +69,44 @@ export async function servePublicSessionCardRepresentation(params: {
           return entry?.role === "user" ? publicSessionMessageText(entry) : undefined;
         })
         .find((text) => text);
-      const png = await card.render({
+      return card.render({
         ...session.cardFacts,
         title: publicSessionTitle(session.title),
         quote,
         messageCount: session.totalMessages,
         host: params.host,
       });
-      return png.toString("base64");
     },
+    consume: (representation) =>
+      withReadySessionRows(
+        projection,
+        () => [{ key: locator.sessionKey, agentId: locator.agentId }],
+        () => {
+          if (
+            !representation ||
+            !Buffer.isBuffer(representation.body) ||
+            !isPublicSessionShareActive(config, locator, projection)
+          ) {
+            return "fallback" as const;
+          }
+          if (!representation.isCurrent()) {
+            return false as const;
+          }
+          const body = representation.body;
+          res.statusCode = 200;
+          const maxAge =
+            representation.expiresAt === undefined
+              ? 300
+              : Math.max(0, Math.floor((representation.expiresAt - Date.now()) / 1_000));
+          res.setHeader("Cache-Control", `public, max-age=${maxAge}`);
+          res.setHeader("Content-Type", "image/png");
+          res.setHeader("Content-Length", body.byteLength);
+          res.end(body);
+          return "served" as const;
+        },
+      ),
   });
-  if (result.kind !== "ok") {
-    await card.fallback();
-    return true;
-  }
-  const served = await withReadySessionRows(
-    projection,
-    () => [{ key: locator.sessionKey, agentId: locator.agentId }],
-    () => {
-      const representation = result.value;
-      if (
-        !representation ||
-        typeof representation.body !== "string" ||
-        !representation.isCurrent() ||
-        !isPublicSessionShareActive(config, locator, projection)
-      ) {
-        return false;
-      }
-      const body = Buffer.from(representation.body, "base64");
-      res.statusCode = 200;
-      res.setHeader("Cache-Control", "public, max-age=300");
-      res.setHeader("Content-Type", "image/png");
-      res.setHeader("Content-Length", body.byteLength);
-      res.end(body);
-      return true as const;
-    },
-  );
-  if (!served) {
+  if (result.kind !== "ok" || result.value === "fallback") {
     await card.fallback();
   }
   return true;

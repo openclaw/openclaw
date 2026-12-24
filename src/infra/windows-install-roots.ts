@@ -1,9 +1,9 @@
-// Resolves Windows system and Program Files install roots.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { escapeRegExp } from "../shared/regexp.js";
+import { canAccessSync } from "./path-existence.js";
 import { resolveDiagnosticProcessEnv } from "./process-env.js";
 import { assertAppContainerSpawnSupported } from "./windows-appcontainer-spawn.js";
 
@@ -31,12 +31,7 @@ let cachedProcessRoots: WindowsProcessRoots | null = null;
 
 function locateWindowsRegExe(): string | null {
   const filePath = path.win32.join(DEFAULT_WINDOWS_SYSTEM_ROOT, "System32", "reg.exe");
-  try {
-    fs.accessSync(filePath, fs.constants.R_OK);
-    return filePath;
-  } catch {
-    return null;
-  }
+  return canAccessSync(filePath, fs.constants.R_OK) ? filePath : null;
 }
 
 function trimTrailingSeparators(value: string): string {
@@ -48,10 +43,6 @@ function trimTrailingSeparators(value: string): string {
   return trimmed;
 }
 
-/**
- * Windows install roots should be local absolute directories, not drive-relative
- * paths, UNC shares, or PATH-like lists that could widen trust unexpectedly.
- */
 function normalizeWindowsInstallRoot(raw: string | undefined): string | null {
   if (typeof raw !== "string") {
     return null;
@@ -93,7 +84,6 @@ function getEnvValueCaseInsensitive(
   return actualKey ? env[actualKey] : undefined;
 }
 
-/** Queries one Windows registry string value via reg.exe; null when absent or unreadable. */
 export function queryWindowsRegistryValue(
   key: string,
   valueName: string,
@@ -129,9 +119,7 @@ export function queryWindowsRegistryValue(
       if (parsed) {
         return parsed;
       }
-    } catch {
-      // Keep trying alternate registry views or fallbacks below.
-    }
+    } catch {}
   }
   return null;
 }
@@ -200,7 +188,6 @@ function getProcessRoots(deadlineMs?: number) {
             undefined,
         ) ?? resolveSystemRootFromEnv(env),
     };
-    // Do not make a budget-exhausted fallback authoritative for later reads.
     if (deadlineMs !== undefined && performance.now() >= deadlineMs) {
       return roots;
     }
@@ -225,7 +212,6 @@ export function getWindowsInstallRoots(
 ): WindowsInstallRoots {
   if (env === process.env) {
     const roots = getProcessRoots();
-    // Defer Program Files registry probes, but retain the first lookup's env fallbacks.
     roots.installRoots ??= buildWindowsInstallRoots(roots.env, {
       ...getRegistryProgramFilesRoots(),
       systemRoot: roots.systemRoot,

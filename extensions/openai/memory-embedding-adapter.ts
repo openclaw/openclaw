@@ -1,5 +1,4 @@
 import {
-  isMissingEmbeddingApiKeyError,
   mapBatchEmbeddingsByIndex,
   sanitizeEmbeddingCacheHeaders,
   type MemoryEmbeddingProviderAdapter,
@@ -12,8 +11,6 @@ function resolveEmbeddingCacheExcludedHeaders(providerId: string, baseUrl: strin
     return excludedHeaders;
   }
   if (URL.parse(baseUrl)?.hostname.toLowerCase().replace(/\.+$/, "") === "api.openai.com") {
-    // Native attribution changes on every upgrade; cache identity must describe embeddings,
-    // not the OpenClaw build that requested them.
     excludedHeaders.push("version", "user-agent");
   }
   return excludedHeaders;
@@ -25,8 +22,6 @@ export const openAiMemoryEmbeddingProviderAdapter: MemoryEmbeddingProviderAdapte
   transport: "remote",
   authProviderId: "openai",
   autoSelectPriority: 20,
-  allowExplicitWhenConfiguredAuto: true,
-  shouldContinueAutoSelection: isMissingEmbeddingApiKeyError,
   create: async (options) => {
     const resolvedProvider = options.provider ?? "openai";
     const { createOpenAiEmbeddingProvider } = await import("./embedding-provider.js");
@@ -56,8 +51,8 @@ export const openAiMemoryEmbeddingProviderAdapter: MemoryEmbeddingProviderAdapte
           const { OPENAI_BATCH_ENDPOINT, runOpenAiEmbeddingBatches } =
             await import("./embedding-batch.js");
           const byCustomId = await runOpenAiEmbeddingBatches({
+            ...batch,
             openAi: client,
-            agentId: batch.agentId,
             requests: batch.chunks.map((chunk, index) => ({
               custom_id: String(index),
               method: "POST",
@@ -65,17 +60,12 @@ export const openAiMemoryEmbeddingProviderAdapter: MemoryEmbeddingProviderAdapte
               body: {
                 model: client.model,
                 input: chunk.text,
-                ...(typeof client.outputDimensionality === "number"
+                ...(client.outputDimensionality !== undefined
                   ? { dimensions: client.outputDimensionality }
                   : {}),
                 ...(inputType ? { input_type: inputType } : {}),
               },
             })),
-            wait: batch.wait,
-            concurrency: batch.concurrency,
-            pollIntervalMs: batch.pollIntervalMs,
-            timeoutMs: batch.timeoutMs,
-            debug: batch.debug,
           });
           return mapBatchEmbeddingsByIndex(byCustomId, batch.chunks.length);
         },

@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { canAccess } from "openclaw/plugin-sdk/path-existence-runtime";
 import { writeExternalFileWithinRoot } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { chromium } from "playwright-core";
@@ -48,7 +49,7 @@ export class PlaywrightDiffScreenshotter {
     outputPath: string;
     theme: DiffTheme;
     image: DiffRenderOptions["image"];
-  }): Promise<string> {
+  }): Promise<number> {
     let lease: BrowserLease;
     try {
       lease = await acquireSharedBrowser(this.config);
@@ -201,18 +202,16 @@ export class PlaywrightDiffScreenshotter {
               });
             },
           });
-          return params.outputPath;
+          return params.image.scale;
         }
 
         const dpr = await page.evaluate(() => window.devicePixelRatio || 1);
 
-        // Raw clip in CSS px
         const rawX = Math.max(box.x - padding, 0);
         const rawY = Math.max(box.y - padding, 0);
         const rawRight = rawX + clipWidth;
         const rawBottom = rawY + clipHeight;
 
-        // Snap to device-pixel grid to avoid soft text from sub-pixel crop
         const x = Math.floor(rawX * dpr) / dpr;
         const y = Math.floor(rawY * dpr) / dpr;
         const right = Math.ceil(rawRight * dpr) / dpr;
@@ -226,9 +225,9 @@ export class PlaywrightDiffScreenshotter {
             const maxScaleForPixels = Math.sqrt(params.image.maxPixels / (cssWidth * cssHeight));
             const reducedScale = Math.max(
               1,
-              Math.round(Math.min(currentScale, maxScaleForPixels) * 100) / 100,
+              Math.floor(Math.min(currentScale, maxScaleForPixels) * 100) / 100,
             );
-            if (reducedScale < currentScale - 0.01 && attempt < maxRetries) {
+            if (reducedScale < currentScale && attempt < maxRetries) {
               await page.close().catch(() => {});
               page = undefined;
               currentScale = reducedScale;
@@ -255,7 +254,7 @@ export class PlaywrightDiffScreenshotter {
             });
           },
         });
-        return params.outputPath;
+        return dpr;
       }
       throw new Error(IMAGE_SIZE_LIMIT_ERROR);
     } finally {
@@ -309,15 +308,20 @@ async function resolveBrowserExecutablePath(config: OpenClawConfig): Promise<str
     .filter((value): value is string => Boolean(value));
 
   for (const candidate of envCandidates) {
-    if (await isExecutable(candidate)) {
+    if (await canAccess(candidate, fsConstants.X_OK)) {
       return candidate;
     }
   }
 
   for (const candidate of await collectExecutableCandidates()) {
-    if (await isExecutable(candidate)) {
+    if (await canAccess(candidate, fsConstants.X_OK)) {
       return candidate;
     }
+  }
+
+  const playwrightPath = chromium.executablePath();
+  if (await canAccess(playwrightPath, fsConstants.X_OK)) {
+    return playwrightPath;
   }
 
   return undefined;
@@ -325,7 +329,6 @@ async function resolveBrowserExecutablePath(config: OpenClawConfig): Promise<str
 
 async function acquireSharedBrowser(config: OpenClawConfig): Promise<BrowserLease> {
   if (!sharedBrowserState) {
-    // Browser selection changes take effect after the shared browser's idle close.
     const browserPromise = resolveBrowserExecutablePath(config)
       .then((executablePath) =>
         chromium.launch({
@@ -492,7 +495,7 @@ async function findExecutableInPath(command: string): Promise<string | undefined
       continue;
     }
     const candidate = path.join(directory, command);
-    if (await isExecutable(candidate)) {
+    if (await canAccess(candidate, fsConstants.X_OK)) {
       return candidate;
     }
   }
@@ -501,16 +504,7 @@ async function findExecutableInPath(command: string): Promise<string | undefined
 }
 
 async function assertExecutable(candidate: string, label: string): Promise<void> {
-  if (!(await isExecutable(candidate))) {
+  if (!(await canAccess(candidate, fsConstants.X_OK))) {
     throw new Error(`${label} not found or not executable: ${candidate}`);
-  }
-}
-
-async function isExecutable(candidate: string): Promise<boolean> {
-  try {
-    await fs.access(candidate, fsConstants.X_OK);
-    return true;
-  } catch {
-    return false;
   }
 }

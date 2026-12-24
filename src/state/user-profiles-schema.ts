@@ -19,8 +19,6 @@ import {
 } from "./user-profile-mutation.js";
 import type { UserProfilesDatabase, UserProfileOwnerErrorCode } from "./user-profiles.types.js";
 
-// Canonical additive schema for durable user profiles. Kept feature-local so
-// ordinary shared-state opens do not create identity tables until they are used.
 const ensureUserProfileTables = createSqliteSchemaEnsurer(
   () => getOpenClawStateFeatureSchemaSql("user_profiles"),
   {
@@ -30,12 +28,14 @@ const ensureUserProfileTables = createSqliteSchemaEnsurer(
 );
 
 const ensureUserProfileIdentityIndexes = createSqliteSchemaEnsurer(
-  () =>
-    getOpenClawStateFeatureSchemaSql("user_profile_identities", {
+  () => {
+    const schema = getOpenClawStateFeatureSchemaSql("user_profile_identities", {
       endMarker: "ON user_profile_identities(authorization_id);",
-    }),
+    });
+    return schema.slice(schema.indexOf("CREATE INDEX"));
+  },
   {
-    tables: ["user_profile_identities"],
+    tables: [],
     indexes: [
       "idx_user_profile_identities_profile_id",
       "idx_user_profile_identities_authorization",
@@ -79,7 +79,6 @@ function rememberEnsuredSchema(database: EngineConnection, cache: WeakSet<Engine
   const remember = () => {
     cache.add(database);
   };
-  // A nested ensure is valid in its transaction but must disappear with its savepoint.
   if (
     !stageSqliteTransactionState(database, {
       stage: remember,
@@ -108,9 +107,9 @@ export function ensureUserProfilesSchema(
         ensureUserProfileTables(db);
       }
       ensureColumn(db, "user_profile_identities", "canonical_login TEXT");
+      ensureColumn(db, "user_profile_identities", "verified_email_json TEXT");
       ensureColumn(db, "user_profile_identities", "authorization_id TEXT");
       ensureColumn(db, "user_profile_identities", "authorization_basis_json TEXT");
-      // Legacy identity tables need the authorization column before its index.
       if (!isPostgresSqlConnection(db)) {
         ensureUserProfileIdentityIndexes(db);
       }
@@ -147,7 +146,6 @@ export function ensureUserProfilesSchema(
     options,
     { operationLabel: "user-profiles.schema.ensure" },
   );
-  // A rolled-back ensure must retry rather than caching a missing table/column.
   rememberEnsuredSchema(database.db, ensuredDatabases);
 }
 

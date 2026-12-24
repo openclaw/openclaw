@@ -1,5 +1,4 @@
-// OpenClaw command gate: prove inference before starting conversational setup.
-
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { requestExitAfterOneShotOutput } from "../cli/one-shot-exit.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { withConsoleSubsystemsSuppressed } from "../logging/console.js";
@@ -7,18 +6,6 @@ import { defaultRuntime, writeRuntimeJson, type RuntimeEnv } from "../runtime.js
 import type { BoundVerifySetupInferenceResult } from "../system-agent/setup-inference.js";
 import type { SystemAgentCommandOptions } from "../system-agent/system-agent.js";
 import type { OnboardOptions } from "./onboard-types.js";
-
-function hasInteractiveTty(opts: SystemAgentCommandOptions): boolean {
-  const input = opts.input ?? process.stdin;
-  const output = opts.output ?? process.stdout;
-  return (
-    (input as { isTTY?: boolean }).isTTY === true && (output as { isTTY?: boolean }).isTTY === true
-  );
-}
-
-function isOneShotRequest(opts: SystemAgentCommandOptions): boolean {
-  return Boolean(opts.json || opts.message?.trim() || opts.interactive === false);
-}
 
 function failOneShotExecution(
   opts: SystemAgentCommandOptions,
@@ -40,11 +27,6 @@ function failOneShotExecution(
   }
 }
 
-/**
- * Start OpenClaw only after the configured default model completes a real
- * turn. Interactive failures return to inference onboarding; automation fails
- * closed with a stable command operators can run to repair the prerequisite.
- */
 export async function runSystemAgentWithInference(
   opts: SystemAgentCommandOptions = {},
   runtime: RuntimeEnv = defaultRuntime,
@@ -58,14 +40,26 @@ export async function runSystemAgentWithInference(
     );
     return;
   }
-  const oneShot = isOneShotRequest(opts);
-  if (!oneShot && !hasInteractiveTty(opts)) {
-    runtime.error("OpenClaw needs an interactive TTY. Use --message for one command.");
-    runtime.exit(1);
-    return;
+  const oneShot = Boolean(opts.json || opts.message?.trim() || opts.interactive === false);
+  if (!oneShot) {
+    const input = opts.input ?? process.stdin;
+    const output = opts.output ?? process.stdout;
+    if (
+      (input as { isTTY?: boolean }).isTTY !== true ||
+      (output as { isTTY?: boolean }).isTTY !== true
+    ) {
+      runtime.error("OpenClaw needs an interactive TTY. Use --message for one command.");
+      runtime.exit(1);
+      return;
+    }
   }
   let inference: BoundVerifySetupInferenceResult;
   try {
+    const { captureRuntimeConfigAsyncReader } = await import("../config/io.js");
+    await captureRuntimeConfigAsyncReader()();
+    const { activateStandaloneSetupSecrets } =
+      await import("../system-agent/standalone-secrets-runtime.js");
+    await activateStandaloneSetupSecrets();
     const { verifySetupInference } = await import("../system-agent/setup-inference.js");
     inference = await withConsoleSubsystemsSuppressed(() =>
       verifySetupInference({ runtime, bindSession: true }),
@@ -87,7 +81,7 @@ export async function runSystemAgentWithInference(
   }
 
   if (oneShot) {
-    const guidance = "Run `openclaw onboard` to connect and live-test AI first.";
+    const guidance = `Run \`${formatRecoveryCommand("openclaw onboard")}\` to connect and live-test AI first.`;
     if (opts.json) {
       writeRuntimeJson(runtime, {
         ok: false,

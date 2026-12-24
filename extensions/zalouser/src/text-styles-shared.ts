@@ -1,37 +1,7 @@
-import type { MarkdownIR } from "openclaw/plugin-sdk/text-chunking";
+import type { markdownToIRWithMeta } from "openclaw/plugin-sdk/text-chunking";
 import { TextStyle, type Style } from "./zca-constants.js";
 
-export type MarkdownBlockMetadata = {
-  kind: "blockquote" | "code_block" | "heading" | "thematic_break";
-  start: number;
-  end: number;
-  depth: number;
-  blockquoteDepth?: number;
-  codeOrigin?: "fenced" | "indented";
-  codeClosed?: boolean;
-  headingLevel?: number;
-  headingOrigin?: "atx" | "setext";
-  language?: string;
-  sourceStartLine?: number;
-  sourceEndLine?: number;
-};
-
-/** Bundled transport view of non-enumerable parser metadata; keep it in lockstep with markdown-core. */
-export type MarkdownIRWithBlockMetadata = Omit<MarkdownIR, "listItems"> & {
-  blocks?: MarkdownBlockMetadata[];
-  listItems?: Array<
-    NonNullable<MarkdownIR["listItems"]>[number] & {
-      contentStart?: number;
-      contentEnd?: number;
-      markerOnly?: true;
-      sourceMarker?: { start: number; end: number };
-      sourceContent?: { start: number; end: number };
-      sourceIndent?: number;
-      sourceStartLine?: number;
-      sourceEndLine?: number;
-    }
-  >;
-};
+export type MarkdownIRWithMetadata = ReturnType<typeof markdownToIRWithMeta>["ir"];
 
 export type InlineStyle = (typeof TextStyle)[keyof typeof TextStyle];
 
@@ -92,6 +62,11 @@ export const LOCAL_TAG_PATTERN = new RegExp(
 
 export const UNICODE_SEPARATOR_PATTERN =
   /[\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]/u;
+
+// A line made only of blockquote markers and whitespace. Each gap between two
+// markers matches in one way only (a tab plus up to three spaces, or up to four
+// spaces), so the test stays linear in the line length.
+export const BLOCKQUOTE_MARKERS_ONLY_LINE = /^ {0,3}>(?:(?:\t {0,3}| {0,4})>)*[ \t]*$/u;
 
 export function projectOffset(offsets: number[], offset: number): number {
   return offsets[Math.max(0, Math.min(offset, offsets.length - 1))] ?? offsets.at(-1) ?? 0;

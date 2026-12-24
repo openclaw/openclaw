@@ -1,4 +1,3 @@
-/** Trusted turn-level model-call diagnostics for the Claude Code CLI runtime. */
 import crypto from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
@@ -14,15 +13,13 @@ import {
   type DiagnosticEventPrivateData,
   type DiagnosticModelCallContent,
 } from "../../infra/diagnostic-events.js";
-import {
-  cloneDiagnosticContentValue,
-  resolveDiagnosticModelContentCapturePolicy,
-} from "../../infra/diagnostic-llm-content.js";
+import { resolveDiagnosticModelContentCapturePolicy } from "../../infra/diagnostic-llm-content.js";
 import {
   createDiagnosticTraceContextFromActiveScope,
   freezeDiagnosticTraceContext,
 } from "../../infra/diagnostic-trace-context.js";
 import type { CliOutput, CliUsage } from "../cli-output-contracts.js";
+import { isClaudeToolUseBlockType } from "../cli-output-records.js";
 import { isFailoverError } from "../failover-error.js";
 import type { PreparedCliRunContext } from "./types.js";
 
@@ -31,8 +28,6 @@ const FALLBACK_RESPONSE_RESERVE_BYTES = 16 * 1024;
 const MAX_CAPTURED_OUTPUT_MESSAGES = 200;
 const MAX_CAPTURED_OUTPUT_BLOCKS = 200;
 const TRUNCATED_CONTENT_SUFFIX = "...(truncated)";
-// One maximal tool-call block per envelope plus stopReason is the largest
-// structure possible under the shared 200-envelope/item caps.
 const MAX_CAPTURED_OUTPUT_STRUCTURE_BYTES = Buffer.byteLength(
   JSON.stringify(
     Array.from({ length: MAX_CAPTURED_OUTPUT_MESSAGES }, () => ({
@@ -52,6 +47,21 @@ type DiagnosticContentBudget = {
   truncated: boolean;
 };
 
+type DiagnosticAssistantBlock =
+  | { type: "text"; text: string }
+  | { type: "thinking"; thinking: string }
+  | { type: "tool_call"; name: string; id?: string };
+type DiagnosticAssistantMessage = {
+  role: "assistant";
+  content: DiagnosticAssistantBlock[];
+  stopReason?: string;
+};
+type ParsedAssistantMessage = {
+  content: (DiagnosticAssistantBlock | undefined)[];
+  truncated: boolean;
+  stopReason?: string;
+};
+
 function serializedStringContentBytes(value: string): number {
   return Buffer.byteLength(JSON.stringify(value), "utf8") - 2;
 }
@@ -62,11 +72,12 @@ function truncateSerializedStringSafe(value: string, maxBytes: number): string {
   if (maxBytes <= 0) {
     return "";
   }
-  if (serializedStringContentBytes(value) <= maxBytes) {
-    return value;
+  const prefix = truncateUtf16Safe(value, maxBytes);
+  if (serializedStringContentBytes(prefix) <= maxBytes) {
+    return prefix;
   }
   let low = 0;
-  let high = Math.min(value.length, maxBytes);
+  let high = prefix.length - 1;
   let captured = "";
   while (low <= high) {
     const middle = Math.floor((low + high) / 2);
@@ -96,10 +107,12 @@ function captureTextWithinBudget(
     budget.truncated = true;
     return undefined;
   }
-  const valueBytes = serializedStringContentBytes(value);
-  if (valueBytes <= budget.remainingBytes) {
-    budget.remainingBytes -= valueBytes;
-    return value;
+  if (value.length <= budget.remainingBytes) {
+    const valueBytes = serializedStringContentBytes(value);
+    if (valueBytes <= budget.remainingBytes) {
+      budget.remainingBytes -= valueBytes;
+      return value;
+    }
   }
   const suffix = truncateSerializedStringSafe(TRUNCATED_CONTENT_SUFFIX, budget.remainingBytes);
   const prefixBudget = Math.max(0, budget.remainingBytes - serializedStringContentBytes(suffix));
@@ -120,105 +133,71 @@ function captureBoundedText(value: string): string {
   return captureTextWithinBudget(value, budget) ?? "";
 }
 
-function assistantContentBlock(
-  block: unknown,
-  budget: DiagnosticContentBudget,
-): Record<string, unknown> | undefined {
+function parseAssistantContentBlock(block: unknown): DiagnosticAssistantBlock | undefined {
   if (!isRecord(block)) {
     return undefined;
   }
-  if (block.type === "text" && typeof block.text === "string" && block.text.length > 0) {
-    const text = captureTextWithinBudget(block.text, budget);
-    return text === undefined ? undefined : { type: "text", text };
+  if (block.type === "text" && typeof block.text === "string") {
+    return { type: "text", text: block.text };
   }
   if (block.type === "thinking" && typeof block.thinking === "string") {
-    const thinking = captureTextWithinBudget(block.thinking, budget);
-    return thinking === undefined ? undefined : { type: "thinking", thinking };
+    return { type: "thinking", thinking: block.thinking };
   }
-  if (
-    (block.type === "tool_use" ||
-      block.type === "server_tool_use" ||
-      block.type === "mcp_tool_use") &&
-    typeof block.name === "string"
-  ) {
-    const name = captureTextWithinBudget(block.name, budget);
-    if (name === undefined) {
-      return undefined;
-    }
-    const id = typeof block.id === "string" ? captureTextWithinBudget(block.id, budget) : undefined;
+  if (isClaudeToolUseBlockType(block.type) && typeof block.name === "string") {
     return {
       type: "tool_call",
-      name,
-      ...(id !== undefined ? { id } : {}),
+      name: block.name,
+      ...(typeof block.id === "string" ? { id: block.id } : {}),
     };
   }
   return undefined;
 }
 
-function isCapturableAssistantContentBlock(block: unknown): boolean {
-  if (!isRecord(block)) {
-    return false;
-  }
-  return (
-    (block.type === "text" && typeof block.text === "string") ||
-    (block.type === "thinking" && typeof block.thinking === "string") ||
-    ((block.type === "tool_use" ||
-      block.type === "server_tool_use" ||
-      block.type === "mcp_tool_use") &&
-      typeof block.name === "string")
-  );
+function assistantMessageHasText(message: Pick<ParsedAssistantMessage, "content">): boolean {
+  return message.content.some((block) => block?.type === "text" && block.text.length > 0);
 }
 
-function isTextAssistantContentBlock(block: unknown): boolean {
-  return (
-    isRecord(block) &&
-    block.type === "text" &&
-    typeof block.text === "string" &&
-    block.text.length > 0
-  );
+function parseClaudeAssistantMessage(message: unknown): ParsedAssistantMessage | undefined {
+  if (!isRecord(message) || message.content === "") {
+    return undefined;
+  }
+  const rawContent = message.content;
+  const blocks = Array.isArray(rawContent) ? rawContent : undefined;
+  return {
+    content:
+      typeof rawContent === "string"
+        ? [{ type: "text", text: rawContent }]
+        : (blocks?.slice(0, MAX_CAPTURED_OUTPUT_BLOCKS).map(parseAssistantContentBlock) ?? []),
+    truncated: (blocks?.length ?? 0) > MAX_CAPTURED_OUTPUT_BLOCKS,
+    ...(typeof message.stop_reason === "string" ? { stopReason: message.stop_reason } : {}),
+  };
 }
 
-function assistantMessageHasText(message: unknown): boolean {
-  if (!isRecord(message)) {
-    return false;
-  }
-  if (typeof message.content === "string") {
-    return message.content.length > 0;
-  }
-  return (
-    Array.isArray(message.content) &&
-    message.content.slice(0, MAX_CAPTURED_OUTPUT_BLOCKS).some(isTextAssistantContentBlock)
-  );
-}
-
-// Claude's assistant envelopes can contain native tool arguments and opaque
-// thinking signatures. Keep only the visible response blocks OpenClaw can
-// represent accurately; external harness tool spans stay metadata-only.
 function normalizeClaudeAssistantMessage(
-  message: unknown,
+  message: ParsedAssistantMessage,
   budget: DiagnosticContentBudget,
-): Record<string, unknown> | undefined {
-  if (!isRecord(message)) {
-    return undefined;
-  }
-  if (message.content === "") {
-    return undefined;
-  }
-  const content: Record<string, unknown>[] = [];
-  const sourceBlocks =
-    typeof message.content === "string"
-      ? [{ type: "text", text: message.content }]
-      : Array.isArray(message.content)
-        ? message.content.slice(0, MAX_CAPTURED_OUTPUT_BLOCKS)
-        : [];
-  if (Array.isArray(message.content) && sourceBlocks.length < message.content.length) {
-    budget.truncated = true;
-  }
-  for (const [index, sourceBlock] of sourceBlocks.entries()) {
-    if (isTextAssistantContentBlock(sourceBlock)) {
+): DiagnosticAssistantMessage | undefined {
+  const content: DiagnosticAssistantBlock[] = [];
+  budget.truncated ||= message.truncated;
+  for (const [index, sourceBlock] of message.content.entries()) {
+    let block: DiagnosticAssistantBlock | undefined;
+    if (sourceBlock?.type === "text" && sourceBlock.text.length > 0) {
       releaseFallbackReserve(budget);
+      const text = captureTextWithinBudget(sourceBlock.text, budget);
+      block = text === undefined ? undefined : { type: "text", text };
+    } else if (sourceBlock?.type === "thinking") {
+      const thinking = captureTextWithinBudget(sourceBlock.thinking, budget);
+      block = thinking === undefined ? undefined : { type: "thinking", thinking };
+    } else if (sourceBlock?.type === "tool_call") {
+      const name = captureTextWithinBudget(sourceBlock.name, budget);
+      if (name !== undefined) {
+        const id =
+          sourceBlock.id !== undefined
+            ? captureTextWithinBudget(sourceBlock.id, budget)
+            : undefined;
+        block = { type: "tool_call", name, ...(id !== undefined ? { id } : {}) };
+      }
     }
-    const block = assistantContentBlock(sourceBlock, budget);
     if (block) {
       if (budget.remainingItems > 0) {
         content.push(block);
@@ -228,7 +207,7 @@ function normalizeClaudeAssistantMessage(
       }
     }
     if (budget.remainingBytes <= 0 || budget.remainingItems <= 0) {
-      if (sourceBlocks.slice(index + 1).some(isCapturableAssistantContentBlock)) {
+      if (message.content.slice(index + 1).some((entry) => entry !== undefined)) {
         budget.truncated = true;
       }
       break;
@@ -238,8 +217,8 @@ function normalizeClaudeAssistantMessage(
     return undefined;
   }
   const stopReason =
-    typeof message.stop_reason === "string"
-      ? captureTextWithinBudget(message.stop_reason, budget)
+    message.stopReason !== undefined
+      ? captureTextWithinBudget(message.stopReason, budget)
       : undefined;
   return {
     role: "assistant",
@@ -248,17 +227,17 @@ function normalizeClaudeAssistantMessage(
   };
 }
 
-function appendOutputTruncationMarker(messages: Record<string, unknown>[]): void {
-  const marker = { type: "text", text: TRUNCATED_CONTENT_SUFFIX };
+function appendOutputTruncationMarker(messages: DiagnosticAssistantMessage[]): void {
+  const marker: DiagnosticAssistantBlock = { type: "text", text: TRUNCATED_CONTENT_SUFFIX };
   if (messages.length < MAX_CAPTURED_OUTPUT_MESSAGES) {
     messages.push({ role: "assistant", content: [marker] });
     return;
   }
   const lastIndex = messages.length - 1;
-  const lastMessage = messages[lastIndex];
+  const lastMessage = messages[lastIndex]!;
   messages[lastIndex] = {
     ...lastMessage,
-    content: [...(Array.isArray(lastMessage?.content) ? lastMessage.content : []), marker],
+    content: [...lastMessage.content, marker],
   };
 }
 
@@ -279,16 +258,12 @@ function usageField(usage: CliUsage | undefined): { usage?: CliUsage } {
   return usage ? { usage } : {};
 }
 
-/** Creates one exactly-once Claude CLI model-call lifecycle for a prepared turn. */
 export function createClaudeCliModelCallDiagnostics(params: {
   context: PreparedCliRunContext;
   prompt: string;
   systemPrompt?: string;
   transport: "paired-node-cli" | "stdio" | "stdio-live";
-  now?: () => number;
 }) {
-  // Listener registration is process-stable after plugin startup. This attempt-local
-  // snapshot avoids trace ids, capture buffers, and byte accounting when nobody consumes them.
   if (
     params.context.backendResolved.id !== "claude-cli" ||
     !areDiagnosticsEnabledForProcess() ||
@@ -297,7 +272,6 @@ export function createClaudeCliModelCallDiagnostics(params: {
     return undefined;
   }
 
-  const now = params.now ?? (() => Date.now());
   const capture = resolveDiagnosticModelContentCapturePolicy(
     params.context.params.config ?? params.context.contextEngineConfig,
   );
@@ -334,15 +308,13 @@ export function createClaudeCliModelCallDiagnostics(params: {
     },
     trace,
   };
-  const capturedAssistantMessages: Record<string, unknown>[] = [];
+  const capturedAssistantMessages: DiagnosticAssistantMessage[] = [];
   const outputContentBudget: DiagnosticContentBudget = {
     remainingBytes:
       MAX_CAPTURED_CONTENT_BYTES -
       MAX_CAPTURED_OUTPUT_STRUCTURE_BYTES -
       TRUNCATED_CONTENT_SUFFIX_BYTES -
       FALLBACK_RESPONSE_RESERVE_BYTES,
-    // One item stays available for the truncation marker; one more is held
-    // separately for the final visible fallback until normal text arrives.
     remainingItems: MAX_CAPTURED_OUTPUT_BLOCKS - 2,
     fallbackReserveBytes: FALLBACK_RESPONSE_RESERVE_BYTES,
     fallbackReserveItems: 1,
@@ -356,6 +328,7 @@ export function createClaudeCliModelCallDiagnostics(params: {
   let firstCliOutputAt: number | undefined;
   let observedUsage: CliUsage | undefined;
   let observedTerminalUsage: CliUsage | undefined;
+  let readCurrentUsage: (() => CliUsage | undefined) | undefined;
 
   const baseModelContent = (): DiagnosticModelCallContent | undefined => {
     if (!capture.anyModelContent) {
@@ -364,12 +337,12 @@ export function createClaudeCliModelCallDiagnostics(params: {
     const content: DiagnosticModelCallContent = {
       ...(capture.inputMessages
         ? {
-            inputMessages: cloneDiagnosticContentValue([
+            inputMessages: [
               {
                 role: "user",
                 content: [{ type: "text", text: captureBoundedText(params.prompt) }],
               },
-            ]),
+            ],
           }
         : {}),
       ...(capture.systemPrompt && params.systemPrompt
@@ -387,7 +360,7 @@ export function createClaudeCliModelCallDiagnostics(params: {
       messages.length < MAX_CAPTURED_OUTPUT_MESSAGES
     ) {
       const fallback = normalizeClaudeAssistantMessage(
-        { content: responseText },
+        { content: [{ type: "text", text: responseText }], truncated: false },
         outputContentBudget,
       );
       if (fallback) {
@@ -397,7 +370,7 @@ export function createClaudeCliModelCallDiagnostics(params: {
     if (outputContentBudget.truncated) {
       appendOutputTruncationMarker(messages);
     }
-    return cloneDiagnosticContentValue(messages);
+    return messages;
   };
   const completedModelContent = (output?: CliOutput): DiagnosticModelCallContent | undefined => {
     const base = baseModelContent();
@@ -423,7 +396,7 @@ export function createClaudeCliModelCallDiagnostics(params: {
         return;
       }
       started = true;
-      startedAt = now();
+      startedAt = Date.now();
       emitTrustedDiagnosticEventWithPrivateData(
         {
           type: "model.call.started",
@@ -443,27 +416,38 @@ export function createClaudeCliModelCallDiagnostics(params: {
       if (!chunk) {
         return;
       }
-      firstCliOutputAt ??= now();
+      firstCliOutputAt ??= Date.now();
       if (stream === "stdout") {
         responseStreamBytes += knownByteLength ?? Buffer.byteLength(chunk, "utf8");
       }
     },
     observeAssistantMessage: (message: unknown): void => {
-      if (
-        !capture.outputMessages ||
-        ((outputContentBudget.remainingBytes <= 0 || outputContentBudget.remainingItems <= 0) &&
-          !(outputContentBudget.fallbackReserveItems > 0 && assistantMessageHasText(message))) ||
-        capturedAssistantMessages.length >= MAX_CAPTURED_OUTPUT_MESSAGES - 1
-      ) {
-        if (capture.outputMessages) {
-          outputContentBudget.truncated = true;
-        }
+      if (!capture.outputMessages) {
         return;
       }
-      const normalized = normalizeClaudeAssistantMessage(message, outputContentBudget);
+      if (
+        capturedAssistantMessages.length >= MAX_CAPTURED_OUTPUT_MESSAGES - 1 ||
+        ((outputContentBudget.remainingBytes <= 0 || outputContentBudget.remainingItems <= 0) &&
+          outputContentBudget.fallbackReserveItems <= 0)
+      ) {
+        outputContentBudget.truncated = true;
+        return;
+      }
+      const parsed = parseClaudeAssistantMessage(message);
+      if (
+        (outputContentBudget.remainingBytes <= 0 || outputContentBudget.remainingItems <= 0) &&
+        !(outputContentBudget.fallbackReserveItems > 0 && parsed && assistantMessageHasText(parsed))
+      ) {
+        outputContentBudget.truncated = true;
+        return;
+      }
+      const normalized = parsed && normalizeClaudeAssistantMessage(parsed, outputContentBudget);
       if (normalized) {
         capturedAssistantMessages.push(normalized);
       }
+    },
+    bindUsageReader: (read: () => CliUsage | undefined): void => {
+      readCurrentUsage = read;
     },
     observeUsage: (usage: CliUsage, terminal: boolean): void => {
       observedUsage = usage;
@@ -480,7 +464,7 @@ export function createClaudeCliModelCallDiagnostics(params: {
         {
           type: "model.call.completed",
           ...baseFields,
-          durationMs: Math.max(0, now() - startedAt),
+          durationMs: Math.max(0, Date.now() - startedAt),
           ...sizeTimingFields(),
           ...usageField(
             output.diagnosticUsage ?? observedTerminalUsage ?? output.usage ?? observedUsage,
@@ -503,14 +487,14 @@ export function createClaudeCliModelCallDiagnostics(params: {
         {
           type: "model.call.error",
           ...baseFields,
-          durationMs: Math.max(0, now() - startedAt),
+          durationMs: Math.max(0, Date.now() - startedAt),
           errorCategory:
             (isFailoverError(error) ? error.reason : undefined) ??
             failureKind ??
             diagnosticErrorCategory(error),
           ...(failureKind ? { failureKind } : {}),
           ...sizeTimingFields(),
-          ...usageField(observedTerminalUsage ?? observedUsage),
+          ...usageField(readCurrentUsage?.() ?? observedTerminalUsage ?? observedUsage),
         },
         privateData({
           modelContent: completedModelContent(),

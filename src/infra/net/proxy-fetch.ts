@@ -9,16 +9,11 @@ import {
   loadUndiciRuntimeDeps,
 } from "./undici-runtime.js";
 
-/** Non-enumerable marker used to recover the explicit proxy URL from proxy fetch wrappers. */
 const PROXY_FETCH_PROXY_URL = Symbol.for("openclaw.proxyFetch.proxyUrl");
 type ProxyFetchWithMetadata = typeof fetch & {
   [PROXY_FETCH_PROXY_URL]?: string;
 };
 
-/**
- * Create a fetch function that routes requests through the given HTTP proxy.
- * Uses undici's ProxyAgent under the hood.
- */
 export function makeProxyFetch(proxyUrl: string): typeof fetch {
   const runtimeDeps = loadUndiciRuntimeDeps();
   let agent: ReturnType<typeof createHttp1ProxyAgent> | null = null;
@@ -35,18 +30,11 @@ export function makeProxyFetch(proxyUrl: string): typeof fetch {
   return proxyFetch;
 }
 
-/** Return the explicit proxy URL attached by {@link makeProxyFetch}, if present. */
 export function getProxyUrlFromFetch(fetchImpl?: typeof fetch): string | undefined {
   const proxyUrl = (fetchImpl as ProxyFetchWithMetadata | undefined)?.[PROXY_FETCH_PROXY_URL];
   return normalizeOptionalString(proxyUrl);
 }
 
-/**
- * Resolve a proxy-aware fetch from standard environment variables.
- * Respects NO_PROXY / no_proxy exclusions via undici's EnvHttpProxyAgent.
- * Returns undefined when no proxy is configured.
- * Gracefully returns undefined if the proxy URL is malformed.
- */
 export function resolveProxyFetchFromEnv(
   env: NodeJS.ProcessEnv = process.env,
 ): typeof fetch | undefined {

@@ -1,26 +1,15 @@
 import { isDeepStrictEqual } from "node:util";
-import { z } from "zod";
 import type { DB } from "../state/openclaw-state-db.generated.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
 import { sha256Hex } from "./crypto-digest.js";
-import { databaseIdentity } from "./deferred-plugin-session-verification.js";
+import { DeferredPluginSessionImportSchema } from "./deferred-plugin-session-import-schema.js";
+import { databaseIdentity } from "./deferred-plugin-session-source-read.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
-import { MigrationArtifactSchema } from "./session-sqlite-migration-artifact.js";
 import {
   readLegacyMigrationReceiptFromDatabase,
   recordLegacyMigrationRun,
   type LegacyMigrationReceipt,
 } from "./state-migrations.receipts.js";
-
-export const DeferredPluginSessionImportSchema = z.object({
-  databaseIdentity: z.string(),
-  superseded: z.literal("different-database").optional(),
-  pluginIds: z.array(z.string()),
-  sources: z.array(
-    z.object({ path: z.string(), identity: MigrationArtifactSchema.shape.identity }),
-  ),
-});
-export type DeferredPluginSessionImport = z.infer<typeof DeferredPluginSessionImportSchema>;
 
 export function parseSessionImportReceipt(
   params: { sqlitePath: string },
@@ -36,7 +25,6 @@ export function parseSessionImportReceipt(
   return { recorded, currentDatabaseIdentity, physicalIdentity, stale };
 }
 
-/** Preserve the foreign receipt before releasing its claim on the live database. */
 export function supersedeDeferredPluginSessionImport(params: {
   receipt: LegacyMigrationReceipt;
   databaseIdentity: string;
@@ -74,8 +62,6 @@ export function supersedeDeferredPluginSessionImport(params: {
             "Receipt bound to a different database; it cannot certify the live database's history.",
         }),
       });
-      // Keep this row visible to 9.9: it ignores the marker but still checks the foreign binding.
-      // A verified older recovery may replace the payload; it must not inherit a retirement flag.
       executeSqliteQuerySync(
         db,
         getNodeSqliteKysely<DB>(db)

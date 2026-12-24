@@ -5,10 +5,9 @@ import {
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
 } from "../../infra/kysely-sync.js";
-import type { EngineConnection } from "../../infra/sql-connection.js";
+import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
 import { createSqliteSchemaEnsurer } from "../../infra/sqlite-schema-ensure.js";
 import { getOpenClawStateFeatureSchemaSql } from "../../state/openclaw-state-feature-schema.js";
-import { cronStoreKey } from "./key.js";
 import {
   receiptFromRow,
   receiptHandle,
@@ -26,8 +25,7 @@ export { CronRunReceiptRevisionError } from "./run-receipt.types.js";
 
 const CRON_RUN_RECEIPT_TERMINAL_RETENTION = 64;
 const CRON_RUN_RECEIPT_DELETE_BATCH_SIZE = 500;
-// Redundant DDL revokes profile authority retained by an active manual run.
-export const ensureCronRunReceiptSchema = createSqliteSchemaEnsurer(
+const ensureNativeCronRunReceiptSchema = createSqliteSchemaEnsurer(
   () =>
     getOpenClawStateFeatureSchemaSql("cron_run_receipts", {
       endMarker: "ON cron_run_receipts(store_key, job_id, started_at_ms DESC, receipt_id DESC);",
@@ -38,6 +36,12 @@ export const ensureCronRunReceiptSchema = createSqliteSchemaEnsurer(
     indexes: ["idx_cron_run_receipts_active_job", "idx_cron_run_receipts_job_history"],
   },
 );
+
+export function ensureCronRunReceiptSchema(database: EngineConnection): void {
+  if (!isPostgresSqlConnection(database)) {
+    ensureNativeCronRunReceiptSchema(database);
+  }
+}
 
 function query(database: EngineConnection) {
   return getNodeSqliteKysely<CronRunReceiptDatabase>(database);
@@ -61,7 +65,6 @@ function activeRow(db: EngineConnection, key: string, jobId?: string) {
     if (!(error instanceof Error) || error.message !== "no such table: cron_run_receipts") {
       throw error;
     }
-    // A direct transaction can be the first receipt user after upgrade.
     ensureCronRunReceiptSchema(db);
     return find();
   }
@@ -80,7 +83,6 @@ function pruneTerminalReceipts(
     .where("store_key", "=", storeKey)
     .where("job_id", "=", jobId)
     .where("status", "!=", "running");
-  // JSON state must match SQLite TEXT without coercion or surrogate replacement.
   if (typeof pendingReceiptId === "string" && toUSVString(pendingReceiptId) === pendingReceiptId) {
     terminalQuery = terminalQuery.orderBy(
       (eb) => eb.case().when("receipt_id", "=", pendingReceiptId).then(1).else(0).end(),
@@ -93,7 +95,6 @@ function pruneTerminalReceipts(
       .orderBy("finished_at_ms", "desc")
       .orderBy("started_at_ms", "desc")
       .orderBy("receipt_id", "desc")
-      // SQLite requires a LIMIT for OFFSET; this bound exceeds any realizable receipt set.
       .limit(Number.MAX_SAFE_INTEGER)
       .offset(CRON_RUN_RECEIPT_TERMINAL_RETENTION),
   ).rows;
@@ -119,11 +120,11 @@ function pruneTerminalReceipts(
   }
 }
 
-/** The receipt key and active-job unique index arbitrate claims in one write. */
 export function claimCronRunReceiptInDatabase(params: {
   database: EngineConnection;
   handle: CronRunReceiptHandle;
   requestRunId?: string;
+  replaceDeferred?: { receiptId: string; receiptSchema: CronRunReceiptWriteSchema };
 }): CronRunReceiptHandle | undefined {
   const { handle } = params;
   const claimed = executeSqliteQueryTakeFirstSync(
@@ -155,6 +156,19 @@ export function claimCronRunReceiptInDatabase(params: {
       .onConflict((conflict) => conflict.doNothing())
       .returning("receipt_id"),
   );
+  if (claimed && params.replaceDeferred) {
+    const { receiptId, receiptSchema } = params.replaceDeferred;
+    deleteExecutionOwnerLifecycleMetadata({
+      db: params.database,
+      ownerKind: "cron",
+      ownerIds: [receiptId],
+      executionOwnerLifecycleBindings: receiptSchema.executionOwnerLifecycleBindings,
+    });
+    executeSqliteQuerySync(
+      params.database,
+      query(params.database).deleteFrom("cron_run_receipts").where("receipt_id", "=", receiptId),
+    );
+  }
   return claimed ? handle : undefined;
 }
 
@@ -163,7 +177,7 @@ export function findActiveCronRunReceiptInDatabase(params: {
   storePath: string;
   jobId: string;
 }): CronRunReceiptRecoveryCandidate | undefined {
-  const row = activeRow(params.database, cronStoreKey(params.storePath), params.jobId);
+  const row = activeRow(params.database, params.storePath, params.jobId);
   return row ? receiptHandle(receiptFromRow(row)) : undefined;
 }
 
@@ -171,10 +185,9 @@ export function listActiveCronRunReceiptJobIdsInDatabase(
   database: EngineConnection,
   storePath: string,
 ) {
-  return new Set(activeRow(database, cronStoreKey(storePath)).map((row) => row.job_id));
+  return new Set(activeRow(database, storePath).map((row) => row.job_id));
 }
 
-/** Advances a queued request to its execution start inside the marker transaction. */
 export function activateCronRunReceiptInDatabase(params: {
   database: EngineConnection;
   handle: CronRunReceiptHandle;
@@ -197,13 +210,13 @@ export function activateCronRunReceiptInDatabase(params: {
   return { ...params.handle, startedAtMs: params.startedAtMs };
 }
 
-/** Completes the exact active receipt inside its caller's cron-state transaction. */
 export function finishCronRunReceiptInDatabase(params: {
   database: EngineConnection;
   receiptSchema: CronRunReceiptWriteSchema;
   handle: CronRunReceiptHandle;
   pendingReceiptId: string | undefined;
   status: Exclude<CronRunReceiptStatus, "running">;
+  executionPending?: boolean;
   finishedAtMs: number;
   error?: string;
 }): boolean {
@@ -212,8 +225,8 @@ export function finishCronRunReceiptInDatabase(params: {
     query(params.database)
       .updateTable("cron_run_receipts")
       .set({
-        status: params.status,
-        finished_at_ms: params.finishedAtMs,
+        status: params.executionPending ? "running" : params.status,
+        finished_at_ms: params.executionPending ? null : params.finishedAtMs,
         error_text: params.error ?? null,
       })
       .where("receipt_id", "=", params.handle.receiptId)

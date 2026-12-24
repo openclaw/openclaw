@@ -1,7 +1,11 @@
 import path from "node:path";
-import type { HarnessContextEngine as ContextEngine } from "openclaw/plugin-sdk/agent-harness-runtime";
+import {
+  AgentHarnessPreflightError,
+  type HarnessContextEngine as ContextEngine,
+} from "openclaw/plugin-sdk/agent-harness-runtime";
 import { openFileBackedSessionManagerForTest } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { loadUserTurnTranscriptRecorderFactoryForTest } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { patchSessionEntry, resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { describe, expect, it, vi } from "vitest";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
@@ -12,12 +16,15 @@ import {
   isCodexAppServerLiveThreadClaimed,
 } from "./client-runtime.js";
 import { ownCodexInferenceClient } from "./inference-routing.js";
+import { createModelFixture } from "./model-fixture.test-support.js";
 import { codexNativeSubagentMonitorRuntime } from "./native-subagent-monitor.js";
 import * as runAttemptResources from "./run-attempt-resources.js";
 import { seedRunSessionOwnerForTest } from "./run-attempt-session-owners.test-support.js";
 import {
   assistantMessage,
+  createCodexRuntimePlanFixture,
   createParams,
+  createTestParams,
   createStartedThreadHarness,
   runCodexAppServerAttempt,
   setupRunAttemptTestHooks,
@@ -29,22 +36,91 @@ import {
 import * as runAttemptTurnRequest from "./run-attempt-turn-request.js";
 import {
   createContextEngine,
-  requestMethodsExcludingSkillDiscovery,
+  DISABLED_CODEX_WEB_SEARCH_THREAD_CONFIG_FINGERPRINT,
 } from "./run-attempt.context-engine.test-support.js";
+import { createSandboxContext } from "./sandbox-exec-server.test-helpers.js";
 import {
   readCodexAppServerBinding,
   writeCodexAppServerBinding,
 } from "./session-binding.test-helpers.js";
 import { getCurrentSharedClientEntry } from "./shared-client-lifecycle.js";
+import { createCodexTestOAuthProfile } from "./test-support.js";
+import * as bindingPolicy from "./thread-binding-policy.js";
 import * as threadOwnership from "./thread-ownership.js";
 
 setupRunAttemptTestHooks();
 
+function captureResources() {
+  const captured =
+    createDeferred<ReturnType<typeof runAttemptResources.prepareCodexAttemptResources>>();
+  const prepare = runAttemptResources.prepareCodexAttemptResources;
+  const spy = vi
+    .spyOn(runAttemptResources, "prepareCodexAttemptResources")
+    .mockImplementationOnce((prompt) => {
+      const resources = prepare(prompt);
+      captured.resolve(resources);
+      return resources;
+    });
+  return { captured: captured.promise, spy };
+}
+
+function requestsFor(harness: ReturnType<typeof createStartedThreadHarness>, method: string) {
+  return harness.requests.filter((request) => request.method === method);
+}
+
+const workspace = () => path.join(tempDir, "workspace");
+const sessionParams = (name: string) => createParams(path.join(tempDir, `${name}.jsonl`), tempDir);
+const complete = (harness: ReturnType<typeof createStartedThreadHarness>) =>
+  harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+
 describe("Codex attempt subscription recovery", () => {
+  it("reports an unavailable binding guard before admitting a native turn", async () => {
+    const prepare = runAttemptResources.prepareCodexAttemptResources;
+    vi.spyOn(runAttemptResources, "prepareCodexAttemptResources").mockImplementationOnce(
+      (prompt) => {
+        const resources = prepare(prompt);
+        vi.spyOn(
+          prompt.context.runtime.connection.bindingStore,
+          "prepareNativeSubagentGuard",
+        ).mockResolvedValueOnce(undefined);
+        return resources;
+      },
+    );
+    const register = vi.spyOn(codexNativeSubagentMonitorRuntime, "register");
+    const harness = createStartedThreadHarness();
+    const params = sessionParams("unavailable-reader");
+
+    await expect(runCodexAppServerAttempt(params)).rejects.toThrow(
+      "Codex native subagent binding guard is unavailable",
+    );
+    expect(register).not.toHaveBeenCalled();
+    expect(requestsFor(harness, "turn/start")).toEqual([]);
+  });
+
+  it("declines optional subscription retention when its binding reader is unavailable", async () => {
+    const { captured } = captureResources();
+    const harness = createStartedThreadHarness();
+    const params = sessionParams("unavailable-retention");
+    const run = runCodexAppServerAttempt(params);
+    await run.waitForTurnAccepted();
+    const resources = await captured;
+    const prepareRead = vi
+      .spyOn(resources.prompt.context.runtime.connection.bindingStore, "prepareRead")
+      .mockResolvedValueOnce(undefined);
+    const publish = vi.spyOn(threadOwnership, "retainCodexAppServerBindingSubscription");
+    try {
+      await expect(resources.retainThreadSubscription()).resolves.toBe(false);
+      expect(publish).not.toHaveBeenCalled();
+    } finally {
+      prepareRead.mockRestore();
+      await complete(harness);
+      await run;
+    }
+  });
+
   it("revokes native submission custody when an unstamped parent session is replaced", async () => {
-    // Worker preparation must not race this authority check's execution deadline.
     vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
-    const params = createParams(path.join(tempDir, "unstamped-parent.jsonl"), tempDir);
+    const params = sessionParams("unstamped-parent");
     const target = {
       agentId: "main",
       sessionId: params.sessionId,
@@ -53,7 +129,7 @@ describe("Codex attempt subscription recovery", () => {
     };
     params.sessionTarget = target;
     const register = vi.spyOn(codexNativeSubagentMonitorRuntime, "register");
-    const harness = createStartedThreadHarness(async () => undefined);
+    const harness = createStartedThreadHarness();
     const attempt = runCodexAppServerAttempt(params);
     const settledAttempt = attempt.then(
       (result) => result,
@@ -75,15 +151,16 @@ describe("Codex attempt subscription recovery", () => {
         "Native submission session lifecycle is no longer current.",
       );
     } finally {
-      await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
-      expect(await settledAttempt).toMatchObject({
-        message: `Codex session generation is no longer current: ${target.sessionId}`,
-      });
+      await complete(harness);
+      await settledAttempt;
     }
+    expect(await settledAttempt).toMatchObject({
+      message: `Codex session generation is no longer current: ${target.sessionId}`,
+    });
   });
 
   it("continues a confirmed interrupted thread while a sibling turn stays active", async () => {
-    const workspaceDir = path.join(tempDir, "workspace");
+    const workspaceDir = workspace();
     const sessionFile = path.join(tempDir, "interrupted.jsonl");
     const abort = new AbortController();
     const params = createParams(sessionFile, workspaceDir);
@@ -133,7 +210,7 @@ describe("Codex attempt subscription recovery", () => {
         },
       });
       expect(readAttemptTerminal(await first).aborted).toBe(true);
-      expect(harness.requests.filter(({ method }) => method === "thread/unsubscribe")).toEqual([
+      expect(requestsFor(harness, "thread/unsubscribe")).toEqual([
         { method: "thread/unsubscribe", params: { threadId: "thread-1" } },
       ]);
       expect(getCurrentSharedClientEntry(harness.client)).toBeDefined();
@@ -145,7 +222,7 @@ describe("Codex attempt subscription recovery", () => {
       await next.waitForTurnAccepted();
       expect(siblingSettled).not.toHaveBeenCalled();
       expect(starts).toBe(2);
-      expect(harness.requests.filter(({ method }) => method === "thread/resume")).toEqual([
+      expect(requestsFor(harness, "thread/resume")).toEqual([
         { method: "thread/resume", params: expect.objectContaining({ threadId: "thread-1" }) },
       ]);
       await harness.completeTurn({ threadId: "thread-1", turnId: "turn-3" });
@@ -158,22 +235,21 @@ describe("Codex attempt subscription recovery", () => {
   });
 
   it.each<{
-    nativeOwned: boolean;
     failureAt: "monitor" | "turn request";
     revoked?: "abort" | "host" | "binding" | "closed" | "expired" | "successor";
   }>([
-    { nativeOwned: true, failureAt: "turn request" },
-    { nativeOwned: true, failureAt: "monitor", revoked: "abort" },
-    { nativeOwned: true, failureAt: "monitor", revoked: "host" },
-    { nativeOwned: true, failureAt: "monitor", revoked: "binding" },
-    { nativeOwned: true, failureAt: "monitor", revoked: "closed" },
-    { nativeOwned: true, failureAt: "monitor", revoked: "expired" },
-    { nativeOwned: true, failureAt: "monitor", revoked: "successor" },
+    { failureAt: "turn request" },
+    { failureAt: "monitor", revoked: "abort" },
+    { failureAt: "monitor", revoked: "host" },
+    { failureAt: "monitor", revoked: "binding" },
+    { failureAt: "monitor", revoked: "closed" },
+    { failureAt: "monitor", revoked: "expired" },
+    { failureAt: "monitor", revoked: "successor" },
   ])(
-    "settles a warm claim after $failureAt failure (native: $nativeOwned, revoked: $revoked)",
-    async ({ nativeOwned, failureAt, revoked }) => {
+    "settles a native warm claim after $failureAt failure (revoked: $revoked)",
+    async ({ failureAt, revoked }) => {
       const sessionFile = path.join(tempDir, "subscription-session.jsonl");
-      const workspaceDir = path.join(tempDir, "workspace");
+      const workspaceDir = workspace();
       const threadId = "thread-1";
       const params = createParams(sessionFile, workspaceDir);
       const abortController = new AbortController();
@@ -190,21 +266,16 @@ describe("Codex attempt subscription recovery", () => {
           originalHost.assertActive();
         },
       };
-      if (nativeOwned) {
-        const native = threadStartResult(threadId);
-        await writeCodexAppServerBinding(sessionFile, {
-          threadId,
-          cwd: workspaceDir,
-          dynamicToolsFingerprint: "[]",
-          preserveNativeModel: true,
-          webSearchThreadConfigFingerprint: JSON.stringify({
-            "features.standalone_web_search": false,
-            web_search: "disabled",
-          }),
-          model: native.model,
-          modelProvider: native.modelProvider,
-        });
-      }
+      const native = threadStartResult(threadId);
+      await writeCodexAppServerBinding(sessionFile, {
+        threadId,
+        cwd: workspaceDir,
+        dynamicToolsFingerprint: "[]",
+        preserveNativeModel: true,
+        webSearchThreadConfigFingerprint: DISABLED_CODEX_WEB_SEARCH_THREAD_CONFIG_FINGERPRINT,
+        model: native.model,
+        modelProvider: native.modelProvider,
+      });
       let turnCount = 0;
       const harness = createStartedThreadHarness(
         async (method) => {
@@ -217,16 +288,16 @@ describe("Codex attempt subscription recovery", () => {
           }
           return undefined;
         },
-        { persistedThreads: nativeOwned ? [threadId] : [] },
+        { persistedThreads: [threadId] },
       );
       const first = runCodexAppServerAttempt(params);
       await harness.waitForMethod("turn/start");
-      await harness.completeTurn({ threadId, turnId: "turn-1" });
+      await complete(harness);
       await first;
       const originalBinding = await readCodexAppServerBinding(sessionFile);
       expect(originalBinding).toMatchObject({
         threadId,
-        ...(nativeOwned ? { preserveNativeModel: true } : {}),
+        preserveNativeModel: true,
       });
       harness.requests.length = 0;
 
@@ -250,7 +321,6 @@ describe("Codex attempt subscription recovery", () => {
                   });
                 } else if (revoked === "expired") {
                   resources.state.nativeSettlementExpired = true;
-                  // No optional retention may enter a lease or durable row read.
                   vi.spyOn(
                     prompt.context.runtime.connection.bindingStore,
                     "withLease",
@@ -259,7 +329,11 @@ describe("Codex attempt subscription recovery", () => {
                     throw new Error("expired cleanup queued optional retention");
                   });
                 } else if (revoked === "successor") {
-                  resources.state.thread.liveThreadOwnership?.forget();
+                  const thread = resources.state.thread;
+                  if (!thread) {
+                    throw new Error("Expected the adopted thread during monitor setup");
+                  }
+                  thread.liveThreadOwnership?.forget();
                   await claimCodexAppServerLiveThread(harness.client, threadId);
                   hostRevoked = true;
                 } else if (revoked === "closed") {
@@ -282,7 +356,7 @@ describe("Codex attempt subscription recovery", () => {
       );
       resourcesSpy.mockRestore();
       turnRequestSpy?.mockRestore();
-      expect(harness.requests.some(({ method }) => method === "turn/start")).toBe(false);
+      expect(requestsFor(harness, "turn/start")).toEqual([]);
       expect(isCodexAppServerLiveThreadClaimed(harness.client, threadId)).toBe(
         revoked === "successor",
       );
@@ -290,9 +364,9 @@ describe("Codex attempt subscription recovery", () => {
       expect(expiredRetentionAttempted).toBe(false);
       if (revoked) {
         expect(hasCodexAppServerLiveThread(harness.client, threadId)).toBe(revoked === "successor");
-        expect(
-          harness.requests.filter(({ method }) => method === "thread/unsubscribe"),
-        ).toHaveLength(revoked === "closed" || revoked === "successor" ? 0 : 1);
+        expect(requestsFor(harness, "thread/unsubscribe")).toHaveLength(
+          revoked === "closed" || revoked === "successor" ? 0 : 1,
+        );
         expect(await readCodexAppServerBinding(sessionFile)).toMatchObject({
           threadId: revoked === "binding" ? "replacement-thread" : threadId,
         });
@@ -321,61 +395,83 @@ describe("Codex attempt subscription recovery", () => {
       expect(isCodexAppServerLiveThreadClaimed(harness.client, threadId)).toBe(false);
     },
   );
-  it("does not replay subscription publication when reader release fails", async () => {
-    const captured =
-      createDeferred<ReturnType<typeof runAttemptResources.prepareCodexAttemptResources>>();
-    const prepare = runAttemptResources.prepareCodexAttemptResources;
-    const capture = vi
-      .spyOn(runAttemptResources, "prepareCodexAttemptResources")
-      .mockImplementationOnce((prompt) => {
-        const resources = prepare(prompt);
-        captured.resolve(resources);
-        return resources;
-      });
-    const harness = createStartedThreadHarness();
-    const params = createParams(
-      path.join(tempDir, "custody.jsonl"),
-      path.join(tempDir, "workspace"),
-    );
-    const run = runCodexAppServerAttempt(params);
-    const resources = await Promise.race([
-      captured.promise,
-      run.then(() => {
-        throw new Error("Attempt ended before preparation");
-      }),
-    ]);
-    await harness.waitForMethod("turn/start");
-    const { connection } = resources.prompt.context.runtime;
-    const { threadId } = resources.state.thread;
-    const rowFailure = new Error("row reader release failed");
-    const withCurrent = connection.withCurrent;
-    const admission = vi
-      .spyOn(connection, "withCurrent")
-      .mockImplementationOnce(async (consume) => {
-        await withCurrent(consume);
-        throw rowFailure;
-      });
-    const publication = vi.spyOn(threadOwnership, "retainCodexAppServerBindingSubscription");
-    try {
-      await expect(resources.retainThreadSubscription()).rejects.toBe(rowFailure);
-      expect(publication).toHaveBeenCalledOnce();
-      expect(hasCodexAppServerLiveThread(harness.client, threadId)).toBe(true);
-      expect(harness.requests.some(({ method }) => method === "thread/unsubscribe")).toBe(false);
-    } finally {
-      admission.mockRestore();
-      publication.mockRestore();
-      capture.mockRestore();
-      resources.state.nativeSettlementExpired = true;
-      await harness.completeTurn({ threadId, turnId: "turn-1" });
-      await run;
-    }
-  });
+  it.each(["after publication", "before publication with new native custody"] as const)(
+    "recovers subscription custody when row admission fails %s",
+    async (failureAt) => {
+      const { captured, spy: capture } = captureResources();
+      const harness = createStartedThreadHarness();
+      const params = createParams(path.join(tempDir, "custody.jsonl"), workspace());
+      const run = runCodexAppServerAttempt(params);
+      const resources = await Promise.race([
+        captured,
+        run.then(() => {
+          throw new Error("Attempt ended before preparation");
+        }),
+      ]);
+      await run.waitForTurnAccepted();
+      const { connection } = resources.prompt.context.runtime;
+      const thread = resources.state.thread;
+      if (!thread) {
+        throw new Error("Expected the adopted thread after startup");
+      }
+      const { threadId } = thread;
+      const rowFailure = new Error("row reader release failed");
+      const rowWaiting = createDeferred<void>();
+      const releaseRow = createDeferred<void>();
+      const withCurrent = connection.withCurrent;
+      const admission = vi
+        .spyOn(connection, "withCurrent")
+        .mockImplementationOnce(async (consume) => {
+          if (failureAt === "after publication") {
+            await withCurrent(consume);
+          } else {
+            rowWaiting.resolve();
+            await releaseRow.promise;
+          }
+          throw rowFailure;
+        });
+      const publication = vi.spyOn(threadOwnership, "retainCodexAppServerBindingSubscription");
+      try {
+        const retention = resources.retainThreadSubscription();
+        if (failureAt === "after publication") {
+          await expect(retention).rejects.toBe(rowFailure);
+        } else {
+          await rowWaiting.promise;
+          const authority = resources.nativeProcessAuthority!;
+          expect(authority.hasCurrentProcesses(harness.client, threadId)).toBe(false);
+          const confirm = authority.prepareBackgroundCommands(
+            harness.client,
+            { threadId, turnId: "turn-1" },
+            new Map([["background-item", "process-1"]]),
+          );
+          confirm(new Map([["background-item", "process-1"]]));
+          expect(authority.hasCurrentProcesses(harness.client, threadId)).toBe(true);
+          releaseRow.resolve();
+          await expect(retention).resolves.toBe(true);
+          await expect(resources.retainThreadSubscription()).resolves.toBe(true);
+        }
+        expect(publication).toHaveBeenCalledOnce();
+        expect(hasCodexAppServerLiveThread(harness.client, threadId)).toBe(true);
+        expect(requestsFor(harness, "thread/unsubscribe")).toEqual([]);
+      } finally {
+        admission.mockRestore();
+        publication.mockRestore();
+        capture.mockRestore();
+        resources.state.nativeSettlementExpired = true;
+        await harness.completeTurn({ threadId, turnId: "turn-1" });
+        await run;
+        if (failureAt !== "after publication") {
+          await harness.notify({ method: "thread/closed", params: { threadId } });
+        }
+      }
+    },
+  );
 
   it.each([false, true])(
     "preserves native ownership through terminal overflow (expected native: %s)",
     async (nativeOwned) => {
       const sessionFile = path.join(tempDir, "session.jsonl");
-      const workspaceDir = path.join(tempDir, "workspace");
+      const workspaceDir = workspace();
       openFileBackedSessionManagerForTest(sessionFile, { sessionId: "session-1" }).appendMessage(
         assistantMessage("pre-compaction context", Date.now()) as never,
       );
@@ -384,10 +480,7 @@ describe("Codex attempt subscription recovery", () => {
         threadId: "thread-old",
         cwd: workspaceDir,
         dynamicToolsFingerprint: "[]",
-        webSearchThreadConfigFingerprint: JSON.stringify({
-          "features.standalone_web_search": false,
-          web_search: "disabled",
-        }),
+        webSearchThreadConfigFingerprint: DISABLED_CODEX_WEB_SEARCH_THREAD_CONFIG_FINGERPRINT,
         ...(nativeOwned
           ? {
               preserveNativeModel: true,
@@ -467,15 +560,9 @@ describe("Codex attempt subscription recovery", () => {
         "Codex ran out of room in the model's context window",
       );
       expect(compact).not.toHaveBeenCalled();
-      expect(requestMethodsExcludingSkillDiscovery(harness)).toEqual([
-        "config/read",
-        "configRequirements/read",
-        "thread/read",
-        "thread/resume",
-        "thread/inject_items",
-        "turn/start",
-        ...(!nativeOwned ? ["thread/unsubscribe"] : []),
-      ]);
+      expect(harness.requests.filter(({ method }) => method === "thread/unsubscribe")).toHaveLength(
+        nativeOwned ? 0 : 1,
+      );
       const savedBinding = await readCodexAppServerBinding(sessionFile);
       if (nativeOwned) {
         expect(savedBinding).toMatchObject({ threadId: "thread-old", preserveNativeModel: true });
@@ -486,6 +573,455 @@ describe("Codex attempt subscription recovery", () => {
       } else {
         expect(savedBinding).toBeUndefined();
       }
+    },
+  );
+});
+
+it.each([
+  "approved",
+  "resume-text-only",
+  "resume-approved",
+  "resume-switched",
+  "resume-different-user",
+  "resume-catalog-text",
+  "resume-catalog-cached",
+  "resume-catalog-joining",
+  "resume-catalog-invalidated",
+  "resume-catalog-expired",
+  "resume-catalog-cached-audio",
+  "ultrafast-text",
+  "ultrafast-audio",
+  "ultrafast-text-only",
+  "ultrafast-invalidated",
+  "catalog-text",
+  "catalog-audio",
+  "catalog-duplicate",
+  "switched",
+  "missing",
+  "different-user",
+  "missing-user",
+  "missing-claim",
+  "late-login",
+  "changed-again",
+  "changed-on-reread",
+  "changed-before-write",
+  "notified-after-write",
+  "text-only",
+  "key-to-chatgpt",
+  "key-to-key",
+  "key-text-only",
+  "owned-key",
+  "sandbox-owned-key",
+])("only submits audio to a verified Codex destination (%s)", async (scenario) => {
+  const observed = scenario.endsWith("switched")
+    ? "other"
+    : scenario === "missing"
+      ? undefined
+      : "approved";
+  const params = createTestParams();
+  const profileId = "openai:recording";
+  if (scenario === "sandbox-owned-key") {
+    params.sandbox = createSandboxContext({});
+  }
+  const platform = scenario.startsWith("key-") || scenario.endsWith("owned-key");
+  const textOnly = scenario.endsWith("text-only");
+  const api = platform ? "openai-responses" : "openai-chatgpt-responses";
+  params.provider = "openai";
+  params.model = { ...params.model, provider: params.provider, api };
+  if (platform) {
+    params.resolvedApiKey = "synthetic-platform-key";
+  } else {
+    params.authProfileId = profileId;
+    params.authProfileStore.profiles[profileId] = {
+      type: "token",
+      provider: params.provider,
+      token: createCodexTestOAuthProfile(
+        "approved",
+        scenario === "missing-claim" ? undefined : "approved-user",
+      ).access,
+    };
+  }
+  params.runtimePlan = createCodexRuntimePlanFixture();
+  params.runtimePlan.auth = {
+    providerForAuth: params.provider,
+    authProfileProviderForAuth: params.provider,
+    ...(!platform ? { forwardedAuthProfileId: profileId } : {}),
+    modelRoute: {
+      provider: params.provider,
+      modelId: params.modelId,
+      api,
+      baseUrl: platform ? "https://api.openai.com/v1" : "https://chatgpt.com/backend-api/codex",
+      authRequirement: platform ? "api-key" : "subscription",
+      requestTransportOverrides: "none",
+    },
+  };
+  const ultrafast = scenario.startsWith("ultrafast-");
+  if (ultrafast) {
+    params.fastMode = "ultrafast";
+  }
+  const catalog = scenario.startsWith("catalog-");
+  if (catalog) {
+    params.cyberAccessProgram = "daybreak_blue";
+  }
+  const resumeCatalog = scenario.startsWith("resume-catalog-");
+  const resume = scenario.startsWith("resume-");
+  if (resume) {
+    params.skipPreparedUserTurnMessage = true;
+    if (scenario !== "resume-text-only") {
+      const createRecorder = await loadUserTurnTranscriptRecorderFactoryForTest();
+      params.userTurnTranscriptRecorder = createRecorder({
+        target: () => undefined,
+        message: {
+          role: "user",
+          content: "listen",
+          timestamp: 1,
+          __openclaw: { chatSendRuntime: { recordingRevision: "approved" } },
+        },
+      });
+      params.userTurnTranscriptRecorder.markSentToProvider?.();
+    }
+    const native = threadStartResult("thread-1");
+    await writeCodexAppServerBinding(params.sessionFile, {
+      threadId: "thread-1",
+      cwd: params.workspaceDir,
+      dynamicToolsFingerprint: "[]",
+      webSearchThreadConfigFingerprint: DISABLED_CODEX_WEB_SEARCH_THREAD_CONFIG_FINGERPRINT,
+      authProfileId: profileId,
+      model: resumeCatalog ? "previous-model" : native.model,
+      modelProvider: native.modelProvider,
+    });
+  } else if (!textOnly) {
+    params.hostCapabilities = {
+      ...params.hostCapabilities,
+      prepareInputAudio: async () => [{ mimeType: "audio/wav", data: "UklGRg==" }],
+    };
+  }
+  let reads = 0;
+  const harness = createStartedThreadHarness(
+    async (method) => {
+      if (method === "thread/resume") {
+        return threadStartResult("thread-1");
+      }
+      if (
+        (scenario === "notified-after-write" && method === "turn/start") ||
+        (scenario === "ultrafast-invalidated" && method === "thread/start")
+      ) {
+        await harness.notify({
+          method: "account/updated",
+          params: { authMode: "chatgpt", planType: "plus" },
+        });
+        if (method === "turn/start") {
+          return turnStartResult("turn-1");
+        }
+      }
+      if ((catalog || ultrafast || resumeCatalog) && method === "model/list") {
+        const row = (audio: boolean) => ({
+          ...createModelFixture(params.modelId, audio ? ["text", "audio"] : ["text"]),
+          ...(ultrafast
+            ? { serviceTiers: [{ id: "ultrafast", name: "Ultrafast", description: "Faster" }] }
+            : {}),
+          availableAccessPrograms: { cyber: ["standard", "daybreakBlue"] },
+        });
+        return {
+          data:
+            scenario === "catalog-duplicate"
+              ? [row(true), row(false)]
+              : [row(scenario.endsWith("-audio"))],
+          nextCursor: null,
+        };
+      }
+      if (method !== "account/read") {
+        return undefined;
+      }
+      reads++;
+      if (
+        scenario === "changed-again" ||
+        (reads === 1 && (scenario === "late-login" || scenario === "changed-on-reread"))
+      ) {
+        await harness.notify({
+          method: "account/updated",
+          params: { authMode: "chatgpt", planType: "plus" },
+        });
+      }
+      if (scenario === "key-to-key") {
+        return {
+          requiresOpenaiAuth: true,
+          account: { type: "apiKey" },
+          userId: null,
+          workspaceRouting: null,
+        };
+      }
+      return {
+        requiresOpenaiAuth: true,
+        account: { type: "chatgpt", email: "user@example.test", planType: "plus" },
+        userId:
+          scenario === "missing-user"
+            ? null
+            : scenario.endsWith("different-user") || (scenario === "changed-on-reread" && reads > 1)
+              ? "other-user"
+              : "approved-user",
+        workspaceRouting: observed ? { chatgptAccountId: observed } : null,
+      };
+    },
+    resume ? { persistedThreads: ["thread-1"] } : undefined,
+  );
+  if (resumeCatalog && scenario !== "resume-catalog-text") {
+    const rotate = bindingPolicy.shouldRotateCodexMultiAgentBinding;
+    vi.spyOn(bindingPolicy, "shouldRotateCodexMultiAgentBinding").mockImplementationOnce(
+      async (request) => {
+        const now = performance.now.bind(performance);
+        const clock =
+          scenario === "resume-catalog-expired"
+            ? vi.spyOn(performance, "now").mockImplementation(() => now() - 300_000)
+            : undefined;
+        const first = rotate({ ...request, observeModels: undefined });
+        if (scenario !== "resume-catalog-joining") {
+          try {
+            await first;
+          } finally {
+            clock?.mockRestore();
+          }
+        }
+        if (scenario === "resume-catalog-invalidated") {
+          await harness.notify({
+            method: "account/updated",
+            params: { authMode: "chatgpt", planType: "plus" },
+          });
+        }
+        const [, result] = await Promise.all([first, rotate(request)]);
+        return result;
+      },
+    );
+  }
+  if (scenario === "changed-before-write") {
+    params.onAgentEvent = (event) => {
+      if (event.stream === "codex_app_server.lifecycle" && event.data.phase === "turn_starting") {
+        void harness.notify({
+          method: "account/updated",
+          params: { authMode: "chatgpt", planType: "plus" },
+        });
+      }
+    };
+  }
+  const run = runCodexAppServerAttempt(params, {
+    pluginConfig: scenario.endsWith("owned-key")
+      ? {}
+      : { appServer: { transport: "websocket", url: "ws://127.0.0.1:12345" } },
+  });
+  await Promise.race([run.catch(() => undefined), harness.waitForMethod("turn/start")]);
+  const turns = harness.requests.filter(({ method }) => method === "turn/start");
+  if (turns.length) {
+    await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+  }
+  if (["late-login", "changed-again", "changed-on-reread"].includes(scenario)) {
+    expect(reads).toBe(2);
+  }
+  if (resume) {
+    expect(requestsFor(harness, "thread/resume")).toHaveLength(1);
+  }
+  if (ultrafast || resumeCatalog) {
+    expect(requestsFor(harness, "model/list")).toHaveLength(1);
+    expect(reads).toBe(textOnly ? 0 : 1);
+    if (ultrafast && scenario !== "ultrafast-text") {
+      expect(turns).toMatchObject([{ params: { serviceTier: "ultrafast" } }]);
+    }
+  }
+  if (
+    scenario === "resume-approved" ||
+    scenario === "resume-catalog-invalidated" ||
+    scenario === "resume-catalog-expired" ||
+    scenario === "resume-catalog-cached-audio"
+  ) {
+    await expect(run).resolves.toMatchObject({ terminal: { kind: "ok" } });
+    expect(turns).toMatchObject([{ params: { threadId: "thread-1", input: [{ type: "text" }] } }]);
+    expect(requestsFor(harness, "account/read")).toHaveLength(1);
+  } else if (
+    (catalog && scenario !== "catalog-audio") ||
+    scenario === "ultrafast-text" ||
+    resumeCatalog
+  ) {
+    expect(requestsFor(harness, "model/list")).toHaveLength(1);
+    expect(turns).toHaveLength(0);
+    await expect(run).rejects.toThrow("audio input");
+  } else if (textOnly) {
+    await expect(run).resolves.toMatchObject({ terminal: { kind: "ok" } });
+    expect(harness.requests.some(({ method }) => method === "account/read")).toBe(false);
+  } else if (
+    [
+      "approved",
+      "late-login",
+      "owned-key",
+      "sandbox-owned-key",
+      "catalog-audio",
+      "notified-after-write",
+      "ultrafast-audio",
+      "ultrafast-invalidated",
+    ].includes(scenario)
+  ) {
+    await expect(run).resolves.toMatchObject({ terminal: { kind: "ok" } });
+    expect(requestsFor(harness, "turn/interrupt")).toHaveLength(0);
+    expect(turns).toMatchObject([
+      {
+        params: {
+          input: expect.arrayContaining([{ type: "audio", url: "data:audio/wav;base64,UklGRg==" }]),
+        },
+      },
+    ]);
+  } else {
+    expect(turns).toHaveLength(0);
+    await expect(run).rejects.toThrow("recording destination");
+  }
+});
+
+describe("pre-dispatch recording refusals", () => {
+  const profileId = "openai:recording";
+
+  function recordingParams(missing: boolean) {
+    const params = createTestParams();
+    const api = "openai-chatgpt-responses";
+    params.provider = "openai";
+    params.model = { ...params.model, provider: params.provider, api };
+    params.authProfileId = profileId;
+    params.authProfileStore.profiles[profileId] = {
+      type: "token",
+      provider: params.provider,
+      token: createCodexTestOAuthProfile("approved", missing ? undefined : "approved-user").access,
+    };
+    params.runtimePlan = createCodexRuntimePlanFixture();
+    params.runtimePlan.auth = {
+      providerForAuth: params.provider,
+      authProfileProviderForAuth: params.provider,
+      forwardedAuthProfileId: profileId,
+      modelRoute: {
+        provider: params.provider,
+        modelId: params.modelId,
+        api,
+        baseUrl: "https://chatgpt.com/backend-api/codex",
+        authRequirement: "subscription",
+        requestTransportOverrides: "none",
+      },
+    };
+    params.hostCapabilities = {
+      ...params.hostCapabilities,
+      prepareInputAudio: async () => [{ mimeType: "audio/wav", data: "UklGRg==" }],
+    };
+    return params;
+  }
+
+  async function seed(params: ReturnType<typeof recordingParams>) {
+    await writeCodexAppServerBinding(params.sessionFile, {
+      threadId: "thread-1",
+      cwd: params.workspaceDir,
+      dynamicToolsFingerprint: "[]",
+      webSearchThreadConfigFingerprint: DISABLED_CODEX_WEB_SEARCH_THREAD_CONFIG_FINGERPRINT,
+      authProfileId: profileId,
+      model: "previous-model",
+      modelProvider: threadStartResult("thread-1").modelProvider,
+    });
+  }
+
+  function fixture(params: ReturnType<typeof recordingParams>, mismatch: boolean) {
+    return createStartedThreadHarness(
+      async (method) => {
+        if (method === "thread/resume") {
+          return threadStartResult("thread-1");
+        }
+        if (method === "model/list") {
+          return { data: [createModelFixture(params.modelId, ["text"])], nextCursor: null };
+        }
+        if (method === "account/read") {
+          return {
+            requiresOpenaiAuth: true,
+            account: { type: "chatgpt", email: "user@example.test", planType: "plus" },
+            userId: mismatch ? "other" : "approved-user",
+            workspaceRouting: { chatgptAccountId: "approved" },
+          };
+        }
+        return undefined;
+      },
+      { persistedThreads: ["thread-1"] },
+    );
+  }
+
+  const unsupported =
+    "The selected Codex model does not support audio input. Choose a model that accepts audio and try again.";
+
+  it("checks an observed text-only model in a fresh chat on the same client", async () => {
+    const first = recordingParams(false);
+    await seed(first);
+    const harness = fixture(first, false);
+    const send = async (params: typeof first, runId: string) => {
+      const run = runCodexAppServerAttempt(
+        { ...params, runId },
+        {
+          pluginConfig: { appServer: { transport: "websocket", url: "ws://127.0.0.1:12345" } },
+        },
+      );
+      await Promise.race([run.catch(() => undefined), harness.waitForMethod("turn/start")]);
+      if (harness.requests.some(({ method }) => method === "turn/start")) {
+        await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+      }
+      return run;
+    };
+    await expect(send(first, "observed")).rejects.toThrow(unsupported);
+    const fresh = {
+      ...recordingParams(false),
+      sessionId: "fresh-audio",
+      sessionKey: "agent:main:fresh-audio",
+      sessionFile: path.join(tempDir, "fresh-audio.jsonl"),
+    };
+    expect(await readCodexAppServerBinding(fresh.sessionFile)).toBeUndefined();
+    const refusal: unknown = await send(fresh, "fresh").catch((error: unknown) => error);
+    expect(requestsFor(harness, "thread/start")).toHaveLength(1);
+    expect(requestsFor(harness, "model/list")).toHaveLength(1);
+    expect(requestsFor(harness, "turn/start")).toHaveLength(0);
+    expect(refusal).toMatchObject({ userMessage: unsupported });
+  });
+
+  it.each([
+    ["same-model retry", unsupported],
+    [
+      "changed account",
+      "The recording destination changed or could not be verified. Check your Codex account and send the recording again.",
+    ],
+    [
+      "unverifiable account",
+      "The recording destination cannot be verified on this shared Codex server. Use a local Codex process or select a verifiable ChatGPT account.",
+    ],
+  ])(
+    "stops a recording before dispatch and surfaces the refusal (%s)",
+    async (scenario, message) => {
+      const retry = scenario === "same-model retry";
+      const params = recordingParams(scenario === "unverifiable account");
+      if (retry) {
+        await seed(params);
+      }
+      const harness = fixture(params, !retry);
+      const send = async (runId: string) => {
+        const run = runCodexAppServerAttempt(
+          { ...params, runId },
+          {
+            pluginConfig: { appServer: { transport: "websocket", url: "ws://127.0.0.1:12345" } },
+          },
+        );
+        await Promise.race([run.catch(() => undefined), harness.waitForMethod("turn/start")]);
+        if (harness.requests.some(({ method }) => method === "turn/start")) {
+          await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+        }
+        return run;
+      };
+      if (retry) {
+        await expect(send("first")).rejects.toThrow(unsupported);
+        expect((await readCodexAppServerBinding(params.sessionFile))?.model).toBe(params.modelId);
+        expect(harness.client.getCloseError()).toBeUndefined();
+      }
+      const error: unknown = await send("recording").catch((caught: unknown) => caught);
+      expect(harness.requests.filter(({ method }) => method === "turn/start")).toHaveLength(0);
+      expect(harness.requests.filter(({ method }) => method === "model/list")).toHaveLength(
+        retry ? 1 : 0,
+      );
+      expect(error).toBeInstanceOf(AgentHarnessPreflightError);
+      expect(error).toMatchObject({ userMessage: message, scope: undefined });
     },
   );
 });

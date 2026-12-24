@@ -5,25 +5,21 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { CONTEXT_WINDOW_HARD_MIN_TOKENS } from "../agents/context-window-guard.js";
-import { DEFAULT_PROVIDER } from "../agents/defaults.js";
-import { normalizeConfiguredProviderCatalogModelId } from "../agents/model-ref-shared.js";
+import { DEFAULT_PROVIDER, resolveDefaultModelMaxTokens } from "../agents/defaults.js";
+import { normalizeConfiguredProviderCatalogModelId } from "../agents/model-selection-normalize.js";
 import { buildModelAliasIndex, modelKey, type ModelRef } from "../agents/model-selection.js";
+import { normalizeAgentModelRefForConfig } from "../config/model-input.js";
+import type { ModelApi } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isSecretRef, type SecretInput } from "../config/types.secrets.js";
 import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
 import { applyPrimaryModel } from "../plugins/provider-model-primary.js";
+import { materializeSecretInput } from "../secrets/resolve-secret-input-string.js";
 import { normalizeOptionalSecretInput } from "../utils/normalize-secret-input.js";
 import { normalizeAlias } from "./models/alias-name.js";
 import { applyAgentModelDefaults, type OnboardingAgentTarget } from "./onboard-agent-target.js";
 
-/**
- * Wizard default for non-Azure custom APIs when context length is unknown.
- * Mirrors the generic persisted custom-model catalog fallback and leaves enough
- * room above the default compaction reserve floor in `agent-settings.ts`.
- */
 const CUSTOM_PROVIDER_DEFAULT_CONTEXT_WINDOW_TOKENS = 128_000;
-const DEFAULT_MAX_TOKENS = 4096;
-// Azure OpenAI uses the Responses API, which supports larger generated defaults.
 const AZURE_DEFAULT_CONTEXT_WINDOW = 400_000;
 const AZURE_DEFAULT_MAX_TOKENS = 16_384;
 type CustomModelInput = "text" | "image";
@@ -36,7 +32,6 @@ type CustomModelImageInputInference = {
 
 function normalizeContextWindowForCustomModel(value: unknown): number {
   const parsed = typeof value === "number" && Number.isFinite(value) ? Math.floor(value) : 0;
-  // The hard minimum is a guardrail sentinel, not a useful custom model window.
   return parsed > CONTEXT_WINDOW_HARD_MIN_TOKENS
     ? parsed
     : CUSTOM_PROVIDER_DEFAULT_CONTEXT_WINDOW_TOKENS;
@@ -58,11 +53,12 @@ export function resolveCustomModelImageInputInference(
     /\bclaude-(?:3|4|sonnet|opus|haiku)\b/.test(normalized) ||
     /\bgemini\b/.test(normalized) ||
     /\b(?:qwen[\w.-]*-?vl|qwen-vl)\b/.test(normalized) ||
-    /\b(?:vision|llava|pixtral|internvl|mllama|minicpm-v|glm-4v)\b/.test(normalized) ||
+    /\b(?:vision|llava|pixtral|mllama|minicpm-v)\b/.test(normalized) ||
+    /\b(?:internvl(?:\d+(?:_\d+)?)?|glm-4(?:\.\d+)?v)\b/.test(normalized) ||
     /(?:^|[-_/])vl(?:[-_/]|$)/.test(normalized);
   const knownModel =
     matchesKnownVision ||
-    /\b(?:llama\d*|deepseek|mistral|mixtral|kimi|moonshot|codestral|devstral|phi|qwq|codellama)\b/.test(
+    /\b(?:llama-?[23]|deepseek|mixtral|kimi|moonshot|codestral|devstral|qwq|codellama)\b/.test(
       normalized,
     ) ||
     /\bqwen(?!.*(?:vl|vision))/.test(normalized);
@@ -88,7 +84,21 @@ function transformAzureUrl(baseUrl: string, modelId: string): string {
   return `${normalizedUrl}/openai/deployments/${modelId}`;
 }
 
+function azureResourceAlias(baseUrl: string): string | undefined {
+  const resource =
+    /^(https?:\/\/[^/\\?#]+)(?:\/openai\/(?:v1|deployments\/[A-Za-z0-9][\w.-]*))?([?#].*)?$/.exec(
+      baseUrl,
+    );
+  return resource && isAzureUrl(baseUrl)
+    ? `${resource[1]}/openai/v1${resource[2] ?? ""}`
+    : undefined;
+}
+
 function transformAzureConfigUrl(baseUrl: string): string {
+  const resource = azureResourceAlias(normalizeCustomSetupBaseUrl(baseUrl));
+  if (resource) {
+    return resource;
+  }
   const normalizedUrl = baseUrl.endsWith("/") ? baseUrl.slice(0, -1) : baseUrl;
   if (normalizedUrl.endsWith("/openai/v1")) {
     return normalizedUrl;
@@ -111,17 +121,38 @@ function hasSameHost(a: string, b: string): boolean {
 
 export type CustomApiCompatibility = "openai" | "openai-responses" | "anthropic";
 
+export function resolveCustomProviderApi(params: {
+  baseUrl: string;
+  compatibility: CustomApiCompatibility;
+  modelApi?: ModelApi;
+}): ModelApi {
+  return (
+    params.modelApi ??
+    (isAzureUrl(params.baseUrl, true)
+      ? "azure-openai-responses"
+      : params.compatibility === "anthropic"
+        ? "anthropic-messages"
+        : params.compatibility === "openai-responses"
+          ? "openai-responses"
+          : "openai-completions")
+  );
+}
+
 export type CustomApiResult = ReturnType<typeof applyCustomApiConfig>;
 
 type ApplyCustomApiConfigParams = {
   config: OpenClawConfig;
   baseUrl: string;
   modelId: string;
+  modelIds?: string[];
   compatibility: CustomApiCompatibility;
+  inheritedApi?: ModelApi;
   apiKey?: SecretInput;
+  noAuth?: boolean;
   providerId?: string;
   alias?: string;
-  supportsImageInput?: boolean;
+  supportsImageInput?: boolean | "infer";
+  preserveExistingModelMetadata?: boolean;
   target?: OnboardingAgentTarget;
   setAsPrimary?: boolean;
   manifestPlugins?: readonly CustomAliasManifestPlugin[];
@@ -132,6 +163,7 @@ type ParseNonInteractiveCustomApiFlagsParams = {
   modelId?: string;
   compatibility?: string;
   apiKey?: string;
+  noAuth?: boolean;
   providerId?: string;
   supportsImageInput?: boolean;
 };
@@ -142,9 +174,10 @@ type CustomApiErrorCode =
   | "invalid_base_url"
   | "invalid_model_id"
   | "invalid_provider_id"
-  | "invalid_alias";
+  | "invalid_alias"
+  | "no_auth_conflict"
+  | "no_auth_unsupported";
 
-/** Error class used by callers to turn custom API validation failures into CLI UX. */
 export class CustomApiError extends Error {
   readonly code: CustomApiErrorCode;
 
@@ -161,7 +194,6 @@ export function normalizeEndpointId(raw: string): string {
     .replace(/^-+|-+$/g, "");
 }
 
-/** Builds a stable custom provider id from an endpoint URL host and port. */
 export function buildEndpointIdFromUrl(baseUrl: string): string {
   try {
     const url = new URL(baseUrl);
@@ -229,7 +261,6 @@ type VerificationRequest = {
   body: Record<string, unknown>;
 };
 
-/** Normalizes optional provider API key input while preserving secret refs. */
 export function normalizeOptionalProviderApiKey(value: unknown): SecretInput | undefined {
   if (isSecretRef(value)) {
     return value;
@@ -250,14 +281,11 @@ function resolveVerificationEndpoint(params: {
     resolvedUrl.endsWith("/") ? resolvedUrl : `${resolvedUrl}/`,
   );
   if (isAzureUrl(params.baseUrl)) {
-    // Azure deployment probes need a concrete api-version; stored config keeps
-    // only the reusable base URL and lets the runtime client own request paths.
     endpointUrl.searchParams.set("api-version", "2024-10-21");
   }
   return endpointUrl.href;
 }
 
-/** Builds a minimal OpenAI-family request used only to verify custom endpoints. */
 export function buildOpenAiVerificationProbeRequest(params: {
   baseUrl: string;
   apiKey: string;
@@ -289,7 +317,6 @@ export function buildOpenAiVerificationProbeRequest(params: {
     headers,
     body: {
       model: params.modelId,
-      // Recent OpenAI-family endpoints reject probes below 16 tokens.
       ...(responsesApi
         ? { input: "Hi", max_output_tokens: 16 }
         : { messages: [{ role: "user", content: "Hi" }], max_tokens: 16 }),
@@ -298,15 +325,11 @@ export function buildOpenAiVerificationProbeRequest(params: {
   };
 }
 
-/** Builds a minimal Anthropic-compatible request used only to verify endpoints. */
 export function buildAnthropicVerificationProbeRequest(params: {
   baseUrl: string;
   apiKey: string;
   modelId: string;
 }): VerificationRequest {
-  // Use a base URL with /v1 injected for this raw fetch only. The rest of the app uses the
-  // Anthropic client, which appends /v1 itself; config should store the base URL
-  // without /v1 to avoid /v1/v1/messages at runtime. See docs/gateway/configuration-reference.md.
   const baseUrlForRequest = /\/v1\/?$/.test(params.baseUrl.trim())
     ? params.baseUrl.trim()
     : params.baseUrl.trim().replace(/\/?$/, "") + "/v1";
@@ -357,55 +380,231 @@ function assertValidCustomProviderId(providerId: string | undefined): void {
   }
 }
 
+function normalizeCustomSetupBaseUrl(baseUrl: string): string {
+  const suffix = baseUrl.search(/[?#]/);
+  const pathEnd = suffix < 0 ? baseUrl.length : suffix;
+  return baseUrl.slice(0, pathEnd).replace(/\/+$/, "") + baseUrl.slice(pathEnd);
+}
+
 export function resolveCustomProviderId(params: {
   config: OpenClawConfig;
   baseUrl: string;
   providerId?: string;
 }): { providerId: string; providerIdRenamedFrom?: string } {
   const providers = params.config.models?.providers ?? {};
-  const baseUrl = params.baseUrl.trim();
+  const baseUrl = normalizeCustomSetupBaseUrl(params.baseUrl.trim());
   const explicitProviderId = params.providerId?.trim();
   assertValidCustomProviderId(explicitProviderId);
   const requestedId =
     normalizeEndpointId(explicitProviderId || buildEndpointIdFromUrl(baseUrl)) || "custom";
   const existing = providers[requestedId];
-  // Azure config URLs are normalized before storage, so host equality preserves
-  // the existing provider id across deployment-path and /openai/v1 variants.
-  if (
-    !existing?.baseUrl ||
-    existing.baseUrl === baseUrl ||
-    (isAzureUrl(baseUrl) && hasSameHost(existing.baseUrl, baseUrl))
-  ) {
+  if (existing?.baseUrl) {
+    if (
+      normalizeCustomSetupBaseUrl(existing.baseUrl) === baseUrl ||
+      (isAzureUrl(baseUrl) && hasSameHost(existing.baseUrl, baseUrl))
+    ) {
+      return { providerId: requestedId };
+    }
+  } else if (existing || explicitProviderId) {
+    return { providerId: requestedId };
+  }
+  const suffixUrl = azureResourceAlias(baseUrl) ?? baseUrl;
+  const prefix = `${requestedId}-`;
+  let matchingSuffix: bigint | undefined;
+  for (const [id, provider] of Object.entries(providers)) {
+    if (!id.startsWith(prefix) || !provider?.baseUrl) {
+      continue;
+    }
+    const digits = id.slice(prefix.length);
+    if (!/^[1-9]\d*$/.test(digits)) {
+      continue;
+    }
+    const storedUrl = normalizeCustomSetupBaseUrl(provider.baseUrl);
+    if ((azureResourceAlias(storedUrl) ?? storedUrl) !== suffixUrl) {
+      continue;
+    }
+    const suffix = BigInt(digits);
+    if (suffix >= 2n && (matchingSuffix === undefined || suffix < matchingSuffix)) {
+      matchingSuffix = suffix;
+    }
+  }
+  if (matchingSuffix !== undefined) {
+    return {
+      providerId: `${prefix}${matchingSuffix}`,
+      ...(existing ? { providerIdRenamedFrom: requestedId } : {}),
+    };
+  }
+  if (!existing) {
     return { providerId: requestedId };
   }
   let suffix = 2;
-  while (providers[`${requestedId}-${suffix}`]) {
+  while (providers[`${prefix}${suffix}`]) {
     suffix += 1;
   }
-  return { providerId: `${requestedId}-${suffix}`, providerIdRenamedFrom: requestedId };
+  return { providerId: `${prefix}${suffix}`, providerIdRenamedFrom: requestedId };
 }
 
-export function parseNonInteractiveCustomApiFlags(params: ParseNonInteractiveCustomApiFlagsParams) {
-  const baseUrl = normalizeOptionalString(params.baseUrl) ?? "";
-  const modelId = normalizeOptionalString(params.modelId) ?? "";
-  if (!baseUrl || !modelId) {
+export function resolveCustomProviderNoAuth(params: {
+  config: OpenClawConfig;
+  providerId: string;
+  apiKey?: string;
+  noAuth?: boolean;
+}): boolean {
+  return (
+    params.noAuth === true ||
+    (!params.apiKey && params.config.models?.providers?.[params.providerId]?.auth === "none")
+  );
+}
+
+export async function discoverCustomApiModelIds(params: {
+  baseUrl: string;
+  apiKey?: string;
+  headers?: Record<string, string>;
+}): Promise<string[] | undefined> {
+  try {
+    const { discoverOpenAICompatibleLocalModels } =
+      await import("../plugins/provider-self-hosted-discovery.js");
+    const isAzure = isAzureUrl(params.baseUrl);
+    const result = await discoverOpenAICompatibleLocalModels({
+      baseUrl: isAzure ? transformAzureConfigUrl(params.baseUrl) : params.baseUrl,
+      apiKey: isAzure ? undefined : params.apiKey,
+      headers: isAzure
+        ? {
+            ...buildOpenAiVerificationProbeRequest({
+              baseUrl: params.baseUrl,
+              apiKey: params.apiKey ?? "",
+              modelId: "",
+            }).headers,
+            ...params.headers,
+          }
+        : params.headers,
+      label: "custom provider",
+      rawResult: true,
+      discoverRuntimeContext: false,
+    });
+    if (result.kind === "unreachable") {
+      return undefined;
+    }
+    return result.kind === "success"
+      ? result.catalogRows.filter(({ chat }) => chat !== false).map(({ id }) => id)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function resolveNonInteractiveCustomApiModelIds(params: {
+  config: OpenClawConfig;
+  baseUrl: string;
+  providerId?: string;
+  modelId: string;
+  apiKey?: string;
+  noAuth?: boolean;
+  agentDir?: string;
+  modelIds?: string[];
+}): Promise<string[]> {
+  let modelIds = params.modelId ? [params.modelId] : params.modelIds;
+  if (!modelIds) {
+    const { providerId } = resolveCustomProviderId(params);
+    const noAuth = resolveCustomProviderNoAuth({ ...params, providerId });
+    let configuredKey = noAuth ? undefined : params.config.models?.providers?.[providerId]?.apiKey;
+    const credentialError = () =>
+      new CustomApiError(
+        "missing_required",
+        "Could not resolve the configured custom provider credential. Check its secret reference or profile, or pass --custom-api-key or --custom-model-id explicitly.",
+      );
+    if (!params.apiKey && typeof configuredKey === "string") {
+      const [
+        { loadAuthProfileStoreWithoutExternalProfilesAsync },
+        { resolveProviderEntryApiKeyBinding, resolveUsableCustomProviderApiKey },
+      ] = await Promise.all([
+        import("../agents/auth-profiles/store-runtime.js"),
+        import("../agents/model-auth-provider-config.js"),
+      ]);
+      const binding = await resolveProviderEntryApiKeyBinding({
+        cfg: params.config,
+        provider: providerId,
+        store: await loadAuthProfileStoreWithoutExternalProfilesAsync(params.agentDir),
+        agentDir: params.agentDir,
+      });
+      if (binding.kind === "profile-resolved") {
+        configuredKey = binding.auth.apiKey;
+      } else if (binding.kind === "profile-incompatible" || binding.kind === "profile-unresolved") {
+        throw credentialError();
+      } else {
+        configuredKey =
+          resolveUsableCustomProviderApiKey({ cfg: params.config, provider: providerId })?.apiKey ??
+          configuredKey;
+      }
+    }
+    const apiKey = noAuth
+      ? undefined
+      : (params.apiKey ??
+        (await materializeSecretInput({
+          config: params.config,
+          value: configuredKey,
+          env: process.env,
+          onResolveRefError: () => {
+            throw credentialError();
+          },
+        })));
+    modelIds = await discoverCustomApiModelIds({ ...params, apiKey });
+  }
+  if (!modelIds?.length) {
     throw new CustomApiError(
       "missing_required",
-      [
-        'Auth choice "custom-api-key" requires a base URL and model ID.',
-        "Use --custom-base-url and --custom-model-id.",
-      ].join("\n"),
+      modelIds === undefined
+        ? "Could not reach the model server; check that it is running and that --custom-base-url is correct."
+        : "No models could be discovered from the custom provider. Check the base URL and credentials, or pass --custom-model-id explicitly.",
+    );
+  }
+  return modelIds;
+}
+
+export function parseNonInteractiveCustomApiFlags(
+  params: ParseNonInteractiveCustomApiFlagsParams,
+  config?: OpenClawConfig,
+) {
+  const baseUrl = normalizeOptionalString(params.baseUrl) ?? "";
+  const modelId = normalizeOptionalString(params.modelId) ?? "";
+  const compatibility = parseCustomApiCompatibility(params.compatibility);
+  const providerId = normalizeOptionalString(params.providerId);
+  const inheritedApi =
+    config &&
+    baseUrl &&
+    !normalizeOptionalString(params.compatibility) &&
+    !isAzureUrl(baseUrl, true)
+      ? config.models?.providers?.[
+          resolveCustomProviderId({ config, baseUrl, providerId }).providerId
+        ]?.api
+      : undefined;
+  if (
+    !baseUrl ||
+    ((compatibility === "anthropic" || inheritedApi === "anthropic-messages") && !modelId)
+  ) {
+    throw new CustomApiError(
+      "missing_required",
+      !baseUrl
+        ? 'Auth choice "custom-api-key" requires --custom-base-url.'
+        : "Anthropic-compatible custom providers require --custom-model-id.",
     );
   }
 
   const apiKey = normalizeOptionalString(params.apiKey);
-  const providerId = normalizeOptionalString(params.providerId);
   assertValidCustomProviderId(providerId);
+  if (params.noAuth && apiKey) {
+    throw new CustomApiError(
+      "no_auth_conflict",
+      "Custom provider flags conflict: --custom-no-auth cannot be combined with --custom-api-key. Omit one.",
+    );
+  }
   return {
     baseUrl,
     modelId,
-    compatibility: parseCustomApiCompatibility(params.compatibility),
+    compatibility,
+    ...(inheritedApi ? { inheritedApi } : {}),
     ...(apiKey ? { apiKey } : {}),
+    ...(params.noAuth ? { noAuth: true } : {}),
     ...(providerId ? { providerId } : {}),
     ...(params.supportsImageInput === undefined
       ? {}
@@ -413,20 +612,12 @@ export function parseNonInteractiveCustomApiFlags(params: ParseNonInteractiveCus
   };
 }
 
-/** Applies custom provider config and optionally makes its model the primary model. */
 export function applyCustomApiConfig(params: ApplyCustomApiConfigParams) {
-  const baseUrl = normalizeOptionalString(params.baseUrl) ?? "";
+  const baseUrl = normalizeCustomSetupBaseUrl(normalizeOptionalString(params.baseUrl) ?? "");
   if (!isHttpUrl(baseUrl)) {
     throw new CustomApiError(
       "invalid_base_url",
       "Custom provider base URL must be a valid HTTP or HTTPS URL.",
-    );
-  }
-
-  if (!isCustomApiCompatibility(params.compatibility)) {
-    throw new CustomApiError(
-      "invalid_compatibility",
-      'Custom provider compatibility must be "openai", "openai-responses", or "anthropic".',
     );
   }
 
@@ -436,12 +627,12 @@ export function applyCustomApiConfig(params: ApplyCustomApiConfigParams) {
   }
 
   const isAzure = isAzureUrl(baseUrl);
-  const isAzureOpenAi = isAzureUrl(baseUrl, true);
+  const api = params.inheritedApi ?? resolveCustomProviderApi(params);
   const resolvedBaseUrl = isAzure ? transformAzureConfigUrl(baseUrl) : baseUrl;
 
   const providerIdResult = resolveCustomProviderId({
     config: params.config,
-    baseUrl: resolvedBaseUrl,
+    baseUrl,
     providerId: params.providerId,
   });
   const providerId = providerIdResult.providerId;
@@ -462,57 +653,96 @@ export function applyCustomApiConfig(params: ApplyCustomApiConfigParams) {
 
   const existingProvider = providers[providerId];
   const existingModels = Array.isArray(existingProvider?.models) ? existingProvider.models : [];
-  const hasModel = existingModels.some((model) => model.id === modelId);
-  // Azure reasoning deployments usually need explicit reasoning metadata for
-  // the provider loop, while non-Azure endpoints rely on model-name inference.
-  const isLikelyReasoningModel = isAzure && /\b(o[134]|gpt-([5-9]|\d{2,}))\b/i.test(modelId);
+  const modelIds = params.modelIds ?? [modelId];
+  const modelPositions = new Map(existingModels.map((model, index) => [model.id, index]));
+  const mergedModels = [...existingModels];
+  const reasoningModels = new Set<string>();
+  const importedApis = new Set<ModelApi>();
   const explicitInput =
-    params.supportsImageInput === undefined
-      ? undefined
-      : customModelInputs(params.supportsImageInput);
-  const generatedInput =
-    explicitInput ??
-    customModelInputs(
-      isAzure
-        ? isLikelyReasoningModel
-        : resolveCustomModelImageInputInference(modelId).supportsImageInput,
+    typeof params.supportsImageInput === "boolean"
+      ? customModelInputs(params.supportsImageInput)
+      : undefined;
+  let assumedTextInputCount = 0;
+  for (const id of modelIds.toReversed()) {
+    const position = modelPositions.get(id);
+    const existingModel = position === undefined ? undefined : mergedModels[position];
+    importedApis.add(existingModel?.api ?? api);
+    const isReasoning = isAzure && /\b(o[134]|gpt-([5-9]|\d{2,}))\b/i.test(id);
+    if (isReasoning) {
+      reasoningModels.add(id);
+    }
+    const inferredInput =
+      explicitInput === undefined && (!isAzure || params.supportsImageInput === "infer")
+        ? resolveCustomModelImageInputInference(id)
+        : undefined;
+    const nextModel = {
+      id,
+      name: `${id} (Custom Provider)`,
+      contextWindow: isAzure
+        ? AZURE_DEFAULT_CONTEXT_WINDOW
+        : CUSTOM_PROVIDER_DEFAULT_CONTEXT_WINDOW_TOKENS,
+      maxTokens: isAzure
+        ? AZURE_DEFAULT_MAX_TOKENS
+        : resolveDefaultModelMaxTokens(CUSTOM_PROVIDER_DEFAULT_CONTEXT_WINDOW_TOKENS),
+      input: explicitInput ?? customModelInputs(inferredInput?.supportsImageInput ?? isReasoning),
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      reasoning: isReasoning,
+      ...(isAzure ? { compat: { supportsStore: false } } : {}),
+    };
+    if (existingModel && position !== undefined) {
+      mergedModels[position] = {
+        ...existingModel,
+        ...(isAzure && !params.preserveExistingModelMetadata ? nextModel : {}),
+        ...(explicitInput
+          ? { input: explicitInput }
+          : params.supportsImageInput === "infer"
+            ? { input: existingModel.input ?? nextModel.input }
+            : {}),
+        name: existingModel.name ?? nextModel.name,
+        cost: existingModel.cost ?? nextModel.cost,
+        contextWindow: normalizeContextWindowForCustomModel(existingModel.contextWindow),
+        maxTokens: existingModel.maxTokens ?? nextModel.maxTokens,
+      };
+    } else {
+      if (inferredInput?.confidence === "unknown") {
+        assumedTextInputCount += 1;
+      }
+      modelPositions.set(id, mergedModels.length);
+      mergedModels.push(nextModel);
+    }
+  }
+  const {
+    apiKey: existingApiKey,
+    auth: existingAuth,
+    ...existingProviderRest
+  } = existingProvider ?? {};
+  const redeclaresAuth = params.noAuth === true || params.apiKey !== undefined;
+  const nextAuth = params.noAuth ? ("none" as const) : redeclaresAuth ? undefined : existingAuth;
+  if (
+    nextAuth === "none" &&
+    [...importedApis].some((modelApi) => modelApi !== "openai-completions")
+  ) {
+    throw new CustomApiError(
+      "no_auth_unsupported",
+      'auth: "none" requires the openai-completions adapter. Select that adapter or configure an API key.',
     );
-  const nextModel = {
-    id: modelId,
-    name: `${modelId} (Custom Provider)`,
-    contextWindow: isAzure
-      ? AZURE_DEFAULT_CONTEXT_WINDOW
-      : CUSTOM_PROVIDER_DEFAULT_CONTEXT_WINDOW_TOKENS,
-    maxTokens: isAzure ? AZURE_DEFAULT_MAX_TOKENS : DEFAULT_MAX_TOKENS,
-    input: generatedInput,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    reasoning: isLikelyReasoningModel,
-    ...(isAzure ? { compat: { supportsStore: false } } : {}),
-  };
-  const mergedModels = hasModel
-    ? existingModels.map((model) =>
-        model.id === modelId
-          ? {
-              ...model,
-              ...(isAzure ? nextModel : {}),
-              // Preserve caller-authored catalog fields unless setup explicitly
-              // received a new input-mode choice for this existing model.
-              ...(explicitInput ? { input: explicitInput } : {}),
-              name: model.name ?? nextModel.name,
-              cost: model.cost ?? nextModel.cost,
-              contextWindow: normalizeContextWindowForCustomModel(model.contextWindow),
-              maxTokens: model.maxTokens ?? nextModel.maxTokens,
-            }
-          : model,
-      )
-    : [...existingModels, nextModel];
-  const { apiKey: existingApiKey, ...existingProviderRest } = existingProvider ?? {};
-  const normalizedApiKey =
-    normalizeOptionalProviderApiKey(params.apiKey) ??
-    normalizeOptionalProviderApiKey(existingApiKey);
+  }
+  const normalizedApiKey = params.noAuth
+    ? undefined
+    : (normalizeOptionalProviderApiKey(params.apiKey) ??
+      normalizeOptionalProviderApiKey(existingApiKey));
 
-  // Azure clients use api-key headers and no bearer Authorization header.
-  const azureHeaders = isAzure && normalizedApiKey ? { "api-key": normalizedApiKey } : undefined;
+  const azureHeaders =
+    isAzure && (normalizedApiKey || (nextAuth === "none" && existingProvider?.headers))
+      ? {
+          ...Object.fromEntries(
+            Object.entries(existingProvider?.headers ?? {}).filter(
+              ([name]) => !["api-key", "authorization"].includes(name.toLowerCase()),
+            ),
+          ),
+          ...(normalizedApiKey ? { "api-key": normalizedApiKey } : {}),
+        }
+      : undefined;
 
   const config: OpenClawConfig = {
     ...params.config,
@@ -524,14 +754,9 @@ export function applyCustomApiConfig(params: ApplyCustomApiConfigParams) {
         [providerId]: {
           ...existingProviderRest,
           baseUrl: resolvedBaseUrl,
-          api: isAzureOpenAi
-            ? "azure-openai-responses"
-            : params.compatibility === "anthropic"
-              ? "anthropic-messages"
-              : params.compatibility === "openai-responses"
-                ? "openai-responses"
-                : "openai-completions",
+          api,
           ...(normalizedApiKey ? { apiKey: normalizedApiKey } : {}),
+          ...(nextAuth ? { auth: nextAuth } : {}),
           ...(isAzure ? { authHeader: false } : {}),
           ...(azureHeaders ? { headers: azureHeaders } : {}),
           models: mergedModels,
@@ -543,11 +768,20 @@ export function applyCustomApiConfig(params: ApplyCustomApiConfigParams) {
   const applyModelDefaults = (modelConfig: OpenClawConfig): OpenClawConfig => {
     const updated =
       params.setAsPrimary === false ? modelConfig : applyPrimaryModel(modelConfig, modelRef);
-    const existingModelConfig = updated.agents?.defaults?.models?.[modelRef];
-    // Seed reasoning only when this Azure deployment has no authored effort.
-    const seedThinking = isLikelyReasoningModel && !existingModelConfig?.params?.thinking;
-    if (!seedThinking && !alias) {
+    if (!params.modelIds && !reasoningModels.has(modelId) && !alias) {
       return updated;
+    }
+    const models = { ...updated.agents?.defaults?.models };
+    for (const id of modelIds) {
+      const ref = normalizeAgentModelRefForConfig(modelKey(providerId, id));
+      const existing = models[ref];
+      const thinking = existing?.params?.thinking;
+      const seedThinking = reasoningModels.has(id) && thinking !== false && !thinking;
+      models[ref] = {
+        ...existing,
+        ...(seedThinking ? { params: { ...existing?.params, thinking: "medium" } } : {}),
+        ...(alias && id === modelId ? { alias } : {}),
+      };
     }
     return {
       ...updated,
@@ -555,16 +789,7 @@ export function applyCustomApiConfig(params: ApplyCustomApiConfigParams) {
         ...updated.agents,
         defaults: {
           ...updated.agents?.defaults,
-          models: {
-            ...updated.agents?.defaults?.models,
-            [modelRef]: {
-              ...existingModelConfig,
-              ...(seedThinking
-                ? { params: { ...existingModelConfig?.params, thinking: "medium" } }
-                : {}),
-              ...(alias ? { alias } : {}),
-            },
-          },
+          models,
         },
       },
     };
@@ -577,6 +802,7 @@ export function applyCustomApiConfig(params: ApplyCustomApiConfigParams) {
         : applyModelDefaults(config),
     providerId,
     modelId,
+    assumedTextInputCount,
     ...(providerIdResult.providerIdRenamedFrom
       ? { providerIdRenamedFrom: providerIdResult.providerIdRenamedFrom }
       : {}),

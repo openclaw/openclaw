@@ -1,3 +1,4 @@
+import { MIMEType } from "node:util";
 import { detectMime, isZipContainerMime, mimeTypeFromFilePath, normalizeMimeType } from "./mime.js";
 
 export type AttachmentClass =
@@ -12,7 +13,7 @@ type AttachmentCharset = "utf-16le" | "utf-16be" | "windows-1252";
 export type AttachmentClassification = {
   mime: string | undefined;
   class: AttachmentClass;
-  charset?: AttachmentCharset;
+  charset?: string;
 };
 
 const TEXT_APPLICATION_MIME = /^application\/(?:json|javascript|xml|yaml|x-yaml)$/;
@@ -104,8 +105,6 @@ function isCleanText(buffer: Buffer, charset: AttachmentCharset): boolean {
 
 function sniffTextCharset(buffer: Buffer): "utf-8" | "windows-1252" | undefined {
   const sample = buffer.subarray(0, 4096);
-  // Finish the last sampled UTF-8 sequence without starting a new one outside the window.
-  // Its lead is within the final four bytes; completion needs at most three more.
   const tail = sample.subarray(-4);
   const leadIndex = tail.findLastIndex((byte) => (byte & 0xc0) !== 0x80);
   const lead = tail[leadIndex] ?? 0;
@@ -123,7 +122,6 @@ function sniffTextCharset(buffer: Buffer): "utf-8" | "windows-1252" | undefined 
 export async function classifyAttachmentBytes(params: {
   buffer: Buffer;
   declaredMime?: string | null;
-  /** Ordered fallback hints (e.g. transport Content-Type); bytes arbitrate. */
   additionalMimeHints?: readonly (string | null | undefined)[];
   name?: string | null;
 }): Promise<AttachmentClassification> {
@@ -134,6 +132,20 @@ export async function classifyAttachmentBytes(params: {
     filePath: params.name ?? undefined,
   });
   const detectedClass = attachmentClassFromMime(mime);
+  const mimeHints = [params.declaredMime, ...(params.additionalMimeHints ?? [])];
+  let declaredCharset: string | undefined;
+  for (const hint of mimeHints) {
+    if (!hint) {
+      continue;
+    }
+    try {
+      const charset = new MIMEType(hint).params.get("charset");
+      if (charset !== null) {
+        declaredCharset = charset;
+        break;
+      }
+    } catch {}
+  }
   const hasUtf16Bom =
     params.buffer.length >= 2 &&
     (params.buffer.readUInt16LE(0) === 0xfeff || params.buffer.readUInt16LE(0) === 0xfffe);
@@ -142,22 +154,23 @@ export async function classifyAttachmentBytes(params: {
     mime?.startsWith("application/vnd.") ||
     (detectedClass !== "binary" && !hasUtf16Bom)
   ) {
-    let charset = detectedClass === "text" ? resolveUtf16Charset(params.buffer) : undefined;
+    let charset =
+      detectedClass === "text"
+        ? (resolveUtf16Charset(params.buffer) ?? declaredCharset)
+        : undefined;
     if (
       detectedClass === "text" &&
       !charset &&
-      ![params.declaredMime, ...(params.additionalMimeHints ?? [])].some((hint) =>
-        /;\s*charset\s*=/i.test(hint ?? ""),
-      ) &&
+      !mimeHints.some((hint) => /;\s*charset\s*=/i.test(hint ?? "")) &&
       sniffTextCharset(params.buffer) === "windows-1252"
     ) {
-      // A text filename identifies the MIME, not its encoding. Preserve the same
-      // byte-inferred decoder as unnamed text without overriding declared charsets.
       charset = "windows-1252";
     }
-    // Text resolved by extension can still be BOM-less UTF-16; dropping the
-    // detected charset here would decode it downstream as UTF-8 mojibake.
     return charset ? { mime, class: detectedClass, charset } : { mime, class: detectedClass };
+  }
+  const magicMime = await detectMime({ buffer: params.buffer });
+  if (magicMime && magicMime === mime && attachmentClassFromMime(magicMime) === "binary") {
+    return { mime: magicMime, class: "binary" };
   }
   const signature = params.buffer.length >= 4 ? params.buffer.readUInt32BE(0) : 0;
   if (signature === 0x504b0304 || signature === 0x504b0102 || signature === 0x504b0506) {
@@ -182,6 +195,11 @@ export async function classifyAttachmentBytes(params: {
       : firstLine?.includes("\t")
         ? "text/tab-separated-values"
         : "text/plain");
-  // Carry the decoder that recognized the bytes; default UTF-8 needs no override.
-  return { mime: textMime, class: "text", ...(charset !== "utf-8" ? { charset } : {}) };
+  const textCharset =
+    charset === "utf-16le" || charset === "utf-16be" ? charset : (declaredCharset ?? charset);
+  return {
+    mime: textMime,
+    class: "text",
+    ...(textCharset !== "utf-8" ? { charset: textCharset } : {}),
+  };
 }

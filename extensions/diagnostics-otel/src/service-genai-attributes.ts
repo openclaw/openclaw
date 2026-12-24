@@ -26,8 +26,6 @@ export function genAiOperationName(
   api: string | undefined,
   observationUnit?: "request" | "turn",
 ): "chat" | "generate_content" | "invoke_agent" | "text_completion" {
-  // CLI/app-server diagnostics bracket an opaque agent turn, not one inference request.
-  // Label that boundary as agent invocation so its latency stays distinct from request latency.
   if (observationUnit === "turn") {
     return GEN_AI_OPERATION_NAME_VALUE_INVOKE_AGENT;
   }
@@ -53,25 +51,6 @@ export function assignPositiveNumberAttr(
   if (normalized !== undefined) {
     attrs[key] = normalized;
   }
-}
-
-function modelCallPromptTokens(usage: {
-  promptTokens?: number;
-  input?: number;
-  cacheRead?: number;
-  cacheWrite?: number;
-}): number | undefined {
-  const promptTokens = asNonNegativeFiniteNumber(usage.promptTokens);
-  if (promptTokens !== undefined) {
-    return promptTokens;
-  }
-  const input = asNonNegativeFiniteNumber(usage.input);
-  const cacheRead = asNonNegativeFiniteNumber(usage.cacheRead);
-  const cacheWrite = asNonNegativeFiniteNumber(usage.cacheWrite);
-  if (input === undefined && cacheRead === undefined && cacheWrite === undefined) {
-    return undefined;
-  }
-  return (input ?? 0) + (cacheRead ?? 0) + (cacheWrite ?? 0);
 }
 
 export function assignModelCallPromptStatsAttrs(
@@ -105,12 +84,40 @@ export function assignModelCallUsageAttrs(
   if (!usage) {
     return;
   }
-  const promptTokens = modelCallPromptTokens(usage);
+  let promptTokens = asNonNegativeFiniteNumber(usage.promptTokens);
+  if (promptTokens === undefined) {
+    const input = asNonNegativeFiniteNumber(usage.input);
+    const cacheRead = asNonNegativeFiniteNumber(usage.cacheRead);
+    const cacheWrite = asNonNegativeFiniteNumber(usage.cacheWrite);
+    if (input !== undefined || cacheRead !== undefined || cacheWrite !== undefined) {
+      promptTokens = (input ?? 0) + (cacheRead ?? 0) + (cacheWrite ?? 0);
+    }
+  }
+  assignModelUsageAttrs(attrs, usage, promptTokens);
+}
+
+export function assignModelResponseUsageAttrs(
+  attrs: Record<string, string | number | boolean>,
+  evt: Pick<Extract<DiagnosticEventPayload, { type: "model.response.observed" }>, "usage">,
+): void {
+  assignModelUsageAttrs(attrs, evt.usage, evt.usage?.promptTokens);
+}
+
+function assignModelUsageAttrs(
+  attrs: Record<string, string | number | boolean>,
+  usage: ModelCallLifecycleDiagnosticEvent["usage"],
+  promptTokens: number | undefined,
+): void {
+  if (!usage) {
+    return;
+  }
   for (const [key, value] of [
     ["openclaw.model_call.usage.input_tokens", usage.input],
     ["openclaw.model_call.usage.output_tokens", usage.output],
     ["openclaw.model_call.usage.cache_read_input_tokens", usage.cacheRead],
     ["openclaw.model_call.usage.cache_creation_input_tokens", usage.cacheWrite],
+    ["openclaw.model_call.usage.cache_creation_input_tokens_1h", usage.cacheWrite1h],
+    ["openclaw.model_call.usage.cache_creation_input_tokens_5m", usage.cacheWrite5m],
     ["openclaw.model_call.usage.reasoning_output_tokens", usage.reasoningTokens],
     ["openclaw.model_call.usage.prompt_tokens", promptTokens],
     ["openclaw.model_call.usage.total_tokens", usage.total],
@@ -141,11 +148,6 @@ export function assignGenAiSpanIdentityAttrs(
     attrs["gen_ai.system"] = normalizeDiagnosticValue(input.provider);
   }
   if (input.model) {
-    // Span attributes carry the full model id; only metric labels need bounded cardinality
-    // (the gen_ai metrics below still use normalizeDiagnosticValue). The low-cardinality allowlist
-    // regex rejects "/", so provider-qualified ids like "anthropic/claude-sonnet-4.6" collapse
-    // to "unknown" on the SPAN — breaking model attribution in trace backends (e.g. Langfuse
-    // reads gen_ai.request.model). Keep the redacted raw model on the span.
     attrs["gen_ai.request.model"] = redactSensitiveText(input.model.trim());
   }
   attrs["gen_ai.operation.name"] = genAiOperationName(input.api, input.observationUnit);
@@ -156,11 +158,15 @@ export function assignGenAiModelCallAttrs(
   evt: {
     api?: string;
     model?: string;
+    responseModel?: string;
     observationUnit?: "request" | "turn";
     provider?: string;
   },
 ): void {
   assignGenAiSpanIdentityAttrs(attrs, evt);
+  if (evt.observationUnit !== "turn" && evt.responseModel?.trim()) {
+    attrs["gen_ai.response.model"] = redactSensitiveText(evt.responseModel.trim());
+  }
   attrs["openclaw.model_call.observation_unit"] = evt.observationUnit ?? "request";
 }
 

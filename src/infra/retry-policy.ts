@@ -4,7 +4,6 @@ import { type RetryConfig, type RetryOptions, resolveRetryConfig, retryAsync } f
 
 export type RetryRunner = <T>(fn: () => Promise<T>, label?: string) => Promise<T>;
 
-/** Default retry envelope for channel API operations that hit transient network edges. */
 export const CHANNEL_API_RETRY_DEFAULTS = {
   attempts: 3,
   minDelayMs: 400,
@@ -26,8 +25,6 @@ function resolveChannelApiShouldRetry(params: {
   if (params.strictShouldRetry) {
     return params.shouldRetry;
   }
-  // Channel APIs often wrap network failures differently by provider. Keep the
-  // fallback regex unless callers opt into strict idempotency control.
   return (err: unknown, attempt: number) =>
     params.shouldRetry?.(err, attempt) || CHANNEL_API_RETRY_RE.test(formatErrorMessage(err));
 }
@@ -37,8 +34,6 @@ function getChannelApiRetryAfterMs(err: unknown): number | undefined {
     return undefined;
   }
   const candidate =
-    // Telegram-style clients may expose retry_after on the root error, response,
-    // or nested error object; keep all shapes aligned so rate-limit sleeps match.
     "parameters" in err && err.parameters && typeof err.parameters === "object"
       ? (err.parameters as { retry_after?: unknown }).retry_after
       : "response" in err &&
@@ -56,6 +51,44 @@ function getChannelApiRetryAfterMs(err: unknown): number | undefined {
   return typeof candidate === "number" && Number.isFinite(candidate) ? candidate * 1000 : undefined;
 }
 
+/**
+ * Creates a generic rate-limit-aware retry runner from explicit retry policy pieces.
+ *
+ * @deprecated Retained for plugins built against OpenClaw 2026.10.4 and earlier through
+ * `openclaw/plugin-sdk/retry-runtime`; compose resolveRetryConfig and retryAsync. Tracked by
+ * `plugin-sdk-private-runtime-shipped-exports`.
+ */
+export function createRateLimitRetryRunner(params: {
+  retry?: RetryConfig;
+  configRetry?: RetryConfig;
+  verbose?: boolean;
+  defaults: Required<RetryConfig>;
+  logLabel: string;
+  shouldRetry: (err: unknown) => boolean;
+  retryAfterMs?: (err: unknown) => number | undefined;
+}): RetryRunner {
+  const retryConfig = resolveRetryConfig(params.defaults, {
+    ...params.configRetry,
+    ...params.retry,
+  });
+  return <T>(fn: () => Promise<T>, label?: string) =>
+    retryAsync(fn, {
+      ...retryConfig,
+      label,
+      shouldRetry: params.shouldRetry,
+      retryAfterMs: params.retryAfterMs,
+      onRetry: params.verbose
+        ? (info) => {
+            const labelText = info.label ?? "request";
+            const maxRetries = Math.max(1, info.maxAttempts - 1);
+            log.warn(
+              `${params.logLabel} ${labelText} rate limited, retry ${info.attempt}/${maxRetries} in ${info.delayMs}ms`,
+            );
+          }
+        : undefined,
+    });
+}
+
 export function createChannelApiRetryRunner(params: {
   retry?: RetryConfig;
   configRetry?: RetryConfig;
@@ -63,12 +96,6 @@ export function createChannelApiRetryRunner(params: {
   retryAfterMaxDelayMs?: number;
   shouldRetry?: RetryOptions["shouldRetry"];
   retryAfterMs?: RetryOptions["retryAfterMs"];
-  /**
-   * When true, the custom shouldRetry predicate is used exclusively —
-   * the default channel API fallback regex is NOT OR'd in.
-   * Use this for non-idempotent operations (e.g. sendMessage) where
-   * the regex fallback would cause duplicate message delivery.
-   */
   strictShouldRetry?: boolean;
 }): RetryRunner {
   const retryConfig = resolveRetryConfig(CHANNEL_API_RETRY_DEFAULTS, {

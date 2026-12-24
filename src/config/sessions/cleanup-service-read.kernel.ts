@@ -1,14 +1,18 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { runSqliteDeferredTransactionSync } from "../../infra/sqlite-transaction.js";
+import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
-import { shouldPreserveSessionCleanupEntry } from "./cleanup-service-read.policy.js";
+import {
+  parseCleanupDirectSessionKey,
+  shouldPreserveSessionCleanupEntry,
+} from "./cleanup-service-read.policy.js";
 import type {
   SessionCleanupReadInput,
   SessionCleanupReadResult,
 } from "./cleanup-service-read.types.js";
 import { readSessionStateDeleteSnapshot } from "./session-accessor.sqlite-delete-snapshot.js";
-import { listSqliteSessionEntriesFromDatabase } from "./session-accessor.sqlite-entry-list.read.js";
-import { readTranscriptSnapshot } from "./session-accessor.sqlite-read.js";
+import { readSessionEntryStore } from "./session-accessor.sqlite-entry-inventory.js";
+import { listSqliteSessionEntriesForCleanup } from "./session-accessor.sqlite-entry-list.read.js";
+import { findTranscriptEventInDatabase } from "./session-accessor.sqlite-read.js";
 import { readWithCanonicalSessionReaderContinuation } from "./session-canonical-key.js";
 
 function isTranscriptMessageRole(role: unknown): boolean {
@@ -39,23 +43,12 @@ function isTranscriptMessageRecord(entry: unknown): boolean {
   return record.type === undefined && isTranscriptMessageRole(record.role);
 }
 
-/** Entries and positive deletion classifications share one admitted read snapshot. */
 export function readSessionCleanupSnapshotInDatabase(
-  database: Parameters<typeof listSqliteSessionEntriesFromDatabase>[0],
-  request: Pick<SessionCleanupReadInput, "env" | "fixMissing" | "continuation">,
-): SessionCleanupReadResult {
+  database: Parameters<typeof listSqliteSessionEntriesForCleanup>[0],
+  request: Pick<SessionCleanupReadInput, "removal" | "target" | "fixMissing" | "continuation">,
+): Omit<SessionCleanupReadResult, "retainedArtifactPaths"> {
   const read = () => {
-    const entries = listSqliteSessionEntriesFromDatabase(
-      database,
-      {
-        agentId: database.agentId,
-        path: database.path,
-        env: request.env,
-        sessionKey: "",
-      },
-      {},
-    );
-    const store = Object.fromEntries(entries.map(({ sessionKey, entry }) => [sessionKey, entry]));
+    const entries = listSqliteSessionEntriesForCleanup(database, request.removal !== undefined);
     const missing: SessionCleanupReadResult["missing"] = [];
     if (request.fixMissing) {
       for (const { sessionKey, entry } of entries) {
@@ -73,9 +66,15 @@ export function readSessionCleanupSnapshotInDatabase(
           continue;
         }
         try {
-          // Cold, malformed, or unavailable transcripts cannot prove absence.
-          const { events } = readTranscriptSnapshot(database, entry.sessionId);
-          if (events.some(isTranscriptMessageRecord)) {
+          if (
+            findTranscriptEventInDatabase(
+              database,
+              entry.sessionId,
+              isTranscriptMessageRecord,
+              undefined,
+              { malformed: "throw" },
+            )
+          ) {
             continue;
           }
           missing.push({
@@ -92,11 +91,34 @@ export function readSessionCleanupSnapshotInDatabase(
         }
       }
     }
+    if (request.removal) {
+      const keys = new Set(missing.map(({ sessionKey }) => sessionKey));
+      if (request.removal.fixDmScope) {
+        for (const { sessionKey, entry } of entries) {
+          if (
+            entry.archivedAt === undefined &&
+            parseCleanupDirectSessionKey(sessionKey, request.target.agentId)
+          ) {
+            keys.add(sessionKey);
+          }
+        }
+      }
+      const store = keys.size ? readSessionEntryStore(database, { sessionKeys: [...keys] }) : {};
+      for (const removal of missing) {
+        const expected = store[removal.sessionKey];
+        if (!expected) {
+          throw new Error("Session cleanup lost a selected entry");
+        }
+        removal.expectedEntry = expected;
+      }
+      return { kind: "session-cleanup" as const, store, missing };
+    }
+    const store = Object.fromEntries(entries.map(({ sessionKey, entry }) => [sessionKey, entry]));
     return { kind: "session-cleanup" as const, store, missing };
   };
   return readWithCanonicalSessionReaderContinuation(database, request.continuation, () =>
-    request.fixMissing && !database.db.isTransaction
-      ? runSqliteDeferredTransactionSync(database.db, read)
+    (request.fixMissing || request.removal) && !database.db.isTransaction
+      ? runSqliteReadSnapshotSync(database.db, read)
       : read(),
   );
 }

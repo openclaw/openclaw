@@ -1,4 +1,3 @@
-// Applies exec authority and usage changes to an authoritative policy snapshot.
 import {
   applyAllowAlwaysDecision,
   buildAllowlistEntryMatchKey,
@@ -30,8 +29,6 @@ export function assertCurrentUsageAuthorization(params: {
       ask: params.authorization.ask,
     },
   });
-  // Full-session floor bypass survives an explicit ask; the delayed decision
-  // still binds to the policy snapshot below, so policy changes invalidate it.
   const security = params.authorization.bypassHostApprovalFloors
     ? params.authorization.security
     : minSecurity(params.authorization.security, current.agent.security);
@@ -41,8 +38,6 @@ export function assertCurrentUsageAuthorization(params: {
   if (security === "deny") {
     throw new Error("Exec approval changed before execution");
   }
-  // Human and model decisions are delayed authority. Bind both one-shot and
-  // persistent decisions to the persisted policy they were evaluated against.
   const delayedAuthorization =
     params.authorization.source === "explicit-approval" ||
     params.authorization.source === "auto-review";
@@ -70,8 +65,6 @@ export function assertCurrentUsageAuthorization(params: {
   let authorizationSecurity = security;
   if (params.authorization.source === "ask-fallback") {
     const askFallback = minSecurity(security, current.agent.askFallback);
-    // The execution plan was built for the evaluated fallback mode. If policy
-    // tightened, fail closed instead of reusing a broader argv plan.
     if (askFallback === "deny" || askFallback !== params.authorization.security) {
       throw new Error("Exec approval changed before execution");
     }
@@ -79,12 +72,7 @@ export function assertCurrentUsageAuthorization(params: {
       return;
     }
     authorizationSecurity = askFallback;
-  } else if (
-    // A current-policy plan may only survive policy broadening. Tightening from
-    // full to allowlist requires a newly bound command, not the stale raw plan.
-    security !== params.authorization.security ||
-    ask !== params.authorization.ask
-  ) {
+  } else if (security !== params.authorization.security || ask !== params.authorization.ask) {
     throw new Error("Exec approval changed before execution");
   }
   if (authorizationSecurity !== "allowlist") {
@@ -129,6 +117,7 @@ function applyRecordedAllowlistMetadata(params: {
   keys: ReadonlySet<string>;
   command: string;
   resolvedPath?: string;
+  matches: ExecAuthorizationCommitInput["matches"];
 }): ExecApprovalsFile | null {
   const { keys } = params;
   if (keys.size === 0) {
@@ -137,6 +126,11 @@ function applyRecordedAllowlistMetadata(params: {
   if (!params.agentId) {
     throw new Error("Exec allowlist metadata update requires an explicit agent id.");
   }
+  const matchedPaths = new Map(
+    params.matches
+      .filter((match) => match.resolvedPath !== undefined)
+      .map((match) => [buildAllowlistEntryMatchKey(match), match.resolvedPath]),
+  );
   const target = params.agentId;
   const agents = params.file.agents ?? {};
   let changed = false;
@@ -157,7 +151,8 @@ function applyRecordedAllowlistMetadata(params: {
         id: entry.id ?? crypto.randomUUID(),
         lastUsedAt: Date.now(),
         lastUsedCommand: isGeneratedHashedArgPattern(entry.argPattern) ? undefined : params.command,
-        lastResolvedPath: params.resolvedPath,
+        lastResolvedPath:
+          matchedPaths.get(buildAllowlistEntryMatchKey(entry)) ?? params.resolvedPath,
       });
     });
     if (entryChanged) {
@@ -176,13 +171,6 @@ export function applyExecAuthorizationCommit(
   file: ExecApprovalsFile,
   params: ExecAuthorizationCommitInput,
 ): ExecApprovalsFile | null {
-  if (
-    (params.authorization.source === "explicit-approval" ||
-      params.authorization.source === "auto-review") &&
-    !params.authorization.policySnapshot
-  ) {
-    throw new Error("Delayed exec authorization requires a policy snapshot");
-  }
   if (params.allowAlwaysDecision && params.allowAlwaysDecision.kind !== "one-shot") {
     if (params.authorization.source !== "explicit-approval") {
       throw new Error("Allow-always persistence requires explicit approval");

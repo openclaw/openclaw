@@ -1,5 +1,3 @@
-// Fixed-vocabulary Gateway startup outcomes keep normal boot logs useful
-// without exposing configuration values, paths, or startup errors.
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isTruthyEnvValue } from "../infra/env.js";
 
@@ -35,13 +33,6 @@ export type GatewayStartupOutcomeRecorder = {
   snapshot: () => GatewayStartupOutcome[];
 };
 
-type GatewayStartupOutcomeRecorderParams = {
-  cfg: OpenClawConfig;
-  gatewayStartHooks: boolean;
-  internalHooksConfigured: boolean;
-  env?: NodeJS.ProcessEnv;
-};
-
 function skipped(
   subsystem: GatewayStartupSubsystem,
   reason: GatewayStartupSkippedReason,
@@ -49,10 +40,11 @@ function skipped(
   return { subsystem, status: "skipped", reason };
 }
 
-/** Create the complete initial outcome set; awaited startup work may replace entries later. */
-export function createGatewayStartupOutcomeRecorder(
-  params: GatewayStartupOutcomeRecorderParams,
-): GatewayStartupOutcomeRecorder {
+export function createGatewayStartupOutcomeRecorder(params: {
+  cfg: OpenClawConfig;
+  gatewayStartHooks: boolean;
+  internalHooksConfigured: boolean;
+}): GatewayStartupOutcomeRecorder {
   const internalHooks =
     params.cfg.hooks?.internal?.enabled === false
       ? "hooks-disabled"
@@ -63,7 +55,7 @@ export function createGatewayStartupOutcomeRecorder(
     ? "hooks-disabled"
     : !params.cfg.hooks.gmail?.account
       ? "no-gmail-account"
-      : isTruthyEnvValue((params.env ?? process.env).OPENCLAW_SKIP_GMAIL_WATCHER)
+      : isTruthyEnvValue(process.env.OPENCLAW_SKIP_GMAIL_WATCHER)
         ? "disabled-by-environment"
         : "scheduled";
 
@@ -93,7 +85,6 @@ export function createGatewayStartupOutcomeRecorder(
   };
 }
 
-/** Format outcomes in canonical order regardless of collection order. */
 export function formatGatewayStartupOutcomes(outcomes: readonly GatewayStartupOutcome[]): string {
   const bySubsystem = new Map(outcomes.map((outcome) => [outcome.subsystem, outcome]));
   const entries = GATEWAY_STARTUP_SUBSYSTEMS.flatMap((subsystem) => {

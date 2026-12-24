@@ -46,43 +46,17 @@ type ProviderAuthProtectedProfilesReceipt = {
   rollback: (retainProfileIds?: ReadonlySet<string>) => Promise<void>;
 };
 
-/** Own commit fencing and one-shot compensation for both persistence stages. */
 function createProviderAuthPersistenceReceipt(
   profiles: ProviderAuthProfile[],
   commit: () => Promise<void>,
   rollback: ProviderAuthProtectedProfilesReceipt["rollback"],
 ): ProviderAuthProtectedProfilesReceipt {
-  let outcome: "pending" | "committed" | "rolled-back" | "rollback-failed" = "pending";
-  let rollbackPromise: Promise<void> | undefined;
+  let settlement: Promise<void> | undefined;
   return {
     profiles,
-    commit: async () => {
-      // A concurrent commit cannot release locks while compensation is still running.
-      if (rollbackPromise) {
-        await rollbackPromise.catch(() => undefined);
-      }
-      if (outcome === "rolled-back") {
-        throw new Error("Cannot commit rolled-back provider auth persistence.");
-      }
-      if (outcome === "rollback-failed") {
-        throw new Error("Cannot commit provider auth persistence after rollback failed.");
-      }
-      outcome = "committed";
-      await commit();
-    },
+    commit: () => (settlement ??= Promise.resolve().then(commit)),
     rollback: (retainProfileIds) =>
-      (rollbackPromise ??=
-        outcome === "committed"
-          ? commit()
-          : rollback(retainProfileIds).then(
-              () => {
-                outcome = "rolled-back";
-              },
-              (error: unknown) => {
-                outcome = "rollback-failed";
-                throw error;
-              },
-            )),
+      (settlement ??= Promise.resolve().then(() => rollback(retainProfileIds))),
   };
 }
 
@@ -113,8 +87,6 @@ function resolveStoreName(profile: ProviderAuthProfile): string {
     throw new Error("Provider auth profile does not request protected secret storage.");
   }
   const namePrefix = storage.namePrefix.trim();
-  // Stable per final profile so relogin replaces one owned entry instead of accumulating
-  // secrets; provider identity prevents different owners from sharing that entry.
   const digest = resolveProfileDigest(profile).slice(0, STORE_NAME_DIGEST_LENGTH).toUpperCase();
   const name = `${namePrefix}_${digest}`;
   if (!isValidEnvSecretRefId(name)) {
@@ -314,7 +286,6 @@ async function releaseProviderAuthLocks(locks: readonly FileLockHandle[]): Promi
   }
 }
 
-/** Stages protected provider credentials while retaining their per-profile writer locks. */
 async function stageProviderAuthProfilesForPersistence(params: {
   profiles: readonly ProviderAuthProfile[];
   config: OpenClawConfig;
@@ -428,14 +399,12 @@ async function stageProviderAuthProfileBatchCore(
   });
 }
 
-/** Stages provider auth until its owning config publication commits or rolls back. */
 export async function stageProviderAuthProfileBatch(
   params: PersistProviderAuthProfileBatchParams,
 ): Promise<ProviderAuthPersistenceReceipt> {
   return await stageProviderAuthProfileBatchCore(params);
 }
 
-/** Persists provider auth with no later config-coupled rollback boundary. */
 export async function persistProviderAuthProfileBatch(
   params: PersistProviderAuthProfileBatchParams,
 ): Promise<ProviderAuthProfile[]> {
@@ -444,7 +413,6 @@ export async function persistProviderAuthProfileBatch(
   return staged.profiles;
 }
 
-/** Commits completed login credentials and clears only those profiles' failure state. */
 export async function persistProviderAuthProfilesAfterLogin(
   params: PersistProviderAuthProfileBatchParams,
 ): Promise<ProviderAuthProfile[]> {

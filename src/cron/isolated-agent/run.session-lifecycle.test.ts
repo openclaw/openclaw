@@ -1,23 +1,24 @@
 import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, beforeEach, describe, expect, it, vi, assert } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { resolvePreparedRunAdmission } from "../../agents/admitted-run-context.js";
 import type { RunCliAgentParams } from "../../agents/cli-runner/types.js";
 import { createAttemptNestedToolActivityState } from "../../agents/embedded-agent-runner/run/attempt-nested-tool-activity.js";
 import { prepareEmbeddedAttemptStream } from "../../agents/embedded-agent-runner/run/attempt-stream-prepare.js";
+import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
-import { clearActiveEmbeddedRun } from "../../agents/embedded-agent-runner/runs.js";
+import { clearTestEmbeddedRun as clearActiveEmbeddedRun } from "../../agents/embedded-agent-runner/runs.test-support.js";
 import { createStubSessionHarness } from "../../agents/embedded-agent-subscribe.e2e-harness.js";
 import { FailoverError } from "../../agents/failover-error.js";
-import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../../agents/failover/user-copy.js";
+import { LEGACY_EXTERNAL_RUN_FAILURE_TEXT } from "../../agents/failover/user-copy.js";
 import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
+import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { AuthStorage } from "../../agents/sessions/auth-storage.js";
 import { ModelRegistry } from "../../agents/sessions/model-registry.js";
 import { makeAssistantMessageFixture } from "../../agents/test-helpers/assistant-message-fixtures.js";
 import { makeProviderModelFixture } from "../../agents/test-helpers/provider-model-fixture.js";
 import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
-import type { SessionEntry } from "../../config/sessions.js";
 import {
   createChatRunState,
   createSessionEventSubscriberRegistry,
@@ -36,16 +37,16 @@ import { createDiagnosticEmbeddedRunOwner } from "../../logging/diagnostic-run-a
 import * as diagnostic from "../../logging/diagnostic.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import {
-  interruptSessionWorkAdmissions,
-  isSessionWorkAdmissionActive,
-  runExclusiveSessionLifecycleMutation,
-} from "../../sessions/session-lifecycle-admission.js";
+  getCurrentSessionControllerOwner,
+  interruptSessionControllerEffects,
+  isSessionControllerWorkActive,
+  runSessionMutation,
+} from "../../sessions/session-controller.lifecycle.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { makeIsolatedAgentJobFixture, makeIsolatedAgentParamsFixture } from "./job-fixtures.js";
 import {
   dispatchCronDeliveryMock,
-  getCliSessionBindingMock,
   isCliProviderMock,
   loadRunCronIsolatedAgentTurn,
   loadSessionEntryMock,
@@ -68,8 +69,6 @@ import {
   resolveAgentModelFallbacksOverrideMock,
 } from "./run.test-harness.js";
 
-// Persistent cron session tests cover lifecycle admission and mutation races.
-
 const runCronIsolatedAgentTurn = await loadRunCronIsolatedAgentTurn();
 const accessor = await vi.importActual<typeof import("../../config/sessions/session-accessor.js")>(
   "../../config/sessions/session-accessor.js",
@@ -81,9 +80,6 @@ function makePersistentCronParams(sessionKey: string) {
     agentId: "main",
     sessionKey,
     job: makeIsolatedAgentJobFixture({
-      // Bind the run to the persistent session key so the run operates on it
-      // directly; `current`/`isolated` targets derive a detached `cron:<id>`
-      // run session instead, which the lifecycle claim assertions do not target.
       sessionTarget: `session:${sessionKey}`,
       delivery: { mode: "none" },
     }),
@@ -109,6 +105,223 @@ describe("runCronIsolatedAgentTurn session lifecycle", () => {
   beforeEach(() => {
     resetRunCronIsolatedAgentTurnHarness();
     mockRunCronFallbackPassthrough();
+  });
+
+  it.each([
+    [false, false, false],
+    [true, false, false],
+    [false, true, false],
+    [false, false, true],
+  ] as const)(
+    "settles restart cleanup (restart again: %s, after prompt: %s, manual: %s)",
+    async (restartAgain, afterPrompt, manualInterruption) => {
+      const actualSession = await vi.importActual<typeof import("./session.js")>("./session.js");
+      dispatchCronDeliveryMock.mockImplementation(
+        (await vi.importActual<typeof import("./delivery-dispatch.js")>("./delivery-dispatch.js"))
+          .dispatchCronDelivery,
+      );
+      resolveCronSessionMock.mockImplementation(actualSession.prepareCronSession);
+      loadSessionEntryMock.mockImplementation(actualSession.loadCronSessionEntryLatest);
+      const storePath = path.join(sessionDirs.make(), "openclaw-agent.sqlite");
+      const jobId = "restart-resume";
+      const baseKey = `agent:main:cron:${jobId}`;
+      const run = (state?: Record<string, unknown>, manualRun?: boolean, deleteAfterRun = true) =>
+        runCronIsolatedAgentTurn(
+          makeIsolatedAgentParamsFixture({
+            agentId: "main",
+            cfg: { session: { store: storePath } },
+            sessionKey: `cron:${jobId}`,
+            trigger: "cron",
+            manualRun,
+            job: makeIsolatedAgentJobFixture({
+              id: jobId,
+              deleteAfterRun,
+              delivery: { mode: "none" },
+              ...(state ? { state: state as never } : {}),
+            }),
+          }),
+        );
+      runEmbeddedAgentMock.mockResolvedValue({
+        payloads: [{ text: "ok" }],
+        meta: { durationMs: 1 },
+      });
+      if (afterPrompt) {
+        dispatchCronDeliveryMock.mockRejectedValueOnce(createAgentRunRestartAbortError());
+      } else {
+        runEmbeddedAgentMock.mockRejectedValueOnce(createAgentRunRestartAbortError());
+      }
+
+      const aborted = await run(undefined, manualInterruption);
+      expect(aborted.interruptedByRestart).toBe(true);
+      expect(aborted.sessionId).toBeTruthy();
+      if (manualInterruption) {
+        expect(callGatewayMock).toHaveBeenCalledWith(
+          expect.objectContaining({
+            method: "sessions.delete",
+            params: expect.objectContaining({ expectedSessionId: aborted.sessionId }),
+          }),
+        );
+        return;
+      }
+      expect(
+        accessor.loadSessionEntry({
+          agentId: "main",
+          storePath,
+          sessionKey: `${baseKey}:run:${aborted.sessionId}`,
+        })?.cronRunContinuation,
+      ).toMatchObject({ phase: "ready", basePersisted: false });
+      expect(callGatewayMock).not.toHaveBeenCalledWith(
+        expect.objectContaining({ method: "sessions.delete" }),
+      );
+
+      const manual = await run({ restartRetryConsumed: true }, true, false);
+      expect(manual.status).toBe("ok");
+      expect(manual.sessionId).not.toBe(aborted.sessionId);
+      expect(
+        accessor.loadSessionEntry({
+          agentId: "main",
+          storePath,
+          sessionKey: `${baseKey}:run:${manual.sessionId}`,
+        })?.cronRunContinuation,
+      ).toMatchObject({ phase: "ready", basePersisted: true });
+
+      if (restartAgain) {
+        runEmbeddedAgentMock.mockRejectedValueOnce(createAgentRunRestartAbortError());
+      }
+      const resumed = await run({
+        restartRetryConsumed: { sessionId: aborted.sessionId! },
+      });
+      expect(resumed.status).toBe(restartAgain ? "error" : "ok");
+      expect(callGatewayMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          method: "sessions.delete",
+          params: expect.objectContaining({ expectedSessionId: aborted.sessionId }),
+        }),
+      );
+      expect(resumed.sessionId).toBe(aborted.sessionId);
+      expect(resumed.sessionKey).toBe(`${baseKey}:run:${aborted.sessionId}`);
+      expect(
+        accessor.loadSessionEntry({ agentId: "main", storePath, sessionKey: baseKey })
+          ?.cronRunContinuation,
+      ).toBeUndefined();
+    },
+  );
+
+  it("keeps the compacted transcript and original run key across a restart", async () => {
+    const actual = await vi.importActual<typeof import("./session.js")>("./session.js");
+    resolveCronSessionMock.mockImplementation(actual.prepareCronSession);
+    loadSessionEntryMock.mockImplementation(actual.loadCronSessionEntryLatest);
+    patchSessionEntryMock.mockImplementation(accessor.patchSessionEntryCore);
+    const storePath = path.join(sessionDirs.make(), "openclaw-agent.sqlite");
+    const run = (state = {}) =>
+      runCronIsolatedAgentTurn(
+        makeIsolatedAgentParamsFixture({
+          agentId: "main",
+          cfg: { session: { store: storePath } },
+          sessionKey: "cron:report",
+          trigger: "cron",
+          job: makeIsolatedAgentJobFixture({ id: "report", delivery: { mode: "none" }, state }),
+        }),
+      );
+    const sessionId = "compacted-report";
+    runEmbeddedAgentMock.mockImplementationOnce(async (params: RunEmbeddedAgentInternalParams) => {
+      assert(params.sessionKey);
+      const target = { agentId: "main", storePath, sessionKey: params.sessionKey, sessionId };
+      await accessor.patchSessionEntryCore(target, () => ({ sessionId }));
+      params.onCompactionAccounting?.({
+        kind: "durable",
+        count: 1,
+        hostCompactionCommitted: true,
+        previousSessionId: params.sessionId,
+        target,
+      });
+      throw createAgentRunRestartAbortError();
+    });
+    const interrupted = await run();
+    expect(interrupted.interruptedByRestart).toBe(true);
+    expect(interrupted.sessionId).toBe(sessionId);
+    runEmbeddedAgentMock.mockResolvedValueOnce({
+      payloads: [{ text: "done" }],
+      meta: { durationMs: 1 },
+    });
+    const resumed = await run({
+      restartRetryConsumed: { sessionId },
+      restartResume: {
+        receiptId: "scheduled-report",
+        phase: "running",
+        sessionId,
+        remainingTimeoutMs: 30000,
+      },
+    });
+    expect(resumed.status).toBe("ok");
+    expect(runEmbeddedAgentMock.mock.lastCall?.[0]).toMatchObject({
+      sessionId,
+      sessionKey: interrupted.sessionKey,
+    });
+  });
+
+  it("keeps attempt timeouts separate from the cron budget across a restart resume", async () => {
+    const actualSession = await vi.importActual<typeof import("./session.js")>("./session.js");
+    resolveCronSessionMock.mockImplementation(actualSession.prepareCronSession);
+    loadSessionEntryMock.mockImplementation(actualSession.loadCronSessionEntryLatest);
+    const storePath = path.join(sessionDirs.make(), "openclaw-agent.sqlite");
+    const jobId = "restart-timeout";
+    const onExecutionStarted = vi.fn();
+    const run = (state?: Record<string, unknown>) =>
+      runCronIsolatedAgentTurn(
+        makeIsolatedAgentParamsFixture({
+          agentId: "main",
+          cfg: { session: { store: storePath }, agents: { defaults: { timeoutSeconds: 60 } } },
+          sessionKey: `cron:${jobId}`,
+          trigger: "cron",
+          onExecutionStarted,
+          job: makeIsolatedAgentJobFixture({
+            id: jobId,
+            delivery: { mode: "none" },
+            ...(state ? { state: state as never } : {}),
+          }),
+        }),
+      );
+    runEmbeddedAgentMock.mockImplementation(async (runParams: RunEmbeddedAgentParams) => {
+      await runParams.onExecutionStarted?.();
+      return { payloads: [{ text: "ok" }], meta: { durationMs: 1 } };
+    });
+    runEmbeddedAgentMock.mockRejectedValueOnce(createAgentRunRestartAbortError());
+
+    const aborted = await run();
+    expect(aborted.interruptedByRestart).toBe(true);
+    expect(runEmbeddedAgentMock.mock.lastCall?.[0].timeoutMs).toBe(60_000);
+
+    for (const [remainingTimeoutMs, expected] of [
+      [45 * 60_000, 60_000],
+      [5_000, 5_000],
+    ] as const) {
+      runEmbeddedAgentMock.mockRejectedValueOnce(createAgentRunRestartAbortError());
+      await run({
+        restartResume: {
+          receiptId: "receipt",
+          sessionId: aborted.sessionId,
+          phase: "running",
+          remainingTimeoutMs,
+        },
+      });
+      expect(runEmbeddedAgentMock.mock.lastCall?.[0].timeoutMs).toBe(expected);
+    }
+    const resumed = await run({
+      restartResume: {
+        receiptId: "receipt",
+        sessionId: aborted.sessionId,
+        phase: "running",
+        remainingTimeoutMs: 45 * 60_000,
+      },
+    });
+    expect(resumed.status).toBe("ok");
+    expect(resumed.sessionId).toBe(aborted.sessionId);
+    expect(runEmbeddedAgentMock.mock.lastCall?.[0].timeoutMs).toBe(60_000);
+    expect(onExecutionStarted).toHaveBeenCalled();
+    for (const [info] of onExecutionStarted.mock.calls) {
+      expect(info).not.toHaveProperty("timeoutMs");
+    }
   });
 
   it("persists current-session CLI prompt provenance in the detached transcript", async () => {
@@ -146,6 +359,7 @@ describe("runCronIsolatedAgentTurn session lifecycle", () => {
     const result = await runCronIsolatedAgentTurn(
       makeIsolatedAgentParamsFixture({
         agentId: "main",
+        cfg: { session: { store: storePath } },
         sessionKey: `cron:${jobId}`,
         job: makeIsolatedAgentJobFixture({
           id: jobId,
@@ -238,17 +452,16 @@ describe("runCronIsolatedAgentTurn session lifecycle", () => {
       resolveAllowedModelRefMock.mockReturnValue({
         ref: { provider: "claude-cli", model: "claude-sonnet-4-6" },
       });
-      getCliSessionBindingMock.mockReturnValue(
-        failurePoint === "base" ? { sessionId: previousBinding.sessionId } : previousBinding,
-      );
       const controller = new AbortController();
       let interrupted = false;
+      let cliReturned = false;
       const interrupt = () => {
         interrupted = true;
         controller.abort(new Error("Synthetic binding commit interruption"));
       };
       runCliAgentMock.mockImplementationOnce(async (params: RunCliAgentParams) => {
         expect(params.cliSessionId).toBe(previousBinding.sessionId);
+        cliReturned = true;
         return {
           payloads: [{ text: "Synthetic cron answer" }],
           meta: {
@@ -270,7 +483,7 @@ describe("runCronIsolatedAgentTurn session lifecycle", () => {
                   ...options?.workerGuard,
                   assertCurrent: () => {
                     const isBase = scope.sessionKey === target.sessionKey;
-                    if ((failurePoint !== "continuation") === isBase) {
+                    if (cliReturned && (failurePoint !== "continuation") === isBase) {
                       interrupt();
                     }
                     assertCommitAllowed();
@@ -285,7 +498,7 @@ describe("runCronIsolatedAgentTurn session lifecycle", () => {
       const result = await runCronIsolatedAgentTurn(
         makeIsolatedAgentParamsFixture({
           agentId: "main",
-          // The scheduler's cron key enables the hidden exact-run continuation.
+          cfg: { session: { store: target.storePath } },
           sessionKey: "cron:binding-settlement",
           job: makeIsolatedAgentJobFixture({
             sessionTarget: `session:${target.sessionKey}`,
@@ -353,7 +566,7 @@ describe("runCronIsolatedAgentTurn session lifecycle", () => {
       }),
     );
     await preflightStarted.promise;
-    const sessionIsProtectedDuringPreflight = isSessionWorkAdmissionActive(inMemoryStorePath, [
+    const sessionIsProtectedDuringPreflight = isSessionControllerWorkActive(inMemoryStorePath, [
       sessionKey,
       "previous-session",
       "isolated-session",
@@ -399,12 +612,16 @@ describe("runCronIsolatedAgentTurn session lifecycle", () => {
     );
 
     const run = runCronIsolatedAgentTurn(makePersistentCronParams(sessionKey));
-    await runnerStarted.promise;
+    await awaitGateBeforeSettlement(
+      runnerStarted.promise,
+      run,
+      "Cron settled before the persistent runner started",
+    );
     let mutationCommitted = false;
-    const mutation = runExclusiveSessionLifecycleMutation("patch", {
+    const mutation = runSessionMutation({
       ...admissionScope,
       prepare: async () => {
-        await interruptSessionWorkAdmissions(admissionScope);
+        await interruptSessionControllerEffects(admissionScope);
       },
       run: async () => {
         mutationCommitted = true;
@@ -419,7 +636,9 @@ describe("runCronIsolatedAgentTurn session lifecycle", () => {
     expect(result).toEqual(
       expect.objectContaining({
         status: "error",
-        error: "agent run aborted for restart | OPENCLAW_RESTART_ABORT",
+        error: "Session effect interrupted",
+        errorClassification: { kind: "aborted" },
+        interruptedByRestart: false,
       }),
     );
     expect(mutationCommitted).toBe(true);
@@ -433,7 +652,7 @@ describe("runCronIsolatedAgentTurn session lifecycle", () => {
     const logSessionStateChangeSpy = vi
       .spyOn(diagnostic, "logSessionStateChange")
       .mockImplementation((params) => {
-        if (params.state === "idle") {
+        if (params.consumeQueuedTurn === true) {
           throw new Error("simulated final lifecycle failure");
         }
         return originalLogSessionStateChange(params);
@@ -443,7 +662,7 @@ describe("runCronIsolatedAgentTurn session lifecycle", () => {
       await expect(runCronIsolatedAgentTurn(makePersistentCronParams(sessionKey))).rejects.toThrow(
         "simulated final lifecycle failure",
       );
-      expect(isSessionWorkAdmissionActive(inMemoryStorePath, [sessionKey, sessionId])).toBe(false);
+      expect(isSessionControllerWorkActive(inMemoryStorePath, [sessionKey, sessionId])).toBe(false);
     } finally {
       logSessionStateChangeSpy.mockRestore();
     }
@@ -452,6 +671,10 @@ describe("runCronIsolatedAgentTurn session lifecycle", () => {
   it.each(["silent", "best-effort", "execution error", "presentation warning"])(
     "settles isolated %s cleanup after releasing its lease",
     async (outcome) => {
+      using preparation = vi.spyOn(
+        await import("./run-session-state.js"),
+        "beginCronPreparationEffect",
+      );
       dispatchCronDeliveryMock.mockImplementationOnce(
         (await vi.importActual<typeof import("./delivery-dispatch.js")>("./delivery-dispatch.js"))
           .dispatchCronDelivery,
@@ -473,7 +696,7 @@ describe("runCronIsolatedAgentTurn session lifecycle", () => {
       });
       runEmbeddedAgentMock.mockResolvedValue({
         payloads: [
-          { text: outcome === "silent" ? "NO_REPLY" : "Report" },
+          ...(outcome === "silent" ? [] : [{ text: "Report" }]),
           ...(outcome === "presentation warning"
             ? [
                 setReplyPayloadMetadata(
@@ -485,7 +708,10 @@ describe("runCronIsolatedAgentTurn session lifecycle", () => {
         ],
         meta: {
           agentMeta: {},
-          ...(outcome === "silent" ? { finalAssistantRawText: "NO_REPLY" } : {}),
+          terminalReply:
+            outcome === "silent"
+              ? { disposition: "silent" }
+              : { disposition: "visible", text: "Report" },
           ...(outcome === "execution error"
             ? { error: { kind: "provider_error", message: "provider failed" } }
             : {}),
@@ -501,10 +727,9 @@ describe("runCronIsolatedAgentTurn session lifecycle", () => {
       );
       let admissionActiveDuringDelete = true;
       callGatewayMock.mockImplementationOnce(async () => {
-        admissionActiveDuringDelete = isSessionWorkAdmissionActive(storePath, [
-          sessionKey,
-          sessionId,
-        ]);
+        const effect = await preparation.mock.results[0]?.value;
+        assert(effect);
+        admissionActiveDuringDelete = effect.isActive();
         return { ok: true, deleted: true };
       });
 
@@ -524,52 +749,9 @@ describe("runCronIsolatedAgentTurn session lifecycle", () => {
       if (!failed) {
         expect(admissionActiveDuringDelete).toBe(false);
       }
-      expect(isSessionWorkAdmissionActive(storePath, [sessionKey, sessionId])).toBe(false);
+      expect(isSessionControllerWorkActive(storePath, [sessionKey, sessionId])).toBe(false);
     },
   );
-
-  it("marks a final lifecycle claim conflict as post-execution (#108428)", async () => {
-    const sessionKey = "agent:main:main";
-    seedPersistentSession(sessionKey, "persistent-session");
-
-    let agentExecutionStarted = false;
-    runEmbeddedAgentMock.mockImplementationOnce(
-      async (runParams: { onExecutionStarted?: () => void }) => {
-        runParams.onExecutionStarted?.();
-        agentExecutionStarted = true;
-        return {
-          payloads: [{ text: "completed" }],
-          meta: { agentMeta: {} },
-        };
-      },
-    );
-
-    const writeRow = patchSessionEntryMock.getMockImplementation();
-    if (!writeRow) {
-      throw new Error("Expected guarded session writer");
-    }
-    patchSessionEntryMock.mockImplementation((scope, update, options) =>
-      writeRow(
-        scope,
-        (entry: SessionEntry, context: { existingEntry?: SessionEntry }) =>
-          update(entry, {
-            existingEntry:
-              agentExecutionStarted && scope.sessionKey === sessionKey
-                ? { ...entry, lifecycleRevision: "replacement-revision" }
-                : context.existingEntry,
-          }),
-        options,
-      ),
-    );
-
-    await expect(
-      runCronIsolatedAgentTurn(makePersistentCronParams(sessionKey)),
-    ).resolves.toMatchObject({
-      status: "error",
-      error: `Session "${sessionKey}" changed while starting work. Retry.`,
-      executionStarted: true,
-    });
-  });
 });
 
 describe("runCronIsolatedAgentTurn terminal lifecycle", () => {
@@ -616,13 +798,6 @@ describe("runCronIsolatedAgentTurn terminal lifecycle", () => {
       }
       const retryPreparationFailure = outcome === "retry-preflight-failure";
       const retryPreparationError = new AgentHarnessPreflightError("retry preparation failed");
-      const retriesInterimAck = retryPreparationFailure;
-      if (retriesInterimAck) {
-        resolveCronPayloadOutcomeMock.mockImplementation(
-          (await vi.importActual<typeof import("./helpers.js")>("./helpers.js"))
-            .resolveCronPayloadOutcome,
-        );
-      }
       runWithModelFallbackMock.mockImplementation(
         (
           await vi.importActual<typeof import("../../agents/model-fallback-runner.js")>(
@@ -634,6 +809,8 @@ describe("runCronIsolatedAgentTurn terminal lifecycle", () => {
       const releaseFirst = createDeferred();
       const secondPreparing = createDeferred();
       const releaseSecond = createDeferred();
+      const secondStarted = createDeferred();
+      const releaseCancellation = createDeferred();
       const postExecutionWriteStarted = createDeferred();
       const releasePostExecutionWrite = createDeferred();
       const controller = new AbortController();
@@ -689,21 +866,20 @@ describe("runCronIsolatedAgentTurn terminal lifecycle", () => {
         await runParams.onExecutionStarted?.();
         secondPreparing.resolve();
         await releaseSecond.promise;
-        // Exhaustion merges this CLI candidate's metadata with the native incomplete reply.
         return {
-          payloads: [{ text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT }],
+          payloads: [{ text: LEGACY_EXTERNAL_RUN_FAILURE_TEXT }],
           meta: { agentMeta: {} },
         };
       });
       runEmbeddedAgentMock.mockImplementation(async (runParams: RunEmbeddedAgentParams) => {
         runIds.add(runParams.runId);
         const first = attemptIndex++ === 0;
-        if (retriesInterimAck && attemptIndex > 2) {
-          throw retryPreparationError;
-        }
         if (!first) {
           secondPreparing.resolve();
           await releaseSecond.promise;
+          if (retryPreparationFailure) {
+            throw retryPreparationError;
+          }
         }
         const { provider, model, thinkLevel } = runParams;
         if (!provider || !model || !thinkLevel) {
@@ -729,6 +905,7 @@ describe("runCronIsolatedAgentTurn terminal lifecycle", () => {
             trigger: runParams.trigger,
             abortSignal: runParams.abortSignal,
             deferTerminalLifecycle: runParams.deferTerminalLifecycle,
+            replyOperation: getCurrentSessionControllerOwner(),
             onAgentEvent: runParams.onAgentEvent,
             admittedRunContext,
             provider,
@@ -804,8 +981,6 @@ describe("runCronIsolatedAgentTurn terminal lifecycle", () => {
               content: incomplete ? [{ type: "thinking", thinking: "Still reasoning" }] : [],
             });
             if (incomplete) {
-              // Native terminal resolution preserves a safe incomplete reply after
-              // its internal retries; the later CLI candidate supplies no liveness.
               return {
                 payloads: [{ text: "Incomplete provider response", isError: true }],
                 meta: {
@@ -823,10 +998,12 @@ describe("runCronIsolatedAgentTurn terminal lifecycle", () => {
             throw new FailoverError("429 rate limit", { reason: "rate_limit", provider, model });
           }
           if (outcome === "cancelled") {
+            secondStarted.resolve();
+            await releaseCancellation.promise;
             emitAssistantEnd({ stopReason: "aborted", content: [] });
             return { payloads: [], meta: { aborted: true, stopReason: "aborted", agentMeta: {} } };
           }
-          const text = retriesInterimAck ? "On it." : "Final report";
+          const text = "Final report";
           emitAssistantEnd({
             stopReason: "stop",
             content: [{ type: "text", text }],
@@ -879,10 +1056,12 @@ describe("runCronIsolatedAgentTurn terminal lifecycle", () => {
         expect(runIds.size).toBe(1);
         expect(getAgentRunContextOwnership(runId)?.clearRequested).toBe(false);
         expect(clearTrackedActiveRun).not.toHaveBeenCalled();
-        if (cancelled) {
-          controller.abort();
-        }
         releaseSecond.resolve();
+        if (cancelled) {
+          await Promise.race([secondStarted.promise, exited]);
+          controller.abort();
+          releaseCancellation.resolve();
+        }
         if (outcome === "post-execution-abort") {
           await Promise.race([postExecutionWriteStarted.promise, exited]);
           controller.abort(new Error("post-execution abort"));
@@ -896,12 +1075,10 @@ describe("runCronIsolatedAgentTurn terminal lifecycle", () => {
           });
         }
         if (retryPreparationFailure) {
-          await expect(runWithModelFallbackMock.mock.results[1]?.value).rejects.toBe(
+          await expect(runWithModelFallbackMock.mock.results[0]?.value).rejects.toBe(
             retryPreparationError,
           );
         }
-        // Final failures settle without advancing retry grace, including preflight
-        // failures that never emitted a candidate lifecycle or fallback step.
         if (exhausted || retryPreparationFailure) {
           if (outcome === "cli-exhausted-result") {
             await expect(runWithModelFallbackMock.mock.results[0]?.value).resolves.toMatchObject({
@@ -921,7 +1098,7 @@ describe("runCronIsolatedAgentTurn terminal lifecycle", () => {
             sessionKey,
           });
         }
-        expect(onExecutionStarted).toHaveBeenCalledTimes(2);
+        expect(onExecutionStarted).toHaveBeenCalledTimes(retryPreparationFailure ? 1 : 2);
         expect(runIds.size).toBe(1);
         expect(
           broadcast.mock.calls.filter(
@@ -940,6 +1117,7 @@ describe("runCronIsolatedAgentTurn terminal lifecycle", () => {
       } finally {
         releaseFirst.resolve();
         releaseSecond.resolve();
+        releaseCancellation.resolve();
         releasePostExecutionWrite.resolve();
         await run.catch(() => {});
         await unsubscribe();

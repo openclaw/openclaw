@@ -1,6 +1,6 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { recordExecutionDecisionWork } from "../audit/execution-decision-work.js";
+import { AsyncContext } from "../shared/async-context.js";
 import { getAgentToolActionDescriptor } from "./agent-tool-metadata.js";
 import type { AnyAgentTool } from "./tools/common.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
@@ -10,9 +10,8 @@ const genericDecisions = {
   denied: ["denied", "enforced", "generic_action_policy_denied"],
   suppressed: ["not-applicable", "attribution-only", "generic_action_suppressed"],
 } as const;
-const toolDecisionOwner = new AsyncLocalStorage<{ recorded: boolean }>();
+const toolDecisionOwner = new AsyncContext<{ recorded: boolean }>(Symbol("toolDecisionOwner"));
 
-/** Marks the current tool call after its owner-native decision record is registered. */
 export function markToolDecisionRecorded(): void {
   const state = toolDecisionOwner.getStore();
   if (state) {
@@ -20,7 +19,6 @@ export function markToolDecisionRecorded(): void {
   }
 }
 
-/** Records generic attribution only when execution creates no owner-native record. */
 export async function runWithGenericToolActionDecision<T>(
   tool: AnyAgentTool,
   toolCallId: string | undefined,
@@ -57,9 +55,7 @@ export function recordGenericToolActionDecision(
     .slice(0, 32)}`;
   try {
     const occurredAt = Date.now();
-    if (authority() === false) {
-      return false;
-    }
+    authority();
     return recordExecutionDecisionWork({
       workVersion: 1,
       token,

@@ -1,29 +1,40 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { reserveWorkerEnvironmentNativePublication } from "../gateway/worker-environments/store-native-publication.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { notifyListeners, registerListener } from "../shared/listeners.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import { runOpenClawStateWorkerOperation } from "../state/openclaw-state-worker-store.js";
+import type { WorkerOperations } from "../state/worker-operation-registry.js";
+import { clearDeviceAuthToken } from "./device-auth-store.js";
+import type { DeviceBootstrapOperations } from "./device-bootstrap.worker-kernel.js";
 import type { DevicePairingAdmissionFacts } from "./device-pairing-admission.types.js";
 import { invalidatePairedCardRendererCache } from "./device-pairing-card-renderer.js";
+import type { devicePairingOperations } from "./device-pairing-core.worker.js";
 import { withDevicePairingLock } from "./device-pairing-lock.js";
+import type { nodePairingOperations } from "./device-pairing-node.worker.js";
 import { captureDevicePairingPublication } from "./device-pairing-publication.js";
 import type { DevicePairingCommitReceipt } from "./device-pairing-read.types.js";
 import { listDevicePairingStoreRecordsReadOnly } from "./device-pairing-store-readonly.js";
-import type { DevicePairingWorkerOperations } from "./device-pairing-worker-contract.js";
 import type { PairedDevice } from "./device-pairing.types.js";
 import {
   createSqliteWorkerOperationAdmission,
   type SqliteWorkerOperationAdmission,
 } from "./sqlite-worker-operation-admission.js";
 
+type DevicePairingWorkerOperations = WorkerOperations<typeof devicePairingOperations> &
+  WorkerOperations<typeof nodePairingOperations> &
+  DeviceBootstrapOperations;
+
+const pairingLog = createSubsystemLogger("gateway/device-pairing");
+
 export const DevicePairingAuthorityRefusedError = resolveGlobalSingleton(
   Symbol.for("openclaw.devicePairingAuthorityRefusedError"),
   () =>
     class extends Error {
-      constructor(message = "Device pairing authority changed") {
+      constructor(message = "Device pairing ended. Reconnect to retry.") {
         super(message);
       }
     },
@@ -37,7 +48,6 @@ const setupChanges = resolveGlobalSingleton(
 export const onDevicePairSetupChange = (listener: (databasePath: string) => void) =>
   registerListener(setupChanges, listener);
 
-// The broker owns this private channel; domain kernels supply the discriminated facts.
 function admissionFacts(value: unknown): DevicePairingAdmissionFacts[] {
   if (
     !Array.isArray(value) ||
@@ -53,7 +63,9 @@ function admissionFacts(value: unknown): DevicePairingAdmissionFacts[] {
           typeof entry.credentialDigest !== "string" ||
           typeof entry.provisionOperationId !== "string" ||
           typeof entry.ownerEpoch !== "number")) ||
-      ((entry.kind === "bootstrap.consume" || entry.kind === "bootstrap.token") &&
+      ((entry.kind === "bootstrap.consume" ||
+        entry.kind === "bootstrap.token" ||
+        entry.kind === "browser-pair.decision") &&
         typeof entry.expiresAtMs !== "number")
     ) {
       throw new Error("Invalid pairing admission facts");
@@ -79,8 +91,8 @@ export function executeDevicePairingMutation<Key extends keyof DevicePairingWork
     assertCurrent?: () => void;
     admit?: (facts: DevicePairingAdmissionFacts) => void;
     onTokensReplaced?: (deviceId: string, roles: readonly string[]) => void;
+    onTokensRetired?: (tokens: NonNullable<DevicePairingCommitReceipt["retiredTokens"]>) => void;
     onNodeApproved?: (approval: NonNullable<DevicePairingCommitReceipt["nodeApproval"]>) => void;
-    /** Map a refused operation only after its admission and publication have settled. */
     onAuthorityRefused?: () => DevicePairingWorkerOperations[Key]["output"];
   } = {},
 ): Promise<DevicePairingWorkerOperations[Key]["output"]> {
@@ -90,19 +102,25 @@ export function executeDevicePairingMutation<Key extends keyof DevicePairingWork
       options.baseDir ? { env: { ...process.env, OPENCLAW_STATE_DIR: options.baseDir } } : {},
     );
   const captured = structuredClone(command);
+  const credentialEnvironment = { ...process.env, ...context.environment };
   const operation = withDevicePairingLock(async () => {
     context.admission.assertCurrent();
     options.assertCurrent?.();
-    // Join codes and retained setup cleanup cannot change paired-device authority.
     const publication =
       captured.type === "devicePairing.registerJoinCode" ||
       captured.type === "devicePairing.redeemJoinCode" ||
+      captured.type === "devicePairing.startBrowserRequest" ||
+      captured.type === "devicePairing.collectBrowserRequest" ||
+      captured.type === "devicePairing.cancelBrowserRequest" ||
+      captured.type === "devicePairing.inspectBrowserRequest" ||
       captured.type === "bootstrap.prune"
         ? undefined
         : captureDevicePairingPublication(context.admission);
     const mutation = publication?.beginMutation();
     let admission: SqliteWorkerOperationAdmission | undefined;
+    let nativeStopped: Promise<void> | undefined;
     let published = false;
+    let cacheCleanup: Promise<boolean> | undefined;
     let publishEnvironment: ReturnType<typeof reserveWorkerEnvironmentNativePublication>;
     const install = () => {
       if (!mutation) {
@@ -111,6 +129,16 @@ export function executeDevicePairingMutation<Key extends keyof DevicePairingWork
       const committed = admission?.committed;
       if (committed && !published) {
         const receipt = commitReceipt(committed.facts);
+        if (receipt.retiredNodeToken) {
+          cacheCleanup = clearDeviceAuthToken({
+            ...receipt.retiredNodeToken,
+            role: "node",
+            env: credentialEnvironment,
+          }).catch((error: unknown) => {
+            pairingLog.warn(`Local retired node token cleanup failed: ${String(error)}`);
+            return false;
+          });
+        }
         const environment = receipt.workerEnvironment;
         let environmentPublished = false;
         if (environment && publishEnvironment) {
@@ -120,9 +148,11 @@ export function executeDevicePairingMutation<Key extends keyof DevicePairingWork
             updatedAtMs: environment.updatedAtMs,
           });
         }
-        // A callback can throw or read publication recursively; the commit is already installed.
         published = true;
         mutation.publish(receipt);
+        if (receipt.retiredTokens?.length) {
+          options.onTokensRetired?.(receipt.retiredTokens);
+        }
         if (receipt.nodeApproval) {
           options.onNodeApproved?.(receipt.nodeApproval);
         }
@@ -137,7 +167,7 @@ export function executeDevicePairingMutation<Key extends keyof DevicePairingWork
     };
     const removeService = publication?.servicePending(install);
     try {
-      return await runOpenClawStateWorkerOperation(
+      const result = await runOpenClawStateWorkerOperation(
         context,
         async (scope) => {
           try {
@@ -148,7 +178,8 @@ export function executeDevicePairingMutation<Key extends keyof DevicePairingWork
         },
         {
           assertCurrent: options.assertCurrent,
-          createAdmission: () => {
+          createAdmission: (retained) => {
+            nativeStopped = retained.nativeStopped;
             let committed = false;
             admission = createSqliteWorkerOperationAdmission((request, grant) => {
               if (committed || (request.stage !== "transaction" && request.stage !== "commit")) {
@@ -173,13 +204,14 @@ export function executeDevicePairingMutation<Key extends keyof DevicePairingWork
           },
         },
       );
+      await cacheCleanup;
+      return result;
     } finally {
       try {
         install();
       } finally {
-        mutation?.finish(!admission || admission.settlement?.kind === "completed");
+        mutation?.finish(!admission || admission.settlement?.kind === "completed", nativeStopped);
         removeService?.();
-        // Unknown outcomes can have committed; retry discovery without reviving authority.
         if (
           captured.type === "bootstrap.consume" ||
           captured.type === "bootstrap.confirm" ||
@@ -190,7 +222,7 @@ export function executeDevicePairingMutation<Key extends keyof DevicePairingWork
         }
       }
     }
-  });
+  }, captured.type);
   const onAuthorityRefused = options.onAuthorityRefused;
   return onAuthorityRefused
     ? operation.catch((error: unknown) => {
@@ -202,19 +234,19 @@ export function executeDevicePairingMutation<Key extends keyof DevicePairingWork
     : operation;
 }
 
-/** Start the privileged effect in the same interval that publishes its pairing facts. */
 export async function withCurrentDevicePairingSnapshot<T>(
   baseDir: string | undefined,
   prepare: (paired: readonly PairedDevice[]) => { start: () => T | Promise<T> } | undefined,
   preparePublication?: () => Promise<void>,
+  withPublication?: <Result>(start: () => Result) => Promise<Result>,
 ): Promise<T | undefined> {
   const begun = await withDevicePairingLock(async () => {
     const { paired } = await listDevicePairingStoreRecordsReadOnly(baseDir, true);
     if (preparePublication) {
       await preparePublication();
     }
-    const action = prepare(paired);
-    return { value: action?.start() };
-  });
+    const start = () => ({ value: prepare(paired)?.start() });
+    return withPublication ? await withPublication(start) : start();
+  }, "devicePairing.list");
   return begun.value;
 }

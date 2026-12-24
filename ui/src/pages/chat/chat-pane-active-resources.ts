@@ -1,27 +1,24 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
+import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
-import { isBrowserPanelAvailable, isDesktopPanelAvailable } from "../../app/panel-availability.ts";
-import {
-  bindBrowserRequestClient,
-  listBrowserTabs,
-} from "../../components/browser/browser-client.ts";
-import type { BrowserTabSelection } from "../../components/browser/browser-target.ts";
+import { isNativeMobileHost } from "../../app/native-web-chrome.ts";
+import { isDesktopPanelAvailable } from "../../app/panel-availability.ts";
 import {
   desktopSourceForEnvironment,
   loadDesktopEnvironments,
+  resolveChatPaneDesktopTarget,
 } from "../../components/desktop/desktop-source.ts";
-import { latestBrowserTabCards } from "../../lib/chat/browser-tab-preview.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
-import { scopedAgentParamsForSession } from "../../lib/sessions/index.ts";
+import { scopedAgentParamsForSession } from "../../lib/sessions/navigation.ts";
 import type {
   SessionCapability,
   SessionRowObservation,
 } from "../../lib/sessions/session-capability.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
-import { resolveChatPaneDesktopTarget } from "./chat-pane-placement.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import {
+  isSidebarNewTabActive,
   openSlot,
   sidebarActivePanel,
   sidebarMainPanel,
@@ -29,7 +26,11 @@ import {
   type SidebarLayout,
 } from "./sidebar-layout.ts";
 
-type ResourceSlot = "desktop" | "browser";
+type ResourceSlot = "desktop";
+type ResourceLayoutChange = Pick<
+  NonNullable<Parameters<ChatPageHost["updateSidebarLayout"]>[1]>,
+  "automaticResource" | "retireAutomaticResource"
+>;
 export type ActiveResourceOwner = {
   client: GatewayBrowserClient;
   sessions: Pick<SessionCapability, "describe">;
@@ -38,15 +39,12 @@ export type ActiveResourceOwner = {
   agentId?: string;
   connectionEpoch: number;
   desktopAvailable: boolean;
-  browserAvailable: boolean;
   placement: GatewaySessionRow["placement"];
   sessionId?: GatewaySessionRow["sessionId"];
   execNode?: GatewaySessionRow["execNode"];
   archived?: boolean;
-  browserTab?: BrowserTabSelection;
   layout: () => SidebarLayout;
-  commit: (layout: SidebarLayout, resource: ResourceSlot) => void;
-  requestUpdate: () => void;
+  commit: (layout: SidebarLayout, options: ResourceLayoutChange) => void;
   isCurrent: () => boolean;
 };
 
@@ -58,8 +56,6 @@ type ResourceIdentitySource = Pick<
 function resourceIdentityForSession(session: ResourceIdentitySource | undefined): string {
   const placement = session?.placement;
   const runner = placement?.state === "active" ? placement.runner : undefined;
-  // Ack cursors, disk observations and timestamps advance during ordinary work;
-  // they do not replace the resource or revoke an in-flight discovery owner.
   return JSON.stringify([
     session?.sessionId,
     session?.execNode,
@@ -84,8 +80,8 @@ function hasResourceSlot(layout: SidebarLayout, slot: ResourceSlot): boolean {
   return layout.columns.some((column) => column.panels.some((panel) => panel.slot === slot));
 }
 
-/** Read-only discovery belongs to the visible session, not to a global tool dock. */
 export class ChatPaneActiveResources {
+  private render?: () => void;
   private owner: ActiveResourceOwner | null = null;
   private descriptorRead:
     | {
@@ -114,8 +110,7 @@ export class ChatPaneActiveResources {
     gateway: ApplicationGatewaySnapshot;
     isConnected: () => boolean;
     isPresented: () => boolean;
-    commit: (layout: SidebarLayout, resource: ResourceSlot) => void;
-    requestUpdate: () => void;
+    commit: (layout: SidebarLayout, options: ResourceLayoutChange) => void;
   }): void {
     const state = view.state();
     const client = state?.client;
@@ -126,7 +121,6 @@ export class ChatPaneActiveResources {
       : undefined;
     const observation = view.observation();
     const session = observation?.row ?? undefined;
-    // Keyboard focus may move to another split pane without hiding this resource.
     this.sync(
       state &&
         client &&
@@ -142,20 +136,15 @@ export class ChatPaneActiveResources {
             sessionKey,
             agentId,
             connectionEpoch: state.connectionEpoch,
-            desktopAvailable: isDesktopPanelAvailable(view.gateway),
-            browserAvailable: isBrowserPanelAvailable(view.gateway),
+            desktopAvailable:
+              isDesktopPanelAvailable(view.gateway) &&
+              (hasResourceSlot(state.sidebarLayout, "desktop") || !pendingReconnectReply(client)),
             placement: session?.placement,
             sessionId: session?.sessionId,
             execNode: session?.execNode,
             archived: session?.archived,
-            browserTab: [
-              ...latestBrowserTabCards(state.chatMessages, state.chatToolMessages).values(),
-            ].at(-1),
             layout: () => state.sidebarLayout,
-            // Discovery is not a saved layout preference. Reload must validate again
-            // before mounting a resource; explicit UI actions still persist normally.
-            commit: (layout, resource) => view.commit(layout, resource),
-            requestUpdate: () => view.requestUpdate(),
+            commit: view.commit,
             isCurrent: () =>
               view.isConnected() &&
               view.state() === state &&
@@ -178,7 +167,14 @@ export class ChatPaneActiveResources {
     this.signature = undefined;
   }
 
-  reconcileObservation(view: { requestUpdate: () => void; updated: () => Promise<unknown> }): void {
+  subscribe(listener: () => void): () => void {
+    this.render = listener;
+    return () => {
+      this.render = undefined;
+    };
+  }
+
+  reconcileObservation(): void {
     const owner = this.owner;
     if (!owner?.isCurrent() || !owner.observation.isCurrent()) {
       return;
@@ -186,15 +182,21 @@ export class ChatPaneActiveResources {
     const layout = owner.layout();
     const desktopDiscovery =
       owner.desktopAvailable && (this.desktop !== undefined || !hasResourceSlot(layout, "desktop"));
-    const browserDiscovery =
-      !this.dismissed(layout) && owner.browserAvailable && owner.browserTab !== undefined;
-    if (!desktopDiscovery && !browserDiscovery) {
+    if (!desktopDiscovery) {
       return;
     }
-    // Do not expose a resource while its assignment is being revalidated.
     this.invalidate();
     this.descriptorRead = undefined;
-    void this.readSession(owner).then(view.requestUpdate, () => {});
+    void this.readSession(owner).then(
+      () => {
+        const current = this.owner;
+        if (current?.isCurrent() && this.descriptorRead === undefined) {
+          this.invalidate();
+          this.sync(current);
+        }
+      },
+      () => {},
+    );
   }
 
   private readSession(owner: ActiveResourceOwner): Promise<GatewaySessionRow | null> {
@@ -215,7 +217,6 @@ export class ChatPaneActiveResources {
         { client: owner.client },
       );
       const outcome = reconcile(session ?? undefined);
-      // An overlapping row change can wait for the next refresh; discovery is read-only.
       return outcome.status === "current" ? outcome.row : null;
     })().finally(() => {
       if (this.descriptorRead === read) {
@@ -247,10 +248,9 @@ export class ChatPaneActiveResources {
   sync(owner: ActiveResourceOwner | null): void {
     const previousOwner = this.owner;
     this.owner = owner;
-    if (!owner) {
+    if (!owner || isNativeMobileHost()) {
+      this.owner = null;
       this.invalidate();
-      // The Desktop panel owns its hidden-view retention timer. Its observed
-      // session and connection still fence this source while the pane is hidden.
       return;
     }
     const identity = resourceIdentityForSession(owner);
@@ -260,8 +260,6 @@ export class ChatPaneActiveResources {
       owner.connectionEpoch,
       identity,
       owner.desktopAvailable,
-      owner.browserAvailable,
-      owner.browserTab,
       owner.layout().resourceAutoOpenDismissed,
     ]);
     if (
@@ -296,23 +294,18 @@ export class ChatPaneActiveResources {
       return;
     }
     const current = () =>
+      !isNativeMobileHost() &&
       this.signature === signature &&
       this.descriptorRead === undefined &&
       owner.isCurrent() &&
       (!this.dismissed(owner.layout()) ||
         (this.desktop !== undefined && hasResourceSlot(owner.layout(), "desktop")));
-    // Independent probes: a broken browser route must not hide an available desktop.
-    // Existing manual panels own their reads, including dormant retained tabs.
     if (owner.desktopAvailable && (this.desktop || !desktopAlreadyPresent)) {
       void this.discoverDesktop(owner, current);
-    }
-    if (!this.dismissed(owner.layout()) && owner.browserAvailable && owner.browserTab) {
-      void this.discoverBrowser(owner, owner.browserTab, current);
     }
   }
 
   private dismissed(layout: SidebarLayout): boolean {
-    // Older profiles already encode a deliberate minimized dock without the new marker.
     return (
       layout.resourceAutoOpenDismissed === true ||
       (layout.open === false &&
@@ -325,11 +318,11 @@ export class ChatPaneActiveResources {
     if (this.dismissed(owner.layout()) && !existing) {
       return;
     }
-    // A manual open that won the discovery race owns its explicit target.
     if (!this.desktop && (source === null || existing)) {
       return;
     }
-    const changed = this.desktop?.source !== source;
+    const changed =
+      this.desktop?.source !== source || this.desktop?.observation !== owner.observation;
     this.desktop = {
       client: owner.client,
       observation: owner.observation,
@@ -341,9 +334,11 @@ export class ChatPaneActiveResources {
     };
     if (source !== null) {
       this.reveal(owner, "desktop");
+    } else if (existing) {
+      owner.commit(owner.layout(), { retireAutomaticResource: "desktop" });
     }
     if (changed) {
-      owner.requestUpdate();
+      this.render?.();
     }
   }
 
@@ -352,13 +347,11 @@ export class ChatPaneActiveResources {
     if (this.dismissed(layout)) {
       return;
     }
-    // Existing tabs (including minimized ones) are user-owned. Never reselect them.
     if (hasResourceSlot(layout, slot)) {
       return;
     }
     const next = openSlot(layout, slot);
-    // Add to the same dock without stealing an already-visible selection or expanding chat.
-    if (layout.open && sidebarActivePanel(layout)) {
+    if (layout.open && (sidebarActivePanel(layout) || isSidebarNewTabActive(layout))) {
       next.columns[0]!.activePanelId = layout.columns[0]!.activePanelId;
     }
     if (
@@ -369,13 +362,12 @@ export class ChatPaneActiveResources {
     }
     next.expanded = layout.expanded;
     next.expandedSide = layout.expandedSide;
-    owner.commit(next, slot);
+    owner.commit(next, { automaticResource: slot });
   }
 
   private async discoverDesktop(owner: ActiveResourceOwner, current: () => boolean): Promise<void> {
     try {
       const session = await this.readSession(owner);
-      // Shared reads must still describe this pane's assigned resource before opening it.
       if (
         !current() ||
         (session && resourceIdentityForSession(session) !== resourceIdentityForSession(owner))
@@ -390,11 +382,9 @@ export class ChatPaneActiveResources {
         this.publishDesktop(owner, null);
         return;
       }
-      // The default gateway desktop is shared, not session-owned. Only an explicit
-      // assignment can justify discovery; never infer ownership from global availability.
       const source = resolveChatPaneDesktopTarget(session);
       if (
-        !source ||
+        typeof source !== "string" ||
         source === "gateway" ||
         (desktopSourceForEnvironment({ id: source }).kind === "environment" && !session.sessionId)
       ) {
@@ -427,41 +417,6 @@ export class ChatPaneActiveResources {
       if (current()) {
         this.publishDesktop(owner, null);
       }
-      // Unavailable inventory is not evidence of a live resource. Manual opening remains available.
-    }
-  }
-
-  private async discoverBrowser(
-    owner: ActiveResourceOwner,
-    selection: BrowserTabSelection,
-    current: () => boolean,
-  ): Promise<void> {
-    try {
-      const session = await this.readSession(owner);
-      if (
-        !session ||
-        session.archived ||
-        !current() ||
-        resourceIdentityForSession(session) !== resourceIdentityForSession(owner)
-      ) {
-        return;
-      }
-      const snapshot = await listBrowserTabs(
-        bindBrowserRequestClient(owner.client, selection.tab, current),
-      );
-      if (
-        !current() ||
-        !snapshot?.running ||
-        !snapshot.tabs.some(
-          (tab) => tab.targetId === selection.tab.targetId && !tab.urlUnavailableReason,
-        )
-      ) {
-        return;
-      }
-      // No /start, /tabs/open, focus, or unscoped default-browser probe.
-      this.reveal(owner, "browser");
-    } catch {
-      // Historical result cards alone cannot prove the tab still exists.
     }
   }
 }

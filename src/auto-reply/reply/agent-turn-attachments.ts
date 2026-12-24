@@ -18,13 +18,9 @@ const AGENT_TURN_ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
 const AGENT_TURN_ATTACHMENT_TIMEOUT_MS = 1_000;
 
 function hasInboundHistoryMedia(ctx: MsgContext): boolean {
-  return (
-    Array.isArray(ctx.InboundHistory) &&
-    ctx.InboundHistory.some((entry) => Array.isArray(entry.media) && entry.media.length > 0)
-  );
+  return ctx.InboundHistory?.some((entry) => (entry.media?.length ?? 0) > 0) ?? false;
 }
 
-/** Current-turn image indexes already represented by media-understanding text. */
 export function collectDescribedImageAttachmentIndexes(ctx: MsgContext): Set<number> {
   return new Set(
     ctx.MediaUnderstanding?.filter((output) => output.kind === "image.description").map(
@@ -51,7 +47,7 @@ export async function resolveAgentTurnAttachments(params: {
   }
   const runtime = await loadAgentTurnMediaRuntime();
   const currentAttachments = runtime
-    .normalizeAttachments(params.ctx)
+    .normalizeAttachments(params.ctx.media)
     .map((attachment) =>
       normalizeOptionalString(attachment.path)
         ? Object.assign({}, attachment, { url: undefined })
@@ -63,7 +59,6 @@ export async function resolveAgentTurnAttachments(params: {
         isImageAttachment: runtime.isImageAttachment,
       })
     : [];
-  // Normalization assigns ascending source indexes, preserving gaps from filtered media.
   const firstHistoryAttachmentIndex = (currentAttachments.at(-1)?.index ?? -1) + 1;
   const historyAttachments: MediaAttachment[] = recentHistoryImages.map((image, index) => ({
     path: image.path,
@@ -77,8 +72,6 @@ export async function resolveAgentTurnAttachments(params: {
       cfg: params.cfg,
       ctx: params.ctx,
     }),
-    // The scoped root set is authoritative: merging sessionless defaults back in would restore
-    // the shared workspace/sandbox parents for sandboxed sessions.
     includeDefaultLocalPathRoots: false,
   });
   const results: AgentTurnAttachment[] = [];
@@ -94,7 +87,6 @@ export async function resolveAgentTurnAttachments(params: {
         maxBytes: AGENT_TURN_ATTACHMENT_MAX_BYTES,
         timeoutMs: AGENT_TURN_ATTACHMENT_TIMEOUT_MS,
       });
-      // Declared image kind selects the candidate; byte-aware cache detection owns the provider MIME.
       if (!mediaType?.startsWith("image/")) {
         return false;
       }
@@ -128,7 +120,6 @@ export async function resolveAgentTurnAttachments(params: {
   const hasCurrentImageCandidate = currentAttachments.some(runtime.isImageAttachment);
   for (const attachment of currentAttachments) {
     if (describedImageIndexes.has(attachment.index) && runtime.isImageAttachment(attachment)) {
-      // A described image satisfies this turn without rehydrating it or reviving image history.
       currentImageResolved = true;
       continue;
     }
@@ -139,7 +130,6 @@ export async function resolveAgentTurnAttachments(params: {
     !currentImageResolved &&
     (currentAttachments.length === 0 || hasCurrentImageCandidate)
   ) {
-    // History images are only used when the current turn did not already provide an image.
     for (const attachment of historyAttachments) {
       await resolveImageAttachment(attachment);
     }
@@ -154,10 +144,7 @@ export async function resolveAgentTurnAttachments(params: {
 export function resolveInlineAgentImageAttachments(
   images: Array<{ data: string; mimeType: string }> | undefined,
 ): AgentTurnAttachment[] {
-  if (!Array.isArray(images)) {
-    return [];
-  }
-  return images
+  return (images ?? [])
     .map((image) => ({
       mediaType: image.mimeType,
       data: image.data,

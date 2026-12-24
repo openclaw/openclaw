@@ -1,6 +1,7 @@
-import type { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { isSessionRowAssistantMessage } from "../../gateway/session-row-transcript-preview.js";
+import type { EngineConnection } from "../../infra/sql-connection.js";
 import {
   createSqliteCommitReceipt,
   hasSqliteCommitReceiptCoverage,
@@ -25,29 +26,111 @@ import {
   readPreparedSessionEntryPublicationSource,
   preparedSharingChanges,
 } from "./session-accessor.sqlite-entry-cache-publication-state.js";
-import { prepareSessionActorTranscriptAuthority } from "./session-actor-transaction.js";
+import {
+  prepareSessionActorTranscriptAuthority,
+  readSessionActorTransactionState,
+} from "./session-actor-transaction.js";
 import type {
   SessionTranscriptAuthority,
   SessionTranscriptAuthorityReceipt,
 } from "./session-transcript-authority.types.js";
+import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
 
 const staged = resolveGlobalSingleton(
   Symbol.for("openclaw.transcriptAuthorityStaged"),
-  () => new WeakMap<DatabaseSync, Map<string, SessionTranscriptAuthorityReceipt>>(),
+  () => new WeakMap<EngineConnection, Map<string, SessionTranscriptAuthorityReceipt>>(),
 );
 const prepared = resolveGlobalSingleton(
   Symbol.for("openclaw.transcriptAuthorityChanges"),
-  () => new WeakMap<object, SqliteCommittedFact<SessionTranscriptAuthority>>(),
+  () =>
+    new WeakMap<
+      object,
+      { fact: SqliteCommittedFact<SessionTranscriptAuthority>; publication: { final: boolean } }
+    >(),
 );
 
 export function readPreparedSessionTranscriptChange(change: SessionRowChange) {
-  return prepared.get(sessionRowChangeSource(change));
+  return prepared.get(sessionRowChangeSource(change))?.fact;
+}
+
+export function preservesTranscriptSearchRows(
+  value: SessionTranscriptAuthority | undefined,
+  previousGeneration?: SessionTranscriptAuthority["generation"],
+): boolean {
+  return (
+    value?.forwardSearchAppend === true &&
+    value.projectionReady === true &&
+    value.needsRebuild === 0 &&
+    value.generation !== null &&
+    value.rawSeq !== null &&
+    value.indexedSeq === value.rawSeq &&
+    !value.destructiveRewrite &&
+    !value.unchangedPrefix &&
+    (previousGeneration === undefined || previousGeneration === value.generation)
+  );
+}
+
+export function readCommittedTranscriptPrefix(
+  change: SessionRowChange,
+  source: Pick<TranscriptEntryAnchor, "sessionId" | "generation" | "rawSeq">,
+  databaseIdentity: SessionTranscriptAuthorityReceipt["source"]["identity"],
+): { generation: string; rawSeq: number | null } | undefined {
+  const committed = readFinalTranscriptAuthority(change);
+  if (!committed) {
+    return undefined;
+  }
+  const { sessionId, generation, unchangedPrefix, rawSeq } = committed;
+  if (
+    generation &&
+    sessionId === source.sessionId &&
+    unchangedPrefix?.previousGeneration === source.generation &&
+    unchangedPrefix.firstChangedSeq > source.rawSeq &&
+    readPreparedSessionEntryPublicationSource(change).identity === databaseIdentity
+  ) {
+    return { generation, rawSeq };
+  }
+  return undefined;
+}
+
+export function retainCompletedTurnTranscriptAnchor(
+  source: TranscriptEntryAnchor,
+  databaseIdentity: SessionTranscriptAuthorityReceipt["source"]["identity"],
+) {
+  let through = source;
+  const release = sessionChanges.subscribeFacts((change) => {
+    if (!("sessionKey" in change) || change.sessionKey !== source.sessionKey) {
+      return;
+    }
+    const prefix = readCommittedTranscriptPrefix(change, through, databaseIdentity);
+    if (prefix) {
+      through = { ...source, generation: prefix.generation };
+    }
+  });
+  return {
+    get through() {
+      return through;
+    },
+    release,
+  };
+}
+
+function readFinalTranscriptAuthority(change: SessionRowChange) {
+  const entry = prepared.get(sessionRowChangeSource(change));
+  return !change.factsInvalidated && entry?.publication.final && entry.fact.kind === "postimage"
+    ? entry.fact.value
+    : undefined;
+}
+
+export function readFinalSessionTranscriptProjection(change: SessionRowChange) {
+  const committed = readFinalTranscriptAuthority(change);
+  return committed?.projectionReady ? committed : undefined;
 }
 
 function receiptChanges(
   receipt: SessionTranscriptAuthorityReceipt,
   agentId: string | undefined,
   storePath: string,
+  publication = { final: true },
 ): SessionRowChange[] {
   return [...receipt.facts].map(([sessionKey, fact]) => {
     const change = sessionChanges.markFactsOnly(
@@ -60,7 +143,7 @@ function receiptChanges(
       },
       fact.kind === "unchanged" ? undefined : advanceSessionTranscriptUpdateVersion,
     );
-    prepared.set(change, fact);
+    prepared.set(change, { fact, publication });
     preparedSharingChanges.changes.set(change, {
       kind: "source",
       databaseIdentity: receipt.source.identity,
@@ -75,7 +158,6 @@ function publishTranscriptFact(
   sessionKey: string,
   fact: SqliteCommittedFact<SessionTranscriptAuthority>,
 ): void {
-  // An unmanaged outer BEGIN has no settlement owner; S5 keeps its native guard.
   if (database.db.isTransaction && !hasSqlitePostCommitScope(database.db)) {
     return;
   }
@@ -91,7 +173,6 @@ function publishTranscriptFact(
   });
   const records = staged.get(database.db) ?? new Map<string, SessionTranscriptAuthorityReceipt>();
   const previous = records.get(sessionKey);
-  // Content-preserving materialization must not replace an earlier mutation's postimage.
   if (fact.kind === "unchanged" && previous) {
     return;
   }
@@ -103,12 +184,16 @@ function publishTranscriptFact(
       staged.delete(database.db);
     }
   };
-  stageSqliteTransactionState(database.db, {
+  const publication = { final: false };
+  const stagedPublication = stageSqliteTransactionState(database.db, {
     stage() {
       staged.set(database.db, records);
       records.set(sessionKey, receipt);
     },
-    commit: remove,
+    commit() {
+      publication.final = records.get(sessionKey) === receipt;
+      remove();
+    },
     rollback() {
       if (previous) {
         records.set(sessionKey, previous);
@@ -117,21 +202,82 @@ function publishTranscriptFact(
       }
     },
   });
-  sessionChanges.emitBatch(receiptChanges(receipt, database.agentId, database.path), database.db);
+  publication.final = !stagedPublication;
+  sessionChanges.emitBatch(
+    receiptChanges(receipt, database.agentId, database.path, publication),
+    database.db,
+  );
 }
 
-/** Capture in the existing mutation statement, before COMMIT or savepoint release. */
 export function publishSessionTranscriptAuthority(
   database: OpenClawAgentDatabase,
   context: SessionTranscriptAuthority,
 ): void {
+  const previous = staged.get(database.db)?.get(context.sessionKey)?.facts.get(context.sessionKey);
+  let preparedContext = context;
+  if (context.lastAssistantMessage === "unchanged") {
+    if (previous?.kind === "postimage" && previous.value.sessionId === context.sessionId) {
+      preparedContext = {
+        ...context,
+        lastAssistantMessage:
+          previous.value.lastAssistantMessage === undefined
+            ? "unknown"
+            : previous.value.lastAssistantMessage,
+      };
+    }
+  }
+  const postimage = prepareSessionActorTranscriptAuthority(database, preparedContext);
+  const keepForward =
+    !previous ||
+    previous.kind === "unchanged" ||
+    (previous.kind === "postimage" &&
+      previous.value.sessionId === postimage.sessionId &&
+      preservesTranscriptSearchRows(previous.value, postimage.generation));
   publishTranscriptFact(database, context.sessionKey, {
     kind: "postimage",
-    value: Object.freeze(prepareSessionActorTranscriptAuthority(database, context)),
+    value: Object.freeze(
+      postimage.forwardSearchAppend && !keepForward
+        ? { ...postimage, forwardSearchAppend: undefined }
+        : postimage,
+    ),
   });
 }
 
-/** Cold materialization and derived-index repair preserve the transcript's content authority. */
+export function publishIndeterminateTranscriptAppend(
+  database: OpenClawAgentDatabase,
+  sessionKey: string,
+): void {
+  publishTranscriptFact(database, sessionKey, { kind: "unknown" });
+}
+
+export function publishForwardTranscriptAppendFromActor(
+  database: OpenClawAgentDatabase,
+  actor: NonNullable<ReturnType<typeof readSessionActorTransactionState>>,
+  sessionId: string,
+  sessionKey: string,
+): void {
+  const projection = actor.transcript.projection;
+  if (
+    projection?.needsRebuild ||
+    projection?.hasUnclassifiedEvents ||
+    projection?.indexedSeq !== actor.hot.transcript.version.rawSeq
+  ) {
+    publishTranscriptFact(database, sessionKey, { kind: "unknown" });
+    return;
+  }
+  publishSessionTranscriptAuthority(database, {
+    ...actor.hot.transcript.version,
+    sessionId,
+    sessionKey,
+    leafEventId: projection.leafEventId ?? null,
+    indexedSeq: projection.indexedSeq,
+    activeMessageCount: projection.activeMessageCount ?? null,
+    needsRebuild: 0,
+    projectionReady: true,
+    forwardSearchAppend: true,
+  });
+}
+
 export function publishUnchangedSessionTranscriptAuthority(
   database: Pick<OpenClawAgentDatabase, "db" | "path"> & { agentId?: string },
   sessionKey: string,
@@ -139,18 +285,16 @@ export function publishUnchangedSessionTranscriptAuthority(
   publishTranscriptFact(database, sessionKey, { kind: "unchanged" });
 }
 
-export function readStagedSessionTranscriptAuthority(database: { db: DatabaseSync }) {
+export function readStagedSessionTranscriptAuthority(database: { db: EngineConnection }) {
   const records = staged.get(database.db);
-  // Actor-held state stays with its actor; a symbolic owner cannot become a file receipt.
   const transferable = [...(records?.values() ?? [])].filter(
     (receipt) => typeof receipt.source.identity === "string",
   );
   return transferable.length ? transferable : undefined;
 }
 
-/** A following entry write consumes the transcript owner's staged watermark. */
 export function readStagedSessionTranscriptUpdatedAt(
-  database: { db: DatabaseSync },
+  database: { db: EngineConnection },
   sessionId: string,
 ): number | undefined {
   let updatedAt: number | undefined;
@@ -174,7 +318,6 @@ export function parseSessionTranscriptAuthorityReceipts(
   return Array.isArray(value) && value.every(isTranscriptReceipt) ? value : undefined;
 }
 
-/** Confirmed content-preserving operations cannot install or restore a context postimage. */
 export function publishUnchangedSessionTranscriptReceipts(
   receipts: readonly SessionTranscriptAuthorityReceipt[] | undefined,
 ): void {
@@ -192,7 +335,6 @@ export function publishUnchangedSessionTranscriptReceipts(
   publishCommittedSessionTranscriptReceipts(receipts);
 }
 
-/** The native settlement owner publishes these while it still holds the writer FIFO. */
 export function publishCommittedSessionTranscriptReceipts(
   receipts: readonly SessionTranscriptAuthorityReceipt[] | undefined,
 ): void {
@@ -239,12 +381,25 @@ function isTranscriptReceipt(value: unknown): value is SessionTranscriptAuthorit
       row.sessionKey !== key ||
       typeof row.sessionId !== "string" ||
       (row.generation !== null && typeof row.generation !== "string") ||
+      (row.unchangedPrefix !== undefined &&
+        (!isRecord(row.unchangedPrefix) ||
+          typeof row.unchangedPrefix.previousGeneration !== "string" ||
+          !Number.isSafeInteger(row.unchangedPrefix.firstChangedSeq))) ||
       (row.leafEventId !== null && typeof row.leafEventId !== "string") ||
       ![row.rawSeq, row.updatedAt, row.indexedSeq, row.activeMessageCount].every(nullableNumber) ||
       (row.needsRebuild !== null && row.needsRebuild !== 0 && row.needsRebuild !== 1) ||
+      (row.projectionReady !== undefined && row.projectionReady !== true) ||
+      (row.forwardSearchAppend !== undefined && row.forwardSearchAppend !== true) ||
+      (row.destructiveRewrite !== undefined && row.destructiveRewrite !== true) ||
+      (row.hasMessages !== undefined && typeof row.hasMessages !== "boolean") ||
       (row.lastMessagePreview !== undefined &&
         row.lastMessagePreview !== null &&
         typeof row.lastMessagePreview !== "string") ||
+      (row.lastAssistantMessage !== undefined &&
+        row.lastAssistantMessage !== null &&
+        row.lastAssistantMessage !== "unknown" &&
+        row.lastAssistantMessage !== "unchanged" &&
+        !isSessionRowAssistantMessage(row.lastAssistantMessage)) ||
       (row.terminalModel !== undefined &&
         row.terminalModel !== null &&
         !isSessionTranscriptTerminalModel(row.terminalModel))
@@ -255,7 +410,6 @@ function isTranscriptReceipt(value: unknown): value is SessionTranscriptAuthorit
   return true;
 }
 
-/** Only pending operations retain supersession state; committed facts use the session owner. */
 export function retainSessionTranscriptWorkerPublication(params: {
   agentId: string;
   storePath: string;
@@ -292,11 +446,9 @@ export function retainSessionTranscriptWorkerPublication(params: {
               }
             }
             const transcript = readPreparedSessionTranscriptChange(change);
-            // Materialization preserves content and cannot replace a delayed mutation postimage.
             if (!change.factsInvalidated && transcript?.kind === "unchanged") {
               return;
             }
-            // Only a later transcript publication or identity revocation supersedes this domain.
             if (
               !transcript &&
               "sessionKey" in change &&

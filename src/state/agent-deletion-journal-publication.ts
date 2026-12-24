@@ -3,6 +3,7 @@ import {
   observeSqliteWorkerCommittedFacts,
   type SqliteWorkerAdmissionFactory,
 } from "../infra/sqlite-worker-operation-admission.js";
+import { observeSqliteWorkerAdmissionFinish } from "../infra/sqlite-worker-operation-settlement.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import type { AgentDeletionJournalAuthority } from "./agent-deletion-journal.types.js";
 import { withAgentProvenancePublication } from "./agent-provenance-publication.js";
@@ -20,7 +21,6 @@ export const agentDeletionJournalPublication =
       typeof value.cleanupCompleted === "boolean",
   });
 
-/** Observe the owning journal's commits; a read reply cannot overwrite a newer receipt. */
 export function observeAgentDeletionJournal(agentId: string, context: OpenClawStateWorkerContext) {
   const id = normalizeAgentId(agentId);
   let observed = false;
@@ -64,7 +64,6 @@ export function observeAgentDeletionJournal(agentId: string, context: OpenClawSt
   };
 }
 
-/** Journal writes share their existing lease admission and committed receipt delivery. */
 export function withAgentDeletionJournalPublication(
   createAdmission: SqliteWorkerAdmissionFactory,
   context: OpenClawStateWorkerContext,
@@ -80,15 +79,10 @@ export function withAgentDeletionJournalPublication(
         publication.committed(facts.journalAuthority);
       }
     });
-    const finish = owner.admission.finish.bind(owner.admission);
-    owner.admission.finish = () => {
-      try {
-        finish();
-      } finally {
-        const settlement = owner.admission.settlement;
-        publication.finish(settlement?.kind === "completed", true);
-      }
-    };
+    observeSqliteWorkerAdmissionFinish(owner.admission, () => {
+      const settlement = owner.admission.settlement;
+      publication.finish(settlement?.kind === "completed", true);
+    });
     return owner;
   };
 }

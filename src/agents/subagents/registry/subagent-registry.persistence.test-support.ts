@@ -1,12 +1,6 @@
-/**
- * Test helpers for subagent registry persistence scenarios. They seed minimal
- * SQLite-backed session entries and runtime dependency mocks without loading
- * the production embedded-agent stack.
- */
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
-import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { SessionEntry } from "../../../config/sessions.js";
 import {
   applySessionEntryLifecycleMutation,
@@ -22,75 +16,51 @@ import { withEnvAsync } from "../../../test-utils/env.js";
 import { cleanupSessionStateForTest } from "../../../test-utils/session-state-cleanup.js";
 import {
   createSubagentRunRecord,
-  type SubagentRunRecordOverrides,
   type SubagentRegistryHarness,
 } from "../../subagent-test-fixtures.test-helpers.js";
-import type { maybeWakeRequesterAfterAllChildrenSettled } from "../announce/subagent-announce.requester-settle-wake.js";
 import type { createSubagentRegistryMockState } from "./subagent-registry.mock-state.test-support.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
 type SessionStore = Record<string, Record<string, unknown>>;
 
-export function expectDeferredSubagentAnnouncement(
-  entry: SubagentRunRecord | undefined,
-  runId: string,
-) {
-  expect(entry, "deferred announcement committed").toMatchObject({
-    cleanupHandled: false,
-    delivery: { status: "pending", attemptCount: 1, payload: { childRunId: runId } },
+export async function prepareSubagentRequesterFixture(
+  run: SubagentRunRecord,
+  fixture: { stateDir?: string; entries?: Record<string, SessionEntry>; storePath?: string },
+): Promise<void> {
+  const { resolveSessionStorePathCore } = await import("../../../config/sessions.js");
+  const requester = fixture.entries?.[run.requesterSessionKey];
+  const sessionId = requester?.sessionId ?? "requester-session";
+  const lifecycleRevision = requester?.lifecycleRevision ?? "requester-revision";
+  const agentId = run.requesterAgentId ?? "main";
+  const storePath = fixture.stateDir
+    ? await writeSubagentSessionEntry({
+        stateDir: fixture.stateDir,
+        agentId,
+        sessionKey: run.requesterSessionKey,
+        defaultSessionId: sessionId,
+        lifecycleRevision,
+      })
+    : (fixture.storePath ?? resolveSessionStorePathCore(undefined, { agentId }));
+  if (fixture.entries) {
+    const entry: SessionEntry = {
+      ...requester,
+      sessionId,
+      lifecycleRevision,
+      updatedAt: Date.now(),
+    };
+    fixture.entries[run.requesterSessionKey] = entry;
+    if (fixture.storePath) {
+      await replaceSessionEntry({ storePath, sessionKey: run.requesterSessionKey }, entry);
+    }
+  }
+  Object.assign(run, {
+    requesterAgentId: agentId,
+    requesterStorePath: storePath,
+    completionRequesterSessionId: sessionId,
+    completionRequesterLifecycleRevision: lifecycleRevision,
   });
-  expect(entry?.cleanupCompletedAt, "deferred cleanup remains unfinished").toBeUndefined();
-  expect(Number.isFinite(entry?.delivery?.nextAttemptAt), "durable retry deadline").toBe(true);
 }
 
-/** Hold the real lazy settlement dependency without replacing its completion policy. */
-export function gateSubagentRequesterSettlement(
-  settle: typeof maybeWakeRequesterAfterAllChildrenSettled,
-) {
-  const released = createDeferred();
-  let pending: Promise<boolean> | undefined;
-  const calls = observeSubagentRequesterWake((params) => {
-    pending = (async () => {
-      await released.promise;
-      return await settle(params);
-    })();
-    return pending;
-  });
-  return {
-    ...calls,
-    async release() {
-      released.resolve();
-      await pending;
-    },
-  };
-}
-
-/** Observe admission after real worker IO without racing a fake-clock polling deadline. */
-export function observeSubagentRequesterWake(
-  wake: typeof maybeWakeRequesterAfterAllChildrenSettled,
-) {
-  let calls = 0;
-  const admitted = new Map<number, ReturnType<typeof createDeferred<void>>>();
-  return {
-    run: vi.fn<typeof maybeWakeRequesterAfterAllChildrenSettled>((params) => {
-      admitted.get(++calls)?.resolve();
-      return wake(params);
-    }),
-    waitForCalls(this: void, count: number): Promise<void> {
-      if (calls >= count) {
-        return Promise.resolve();
-      }
-      let waiter = admitted.get(count);
-      if (!waiter) {
-        waiter = createDeferred();
-        admitted.set(count, waiter);
-      }
-      return waiter.promise;
-    },
-  };
-}
-
-/** Gates owned by a test must be released before waiting for imports and detached tails. */
 export async function settleSubagentRegistryPersistenceWork(
   settleOwnedWork?: () => void | Promise<void>,
 ) {
@@ -120,7 +90,6 @@ export async function cleanupSubagentRegistryPersistenceTest(params: Persistence
   await fs.rm(params.stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 }
 
-/** Finish fixture-owned writes before withEnvAsync restores their database location. */
 export async function withSubagentRegistryPersistenceState<T>(
   params: PersistenceCleanup,
   run: () => Promise<T>,
@@ -145,7 +114,6 @@ function resolveSubagentSessionStorePath(stateDir: string, agentId: string): str
   return path.join(stateDir, "agents", agentId, "sessions", "sessions.json");
 }
 
-/** Expands shorthand test records into the canonical nested persistence shape. */
 export function createCanonicalSubagentRunFixture(run: SubagentRunFixture): SubagentRunRecord {
   const { startedAt, endedAt, outcome, ...record } = run;
   const terminal = typeof endedAt === "number";
@@ -174,14 +142,12 @@ export function canonicalSubagentRunFixtures(
   return new Map([...runs].map(([runId, run]) => [runId, createCanonicalSubagentRunFixture(run)]));
 }
 
-/** Reads test session entries through the active SQLite accessor. */
 export async function readSubagentSessionStore(storePath: string): Promise<SessionStore> {
   return Object.fromEntries(
     listSessionEntriesCore({ storePath }).map(({ sessionKey, entry }) => [sessionKey, entry]),
   ) as unknown as SessionStore;
 }
 
-/** Writes or updates one SQLite-backed subagent session entry for persistence tests. */
 export async function writeSubagentSessionEntry(params: {
   stateDir: string;
   sessionKey: string;
@@ -207,7 +173,6 @@ export async function writeSubagentSessionEntry(params: {
   return storePath;
 }
 
-/** Removes one SQLite-backed subagent session entry for persistence tests. */
 export async function removeSubagentSessionEntry(params: {
   stateDir: string;
   sessionKey: string;
@@ -220,28 +185,6 @@ export async function removeSubagentSessionEntry(params: {
     skipMaintenance: true,
   });
   return storePath;
-}
-
-export function createDeliveredWake(
-  runId: string,
-  requesterSettleWake?: NonNullable<SubagentRunRecord["requesterSettleWake"]>,
-  overrides: Partial<SubagentRunRecordOverrides> = {},
-): SubagentRunRecord {
-  const endedAt = overrides.endedAt ?? Date.now();
-  return createSubagentRunRecord({
-    runId,
-    childSessionKey: `agent:main:subagent:${runId}`,
-    childSessionIdentity: { sessionId: `sess-${runId}` },
-    endedAt,
-    outcome: { status: "ok" },
-    expectsCompletionMessage: true,
-    completion: { required: true, resultText: "done", capturedAt: endedAt },
-    delivery: { status: "delivered", deliveredAt: endedAt },
-    cleanupHandled: true,
-    cleanupCompletedAt: endedAt,
-    requesterSettleWake,
-    ...overrides,
-  });
 }
 
 export function writeChildSession(
@@ -354,7 +297,7 @@ export function registerSubagentRegistrationPersistenceTests({
       queued,
     });
 
-    expect(mocks.persistRegistryRows).toHaveBeenCalledTimes(queued ? 2 : 1);
+    expect(mocks.persistRegistryRows).toHaveBeenCalledOnce();
     expect(mocks.persistRegistryRows).toHaveBeenCalledWith(expect.any(Map), [runId]);
   });
 
@@ -471,38 +414,5 @@ export function registerSubagentRegistrationPersistenceTests({
     const run = findRequesterRun(runId);
     expect(run?.execution.endedAt).toBeUndefined();
     expect(run?.endedReason).toBeUndefined();
-  });
-}
-
-export function createRestoredRequesterWakeRuns(params: {
-  activationSettlement: boolean;
-  requesterYielded?: true;
-  endedAt: number;
-}): SubagentRunRecord[] {
-  const { activationSettlement, requesterYielded, endedAt } = params;
-  return Array.from({ length: 3 }, (_, index): SubagentRunRecord => {
-    const runId = `run-restored-wake-${index}`;
-    return createDeliveredWake(
-      runId,
-      requesterYielded ? undefined : { status: "pending", attemptCount: 0 },
-      {
-        childSessionKey: `agent:main:subagent:restored-wake-${index}`,
-        childSessionIdentity: { sessionId: `sess-restored-wake-${index}` },
-        requesterSessionKey: `agent:main:requester-${index}`,
-        requesterDisplayKey: `requester-${index}`,
-        task: "resume a durable requester wake",
-        createdAt: endedAt - 1_000,
-        endedReason: "subagent-complete",
-        startedAt: endedAt - 500,
-        endedAt,
-        ...(activationSettlement
-          ? {
-              requesterTurnRunId: `requester-turn-${index}`,
-              requesterTurnYielded: requesterYielded ?? undefined,
-              taskRunId: runId,
-            }
-          : {}),
-      },
-    );
   });
 }

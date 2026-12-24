@@ -5,10 +5,8 @@ import { pathToFileURL } from "node:url";
 import { asRecord, isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
-  countSystemPromptChars,
   fetchQaFixtureJson,
   outputText,
-  outputToolNames,
   readPositiveIntEnv,
   subtractMentionCounts,
   type QaFixtureFetchJsonOptions,
@@ -31,9 +29,7 @@ type Lane = "normal" | "tools";
 type LaneResult = {
   lane: Lane;
   status: string;
-  providerRequestCount: number;
   providerRawBytes: number;
-  providerSystemPromptChars: number;
   providerInputSnippet: string;
   providerToolOutputSnippet: string;
   providerToolSearchResult?: unknown;
@@ -42,7 +38,6 @@ type LaneResult = {
   providerDeclaredToolNames: string[];
   providerDirectoryContainsTarget: boolean;
   providerPlannedTools: string[];
-  gatewayOutputToolNames: string[];
   gatewayOutputText: string;
   sessionLogToolMentions: Record<string, number>;
   targetToolIdentity: {
@@ -419,7 +414,6 @@ export async function runToolSearchGatewayLane(params: {
     throwToolSearchGatewayRequestFailure({
       cause,
       fetchJson,
-      // The log owner preserves attribution and redaction across bounded-buffer rollover.
       gatewayLogs:
         gatewayLogMark === undefined ? "" : (env.gateway.readLogsSince?.(gatewayLogMark) ?? ""),
       lane,
@@ -444,8 +438,6 @@ export async function runToolSearchGatewayLane(params: {
   }>;
   const lastRequest = laneRequests.at(-1) ?? {};
   const declaredTools = Array.isArray(lastRequest.body?.tools) ? lastRequest.body.tools : [];
-  // The last provider request contains the terminal target result, while earlier
-  // requests contain discovery results needed to prove the complete structured flow.
   const providerToolOutputs = laneRequests
     .map((request) => request.toolOutput)
     .filter((value): value is string => typeof value === "string" && value.length > 0)
@@ -462,8 +454,6 @@ export async function runToolSearchGatewayLane(params: {
           ?.toolOutput
       : undefined,
   );
-  // Responses providers may carry system text in instructions or input items;
-  // inspect the full recorded prompt so late directory entries are not lost.
   const providerPromptText = [lastRequest.instructions, lastRequest.allInputText]
     .filter((value): value is string => typeof value === "string")
     .join("\n");
@@ -480,9 +470,7 @@ export async function runToolSearchGatewayLane(params: {
   return {
     lane,
     status: typeof responseStatus === "string" ? responseStatus : "",
-    providerRequestCount: laneRequests.length,
     providerRawBytes: typeof lastRequest.raw === "string" ? lastRequest.raw.length : 0,
-    providerSystemPromptChars: countSystemPromptChars(lastRequest.body),
     providerInputSnippet: truncateUtf16Safe(
       lastRequest.allInputText ?? lastRequest.prompt ?? "",
       500,
@@ -500,7 +488,6 @@ export async function runToolSearchGatewayLane(params: {
     providerPlannedTools: laneRequests
       .map((request) => request.plannedWireToolName ?? request.plannedToolName)
       .filter((name): name is string => typeof name === "string"),
-    gatewayOutputToolNames: outputToolNames(response),
     gatewayOutputText: outputText(response),
     sessionLogToolMentions: subtractMentionCounts(mentionCountsAfter, mentionCountsBefore),
     targetToolIdentity,

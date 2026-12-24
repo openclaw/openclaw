@@ -1,3 +1,4 @@
+import { expectDefined } from "@openclaw/normalization-core";
 import { flush } from "solid-js";
 import { onTestFinished, vi } from "vitest";
 import type {
@@ -6,10 +7,14 @@ import type {
   SessionsPatchManyParams,
   SessionsPatchManyResult,
 } from "../../../packages/gateway-protocol/src/index.ts";
+import { registerListener } from "../../../src/shared/listeners.ts";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { AgentsListResult, GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import type { RouteId } from "../app-route-paths.ts";
+import { createApplicationRouter } from "../app-routes.ts";
+import { AssistantDock } from "../app/assistant-dock.ts";
 import { createApplicationNavigationPreferences } from "../app/bootstrap-navigation-preferences.ts";
+import { createChatSubmissions } from "../app/chat-submissions.ts";
 import { createApplicationConfigCapability } from "../app/config.ts";
 import type {
   ApplicationContext,
@@ -20,6 +25,9 @@ import type { ExecApprovalRequest } from "../app/exec-approval.ts";
 import type { ApplicationOverlays } from "../app/overlays-types.ts";
 import type { AppSidebarElement, AppSidebarOwner } from "../components/app-sidebar.tsx";
 import type { AgentIdentityCapability } from "../lib/agents/identity.ts";
+import { createAgentCapability } from "../lib/agents/index.ts";
+import { createInitialConfigState } from "../lib/config/config-state-model.ts";
+import { isSessionRunStateActive } from "../lib/session-run-state.ts";
 import {
   createSessionCapability,
   type SessionCapability,
@@ -27,15 +35,18 @@ import {
 } from "../lib/sessions/index.ts";
 import { reconcileSessionHistory } from "../lib/sessions/reconcile.ts";
 import { createSessionArchiveState } from "../lib/sessions/session-archive-state.ts";
+import { createSessionState as emptySessionState } from "../lib/sessions/session-capability.ts";
 import type { SessionRequestClient } from "../lib/sessions/session-capability.ts";
 import { createSessionRowProvenance } from "../lib/sessions/session-row-provenance.ts";
 import { createSidebarContextLifecycle } from "./app-sidebar-context-lifecycle.ts";
 import { seedSidebarEveryonePreference } from "./app-sidebar-setup.ts";
+import { createApplicationGatewaySnapshot } from "./application-context-fixtures.ts";
 import {
   createApplicationContextProvider,
   hiddenScopeUpgradeCapability,
 } from "./application-context.ts";
-import { gatewayHelloForMethods, SESSION_MUTATION_TEST_METHODS } from "./gateway-methods.ts";
+import { sessionListResult } from "./chat-model.ts";
+import { sidebarGatewayHello } from "./gateway-methods.ts";
 import { waitForSolid } from "./solid-settle.ts";
 
 // mock-isolation: Keep attention health RPCs out of sidebar call-order assertions; sidebar-attention.test.ts owns its rendering.
@@ -54,26 +65,18 @@ const sidebarSessionGatewayBindings = new WeakMap<
 export type SidebarLifecycleState = AppSidebarElement &
   Omit<AppSidebarOwner, keyof AppSidebarElement>;
 
-export type TestSessionMenu = HTMLElement & {
-  forkDisabled: boolean;
-  forkFromLastCompleted: boolean;
-  onAction: (action: { kind: "fork" }) => void;
-  selectionCount: number;
-  readonly updateComplete: Promise<boolean>;
-};
+export type TestSessionMenu = HTMLElementTagNameMap["openclaw-session-menu"];
 
 export function createGatewayHarness(client: GatewayBrowserClient) {
   const originalRequest =
     typeof client.request === "function"
       ? (client.request.bind(client) as GatewayBrowserClient["request"])
       : undefined;
-  // Custom-element registrations survive non-isolated test files, so real
-  // attention health requests must not consume sidebar feature response mocks.
   client.request = <T = unknown>(
     ...args: Parameters<GatewayBrowserClient["request"]>
   ): Promise<T> => {
     const [method] = args;
-    if (method === "cron.list") {
+    if (method === "cron.list" || method === "cron.listSuspended") {
       return Promise.resolve({ jobs: [], total: 0 } as T);
     }
     if (method === "cron.status") {
@@ -87,19 +90,21 @@ export function createGatewayHarness(client: GatewayBrowserClient) {
     }
     return originalRequest<T>(...args);
   };
-  let snapshot: ApplicationGatewaySnapshot = {
+  let snapshot = createApplicationGatewaySnapshot({
     client,
     phase: "connected",
-    offlineStable: false,
-    canvasPluginSurfaceUrl: null,
-    hello: gatewayHelloForMethods([...SESSION_MUTATION_TEST_METHODS, "openclaw.chat"]),
+    hello: sidebarGatewayHello(),
     assistantAgentId: "main",
     sessionKey: "agent:main:main",
-    lastError: null,
-    lastErrorCode: null,
-  };
+  });
   const listeners = new Set<(next: ApplicationGatewaySnapshot) => void>();
   const eventListeners = new Set<(event: { event: string; payload: unknown }) => void>();
+  const publish = (patch: Partial<ApplicationGatewaySnapshot>) => {
+    snapshot = { ...snapshot, ...patch };
+    for (const listener of listeners) {
+      listener(snapshot);
+    }
+  };
   const gateway = {
     get snapshot() {
       return snapshot;
@@ -112,34 +117,22 @@ export function createGatewayHarness(client: GatewayBrowserClient) {
     },
     connectionRevision: 0,
     setSessionKey: () => undefined,
-    subscribe(listener: (next: ApplicationGatewaySnapshot) => void) {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    subscribeEvents(listener: (event: { event: string; payload: unknown }) => void) {
-      eventListeners.add(listener);
-      return () => eventListeners.delete(listener);
-    },
+    subscribe: (listener: (next: ApplicationGatewaySnapshot) => void) =>
+      registerListener(listeners, listener),
+    subscribeEvents: (listener: (event: { event: string; payload: unknown }) => void) =>
+      registerListener(eventListeners, listener),
     updateSelfUser(
       patch: Partial<Omit<NonNullable<ApplicationGatewaySnapshot["selfUser"]>, "id">>,
     ) {
       if (!snapshot.selfUser) {
         return;
       }
-      snapshot = { ...snapshot, selfUser: { ...snapshot.selfUser, ...patch } };
-      for (const listener of listeners) {
-        listener(snapshot);
-      }
+      publish({ selfUser: { ...snapshot.selfUser, ...patch } });
     },
   } as unknown as ApplicationGateway;
   return {
     gateway,
-    publish(patch: Partial<ApplicationGatewaySnapshot>) {
-      snapshot = { ...snapshot, ...patch };
-      for (const listener of listeners) {
-        listener(snapshot);
-      }
-    },
+    publish,
     publishEvent(event: string, payload: unknown) {
       for (const listener of eventListeners) {
         listener({ event, payload });
@@ -148,33 +141,17 @@ export function createGatewayHarness(client: GatewayBrowserClient) {
   };
 }
 
-export function createSessionState(agentId: string, keys: string[]): SessionState {
-  const result = {
-    ts: 1,
-    path: "",
-    count: keys.length,
-    defaults: {
-      modelProvider: null,
-      model: null,
-      contextTokens: null,
-    },
-    sessions: keys.map((key, index) => ({
-      key,
-      sessionId: `session:${key}`,
-      kind: "direct" as const,
-      updatedAt: index + 1,
-    })),
-  } satisfies SessionsListResult;
+export function createSessionState(agentId: string, keys: string[]) {
+  const rows = keys.map((key, index) => ({
+    key,
+    sessionId: `session:${key}`,
+    kind: "direct" as const,
+    updatedAt: index + 1,
+  }));
   return {
-    result,
+    ...emptySessionState(),
+    result: sessionListResult(1, rows),
     agentId,
-    modelOverrides: {},
-    loading: false,
-    error: null,
-    deletedSessions: [],
-    groups: [],
-    groupSettings: [],
-    sectionOrder: [],
   };
 }
 
@@ -187,8 +164,19 @@ export function successfulSessionPatch(key: string) {
   };
 }
 
+function usesPrimarySessionList(scope: SessionListOptions = {}) {
+  return (
+    (!scope.archivedFilter || scope.archivedFilter === "active") &&
+    !scope.spawnedBy &&
+    !scope.excludeSubagentKeys &&
+    scope.source !== "dashboard" &&
+    !scope.ownerId &&
+    !scope.involvingMe
+  );
+}
+
 export function createSessionsHarness(agentId: string, keys: string[]) {
-  let state = createSessionState(agentId, keys);
+  let state: SessionState = createSessionState(agentId, keys);
   let revision = 0;
   let canonicalListRevision = 1;
   const listeners = new Set<(next: SessionState) => void>();
@@ -199,12 +187,15 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
     }
   };
   const pullRequestSummaries = new Map<string, SessionCatalogPullRequestSummary>();
+  const deletions = new Map<string, "pending" | "confirmed">();
+  let sidebarFacts = { key: "", revision: 0 };
   const archiveProvenance = createSessionRowProvenance();
   const archiveState = createSessionArchiveState(
     (key) => state.result?.sessions.find((row) => row.key === key),
     notify,
     archiveProvenance,
   );
+  const groupsCreate = vi.fn<SessionCapability["groupsCreate"]>(async () => "completed");
   const groupsPut = vi.fn(() => Promise.resolve<SessionGroupMutationResult>("completed"));
   const groupsRename = vi.fn(() => Promise.resolve<SessionGroupMutationResult>("completed"));
   const groupsDelete = vi.fn(() => Promise.resolve<SessionGroupMutationResult>("completed"));
@@ -242,8 +233,9 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
       })),
     }),
   );
-  const subscribeMessages = vi.fn((key: string, options?: { agentId?: string | null }) =>
-    Promise.resolve({ key, agentId: options?.agentId ?? null }),
+  const subscribeMessages = vi.fn(
+    (key: string, options?: Parameters<SessionCapability["subscribeMessages"]>[1]) =>
+      Promise.resolve({ key, agentId: options?.agentId ?? null }),
   );
   const unsubscribeMessages = vi.fn(
     (_subscription: Parameters<SessionCapability["unsubscribeMessages"]>[0]) => Promise.resolve(),
@@ -296,16 +288,16 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
     get canonicalListRevision() {
       return canonicalListRevision;
     },
+    canonicalListReady: true,
     captureConnectionScope: () => scopedSessions?.captureConnectionScope() ?? null,
     isConnectionScopeCurrent: (
       scope: Parameters<SessionCapability["isConnectionScopeCurrent"]>[0],
     ) => scopedSessions?.isConnectionScopeCurrent(scope) ?? false,
-    subscribe(listener: (next: SessionState) => void) {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
+    subscribe: (listener: (next: SessionState) => void) => registerListener(listeners, listener),
     subscribeCreated: () => () => undefined,
     isPreparedWorkSession: () => false,
+    isRunVisuallyActive: (row: GatewaySessionRow) =>
+      scopedSessions?.isRunVisuallyActive(row) ?? isSessionRunStateActive(row),
     pullRequestSummary: (key: string) => pullRequestSummaries.get(key),
     setPullRequestSummary(key: string, summary: SessionCatalogPullRequestSummary | undefined) {
       if (summary) {
@@ -318,6 +310,7 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
     groupsLoad: () => Promise.resolve(),
     groupsStatus: () => "ready",
     groupsInvalidate: () => undefined,
+    groupsCreate,
     groupsPut,
     groupsRename,
     groupsDelete,
@@ -328,17 +321,30 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
     beginArchive: archiveState.beginPending,
     assignOwner,
     patchMany,
-    deletionState: () => undefined,
+    acknowledgeHiddenRuns: (...args: Parameters<SessionCapability["acknowledgeHiddenRuns"]>) =>
+      scopedSessions!.acknowledgeHiddenRuns(...args),
+    deletionState: (key: string) => deletions.get(key.trim()),
+    // Keyed by value like the session owner's revision.
+    get sidebarFactsRevision() {
+      const factsKey = [
+        ...[...pullRequestSummaries].map(
+          ([key, summary]) => `pr\0${key}\0${JSON.stringify(summary)}`,
+        ),
+        ...archiveState.facts(),
+        ...[...deletions].map(([key, deletion]) => `deletion\0${key}\0${deletion}`),
+      ]
+        .toSorted()
+        .join("\n");
+      if (factsKey !== sidebarFacts.key) {
+        sidebarFacts = { key: factsKey, revision: sidebarFacts.revision + 1 };
+      }
+      return sidebarFacts.revision;
+    },
     delete: deleteSession,
     deleteMany,
     list,
     listSnapshot(scope: Parameters<SessionCapability["listSnapshot"]>[0]) {
-      if (
-        (!scope.archivedFilter || scope.archivedFilter === "active") &&
-        !scope.spawnedBy &&
-        !scope.ownerId &&
-        !scope.involvingMe
-      ) {
+      if (usesPrimarySessionList(scope)) {
         return {
           result: state.result,
           agentId: state.agentId,
@@ -348,20 +354,24 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
       }
       return scopedSessions!.listSnapshot(scope);
     },
+    setNavigationRosterVisible: (visible: boolean) =>
+      scopedSessions!.setNavigationRosterVisible(visible),
     subscribeList: (...args: Parameters<SessionCapability["subscribeList"]>) =>
       scopedSessions!.subscribeList(...args),
     observeList: (...args: Parameters<SessionCapability["observeList"]>) =>
       scopedSessions!.observeList(...args),
     refreshList(options: Parameters<SessionCapability["refreshList"]>[0]) {
-      if (
-        (!options?.archivedFilter || options.archivedFilter === "active") &&
-        !options?.spawnedBy &&
-        !options?.ownerId &&
-        !options?.involvingMe
-      ) {
+      if (usesPrimarySessionList(options)) {
         return refresh(options);
       }
       return scopedSessions!.refreshList(options);
+    },
+    wakeList(scope: Parameters<SessionCapability["wakeList"]>[0]) {
+      if (usesPrimarySessionList(scope)) {
+        void refresh({ ...scope, force: true });
+      } else {
+        scopedSessions!.wakeList(scope);
+      }
     },
     reconcile,
     captureReconcile: () => reconcile,
@@ -419,7 +429,7 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
           const { archived, ...options } = (params ?? {}) as SessionListOptions & {
             archived?: true | "all";
           };
-          if (!archived && !options.spawnedBy && !options.ownerId && !options.involvingMe) {
+          if (!archived && usesPrimarySessionList(options)) {
             return state.result as T;
           }
           return (await list({
@@ -445,13 +455,25 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
       },
       selection,
     );
+    scopedSessions.subscribe(notify);
   });
+  const fixtureResult = () => expectDefined(state.result, "session list fixture");
   const publish = (statePatch: Partial<SessionState>) => {
     state = { ...state, ...statePatch };
     notify();
   };
   return {
+    get result() {
+      return fixtureResult();
+    },
+    row(key: string) {
+      return expectDefined(
+        fixtureResult().sessions.find((row) => row.key === key),
+        key,
+      );
+    },
     sessions,
+    groupsCreate,
     groupsPut,
     groupsRename,
     groupsDelete,
@@ -468,6 +490,15 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
     reconcileMutation,
     subscribeMessages,
     unsubscribeMessages,
+    /** Sets or clears a deletion the sidebar hides, as the session owner's deletions do. */
+    setDeletionState(key: string, deletion: "pending" | "confirmed" | undefined) {
+      if (deletion) {
+        deletions.set(key, deletion);
+      } else {
+        deletions.delete(key);
+      }
+      notify();
+    },
     publish,
     publishList(statePatch: Partial<SessionState>) {
       canonicalListRevision += 1;
@@ -502,24 +533,25 @@ export function createContext(
   },
 ): ApplicationContext {
   const selectedAgentId = sessions.state.agentId ?? "main";
-  const agents = {
-    state: {
-      client: gateway.snapshot.client,
-      connected: gateway.snapshot.phase === "connected",
-      agentsLoading: false,
-      agentsError: null,
-      agentsList,
-    },
-    ensureList: async (): Promise<AgentsListResult | null> => agents.state.agentsList,
-    subscribe: () => () => undefined,
-  };
+  const agents = createAgentCapability({ snapshot: gateway.snapshot, subscribe: () => () => {} });
+  agents.state.agentsList = agentsList;
+  agents.ensureList = async () => agents.state.agentsList;
+  onTestFinished(() => agents.dispose());
   const lifecycle = createSidebarContextLifecycle(gateway, agents, selectedAgentId);
   sidebarSessionGatewayBindings.get(sessions)?.(gateway, lifecycle.agentSelection);
+  const router = createApplicationRouter();
+  onTestFinished(() => router.stop());
   return {
+    basePath: "",
+    resourceBasePath: "",
     config: createApplicationConfigCapability({ resourceBasePath: "" }),
     gateway,
     ...lifecycle,
+    chatSubmissions: createChatSubmissions(),
+    assistantDock: new AssistantDock(),
     navigation: createApplicationNavigationPreferences(lifecycle.theme),
+    navigate: vi.fn(),
+    router,
     sessions,
     plugins: {
       registrations: () => [],
@@ -530,6 +562,12 @@ export function createContext(
     placementStartup: { pause: vi.fn<ApplicationContext["placementStartup"]["pause"]>() },
     agents,
     agentIdentity,
+    runtimeConfig: {
+      state: createInitialConfigState(gateway.snapshot),
+      ensureLoaded: async () => undefined,
+      ensureDisplayLoaded: async () => undefined,
+      subscribe: () => () => undefined,
+    },
     scopeUpgrade: hiddenScopeUpgradeCapability,
     overlays: {
       snapshot: { approvalQueue },
@@ -550,11 +588,9 @@ export async function mountSidebar(
   return mountSidebarContext(context, _variant);
 }
 
-/** Create the test facade; append its real hostElement to mount it. */
 export async function createSidebarElement(): Promise<SidebarLifecycleState> {
   const { getAppSidebarOwner } = await import("../components/app-sidebar.tsx");
   const element = document.createElement("openclaw-app-sidebar") as AppSidebarElement;
-  // Test access crosses the production host/owner boundary without copying either.
   return new Proxy(element, {
     get(target, key) {
       const owner = getAppSidebarOwner(target);
@@ -580,7 +616,7 @@ export async function createSidebarElement(): Promise<SidebarLifecycleState> {
         return false;
       }
       const written = Reflect.set(owner, key, value);
-      owner.requestUpdate();
+      owner.invalidate();
       return written;
     },
   }) as SidebarLifecycleState;
@@ -621,7 +657,7 @@ export async function mountSidebarContext(
   const owner = getAppSidebarOwner(element)!;
   await Promise.all([
     import("../components/app-sidebar-session-narration.ts"),
-    owner.preloadCatalogRenderer(),
+    owner.catalogRendererImport.load(),
     owner.sidebarMenus.preloadMenuRenderer(),
   ]);
   await sidebar.updateComplete;
@@ -640,7 +676,7 @@ export async function mountSessionCatalogSidebar(client: GatewayBrowserClient) {
   gateway.publish({
     hello: {
       auth: { role: "operator", scopes: ["operator.read"] },
-      features: { methods: ["sessions.catalog.list"], events: ["sessions.catalog.changed"] },
+      features: { methods: ["sessions.catalog.list"] },
     } as ApplicationGatewaySnapshot["hello"],
   });
   const { sidebar } = await mountSidebar(
@@ -663,55 +699,44 @@ export const TWO_AGENTS = {
 
 export { manyAgents } from "./app-sidebar-setup.ts";
 
-export const catalogPage = (
-  sessions: Array<{ threadId: string; name: string; sessionKey?: string; color?: string }>,
-  nextCursor?: string,
-  catalogId = "codex",
-): SessionsCatalogListResult => ({
+type CatalogHost = SessionsCatalogListResult["catalogs"][number]["hosts"][number];
+const catalogWithHost = (catalogId: string, host: CatalogHost): SessionsCatalogListResult => ({
   catalogs: [
     {
       id: catalogId,
       label: catalogId === "codex" ? "Codex" : "Claude",
       capabilities: { continueSession: true, archive: true },
-      hosts: [
-        {
-          hostId: "gateway:local",
-          label: "Local Codex",
-          kind: "gateway" as const,
-          connected: true,
-          sessions: sessions.map((session) => ({
-            ...session,
-            status: "idle",
-            archived: false,
-            canContinue: true,
-            canArchive: true,
-          })),
-          ...(nextCursor ? { nextCursor } : {}),
-        },
-      ],
+      hosts: [host],
     },
   ],
 });
 
-export const catalogErrorPage = (
-  message: string,
+export const catalogPage = (
+  sessions: Array<{ threadId: string; name: string; sessionKey?: string; color?: string }>,
+  nextCursor?: string,
   catalogId = "codex",
-): SessionsCatalogListResult => ({
-  catalogs: [
-    {
-      id: catalogId,
-      label: catalogId === "codex" ? "Codex" : "Claude",
-      capabilities: { continueSession: true, archive: true },
-      hosts: [
-        {
-          hostId: "gateway:local",
-          label: "Unavailable host",
-          kind: "gateway",
-          connected: false,
-          sessions: [],
-          error: { code: "unavailable", message },
-        },
-      ],
-    },
-  ],
-});
+): SessionsCatalogListResult =>
+  catalogWithHost(catalogId, {
+    hostId: "gateway:local",
+    label: "Local Codex",
+    kind: "gateway",
+    connected: true,
+    sessions: sessions.map((session) => ({
+      ...session,
+      status: "idle",
+      archived: false,
+      canContinue: true,
+      canArchive: true,
+    })),
+    ...(nextCursor ? { nextCursor } : {}),
+  });
+
+export const catalogErrorPage = (message: string, catalogId = "codex"): SessionsCatalogListResult =>
+  catalogWithHost(catalogId, {
+    hostId: "gateway:local",
+    label: "Unavailable host",
+    kind: "gateway",
+    connected: false,
+    sessions: [],
+    error: { code: "unavailable", message },
+  });

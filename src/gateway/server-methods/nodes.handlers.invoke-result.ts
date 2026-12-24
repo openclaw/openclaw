@@ -1,4 +1,3 @@
-// Gateway RPC handler for asynchronous node invocation results.
 import {
   ErrorCodes,
   errorShape,
@@ -26,7 +25,6 @@ function normalizeNodeInvokeResultParams(params: unknown): unknown {
   return normalized;
 }
 
-/** Handle a node's response to an earlier gateway `node.invoke` request. */
 export const handleNodeInvokeResult: GatewayRequestHandler = async ({
   params,
   respond,
@@ -60,10 +58,5 @@ export const handleNodeInvokeResult: GatewayRequestHandler = async ({
     payloadJSON: p.payloadJSON ?? null,
     error: p.error ?? null,
   });
-  if (!ok) {
-    // Late-arriving results (after invoke timeout) are expected and harmless.
-    // Return success instead of error to reduce log noise; client can discard.
-    context.logGateway.debug(`late invoke result ignored: id=${p.id} node=${p.nodeId}`);
-  }
   respond(true, { ok: true, ...(!ok ? { ignored: true } : {}) }, undefined);
 };

@@ -15,7 +15,7 @@ import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
 import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
 import { getOrCreateAccountThrottler, runAuthorizedTelegramRequest } from "./account-throttler.js";
 import { type ResolvedTelegramAccount, resolveTelegramAccount } from "./accounts.js";
-import { withTelegramApiErrorLogging } from "./api-logging.js";
+import { formatTelegramTransportDiagnostics, withTelegramApiErrorLogging } from "./api-logging.js";
 import { normalizeTelegramApiRoot } from "./api-root.js";
 import { asTelegramClientFetch, createTelegramClientFetch } from "./client-fetch.js";
 import { resolveTelegramTransport, type TelegramTransport } from "./fetch.js";
@@ -26,6 +26,10 @@ import {
   bindTelegramRequestAuthority,
   findTelegramRequestAuthorityError,
 } from "./request-authority.js";
+import {
+  TELEGRAM_CLIENT_TIMEOUT_BACKSTOP_SECONDS,
+  telegramUploadTimeoutTransformer,
+} from "./request-timeouts.js";
 import type { TelegramRichMessageContextParams } from "./rich-message.js";
 import { maybePersistResolvedTelegramTarget } from "./target-writeback.js";
 import {
@@ -50,34 +54,6 @@ export function resolveTelegramMessageIdOrThrow(
     return Math.trunc(result.message_id);
   }
   throw new Error(`Telegram ${context} returned no message_id`);
-}
-
-type TelegramOutboundSuccessLogParams = {
-  accountId: string;
-  chatId: string;
-  messageId: string;
-  operation: string;
-  deliveryKind?: string;
-  messageThreadId?: number;
-  replyToMessageId?: number;
-  silent?: boolean;
-  chunkCount?: number;
-};
-
-export function logTelegramOutboundSendOk(params: TelegramOutboundSuccessLogParams): void {
-  const parts = [
-    "telegram outbound send ok",
-    `accountId=${params.accountId}`,
-    `chatId=${params.chatId}`,
-    `messageId=${params.messageId}`,
-    `operation=${params.operation}`,
-    params.deliveryKind && `deliveryKind=${params.deliveryKind}`,
-    typeof params.messageThreadId === "number" && `threadId=${params.messageThreadId}`,
-    typeof params.replyToMessageId === "number" && `replyToMessageId=${params.replyToMessageId}`,
-    params.silent === true && "silent=true",
-    typeof params.chunkCount === "number" && `chunkCount=${params.chunkCount}`,
-  ];
-  sendLogger.info(parts.filter(Boolean).join(" "));
 }
 
 export function resolveAcceptedReplyToMessageId(
@@ -129,19 +105,19 @@ export function resetTelegramClientOptionsCacheForTests(): void {
 
 function createTelegramHttpLogger(cfg: OpenClawConfig) {
   if (!isDiagnosticFlagEnabled("telegram.http", cfg)) {
-    return () => {};
+    return undefined;
   }
   return (label: string, err: unknown) => {
     if (!(err instanceof HttpError)) {
       return;
     }
-    const detail = redactSensitiveText(formatUncaughtError(err.error ?? err));
-    diagLogger.warn(`telegram http error (${label}): ${detail}`);
+    diagLogger.warn(
+      `telegram http error (${label}): network request failed${formatTelegramTransportDiagnostics(err)}`,
+    );
   };
 }
 
 function closeCachedTelegramClientOptions(entry: CachedTelegramClientOptions): void {
-  // Cache churn beyond 64 account/network configurations may interrupt a send.
   void entry.transport.close().catch((err: unknown) => {
     diagLogger.warn(
       `telegram client options cache transport close failed: ${redactSensitiveText(
@@ -175,6 +151,7 @@ function resolveTelegramClientOptions(
   const entry: CachedTelegramClientOptions = {
     clientOptions: {
       fetch: asTelegramClientFetch(fetchImpl),
+      timeoutSeconds: TELEGRAM_CLIENT_TIMEOUT_BACKSTOP_SECONDS,
       ...(normalizedApiRoot ? { apiRoot: normalizedApiRoot } : {}),
     },
     transport,
@@ -274,6 +251,10 @@ export function isTelegramMessageDeleteNoopError(err: unknown): boolean {
   return MESSAGE_DELETE_NOOP_RE.test(formatErrorMessage(err));
 }
 
+export function isTelegramMessageAlreadyDeletedError(err: unknown): boolean {
+  return /message to delete not found/i.test(formatErrorMessage(err));
+}
+
 export type TelegramApiContext = {
   cfg: OpenClawConfig;
   account: ResolvedTelegramAccount;
@@ -302,7 +283,6 @@ export async function withTelegramApiContext<T>(
   try {
     ownerAgentId = resolveTelegramAccountOwnerAgentId({ cfg, accountId: account.accountId });
   } catch (error) {
-    // Ownership is local preflight, before a Bot API operation.
     throw new PlatformMessageNotDispatchedError(formatErrorMessage(error), {
       cause: error,
       retryable: false,
@@ -321,9 +301,8 @@ export async function withTelegramApiContext<T>(
         }
       : client.clientOptions;
     const bot = new Bot(token, { client: clientOptions });
+    bot.api.config.use(telegramUploadTimeoutTransformer);
     if (opts.signal || opts.assertPlatformSendAuthorized) {
-      // grammY wraps later transformers around earlier ones. Check authority
-      // after the account queue drains, immediately before its HTTP client runs.
       bot.api.config.use((prev, method, payload, signal) => {
         opts.signal?.throwIfAborted();
         opts.assertPlatformSendAuthorized?.();
@@ -352,7 +331,6 @@ export async function withTelegramApiContext<T>(
         opts.assertPlatformSendAuthorized?.();
       }
     : undefined;
-  // A caller-supplied API has no authority transformer; flood waits re-check here.
   return await runAuthorizedTelegramRequest(assertCurrent, () => operation(context));
 }
 
@@ -367,7 +345,6 @@ export function createTelegramRequestWithDiag(params: {
   retry?: RetryConfig;
   verbose?: boolean;
   shouldRetry?: (err: unknown) => boolean;
-  /** When true, the shouldRetry predicate is used exclusively without the TELEGRAM_RETRY_RE fallback. */
   strictShouldRetry?: boolean;
   useApiErrorLogging?: boolean;
 }): TelegramRequestWithDiag {
@@ -386,10 +363,12 @@ export function createTelegramRequestWithDiag(params: {
         : withTelegramApiErrorLogging({
             operation: label,
             fn: runRequest,
-            ...(options?.shouldLog ? { shouldLog: options.shouldLog } : {}),
+            shouldLog: (err) =>
+              (!options?.shouldLog || options.shouldLog(err)) &&
+              !(logHttpError && err instanceof HttpError),
           });
     return call.catch((err: unknown) => {
-      logHttpError(label, err);
+      logHttpError?.(label, err);
       throw err;
     });
   };
@@ -418,6 +397,7 @@ function wrapTelegramChatNotFoundError(err: unknown, params: { chatId: string; i
       "Likely: bot not started in DM, bot removed from group/channel, group migrated (new -100… id), or wrong bot token.",
       `Input was: ${JSON.stringify(params.input)}.`,
     ].join(" "),
+    { cause: err },
   );
 }
 

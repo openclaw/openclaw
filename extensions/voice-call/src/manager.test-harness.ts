@@ -1,4 +1,3 @@
-// Voice Call plugin module implements manager harness behavior.
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -6,7 +5,7 @@ import path from "node:path";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
 import type { OpenAsyncKeyedStoreOptions } from "openclaw/plugin-sdk/plugin-state-runtime";
 import {
-  createPluginStateKeyedStoreForTests,
+  createPluginStateKeyedStoreV2ForTests,
   resetPluginStateStoreForTests,
 } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import {
@@ -14,7 +13,7 @@ import {
   closeOpenClawStateDatabaseByPathAsync,
 } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { onTestFinished } from "vitest";
-import { VoiceCallConfigSchema } from "./config.js";
+import { normalizeVoiceCallConfig } from "./config.js";
 import { CallManager } from "./manager.js";
 import type { CallManagerContext } from "./manager/context.js";
 import { persistCallRecord } from "./manager/store.js";
@@ -89,8 +88,6 @@ export class FakeProvider implements VoiceCallProvider {
 
 export function createTestStorePath(): string {
   const storePath = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-voice-call-test-"));
-  // Registered before managers: LIFO cleanup joins their work before retiring
-  // this store's workers, without closing another live fixture's database.
   onTestFinished(async () => {
     await closeOpenClawStateDatabaseByPathAsync(path.join(storePath, "state", "openclaw.sqlite"));
     fs.rmSync(storePath, { recursive: true, force: true });
@@ -101,8 +98,8 @@ export function createTestStorePath(): string {
 export function createVoiceCallStateRuntimeForTests(): VoiceCallStateRuntime["state"] {
   return {
     resolveStateDir: () => "",
-    openKeyedStore: <T>(options: OpenAsyncKeyedStoreOptions) =>
-      createPluginStateKeyedStoreForTests<T>("voice-call", options),
+    openKeyedStoreV2: <T>(options: OpenAsyncKeyedStoreOptions) =>
+      createPluginStateKeyedStoreV2ForTests<T>("voice-call", options, { assertCurrent() {} }),
     openChannelIngressQueue: (() => {
       throw new Error("openChannelIngressQueue is not used by voice-call manager tests");
     }) as VoiceCallStateRuntime["state"]["openChannelIngressQueue"],
@@ -120,8 +117,6 @@ export async function finalizeTestManagerCalls(manager: CallManager): Promise<vo
   const errors: unknown[] = [];
   for (const call of manager.getActiveCalls()) {
     try {
-      // Synthetic carrier completion retires fixture timers/waiters even when
-      // its fake hangup deliberately fails. Provider work must be joined first.
       await manager.processEvent({
         id: randomUUID(),
         type: "call.ended",
@@ -140,8 +135,6 @@ export async function finalizeTestManagerCalls(manager: CallManager): Promise<vo
 }
 
 export function registerTestManagerCleanup(manager: CallManager): CallManager {
-  // Register before initialize can fail. Store/runtime owners must outlive this
-  // LIFO finish hook; this fixture does not reset shared stores or runtimes.
   onTestFinished(async () => {
     try {
       await finalizeTestManagerCalls(manager);
@@ -160,7 +153,7 @@ export async function createManagerHarness(
   provider: FakeProvider;
   storePath: string;
 }> {
-  const config = VoiceCallConfigSchema.parse({
+  const config = normalizeVoiceCallConfig({
     enabled: true,
     provider: "plivo",
     fromNumber: "+15550000000",
@@ -227,11 +220,13 @@ export function createEventManagerHarness() {
     setVoiceCallStateRuntime({
       state: {
         resolveStateDir: () => "",
-        openKeyedStore: (options: OpenAsyncKeyedStoreOptions) => {
+        openKeyedStoreV2: (options: OpenAsyncKeyedStoreOptions) => {
           if (shouldFail?.()) {
             throw new Error("synthetic SQLite persistence failure");
           }
-          return createPluginStateKeyedStoreForTests("voice-call", options);
+          return createPluginStateKeyedStoreV2ForTests("voice-call", options, {
+            assertCurrent() {},
+          });
         },
         openChannelIngressQueue: (() => {
           throw new Error("openChannelIngressQueue is not used by voice-call event tests");
@@ -283,7 +278,7 @@ export function createEventManagerHarness() {
       processedEventIds: new Set(),
       rejectedProviderCallIds: new Set(),
       provider: null,
-      config: VoiceCallConfigSchema.parse({
+      config: normalizeVoiceCallConfig({
         enabled: true,
         provider: "plivo",
         fromNumber: "+15550000000",
@@ -326,7 +321,7 @@ export function createEventManagerHarness() {
   }
 
   function createInboundDisabledConfig() {
-    return VoiceCallConfigSchema.parse({
+    return normalizeVoiceCallConfig({
       enabled: true,
       provider: "plivo",
       fromNumber: "+15550000000",

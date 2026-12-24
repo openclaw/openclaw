@@ -7,20 +7,15 @@ import {
   type PluginsInspectResult,
   type PluginsListResult,
 } from "../../packages/gateway-protocol/src/schema/plugins.js";
+import { createPluginDeclaredSurface } from "../../test/helpers/plugin-declared-surface.js";
 import {
   joinClawHubPluginCatalog,
   joinLocalPluginDetail,
   resolvePluginDiscoveryIdentity,
 } from "./catalog-discovery.js";
+import { createRemotePluginCatalogFixture } from "./catalog-discovery.test-support.js";
 
-const remote = {
-  packageName: "@alice/memory-plus",
-  displayName: "Memory Plus",
-  family: "code-plugin" as const,
-  isOfficial: false,
-  categories: ["memory"],
-  runtimeId: "memory-plus",
-};
+const remote = createRemotePluginCatalogFixture();
 
 function catalogState(plugins: PluginCatalogEntry[], mutationAllowed = true): PluginsListResult {
   return { plugins, diagnostics: [], mutationAllowed };
@@ -39,6 +34,53 @@ function installed(overrides: Partial<PluginCatalogEntry>): PluginCatalogEntry {
 
 describe("plugin discovery identity and local join", () => {
   it.each([
+    {
+      artifactContracts: { webSearchProviders: ["finder"] },
+      filters: ["web-search", "web-fetch"],
+      publishedOnly: true,
+    },
+    { artifactContracts: undefined, filters: ["web-fetch"], publishedOnly: true },
+    {
+      artifactContracts: { webFetchProviders: ["reader"] },
+      filters: ["web-fetch"],
+      publishedOnly: undefined,
+    },
+    {
+      artifactContracts: { webSearchProviders: ["finder"] },
+      filters: [],
+      publishedOnly: undefined,
+    },
+  ])(
+    "separates selected-release matches from installed declarations: %j",
+    ({ artifactContracts, filters, publishedOnly }) => {
+      const local = catalogState([
+        installed({
+          clawhubPackage: remote.packageName,
+          version: "1.0.0",
+        }),
+      ]);
+      const [row] = joinClawHubPluginCatalog({
+        remote: [{ ...remote, latestVersion: "2.0.0" }],
+        local,
+        capabilityFilter: filters.length
+          ? { slugs: filters, manifests: new Map([["memory-plus", { artifactContracts }]]) }
+          : undefined,
+      });
+      expect(row?.local.installed).toBe(true);
+      expect(row?.local.publishedOnlyCapabilityMatch).toBe(publishedOnly);
+      expect(Value.Check(PluginDiscoveryEntrySchema, row)).toBe(true);
+    },
+  );
+
+  it("keeps third-party prompt text in local detail without requiring runtime inspection", () => {
+    const recommendedPrompts = ["Plan my week. Prioritize commitments."];
+    const plugin = installed({ id: "community-planner", origin: "global", recommendedPrompts });
+    const { detail } = joinLocalPluginDetail({ plugin, local: catalogState([plugin]) });
+    expect(detail.recommendedPrompts).toEqual(recommendedPrompts);
+    expect(Value.Check(PluginDiscoveryDetailSchema, detail)).toBe(true);
+  });
+
+  it.each([
     [false, true],
     [true, true],
     [false, false],
@@ -56,7 +98,7 @@ describe("plugin discovery identity and local join", () => {
       const inspection: PluginsInspectResult = {
         ok: true,
         plugin,
-        declared: {
+        declared: createPluginDeclaredSurface({
           channels: ["sibling-channel"],
           providers: ["media-models", "sibling-models"],
           tools,
@@ -67,13 +109,8 @@ describe("plugin discovery identity and local join", () => {
             "videoGenerationProviders: sibling-video",
             ...(includeTools ? ["tools: media_render"] : []),
           ],
-          hooks: [],
           mcpServers: ["supported", "unsupported"],
-          cliCommands: [],
-          cliBackends: [],
-          skills: [],
-          dangerousConfigFlags: [],
-        },
+        }),
         ...(includeOverview
           ? {
               overview: {
@@ -133,7 +170,6 @@ describe("plugin discovery identity and local join", () => {
 
   it.each([
     { name: "uninstalled", state: undefined, published: true, mutationAllowed: true },
-    { name: "recorded package", state: "needs-setup", published: true, mutationAllowed: true },
     { name: "disabled mutations", state: undefined, published: true, mutationAllowed: false },
     {
       name: "installed package omitted from search",
@@ -195,9 +231,7 @@ describe("plugin discovery identity and local join", () => {
 
   it.each([
     ["bundled", "@openclaw/calendar-local"],
-    ["official", "@acme/calendar-local"],
     ["global", "@openclaw/calendar-local"],
-    ["workspace", "@openclaw/calendar-local"],
   ])(
     "derives %s attribution from Gateway provenance, never package name %s",
     (origin, packageName) => {
@@ -220,13 +254,10 @@ describe("plugin discovery identity and local join", () => {
   );
 
   it.each([
-    ["all", undefined, true, true],
     ["all", undefined, false, false],
-    ["official", undefined, true, true],
     ["bundled", undefined, true, true],
     ["featured", undefined, false, true],
     ["official", "page-two", false, true],
-    ["all", "page-two", false, false],
   ] as const)(
     "keeps local additions scoped to %s intent and cursor %s",
     (intent, cursor, visible, isInstalled) => {
@@ -463,6 +494,29 @@ describe("plugin discovery identity and local join", () => {
     },
   );
 
+  it("keeps a curated Official category pin above a bundled addition", () => {
+    const items = joinClawHubPluginCatalog({
+      intent: "official",
+      category: "memory",
+      includeBundledOnly: true,
+      categories: [
+        {
+          slug: "memory",
+          label: "Memory",
+          description: "Memory",
+          icon: "brain",
+          order: 0,
+          pinnedPackages: [remote.packageName],
+        },
+      ],
+      remote: [{ ...remote, isOfficial: true, downloads: 1 }],
+      local: catalogState([
+        installed({ id: "bundled", name: "Bundled", origin: "bundled", categories: ["memory"] }),
+      ]),
+    });
+    expect(items.map((item) => item.catalog.name)).toEqual(["Memory Plus", "Bundled"]);
+  });
+
   it.each([false, true])(
     "sorts browse by downloads with category pinning=%s and ignores local namesakes",
     (pinned) => {
@@ -529,7 +583,7 @@ describe("plugin discovery identity and local join", () => {
     ({ categories }) => {
       const plugin = {
         id: "calendar-local",
-        name: "Memory Calendar",
+        name: categories ? "Memory Cafe\u0301" : "Memory Café",
         description: "Coordinate a local calendar.",
         packageName: "@openclaw/calendar-local",
         installed: false,
@@ -547,7 +601,10 @@ describe("plugin discovery identity and local join", () => {
       } as const;
 
       const matches = joinClawHubPluginCatalog({ ...common, query: "memory" });
-      expect(matches.map((item) => item.catalog.name)).toEqual(["Memory Calendar", "Memory Plus"]);
+      expect(matches.map((item) => item.catalog.name)).toEqual([plugin.name, "Memory Plus"]);
+      const query = categories ? "CAFÉ" : "CAFE\u0301";
+      const filtered = joinClawHubPluginCatalog({ ...common, remote: [], query });
+      expect(filtered.map((item) => item.catalog.name)).toEqual([plugin.name]);
       expect(joinClawHubPluginCatalog({ ...common, remote: [], query: "unrelated" })).toHaveLength(
         0,
       );

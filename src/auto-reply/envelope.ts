@@ -21,38 +21,17 @@ export type AgentEnvelopeParams = {
   envelope?: EnvelopeFormatOptions;
 };
 
-/** User/config-facing controls for timestamp rendering in prompt envelopes. */
 export type EnvelopeFormatOptions = {
-  /**
-   * "local" (default), "utc", "user", or an explicit IANA timezone string.
-   */
   timezone?: string;
-  /**
-   * Include absolute timestamps in the envelope (default: true).
-   */
   includeTimestamp?: boolean;
-  /**
-   * Include elapsed time suffix when previousTimestamp is provided (default: true).
-   */
   includeElapsed?: boolean;
-  /**
-   * Optional user timezone used when timezone="user".
-   */
   userTimezone?: string;
 };
 
-type ResolvedEnvelopeTimezone =
-  | { mode: "utc" }
-  | { mode: "local" }
-  | { mode: "iana"; timeZone: string };
-
 function sanitizeEnvelopeHeaderPart(value: string): string {
-  // Header parts are metadata and must not be able to break the bracketed prefix.
-  // Keep ASCII; collapse newlines/whitespace; neutralize brackets.
   return value.replaceAll("[", "(").replaceAll("]", ")").replace(/\s+/g, " ").trim();
 }
 
-/** Resolves envelope formatting defaults from agent config. */
 export function resolveEnvelopeFormatOptions(cfg?: OpenClawConfig): EnvelopeFormatOptions {
   const defaults = cfg?.agents?.defaults;
   const configuredTimezone = normalizeOptionalString(defaults?.userTimezone);
@@ -64,7 +43,9 @@ export function resolveEnvelopeFormatOptions(cfg?: OpenClawConfig): EnvelopeForm
   };
 }
 
-function resolveEnvelopeTimezone(options?: EnvelopeFormatOptions): ResolvedEnvelopeTimezone {
+function resolveEnvelopeTimezone(
+  options?: EnvelopeFormatOptions,
+): { mode: "utc" } | { mode: "local" } | { mode: "iana"; timeZone: string } {
   const trimmed = normalizeOptionalString(options?.timezone);
   if (!trimmed) {
     return { mode: "local" };
@@ -83,14 +64,8 @@ function resolveEnvelopeTimezone(options?: EnvelopeFormatOptions): ResolvedEnvel
   return explicit ? { mode: "iana", timeZone: explicit } : { mode: "utc" };
 }
 
-let utcWeekdayFormatter:
-  | {
-      dateTimeFormatConstructor: typeof Intl.DateTimeFormat;
-      formatter: Intl.DateTimeFormat;
-    }
-  | undefined;
+let utcWeekdayFormatter: Intl.DateTimeFormat | undefined;
 
-/** Formats an envelope timestamp using local, UTC, user, or explicit IANA timezone rules. */
 export function formatAgentEnvelopeTimestamp(
   ts: number | Date | undefined,
   options?: EnvelopeFormatOptions,
@@ -103,7 +78,6 @@ export function formatAgentEnvelopeTimestamp(
     return undefined;
   }
   const zone = resolveEnvelopeTimezone(options);
-  // Include the weekday so models do not need to derive it from the date.
   if (zone.mode !== "utc") {
     return formatZonedTimestamp(date, {
       timeZone: zone.mode === "iana" ? zone.timeZone : undefined,
@@ -112,31 +86,10 @@ export function formatAgentEnvelopeTimestamp(
     });
   }
   const formatted = formatUtcTimestamp(date, { displaySeconds: true });
-  try {
-    const DateTimeFormat = Intl.DateTimeFormat;
-    const cached = utcWeekdayFormatter;
-    const formatter =
-      cached?.dateTimeFormatConstructor === DateTimeFormat
-        ? cached.formatter
-        : new DateTimeFormat("en-US", { timeZone: "UTC", weekday: "short" });
-    const weekday = formatter.format(date);
-    if (formatter !== cached?.formatter) {
-      utcWeekdayFormatter = { dateTimeFormatConstructor: DateTimeFormat, formatter };
-    }
-    return `${weekday} ${formatted}`;
-  } catch {
-    return formatted;
-  }
+  utcWeekdayFormatter ??= new Intl.DateTimeFormat("en-US", { timeZone: "UTC", weekday: "short" });
+  return `${utcWeekdayFormatter.format(date)} ${formatted}`;
 }
 
-function resolveDirectEnvelopeBodyLabel(from: string | undefined): string {
-  const label = sanitizeEnvelopeHeaderPart(from || "");
-  const idMarkerIndex = label.search(/\s+id:/i);
-  const displayLabel = idMarkerIndex > 0 ? label.slice(0, idMarkerIndex).trim() : label;
-  return displayLabel.includes(":") ? "(sender)" : displayLabel;
-}
-
-/** Formats the generic bracketed envelope prepended to agent-visible messages. */
 export function formatAgentEnvelope(params: AgentEnvelopeParams): string {
   const channel = sanitizeEnvelopeHeaderPart(normalizeOptionalString(params.channel) || "Channel");
   const parts: string[] = [channel];
@@ -175,7 +128,6 @@ export function formatAgentEnvelope(params: AgentEnvelopeParams): string {
   return `${header} ${params.body}`;
 }
 
-/** Formats an inbound message body with sender attribution appropriate for direct/group chats. */
 export function formatInboundEnvelope(params: {
   channel: string;
   from: string;
@@ -193,7 +145,10 @@ export function formatInboundEnvelope(params: {
   const resolvedSenderRaw =
     normalizeOptionalString(params.senderLabel) || resolveSenderLabel(params.sender ?? {});
   const resolvedSender = resolvedSenderRaw ? sanitizeEnvelopeHeaderPart(resolvedSenderRaw) : "";
-  const directSender = resolveDirectEnvelopeBodyLabel(normalizeOptionalString(params.from));
+  const label = sanitizeEnvelopeHeaderPart(normalizeOptionalString(params.from) || "");
+  const idMarkerIndex = label.search(/\s+id:/i);
+  const displayLabel = idMarkerIndex > 0 ? label.slice(0, idMarkerIndex).trim() : label;
+  const directSender = displayLabel.includes(":") ? "(sender)" : displayLabel;
   const bodyLabel = isDirect ? (params.fromMe ? "(self)" : directSender) : resolvedSender;
   return formatAgentEnvelope({
     channel: params.channel,
@@ -205,7 +160,6 @@ export function formatInboundEnvelope(params: {
   });
 }
 
-/** Builds the compact `from` label used in inbound envelope headers. */
 export function formatInboundFromLabel(params: {
   isGroup: boolean;
   groupLabel?: string;
@@ -214,7 +168,6 @@ export function formatInboundFromLabel(params: {
   directId?: string;
   groupFallback?: string;
 }): string {
-  // Keep envelope headers compact: group labels include id, DMs only add id when it differs.
   const label = params.isGroup
     ? normalizeOptionalString(params.groupLabel) || params.groupFallback || "Group"
     : params.directLabel.trim();

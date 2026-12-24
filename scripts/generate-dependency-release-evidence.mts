@@ -9,7 +9,7 @@ import { parseFlagArgs, stringFlag } from "./lib/arg-utils.mts";
 import { REPORT_CLI_PARSE_OPTIONS } from "./lib/report-cli-helpers.mts";
 import type { generateNpmPackageLocksReport } from "./npm-package-locks-report.mts";
 
-export const DEPENDENCY_EVIDENCE_REPORTS = [
+const DEPENDENCY_EVIDENCE_REPORTS = [
   {
     name: "Dependency advisory vulnerability gate",
     command: "pnpm deps:vuln:gate",
@@ -113,7 +113,7 @@ function runCommand(
   });
 }
 
-export function resolveReleaseTag({
+function resolveReleaseTag({
   releaseRef,
   packageVersion,
 }: Required<Pick<ManifestParams, "packageVersion" | "releaseRef">>) {
@@ -151,15 +151,14 @@ export function resolvePreviousReleaseTag({
       rootDir,
       execFileSyncImpl,
     );
-    // Describe needs complete target ancestry; unrelated branches and tooling tags do not.
     runCommand(
       "git",
       [
         "fetch",
-        "--filter=blob:none",
+        "--no-auto-maintenance",
         "--no-tags",
         "--force",
-        ...(shallow === "true" ? ["--unshallow"] : []),
+        ...(shallow === "true" ? ["--unshallow", "--filter=blob:none"] : []),
         "origin",
         releaseSha,
         "+refs/tags/v*:refs/tags/v*",
@@ -177,7 +176,7 @@ export function resolvePreviousReleaseTag({
   );
 }
 
-export function createDependencyEvidenceManifest({
+function createDependencyEvidenceManifest({
   generatedAt = new Date().toISOString(),
   releaseTag,
   releaseRef,
@@ -208,7 +207,7 @@ async function readJson<T>(filePath: string): Promise<T> {
   return JSON.parse(await readFile(filePath, "utf8")) as T;
 }
 
-export async function collectDependencyEvidenceSummaryCounts(evidenceDir: string) {
+async function collectDependencyEvidenceSummaryCounts(evidenceDir: string) {
   const [vulnerability, transitiveRisk, ownershipSurface, dependencyChanges, npmLocks] =
     await Promise.all([
       readJson<Awaited<ReturnType<typeof runDependencyVulnerabilityGate>>>(
@@ -309,7 +308,7 @@ function renderNonBlockingAdvisories(heading: string, { advisories }: EvidenceSu
   ];
 }
 
-export function renderDependencyEvidenceSummary({
+function renderDependencyEvidenceSummary({
   releaseTag,
   releaseSha,
   baseRef,
@@ -342,7 +341,7 @@ export function renderDependencyEvidenceSummary({
   ].join("\n")}\n`;
 }
 
-export function renderDependencyEvidenceStepSummary({
+function renderDependencyEvidenceStepSummary({
   evidenceArtifactName,
   baseRef,
   counts,
@@ -372,8 +371,6 @@ function runEvidenceReports(
   execFileSyncImpl: ExecFileSyncLike,
 ) {
   const toolingRoot = path.resolve(import.meta.dirname, "..");
-  // Report implementations belong to this tooling checkout; --root selects only the source data.
-  // Release branches can keep frozen product bytes while trusted release tooling is repaired.
   for (const report of DEPENDENCY_EVIDENCE_REPORTS) {
     runCommand(
       "pnpm",
@@ -421,7 +418,6 @@ export async function generateDependencyReleaseEvidence({
   const outputDir = path.resolve(requestedOutputDir);
   await rm(outputDir, { recursive: true, force: true });
   await mkdir(outputDir, { recursive: true });
-  // Publish the artifact location before a malware finding fails the gate so CI retains its evidence.
   if (githubOutput) {
     await appendFile(githubOutput, `dir=${outputDir}\n`, "utf8");
   }
@@ -498,7 +494,7 @@ Options:
 `;
 }
 
-export function parseArgs(argv: string[]): EvidenceCliOptions {
+function parseArgs(argv: string[]): EvidenceCliOptions {
   const options: EvidenceCliOptions = {
     rootDir: process.cwd(),
     outputDir: null,

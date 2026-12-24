@@ -1,40 +1,60 @@
+import { markModelPayloadObserver } from "@openclaw/ai/internal/model-request-body";
 import type { StreamFn } from "@openclaw/llm-core";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
+import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 
-/** Wraps a stream function and lets callers mutate outgoing provider payload objects. */
+type PayloadHook = NonNullable<NonNullable<Parameters<StreamFn>[2]>["onPayload"]>;
+
+export function wrapProviderPayloadHook(
+  onPayload: PayloadHook | undefined,
+  after: (payload: unknown, result: unknown, model: Parameters<PayloadHook>[1]) => unknown,
+  before?: (payload: unknown, model: Parameters<PayloadHook>[1]) => void,
+  inputObserver = false,
+): PayloadHook {
+  const hook: PayloadHook = (payload, model) => {
+    before?.(payload, model);
+    const result = onPayload?.(payload, model);
+    return isPromiseLike(result)
+      ? Promise.resolve(result).then((resolved) => after(payload, resolved, model))
+      : after(payload, result, model);
+  };
+  return inputObserver ? markModelPayloadObserver(hook, onPayload) : hook;
+}
+
 export function streamWithPayloadPatch(
   underlying: StreamFn,
   model: Parameters<StreamFn>[0],
   context: Parameters<StreamFn>[1],
   options: Parameters<StreamFn>[2],
   patchPayload: (payload: Record<string, unknown>) => void,
+  reconcileEdit?: (payload: Record<string, unknown>, restore: () => void) => void,
 ): ReturnType<StreamFn> {
   const originalOnPayload = options?.onPayload;
   return underlying(model, context, {
     ...options,
-    onPayload: (payload) => {
-      // Payload hooks receive mutable provider request objects before the underlying sender uses them.
-      if (payload && typeof payload === "object") {
-        patchPayload(payload as Record<string, unknown>);
-      }
-      const result = originalOnPayload?.(payload, model);
-      // An onPayload hook may replace the request body instead of mutating the
-      // received object. The sender uses that replacement, so keep the patch
-      // applied to whichever object actually goes out.
-      if (isPromiseLike(result)) {
-        return Promise.resolve(result).then((resolved) => {
-          if (resolved && typeof resolved === "object" && resolved !== payload) {
-            // SAFETY: the typeof check above narrows the resolved replacement to an object.
-            patchPayload(resolved as Record<string, unknown>);
+    onPayload: markModelPayloadObserver(
+      wrapProviderPayloadHook(
+        (payload) => originalOnPayload?.(payload, model),
+        (payload, result) => {
+          const replacement = asOptionalObjectRecord(result);
+          const edited = asOptionalObjectRecord(payload);
+          if (replacement && replacement !== payload) {
+            patchPayload(replacement);
+          } else if (originalOnPayload && reconcileEdit && edited) {
+            // In-place edits can change independent request fields. A provider
+            // may need to repair just one without resetting an accepted effort.
+            reconcileEdit(edited, () => patchPayload(edited));
           }
-          return resolved;
-        });
-      }
-      if (result && typeof result === "object" && result !== payload) {
-        // SAFETY: the typeof check above narrows the replacement to an object.
-        patchPayload(result as Record<string, unknown>);
-      }
-      return result;
-    },
+          return result;
+        },
+        (payload) => {
+          const input = asOptionalObjectRecord(payload);
+          if (input) {
+            patchPayload(input);
+          }
+        },
+      ),
+      originalOnPayload,
+    ),
   });
 }

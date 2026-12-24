@@ -1,4 +1,3 @@
-// Canonical declaration groups share one private compiler and publication lifetime.
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -23,8 +22,10 @@ import { hasUnjoinedWork } from "./managed-child-process.mts";
 import { resolveTsdownDeclarationGeneratorInputs } from "./tsdown-declaration-generator-inputs.mts";
 import {
   createDeclarationStage,
+  cleanupDeclarationNativeScratch,
   readDeclarationInputs,
   requestDeclarationInputs,
+  requestDeclarationNativeScratch,
 } from "./tsdown-declaration-inputs.mts";
 
 export async function writeTsdownDeclarations(
@@ -42,7 +43,6 @@ export async function writeTsdownDeclarations(
   };
   const failures: unknown[] = [];
   try {
-    // The private child retains declared cwd ownership; snapshot/output paths are physical.
     await withDistArtifactOwnership(process.cwd(), async () => {
       await ensureKyselyTypes(root);
       const { default: configs }: { default: typeof import("../../tsdown.config.ts").default } =
@@ -52,13 +52,19 @@ export async function writeTsdownDeclarations(
       const environment = TSDOWN_UNIFIED_CACHE_ENV.map((name) =>
         JSON.stringify([name, process.env[name] ?? ""]),
       );
-      const generatorInputs = resolveTsdownDeclarationGeneratorInputs(root, generatorEntry);
-      // All groups share configuration, topology, tools and overlapping source reads.
-      const before = new CompilerInputSnapshot(root, {
-        toolchainFiles: resolveTsdownCompilerFiles(),
-        generatorInputs,
-        isGeneratorInput: (file) => /(?:^|\/)(?:package|openclaw\.plugin)\.json$/u.test(file),
-      });
+      const cacheEnabled = process.env.OPENCLAW_BUILD_CACHE !== "0";
+      const generatorInputs = cacheEnabled
+        ? resolveTsdownDeclarationGeneratorInputs(root, generatorEntry)
+        : [];
+      const before = cacheEnabled
+        ? new CompilerInputSnapshot(root, {
+            toolchainFiles: resolveTsdownCompilerFiles(),
+            generatorInputs,
+            isGeneratorInput: (file) =>
+              /(?:^|\/)(?:package|openclaw\.plugin)\.json$/u.test(file) ||
+              (/(?:^|\/)tsconfig[^/]*\.json$/u.test(file) && !file.includes("node_modules/")),
+          })
+        : undefined;
       const liveDist = path.join(root, "dist");
       const prepared = groups.map((name) => {
         const config = configs.find((candidate: { name?: string }) => candidate.name === name);
@@ -72,7 +78,6 @@ export async function writeTsdownDeclarations(
         ) {
           throw new Error(`Missing canonical declaration group ${name}`);
         }
-        // Runtime worker entries are absolute; declaration roots are checkout-relative.
         const entries = Object.entries(config.entry).map(
           ([entry, inputs]) =>
             [entry, [inputs].flat().map((input) => path.resolve(root, input))] as const,
@@ -102,28 +107,12 @@ export async function writeTsdownDeclarations(
         const stage = createStage();
         const groupOutput = path.join(stage, "dist");
         requestDeclarationInputs(groupOutput, name, config.dts.entry);
-        const plan = prepareTsdownBuildExecution(
-          {
-            args: ["--config", "tsdown.config.ts", "--filter", name, "--out-dir", groupOutput],
-          },
-          {
-            // Every compiler owns a fresh stage; live runtime outputs stay intact.
-            cleanup() {},
-            reportShortfall(shortfall) {
-              console.error(shortfall.message);
-            },
-          },
-        );
-        if (!plan) {
-          throw new Error("Insufficient memory for declaration build");
-        }
         const receipt = `compiler-inputs/${name}.json`;
         const step: BuildCacheStep = {
           label: `${label}-${name}`,
           cache: {
             env: TSDOWN_UNIFIED_CACHE_ENV,
             inputs: generatorInputs,
-            // Successful publication includes the compiler membership receipt.
             outputs: [{ path: "dist", extensions: TSDOWN_DECLARATION_EXTENSIONS }, receipt],
             requiredOutputs: [...required.map((entry) => `dist/${entry}`), receipt],
             restore: "always",
@@ -136,21 +125,15 @@ export async function writeTsdownDeclarations(
             ...process.env,
             OPENCLAW_BUILD_PRIVATE_QA: process.env.OPENCLAW_BUILD_PRIVATE_QA === "1" ? "1" : "0",
           },
-          inputSignature: (inputs: string[]) =>
-            before.signature("tsconfig.json", identity, inputs, liveDist),
+          inputSignature: before
+            ? (inputs: string[]) => before.signature("tsconfig.json", identity, inputs, liveDist)
+            : undefined,
         };
-        const state =
-          process.env.OPENCLAW_BUILD_CACHE === "0"
-            ? undefined
-            : resolveBuildStepCacheState(step, params);
-        if (!state) {
-          params.inputSignature([]);
-        }
-        // Record the lookup before compilation replaces the signature and cache record.
+        const state = before ? resolveBuildStepCacheState(step, params) : undefined;
         console.error(
           `[${label}] ${name}: cache ${state?.fresh ? "hit" : "miss"} (${state?.reason ?? "disabled"})`,
         );
-        return { name, output: groupOutput, required, identity, plan, step, params, state };
+        return { name, output: groupOutput, required, identity, step, params, state };
       });
       const required = prepared.flatMap((group) => group.required);
       if (!required.length) {
@@ -162,10 +145,36 @@ export async function writeTsdownDeclarations(
         }
       }
       const misses = prepared.filter((group) => !group.state?.fresh);
-      const plan = {
-        ...prepared[0]!.plan,
-        invocations: misses.flatMap((group) => group.plan.invocations),
-      };
+      let plan: ReturnType<typeof prepareTsdownBuildExecution> = null;
+      for (const group of misses) {
+        requestDeclarationNativeScratch(group.output);
+        const next = prepareTsdownBuildExecution(
+          {
+            args: [
+              "--config",
+              "tsdown.config.ts",
+              "--filter",
+              group.name,
+              "--out-dir",
+              group.output,
+            ],
+          },
+          {
+            cleanup() {},
+            reportShortfall(shortfall) {
+              console.error(shortfall.message);
+            },
+          },
+        );
+        if (!next) {
+          throw new Error("Insufficient memory for declaration build");
+        }
+        if (plan) {
+          plan.invocations.push(...next.invocations);
+        } else {
+          plan = next;
+        }
+      }
       await publishStagedDeclarations(
         plan,
         prepared.map((group) => ({ output: group.output, required: group.required })),
@@ -176,7 +185,7 @@ export async function writeTsdownDeclarations(
         () => {
           for (const group of prepared) {
             const inputs = readDeclarationInputs(group.output, group.name);
-            if (group.state) {
+            if (group.state && before) {
               group.state.signature = before.signature(
                 "tsconfig.json",
                 group.identity,
@@ -200,17 +209,14 @@ export async function writeTsdownDeclarations(
   } catch (error) {
     failures.push(error);
   }
-  // An unjoined child may still be writing a stage; retain its inputs and error
-  // under the checkout's existing fail-closed ownership until explicit recovery.
   for (const stage of failures.some(hasUnjoinedWork) ? [] : stages) {
     try {
+      cleanupDeclarationNativeScratch(root, stage);
       fs.rmSync(stage, { recursive: true, force: true });
     } catch (error) {
       failures.push(error);
     }
   }
-  // The private entry observes this after module evaluation. Keep unjoined build
-  // metadata even if removing the private staging tree also failed.
   if (failures.length) {
     throw failures.length === 1
       ? failures[0]

@@ -8,7 +8,6 @@ import {
   type SessionRowChange,
 } from "./session-row-changes.js";
 
-/** Locators cover absence; selected-source admission supplies physical identity before row reads. */
 export function prepareSessionRowPublicationScope(
   paths: readonly string[],
   identity?: string | symbol,
@@ -33,7 +32,6 @@ export function prepareSessionRowPublicationScope(
   };
 }
 
-/** Stored rows have their own publication fence; display/runtime and auth refreshes do not replace them. */
 export function sessionChangeAffectsStoredRow(
   change: SessionRowChange,
   target: {
@@ -44,7 +42,10 @@ export function sessionChangeAffectsStoredRow(
     ignoreStoreTopology?: boolean;
   },
 ): boolean {
-  if (!sessionChangeScopeAffectsStoredRows(change)) {
+  if (
+    !sessionChangeScopeAffectsStoredRows(change) ||
+    ("sessionKey" in change && !target.sessionKeys.includes(change.sessionKey))
+  ) {
     return false;
   }
   const source = readPreparedSessionEntryPublicationSource(change);
@@ -64,11 +65,5 @@ export function sessionChangeAffectsStoredRow(
       ? matchesStore(change.scope.storePath)
       : !change.scope.agentId || change.scope.agentId === target.agentId;
   }
-  // Entry/member writers name their physical store. Agent IDs alone can describe
-  // a logical owner, so a physical publication must also reach cross-owner aliases.
-  return (
-    change.storePath !== undefined &&
-    matchesStore(change.storePath) &&
-    target.sessionKeys.includes(change.sessionKey)
-  );
+  return change.storePath !== undefined && matchesStore(change.storePath);
 }

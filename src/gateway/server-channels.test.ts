@@ -1,6 +1,3 @@
-/**
- * Server channel lifecycle tests.
- */
 import { getEventListeners } from "node:events";
 import fs from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -8,6 +5,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { ChannelIngressUnavailableError } from "../channels/message/ingress-unavailable.js";
 import type {
   ChannelAccountLinkState,
@@ -19,14 +17,10 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getGatewayNativeApprovalRuntime } from "../infra/approval-gateway-runtime-context.js";
 import type { GatewayNativeApprovalRuntime } from "../infra/approval-gateway-runtime.types.js";
 import { tryReadSecretFileSync } from "../infra/secret-file.js";
-import { createSubsystemLogger, type SubsystemLogger } from "../logging/subsystem.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { registerPluginHttpRoute } from "../plugins/http-registry.js";
 import { createEmptyPluginRegistry, type PluginRegistry } from "../plugins/registry.js";
-import {
-  getActivePluginRegistry,
-  requireActivePluginChannelRegistry,
-  setActivePluginRegistry,
-} from "../plugins/runtime.js";
+import { getActivePluginRegistry, setActivePluginRegistry } from "../plugins/runtime.js";
 import { createRuntimeChannel } from "../plugins/runtime/runtime-channel.js";
 import type { PluginRuntime } from "../plugins/runtime/types.js";
 import {
@@ -35,7 +29,6 @@ import {
   tryBeginGatewayRootWorkAdmission,
 } from "../process/gateway-work-admission.js";
 import { DEFAULT_ACCOUNT_ID } from "../routing/session-key.js";
-import type { RuntimeEnv } from "../runtime.js";
 import {
   clearActiveCredentialDegradedOwners,
   listActiveDegradedSecretOwners,
@@ -48,20 +41,25 @@ import {
   channelReadyPatch,
   createTransportActivityStatusPatch,
 } from "./channel-status-patches.js";
-import { restartRunningChannelAccounts } from "./channel-thaw-restart.js";
-import { createChannelManager, type ChannelManager } from "./server-channels.js";
+import {
+  captureThawRestartTargets,
+  restartRunningChannelAccounts,
+} from "./channel-thaw-restart.js";
+import type { ChannelManager } from "./server-channels.js";
 import { registerChannelAutostartRecoveryTests } from "./server-channels.recovery.test-support.js";
 import {
+  createRawHealthOverrideFixture,
   createTestPlugin,
   createTestChannelRegistry,
   createTestChannelManager,
+  createTestNativeApprovalRuntime,
   waitForAbort,
   flushMicrotasks,
+  waitForMicrotaskCondition,
   healthOf,
   type TestAccount,
 } from "./server-channels.test-support.js";
 import { AUTH_NONE, createTestGatewayServer } from "./server-http.test-harness.js";
-import { createGatewayStartupTrace } from "./server-startup-trace.js";
 import { createGatewayPluginRequestHandler } from "./server/plugins-http.js";
 
 const hoisted = vi.hoisted(() => {
@@ -123,20 +121,6 @@ async function waitForImmediate(): Promise<void> {
   });
 }
 
-async function waitForMicrotaskCondition(
-  check: () => boolean,
-  message: string,
-  attempts = 100,
-): Promise<void> {
-  for (let i = 0; i < attempts; i += 1) {
-    if (check()) {
-      return;
-    }
-    await Promise.resolve();
-  }
-  throw new Error(message);
-}
-
 async function advanceTimersUntil(
   check: () => boolean,
   message: string,
@@ -171,10 +155,22 @@ function installTestRegistry(...plugins: Parameters<typeof createTestChannelRegi
   return registry;
 }
 
+function installPlugin(params: Parameters<typeof createTestPlugin>[0]) {
+  return installTestRegistry(createTestPlugin(params));
+}
+
 function createManager(options: Parameters<typeof createTestChannelManager>[0] = {}) {
   const manager = createTestChannelManager(options);
   createdManagers.push({ channelIds: options.channelIds ?? ["discord"], manager });
   return manager;
+}
+
+function setupChannel(
+  plugin: Parameters<typeof createTestPlugin>[0],
+  options: Parameters<typeof createManager>[0] = {},
+) {
+  installPlugin(plugin);
+  return createManager(options);
 }
 
 function readAccount(manager: ChannelManager, accountId = DEFAULT_ACCOUNT_ID) {
@@ -183,6 +179,60 @@ function readAccount(manager: ChannelManager, accountId = DEFAULT_ACCOUNT_ID) {
 
 function stayRunning({ abortSignal }: ChannelGatewayContext<TestAccount>) {
   return waitForAbort(abortSignal);
+}
+
+function registerDiscordRoute(
+  options: Omit<
+    Parameters<typeof registerPluginHttpRoute>[0],
+    "auth" | "pluginId" | "throwOnFailure"
+  >,
+) {
+  return registerPluginHttpRoute({
+    auth: "plugin",
+    pluginId: "discord",
+    throwOnFailure: true,
+    ...options,
+  });
+}
+
+async function serveChannelRoutes(
+  registry: PluginRegistry,
+  getRuntimeConfig: () => OpenClawConfig = () => ({}),
+) {
+  const server = createTestGatewayServer({
+    resolvedAuth: AUTH_NONE,
+    overrides: {
+      getRuntimeConfig,
+      handlePluginRequest: createGatewayPluginRequestHandler({
+        registry,
+        log: createSubsystemLogger("gateway/channel-routes-test"),
+      }),
+    },
+  });
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+  if (!address || typeof address === "string") {
+    throw new Error("expected a TCP listener");
+  }
+  return {
+    async read(route: string, retryAfter = false) {
+      const response = await fetch(
+        `http://127.0.0.1:${address.port}${route}`,
+        retryAfter ? { headers: { Connection: "close" } } : undefined,
+      );
+      return {
+        status: response.status,
+        body: await response.text(),
+        ...(retryAfter ? { retryAfter: response.headers.get("retry-after") } : {}),
+      };
+    },
+    close: () =>
+      new Promise<void>((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()));
+      }),
+  };
 }
 
 describe("server-channels auto restart", () => {
@@ -218,90 +268,68 @@ describe("server-channels auto restart", () => {
     setActivePluginRegistry(previousRegistry ?? createEmptyPluginRegistry());
   });
 
-  it("keeps approval-bootstrap descendants admitted after the starting request finishes", async () => {
-    const continueApprovalDescendant = createDeferred();
-    const observedAdmission = createDeferred<boolean>();
-    hoisted.startChannelApprovalHandlerBootstrap.mockImplementation(async () => {
-      void Promise.resolve().then(async () => {
-        await continueApprovalDescendant.promise;
-        observedAdmission.resolve(isGatewaySubordinateWorkAdmissionClosed());
+  it.each(["approval descendant", "automatic restart"] as const)(
+    "keeps %s admitted after the starting request finishes",
+    async (descendant) => {
+      const finishFirstChannelTask = createDeferred();
+      const approvalAdmission = createDeferred<boolean>();
+      const observedAdmission: boolean[] = [];
+      if (descendant === "approval descendant") {
+        hoisted.startChannelApprovalHandlerBootstrap.mockImplementation(async () => {
+          void Promise.resolve().then(async () => {
+            await finishFirstChannelTask.promise;
+            approvalAdmission.resolve(isGatewaySubordinateWorkAdmissionClosed());
+          });
+          return async () => {};
+        });
+      }
+      const startAccount = vi.fn(async ({ abortSignal }: ChannelGatewayContext<TestAccount>) => {
+        observedAdmission.push(isGatewaySubordinateWorkAdmissionClosed());
+        if (descendant === "automatic restart" && observedAdmission.length === 1) {
+          await finishFirstChannelTask.promise;
+          return;
+        }
+        await waitForAbort(abortSignal);
       });
-      return async () => {};
-    });
-    const startAccount = vi.fn(stayRunning);
-    installTestRegistry(createTestPlugin({ startAccount }));
-    const manager = createManager();
-    const requestAdmission = tryBeginGatewayRootWorkAdmission();
-    expect(requestAdmission).not.toBeNull();
-    if (!requestAdmission) {
-      return;
-    }
-
-    try {
-      await requestAdmission.run(async () => {
-        await manager.startChannel("discord", DEFAULT_ACCOUNT_ID, { manual: true });
-        await waitForImmediate();
-        await waitForMicrotaskCondition(
-          () => startAccount.mock.calls.length === 1,
-          "expected channel task to start",
-        );
-      });
-      requestAdmission.release();
-      continueApprovalDescendant.resolve();
-
-      await expect(observedAdmission.promise).resolves.toBe(false);
-    } finally {
-      requestAdmission.release();
-      continueApprovalDescendant.resolve();
-    }
-  });
-
-  it("keeps automatic restarts admitted after the starting request finishes", async () => {
-    const finishFirstChannelTask = createDeferred();
-    const observedAdmission: boolean[] = [];
-    const startAccount = vi.fn(async ({ abortSignal }: ChannelGatewayContext<TestAccount>) => {
-      observedAdmission.push(isGatewaySubordinateWorkAdmissionClosed());
-      if (observedAdmission.length === 1) {
-        await finishFirstChannelTask.promise;
+      const manager = setupChannel({ startAccount });
+      const requestAdmission = tryBeginGatewayRootWorkAdmission();
+      expect(requestAdmission).not.toBeNull();
+      if (!requestAdmission) {
         return;
       }
-      await waitForAbort(abortSignal);
-    });
-    installTestRegistry(createTestPlugin({ startAccount }));
-    const manager = createManager();
-    const requestAdmission = tryBeginGatewayRootWorkAdmission();
-    expect(requestAdmission).not.toBeNull();
-    if (!requestAdmission) {
-      return;
-    }
 
-    try {
-      await requestAdmission.run(async () => {
-        await manager.startChannel("discord", DEFAULT_ACCOUNT_ID, { manual: true });
-        await waitForImmediate();
-        await waitForMicrotaskCondition(
-          () => startAccount.mock.calls.length === 1,
-          "expected initial channel task to start",
+      try {
+        await requestAdmission.run(async () => {
+          await manager.startChannel("discord", DEFAULT_ACCOUNT_ID, { manual: true });
+          await waitForImmediate();
+          await waitForMicrotaskCondition(
+            () => startAccount.mock.calls.length === 1,
+            "expected initial channel task to start",
+          );
+        });
+        requestAdmission.release();
+        finishFirstChannelTask.resolve();
+        if (descendant === "approval descendant") {
+          await expect(approvalAdmission.promise).resolves.toBe(false);
+          return;
+        }
+        await advanceTimersUntil(
+          () => startAccount.mock.calls.length === 2,
+          "expected channel task to restart",
+          { stepMs: 10, maxMs: 100 },
         );
-      });
-      requestAdmission.release();
-      finishFirstChannelTask.resolve();
-      await advanceTimersUntil(
-        () => startAccount.mock.calls.length === 2,
-        "expected channel task to restart",
-        { stepMs: 10, maxMs: 100 },
-      );
 
-      expect(observedAdmission).toEqual([false, false]);
-      const account = readAccount(manager);
-      expect(account?.running).toBe(true);
-      expect(account).not.toHaveProperty("connected");
-      expect(healthOf(account)).toEqual({ healthy: true, reason: "healthy" });
-    } finally {
-      requestAdmission.release();
-      finishFirstChannelTask.resolve();
-    }
-  });
+        expect(observedAdmission).toEqual([false, false]);
+        const account = readAccount(manager);
+        expect(account?.running).toBe(true);
+        expect(account).not.toHaveProperty("connected");
+        expect(healthOf(account)).toEqual({ healthy: true, reason: "healthy" });
+      } finally {
+        requestAdmission.release();
+        finishFirstChannelTask.resolve();
+      }
+    },
+  );
 
   it("clears a previous lifecycle's dead-ingress verdict once ingress starts again", async () => {
     let failIngress = true;
@@ -311,8 +339,7 @@ describe("server-channels auto restart", () => {
       }
       await new Promise(() => {});
     });
-    installTestRegistry(createTestPlugin({ startAccount }));
-    const manager = createManager();
+    const manager = setupChannel({ startAccount });
 
     await manager.startChannels();
     await advanceTimersUntil(
@@ -325,9 +352,6 @@ describe("server-channels auto restart", () => {
       reason: "ingress-unavailable",
     });
 
-    // Runtime rows are patch-merged, so a sticky verdict would keep the channel
-    // unhealthy forever after the operator fixed the underlying capability. The
-    // supervisor's own backoff ladder supplies the next start here.
     failIngress = false;
     await advanceTimersUntil(
       () =>
@@ -342,14 +366,11 @@ describe("server-channels auto restart", () => {
 
   it("claims auto-restart ownership between crash-loop attempts", async () => {
     const startAccount = vi.fn(async () => {});
-    installTestRegistry(createTestPlugin({ startAccount }));
-    const manager = createManager();
+    const manager = setupChannel({ startAccount });
 
     await manager.startChannels();
     await flushMicrotasks();
 
-    // The health monitor must see the supervisor own recovery here, otherwise it
-    // resets the attempt ladder and the give-up below never happens.
     expect(manager.isAutoRestartScheduled("discord", DEFAULT_ACCOUNT_ID)).toBe(true);
     expect(readAccount(manager)).toMatchObject({
       running: false,
@@ -358,8 +379,6 @@ describe("server-channels auto restart", () => {
       lastError: "channel exited without an error",
     });
 
-    // A competing restart request cannot help while the supervisor holds the
-    // account task; it returns without booting anything.
     const startsBeforeRequest = startAccount.mock.calls.length;
     await manager.startChannel("discord", DEFAULT_ACCOUNT_ID);
     expect(startAccount).toHaveBeenCalledTimes(startsBeforeRequest);
@@ -409,8 +428,7 @@ describe("server-channels auto restart", () => {
           };
         });
       }
-      installTestRegistry(createTestPlugin({ startAccount }));
-      const manager = createManager();
+      const manager = setupChannel({ startAccount });
 
       await manager.startChannels();
       await advanceTimersUntil(
@@ -445,21 +463,20 @@ describe("server-channels auto restart", () => {
         lastError: null,
       });
     });
-    installTestRegistry(createTestPlugin({ startAccount, stopAccount }));
-    const manager = createManager();
+    const manager = setupChannel({ startAccount, stopAccount });
 
     await manager.startChannels();
     await flushMicrotasks();
     expect(readAccount(manager)?.lifecycle).toBe("ready");
     await manager.stopChannel("discord", DEFAULT_ACCOUNT_ID);
 
-    const snapshot = manager.getRuntimeSnapshot();
-    const account = snapshot.channelAccounts.discord?.[DEFAULT_ACCOUNT_ID];
     expect(stopAccount).toHaveBeenCalledTimes(1);
-    expect(account?.running).toBe(false);
-    expect(account?.connected).toBe(false);
-    expect(account?.lifecycle).toBe("stopped");
-    expect(account?.lastError).toBeNull();
+    expect(readAccount(manager)).toMatchObject({
+      running: false,
+      connected: false,
+      lifecycle: "stopped",
+      lastError: null,
+    });
   });
 
   it("settles every account before surfacing a stop hook failure", async () => {
@@ -482,15 +499,12 @@ describe("server-channels auto restart", () => {
         throw new Error("stop hook failed");
       }
     });
-    installTestRegistry(
-      createTestPlugin({
-        listAccountIds: () => accountIds,
-        resolveAccount: () => ({ enabled: true, configured: true }),
-        startAccount,
-        stopAccount,
-      }),
-    );
-    const manager = createManager();
+    const manager = setupChannel({
+      listAccountIds: () => accountIds,
+      resolveAccount: () => ({ enabled: true, configured: true }),
+      startAccount,
+      stopAccount,
+    });
 
     await manager.startChannels();
     await flushMicrotasks();
@@ -543,8 +557,8 @@ describe("server-channels auto restart", () => {
         throw new Error("first stop failed");
       }
     });
-    installTestRegistry(
-      createTestPlugin({
+    const manager = setupChannel(
+      {
         listAccountIds: (cfg) => Object.keys(cfg.channels?.discord?.accounts ?? {}),
         resolveAccount: (cfg, id) => {
           const account = cfg.channels?.discord?.accounts?.[id ?? DEFAULT_ACCOUNT_ID];
@@ -553,11 +567,11 @@ describe("server-channels auto restart", () => {
           }
           return account;
         },
-        startAccount: async ({ abortSignal }) => await waitForAbort(abortSignal),
+        startAccount: stayRunning,
         stopAccount,
-      }),
+      },
+      { getRuntimeConfig: () => config },
     );
-    const manager = createManager({ getRuntimeConfig: () => config });
     await manager.startChannels();
     await flushMicrotasks();
     await expect(manager.stopChannel("discord", "alpha", { manual: false })).rejects.toThrow(
@@ -584,34 +598,32 @@ describe("server-channels auto restart", () => {
       const started: ChannelGatewayContext<TestAccount>[] = [];
       const stopped: ChannelGatewayContext<TestAccount>[] = [];
       let cleanupFails = true;
-      const registry = installTestRegistry(
-        createTestPlugin({
-          listAccountIds: () => ["target", "sibling"],
-          startAccount: async (context) => {
-            started.push(context);
-            context.setStatus(channelReadyPatch({ accountId: context.accountId }));
-            if (
-              context.accountId === "target" &&
-              started.filter((entry) => entry.accountId === "target").length === 1 &&
-              failure === "task-timeout"
-            ) {
-              await releaseTask.promise;
-              return;
-            }
-            await waitForAbort(context.abortSignal);
-          },
-          stopAccount: async (context) => {
-            stopped.push(context);
-            if (context.accountId !== "target" || !cleanupFails) {
-              return;
-            }
-            stopEntered.resolve();
-            if (failure === "hook-timeout") {
-              await releaseStop.promise;
-            }
-          },
-        }),
-      );
+      const registry = installPlugin({
+        listAccountIds: () => ["target", "sibling"],
+        startAccount: async (context) => {
+          started.push(context);
+          context.setStatus(channelReadyPatch({ accountId: context.accountId }));
+          if (
+            context.accountId === "target" &&
+            started.filter((entry) => entry.accountId === "target").length === 1 &&
+            failure === "task-timeout"
+          ) {
+            await releaseTask.promise;
+            return;
+          }
+          await waitForAbort(context.abortSignal);
+        },
+        stopAccount: async (context) => {
+          stopped.push(context);
+          if (context.accountId !== "target" || !cleanupFails) {
+            return;
+          }
+          stopEntered.resolve();
+          if (failure === "hook-timeout") {
+            await releaseStop.promise;
+          }
+        },
+      });
       const manager = createManager({ getPluginRegistry: () => registry });
       try {
         await manager.startChannels();
@@ -663,21 +675,18 @@ describe("server-channels auto restart", () => {
       context.setStatus(channelReadyPatch({ accountId: context.accountId }));
       await waitForAbort(context.abortSignal);
     });
-    installTestRegistry(
-      createTestPlugin({
-        startAccount,
-        isConfigured: async () => {
-          if (!firstPreparation) {
-            return true;
-          }
-          firstPreparation = false;
-          preparing.resolve();
-          await releasePreparation.promise;
-          throw new Error("retired preparation failed");
-        },
-      }),
-    );
-    const manager = createManager();
+    const manager = setupChannel({
+      startAccount,
+      isConfigured: async () => {
+        if (!firstPreparation) {
+          return true;
+        }
+        firstPreparation = false;
+        preparing.resolve();
+        await releasePreparation.promise;
+        throw new Error("retired preparation failed");
+      },
+    });
     const original = manager.startChannel("discord", DEFAULT_ACCOUNT_ID).catch(() => undefined);
     let replacement: ReturnType<ChannelManager["startChannel"]> | undefined;
     try {
@@ -709,31 +718,18 @@ describe("server-channels auto restart", () => {
   it("retains pending-start cleanup ownership after a strict stop timeout", async () => {
     const preparing = createDeferred();
     const releasePreparation = createDeferred();
-    const stopping = createDeferred();
-    const releaseStop = createDeferred();
-    const startAccount = vi.fn(async ({ abortSignal }: ChannelGatewayContext<TestAccount>) => {
-      await new Promise<void>((resolve) => {
-        abortSignal.addEventListener("abort", () => resolve(), { once: true });
-      });
+    const stoppingGate = createEnteredGate();
+    const startAccount = vi.fn(stayRunning);
+    const stopAccount = vi.fn(async () => {}).mockImplementationOnce(stoppingGate.wait);
+    const manager = setupChannel({
+      startAccount,
+      stopAccount,
+      isConfigured: async () => {
+        preparing.resolve();
+        await releasePreparation.promise;
+        return true;
+      },
     });
-    const stopAccount = vi
-      .fn(async () => {})
-      .mockImplementationOnce(async () => {
-        stopping.resolve();
-        await releaseStop.promise;
-      });
-    installTestRegistry(
-      createTestPlugin({
-        startAccount,
-        stopAccount,
-        isConfigured: async () => {
-          preparing.resolve();
-          await releasePreparation.promise;
-          return true;
-        },
-      }),
-    );
-    const manager = createManager();
     const starting = manager.startChannel("discord", DEFAULT_ACCOUNT_ID);
     let stopped: Promise<unknown> | undefined;
     let joinedStop: Promise<void> | undefined;
@@ -742,7 +738,7 @@ describe("server-channels auto restart", () => {
       stopped = manager
         .stopChannel("discord", DEFAULT_ACCOUNT_ID, { manual: false, strict: true })
         .catch((error: unknown) => error);
-      await stopping.promise;
+      await stoppingGate.entered;
       releasePreparation.resolve();
       await starting;
       expect(startAccount).not.toHaveBeenCalled();
@@ -757,7 +753,7 @@ describe("server-channels auto restart", () => {
       await flushMicrotasks();
       expect(joined).toBe(false);
       expect(stopAccount).toHaveBeenCalledOnce();
-      releaseStop.resolve();
+      stoppingGate.release();
       await expect(joinedStop).resolves.toBeUndefined();
       expect(stopAccount).toHaveBeenCalledOnce();
       await manager.startChannel("discord", DEFAULT_ACCOUNT_ID);
@@ -765,7 +761,7 @@ describe("server-channels auto restart", () => {
       expect(startAccount).toHaveBeenCalledOnce();
     } finally {
       releasePreparation.resolve();
-      releaseStop.resolve();
+      stoppingGate.release();
       await Promise.allSettled([starting, stopped, joinedStop]);
     }
   });
@@ -773,10 +769,7 @@ describe("server-channels auto restart", () => {
   it("reports unfinished work to a strict caller joining a non-strict stop", async () => {
     const releaseTask = createDeferred();
     const stopAccount = vi.fn(async () => {});
-    installTestRegistry(
-      createTestPlugin({ startAccount: async () => releaseTask.promise, stopAccount }),
-    );
-    const manager = createManager();
+    const manager = setupChannel({ startAccount: async () => releaseTask.promise, stopAccount });
     await manager.startChannels();
     await flushMicrotasks();
     const firstStop = manager.stopChannel("discord", DEFAULT_ACCOUNT_ID, { manual: false });
@@ -810,10 +803,7 @@ describe("server-channels auto restart", () => {
       }
     });
     let accountIds = [DEFAULT_ACCOUNT_ID];
-    installTestRegistry(
-      createTestPlugin({ startAccount, stopAccount, listAccountIds: () => accountIds }),
-    );
-    const manager = createManager();
+    const manager = setupChannel({ startAccount, stopAccount, listAccountIds: () => accountIds });
 
     await manager.startChannels();
     const stopTask = manager.stopChannel("discord", DEFAULT_ACCOUNT_ID, { manual: false });
@@ -869,48 +859,28 @@ describe("server-channels auto restart", () => {
     expect(stopAccount).toHaveBeenCalledOnce();
   });
 
-  it("does not auto-restart after manual stop during backoff", async () => {
-    const startAccount = vi.fn(async () => {});
-    installTestRegistry(
-      createTestPlugin({
-        startAccount,
-      }),
-    );
-    const manager = createManager();
-
-    await manager.startChannels();
-    vi.runAllTicks();
-    await manager.stopChannel("discord", DEFAULT_ACCOUNT_ID);
-
-    await vi.advanceTimersByTimeAsync(200);
-    expect(startAccount).toHaveBeenCalledTimes(1);
-  });
-
   it.each(["thaw", "health-monitor"] as const)(
     "keeps %s recovery limited to listed accounts while an unlisted sibling stays active",
     async (recovery) => {
       const admitted = new Map<string, ChannelGatewayContext<TestAccount>>();
       const starts: string[] = [];
       const stops: string[] = [];
-      installTestRegistry(
-        createTestPlugin({
-          listAccountIds: () => ["listed"],
-          startAccount: async (context) => {
-            admitted.set(context.accountId, context);
-            starts.push(context.accountId);
-            context.setStatus({
-              accountId: context.accountId,
-              connected: true,
-              lastTransportActivityAt: Date.now(),
-            });
-            await waitForAbort(context.abortSignal);
-          },
-          stopAccount: async (context) => {
-            stops.push(context.accountId);
-          },
-        }),
-      );
-      const manager = createManager();
+      const manager = setupChannel({
+        listAccountIds: () => ["listed"],
+        startAccount: async (context) => {
+          admitted.set(context.accountId, context);
+          starts.push(context.accountId);
+          context.setStatus({
+            accountId: context.accountId,
+            connected: true,
+            lastTransportActivityAt: Date.now(),
+          });
+          await waitForAbort(context.abortSignal);
+        },
+        stopAccount: async (context) => {
+          stops.push(context.accountId);
+        },
+      });
       await manager.startChannels();
       await manager.startChannel("discord", "recovered");
       const listedSignal = admitted.get("listed")?.abortSignal;
@@ -919,7 +889,7 @@ describe("server-channels auto restart", () => {
       if (recovery === "thaw") {
         const errors: string[] = [];
         expect(
-          await restartRunningChannelAccounts(manager, {
+          await restartRunningChannelAccounts(captureThawRestartTargets(manager), {
             shouldContinue: () => true,
             onError: (message) => errors.push(message),
           }),
@@ -929,10 +899,9 @@ describe("server-channels auto restart", () => {
         const monitor = startChannelHealthMonitor({
           scheduler: createTestGatewayScheduler("fake-timers"),
           channelManager: manager,
-          timing: { monitorStartupGraceMs: 2, channelConnectGraceMs: 0, staleEventThresholdMs: 1 },
         });
         try {
-          await vi.advanceTimersByTimeAsync(2);
+          await vi.advanceTimersByTimeAsync(31 * 60_000);
           await monitor.waitForIdle();
         } finally {
           monitor.shutdown();
@@ -955,8 +924,7 @@ describe("server-channels auto restart", () => {
     "does not recreate an account removed while %s awaits its stop",
     async (recovery) => {
       let accountIds = ["removed"];
-      const stopStarted = createDeferred();
-      const releaseStop = createDeferred();
+      const stopStartedGate = createEnteredGate();
       const startAccount = vi.fn(async (context: ChannelGatewayContext<TestAccount>) => {
         context.setStatus({
           accountId: context.accountId,
@@ -965,18 +933,12 @@ describe("server-channels auto restart", () => {
         });
         await waitForAbort(context.abortSignal);
       });
-      installTestRegistry(
-        createTestPlugin({
-          listAccountIds: () => accountIds,
-          resolveAccount: () => ({ enabled: true, configured: true }),
-          startAccount,
-          stopAccount: async () => {
-            stopStarted.resolve();
-            await releaseStop.promise;
-          },
-        }),
-      );
-      const manager = createManager();
+      const manager = setupChannel({
+        listAccountIds: () => accountIds,
+        resolveAccount: () => ({ enabled: true, configured: true }),
+        startAccount,
+        stopAccount: stopStartedGate.wait,
+      });
       await manager.startChannels();
       const errors: string[] = [];
       const monitor =
@@ -984,27 +946,22 @@ describe("server-channels auto restart", () => {
           ? startChannelHealthMonitor({
               scheduler: createTestGatewayScheduler("fake-timers"),
               channelManager: manager,
-              timing: {
-                monitorStartupGraceMs: 2,
-                channelConnectGraceMs: 0,
-                staleEventThresholdMs: 1,
-              },
             })
           : undefined;
       const thaw =
         recovery === "thaw"
-          ? restartRunningChannelAccounts(manager, {
+          ? restartRunningChannelAccounts(captureThawRestartTargets(manager), {
               shouldContinue: () => true,
               onError: (message) => errors.push(message),
             })
           : undefined;
       try {
         if (monitor) {
-          await vi.advanceTimersByTimeAsync(2);
+          await vi.advanceTimersByTimeAsync(31 * 60_000);
         }
-        await stopStarted.promise;
+        await stopStartedGate.entered;
         accountIds = [];
-        releaseStop.resolve();
+        stopStartedGate.release();
         if (thaw) {
           expect(await thaw).toEqual([]);
         }
@@ -1015,7 +972,7 @@ describe("server-channels auto restart", () => {
         expect(firstStartAccountContext(startAccount).abortSignal.aborted).toBe(true);
         expect(manager.getRuntimeSnapshot().channelAccounts.discord?.removed).toBeUndefined();
       } finally {
-        releaseStop.resolve();
+        stopStartedGate.release();
         monitor?.shutdown();
         await thaw;
       }
@@ -1024,7 +981,7 @@ describe("server-channels auto restart", () => {
 
   it.each([
     { kind: "deferred-retry", restarted: ["broken"] },
-    { kind: "new-thaw", restarted: ["broken", "healthy"] },
+    { kind: "new-thaw", restarted: ["healthy", "broken"] },
   ] as const)(
     "selects $kind targets after a partial host-thaw restart",
     async ({ kind, restarted }) => {
@@ -1032,32 +989,34 @@ describe("server-channels auto restart", () => {
       const errors: string[] = [];
       const starts: string[] = [];
       const stops: string[] = [];
-      installTestRegistry(
-        createTestPlugin({
-          listAccountIds: () => ["healthy", "broken"],
-          startAccount: async (context) => {
-            starts.push(context.accountId);
-            await waitForAbort(context.abortSignal);
-          },
-          stopAccount: async (context) => {
-            stops.push(context.accountId);
-            if (context.accountId === "broken" && failStop) {
-              throw new Error("stop failed");
-            }
-          },
-        }),
-      );
-      const manager = createManager();
+      const manager = setupChannel({
+        listAccountIds: () => ["healthy", "broken"],
+        startAccount: async (context) => {
+          starts.push(context.accountId);
+          await waitForAbort(context.abortSignal);
+        },
+        stopAccount: async (context) => {
+          stops.push(context.accountId);
+          if (context.accountId === "broken" && failStop) {
+            throw new Error("stop failed");
+          }
+        },
+      });
       await manager.startChannels();
       await vi.waitFor(() => expect(starts).toHaveLength(2));
       starts.length = 0;
       stops.length = 0;
 
-      const failedTargets = await restartRunningChannelAccounts(manager, {
-        shouldContinue: () => true,
-        onError: (message) => errors.push(message),
-      });
-      expect(failedTargets).toEqual([{ channelId: "discord", accountId: "broken" }]);
+      const failedTargets = await restartRunningChannelAccounts(
+        captureThawRestartTargets(manager),
+        {
+          shouldContinue: () => true,
+          onError: (message) => errors.push(message),
+        },
+      );
+      expect(failedTargets.map(({ channelId, accountId }) => ({ channelId, accountId }))).toEqual([
+        { channelId: "discord", accountId: "broken" },
+      ]);
       expect(starts).toEqual(["healthy"]);
       expect(stops).toEqual(["healthy", "broken"]);
       expect(errors).toEqual(["[discord:broken] host-thaw restart failed: Error: stop failed"]);
@@ -1066,11 +1025,10 @@ describe("server-channels auto restart", () => {
       starts.length = 0;
       stops.length = 0;
       const second = await restartRunningChannelAccounts(
-        manager,
-        { shouldContinue: () => true, onError: (message) => errors.push(message) },
         kind === "deferred-retry"
-          ? { kind, targets: failedTargets }
-          : { kind, pendingTargets: failedTargets },
+          ? failedTargets
+          : captureThawRestartTargets(manager, failedTargets),
+        { shouldContinue: () => true, onError: (message) => errors.push(message) },
       );
       expect(second).toEqual([]);
       expect(starts).toEqual(restarted);
@@ -1080,28 +1038,22 @@ describe("server-channels auto restart", () => {
 
   it("does not retain an account that becomes unconfigured during host-thaw recovery", async () => {
     let configured = true;
-    const startAccount = vi.fn(
-      async (context: ChannelGatewayContext<TestAccount>) =>
-        await waitForAbort(context.abortSignal),
-    );
-    installTestRegistry(
-      createTestPlugin({
-        includeDescribeAccount: false,
-        resolveAccount: () => ({
-          enabled: true,
-          configured,
-        }),
-        isConfigured: (account) => account.configured !== false,
-        startAccount,
+    const startAccount = vi.fn(stayRunning);
+    const manager = setupChannel({
+      includeDescribeAccount: false,
+      resolveAccount: () => ({
+        enabled: true,
+        configured,
       }),
-    );
-    const manager = createManager();
+      isConfigured: (account) => account.configured !== false,
+      startAccount,
+    });
     await manager.startChannels();
     await vi.waitFor(() => expect(startAccount).toHaveBeenCalledOnce());
 
     configured = false;
     const errors: string[] = [];
-    const failedTargets = await restartRunningChannelAccounts(manager, {
+    const failedTargets = await restartRunningChannelAccounts(captureThawRestartTargets(manager), {
       shouldContinue: () => true,
       onError: (message) => errors.push(message),
     });
@@ -1115,110 +1067,54 @@ describe("server-channels auto restart", () => {
     });
   });
 
-  it("completes a timed-out channel restart in one host-thaw pass", async () => {
-    const startAccount = vi.fn(async ({ abortSignal }: { abortSignal: AbortSignal }) => {
-      abortSignal.addEventListener("abort", () => {}, { once: true });
-      await new Promise<void>(() => {});
-    });
-    installTestRegistry(createTestPlugin({ startAccount }));
-    const manager = createManager();
-    await manager.startChannels();
-
-    const restartTask = restartRunningChannelAccounts(manager, {
-      shouldContinue: () => true,
-      onError: () => {},
-    });
-    await vi.advanceTimersByTimeAsync(5_000);
-    await restartTask;
-
-    const account = readAccount(manager);
-    expect(startAccount).toHaveBeenCalledTimes(2);
-    expect(account?.running).toBe(true);
-    expect(account?.restartPending).toBe(false);
-  });
-
-  it("does not repeat a thaw recovery start after the pending account is removed", async () => {
-    let accountIds = [DEFAULT_ACCOUNT_ID];
-    const releaseTask = createDeferred();
-    const startAccount = vi.fn(async () => await releaseTask.promise);
-    installTestRegistry(
-      createTestPlugin({
-        listAccountIds: () => accountIds,
-        resolveAccount: () => ({ enabled: true, configured: true }),
-        startAccount,
-      }),
-    );
-    const manager = createManager();
-    await manager.startChannels();
-    const startChannel = manager.startChannel;
-    const recoveryStart = vi.spyOn(manager, "startChannel").mockImplementation(async (...args) => {
-      const outcome = await startChannel(...args);
-      accountIds = [];
-      return outcome;
-    });
-    const errors: string[] = [];
-    try {
-      const restartTask = restartRunningChannelAccounts(manager, {
-        shouldContinue: () => true,
-        onError: (message) => errors.push(message),
+  it.each(["thaw", "health-monitor"] as const)(
+    "recovers a never-settling task in one %s pass using the current plugin and config",
+    async (recovery) => {
+      const stopEntered = createDeferred();
+      const startAccount = vi.fn(async (context: ChannelGatewayContext<TestAccount>) => {
+        context.setStatus({ accountId: context.accountId, connected: false });
+        await new Promise<void>(() => {});
       });
-      await vi.advanceTimersByTimeAsync(5_000);
+      installPlugin({ startAccount, stopAccount: async () => stopEntered.resolve() });
+      let config: OpenClawConfig = {};
+      const manager = createManager({ getRuntimeConfig: () => config });
+      await manager.startChannels();
 
-      const pendingTargets = await restartTask;
-      expect(pendingTargets).toEqual([{ channelId: "discord", accountId: DEFAULT_ACCOUNT_ID }]);
-      expect(recoveryStart).toHaveBeenCalledOnce();
-      expect(startAccount).toHaveBeenCalledOnce();
-      expect(
-        await restartRunningChannelAccounts(
-          manager,
-          { shouldContinue: () => true, onError: (message) => errors.push(message) },
-          { kind: "deferred-retry", targets: pendingTargets },
-        ),
-      ).toEqual([]);
-      expect(errors).toHaveLength(1);
-      expect(recoveryStart).toHaveBeenCalledOnce();
-    } finally {
-      releaseTask.resolve();
-      await flushMicrotasks();
-    }
-  });
-
-  it("stops thaw restarts once admission closes mid-pass", async () => {
-    const starts: string[] = [];
-    const stops: string[] = [];
-    installTestRegistry(
-      createTestPlugin({
-        listAccountIds: () => ["first", "second"],
-        startAccount: async (context) => {
-          starts.push(context.accountId);
-          await waitForAbort(context.abortSignal);
-        },
-        stopAccount: async (context) => {
-          stops.push(context.accountId);
-        },
-      }),
-    );
-    const manager = createManager();
-    await manager.startChannels();
-    await vi.waitFor(() => expect(starts).toHaveLength(2));
-    starts.length = 0;
-    stops.length = 0;
-
-    let open = true;
-    await restartRunningChannelAccounts(manager, {
-      shouldContinue: () => {
-        if (stops.length > 0) {
-          // Simulate a suspension committing while the first stop was awaited.
-          open = false;
+      const monitor =
+        recovery === "health-monitor"
+          ? startChannelHealthMonitor({
+              scheduler: createTestGatewayScheduler("fake-timers"),
+              channelManager: manager,
+            })
+          : undefined;
+      const restartTask =
+        recovery === "thaw"
+          ? restartRunningChannelAccounts(captureThawRestartTargets(manager), {
+              shouldContinue: () => true,
+              onError: () => {},
+            })
+          : undefined;
+      try {
+        if (monitor) {
+          await vi.advanceTimersByTimeAsync(6 * 60_000);
         }
-        return open;
-      },
-      onError: () => {},
-    });
+        await stopEntered.promise;
+        const replacement = vi.fn(stayRunning);
+        installPlugin({ startAccount: replacement });
+        config = { channels: { discord: { enabled: true } } };
+        await vi.advanceTimersByTimeAsync(5_000);
+        await restartTask;
+        await monitor?.waitForIdle();
 
-    expect(stops).toEqual(["first"]);
-    expect(starts).toEqual([]);
-  });
+        expect(startAccount).toHaveBeenCalledOnce();
+        expect(replacement).toHaveBeenCalledOnce();
+        expect(replacement.mock.calls[0]?.[0].cfg).toBe(config);
+        expect(readAccount(manager)).toMatchObject({ running: true, restartPending: false });
+      } finally {
+        monitor?.shutdown();
+      }
+    },
+  );
 
   it("keeps terminal diagnosis sticky across activity and connected backfill patches", async () => {
     let publishDerivedSignals: (() => void) | undefined;
@@ -1238,8 +1134,7 @@ describe("server-channels auto restart", () => {
       };
       await waitForAbort(ctx.abortSignal);
     });
-    installTestRegistry(createTestPlugin({ startAccount }));
-    const manager = createManager();
+    const manager = setupChannel({ startAccount });
 
     await manager.startChannels();
     await vi.waitFor(() => expect(publishDerivedSignals).toBeDefined());
@@ -1275,8 +1170,7 @@ describe("server-channels auto restart", () => {
       ctx.setStatus({ accountId: ctx.accountId, connected: true });
       await waitForAbort(ctx.abortSignal);
     });
-    installTestRegistry(createTestPlugin({ startAccount }));
-    const manager = createManager();
+    const manager = setupChannel({ startAccount });
 
     await manager.startChannels();
     await vi.advanceTimersByTimeAsync(20);
@@ -1325,21 +1219,18 @@ describe("server-channels auto restart", () => {
     expect(healthOf(readAccount(manager)).reason).not.toBe("terminal-disconnect");
   });
 
-  it("does not restart when a timed-out recovery stop settles as terminal", async () => {
+  it("does not restart when a timed-out recovery stop settles as terminal before a start request", async () => {
     const releaseFirstTask = createDeferred();
     const startAccount = vi.fn(async (ctx: ChannelGatewayContext<TestAccount>) => {
-      ctx.abortSignal.addEventListener("abort", () => {}, { once: true });
       await releaseFirstTask.promise;
       ctx.setStatus({ accountId: DEFAULT_ACCOUNT_ID, terminalDisconnect: true });
     });
-    installTestRegistry(createTestPlugin({ startAccount }));
-    const manager = createManager();
+    const manager = setupChannel({ startAccount });
 
     await manager.startChannels();
     const stopTask = manager.stopChannel("discord", DEFAULT_ACCOUNT_ID, { manual: false });
     await vi.advanceTimersByTimeAsync(5_000);
     await stopTask;
-    await manager.startChannel("discord", DEFAULT_ACCOUNT_ID);
 
     releaseFirstTask.resolve();
     await waitForMicrotaskCondition(
@@ -1355,9 +1246,18 @@ describe("server-channels auto restart", () => {
     expect(hoisted.sleepWithAbort).not.toHaveBeenCalled();
   });
 
-  it("keeps recovery timeout diagnostics when a stale task reports connected after abort", async () => {
+  it("keeps replacement status when a retired task reports connected after abort", async () => {
     let emitLateStatus: (() => void) | undefined;
     const startAccount = vi.fn(async (ctx: ChannelGatewayContext<TestAccount>) => {
+      if (startAccount.mock.calls.length > 1) {
+        ctx.setStatus({
+          accountId: DEFAULT_ACCOUNT_ID,
+          connected: false,
+          lastError: "replacement connecting",
+        });
+        await waitForAbort(ctx.abortSignal);
+        return;
+      }
       ctx.setStatus({
         accountId: DEFAULT_ACCOUNT_ID,
         connected: true,
@@ -1378,8 +1278,7 @@ describe("server-channels auto restart", () => {
         );
       });
     });
-    installTestRegistry(createTestPlugin({ startAccount }));
-    const manager = createManager();
+    const manager = setupChannel({ startAccount });
 
     await manager.startChannels();
     const recoveryStopTask = manager.stopChannel("discord", DEFAULT_ACCOUNT_ID, {
@@ -1388,16 +1287,17 @@ describe("server-channels auto restart", () => {
     await vi.advanceTimersByTimeAsync(5_000);
     await recoveryStopTask;
     await manager.startChannel("discord", DEFAULT_ACCOUNT_ID);
+    await flushMicrotasks();
 
     emitLateStatus?.();
     const account = readAccount(manager);
-    expect(startAccount).toHaveBeenCalledTimes(1);
-    expect(account?.running).toBe(false);
+    expect(startAccount).toHaveBeenCalledTimes(2);
+    expect(account?.running).toBe(true);
     expect(account?.connected).toBe(false);
-    expect(account?.restartPending).toBe(true);
-    expect(account?.lifecycle).toBe("recovering");
+    expect(account?.restartPending).toBe(false);
+    expect(account?.lifecycle).toBe("starting");
     expect(account?.reconnectAttempts).toBe(0);
-    expect(account?.lastError).toContain("channel stop timed out");
+    expect(account?.lastError).toBe("replacement connecting");
   });
 
   it.each(["superseded", "terminal", "exhausted"] as const)(
@@ -1406,42 +1306,35 @@ describe("server-channels auto restart", () => {
       const terminal = mode === "terminal";
       const replacement = createDeferred();
       let starts = 0;
-      const registry = installTestRegistry(
-        createTestPlugin({
-          startAccount: async ({ abortSignal, setStatus }) => {
-            const stopped = waitForAbort(abortSignal);
-            const generation = ++starts;
-            if (mode === "exhausted" && generation > 1) {
+      const registry = installPlugin({
+        startAccount: async ({ abortSignal, setStatus }) => {
+          const stopped = waitForAbort(abortSignal);
+          const generation = ++starts;
+          if (mode === "exhausted" && generation > 1) {
+            throw new Error("startup failed");
+          }
+          if (generation === 2) {
+            if (terminal) {
+              setStatus(channelBlockedPatch("startup blocked", { accountId: DEFAULT_ACCOUNT_ID }));
+              await Promise.race([stopped, replacement.promise]);
+              if (abortSignal.aborted) {
+                return;
+              }
+            } else {
               throw new Error("startup failed");
             }
-            if (generation === 2) {
-              if (terminal) {
-                setStatus(
-                  channelBlockedPatch("startup blocked", { accountId: DEFAULT_ACCOUNT_ID }),
-                );
-                await Promise.race([stopped, replacement.promise]);
-                if (abortSignal.aborted) {
-                  return;
-                }
-              } else {
-                throw new Error("startup failed");
-              }
-            }
-            if (generation === 3) {
-              await replacement.promise;
-            }
-            registerPluginHttpRoute({
-              path: "/plugins/reload/retry",
-              auth: "plugin",
-              pluginId: "discord",
-              handler: vi.fn(),
-              throwOnFailure: true,
-            });
-            setStatus(channelReadyPatch({ accountId: DEFAULT_ACCOUNT_ID }));
-            await stopped;
-          },
-        }),
-      );
+          }
+          if (generation === 3) {
+            await replacement.promise;
+          }
+          registerDiscordRoute({
+            path: "/plugins/reload/retry",
+            handler: vi.fn(),
+          });
+          setStatus(channelReadyPatch({ accountId: DEFAULT_ACCOUNT_ID }));
+          await stopped;
+        },
+      });
       const manager = createManager({ getPluginRegistry: () => registry });
       try {
         await manager.startChannels();
@@ -1490,37 +1383,32 @@ describe("server-channels auto restart", () => {
     const siblingReady = createDeferred();
     const starts = new Map<string, number>();
     const sharedHandler = vi.fn();
-    const registry = installTestRegistry(
-      createTestPlugin({
-        listAccountIds: () => ["blocked", "healthy"],
-        startAccount: async ({ accountId, abortSignal, setStatus }) => {
-          const stopped = waitForAbort(abortSignal);
-          const generation = (starts.get(accountId) ?? 0) + 1;
-          starts.set(accountId, generation);
-          if (generation === 2 && accountId === "blocked") {
-            setStatus(channelBlockedPatch("startup validation failed", { accountId }));
-            await stopped;
-            return;
-          }
-          if (generation === 2 && accountId === "healthy") {
-            await siblingReady.promise;
-          }
-          for (const key of [accountId, "shared"]) {
-            registerPluginHttpRoute({
-              path: `/plugins/terminal/${key}`,
-              auth: "plugin",
-              pluginId: "discord",
-              source: key,
-              handler: sharedHandler,
-              reuseExistingSameOwner: true,
-              throwOnFailure: true,
-            });
-          }
-          setStatus(channelReadyPatch({ accountId }));
+    const registry = installPlugin({
+      listAccountIds: () => ["blocked", "healthy"],
+      startAccount: async ({ accountId, abortSignal, setStatus }) => {
+        const stopped = waitForAbort(abortSignal);
+        const generation = (starts.get(accountId) ?? 0) + 1;
+        starts.set(accountId, generation);
+        if (generation === 2 && accountId === "blocked") {
+          setStatus(channelBlockedPatch("startup validation failed", { accountId }));
           await stopped;
-        },
-      }),
-    );
+          return;
+        }
+        if (generation === 2 && accountId === "healthy") {
+          await siblingReady.promise;
+        }
+        for (const key of [accountId, "shared"]) {
+          registerDiscordRoute({
+            path: `/plugins/terminal/${key}`,
+            source: key,
+            handler: sharedHandler,
+            reuseExistingSameOwner: true,
+          });
+        }
+        setStatus(channelReadyPatch({ accountId }));
+        await stopped;
+      },
+    });
     const manager = createManager({ getPluginRegistry: () => registry });
     const route = (key: string) =>
       registry.httpRoutes.find(({ path: routePath }) => routePath === `/plugins/terminal/${key}`);
@@ -1555,33 +1443,28 @@ describe("server-channels auto restart", () => {
     const replacement = createDeferred();
     const starts = new Map<string, number>();
     let failStop = true;
-    const registry = installTestRegistry(
-      createTestPlugin({
-        listAccountIds: () => ["failed", "started"],
-        startAccount: async ({ accountId, abortSignal, setStatus }) => {
-          const generation = (starts.get(accountId) ?? 0) + 1;
-          starts.set(accountId, generation);
-          if (generation > 1) {
-            await replacement.promise;
-          }
-          registerPluginHttpRoute({
-            path: `/plugins/reload/${accountId}`,
-            auth: "plugin",
-            pluginId: "discord",
-            handler: vi.fn(),
-            throwOnFailure: true,
-          });
-          setStatus(channelReadyPatch({ accountId }));
-          await waitForAbort(abortSignal);
-        },
-        stopAccount: async ({ accountId }) => {
-          if (accountId === "failed" && failStop) {
-            failStop = false;
-            throw new Error("teardown failed");
-          }
-        },
-      }),
-    );
+    const registry = installPlugin({
+      listAccountIds: () => ["failed", "started"],
+      startAccount: async ({ accountId, abortSignal, setStatus }) => {
+        const generation = (starts.get(accountId) ?? 0) + 1;
+        starts.set(accountId, generation);
+        if (generation > 1) {
+          await replacement.promise;
+        }
+        registerDiscordRoute({
+          path: `/plugins/reload/${accountId}`,
+          handler: vi.fn(),
+        });
+        setStatus(channelReadyPatch({ accountId }));
+        await waitForAbort(abortSignal);
+      },
+      stopAccount: async ({ accountId }) => {
+        if (accountId === "failed" && failStop) {
+          failStop = false;
+          throw new Error("teardown failed");
+        }
+      },
+    });
     const manager = createManager({ getPluginRegistry: () => registry });
     try {
       await manager.startChannels();
@@ -1623,36 +1506,31 @@ describe("server-channels auto restart", () => {
     const finishStop = createDeferred();
     const completeIngress = createDeferred();
     let starts = 0;
-    const registry = installTestRegistry(
-      createTestPlugin({
-        startAccount: async ({ abortSignal, setStatus }) => {
-          const generation = ++starts;
-          const register = (suffix: string) =>
-            registerPluginHttpRoute({
-              path: `/plugins/reload/${generation}/${suffix}`,
-              auth: "plugin",
-              pluginId: "discord",
-              handler: vi.fn(),
-              throwOnFailure: true,
-            });
-          register("first");
-          if (generation === 2) {
-            setStatus({ accountId: DEFAULT_ACCOUNT_ID, lifecycle: "starting" });
-            firstRegistered.resolve(setStatus);
-            await completeIngress.promise;
-          }
-          register("second");
-          setStatus(channelReadyPatch({ accountId: DEFAULT_ACCOUNT_ID }));
-          await waitForAbort(abortSignal);
-        },
-        stopAccount: async ({ setStatus }) => {
-          if (starts === 1) {
-            stoppedStatus.resolve(setStatus);
-            await finishStop.promise;
-          }
-        },
-      }),
-    );
+    const registry = installPlugin({
+      startAccount: async ({ abortSignal, setStatus }) => {
+        const generation = ++starts;
+        const register = (suffix: string) =>
+          registerDiscordRoute({
+            path: `/plugins/reload/${generation}/${suffix}`,
+            handler: vi.fn(),
+          });
+        register("first");
+        if (generation === 2) {
+          setStatus({ accountId: DEFAULT_ACCOUNT_ID, lifecycle: "starting" });
+          firstRegistered.resolve(setStatus);
+          await completeIngress.promise;
+        }
+        register("second");
+        setStatus(channelReadyPatch({ accountId: DEFAULT_ACCOUNT_ID }));
+        await waitForAbort(abortSignal);
+      },
+      stopAccount: async ({ setStatus }) => {
+        if (starts === 1) {
+          stoppedStatus.resolve(setStatus);
+          await finishStop.promise;
+        }
+      },
+    });
     const manager = createManager({ getPluginRegistry: () => registry });
     try {
       await manager.startChannels();
@@ -1689,58 +1567,30 @@ describe("server-channels auto restart", () => {
     const route = { path: "/plugins/reload", auth: "plugin" as const, pluginId: "discord" };
     const replacement = createDeferred();
     let starts = 0;
-    const registry = installTestRegistry(
-      createTestPlugin({
-        startAccount: async ({ abortSignal }) => {
-          const generation = ++starts;
-          if (generation > 1) {
-            await replacement.promise;
-          }
-          if (abortSignal.aborted) {
-            return;
-          }
-          const unregister = registerPluginHttpRoute({
-            ...route,
-            throwOnFailure: true,
-            handler: (_req, res) => {
-              res.end(String(generation));
-              return true;
-            },
-          });
-          await waitForAbort(abortSignal);
-          unregister();
-        },
-      }),
-    );
-    const manager = createManager({ getPluginRegistry: () => registry });
-    const server = createTestGatewayServer({
-      resolvedAuth: AUTH_NONE,
-      overrides: {
-        getRuntimeConfig: () => ({}),
-        handlePluginRequest: createGatewayPluginRequestHandler({
-          registry,
-          log: createSubsystemLogger("gateway/webhook-reload-test"),
-        }),
+    const registry = installPlugin({
+      startAccount: async ({ abortSignal }) => {
+        const generation = ++starts;
+        if (generation > 1) {
+          await replacement.promise;
+        }
+        if (abortSignal.aborted) {
+          return;
+        }
+        const unregister = registerPluginHttpRoute({
+          ...route,
+          throwOnFailure: true,
+          handler: (_req, res) => {
+            res.end(String(generation));
+            return true;
+          },
+        });
+        await waitForAbort(abortSignal);
+        unregister();
       },
     });
-    await new Promise<void>((resolve) => {
-      server.listen(0, "127.0.0.1", resolve);
-    });
-    const address = server.address();
-    if (!address || typeof address === "string") {
-      throw new Error("expected a TCP listener");
-    }
-    const read = async () => {
-      // Fake timers hold Undici's idle-socket validation; route handoff does not require reuse.
-      const response = await fetch(`http://127.0.0.1:${address.port}${route.path}`, {
-        headers: { Connection: "close" },
-      });
-      return {
-        status: response.status,
-        retryAfter: response.headers.get("retry-after"),
-        body: await response.text(),
-      };
-    };
+    const manager = createManager({ getPluginRegistry: () => registry });
+    const server = await serveChannelRoutes(registry);
+    const read = () => server.read(route.path, true);
     try {
       await manager.startChannels();
       expect(await read()).toMatchObject({ status: 200, body: "1" });
@@ -1773,9 +1623,7 @@ describe("server-channels auto restart", () => {
     } finally {
       replacement.resolve();
       await manager.stopChannel("discord");
-      await new Promise<void>((resolve, reject) => {
-        server.close((error) => (error ? reject(error) : resolve()));
-      });
+      await server.close();
     }
   });
 
@@ -1784,21 +1632,16 @@ describe("server-channels auto restart", () => {
     async (action) => {
       const pending = createDeferred();
       let disabled = false;
-      const registry = installTestRegistry(
-        createTestPlugin({
-          resolveAccount: () => ({ enabled: action !== "resolved-disabled" || !disabled }),
-          startAccount: async () => {
-            registerPluginHttpRoute({
-              path: "/plugins/removed-reload",
-              auth: "plugin",
-              pluginId: "discord",
-              handler: vi.fn(),
-              throwOnFailure: true,
-            });
-            await pending.promise;
-          },
-        }),
-      );
+      const registry = installPlugin({
+        resolveAccount: () => ({ enabled: action !== "resolved-disabled" || !disabled }),
+        startAccount: async () => {
+          registerDiscordRoute({
+            path: "/plugins/removed-reload",
+            handler: vi.fn(),
+          });
+          await pending.promise;
+        },
+      });
       const manager = createManager({
         getPluginRegistry: () => registry,
         getRuntimeConfig: () => ({
@@ -1850,22 +1693,20 @@ describe("server-channels auto restart", () => {
     const releaseStop = createDeferred();
     const failure = new Error("stop failed");
     let unregister: (() => void) | undefined;
-    const registry = installTestRegistry(
-      createTestPlugin({
-        startAccount: async ({ abortSignal }) => await waitForAbort(abortSignal),
-        stopAccount: async () => {
-          unregister = registerPluginHttpRoute({
-            path: "/plugins/stopping",
-            auth: "plugin",
-            handler: vi.fn(),
-            throwOnFailure: true,
-          });
-          stopStarted.resolve();
-          await releaseStop.promise;
-          throw failure;
-        },
-      }),
-    );
+    const registry = installPlugin({
+      startAccount: stayRunning,
+      stopAccount: async () => {
+        unregister = registerPluginHttpRoute({
+          path: "/plugins/stopping",
+          auth: "plugin",
+          handler: vi.fn(),
+          throwOnFailure: true,
+        });
+        stopStarted.resolve();
+        await releaseStop.promise;
+        throw failure;
+      },
+    });
     routeRegistry.channels = registry.channels;
     const manager = createManager({ getPluginRegistry: () => routeRegistry });
     await manager.startChannel("discord", DEFAULT_ACCOUNT_ID);
@@ -1965,33 +1806,12 @@ describe("server-channels auto restart", () => {
         }
         return true;
       });
-      const registry = installTestRegistry(
-        createTestPlugin({ startAccount, stopAccount, isConfigured }),
-      );
+      const registry = installPlugin({ startAccount, stopAccount, isConfigured });
       const config: OpenClawConfig = {};
       const getRuntimeConfig = () => config;
       const manager = createManager({ getRuntimeConfig, getPluginRegistry: () => registry });
-      const server = createTestGatewayServer({
-        resolvedAuth: AUTH_NONE,
-        overrides: {
-          getRuntimeConfig,
-          handlePluginRequest: createGatewayPluginRequestHandler({
-            registry,
-            log: createSubsystemLogger("gateway/server-channels-route-test"),
-          }),
-        },
-      });
-      await new Promise<void>((resolve) => {
-        server.listen(0, "127.0.0.1", resolve);
-      });
-      const address = server.address();
-      if (!address || typeof address === "string") {
-        throw new Error("expected Gateway HTTP server to listen on a TCP port");
-      }
-      const readIngress = async () => {
-        const response = await fetch(`http://127.0.0.1:${address.port}/plugins/discord`);
-        return { status: response.status, body: await response.text() };
-      };
+      const server = await serveChannelRoutes(registry, getRuntimeConfig);
+      const readIngress = () => server.read("/plugins/discord");
 
       try {
         await manager.startChannel("discord", DEFAULT_ACCOUNT_ID);
@@ -2005,11 +1825,6 @@ describe("server-channels auto restart", () => {
         await vi.advanceTimersByTimeAsync(5_000);
         await stopping;
 
-        if (abandonedHook === "start") {
-          await manager.startChannel("discord", DEFAULT_ACCOUNT_ID);
-          expect(startAccount).toHaveBeenCalledTimes(1);
-          expect(registry.httpRoutes[0]?.handler).toBe(routeHandlers[0]);
-        }
         if (replacementFails) {
           await expect(manager.startChannel("discord", DEFAULT_ACCOUNT_ID)).rejects.toBe(
             replacementError,
@@ -2041,9 +1856,7 @@ describe("server-channels auto restart", () => {
         await abandonedTask;
         unregisterLate?.();
         await manager.stopChannel("discord", DEFAULT_ACCOUNT_ID);
-        await new Promise<void>((resolve, reject) => {
-          server.close((error) => (error ? reject(error) : resolve()));
-        });
+        await server.close();
       }
       expect(registry.httpRoutes).toHaveLength(0);
     },
@@ -2060,8 +1873,7 @@ describe("server-channels auto restart", () => {
     const unhandledRejection = vi.fn();
     process.on("unhandledRejection", unhandledRejection);
     let isConfiguredCalls = 0;
-    const startAccount = vi.fn(async ({ abortSignal }: ChannelGatewayContext<TestAccount>) => {
-      abortSignal.addEventListener("abort", () => {}, { once: true });
+    const startAccount = vi.fn(async (_ctx: ChannelGatewayContext<TestAccount>) => {
       if (startAccount.mock.calls.length === 1 || mode === "manual-cancel") {
         await releaseFirstTask.promise;
         if (mode === "stale-rejection") {
@@ -2071,22 +1883,19 @@ describe("server-channels auto restart", () => {
       }
       await new Promise<void>(() => {});
     });
-    installTestRegistry(
-      createTestPlugin({
-        startAccount,
-        ...(mode === "preflight-failure"
-          ? {
-              isConfigured: () => {
-                if (++isConfiguredCalls > 1) {
-                  throw new Error("restart config missing");
-                }
-                return true;
-              },
-            }
-          : {}),
-      }),
-    );
-    const manager = createManager();
+    const manager = setupChannel({
+      startAccount,
+      ...(mode === "preflight-failure"
+        ? {
+            isConfigured: () => {
+              if (++isConfiguredCalls > 1) {
+                throw new Error("restart config missing");
+              }
+              return true;
+            },
+          }
+        : {}),
+    });
     try {
       await manager.startChannels();
       const recoveryStopTask = manager.stopChannel("discord", DEFAULT_ACCOUNT_ID, {
@@ -2100,14 +1909,13 @@ describe("server-channels auto restart", () => {
         await vi.advanceTimersByTimeAsync(5_000);
         await manualStopTask;
       }
-      if (mode !== "settled-before-request" && mode !== "manual-cancel") {
+      if (mode === "preflight-failure") {
+        await expect(manager.startChannel("discord", DEFAULT_ACCOUNT_ID)).rejects.toThrow(
+          "restart config missing",
+        );
+      } else if (mode !== "settled-before-request" && mode !== "manual-cancel") {
         await manager.startChannel("discord", DEFAULT_ACCOUNT_ID);
-        if (mode === "stale-rejection") {
-          await manager.startChannel("discord", DEFAULT_ACCOUNT_ID);
-          expect(startAccount).toHaveBeenCalledTimes(2);
-        } else if (mode === "manual-restart") {
-          expect(startAccount).toHaveBeenCalledOnce();
-        }
+        expect(startAccount).toHaveBeenCalledTimes(2);
       }
       releaseFirstTask.resolve();
       if (mode === "settled-before-request") {
@@ -2115,16 +1923,6 @@ describe("server-channels auto restart", () => {
           const account = readAccount(manager);
           return account?.running === false && account.restartPending === false;
         }, "expected timed-out recovery stop to settle without restarting");
-      } else if (mode === "manual-restart") {
-        await waitForMicrotaskCondition(
-          () => startAccount.mock.calls.length === 2,
-          "expected explicit start to clear manual stop and restart after old task exits",
-        );
-      } else if (mode === "preflight-failure") {
-        await waitForMicrotaskCondition(
-          () => readAccount(manager)?.lastError === "restart config missing",
-          "expected immediate recovery restart failure to be recorded",
-        );
       } else if (mode === "manual-cancel") {
         await vi.advanceTimersByTimeAsync(10);
       }
@@ -2207,8 +2005,8 @@ describe("server-channels auto restart", () => {
     async (initialState) => {
       let linkState: ChannelAccountLinkState = initialState;
       const startAccount = vi.fn(stayRunning);
-      installTestRegistry(
-        createTestPlugin({
+      const manager = setupChannel(
+        {
           id: "whatsapp",
           startAccount,
           isConfigured: () => true,
@@ -2224,9 +2022,9 @@ describe("server-channels auto restart", () => {
                 }),
               }
             : {}),
-        }),
+        },
+        { channelIds: ["whatsapp"] },
       );
-      const manager = createManager({ channelIds: ["whatsapp"] });
       const read = () => manager.getRuntimeSnapshot().channelAccounts.whatsapp?.default;
       const format = (account: ChannelAccountSnapshot | undefined) =>
         formatGatewayChannelsStatusLines({
@@ -2261,36 +2059,16 @@ describe("server-channels auto restart", () => {
     },
   );
 
-  it("creates formatted runtime and log sinks for channels loaded after manager construction", async () => {
-    const startAccount = vi.fn(async (_ctx: ChannelGatewayContext<TestAccount>) => {});
-    installTestRegistry(createTestPlugin({ id: "slack", startAccount }));
-    const channelLogs = {} as Record<ChannelId, SubsystemLogger>;
-    const channelRuntimeEnvs = {} as Record<ChannelId, RuntimeEnv>;
-    const manager = createChannelManager({
-      scheduler: createTestGatewayScheduler(),
-      getRuntimeConfig: () => ({}),
-      getPluginRegistry: requireActivePluginChannelRegistry,
-      channelLogs,
-      channelRuntimeEnvs,
-    });
-
-    await manager.startChannel("slack");
-
-    expect(startAccount).toHaveBeenCalledTimes(1);
-    const ctx = firstStartAccountContext(startAccount);
-    expect(ctx?.log).toBe(channelLogs.slack);
-    expect(ctx?.runtime).toBe(channelRuntimeEnvs.slack);
-    expect((ctx?.log as SubsystemLogger | undefined)?.subsystem).toBe("channels/slack");
-  });
-
   registerChannelAutostartRecoveryTests({ createManager, installTestRegistry, stayRunning });
 
   it("suppresses ambient channel autostart while allowing manual starts", async () => {
     const startAccount = vi.fn(async (_ctx: ChannelGatewayContext<TestAccount>) => {});
-    installTestRegistry(createTestPlugin({ startAccount }));
-    const manager = createManager({
-      ambientAutostartSuppressedChannelIds: new Set(["discord"]),
-    });
+    const manager = setupChannel(
+      { startAccount },
+      {
+        ambientAutostartSuppressedChannelIds: new Set(["discord"]),
+      },
+    );
 
     await manager.startChannel("discord", DEFAULT_ACCOUNT_ID);
     expect(startAccount).not.toHaveBeenCalled();
@@ -2327,7 +2105,7 @@ describe("server-channels auto restart", () => {
     expect(manager.getRuntimeSnapshot().reloadingChannels?.has("discord")).toBe(false);
     expect(readAccount(manager)?.name).toBe("captured account");
     const publishedRetry = manager.pauseChannelStarts(["discord"]);
-    registry = installTestRegistry(createTestPlugin({ startAccount }));
+    registry = installPlugin({ startAccount });
     publishedRetry("published");
     await manager.startChannel("discord", "default");
     await waitForImmediate();
@@ -2339,19 +2117,11 @@ describe("server-channels auto restart", () => {
     async (phase) => {
       const preparing = createDeferred();
       const release = createDeferred();
-      const cleanupStarted = createDeferred();
-      const releaseCleanup = createDeferred();
+      const cleanupStartedGate = createEnteredGate();
       if (phase === "runtime") {
-        hoisted.startChannelApprovalHandlerBootstrap.mockResolvedValueOnce(async () => {
-          cleanupStarted.resolve();
-          await releaseCleanup.promise;
-        });
+        hoisted.startChannelApprovalHandlerBootstrap.mockResolvedValueOnce(cleanupStartedGate.wait);
       }
-      const originalStart = vi.fn(async ({ abortSignal }: ChannelGatewayContext<TestAccount>) => {
-        await new Promise<void>((resolve) => {
-          abortSignal.addEventListener("abort", () => resolve(), { once: true });
-        });
-      });
+      const originalStart = vi.fn(stayRunning);
       const replacementStart = vi.fn(stayRunning);
       const originalPlugin = createTestPlugin({ startAccount: originalStart });
       let registry = installTestRegistry(
@@ -2398,10 +2168,10 @@ describe("server-channels auto restart", () => {
         await flushMicrotasks();
         release.resolve();
         if (phase === "runtime") {
-          await cleanupStarted.promise;
+          await cleanupStartedGate.entered;
           await waitForImmediate();
           expect(replacementStart).not.toHaveBeenCalled();
-          releaseCleanup.resolve();
+          cleanupStartedGate.release();
         }
         expect(await completion).toMatchObject({
           error: { message: expect.stringContaining("plugins are reloading; retry") },
@@ -2416,7 +2186,7 @@ describe("server-channels auto restart", () => {
       } finally {
         resume("rollback");
         release.resolve();
-        releaseCleanup.resolve();
+        cleanupStartedGate.release();
         await Promise.allSettled([original, ...replacements]);
       }
     },
@@ -2530,12 +2300,17 @@ describe("server-channels auto restart", () => {
       );
       await stopped;
     });
-    installTestRegistry(createTestPlugin({ startAccount }));
-    const manager = createManager({
-      channelRuntime: createRuntimeChannel(),
-      deferStartupAccountStartsUntil: accountStartReady,
-      getNativeApprovalRuntime: () => nativeApprovalRuntime.current,
-    });
+    const manager = setupChannel(
+      { startAccount },
+      {
+        channelRuntime: createRuntimeChannel(),
+        deferStartupAccountStartsUntil: accountStartReady,
+        getNativeApprovalRuntime: () => nativeApprovalRuntime.current,
+      },
+    );
+
+    await manager.startChannel("discord", DEFAULT_ACCOUNT_ID);
+    expect(startAccount).not.toHaveBeenCalled();
 
     await manager.startChannels();
     expect(startAccount).not.toHaveBeenCalled();
@@ -2543,7 +2318,6 @@ describe("server-channels auto restart", () => {
     releaseAccountStart();
     await flushMicrotasks();
 
-    // Scheduler retirement and approval disposal remain; the deferred-start waiter is gone.
     expect(observerCount).toBe(2);
     expect(request).toHaveBeenCalledWith(
       "approval.resolve",
@@ -2582,8 +2356,7 @@ describe("server-channels auto restart", () => {
       },
     );
 
-    installTestRegistry(createTestPlugin({ startAccount }));
-    const manager = createManager({ channelRuntime });
+    const manager = setupChannel({ startAccount }, { channelRuntime });
 
     await manager.startChannels();
     await vi.advanceTimersByTimeAsync(30);
@@ -2600,9 +2373,7 @@ describe("server-channels auto restart", () => {
       resolveAccount: refuseSync,
       startAccount: async ({ abortSignal, setStatus }) => {
         setStatus(channelReadyPatch({ accountId: DEFAULT_ACCOUNT_ID }));
-        await new Promise<void>((resolve) => {
-          abortSignal.addEventListener("abort", () => resolve(), { once: true });
-        });
+        await waitForAbort(abortSignal);
       },
     });
     plugin.config.resolveAccountAsync = resolveAccountAsync;
@@ -2619,6 +2390,35 @@ describe("server-channels auto restart", () => {
     });
     expect(resolveAccountAsync).not.toHaveBeenCalled();
   });
+
+  it.each(["channel", "account"] as const)(
+    "honors %s disablement when an adapter resolves an unlisted account",
+    async (scope) => {
+      let enabled = false;
+      const startAccount = vi.fn(stayRunning);
+      const manager = setupChannel(
+        { listAccountIds: () => [], startAccount },
+        {
+          getRuntimeConfig: () => ({
+            channels: {
+              discord: scope === "channel" ? { enabled } : { accounts: { work: { enabled } } },
+            },
+          }),
+        },
+      );
+
+      await expect(manager.startChannel("discord", "work", { manual: true })).resolves.toEqual(
+        new Map([["work", { status: "skipped", reason: "disabled" }]]),
+      );
+      expect(startAccount).not.toHaveBeenCalled();
+
+      enabled = true;
+      await expect(manager.startChannel("discord", "work", { manual: true })).resolves.toEqual(
+        new Map([["work", { status: "handed-off" }]]),
+      );
+      expect(startAccount).toHaveBeenCalledOnce();
+    },
+  );
 
   it("keeps an explicitly admitted account visible when plugin enumeration omits it", async () => {
     const admitted = new Map<string, ChannelGatewayContext<TestAccount>>();
@@ -2802,8 +2602,8 @@ describe("server-channels auto restart", () => {
     const credentialPath = path.join(channelTempDirs.make("openclaw-channel-credential-"), "token");
     const credentialConfigPath = "channels.telegram.accounts.broken.tokenFile";
     const startAccount = vi.fn(stayRunning);
-    installTestRegistry(
-      createTestPlugin({
+    const manager = setupChannel(
+      {
         id: "telegram",
         listAccountIds: () => ["broken", "healthy"],
         resolveAccount: (_cfg, accountId) => {
@@ -2827,9 +2627,9 @@ describe("server-channels auto restart", () => {
           };
         },
         startAccount,
-      }),
+      },
+      { channelIds: ["telegram"] },
     );
-    const manager = createManager({ channelIds: ["telegram"] });
 
     await expect(manager.startChannels()).resolves.toBeUndefined();
 
@@ -2872,77 +2672,6 @@ describe("server-channels auto restart", () => {
     await manager.stopChannel("telegram");
   });
 
-  it("does not start deferred channel accounts after stop wins the startup handoff", async () => {
-    const releaseAccountStart = createDeferred();
-    const measureMock = vi.fn(async (name: string, run: () => unknown) => await run());
-    const startupTrace = {
-      measure: async <T>(name: string, run: () => T | Promise<T>) =>
-        (await measureMock(name, run)) as T,
-    };
-    const startAccount = vi.fn(async () => {});
-
-    installTestRegistry(createTestPlugin({ startAccount }));
-    const manager = createManager({
-      startupTrace,
-      deferStartupAccountStartsUntil: releaseAccountStart.promise,
-    });
-
-    await manager.startChannels();
-    await flushMicrotasks();
-    const stopTask = manager.stopChannel("discord", DEFAULT_ACCOUNT_ID);
-    await flushMicrotasks();
-    await stopTask;
-    await flushMicrotasks();
-    releaseAccountStart.resolve();
-    await flushMicrotasks();
-
-    expect(startAccount).not.toHaveBeenCalled();
-    expect(measureMock.mock.calls.map(([name]) => name)).not.toContain(
-      "channels.discord.start-account-handoff",
-    );
-    expect(readAccount(manager)?.running).not.toBe(true);
-  });
-
-  it("logs account startup once before later gateway callbacks", async () => {
-    const gatewayEvent = createDeferred();
-    const eventHandled = createDeferred();
-    const started = createDeferred();
-    const startAccount = vi.fn(async ({ abortSignal }: ChannelGatewayContext<TestAccount>) => {
-      started.resolve();
-      await gatewayEvent.promise;
-      eventHandled.resolve();
-      await waitForAbort(abortSignal);
-    });
-    const log = createSubsystemLogger("gateway/startup-test");
-    const info = vi.spyOn(log, "info");
-    const trace = createGatewayStartupTrace(log);
-    installTestRegistry(createTestPlugin({ startAccount }));
-    const manager = createChannelManager({
-      scheduler: createTestGatewayScheduler(),
-      getRuntimeConfig: () => ({}),
-      getPluginRegistry: requireActivePluginChannelRegistry,
-      channelLogs: { discord: log },
-      channelRuntimeEnvs: {},
-      startupTrace: trace,
-    });
-    createdManagers.push({ channelIds: ["discord"], manager });
-    try {
-      await manager.startChannels();
-      await started.promise;
-      await flushMicrotasks();
-      gatewayEvent.resolve();
-      await eventHandled.promise;
-      expect(startAccount).toHaveBeenCalledTimes(1);
-      expect(info.mock.calls.filter(([message]) => message.includes("starting account"))).toEqual([
-        ["[default] starting account (reason: startup)"],
-      ]);
-    } finally {
-      trace.close();
-      info.mockRestore();
-      await manager.stopChannel("discord");
-    }
-  });
-
   it("prunes only credential owners and account state for inactive channel plugins", async () => {
     installTestRegistry(
       ...(["discord", "slack"] as const).map((channelId) =>
@@ -2983,8 +2712,8 @@ describe("server-channels auto restart", () => {
 
   it("resolves only an unambiguous authoritative runtime account for a normalized owner", async () => {
     let accountIds = ["Ops Team"];
-    installTestRegistry(
-      createTestPlugin({
+    const manager = setupChannel(
+      {
         id: "line",
         listAccountIds: () => accountIds,
         startAccount: async () => {},
@@ -2999,9 +2728,9 @@ describe("server-channels auto restart", () => {
             },
           ],
         }),
-      }),
+      },
+      { channelIds: ["line"] },
     );
-    const manager = createManager({ channelIds: ["line"] });
 
     await manager.startChannels();
 
@@ -3021,150 +2750,61 @@ describe("server-channels auto restart", () => {
   ])(
     "matches health overrides for '$requestedId' against '$rawId'",
     ({ rawId, requestedId, expected }) => {
-      installTestRegistry(
-        createTestPlugin({
-          resolveAccount: () => ({ enabled: true, configured: true }),
-        }),
-      );
-      const manager = createManager({
-        getRuntimeConfig: () => ({
-          channels: {
-            discord: {
-              accounts: {
-                [rawId]: { healthMonitor: { enabled: false } },
-              },
-            },
-          },
-        }),
-      });
+      const { resolveAccount, getRuntimeConfig } = createRawHealthOverrideFixture(rawId);
+      const manager = setupChannel({ resolveAccount }, { getRuntimeConfig });
       expect(manager.isHealthMonitorEnabled("discord", requestedId)).toBe(expected);
+      expect(resolveAccount).not.toHaveBeenCalled();
     },
   );
 
-  it("monitors a healthy sibling without resolving disabled or blocked credentials", async () => {
-    const resolveAccount = vi.fn((_cfg: OpenClawConfig, accountId?: string | null) => {
-      if (accountId !== "healthy") {
-        throw new Error("unresolved SecretRef");
+  it.each([false, true])(
+    "owns approval bootstrap and task contexts (bootstrapFails=%s)",
+    async (bootstrapFails) => {
+      const channelRuntime = createRuntimeChannel();
+      const nativeApprovalRuntime = createTestNativeApprovalRuntime();
+      const stopBootstrap = vi.fn(async () => {});
+      if (bootstrapFails) {
+        hoisted.startChannelApprovalHandlerBootstrap.mockRejectedValue(new Error("boom"));
+      } else {
+        hoisted.startChannelApprovalHandlerBootstrap.mockResolvedValue(stopBootstrap);
       }
-      return { enabled: true, configured: true };
-    });
-    const startAccount = vi.fn(
-      async ({ setStatus, abortSignal }: ChannelGatewayContext<TestAccount>) => {
-        setStatus({
-          accountId: "healthy",
-          running: true,
-          connected: true,
-          lastTransportActivityAt: Date.now(),
-        });
-        await waitForAbort(abortSignal);
-      },
-    );
-    const plugin = createTestPlugin({
-      listAccountIds: () => ["broken", "disabled", "healthy"],
-      resolveAccount,
-      startAccount,
-    });
-    plugin.config.inspectAccount = (_cfg, accountId) => ({
-      enabled: accountId !== "disabled",
-      configured: true,
-    });
-    installTestRegistry(plugin);
-    setActiveDegradedSecretOwners([
-      {
-        ownerKind: "account",
-        ownerId: "discord:broken",
-        state: "unavailable",
-        paths: ["channels.discord.accounts.broken.token"],
-        refKeys: ["env:default:BROKEN_TOKEN"],
-        reason: "secret reference was not found",
-      },
-    ]);
-    const manager = createManager();
-    await manager.startChannel("discord", "healthy");
-    const restart = vi.spyOn(manager, "startChannel");
-    const monitor = startChannelHealthMonitor({
-      scheduler: createTestGatewayScheduler("fake-timers"),
-      channelManager: manager,
-      timing: { monitorStartupGraceMs: 2, channelConnectGraceMs: 0, staleEventThresholdMs: 1 },
-    });
-    try {
-      await vi.advanceTimersByTimeAsync(2);
-      await monitor.waitForIdle();
-      expect(restart).toHaveBeenCalledExactlyOnceWith("discord", "healthy", {
-        reason: "health-monitor",
-      });
-      expect(startAccount).toHaveBeenCalledTimes(2);
-      expect(resolveAccount.mock.calls.map(([, accountId]) => accountId)).toEqual([
-        "healthy",
-        "healthy",
-      ]);
-      expect(manager.getRuntimeSnapshot().channelAccounts.discord).toMatchObject({
-        broken: { enabled: true, configured: true, lifecycle: "blocked", running: false },
-        disabled: { enabled: false, running: false },
-        healthy: { enabled: true, running: true },
-      });
-    } finally {
-      monitor.shutdown();
-    }
-  });
-
-  it("starts and stops approval bootstrap and task contexts with the account", async () => {
-    const channelRuntime = createRuntimeChannel();
-    const nativeApprovalRuntime = {
-      request: vi.fn(),
-      requestRoute: vi.fn(),
-      routeCoordinator: {} as never,
-      subscribe: vi.fn(),
-    } as GatewayNativeApprovalRuntime;
-    const stopBootstrap = vi.fn(async () => {});
-    hoisted.startChannelApprovalHandlerBootstrap.mockResolvedValue(stopBootstrap);
-    const key = {
-      channelId: "discord",
-      accountId: DEFAULT_ACCOUNT_ID,
-      capability: "approval.native",
-    };
-    installTestRegistry(
-      createTestPlugin({
-        startAccount: async (ctx) => {
-          expect(getGatewayNativeApprovalRuntime()).toBe(nativeApprovalRuntime);
-          ctx.channelRuntime?.runtimeContexts.register({ ...key, context: { token: "tracked" } });
-          await waitForAbort(ctx.abortSignal);
-        },
-      }),
-    );
-    const manager = createManager({
-      channelRuntime,
-      getNativeApprovalRuntime: () => nativeApprovalRuntime,
-    });
-    await manager.startChannels();
-    expect(hoisted.startChannelApprovalHandlerBootstrap).toHaveBeenCalledWith(
-      expect.objectContaining({
-        plugin: expect.objectContaining({ id: "discord" }),
-        cfg: {},
+      const key = {
+        channelId: "discord",
         accountId: DEFAULT_ACCOUNT_ID,
-        gatewayRuntime: nativeApprovalRuntime,
-      }),
-    );
-    expect(channelRuntime.runtimeContexts.get(key)).toEqual({ token: "tracked" });
-    await manager.stopChannel("discord", DEFAULT_ACCOUNT_ID);
-    expect(stopBootstrap).toHaveBeenCalledOnce();
-    expect(channelRuntime.runtimeContexts.get(key)).toBeUndefined();
-  });
-
-  it("continues account startup when approval bootstrap fails", async () => {
-    hoisted.startChannelApprovalHandlerBootstrap.mockRejectedValue(new Error("boom"));
-    const startAccount = vi.fn(stayRunning);
-    installTestRegistry(createTestPlugin({ startAccount }));
-    const manager = createManager({ channelRuntime: createRuntimeChannel() });
-    await manager.startChannels();
-    expect(startAccount).toHaveBeenCalledOnce();
-    expect(readAccount(manager)).toMatchObject({
-      accountId: DEFAULT_ACCOUNT_ID,
-      running: true,
-      restartPending: false,
-      lastError: null,
-    });
-    await manager.stopChannel("discord", DEFAULT_ACCOUNT_ID);
-  });
+        capability: "approval.native",
+      };
+      const startAccount = vi.fn(async (ctx: ChannelGatewayContext<TestAccount>) => {
+        expect(getGatewayNativeApprovalRuntime()).toBe(nativeApprovalRuntime);
+        ctx.channelRuntime?.runtimeContexts.register({ ...key, context: { token: "tracked" } });
+        await waitForAbort(ctx.abortSignal);
+      });
+      const manager = setupChannel(
+        { startAccount },
+        {
+          channelRuntime,
+          getNativeApprovalRuntime: () => nativeApprovalRuntime,
+        },
+      );
+      await manager.startChannels();
+      expect(startAccount).toHaveBeenCalledOnce();
+      expect(hoisted.startChannelApprovalHandlerBootstrap).toHaveBeenCalledWith(
+        expect.objectContaining({
+          plugin: expect.objectContaining({ id: "discord" }),
+          cfg: {},
+          accountId: DEFAULT_ACCOUNT_ID,
+          gatewayRuntime: nativeApprovalRuntime,
+        }),
+      );
+      expect(channelRuntime.runtimeContexts.get(key)).toEqual({ token: "tracked" });
+      expect(readAccount(manager)).toMatchObject({
+        accountId: DEFAULT_ACCOUNT_ID,
+        running: true,
+        restartPending: false,
+        lastError: null,
+      });
+      await manager.stopChannel("discord", DEFAULT_ACCOUNT_ID);
+      expect(stopBootstrap).toHaveBeenCalledTimes(bootstrapFails ? 0 : 1);
+      expect(channelRuntime.runtimeContexts.get(key)).toBeUndefined();
+    },
+  );
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

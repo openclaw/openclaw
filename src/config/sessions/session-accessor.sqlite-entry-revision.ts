@@ -1,35 +1,43 @@
-import type { DatabaseSync } from "node:sqlite";
+import { getPostgresPhysicalFacts } from "../../infra/database-engine/physical-facts.js";
+import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
 import { readSqliteDatabaseSiblingWriteRevision } from "../../infra/sqlite-database-admission.js";
 import {
   getAdmittedSqliteSchemaFacts,
   readSqliteNativeMutationRevision,
 } from "../../infra/sqlite-schema-facts.js";
 
-/** Connection revision shared by entry snapshots and maintenance age facts. */
 export type SqliteSessionEntryRevision = {
   siblingWriteRevision: number | undefined;
-  sessionNodesGeneration: number;
+  sessionNodesGeneration: number | undefined;
   schemaVersion: number;
 };
 
-export function readSessionNodesGeneration(database: DatabaseSync): number {
+export function readSessionNodesGeneration(database: EngineConnection): number {
   const revision = readSqliteNativeMutationRevision(database);
   if (revision === undefined) {
     throw new Error("SQLite session entry caching requires a tracked writer");
   }
-  // The writer records mutations and rollback; known writes publish their cache receipts.
-  // Uncovered writes expire metadata without another table-specific tracker.
   return revision;
 }
 
 export function readSessionEntryCacheValidityToken(
-  database: DatabaseSync,
+  database: EngineConnection,
 ): SqliteSessionEntryRevision {
+  if (isPostgresSqlConnection(database)) {
+    const schema = getPostgresPhysicalFacts(database);
+    if (!schema) {
+      throw new Error("Session entry caching requires admitted PostgreSQL schema facts");
+    }
+    return {
+      siblingWriteRevision: undefined,
+      sessionNodesGeneration: undefined,
+      schemaVersion: schema.version,
+    };
+  }
   const schema = getAdmittedSqliteSchemaFacts(database);
   if (!schema) {
     throw new Error("SQLite session entry caching requires admitted schema facts");
   }
-  // Shared settlement receipts cover other handles; the local receipt covers pending writes.
   return {
     siblingWriteRevision: readSqliteDatabaseSiblingWriteRevision(database),
     sessionNodesGeneration: readSessionNodesGeneration(database),
@@ -53,9 +61,8 @@ class SessionEntryRevisionConflictError extends Error {
   readonly code = "invalid_state";
 }
 
-/** Reuse prepared facts until this connection observes a write, then compare only their predicate. */
 export function createSessionEntryRevisionGuard(
-  database: DatabaseSync,
+  database: EngineConnection,
   assertSourceCurrent: () => void,
   matches: () => boolean,
 ): () => void {
@@ -74,8 +81,6 @@ export function createSessionEntryRevisionGuard(
       );
     }
     assertSourceCurrent();
-    // A concurrent receipt invalidates this pre-read token on the next check.
-    // Transactional predicates are checked at each effect, not cached past settlement.
     if (!database.isTransaction) {
       verified = revision;
     }

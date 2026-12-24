@@ -1,22 +1,25 @@
-import type { ChatGoalDraftMode, ChatReplyTarget } from "../../lib/chat/chat-types.ts";
-import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
+import type {
+  ChatGoalDraftMode,
+  ChatReplyTarget,
+  ChatComposerDraftRetry,
+} from "../../lib/chat/chat-types.ts";
+import {
+  type StoredChatOutboxScope,
+  storedChatOutboxScopeKey,
+} from "../../lib/chat/outbox-store-scope.ts";
 import { parseStoredChatOutboxScope } from "../../lib/chat/outbox-store.ts";
 import {
-  resolveUiConversationIdentity,
+  resolveStoredUiConversationIdentity,
   hasUiSessionDefaults,
 } from "../../lib/sessions/session-key.ts";
 import { releaseDisplacedChatAttachmentPayloads } from "./attachment-payload-store.ts";
 import type { ChatComposerMemoryFallback, ChatPageHost } from "./chat-state-host.ts";
+import { loadChatComposerState } from "./composer-draft-storage.ts";
 import { isIncognitoComposerScope } from "./composer-persistence-state.ts";
-import {
-  loadChatComposerState,
-  storedChatOutboxScopeKey,
-  type ChatComposerDraftRetry,
-} from "./composer-persistence.ts";
 
 let lastChatComposerMemoryFallbackSequence = 0;
 
-export type ChatComposerMemoryFallbackOwnership = {
+type ChatComposerMemoryFallbackOwnership = {
   sequence: number;
 };
 
@@ -40,7 +43,7 @@ function resolveChatComposerMemoryFallback(
       source &&
       state.chatComposerFallbackByScope[key]?.awaitingDefaults &&
       storedChatOutboxScopeKey(
-        resolveUiConversationIdentity(state, source.sessionKey, source.agentId),
+        resolveStoredUiConversationIdentity(state, source.sessionKey, source.agentId),
       ) === scopeKey
     ) {
       fallbackSourceKeys.add(key);
@@ -66,12 +69,11 @@ function resolveChatComposerMemoryFallback(
   }
   let adoptedFallback = sourceFallback;
   if (sourceKey !== scopeKey && sourceFallback.draftRetry) {
-    const committedRevision = loadChatComposerState(state, sessionKey, scope.agentId).revisions
-      .committed;
-    const latestRevision = loadChatComposerState(state, sessionKey, scope.agentId).revisions
-      .latestAttempt;
-    // Rebase only when this unresolved edit is newer than every resolved
-    // attempt. Otherwise its original CAS must keep newer pane input intact.
+    const { committed: committedRevision, latestAttempt: latestRevision } = loadChatComposerState(
+      state,
+      sessionKey,
+      scope.agentId,
+    ).revisions;
     if (sourceFallback.draftRetry.draftRevision > latestRevision) {
       adoptedFallback = {
         ...sourceFallback,
@@ -87,9 +89,6 @@ function resolveChatComposerMemoryFallback(
     delete nextFallbacks[candidate.scopeKey];
   }
   nextFallbacks[scopeKey] = adoptedFallback;
-  // Losing sibling fallbacks are dropped for good here; release their
-  // payload-store entries (like the pane-handoff owner does) or the data URLs
-  // leak for the pane's lifetime.
   releaseDisplacedChatAttachmentPayloads(
     candidates.flatMap((candidate) => candidate.fallback.attachments),
     [state.chatAttachments, ...Object.values(nextFallbacks).map((f) => f.attachments)],
@@ -182,15 +181,6 @@ export function captureChatComposerMemoryFallbackOwnership(
   return existing && fallbackMatches(existing, composer)
     ? { sequence: existing.sequence }
     : undefined;
-}
-
-export function ownsChatComposerMemoryFallback(
-  state: Pick<ChatPageHost, "chatComposerFallbackByScope">,
-  ownership: ChatComposerMemoryFallbackOwnership,
-): boolean {
-  return Object.values(state.chatComposerFallbackByScope).some(
-    (fallback) => fallback.sequence === ownership.sequence,
-  );
 }
 
 export function clearChatComposerMemoryFallback(

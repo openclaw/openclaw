@@ -1,4 +1,3 @@
-// OC Path tests cover jsonl resolver edges plugin behavior.
 import { describe, expect, it } from "vitest";
 import type { JsoncValue } from "../../jsonc/ast.js";
 import { parseJsonl } from "../../jsonl/parse.js";
@@ -6,7 +5,7 @@ import { resolveJsonlOcPath } from "../../jsonl/resolve.js";
 import { parseOcPath } from "../../oc-path.js";
 
 function rs(raw: string, ocPath: string) {
-  return resolveJsonlOcPath(parseJsonl(raw).ast, parseOcPath(ocPath));
+  return resolveJsonlOcPath(parseJsonl(raw), parseOcPath(ocPath));
 }
 
 function expectNumberValue(node: JsoncValue, value: number) {

@@ -28,7 +28,7 @@ export const workerProtocolIdentifier = (label: string, maxChars = 256) =>
   );
 
 export const WorkerGatewayNamespace = workerProtocolIdentifier("gatewayNamespace").refine(
-  (value) => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(value),
+  (value) => /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(value),
   { error: "INVALID_REQUEST: gatewayNamespace must be a safe bounded path component" },
 );
 
@@ -44,7 +44,6 @@ export function hasExactOwnKeys(
   );
 }
 
-/** Validate the received object's own keys before schema parsing copies its properties. */
 export function workerProtocolObject<Shape extends Record<string, z.ZodType>>(shape: Shape) {
   const required: string[] = [];
   const optional: string[] = [];

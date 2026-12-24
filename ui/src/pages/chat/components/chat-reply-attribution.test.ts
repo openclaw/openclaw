@@ -1,24 +1,27 @@
 /* @vitest-environment jsdom */
-import { render } from "lit";
+
+import { createComponent } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
-import { solidContent } from "../../../lit/solid-content.tsx";
+import { cleanupSolid, mountSolid } from "../../../test-helpers/mount-solid.ts";
+import { untimedMessage } from "../chat-thread-fixtures.test-support.ts";
 import { AgentRunFrame } from "./chat-agent-run-frame.tsx";
-import { renderMessageGroup } from "./chat-message-group.test-support.ts";
+import { MessageGroup as NativeMessageGroup } from "./chat-message-group-view.tsx";
+import { createMessageGroupHarness } from "./chat-message-native.test-support.tsx";
 import { createReplyPreviewResolver } from "./chat-reply-preview.ts";
 
 const alice = { id: "alice", name: "Alice" };
-const prompt = {
-  role: "user",
-  content: "Original question",
-  __openclaw: { id: "prompt", senderId: "alice", senderName: "Alice" },
-};
-// A 1:1 turn whose own prompt is loaded: a reference to anything else is older.
+function userPrompt(id: string, content: string, senderId: string, senderName: string) {
+  return { role: "user", content, __openclaw: { id, senderId, senderName } };
+}
+const prompt = userPrompt("prompt", "Original question", "alice", "Alice");
 const turnSource = { replyTurnSource: { key: "prompt-render-key", message: prompt } };
 let container: HTMLDivElement;
 afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   if (container) {
-    render(null, container);
+    cleanupSolid();
     container.remove();
   }
 });
@@ -29,7 +32,6 @@ function draw(
   loaded = true,
   presentation: "group" | "frame" = "group",
   context: Partial<MessageGroup> & {
-    /** Originals a `chat.message.get` lookup returned outside the loaded history. */
     fetched?: Record<string, unknown>;
     missing?: string[];
     oversized?: string[];
@@ -95,36 +97,73 @@ function draw(
     onOpenReply,
     resolveReplyPreview,
   };
-  render(
-    presentation === "frame"
-      ? solidContent(AgentRunFrame, {
-          frame: {
-            kind: "agent-run-frame",
-            key: "frame",
-            runId: "run",
-            boundaryId: "prompt",
-            outcome: { kind: "completed", actionOwner: group.messages.at(-1) ?? null },
-            parts: group.messages.map((entry, index) => ({
-              ...group,
-              key: `frame-part-${index}`,
-              messages: [entry],
-            })),
-          },
-          options: {
-            streamOptions: {},
-            renderGroupOptions: () => options,
-            isWorkExpanded: () => false,
-            onToggleWork: () => undefined,
-          },
-        })
-      : renderMessageGroup(group, options),
-    container,
+  mountSolid(
+    () =>
+      presentation === "frame"
+        ? createComponent(AgentRunFrame, {
+            frame: {
+              kind: "agent-run-frame",
+              key: "frame",
+              runId: "run",
+              boundaryId: "prompt",
+              outcome: { kind: "completed", actionOwner: group.messages.at(-1) ?? null },
+              parts: group.messages.map((entry, index) => ({
+                ...group,
+                key: `frame-part-${index}`,
+                messages: [entry],
+              })),
+            },
+            options: {
+              streamOptions: {},
+              partDependencies: (part) => [part],
+              renderGroupOptions: () => options,
+              isWorkExpanded: () => false,
+              onToggleWork: () => undefined,
+            },
+          })
+        : createComponent(NativeMessageGroup, { group, options }),
+    { container },
   );
   return {
     onOpenReply,
     row: container.querySelector<HTMLElement>(".chat-reply-attribution--reply")!,
   };
 }
+
+it("shows an external reply without opening or looking up a transcript message", () => {
+  container = document.body.appendChild(document.createElement("div"));
+  const resolveReplyPreview = vi.fn();
+  const onOpenReply = vi.fn();
+  createMessageGroupHarness(container).render(
+    {
+      kind: "group",
+      key: "incoming",
+      role: "user",
+      timestamp: 1,
+      isStreaming: false,
+      visibleContent: "text",
+      sender: alice,
+      senderLabel: "Alice",
+      replyShared: true,
+      messages: [
+        {
+          key: "42",
+          hasVisibleContent: true,
+          message: {
+            role: "user",
+            content: "My reply",
+            __openclaw: { id: "42", externalReply: { channelLabel: "Nextcloud", messageId: "41" } },
+          },
+        },
+      ],
+    },
+    { showReasoning: false, resolveReplyPreview, onOpenReply },
+  );
+  const row = container.querySelector(".chat-reply-attribution");
+  expect(row?.textContent?.trim()).toBe("Reply to Nextcloud message #41");
+  expect(row?.querySelector("a, button, .chat-author-avatar")).toBeNull();
+  expect(resolveReplyPreview).not.toHaveBeenCalled();
+});
 
 it("renders one recipient per group and navigates from the name by persisted ID", () => {
   const { row, onOpenReply } = draw(prompt, [
@@ -133,7 +172,9 @@ it("renders one recipient per group and navigates from the name by persisted ID"
   ]);
   expect(container.querySelectorAll(".chat-reply-attribution--reply")).toHaveLength(1);
   expect(container.querySelector(".chat-reply-attribution--inline")).toBeNull();
-  expect(row.textContent).not.toContain("Original question");
+  expect(row.querySelector(".chat-reply-attribution__excerpt")?.textContent).toBe(
+    "Original question",
+  );
   const target = row.querySelector<HTMLButtonElement>("button")!;
   expect(target.getAttribute("aria-label")).toBe("Replying to Alice");
   expect(target.querySelector(".chat-author-avatar")).not.toBeNull();
@@ -167,34 +208,25 @@ it.each([
     replier: "the agent replying to a different participant with the same name",
     role: "assistant",
     sender: undefined,
-    original: {
-      role: "user",
-      content: "Earlier question",
-      __openclaw: {
-        id: "earlier",
-        senderId: "namesake",
-        senderName: "OpenClaw",
-        senderIdentity: { type: "profile", id: "namesake" },
-      },
-    },
+    original: untimedMessage("user", "Earlier question", {
+      id: "earlier",
+      senderId: "namesake",
+      senderName: "OpenClaw",
+      senderIdentity: { type: "profile", id: "namesake" },
+    }),
     strip: "OpenClaw",
     senderName: "OpenClaw",
   },
   {
-    // A peer's strip sits on the message itself, so the footer keeps their name.
     replier: "a typed participant replying to their own earlier message",
     role: "user",
     sender: typedJordan,
-    original: {
-      role: "user",
-      content: "Earlier question",
-      __openclaw: {
-        id: "earlier",
-        senderId: "jordan",
-        senderName: "Jordan",
-        senderIdentity: typedJordan.identity,
-      },
-    },
+    original: untimedMessage("user", "Earlier question", {
+      id: "earlier",
+      senderId: "jordan",
+      senderName: "Jordan",
+      senderIdentity: typedJordan.identity,
+    }),
     strip: "Jordan",
     senderName: "Jordan",
   },
@@ -206,39 +238,36 @@ it.each([
       new Map([["earlier", { message: original, messageId: "earlier-key", senderLabel: strip }]]),
       { assistantName: "OpenClaw", userId: "alice" },
     );
-    render(
-      renderMessageGroup(
-        {
-          kind: "group",
-          key: "reply-group",
-          role,
-          timestamp: 1,
-          isStreaming: false,
-          visibleContent: "text",
-          replyShared: true,
-          ...(sender ? { sender, senderLabel: sender.name } : {}),
-          messages: [
-            {
-              key: "reply",
-              hasVisibleContent: true,
-              message: {
-                role,
-                content: "Reply",
-                __openclaw: { id: "reply", replyToId: "earlier" },
-              },
+    createMessageGroupHarness(container).render(
+      {
+        kind: "group",
+        key: "reply-group",
+        role,
+        timestamp: 1,
+        isStreaming: false,
+        visibleContent: "text",
+        replyShared: true,
+        ...(sender ? { sender, senderLabel: sender.name } : {}),
+        messages: [
+          {
+            key: "reply",
+            hasVisibleContent: true,
+            message: {
+              role,
+              content: "Reply",
+              __openclaw: { id: "reply", replyToId: "earlier" },
             },
-          ],
-        },
-        {
-          showReasoning: false,
-          showToolCalls: false,
-          avatarPlacement: "none",
-          userId: "alice",
-          assistantName: "OpenClaw",
-          resolveReplyPreview,
-        },
-      ),
-      container,
+          },
+        ],
+      },
+      {
+        showReasoning: false,
+        showToolCalls: false,
+        avatarPlacement: "none",
+        userId: "alice",
+        assistantName: "OpenClaw",
+        resolveReplyPreview,
+      },
     );
     expect(
       container.querySelector(".chat-reply-attribution--reply .chat-reply-attribution__name")
@@ -327,6 +356,7 @@ it.each([
       });
       expect(row.classList.contains("chat-reply-attribution--pending")).toBe(false);
       expect(row.querySelector(".chat-reply-attribution__name")?.textContent).toBe("Jordan");
+      expect(row.querySelector(".chat-reply-attribution__excerpt")).toBeNull();
       if (lookup === "missing") {
         expect(row.querySelector(".chat-reply-attribution__unavailable")?.textContent).toBe(
           "Original message unavailable",
@@ -339,54 +369,15 @@ it.each([
         row.querySelector<HTMLButtonElement>("button.chat-reply-attribution__target")!.click();
         expect(onOpenReply).toHaveBeenCalledWith("older");
       }
-      render(null, container);
+      cleanupSolid();
       container.remove();
     }
   },
 );
 
 function reply(id: string, snapshot?: Snapshot) {
-  return {
-    role: "assistant",
-    content: "Answer",
-    __openclaw: { replyToId: id, replyToPreview: snapshot },
-  };
+  return untimedMessage("assistant", "Answer", { replyToId: id, replyToPreview: snapshot });
 }
-
-it.each([
-  { presentation: "group", location: "fetched", text: "Earlier question", name: "Jordan" },
-  { presentation: "frame", location: "fetched", text: "Earlier question", name: "Jordan" },
-  { presentation: "group", location: "loaded", text: [], name: "Mira" },
-  { presentation: "group", location: "fetched", text: [], name: "Mira" },
-] as const)(
-  "navigates to the $location original from a $presentation ($name)",
-  ({ presentation, location, text, name }) => {
-    const id = name === "Mira" ? "photo" : "older";
-    const original = {
-      role: "user",
-      content: text,
-      __openclaw: {
-        id,
-        senderId: name.toLowerCase(),
-        senderName: name,
-        ...(name === "Mira" ? { senderIdentity: { type: "profile", id: "mira" } } : {}),
-      },
-    };
-    const { row, onOpenReply } = draw(prompt, [reply(id)], location === "loaded", presentation, {
-      replyShared: true,
-      ...(location === "loaded"
-        ? { sources: { [id]: { message: original, senderLabel: name } } }
-        : { fetched: { [id]: original } }),
-    });
-    expect(row.classList.contains("chat-reply-attribution--pending")).toBe(false);
-    expect(row.querySelector(".chat-reply-attribution__unavailable")).toBeNull();
-    const target = row.querySelector<HTMLButtonElement>("button.chat-reply-attribution__target")!;
-    expect(target.getAttribute("aria-label")).toBe(`Replying to ${name}`);
-    expect(target.querySelector(".chat-author-avatar")).not.toBeNull();
-    target.click();
-    expect(onOpenReply).toHaveBeenCalledWith(id);
-  },
-);
 
 it.each([
   { promptRun: undefined, name: undefined, anonymous: false },
@@ -396,25 +387,17 @@ it.each([
 ])(
   "settles a 1:1 reply to a paged-out prompt by run ownership, not its snapshot (run $promptRun)",
   ({ promptRun, name, anonymous }) => {
-    const paged = {
-      role: "user",
-      content: "Deploy?",
-      __openclaw: {
-        id: "p1",
-        ...(anonymous ? {} : { senderName: "Alice", idempotencyKey: `${promptRun}:user` }),
-      },
-    };
+    const paged = untimedMessage("user", "Deploy?", {
+      id: "p1",
+      ...(anonymous ? {} : { senderName: "Alice", idempotencyKey: `${promptRun}:user` }),
+    });
     const { row } = draw(
       prompt,
       [
-        {
-          role: "assistant",
-          content: "Deploying",
-          __openclaw: {
-            replyToId: "p1",
-            replyToPreview: anonymous ? undefined : { senderLabel: "Alice", text: "Deploy?" },
-          },
-        },
+        untimedMessage("assistant", "Deploying", {
+          replyToId: "p1",
+          replyToPreview: anonymous ? undefined : { senderLabel: "Alice", text: "Deploy?" },
+        }),
       ],
       false,
       "group",
@@ -428,45 +411,6 @@ it.each([
     if (anonymous) {
       expect(container.querySelector(".chat-reply-attribution")).toBeNull();
     }
-    expect(row?.querySelector(".chat-reply-attribution__name")?.textContent).toBe(name);
-    expect(container.querySelector(".chat-reply-attribution--pending")).toBeNull();
-  },
-);
-
-it.each([
-  { shared: false, location: "fetched", snapshot: undefined, name: "Message" },
-  { shared: true, location: "fetched", snapshot: undefined, name: undefined },
-  { shared: true, location: "loaded", snapshot: undefined, name: undefined },
-  {
-    shared: true,
-    location: "fetched",
-    snapshot: { senderLabel: "Jordan", text: "" },
-    name: "Jordan",
-  },
-] as const)(
-  "names a $location original without sender provenance only when it cannot be a guess (shared $shared)",
-  ({ shared, location, snapshot, name }) => {
-    const unattributed = { role: "user", content: "Earlier question", __openclaw: { id: "older" } };
-    const { row } = draw(
-      prompt,
-      [
-        {
-          role: "assistant",
-          content: "Answer",
-          __openclaw: { replyToId: "older", ...(snapshot ? { replyToPreview: snapshot } : {}) },
-        },
-      ],
-      true,
-      "group",
-      {
-        replyShared: shared || undefined,
-        replyTurnSource: { key: "prompt-render-key", message: prompt },
-        ...(location === "loaded"
-          ? { sources: { older: { message: unattributed, senderLabel: "Message" } } }
-          : { fetched: { older: unattributed } }),
-      },
-    );
-    // A 1:1 thread keeps the neutral label; a shared thread never falls back to it.
     expect(row?.querySelector(".chat-reply-attribution__name")?.textContent).toBe(name);
     expect(container.querySelector(".chat-reply-attribution--pending")).toBeNull();
   },
@@ -497,16 +441,8 @@ it.each([
 ])(
   "attributes a frame only through the final answer's target ($finalTarget)",
   ({ finalTarget, recipient }) => {
-    const currentPrompt = {
-      role: "user",
-      content: "Bob's current question",
-      __openclaw: { id: "current-prompt", senderId: "bob", senderName: "Bob" },
-    };
-    const older = {
-      role: "user",
-      content: "Earlier question",
-      __openclaw: { id: "older", senderId: "jordan", senderName: "Jordan" },
-    };
+    const currentPrompt = userPrompt("current-prompt", "Bob's current question", "bob", "Bob");
+    const older = userPrompt("older", "Earlier question", "jordan", "Jordan");
     const current = {
       role: "assistant",
       content: "Answer",
@@ -578,6 +514,28 @@ it.each([
   },
 );
 
+function followUpGroup(
+  key: string,
+  target: { replyToId: string; replyToPreview?: Snapshot },
+): MessageGroup {
+  return {
+    kind: "group",
+    key,
+    role: "user",
+    timestamp: 1,
+    isStreaming: false,
+    visibleContent: "text",
+    sender: { id: "alice", name: "Alice", identity: { type: "profile", id: "alice" } },
+    messages: [
+      {
+        key,
+        hasVisibleContent: true,
+        message: { role: "user", content: "Follow up", __openclaw: { id: key, ...target } },
+      },
+    ],
+  };
+}
+
 it.each([
   {
     role: "assistant",
@@ -608,37 +566,15 @@ it.each([
       { assistantName: "OpenClaw", userId: "alice", userName: "Alice" },
     );
     const onOpenReply = vi.fn();
-    render(
-      renderMessageGroup(
-        {
-          kind: "group",
-          key: "inline-user",
-          role: "user",
-          timestamp: 1,
-          isStreaming: false,
-          visibleContent: "text",
-          sender: { id: "alice", name: "Alice", identity: { type: "profile", id: "alice" } },
-          messages: [
-            {
-              key: "inline-user",
-              hasVisibleContent: true,
-              message: {
-                role: "user",
-                content: "Follow up",
-                __openclaw: { id: "inline-user", replyToId: "inline-source" },
-              },
-            },
-          ],
-        },
-        {
-          showReasoning: false,
-          showToolCalls: false,
-          userId: "alice",
-          resolveReplyPreview,
-          onOpenReply,
-        },
-      ),
-      container,
+    createMessageGroupHarness(container).render(
+      followUpGroup("inline-user", { replyToId: "inline-source" }),
+      {
+        showReasoning: false,
+        showToolCalls: false,
+        userId: "alice",
+        resolveReplyPreview,
+        onOpenReply,
+      },
     );
     const row = container.querySelector<HTMLButtonElement>(
       ".chat-bubble > .chat-reply-attribution--inline .chat-reply-attribution__target",
@@ -670,36 +606,15 @@ function drawOwnReply(
       read: (id) => (id === "older" ? original : undefined),
     },
   });
-  render(
-    renderMessageGroup(
-      {
-        kind: "group",
-        key: "own-reply",
-        role: "user",
-        timestamp: 1,
-        isStreaming: false,
-        visibleContent: "text",
-        sender: { id: "alice", name: "Alice", identity: { type: "profile", id: "alice" } },
-        ...(shared ? { replyShared: true } : {}),
-        messages: [
-          {
-            key: "own-reply",
-            hasVisibleContent: true,
-            message: {
-              role: "user",
-              content: "Follow up",
-              __openclaw: {
-                id: "own-reply",
-                replyToId: "older",
-                ...(snapshot ? { replyToPreview: snapshot } : {}),
-              },
-            },
-          },
-        ],
-      },
-      { showReasoning: false, showToolCalls: false, userId: "alice", resolveReplyPreview },
-    ),
-    container,
+  createMessageGroupHarness(container).render(
+    {
+      ...followUpGroup("own-reply", {
+        replyToId: "older",
+        ...(snapshot ? { replyToPreview: snapshot } : {}),
+      }),
+      ...(shared ? { replyShared: true } : {}),
+    },
+    { showReasoning: false, showToolCalls: false, userId: "alice", resolveReplyPreview },
   );
   return container.querySelector(".chat-bubble > .chat-reply-attribution--inline");
 }

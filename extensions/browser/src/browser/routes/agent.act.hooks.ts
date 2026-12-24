@@ -4,7 +4,7 @@ import { resolveExistingUploadPaths } from "../paths.js";
 import { getBrowserProfileCapabilities } from "../profile-capabilities.js";
 import type { BrowserRouteContext } from "../server-context.js";
 import { createTabRouteRegistrar } from "./agent.prepared.js";
-import { requirePwAi } from "./agent.shared.js";
+import { browserNavigationPolicyForProfile, requirePwAi } from "./agent.shared.js";
 import { EXISTING_SESSION_LIMITS } from "./existing-session-limits.js";
 import { readRouteTimerTimeoutMs } from "./route-numeric.js";
 import type { BrowserRouteRegistrar } from "./types.js";
@@ -25,7 +25,15 @@ export function registerBrowserAgentActHookRoutes(
       return jsonError(res, 400, "paths are required");
     }
 
-    return async ({ profileCtx, cdpUrl, tab, signal, assertCurrent }) => {
+    return async ({
+      profileCtx,
+      cdpUrl,
+      cdpPolicy,
+      tab,
+      signal,
+      assertCurrent,
+      assertCurrentUrlAllowed,
+    }) => {
       const resolvedResult = await resolveExistingUploadPaths({ requestedPaths: paths });
       if (!resolvedResult.ok) {
         res.status(400).json({ error: resolvedResult.error });
@@ -53,6 +61,7 @@ export function registerBrowserAgentActHookRoutes(
           filePaths: resolvedPaths,
           timeoutMs: timeoutMs ?? ctx.state().resolved.actionTimeoutMs,
           signal,
+          assertCurrentUrlAllowed,
         });
         return res.json({ ok: true });
       }
@@ -67,16 +76,13 @@ export function registerBrowserAgentActHookRoutes(
       }
       const target = {
         cdpUrl,
+        cdpPolicy,
         browserFilesystemLocal: capabilities.browserFilesystemLocal,
-        // Extension uploads take the byte-payload branch (Store installs cannot read
-        // gateway-local paths), but extension browsers run on this machine, so uploads
-        // that reach the payload size cap keep the local path handoff that file-access
-        // extensions still accept instead of losing large uploads that worked before.
         uploadPathsFallbackOnPayloadLimit: profileCtx.profile.driver === "extension",
         targetId: tab.targetId,
         paths: resolvedPaths,
         timeoutMs,
-        ssrfPolicy: ctx.state().resolved.ssrfPolicy,
+        ...browserNavigationPolicyForProfile(ctx, profileCtx),
         ...(assertCurrent ? { assertCurrent } : {}),
       };
       if (inputRef || element) {
@@ -99,7 +105,15 @@ export function registerBrowserAgentActHookRoutes(
       return jsonError(res, 400, "accept is required");
     }
 
-    return async ({ profileCtx, cdpUrl, tab, signal, assertCurrent }) => {
+    return async ({
+      profileCtx,
+      cdpUrl,
+      cdpPolicy,
+      tab,
+      signal,
+      assertCurrent,
+      assertCurrentUrlAllowed,
+    }) => {
       if (getBrowserProfileCapabilities(profileCtx.profile).usesChromeMcp) {
         if (dialogId) {
           return jsonError(res, 501, EXISTING_SESSION_LIMITS.hooks.dialogId);
@@ -116,8 +130,7 @@ export function registerBrowserAgentActHookRoutes(
           targetId: tab.targetId,
           timeoutMs: ctx.state().resolved.actionTimeoutMs,
           signal,
-          // Existing-session Chrome MCP has no dialog hook primitive. Patch
-          // one-shot window dialog functions in-page, then restore them.
+          assertCurrentUrlAllowed,
           fn: `() => {
               const state = (window.__openclawDialogHook ??= {});
               if (!state.originals) {
@@ -157,11 +170,12 @@ export function registerBrowserAgentActHookRoutes(
       }
       await pw.armDialogViaPlaywright({
         cdpUrl,
+        cdpPolicy,
         targetId: tab.targetId,
         dialogId,
         accept,
         promptText,
-        timeoutMs: timeoutMs ?? undefined,
+        timeoutMs,
         ...(assertCurrent ? { assertCurrent } : {}),
       });
       res.json({ ok: true });

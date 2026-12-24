@@ -1,7 +1,9 @@
 import { clearPreparedEmbeddedAgentSettings } from "../../agents/agent-project-settings.js";
-import { clearEmbeddedSessionForkSnapshot } from "../../agents/embedded-agent-runner/session-fork.js";
+import { stopSessionExecProcesses } from "../../agents/bash-process-control.js";
+import { clearPromptCacheObservations } from "../../agents/embedded-agent-runner/prompt-cache-observability.js";
 import { clearEmbeddedSessionPromptStates } from "../../agents/embedded-agent-runner/session-prompt-state.js";
 import { killSessionSubagentRuns } from "../../agents/subagents/registry/subagent-control-kill.js";
+import { stopRetainedSessionSends } from "../../agents/tools/sessions-send-self-hold.js";
 import { retainPreparedSessionGenerationFacts } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import { projectSessionSharingEntry } from "../../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import { withSessionEntriesFromStoreInWorker } from "../../config/sessions/session-entry-read-runtime.js";
@@ -18,15 +20,25 @@ import {
   normalizeOptionalAgentId,
   parseAgentSessionKey,
 } from "../../routing/session-key.js";
-import { clearSessionLifecycleQueues } from "./queue/cleanup.js";
 import {
-  clearReplyRunForResetBySessionId,
-  resolveActiveReplyOperationForSessionId,
-} from "./reply-run-registry.js";
+  getSessionControllerOperation,
+  stopReplyOperationForRestart,
+} from "../../sessions/session-controller.js";
+import {
+  captureSessionTarget,
+  type SessionTarget,
+} from "../../sessions/session-controller.lifecycle.js";
+import { isReplyOperationPreBackendPhase } from "../../sessions/session-controller.state.js";
+import { clearSessionQueues } from "./queue/cleanup.js";
 
 export class SessionResetCleanupError extends Error {}
 
-/** Prepare parent facts once; cleanup observes the entry writer's in-process receipts. */
+export class SessionResetCleanupConflictError extends SessionResetCleanupError {
+  constructor() {
+    super("Reset did not complete because the session changed before cleanup. Retry /reset.");
+  }
+}
+
 export async function prepareSessionResetCleanupGuard(params: {
   agentId: string;
   storePath: string;
@@ -43,9 +55,7 @@ export async function prepareSessionResetCleanupGuard(params: {
       current?.sessionId !== params.expectedSession?.sessionId ||
       current?.lifecycleRevision !== params.expectedSession?.lifecycleRevision
     ) {
-      throw new SessionResetCleanupError(
-        "Reset did not complete because the session changed before cleanup. Retry /reset.",
-      );
+      throw new SessionResetCleanupConflictError();
     }
   };
   if (memory) {
@@ -77,9 +87,7 @@ export async function prepareSessionResetCleanupGuard(params: {
         assertCurrent: () => {
           const current = retained.readCurrent();
           if (current === undefined) {
-            throw new SessionResetCleanupError(
-              "Reset did not complete because the session changed before cleanup. Retry /reset.",
-            );
+            throw new SessionResetCleanupConflictError();
           }
           assertEntry(current);
         },
@@ -89,19 +97,20 @@ export async function prepareSessionResetCleanupGuard(params: {
   );
 }
 
-/** Reset must report unfinished child cleanup before committing a fresh conversation. */
 export async function stopSessionResetSubagents(
-  params: Parameters<typeof killSessionSubagentRuns>[0] & { assertCurrent: () => void },
-): Promise<void> {
+  params: Parameters<typeof killSessionSubagentRuns>[0] & {
+    assertCurrent: () => void;
+    beforeKill?: () => boolean | Promise<boolean>;
+  },
+): Promise<{ stopped: number; failed: number }> {
   try {
-    // Hooks and child finalizers can yield after reset accepted its parent. Fence
-    // that incarnation before selection and at every child cancellation boundary.
     params.assertCurrent();
     const result = await killSessionSubagentRuns(params);
     params.assertCurrent();
     if (result.status === "error") {
       throw new Error(result.error);
     }
+    return { stopped: result.killed, failed: 0 };
   } catch (cause) {
     if (cause instanceof SessionResetCleanupError) {
       throw cause;
@@ -113,8 +122,41 @@ export async function stopSessionResetSubagents(
   }
 }
 
+export async function stopSessionResetProcesses(params: {
+  scopeKeys: Array<string | undefined>;
+  assertCurrent: () => void;
+}): Promise<void> {
+  try {
+    params.assertCurrent();
+    await stopSessionExecProcesses(
+      params.scopeKeys.filter((key): key is string => Boolean(key)),
+      params.assertCurrent,
+    );
+  } catch (cause) {
+    if (cause instanceof SessionResetCleanupError) {
+      throw cause;
+    }
+    throw new SessionResetCleanupError(
+      "Reset did not complete because some session processes could not be confirmed stopped. Inspect them with process list and retry /reset.",
+      { cause },
+    );
+  }
+}
+
+export async function stopSessionResetWork(
+  params: Parameters<typeof stopSessionResetSubagents>[0],
+): Promise<{ stopped: number; failed: number }> {
+  const stopped = await stopSessionResetSubagents(params);
+  await stopSessionResetProcesses({
+    scopeKeys: [params.sessionKey],
+    assertCurrent: params.assertCurrent,
+  });
+  return stopped;
+}
+
 export function clearCommittedSessionResetRuntimeState(params: {
   previousSessionEntry: Pick<SessionEntry, "sessionId"> | undefined;
+  storePath: string;
   agentId: string;
   sessionKey: string;
   signal?: AbortSignal;
@@ -125,7 +167,14 @@ export function clearCommittedSessionResetRuntimeState(params: {
   }
   try {
     clearSessionResetRuntimeState([params.sessionKey, params.previousSessionEntry.sessionId], {
+      cause: "reset",
       activeReplySessionId: params.previousSessionEntry.sessionId,
+      controllerTarget: captureSessionTarget({
+        storeScope: params.storePath,
+        sessionKey: params.sessionKey,
+        agentId: params.agentId,
+        incarnation: params.previousSessionEntry.sessionId,
+      }),
       agentId: params.agentId,
       sessionKey: params.sessionKey,
       assertCurrent: () => params.signal?.throwIfAborted(),
@@ -135,11 +184,12 @@ export function clearCommittedSessionResetRuntimeState(params: {
   }
 }
 
-/** Clears queued follow-ups and pending system events visible to the resetting agent. */
 export function clearSessionResetRuntimeState(
   keys: Array<string | undefined>,
   opts: {
+    cause: "reset" | "deleted";
     agentId: string;
+    controllerTarget?: SessionTarget;
     sessionKey: string;
     activeReplySessionId?: string;
     assertCurrent: () => void;
@@ -149,16 +199,17 @@ export function clearSessionResetRuntimeState(
   clearEmbeddedSessionPromptStates([opts.activeReplySessionId]);
   clearPreparedEmbeddedAgentSettings([opts.activeReplySessionId]);
   if (opts.activeReplySessionId) {
-    clearEmbeddedSessionForkSnapshot(opts.activeReplySessionId);
+    clearPromptCacheObservations(opts.activeReplySessionId);
   }
-  const cleared = clearSessionLifecycleQueues({
+  const cleared = clearSessionQueues(
     keys,
-    agentId: opts.agentId,
-    sessionKey: opts.sessionKey,
-    sessionId: opts.activeReplySessionId,
-    assertCurrent: opts.assertCurrent,
-  });
-  for (const key of cleared.keys) {
+    opts.cause === "deleted" ? "delete" : "reset",
+    opts.controllerTarget,
+    undefined,
+    opts.assertCurrent,
+  );
+  stopRetainedSessionSends({ agentId: opts.agentId, sessionKeys: cleared }, opts.cause);
+  for (const key of cleared) {
     opts.assertCurrent();
     const owner = parseAgentSessionKey(key)?.agentId;
     if (owner && owner !== normalizeAgentId(opts.agentId)) {
@@ -170,20 +221,23 @@ export function clearSessionResetRuntimeState(
 
   if (opts.activeReplySessionId) {
     opts.assertCurrent();
-    const operation = resolveActiveReplyOperationForSessionId(opts.activeReplySessionId);
+    const operation = getSessionControllerOperation(opts.sessionKey, opts.controllerTarget);
     const ownerAgentId =
       normalizeOptionalAgentId(operation?.agentId) ?? parseAgentSessionKey(operation?.key)?.agentId;
     if (
       operation &&
       ownerAgentId === normalizeAgentId(opts.agentId) &&
       operation.sessionId === opts.activeReplySessionId &&
-      cleared.keys.some(
+      cleared.some(
         (key) =>
           key !== opts.activeReplySessionId &&
           agentSessionKeysMatchByRequestKey(operation.key, key),
       )
     ) {
-      clearReplyRunForResetBySessionId(opts.activeReplySessionId);
+      if (!isReplyOperationPreBackendPhase(operation.phase)) {
+        opts.assertCurrent();
+        stopReplyOperationForRestart(operation);
+      }
     }
   }
 }

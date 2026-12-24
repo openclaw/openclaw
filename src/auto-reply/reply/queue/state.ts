@@ -1,86 +1,84 @@
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import type { QueueMode } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import {
+  normalizeOptionalString,
+  readStringValue,
+} from "@openclaw/normalization-core/string-coerce";
+import { findModelInCatalog } from "../../../agents/model-catalog-lookup.js";
 import type { ModelCatalogEntry } from "../../../agents/model-catalog.types.js";
 import type { ModelFallbackRouteResolution } from "../../../agents/model-fallback.types.js";
-import {
-  resolveConfiguredThinkingDefault,
-  resolveThinkingSelection,
-} from "../../../agents/model-thinking-default.js";
+import { captureQueuedRecordingRevision } from "../../../agents/model-input.js";
+import { resolveModelSizeClass } from "../../../agents/model-profile-size.js";
+import { resolveConfiguredThinkingDefault } from "../../../agents/model-thinking-default.js";
+import type { ChatAbortDiagnosticReason } from "../../../agents/run-termination.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import { isRecordedAudioFact } from "../../../media/media-facts.js";
 import { normalizeAgentId } from "../../../routing/session-key.js";
-import { resolveGlobalMap } from "../../../shared/global-singleton.js";
-import { applyQueueRuntimeSettings } from "../../../utils/queue-helpers.js";
-import { normalizeThinkLevel } from "../../thinking.js";
-import { completeFollowupRunLifecycle, completeFollowupRuns } from "./lifecycle.js";
-import type { FollowupRun, QueueDropPolicy, QueueSettings } from "./types.js";
-
-type FollowupQueueState = {
-  abortController: AbortController;
-  items: FollowupRun[];
-  draining: boolean;
-  rescheduleRequested?: boolean;
-  /** Identities retained in `items` while delivery awaits; pending cap and depth must exclude them. */
-  inFlight: Set<FollowupRun>;
-  lastEnqueuedAt: number;
-  mode: QueueMode;
-  debounceMs: number;
-  cap: number;
-  dropPolicy: QueueDropPolicy;
-  droppedCount: number;
-  summaryLines: string[];
-  summarySources: FollowupRun[];
-  steerAcceptanceTail: Promise<boolean>;
-  /** Sources currently used by an async summary delivery cannot be evicted mid-run. */
-  activeSummarySources: WeakSet<FollowupRun>;
-  summaryElisions: Array<{
-    /** Storage grouping only; delivery rechecks mutable tool policy for every source. */
-    contextKey: string;
-    /** Compact sources stay strong so cancellation follows summarized content until delivery. */
-    sources: FollowupRun[];
-    /** Summary lines stay index-aligned with sources across context isolation and eviction. */
-    summaryLines: string[];
-    /** Weak source mapping keeps concurrent summary consumption identity-safe. */
-    sourceRefs: WeakMap<FollowupRun, FollowupRun>;
-  }>;
-  evictedSummaryCount: number;
-  // Collected transcript recorders retain this source after admission removes queue items.
-  lastRun?: FollowupRun["run"];
-};
+import {
+  getSessionControllerMailbox,
+  getExistingSessionControllerMailbox,
+  sessionControllerMailboxes,
+  clearSessionControllerMailbox,
+  type SessionControllerMailbox,
+} from "../../../sessions/session-controller.mailbox.js";
+import {
+  captureSessionTarget,
+  type SessionTarget,
+} from "../../../sessions/session-controller.target.js";
+import { getUserTurnTranscriptAdmissionOwner } from "../../../sessions/user-turn-transcript-admission.js";
+import { resolveThinkingPreference } from "../../thinking.shared.js";
+import { completeFollowupRunLifecycle } from "./lifecycle.js";
+import type { FollowupRun, InternalFollowupRun, QueueDropPolicy, QueueSettings } from "./types.js";
 
 export const DEFAULT_QUEUE_DEBOUNCE_MS = 500;
 export const DEFAULT_QUEUE_CAP = 20;
 export const DEFAULT_QUEUE_DROP: QueueDropPolicy = "summarize";
 
-/**
- * Share followup queues across bundled chunks so busy-session enqueue/drain
- * logic observes one queue registry per process.
- */
-const FOLLOWUP_QUEUES_KEY = Symbol.for("openclaw.followupQueues");
-
-export const FOLLOWUP_QUEUES = resolveGlobalMap<string, FollowupQueueState>(FOLLOWUP_QUEUES_KEY);
+export const followupSourceRunners = new WeakMap<
+  NonNullable<FollowupRun["controllerInput"]>,
+  (run: FollowupRun) => Promise<void>
+>();
 
 export function* followupQueueSources(
-  queue: Pick<FollowupQueueState, "items" | "summarySources" | "summaryElisions">,
+  queue: Pick<SessionControllerMailbox, "items" | "summarySources">,
 ): Generator<FollowupRun> {
   yield* queue.items;
   yield* queue.summarySources;
-  for (const entry of queue.summaryElisions) {
-    yield* entry.sources;
-  }
 }
 
-export function getExistingFollowupQueue(key: string): FollowupQueueState | undefined {
+export function getExistingFollowupQueue(
+  key: string,
+  target?: SessionTarget,
+): SessionControllerMailbox | undefined {
   const cleaned = key.trim();
-  return cleaned ? FOLLOWUP_QUEUES.get(cleaned) : undefined;
+  if (!cleaned) {
+    return undefined;
+  }
+  const mailbox = getExistingSessionControllerMailbox(cleaned, target);
+  return mailbox && (mailbox.entries.length || mailbox.claim || mailbox.droppedCount)
+    ? mailbox
+    : undefined;
 }
 
-export function hasPendingFollowupQueueWork(keys: Iterable<string | undefined>): boolean {
+export function hasPendingFollowupQueueWork(
+  keys: Iterable<string | undefined>,
+  scope?: Pick<SessionTarget, "storeScope" | "agentId">,
+): boolean {
+  const seen = new Set<string>();
   for (const key of keys) {
     const cleaned = normalizeOptionalString(key);
-    if (!cleaned) {
+    if (!cleaned || seen.has(cleaned)) {
       continue;
     }
-    const queue = FOLLOWUP_QUEUES.get(cleaned);
+    seen.add(cleaned);
+    const queue = getExistingFollowupQueue(
+      cleaned,
+      scope
+        ? captureSessionTarget({
+            storeScope: scope.storeScope,
+            sessionKey: cleaned,
+            agentId: scope.agentId,
+          })
+        : undefined,
+    );
     if (queue && (queue.items.length > 0 || queue.inFlight.size > 0 || queue.droppedCount > 0)) {
       return true;
     }
@@ -88,102 +86,29 @@ export function hasPendingFollowupQueueWork(keys: Iterable<string | undefined>):
   return false;
 }
 
-type SummaryElisionCapState = Pick<
-  FollowupQueueState,
-  "activeSummarySources" | "cap" | "evictedSummaryCount" | "summaryElisions"
->;
-
-export function trimSummaryElisionsToCap(queue: SummaryElisionCapState): void {
-  let sourceCount = queue.summaryElisions.reduce(
-    (count, entry) =>
-      count + entry.sources.filter((source) => !queue.activeSummarySources.has(source)).length,
-    0,
-  );
-  while (sourceCount > queue.cap) {
-    let evicted = false;
-    for (const [entryIndex, entry] of queue.summaryElisions.entries()) {
-      const sourceIndex = entry.sources.findIndex(
-        (source) => !queue.activeSummarySources.has(source),
-      );
-      if (sourceIndex < 0) {
-        continue;
-      }
-      const [source] = entry.sources.splice(sourceIndex, 1);
-      entry.summaryLines.splice(sourceIndex, 1);
-      queue.evictedSummaryCount += 1;
-      sourceCount -= 1;
-      if (source) {
-        completeFollowupRunLifecycle(source);
-      }
-      if (entry.sources.length === 0) {
-        queue.summaryElisions.splice(entryIndex, 1);
-      }
-      evicted = true;
-      break;
-    }
-    if (!evicted) {
-      // A deferred delivery temporarily retains at most one queue-cap-sized active set.
-      return;
-    }
-  }
+export function getFollowupQueue(
+  key: string,
+  settings: QueueSettings,
+  target?: SessionTarget,
+): SessionControllerMailbox {
+  const mailbox = getSessionControllerMailbox(key, target);
+  mailbox.mode = settings.mode;
+  mailbox.debounceMs =
+    typeof settings.debounceMs === "number" ? Math.max(0, settings.debounceMs) : mailbox.debounceMs;
+  mailbox.cap =
+    typeof settings.cap === "number" && settings.cap > 0 ? Math.floor(settings.cap) : mailbox.cap;
+  mailbox.dropPolicy = settings.dropPolicy ?? mailbox.dropPolicy;
+  return mailbox;
 }
 
-export function getFollowupQueue(key: string, settings: QueueSettings): FollowupQueueState {
-  const existing = FOLLOWUP_QUEUES.get(key);
-  const queue: FollowupQueueState = existing ?? {
-    abortController: new AbortController(),
-    items: [],
-    draining: false,
-    inFlight: new Set(),
-    lastEnqueuedAt: 0,
-    mode: settings.mode,
-    debounceMs: DEFAULT_QUEUE_DEBOUNCE_MS,
-    cap: DEFAULT_QUEUE_CAP,
-    dropPolicy: DEFAULT_QUEUE_DROP,
-    droppedCount: 0,
-    summaryLines: [],
-    summarySources: [],
-    steerAcceptanceTail: Promise.resolve(true),
-    activeSummarySources: new WeakSet(),
-    summaryElisions: [],
-    evictedSummaryCount: 0,
-  };
-  applyQueueRuntimeSettings({
-    target: queue,
-    settings,
-  });
-  if (existing) {
-    trimSummaryElisionsToCap(queue);
-  } else {
-    FOLLOWUP_QUEUES.set(key, queue);
-  }
-  return queue;
-}
-
-export function clearFollowupQueueContent(queue: FollowupQueueState): void {
-  queue.items.length = 0;
-  queue.droppedCount = 0;
-  queue.summaryLines = [];
-  queue.summarySources = [];
-  queue.summaryElisions = [];
-  queue.evictedSummaryCount = 0;
-}
-
-export function clearFollowupQueue(key: string): number {
-  const cleaned = key.trim();
-  const queue = getExistingFollowupQueue(cleaned);
-  if (!queue) {
-    return 0;
-  }
-  queue.abortController.abort();
-  const cleared = queue.items.length + queue.droppedCount;
-  completeFollowupRuns(followupQueueSources(queue));
-  clearFollowupQueueContent(queue);
-  queue.inFlight.clear();
-  queue.lastRun = undefined;
-  queue.lastEnqueuedAt = 0;
-  FOLLOWUP_QUEUES.delete(cleaned);
-  return cleared;
+/** @internal Exposed for unit tests only. */
+export function clearFollowupQueue(
+  key: string,
+  cause: ChatAbortDiagnosticReason,
+  captured?: SessionControllerMailbox,
+): number {
+  const queue = captured ?? getExistingSessionControllerMailbox(key.trim());
+  return queue ? clearSessionControllerMailbox(queue, completeFollowupRunLifecycle, cause) : 0;
 }
 
 export function clearRemovedQueuedAuthProfiles(params: {
@@ -195,8 +120,6 @@ export function clearRemovedQueuedAuthProfiles(params: {
     if (!removed?.size) {
       return;
     }
-    // Pending work retains config as well as a selected account. Clear both sources
-    // so a later model switch cannot restore the deleted account from its snapshot.
     run.config = params.rewriteConfig(run.config);
     if (run.authProfileId && removed.has(run.authProfileId)) {
       delete run.authProfileId;
@@ -208,7 +131,7 @@ export function clearRemovedQueuedAuthProfiles(params: {
       delete probe.fallbackAuthProfileIdSource;
     }
   };
-  for (const queue of FOLLOWUP_QUEUES.values()) {
+  for (const queue of sessionControllerMailboxes()) {
     if (queue.lastRun) {
       clearRun(queue.lastRun);
     }
@@ -219,23 +142,25 @@ export function clearRemovedQueuedAuthProfiles(params: {
 }
 
 export function refreshQueuedFollowupSession(params: {
-  key: string;
+  target: SessionTarget;
   previousSessionId?: string;
   nextSessionId?: string;
   nextSessionFile?: string;
+  explicitModelSelection?: boolean;
   nextProvider?: string;
   nextModel?: string;
   nextRouteResolution?: ModelFallbackRouteResolution;
   nextModelOverrideSource?: "auto" | "user";
   nextAuthProfileId?: string;
   nextAuthProfileIdSource?: "auto" | "user";
+  nextCyberAccessProgram?: FollowupRun["run"]["cyberAccessProgram"] | null;
   nextThinking?: {
     level?: string;
     catalog?: ModelCatalogEntry[];
     agentRuntime?: string | null;
   };
 }): void {
-  const queue = getExistingFollowupQueue(params.key);
+  const queue = getExistingFollowupQueue(params.target.sessionKey, params.target);
   if (!queue) {
     return;
   }
@@ -243,20 +168,20 @@ export function refreshQueuedFollowupSession(params: {
     Boolean(params.previousSessionId) &&
     Boolean(params.nextSessionId) &&
     params.previousSessionId !== params.nextSessionId;
-  const hasNextModelRoute =
-    typeof params.nextProvider === "string" || typeof params.nextModel === "string";
+  const hasNextModelRoute = params.nextProvider !== undefined || params.nextModel !== undefined;
   const shouldRewriteModelSelection =
     hasNextModelRoute || Object.hasOwn(params, "nextModelOverrideSource");
   const shouldRewriteSelection =
     shouldRewriteModelSelection ||
     Object.hasOwn(params, "nextAuthProfileId") ||
     Object.hasOwn(params, "nextAuthProfileIdSource") ||
+    params.nextCyberAccessProgram !== undefined ||
     params.nextThinking !== undefined;
   if (!shouldRewriteSession && !shouldRewriteSelection) {
     return;
   }
 
-  const rewriteRun = (run: FollowupRun["run"]) => {
+  const rewriteRun = (run: InternalFollowupRun["run"]) => {
     if (shouldRewriteSession && run.sessionId === params.previousSessionId) {
       run.sessionId = params.nextSessionId!;
       const nextSessionFile = normalizeOptionalString(params.nextSessionFile);
@@ -265,10 +190,10 @@ export function refreshQueuedFollowupSession(params: {
       }
     }
     if (shouldRewriteSelection) {
-      if (typeof params.nextProvider === "string") {
+      if (params.nextProvider !== undefined) {
         run.provider = params.nextProvider;
       }
-      if (typeof params.nextModel === "string") {
+      if (params.nextModel !== undefined) {
         run.model = params.nextModel;
       }
       if (hasNextModelRoute) {
@@ -282,6 +207,18 @@ export function refreshQueuedFollowupSession(params: {
         run.hasSessionModelOverride =
           params.nextModelOverrideSource !== undefined && Boolean(run.provider || run.model);
         run.modelOverrideSource = params.nextModelOverrideSource;
+        const scheduledAutomation = run.scheduledAutomation;
+        if (scheduledAutomation?.modelFallbackPolicy) {
+          run.scheduledAutomation = {
+            ...scheduledAutomation,
+            modelFallbackPolicy: {
+              ...scheduledAutomation.modelFallbackPolicy,
+              sessionModelOverrideSource: run.hasSessionModelOverride
+                ? params.nextModelOverrideSource
+                : undefined,
+            },
+          };
+        }
       }
       if (Object.hasOwn(params, "nextAuthProfileId")) {
         run.authProfileId = normalizeOptionalString(params.nextAuthProfileId);
@@ -289,29 +226,46 @@ export function refreshQueuedFollowupSession(params: {
       if (Object.hasOwn(params, "nextAuthProfileIdSource")) {
         run.authProfileIdSource = run.authProfileId ? params.nextAuthProfileIdSource : undefined;
       }
+      if (params.nextCyberAccessProgram !== undefined) {
+        run.cyberAccessProgram = params.nextCyberAccessProgram ?? undefined;
+      }
+      const prepared = run.preparedModelProfile;
+      const profileContext = prepared?.modelProfile.resolved.context;
+      const nextRuntime = params.nextThinking?.agentRuntime;
+      const nextThinkingModel =
+        prepared && params.nextThinking
+          ? findModelInCatalog(params.nextThinking.catalog ?? [], run.provider, run.model)
+          : undefined;
+      if (
+        profileContext &&
+        (profileContext.providerId !== run.provider ||
+          profileContext.canonicalModelId !== run.model ||
+          (nextRuntime !== undefined &&
+            profileContext.runtime !== (nextRuntime === "openclaw" ? "embedded" : nextRuntime)) ||
+          (params.nextThinking &&
+            (profileContext.wireModelId !== nextThinkingModel?.id ||
+              profileContext.modelSizeClass !==
+                resolveModelSizeClass(profileContext.runtime, nextThinkingModel) ||
+              prepared?.catalogCanonicalModelId !==
+                readStringValue(nextThinkingModel?.params?.canonicalModelId))))
+      ) {
+        delete run.preparedModelProfile;
+      }
       if (params.nextThinking) {
         run.thinkingCatalog = params.nextThinking.catalog;
-        const explicitLevel =
-          run.thinkLevelOverride === "default"
-            ? undefined
-            : (run.thinkLevelOverride ?? normalizeThinkLevel(params.nextThinking.level));
-        run.thinkingExplicit =
-          explicitLevel !== undefined ||
+        const preference = resolveThinkingPreference(
+          run.thinkLevelOverride,
+          params.nextThinking.level,
+        );
+        run.thinkLevel =
+          preference.level ??
           resolveConfiguredThinkingDefault({
             cfg: run.config,
             agentId: run.agentId,
             provider: run.provider,
             model: run.model,
-          }) !== undefined;
-        run.thinkLevel = resolveThinkingSelection({
-          cfg: run.config,
-          agentId: run.agentId,
-          provider: run.provider,
-          model: run.model,
-          catalog: params.nextThinking.catalog,
-          agentRuntime: params.nextThinking.agentRuntime,
-          level: explicitLevel,
-        }).requestedLevel;
+          });
+        run.thinkingExplicit = run.thinkLevel !== undefined;
       }
     }
   };
@@ -321,5 +275,22 @@ export function refreshQueuedFollowupSession(params: {
   }
   for (const item of followupQueueSources(queue)) {
     rewriteRun(item.run);
+    if (
+      params.explicitModelSelection &&
+      item.userTurnTranscriptRecorder &&
+      item.media?.some(isRecordedAudioFact)
+    ) {
+      const owner = getUserTurnTranscriptAdmissionOwner(item.userTurnTranscriptRecorder);
+      if (owner) {
+        owner.queuedRecordingRevision = captureQueuedRecordingRevision({
+          config: item.run.config,
+          agentId: item.run.agentId,
+          provider: item.run.provider,
+          model: item.run.model,
+          runtime: params.nextThinking?.agentRuntime,
+          profileId: item.run.authProfileId,
+        }).catch(() => undefined);
+      }
+    }
   }
 }

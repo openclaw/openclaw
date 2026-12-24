@@ -14,11 +14,14 @@ import {
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import { withStateMigrationBackupForTest } from "../state/openclaw-state-schema.test-support.js";
 import { createTrackedTempDirs } from "../test-utils/tracked-temp-dirs.js";
 import {
+  createCallerModeExecutionFixture,
   createCallerModeSnapshot,
   expectBlockedTailInPlanOrder,
   snapshotFiles,
+  writeLegacyDoctorAndTuiSources as writeLegacyDoctorSources,
   writeLegacyStateSchemaV1,
 } from "./state-migrations.caller-mode.test-helpers.js";
 import * as deviceIdentityMigrations from "./state-migrations.device-identity.js";
@@ -40,50 +43,9 @@ function candidateAt(
   return { root, version: "test" };
 }
 
-function writeLegacyDoctorSources(
-  stateDir: string,
-  tuiValue: unknown,
-): {
-  execPath: string;
-  tuiPath: string;
-} {
-  const execPath = path.join(stateDir, "exec-approvals.json");
-  const tuiPath = path.join(stateDir, "tui", "last-session.json");
-  fs.mkdirSync(path.dirname(tuiPath), { recursive: true });
-  fs.writeFileSync(
-    execPath,
-    `${JSON.stringify({
-      version: 1,
-      defaults: { security: "allowlist", ask: "on-miss" },
-      agents: { main: { allowlist: [{ pattern: "/usr/bin/rg" }] } },
-    })}\n`,
-  );
-  fs.writeFileSync(tuiPath, `${JSON.stringify(tuiValue)}\n`);
-  return { execPath, tuiPath };
-}
-
 async function makeFixture() {
   const root = await tempDirs.make("openclaw-doctor-caller-refusal-");
-  const homeDir = path.join(root, "home");
-  const stateDir = path.join(root, "copied-state");
-  const configPath = path.join(root, "copied-openclaw.json");
-  fs.mkdirSync(homeDir, { recursive: true });
-  fs.mkdirSync(stateDir, { recursive: true });
-  fs.symlinkSync(
-    path.resolve("extensions"),
-    path.join(root, "extensions"),
-    process.platform === "win32" ? "junction" : "dir",
-  );
-  fs.writeFileSync(configPath, "{}\n");
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    HOME: homeDir,
-    OPENCLAW_BUNDLED_PLUGINS_DIR: path.resolve("extensions"),
-    OPENCLAW_CONFIG_PATH: configPath,
-    OPENCLAW_STATE_DIR: stateDir,
-    OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1",
-  };
-  return { root, homeDir, stateDir, configPath, env };
+  return createCallerModeExecutionFixture(root, true);
 }
 
 async function makeCallerModeFixture() {
@@ -95,13 +57,50 @@ async function makeCallerModeFixture() {
   return fixture;
 }
 
-function planFixture(fixture: Awaited<ReturnType<typeof makeFixture>>) {
+type PlanParams = Parameters<typeof planLegacyStateMigrationsReadOnly>[0];
+
+function planFixture(
+  fixture: Awaited<ReturnType<typeof makeFixture>>,
+  options: Partial<Pick<PlanParams, "mode" | "env" | "legacySessionSurfaces">> = {},
+) {
   return planLegacyStateMigrationsReadOnly({
     mode: "doctor",
     candidate: candidateAt(fixture.root),
     snapshot: createCallerModeSnapshot(fixture),
     env: fixture.env,
+    ...options,
   });
+}
+
+function expectDeferredTail(plan: LegacyStateMigrationPlan, blockerIndex: number) {
+  const tail = plan.steps.slice(blockerIndex + 1);
+  expect(tail).toEqual(
+    tail.map((step) =>
+      expect.objectContaining({
+        id: step.id,
+        outcome: "deferred",
+        refusal: expect.objectContaining({ code: "blocked-by-prior-refusal" }),
+      }),
+    ),
+  );
+}
+
+function seedPendingWal(databasePath: string) {
+  const walPath = `${databasePath}-wal`;
+  const sharedMemoryPath = `${databasePath}-shm`;
+  const database = new DatabaseSync(databasePath);
+  database.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA wal_autocheckpoint = 0;
+      CREATE TABLE marker (value TEXT NOT NULL);
+      INSERT INTO marker(value) VALUES ('pending');
+    `);
+  const walBytes = fs.readFileSync(walPath);
+  const sharedMemoryBytes = fs.readFileSync(sharedMemoryPath);
+  database.close();
+  fs.writeFileSync(walPath, walBytes);
+  fs.writeFileSync(sharedMemoryPath, sharedMemoryBytes);
+  return { walPath, sharedMemoryPath };
 }
 
 afterEach(async () => {
@@ -145,10 +144,7 @@ describe("legacy state migration read-only refusals", () => {
   it("returns a closed refusal when read-only detection cannot produce a safe plan", async () => {
     const fixture = await makeFixture();
     const before = snapshotFiles(fixture.root);
-    const plan = await planLegacyStateMigrationsReadOnly({
-      mode: "doctor",
-      candidate: candidateAt(fixture.root),
-      snapshot: createCallerModeSnapshot(fixture),
+    const plan = await planFixture(fixture, {
       env: fixture.env,
       legacySessionSurfaces: { surfaces: [], failures: ["session surface unavailable"] },
     });
@@ -164,15 +160,7 @@ describe("legacy state migration read-only refusals", () => {
       outcome: "deferred",
       refusal: { code: "migration-detection-warning" },
     });
-    expect(plan.steps.slice(detectionIndex + 1)).toEqual(
-      plan.steps.slice(detectionIndex + 1).map((step) =>
-        expect.objectContaining({
-          id: step.id,
-          outcome: "deferred",
-          refusal: expect.objectContaining({ code: "blocked-by-prior-refusal" }),
-        }),
-      ),
-    );
+    expectDeferredTail(plan, detectionIndex);
     expect(snapshotFiles(fixture.root)).toEqual(before);
   });
 
@@ -189,10 +177,7 @@ describe("legacy state migration read-only refusals", () => {
       },
     ) as typeof EMPTY_LEGACY_SESSION_SURFACES;
 
-    const plan = await planLegacyStateMigrationsReadOnly({
-      mode: "doctor",
-      candidate: candidateAt(fixture.root),
-      snapshot: createCallerModeSnapshot(fixture),
+    const plan = await planFixture(fixture, {
       env: fixture.env,
       legacySessionSurfaces,
     });
@@ -214,10 +199,7 @@ describe("legacy state migration read-only refusals", () => {
     fs.writeFileSync(path.join(externalOAuthDir, "telegram-allowFrom.json"), '["user"]\n');
     const before = snapshotFiles(fixture.root);
 
-    const plan = await planLegacyStateMigrationsReadOnly({
-      mode: "doctor",
-      candidate: candidateAt(fixture.root),
-      snapshot: createCallerModeSnapshot(fixture),
+    const plan = await planFixture(fixture, {
       env: { ...fixture.env, OPENCLAW_OAUTH_DIR: externalOAuthDir },
     });
 
@@ -227,15 +209,7 @@ describe("legacy state migration read-only refusals", () => {
       outcome: "deferred",
       refusal: { code: "oauth-dir-outside-snapshot" },
     });
-    expect(plan.steps.slice(blockerIndex + 1)).toEqual(
-      plan.steps.slice(blockerIndex + 1).map((step) =>
-        expect.objectContaining({
-          id: step.id,
-          outcome: "deferred",
-          refusal: expect.objectContaining({ code: "blocked-by-prior-refusal" }),
-        }),
-      ),
-    );
+    expectDeferredTail(plan, blockerIndex);
     expect(snapshotFiles(fixture.root)).toEqual(before);
   });
 
@@ -253,12 +227,9 @@ describe("legacy state migration read-only refusals", () => {
         }
       }
       const before = snapshotFiles(fixture.root);
-      const inspect = vi.spyOn(sharedAuthBootstrap, "inspectSharedAuthLegacyRowsReadOnly");
+      const inspect = vi.spyOn(sharedAuthBootstrap, "inspectSharedAuthLegacyRowsReadOnlyAsync");
 
-      const plan = await planLegacyStateMigrationsReadOnly({
-        mode: "doctor",
-        candidate: candidateAt(fixture.root),
-        snapshot: createCallerModeSnapshot(fixture),
+      const plan = await planFixture(fixture, {
         env: {
           ...fixture.env,
           OPENCLAW_AGENT_DIR: pathStyle === "tilde" ? "~/relocated-auth" : authDir,
@@ -287,6 +258,30 @@ describe("legacy state migration read-only refusals", () => {
     },
   );
 
+  it("refuses a configured auth owner outside the copied snapshot without reading it", async () => {
+    const fixture = await makeFixture();
+    const ownerDir = path.join(fixture.homeDir, "ops-agent");
+    fs.writeFileSync(
+      fixture.configPath,
+      JSON.stringify({
+        agents: {
+          ownership: "explicit",
+          defaults: { authInheritance: { agentId: "ops" } },
+          entries: { ops: { agentDir: ownerDir } },
+        },
+      }),
+    );
+    const inspect = vi.spyOn(sharedAuthBootstrap, "inspectSharedAuthLegacyRowsReadOnlyAsync");
+    const plan = await planFixture(fixture);
+
+    expect(plan.refusal?.code).toBe("shared-auth-source-outside-snapshot");
+    expect(plan.steps.find((step) => step.id === "migration-detection")?.source).toContainEqual({
+      kind: "sqlite",
+      path: path.join(ownerDir, "openclaw-agent.sqlite"),
+    });
+    expect(inspect).not.toHaveBeenCalled();
+  });
+
   it("preserves a snapshot-bound OAuth directory in the read-only plan", async () => {
     const fixture = await makeFixture();
     const oauthDir = path.join(fixture.stateDir, "operator-credentials");
@@ -294,10 +289,7 @@ describe("legacy state migration read-only refusals", () => {
     fs.mkdirSync(oauthDir);
     fs.writeFileSync(pairingPath, '{"version":1,"requests":[]}\n');
 
-    const plan = await planLegacyStateMigrationsReadOnly({
-      mode: "doctor",
-      candidate: candidateAt(fixture.root),
-      snapshot: createCallerModeSnapshot(fixture),
+    const plan = await planFixture(fixture, {
       env: { ...fixture.env, OPENCLAW_OAUTH_DIR: oauthDir },
     });
 
@@ -309,20 +301,7 @@ describe("legacy state migration read-only refusals", () => {
   it("rejects a WAL symlink before shared-memory classification can inspect its target", async () => {
     const fixture = await makeFixture();
     const databasePath = path.join(fixture.stateDir, "snapshot.sqlite");
-    const walPath = `${databasePath}-wal`;
-    const sharedMemoryPath = `${databasePath}-shm`;
-    const database = new DatabaseSync(databasePath);
-    database.exec(`
-      PRAGMA journal_mode = WAL;
-      PRAGMA wal_autocheckpoint = 0;
-      CREATE TABLE marker (value TEXT NOT NULL);
-      INSERT INTO marker(value) VALUES ('pending');
-    `);
-    const walBytes = fs.readFileSync(walPath);
-    const sharedMemoryBytes = fs.readFileSync(sharedMemoryPath);
-    database.close();
-    fs.writeFileSync(walPath, walBytes);
-    fs.writeFileSync(sharedMemoryPath, sharedMemoryBytes);
+    const { walPath } = seedPendingWal(databasePath);
 
     const externalDirectory = path.join(fixture.root, "external-wal-target");
     fs.mkdirSync(externalDirectory);
@@ -340,19 +319,7 @@ describe("legacy state migration read-only refusals", () => {
   it("hashes verified SQLite shared memory without reopening its pathname", async () => {
     const fixture = await makeFixture();
     const databasePath = path.join(fixture.stateDir, "stable.sqlite");
-    const sharedMemoryPath = `${databasePath}-shm`;
-    const database = new DatabaseSync(databasePath);
-    database.exec(`
-      PRAGMA journal_mode = WAL;
-      PRAGMA wal_autocheckpoint = 0;
-      CREATE TABLE marker (value TEXT NOT NULL);
-      INSERT INTO marker(value) VALUES ('pending');
-    `);
-    const walBytes = fs.readFileSync(`${databasePath}-wal`);
-    const sharedMemoryBytes = fs.readFileSync(sharedMemoryPath);
-    database.close();
-    fs.writeFileSync(`${databasePath}-wal`, walBytes);
-    fs.writeFileSync(sharedMemoryPath, sharedMemoryBytes);
+    const { sharedMemoryPath } = seedPendingWal(databasePath);
     const realOpen = fs.promises.open.bind(fs.promises);
     let sharedMemoryOpenCount = 0;
     const openSpy = vi.spyOn(fs.promises, "open").mockImplementation(async (...args) => {
@@ -388,12 +355,7 @@ describe("legacy state migration read-only refusals", () => {
     fs.writeFileSync(fixture.configPath, `${JSON.stringify(cfg)}\n`);
     const pairingBefore = readChannelPairingStateSnapshot("telegram", fixture.env);
 
-    const plan = await planLegacyStateMigrationsReadOnly({
-      mode: "automatic",
-      candidate: candidateAt(fixture.root),
-      snapshot: createCallerModeSnapshot(fixture),
-      env: fixture.env,
-    });
+    const plan = await planFixture(fixture, { mode: "automatic" });
     expect(plan.steps.map((step) => step.id)).not.toContain("skill-workshop");
     expect(plan.steps.map((step) => step.id)).not.toContain("channel-pairing");
     expect(fs.readFileSync(pairingPath, "utf8")).toBe(pairingBytes);
@@ -460,12 +422,7 @@ module.exports = { stateMigrations: [{
       },
     };
     fs.writeFileSync(fixture.configPath, `${JSON.stringify(cfg)}\n`);
-    const plan = await planLegacyStateMigrationsReadOnly({
-      mode: "automatic",
-      candidate: candidateAt(fixture.root),
-      snapshot: createCallerModeSnapshot(fixture),
-      env: fixture.env,
-    });
+    const plan = await planFixture(fixture, { mode: "automatic" });
 
     const result = await autoMigrateLegacyState({
       cfg,
@@ -537,11 +494,7 @@ module.exports = { stateMigrations: [{
   it.runIf(process.platform !== "win32")(
     "refuses a symlinked state snapshot before migration detection",
     async () => {
-      const fixture = await makeFixture();
-      fs.writeFileSync(
-        fixture.configPath,
-        `${JSON.stringify({ plugins: { entries: { "candidate-plugin": { enabled: true } } } })}\n`,
-      );
+      const fixture = await makeCallerModeFixture();
       const stateProbePath = path.join(fixture.stateDir, "identity-probe.json");
       fs.writeFileSync(stateProbePath, "{}\n");
       const discoverTargets = vi.spyOn(sessionTargets, "resolveConfiguredAgentDatabaseTargets");
@@ -569,12 +522,7 @@ module.exports = { stateMigrations: [{
       expect(plan.snapshot.stateDigest).toBeUndefined();
       expect(discoverTargets).not.toHaveBeenCalled();
 
-      const authorizedPlan = await planLegacyStateMigrationsReadOnly({
-        mode: "doctor",
-        candidate: candidateAt(fixture.root),
-        snapshot: createCallerModeSnapshot(fixture),
-        env: fixture.env,
-      });
+      const authorizedPlan = await planFixture(fixture);
       expect(authorizedPlan.steps.find((step) => step.id === "migration-detection")).toBeDefined();
       expect(discoverTargets).toHaveBeenCalled();
     },
@@ -672,15 +620,7 @@ module.exports = { stateMigrations: [{
       outcome: "deferred",
       refusal: { code: "session-target-outside-snapshot" },
     });
-    expect(plan.steps.slice(blockerIndex + 1)).toEqual(
-      plan.steps.slice(blockerIndex + 1).map((step) =>
-        expect.objectContaining({
-          id: step.id,
-          outcome: "deferred",
-          refusal: expect.objectContaining({ code: "blocked-by-prior-refusal" }),
-        }),
-      ),
-    );
+    expectDeferredTail(plan, blockerIndex);
     expect(fs.readFileSync(externalDatabasePath, "utf8")).toBe("external\n");
   });
 
@@ -751,12 +691,7 @@ module.exports = { stateMigrations: [{
         database.exec("CREATE TABLE audit_events (broken TEXT)");
         database.close();
       }
-      const plan = await planLegacyStateMigrationsReadOnly({
-        mode: "automatic",
-        candidate: candidateAt(fixture.root),
-        snapshot: createCallerModeSnapshot(fixture),
-        env: fixture.env,
-      });
+      const plan = await planFixture(fixture, { mode: "automatic" });
       const failure = new Error(`synthetic automatic ${blockerId} failure`);
       const config = property
         ? (Object.defineProperty({}, property, {
@@ -802,13 +737,15 @@ module.exports = { stateMigrations: [{
       },
     }) as OpenClawConfig;
 
-    const result = await autoMigrateLegacyState({
-      cfg,
-      doctorOnlyStateMigrations: true,
-      env: fixture.env,
-      homedir: () => fixture.homeDir,
-      legacySessionSurfaces: EMPTY_LEGACY_SESSION_SURFACES,
-    });
+    const result = await withStateMigrationBackupForTest({ env: fixture.env }, () =>
+      autoMigrateLegacyState({
+        cfg,
+        doctorOnlyStateMigrations: true,
+        env: fixture.env,
+        homedir: () => fixture.homeDir,
+        legacySessionSurfaces: EMPTY_LEGACY_SESSION_SURFACES,
+      }),
+    );
 
     expectBlockedTailInPlanOrder({
       plan,
@@ -826,7 +763,7 @@ module.exports = { stateMigrations: [{
     expect(result.stepReceipts[0]).toMatchObject({ outcome: "completed" });
     expect(result.stepReceipts[0]?.changes.length).toBeGreaterThan(0);
     expect(result.stepReceipts[1]).toMatchObject({
-      id: "plugin-install-index",
+      id: "retired-core-state",
       outcome: "skipped",
     });
     expect(result.stepReceipts[2]).toMatchObject({

@@ -1,10 +1,8 @@
 import { MemoryRecallEmbeddingError, runWithTimeout } from "./embeddings.js";
 import type { MemorySearchResult } from "./lancedb-store.js";
 
-/** Run embedding and search under one deadline; callers retain cooldown and result policy. */
 export function startMemoryRecall(params: {
   timeoutMs: number;
-  /** Read the remaining budget after caller-side query preparation, just before dispatch. */
   embed: (timeoutMs: () => number) => Promise<number[]>;
   search: (vector: number[], timeoutMs: number) => Promise<MemorySearchResult[]>;
   beforeSearch?: () => void;
@@ -15,18 +13,22 @@ export function startMemoryRecall(params: {
     task: async (deadlineAtMs) => {
       let vector: number[];
       try {
-        vector = await params.embed(() => Math.max(1, deadlineAtMs - Date.now()));
+        vector = await params.embed(() =>
+          Math.max(1, Math.floor(deadlineAtMs - performance.now())),
+        );
       } catch (error) {
         throw new MemoryRecallEmbeddingError(error);
       }
+      if (performance.now() >= deadlineAtMs) {
+        return [];
+      }
       params.beforeSearch?.();
       phase = "search";
-      return await params.search(vector, Math.max(0, deadlineAtMs - Date.now()));
+      return await params.search(vector, Math.max(0, Math.floor(deadlineAtMs - performance.now())));
     },
   });
   return {
     result,
-    // Read the live phase after the caller's post-await authority check.
     get phase(): "embedding" | "search" {
       return phase;
     },

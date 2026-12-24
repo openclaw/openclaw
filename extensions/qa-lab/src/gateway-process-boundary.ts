@@ -1,11 +1,13 @@
 import type { ChildProcess } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isRecord } from "openclaw/plugin-sdk/channel-secret-basic-runtime";
+import { isStringArray } from "openclaw/plugin-sdk/collection-input-runtime";
 import { isPathInside } from "openclaw/plugin-sdk/file-access-runtime";
+import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { replaceFileAtomic } from "openclaw/plugin-sdk/security-runtime";
 import { QA_CHILD_STDOUT_MAX_BYTES } from "./child-output.js";
 import { runQaScenarioCommandLifecycle } from "./test-file-scenario-command-lifecycle.js";
@@ -82,10 +84,6 @@ type QaGatewayProcessBoundaryEvidenceLaunch = {
   terminalState?: "failed-before-ready" | "ready-exited";
 };
 
-function sha256(value: Buffer | string) {
-  return createHash("sha256").update(value).digest("hex");
-}
-
 function compareStrings(left: readonly string[], right: readonly string[]) {
   return left.length === right.length && left.every((value, index) => value === right[index]);
 }
@@ -153,8 +151,7 @@ function parseQaGatewayProcessSandboxProof(value: unknown) {
     !isRecord(value) ||
     value.version !== PROCESS_BOUNDARY_VERSION ||
     value.status !== "pass" ||
-    !Array.isArray(value.envKeys) ||
-    !value.envKeys.every((key) => typeof key === "string")
+    !isStringArray(value.envKeys)
   ) {
     throw new Error("invalid process-boundary sandbox proof");
   }
@@ -281,8 +278,6 @@ export async function createQaGatewayProcessBoundaryController(params: {
     label: string,
     timeoutMs: number,
   ) {
-    // The proxy gets its own process group; the verified SUT identity and its
-    // UID-quiescence checks remain owned by the launcher, never this cleanup.
     const result = await runQaScenarioCommandLifecycle({
       command: params.launcherPath,
       args: [...args],
@@ -420,7 +415,7 @@ export async function createQaGatewayProcessBoundaryController(params: {
       envKeys,
     };
     const commandBytes = Buffer.from(`${JSON.stringify(command)}\n`);
-    const commandSha256 = sha256(commandBytes);
+    const commandSha256 = sha256Hex(commandBytes);
     await writeAtomicFile(commandFilePath, commandBytes);
     await retainCredentialLease();
     return {
@@ -491,7 +486,7 @@ export async function createQaGatewayProcessBoundaryController(params: {
     if (
       handoff.commandFile.path !== commandPath ||
       handoff.commandFile.sha256 !== acceptParams.prepared.commandSha256 ||
-      sha256(await fs.readFile(commandPath)) !== acceptParams.prepared.commandSha256
+      sha256Hex(await fs.readFile(commandPath)) !== acceptParams.prepared.commandSha256
     ) {
       throw new Error("process-boundary command digest mismatch");
     }
@@ -505,7 +500,7 @@ export async function createQaGatewayProcessBoundaryController(params: {
     );
     const expectedCwd = path.resolve(tempRoot, acceptParams.prepared.command.cwdRelative);
     const expectedExecutablePath = await fs.realpath(acceptParams.prepared.command.executable);
-    const expectedCmdlineSha256 = sha256(
+    const expectedCmdlineSha256 = sha256Hex(
       commandLineBytes(
         acceptParams.prepared.command.executable,
         acceptParams.prepared.command.argv,
@@ -603,8 +598,6 @@ export async function createQaGatewayProcessBoundaryController(params: {
       }
     } catch (error) {
       await terminateUidUntilQuiescent();
-      // The unique SUT UID is the terminal isolation boundary. The fallback only
-      // returns after repeated empty UID probes, so lease quarantine can end.
       await clearCredentialLeaseRetention();
       throw error;
     }
@@ -623,8 +616,6 @@ export async function createQaGatewayProcessBoundaryController(params: {
 
   const markReady = async (identity: QaGatewayVerifiedProcessIdentity) => {
     const runtimeProof = await runBoundaryVerification(identity.identityFilePath, "live");
-    // The SUT invokes dist/index.js through the gateway fast path, which preserves
-    // argv. A changed digest means it exec'd or retitled before readiness.
     if (
       runtimeProof.generation !== identity.generation ||
       runtimeProof.pid !== identity.pid ||
@@ -645,8 +636,6 @@ export async function createQaGatewayProcessBoundaryController(params: {
   const markExited = async (identity: QaGatewayVerifiedProcessIdentity) => {
     const termination = await terminateWithRetry(identity.identityFilePath);
     if (termination) {
-      // Identity evidence degraded, but the unique SUT UID reached verified
-      // quiescence before this fallback result was returned.
       await clearCredentialLeaseRetention();
       throw termination;
     }
@@ -673,7 +662,6 @@ export async function createQaGatewayProcessBoundaryController(params: {
       ),
     evidencePath,
     retainCredentialLeasePath,
-    retainCredentialLease,
   };
 }
 

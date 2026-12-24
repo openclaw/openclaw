@@ -1,11 +1,8 @@
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
+import type { SchemaContract } from "../../../packages/gateway-protocol/src/schema-contract.js";
+import type { SessionToolOverrides as ProtocolSessionToolOverrides } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 
-export type SessionToolOverrides = {
-  mcpServers?: Record<string, boolean>;
-  mcpToolsDeny?: Record<string, string[]>;
-  skills?: Record<string, boolean>;
-  webSearch?: boolean;
-};
+export type SessionToolOverrides = SchemaContract<ProtocolSessionToolOverrides>;
 
 export function normalizeMcpToolDenials(
   value?: Record<string, string[]>,
@@ -42,12 +39,11 @@ export function normalizeSessionToolOverrides(
     ...(mcpServers ? { mcpServers } : {}),
     ...(mcpToolsDeny ? { mcpToolsDeny } : {}),
     ...(skills ? { skills } : {}),
-    ...(raw.webSearch === false ? { webSearch: false } : {}),
+    ...(raw.webSearch !== undefined ? { webSearch: raw.webSearch } : {}),
   };
   return Object.keys(normalized).length > 0 ? normalized : undefined;
 }
 
-/** Compare sparse tool policy overlays by their canonical stored meaning. */
 export function sessionToolOverridesEqual(
   left: SessionToolOverrides | null | undefined,
   right: SessionToolOverrides | null | undefined,
@@ -58,7 +54,6 @@ export function sessionToolOverridesEqual(
   );
 }
 
-/** Retained enables require both owners; either owner can deny a capability. */
 export function intersectSessionToolOverrides(
   retained: SessionToolOverrides | undefined,
   current: SessionToolOverrides | undefined,

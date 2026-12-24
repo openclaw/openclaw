@@ -1,16 +1,13 @@
-// Shared STT plus agent-consult meeting engine.
 import { formatErrorMessage } from "../infra/errors.js";
 import type { RealtimeTranscriptionProviderPlugin } from "../plugins/types.js";
 import type { RealtimeTranscriptionSession } from "../realtime-transcription/provider-types.js";
 import {
-  convertMeetingBridgeAudioForStt,
   convertMeetingTtsAudioForBridge,
+  createMeetingCapture8kEncoder,
 } from "./realtime-audio-format.js";
 import {
   createMeetingRealtimeHarness,
   formatMeetingAgentAudioModelLog,
-  formatMeetingAgentTtsResultLog,
-  formatMeetingTranscriptSummaryLog,
   normalizeMeetingTtsPromptText,
   resolveMeetingRealtimeTranscriptionProvider,
 } from "./realtime-engine-support.js";
@@ -36,6 +33,10 @@ export async function startMeetingAgentRealtimeEngine(
     fullConfig: params.fullConfig,
     providers: params.providers,
   });
+  const inputEncoder = createMeetingCapture8kEncoder(
+    params.config.chrome.audioFormat,
+    resolved.providerConfig.audioFormat === "pcm_8000" ? "pcm16" : "mulaw",
+  );
   params.logger.info(
     formatMeetingAgentAudioModelLog({
       logScope: params.platform.logScope,
@@ -45,13 +46,39 @@ export async function startMeetingAgentRealtimeEngine(
     }),
   );
 
-  const stop = async () => {
+  const sendInputAudio = (audio: Buffer) => {
+    if (!harness.recordInputAudio(audio)) {
+      return;
+    }
+    const encoded = inputEncoder?.process(audio) ?? audio;
+    if (encoded.length > 0) {
+      sttSession?.sendAudio(encoded);
+    }
+  };
+
+  const stop = async (drainInput = true) => {
     if (stopped) {
       await stopPromise;
       return;
     }
     stopped = true;
-    stopPromise = (async () => {
+    stopPromise = Promise.resolve().then(async () => {
+      if (drainInput && realtimeReady) {
+        try {
+          const buffered = params.transport.drainInput?.();
+          if (buffered?.length) {
+            sendInputAudio(buffered);
+          }
+          const tail = inputEncoder?.drain();
+          if (tail?.length) {
+            sttSession?.sendAudio(tail);
+          }
+        } catch (error) {
+          params.logger.warn(
+            `${params.platform.logScope} ${agentLogScope} input drain failed: ${formatErrorMessage(error)}`,
+          );
+        }
+      }
       harness.close();
       try {
         sttSession?.close();
@@ -72,12 +99,12 @@ export async function startMeetingAgentRealtimeEngine(
       } finally {
         await params.transport.dispose();
       }
-    })();
+    });
     await stopPromise;
   };
 
   const stopAfterFailure = (source: string) => {
-    void stop().catch((error: unknown) => {
+    void stop(false).catch((error: unknown) => {
       params.logger.warn(
         `${params.platform.logScope} ${agentLogScope} ${source} cleanup failed: ${formatErrorMessage(error)}`,
       );
@@ -102,13 +129,6 @@ export async function startMeetingAgentRealtimeEngine(
           return;
         }
         harness.recordTranscript("assistant", normalized);
-        params.logger.info(
-          formatMeetingTranscriptSummaryLog(
-            params.platform.logScope,
-            `${agentLogScope} assistant`,
-            normalized,
-          ),
-        );
         const turnId = harness.ensureTurn();
         harness.emit({
           type: "output.text.done",
@@ -126,9 +146,6 @@ export async function startMeetingAgentRealtimeEngine(
         if (!result.success || !result.audioBuffer || !result.sampleRate) {
           throw new Error(result.error ?? "TTS conversion failed");
         }
-        params.logger.info(
-          formatMeetingAgentTtsResultLog(params.platform.logScope, agentLogScope, result),
-        );
         await writeOutputAudio(
           convertMeetingTtsAudioForBridge(
             result.audioBuffer,
@@ -148,8 +165,6 @@ export async function startMeetingAgentRealtimeEngine(
         if (stopped) {
           return;
         }
-        // TTS and sink failures happen after a turn, and sometimes output, has started.
-        // Close both spans so later input cannot inherit stale playback suppression.
         harness.finishOutputAudio("failed");
         harness.endTurn("failed");
         params.logger.warn(
@@ -188,8 +203,6 @@ export async function startMeetingAgentRealtimeEngine(
   params.transport.onFatal(() => {
     stopAfterFailure("audio transport");
   });
-  // onFatal replays a pre-registration failure synchronously; abort before creating a
-  // provider session that the already-completed stop() could never close.
   if (stopped) {
     throw new Error(
       `${params.platform.displayName} audio transport failed before transcription provider setup`,
@@ -205,8 +218,6 @@ export async function startMeetingAgentRealtimeEngine(
         if (!trimmed || stopped) {
           return;
         }
-        // Shipped Meet semantics keep assistant echoes in transcript history and events.
-        // Echo suppression only prevents the recorded line from entering talkback.
         const turnId = harness.ensureTurn();
         harness.emit({
           type: "input.audio.committed",
@@ -221,21 +232,7 @@ export async function startMeetingAgentRealtimeEngine(
           payload: { meetingSessionId: params.meetingSessionId, text: trimmed, role: "user" },
         });
         harness.recordTranscript("user", trimmed);
-        params.logger.info(
-          formatMeetingTranscriptSummaryLog(
-            params.platform.logScope,
-            `${agentLogScope} user`,
-            trimmed,
-          ),
-        );
         if (harness.isLikelyAssistantEchoTranscript(trimmed)) {
-          params.logger.info(
-            formatMeetingTranscriptSummaryLog(
-              params.platform.logScope,
-              `${agentLogScope} ignored assistant echo transcript`,
-              trimmed,
-            ),
-          );
           return;
         }
         harness.talkback?.enqueue(trimmed);
@@ -257,24 +254,20 @@ export async function startMeetingAgentRealtimeEngine(
       type: "session.started",
       payload: { meetingSessionId: params.meetingSessionId, provider: resolved.provider.id },
     });
-    // Drain transport input while connect() is pending so the capture pipe never backpressures;
-    // chunks before session.ready are dropped instead of arriving later as a stale burst.
     params.transport.startInput((audio) => {
       if (stopped || !realtimeReady || audio.byteLength === 0) {
         return;
       }
-      if (!harness.recordInputAudio(audio)) {
-        return;
-      }
-      sttSession?.sendAudio(
-        convertMeetingBridgeAudioForStt(audio, params.config.chrome.audioFormat),
-      );
+      sendInputAudio(audio);
     });
 
     await sttSession.connect();
+    if (!stopped) {
+      params.transport.drainInput?.();
+    }
   } catch (error) {
     try {
-      await stop();
+      await stop(false);
     } catch (cleanupError) {
       params.logger.debug?.(
         `${params.platform.logScope} ${agentLogScope} failed-start cleanup ignored: ${formatErrorMessage(cleanupError)}`,

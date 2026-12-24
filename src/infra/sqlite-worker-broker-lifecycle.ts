@@ -1,36 +1,60 @@
+import { raceWithTimeout } from "../../packages/retry/src/index.js";
+import { clearActiveProgressLine } from "../../packages/terminal-core/src/progress-line.js";
+import { getChildLogger } from "../logging/logger.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { racePromiseWithAbortSignal } from "./abort-signal.js";
 import { ensureSqliteLibrarySelected } from "./bun-sqlite-library.js";
+import { extractErrorCode, readErrorCause } from "./errors.js";
 import { resolveNodeCompileCacheEnv } from "./node-compile-cache-env.js";
+import { createPostgresPoolEndpoints, postgresPoolTransferList } from "./postgres-sync/pool.js";
 import type { RuntimeWorkerGeneration } from "./runtime-worker-generation.js";
 import { resolveRuntimeWorkerThreadExecArgv } from "./runtime-worker-url.js";
-import { trackSqliteDatabaseAdmissionWorker } from "./sqlite-database-admission.js";
+import {
+  claimsSharedHostSlot,
+  createHostedWorker,
+  isHostedWorkerEndpoint,
+} from "./shared-worker-host.js";
+import { sharedHostSqliteKeys } from "./shared-worker-host.types.js";
+import {
+  captureSqliteDatabaseAdmissions,
+  createSqliteDatabaseAdmissionCursor,
+  trackSqliteDatabaseAdmissionWorker,
+} from "./sqlite-database-admission.js";
 import {
   createSqliteLifecycleAggregateError,
   throwSqliteLifecycleErrors,
 } from "./sqlite-lifecycle-errors.js";
-import {
-  receiveSqliteWorkerReply,
-  type SqliteWorkerReplyOwner,
-} from "./sqlite-worker-broker-reply.js";
+import { SQLITE_WORKER_ADMISSION_TIMEOUT_MS } from "./sqlite-worker-broker-admission.js";
+import { receiveSqliteWorkerReply } from "./sqlite-worker-broker-reply.js";
 import type {
   Actor,
   EnqueueOptions,
   Slot,
+  SqliteWorkerReplyOwner,
   StoreClient,
   PreparedSqliteWorkerOpen,
 } from "./sqlite-worker-broker.types.js";
 import { SqliteWorkerError, type SqliteWorkerReply } from "./sqlite-worker-contract.js";
 import type { SqliteWorkerInputAdmission } from "./sqlite-worker-input-admission.js";
+import { normalizeWorkerRequestClass } from "./sqlite-worker-request-class.js";
 import { SqliteWorkerSlotCustody } from "./sqlite-worker-request-custody.js";
-import { createCpuTrackedWorker } from "./worker-cpu.js";
+import {
+  createCpuTrackedWorker,
+  markWorkerRetirement,
+  receiveWorkerMemoryPort,
+} from "./worker-cpu.js";
+
+type SqliteWorkerEvents = {
+  on(event: "message", listener: (reply: SqliteWorkerReply) => void): unknown;
+  on(event: "error" | "messageerror", listener: (error: Error) => void): unknown;
+  once(event: "exit", listener: (code: number) => void): unknown;
+};
 
 function cleanupFailures(results: PromiseSettledResult<unknown>[]): unknown[] {
   return results.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
 }
 
-/** The broker retains these maps; this owner drains clients before native close custody. */
 export function createSqliteWorkerLifecycle({
   explicitSqliteCloseReleasesNativeResources,
   actors,
@@ -49,6 +73,22 @@ export function createSqliteWorkerLifecycle({
   ) => Promise<unknown>;
   fail: (slot: Slot, error: unknown) => void;
 }) {
+  function sealClients(
+    waiters: Iterable<Iterable<(error?: unknown) => void>>,
+    retainSharedState = false,
+  ): void {
+    for (const waiting of waiters) {
+      for (const resume of waiting) {
+        resume(new SqliteWorkerError("SQLite worker host is closing", "overloaded"));
+      }
+    }
+    for (const client of stores.values()) {
+      if (!retainSharedState || !client.actor.stateContext) {
+        client.sealed = true;
+      }
+    }
+  }
+
   async function closeHost({
     inputAdmission,
     operations,
@@ -58,15 +98,7 @@ export function createSqliteWorkerLifecycle({
     operations: Iterable<Promise<void>>;
     waiters: Iterable<Iterable<(error?: unknown) => void>>;
   }): Promise<void> {
-    // Seal clients and pending dispatch before the first await; accepted scopes still settle.
-    for (const waiting of waiters) {
-      for (const resume of waiting) {
-        resume(new SqliteWorkerError("SQLite worker host is closing", "overloaded"));
-      }
-    }
-    for (const client of stores.values()) {
-      client.sealed = true;
-    }
+    sealClients(waiters);
     const errors: unknown[] = [];
     try {
       await inputAdmission.joinOpens();
@@ -83,6 +115,7 @@ export function createSqliteWorkerLifecycle({
     if (errors.length) {
       throw new AggregateError(errors, "SQLite worker host cleanup failed");
     }
+    stores.clear();
   }
 
   async function acquireSlot(
@@ -94,24 +127,24 @@ export function createSqliteWorkerLifecycle({
     options.assertCurrent?.();
     options.signal?.throwIfAborted();
     const shareWorkers = explicitSqliteCloseReleasesNativeResources;
-    const available = [...slots].filter(
-      (slot) =>
-        !slot.failed && !slot.retiring && slot.runtimeGeneration === options.runtimeGeneration,
+    const pool = [...slots].filter((slot) => slot.carrierClass === options.carrierClass);
+    const maxWorkers =
+      options.carrierClass && options.carrierClass !== "agent" ? 1 : limits.maxWorkers;
+    const available = pool.filter(
+      (slot) => !slot.custody.retired && slot.runtimeGeneration === options.runtimeGeneration,
     );
-    // A retained updater cannot borrow another generation's carrier or evict its actors.
-    // One extra slot belongs to the broker, not to each generation requesting one.
     const borrowedGenerationSlot =
       shareWorkers &&
       options.runtimeGeneration !== undefined &&
       available.length === 0 &&
-      slots.size >= limits.maxWorkers &&
-      ![...slots].some((slot) => slot.borrowedGenerationSlot);
+      pool.length >= maxWorkers &&
+      !pool.some((slot) => slot.borrowedGenerationSlot);
     if (
       !borrowedGenerationSlot &&
-      slots.size >= (shareWorkers ? limits.maxWorkers : limits.maxStores)
+      (shareWorkers ? pool.length >= maxWorkers : slots.size >= limits.maxStores)
     ) {
       if (!available.length || !shareWorkers) {
-        const retiring = [...slots].filter((slot) => Boolean(slot.failed || slot.retiring));
+        const retiring = (shareWorkers ? pool : [...slots]).filter((slot) => slot.custody.retired);
         if (retiring.length > 0) {
           await racePromiseWithAbortSignal(
             Promise.race(retiring.map(({ exit }) => exit)),
@@ -125,9 +158,40 @@ export function createSqliteWorkerLifecycle({
           "overloaded",
         );
       }
-      const selected = available.reduce((left, right) =>
-        left.actors.size <= right.actors.size ? left : right,
-      );
+      const idle = available.filter((slot) => !slot.current);
+      let selected: Slot;
+      if (idle.length === 0) {
+        selected = await raceWithTimeout(
+          Promise.race(
+            available.map((slot) =>
+              slot.current!.result.then(
+                () => slot,
+                () => slot,
+              ),
+            ),
+          ),
+          SQLITE_WORKER_ADMISSION_TIMEOUT_MS,
+          () => {
+            throw new SqliteWorkerError("SQLite worker queue capacity reached", "overloaded");
+          },
+          {
+            signal: options.signal,
+            onAbort: (signal) => {
+              throw signal.reason;
+            },
+          },
+        );
+        options.signal?.throwIfAborted();
+        options.assertCurrent?.();
+        options.signal?.throwIfAborted();
+        if (selected.custody.retired) {
+          return acquireSlot(options, limits, createReplyOwner);
+        }
+      } else {
+        selected = idle.reduce((left, right) =>
+          left.actors.size <= right.actors.size ? left : right,
+        );
+      }
       selected.pendingOpens += 1;
       return selected;
     }
@@ -137,7 +201,7 @@ export function createSqliteWorkerLifecycle({
   function createSlot(
     options: Pick<
       PreparedSqliteWorkerOpen,
-      "carrierUrl" | "runtimeGeneration" | "assertCurrent" | "signal"
+      "carrierUrl" | "runtimeGeneration" | "assertCurrent" | "signal" | "carrierClass"
     >,
     borrowedGenerationSlot: boolean,
     createReplyOwner: (slot: Slot) => SqliteWorkerReplyOwner,
@@ -146,19 +210,45 @@ export function createSqliteWorkerLifecycle({
     ensureSqliteLibrarySelected();
     options.assertCurrent?.();
     options.signal?.throwIfAborted();
-    // Slot listeners share this closure scope; never capture the opening admission in it.
     const { carrierUrl } = options;
+    const databaseAdmissionCursor = createSqliteDatabaseAdmissionCursor();
+    const hostedKey =
+      options.carrierClass !== "external"
+        ? sharedHostSqliteKeys[options.carrierClass ?? "agent"]
+        : "";
+    const hosted =
+      hostedKey !== "" &&
+      explicitSqliteCloseReleasesNativeResources &&
+      claimsSharedHostSlot(carrierUrl, hostedKey);
+    if (!hosted) {
+      captureSqliteDatabaseAdmissions(databaseAdmissionCursor);
+    }
+    const postgresPool = hosted ? undefined : createPostgresPoolEndpoints();
     const { worker, exited } = runInDetachedAsyncContext(() => ({
-      worker: createCpuTrackedWorker(carrierUrl, {
-        resourceLimits: { maxOldGenerationSizeMb: 512 },
-        env: resolveNodeCompileCacheEnv(),
-        execArgv: resolveRuntimeWorkerThreadExecArgv(carrierUrl),
-      }),
+      worker: hosted
+        ? createHostedWorker(carrierUrl, {}, { key: hostedKey, ready: false })
+        : createCpuTrackedWorker(
+            carrierUrl,
+            {
+              resourceLimits: { maxOldGenerationSizeMb: 512, maxYoungGenerationSizeMb: 16 },
+              env: resolveNodeCompileCacheEnv(),
+              execArgv: resolveRuntimeWorkerThreadExecArgv(carrierUrl),
+              workerData: { postgresPool },
+              transferList: postgresPoolTransferList(postgresPool),
+            },
+            () => slot.current?.observation.requestClass,
+          ),
       exited: createDeferredCore(),
     }));
-    trackSqliteDatabaseAdmissionWorker(worker);
+    if (!isHostedWorkerEndpoint(worker)) {
+      worker.stderr.prependListener("data", clearActiveProgressLine);
+      trackSqliteDatabaseAdmissionWorker(worker);
+    }
     const slot: Slot = {
+      carrierClass: options.carrierClass,
+      postgresPoolSent: postgresPool !== undefined,
       custody: new SqliteWorkerSlotCustody(),
+      databaseAdmissionCursor,
       runtimeGeneration: options.runtimeGeneration,
       ...(borrowedGenerationSlot ? { borrowedGenerationSlot: true as const } : {}),
       worker,
@@ -171,15 +261,57 @@ export function createSqliteWorkerLifecycle({
     };
     const replyOwner = createReplyOwner(slot);
     slots.add(slot);
-    worker.on("message", (reply: SqliteWorkerReply) => slot.receiveReply(reply));
-    worker.on("error", (error) => fail(slot, error));
-    worker.on("messageerror", (error) => fail(slot, error));
-    worker.once("exit", (code) => {
+    const events: SqliteWorkerEvents = worker;
+    events.on("message", (reply: SqliteWorkerReply) => {
+      if (!receiveWorkerMemoryPort(worker, reply)) {
+        slot.receiveReply(reply);
+      }
+    });
+    let departureReported = false;
+    const reportDeparture = (event: "error" | "messageerror" | number, error?: Error) => {
+      const isEndpoint = isHostedWorkerEndpoint(worker);
+      if (departureReported || slot.custody.retired || (isEndpoint && worker.isStopping())) {
+        return;
+      }
+      departureReported = true;
+      try {
+        const oom =
+          event === "error" &&
+          (extractErrorCode(error) === "ERR_WORKER_OUT_OF_MEMORY" ||
+            (isEndpoint && extractErrorCode(readErrorCause(error)) === "ERR_WORKER_OUT_OF_MEMORY"));
+        const exitCode =
+          typeof event === "number" ? event : isEndpoint ? worker.executionExitCode : undefined;
+        const observation = slot.current?.observation;
+        getChildLogger({ subsystem: "infra/sqlite-worker" }).warn(
+          "SQLite store worker left without a retirement request",
+          {
+            reason: oom ? "ERR_WORKER_OUT_OF_MEMORY" : typeof event === "number" ? "exit" : event,
+            exitCode,
+            requestClass: normalizeWorkerRequestClass(observation?.requestClass),
+            threadId: observation?.threadId,
+          },
+        );
+      } catch {}
+    };
+    const onError = (event: "error" | "messageerror", error: Error) => {
+      if (!isHostedWorkerEndpoint(worker)) {
+        markWorkerRetirement(worker, "failure");
+      }
+      reportDeparture(event, error);
+      fail(slot, error);
+    };
+    events.on("error", (error) => onError("error", error));
+    events.on("messageerror", (error) => onError("messageerror", error));
+    events.once("exit", (code) => {
       slot.exited = true;
+      reportDeparture(code);
       fail(slot, new Error(`SQLite worker exited with code ${code}`));
       for (const actor of slot.actors) {
         actor.backendClosed = true;
         actor.markNativeStopped();
+        if (actor.cleanupState === "pending" && !actor.closing) {
+          forget(actor);
+        }
       }
       slots.delete(slot);
       exited.resolve();
@@ -213,6 +345,45 @@ export function createSqliteWorkerLifecycle({
     }
   }
 
+  function bindClientRelease({
+    actor,
+    client,
+    clientReservations,
+    releasePaths,
+    maintenanceScope,
+    resumeScheduledMaintenance,
+    readDraining,
+  }: {
+    actor: Actor;
+    client: object;
+    clientReservations: Set<object>;
+    releasePaths: () => void;
+    maintenanceScope: EnqueueOptions["maintenanceScope"];
+    resumeScheduledMaintenance: (() => void) | undefined;
+    readDraining: () => Promise<void> | undefined;
+  }): (store: object, reclaiming: boolean) => Promise<void> {
+    let referenceReleased = false;
+    return async (store, reclaiming) => {
+      if (!referenceReleased) {
+        referenceReleased = true;
+        resumeScheduledMaintenance?.();
+        releaseActorReference(actor);
+        stores.delete(store);
+        clientReservations.delete(client);
+        releasePaths();
+      }
+      const draining = readDraining();
+      if (draining && !reclaiming && !actor.stateContext) {
+        await draining;
+      } else if (actor.slot.failed) {
+        await actor.slot.exit;
+      }
+      if (!actor.references) {
+        await closeActor(actor, maintenanceScope);
+      }
+    };
+  }
+
   async function rejectSlotAdmission(slot: Slot, error: unknown): Promise<never> {
     slot.pendingOpens -= 1;
     try {
@@ -223,6 +394,46 @@ export function createSqliteWorkerLifecycle({
         "SQLite slot admission and cleanup failed",
         error,
       );
+    }
+    throw error;
+  }
+
+  async function rejectActorAdmission(
+    actor: Actor,
+    error: unknown,
+    maintenanceScope: EnqueueOptions["maintenanceScope"],
+  ): Promise<never> {
+    releaseActorReference(actor);
+    if (!actor.references) {
+      const errors = [error];
+      try {
+        if (actor.initialized) {
+          await closeActor(actor, maintenanceScope);
+        } else {
+          const nativeOpenMayHaveEntered =
+            actor.openDispatch.custody.postAttempted &&
+            !actor.openDispatch.openNotEntered &&
+            !actor.openDispatch.openRefused;
+          if (!nativeOpenMayHaveEntered && !actor.slot.failed) {
+            actor.backendClosed = true;
+            actor.markNativeStopped();
+            actor.cleanupState = "pending";
+          }
+          if (nativeOpenMayHaveEntered) {
+            fail(actor.slot, error);
+            await actor.slot.exit;
+          }
+          forget(actor);
+          await retireEmpty(actor.slot);
+        }
+      } catch (cleanupError) {
+        errors.push(cleanupError);
+      }
+      if (errors.length > 1) {
+        throw new AggregateError(errors, "SQLite worker admission and cleanup failed", {
+          cause: error,
+        });
+      }
     }
     throw error;
   }
@@ -241,12 +452,8 @@ export function createSqliteWorkerLifecycle({
     if (!actor.references) {
       drained.resolve();
     }
-    // References drop only after accepted scopes and commands finish, independently
-    // of a client close that may already be waiting on native termination.
-    // Failed commands keep their references until the worker actually exits.
     actor.settlement = drained.promise;
     const clients = [...stores.values()].filter((client) => client.actor === actor);
-    // Seal every client synchronously, then drain accepted scopes before native close custody.
     actor.retirement = (async () => {
       const results = await Promise.allSettled(clients.map((client) => client.close()));
       await actor.settlement;
@@ -289,7 +496,9 @@ export function createSqliteWorkerLifecycle({
             actor.markNativeStopped();
           }
         } catch (error) {
-          errors.push(error);
+          if (error !== actor.slot.failed) {
+            errors.push(error);
+          }
           fail(actor.slot, error instanceof Error ? error : new Error(String(error)));
           await actor.slot.exit;
         }
@@ -300,17 +509,17 @@ export function createSqliteWorkerLifecycle({
           actor.slot.failed ||
           (!actor.slot.pendingOpens && [...actor.slot.actors].every((entry) => entry.backendClosed))
         ) {
-          // Unproven close retains pathname ownership until VM exit.
           await retire(actor.slot);
         }
       } catch (error) {
         errors.push(error);
-      } finally {
-        forget(actor);
       }
       throwSqliteLifecycleErrors(errors, "SQLite worker actor cleanup failed");
     })().finally(() => {
       actor.closing = undefined;
+      if (!actor.slot.custody.retired || actor.slot.exited) {
+        forget(actor);
+      }
     });
     return actor.closing;
   }
@@ -332,16 +541,20 @@ export function createSqliteWorkerLifecycle({
   function retire(slot: Slot): Promise<void> {
     slot.custody.retire();
     slot.retiring ??= (async () => {
-      const errors: unknown[] = [];
       if (!slot.exited) {
-        try {
-          await slot.worker.terminate();
-        } catch (error) {
-          errors.push(error);
+        if (!isHostedWorkerEndpoint(slot.worker)) {
+          markWorkerRetirement(slot.worker, slot.failed ? "failure" : "closed");
+        } else if (
+          explicitSqliteCloseReleasesNativeResources &&
+          !slot.failed &&
+          !slot.pendingOpens &&
+          [...slot.actors].every((actor) => actor.backendClosed)
+        ) {
+          slot.worker.retiring("closed");
         }
+        await slot.worker.terminate();
       }
       await slot.exit;
-      throwSqliteLifecycleErrors(errors, "SQLite worker retirement cleanup failed");
     })().finally(() => {
       slot.retiring = undefined;
     });
@@ -349,16 +562,23 @@ export function createSqliteWorkerLifecycle({
   }
 
   return {
+    sealClients,
     closeHost,
     acquireSlot,
     createSlot,
     settleGeneration,
     releaseActorReference,
+    bindClientRelease,
     rejectSlotAdmission,
+    rejectActorAdmission,
     retireActor,
     closeActor,
-    forget,
-    retireEmpty,
-    retire,
+    async retireFailedSlot(slot: Slot): Promise<void> {
+      try {
+        await retire(slot);
+      } finally {
+        await slot.exit;
+      }
+    },
   };
 }

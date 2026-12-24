@@ -1,11 +1,27 @@
 import { expect, it } from "vitest";
+import { ClientCredentialBusyError } from "../infra/client-credential-store.js";
 import { GatewayStateOwnerContentionError } from "../infra/gateway-state-owner.js";
+import { StartupMaintenanceRequiredError } from "../infra/startup-maintenance-required.js";
 import { DoctorUnreadableStateDatabaseError } from "../infra/state-repair-message.js";
 import { OpenClawDatabaseSchemaPreflightError } from "../state/openclaw-database-preflight.messages.js";
 import { formatCliFailureLines, formatCliJsonFailure } from "./failure-output.js";
 
+it("preserves a worker migration refusal and its recovery command", () => {
+  const cause = new StartupMaintenanceRequiredError(
+    "state-migrations",
+    "this CLI is 2026.10.8 but the Gateway service runs 2026.10.3 from /old; run openclaw update (or the CLI from /old)",
+  );
+  const error = new Error("config health failed", { cause });
+  expect(formatCliFailureLines({ title: "Command failed", error, env: {} })).toEqual([
+    "[openclaw] Command failed",
+    `[openclaw] Reason: ${cause.message}`,
+  ]);
+});
+
 it.each([
-  new DoctorUnreadableStateDatabaseError("/state/openclaw.sqlite", "unreadable"),
+  new DoctorUnreadableStateDatabaseError("/state/openclaw.sqlite", "corrupt", {
+    cause: Object.assign(new Error("malformed"), { errcode: 11 }),
+  }),
   new OpenClawDatabaseSchemaPreflightError([
     { kind: "state", path: "/state/openclaw.sqlite", foundVersion: 20, supportedVersion: 19 },
   ]),
@@ -40,3 +56,13 @@ it.each(["nested", "message-only"])(
     expect(error.message).toContain("Wait for the other OpenClaw process to finish, then retry.");
   },
 );
+
+it("preserves local credential contention without suggesting credential repair", () => {
+  const error = new ClientCredentialBusyError(
+    "Client credentials are busy; retry after the current owner finishes.",
+  );
+  expect(formatCliFailureLines({ title: "The CLI command failed.", error, env: {} })).toEqual([
+    "[openclaw] The CLI command failed.",
+    "[openclaw] Another OpenClaw process is using the local client credentials. Wait for it to finish before trying again.",
+  ]);
+});

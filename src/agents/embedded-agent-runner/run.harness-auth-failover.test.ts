@@ -85,12 +85,15 @@ function prepareAuthFailoverRun(
     order: { openai: [failedProfile, backupProfile] },
   });
   mockedResolveAuthProfileOrder.mockReturnValue([failedProfile, backupProfile]);
-  mockedGetApiKeyForModel.mockImplementation(async ({ profileId } = {}) => ({
-    apiKey: profileId === backupProfile ? "backup-api-key" : "failed-api-key",
-    profileId: profileId ?? failedProfile,
-    source: "test",
-    mode: "api-key",
-  }));
+  mockedGetApiKeyForModel.mockImplementation(async (params = {}) => {
+    const { profileId } = params;
+    return {
+      apiKey: profileId === backupProfile ? "backup-api-key" : "failed-api-key",
+      profileId: profileId ?? failedProfile,
+      source: "test",
+      mode: "api-key",
+    };
+  });
   return (params: Parameters<typeof runEmbeddedAgent>[0]) => {
     runtimeConfig.setRuntimeConfigSnapshot(params.config ?? {});
     return runEmbeddedAgent(params);
@@ -116,6 +119,17 @@ describe("native harness auth failover", () => {
       await state?.cleanup();
     }
   });
+  function createCodexAuthRunParams(): Parameters<typeof runHarness.runEmbeddedAgent>[0] {
+    return {
+      ...createOverflowRunParams(state),
+      provider: "openai",
+      model: "gpt-5.6-sol",
+      agentHarnessId: "codex",
+      authProfileId: failedProfile,
+      authProfileIdSource: "auto",
+    };
+  }
+
   async function createNativeHostRunParams() {
     const params = {
       ...createOverflowRunParams(state),
@@ -206,7 +220,7 @@ describe("native harness auth failover", () => {
         config: {
           agents: {
             defaults: {
-              models: { [configuredModel]: { params: { responsesServerCompaction: true } } },
+              models: { [configuredModel]: { params: { store: false } } },
             },
           },
         },
@@ -247,7 +261,8 @@ describe("native harness auth failover", () => {
       let modelRef = { provider: "openai", model: "gpt-5.6-luna" };
       const runEmbeddedAgent = prepareAuthFailoverRun(true, { nativeModelRef: () => modelRef });
       const params = await createNativeHostRunParams();
-      mockedGetApiKeyForModel.mockImplementation(async ({ profileId } = {}) => {
+      mockedGetApiKeyForModel.mockImplementation(async (authParams = {}) => {
+        const { profileId } = authParams;
         modelRef = {
           ...modelRef,
           [field]: field === "model" ? "gpt-5.6-sol" : "different-native-provider",
@@ -273,7 +288,6 @@ describe("native harness auth failover", () => {
 
   it("does not rotate or mark profiles for a preflight harness failure", async () => {
     const runEmbeddedAgent = prepareAuthFailoverRun();
-    // The harness resets modules before loading the runtime.
     const { AgentHarnessPreflightError } = await import("../harness/errors.js");
     const failure = new AgentHarnessPreflightError("handoff refused; reconnect before continuing", {
       cause: permanentAuthFailure(),
@@ -290,6 +304,29 @@ describe("native harness auth failover", () => {
     expect(mockedRunEmbeddedAttempt).toHaveBeenCalledOnce();
     expect(mockedMarkAuthProfileFailure).not.toHaveBeenCalled();
   });
+
+  it.each(["thrown", "returned"])(
+    "does not rotate or mark profiles for a %s local context timeout",
+    async (surface) => {
+      const runEmbeddedAgent = prepareAuthFailoverRun();
+      const { WorkerTaskError } = await import("@openclaw/worker-runtime");
+      const { ContextPreparationTimeoutError } =
+        await import("../failover/local-preparation-error.js");
+      const failure = new ContextPreparationTimeoutError(
+        new WorkerTaskError("worker task timed out", "timeout"),
+      );
+      if (surface === "thrown") {
+        mockedRunEmbeddedAttempt.mockRejectedValueOnce(failure);
+      } else {
+        mockedRunEmbeddedAttempt.mockResolvedValueOnce(
+          makeAttemptResult({ promptError: failure, promptErrorSource: "precheck" }),
+        );
+      }
+      await expect(runEmbeddedAgent(createCodexAuthRunParams())).rejects.toBe(failure);
+      expect(mockedRunEmbeddedAttempt).toHaveBeenCalledOnce();
+      expect(mockedMarkAuthProfileFailure).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     [
@@ -310,16 +347,7 @@ describe("native harness auth failover", () => {
     });
     mockedRunEmbeddedAttempt.mockRejectedValueOnce(failure);
 
-    await expect(
-      runEmbeddedAgent({
-        ...createOverflowRunParams(state),
-        provider: "openai",
-        model: "gpt-5.6-sol",
-        agentHarnessId: "codex",
-        authProfileId: failedProfile,
-        authProfileIdSource: "auto",
-      }),
-    ).rejects.toBe(failure);
+    await expect(runEmbeddedAgent(createCodexAuthRunParams())).rejects.toBe(failure);
     expect(mockedRunEmbeddedAttempt).toHaveBeenCalledOnce();
     expect(mockedMarkAuthProfileFailure).not.toHaveBeenCalled();
     expect(resolveModelFallbackError(failure)).toEqual({ kind: "coordination", error: failure });
@@ -341,21 +369,12 @@ describe("native harness auth failover", () => {
       const failure = new Error(message);
       mockedRunEmbeddedAttempt.mockRejectedValueOnce(failure);
 
-      await expect(
-        runEmbeddedAgent({
-          ...createOverflowRunParams(state),
-          provider: "openai",
-          model: "gpt-5.6-sol",
-          agentHarnessId: "codex",
-          authProfileId: failedProfile,
-          authProfileIdSource: "auto",
-        }),
-      ).rejects.toBe(failure);
+      await expect(runEmbeddedAgent(createCodexAuthRunParams())).rejects.toBe(failure);
       expect(mockedMarkAuthProfileFailure).toHaveBeenCalledWith(
         expect.objectContaining({ profileId: failedProfile, reason: "auth" }),
       );
       expect(buildExternalRunFailureReply({ error: failure, message }).text).toBe(
-        "⚠️ Couldn't sign in to the AI service. Sign in again under Models in the Control UI or run `openclaw configure`.",
+        "⚠️ Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run `openclaw configure`.",
       );
     },
   );

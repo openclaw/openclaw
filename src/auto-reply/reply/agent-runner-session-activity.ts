@@ -5,16 +5,16 @@ import {
   withSessionActor,
 } from "../../config/sessions/session-actor-scope.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
-import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
+import { wrapSqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
+import type { RunReplyAgentParams } from "./agent-runner-core.js";
 
-export async function commitQueuedReplySessionActivity(params: {
+async function commitQueuedReplySessionActivity(params: {
   target: { agentId?: string; storePath: string; sessionKey: string };
   expected: SessionEntry;
   updatedAt: number;
-  assertCurrent: () => void;
   onCommittedEntry: (entry: SessionEntry | undefined) => void;
 }): Promise<void> {
-  const assertCurrent = () => params.assertCurrent();
+  const assertCurrent = () => {};
   const authority: SessionActorAuthority = {
     assertCurrent,
     authorize(_stage, facts) {
@@ -28,7 +28,6 @@ export async function commitQueuedReplySessionActivity(params: {
       }
     },
   };
-  // This queue/steering branch has no later durable command before returning.
   await withSessionActor(
     params.target,
     { assertCurrent, assertReadable: assertCurrent },
@@ -45,9 +44,10 @@ export async function commitQueuedReplySessionActivity(params: {
         ),
       );
       if (outcome.kind !== "committed") {
-        throw new SqliteWorkerError(
+        throw wrapSqliteWorkerError(
           outcome.error.message,
           outcome.kind === "unknown" ? "outcome-unknown" : "unavailable",
+          outcome.error,
         );
       }
       params.onCommittedEntry(outcome.receipt.postimage.entry);
@@ -56,4 +56,35 @@ export async function commitQueuedReplySessionActivity(params: {
       }
     },
   );
+}
+
+export async function touchQueuedReplySessionActivity(
+  params: Pick<
+    RunReplyAgentParams,
+    "opts" | "followupRun" | "sessionKey" | "sessionStore" | "storePath"
+  >,
+  activeSessionEntry: SessionEntry | undefined,
+  onCommittedEntry: (entry: SessionEntry | undefined) => void,
+): Promise<void> {
+  const { opts, followupRun, sessionKey, sessionStore: activeSessionStore, storePath } = params;
+  if (opts?.internalEventExecution || !activeSessionEntry || !activeSessionStore || !sessionKey) {
+    return;
+  }
+  const updatedAt = activeSessionEntry.updatedAt === 0 ? 0 : Date.now();
+  if (storePath) {
+    await commitQueuedReplySessionActivity({
+      target: { agentId: followupRun.run.agentId, storePath, sessionKey },
+      expected: activeSessionEntry,
+      updatedAt,
+      onCommittedEntry: (entry) => {
+        onCommittedEntry(entry);
+        if (entry) {
+          activeSessionStore[sessionKey] = entry;
+        }
+      },
+    });
+  } else {
+    activeSessionEntry.updatedAt = updatedAt;
+    activeSessionStore[sessionKey] = activeSessionEntry;
+  }
 }

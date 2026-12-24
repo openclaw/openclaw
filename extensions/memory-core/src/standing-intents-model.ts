@@ -132,8 +132,6 @@ function parseStoredChannelScope(value: string | null): {
   if (parsed && (parsed[1] === "channel" || parsed[1] === "conversation")) {
     return { scope: parsed[1], identity: parsed[4]! };
   }
-  // Standing-intent storage is unreleased. Untagged rows are not a compatibility
-  // contract and must fail closed rather than collapsing provider/conversation scopes.
   return { scope: "anywhere", identity: null };
 }
 
@@ -170,13 +168,35 @@ export function parseStoredTriggerKeywords(value: string): string[] {
   }
 }
 
-export function tokenizeIntentText(text: string): string[] {
-  return text.toLowerCase().match(/[\p{L}\p{N}_-]+/gu) ?? [];
+function tokenizeNormalizedIntentText(text: string): string[] {
+  return text.match(/[\p{L}\p{N}_-]+/gu) ?? [];
+}
+
+const UNSPACED_SCRIPT_TERM =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+
+export function needsLiteralIntentCandidates(promptText: string): boolean {
+  return UNSPACED_SCRIPT_TERM.test(promptText);
+}
+
+export function triggerKeywordMatchesPrompt(
+  keyword: string,
+  promptTokens: ReadonlySet<string>,
+  promptText: string,
+): boolean {
+  const terms = tokenizeNormalizedIntentText(keyword.toLowerCase().normalize("NFC"));
+  return (
+    terms.length > 0 &&
+    terms.every((term) =>
+      UNSPACED_SCRIPT_TERM.test(term) ? promptText.includes(term) : promptTokens.has(term),
+    )
+  );
 }
 
 export type StandingIntentMatchInput = {
   promptTokens: string[];
-  ftsQuery: string;
+  promptText: string;
+  ftsQuery: import("openclaw/plugin-sdk/database-engine-worker-runtime").TextQuery;
   channelScopes: string[];
   senderScope?: string;
   nowMs?: number;
@@ -190,7 +210,8 @@ export function prepareStandingIntentMatch(params: {
   senderId?: string;
   nowMs?: number;
 }): StandingIntentMatchInput | undefined {
-  const promptTokens = [...new Set(tokenizeIntentText(params.prompt))];
+  const promptText = params.prompt.toLowerCase().normalize("NFC");
+  const promptTokens = [...new Set(tokenizeNormalizedIntentText(promptText))];
   if (promptTokens.length === 0) {
     return undefined;
   }
@@ -223,7 +244,8 @@ export function prepareStandingIntentMatch(params: {
       : undefined;
   return {
     promptTokens,
-    ftsQuery: promptTokens.map((token) => `"${token.replaceAll('"', '""')}"`).join(" OR "),
+    promptText,
+    ftsQuery: { kind: "any", clauses: promptTokens.map((text) => ({ kind: "phrase", text })) },
     channelScopes,
     senderScope: storedSenderScope,
     nowMs: params.nowMs,
@@ -241,13 +263,10 @@ export type StandingIntentOperations = {
 export type StandingIntentWorkerOperations = {
   [Key in keyof StandingIntentOperations]: {
     input: StandingIntentOperations[Key]["input"];
-    output:
-      | { kind: "schema-prepared" }
-      | {
-          kind: "result";
-          value: StandingIntentOperations[Key]["output"];
-          nextDueAt: number | null;
-        };
+    output: {
+      value: StandingIntentOperations[Key]["output"];
+      nextDueAt: number | null;
+    };
   };
 };
 

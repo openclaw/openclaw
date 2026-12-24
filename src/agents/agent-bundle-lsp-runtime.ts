@@ -3,17 +3,20 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createAbortError } from "../infra/abort-signal.js";
 import { toErrorObject } from "../infra/errors.js";
 import { logDebug, logWarn } from "../logger.js";
+import {
+  materializeWindowsSpawnProgram,
+  resolveWindowsSpawnProgram,
+} from "../plugin-sdk/windows-spawn.js";
 import { loadEnabledBundleLspConfig } from "../plugins/bundle-lsp.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import { setPluginToolMeta } from "../plugins/tool-metadata.js";
 import {
   closeOwnedStdioProcess,
+  createOwnedStdioProcess,
   OwnedStdioCleanupError,
   type OwnedStdioProcess,
 } from "../process/owned-stdio.js";
 import { createPendingRequestRegistry } from "../shared/pending-request-registry.js";
-import { settlesWithin } from "../shared/settle-within.js";
-import { spawnLspServerProcess } from "./agent-bundle-lsp-process.js";
 import { normalizeReservedToolNames } from "./agent-bundle-mcp-names.js";
 import {
   resolveStdioMcpServerLaunchConfig,
@@ -33,8 +36,6 @@ type LspSession = {
   disposed: boolean;
   forceClose: boolean;
   disposal?: Promise<void>;
-  // Preserve a terminal process/transport failure so later requests reject immediately
-  // instead of waiting for the per-request timeout.
   failure?: Error;
 };
 
@@ -64,19 +65,7 @@ const LSP_SHUTDOWN_GRACE_MS = 500;
 const LSP_PROCESS_TREE_KILL_GRACE_MS = 1_000;
 const activeBundleLspSessions = new Set<LspSession>();
 
-function createLspSession(serverName: string, child: OwnedStdioProcess): LspSession {
-  return {
-    serverName,
-    process: child,
-    requestId: 0,
-    pendingRequests: createPendingRequestRegistry<number, unknown, undefined>(),
-    input: { buffer: Buffer.alloc(0), length: 0 },
-    initialized: false,
-    capabilities: {},
-    disposed: false,
-    forceClose: false,
-  };
-}
+const warnedWithheldEnv = new Set<string>();
 
 function failLspSession(session: LspSession, error: Error): void {
   session.failure ??= error;
@@ -101,7 +90,6 @@ function attachLspProcessHandlers(session: LspSession): void {
     }
   });
   session.process.onExit((code, signal) => {
-    // Block new requests immediately, but let stdout drain any final response before close.
     session.failure ??= lspProcessExitError(session, code, signal);
   });
   void session.process.wait().then(
@@ -112,11 +100,7 @@ function attachLspProcessHandlers(session: LspSession): void {
     () => {},
     (chunk) => handleIncomingData(session, chunk),
   );
-  session.process.onStderr((chunk) => {
-    for (const line of chunk.split(/\r?\n/).filter(Boolean)) {
-      logDebug(`bundle-lsp:${session.serverName}: ${line.trim()}`);
-    }
-  });
+  session.process.onStderr(() => {});
 }
 
 function encodeLspMessage(body: unknown): string {
@@ -253,7 +237,6 @@ function sendRequest(
   params?: unknown,
   signal?: AbortSignal,
 ): Promise<unknown> {
-  // Disposal closes tool requests before the child finishes its shutdown handshake.
   if (session.disposed && method !== "shutdown") {
     return Promise.reject(lspSessionDisposedError());
   }
@@ -269,19 +252,16 @@ function sendRequest(
     if (!aborted) {
       return;
     }
-    // Bundle tools share the server process, so cancel only this request.
     try {
       session.process.stdin?.write(
         encodeLspMessage({ jsonrpc: "2.0", method: "$/cancelRequest", params: { id } }),
       );
-    } catch {
-      // Best-effort notification; the local tool promise must still settle.
-    }
+    } catch {}
     aborted.reject(lspAbortError(signal));
   };
   const pending = session.pendingRequests.add(id, {
     value: undefined,
-    timeoutMs: 10_000,
+    timeoutMs: method === "shutdown" ? LSP_SHUTDOWN_GRACE_MS : 10_000,
     timeoutError: () => new Error(`LSP request ${method} timed out`),
     dispose: () => signal?.removeEventListener("abort", onAbort),
   });
@@ -294,7 +274,6 @@ function sendRequest(
     const encoded = encodeLspMessage(message);
     session.process.stdin?.write(encoded);
   } catch (error) {
-    // Preserve Promise-executor behavior for synchronous stream failures; timeout owns cleanup.
     pending.reject(error);
   }
   return pending.promise;
@@ -305,8 +284,6 @@ function handleIncomingData(session: LspSession, chunk: Buffer | string) {
   const input = session.input;
   const length = input.length + bytes.length;
   if (length > input.buffer.length) {
-    // Grow geometrically while a frame arrives, instead of copying its full
-    // prefix on every stdout chunk. Only input.length bytes are initialized.
     const capacity = Math.max(
       length,
       Math.min(
@@ -324,7 +301,6 @@ function handleIncomingData(session: LspSession, chunk: Buffer | string) {
   if (!parsed.ok || parsed.consumed === input.length) {
     session.input = { buffer: Buffer.alloc(0), length: 0 };
   } else if (parsed.consumed > 0) {
-    // Detach the incomplete tail from completed frames and release spare capacity.
     input.buffer = Buffer.from(input.buffer.subarray(parsed.consumed, input.length));
     input.length -= parsed.consumed;
     if (input.body) {
@@ -396,19 +372,15 @@ function disposeSession(session: LspSession): Promise<void> {
     return session.disposal;
   }
   session.disposed = true;
-  // Release abort listeners before shutdown forbids cancellation notifications.
   session.pendingRequests.rejectAll(lspSessionDisposedError());
   session.disposal = (async () => {
     if (session.initialized && !session.failure) {
       try {
-        const shutdown = sendRequest(session, "shutdown").catch(() => undefined);
-        await settlesWithin(shutdown, LSP_SHUTDOWN_GRACE_MS);
+        await sendRequest(session, "shutdown").catch(() => undefined);
         session.process.stdin?.write(
           encodeLspMessage({ jsonrpc: "2.0", method: "exit", params: null }),
         );
-      } catch {
-        // Protocol shutdown is advisory; the process owner still joins physical cleanup.
-      }
+      } catch {}
     }
     session.pendingRequests.rejectAll(lspSessionDisposedError());
     try {
@@ -481,7 +453,7 @@ function createLspPositionTool(params: {
       );
       const text =
         result !== null && result !== undefined
-          ? JSON.stringify(result, null, 2)
+          ? JSON.stringify(result)
           : `No ${params.method} result from ${params.session.serverName}`;
       return {
         content: [{ type: "text", text }],
@@ -535,6 +507,27 @@ export async function createBundleLspToolRuntime(params: {
     return { tools: [], sessions: [], dispose: async () => {} };
   }
 
+  const {
+    collectWithheldLspEnvNames,
+    formatWithheldLspEnvHints,
+    LSP_ENV_PASSTHROUGH_DOCS_URL,
+    resolveLspServerEnv,
+  } = await import("./agent-bundle-lsp-env.js");
+
+  function warnWithheldLspEnvOnce(serverName: string, childEnv: Record<string, string>): void {
+    const hints = formatWithheldLspEnvHints(
+      collectWithheldLspEnvNames({ parentEnv: process.env, childEnv }),
+    ).join(" ");
+    const key = `${serverName}\0${hints}`;
+    if (!hints || warnedWithheldEnv.has(key)) {
+      return;
+    }
+    warnedWithheldEnv.add(key);
+    logWarn(
+      `bundle-lsp: server "${serverName}" starts without these Gateway environment variables. ${hints} See ${LSP_ENV_PASSTHROUGH_DOCS_URL}`,
+    );
+  }
+
   const reservedNames = normalizeReservedToolNames(params.reservedToolNames);
   const sessions: LspSession[] = [];
   const tools: AnyAgentTool[] = [];
@@ -551,10 +544,35 @@ export async function createBundleLspToolRuntime(params: {
       let session: LspSession | undefined;
 
       try {
-        session = createLspSession(
+        const mergedEnv = resolveLspServerEnv(launchConfig.env);
+        if (serverName !== undefined) {
+          warnWithheldLspEnvOnce(serverName, mergedEnv);
+        }
+        const program = resolveWindowsSpawnProgram({
+          command: launchConfig.command,
+          env: mergedEnv,
+          allowShellFallback: true,
+        });
+        const invocation = materializeWindowsSpawnProgram(program, launchConfig.args ?? []);
+        const child = await createOwnedStdioProcess({
+          argv: [invocation.command, ...invocation.argv],
+          env: mergedEnv,
+          exactEnv: true,
+          cwd: launchConfig.cwd,
+          abortSignal: params.abortSignal,
+          ...(invocation.shell === true ? { windowsShell: true } : {}),
+        });
+        session = {
           serverName,
-          await spawnLspServerProcess(launchConfig, { abortSignal: params.abortSignal }),
-        );
+          process: child,
+          requestId: 0,
+          pendingRequests: createPendingRequestRegistry<number, unknown, undefined>(),
+          input: { buffer: Buffer.alloc(0), length: 0 },
+          initialized: false,
+          capabilities: {},
+          disposed: false,
+          forceClose: false,
+        };
         activeBundleLspSessions.add(session);
         attachLspProcessHandlers(session);
         throwIfLspAborted(params.abortSignal);
@@ -583,10 +601,6 @@ export async function createBundleLspToolRuntime(params: {
           });
           tools.push(tool);
         }
-
-        logDebug(
-          `bundle-lsp: started "${serverName}" (${describeStdioMcpServerLaunchConfig(launchConfig)}) with ${serverTools.length} tools`,
-        );
       } catch (error) {
         if (session) {
           await disposeSessions([session]);

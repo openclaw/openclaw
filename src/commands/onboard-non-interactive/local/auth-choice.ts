@@ -1,15 +1,16 @@
+import { isDeepStrictEqual } from "node:util";
 import type { ApiKeyCredential } from "../../../agents/auth-profiles/types.js";
 import { formatCliCommand } from "../../../cli/command-format.js";
 import { quoteCliArg } from "../../../cli/quote-cli-arg.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
-import type { SecretInput } from "../../../config/types.secrets.js";
+import { hasConfiguredSecretInput, type SecretInput } from "../../../config/types.secrets.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { resolveManifestDeprecatedProviderAuthChoice } from "../../../plugins/provider-auth-choices.js";
 import type {
   ProviderNonInteractiveApiKeyCredentialParams,
   ProviderNonInteractiveApiKeyResult,
   ProviderResolveNonInteractiveApiKeyParams,
-} from "../../../plugins/provider-authentication.types.js";
+} from "../../../plugins/provider-auth-types.js";
 import { resolveDeprecatedProviderInstallCatalogEntry } from "../../../plugins/provider-install-catalog.js";
 import { ExitError, type RuntimeEnv } from "../../../runtime.js";
 import { resolveDefaultSecretProviderAlias } from "../../../secrets/ref-contract.js";
@@ -22,13 +23,14 @@ import {
   CustomApiError,
   parseNonInteractiveCustomApiFlags,
   resolveCustomProviderId,
+  resolveCustomProviderNoAuth,
+  resolveNonInteractiveCustomApiModelIds,
 } from "../../onboard-custom-config.js";
 import { rejectOnboardingOption } from "../../onboard-options.js";
 import type { AuthChoice, OnboardOptions } from "../../onboard-types.js";
 import { resolveNonInteractiveApiKey } from "../api-keys.js";
 import { applyNonInteractivePluginProviderChoice } from "./auth-choice.plugin-providers.js";
 
-/** Applies a local non-interactive auth choice to the pending OpenClaw config. */
 export async function applyNonInteractiveAuthChoice(params: {
   nextConfig: OpenClawConfig;
   authChoice: AuthChoice;
@@ -60,8 +62,6 @@ export async function applyNonInteractiveAuthChoice(params: {
       return resolved.key;
     }
     if (resolved.source !== "env" || !resolved.envVarName) {
-      // Existing profiles may be reused, but neither serializer may turn their
-      // resolved secret or a literal flag into plaintext when refs were requested.
       const envHint = paramsLocal.envVarName
         ? `Set ${paramsLocal.envVarName} in env and retry`
         : "Set the provider API key env var and retry";
@@ -115,8 +115,6 @@ export async function applyNonInteractiveAuthChoice(params: {
   };
   const legacyChoice = resolveLegacyOnboardAuthChoice(authChoice, providerLookup);
   if (legacyChoice.deprecated) {
-    // Only provider aliases normalize here; the onboarding entry point owns
-    // the separate oauth spelling before local dispatch.
     runtime.log(legacyChoice.deprecated.message);
     authChoice = legacyChoice.authChoice;
   }
@@ -153,8 +151,6 @@ export async function applyNonInteractiveAuthChoice(params: {
     toApiKeyCredential,
   });
   if (pluginProviderChoice !== undefined) {
-    // null means the plugin path handled an error and requested exit; undefined
-    // means no trusted plugin matched and core choices should continue.
     return pluginProviderChoice;
   }
 
@@ -169,36 +165,49 @@ export async function applyNonInteractiveAuthChoice(params: {
 
   if (authChoice === "custom-api-key") {
     try {
-      // Custom provider setup can be optional-key: some local endpoints do not
-      // require auth, but flags and env refs still need validation if present.
-      const customAuth = parseNonInteractiveCustomApiFlags({
-        baseUrl: opts.customBaseUrl,
-        modelId: opts.customModelId,
-        compatibility: opts.customCompatibility,
-        apiKey: opts.customApiKey,
-        providerId: opts.customProviderId,
-        supportsImageInput: opts.customImageInput,
-      });
+      const customAuth = parseNonInteractiveCustomApiFlags(
+        {
+          baseUrl: opts.customBaseUrl,
+          modelId: opts.customModelId,
+          compatibility: opts.customCompatibility,
+          apiKey: opts.customApiKey,
+          noAuth: opts.customNoAuth,
+          providerId: opts.customProviderId,
+          supportsImageInput: opts.customImageInput,
+        },
+        nextConfig,
+      );
       const resolvedProviderId = resolveCustomProviderId({
         config: nextConfig,
         baseUrl: customAuth.baseUrl,
         providerId: customAuth.providerId,
       });
-      const resolvedCustomApiKey = await resolveApiKey({
-        provider: resolvedProviderId.providerId,
-        flagValue: customAuth.apiKey,
-        flagName: "--custom-api-key",
-        envVar: "CUSTOM_API_KEY",
-        envVarName: "CUSTOM_API_KEY",
-        required: false,
+      const noAuth = resolveCustomProviderNoAuth({
+        ...customAuth,
+        config: nextConfig,
+        providerId: resolvedProviderId.providerId,
+        apiKey: customAuth.apiKey ?? process.env.CUSTOM_API_KEY?.trim(),
       });
+      const resolvedCustomApiKey = noAuth
+        ? undefined
+        : await resolveApiKey({
+            provider: resolvedProviderId.providerId,
+            flagValue: customAuth.apiKey,
+            flagName: "--custom-api-key",
+            envVar: "CUSTOM_API_KEY",
+            envVarName: "CUSTOM_API_KEY",
+            allowProfile:
+              !opts.customModelIds &&
+              !hasConfiguredSecretInput(
+                nextConfig.models?.providers?.[resolvedProviderId.providerId]?.apiKey,
+              ),
+            required: false,
+          });
       let customApiKeyInput: SecretInput | undefined;
       if (
         resolvedCustomApiKey &&
         (opts.secretInputMode !== "ref" || resolvedCustomApiKey.source !== "profile")
       ) {
-        // Profile ownership stays in the auth store; serializing its resolved
-        // value would expose plaintext and overwrite an existing SecretRef.
         const stored = toStoredSecretInput({
           resolved: resolvedCustomApiKey,
           provider: resolvedProviderId.providerId,
@@ -209,22 +218,34 @@ export async function applyNonInteractiveAuthChoice(params: {
         }
         customApiKeyInput = stored;
       }
+      const modelIds = await resolveNonInteractiveCustomApiModelIds({
+        ...customAuth,
+        config: nextConfig,
+        noAuth,
+        apiKey: resolvedCustomApiKey?.key,
+        agentDir: params.target.agentDir,
+        modelIds: opts.customModelIds,
+      });
       const result = applyCustomApiConfig({
         config: nextConfig,
-        baseUrl: customAuth.baseUrl,
-        modelId: customAuth.modelId,
-        compatibility: customAuth.compatibility,
+        ...customAuth,
+        modelId: modelIds[0] ?? "",
+        modelIds: customAuth.modelId ? undefined : modelIds,
+        preserveExistingModelMetadata: !customAuth.modelId,
         apiKey: customApiKeyInput,
-        providerId: customAuth.providerId,
-        supportsImageInput: customAuth.supportsImageInput,
         target: params.target,
       });
-      if (result.providerIdRenamedFrom && result.providerId) {
+      if (resolvedProviderId.providerIdRenamedFrom) {
         runtime.log(
-          `Custom provider ID "${result.providerIdRenamedFrom}" already exists for a different base URL. Using "${result.providerId}".`,
+          `Custom provider ID "${resolvedProviderId.providerIdRenamedFrom}" already exists for a different base URL. Using "${result.providerId}".`,
         );
       }
-      if (customApiKeyInput !== undefined && resolvedCustomApiKey?.source !== "profile") {
+      const existingApiKey = baseConfig.models?.providers?.[result.providerId]?.apiKey;
+      if (
+        customApiKeyInput !== undefined &&
+        resolvedCustomApiKey?.source !== "profile" &&
+        !isDeepStrictEqual(customApiKeyInput, existingApiKey)
+      ) {
         const { isSetupCredentialReplacement, saveSetupCredential } =
           await import("../../../system-agent/setup-inference-credentials.js");
         if (
@@ -245,9 +266,17 @@ export async function applyNonInteractiveAuthChoice(params: {
             modelRef: `${result.providerId}/${result.modelId}`,
           });
           return reject(
-            `Replacement credential saved but inactive. Your connection is unchanged. Test and activate it with:\n${formatCliCommand(`openclaw models auth activate ${quoteCliArg(saved.profile.profileId)} --agent ${quoteCliArg(params.target.agentId)}`)}`,
+            `Replacement credential saved but inactive. Your connection is unchanged. If the Gateway is running, stop it first and start it again afterward, even if activation fails. Test and activate the credential with:\n${formatCliCommand(`openclaw models auth activate ${quoteCliArg(saved.profile.profileId)} --agent ${quoteCliArg(params.target.agentId)}`)}`,
           );
         }
+      }
+      const assumedCount = result.assumedTextInputCount;
+      if (assumedCount > 0) {
+        const models = assumedCount === 1 ? "model" : "models";
+        const reportAssumption = opts.json ? runtime.error : runtime.log;
+        reportAssumption(
+          `Warning: Assumed text-only input for ${assumedCount} custom ${models} with unknown image support. Use --custom-model-id with --custom-image-input for an image-capable model.`,
+        );
       }
       return result.config;
     } catch (err) {

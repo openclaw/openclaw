@@ -8,10 +8,127 @@ import type {
   UpdateCandidatePluginHashRequest,
 } from "./update-candidate-plugin-hash.js";
 
-// Internal one-shot subprocess: a hard process deadline can interrupt SQLite
-// integrity checks and backup/VACUUM, which expose no AbortSignal contract.
-async function snapshotCandidateState(): Promise<unknown> {
-  // File workers must not retain the subprocess's database/config inspection graph.
+async function snapshotCandidateState(): Promise<void> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  // SAFETY: Only typed updater launchers serialize this private worker's stdin.
+  const input = JSON.parse(Buffer.concat(chunks).toString("utf8")) as UpdateStateInspectionInput;
+  const release = input.stagingTokenDirectory
+    ? (await import("./sqlite-staging-token.js")).acquireSqliteStagingToken(
+        input.stagingTokenDirectory,
+        "read",
+      )
+    : undefined;
+  try {
+    const value = await inspectCandidateState(input);
+    const { writeUpdateStateResult } = await import("./update-candidate-state.result.js");
+    const verifiedDatabases =
+      input.mode === "sqlite-generations" ||
+      (input.mode === "database-generations" && input.generationFormat === "paired")
+        ? input.verifiedDatabases
+        : undefined;
+    await writeUpdateStateResult(value, input.resultPath, verifiedDatabases);
+  } finally {
+    release?.();
+  }
+}
+
+type UpdateStateInspectionInput = { resultPath?: string; stagingTokenDirectory?: string } & (
+  | (Parameters<
+      typeof import("./update-retained-runtime-files.js").prepareRetainedRuntimeFiles
+    >[0] & {
+      mode: "runtime-retention";
+    })
+  | (Parameters<typeof import("./update-candidate-state.js").snapshotUpdateCandidateState>[0] & {
+      mode: "snapshot";
+      streamProgress?: boolean;
+    })
+  | (Parameters<
+      typeof import("./update-candidate-state.js").discoverUpdateStateSchemaInspectionInProcess
+    >[0] & { mode: "discover" })
+  | (Parameters<
+      typeof import("./update-candidate-state.js").readUpdateStateSchemaVersionsInProcess
+    >[0] & { mode: "versions" })
+  | (Parameters<
+      typeof import("./update-candidate-state.js").readUpdateCandidateStateInventoryInProcess
+    >[0] & {
+      mode: "inventory";
+      streamProgress?: boolean;
+    })
+  | (Parameters<
+      typeof import("./update-database-backup.js").createUpdateDatabaseBackupInProcess
+    >[0] & { mode: "database-backup" })
+  | (Parameters<
+      typeof import("./update-database-restore-source.js").prepareUpdateDatabaseRestoreSourceInProcess
+    >[0] & { mode: "database-restore-preparation" })
+  | {
+      mode: "sqlite-generations";
+      paths: string[];
+      stateDir: string;
+      verifiedDatabases?: Record<string, string>;
+    }
+  | { mode: "migration-filesystem-backup"; output: string; userPathBaseDirectory: string }
+  | {
+      mode: "database-generations";
+      paths: string[];
+      stateDir: string;
+      generationFormat?: "committed" | "paired";
+      verifiedDatabases?: Record<string, string>;
+      pluginOwners?: import("./database-engine/port-descriptor.js").DatabasePortPluginOwners;
+    }
+);
+
+async function inspectCandidateState(input: UpdateStateInspectionInput): Promise<unknown> {
+  if (input.mode === "sqlite-generations") {
+    const { readUpdateDatabaseGenerationPair } = await import("./update-database-generations.js");
+    return readUpdateDatabaseGenerationPair(input.paths, undefined, input.verifiedDatabases);
+  }
+  if (input.mode === "runtime-retention") {
+    const { prepareRetainedRuntimeFiles } = await import("./update-retained-runtime-files.js");
+    return prepareRetainedRuntimeFiles(input);
+  }
+  if (input.mode === "migration-filesystem-backup") {
+    const { createBackupArchive } = await import("./backup-create.js");
+    const { verifyBackupArchive } = await import("../commands/backup-verify.js");
+    const { withUserPathBaseDirectory } = await import("./home-dir.js");
+    const archive = await withUserPathBaseDirectory(input.userPathBaseDirectory, () =>
+      createBackupArchive({
+        output: input.output,
+        preserveSourceArtifacts: true,
+      }),
+    );
+    await verifyBackupArchive(archive.archivePath);
+    return { archivePath: archive.archivePath, verified: true };
+  }
+  if ("stateDir" in input && input.mode !== "database-generations" && input.mode !== "snapshot") {
+    input.env = { ...input.env, OPENCLAW_STATE_DIR: input.stateDir };
+  }
+  if ("config" in input && "stateDir" in input) {
+    const { normalizeLegacyWorkboardDatabaseConfig } =
+      await import("../config/legacy-workboard-database.js");
+    input.config = normalizeLegacyWorkboardDatabaseConfig(input.config, {
+      ...process.env,
+      OPENCLAW_STATE_DIR: input.stateDir,
+    });
+  }
+  if (input.mode === "database-generations") {
+    const {
+      readUpdatePhysicalDatabaseGenerationPair,
+      readUnmarkedUpdatePhysicalDatabaseGenerations,
+    } = await import("./update-physical-database-generations.js");
+    if (input.generationFormat === undefined) {
+      return readUnmarkedUpdatePhysicalDatabaseGenerations(input);
+    }
+    const pair = await readUpdatePhysicalDatabaseGenerationPair(
+      input.paths,
+      input.pluginOwners,
+      undefined,
+      input.generationFormat === "paired" ? input.verifiedDatabases : undefined,
+    );
+    return input.generationFormat === "paired" ? pair : pair.committed;
+  }
   const { createUpdateStateInspectionReporter } =
     await import("./update-candidate-state.diagnostics.js");
   const {
@@ -20,51 +137,26 @@ async function snapshotCandidateState(): Promise<unknown> {
     readUpdateStateSchemaVersionsInProcess,
     snapshotUpdateCandidateState,
   } = await import("./update-candidate-state.js");
-  const chunks: Buffer[] = [];
-  for await (const chunk of process.stdin) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-  }
-  // SAFETY: Only the updater's typed state inspection launchers serialize this private worker's stdin.
-  const input = JSON.parse(Buffer.concat(chunks).toString("utf8")) as
-    | (Parameters<typeof snapshotUpdateCandidateState>[0] & {
-        mode: "snapshot";
-        streamProgress?: boolean;
-        streamEntryProgress?: boolean;
-      })
-    | (Parameters<typeof discoverUpdateStateSchemaInspectionInProcess>[0] & { mode: "discover" })
-    | (Parameters<typeof readUpdateStateSchemaVersionsInProcess>[0] & { mode: "versions" })
-    | (Parameters<typeof readUpdateCandidateStateInventoryInProcess>[0] & {
-        mode: "inventory";
-        streamProgress?: boolean;
-        streamEntryProgress?: boolean;
-      })
-    | (Parameters<
-        typeof import("./update-database-backup.js").createUpdateDatabaseBackupInProcess
-      >[0] & { mode: "database-backup" })
-    | (Parameters<
-        typeof import("./update-database-restore-source.js").prepareUpdateDatabaseRestoreSourceInProcess
-      >[0] & { mode: "database-restore-preparation" })
-    | { mode: "database-generations"; paths: string[] };
   switch (input.mode) {
     case "database-restore-preparation": {
       const { prepareUpdateDatabaseRestoreSourceInProcess } =
         await import("./update-database-restore-source.js");
       return prepareUpdateDatabaseRestoreSourceInProcess(input);
     }
-    case "database-generations": {
-      const { readUpdatePhysicalDatabaseGenerations } =
-        await import("./update-database-generations.js");
-      return readUpdatePhysicalDatabaseGenerations(input.paths);
-    }
     case "inventory": {
+      const { resolveDatabaseFamilyEngines } = await import("./database-engine/registry.js");
       const { databases, ...inventory } = await readUpdateCandidateStateInventoryInProcess({
         ...input,
-        onProgress: createUpdateStateInspectionReporter(
-          !input.streamProgress,
-          input.streamEntryProgress,
-        ),
+        onProgress: createUpdateStateInspectionReporter(!input.streamProgress),
       });
-      return { ...inventory, databases: [...databases] };
+      return {
+        ...inventory,
+        databases: [...databases],
+        ...(input.config.database?.engine !== "postgres" &&
+        !Object.values(resolveDatabaseFamilyEngines(input.config)).includes("postgres")
+          ? { snapshotSpace: "single-generation" }
+          : {}),
+      };
     }
     case "database-backup": {
       const { createUpdateDatabaseBackupInProcess } = await import("./update-database-backup.js");
@@ -76,21 +168,38 @@ async function snapshotCandidateState(): Promise<unknown> {
     case "snapshot":
       return snapshotUpdateCandidateState({
         ...input,
-        onProgress: createUpdateStateInspectionReporter(
-          !input.streamProgress,
-          input.streamEntryProgress,
-        ),
+        includeLocalStoreVersions: input.includeLocalStoreVersions === true,
+        includeClientCredentialStoreVersion: input.includeClientCredentialStoreVersion === true,
+        onProgress: createUpdateStateInspectionReporter(!input.streamProgress),
       });
-    case "discover":
-      return discoverUpdateStateSchemaInspectionInProcess({
+    case "discover": {
+      const plan = await discoverUpdateStateSchemaInspectionInProcess({
         ...input,
+        preserveSourceArtifacts:
+          input.preserveSourceArtifacts ?? input.additionalPaths === undefined,
         onProgress: createUpdateStateInspectionReporter(),
       });
-    case "versions":
+      const { writeUpdateStateSchemaOwnership } =
+        await import("./update-candidate-state.shared.js");
+      await writeUpdateStateSchemaOwnership(input.stagingRoot, plan.files);
+      return plan;
+    }
+    case "versions": {
+      if (input.inspectionPlan) {
+        const { rehydrateUpdateStateSchemaOwnership } =
+          await import("./update-candidate-state.shared.js");
+        input.inspectionPlan = await rehydrateUpdateStateSchemaOwnership(
+          input,
+          input.inspectionPlan,
+        );
+      }
       return readUpdateStateSchemaVersionsInProcess({
         ...input,
+        includeLocalStoreVersions: input.includeLocalStoreVersions === true,
+        includeClientCredentialStoreVersion: input.includeClientCredentialStoreVersion === true,
         onProgress: createUpdateStateInspectionReporter(!input.inspectionPlan),
       });
+    }
     default:
       throw new Error("Unknown update state inspection mode");
   }
@@ -139,12 +248,12 @@ if (parentPort) {
       ),
   );
 } else {
+  const { routeLogsToStderr } = await import("../logging/console.js");
+  routeLogsToStderr();
   const { formatUpdateStateInspectionError } =
     await import("./update-candidate-state.diagnostics.js");
-  void snapshotCandidateState()
-    .then((value) => process.stdout.write(JSON.stringify(value)))
-    .catch((error: unknown) => {
-      process.stderr.write(formatUpdateStateInspectionError(error));
-      process.exitCode = 1;
-    });
+  void snapshotCandidateState().catch((error: unknown) => {
+    process.stderr.write(formatUpdateStateInspectionError(error));
+    process.exitCode = 1;
+  });
 }

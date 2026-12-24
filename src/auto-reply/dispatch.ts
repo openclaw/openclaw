@@ -1,4 +1,3 @@
-/** Auto-reply dispatch orchestration, hook composition, and foreground delivery fencing. */
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeChatType } from "../channels/chat-type.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -15,15 +14,13 @@ import {
 } from "../infra/outbound/deliver-hooks.js";
 import { logMessageReceived } from "../logging/diagnostic.js";
 import { createKeyedFifoLeaseRegistry, type KeyedFifoLease } from "../shared/keyed-fifo-lease.js";
-import type { SilentReplyConversationType } from "../shared/silent-reply-policy.js";
 import { observeAgentRunStart } from "./agent-run-start.js";
-import {
-  resolveCommandTurnContext,
-  resolveCommandTurnTargetSessionKey,
-} from "./command-turn-context.js";
+import { resolveCommandTurnContext } from "./command-turn-context.js";
+import { resolveDetectedCommandTurnContext } from "./command-turn-detection.js";
 import { isActiveRunSafeCommandTurn } from "./commands-registry.js";
 import { withReplyDispatcher } from "./dispatch-dispatcher.js";
 import { dispatchGroupThread } from "./group-thread-dispatch.js";
+import { getReplyPayloadMetadata } from "./reply-payload.js";
 import type { CommandSessionMetadataChange } from "./reply/command-session-metadata.js";
 import { dispatchReplyFromConfig } from "./reply/dispatch-from-config.js";
 import type {
@@ -42,9 +39,11 @@ import {
   markReplyDispatchBeforeDeliverDeadlineOwned,
   type ReplyDispatchBeforeDeliver,
   type ReplyDispatcherOptions,
-  type ReplyDispatcherWithTypingOptions,
 } from "./reply/reply-dispatcher.js";
-import type { ReplyDispatcher } from "./reply/reply-dispatcher.types.js";
+import type {
+  ReplyDispatcher,
+  ReplyDispatcherWithTypingOptions,
+} from "./reply/reply-dispatcher.types.js";
 import {
   REPLY_OPERATION_RUN_STATE,
   resolveReplyOperationRunState,
@@ -121,7 +120,6 @@ function resolveForegroundReplyOrderKey(finalized: FinalizedMsgContext): string 
     return undefined;
   }
 
-  // JSON keeps the composite key unambiguous across account/session/channel ids.
   return JSON.stringify([
     "foreground",
     channel,
@@ -136,11 +134,9 @@ function reserveForegroundReplyLease(
   finalized: FinalizedMsgContext,
   cfg: OpenClawConfig,
 ): KeyedFifoLease | undefined {
-  // Inspection/control commands are allowed beside an active run. They must
-  // not take a FIFO slot behind that run or /status stays silent until it ends.
   if (
     isActiveRunSafeCommandTurn({
-      commandTurn: resolveCommandTurnContext(finalized),
+      commandTurn: resolveDetectedCommandTurnContext(finalized, cfg),
       cfg,
       provider: finalized.Provider ?? finalized.Surface,
     })
@@ -149,31 +145,6 @@ function reserveForegroundReplyLease(
   }
   const key = resolveForegroundReplyOrderKey(finalized);
   return key ? foregroundReplyLeases.reserve([key]) : undefined;
-}
-
-function resolveDispatcherSilentReplyContext(
-  ctx: MsgContext | FinalizedMsgContext,
-  cfg: OpenClawConfig,
-) {
-  const finalized = finalizeInboundContext(ctx);
-  const commandTargetSessionKey = resolveCommandTurnTargetSessionKey(finalized);
-  const policySessionKey = commandTargetSessionKey ?? finalized.SessionKey;
-  const chatType = normalizeChatType(finalized.ChatType);
-  const conversationType: SilentReplyConversationType | undefined =
-    commandTargetSessionKey && commandTargetSessionKey !== finalized.SessionKey
-      ? undefined
-      : chatType === "direct"
-        ? "direct"
-        : chatType === "group" || chatType === "channel"
-          ? "group"
-          : undefined;
-  // Cross-session native command dispatch bypasses direct/group inference for silent policy.
-  return {
-    cfg,
-    sessionKey: policySessionKey,
-    surface: finalized.Surface ?? finalized.Provider,
-    conversationType,
-  };
 }
 
 function installReplyPayloadSendingBeforeDeliver(
@@ -204,14 +175,8 @@ function markReplyPayloadSendingBeforeDeliverInstalled(
 function buildDispatchTimelineAttributes(ctx: MsgContext | FinalizedMsgContext) {
   const commandTurn = resolveCommandTurnContext(ctx);
   return {
-    surface:
-      typeof ctx.Surface === "string"
-        ? ctx.Surface
-        : typeof ctx.Provider === "string"
-          ? ctx.Provider
-          : "unknown",
-    hasSessionKey:
-      typeof ctx.SessionKey === "string" || typeof ctx.CommandTargetSessionKey === "string",
+    surface: ctx.Surface ?? ctx.Provider ?? "unknown",
+    hasSessionKey: ctx.SessionKey !== undefined || ctx.CommandTargetSessionKey !== undefined,
     commandSource: commandTurn.source,
   };
 }
@@ -219,7 +184,6 @@ function buildDispatchTimelineAttributes(ctx: MsgContext | FinalizedMsgContext) 
 type DispatchInboundResult = DispatchFromConfigResult;
 export { settleReplyDispatcher } from "./dispatch-dispatcher.js";
 
-/** Dispatches one finalized inbound message through reply resolution and queued delivery. */
 export async function dispatchInboundMessage(params: {
   ctx: MsgContext | FinalizedMsgContext;
   cfg: OpenClawConfig;
@@ -230,7 +194,6 @@ export async function dispatchInboundMessage(params: {
   dispatchReplyFromConfig?: DispatchReplyFromConfig;
   onSessionMetadataChanges?: (changes: CommandSessionMetadataChange[]) => void;
   replyPayloadRunState?: ReplyPayloadRunState;
-  /** Observe-only turns run the agent without entering outbound hook stages. */
   outboundHooks?: "enabled" | "disabled";
   onSettled?: () => void | Promise<void>;
 }): Promise<DispatchInboundResult> {
@@ -315,7 +278,7 @@ async function dispatchInboundMessageWithBufferedDispatcherCore(
   const foregroundReplyLease = reserveForegroundReplyLease(finalized, params.cfg);
   const replyOperationRunState: ReplyOperationRunState =
     resolveReplyOperationRunState(params.replyOptions) ?? {};
-  const silentReplyContext = resolveDispatcherSilentReplyContext(finalized, params.cfg);
+  let queueAdmissionNoticeDispatched = false;
   let settledDeliveries = Promise.resolve();
   const settleDeliveries = () =>
     (settledDeliveries = settledDeliveries.then(async () => {
@@ -323,7 +286,10 @@ async function dispatchInboundMessageWithBufferedDispatcherCore(
       if (!onSettled && !onFreshSettledDelivery) {
         return;
       }
-      const lease = replyOperationRunState.questionInputHandled ? undefined : foregroundReplyLease;
+      const lease =
+        replyOperationRunState.questionInputHandled || queueAdmissionNoticeDispatched
+          ? undefined
+          : foregroundReplyLease;
       await lease?.wait();
       await onSettled?.();
       await onFreshSettledDelivery?.();
@@ -336,8 +302,10 @@ async function dispatchInboundMessageWithBufferedDispatcherCore(
   const beforeDeliver: ReplyDispatchBeforeDeliver | undefined =
     foregroundReplyLease || configuredBeforeDeliver
       ? markReplyDispatchBeforeDeliverDeadlineOwned(async (payload, info) => {
-          // A question response must not wait behind the turn waiting for that response.
-          if (!replyOperationRunState.questionInputHandled) {
+          const queueAdmissionNotice =
+            getReplyPayloadMetadata(payload)?.queueAdmissionNotice !== undefined;
+          queueAdmissionNoticeDispatched ||= queueAdmissionNotice;
+          if (!replyOperationRunState.questionInputHandled && !queueAdmissionNotice) {
             await foregroundReplyLease?.wait();
           }
           return configuredBeforeDeliver ? await configuredBeforeDeliver(payload, info) : payload;
@@ -349,7 +317,6 @@ async function dispatchInboundMessageWithBufferedDispatcherCore(
       beforeDeliver,
       onSettled: settleDeliveries,
       onFreshSettledDelivery: undefined,
-      silentReplyContext: params.dispatcherOptions.silentReplyContext ?? silentReplyContext,
     });
   const onTypingController = params.replyOptions?.onTypingController
     ? (typing: Parameters<NonNullable<typeof params.replyOptions.onTypingController>>[0]) => {
@@ -421,19 +388,18 @@ async function dispatchInboundMessageWithPlainDispatcherCore(
   params: PlainInboundDispatcherParams,
   messageSending: "legacy" | "projected",
 ): Promise<DispatchInboundResult> {
-  const silentReplyContext = resolveDispatcherSilentReplyContext(params.ctx, params.cfg);
+  const finalized = finalizeInboundContext(params.ctx);
   const { replyPayloadRunState, replyPayloadBeforeDeliver, beforeDeliver } =
-    prepareInboundReplyHooks(params.ctx, params.replyOptions, params.dispatcherOptions, {
+    prepareInboundReplyHooks(finalized, params.replyOptions, params.dispatcherOptions, {
       messageSending,
     });
   const dispatcher = createReplyDispatcher({
     ...params.dispatcherOptions,
     beforeDeliver,
-    silentReplyContext: params.dispatcherOptions.silentReplyContext ?? silentReplyContext,
   });
   markReplyPayloadSendingBeforeDeliverInstalled(dispatcher, replyPayloadBeforeDeliver);
   return await dispatchInboundMessage({
-    ctx: params.ctx,
+    ctx: finalized,
     cfg: params.cfg,
     dispatcher,
     toolsAllow: params.toolsAllow,
@@ -444,7 +410,6 @@ async function dispatchInboundMessageWithPlainDispatcherCore(
   });
 }
 
-/** Creates a plain dispatcher, installs global send hooks, and dispatches the inbound message. */
 export async function dispatchInboundMessageWithDispatcher(
   params: Omit<PlainInboundDispatcherParams, "onSessionMetadataChanges">,
 ): Promise<DispatchInboundResult> {
@@ -453,7 +418,6 @@ export async function dispatchInboundMessageWithDispatcher(
 
 type ProjectedOptions = Omit<ReplyDispatcherOptions, "beforeDeliver" | "beforeDeliverOptions">;
 
-/** Creates a core-owned dispatcher whose modifiers fence projected output capture. */
 export async function dispatchInboundMessageWithProjectedDispatcher(
   params: Omit<PlainInboundDispatcherParams, "dispatcherOptions"> & {
     dispatcherOptions: ProjectedOptions;

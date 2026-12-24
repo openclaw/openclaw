@@ -1,4 +1,3 @@
-/** Routed delivery thread classification and id resolution helpers. */
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { resolveLoadedSessionThreadInfo } from "../../channels/plugins/session-thread-info-loaded.js";
@@ -26,7 +25,6 @@ export function isSlackDirectRoutedThreadTurn(
   );
 }
 
-/** Prefers current inbound thread ids, falling back to persisted session thread metadata. */
 export function resolveRoutedDeliveryThreadId(params: {
   ctx: MsgContext;
   sessionKey?: string;

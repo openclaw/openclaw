@@ -1,4 +1,3 @@
-// Command config resolver that combines secret materialization with optional plugin auto-enable.
 import { applyPluginAutoEnable } from "../config/plugin-auto-enable.js";
 import type { RuntimeEnv } from "../runtime.js";
 import {
@@ -6,7 +5,6 @@ import {
   resolveCommandSecretRefsViaGateway,
 } from "./command-secret-gateway.js";
 
-/** Resolve command-scoped secrets and return both raw resolved and effective config views. */
 export async function resolveCommandConfigWithSecrets(
   params: Parameters<typeof resolveCommandSecretRefsViaGateway>[0] & {
     mode?: CommandSecretResolutionMode;

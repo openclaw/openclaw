@@ -16,7 +16,6 @@ describe("SessionUnreadPatchGuard", () => {
       guard.settlePatch()(false, error);
       clock.mockReturnValue(550);
       expect(guard.shouldPatch("agent:main:a", true)).toBe(true);
-      // A successful request remains latched until a confirmed read.
       guard.settlePatch()(true);
       expect(guard.shouldPatch("agent:main:a", true)).toBe(false);
     },
@@ -32,7 +31,6 @@ describe("SessionUnreadPatchGuard", () => {
       expect(guard.shouldPatch("agent:main:a", false, 100)).toBe(false);
       expect(guard.shouldPatch("agent:main:a", true, 100)).toBe(false);
 
-      // A confirmed read ends this episode; new activity can be acknowledged.
       expect(guard.shouldPatch("agent:main:a", false)).toBe(false);
       expect(guard.shouldPatch("agent:main:a", true)).toBe(true);
       guard.settlePatch()(false, new GatewayProtocolRequestError({ code }));
@@ -40,6 +38,18 @@ describe("SessionUnreadPatchGuard", () => {
       expect(guard.shouldPatch("agent:main:a", true, 200)).toBe(true);
     },
   );
+
+  it("reconsiders newer unread activity after a successful pending read", () => {
+    const guard = new SessionUnreadPatchGuard();
+    expect(guard.shouldPatch("agent:main:a", true)).toBe(true);
+    const settle = guard.settlePatch();
+    expect(guard.shouldPatch("agent:main:a", false)).toBe(false);
+    expect(guard.shouldPatch("agent:main:a", true)).toBe(false);
+
+    settle(true);
+
+    expect(guard.shouldPatch("agent:main:a", true)).toBe(true);
+  });
 
   it("keeps an acknowledgement latched across an optimistic local read", () => {
     const guard = new SessionUnreadPatchGuard();

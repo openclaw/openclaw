@@ -115,6 +115,19 @@ async fn native<T: Send + 'static>(
     .await
 }
 
+/// Install consent before the registered dashboard begins navigation.
+#[cfg(target_os = "linux")]
+pub async fn install_dashboard_microphone(
+    webview: &Webview,
+    admit: impl Fn(&tauri::Url) -> bool + Send + 'static,
+) -> Result<(), String> {
+    native(webview, move |platform| {
+        crate::microphone_linux::install(&platform.inner(), admit);
+        Ok(())
+    })
+    .await
+}
+
 /// Capture one native navigation state on the UI thread so overlapping events cannot mix pages.
 pub async fn navigation_state(webview: &Webview) -> Result<(String, String, bool, bool), String> {
     native(webview, |platform| {
@@ -323,7 +336,9 @@ pub async fn observe_navigation_events(
             platform.inner().connect_load_failed(move |_, _, _, error| {
                 // WebKit emits Finished after failure, including cancellation.
                 failed.set(Some(true));
-                if !error.matches(webkit2gtk::NetworkError::Cancelled) {
+                if !error.matches(webkit2gtk::NetworkError::Cancelled)
+                    && !error.matches(webkit2gtk::PolicyError::FrameLoadInterruptedByPolicyChange)
+                {
                     changed(NavigationEvent::Failed);
                 }
                 // Preserve WebKit's default error-page handling.

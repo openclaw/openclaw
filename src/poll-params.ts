@@ -1,5 +1,4 @@
 import { expectDefined } from "@openclaw/normalization-core";
-// Parses poll command parameters into validated polling options.
 import { readSnakeCaseParamRaw } from "./param-key.js";
 
 type PollCreationParamKind = "string" | "stringArray" | "positiveInteger" | "boolean";
@@ -24,12 +23,6 @@ export const SHARED_POLL_CREATION_PARAM_NAMES = Object.keys(
   SHARED_POLL_CREATION_PARAM_DEFS,
 ) as SharedPollCreationParamName[];
 
-// Among the shared poll params, only the content-bearing fields (pollQuestion,
-// pollOption) signal poll intent on their own. The modifier fields
-// (pollDurationHours, pollMulti) and channel-specific metadata
-// (pollDurationSeconds, pollPublic, pollAnonymous) are also exposed on the
-// shared `message` tool schema, so schema-padded plain sends may echo them.
-// Only content fields count here; action="poll" validates modifiers later.
 const CONTENT_BEARING_SHARED_POLL_PARAM_NAMES = ["pollQuestion", "pollOption"] as const;
 
 export function hasPollCreationParams(params: Record<string, unknown>): boolean {

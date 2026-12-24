@@ -1,10 +1,9 @@
 import type { GatewayProtocolRequestOptions } from "@openclaw/gateway-client/browser";
-import { sleepWithAbort } from "@openclaw/retry";
+import { racePromiseWithAbortSignal, sleepWithAbort } from "@openclaw/retry";
 import type {
   ModelsListParams,
   ModelsSnapshotEvent,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { createDeferredCore } from "../../../src/shared/deferred.js";
 import type { ModelCatalogResult } from "../api/types.ts";
 import type { ApplicationGateway } from "../app/context.ts";
 import { t } from "../i18n/index.ts";
@@ -15,20 +14,18 @@ import {
 } from "./gateway-availability.ts";
 import {
   invalidateModelCatalogCache,
-  invalidateModelCatalogEntry,
+  peekModelCatalogByKey,
   isModelCatalogRetired,
   beginModelCatalogRead,
   getModelCatalogCache,
   modelCatalogCache,
   modelCatalogEventInvalidation,
   modelCatalogKey,
-  modelCatalogObservers,
   modelCatalogParams,
   publishModelCatalogResult,
   type ModelCatalogReadScope,
   type ModelCatalogInvalidation,
   type ModelCatalogClient,
-  type ModelCatalogCacheUpdate,
   type ModelCatalogRequest,
 } from "./model-catalog-cache.ts";
 import { subscribeToSharedRequest } from "./shared-request-subscription.ts";
@@ -39,6 +36,7 @@ export type ChatModelCatalogState = {
   hasSnapshot: boolean;
   initialized?: boolean;
   retired?: boolean;
+  recording?: ModelCatalogResult["recording"];
   modelSelectionPolicy?: ModelCatalogResult["modelSelectionPolicy"];
   refreshFailed?: boolean;
   pendingProviders?: readonly string[];
@@ -50,7 +48,6 @@ export type ModelCatalogPresentation = ModelCatalogResult & {
   retired: boolean;
 };
 
-/** Settings readers share the catalog's accepted display receipt and retirement boundary. */
 export function readModelCatalog(
   client: ModelCatalogClient | null | undefined,
   scope: ModelCatalogReadScope | null | undefined,
@@ -72,22 +69,13 @@ export function readAgentModelCatalog(
   return readModelCatalog(client, agentId ? { agentId } : null);
 }
 
-export function subscribeModelCatalogCache(
-  client: ModelCatalogClient,
-  listener: (update: ModelCatalogCacheUpdate) => void,
-): () => void {
-  const listeners = modelCatalogObservers.get(client) ?? new Set();
-  modelCatalogObservers.set(client, listeners);
-  listeners.add(listener);
-  return () => {
-    if (listeners.delete(listener) && listeners.size === 0) {
-      modelCatalogObservers.delete(client);
-    }
-  };
-}
+export { subscribeModelCatalogCache } from "./model-catalog-cache.ts";
 
 export function resolveModelCatalogState(
-  result: Pick<ModelCatalogResult, "models" | "refreshFailed" | "modelSelectionPolicy"> &
+  result: Pick<
+    ModelCatalogResult,
+    "models" | "refreshFailed" | "modelSelectionPolicy" | "recording"
+  > &
     Pick<ChatModelCatalogState, "pendingProviders">,
   {
     connected = true,
@@ -107,6 +95,7 @@ export function resolveModelCatalogState(
     hasSnapshot: initialized && !retired && (result.models.length > 0 || (!loading && !error)),
     initialized,
     retired,
+    recording: result.recording,
     modelSelectionPolicy: result.modelSelectionPolicy,
     refreshFailed: result.refreshFailed,
     pendingProviders: result.pendingProviders,
@@ -122,54 +111,20 @@ export function resolveModelCatalogState(
   };
 }
 
-export function modelCatalogRefreshError(
-  result: ModelCatalogResult,
-  failureMessage?: string,
-): string | null {
-  return result.refreshFailed
-    ? (failureMessage ??
-        t(
-          result.models.length
-            ? "chat.modelControls.modelsRefreshFailed"
-            : "chat.modelControls.modelsUnavailable",
-        ))
+export function modelCatalogUnavailableError(result: ModelCatalogResult): string | null {
+  return result.refreshFailed && !result.models.length
+    ? t("chat.modelControls.modelsUnavailable")
     : null;
 }
 
-/** A synchronous display read; the Gateway remains the authority for sending and mutations. */
 export function peekModelCatalog(
   client: ModelCatalogClient,
   options: ModelsListParams,
   { allowStale = false }: { allowStale?: boolean } = {},
 ): ModelCatalogResult | undefined {
-  const cache = modelCatalogCache.get(client)?.entries;
-  const key = modelCatalogKey(modelCatalogParams(options));
-  const entry = cache?.get(key);
-  if (entry?.expiresAt !== undefined && entry.expiresAt <= Date.now()) {
-    invalidateModelCatalogEntry(client, entry);
-  }
-  if (entry?.invalidated && !allowStale) {
-    return undefined;
-  }
-  if (cache && entry?.result) {
-    cache.delete(key);
-    cache.set(key, entry);
-  }
-  return entry?.result;
+  return peekModelCatalogByKey(client, modelCatalogKey(modelCatalogParams(options)), allowStale);
 }
 
-export function settleModelCatalogRequests(
-  client: ModelCatalogClient,
-  scope: ModelsListParams,
-): Promise<void> | undefined {
-  const key = modelCatalogKey(modelCatalogParams(scope));
-  const pending = Array.from(modelCatalogCache.get(client)?.requests.get(key)?.values() ?? []).map(
-    (request) => request.transportSettled,
-  );
-  return pending.length ? Promise.allSettled(pending).then(() => {}) : undefined;
-}
-
-/** Cache exact Gateway projections; concurrent readers share one request per budget. */
 export async function loadModelCatalog(
   client: ModelCatalogClient,
   options: ModelsListParams & Pick<GatewayProtocolRequestOptions, "signal" | "timeoutMs">,
@@ -177,41 +132,52 @@ export async function loadModelCatalog(
   const { signal, timeoutMs, ...requestOptions } = options;
   signal?.throwIfAborted();
   const params = modelCatalogParams(requestOptions);
+  const key = modelCatalogKey(params);
   if (!params.refresh) {
-    const result = peekModelCatalog(client, params);
+    const snapshot = modelCatalogCache.get(client)?.snapshot;
+    if (snapshot && (timeoutMs == null || timeoutMs >= 1_000) && snapshot.matches(params, key)) {
+      // Short URLs acquire their scope from publication; the lookup below still
+      // requires the exact projection before reusing its result.
+      await racePromiseWithAbortSignal(snapshot.promise, signal, (aborted) => aborted.reason);
+      signal?.throwIfAborted();
+      if (modelCatalogCache.get(client) !== snapshot.cache) {
+        throw new DOMException("Model catalog connection retired", "AbortError");
+      }
+    }
+    const result = peekModelCatalogByKey(client, key);
     if (result) {
       return result;
     }
   }
   const cache = getModelCatalogCache(client);
-  const key = modelCatalogKey(params);
-  const budgets =
-    cache.requests.get(key) ??
-    new Map<GatewayProtocolRequestOptions["timeoutMs"], ModelCatalogRequest>();
-  cache.requests.set(key, budgets);
-  const existing = budgets.get(timeoutMs);
-  if (existing && !existing.controller.signal.aborted && (!params.refresh || existing.refresh)) {
-    return await subscribeToSharedRequest(existing, {}, signal);
+  for (const existing of cache.requests.get(key) ?? []) {
+    if (
+      !existing.retired &&
+      !existing.controller.signal.aborted &&
+      existing.timeoutMs === timeoutMs &&
+      (existing.scope.refresh === true) === (params.refresh === true)
+    ) {
+      return await subscribeToSharedRequest(existing, {}, signal);
+    }
   }
   if (params.refresh) {
     invalidateModelCatalogCache(client);
   }
+  const requests = cache.requests.get(key) ?? new Set<ModelCatalogRequest>();
+  cache.requests.set(key, requests);
   const controller = new AbortController();
-  const completion = createDeferredCore<ModelCatalogResult>();
-  const settled = createDeferredCore();
   const pending: ModelCatalogRequest = {
-    refresh: params.refresh === true,
+    scope: params,
+    timeoutMs,
+    retired: false,
+    statusChanged: false,
     controller,
-    promise: completion.promise,
-    transportSettled: settled.promise,
-    resolve: completion.resolve,
-    reject: completion.reject,
+    ...Promise.withResolvers<ModelCatalogResult>(),
     subscribers: new Set(),
   };
-  budgets.set(timeoutMs, pending);
+  requests.add(pending);
   const subscription = subscribeToSharedRequest(pending, {}, signal);
   const read = beginModelCatalogRead(client, params, controller.signal);
-  // A catalog change during this request may display the older list until its next refresh.
   const request = async () => {
     for (let attempt = 0; ; attempt += 1) {
       try {
@@ -225,24 +191,46 @@ export async function loadModelCatalog(
         if (!isAgentDatabaseInspectionPendingError(error)) {
           throw error;
         }
-        // Agent preparation can take minutes after an ordinary Gateway restart.
         await sleepWithAbort(resolveGatewayReadRetryDelayMs(error, attempt), controller.signal);
       }
     }
   };
+  const settle = (complete: () => void) => {
+    if (
+      pending.retired &&
+      !params.refresh &&
+      pending.subscribers.size &&
+      !controller.signal.aborted
+    ) {
+      void loadModelCatalog(client, { ...params, timeoutMs, signal: controller.signal }).then(
+        pending.resolve,
+        pending.reject,
+      );
+    } else {
+      complete();
+    }
+  };
   void request()
-    .then((result) => {
-      publishModelCatalogResult(read, params, result);
-      pending.resolve(result);
-    }, pending.reject)
+    .then(
+      (result) =>
+        settle(() => {
+          if (!pending.retired) {
+            publishModelCatalogResult(
+              read,
+              params,
+              result,
+              !params.refresh && pending.statusChanged,
+            );
+          }
+          pending.resolve(result);
+        }),
+      (error: unknown) => settle(() => pending.reject(error)),
+    )
     .catch(pending.reject)
     .finally(() => {
-      settled.resolve();
-      if (budgets.get(timeoutMs) === pending) {
-        budgets.delete(timeoutMs);
-        if (budgets.size === 0) {
-          cache.requests.delete(key);
-        }
+      requests.delete(pending);
+      if (requests.size === 0 && cache.requests.get(key) === requests) {
+        cache.requests.delete(key);
       }
     });
   return await subscription;

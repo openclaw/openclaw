@@ -1,7 +1,5 @@
-// Telegram only emits `poll_answer` updates for non-anonymous (public) polls, and those
-// updates do not carry the originating chat/thread. Persist the authoritative route
-// returned by sendPoll so a later vote can enter the normal inbound turn pipeline.
 import type { Chat } from "grammy/types";
+import { isStringArray } from "openclaw/plugin-sdk/collection-input-runtime";
 import { parseStrictInteger, parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { normalizeAccountId } from "openclaw/plugin-sdk/routing";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -37,8 +35,6 @@ function openPollRegistryStore(env?: NodeJS.ProcessEnv) {
   );
 }
 
-// Public poll ids are globally unique, but keying by account keeps registries isolated
-// per bot account and mirrors the other Telegram keyed stores.
 export function telegramPollRegistryKey(accountId: string | undefined, pollId: string): string {
   return `${normalizeAccountId(accountId)}:${pollId}`;
 }
@@ -105,8 +101,7 @@ function normalizePollRegistryEntry(raw: unknown): TelegramPollRegistryEntry | n
     !threadSpec ||
     messageId === undefined ||
     typeof raw.question !== "string" ||
-    !Array.isArray(raw.options) ||
-    !raw.options.every((option) => typeof option === "string")
+    !isStringArray(raw.options)
   ) {
     return null;
   }
@@ -150,11 +145,8 @@ export function createTelegramPollRegistryEntry(
 export async function findTelegramPollRegistryEntry(params: {
   accountId?: string;
   pollId: string;
-  env?: NodeJS.ProcessEnv;
 }): Promise<TelegramPollRegistryEntry | null> {
-  // Missing entries resolve to `undefined`; real store failures must propagate so
-  // durable Telegram ingress can release the claim and retry the poll_answer.
-  const stored = await openPollRegistryStore(params.env).lookup(
+  const stored = await openPollRegistryStore().lookup(
     telegramPollRegistryKey(params.accountId, params.pollId),
   );
   return normalizePollRegistryEntry(stored);
@@ -163,15 +155,12 @@ export async function findTelegramPollRegistryEntry(params: {
 export async function retireTelegramPollRegistryEntry(params: {
   accountId?: string;
   pollId: string;
-  env?: NodeJS.ProcessEnv;
 }): Promise<void> {
-  const store = openPollRegistryStore(params.env);
+  const store = openPollRegistryStore();
   const key = telegramPollRegistryKey(params.accountId, params.pollId);
   const entry = normalizePollRegistryEntry(await store.lookup(key));
   if (!entry) {
     return;
   }
-  // Keep the route beyond Telegram's 24-hour update window so a durable replay
-  // that started before the close update can still deliver its vote.
   await store.register(key, entry, { ttlMs: TELEGRAM_CLOSED_POLL_RETENTION_MS });
 }

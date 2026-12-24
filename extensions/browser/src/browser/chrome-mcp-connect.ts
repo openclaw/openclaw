@@ -1,8 +1,7 @@
-// Connects Chrome MCP transports and bounds handshake/readiness waits.
 import { Readable } from "node:stream";
 import { finished } from "node:stream/promises";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { Client } from "@modelcontextprotocol/client";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { createSubsystemLogger, redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
 import { racePromiseWithAbortSignal, raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
@@ -10,7 +9,6 @@ import { redactCdpUrl } from "./cdp.helpers.js";
 import {
   CHROME_MCP_HANDSHAKE_TIMEOUT_MS,
   type ChromeMcpSession,
-  type ChromeMcpSessionFactory,
   type ChromeMcpSessionOwner,
   type NormalizedChromeMcpProfileOptions,
 } from "./chrome-mcp-contracts.js";
@@ -24,17 +22,11 @@ import { refreshChromeMcpCleanupProcess } from "./chrome-mcp-process.js";
 import { BrowserProfileUnavailableError } from "./errors.js";
 
 const log = createSubsystemLogger("browser").child("chrome-mcp");
-let sessionFactory: ChromeMcpSessionFactory | null = null;
-
-export function setChromeMcpSessionFactoryForTest(factory: ChromeMcpSessionFactory | null): void {
-  sessionFactory = factory;
-}
-
-async function createRealSession(
+export function createChromeMcpSession(
   owner: ChromeMcpSessionOwner,
   profileName: string,
   options: NormalizedChromeMcpProfileOptions,
-): Promise<ChromeMcpSession> {
+): ChromeMcpSession {
   const transport = new StdioClientTransport({
     command: options.command,
     args: options.args,
@@ -46,9 +38,8 @@ async function createRealSession(
       name: "openclaw-browser",
       version: "0.0.0",
     },
-    {},
+    { versionNegotiation: { mode: "legacy" } },
   );
-  // Capture before connect starts the subprocess so failed handshakes retain stderr.
   const getStderr = drainStderr(transport);
   const startTransport = transport.start.bind(transport);
   let spawned = false;
@@ -61,19 +52,17 @@ async function createRealSession(
   };
   transport.start = async () => {
     await startTransport();
-    // Spawn success owns the stderr lifetime; close may already have cleared the PID.
     spawned = true;
     await refreshChromeMcpCleanupProcess(session);
   };
-  // SDK initialization and read-buffer failures can close before connect settles.
-  // Funnel both SDK entry points through the same owner before it clears the PID.
   client.close = transport.close = () => owner.close(session);
   const ready = (async () => {
     try {
       await waitForChromeMcpOperation(
         (async () => {
           await client.connect(transport);
-          const tools = await client.listTools();
+          const tools = await client.request({ method: "tools/list" });
+          session.tools = tools.tools;
           if (!tools.tools.some((tool) => tool.name === "list_pages")) {
             throw new Error("Chrome MCP server did not expose the expected navigation tools.");
           }
@@ -89,8 +78,6 @@ async function createRealSession(
     } catch (err) {
       try {
         await transport.close();
-        // The SDK's final SIGKILL can return before stdio closes. Tree cleanup
-        // must finish first, since descendants may still hold this pipe open.
         const stderr = transport.stderr;
         if (spawned && stderr instanceof Readable) {
           await finished(stderr, { readable: true, writable: false, cleanup: true });
@@ -145,7 +132,7 @@ export async function waitForChromeMcpReady(
   );
 }
 
-export async function waitForChromeMcpOperation<T>(
+async function waitForChromeMcpOperation<T>(
   pending: Promise<T>,
   signal?: AbortSignal,
   timeout?: { ms: number; error: () => Error; unref?: boolean },
@@ -172,42 +159,4 @@ export async function waitForChromeMcpOperation<T>(
       },
     },
   );
-}
-
-export function createChromeMcpSession(
-  owner: ChromeMcpSessionOwner,
-  profileName: string,
-  options: NormalizedChromeMcpProfileOptions,
-  signal?: AbortSignal,
-): { promise: Promise<ChromeMcpSession>; cleanup: Promise<void> } {
-  const created = sessionFactory
-    ? sessionFactory(profileName, options)
-    : createRealSession(owner, profileName, options);
-  let adopted = false;
-  let closePromise: Promise<void> | undefined;
-  const closeCreated = async (session: ChromeMcpSession) => {
-    closePromise ??= owner.close(session);
-    await closePromise;
-  };
-  const promise = (async () => {
-    const session = await waitForChromeMcpOperation(created, signal);
-    if (signal?.aborted) {
-      await closeCreated(session);
-      throw signal.reason ?? new Error("aborted");
-    }
-    adopted = true;
-    return session;
-  })();
-  const cleanup = (async () => {
-    await promise.catch(() => {});
-    if (adopted) {
-      return;
-    }
-    const session = await created.catch(() => null);
-    if (session) {
-      await closeCreated(session);
-    }
-  })();
-  void cleanup.catch(() => {});
-  return { promise, cleanup };
 }

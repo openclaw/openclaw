@@ -1,5 +1,4 @@
 import { expectDefined } from "@openclaw/normalization-core";
-// Doctor migration from legacy DM allowFrom fallback to explicit groupAllowFrom lists.
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeUniqueStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { resolveChannelDmAllowFrom } from "../../../channels/plugins/dm-access.js";
@@ -47,7 +46,6 @@ function schemaAllowsConfigPath(schema: unknown, path: SchemaPath): boolean {
     return true;
   }
 
-  // Union schemas allow writes when at least one branch accepts the target config path.
   for (const key of ["anyOf", "oneOf"] as const) {
     const branches = node[key];
     if (Array.isArray(branches)) {
@@ -56,7 +54,6 @@ function schemaAllowsConfigPath(schema: unknown, path: SchemaPath): boolean {
   }
   const allOf = Array.isArray(node.allOf) ? node.allOf : undefined;
   if (allOf) {
-    // Intersections must keep every branch valid before doctor writes a migrated key.
     return allOf.every((branch) => schemaAllowsConfigPath(branch, path));
   }
 
@@ -82,8 +79,6 @@ function generatedSchemaAllowsGroupAllowFrom(channelName: string, path: SchemaPa
   const schema = GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA.find(
     (entry) => entry.channelId === channelName || entry.channelId === normalizedChannelId,
   )?.schema;
-  // Extension-installed channels (e.g. ClawHub agentmail) have no generated-metadata entry;
-  // without schema info we can't prove the write is safe, so fail closed rather than open.
   return schema !== undefined && schemaAllowsConfigPath(schema, path);
 }
 
@@ -92,25 +87,22 @@ function migrateRecord(params: {
   canWriteGroupAllowFrom: boolean;
   channelName: string;
   changes: string[];
+  defaultGroupPolicy?: unknown;
   parent?: ChannelRecord;
   parentHadGroupAllowFrom?: boolean;
   prefix: string;
 }): void {
-  if (!params.canWriteGroupAllowFrom) {
-    return;
-  }
-  if (normalizeAllowFrom(params.account.groupAllowFrom).length > 0) {
-    return;
-  }
-  if (params.parent && params.parentHadGroupAllowFrom) {
+  if (
+    !params.canWriteGroupAllowFrom ||
+    Array.isArray(params.account.groupAllowFrom) ||
+    params.parentHadGroupAllowFrom ||
+    (params.account.groupPolicy ?? params.parent?.groupPolicy ?? params.defaultGroupPolicy) ===
+      "disabled"
+  ) {
     return;
   }
   const ownAllowFrom = readDmAllowFrom(params.channelName, params.account);
-  if (
-    params.parent &&
-    ownAllowFrom.length === 0 &&
-    normalizeAllowFrom(params.parent.groupAllowFrom).length > 0
-  ) {
+  if (Array.isArray(params.parent?.groupAllowFrom) && ownAllowFrom.length === 0) {
     return;
   }
   const allowFrom = readDmAllowFrom(params.channelName, params.account, params.parent);
@@ -124,7 +116,6 @@ function migrateRecord(params: {
   );
 }
 
-/** Copy legacy allowFrom entries into groupAllowFrom where channel metadata permits fallback. */
 export function maybeRepairGroupAllowFromFallback(cfg: OpenClawConfig): {
   config: OpenClawConfig;
   changes: string[];
@@ -153,13 +144,14 @@ export function maybeRepairGroupAllowFromFallback(cfg: OpenClawConfig): {
       continue;
     }
 
-    const hadGroupAllowFrom = normalizeAllowFrom(channelConfig.groupAllowFrom).length > 0;
+    const hadGroupAllowFrom = Array.isArray(channelConfig.groupAllowFrom);
     const canWriteChannelGroupAllowFrom = generatedSchemaAllowsGroupAllowFrom(
       channelName,
       CHANNEL_GROUP_ALLOW_FROM_PATH,
     );
     migrateRecord({
       account: channelConfig,
+      defaultGroupPolicy: nextChannels.defaults?.groupPolicy,
       canWriteGroupAllowFrom: canWriteChannelGroupAllowFrom,
       channelName,
       changes,
@@ -181,6 +173,7 @@ export function maybeRepairGroupAllowFromFallback(cfg: OpenClawConfig): {
       }
       migrateRecord({
         account,
+        defaultGroupPolicy: nextChannels.defaults?.groupPolicy,
         canWriteGroupAllowFrom: canWriteAccountGroupAllowFrom,
         channelName,
         changes,

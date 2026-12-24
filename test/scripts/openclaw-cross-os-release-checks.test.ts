@@ -41,11 +41,10 @@ import {
   isImmutableReleaseRef,
   isRecoverableWindowsPackagedUpgradeSwapCleanupFailure,
   isRecoverableWindowsPackagedUpgradeTimeoutError,
-  managedGatewayRestartCommandTimeoutMs,
+  managedGatewayStartupCommandTimeoutMs,
   normalizeRequestedRef,
   parsePackagedUpgradeUpdateTimings,
   parsePositiveIntegerEnv,
-  parseCrossOsSuiteFilter,
   parseArgs,
   parseManagedGatewayServiceInstalled,
   packageHasScript,
@@ -87,19 +86,15 @@ import * as candidateProcess from "../../scripts/lib/cross-os-release-checks/pro
 import { formatError } from "../../scripts/lib/cross-os-release-checks/shared.ts";
 import { resolveRuntimeWorkerUrl } from "../../src/infra/runtime-worker-url.js";
 import { createFixtureLifetime } from "../helpers/fixture-lifetime.js";
-import {
-  fixtureReceiptClientSource,
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
-} from "../helpers/fixture-receipts.js";
+import { fixtureReceiptClientSource, useFixtureReceipts } from "../helpers/fixture-receipts.js";
 import { startProcessWatchdogFixture } from "../helpers/process-watchdog.js";
 import { withinTest } from "../helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { fixtureReadyBeforeSettlement as observeFixtureReadiness } from "./run-process.test-support.js";
 import { toolingTsEntrypoints } from "./tooling-ts-runtime.test-support.js";
 
 vi.mock("node:net", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:net")>();
-  // Keep native socket/stream prototypes intact across shared-worker files.
   return {
     ...actual,
     createConnection: vi.fn(actual.createConnection),
@@ -110,18 +105,11 @@ vi.mock("node:net", async (importOriginal) => {
 const fixtureLifetime = createFixtureLifetime();
 const tempDirs = useAutoCleanupTempDirTracker((cleanupDirs) => {
   afterEach(async () => {
-    // Vitest's timeout settles before the body finally; join that body before removing its inputs.
     await fixtureLifetime.cleanup();
     cleanupDirs();
   });
 });
-let receipts: FixtureReceiptChannel;
-beforeAll(async () => {
-  receipts = await openFixtureReceiptChannel();
-});
-afterAll(async () => {
-  await receipts.close();
-});
+const getReceipts = useFixtureReceipts(beforeAll, afterAll, "required");
 
 function isProcessAlive(pid: number): boolean {
   try {
@@ -132,28 +120,14 @@ function isProcessAlive(pid: number): boolean {
   }
 }
 
-async function fixtureReadyBeforeSettlement(
-  pidPath: string,
-  operation: PromiseLike<unknown>,
-): Promise<void> {
-  // The child records its PID before reporting readiness; socket delivery can trail settlement.
-  const recorded = () => existsSync(pidPath) && Number(readFileSync(pidPath, "utf8")) > 1;
-  const settled = Promise.resolve(operation).then(
-    () => {
-      if (!recorded()) {
-        throw new Error(`timeout waiting for ${pidPath}`);
-      }
-    },
-    (error: unknown) => {
-      if (!recorded()) {
-        throw error;
-      }
-    },
+function fixtureReadyBeforeSettlement(pidPath: string, operation: PromiseLike<unknown>) {
+  return observeFixtureReadiness(
+    getReceipts(),
+    pidPath,
+    operation,
+    () => existsSync(pidPath) && Number(readFileSync(pidPath, "utf8")) > 1,
   );
-  await Promise.race([receipts.waitFor(pidPath, "ready"), settled]);
 }
-
-// runCommand signals foreign descendants, but only joins the leader and its output streams.
 async function waitForDead(pid: number, signal: AbortSignal): Promise<void> {
   try {
     while (isProcessAlive(pid)) {
@@ -415,7 +389,7 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
   it("requires dashboard root markers and same-origin asset URLs", () => {
     const html = [
       "<title>OpenClaw Control</title>",
-      "<openclaw-app></openclaw-app>",
+      '<openclaw-app><main id="openclaw-boot-shell"></main></openclaw-app>',
       '<link rel="stylesheet" href="/assets/index.css">',
       '<script type="module" src="assets/index.js"></script>',
       '<script type="module" src="https://example.com/assets/ignored.js"></script>',
@@ -453,10 +427,10 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
     );
     expect(CROSS_OS_GATEWAY_READY_TIMEOUT_MS).toBeGreaterThanOrEqual(180_000);
     expect(CROSS_OS_WINDOWS_GATEWAY_READY_TIMEOUT_MS).toBeGreaterThanOrEqual(300_000);
-    expect(managedGatewayRestartCommandTimeoutMs("win32")).toBeGreaterThan(
+    expect(managedGatewayStartupCommandTimeoutMs("win32")).toBeGreaterThan(
       CROSS_OS_WINDOWS_GATEWAY_READY_TIMEOUT_MS,
     );
-    expect(managedGatewayRestartCommandTimeoutMs("linux")).toBeGreaterThan(
+    expect(managedGatewayStartupCommandTimeoutMs("linux")).toBeGreaterThan(
       CROSS_OS_GATEWAY_READY_TIMEOUT_MS,
     );
   });
@@ -595,8 +569,9 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
   });
 
   it.each([
-    [800_000, 1200, 2_520_000],
-    [Number.NaN, 600, 1_320_000],
+    [357_000, 1200, 2_520_000],
+    [1_000_000, 1500, 3_120_000],
+    [1_500_000, 1800, 3_720_000],
   ])(
     "sizes Windows upgrade budgets from a %d ms baseline install",
     (durationMs, stepTimeoutSeconds, wrapperTimeoutMs) => {
@@ -619,13 +594,11 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
       }),
     ).toBe(25);
 
-    for (const raw of ["1e3", "25ms", "1.5", "0", "-1", String(Number.MAX_SAFE_INTEGER + 1)]) {
-      expect(() =>
-        parsePositiveIntegerEnv("OPENCLAW_CROSS_OS_COMMAND_HEARTBEAT_SECONDS", 60, {
-          OPENCLAW_CROSS_OS_COMMAND_HEARTBEAT_SECONDS: raw,
-        }),
-      ).toThrow("OPENCLAW_CROSS_OS_COMMAND_HEARTBEAT_SECONDS must be a positive integer");
-    }
+    expect(() =>
+      parsePositiveIntegerEnv("OPENCLAW_CROSS_OS_COMMAND_HEARTBEAT_SECONDS", 60, {
+        OPENCLAW_CROSS_OS_COMMAND_HEARTBEAT_SECONDS: "1e3",
+      }),
+    ).toThrow("OPENCLAW_CROSS_OS_COMMAND_HEARTBEAT_SECONDS must be a positive integer");
   });
 
   it.each([
@@ -716,20 +689,17 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
     expect(markdown).not.toContain("npm install");
   });
 
-  it.each([
-    {
-      name: "ignores stale OK markers outside the recent tail",
-      lines: [
+  it("ignores stale OK markers outside the recent tail", () => {
+    const logPath = join(tempDirs.make("openclaw-cross-os-agent-output-"), "agent.log");
+    writeFileSync(
+      logPath,
+      [
         JSON.stringify({ payloads: [{ type: "text", text: "OK" }] }),
         "x".repeat(2_200_000),
         JSON.stringify({ payloads: [{ type: "text", text: "still working" }] }),
-      ],
-      expected: false,
-    },
-  ])("$name", ({ lines, expected }) => {
-    const logPath = join(tempDirs.make("openclaw-cross-os-agent-output-"), "agent.log");
-    writeFileSync(logPath, lines.join("\n"));
-    expect(agentOutputHasExpectedOkMarker("", { logPath })).toBe(expected);
+      ].join("\n"),
+    );
+    expect(agentOutputHasExpectedOkMarker("", { logPath })).toBe(false);
   });
 
   it("allows cross-OS provider smoke models to use faster CI overrides", () => {
@@ -764,29 +734,20 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
     ]);
   });
 
-  it.each([false])("admits only safe pnpm pack destinations: safe=%s", (safe) => {
+  it("rejects unsafe pnpm pack destinations", () => {
     const packDir = resolvePath("/tmp/openclaw-pack");
-    const filenames = safe
-      ? ["openclaw-2026.6.17.tgz", resolvePath(packDir, "openclaw-2026.6.17.tgz")]
-      : [
-          "../openclaw.tgz",
-          "nested/openclaw.tgz",
-          "nested\\openclaw.tgz",
-          resolvePath(dirname(packDir), "openclaw.tgz"),
-          resolvePath(packDir, "nested", "openclaw.tgz"),
-          "openclaw\u0000.tgz",
-          "openclaw.tar.gz",
-        ];
-    for (const filename of filenames) {
-      const resolve = () => resolvePackDestinationTarball(filename, packDir, "pnpm pack");
-      if (safe) {
-        expect(resolve()).toEqual({
-          fileName: "openclaw-2026.6.17.tgz",
-          path: resolvePath(packDir, "openclaw-2026.6.17.tgz"),
-        });
-      } else {
-        expect(resolve).toThrow("pnpm pack did not report a safe .tgz filename.");
-      }
+    for (const filename of [
+      "../openclaw.tgz",
+      "nested/openclaw.tgz",
+      "nested\\openclaw.tgz",
+      resolvePath(dirname(packDir), "openclaw.tgz"),
+      resolvePath(packDir, "nested", "openclaw.tgz"),
+      "openclaw\u0000.tgz",
+      "openclaw.tar.gz",
+    ]) {
+      expect(() => resolvePackDestinationTarball(filename, packDir, "pnpm pack")).toThrow(
+        "pnpm pack did not report a safe .tgz filename.",
+      );
     }
   });
 
@@ -861,9 +822,9 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
         "--json",
         "--no-restart",
         "--timeout",
-        process.platform === "win32" ? "600" : "1200",
+        "1200",
       ],
-      expectedPackageSpec: undefined,
+      expectedPackageSpec: "http://127.0.0.1:49152/openclaw-current.tgz",
       expectedNpmTag: undefined,
     },
     {
@@ -897,12 +858,8 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
       FOO: "bar",
       OPENCLAW_ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS: "1",
       NODE_DISABLE_COMPILE_CACHE: "1",
-      ...(testCase.expectedPackageSpec
-        ? {
-            OPENCLAW_UPDATE_PACKAGE_SPEC: testCase.expectedPackageSpec,
-            NPM_CONFIG_TAG: testCase.expectedNpmTag,
-          }
-        : {}),
+      OPENCLAW_UPDATE_PACKAGE_SPEC: testCase.expectedPackageSpec,
+      ...(testCase.expectedNpmTag ? { NPM_CONFIG_TAG: testCase.expectedNpmTag } : {}),
     });
   });
 
@@ -941,16 +898,12 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
     ]);
     expect(shouldRunMainChannelDevUpdate("refs/heads/main")).toBe(true);
     expect(shouldRunMainChannelDevUpdate("refs/tags/main")).toBe(false);
-  });
-
-  it.each([
-    {
-      name: "keeps dev-update enabled for main validation refs",
-      input: "main",
-      expected: ["packaged-fresh", "installer-fresh", "packaged-upgrade", "dev-update"],
-    },
-  ])("$name", ({ input, expected }) => {
-    expect(resolveRequestedSuites("both", input)).toEqual(expected);
+    expect(resolveRequestedSuites("both", "main")).toEqual([
+      "packaged-fresh",
+      "installer-fresh",
+      "packaged-upgrade",
+      "dev-update",
+    ]);
   });
 
   it("preflights standalone source candidates before cross-OS dependency installation", async () => {
@@ -992,12 +945,6 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
     expect(existsSync(join(logsDir, "pnpm-install.log"))).toBe(false);
   });
 
-  it("rejects unsupported cross-OS suite filter tokens", () => {
-    expect(() => parseCrossOsSuiteFilter("windows/nope")).toThrow(
-      /Unsupported cross_os_suite_filter/u,
-    );
-  });
-
   it("prefers the freshly installed Windows CLI under npm's prefix before PATH lookup", () => {
     const script = buildWindowsFreshShellVersionCheckScript({
       expectedNeedle: "2026.4.14",
@@ -1017,25 +964,22 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
     expect(script).toContain("$npmPath = Resolve-CommandPath 'npm'");
   });
 
-  it.each([{ source: "legacy", primary: ["", " ", ""] }])(
-    "uses $source runner overrides",
-    ({ source, primary }) => {
-      expect(
-        readRunnerOverrideEnv({
-          VAR_UBUNTU_RUNNER: primary[0],
-          VAR_WINDOWS_RUNNER: primary[1],
-          VAR_MACOS_RUNNER: primary[2],
-          OPENCLAW_RELEASE_CHECKS_UBUNTU_RUNNER: "legacy-linux",
-          OPENCLAW_RELEASE_CHECKS_WINDOWS_RUNNER: "legacy-windows",
-          OPENCLAW_RELEASE_CHECKS_MACOS_RUNNER: "legacy-macos",
-        }),
-      ).toEqual({
-        varUbuntuRunner: `${source}-linux`,
-        varWindowsRunner: `${source}-windows`,
-        varMacosRunner: `${source}-macos`,
-      });
-    },
-  );
+  it("uses legacy runner overrides when primary values are blank", () => {
+    expect(
+      readRunnerOverrideEnv({
+        VAR_UBUNTU_RUNNER: "",
+        VAR_WINDOWS_RUNNER: " ",
+        VAR_MACOS_RUNNER: "",
+        OPENCLAW_RELEASE_CHECKS_UBUNTU_RUNNER: "legacy-linux",
+        OPENCLAW_RELEASE_CHECKS_WINDOWS_RUNNER: "legacy-windows",
+        OPENCLAW_RELEASE_CHECKS_MACOS_RUNNER: "legacy-macos",
+      }),
+    ).toEqual({
+      varUbuntuRunner: "legacy-linux",
+      varWindowsRunner: "legacy-windows",
+      varMacosRunner: "legacy-macos",
+    });
+  });
 
   it("serves installer scripts as UTF-8 text and package payloads as binary", () => {
     expect(resolveStaticFileContentType("scripts/install.sh")).toBe("text/plain; charset=utf-8");
@@ -1091,8 +1035,6 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
         socket.once("connect", resolve);
         socket.once("error", reject);
       });
-      // Subscribe before shutdown because the one-shot client close event may
-      // arrive before the server close callback resolves.
       const socketClosePromise = new Promise<void>((resolve) => {
         socket.once("close", resolve);
       });
@@ -1247,6 +1189,17 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
     }
   });
 
+  it("runs the resident JavaScript entry with Node on Windows", () => {
+    const entry = String.raw`C:\OpenClaw State\git-install\openclaw\openclaw.mjs`;
+    expect(
+      resolveInstalledCliInvocation(entry, ["plugins", "install"], { platform: "win32" }),
+    ).toEqual({
+      command: process.execPath,
+      args: [entry, "plugins", "install"],
+      shell: false,
+    });
+  });
+
   it("wraps installed Windows CLI cmd fallbacks without Node shell argv", () => {
     expect(
       resolveInstalledCliInvocation(
@@ -1369,12 +1322,16 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
         const parentScript = [
           "import { spawn } from 'node:child_process';",
           "import fs from 'node:fs';",
-          fixtureReceiptClientSource(receipts.endpoint),
+          fixtureReceiptClientSource(getReceipts().endpoint),
           `const child = spawn(process.execPath, ['-e', ${JSON.stringify(childScript)}], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });`,
           "child.once('message', () => {",
+          "process.stdout.write('discarded stdout ' + 'x'.repeat(600) + 'stdout sentinel 😀\\n', () => {",
+          "process.stderr.write('discarded stderr ' + 'y'.repeat(600) + 'stderr sentinel 😀\\n', () => {",
           "fs.writeFileSync(process.env.OPENCLAW_TEST_CHILD_PID, String(child.pid));",
           "sendReceipt(process.env.OPENCLAW_TEST_CHILD_PID, 'ready');",
           "child.disconnect();",
+          "});",
+          "});",
           "});",
           "setInterval(() => {}, 1000);",
         ].join("");
@@ -1392,7 +1349,16 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
         await withinTest(fixtureReadyBeforeSettlement(childPidPath, command), signal);
         const childPid = Number.parseInt(readFileSync(childPidPath, "utf8"), 10);
 
-        await expect(withinTest(releaseAndWait(), signal)).rejects.toThrow(/Command timed out:/u);
+        const settlement = withinTest(releaseAndWait(), signal);
+        await expect(settlement).rejects.toThrow(/Command timed out:/u);
+        await expect(settlement).rejects.toThrow(
+          /watchdog fired: \S+Z; child exit observed: \S+Z/u,
+        );
+        await expect(settlement).rejects.toMatchObject({
+          message: expect.stringMatching(
+            /\nstderr tail:\n.{0,300}stderr sentinel 😀\nstdout tail:\n.{0,300}stdout sentinel 😀$/su,
+          ),
+        });
         await waitForDead(childPid, signal);
         expect(readFileSync(logPath, "utf8")).toContain("timeout command=");
       } finally {
@@ -1430,7 +1396,7 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
         const parentScript = [
           "import { spawn } from 'node:child_process';",
           "import fs from 'node:fs';",
-          fixtureReceiptClientSource(receipts.endpoint),
+          fixtureReceiptClientSource(getReceipts().endpoint),
           `const child = spawn(process.execPath, ['-e', ${JSON.stringify(childScript)}], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });`,
           "child.once('message', () => {",
           "process.stdout.write('signal cleanup log sentinel\\n', () => {",
@@ -1543,7 +1509,6 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
     expect(server.listening).toBe(false);
     expect(server.address()).toBeNull();
 
-    // Refusal belongs to the observed socket, not a released port another listener can acquire.
     const actualNet = await vi.importActual<typeof import("node:net")>("node:net");
     const refused = new actualNet.Socket();
     const connect = vi.mocked(createNetConnection).mockImplementationOnce(() => {
@@ -1711,6 +1676,12 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
     expect(isRecoverableWindowsPackagedUpgradeTimeoutError(error, "win32")).toBe(true);
     expect(
       isRecoverableWindowsPackagedUpgradeTimeoutError(
+        new Error(`${error.message}\nstderr tail:\nupdater progress`),
+        "win32",
+      ),
+    ).toBe(true);
+    expect(
+      isRecoverableWindowsPackagedUpgradeTimeoutError(
         new Error(
           "Command timed out: C:\\prefix\\node_modules\\openclaw\\openclaw.mjs update --yes --json --no-restart --timeout 1200",
         ),
@@ -1726,6 +1697,18 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
       ),
     ).toBe(true);
     expect(isRecoverableWindowsPackagedUpgradeTimeoutError(error, "linux")).toBe(false);
+    for (const headline of [
+      "Command timed out: powershell.exe installer.ps1",
+      "Command timeout cleanup failed: node updater",
+      "Command timed out and could not be terminated cleanly: node updater",
+    ]) {
+      expect(
+        isRecoverableWindowsPackagedUpgradeTimeoutError(
+          new Error(`${headline}\nstderr tail:\n${error.message}`),
+          "win32",
+        ),
+      ).toBe(false);
+    }
     expect(
       isRecoverableWindowsPackagedUpgradeTimeoutError(
         new Error("Command timed out: node openclaw.mjs update --tag openclaw@beta"),

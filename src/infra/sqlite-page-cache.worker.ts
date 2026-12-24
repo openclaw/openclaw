@@ -8,7 +8,6 @@ import {
   getNodeSqliteKysely,
 } from "./kysely-sync.js";
 import { openNodeSqliteDatabase } from "./node-sqlite.js";
-import { setSqliteBusyTimeout } from "./sqlite-busy-timeout.js";
 import { readSqlitePageCacheResidency } from "./sqlite-page-cache-residency.js";
 import type { SqliteReadOnlyOperationContext } from "./sqlite-readonly-operation-types.js";
 
@@ -42,7 +41,6 @@ function readIo() {
   };
 }
 
-/** Keyset reads finish before yielding; no SQLite snapshot survives the returned row. */
 function* recentSessions(db: DatabaseSync, since: number) {
   const query = getNodeSqliteKysely<DB>(db);
   const recent = query
@@ -54,7 +52,6 @@ function* recentSessions(db: DatabaseSync, since: number) {
     .limit(1);
   let cursor: { updated_at: number; session_key: string } | undefined;
   for (let visited = 0; visited < 4096; visited++) {
-    // Separate index seeks avoid rescanning earlier keys when many sessions share a timestamp.
     const sameTimestamp = cursor
       ? executeSqliteQueryTakeFirstSync(
           db,
@@ -125,7 +122,6 @@ function* agentHotPages(
     }
     yield;
   }
-  // Finish the metadata pass before spending its remaining budget on recent payload pages.
   for (const row of recentSessions(db, now - PAYLOAD_RECENT_MS)) {
     const { rows: tail } = executeSqliteQuerySync(
       db,
@@ -137,7 +133,6 @@ function* agentHotPages(
         .orderBy("message_position", "desc")
         .limit(MAX_PAYLOAD_MESSAGES),
     );
-    // Empty selections also consume I/O; admit payload reads only after pacing this lookup.
     yield;
     for (let offset = 0; offset < tail.length; offset += PAYLOAD_BATCH_MESSAGES) {
       const sequences = tail
@@ -212,12 +207,21 @@ function* warm(
     progress.readBytes = io.readBytes - initial.readBytes;
     progress.diskBytes = io.diskBytes - initial.diskBytes;
     progress.elapsedMs = performance.now() - started;
-    return { ...progress };
+    return progress;
   };
   try {
+    if (
+      input.kind === "state" &&
+      progress.residency &&
+      progress.residency.sizeBytes > input.maxBytes
+    ) {
+      progress.complete = true;
+      progress.limited = true;
+      yield { ...update() };
+      return;
+    }
     if (input.kind === "agent") {
-      db = openNodeSqliteDatabase(pathname, { readOnly: true });
-      setSqliteBusyTimeout(db, 0);
+      db = openNodeSqliteDatabase(pathname, { readOnly: true, timeout: 0 });
       db.exec("PRAGMA cache_size = -1024; PRAGMA mmap_size = 0;"); // sqlite-allow-raw -- Bound the private cache and account for pread bytes.
       const query = getNodeSqliteKysely<DB>(db);
       const hotQuery = sessionEntryProjection(query)
@@ -233,9 +237,10 @@ function* warm(
       };
       progress.queryBeforeMs = measureQuery();
     }
-    yield update();
+    yield { ...update() };
     if ((progress.residency?.residentRatio ?? 1) < 0.8 || (progress.queryBeforeMs ?? 0) > 10) {
       const pages = db ? agentHotPages(db, input.now) : sharedPages(pathname);
+      let reportedBytes = Math.max(progress.readBytes, progress.diskBytes);
       try {
         for (const chunk of pages) {
           if (chunk) {
@@ -243,11 +248,15 @@ function* warm(
             progress.payloadMessages += chunk.payloadMessages;
           }
           update();
-          if (Math.max(progress.readBytes, progress.diskBytes) >= input.maxBytes) {
+          const bytes = Math.max(progress.readBytes, progress.diskBytes);
+          if (bytes >= input.maxBytes) {
             progress.limited = true;
             break;
           }
-          yield update();
+          if (bytes - reportedBytes >= CHUNK_BYTES) {
+            reportedBytes = bytes;
+            yield { ...progress };
+          }
         }
       } finally {
         pages.return();
@@ -256,7 +265,7 @@ function* warm(
       progress.residencyAfter = readSqlitePageCacheResidency(pathname);
     }
     progress.complete = true;
-    yield update();
+    yield { ...update() };
   } finally {
     db?.close();
   }

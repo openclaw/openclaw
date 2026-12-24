@@ -1,3 +1,4 @@
+import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import type { MemoryEmbeddingProviderAdapter } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
 import type { MemoryPluginRuntime } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
@@ -18,6 +19,29 @@ const lifecycleStore = createPluginRuntimeStore<MemoryManagerLifecycle>({
   errorMessage: "Memory manager lifecycle is not initialized",
 });
 
+const liveIndexing = resolveGlobalSingleton(
+  Symbol.for("openclaw.memoryCore.liveIndexing"),
+  () => new Set<string>(),
+  (state) => {
+    state.clear();
+  },
+  "close-and-restart",
+);
+
+export function markMemoryIndexingLive(agentId: string): void {
+  liveIndexing.add(agentId);
+}
+
+export function retainMemoryIndexingAgents(configuredAgentIds: readonly string[]): string[] {
+  const configured = new Set(configuredAgentIds);
+  for (const agentId of liveIndexing) {
+    if (!configured.has(agentId)) {
+      liveIndexing.delete(agentId);
+    }
+  }
+  return [...liveIndexing];
+}
+
 export class MemoryManagerReloadError extends Error {
   constructor() {
     super("Memory provider is reloading; retry after the plugin operation completes.");
@@ -33,7 +57,6 @@ export function getMemoryManagerLifecycle(): MemoryManagerLifecycle {
   return lifecycle;
 }
 
-/** Pause new acquisition while the plugin owner replaces its adapters. */
 export function prepareMemoryManagerReload(
   change: ReloadChange,
   lifecycle = getMemoryManagerLifecycle(),

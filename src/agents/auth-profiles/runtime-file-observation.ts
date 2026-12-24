@@ -7,20 +7,19 @@ import { reportCommittedInlineAuthFailure } from "./constants.js";
 import {
   readAuthProfileDatabaseIdentity,
   refreshAuthProfileFileState,
-  registerAuthProfileFileChangeListener,
+  authProfileFileChanges,
 } from "./file-state.js";
-import type { createRuntimeAuthProfileRowsCache } from "./runtime-persisted-rows.js";
+import type { runtimeAuthProfileRowsCache } from "./runtime-persisted-rows.js";
 import type { OwnedRuntimeSnapshot } from "./runtime-snapshot-selection.js";
 import type { AuthProfileStore } from "./types.js";
 
-/** Observe persisted sources while snapshot publication stays with its existing owner. */
 export function createRuntimeAuthProfileFileObservation({
   snapshots,
   rowsCache,
   invalidatePaths,
 }: {
   snapshots: ReadonlyMap<string, OwnedRuntimeSnapshot>;
-  rowsCache: ReturnType<typeof createRuntimeAuthProfileRowsCache>;
+  rowsCache: typeof runtimeAuthProfileRowsCache;
   invalidatePaths: (
     paths: readonly string[],
     isCurrent?: (databasePath: string) => boolean,
@@ -31,7 +30,6 @@ export function createRuntimeAuthProfileFileObservation({
   let externalRefreshRevision = 0;
   const externalChanges = new Map<string, ReadonlyMap<string, OwnedRuntimeSnapshot>>();
 
-  /** Only canonical reads and committed local stores establish file-backed source provenance. */
   function recordRuntimeAuthProfilePersistedStore(
     databasePath: string,
     store: AuthProfileStore | null,
@@ -40,14 +38,12 @@ export function createRuntimeAuthProfileFileObservation({
       return;
     }
     const identity = readAuthProfileDatabaseIdentity(databasePath);
-    // Workers retain physical-file observation, but native tasks reload their own rows.
     if (!identity || !isMainThread) {
       return;
     }
     rowsCache.recordSource(databasePath, `${identity.key}:${identity.birthtime ?? ""}`, store);
   }
 
-  /** Explicit refresh retires cached rows; the next owner read reloads persisted facts. */
   async function refreshRuntimeAuthProfileStoreSources(): Promise<void> {
     await refreshAuthProfileFileState();
     rowsCache.invalidateRows();
@@ -57,7 +53,6 @@ export function createRuntimeAuthProfileFileObservation({
     rowsCache.retire(candidates, retainedPaths);
   });
 
-  /** Secrets activation remains the owner of resolved credential publications. */
   function registerRuntimeAuthProfileExternalRefresh(
     refresh: (paths: readonly string[]) => Promise<boolean>,
   ): void {
@@ -108,30 +103,32 @@ export function createRuntimeAuthProfileFileObservation({
     });
   }
 
-  registerAuthProfileFileChangeListener(
-    ({ directory, identityChanged, sourcesChanged, createdPaths }) => {
-      const unprovenCreation = createdPaths.some((pathname) => !rowsCache.hasSource(pathname));
-      // In-process writes publish rows; file observation only retires replaced sources.
-      if (!identityChanged && !sourcesChanged && !unprovenCreation) {
-        return;
-      }
-      const paths = [...snapshots].flatMap(([key, entry]) => {
-        const candidates = entry.legacyCandidates;
-        return path.dirname(key) === directory ||
-          (entry.owner.kind === "resolved" &&
-            path.dirname(entry.owner.sharedDatabasePath) === directory) ||
-          (sourcesChanged &&
-            candidates &&
-            [...candidates.local, ...candidates.shared].some(
-              (source) => path.dirname(source.path) === directory,
-            ))
-          ? [key]
-          : [];
-      });
-      invalidatePaths(paths);
-      refreshExternalAuthPaths(paths);
-    },
-  );
+  authProfileFileChanges.onChange = ({
+    directory,
+    identityChanged,
+    sourcesChanged,
+    createdPaths,
+  }) => {
+    const unprovenCreation = createdPaths.some((pathname) => !rowsCache.hasSource(pathname));
+    if (!identityChanged && !sourcesChanged && !unprovenCreation) {
+      return;
+    }
+    const paths = [...snapshots].flatMap(([key, entry]) => {
+      const candidates = entry.legacyCandidates;
+      return path.dirname(key) === directory ||
+        (entry.owner.kind === "resolved" &&
+          path.dirname(entry.owner.sharedDatabasePath) === directory) ||
+        (sourcesChanged &&
+          candidates &&
+          [...candidates.local, ...candidates.shared].some(
+            (source) => path.dirname(source.path) === directory,
+          ))
+        ? [key]
+        : [];
+    });
+    invalidatePaths(paths);
+    refreshExternalAuthPaths(paths);
+  };
 
   return {
     recordRuntimeAuthProfilePersistedStore,

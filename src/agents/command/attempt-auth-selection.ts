@@ -1,3 +1,4 @@
+import { resolveMergedModelProviderConfig } from "../../config/model-provider-config.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -5,6 +6,7 @@ import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snaps
 import { resolveAuthProfileOrder } from "../auth-profiles/order.js";
 import { ensureAuthProfileStoreAsync } from "../auth-profiles/store-runtime.js";
 import { buildAgentRuntimeAuthPlan } from "../runtime-plan/auth.js";
+import type { AgentAttemptParams, CommandMaintenanceProfiles } from "./attempt-execution.types.js";
 
 type HarnessAuthProfileSelection = {
   authProfileId?: string;
@@ -13,14 +15,30 @@ type HarnessAuthProfileSelection = {
   authProfileMode?: string;
 };
 
+export function createCommandSuccessfulAuthProfileCallback(
+  params: Pick<AgentAttemptParams, "onSuccessfulAuthProfile">,
+  selection: CommandMaintenanceProfiles,
+) {
+  return params.onSuccessfulAuthProfile
+    ? (successfulProfileId: string | undefined) =>
+        params.onSuccessfulAuthProfile?.({
+          authProfileId: successfulProfileId,
+          authProfileIdSource: successfulProfileId
+            ? successfulProfileId === selection.authProfileId
+              ? selection.authProfileIdSource
+              : "auto"
+            : undefined,
+          sessionUserProfileId: selection.sessionUserProfileId,
+        })
+    : undefined;
+}
+
 export function resolveCommandAuthProfileSelection(params: {
   sessionEntry?: SessionEntry;
   configuredAuthProfileId?: string;
 }): { id: string; source: "auto" | "user" | undefined } | undefined {
   const sessionAuthProfileId = params.sessionEntry?.authProfileOverride?.trim();
   const sessionAuthProfileSource = resolveCollapsedSessionAuthPinSource(params.sessionEntry);
-  // An explicit session choice owns the conversation. Otherwise the profile
-  // bound to the configured model replaces a stale automatic session choice.
   return sessionAuthProfileId && sessionAuthProfileSource !== "auto"
     ? { id: sessionAuthProfileId, source: sessionAuthProfileSource }
     : params.configuredAuthProfileId?.trim()
@@ -45,6 +63,12 @@ export async function resolveHarnessAuthProfileSelection(params: {
   allowHarnessAuthProfileForwarding: boolean;
 }): Promise<HarnessAuthProfileSelection> {
   const sessionAuthProfileId = params.sessionAuthProfileId?.trim();
+  if (
+    resolveMergedModelProviderConfig(params.config, params.provider)?.auth === "native-command" &&
+    (!sessionAuthProfileId || params.sessionAuthProfileSource === "auto")
+  ) {
+    return { authProfileProvider: params.authProfileProvider };
+  }
   if (sessionAuthProfileId) {
     const credential = (
       await ensureAuthProfileStoreAsync(params.agentDir, {

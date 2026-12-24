@@ -19,6 +19,7 @@ import type {
 } from "./session-accessor.sqlite-reclamation-worker.types.js";
 
 type DatabaseOptions = SqliteSessionReclamationPlan["databaseOptions"];
+const MAX_RETAINED_RECLAMATION_WORKERS = 4;
 type ReclamationWorkerSlot = {
   worker?: SqliteReclamationWorker;
   execution?: CanonicalWorkerPool;
@@ -30,8 +31,6 @@ const retained = resolveGlobalSingleton(
   Symbol.for("openclaw.sessionReclamationWorkers"),
   () => new Map<string, SqliteReclamationWorker>(),
 );
-// Workers run at the physical path, but cleanup selects the locators callers captured.
-// A retained Worker keeps every requester's alias registered until it retires.
 const retainedAliases = resolveGlobalSingleton(
   Symbol.for("openclaw.sessionReclamationWorkerAliases"),
   () => new WeakMap<SqliteReclamationWorker, Map<string, () => void>>(),
@@ -48,7 +47,6 @@ function retainWorkerAlias(
     return;
   }
   try {
-    // The physical registration owns the Worker; an alias only selects it for cleanup.
     const unregister = runOutsideOpenClawDatabaseMaintenanceScope(() =>
       registerOpenClawAgentDatabaseAsyncResource({
         agentId: options.agentId,
@@ -60,13 +58,15 @@ function retainWorkerAlias(
     aliases.set(alias, unregister);
     retainedAliases.set(worker, aliases);
   } catch (error) {
-    // A drain already selected this locator, so the reused Worker must retire with it.
     worker.revoke();
     throw error;
   }
 }
 
-function releaseWorkerAliases(worker: SqliteReclamationWorker): void {
+function retireRetainedWorker(key: string, worker: SqliteReclamationWorker): void {
+  if (retained.get(key) === worker) {
+    retained.delete(key);
+  }
   for (const unregister of retainedAliases.get(worker)?.values() ?? []) {
     unregister();
   }
@@ -81,10 +81,6 @@ export type ClaimedReclamationWorkerUse = <T>(
   signal?: AbortSignal,
 ) => Promise<T>;
 
-/**
- * The global archive FIFO bounds ordinary reclamation's whole-buffer heaps.
- * `requestedPath` is the caller's locator before it pinned `options.path` to the physical file.
- */
 export function withSqliteReclamationWorker<T>(
   options: DatabaseOptions,
   source: SqliteReclamationClaim | SqliteReclamationExistingSource,
@@ -107,18 +103,24 @@ export function withSqliteReclamationWorker<T>(
       source.assertCurrent();
     }
   };
-  return runExclusiveSqliteTranscriptArchiveWorker(() => {
+  return runExclusiveSqliteTranscriptArchiveWorker(async () => {
     const key = sqliteReaderDatabasePathKey(options.path);
+    if (!retained.has(key)) {
+      while (retained.size >= MAX_RETAINED_RECLAMATION_WORKERS) {
+        assertRequestCurrent();
+        assertSourceCurrent();
+        const oldest = retained.values().next().value;
+        await oldest!.close();
+      }
+    }
     return useReclamationWorker(
       {
         worker: retained.get(key),
-        retain: (worker) => retained.set(key, worker),
-        retire: (worker) => {
-          if (retained.get(key) === worker) {
-            retained.delete(key);
-          }
-          releaseWorkerAliases(worker);
+        retain: (worker) => {
+          retained.delete(key);
+          retained.set(key, worker);
         },
+        retire: retireRetainedWorker.bind(undefined, key),
         alias: requestedPath,
       },
       options,
@@ -130,7 +132,6 @@ export function withSqliteReclamationWorker<T>(
   }, signal);
 }
 
-/** Startup bounds these scopes; each keeps one worker through certification and native close. */
 export async function withSqliteCanonicalValidationWorker<T>(
   run: (withWorker: ClaimedReclamationWorkerUse) => Promise<T>,
 ): Promise<T> {
@@ -151,7 +152,7 @@ export async function withSqliteCanonicalValidationWorker<T>(
   } finally {
     closed = true;
     await queue.enqueue("canonical-validation", async () => {
-      await slot.worker?.close("exclusive-handoff");
+      await slot.worker?.close();
     });
   }
 }
@@ -167,7 +168,7 @@ async function useReclamationWorker<T>(
   assertRequestCurrent();
   assertSourceCurrent();
   if (slot.worker && !slot.worker.matches(options, expectedIdentity)) {
-    await slot.worker.close("matches-mismatch");
+    await slot.worker.close();
     slot.worker = undefined;
   }
   assertRequestCurrent();
@@ -189,15 +190,12 @@ async function useReclamationWorker<T>(
       assertSourceCurrent();
       worker.assertSourceCurrent(options, expectedIdentity);
       reusable = true;
-    } catch {
-      // Physical replacement, revocation and transport failures retire the connection.
-    }
+    } catch {}
     if (reusable) {
       throw error;
     }
-    // An uncertain mutation is never replayed; a replacement serves only a later request.
     try {
-      await worker.close("failure");
+      await worker.close();
       if (slot.worker === worker) {
         slot.worker = undefined;
       }

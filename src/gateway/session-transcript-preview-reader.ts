@@ -1,5 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readSessionEntryRow } from "../config/sessions/session-accessor.sqlite-entry-read.js";
+import { resolveWorkerVisibleHistoryProjection } from "../config/sessions/session-accessor.sqlite-history-projection.worker.js";
 import { readRecentSessionTranscriptHistoryEventsFromProjection } from "../config/sessions/session-accessor.sqlite-history-query.js";
 import { readCurrentProjectionSnapshot } from "../config/sessions/session-accessor.sqlite-projection-read.js";
 import { readWithCanonicalSessionAdmission } from "../config/sessions/session-canonical-key.js";
@@ -16,7 +17,6 @@ import type { SessionPreviewItem } from "./session-utils.types.js";
 type PreviewPage = { items: SessionPreviewItem[]; hasOlderEvents: boolean };
 
 function previewReadLimits(maxItems: number) {
-  // Tool-only and suppressed rows need headroom; keep recovery bounded too.
   const initialMaxEvents = Math.min(256, Math.max(64, Math.ceil(maxItems) * 4));
   return [
     { maxEvents: initialMaxEvents, maxBytes: 1024 * 1024 },
@@ -42,7 +42,6 @@ export async function readBoundedSessionPreviewItemsAsync(
   return items;
 }
 
-/** Native and worker display reads share widening, projection, and the older-page boundary. */
 function readSessionDisplayPreviewItems(
   maxItems: number,
   maxChars: number,
@@ -66,7 +65,6 @@ function readSessionDisplayPreviewItems(
   return items;
 }
 
-/** Read the host-prepared target without importing transcript writers or model context. */
 export function readSessionPreviewItemsReadOnly(
   { database: databaseTarget, target, env, maxItems, maxChars }: SessionPreviewWorkerInput,
   retainedDatabase?: OpenClawAgentReadOnlyDatabase,
@@ -86,8 +84,10 @@ export function readSessionPreviewItemsReadOnly(
             databaseAgentId: databaseTarget.agentId,
             path: databaseTarget.path,
           },
-          (projection) =>
-            readRecentSessionTranscriptHistoryEventsFromProjection(projection, options),
+          (projection) => {
+            projection.resolveVisibleHistory = resolveWorkerVisibleHistoryProjection;
+            return readRecentSessionTranscriptHistoryEventsFromProjection(projection, options);
+          },
         );
         if (snapshot.kind === "unavailable") {
           throw new SessionTranscriptProjectionUnavailableError(target.sessionId);

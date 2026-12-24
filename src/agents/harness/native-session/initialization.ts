@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { warnPluginSdkDeprecation } from "../../../plugins/sdk-deprecation.js";
 import {
   getSessionInitializationUpstreamLinkCurrent,
   type SessionInitialization,
@@ -12,7 +13,6 @@ import {
 } from "../../../sessions/session-upstream-links.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 
-/** Backend binding ownership redeems the existing host initializer's exact creation handle. */
 export function createNativeSessionInitializationOwner<TStore, TIdentity, TBinding>(options: {
   validateBinding: (binding: TBinding) => TBinding;
   writeBinding: (
@@ -38,7 +38,6 @@ export function createNativeSessionInitializationOwner<TStore, TIdentity, TBindi
   const initializations = new WeakMap<SessionInitialization, Ownership>();
 
   return {
-    /** Capture cleanup ownership before any potentially committing binding or link write. */
     prepare(
       this: void,
       params: {
@@ -114,8 +113,13 @@ export function createNativeSessionInitializationOwner<TStore, TIdentity, TBindi
           }
           initialization.assertCurrent();
         },
-        /** @deprecated Await linkAsync. Supported through 2026-12-31. */
+        /** @deprecated Await linkAsync; removed in the first January 2027 stable release, after the final compatibility day 2026-12-31. */
         link(input: Parameters<typeof upsertSessionUpstreamLink>[0]) {
+          warnPluginSdkDeprecation({
+            family: "native-session-binding",
+            method: "createNativeSessionInitializationOwner.prepare.link",
+            replacement: "createNativeSessionInitializationOwner.prepare.linkAsync",
+          });
           initialization.assertCurrent();
           const prepared = prepareLink(input);
           acceptLink(upsertSessionUpstreamLink(input, prepared));
@@ -156,7 +160,6 @@ export function createNativeSessionInitializationOwner<TStore, TIdentity, TBindi
       ) {
         throw new Error(options.errors.ownerChanged);
       }
-      // Reject indeterminate native work before either local deletion commits.
       ownership.assertCleanupAllowed?.();
       return ownership.cleanup;
     },

@@ -1,180 +1,182 @@
 ---
-summary: "How active-run steering queues messages at runtime boundaries"
+summary: "What happens when a message steers an active run, who can steer, and how to cancel a pending steer"
 read_when:
   - Explaining how steer behaves while an agent is using tools
   - Explaining why steering does not cancel an already-running tool
-  - Changing active-run queue behavior or runtime steering integration
+  - Deciding who can steer another person's turn
   - Comparing steering with followup, collect, and interrupt queue modes
 title: "Steering queue"
 ---
 
-When a normal prompt arrives while a session run is active and the queue mode is `steer` (the default, no config needed), OpenClaw tries to send that prompt into the active runtime, including during tool execution. OpenClaw and the native Codex app-server harness implement the delivery details differently.
+Steering adds a new message to a turn that is already running, so the agent can
+change course without starting over. It is the default behavior for ordinary
+messages. Slack DMs are the exception: they default to `followup`.
 
-This page covers queue-mode steering for normal inbound messages in `steer` mode. In `followup` or `collect` mode, normal messages skip this path and wait until the active run finishes. For the explicit `/steer <message>` command, see [Steer](/tools/steer).
-
-An older followup does not disable steering for later input. OpenClaw tries each new steer against the active run after earlier steering attempts settle. Messages that the runtime declines remain queued in their original order; accepted steering goes to the active turn.
-
-## Runtime boundary
-
-Steering does not interrupt a tool call that is already running. An assistant message's tool calls are a committed plan until one of them starts executing:
-
-1. The assistant asks for tool calls.
-2. In sequential mode, OpenClaw launches the first executable call without checking steering. After a call from that assistant message has started, OpenClaw checks before each later call, including after asynchronous resolution, validation, and pre-execution hooks.
-3. A running call finishes. If a steer is waiting afterward, the unstarted sequential tail is skipped.
-4. In parallel mode, OpenClaw prepares and launches calls together without a steering checkpoint. Waiting steering never skips a parallel batch.
-5. Every skipped call receives paired tool start/end events and a synthetic result (`Skipped to process an incoming message.`), in assistant source order. The result tells the model that the tool did not run, and the Control UI labels it **Skipped**.
-6. After either kind of batch settles, OpenClaw checks steering before stop hooks or the next model call. It appends the exact drained steering messages after the tool results, before the next LLM call.
-
-This keeps every requested tool call paired with a result without discarding a freshly requested plan before any tool executes.
-
-Internal updates, including subagent completion reports, also use this steering boundary. These updates can be hidden from the chat transcript and do not appear in the user message queue. A skipped tool therefore does not necessarily mean a user message is waiting; the agent processes the incoming update before deciding which tools to call next.
-
-In the built-in runtime, each steered user input gets its own delivered answer in order. A later answer does not replace a completed answer to an earlier input, even when steering skipped its pending tools.
-
-Recording a steering receipt while another input is being persisted keeps the active turn running. Accepted inputs remain in order and reach the next available model boundary.
-
-A steered channel reply carries that message's quoted or forwarded context into
-the model input. Quoted content stays conversation data; commands and answers to
-pending questions use the literal incoming text. Text-only transcript entries
-also retain the literal input.
-
-The native Codex app-server harness exposes `turn/steer` instead of OpenClaw runtime's internal steering queue. OpenClaw batches queued prompts for the configured quiet window, then sends a single `turn/steer` request with all collected user input in arrival order. Codex's upstream turn scheduler owns its tool scheduling and drains pending input at model boundaries; OpenClaw does not add per-tool preemption to that runtime. A transcript commit confirms persistence, not that a later model request has read the input.
-
-A plugin-owned CLI runtime accepts steering when it offers an input sink through `registerMessageInjection` (see [CLI backend plugins](/plugins/cli-backend-plugins)). The local Claude backend supports text-only input through its persistent stream-JSON process. This applies to `messages.queue.mode: "steer"`, channel queue overrides, per-session `/queue steer`, and explicit `/steer` (`/tell`) regardless of the stored queue mode. Session settings take precedence over channel settings, which take precedence over the global mode; the default is `steer`.
-
-OpenClaw waits for Claude's input lifecycle acknowledgement before recording acceptance and the user transcript. Native scheduling determines whether text joins the current answer or starts another native answer inside the same attached OpenClaw run; steering does not promise a single answer or interrupt a running tool. Before initial prompt submission, after finalization, on runtimes without input lifecycle support, or when native refuses unconsumed input, normal queue fallback remains available. Already-consumed input is not replayed. Images and incompatible permissions remain followup input; node/process alternatives do not gain text steering from this plugin capability.
-
-Codex review and manual compaction turns reject same-turn steering. When a runtime cannot accept steering in `steer` mode, OpenClaw waits for the active run to finish before starting the prompt.
-
-On Codex installs without native hook admission, another person's message queues as a follow-up instead of steering the active turn when native sub-agent spawning is available. If the thread's policy already disables native spawning, including ChatGPT token sharing and report-only delegation, other people can still steer the running turn.
-
-Once an OpenClaw turn has finished or handed off, new prompts wait for the next turn even while cleanup is still running. Retries and compaction within the current turn can still receive steering. When a model request fails while a steered message is still waiting, that message does not take over the turn: OpenClaw retries or falls back for the original message, and the steered message runs as its own turn afterwards.
-
-## Tool launch boundaries
-
-OpenClaw tracks whether a tool has actually started across the whole assistant message:
-
-- Before any tool in the assistant message has started, steering cannot skip a sequential call. Validation or policy rejection alone does not count as execution starting.
-- A sequential call that is already running completes. Waiting steering can skip the unstarted sequential tail and let the model reconsider with the steer visible.
-- Parallel batches never skip calls for steering. Prepared calls launch together, and steering is checked after the batch settles.
-- Streamed tool batches and any remaining calls at the end of the same assistant message share this started state. A later sequential batch can be skipped after an earlier call started; a later parallel batch still runs.
-- The transcript stays append-only and structurally paired: assistant tool calls, real or synthetic tool results, then the steering user message.
-
-A tool skipped for steering does not trigger a failure warning. A genuine tool
-failure remains reportable even if a later call is skipped.
-
-Stopping already-running work is a different intent from redirecting future work. Use `/queue interrupt` (or `/stop`) when the newest message should abort the active run instead of steering it.
+This page covers ordinary messages in `steer` mode. For the explicit command, see
+[Steer](/tools/steer). For all modes and options, see
+[Command queue](/concepts/queue).
 
 ## Modes
 
-| Mode        | Active-run behavior                                    | Later behavior                                                                      |
-| ----------- | ------------------------------------------------------ | ----------------------------------------------------------------------------------- |
-| `steer`     | Steers the prompt into the active runtime when it can. | Waits for the active run to finish if steering is unavailable.                      |
-| `followup`  | Does not steer.                                        | Runs queued messages later after the active run ends.                               |
-| `collect`   | Does not steer.                                        | Coalesces compatible queued messages into one later turn after the debounce window. |
-| `interrupt` | Aborts the active run instead of steering it.          | Starts the newest message after aborting.                                           |
+| Mode        | While a run is active                           | Afterwards                                                                   |
+| ----------- | ----------------------------------------------- | ---------------------------------------------------------------------------- |
+| `steer`     | Adds the message to the active run when it can. | If the run cannot take it, the message waits and runs next.                  |
+| `followup`  | Does not steer.                                 | Runs queued messages one by one after the run ends.                          |
+| `collect`   | Does not steer.                                 | Combines compatible queued messages into one turn after the debounce window. |
+| `interrupt` | Aborts the active run.                          | Starts the newest message.                                                   |
 
-Messages with separate durable ingress admission, including Discord and Telegram messages, are not compatible for batching: `collect` keeps them as separate followup turns. Compatible Gateway `chat.send` inputs can still combine. See [Queue modes](/concepts/queue#queue-modes).
+`collect` keeps Discord and Telegram messages as separate turns.
 
-## Burst example
+<a id="tool-launch-boundaries" />
 
-If four users send messages while the agent is executing a tool call:
+## Runtime boundary
 
-- OpenClaw preserves the runtime's configured steering drain mode and FIFO order. One-at-a-time consumers keep later messages for later boundaries; `all` consumers inject the queued FIFO batch together. Codex receives messages collected during its quiet window as one batched `turn/steer`.
-- With `/queue collect`, OpenClaw does not steer. It waits until the active run ends, then creates followup turns after the debounce window, combining only compatible queued messages.
-- With `/queue interrupt`, OpenClaw aborts the active run and starts the newest message instead of steering.
+The agent reads a steer between steps, not in the middle of one:
+
+- The current model response finishes normally.
+- A tool that is already running finishes. In the Control UI, **Steer** ends a wait for subagents or a background process, but lets a foreground command finish. Other clients and channels can also end the wait for a foreground command; the command continues in the background.
+- Tool calls that have not started can be skipped. The first tool call of a response always runs, and a steer never skips tools that were started in parallel before it arrived.
+- The model then sees the tool results and your message together, before it decides what to do next.
+
+Skipped tools show as **Skipped** in the Control UI, with the result
+`Skipped to process an incoming message.` That can also happen when an internal
+update arrives, such as a subagent report, so it does not always mean that a
+person sent a message.
+
+In the built-in runtime, steered messages waiting at the same step can share a
+reply. Others may queue separately. Use `/followup <message>` to request a
+separate turn.
+
+Steering does not stop a running tool. Use `/stop` or `/queue interrupt` for that.
+
+### When a run cannot be steered
+
+The message stays queued, keeps its order, and runs when the active run finishes.
+This happens when:
+
+- the run is a Codex review or a manual compaction
+- the message has images and the runtime does not accept them, or a `before_agent_run` hook must inspect them
+- the message needs different permissions, a different workspace, or an explicitly selected account
+- the turn has finished or handed off
+
+If the model request fails while a steer is waiting, OpenClaw retries the original
+message first. The steer runs afterwards as its own turn.
+
+The fallback is quiet. OpenClaw confirms queueing only when you send `/followup`.
+
+### Runtime differences
+
+- **Codex** receives all messages from the debounce window as one `turn/steer` request and applies it at its next model step. See [Codex queue steering](/plugins/codex-harness/queue-and-feedback#queue-steering).
+- **The local Claude CLI backend** accepts text and images. Claude decides whether a steer joins the current answer or starts another answer in the same run. A message from a person ends the wait for an OpenClaw command, background process, or subagent, from every client including the Control UI. The command continues in the background and the agent can collect its output. A command waiting for approval keeps waiting for that decision. Claude's own tools, such as its web search, finish first.
+- **CLI backends from plugins** accept steering when the plugin supports it. See [CLI backend plugins](/plugins/cli-backend-plugins).
+
+### In the Control UI
+
+Waiting messages are labeled **Queued** and appear above the composer, including
+after a reconnect. **Queue** waits until the turn ends. **Steer** gives one message
+priority and shows **Steering…** until the message enters the conversation. If the
+current reply cannot take it, it starts the next turn under its sender's
+permissions. **Stop** ends the current turn.
+
+A message that appears in the chat, or a send that was acknowledged, has not
+necessarily been read by the model yet.
 
 ## Scope
 
-Steering always targets the current active session run. It does not create a new session, change the active run's tool policy, or split messages by sender. In multi-user channels, inbound prompts already include sender and route context, so the next model call can see who sent each message.
+### Another person's turn
 
-Visible user turns started through the `agent` RPC can also receive compatible
-steering. Direct background turns with optional replies leave new human messages
-queued for a followup turn that can provide the required answer.
-This includes subagent completion and command announcements: when steering is
-rejected, the message runs automatically after the announcement and its cleanup
-finish. The input remains queued and can still be canceled while it waits.
+`messages.queue.allowCollaborativeSteering` defaults to `true`: people in the same
+conversation can steer each other's turns.
 
-Different signed-in people with the same permissions can steer each other's
-active turn, including from different browsers or after reconnecting. The turn
-keeps its original owner's authority, tool bindings, and approval destination.
-Personal tools (`screen` and `theme`) act for one named person. When several
-people have steered the turn, the agent must pass that person's verified
-`requester_profile.id` as `user` to choose whose view or appearance to change,
-and ask if it is unclear. Each authenticated Control UI message includes its
-requester's verified profile id in the agent's user-role conversation context.
-Session tools and `sessions_spawn` also use the requester's verified
-`requester_profile.id` as `user` when several people have steered the turn. Session
-access and spawned-child authority use that person's permissions. Steered turns,
-like later turns in the session, use the session's selected model account.
-Unselected session calls in a multi-person turn may use the owner's authority only for that turn's own session; other targets and session-wide discovery require a session tool with the requester's `requester_profile.id` as `user`.
-Personal instructions and other personal settings without a `user` selector
-cannot be read or changed from a turn several people have steered. The person
-should ask in their own turn with a new Control UI message. For Crabbox open-and-show requests in a
-mixed-person turn, create the environment without `presentation`, then use
-`screen` with `desktop_show` or `portal_show`, its `environmentId`, and the
-requester's `requester_profile.id` as `user`.
-Different permissions (role scopes, session access cap, sandbox requirement,
-allowed agents, model access, access grant, or tool policy) queue the message as
-a followup; changes to execution policy, workspace, or bound tools can also
-require a followup.
+<Warning>
+A steered message runs with the permissions of the person who started the turn. If
+Bob steers Alice's turn, he can influence actions that Alice may take and he may
+not. Bob stays the author of his message. Set the option to `false` to keep each
+person's work separate.
+</Warning>
 
-Automatic credential rotation and model fallback also retain the active turn.
-New input can steer that turn while the selected model remains unchanged, fallback
-is still allowed, and the current permissions match. Selecting or locking a model,
-pinning a different account, or changing tool permissions can require a followup
-turn. Answers to a pending question still go to the question's original owner.
+| Situation                                                                    | What happens                                                                           |
+| ---------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| Same signed-in person, same conversation                                     | Steers, whatever the option says. Reconnecting does not change this.                   |
+| Another person, option `true`                                                | Steers under the original requester's permissions.                                     |
+| Another person in a Discord server channel or thread                         | Runs as a separate turn, even with the option `true`. `/steer` and `/tell` still work. |
+| Another person, option `false`                                               | Queues quietly as their own turn, with their identity and permissions.                 |
+| Another person, option `false` and `collaborativeSteeringFallback: "reject"` | Refused and not queued. The sender must resend with `/followup`.                       |
+| A message from another bot account                                           | Queues as a separate turn.                                                             |
 
-[Personal `USER.md` context](/concepts/user-model#personal-user-files-on-a-shared-gateway)
-follows the session's assigned human owner, otherwise its authenticated human
-creator. Another participant with the same permissions can steer without switching
-that personal context, and collected messages keep the same session selection. Reassignment
-takes effect on the next new turn; it does not replace the running turn's personal
-instructions. Personal context selection does not grant tool permissions or
-change the approval destination.
+OpenClaw does not judge whether two messages from the same person are about the
+same topic. Use `/followup <message>` for an unrelated request.
 
-Accepted cross-session steering retains the selected sender's source authority
-after the sending turn finishes. Access revocation can still block an input
-before its transcript commit.
+With `messages.queue.collaborativeSteeringFallback: "reject"`, the refused sender
+sees:
 
-A visible message or send acknowledgment does not mean the active runtime has
-consumed it. The Control UI shows specific notices when an accepted message is
-waiting for worker setup or workspace sync.
-A steer sent while a turn is creating its worktree or preparing its runtime stays
-pending for that turn. Once the runtime is ready, OpenClaw checks whether it can
-accept the input. If the turn ends or cannot accept it, the message stays queued
-for a followup.
-Messages waiting for a followup turn appear in the queue above the composer,
-including when the Gateway queues a message that could not be steered. They stay
-there across reconnects until consumed or canceled, without being sent again.
+> Someone else’s turn is still running, and collaborative steering is disabled. Your message wasn’t queued. Resend it as `/followup <message>` to run it afterward.
+>
+> Admins can enable collaborative steering with messages.queue.allowCollaborativeSteering: true.
 
-The `runId` returned by `chat.send` remains that input's public identity when
-steering falls back to a followup. Queue admission does not complete it. Its
-terminal event arrives when the followup execution finishes, with that
-execution's success, failure, or cancellation outcome. A `collect` batch completes
-every consumed input's `runId` with the batch's outcome. An input rejected,
-canceled, or dropped before consumption, including queue overflow, receives its
-terminal outcome immediately. Steering accepted into the active turn still
-completes the input's `runId` after its transcript receipt, without completing the
-active turn.
+Queueing does not isolate conversation history. Later turns still read the shared
+history.
 
-Use `followup` or `collect` when you want messages to queue by default instead of steering the active run. Use `interrupt` when the newest prompt should replace the active run.
+### Steering from another channel or device
+
+- When an administrator has [linked your channel identity](/concepts/user-model#channel-identity-links), you can steer your own active session from another channel, even with collaborative steering disabled. You still need access to that channel and session.
+- Matching display names or a shared token do not prove that two senders are the same person.
+- With a shared token or password (Shared Owner), the Control UI and a channel participant can steer each other's turns in the same session. If collaborative steering is disabled, the Control UI side needs `operator.admin`, and the channel sender must be an owner through `commands.ownerAllowFrom` or a linked profile with `operator.admin`. Pairing or a channel allowlist alone is not enough.
+
+### Automations and subagents
+
+- A Gateway owner with `operator.admin` can steer an active automation, loop, or visible subagent turn in a session they can access.
+- When a subagent completion or a background command resumes your conversation, you can steer that turn from the channel it answers on. Other people and other channels wait for the next turn.
+- In web chat, a message sent during a scheduled job waits for its own turn, even if the job normally announces results. This keeps your answer separate when the job has nothing to report.
+- In messaging channels, your message waits for its own reply during a silent job. Owners can still steer a job that announces its result.
+- Messages wait for a follow-up turn during private or silent wakes, recovery turns with no original requester, and turns that run with a narrower tool list than the conversation.
+- Messages from `sessions_send` carry no authority. See [Session tools](/concepts/session-tool#sending-cross-session-messages).
+
+### What steering never does
+
+- It does not change the running turn's permissions, tools, model, approval destination, or [personal `USER.md` context](/concepts/user-model#personal-user-files-on-a-shared-gateway).
+- It does not let another person answer or cancel a pending question.
+- A request in plain language to stop is not a stop. Use `/stop`.
+
+## Message status for clients
+
+The `runId` returned by `chat.send` identifies that message until it settles:
+
+- A steered message completes after the active run takes it. The active run continues.
+- A message that falls back to a follow-up completes when that turn finishes, with that turn's result.
+- In a `collect` batch, every message gets the batch's result.
+- A rejected, canceled, or dropped message gets its final event at once.
 
 ## Canceling a pending steer
 
-An authorized Gateway client can withdraw a message still waiting in the OpenClaw
-runtime's steering queue or the followup queue, before delivery starts, with `chat.abort({ sessionKey,
-runId })`. Use the `runId` returned by that message's `chat.send`. This withdraws
-that message without stopping the active run or retrying it as a followup.
+Withdraw a message that is still waiting with `chat.abort({ sessionKey, runId })`,
+using the `runId` from that message's `chat.send`. The active run continues, and the
+message does not run later. To send the message again, use a new message ID; the old
+ID returns a cancellation error.
 
-Once delivery starts, cancellation cannot guarantee withdrawal or undo completed
-work. If delivery cannot be confirmed, OpenClaw reports the uncertainty and retains
-the input without replaying it. An uncertain steering receipt does not stop the
-active run or its running tools. Use `/stop` to stop that work explicitly.
+Once delivery starts, a cancel may come too late. If OpenClaw cannot confirm
+delivery, it reports the uncertainty and does not send the message again. Use
+`/stop` to stop the work itself.
 
 ## Debounce
 
-The built-in queue debounce applies to queued `followup` and `collect` delivery. In `steer` mode with the native Codex harness, it also sets the quiet window before sending batched `turn/steer`. OpenClaw active steering does not use the debounce timer; at tool-launch and model boundaries it drains FIFO according to the runtime's configured steering drain mode.
+The queue debounce applies to `followup` and `collect`. In `steer` mode it applies
+only to Codex, where it sets how long OpenClaw waits to batch messages. The built-in
+runtime takes steers at its next step.
+
+## Troubleshoot steering
+
+Gateway logs give a `reason` for a rejected steer and, when known, a
+`runtimeReason`:
+
+| Code                        | Meaning                                                    |
+| --------------------------- | ---------------------------------------------------------- |
+| `tool_boundary_timeout`     | A tool was still running at an explicit delivery deadline. |
+| `transcript_commit_timeout` | Delivery was not confirmed in time, with no tool running.  |
+
+Slow-send logs show where a message waited, under
+`detail.reply.admission.`: `active_run_wait`, `mailbox_wait`, `inputs_wait`,
+`followup_barrier_wait`, and `successor_barrier_wait`.
 
 ## Related
 
@@ -182,4 +184,4 @@ The built-in queue debounce applies to queued `followup` and `collect` delivery.
 - [Steer](/tools/steer)
 - [Messages](/concepts/messages)
 - [Agent loop](/concepts/agent-loop)
-- [Codex harness runtime](/plugins/codex-harness-runtime) - `turn/steer` behavior on the native Codex harness
+- [Codex queue steering and feedback upload](/plugins/codex-harness/queue-and-feedback#queue-steering)
