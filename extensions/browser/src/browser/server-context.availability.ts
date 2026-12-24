@@ -250,7 +250,13 @@ export function createProfileAvailability({
         getCdpReachabilityPolicy(),
       );
     } catch (err) {
-      onDiagnostic?.(chromeReachabilityFailureDiagnostic(profile.cdpUrl, Date.now(), err));
+      // The /json/list fetch is the passive discovery phase for status and
+      // Doctor; a policy denial here must read as a discovery denial.
+      onDiagnostic?.(
+        chromeReachabilityFailureDiagnostic(profile.cdpUrl, Date.now(), err, {
+          discoveryPhase: true,
+        }),
+      );
       throw err;
     }
     return targets.filter((target) => target.type === "page");
