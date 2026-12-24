@@ -76,10 +76,14 @@ export function resolveLocalGitSourcePath(url: string): string | Buffer | undefi
       if (path.sep === "\\") {
         const escaped = url.replace(/%(?![a-f0-9]{2})|%(?=00)/gi, "%25");
         const normalized = escaped.replace(/%2f|%5c/gi, "/");
-        // Git accepts an empty authority followed by a UNC path, including
-        // localhost shares. Node expects a drive letter for an empty host.
+        // Git accepts an empty authority followed by a UNC path, and treats an
+        // explicit localhost authority as a UNC share too. Node expects a drive
+        // letter for an empty host and drops localhost before checking.
         if (/^file:\/{4}[^/]+\/[^/]+/i.test(normalized)) {
           return decodeURIComponent(normalized.slice("file://".length)).replaceAll("/", "\\");
+        }
+        if (/^file:\/\/localhost\/[^/]+/i.test(normalized)) {
+          return `\\\\${decodeURIComponent(normalized.slice("file://".length)).replaceAll("/", "\\")}`;
         }
         return fileURLToPath(normalized);
       }

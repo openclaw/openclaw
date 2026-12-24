@@ -255,17 +255,16 @@ describe("parseGitPluginSpec", () => {
     });
   });
 
-  it.runIf(process.platform === "win32").each(["server", "localhost"])(
-    "keeps a four-slash UNC Git URL on %s and resolves its share",
-    (host) => {
-      const url = `file:////${host}/share/skill%20files/demo.git`;
-      const parsed = expectParsedGitSpec(`git:${url}`);
-      expect(parsed).toMatchObject({ url, normalizedSpec: `git:${url}` });
-      expect(resolveLocalGitSourcePath(url)).toBe(
-        path.join(`//${host}/share`, "skill files", "demo.git"),
-      );
-    },
-  );
+  it.runIf(process.platform === "win32").each([
+    ["file:////server/share/skill%20files/demo.git", "//server/share"],
+    ["file:////localhost/share/skill%20files/demo.git", "//localhost/share"],
+    ["file://localhost/share/skill%20files/demo.git", "//localhost/share"],
+    ["file://LOCALHOST/C$/skill%20files/demo.git", "//LOCALHOST/C$"],
+  ])("keeps UNC Git URL %s and resolves its share", (url, share) => {
+    const parsed = expectParsedGitSpec(`git:${url}`);
+    expect(parsed).toMatchObject({ url, normalizedSpec: `git:${url}` });
+    expect(resolveLocalGitSourcePath(url)).toBe(path.join(share, "skill files", "demo.git"));
+  });
 
   it("treats an encoded backslash as a Git path separator only on Windows", () => {
     const url = pathToFileURL(path.resolve("checkouts")).href + "%5Cdemo";

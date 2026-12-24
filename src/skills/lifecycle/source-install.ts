@@ -55,6 +55,7 @@ async function installLocalSkillDir(
   params: Omit<SkillSourceInstallParams, "spec"> & {
     sourceDir: string;
     sourceOriginPath?: string | Buffer;
+    sourceOriginGitDir?: string | Buffer;
     sourceSpec: string;
     source: "path" | "git";
     fallbackLabel: string;
@@ -108,6 +109,7 @@ async function installLocalSkillDir(
     slug,
     extractedRoot: rootRealPath,
     sourceOriginPath: params.sourceOriginPath,
+    sourceOriginGitDir: params.sourceOriginGitDir,
     mode: params.force ? "update" : "install",
     timeoutMs: params.timeoutMs,
     logger: params.logger,
@@ -213,6 +215,7 @@ async function installGitSkill(params: SkillSourceInstallParams): Promise<Instal
       ...params,
       sourceDir: exportDir,
       sourceOriginPath: acquired.originPath,
+      sourceOriginGitDir: acquired.originGitDir,
       sourceSpec: redactSensitiveUrlLikeString(parsed.normalizedSpec),
       source: "git",
       fallbackLabel: path.basename(parsed.label),

@@ -291,6 +291,21 @@ describe("installSkillFromSource", () => {
     expect(await runGitOk(target, ["rev-parse", "HEAD"])).toBe(head);
   });
 
+  it("checks a bare shared repository's own alternates even when an empty .git directory exists", async () => {
+    const target = path.join(workspaceDir, "skills", "demo");
+    await writeSkill(target, { name: "existing" });
+    const donor = path.join(target, "donor");
+    await initGitSkillRepo(donor, "demo");
+    await runGitOk(root, ["clone", "--bare", "--shared", donor, sourceDir]);
+    await fs.mkdir(path.join(sourceDir, ".git"));
+    const head = await runGitOk(sourceDir, ["rev-parse", "HEAD"]);
+    await expect(
+      install({ spec: `git:${pathToFileURL(sourceDir).href}`, force: true }),
+    ).rejects.toThrow("overlaps the install directory");
+    expect(await runGitOk(sourceDir, ["cat-file", "-t", head])).toBe("commit");
+    expect(await fs.readFile(path.join(target, "SKILL.md"), "utf8")).toContain("name: existing");
+  });
+
   it.runIf(process.platform === "linux").each(["plain", "byte", "alias", "outside"])(
     "checks non-UTF-8 borrowed Git objects (%s)",
     async (kind) => {

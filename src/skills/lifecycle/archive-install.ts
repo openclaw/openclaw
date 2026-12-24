@@ -43,6 +43,7 @@ export { CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS } from "./clawhub-store.js";
 type LocalSkillInputs = {
   sourceArchivePath?: string;
   sourceOriginPath?: string | Buffer;
+  sourceOriginGitDir?: string | Buffer;
 };
 
 type SkillArchiveInstallPolicy = {
@@ -127,12 +128,13 @@ export async function installExtractedSkillRoot(
       beforePersistentEffect,
       sourceArchivePath,
       sourceOriginPath,
+      sourceOriginGitDir,
       ...files
     } = params;
     params.beforePersistentApply?.();
     const result = await applyRoot({
       ...files,
-      ...(access ? {} : { sourceArchivePath, sourceOriginPath }),
+      ...(access ? {} : { sourceArchivePath, sourceOriginPath, sourceOriginGitDir }),
       ...(beforePersistentEffect
         ? {
             authorizeMutation: async () => {
@@ -285,6 +287,7 @@ export async function applyExtractedSkillRoot(
       sourceDir: params.extractedRoot,
       sourceArchivePath: params.sourceArchivePath,
       sourceOriginPath: params.sourceOriginPath,
+      sourceOriginGitDir: params.sourceOriginGitDir,
       targetDir,
       mode: effectiveMode,
       timeoutMs: params.timeoutMs ?? 120_000,

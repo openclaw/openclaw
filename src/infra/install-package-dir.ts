@@ -101,7 +101,11 @@ function isInstallBaseChangedError(error: unknown): boolean {
 // The checkout and the paths stored in gitfiles can have different encodings.
 // Use a one-to-one byte projection on POSIX for all three paths, including
 // commondir. Only filesystem calls convert those paths back to buffers.
-function gitSourceOverlapsTarget(origin: string | Buffer, targetDir: string): boolean {
+function gitSourceOverlapsTarget(
+  origin: string | Buffer,
+  targetDir: string,
+  originGitDir?: string | Buffer,
+): boolean {
   const windows = process.platform === "win32";
   const encoding = windows ? "utf8" : "latin1";
   const project = (name: string | Buffer) => Buffer.from(name).toString(encoding);
@@ -143,17 +147,32 @@ function gitSourceOverlapsTarget(origin: string | Buffer, targetDir: string): bo
     ) {
       return false;
     }
-    const metadata = readGitMetadataDirectories(origin);
-    if (metadata) {
-      return (
-        metadata.paths.some((entry) => isPathInside(targetDir, entry)) ||
-        usesTargetObjects(project(metadata.commonDir))
-      );
+    const normalizedOrigin = origin.replace(windows ? /[\\/]+$/ : /\/+$/, "");
+    const useMetadata =
+      originGitDir === undefined ||
+      (typeof originGitDir === "string" &&
+        originGitDir !== origin &&
+        originGitDir !== normalizedOrigin);
+    if (useMetadata) {
+      const metadata = readGitMetadataDirectories(origin);
+      if (metadata) {
+        return (
+          metadata.paths.some((entry) => isPathInside(targetDir, entry)) ||
+          usesTargetObjects(project(metadata.commonDir))
+        );
+      }
     }
   }
-  // Git accepts a worktree, a bare directory, or the gitfile itself.
+  // Git accepts a worktree, a bare directory, or the gitfile itself. Prefer the
+  // Git directory validated during acquisition so an invalid .git entry does not
+  // hide a bare repository's own object alternates.
   const marker = `${source}${path.sep}.git`;
-  const entry = fsSync.existsSync(native(marker)) ? marker : source;
+  const entry =
+    originGitDir !== undefined
+      ? project(originGitDir)
+      : fsSync.existsSync(native(marker))
+        ? marker
+        : source;
   if (entry !== source && inside(entry)) {
     return true;
   }
@@ -177,6 +196,7 @@ export function describeInstallSourceOverlap(params: {
   sourceDir?: string;
   sourceArchivePath?: string;
   sourceOriginPath?: string | Buffer;
+  sourceOriginGitDir?: string | Buffer;
   targetDir: string;
   stageParentDir: string;
 }): string | undefined {
@@ -199,7 +219,7 @@ export function describeInstallSourceOverlap(params: {
   }
   if (
     params.sourceOriginPath !== undefined &&
-    gitSourceOverlapsTarget(params.sourceOriginPath, targetDir)
+    gitSourceOverlapsTarget(params.sourceOriginPath, targetDir, params.sourceOriginGitDir)
   ) {
     return `source ${params.sourceOriginPath.toString()} overlaps the install directory ${params.targetDir}. Move or clone the checkout outside the install directory and retry.`;
   }
@@ -281,6 +301,7 @@ export async function installPackageDir<
   /** Local archive that sourceDir was extracted from; the install must not delete it. */
   sourceArchivePath?: string;
   sourceOriginPath?: string | Buffer;
+  sourceOriginGitDir?: string | Buffer;
   targetDir: string;
   installBaseMode?: number;
   mode: "install" | "update";
@@ -340,6 +361,7 @@ export async function installPackageDir<
       sourceDir: params.sourceDir,
       sourceArchivePath: params.sourceArchivePath,
       sourceOriginPath: params.sourceOriginPath,
+      sourceOriginGitDir: params.sourceOriginGitDir,
       targetDir: params.targetDir,
       stageParentDir,
     });

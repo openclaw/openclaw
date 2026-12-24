@@ -513,6 +513,7 @@ describe("skill archive install", () => {
       ) => {
         expect(request).not.toHaveProperty("policy");
         expect(request).not.toHaveProperty("sourceOriginPath");
+        expect(request).not.toHaveProperty("sourceOriginGitDir");
         expect(request).not.toHaveProperty("sourceArchivePath");
         return await applyExtractedSkillRoot({ ...request, workspaceDir: hostWorkspace });
       };

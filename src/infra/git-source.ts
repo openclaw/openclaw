@@ -8,47 +8,75 @@ import { runCommandWithTimeout } from "../process/exec.js";
 import { resolveInstallWorkTimeoutMs } from "./install-mode-options.js";
 import { withInstallWorkspace } from "./install-source-utils.js";
 
-// A local clone tries repositories before bundles. Consult Git when more
-// than one name could match, without normalizing symlink/.. components.
+// A local clone tries repositories before bundles. Consult Git to identify both
+// the selected checkout and its validated Git directory without normalizing
+// symlink/.. components.
 async function selectLocalGitCheckout(
   origin: string | Buffer,
   isGitDir: (candidate: string) => Promise<boolean>,
-): Promise<string | Buffer> {
-  const exact = async (name: string) => (await isGitDir(`${name}/.git`)) || (await isGitDir(name));
+): Promise<{ originPath: string | Buffer; originGitDir?: string | Buffer }> {
+  const resolveGitDir = async (name: string) => {
+    const nested = `${name}${path.sep}.git`;
+    if (await isGitDir(nested)) {
+      return nested;
+    }
+    return (await isGitDir(name)) ? name : undefined;
+  };
   if (typeof origin === "string") {
     const base = origin.replace(process.platform === "win32" ? /[\\/]+$/ : /\/+$/, "");
+    if (!base) {
+      return { originPath: origin };
+    }
+    const exactGitDir = await resolveGitDir(base);
+    if (exactGitDir) {
+      return { originPath: origin, originGitDir: exactGitDir };
+    }
     const sibling = `${base}.git`;
+    if (fs.existsSync(sibling)) {
+      const siblingGitDir = await resolveGitDir(sibling);
+      if (siblingGitDir) {
+        return { originPath: sibling, originGitDir: siblingGitDir };
+      }
+    }
     const bundle = `${base}.bundle`;
-    const hasSibling = fs.existsSync(sibling);
-    const hasBundle = safeStatSync(bundle)?.isFile();
-    if (!base || (!hasSibling && !hasBundle) || (await exact(base))) {
-      return origin;
-    }
-    if (hasSibling && (await exact(sibling))) {
-      return sibling;
-    }
-    return hasBundle ? bundle : origin;
+    return { originPath: safeStatSync(bundle)?.isFile() ? bundle : origin };
   }
 
   // Byte paths come from file:// transport, which cannot clone a bundle.
   const base = Buffer.from(origin.toString("latin1").replace(/\/+$/, ""), "latin1");
+  if (!base.length) {
+    return { originPath: origin };
+  }
   const sibling = Buffer.concat([base, Buffer.from(".git")]);
-  if (!base.length || !fs.existsSync(sibling)) {
-    return origin;
-  }
   const stat = fs.statSync(base, { throwIfNoEntry: false });
-  if (!stat) {
-    return sibling;
+  if (stat?.isFile()) {
+    return { originPath: origin, originGitDir: origin }; // Git accepted the gitfile directly.
   }
-  if (stat.isFile()) {
-    return origin; // Git accepted the gitfile directly.
-  }
+  const probeByteRepo = async (target: Buffer, aliasName: string, dir: string) => {
+    const alias = path.join(dir, aliasName);
+    await fs.promises.symlink(target, alias);
+    if (await isGitDir(`${alias}/.git`)) {
+      return Buffer.concat([target, Buffer.from("/.git")]);
+    }
+    return (await isGitDir(alias)) ? target : undefined;
+  };
   // Node argv cannot carry arbitrary POSIX bytes. A temporary directory
   // alias lets Git inspect the real repository without recoding its name.
   return await withInstallWorkspace("openclaw-git-probe-", async (dir) => {
-    const alias = path.join(dir, "checkout");
-    await fs.promises.symlink(base, alias);
-    return (await exact(alias)) ? origin : sibling;
+    if (stat) {
+      const exactGitDir = await probeByteRepo(base, "checkout", dir);
+      if (exactGitDir) {
+        return { originPath: origin, originGitDir: exactGitDir };
+      }
+    }
+    if (fs.existsSync(sibling)) {
+      const siblingGitDir = await probeByteRepo(sibling, "sibling", dir);
+      if (siblingGitDir) {
+        return { originPath: sibling, originGitDir: siblingGitDir };
+      }
+      return { originPath: sibling };
+    }
+    return { originPath: origin };
   });
 }
 
@@ -74,7 +102,8 @@ export async function acquireGitSource(params: {
   formatFailure?: (failure: GitSourceFailure) => string;
   cleanupOnFailure?: () => Promise<void>;
 }): Promise<
-  { ok: true; commit?: string; originPath?: string | Buffer } | { ok: false; error: string }
+  | { ok: true; commit?: string; originPath?: string | Buffer; originGitDir?: string | Buffer }
+  | { ok: false; error: string }
 > {
   const run = (argv: string[], cwd?: string, work = false) =>
     runCommandWithTimeout(argv, {
@@ -124,6 +153,7 @@ export async function acquireGitSource(params: {
   // Ask the fresh clone for its fetch URL. This expands insteadOf without
   // contacting the remote or picking up an unrelated caller's .git/config.
   let originPath: string | Buffer | undefined;
+  let originGitDir: string | Buffer | undefined;
   if (params.resolveOriginPath) {
     const origin = await run(["git", "ls-remote", "--get-url"], params.repoDir);
     if (origin.code !== 0) {
@@ -142,11 +172,11 @@ export async function acquireGitSource(params: {
       };
     }
     if (originPath) {
-      originPath = await selectLocalGitCheckout(
+      ({ originPath, originGitDir } = await selectLocalGitCheckout(
         originPath,
         async (candidate) =>
           (await run(["git", "rev-parse", "--resolve-git-dir", candidate])).code === 0,
-      );
+      ));
     }
   }
 
@@ -183,7 +213,7 @@ export async function acquireGitSource(params: {
     }
   }
 
-  const source = originPath ? { originPath } : {};
+  const source = originPath ? { originPath, ...(originGitDir ? { originGitDir } : {}) } : {};
   if (params.recordCommit === false) {
     return { ok: true, ...source };
   }
