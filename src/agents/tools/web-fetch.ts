@@ -652,6 +652,7 @@ export function createWebFetchTool(options?: {
             : { owner: options?.spillOwner }),
           signal,
         };
+        let deferredCredentialError: Error | undefined;
         const fetchWebPayload = async (requested: URL): Promise<Record<string, unknown>> => {
           const start = Date.now();
           const domainPolicy =
@@ -675,7 +676,6 @@ export function createWebFetchTool(options?: {
             : lookupFn;
           let finalUrl = url;
           let unavailableFallbackHint = "";
-          let deferredCredentialError: Error | undefined;
           let recovery: FetchRecovery = "direct";
           const nextStep = () =>
             unreadablePageNextStep(config, recovery, options?.terminal === true);
@@ -774,6 +774,7 @@ export function createWebFetchTool(options?: {
                   deferredCredentialError = new Error(
                     `Fetch provider ${explicitProvider} credential could not be resolved. ${action}`,
                   );
+                  unavailableFallbackHint = ` ${deferredCredentialError.message}`;
                   throw deferredCredentialError;
                 },
               );
@@ -1150,7 +1151,10 @@ export function createWebFetchTool(options?: {
 
           const payload = await fetchWebPayload(parsedUrl);
           throwIfFetchAborted(signal);
-          if (!fetchOutput.sandbox || !payload.truncated || payload.spill) {
+          if (
+            (!deferredCredentialError || !payload.recovery) &&
+            (!fetchOutput.sandbox || !payload.truncated || payload.spill)
+          ) {
             writeCache(FETCH_CACHE, cacheKey, payload, cacheTtlMs);
           }
           return payload;

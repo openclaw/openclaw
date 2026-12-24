@@ -590,24 +590,47 @@ describe("web_fetch extraction fallbacks", () => {
     },
   );
 
-  it("keeps basic HTML text when a CLI fallback credential cannot be resolved", async () => {
-    installResponse("<html><body><p>Still readable locally.</p></body></html>", "text/html");
-    const resolveFallbackConfig = vi.fn(async () => {
-      throw new GatewayAccessSecretResolutionError("private fixture detail");
-    });
-    const tool = createWebFetchTool({
-      config: { tools: { web: { fetch: { provider: "reader", cacheTtlMinutes: 0 } } } },
-      resolveFallbackConfig,
-    });
-    const result = await tool?.execute("basic-after-credential-failure", {
-      url: "https://93.184.216.34/basic-after-credential-failure",
-    });
-    expect(resolveFallbackConfig).toHaveBeenCalledOnce();
-    expect(result?.details).toMatchObject({
-      extractor: "raw-html",
-      text: expect.stringContaining("Still readable locally."),
-    });
-  });
+  it.each(["article", "basic placeholder", "Readability placeholder"] as const)(
+    "preserves the CLI credential remedy only for unusable HTML: %s",
+    async (kind) => {
+      const visible = kind === "article" ? "Still readable locally." : "Loading...";
+      const body =
+        "<html><body><p>" +
+        visible +
+        "</p>" +
+        (kind === "article" ? "" : "<div id='root'></div><script src='/app.js'></script>") +
+        "</body></html>";
+      installResponse(body, "text/html");
+      if (kind === "Readability placeholder") {
+        extractReadableContentMock.mockResolvedValue({ extractor: "readability", text: visible });
+      }
+      const config = { tools: { web: { fetch: { provider: "reader", cacheTtlMinutes: 10 } } } };
+      const resolveFallbackConfig = vi
+        .fn(async () => config)
+        .mockRejectedValueOnce(new GatewayAccessSecretResolutionError("private fixture detail"));
+      const tool = createWebFetchTool({ config, terminal: true, resolveFallbackConfig });
+      const args = { url: "https://93.184.216.34/cli-recovery-" + encodeURIComponent(kind) };
+      const first = await tool?.execute("cli-credential", args);
+      expect(resolveFallbackConfig).toHaveBeenCalledOnce();
+      expect(first?.details).toMatchObject({ text: expect.stringContaining(visible) });
+      if (kind === "article") {
+        expect(first?.details).not.toHaveProperty("warning");
+        return;
+      }
+      expect(first?.details).toMatchObject({
+        warning: expect.stringMatching(/needs? JavaScript|need JavaScript/i),
+      });
+      expect(first?.details).toMatchObject({
+        warning: expect.stringContaining(
+          "Check Gateway access and the configured credential source, then retry.",
+        ),
+      });
+      expect(JSON.stringify(first)).not.toContain("private fixture detail");
+      installResponse(body, "text/html");
+      await tool?.execute("retry-credential", args);
+      expect(resolveFallbackConfig).toHaveBeenCalledTimes(2);
+    },
+  );
 
   it.each([
     {
