@@ -6,6 +6,10 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  evaluateInstalledPackageBudget,
+  measureInstalledPackageTree,
+} from "../../../check-openclaw-installed-package-budget.mts";
 import { runCancelableCommand } from "../../../lib/cancelable-command.mts";
 import { toErrorObject } from "../../../lib/error-format.mts";
 import { hasUnjoinedWork, runManagedCommand } from "../../../lib/managed-child-process.mts";
@@ -16,7 +20,6 @@ import {
   compareReleaseVersions,
   parseReleaseVersion,
 } from "../../../lib/release-version.mjs";
-import { measureInstalledPackageTree } from "../../../measure-installed-package.mts";
 import {
   packFirstHopUpdateFixture,
   packTransformedFixture,
@@ -138,6 +141,7 @@ async function run(name, command, args, allowFailure = false, commandEnv = env, 
   const deadline = diagnostic ? cellDeadline - 5_000 : workDeadline;
   const cap = name === "recorded-run" ? 20_000 : name === "stop-service" ? 5_000 : Infinity;
   const timeoutMs = Math.min(cap, deadline - started - (diagnostic ? 10_000 : 0));
+  const elapsedStart = performance.now();
   fs.writeFileSync(path.join(artifacts, "phase.txt"), `${name}\n`);
   const out = fs.openSync(path.join(artifacts, `${name}.stdout`), "w");
   const err = fs.openSync(path.join(artifacts, `${name}.stderr`), "w");
@@ -176,10 +180,11 @@ async function run(name, command, args, allowFailure = false, commandEnv = env, 
     fs.closeSync(err);
   }
   const exitCode = failure?.code === "ETIMEDOUT" ? 124 : result.exitCode || 1;
-  console.log(`${name}: exit=${result.status} durationMs=${Date.now() - started}`);
+  const durationMs = Math.round(performance.now() - elapsedStart);
+  console.log(`${name}: exit=${result.status} durationMs=${durationMs}`);
   writeJson(`${name}-exit`, {
     ...result,
-    durationMs: Date.now() - started,
+    durationMs,
     error: failure ? String(failure) : undefined,
     code: failure?.code,
     processTreeState: hasUnjoinedWork(failure) ? "unjoined" : "terminated",
@@ -904,6 +909,11 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         ]);
       }
     }
+    assert.deepEqual(
+      evaluateInstalledPackageBudget(installedTree),
+      [],
+      `Candidate package exceeds the 2026.9.3-9.8 updater compatibility budget (${installedTree.entries} entries, ${installedTree.bytes} bytes); see contributing/ci/release-validation/package-acceptance.md#installed-package-tree-budget`,
+    );
     if (scopedRestore) {
       const afterUpdate = readJson(env.OPENCLAW_CONFIG_PATH);
       assert.equal(

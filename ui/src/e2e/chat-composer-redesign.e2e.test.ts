@@ -22,6 +22,12 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 const suite = createControlUiE2eSuite({
   name: "Control UI chat composer redesign",
 });
+const composerSession = {
+  key: "agent:main:main",
+  kind: "direct",
+  model: "gpt-5.5",
+  modelProvider: "openai",
+};
 type Model = NonNullable<ControlUiMockGatewayScenario["models"]>[number];
 const modelFixture = (extra: Partial<Model> = {}): Model => ({
   id: "gpt-5.5",
@@ -39,12 +45,13 @@ suite.define(() => {
       const gateway = await installMockGateway(page, {
         agentModel: "openai/gpt-5.5",
         historyMessages: [{ role: "assistant", content: "Ready to review the draft." }],
-        sessionInfo: {
-          model: "gpt-5.5",
-          modelProvider: "openai",
-          thinkingLevel: "high",
-          agentRuntime: { id: "openclaw", source: "session" },
-        },
+        sessions: [
+          {
+            ...composerSession,
+            thinkingLevel: "high",
+            agentRuntime: { id: "openclaw", source: "session" },
+          },
+        ],
         models: [
           modelFixture({
             reasoning: true,
@@ -201,9 +208,10 @@ suite.define(() => {
         sessionKey: "main",
         state: "error",
       });
-      const notice = page.locator(".chat-error--reply");
-      await polledText(notice.locator(".app-toast__message")).toBe(
-        `${message}\n\nProvider: openai\nHTTP status: 401\nReason: refresh_token_reused\nType: invalid_request_error`,
+      const notice = page.locator(".chat-run-failure-row");
+      await polledVisible(notice.getByText(message, { exact: true })).toBe(true);
+      await polledText(notice.locator(".chat-run-failure__details")).toBe(
+        "Provider: openai\nHTTP status: 401\nReason: refresh_token_reused\nType: invalid_request_error",
       );
       const openModels = notice.getByRole("button", { name: "Open Models", exact: true });
       await polledVisible(openModels).toBe(true);
@@ -248,7 +256,18 @@ suite.define(() => {
 
   it("keeps mobile picker panels reachable with an attachment-expanded composer", async () => {
     await suite.withPage({ viewport: { width: 393, height: 852 } }, async ({ page }) => {
-      const gateway = await installMockGateway(page);
+      const gateway = await installMockGateway(page, {
+        sessionTranscripts: {
+          [composerSession.key]: {
+            messages: [],
+            defaults: {
+              model: composerSession.model,
+              modelProvider: composerSession.modelProvider,
+              contextTokens: null,
+            },
+          },
+        },
+      });
       await page.goto(`${suite.server.baseUrl}chat`);
       await gateway.waitForRequest("sessions.messages.subscribe");
 

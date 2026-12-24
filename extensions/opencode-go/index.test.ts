@@ -263,8 +263,12 @@ describe("opencode-go provider plugin", () => {
       discoveryApiKey: "resolved-opencode-key",
       fetchGuard,
     });
-    expect(result.models.filter((model) => model.inference === undefined)).toMatchObject([
-      { id: "known", name: "Enriched" },
+    expect(
+      result.models.filter(
+        (model) => model.inference?.chat !== false && !model.inference?.chatEvidence,
+      ),
+    ).toMatchObject([
+      { id: "known", name: "Enriched", inference: { chat: true, audioInput: false } },
       { id: "unknown", api: "openai-completions", baseUrl: OPENAI_URL },
     ]);
     expect(result.models.find((model) => model.id === "future-embedding")?.inference).toEqual({

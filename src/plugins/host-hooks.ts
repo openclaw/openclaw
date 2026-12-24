@@ -138,6 +138,7 @@ export type PluginSessionActionRegistration = {
 export type PluginRuntimeLifecycleRegistration = {
   id: string;
   description?: string;
+  retireBuild?: (ctx: { packageVersion: string }) => void | Promise<void>;
   dispose?: () => void | Promise<void>;
   cleanup?: (ctx: {
     reason: PluginHostCleanupReason;

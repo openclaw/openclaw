@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { gatewaySubsystems } from "../../infra/gateway-subsystems.js";
 import type { WorkerProvider } from "../../plugins/types.js";
 import { assertWorkerResourceReceiptMatch } from "../../plugins/worker-resource-receipt.js";
 import { requireWorkerRetentionObservation } from "../../plugins/worker-retention.js";
@@ -249,6 +250,9 @@ export function createWorkerRetainedLifecycle(
           throw new Error("Worker does not own a retained disk");
         }
         return;
+      }
+      if (action === "resume" && !gatewaySubsystems.nodes) {
+        throw new Error("Paired nodes disabled by gateway operator");
       }
       if (record.state === "provisioning") {
         throw new Error("Retry the original creation request to recover retained provisioning");

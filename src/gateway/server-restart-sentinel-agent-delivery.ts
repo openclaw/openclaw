@@ -377,6 +377,17 @@ export async function deliverQueuedGeneratedMediaCompletion(params: {
             accountId: route.accountId,
             replyToId: route.replyToId,
             threadId: route.threadId,
+            replyPayloadSendingHook: {
+              kind: "final",
+              channel: route.channel,
+              sessionKey: canonicalKey,
+              context: {
+                channelId: route.channel,
+                accountId: route.accountId,
+                conversationId: route.to,
+                sessionKey: canonicalKey,
+              },
+            },
             payloads: [{ mediaUrls }],
             session: buildOutboundSessionContext({
               cfg,
@@ -395,7 +406,12 @@ export async function deliverQueuedGeneratedMediaCompletion(params: {
           sessionGeneration,
         );
         queueContext.admission.assertCurrent();
-        if (result.status === "sent") {
+        if (
+          result.status === "sent" ||
+          (result.status === "suppressed" &&
+            (result.reason === "cancelled_by_reply_payload_sending_hook" ||
+              result.reason === "empty_after_reply_payload_sending_hook"))
+        ) {
           return;
         }
         const receipt = await inspectReceipt();

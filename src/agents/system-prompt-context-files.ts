@@ -64,6 +64,9 @@ export function prepareContextFilesForPrompt<T extends EmbeddedContextFile>(
       if (a.basename === "user.md") {
         return 0;
       }
+      if (a.file.sharedAgents !== b.file.sharedAgents) {
+        return a.file.sharedAgents ? -1 : 1;
+      }
       return options.caseInsensitivePathOrder
         ? a.path.toLowerCase().localeCompare(b.path.toLowerCase())
         : a.path.localeCompare(b.path);

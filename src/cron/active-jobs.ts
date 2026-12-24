@@ -92,8 +92,10 @@ export type CronActiveJobMarker = {
   agentId?: string;
   sessionKey?: string;
   stateIdentityKey?: string;
+  storeKey?: string;
   generation: number;
   token: number;
+  operatorProfileId?: string;
   cancellation?:
     | { kind: "bound"; cancel: (reason: string) => void }
     | { kind: "requested"; reason: string };
@@ -181,6 +183,7 @@ export function markCronJobActive(
     agentId?: string;
     sessionKey?: string;
     stateIdentityKey?: string;
+    storeKey?: string;
     preserveAcrossGenerationAdvance?: boolean;
   },
 ): CronActiveJobMarker | undefined {
@@ -195,6 +198,7 @@ export function markCronJobActive(
     ...(opts?.agentId ? { agentId: opts.agentId } : {}),
     ...(opts?.sessionKey ? { sessionKey: opts.sessionKey } : {}),
     ...(opts?.stateIdentityKey ? { stateIdentityKey: opts.stateIdentityKey } : {}),
+    ...(opts?.storeKey ? { storeKey: opts.storeKey } : {}),
     generation: state.generation,
     token,
     ...(opts?.preserveAcrossGenerationAdvance ? { preserveAcrossGenerationAdvance: true } : {}),
@@ -322,11 +326,53 @@ function requestCronActiveJobMarkerCancellation(marker: CronActiveJobMarker, rea
   cancellation?.cancel(reason);
 }
 
-export function requestActiveCronJobCancellation(jobId: string, reason: string): void {
+export function requestActiveCronJobCancellation(
+  jobId: string,
+  reason: string,
+  revokedSchedule?: { stateIdentityKey: string; storeKey: string },
+): boolean {
+  const marker = getCurrentCronActiveJobMarker(jobId);
+  if (!marker) {
+    return false;
+  }
+  if (revokedSchedule) {
+    if (
+      marker.stateIdentityKey !== revokedSchedule.stateIdentityKey ||
+      marker.storeKey !== revokedSchedule.storeKey
+    ) {
+      return false;
+    }
+    marker.messageSourceAuthorityRevoked = true;
+    marker.scheduleMutated = true;
+    marker.triggerMutated = true;
+  }
+  requestCronActiveJobMarkerCancellation(marker, reason);
+  return true;
+}
+
+export function noteActiveCronJobOperator(jobId: string, profileId: string | undefined): void {
   const marker = getCurrentCronActiveJobMarker(jobId);
   if (marker) {
-    requestCronActiveJobMarkerCancellation(marker, reason);
+    marker.operatorProfileId = profileId;
   }
+}
+
+export function requestActiveCronJobCancellationsFor(
+  profileId: string,
+  reason: string,
+): Set<string> {
+  const runIds = new Set<string>();
+  for (const jobId of listActiveCronJobIds()) {
+    const marker = getCurrentCronActiveJobMarker(jobId);
+    if (marker?.operatorProfileId === profileId) {
+      requestCronActiveJobMarkerCancellation(marker, reason);
+      const run = getCronActiveJobState().admittedJobRuns.get(marker)?.context;
+      if (run) {
+        runIds.add(run.operationalRunInstance.runId);
+      }
+    }
+  }
+  return runIds;
 }
 
 export function captureActiveCronJobAgentDeletion(

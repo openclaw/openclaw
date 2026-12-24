@@ -21,6 +21,8 @@ import {
   createPrometheusMetricStore,
   type PrometheusMetricStore,
 } from "./prometheus-metric-store.js";
+import { recordAuditHealth } from "./service-audit.js";
+import { createControlUiInteractionRecorder } from "./service-control-ui-interactions.js";
 import {
   createGatewayWsMetricsRecorder,
   recordGatewayWsConnections,
@@ -593,6 +595,8 @@ export function createDiagnosticsPrometheusExporter() {
       `diagnostics-prometheus: series budget reached for ${family}; new label sets are being dropped. See openclaw_prometheus_family_series_dropped_total.`,
     );
   });
+  const recordInteractions = createControlUiInteractionRecorder(store);
+  let acceptingInteractions = false;
   let subscriptions: Array<(() => void) | undefined> = [];
   let internalDiagnostics: TrustedExporterDiagnosticsBridge | undefined;
   let readTurnObjectCensus: TrustedExporterDiagnosticsBridge["readTurnObjectCensus"];
@@ -628,6 +632,7 @@ export function createDiagnosticsPrometheusExporter() {
       logger = ctx.logger;
       reserveMainGcHistograms(store);
       const enabled = isDiagnosticsEnabled(ctx.config);
+      acceptingInteractions = enabled;
       readTurnObjectCensus = enabled ? ctx.internalDiagnostics?.readTurnObjectCensus : undefined;
       cleanup = enabled ? ctx.internalDiagnostics?.collectAgentCleanupMetrics?.() : undefined;
       registry = enabled ? ctx.internalDiagnostics?.collectAgentRunRegistryMetrics?.() : undefined;
@@ -692,7 +697,16 @@ export function createDiagnosticsPrometheusExporter() {
             exclude: ["log.record", "worker.request", "gateway.ws.event"],
             includePromptStats: false,
           },
-          { includePrivateData: false },
+          {
+            includePrivateData: false,
+            onAuditHealth: enabled
+              ? (event, metadata) => {
+                  if (isInternalDiagnosticEventMetadata(metadata)) {
+                    recordAuditHealth(store, event);
+                  }
+                }
+              : undefined,
+          },
         ),
       ];
       internalDiagnostics = ctx.internalDiagnostics;
@@ -717,6 +731,7 @@ export function createDiagnosticsPrometheusExporter() {
       cleanup = undefined;
       registry = undefined;
       outboundHttp = undefined;
+      acceptingInteractions = false;
       readTurnObjectCensus = undefined;
       store.reset();
       logger = undefined;
@@ -900,6 +915,12 @@ export function createDiagnosticsPrometheusExporter() {
         );
       }
     }),
+    recordControlUiInteractions(params: unknown): { accepted: number } | undefined {
+      if (!acceptingInteractions) {
+        return undefined;
+      }
+      return recordInteractions(params);
+    },
     service,
   };
 }

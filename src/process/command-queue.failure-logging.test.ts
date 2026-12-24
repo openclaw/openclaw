@@ -136,3 +136,38 @@ it.each([
     expect.any(Object),
   );
 });
+
+function laneErrorLines() {
+  return diag.error.mock.calls
+    .map(([message]) => String(message))
+    .filter((message) => message.startsWith("lane task error:"));
+}
+
+it("reports a nested lane task failure once", async () => {
+  const error = new Error("provider timeout");
+  await expect(
+    enqueueCommandInLane("outer", () =>
+      enqueueCommandInLane("inner", async () => {
+        throw error;
+      }),
+    ),
+  ).rejects.toBe(error);
+
+  expect(laneErrorLines()).toEqual([expect.stringContaining("lane task error: lane=inner ")]);
+});
+
+it("reports independent tasks that reject with one shared error", async () => {
+  const error = new Error("shared provider outage");
+  const fail = async () => {
+    throw error;
+  };
+  await Promise.all([
+    expect(enqueueCommandInLane("first", fail)).rejects.toBe(error),
+    expect(enqueueCommandInLane("second", fail)).rejects.toBe(error),
+  ]);
+
+  expect(laneErrorLines()).toEqual([
+    expect.stringContaining("lane task error: lane=first "),
+    expect.stringContaining("lane task error: lane=second "),
+  ]);
+});

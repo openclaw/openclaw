@@ -21,6 +21,9 @@ public struct OpenClawIDInviteLink: Sendable {
                   let key = String(parts[0]).replacingOccurrences(of: "+", with: " ").removingPercentEncoding,
                   let value = String(parts[1]).replacingOccurrences(of: "+", with: " ").removingPercentEncoding
             else { throw OpenClawIDNodeEnrollmentError.invalidLink }
+            guard !["v", "generation", "bindingDigest", "clawId", "inviteId", "secret"].contains(key) else {
+                throw OpenClawIDNodeEnrollmentError.invalidLink
+            }
             guard key == "i" || key == "r" else { continue }
             guard fields[key] == nil else { throw OpenClawIDNodeEnrollmentError.invalidLink }
             fields[key] = value

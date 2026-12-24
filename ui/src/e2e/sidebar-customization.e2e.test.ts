@@ -474,11 +474,11 @@ suite.define(() => {
       await expect.poll(() => identityCard.isVisible()).toBe(true);
       await openSettingsFromIdentity();
       const { search: settingsSearch, sidebar: settingsSidebar } =
-        await waitForControlUiSettingsTakeover(page);
+        await waitForControlUiSettingsTakeover(page, "profile");
       await expect
         .poll(() =>
           settingsSidebar
-            .getByRole("link", { name: "Appearance" })
+            .getByRole("link", { name: "Profile" })
             .first()
             .getAttribute("aria-current"),
         )
@@ -557,7 +557,7 @@ suite.define(() => {
       await settingsSidebar.getByRole("link", { name: "Agents", exact: true }).click();
       await expect.poll(() => new URL(page.url()).pathname).toBe("/settings/agents");
       const agentDefaultsRow = page.getByRole("button", {
-        name: "Agent defaults Defaults every agent inherits unless overridden.",
+        name: "Agent defaults",
       });
       await expect.poll(() => agentDefaultsRow.isVisible()).toBe(true);
       await agentDefaultsRow.click();

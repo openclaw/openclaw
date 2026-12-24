@@ -303,3 +303,39 @@ it.each(["primary", "observed"] as const)(
     }
   },
 );
+
+it("keeps an accepted list read successful when one of its listeners throws", async () => {
+  const result = sessionsResult([row]);
+  const { sessions, watch } = rosterFixture(vi.fn().mockResolvedValue(result));
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  const thrown = new Error("");
+  const failing = vi.fn((snapshot: SessionListSnapshot) => {
+    if (snapshot.result) {
+      throw thrown;
+    }
+  });
+  const healthy = vi.fn();
+  const first = sessions.observeList(query, failing);
+  watch(() => first.dispose());
+  const second = sessions.observeList(query, healthy);
+  watch(() => second.dispose());
+  watch(
+    sessions.subscribe((state) => {
+      if (state.result) {
+        throw thrown;
+      }
+    }),
+  );
+
+  await sessions.refreshList(query);
+  await sessions.refresh({ ...query, force: true });
+
+  expect(sessions.listSnapshot(query)).toMatchObject({ error: null, loading: false });
+  expect(sessions.listSnapshot(query).result?.sessions).toHaveLength(1);
+  expect(healthy).toHaveBeenLastCalledWith(
+    expect.objectContaining({ error: null, loading: false }),
+  );
+  expect(sessions.state).toMatchObject({ error: null, loading: false });
+  expect(logged).toHaveBeenCalledWith("[sessions] listener error:", thrown);
+  logged.mockRestore();
+});

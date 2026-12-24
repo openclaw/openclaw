@@ -1,5 +1,9 @@
 import { isCloudModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
-import { isLoopbackIpAddress, isRfc1918Ipv4Address } from "@openclaw/net-policy/ip";
+import {
+  isCarrierGradeNatIpv4Address,
+  isLoopbackIpAddress,
+  isRfc1918Ipv4Address,
+} from "@openclaw/net-policy/ip";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 
 const SELF_HOSTED_PROVIDER_ID_PREFIXES = ["ollama", "lmstudio", "vllm", "sglang", "llama-cpp"];
@@ -102,7 +106,8 @@ export function isLocalProviderBaseUrl(
       additionalHostnames?.has(host) === true ||
       (apiKey !== undefined && isBareLocalProviderHostname(host, apiKey)) ||
       isLoopbackIpAddress(host) ||
-      isRfc1918Ipv4Address(host)
+      isRfc1918Ipv4Address(host) ||
+      isCarrierGradeNatIpv4Address(host)
     );
   } catch {
     return false;

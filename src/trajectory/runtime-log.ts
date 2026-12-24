@@ -18,7 +18,7 @@ import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import { SqliteJsonlReadBudgetExceededError } from "../infra/sqlite-jsonl-budget-error.js";
 import { deferSqlitePostCommitPublication } from "../infra/sqlite-post-commit.js";
-import { fileLogTransport } from "../logging/logger-file-transport.js";
+import { fileLogRevision, fileLogTransport } from "../logging/logger-file-transport.js";
 import { KeyedAsyncQueue } from "../plugin-sdk/keyed-async-queue.js";
 import type { OpenClawAgentDatabase } from "../state/openclaw-agent-db-contract.js";
 import { readOpenClawAgentDatabaseIdentity } from "../state/openclaw-agent-db-identity.js";
@@ -33,12 +33,15 @@ import {
 import type {
   SerializedTrajectoryEvent,
   SqliteTrajectoryRuntimeReadScope,
+  TrajectoryRuntimeWindowFacts,
 } from "./runtime-store.contract.js";
 import type { TrajectoryEvent } from "./types.js";
 
 export const MIGRATION_SESSION_BATCH = 128;
 const compress = promisify(brotliCompress);
 export const trajectoryLogQueue = new KeyedAsyncQueue();
+
+type Expired = TrajectoryRuntimeWindowFacts["expired"];
 
 export type LogRecord = {
   seq: number;
@@ -49,10 +52,9 @@ export type LogRecord = {
   marker?: "session.started" | "session.ended";
   completedAtMs?: number;
   cursor?: number;
-  compressed?: true | "br";
   escaped?: boolean;
-  payload: string;
-};
+  expired?: [number, number];
+} & ({ compressed?: true | "br"; payload: string } | { compressed: "br"; payload: Buffer });
 
 export type TrajectoryLog = {
   sessionId: string;
@@ -107,30 +109,50 @@ export function decodeLogBrotli(record: LogRecord) {
   if (record.compressed === true) {
     return Buffer.from(record.payload, "base64");
   }
-  const bytes = Buffer.from(record.payload, "latin1");
+  const { payload } = record;
+  const encoded = typeof payload === "string" ? Buffer.from(payload, "latin1") : payload;
   const escape = 0x7e;
+  const firstEscape = encoded.indexOf(escape);
+  if (firstEscape < 0) {
+    return encoded;
+  }
+  const bytes = typeof payload === "string" ? encoded : Buffer.from(encoded);
   let start = 0;
   let written = 0;
-  for (let at = bytes.indexOf(escape); at >= 0; at = bytes.indexOf(escape, start)) {
+  for (let at = firstEscape; at >= 0; at = bytes.indexOf(escape, start)) {
     bytes.copyWithin(written, start, at);
     written += at - start;
-    const code = record.payload[at + 1];
-    if (code !== "~" && code !== "n" && code !== "r") {
+    const code = typeof payload === "string" ? payload.charCodeAt(at + 1) : payload[at + 1];
+    if (code !== escape && code !== 0x6e && code !== 0x72) {
       throw new Error("Invalid compressed trajectory escape");
     }
-    bytes[written++] = code === "~" ? escape : code === "n" ? 10 : 30;
+    bytes[written++] = code === escape ? escape : code === 0x6e ? 10 : 30;
     start = at + 2;
   }
   bytes.copyWithin(written, start);
   return bytes.subarray(0, written + bytes.length - start);
 }
 
-function decodeRecord(line: string): LogRecord {
-  const separator = line.indexOf("\t");
+function decodeRecord(line: string | Buffer, start = 0, end = line.length): LogRecord {
+  const tab = line.indexOf("\t", start);
+  const hasSeparator = tab >= start && tab < end;
+  const metaEnd = hasSeparator ? tab : end - 1;
+  const payloadStart = hasSeparator ? tab + 1 : start;
   const meta: Omit<LogRecord, "payload"> = JSON.parse(
-    Buffer.from(line.slice(0, separator), "latin1").toString(),
+    typeof line === "string"
+      ? Buffer.from(line.slice(start, metaEnd), "latin1").toString()
+      : line.toString("utf8", start, metaEnd),
   );
-  const payload = line.slice(separator + 1);
+  if (typeof line !== "string") {
+    if (meta.compressed === "br") {
+      return { ...meta, compressed: "br", payload: line.subarray(payloadStart, end) };
+    }
+    return {
+      ...meta,
+      payload: line.toString(meta.compressed ? "latin1" : "utf8", payloadStart, end),
+    };
+  }
+  const payload = line.slice(payloadStart, end);
   return {
     ...meta,
     payload: meta.compressed ? payload : Buffer.from(payload, "latin1").toString(),
@@ -150,32 +172,67 @@ export type TrajectoryLogRange = {
   revision: string;
   start: number;
   end: number;
+  expired?: { seq: [number, number]; start?: number; oldest: number };
 };
+
+function visible(row: LogRecord, expired: LogRecord["expired"]) {
+  if (row.expired) {
+    delete row.expired;
+  }
+  return !expired || row.seq < expired[0] || row.seq > expired[1];
+}
 
 export async function visitTrajectoryLog(
   file: string,
-  visit: (sessionId: string, record: LogRecord, range: TrajectoryLogRange) => void,
+  visit:
+    | "expired-header"
+    | ((sessionId: string, record: LogRecord, range: TrajectoryLogRange) => void),
   listed?: TrajectoryLogRange,
 ) {
   try {
     await using handle = await open(file, "r");
     const info = await handle.stat({ bigint: true });
-    const revision = [info.dev, info.ino, info.size, info.mtimeNs].join(":");
+    const revision = fileLogRevision(info);
     const range = listed?.revision === revision ? listed : undefined;
     let position = range?.start ?? 0;
     let end = range?.end ?? Number(info.size);
+    let expired = range?.expired;
     if (!range) {
       const tail = Buffer.allocUnsafe(Math.min(end, 64 * 1024));
-      while (end > 0) {
-        const length = Math.min(end, tail.length);
-        end -= length;
-        const { bytesRead } = await handle.read(tail, 0, length, end);
-        const newline = tail.subarray(0, bytesRead).lastIndexOf(10);
-        if (newline >= 0) {
-          end += newline + 1;
+      let offset = end;
+      end = 0;
+      const parts: Buffer[] = [];
+      while (offset > 0) {
+        const length = Math.min(offset, tail.length);
+        offset -= length;
+        const { bytesRead } = await handle.read(tail, 0, length, offset);
+        if (bytesRead !== length) {
+          throw new Error("Incomplete trajectory log");
+        }
+        let chunk = tail.subarray(0, length);
+        if (!end) {
+          const newline = chunk.lastIndexOf(10);
+          if (newline < 0) {
+            continue;
+          }
+          end = offset + newline + 1;
+          chunk = chunk.subarray(0, newline);
+        }
+        const boundary = Math.max(chunk.lastIndexOf(10), chunk.lastIndexOf(30));
+        if (boundary >= 0) {
+          const first = chunk.subarray(boundary + 1);
+          const last = parts.length ? Buffer.concat([first, ...parts.toReversed()]) : first;
+          const seq = decodeRecord(last).expired;
+          if (seq) {
+            expired = { seq, oldest: Infinity };
+          }
           break;
         }
+        parts.push(Buffer.from(chunk));
       }
+    }
+    if (visit === "expired-header" && !expired) {
+      return undefined;
     }
     if (!end) {
       throw new Error("Incomplete trajectory log");
@@ -183,30 +240,60 @@ export async function visitTrajectoryLog(
     let header: Omit<TrajectoryLog, "records"> | undefined = range && {
       sessionId: range.sessionId,
     };
-    let carry = "";
-    for await (const chunk of handle.createReadStream({
-      start: position,
-      end: end - 1,
-      encoding: "latin1",
-    })) {
-      const lines = (carry + String(chunk)).replaceAll("\n", "\x1e").split("\x1e");
-      carry = lines.pop()!;
-      for (const line of lines) {
-        const start = position;
-        position += line.length + 1;
-        if (!header) {
-          header = decodeHeader(file, Buffer.from(line, "latin1").toString());
+    const carry: Buffer[] = [];
+    for await (const data of handle.createReadStream({ start: position, end: end - 1 })) {
+      const chunk: Buffer = data;
+      let offset = 0;
+      let newline = chunk.indexOf(10);
+      let separator = chunk.indexOf(30);
+      while (newline >= 0 || separator >= 0) {
+        const newlineFirst = separator < 0 || (newline >= 0 && newline < separator);
+        const boundary = newlineFirst ? newline : separator;
+        if (newlineFirst) {
+          newline = chunk.indexOf(10, boundary + 1);
         } else {
-          visit(header.sessionId, decodeRecord(line), {
-            sessionId: header.sessionId,
-            revision,
-            start,
-            end: position,
-          });
+          separator = chunk.indexOf(30, boundary + 1);
         }
+
+        let line = chunk;
+        let lineStart = offset;
+        let lineEnd = boundary;
+        if (carry.length) {
+          carry.push(chunk.subarray(offset, boundary));
+          line = Buffer.concat(carry);
+          carry.length = 0;
+          lineStart = 0;
+          lineEnd = line.length;
+        }
+        const start = position;
+        position += lineEnd - lineStart + 1;
+        if (visit === "expired-header") {
+          return decodeHeader(file, line.toString("utf8", lineStart, lineEnd));
+        }
+        if (!header) {
+          header = decodeHeader(file, line.toString("utf8", lineStart, lineEnd));
+        } else {
+          const row = decodeRecord(line, lineStart, lineEnd);
+          if (visible(row, expired?.seq)) {
+            visit(header.sessionId, row, {
+              sessionId: header.sessionId,
+              revision,
+              start,
+              end: position,
+              expired,
+            });
+          } else if (expired && !range) {
+            expired.start ??= start;
+            expired.oldest = Math.min(expired.oldest, row.at);
+          }
+        }
+        offset = boundary + 1;
+      }
+      if (offset < chunk.length) {
+        carry.push(chunk.subarray(offset));
       }
     }
-    if (!header || carry || position !== end) {
+    if (!header || carry.length || position !== end) {
       throw new Error("Incomplete trajectory log");
     }
     return header;
@@ -218,9 +305,21 @@ export async function visitTrajectoryLog(
   }
 }
 
-export async function readTrajectoryLog(file: string): Promise<TrajectoryLog | undefined> {
+export type TrajectoryLogPrefix = {
+  records: number;
+  bytes: number;
+  revision: string;
+};
+
+export async function readTrajectoryLog(
+  file: string,
+  onRecord?: (row: LogRecord, range: TrajectoryLogRange, index: number) => void,
+): Promise<TrajectoryLog | undefined> {
   const records: LogRecord[] = [];
-  const header = await visitTrajectoryLog(file, (_, row) => records.push(row));
+  const header = await visitTrajectoryLog(file, (_, row, range) => {
+    onRecord?.(row, range, records.length);
+    records.push(row);
+  });
   return header && { ...header, records };
 }
 
@@ -267,7 +366,11 @@ function encodeRecords(records: LogRecord[], prefix: string, suffix: string) {
   for (const { payload, ...meta } of records) {
     const separator = chunks.length ? "\x1e" : prefix;
     chunks.push(Buffer.from(separator + JSON.stringify(meta) + "\t"));
-    chunks.push(Buffer.from(payload, meta.compressed ? "latin1" : "utf8"));
+    chunks.push(
+      typeof payload === "string"
+        ? Buffer.from(payload, meta.compressed ? "latin1" : "utf8")
+        : payload,
+    );
   }
   chunks.push(Buffer.from(suffix));
   return Buffer.concat(chunks);
@@ -278,37 +381,65 @@ export async function syncTrajectoryLog(file: string) {
   await handle.sync();
 }
 
-export async function readRollingSuffix(file: string, excess: number) {
+export async function readRollingSuffix(
+  file: string,
+  excess: number,
+  expired: Expired,
+  budget: number,
+) {
   await using handle = await open(file, "r").catch(ignoreMissingPath);
   if (!handle) {
     return undefined;
   }
   const { size } = await handle.stat();
-  if (size > TRAJECTORY_RUNTIME_CAPTURE_MAX_BYTES) {
-    return undefined;
-  }
-  const bytes = Buffer.allocUnsafe(size);
-  const { bytesRead } = await handle.read(bytes, 0, size, 0);
-  if (bytesRead !== size || bytes.at(-1) !== 10) {
+  const canCopy = !expired && size <= TRAJECTORY_RUNTIME_CAPTURE_MAX_BYTES;
+  const length = canCopy ? size : Math.min(size, Math.max(64 * 1024, Math.floor(budget) + 1));
+  const bytes = Buffer.allocUnsafe(length);
+  const { bytesRead } = await handle.read(bytes, 0, length, 0);
+  if (bytesRead !== length || (length === size && bytes.at(-1) !== 10)) {
     return undefined;
   }
   function recordEnd(start: number) {
     let end = start;
-    while (bytes[end] !== 10 && bytes[end] !== 30) {
+    while (end < length && bytes[end] !== 10 && bytes[end] !== 30) {
       end++;
     }
     return end;
   }
   const header = recordEnd(0);
+  if (header === length) {
+    return undefined;
+  }
   decodeHeader(file, bytes.toString("utf8", 0, header));
   let start = header + 1;
   let removed = 0;
-  while (start < size) {
+  let from: number | undefined;
+  let dropped = expired?.bytes ?? 0;
+  while (start < length) {
     const end = recordEnd(start);
-    removed += decodeRecord(bytes.toString("latin1", start, end)).bytes;
+    if (end === length) {
+      return undefined;
+    }
+    const row = decodeRecord(bytes, start, end);
+    from ??= row.seq;
+    if (expired && row.seq >= expired.from && row.seq <= expired.through) {
+      start = end + 1;
+      continue;
+    }
+    dropped += end + 1 - start;
     start = end + 1;
+    removed += row.bytes;
     if (removed >= excess) {
-      return { header: bytes.subarray(0, header + 1), suffix: bytes.subarray(start), removed };
+      if (expired && expired.from > row.seq) {
+        return undefined;
+      }
+      return {
+        replacement: canCopy
+          ? { header: bytes.subarray(0, header + 1), suffix: bytes.subarray(start) }
+          : undefined,
+        removed,
+        expired: { from, through: row.seq, bytes: dropped },
+      };
     }
   }
   return undefined;
@@ -318,7 +449,11 @@ export async function appendLogBatch(
   file: string,
   records: LogRecord[],
   assertCurrent: () => void,
+  expired?: Expired,
 ) {
+  if (expired) {
+    records.at(-1)!.expired = [expired.from, expired.through];
+  }
   const append = encodeRecords(records, "", "\n");
   try {
     await fileLogTransport.writeBatch({ file, append, assertCurrent });
@@ -337,29 +472,47 @@ export async function appendLogBatch(
   }
 }
 
-function* encodeLog({ records, ...header }: TrajectoryLog) {
-  const start = JSON.stringify(header);
+function* encodeLog({ records, ...header }: TrajectoryLog, first = 0) {
+  const start = first === 0 ? JSON.stringify(header) : "";
   if (!records.length) {
     yield Buffer.from(start + "\n");
     return;
   }
-  for (let offset = 0; offset < records.length; offset += 32) {
+  const prefix = first === 0 ? start + "\x1e" : "";
+  for (let offset = first; offset < records.length; offset += 32) {
     yield encodeRecords(
       records.slice(offset, offset + 32),
-      offset === 0 ? start + "\x1e" : "\x1e",
+      offset === first ? prefix : "\x1e",
       offset + 32 >= records.length ? "\n" : "",
     );
   }
+}
+
+export function compactedTrajectoryLogBytes(log: TrajectoryLog) {
+  let bytes = 0;
+  for (const block of encodeLog(log)) {
+    bytes += block.byteLength;
+  }
+  return bytes;
 }
 
 export function publishTrajectoryLog(
   file: string,
   log: TrajectoryLog,
   assertCurrent: () => void,
-  retained?: Awaited<ReturnType<typeof readRollingSuffix>>,
+  retained?: { header: Buffer; suffix: Buffer } | TrajectoryLogPrefix,
 ) {
-  if (!retained) {
-    return fileLogTransport.writeBatch({ file, replace: encodeLog(log), assertCurrent });
+  if (!retained || "records" in retained) {
+    return fileLogTransport.writeBatch({
+      file,
+      replace: encodeLog(log),
+      assertCurrent,
+      prefix: retained && {
+        bytes: retained.bytes,
+        revision: retained.revision,
+        suffix: encodeLog(log, retained.records),
+      },
+    });
   }
   const { header, suffix } = retained;
   const next = encodeRecords(log.records, "", "\n");
@@ -421,6 +574,8 @@ export function copyTrajectoryLogForRepair(database: string, source: TrajectoryL
 function* reverseRecords(fd: number, file: string, log?: TrajectoryLog) {
   let position = fstatSync(fd).size;
   let committed = false;
+  let lastRecord = true;
+  let expired: LogRecord["expired"];
   let carry = "";
   const buffer = Buffer.allocUnsafe(Math.min(position, 64 * 1024));
   while (position > 0) {
@@ -440,7 +595,14 @@ function* reverseRecords(fd: number, file: string, log?: TrajectoryLog) {
     }
     const lines = (data + carry).replaceAll("\n", "\x1e").split("\x1e");
     for (let i = lines.length - 1; i > 0; i--) {
-      yield decodeRecord(lines[i]!);
+      const row = decodeRecord(lines[i]!);
+      if (lastRecord) {
+        expired = row.expired;
+        lastRecord = false;
+      }
+      if (visible(row, expired)) {
+        yield row;
+      }
     }
     carry = lines[0]!;
   }

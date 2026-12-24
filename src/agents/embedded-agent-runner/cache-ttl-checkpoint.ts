@@ -2,10 +2,9 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { z } from "zod";
 import type { ToolResultMessage } from "../../llm/types.js";
 
-export type ToolResultPromptProjection = {
-  content: ToolResultMessage["content"];
-  cacheTtl?: "soft" | "hard";
-};
+export type ToolResultPromptProjection =
+  | { cacheTtl?: undefined; texts: string[] }
+  | { cacheTtl: "soft" | "hard"; content: ToolResultMessage["content"] };
 
 export type CacheTtlProjectionInput = {
   replacements: Map<string, ToolResultPromptProjection>;
@@ -197,13 +196,7 @@ export function serializeCacheTtlToolResultProjections(state: CacheTtlProjection
         {
           key,
           sourceHash,
-          ...(!projection?.cacheTtl && projection
-            ? {
-                texts: projection.content.flatMap((block) =>
-                  block.type === "text" ? [block.text] : [],
-                ),
-              }
-            : {}),
+          ...(projection && !projection.cacheTtl ? { texts: projection.texts } : {}),
         },
       ];
     }),

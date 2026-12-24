@@ -4,9 +4,9 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferredCore } from "../../../../src/shared/deferred.js";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import "../../lib/toast-host.tsx";
 import "../../lib/toast-view.tsx";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { createRouteLoaderOptions } from "../../test-helpers/route-loader-options.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { page as templatesRoute } from "../templates/route.ts";
@@ -533,10 +533,7 @@ describe("Templates discovery", () => {
     const retry = createDeferredCore<unknown>();
     read
       .mockImplementationOnce(() => {
-        throw new GatewayRequestError({
-          code: "INVALID_REQUEST",
-          message: "Detail temporarily unavailable",
-        });
+        throw gatewayRequestError("INVALID_REQUEST", "Detail temporarily unavailable");
       })
       .mockReturnValue(retry.promise);
     setPhase("reconnecting");

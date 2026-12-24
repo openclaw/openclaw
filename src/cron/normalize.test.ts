@@ -340,14 +340,33 @@ it("defaults command jobs while retaining argv bytes and normalizing execution o
   expect(validateCronAddParams(normalized)).toBe(true);
 });
 
-it.each([[], ["printf", "new", ""], "echo hi", null].map((argv) => ({ argv })))(
-  "rejects invalid command argv $argv on create and update",
-  ({ argv }) => {
-    const job = { ...AGENT_JOB, name: "edited", payload: { kind: "command", argv } };
-    expect(() => normalizeCronJobPatch(job)).toThrow(/argv/);
-    expect(() => normalizeCronJobCreate(job)).toThrow(/argv/);
-  },
-);
+it.each<[UnknownRecord, RegExp]>([
+  [{ kind: "command", argv: [] }, /argv/],
+  [{ kind: "command", argv: ["printf", "new", ""] }, /argv/],
+  [{ kind: "command", argv: "echo hi" }, /argv/],
+  [{ kind: "command", argv: null }, /argv/],
+  [{ kind: "command", cwd: "   " }, /cwd/],
+  [{ kind: "command", input: 7 }, /input/],
+  [{ ...AGENT_TURN, model: " " }, /model/],
+  [{ ...AGENT_TURN, thinking: false }, /thinking/],
+  [{ ...AGENT_TURN, fallbacks: [7] }, /fallbacks/],
+  [{ ...AGENT_TURN, toolsAllow: "read" }, /toolsAllow/],
+  [{ ...AGENT_TURN, toolsAllow: ["read", 7] }, /toolsAllow/],
+  [{ ...AGENT_TURN, fallbacks: ["openai/gpt-5-mini", " "] }, /fallbacks/],
+  [{ ...AGENT_TURN, allowUnsafeExternalContent: "yes" }, /allowUnsafeExternalContent/],
+  [{ text: "hi", lightContext: true, model: " " }, /model/],
+  [{ text: "hi", lightContext: true, thinking: false }, /thinking/],
+  [{ text: "hi", lightContext: true, fallbacks: [7] }, /fallbacks/],
+  [
+    { text: "hi", lightContext: true, allowUnsafeExternalContent: "yes" },
+    /allowUnsafeExternalContent/,
+  ],
+  [{ text: " report ", model: " ", thinking: " " }, /model/],
+])("rejects explicitly invalid payload %j on create and update", (payload, match) => {
+  const job = { ...AGENT_JOB, name: "edited", payload };
+  expect(() => normalizeCronJobPatch(job)).toThrow(match);
+  expect(() => normalizeCronJobCreate(job)).toThrow(match);
+});
 
 it("allows partial command patches without argv and strips stale argv on non-command payloads", () => {
   const payload = { kind: "command", cwd: "/repo" };
@@ -405,11 +424,10 @@ it.each<[UnknownRecord, UnknownRecord]>([
     { message: " \tCheck the inbox.\r\n  NO_REPLY when quiet.\n ", text: "text" },
   ],
   [
-    { message: 7, text: null, model: {}, thinking: false, fallbacks: [7], toolsAllow: "read" },
+    { message: 7, text: null, model: {}, thinking: false, fallbacks: [7] },
     { message: 7, text: null },
   ],
   [{ outputMaxBytes: 0, toolBudget: -1 }, {}],
-  [{ text: " report ", model: " ", thinking: " " }, { text: "report" }],
 ])("normalizes partial payload %j", (input, expected) => {
   expect(normalizePatch({ payload: input }).payload).toStrictEqual(expected);
 });

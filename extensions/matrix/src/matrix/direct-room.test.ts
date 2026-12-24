@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { inspectMatrixDirectRoomEvidence } from "./direct-room.js";
 import type { MatrixClient } from "./sdk.js";
 
-function createClient(overrides: Partial<MatrixClient> = {}): MatrixClient {
+function createClient(overrides: Partial<MatrixClient>): MatrixClient {
   return {
     getUserId: vi.fn(async () => "@bot:example.org"),
     getJoinedRoomMembers: vi.fn(async () => ["@bot:example.org", "@alice:example.org"]),

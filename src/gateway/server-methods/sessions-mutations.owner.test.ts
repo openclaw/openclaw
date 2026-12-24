@@ -9,6 +9,7 @@ import {
   registerTestEmbeddedRun as setActiveEmbeddedRun,
   createEmbeddedRunHandle,
 } from "../../agents/embedded-agent-runner/runs.test-support.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { createAgentPatchedSessionModelRunGuard } from "../../agents/session-model-auto-revert.js";
 import { createDashboardTool } from "../../agents/tools/dashboard-tool.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
@@ -42,6 +43,7 @@ import {
   resolveSessionSharingRole,
   resolveSessionSharingTargetAsync,
 } from "../session-sharing.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import { flushPendingSessionsChangedEvents } from "./session-change-event.js";
 import { sessionMutationHandlers } from "./sessions-mutations.js";
 import {
@@ -395,11 +397,7 @@ describe("sessions.patch", () => {
           permissionMode: "read-only",
           label: "Updated session",
         });
-        expect(respond).toHaveBeenCalledWith(
-          false,
-          undefined,
-          expect.objectContaining({ message: expect.stringContaining("Permissions were saved") }),
-        );
+        expectRpcError(respond, { message: expect.stringContaining("Permissions were saved") });
         expect(abort).toHaveBeenCalledOnce();
         expect(readEntry(state.env, sessionKey)).toMatchObject({
           permissionMode: "read-only",
@@ -732,17 +730,13 @@ describe("sessions.assignOwner", () => {
         if (!target) {
           throw new Error("expected lifecycle assignment target");
         }
-        const entered = createDeferredCore();
-        const release = createDeferredCore();
+        const enteredGate = createEnteredGate();
         const lifecycle = runSessionMutation({
           scope: target.storePath,
           identities: [target.storeKey, sessionId],
-          run: async () => {
-            entered.resolve();
-            await release.promise;
-          },
+          run: enteredGate.wait,
         });
-        await entered.promise;
+        await enteredGate.entered;
         let requesterCurrent = true;
         const assignment = invoke(
           { key: sessionKey, owner: researchAgent() },
@@ -773,7 +767,7 @@ describe("sessions.assignOwner", () => {
             requesterCurrent = false;
           }
         } finally {
-          release.resolve();
+          enteredGate.release();
           await lifecycle;
         }
         if (revokeRequester) {

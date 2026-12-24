@@ -60,6 +60,7 @@ const legacyReadConfigFileSnapshot = vi.fn().mockResolvedValue(createLegacyConfi
 const createConfigIO = vi.fn(() => ({
   configPath: "/tmp/openclaw.json",
   readConfigFileSnapshot: legacyReadConfigFileSnapshot,
+  readConfigShrinkNotice: async () => null,
 }));
 
 const {
@@ -609,6 +610,7 @@ beforeEach(() => {
   createConfigIO.mockReset().mockImplementation(() => ({
     configPath: "/tmp/openclaw.json",
     readConfigFileSnapshot: legacyReadConfigFileSnapshot,
+    readConfigShrinkNotice: async () => null,
   }));
   runExec.mockReset().mockResolvedValue({ stdout: "", stderr: "" });
   runCommandWithTimeout.mockReset().mockResolvedValue(createCommandWithTimeoutResult());

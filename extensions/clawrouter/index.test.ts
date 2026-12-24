@@ -188,6 +188,41 @@ describe("ClawRouter plugin", () => {
   });
 
   it.each(["wrapStreamFn", "wrapSimpleCompletionStreamFn"] as const)(
+    "%s sends inline audio URLs on routed OpenAI Responses without altering SDK input",
+    async (hook) => {
+      const { streamFn } = createStreamCapture(provider);
+      const model = streamModel();
+      const wrapped = provider[hook]?.({ provider: "clawrouter", modelId: model.id, streamFn });
+      const text = { type: "input_text", text: "Listen" };
+      const image = { type: "input_image", image_url: "data:image/png;base64,AA==" };
+      const audio = {
+        type: "input_audio",
+        input_audio: { data: "UklGRgQAAABXQVZF", format: "wav" },
+      };
+      const original = {
+        input: [{ type: "message", role: "user", content: [text, audio, image] }],
+      };
+      const snapshot = structuredClone(original);
+      void wrapped?.(model, { messages: [] }, { onPayload: async () => original });
+      const request = await streamFn.mock.calls[0]?.[2]?.onPayload?.({}, model);
+      expect(request).toEqual({
+        input: [
+          {
+            type: "message",
+            role: "user",
+            content: [
+              text,
+              { type: "input_audio", audio_url: "data:audio/wav;base64,UklGRgQAAABXQVZF" },
+              image,
+            ],
+          },
+        ],
+      });
+      expect(original).toEqual(snapshot);
+    },
+  );
+
+  it.each(["wrapStreamFn", "wrapSimpleCompletionStreamFn"] as const)(
     "%s attaches the proxy key only at request dispatch",
     (hook) => {
       const { calls, streamFn } = createStreamCapture(provider);
@@ -511,6 +546,44 @@ describe("ClawRouter plugin", () => {
     expect(providerAuthRuntimeMocks.resolveApiKeyForProvider).toHaveBeenCalledWith(SCOPED_AUTH);
     providerAuthRuntimeMocks.resolveApiKeyForProvider.mockResolvedValue(undefined);
     expect(await provider.prepareDynamicModel?.(context as never)).toBeUndefined();
+  });
+
+  it("keeps the selected Responses input separate from canonical input across refreshes", async () => {
+    const fetchMock = mockCatalogAuth();
+    const source = LIVE_CATALOG.providers[0]!;
+    for (const input of [["text", "audio"], ["text"]]) {
+      clearLiveCatalogCacheForTests();
+      fetchMock.mockResolvedValueOnce(
+        Response.json({
+          providers: [
+            {
+              ...source,
+              models: [
+                {
+                  ...source.models[0],
+                  input: ["text", "audio"],
+                  nativeCapabilities: {
+                    version: "clawrouter.native-capabilities.v1",
+                    endpoints: {
+                      responses: { input },
+                      chat_completions: { input: ["text", "audio"] },
+                    },
+                  },
+                },
+              ],
+            },
+          ],
+        }),
+      );
+      expect(await prepare()).toMatchObject({
+        input: ["text"],
+        [Symbol.for("openclaw.internal.endpoint-input.v1")]: {
+          api: "openai-responses",
+          baseUrl: "https://clawrouter.openclaw.ai/v1",
+          modalities: input,
+        },
+      });
+    }
   });
 
   it("returns only the requested model from the caller's credential and endpoint", async () => {

@@ -7,6 +7,7 @@ import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { requiresFoldedSessionKeyAliasProof } from "../../sessions/session-key-utils.js";
 import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
 import { hasDeliveryTargetFields } from "../../utils/delivery-context.shared.js";
+import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
 import { getRuntimeConfig } from "../io.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
 import { resolveSessionStorePathCore } from "./paths.js";
@@ -54,7 +55,7 @@ export async function readExactSessionDeliveryContext(params: {
 
 export async function extractDeliveryInfo(
   sessionKey: string | undefined,
-  options?: { cfg?: OpenClawConfig; agentId?: string },
+  options?: { cfg?: OpenClawConfig; agentId?: string; onReadError?: (error: unknown) => void },
 ): Promise<DeliveryInfo> {
   return (await extractDeliveryInfoBatch([{ sessionKey, agentId: options?.agentId }], options))[0]!;
 }
@@ -64,6 +65,16 @@ type DeliveryInfo = {
     | { channel?: string; to?: string; accountId?: string; threadId?: string | number }
     | undefined;
   threadId: string | undefined;
+};
+
+type DeliveryInfoRequest = {
+  sessionKey?: string;
+  agentId?: string;
+  alsoReadKeys?: readonly string[];
+};
+
+type DeliveryInfoBatchResult = DeliveryInfo & {
+  storeEntries?: ReadonlyMap<string, SessionEntrySummary>;
 };
 
 type DeliveryLookup = {
@@ -85,15 +96,15 @@ type DeliveryExactRead = {
 };
 
 export async function extractDeliveryInfoBatch(
-  requests: readonly { sessionKey?: string; agentId?: string }[],
-  options?: { cfg?: OpenClawConfig },
-): Promise<DeliveryInfo[]> {
+  requests: readonly DeliveryInfoRequest[],
+  options?: { cfg?: OpenClawConfig; onReadError?: (error: unknown) => void },
+): Promise<DeliveryInfoBatchResult[]> {
   const parsed = requests.map(({ sessionKey, agentId }) => ({
     sessionKey,
     agentId,
     ...resolveSessionThreadInfo(sessionKey),
   }));
-  const results: DeliveryInfo[] = parsed.map(({ threadId }) => ({
+  const results: DeliveryInfoBatchResult[] = parsed.map(({ threadId }) => ({
     deliveryContext: undefined,
     threadId,
   }));
@@ -101,15 +112,12 @@ export async function extractDeliveryInfoBatch(
     return results;
   }
   let cfg: OpenClawConfig;
-  try {
-    cfg = options?.cfg ?? getRuntimeConfig();
-  } catch {
-    return results;
-  }
   let storeTargets: Awaited<ReturnType<typeof resolveAllAgentSessionStoreTargetsAsync>>;
   try {
+    cfg = options?.cfg ?? getRuntimeConfig();
     storeTargets = await resolveAllAgentSessionStoreTargetsAsync(cfg);
-  } catch {
+  } catch (error) {
+    options?.onReadError?.(error);
     return results;
   }
   function prepareDeliveryLookup(
@@ -160,7 +168,8 @@ export async function extractDeliveryInfoBatch(
           lookup: prepareDeliveryLookup(sessionKey, baseSessionKey, agentId),
         },
       ];
-    } catch {
+    } catch (error) {
+      options?.onReadError?.(error);
       return [];
     }
   });
@@ -188,6 +197,21 @@ export async function extractDeliveryInfoBatch(
     batch.keySets.add(JSON.stringify(lookup.exactKeys));
     for (const candidateKey of lookup.exactKeys) {
       batch.keys.add(candidateKey);
+    }
+  }
+  const findPrimaryBatch = (agentId?: string) =>
+    agentId
+      ? firstStoreBatches.get(
+          JSON.stringify([agentId, resolveSessionStorePathCore(cfg.session?.store, { agentId })]),
+        )
+      : undefined;
+  for (const { agentId, alsoReadKeys } of requests) {
+    const batch = alsoReadKeys && findPrimaryBatch(agentId);
+    if (batch) {
+      batch.keySets.add(JSON.stringify(alsoReadKeys));
+      for (const key of alsoReadKeys) {
+        batch.keys.add(key);
+      }
     }
   }
   const exactReads = new Map<string, Promise<DeliveryExactRead>>();
@@ -254,7 +278,12 @@ export async function extractDeliveryInfoBatch(
     return readIndependent(storePath, lookup);
   };
   const indexes = new Map<string, DeliveryStoreRead["foldedSignalIndex"]>();
-  for (const { index, sessionKey, baseSessionKey, lookup } of lookups) {
+  const recover = async ({
+    index,
+    sessionKey,
+    baseSessionKey,
+    lookup,
+  }: (typeof lookups)[number]) => {
     try {
       const selected = await loadDeliverySessionEntry(lookup, async (storePath) => {
         const read = await readExact(storePath, lookup);
@@ -282,7 +311,19 @@ export async function extractDeliveryInfoBatch(
           threadId: context.threadId,
         };
       }
-    } catch {}
+    } catch (error) {
+      options?.onReadError?.(error);
+    }
+  };
+  await runTasksWithConcurrency({
+    limit: 8,
+    throwOnError: true,
+    tasks: lookups.map((lookup) => () => recover(lookup)),
+  });
+  for (const [index, { agentId, alsoReadKeys }] of requests.entries()) {
+    if (alsoReadKeys) {
+      results[index]!.storeEntries = (await findPrimaryBatch(agentId)?.read)?.entries;
+    }
   }
   return results;
 }

@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { SessionsDeleteParams } from "../../packages/gateway-protocol/src/schema/sessions.js";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import {
   applySessionEntryLifecycleMutation,
   loadExactSessionEntry,
@@ -139,17 +139,13 @@ describe("CronService.remove session cleanup", () => {
     const otherSessionKey = "agent:main:cron:other-job";
     await write(runSessionKey, "run-session");
     await write(otherSessionKey, "other-session");
-    const writerEntered = createDeferred();
-    const releaseWriter = createDeferred();
+    const writerEnteredGate = createEnteredGate();
     const heldWriter = runExclusiveSqliteSessionWrite(
       scope,
-      async () => {
-        writerEntered.resolve();
-        await releaseWriter.promise;
-      },
+      writerEnteredGate.wait,
       "session.transcript.batch",
     );
-    await writerEntered.promise;
+    await writerEnteredGate.entered;
 
     const removal = cron.remove(job.id);
     const unrelatedAdd = addJob(cron, "unrelated-during-session-cleanup");
@@ -157,7 +153,7 @@ describe("CronService.remove session cleanup", () => {
     try {
       await expect(unrelatedAdd).resolves.toMatchObject({ id: "unrelated-during-session-cleanup" });
     } finally {
-      releaseWriter.resolve();
+      writerEnteredGate.release();
       await heldWriter;
       await Promise.all([
         expect(removal).resolves.toEqual({ ok: true, removed: true }),

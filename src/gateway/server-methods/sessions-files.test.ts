@@ -1,5 +1,6 @@
 import "./sessions-files.mocks.test-support.js";
 import { createHash } from "node:crypto";
+import { channel } from "node:diagnostics_channel";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -20,6 +21,7 @@ import { withEnvAsync } from "../../test-utils/env.js";
 import { sessionMutationForbiddenError } from "../session-mutation-authorization-error.js";
 import { sessionsFilesHandlers } from "./sessions-files.js";
 import {
+  allowFileNameSearchToFinish,
   assistantToolCall,
   TEXT_PREVIEW_FIXTURES,
   useSqliteSession,
@@ -35,6 +37,7 @@ import {
   removeWorkspaceFixture,
   writeWorkspaceFile,
 } from "./sessions-files.test-support.js";
+import * as workspaceFiles from "./workspace-files.js";
 import * as workspaceFs from "./workspace-fs.js";
 
 const { sessionFilesMocks } = await import("./sessions-files.mocks.test-support.js");
@@ -142,7 +145,7 @@ describe("sessions.files RPC handlers", () => {
     writeWorkspace("src/unique.txt", "visible");
     writeWorkspace("src/original.txt", "linked");
     fs.linkSync(workspacePath("src/original.txt"), workspacePath("ui/hardlink.txt"));
-    await filesystemWorker.resolveFilesystemPathPair([workspaceRoot, workspaceRoot]);
+    using _ = allowFileNameSearchToFinish();
     const paths = [
       "unique.txt",
       "missing.txt",
@@ -291,7 +294,7 @@ describe("sessions.files RPC handlers", () => {
   });
 
   it("stops the bare-name search when authority changes after the first directory read", async () => {
-    await filesystemWorker.resolveFilesystemPathPair([workspaceRoot, workspaceRoot]);
+    using _ = allowFileNameSearchToFinish();
     const run = filesystemWorker.runFsSafeFilesystemTask;
     let directories = 0;
     using worker = vi.spyOn(filesystemWorker, "runFsSafeFilesystemTask");
@@ -529,6 +532,49 @@ describe("sessions.files RPC handlers", () => {
     } finally {
       stat.mockRestore();
     }
+  });
+
+  it("reports where a slow file listing spends its time", async () => {
+    mockVisibleMessages([]);
+    const events: Array<{ operation: string; phaseDurationsMs: Record<string, number> }> = [];
+    const listener = (event: unknown) => events.push(event as (typeof events)[number]);
+    const stages = channel("openclaw.gateway.request.stages");
+    const list = workspaceFiles.listSessionWorkspaceFiles;
+    const slowList = vi
+      .spyOn(workspaceFiles, "listSessionWorkspaceFiles")
+      .mockImplementation(async (...args) => {
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 60);
+        });
+        return await list(...args);
+      });
+    const logGateway = { warn: vi.fn(), isEnabled: () => true };
+    stages.subscribe(listener);
+    try {
+      expectOkPayload(await invoke("sessions.files.list", { sessionKey }, { logGateway }));
+    } finally {
+      stages.unsubscribe(listener);
+      slowList.mockRestore();
+    }
+    expect(events).toHaveLength(1);
+    const [event] = events;
+    expect(event?.operation).toBe("sessions.files.list");
+    expect(Object.keys(event?.phaseDurationsMs ?? {}).toSorted()).toEqual([
+      "detail.touchedFiles",
+      "detail.workspaceAccess",
+      "detail.workspaceList",
+      "load",
+      "read",
+      "root",
+      "scopedRead",
+      "send",
+    ]);
+    expect(event!.phaseDurationsMs["detail.workspaceList"]).toBeGreaterThanOrEqual(50);
+    const slowest = Object.entries(event!.phaseDurationsMs)
+      .filter(([phase]) => !phase.startsWith("detail."))
+      .toSorted(([, a], [, b]) => b - a)[0];
+    expect(slowest?.[0]).toBe("read");
+    expect(slowest?.[1]).toBeGreaterThanOrEqual(50);
   });
 
   it.each([
@@ -1065,11 +1111,7 @@ describe("sessions.files preview formats", () => {
 });
 
 describe("sessions.files touched-file folds", () => {
-  function page(
-    cursor: string,
-    events: ReturnType<typeof visibleMessageEvent>[] = [],
-    hasMore = false,
-  ) {
+  function page(cursor: string, events: ReturnType<typeof visibleMessageEvent>[], hasMore = false) {
     return { kind: "page", cursor, events, hasMore, serializedBytes: 100 };
   }
   const listTouched = () => files.ok("list");

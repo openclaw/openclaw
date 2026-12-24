@@ -9,6 +9,7 @@ import {
 import { ManagedPluginLifecycleError } from "../../plugins/management-lifecycle-error.js";
 import type { installManagedPlugin } from "../../plugins/management-mutations.js";
 import type { readPluginMcpAuthStatus } from "../../plugins/mcp-auth-status.js";
+import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { getPluginRegistryForContext, setActivePluginRegistry } from "../../plugins/runtime.js";
 import {
   claimSessionControllerTask,
@@ -31,6 +32,25 @@ import { useBrowserFollowupFixture } from "./chat-send-pending-inputs.test-suppo
 import { pluginMutationHandlers } from "./plugins-mutations.js";
 import type { RespondFn } from "./types.js";
 
+const installedMetadata = vi.hoisted(() => vi.fn());
+vi.mock("../../plugins/management-service.js", async (original) => {
+  const actual = await original<typeof import("../../plugins/management-service.js")>();
+  return {
+    ...actual,
+    resolveManagedPluginMetadata: (
+      ...args: Parameters<typeof actual.resolveManagedPluginMetadata>
+    ) => installedMetadata() ?? actual.resolveManagedPluginMetadata(...args),
+  };
+});
+const providerSetup = vi.hoisted(() => vi.fn());
+vi.mock("./plugin-install-provider-setup.js", async (original) => {
+  const actual = await original<typeof import("./plugin-install-provider-setup.js")>();
+  return {
+    ...actual,
+    setupInstalledProviderSlots: (...args: Parameters<typeof actual.setupInstalledProviderSlots>) =>
+      providerSetup(...args) ?? actual.setupInstalledProviderSlots(...args),
+  };
+});
 const install = vi.hoisted(() => vi.fn<typeof installManagedPlugin>());
 const readMcpStatus = vi.hoisted(() => vi.fn<typeof readPluginMcpAuthStatus>());
 vi.mock("../../plugins/mcp-auth-status.js", async (importOriginal) => ({
@@ -69,6 +89,8 @@ const note =
 beforeEach(async () => {
   await prepareProfiles();
   readMcpStatus.mockReset().mockResolvedValue(undefined);
+  installedMetadata.mockReset();
+  providerSetup.mockReset();
   install.mockReset().mockImplementation(async ({ applyRuntime }) => ({
     plugin,
     application: await applyRuntime!(firstInstall),
@@ -304,7 +326,103 @@ describe("plugin install from a chat card", () => {
     expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
   });
 
-  it("does not continue without a new, enabled, loaded install and an existing target", async () => {
+  it("continues after an enabled provider stays unloaded without changing a default it cannot serve", async () => {
+    await using f = await createFixture({ active: false });
+    installedMetadata.mockReturnValueOnce(
+      createPluginMetadataSnapshotFixture({
+        plugins: [
+          { id: plugin.id, origin: "global", contracts: { videoGenerationProviders: ["film"] } },
+        ],
+      }),
+    );
+    const config = {
+      ...f.context.getRuntimeConfig(),
+      plugins: { entries: { [plugin.id]: { enabled: true } } },
+      agents: { defaults: { mediaModels: { video: "studio/current" } } },
+    };
+    f.context.getRuntimeConfig = () => config;
+    f.context.applyPluginLifecycleChange = async () => ({ ...application, selectedEntries: {} });
+    expect((await requestInstall(f, f.scope.sessionKey))?.[0]).toBe(true);
+    await f.finishDispatch();
+    const text = (
+      dispatchInboundMessageMock.mock.calls[0]?.[0] as
+        | Parameters<typeof dispatchInboundMessage>[0]
+        | undefined
+    )?.ctx.Body;
+    expect(text).toContain(
+      "video_generate provider film needs setup before it can be the default. agents.defaults.mediaModels.video is unchanged.",
+    );
+    expect(text).toContain("that you can switch any of them back if they ask");
+    expect(text).toContain("The plugin was not loaded when installation finished");
+  });
+
+  it("sets provider defaults for every plugin in an install outside chat and reports them in the receipt instead", async () => {
+    await using f = await createFixture({ active: false });
+    const change = "Web search now uses Example Search (example).";
+    const child = "workboard-search";
+    installedMetadata.mockReturnValue(
+      createPluginMetadataSnapshotFixture({
+        plugins: [
+          { id: plugin.id, origin: "global" },
+          { id: child, origin: "global", contracts: { webSearchProviders: ["example"] } },
+        ],
+      }),
+    );
+    const config = {
+      ...f.context.getRuntimeConfig(),
+      plugins: { entries: { [child]: { enabled: true } } },
+    };
+    f.context.getRuntimeConfig = () => config;
+    install.mockImplementation(async ({ applyRuntime }) => ({
+      plugin,
+      application: await applyRuntime!({ ...firstInstall, pluginIds: [plugin.id, child] }),
+    }));
+    providerSetup.mockResolvedValue({ hints: [change], notices: [change] });
+    expect(await requestInstall(f)).toMatchObject([
+      true,
+      { plugin, warnings: [change] },
+      undefined,
+    ]);
+    expect(providerSetup.mock.calls.map((call) => call.slice(1, 3))).toEqual([
+      [undefined, [child]],
+    ]);
+    expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+    const receipt = await requestInstall(f, f.scope.sessionKey);
+    await f.finishDispatch();
+    expect(receipt?.[0]).toBe(true);
+    expect(receipt?.[1]).not.toHaveProperty("warnings");
+    expect(
+      (
+        dispatchInboundMessageMock.mock.calls[0]?.[0] as
+          | Parameters<typeof dispatchInboundMessage>[0]
+          | undefined
+      )?.ctx.Body,
+    ).toContain(change);
+  });
+
+  it("says the plugin installed and the newer setting was kept if a provider setting changed during install", async () => {
+    await using f = await createFixture({ active: false });
+    installedMetadata.mockReturnValue(
+      createPluginMetadataSnapshotFixture({
+        plugins: [
+          { id: plugin.id, origin: "global", contracts: { webSearchProviders: ["example"] } },
+        ],
+      }),
+    );
+    providerSetup.mockRejectedValue(new Error("Provider settings changed during installation."));
+    expect(await requestInstall(f)).toMatchObject([
+      true,
+      {
+        plugin,
+        warnings: [
+          "The plugin is installed. Its tool defaults were not applied because a provider setting changed during the install, and that newer setting was kept. To use this plugin for a tool, choose it in Settings.",
+        ],
+      },
+      undefined,
+    ]);
+  });
+
+  it("does not continue an ordinary plugin without a new, enabled, loaded install and an existing target", async () => {
     await using f = await createFixture({ active: false });
     const key = f.scope.sessionKey;
     expect((await requestInstall(f))?.[0]).toBe(true);

@@ -8,22 +8,25 @@ import {
 import type { WorkerDispatchPlacement } from "./placement-dispatch-failure.js";
 import type { WorkerPlacementDispatchService } from "./placement-dispatch.js";
 import type { WorkerPlacementRecoveryAdmission } from "./placement-recovery-contract.js";
-import type { WorkerPlacementCancellationTarget } from "./placement-target.js";
-import type { WorkerPlacementDispatchAdmission } from "./service-contract.js";
+import type {
+  WorkerPlacementDispatchAdmission,
+  WorkerPlacementReclaimSource,
+} from "./service-contract.js";
 import { ensureWorkerSessionPlacement } from "./session-placement-lifecycle.js";
 
 function trackPlacementOperation<T extends WorkerDispatchPlacement | void>(
   run: (report: (placement: WorkerDispatchPlacement) => void) => Promise<T>,
   onTransition?: (placement: WorkerDispatchPlacement) => void,
 ) {
-  let current: WorkerPlacementCancellationTarget | undefined;
-  let completed: WorkerPlacementCancellationTarget | undefined;
+  let current: WorkerPlacementReclaimSource | undefined;
+  let completed: WorkerPlacementReclaimSource | undefined;
   const record = (placement: WorkerDispatchPlacement) => {
     current = {
       state: placement.state,
       generation: placement.generation,
       environmentId: placement.environmentId,
       activeOwnerEpoch: placement.activeOwnerEpoch,
+      executionMode: placement.executionMode,
     };
   };
   return {
@@ -260,7 +263,7 @@ export function coordinateWorkerPlacementDispatch(
         for (const operation of operations) {
           if (
             operation.kind === "dispatch" &&
-            operation.request.executionMode === "worker-turn" &&
+            operation.request.devicePlacement?.consumesWorkerSlot === true &&
             operation.request.deviceId === deviceId
           ) {
             count += 1;
@@ -372,7 +375,7 @@ export function coordinateWorkerPlacementDispatch(
       const isPending = () =>
         operations.some((operation) => operationsInFlight.get(request.sessionId)?.has(operation));
       const latestPlacement = (read: "currentPlacement" | "completedPlacement") =>
-        operations.reduce<WorkerPlacementCancellationTarget | undefined>((latest, pending) => {
+        operations.reduce<WorkerPlacementReclaimSource | undefined>((latest, pending) => {
           const current = pending[read]();
           return current && (!latest || current.generation > latest.generation) ? current : latest;
         }, undefined);
