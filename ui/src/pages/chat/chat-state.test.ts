@@ -813,6 +813,42 @@ describe("canonical session message recovery", () => {
     }
   });
 
+  it("keeps a spoken response when an older full history request finishes last", async () => {
+    const answer = { ...textMessage("Linked answer"), __openclaw: { id: "reply", seq: 1 } };
+    const refreshed = {
+      ...answer,
+      __openclaw: { ...answer["__openclaw"], spokenResponse: "Spoken only" },
+    };
+    const { state, request } = createSessionEventState({
+      connected: true,
+      chatMessages: [answer],
+      chatHistoryPagination: { hasMore: false },
+    });
+    const history = createDeferred<ChatHistoryResult>();
+    request
+      .mockReturnValueOnce(history.promise)
+      .mockResolvedValueOnce({ ok: true, message: refreshed });
+    const olderRead = loadChatHistory(state, { fresh: true });
+    expect(request.mock.calls[0]?.[0]).toBe("chat.history");
+    emitGatewayEvent(state, "sessions.changed", {
+      sessionKey: state.sessionKey,
+      agentId: "main",
+      phase: "message",
+      reason: "message.refresh",
+      messageId: "reply",
+    });
+    expect(request.mock.calls[1]?.[0]).toBe("chat.message.get");
+    await request.mock.results[1]?.value;
+    history.resolve({ messages: [answer], sessionId: "selected-session", deltaCursor: "new-page" });
+    await olderRead;
+    expect(state.chatMessages[0]).toEqual(refreshed);
+    const cached = readChatSessionSnapshot(state.chatMessagesBySession!, state, {
+      sessionKey: state.sessionKey,
+    });
+    expect(cached?.messages[0]).toEqual(refreshed);
+    expect(cached?.deltaCursor).toBe("new-page");
+  });
+
   it("refreshes a loaded reply outside the latest page without moving the chat cursor", async () => {
     const answer = { ...textMessage("Linked answer"), __openclaw: { id: "early", seq: 1 } };
     const newer = Array.from({ length: 85 }, (_, index) => ({

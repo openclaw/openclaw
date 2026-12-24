@@ -334,6 +334,7 @@ async function refreshChangedMessage(
   // The reply may be many pages behind the append cursor. Keep the loaded window intact.
   if (client && state.connected && sessionId && state.chatMessages.some(matches)) {
     const ownsConnection = captureChatConnectionOwner(state);
+    const history = getChatHistoryLoadState(state);
     const result = await client
       .request<ChatMessageGetResult>("chat.message.get", {
         sessionKey,
@@ -342,6 +343,10 @@ async function refreshChangedMessage(
         messageId,
       })
       .catch(() => undefined);
+    // Let an older history snapshot publish its messages and cursor before patching the reply.
+    if (history.phase === "in-flight") {
+      await history.promise;
+    }
     if (
       !ownsConnection() ||
       !matchesChatHistoryTarget(state, sessionKey, agentId) ||
