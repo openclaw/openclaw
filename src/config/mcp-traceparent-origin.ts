@@ -1,6 +1,7 @@
 export function parseMcpTraceparentOrigin(value: unknown): string | undefined {
-  if (typeof value !== "string" || !/^https?:\/\/[^/?#@\\\s]+\/?$/i.test(value)) {
+  const origin = typeof value === "string" ? value.trim() : "";
+  if (!/^https?:\/\/[^/?#@\\\s]+\/?$/i.test(origin)) {
     return undefined;
   }
-  return URL.parse(value)?.origin;
+  return URL.parse(origin)?.origin;
 }

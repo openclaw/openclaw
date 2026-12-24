@@ -159,7 +159,8 @@ const schemaCases: Array<[string, unknown, boolean]> = [
   ["mcp.servers.probe.propagateTraceparent", "true", true],
   ["nodeHost.mcp.servers.probe.propagateTraceparent", "true", true],
   ["mcp.traceparentOrigins.probe", "https://mcp.example.test:8443", true],
-  ["mcp.traceparentOrigins.probe", "https://MCP.example.test:443/", true],
+  ["mcp.traceparentOrigins.probe", "  https://MCP.example.test:443/  ", true],
+  ["mcp.traceparentOrigins.probe", "https://mcp.example.test /", false],
   ...["/mcp", "/?", "/#"].map((suffix): [string, unknown, boolean] => [
     "mcp.traceparentOrigins.probe",
     "https://mcp.example.test" + suffix,

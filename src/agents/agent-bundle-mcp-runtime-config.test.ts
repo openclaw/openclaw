@@ -49,7 +49,7 @@ describe("session MCP config projection", () => {
     expect(fingerprint({ probe: origin })).not.toBe(fingerprint({ probe: origin + ":8443" }));
     expect(fingerprint({ other: origin })).toBe(fingerprint());
     expect(fingerprint({ probe: origin + "/mcp" })).toBe(fingerprint());
-    expect(fingerprint({ probe: "https://MCP.example.test:443/" })).toBe(
+    expect(fingerprint({ probe: "  https://MCP.example.test:443/  " })).toBe(
       fingerprint({ probe: origin }),
     );
     expect(fingerprint({ probe: origin }, "https://other.example.test/mcp")).not.toBe(
