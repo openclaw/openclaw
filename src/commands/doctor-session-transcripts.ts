@@ -531,6 +531,11 @@ export async function noteSessionTranscriptHealth(options?: {
       ? `- Updated the local placement for ${canonicalKeyReport.localPlacementKeys} Matrix thread session(s) to use the original thread key.`
       : `- Found ${canonicalKeyReport.localPlacementKeys} Matrix thread session(s) with an outdated local placement key. Run "openclaw doctor --fix" to repair them.`,
   );
+  if (canonicalKeyReport.deferredRecoveryGroups) {
+    const warning = `- Left ${canonicalKeyReport.deferredRecoveryGroups} recovery group(s) unchanged because their histories overlap or their linked rows exceed the safe batch limit. Keep the database copies and review the session histories before retrying.`;
+    params.onWarnings?.([warning]);
+    note(warning, "Session SQLite");
+  }
   noteRepair(canonicalKeyReport.foundGroups, "Session SQLite", () =>
     params.shouldRepair
       ? `- Canonicalized ${canonicalKeyReport.repairedGroups} session-key group(s) in ${canonicalKeyReport.repairBatches} transaction batch(es), removed ${canonicalKeyReport.removedRows} duplicate or alias row(s), and preserved cross-store history in ${canonicalKeyReport.archivedTranscriptDirectories.length} archive director${canonicalKeyReport.archivedTranscriptDirectories.length === 1 ? "y" : "ies"}.`

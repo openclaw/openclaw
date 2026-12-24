@@ -53,6 +53,7 @@ import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import type { DB as StateDatabase } from "../state/openclaw-state-db.generated.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
 import {
+  CANONICAL_SESSION_REPAIR_BATCH_GROUP_LIMIT,
   collectCanonicalSessionRepairPlan,
   type CanonicalPlacementKey,
   resolveCanonicalSessionDestination,
@@ -85,6 +86,7 @@ function createCanonicalRepairRemoval(
 }
 
 export type CanonicalSessionKeyRepairReport = {
+  deferredRecoveryGroups?: number;
   archivedTranscriptDirectories: string[];
   localPlacementKeys: number;
   foundGroups: number;
@@ -93,8 +95,6 @@ export type CanonicalSessionKeyRepairReport = {
   repairedGroups: number;
   scannedStores: number;
 };
-
-const CANONICAL_SESSION_REPAIR_BATCH_GROUP_LIMIT = 64;
 
 function hydrateCanonicalSessionCandidate(
   fact: CanonicalSessionCandidateFact,
@@ -716,6 +716,7 @@ export async function repairCanonicalSessionKeys(params: {
   }
   return {
     archivedTranscriptDirectories: [...archivedTranscriptDirectories].toSorted(),
+    ...(plan.deferredRecoveryGroups ? { deferredRecoveryGroups: plan.deferredRecoveryGroups } : {}),
     localPlacementKeys,
     foundGroups,
     repairBatches,
