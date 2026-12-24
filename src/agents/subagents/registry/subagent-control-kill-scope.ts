@@ -341,32 +341,18 @@ export async function withSubagentKillScope<T>(
     if (preparation) {
       await preparation;
     }
-    const hasRetainedWork =
-      params.deferInertRoots && !parent ? captureSubagentRetainedWork() : undefined;
+    let hasRetainedWork = captureSubagentRetainedWork();
     for (const item of pending) {
-      if (hasRetainedWork?.(item.tree.entry) === false) {
+      if (params.deferInertRoots && !parent && !hasRetainedWork(item.tree.entry)) {
         deferredRoots.set(item.tree, item.prepare);
       } else {
         await item.prepare();
+        hasRetainedWork = captureSubagentRetainedWork();
       }
     }
   };
-  const refreshTree = async (tree: KillTree) => {
-    if (tree.discoveryFailed || tree.detachRequester) {
-      return;
-    }
-    try {
-      const prepareDeferred = deferredRoots.get(tree);
-      if (prepareDeferred) {
-        if (!captureSubagentRetainedWork()(tree.entry)) {
-          return;
-        }
-        deferredRoots.delete(tree);
-        await prepareDeferred();
-        if (tree.discoveryFailed) {
-          return;
-        }
-      }
+  const refreshTrees = async (siblings: KillTree[]): Promise<void> => {
+    const refreshTree = async (tree: KillTree) => {
       for (let pending = tree.prepareRead(); pending; pending = tree.prepareRead()) {
         await pending;
       }
@@ -408,15 +394,34 @@ export async function withSubagentKillScope<T>(
           tree,
         );
       }
-      for (const child of tree.children) {
-        await refreshTree(child);
+      await refreshTrees(tree.children);
+    };
+    let hasRetainedWork = captureSubagentRetainedWork();
+    for (const tree of siblings) {
+      if (tree.discoveryFailed || tree.detachRequester) {
+        continue;
       }
-    } catch (error) {
-      if (hasSqliteWorkerOutcomeUnknown(error)) {
-        throw error;
+      try {
+        const prepareDeferred = deferredRoots.get(tree);
+        if (prepareDeferred && !hasRetainedWork(tree.entry)) {
+          continue;
+        }
+        hasRetainedWork = captureSubagentRetainedWork();
+        if (prepareDeferred) {
+          deferredRoots.delete(tree);
+          await prepareDeferred();
+          if (tree.discoveryFailed) {
+            continue;
+          }
+        }
+        await refreshTree(tree);
+      } catch (error) {
+        if (hasSqliteWorkerOutcomeUnknown(error)) {
+          throw error;
+        }
+        tree.discoveryFailed = true;
+        tree.errors.add(formatErrorMessage(error));
       }
-      tree.discoveryFailed = true;
-      tree.errors.add(formatErrorMessage(error));
     }
   };
   const trees: KillTree[] = [];
@@ -457,9 +462,7 @@ export async function withSubagentKillScope<T>(
               for (const pending of publishedRoots.splice(0)) {
                 await pending.prepare();
               }
-              for (const tree of trees) {
-                await refreshTree(tree);
-              }
+              await refreshTrees(trees);
               current.resolve(selectedCount);
             } catch (error) {
               refreshFailure = { error, promise: current.promise };
