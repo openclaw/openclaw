@@ -175,4 +175,57 @@ suite.define(() => {
       await expect.poll(watched).toBe(true);
     });
   });
+  it("keeps saved split widths after closing an unsent Side chat", async () => {
+    await suite.withPage({ viewport: { width: 1800, height: 900 } }, async ({ page }) => {
+      const rows = ["a", "b"].map((suffix) => ({
+        key: `agent:main:close-${suffix}`,
+        kind: "direct",
+        label: `Close ${suffix}`,
+        updatedAt: 1,
+      }));
+      await seedChatSettings(page, suite.server.baseUrl, {
+        chatSplitLayout: splitColumns(rows, 0),
+      });
+      await installMockGateway(page, {
+        sessionKey: rows[0]!.key,
+        sessions: rows,
+        sessionTranscripts: splitTranscripts(rows),
+      });
+      await page.goto(`${suite.server.baseUrl}chat/main/close-a`);
+      await expect.poll(() => chatInputs(page).count()).toBe(2);
+      await chatInputs(page).first().click();
+      await openSideDraft(page, () => page.keyboard.press("ControlOrMeta+Shift+S"));
+      await sideDraftPane(page).getByRole("button", { name: "Close pane", exact: true }).click();
+      await expect.poll(() => sideDraftPane(page).count()).toBe(0);
+      const saved = await page.evaluate(
+        (key) => JSON.parse(localStorage.getItem(key) ?? "{}").chatSplitLayout,
+        controlUiBundledSettingsStorageKey(suite.server.baseUrl),
+      );
+      expect(saved.columnWeights).toHaveLength(2);
+      expect(saved.columnWeights[0]).toBeCloseTo(0.5);
+      expect(saved.columnWeights[1]).toBeCloseTo(0.5);
+    });
+  });
+
+  it("brings a hidden draft back as a Side chat after the window narrows", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      const gateway = await installMockGateway(page);
+      await page.goto(`${suite.server.baseUrl}chat`);
+      const side = await openSideDraft(page);
+      await side.fill("Half a question");
+      await chatInputs(page).first().click();
+      await page.setViewportSize({ width: 900, height: 900 });
+      await page.keyboard.press("ControlOrMeta+Shift+S");
+      const create = await gateway.waitForRequest("sessions.create");
+      expect(create.params).toMatchObject({ fork: true, surface: "side-chat" });
+      expect(create.params).not.toHaveProperty("message");
+      await expect.poll(() => sideDraftPane(page).count()).toBe(0);
+      const shown = page
+        .locator("openclaw-chat-pane")
+        .getByRole("textbox", { name: "Chat composer", exact: true })
+        .filter({ visible: true });
+      await expect.poll(() => shown.count()).toBe(1);
+      await expect.poll(() => shown.inputValue()).toBe("Half a question");
+    });
+  });
 });

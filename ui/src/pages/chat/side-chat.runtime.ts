@@ -58,7 +58,7 @@ type DraftOptions = {
   create: (pane: PendingSideChat, question: string, turn: SideChatTurn | undefined) => void;
 };
 
-const openDrafts = new WeakMap<object, string>();
+const openDrafts = new WeakMap<object, { key: string; reopen: () => void }>();
 const forking = new WeakSet<object>();
 
 function prepareTurn(context: ApplicationContext, input: SideChatInput): SideChatTurn {
@@ -113,10 +113,9 @@ function pendingPaneHasFocus(sessionKey: string): boolean {
 function openDraft(host: SideChatHost, options: DraftOptions): boolean {
   const { context } = host;
   const { key } = options;
-  const openKey = openDrafts.get(host.owner);
-  const open = openKey ? context.chatSubmissions.readCreateFor(openKey)?.draft : undefined;
-  if (open) {
-    open.focus.current?.();
+  const open = openDrafts.get(host.owner);
+  if (open && context.chatSubmissions.readCreateFor(open.key)?.draft) {
+    open.reopen();
     return true;
   }
   const owns = focusUnchanged(host.focused);
@@ -126,6 +125,7 @@ function openDraft(host: SideChatHost, options: DraftOptions): boolean {
   const displayName = t("chat.sidePanel.companion");
   let drafting = false;
   let sent: SideChatInput | undefined;
+  let carried: (SplitPaneRestore & { draft: string }) | undefined;
   let pane: PendingSplitPane | undefined;
   const composer = new CreationComposer(context, host.agentId, false, () => queueMicrotask(send));
   composer.assistantName = host.state.assistantName;
@@ -156,32 +156,40 @@ function openDraft(host: SideChatHost, options: DraftOptions): boolean {
   const pending: PendingSideChat = {
     key,
     handoff: (rejected) =>
-      sent && rejected
-        ? {
-            draft: sent.text,
-            restore: {
-              attachments: cloneChatAttachmentsForIndependentOwner(sent.attachments),
-              ...(sent.mentions?.length ? { mentions: sent.mentions } : {}),
-            },
-          }
-        : undefined,
+      carried
+        ? { draft: carried.draft, restore: carried }
+        : sent && rejected
+          ? {
+              draft: sent.text,
+              restore: {
+                attachments: cloneChatAttachmentsForIndependentOwner(sent.attachments),
+                ...(sent.mentions?.length ? { mentions: sent.mentions } : {}),
+              },
+            }
+          : undefined,
     open: (draftText, restore) => {
       creation.admitted = true;
-      pane?.open(draftText, pendingPaneHasFocus(key), restore);
+      pane?.open(draftText, carried !== undefined || pendingPaneHasFocus(key), restore);
       handle.clear();
       release();
     },
     fail: (error) => {
       const input = sent;
-      if (error === undefined || !input || !pane?.isOpen()) {
+      if (error === undefined || (!input && !carried) || !pane?.isOpen()) {
         handle.clear();
         release();
         pane?.close();
         return false;
       }
       sent = undefined;
+      if (carried) {
+        releaseChatAttachmentPayloads(carried.attachments);
+        carried = undefined;
+      }
       drafting = true;
-      restoreInput(composer, input);
+      if (input) {
+        restoreInput(composer, input);
+      }
       handle.update(draftEntry());
       showToast({ severity: "error", message: error });
       return true;
@@ -228,7 +236,7 @@ function openDraft(host: SideChatHost, options: DraftOptions): boolean {
     composer.dispose();
     return false;
   }
-  if (!pane.visible) {
+  if (!pane.visible()) {
     composer.dispose();
     handle.update({ creation, displayName, canDisplay, message: null });
     const opened = pane;
@@ -252,7 +260,27 @@ function openDraft(host: SideChatHost, options: DraftOptions): boolean {
     return true;
   }
   drafting = true;
-  openDrafts.set(host.owner, key);
+  openDrafts.set(host.owner, {
+    key,
+    reopen: () => {
+      if (pane?.visible()) {
+        draft.focus.current?.();
+        return;
+      }
+      if (!drafting || options.busy()) {
+        return;
+      }
+      composer.flushInput?.();
+      drafting = false;
+      carried = {
+        draft: composer.message,
+        attachments: cloneChatAttachmentsForIndependentOwner(composer.attachmentDraft.attachments),
+        ...(composer.mentions.length ? { mentions: composer.mentions } : {}),
+      };
+      handle.update({ creation, displayName, canDisplay, message: null });
+      options.create(pending, "", undefined);
+    },
+  });
   return true;
 }
 

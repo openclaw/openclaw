@@ -124,7 +124,7 @@ describe("chat pane sidebar toggles", () => {
     const onPaneSessionChange = vi.fn(
       (_paneId: string, _key: string, options?: PaneSessionChangeOptions) => {
         options?.splitRight?.pending?.({
-          visible: true,
+          visible: () => true,
           isOpen: () => true,
           open: vi.fn(),
           close: vi.fn(),

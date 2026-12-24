@@ -30,7 +30,7 @@ export type SplitPaneRestore = {
   mentions?: readonly HumanMention[];
 };
 export type PendingSplitPane = {
-  visible: boolean;
+  visible: () => boolean;
   isOpen: () => boolean;
   open: (draft: string, foreground?: boolean, restore?: SplitPaneRestore) => void;
   close: () => void;

@@ -415,32 +415,32 @@ export function createChatPageState(
     return new Set([...retainedSessions.unboundPaneIds, ...creatingPaneIds(layout)]);
   }
 
+  function withoutPaneWidth(layout: ChatSplitLayout, paneId: string): ChatSplitLayout {
+    const location = findPane(layout, paneId);
+    if (!location) {
+      return layout;
+    }
+    const solo = location.column.panes.length === 1;
+    const weights = [...(solo ? layout.columnWeights : location.column.paneWeights)];
+    const index = solo ? location.columnIndex : location.paneIndex;
+    const neighbor = index > 0 ? index - 1 : index + 1;
+    weights[neighbor] = (weights[neighbor] ?? 0) + (weights[index] ?? 0);
+    weights[index] = 0;
+    return solo
+      ? { ...layout, columnWeights: weights }
+      : {
+          ...layout,
+          columns: layout.columns.with(location.columnIndex, {
+            ...location.column,
+            paneWeights: weights,
+          }),
+        };
+  }
+
   function withoutCreatingPanes(layout: ChatSplitLayout | undefined) {
     let saved = layout;
     for (const id of creatingPaneIds(layout)) {
-      const location = saved && findPane(saved, id);
-      if (!saved || !location) {
-        continue;
-      }
-      const solo = location.column.panes.length === 1;
-      const weights = [...(solo ? saved.columnWeights : location.column.paneWeights)];
-      const index = solo ? location.columnIndex : location.paneIndex;
-      const neighbor = index > 0 ? index - 1 : index + 1;
-      weights[neighbor] = (weights[neighbor] ?? 0) + (weights[index] ?? 0);
-      weights[index] = 0;
-      saved = closePane(
-        solo
-          ? { ...saved, columnWeights: weights }
-          : {
-              ...saved,
-              columns: saved.columns.with(location.columnIndex, {
-                ...location.column,
-                paneWeights: weights,
-              }),
-            },
-        id,
-        retainedSessions.unboundPaneIds,
-      );
+      saved = saved && closePane(withoutPaneWidth(saved, id), id, retainedSessions.unboundPaneIds);
     }
     return saved;
   }
@@ -533,7 +533,7 @@ export function createChatPageState(
         };
         persistLayout(setActivePane(next, paneId));
         pending({
-          visible: !state.narrow,
+          visible: () => !state.narrow,
           isOpen: () => ownsPane() !== undefined,
           open: (draft, requestedForeground, restore) => {
             const layout = ownsPane();
@@ -662,7 +662,12 @@ export function createChatPageState(
     const source = closeFocus.capture(paneId);
     const survivingPane = panesOf(layout).find((candidate) => candidate.id !== paneId);
     retainedSessions.discardPane(paneId);
-    let next = closePane(layout, paneId, retainedSessions.unboundPaneIds);
+    const closing = findPane(layout, paneId)?.pane;
+    let next = closePane(
+      closing && paneCreating(closing) ? withoutPaneWidth(layout, paneId) : layout,
+      paneId,
+      retainedSessions.unboundPaneIds,
+    );
     if (!next && survivingPane) {
       const survivingLocation = findPane(layout, survivingPane.id);
       if (survivingLocation) {
