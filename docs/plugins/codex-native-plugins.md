@@ -387,9 +387,10 @@ id, or an unsafe schema are declined under every value.
 For native MCP approval requests, OpenClaw checks the active tool call's plugin
 identity. An unlisted plugin is declined. If OpenClaw cannot verify the origin,
 it declines requests governed by native plugin policy. Other delegated approvals
-require one-time human consent. An explicitly configured MCP server
-keeps its own approval policy, including when a plugin advertises the same server
-name. Computer Use keeps its separate consent flow for the plugin and server
+require one-time human consent. One-time form responses include only recognized
+approval fields and decline forms that require other values. An explicitly configured
+MCP server keeps its own approval policy, including when a plugin advertises the
+same server name. Computer Use keeps its separate consent flow for the plugin and server
 selected at startup, even when that plugin permits destructive actions.
 A `/btw` side question applies the current native plugin settings within the
 permissions of its parent thread. To use permissions beyond the parent thread's

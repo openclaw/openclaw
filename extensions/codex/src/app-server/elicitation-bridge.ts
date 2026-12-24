@@ -780,9 +780,6 @@ function buildAcceptedContent(
       approvalPrompt.persistHintsMode ?? "legacy",
     );
 
-    if (isApprovalField(property)) {
-      sawApprovalField = true;
-    }
     if (next === undefined) {
       if (required.has(property.name)) {
         return undefined;
@@ -790,6 +787,9 @@ function buildAcceptedContent(
       continue;
     }
 
+    if (isApprovalField(property)) {
+      sawApprovalField = true;
+    }
     content[property.name] = next;
   }
 
@@ -804,19 +804,17 @@ function readAcceptedPropertyValue(
 ): JsonValue | undefined {
   if (isApprovalField(property)) {
     if (readNonBlankString(property.schema.type) === "boolean") {
-      return true;
+      return outcome === "approved-once" && isPersistField(property) ? undefined : true;
     }
     const options = readEnumOptions(property.schema);
     const choice =
       (outcome === "approved-session"
         ? options.find((option) => isPersistentApprovalOption(option, persist))
-        : undefined) ?? options.find(isPositiveApprovalOption);
-    if (choice) {
-      return choice.value;
-    }
+        : undefined) ?? options.find(isOneTimeApprovalOption);
+    return choice?.value;
   }
   if (!isPersistField(property)) {
-    return property.schema.default;
+    return outcome === "approved-once" ? undefined : property.schema.default;
   }
   if (outcome === "approved-once") {
     return undefined;
@@ -837,7 +835,9 @@ function isApprovalField(property: ApprovalPropertyContext): boolean {
 
 function isPersistField(property: ApprovalPropertyContext): boolean {
   const haystack = propertyText(property).toLowerCase();
-  return /\b(persist|session|always|scope)\b/.test(haystack);
+  return /\b(persist|persistent|permanent|remember|session|always|scope)\b|\bdon't ask (?:me )?again\b/.test(
+    haystack,
+  );
 }
 
 function propertyText(property: ApprovalPropertyContext): string {
@@ -847,7 +847,9 @@ function propertyText(property: ApprovalPropertyContext): string {
     readNonBlankString(property.schema.description),
   ]
     .filter(Boolean)
-    .join(" ");
+    .join(" ")
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .replace(/[_-]+/g, " ");
 }
 
 function readPersistHints(meta: JsonObject, mode: "legacy" | "explicit" = "legacy"): string[] {
@@ -908,9 +910,18 @@ function readEnumOptions(schema: JsonObject): Array<{ value: string; label: stri
   return [];
 }
 
-function isPositiveApprovalOption(option: { value: string; label: string }): boolean {
-  const haystack = `${option.value} ${option.label}`.toLowerCase();
-  return /\b(allow|approve|accept|yes|continue|proceed|true)\b/.test(haystack);
+function isOneTimeApprovalOption(option: { value: string; label: string }): boolean {
+  const oneTime =
+    /^(?:(?:allow|approve|accept|yes|continue|proceed|true)(?: (?:once|one time|(?:only )?(?:for )?this (?:time|call|tool call|request|action|operation)))?|once|one time)$/;
+  return [option.value, option.label].every((text) =>
+    oneTime.test(
+      text
+        .trim()
+        .replace(/([a-z])([A-Z])/g, "$1 $2")
+        .replace(/[_-]+/g, " ")
+        .toLowerCase(),
+    ),
+  );
 }
 
 function isPersistentApprovalOption(

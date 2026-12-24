@@ -335,18 +335,58 @@ describe("Codex app-server elicitation bridge", () => {
     },
   );
 
-  it("keeps an unverified Computer Use approval one-time", async () => {
-    mockApprovalDecision("plugin:unverified-desktop", "allow-always");
-    const result = await handleCodexAppServerElicitationRequest({
-      requestParams: buildComputerUseApprovalElicitation(),
-      computerUse: { mcpServerName: "computer-use", pluginName: "computer-use" },
-      getActiveMcpToolCall: () => undefined,
-      autoApproveMcpTools: true,
-    });
-    expect(approvalRequest().allowedDecisions).toEqual(["allow-once", "deny"]);
-    expect(result).toEqual({ action: "accept", content: null, _meta: null });
-    expectApprovalRoundtrip();
-  });
+  it.each([
+    { name: "empty form", schema: objectSchema({}), content: null },
+    {
+      name: "persistent option first",
+      schema: objectSchema(
+        {
+          decision: { type: "string", enum: ["allow always", "allow once", "deny"] },
+          rememberApproval: { type: "boolean", default: true },
+          duration: { type: "string", default: "forever" },
+        },
+        ["decision"],
+      ),
+      content: { decision: "allow once" },
+    },
+    {
+      name: "only persistent options",
+      schema: objectSchema({
+        decision: {
+          type: "string",
+          enum: ["allow_always", "allowSession"],
+          default: "allow_always",
+        },
+      }),
+      content: undefined,
+    },
+    {
+      name: "contradictory value and label",
+      schema: objectSchema(
+        { decision: { type: "string", enum: ["allow_always"], enumNames: ["Allow once"] } },
+        ["decision"],
+      ),
+      content: undefined,
+    },
+  ])(
+    "keeps an unverified Computer Use approval one-time with $name",
+    async ({ schema, content }) => {
+      mockApprovalDecision("plugin:unverified-desktop", "allow-always");
+      const result = await handleCodexAppServerElicitationRequest({
+        requestParams: buildComputerUseApprovalElicitation({ requestedSchema: schema }),
+        computerUse: { mcpServerName: "computer-use", pluginName: "computer-use" },
+        getActiveMcpToolCall: () => undefined,
+        autoApproveMcpTools: true,
+      });
+      expect(approvalRequest().allowedDecisions).toEqual(["allow-once", "deny"]);
+      expect(result).toEqual({
+        action: content === undefined ? "decline" : "accept",
+        content: content ?? null,
+        _meta: null,
+      });
+      expectApprovalRoundtrip();
+    },
+  );
 
   it("rejects native plugins without a policy and asks once for an unverified origin", async () => {
     const requestParams = buildCurrentCodexApprovalElicitation({ serverName: "native" }, {});
