@@ -11,7 +11,7 @@ import { registerSecretValueForRedaction } from "../../logging/secret-redaction-
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
-  NATIVE_DESKTOP_PERMISSION_DENIED,
+  NATIVE_DESKTOP_PERMISSIONS,
   NATIVE_DESKTOP_PERMISSION_EVENT,
   NODE_DESKTOP_ATTACH_PATH,
   NODE_PORTAL_ATTACH_PATH,
@@ -125,8 +125,9 @@ function readAttachedStream(
           // Invocation settlement may already have destroyed the duplex. Notify the
           // observer before ws finishes teardown and emits a generic stream close.
           ws.prependOnceListener("close", (code) => {
-            if (code === NATIVE_DESKTOP_PERMISSION_DENIED) {
-              stream.emit(NATIVE_DESKTOP_PERMISSION_EVENT);
+            const permission = NATIVE_DESKTOP_PERMISSIONS.find((item) => item.closeCode === code);
+            if (permission) {
+              stream.emit(NATIVE_DESKTOP_PERMISSION_EVENT, permission.guidance);
             }
           });
         }

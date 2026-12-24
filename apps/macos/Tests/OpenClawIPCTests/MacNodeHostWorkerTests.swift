@@ -67,7 +67,8 @@ struct MacNodeHostWorkerTests {
                     payloadJSON: #"{"private":"synthetic"}"#,
                     error: OpenClawNodeError(
                         code: disposition == "permission" ? .permissionMissing : .unavailable,
-                        message: "PERMISSION_MISSING: private synthetic detail"))
+                        message: "PERMISSION_MISSING: private synthetic detail",
+                        details: .init(capabilities: ["screenRecording"], state: .denied)))
             }
             if request.id == "explicit-close", disposition == "close-failed" {
                 return BridgeInvokeResponse(
@@ -144,7 +145,8 @@ struct MacNodeHostWorkerTests {
                 let reply = try #require(response.payload?.value as? [String: Any])
                 let error = try #require(reply["error"] as? [String: String])
                 #expect(reply["ok"] as? Bool == false)
-                #expect(error["code"] == (disposition == "permission" ? "PERMISSION_MISSING" : "UNAVAILABLE"))
+                let expected = disposition == "permission" ? "SCREEN_RECORDING_REQUIRED" : "UNAVAILABLE"
+                #expect(error["code"] == expected)
                 #expect(error["message"]?.contains("private synthetic detail") == false)
                 #expect((reply["result"] as? [String: Any])?.isEmpty == true)
             }
@@ -179,6 +181,24 @@ struct MacNodeHostWorkerTests {
         await worker.stop()
         await gateway.disconnect()
         continuation.finish()
+    }
+
+    @Test func `native desktop children disclose only actionable snapshot permissions`() {
+        func code(_ details: OpenClawPermissionDetails?, command: String = "screen.snapshot") -> String? {
+            let error = OpenClawNodeError(code: .permissionMissing, message: "Private diagnostic", details: details)
+            return MacNodeHostWorker.nativeDesktopError(command: command, error: error)["code"]
+        }
+        #expect(code(nil) == "PERMISSION_MISSING")
+        #expect(code(.init(capabilities: ["unknown"], state: .denied)) == "PERMISSION_MISSING")
+        #expect(code(.init(capabilities: ["accessibility"], state: .denied)) == "ACCESSIBILITY_REQUIRED")
+        #expect(code(.init(capabilities: ["eventPosting"], state: .restartRequired)) == "EVENT_POSTING_REQUIRED")
+        let combined = PermissionManager.missingPermission([
+            (.screenRecording, .denied), (.computerControl, .disabledInOpenClaw),
+        ])
+        #expect(code(combined?.details) == "COMPUTER_CONTROL_REQUIRED")
+        #expect(code(combined?.details, command: "computer.act") == "UNAVAILABLE")
+        let ambiguous = OpenClawPermissionDetails(capabilities: ["screenRecording", "accessibility"], state: .denied)
+        #expect(code(ambiguous) == "PERMISSION_MISSING")
     }
 
     @Test func `worker crash retry budget is bounded and exponentially delayed`() throws {

@@ -2,6 +2,7 @@ import ConcurrencyExtras
 import CoreFoundation
 import Darwin
 import Foundation
+import OpenClawIPC
 import OpenClawKit
 import OpenClawProtocol
 import OSLog
@@ -814,10 +815,7 @@ final class MacNodeHostWorker: MacNodeHostWorking, @unchecked Sendable {
                         try? JSONSerialization.jsonObject(with: $0)
                     }
                 } ?? [:]
-                let missingPermission = request.command == "screen.snapshot" && result.error?.code == .permissionMissing
-                let error = missingPermission
-                    ? ["code": "PERMISSION_MISSING", "message": "Check Screen Recording and Computer Control"]
-                    : ["code": "UNAVAILABLE", "message": "Native desktop unavailable"]
+                let error = Self.nativeDesktopError(command: request.command, error: result.error)
                 try? self.enqueueWriteLocked([
                     "type": "native-desktop-response", "generation": parent.gatewayGeneration,
                     "id": id, "ok": result.ok, "result": result.ok ? payload : [:], "error": error,
@@ -826,6 +824,29 @@ final class MacNodeHostWorker: MacNodeHostWorking, @unchecked Sendable {
         }
         self.nativeDesktopTasks[parentID, default: [:]][id] = task
         admitted = true
+    }
+
+    static func nativeDesktopError(command: String, error: OpenClawNodeError?) -> [String: String] {
+        guard command == "screen.snapshot", error?.code == .permissionMissing else {
+            return ["code": "UNAVAILABLE", "message": "Native desktop unavailable"]
+        }
+        let capabilities = error?.details?.capabilities ?? []
+        // Only the highest-priority state is known for a group of missing capabilities.
+        if capabilities.contains(Capability.computerControl.rawValue),
+           capabilities.count == 1 || error?.details?.state == .disabledInOpenClaw
+        {
+            return ["code": "COMPUTER_CONTROL_REQUIRED", "message": "Check Computer Control in OpenClaw"]
+        }
+        switch capabilities {
+        case [Capability.screenRecording.rawValue]:
+            return ["code": "SCREEN_RECORDING_REQUIRED", "message": "Check Screen Recording for OpenClaw"]
+        case [Capability.accessibility.rawValue]:
+            return ["code": "ACCESSIBILITY_REQUIRED", "message": "Check Accessibility for OpenClaw"]
+        case [Capability.eventPosting.rawValue]:
+            return ["code": "EVENT_POSTING_REQUIRED", "message": "Check Event Posting for OpenClaw"]
+        default:
+            return ["code": "PERMISSION_MISSING", "message": "Check desktop permissions in OpenClaw"]
+        }
     }
 
     private func closeNativeDesktopLocked(parentInvokeId: String) {

@@ -18,7 +18,7 @@ import { createLoopbackConnectOptions } from "../infra/loopback-connect.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { createLazyRuntimeNamedExport } from "../shared/lazy-runtime.js";
 import {
-  NATIVE_DESKTOP_PERMISSION_DENIED,
+  NATIVE_DESKTOP_PERMISSIONS,
   NODE_STREAM_MAX_FRAME_BYTES,
 } from "../shared/node-desktop-stream.js";
 
@@ -215,16 +215,24 @@ export async function runNodeStreamTransport(params: {
         }, RESUME_CHECK_MS);
         resumeTimer.unref?.();
       });
-      let permissionFailure: Error | undefined;
-      streamWs.once("close", () => finish("websocket-close", permissionFailure));
+      let permissionCloseCode: number | undefined;
+      const finishClose = () =>
+        finish(
+          "websocket-close",
+          permissionCloseCode ? new Error("Native desktop capture permission missing") : undefined,
+        );
+      streamWs.once("close", finishClose);
       streamWs.once("error", (error) => finish("websocket-error", error));
       socket.once("close", () => {
         diagnostics.trigger ??= "target-close";
         stopInbound();
-        if ((socket.readableEnded || permissionFailure) && streamWs.readyState === WEBSOCKET_OPEN) {
+        if (
+          (socket.readableEnded || permissionCloseCode) &&
+          streamWs.readyState === WEBSOCKET_OPEN
+        ) {
           const retireUnacknowledged = () => {
             cancelCloseAck = undefined;
-            finish("websocket-close", permissionFailure);
+            finishClose();
             if (
               streamWs.readyState === WEBSOCKET_OPEN ||
               streamWs.readyState === WEBSOCKET_CLOSING
@@ -232,8 +240,8 @@ export async function runNodeStreamTransport(params: {
               streamWs.terminate();
             }
           };
-          if (permissionFailure || forwardedBytes === 0) {
-            streamWs.close(permissionFailure ? NATIVE_DESKTOP_PERMISSION_DENIED : undefined);
+          if (permissionCloseCode || forwardedBytes === 0) {
+            streamWs.close(permissionCloseCode);
             const timer = setTimeout(retireUnacknowledged, STREAM_CLOSE_ACK_MS);
             cancelCloseAck = () => clearTimeout(timer);
             return;
@@ -272,13 +280,16 @@ export async function runNodeStreamTransport(params: {
       socket.once("error", (error) => {
         if (
           params.metadata.auth === "paired-native" &&
-          error instanceof GatewayProtocolRequestError &&
-          error.code === "PERMISSION_MISSING"
+          error instanceof GatewayProtocolRequestError
         ) {
-          // Let the carrier acknowledge the refusal before invocation settlement retires it.
-          diagnostics.trigger = "target-error";
-          permissionFailure = new Error("Native desktop capture permission missing");
-          return;
+          permissionCloseCode = NATIVE_DESKTOP_PERMISSIONS.find(
+            (item) => item.code === error.code,
+          )?.closeCode;
+          if (permissionCloseCode) {
+            // Let the carrier acknowledge the refusal before invocation settlement retires it.
+            diagnostics.trigger = "target-error";
+            return;
+          }
         }
         finish("target-error", error);
       });

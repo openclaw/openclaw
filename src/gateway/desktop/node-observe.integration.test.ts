@@ -130,7 +130,25 @@ async function observeEnvironmentDesktop(
   return result as { transport: "rfb"; wsPath: string; control: boolean };
 }
 
-it("shows safe Mac permission guidance when the first paired capture is refused", async () => {
+it.each([
+  [
+    "SCREEN_RECORDING_REQUIRED",
+    "Grant OpenClaw Screen Recording on the paired Mac. If already granted, restart OpenClaw and reconnect.",
+  ],
+  [
+    "ACCESSIBILITY_REQUIRED",
+    "Enable OpenClaw in Accessibility on the paired Mac. If already enabled, remove and re-add it, then reconnect.",
+  ],
+  [
+    "EVENT_POSTING_REQUIRED",
+    "Allow OpenClaw keyboard and pointer input in Accessibility on the paired Mac. Restart OpenClaw and reconnect.",
+  ],
+  [
+    "COMPUTER_CONTROL_REQUIRED",
+    "Enable Computer Control in OpenClaw on the paired Mac, then reconnect.",
+  ],
+  ["PERMISSION_MISSING", "Check OpenClaw permissions on the paired Mac, then reconnect."],
+])("shows safe Mac permission guidance for %s", async (code, reason) => {
   const probe = vi.spyOn(rfbProbe, "connectRfbServer").mockResolvedValue({
     kind: "unreachable",
     connectionRefused: true,
@@ -161,7 +179,7 @@ it("shows safe Mac permission guidance when the first paired capture is refused"
           openComputer: async () => ({
             snapshot: async () => {
               throw new GatewayClientRequestError({
-                code: "PERMISSION_MISSING",
+                code,
                 message: "private native diagnostic",
               });
             },
@@ -189,8 +207,7 @@ it("shows safe Mac permission guidance when the first paired capture is refused"
   const observer = await connectRfbObserver(cleanups, gatewayUrl + observed.wsPath);
   await expect(observer.closed).resolves.toEqual({
     code: 1011,
-    reason:
-      "On the paired Mac, enable Computer Control and grant OpenClaw Screen Recording access. Then reconnect.",
+    reason,
   });
   expect(close).toHaveBeenCalledOnce();
 });
