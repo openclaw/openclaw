@@ -21,7 +21,8 @@ async function startCdpFixture(
     hold?: ProbePhase;
     holdCommand?: boolean;
     advertisedUrl?: string;
-    denyWith?: "redirect" | "blocked";
+    denyWith?: "redirect" | "blocked" | "not-found" | "redirect-to";
+    redirectTo?: string;
   } = {},
 ) {
   const reached = {
@@ -55,6 +56,18 @@ async function startCdpFixture(
     if (options.denyWith === "blocked") {
       response.writeHead(403, { "content-type": "text/plain" });
       response.end("forbidden");
+      return;
+    }
+    if (options.denyWith === "not-found") {
+      response.writeHead(404, { "content-type": "text/plain" });
+      response.end("not found");
+      return;
+    }
+    if (options.denyWith === "redirect-to") {
+      response.writeHead(302, {
+        location: options.redirectTo ?? "http://127.0.0.1:59999/json/version",
+      });
+      response.end();
       return;
     }
     const port = (server.address() as AddressInfo).port;
@@ -261,6 +274,40 @@ describe("Chrome CDP diagnostic transport", () => {
         ok: false,
         code: "ssrf_blocked",
         policyReason: "allowlist",
+      });
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it("falls back to a working bare WebSocket after discovery fails", async () => {
+    const fixture = await startCdpFixture({ denyWith: "not-found" });
+    try {
+      const wsUrl = `${fixture.url.replace("http:", "ws:")}/devtools/browser/test`;
+      const onDiagnostic = vi.fn();
+      await expect(
+        chrome.isChromeReachable(wsUrl, 1_000, undefined, undefined, { onDiagnostic }),
+      ).resolves.toBe(true);
+      expect(onDiagnostic).not.toHaveBeenCalled();
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it("marks a policy-denied discovery redirect as the discovery phase", async () => {
+    const fixture = await startCdpFixture({
+      denyWith: "redirect-to",
+      redirectTo: "http://blocked-destination.example/json/version",
+    });
+    try {
+      const blocked = await diagnoseChromeCdp(fixture.url, 4_000, 1_000, {
+        blockedHostnames: ["blocked-destination.example"],
+      });
+      expect(blocked).toMatchObject({
+        ok: false,
+        code: "ssrf_blocked",
+        policyReason: "blocklist",
+        discoveryPhase: true,
       });
     } finally {
       await fixture.close();

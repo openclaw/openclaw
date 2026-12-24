@@ -427,8 +427,27 @@ export async function isChromeReachable(
       );
     } catch (error) {
       // Discovery failures are reachability failures in the discovery phase;
-      // report them instead of collapsing into a bare false result.
-      options?.onDiagnostic?.(chromeReachabilityFailureDiagnostic(cdpUrl, startedAt, error));
+      // report them instead of collapsing into a bare false result. A bare
+      // WebSocket endpoint still falls back to its validated direct socket
+      // (hosted CDP services can answer the socket while discovery fails).
+      const discoveryDiagnostic = chromeReachabilityFailureDiagnostic(cdpUrl, startedAt, error, {
+        discoveryPhase: true,
+      });
+      if (isWebSocketUrl(cdpUrl)) {
+        const socketReady = await canOpenWebSocket(
+          cdpUrl,
+          timeoutMs,
+          configuredPin?.lookup,
+          signal,
+        );
+        if (socketReady) {
+          return true;
+        }
+        options?.onDiagnostic?.(discoveryDiagnostic);
+        signal?.throwIfAborted();
+        return false;
+      }
+      options?.onDiagnostic?.(discoveryDiagnostic);
       signal?.throwIfAborted();
       return false;
     }

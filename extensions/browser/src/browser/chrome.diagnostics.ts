@@ -53,6 +53,8 @@ export type ChromeCdpDiagnostic =
       connectionRefused?: true;
       policyReason?: CdpBlockReason;
       dnsTerminal?: boolean;
+      /** The policy denial was observed during discovery, not on the configured endpoint itself. */
+      discoveryPhase?: true;
     };
 
 export type ChromeVersion = {
@@ -246,6 +248,7 @@ export function chromeReachabilityFailureDiagnostic(
   cdpUrl: string,
   startedAt: number,
   error: unknown,
+  options?: { discoveryPhase?: boolean },
 ): ChromeCdpDiagnostic {
   const classification = classifyCdpFailure(error);
   const code =
@@ -269,6 +272,37 @@ export function chromeReachabilityFailureDiagnostic(
     message,
     elapsedMs: elapsedSince(startedAt),
     ...(isConnectionRefused(error) ? { connectionRefused: true as const } : {}),
+    ...(classification.kind === "policy-blocked" ? { policyReason: classification.reason } : {}),
+    ...(classification.kind === "dns" ? { dnsTerminal: classification.terminal } : {}),
+    ...(options?.discoveryPhase ? { discoveryPhase: true as const } : {}),
+  };
+}
+
+/**
+ * Builds a failure diagnostic from a passive inventory probe's own error
+ * without any additional network I/O, so status can report the outcome it
+ * actually observed instead of a profile-wide slot.
+ */
+export function passiveInventoryFailureDiagnostic(
+  cdpUrl: string,
+  startedAt: number,
+  error: unknown,
+): ChromeCdpDiagnostic {
+  const classification = classifyCdpFailure(error);
+  const code =
+    classification.kind === "dns"
+      ? ("dns_resolution_failed" as const)
+      : classifyChromeVersionError(error).code;
+  const message =
+    classification.kind === "dns"
+      ? renderCdpResolverCause(error)
+      : safeChromeCdpErrorMessage(error);
+  return {
+    ok: false,
+    code,
+    cdpUrl,
+    message,
+    elapsedMs: elapsedSince(startedAt),
     ...(classification.kind === "policy-blocked" ? { policyReason: classification.reason } : {}),
     ...(classification.kind === "dns" ? { dnsTerminal: classification.terminal } : {}),
   };
@@ -435,10 +469,10 @@ export async function diagnoseChromeCdp(
     return {
       ...failure(classified.code, classified.message, undefined, err),
       ...(discoveryClassification.kind === "policy-blocked"
-        ? { policyReason: discoveryClassification.reason }
+        ? { policyReason: discoveryClassification.reason, discoveryPhase: true as const }
         : {}),
       ...(discoveryClassification.kind === "dns"
-        ? { dnsTerminal: discoveryClassification.terminal }
+        ? { dnsTerminal: discoveryClassification.terminal, discoveryPhase: true as const }
         : {}),
     };
   }
