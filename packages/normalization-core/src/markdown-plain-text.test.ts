@@ -22,6 +22,13 @@ describe("flattenMarkdownToPlainText", () => {
       "prefix**/*.ts and a`b",
     ],
     [
+      "literal links and images in double-backtick code",
+      "Use ``[`name`](help.md)`` and ``![plot](plot.png)``. See [docs](guide.md).",
+      "Use [`name`](help.md) and ![plot](plot.png). See docs.",
+    ],
+    ["code after an escaped backtick", "\\``[x](url)`", "\\``[x](url)`"],
+    ["mismatched backtick runs around a link", "``[x](url)`", "``x`"],
+    [
       "nested link label brackets",
       "Read the [Report [Q3 [draft]]](https://example.com/r) and then deploy.",
       "Read the Report [Q3 [draft]] and then deploy.",

@@ -88,6 +88,9 @@ function stripTables(text: string): string {
   return lines.join("\n");
 }
 
+const INLINE_CODE = /(`+)(?!`)([\s\S]*?[^`])\1(?!`)/;
+const INLINE_CODE_OR_NUL = new RegExp("\\0|(?<!`)" + INLINE_CODE.source, "g");
+
 export function flattenMarkdownToPlainText(text: string): string {
   const code: string[] = [];
   const withoutFences = stripCompletedLongOrTildeFences(text)
@@ -96,7 +99,7 @@ export function flattenMarkdownToPlainText(text: string): string {
   const withoutCode = stripInlineLinks(withoutFences, {
     transformText: (part) =>
       part.replace(
-        /\0|(?<!`)(`+)(?!`)([\s\S]*?[^`])\1(?!`)/g,
+        INLINE_CODE_OR_NUL,
         (_match, _run: string | undefined, literal: string | undefined) =>
           literal === undefined ? "\0\0" : `\0${code.push(literal) - 1}\0`,
       ),
@@ -254,12 +257,16 @@ export function stripInlineLinks(
   const skips = new Map<number, number>();
   const parenClosers = matchParens(text);
   const brackets: number[] = [];
+  const codeSpanOrRun = new RegExp(INLINE_CODE.source + "|`+", "y");
   for (let index = 0; index < text.length; index += 1) {
     const char = text.charAt(index);
     if (char === "\\") {
       index += 1;
     } else if (char === "`") {
-      index = Math.max(index, text.indexOf("`", index + 1));
+      codeSpanOrRun.lastIndex = index;
+      if (codeSpanOrRun.test(text)) {
+        index = codeSpanOrRun.lastIndex - 1;
+      }
     } else if (char === "[") {
       brackets.push(index);
     } else if (char === "]") {
