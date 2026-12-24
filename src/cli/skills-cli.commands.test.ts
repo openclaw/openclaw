@@ -403,9 +403,9 @@ describe("skills cli commands", () => {
     expect(runtime.writeJson).toHaveBeenCalledExactlyOnceWith(installedCalendar());
     const call = mocks.install.mock.calls[0]?.[0];
     expect(call?.confirmInstall).toBeUndefined();
-    call?.logger?.warn("Audit notice");
-    expect(runtime.error).toHaveBeenCalledWith("Audit notice");
-    expect(runtime.log).not.toHaveBeenCalled();
+    call?.logger?.info("Audit notice");
+    expect(runtime.log).toHaveBeenCalledWith("Audit notice");
+    expect(runtime.error).not.toHaveBeenCalled();
   });
   it("keeps a local install from refreshing a configured remote Gateway", async () => {
     mocks.config.mockReturnValue({ gateway: { mode: "remote" } });

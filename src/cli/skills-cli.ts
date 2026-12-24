@@ -66,7 +66,6 @@ const GATEWAY_SKILLS_REFRESH_TIMEOUT_MS = 120_000;
 
 async function refreshLocalGatewaySkills(
   target: Pick<ResolvedSkillsWorkspace, "config"> & { agentId?: string },
-  logger: typeof skillInstallLogger = skillInstallLogger,
 ): Promise<void> {
   try {
     const { isImplicitLocalGatewayTarget } = await import("../gateway/call.js");
@@ -84,7 +83,7 @@ async function refreshLocalGatewaySkills(
       timeoutMs: GATEWAY_SKILLS_REFRESH_TIMEOUT_MS,
     });
   } catch (error) {
-    logger.warn(
+    skillInstallLogger.warn(
       `Skill files changed, but local Gateway refresh failed: ${formatErrorMessage(error)}. Restart the Gateway to refresh skills.`,
     );
   }
@@ -262,12 +261,6 @@ export async function registerSkillsCli(program: Command, argv: readonly string[
         command: Command,
       ) => {
         const json = hasJsonOutput(opts);
-        const installLogger = json
-          ? {
-              info: (message: string) => defaultRuntime.error(message),
-              warn: (message: string) => defaultRuntime.error(message),
-            }
-          : skillInstallLogger;
         const reportInstallError = json
           ? (message: string) => defaultRuntime.writeJson(formatCliJsonFailure(message))
           : defaultRuntime.error;
@@ -307,9 +300,9 @@ export async function registerSkillsCli(program: Command, argv: readonly string[
                 allowPrompt: !json,
                 acknowledgeInstallPolicyWarning: opts.acknowledgeInstallPolicyWarning,
               }),
-              logger: installLogger,
+              logger: skillInstallLogger,
             });
-            await refreshLocalGatewaySkills(target, installLogger);
+            await refreshLocalGatewaySkills(target);
             if (json) {
               const { source, targetDir } = result;
               return defaultRuntime.writeJson({ ok: true, slug: result.slug, source, targetDir });
@@ -343,7 +336,7 @@ export async function registerSkillsCli(program: Command, argv: readonly string[
             }),
             ...(opts.forceInstall ? { forceInstall: true } : {}),
             confirmInstall: json ? undefined : resolveClawHubInstallConfirmation(),
-            logger: installLogger,
+            logger: skillInstallLogger,
           });
           if (!result.ok) {
             if (json || !isClawHubSkillBlockedCliFailure(result)) {
@@ -352,7 +345,7 @@ export async function registerSkillsCli(program: Command, argv: readonly string[
             defaultRuntime.exit(1);
             return;
           }
-          await refreshLocalGatewaySkills(target, installLogger);
+          await refreshLocalGatewaySkills(target);
           if (json) {
             const { version, targetDir } = result;
             return defaultRuntime.writeJson({ ok: true, slug: result.slug, version, targetDir });
