@@ -22,10 +22,8 @@ Prefer config that was already passed into the call path, for example `api.confi
 | Long-lived channel monitor              | `createRuntimeConfigReader(cfg)` from `openclaw/plugin-sdk/runtime-config-snapshot`, created once; read once per turn           |
 | Helper that may receive a file snapshot | `selectApplicableRuntimeConfig()` before reading credentials                                                                    |
 
-Do not call `loadConfig()` from long-lived runtime code. Provider and channel
-execution must use the runtime snapshot: file snapshots keep SecretRef markers,
-while callbacks need resolved values. Long-lived caches should key off the
-runtime-owned cache key instead of serializing config.
+Do not call `loadConfig()` from long-lived runtime code: file snapshots keep
+SecretRef markers, while your code needs resolved values.
 
 Persist changes with `api.runtime.config.mutateConfigFile(...)` or `api.runtime.config.replaceConfigFile(...)`. Each write must choose an `afterWrite` policy:
 
@@ -35,12 +33,11 @@ Persist changes with `api.runtime.config.mutateConfigFile(...)` or `api.runtime.
 
 The helpers return `afterWrite` and a typed `followUp` summary. The Gateway decides when the restart happens. Owner-authorized commands pass their captured `ctx.assertOwnerCurrent` as `writeOptions.assertCurrent`, not an earlier `senderIsOwner` boolean.
 
-For direct SDK imports, use `config-contracts` for types, `runtime-config-snapshot` for the current snapshot, and `config-mutation` for writes. `openclaw/plugin-sdk/config-runtime` is not available. With `config-mutation`, pass an edited source snapshot as `sourceConfig` to `replaceConfigFile` with its `snapshot`, `baseHash`, `writeOptions`, and `afterWrite`; runtime-derived replacements use `nextConfig`. `updateConfig` returns the config its mutator produced and keeps environment references when writing.
+For direct SDK imports, use `config-contracts` for types, `runtime-config-snapshot` for the current snapshot, and `config-mutation` for writes. `openclaw/plugin-sdk/config-runtime` is not available. With `config-mutation`, pass an edited source snapshot as `sourceConfig` to `replaceConfigFile` with its `snapshot`, `baseHash`, `writeOptions`, and `afterWrite`; runtime-derived replacements use `nextConfig`. `updateConfig` keeps environment references when writing.
 
 Use `createPluginConfigParser(pluginId, parse)` from `openclaw/plugin-sdk/plugin-config-runtime`
-when a pure plugin-config parser runs repeatedly. It caches a frozen result per
-published config revision or deeply frozen input. The parser must return a new
-JSON value without mutating its input. Errors propagate and are not cached.
+to cache a plugin-config parser that runs repeatedly. The parser must return a
+new JSON value without mutating its input. Errors are not cached.
 
 `createChannelInboundDebouncer` reads `debounceMs` and default queue timing once
 at startup. For live timing, pass `resolveDebounceMs(entry)` and read from the
@@ -57,23 +54,22 @@ behavior under a broader no-op prefix.
 
 `getRuntimeExecutionProfile()` from `openclaw/plugin-sdk/runtime-env` returns
 `dynamic-execution` for Node/Bun installations and JIT/bytecode standalone hosts,
-or `embedded-aot` for an AOT standalone. It is fixed for the process.
+or `embedded-aot` for an AOT standalone. AOT hosts still run fetched plugins,
+Node Code Mode, and QA expressions, but interpreted, so do not reject code only
+because the profile is AOT.
 
-AOT hosts run fetched CJS/TypeScript plugins, Node Code Mode, and QA expressions
-interpreted, so do not reject code only because the profile is AOT.
-`noteRuntimeDynamicExecution("plugins")` (or `"code-mode"` / `"qa"`) emits the
-one-time performance notice; plugin loading already reports this. At an execution
-boundary, rethrow through
-`annotateRuntimeExecutionError(error, "Your feature name")` to add guidance to
-code-generation restrictions and unavailable AOT modules. See
+`noteRuntimeDynamicExecution("plugins")` (or `"code-mode"` / `"qa"`) emits a
+one-time performance notice; plugin loading already reports this. When running
+generated code fails, rethrow through
+`annotateRuntimeExecutionError(error, "Your feature name")` to add guidance. See
 [Runtime execution profiles](https://github.com/openclaw/openclaw/blob/main/contributing/concepts/runtime-profiles.md).
 
 ### Process and network utilities
 
 **Async work** (`openclaw/plugin-sdk/concurrency-runtime`)
 
-- `getAsyncWorkSignal()` returns the active host work scope's cancellation signal, or `undefined` outside one. Pass it to cancellable reads and check it before publishing results.
-- `runInDetachedAsyncContext` starts work outside the caller's async context, for a long-lived listener that would otherwise inherit its startup caller's finished scope. It grants no authority.
+- `getAsyncWorkSignal()` returns the active host work's cancellation signal, or `undefined` outside one. Pass it to cancellable reads and check it before publishing results.
+- `runInDetachedAsyncContext` starts work outside the caller's async context, for a long-lived listener that must outlive the call that started it. It grants no authority.
 
 **Proxies.** For libraries that accept a Node HTTP agent, use `createNodeProxyAgent` from
 `openclaw/plugin-sdk/fetch-runtime`. With `mode: "env"`, supply `targetUrl` for a
@@ -87,9 +83,8 @@ form evaluates `NO_PROXY` for every request, including redirects. Call
 - `execPolicy.resolveExecModePolicy({ mode, security, ask })` returns the mode, security, ask, and auto-review settings.
 - `execPolicy.minSecurity(a, b)` returns the more restrictive security value, and `execPolicy.maxAsk(a, b)` the stronger approval requirement.
 
-These replace the `minSecurity`, `maxAsk`, `resolveExecModeFromPolicy`,
-`resolveExecPolicyForMode`, and `resolveExecModePolicy` exports from
-`infra-runtime`.
+These replace the same-named exports from `infra-runtime`, plus
+`resolveExecModeFromPolicy` and `resolveExecPolicyForMode`.
 
 **Processes** (`openclaw/plugin-sdk/process-runtime`)
 
@@ -136,8 +131,8 @@ a numeric limit for older hosts.
 - Tasks start in FIFO order but parallel tasks can finish out of order. Use a serial class when completion order matters.
 - `burstIdleTimeoutMs` retires workers beyond the first sooner than `idleTimeoutMs`.
 - `prepareWorker()` can return `temporaryDirectory` and an async `releaseResources()` callback. Both clean up after the worker exits or if construction fails.
-- If termination fails, the pool keeps its workers and unconsumed inputs. Retry `close()` on the same pool and dispose dependent files only after it succeeds. `onRetirementFailure(error)` observes the failure.
-- An input factory must not await the same pool's `close()`. The `run()` signal cancels the task, not work awaited inside the factory, so cancel that work before awaiting `close()`. The pool calls `onInputConsumed` after preparation and shutdown finish. Handle errors from `close()` even when `run()` already rejected.
+- If termination fails, retry `close()` on the same pool and dispose dependent files only after it succeeds. `onRetirementFailure(error)` observes the failure. The pool calls `onInputConsumed` after preparation and shutdown finish.
+- An input factory must not await the same pool's `close()`. The `run()` signal does not cancel work awaited inside the factory, so cancel that work before awaiting `close()`. Handle errors from `close()` even when `run()` already rejected.
 
 **Presentation.** Channel plugins that deliver agent replies directly can call
 `renderPresentationForDelivery(handler, payload)` from
@@ -181,11 +176,11 @@ codecs opt in with `{ modelPicker: true }`; channels without a picker reject the
 action. Keep actor identity and callback data in the channel's authenticated
 envelope.
 
-Model selection keeps the saved thinking preference; execution clamps it to the
-model's supported levels. Session rows expose the preference as `thinkingLevel`.
-`sessions.patch` returns it in `entry.thinkingLevel` and the execution level in
-`resolved.thinkingLevel`. The optional `thinkingRemap` type is deprecated until
-the next SDK major version.
+Model selection keeps the saved thinking preference, and execution clamps it to
+the levels the model supports. Session rows expose the preference as
+`thinkingLevel`. `sessions.patch` returns the preference in
+`entry.thinkingLevel` and the execution level in `resolved.thinkingLevel`. The
+optional `thinkingRemap` type is deprecated until the next SDK major version.
 
 Use `applyModelOverrideWithAuthProfileCompatibility(...)` only when a channel
 callback cannot use the live-session path and already writes an atomic session
@@ -281,18 +276,16 @@ function diagnosticsEnabled() {
 }
 ```
 
-Recheck the gates when emitting a delayed summary. Keep fields bounded and free
-of message content. This does not enable
+Keep fields bounded and free of message content. This does not enable
 [audit identity collection](/gateway/audit).
 
 `normalizeDiagnosticTraceContext(value)` validates unknown trace fields and
 returns only the recognized ones, or `undefined` when any supplied field is
-invalid. It does not establish that an event is trusted.
+invalid. It does not show that an event is trusted.
 
-`onInternalDiagnosticEvent(listener, interest?)` filters events before copying
-their payload. `include` and `exclude` apply to every event; optional
-`includeTrusted` further restricts trusted events, and an empty list accepts only
-untrusted events. Listeners receive frozen payloads.
+`onInternalDiagnosticEvent(listener, interest?)` filters events with `include` and
+`exclude`. Optional `includeTrusted` further restricts trusted events; an empty
+list accepts only untrusted events. Listeners receive frozen payloads.
 
 ## Darwin process inspection
 

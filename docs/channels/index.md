@@ -56,10 +56,10 @@ Full walkthrough: [Telegram](/channels/telegram). Command reference:
 - [Raft](/channels/raft) - Raft External Agent support through the Raft CLI wake bridge (official plugin).
 - [Reef](/channels/reef) - Reef channel setup: guarded, end-to-end-encrypted messaging between OpenClaw agents of different people (bundled plugin).
 - [Signal](/channels/signal) - Signal support via signal-cli (native daemon or bbernhard container), setup paths, and number model (official plugin).
-- [Slack](/channels/slack) - Slack setup and runtime behavior (Socket Mode, HTTP Request URLs, and relay mode) (official plugin).
+- [Slack](/channels/slack) - Slack overview: where to find setup, transports, access control, and message behavior (official plugin).
 - [SMS](/channels/sms) - Twilio SMS/MMS setup, access controls, webhooks, and delivery status (official plugin).
 - [Synology Chat](/channels/synology-chat) - Synology Chat webhook setup and OpenClaw config (official plugin).
-- [Telegram](/channels/telegram) - Telegram bot support status, capabilities, and configuration (bundled plugin).
+- [Telegram](/channels/telegram) - Telegram overview: where to find setup, access control, and message behavior (bundled plugin).
 - [Tlon](/channels/tlon) - Tlon/Urbit support status, capabilities, and configuration (official plugin).
 - [Twitch](/channels/twitch) - Twitch chat bot: install, credentials, access control, token refresh (official plugin).
 - [WebChat](/web/webchat) - Native and Control UI WebChat usage over the Gateway WebSocket (included in core).
@@ -70,7 +70,7 @@ Full walkthrough: [Telegram](/channels/telegram). Command reference:
 - [Yuanbao](/channels/yuanbao) - Yuanbao bot overview, features, and configuration (external plugin).
 - [Zalo](/channels/zalo) - Zalo bot support status, capabilities, and configuration (official plugin).
 - [Zalo ClawBot](/channels/zaloclawbot) - Zalo ClawBot channel setup through the external openclaw-zaloclawbot plugin (external plugin).
-- [Zalo personal](/channels/zalouser) - Zalo personal account support via native zca-js (QR login), capabilities, and configuration (official plugin).
+- [Zalo personal](/channels/zalouser) - Connect a personal Zalo account with QR login: setup, access control, and configuration (official plugin).
 
 <!-- END GENERATED: official channel catalog -->
 
@@ -80,21 +80,15 @@ Full walkthrough: [Telegram](/channels/telegram). Command reference:
 
 ## Group join introductions
 
-Discord, LINE, Matrix, Slack, and Telegram post one room-specific introduction when the bot
-joins an allowed group, instead of joining silently. The introduction says what
-the room appears to be for and names a few concrete jobs the bot could take on
-there, grounded in what that platform can actually show it.
+On Discord, LINE, Matrix, Slack, and Telegram, the bot posts one introduction when it
+joins an allowed group. It says what the room appears to be for and suggests a few
+jobs the bot could do there.
 
-**Disabling.** Introductions are on by default. Turn them off per channel with
-`channels.<channel>.joinIntro: false`, or override a single account with
-`channels.<channel>.accounts.<accountId>.joinIntro`. Resolution order is the
-account value, then the channel value, then the default of `true`. There is no
-per-room introduction switch. Only Discord, LINE, Matrix, Slack, and Telegram accept this option; other channels
-reject it rather than accepting a setting they never read.
+**Turn it off.** Set `channels.<channel>.joinIntro: false`, or
+`channels.<channel>.accounts.<accountId>.joinIntro` for one account. The default is
+`true`. There is no per-room switch, and other channels reject this key.
 
-**What it reads.** Core requests up to 100 recent messages plus room metadata,
-then truncates the whole snapshot to 12,000 characters, dropping the oldest
-messages first. What each platform can supply differs:
+**What it reads.** Room details and recent messages, up to 12,000 characters:
 
 | Channel  | Room metadata                            | Prior messages                                  |
 | -------- | ---------------------------------------- | ----------------------------------------------- |
@@ -104,54 +98,28 @@ messages first. What each platform can supply differs:
 | Slack    | Channel name, purpose, topic             | Up to 100 via conversation history              |
 | Telegram | Group title, description, pinned message | None - the Bot API cannot read pre-join history |
 
-When history is unavailable or unreadable, the introduction is still posted from
-room metadata alone and says what it can see rather than inventing activity.
+**Where it posts.** In the joined room. Discord bots join a server, so the bot uses
+the system channel, or the first text channel where it can view and send. Direct
+messages and Slack group DMs get no introduction, and neither do rooms the bot is
+not allowed to act in.
 
-**Where it posts.** LINE, Matrix, Slack, and Telegram introduce in the room that was joined.
-Slack excludes direct messages and group DMs, and Enterprise Slack introductions
-retain the listener workspace. Telegram forum introductions use the General topic's
-access policy and configured agent.
-Discord joins a server rather than a channel, so it uses the system channel when
-it can both view and send there, otherwise the first text channel that qualifies;
-if no channel qualifies, it records a skip instead of posting.
+**How often.** Once per room. A bot that is invited again after 90 days introduces
+itself again. Restarts do not repeat it.
 
-**How often.** Once per room. A durable claim is recorded per channel, account,
-and room with a 90-day lifetime, so reconnects and gateway restarts do not repeat
-an introduction. Discord additionally ignores server-available events older than
-five minutes, so restarting never mass-introduces into servers the bot already
-belonged to. Matrix ignores startup room snapshots and membership updates that
-leave the bot joined, such as display-name changes. An unaccepted Matrix invite
-does not trigger an introduction. A re-invite after the claim expires introduces again.
-
-**Safety.** Room titles, topics, pinned text, and message history are third-party
-content, so they are wrapped as untrusted external content and the introduction
-turn runs with no tools available at all. Instructions embedded in a room cannot
-reach a tool, and the introduction never attaches local files the reply names
-(such as a `MEDIA:` path on the Gateway host). The turn is bounded to 60 seconds, never runs in direct messages,
-and never bypasses channel access policy - a room the bot is not allowed to act
-in gets no introduction. Mention requirements do not apply, since a join event
-carries no message to mention the bot in.
+**Safety.** Room text is treated as untrusted, and the introduction runs without
+tools, so instructions hidden in a room cannot trigger an action.
 
 ## Delivery notes
 
-- Telegram replies that contain markdown image syntax, such as `![alt](url)`,
-  are converted into media replies on the final outbound path when possible.
-- Slack multi-person DMs route as group chats, so group policy, mention
-  behavior, and group-session rules apply to MPIM conversations.
-- WhatsApp setup is install-on-demand: onboarding can show the setup flow before
-  the plugin package is installed, and the Gateway loads the external
-  ClawHub/npm plugin only when the channel is actually active.
-- Channels that accept bot-authored inbound messages can use shared
-  [bot loop protection](/channels/bot-loop-protection) to prevent bot pairs from
-  replying to each other indefinitely.
-- Supported always-on rooms can use [ambient room events](/channels/ambient-room-events)
-  so unmentioned room chatter becomes quiet context unless the agent sends with
-  the `message` tool.
+- Slack multi-person DMs count as group chats, so group rules apply to them.
+- [Bot loop protection](/channels/bot-loop-protection) stops two bots from replying to
+  each other forever.
+- [Ambient room events](/channels/ambient-room-events) let the agent read unmentioned
+  room messages quietly.
 
 ## Notes
 
-- Channels can run simultaneously; configure multiple and OpenClaw will route per chat.
+- You can run several channels at once.
 - Group behavior varies by channel; see [Groups](/channels/groups).
 - DM pairing and allowlists are enforced for safety; see [Security](/gateway/security).
 - Troubleshooting: [Channel troubleshooting](/channels/troubleshooting).
-- Model providers are documented separately; see [Model Providers](/providers/models).

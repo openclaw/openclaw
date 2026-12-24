@@ -8,11 +8,11 @@ title: "Matrix access control"
 sidebarTitle: "Access control"
 ---
 
-Who may reach OpenClaw through Matrix, which supplemental context it keeps, and which senders may run commands.
+Decide who can reach OpenClaw through Matrix and who can run commands.
 
 ## Bot-to-bot rooms
 
-By default, Matrix messages from other configured OpenClaw Matrix accounts are ignored. Use `allowBots` to intentionally allow inter-agent traffic:
+Messages from other Matrix accounts configured on the same Gateway are ignored by default. Use `allowBots` to accept them:
 
 ```json5
 {
@@ -33,8 +33,7 @@ By default, Matrix messages from other configured OpenClaw Matrix accounts are i
 - `allowBots: "mentions"` accepts those messages only when they visibly mention this bot in rooms; DMs are still allowed regardless.
 - `groups.<room>.allowBots` overrides the account-level setting for one room.
 - Accepted configured-bot messages use shared [bot loop protection](/channels/bot-loop-protection). Configure `channels.defaults.botLoopProtection`, then override per-account with `channels.matrix.botLoopProtection` or per-room with `channels.matrix.groups.<room>.botLoopProtection`.
-- OpenClaw still ignores messages from the same Matrix user ID to avoid self-reply loops.
-- Matrix has no native bot flag; OpenClaw treats "bot-authored" as "sent by another configured Matrix account on this OpenClaw gateway".
+- OpenClaw always ignores messages from its own Matrix user ID.
 
 Use strict room allowlists and mention requirements when enabling bot-to-bot traffic in shared rooms.
 
@@ -44,7 +43,7 @@ Matrix supports the shared [`contextVisibility`](/channels/groups#context-visibi
 
 ## Tool context reads
 
-The official Matrix plugin supports message-tool reads of messages, reactions, pins, custom emotes, member profiles, and room details when bundled or installed from npm or ClawHub. These reads use the selected account's room and DM scope checks and its `actions` settings. Member profiles require membership in the requested room; custom emotes include that room's packs and the account's personal pack.
+With the `message` tool, the agent can read messages, reactions, pins, custom emotes, member profiles, and room details. The account's room and DM rules and its `actions` settings apply.
 
 History reads return `nextPageToken` while older messages remain. Pass it back unchanged as `pageToken`, with the same target and `threadId`, to read the next older page. `pageToken` only pages toward older messages; use `after` with a Matrix batch token to page toward newer ones.
 
@@ -85,12 +84,8 @@ To silence DMs entirely while keeping rooms working, set `dm.enabled: false`:
 
 `dm.policy` and `dm.allowFrom` follow the shared [DM policies](/channels/pairing#dm-policies); `groupPolicy`, `groupAllowFrom`, and `groups` follow [Groups](/channels/groups). Approve DM pairing codes with `openclaw pairing approve matrix <CODE>`.
 
-If an unapproved Matrix user keeps messaging before approval, OpenClaw reuses the same pending pairing code and may send a reminder reply after a short cooldown instead of minting a new code.
-
 ## Slash commands
 
-Slash commands (`/new`, `/reset`, `/model`, `/agents`, `/session`, `/acp`, `/approve`, etc.) work directly in DMs. In rooms, OpenClaw also recognizes commands prefixed with the bot's own Matrix mention, so `@bot:server /new` triggers the command path without a custom mention regex - this keeps the bot responsive to the room-style `@mention /command` posts that Element and similar clients emit when a user tab-completes the bot before typing the command.
+Slash commands (`/new`, `/reset`, `/model`, `/agents`, `/session`, `/acp`, `/approve`, etc.) work directly in DMs. In rooms you can put the bot's mention first: `@bot:server /new`.
 
-Authorization rules still apply: command senders must satisfy the same DM or room allowlist/owner policies as plain messages.
-
-Command authorization does not make ordinary messages commands. Plain room messages still follow the configured [visible-reply and silence policies](/gateway/config-channels/mention-gating-and-history).
+Command senders must pass the same DM, room, and owner rules as for plain messages.

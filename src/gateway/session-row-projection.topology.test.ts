@@ -28,6 +28,10 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { readOpenClawAgentDatabaseIdentity } from "../state/openclaw-agent-db-identity.js";
 import { registerOpenClawAgentDatabase } from "../state/openclaw-agent-db-registry.js";
 import {
+  registerOpenClawAgentDatabaseAsyncResource,
+  revokeAgentDatabaseResources,
+} from "../state/openclaw-agent-db-resources.js";
+import {
   openOpenClawAgentDatabase,
   resolveOpenClawAgentSqlitePath,
 } from "../state/openclaw-agent-db.js";
@@ -967,6 +971,57 @@ it.for(["chat.startup", "sessions.resolve"] as const)(
       expect(respond).not.toHaveBeenCalled();
     }),
 );
+
+it("asks to retry while another agent's database closes, then opens both agents' chats", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg: OpenClawConfig = { agents: { entries: { main: {}, helper: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    const keys = ["agent:main:notes", "agent:helper:main"];
+    seedRow(keys[0]!, { sessionId: "notes", updatedAt: 1 });
+    seedRow({ agentId: "helper", key: keys[1]! }, { sessionId: "new", updatedAt: 1 });
+    using projection = await createTestProjection({ cfg, modelCatalog: [] });
+    const context = bindSessionRowProjection(requestContext(cfg), () => projection);
+    const helper = {
+      agentId: "helper",
+      path: resolveOpenClawAgentSqlitePath({ agentId: "helper" }),
+    };
+    const closed = createDeferredCore();
+    const unregister = registerOpenClawAgentDatabaseAsyncResource({
+      ...helper,
+      revoke() {},
+      close: () => closed.promise,
+    });
+    const closing = Promise.all(revokeAgentDatabaseResources(helper));
+    const respond = vi.fn();
+    const resolve = async (key: string) =>
+      await sessionReadHandlers["sessions.resolve"]!({
+        req: { type: "req", id: "closing-sibling", method: "sessions.resolve" },
+        params: { key },
+        client: null,
+        context,
+        respond,
+        isWebchatConnect: () => false,
+      });
+    try {
+      sessionChanges.emit({ all: true, scope: "stores" });
+      await expect(resolve(keys[0]!)).rejects.toMatchObject({ retryable: true });
+      expect(respond).not.toHaveBeenCalled();
+      closed.resolve();
+      await closing;
+      for (const key of keys) {
+        await resolve(key);
+        expect(respond).toHaveBeenLastCalledWith(
+          true,
+          expect.objectContaining({ ok: true, key }),
+          undefined,
+        );
+      }
+    } finally {
+      closed.resolve();
+      await closing;
+      unregister();
+    }
+  }));
 
 it("keeps sentinel children in their physical store after a primary update", () =>
   withOpenClawTestState({ scenario: "minimal" }, async (state) => {

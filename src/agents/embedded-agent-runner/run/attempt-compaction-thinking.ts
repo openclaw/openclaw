@@ -1,30 +1,17 @@
-import { resolveProviderThinkingLevel } from "../../../auto-reply/thinking.js";
-import { projectRuntimeThinkingEntry } from "../../model-thinking-compat.js";
 import type { AgentSessionConfig } from "../../sessions/agent-session-types.js";
-import { resolveEmbeddedCompactionThinkingLevel } from "../compaction-runtime-context.js";
-import { mapThinkingLevel } from "../utils.js";
+import { prepareEmbeddedCompactionThinking } from "../compaction-runtime-context.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 export function createAttemptCompactionThinkingResolver(
   attempt: Pick<EmbeddedRunAttemptParams, "config" | "sessionKey" | "sandboxSessionKey">,
   agentId: string,
 ): NonNullable<AgentSessionConfig["resolveCompactionThinkingLevel"]> {
-  return (model) => {
-    const catalog = [projectRuntimeThinkingEntry(model)];
-    const route = { provider: model.provider, catalog, agentRuntime: "openclaw" } as const;
-    const level = resolveEmbeddedCompactionThinkingLevel({
-      ...route,
+  return (model) =>
+    prepareEmbeddedCompactionThinking({
       config: attempt.config,
-      modelId: model.id,
-      compactionThinkingDefault: model.compactionThinkingDefault,
+      model,
+      agentRuntime: "openclaw",
       agentId,
       sessionKey: attempt.sessionKey ?? attempt.sandboxSessionKey,
-    });
-    const providerLevel = resolveProviderThinkingLevel({
-      ...route,
-      model: model.id,
-      level,
-    });
-    return mapThinkingLevel(providerLevel);
-  };
+    }).initial.agentCoreThinkingLevel;
 }

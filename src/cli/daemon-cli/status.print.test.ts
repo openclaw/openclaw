@@ -328,6 +328,27 @@ describe("printDaemonStatus", () => {
     },
   ];
 
+  it.each([
+    { platform: "linux", args: ["node", "Build Box", ""], expected: "node 'Build Box' ''" },
+    {
+      platform: "win32",
+      args: ["C:\\tools\\node.exe", "gateway"],
+      expected: "C:\\tools\\node.exe gateway",
+    },
+    ...[
+      ["C:\\Program Files\\node.exe", "O'Brien"],
+      ["node", "", "tail"],
+      ["node", "a,b"],
+      ["node", "a b\\"],
+      ["node", 'a"b'],
+    ].map((args) => ({ platform: "win32" as const, args, expected: JSON.stringify(args) })),
+  ] as const)("shows $args on $platform", ({ platform, args, expected }) => {
+    withMockedPlatform(platform, () =>
+      printDaemonStatus({ service: { command: { programArguments: [...args] } } }),
+    );
+    expect(output()).toContain(`Command: ${expected}`);
+  });
+
   it.each(snapshotCases)("keeps rendered bytes for $name", ({ platform, status, options }) => {
     const transcript: Array<[string, string]> = [];
     runtime.log.mockImplementation((text) => {
@@ -873,7 +894,7 @@ describe("printDaemonStatus", () => {
     expect(output()).not.toContain("expected 2026.9.4");
     expectMockLineContains(
       runtime.log,
-      `Fix: ${formatCliCommand("openclaw gateway stop")} && ${formatCliCommand("openclaw plugins update whatsapp")} && ${formatCliCommand("openclaw gateway start")}.`,
+      `Fix: Stop the Gateway, run \`${formatCliCommand("openclaw plugins update whatsapp")}\`, then start the Gateway again, even if the update fails.`,
     );
   });
 
@@ -991,7 +1012,7 @@ describe("printDaemonStatus", () => {
     expect(logs).not.toContain("not a warm-up delay");
   });
   it("does not recommend reinstalling an overridden launcher for a reachable newer Gateway", () => {
-    printDaemonStatus({
+    const status = {
       cli: { version: "2026.11.1" },
       gateway: { ...gateway, version: "2026.11.2" },
       service: {
@@ -1000,10 +1021,21 @@ describe("printDaemonStatus", () => {
           managedOverrides: { launcher: "command" },
         },
       },
-    });
-    expect(output(runtime.error)).toContain("running Gateway is version 2026.11.2");
-    expect(output(runtime.error)).not.toContain("or reinstall the Gateway service");
-    expect(output(runtime.error)).toContain("CLI matching the running Gateway");
+    } satisfies StatusFixture;
+    for (const [platform, lookupCommand] of [
+      ["linux", "which openclaw"],
+      ["win32", "where.exe openclaw"],
+    ] as const) {
+      runtime.error.mockClear();
+      withMockedPlatform(platform, () => printDaemonStatus(status));
+      const errors = output(runtime.error);
+      expect(errors).toContain("running Gateway is version 2026.11.2");
+      expect(errors).not.toContain("or reinstall the Gateway service");
+      expect(errors).toContain("CLI matching the running Gateway");
+      expect(errors).toContain(
+        `Check \`openclaw --version\`, \`${lookupCommand}\`, and \`openclaw gateway status --deep\`; use the CLI matching the running Gateway before repairing shared config or plugins.`,
+      );
+    }
   });
   it("does not warn about the service install when it matches the CLI version", () => {
     printDaemonStatus({

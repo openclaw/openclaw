@@ -3,7 +3,12 @@ import Observation
 import Synchronization
 
 struct OpenClawIDNodeClock: Sendable {
+    /// Awake time: it pauses while the device sleeps, unlike `continuousNow`.
     var now: @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    var continuousNow: @Sendable () -> TimeInterval = {
+        TimeInterval(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1_000_000_000
+    }
+
     var sleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
 }
 
@@ -25,6 +30,9 @@ func openClawIDNodeDeadline<T: Sendable>(
 }
 
 public actor OpenClawIDNodeTunnel: Observable {
+    /// Jittered so that many devices do not ask Discovery together.
+    static let routeCheckSeconds: ClosedRange<TimeInterval> = 50...60
+
     private let endpoint: any OpenClawIDNodeEndpoint
     struct DialTarget: Sendable {
         let serverKey: String
@@ -57,12 +65,16 @@ public actor OpenClawIDNodeTunnel: Observable {
     private var latestKey: String?
     private var closeWatcher: Task<Void, Never>?
     private var watchdog: Task<Void, Never>?
+    private let networkPathUpdates: (@Sendable () -> AsyncStream<GatewayNetworkPath>)?
+    private var networkWatcher: Task<Void, Never>?
+    private var routeCheck: Task<Void, Never>?
+    private var nextRouteCheck = -Double.infinity
+    private var asleep: TimeInterval?
     private var probe: Task<Void, Error>?
     private var stopped = false
     private var removed = false
     private var generation: UInt64 = 0
-    private var lastReceived: TimeInterval
-    private var lastProbe = -Double.infinity
+    private var heard: (datagrams: UInt64, at: TimeInterval) = (0, 0)
     private var nextDial = -Double.infinity
     private var denialBackoff: TimeInterval = 10
 
@@ -129,22 +141,20 @@ public actor OpenClawIDNodeTunnel: Observable {
         relayURL: URL,
         clock: OpenClawIDNodeClock,
         requiresProof: Bool,
+        networkPathUpdates: (@Sendable () -> AsyncStream<GatewayNetworkPath>)? = GatewayNetworkPathMonitor
+            .systemUpdates,
         resolveTarget: @escaping @Sendable () async throws -> DialTarget)
     {
+        self.networkPathUpdates = networkPathUpdates
         self.requiresProof = requiresProof
         self.endpoint = endpoint
         self.resolveTarget = resolveTarget
         self.relayURL = relayURL
         self.clock = clock
-        self.lastReceived = clock.now()
     }
 
     public func authenticate() async throws {
         _ = try await self.connection()
-    }
-
-    public func received() {
-        self.lastReceived = self.clock.now()
     }
 
     private func checkActive(connectionID: UUID? = nil) throws {
@@ -169,6 +179,7 @@ public actor OpenClawIDNodeTunnel: Observable {
             }
             try self.checkActive()
             await self.publish(target.serverKey)
+            self.nextRouteCheck = self.clock.now() + .random(in: Self.routeCheckSeconds)
             return target
         }
         self.keyLane = task
@@ -315,9 +326,19 @@ public actor OpenClawIDNodeTunnel: Observable {
             await connection.close(code: 0)
             throw OpenClawIDNodeTransportError.closed
         }
+        let datagrams = await connection.receivedDatagrams()
+        guard generation == self.generation, key == self.latestKey else {
+            await connection.close(code: 0)
+            throw OpenClawIDNodeTransportError.closed
+        }
+        self.activate(connection, key: key, datagrams: datagrams)
+    }
+
+    private func activate(_ connection: any OpenClawIDNodeConnection, key: String, datagrams: UInt64) {
         let id = UUID()
         self.active = (id, connection, key)
-        self.lastReceived = self.clock.now()
+        self.heard = (datagrams, self.clock.now())
+        self.closeWatcher?.cancel()
         self.closeWatcher = Task { [weak self] in
             do {
                 let close = try await connection.closed()
@@ -330,8 +351,17 @@ public actor OpenClawIDNodeTunnel: Observable {
             let clock = self.clock
             self.watchdog = Task { [weak self] in
                 while !Task.isCancelled {
-                    do { try await clock.sleep(.seconds(3)) } catch { return }
+                    do { try await clock.sleep(.seconds(1)) } catch { return }
                     await self?.checkSilence()
+                }
+            }
+        }
+        if self.networkWatcher == nil, let networkPathUpdates = self.networkPathUpdates {
+            self.networkWatcher = Task { [weak self] in
+                var tracker = GatewayNetworkPathTracker()
+                for await path in networkPathUpdates() {
+                    guard let self else { return }
+                    if tracker.observe(path) { await self.networkChanged() }
                 }
             }
         }
@@ -367,19 +397,98 @@ public actor OpenClawIDNodeTunnel: Observable {
     }
 
     private func checkSilence() async {
-        guard self.active != nil, self.clock.now() - self.lastReceived >= 3,
-              self.clock.now() - self.lastProbe >= 5 else { return }
-        try? await self.checkLiveness()
+        let asleep = self.clock.continuousNow() - self.clock.now()
+        let woke = asleep - (self.asleep ?? asleep) > 1
+        self.asleep = asleep
+        if woke { self.nextRouteCheck = -Double.infinity }
+        guard let current = self.active else { return }
+        let datagrams = await current.connection.receivedDatagrams()
+        guard self.active?.id == current.id else { return }
+        if woke {
+            self.heard = (datagrams, self.clock.now())
+        } else if datagrams != self.heard.datagrams {
+            self.heard = (datagrams, self.clock.now())
+            self.checkRouteIfDue()
+        } else if self.clock.now() - self.heard.at >= 3 {
+            try? await self.checkLiveness()
+        }
     }
 
+    private func networkChanged() async {
+        guard let current = self.active else { return }
+        let datagrams = await current.connection.receivedDatagrams()
+        guard self.active?.id == current.id else { return }
+        self.heard.datagrams = datagrams
+        self.nextRouteCheck = -Double.infinity
+    }
+
+    /// Discovery can retire a route that the connected Gateway still serves. A refused or failed check
+    /// closes the connection, so this runs only while packets show that the network works.
+    private func checkRouteIfDue() {
+        guard self.routeCheck == nil, self.clock.now() >= self.nextRouteCheck else { return }
+        self.routeCheck = Task {
+            _ = try? await self.verifiedTarget()
+            self.routeCheck = nil
+        }
+    }
+
+    private func hears(
+        _ current: (id: UUID, connection: any OpenClawIDNodeConnection, key: String),
+        since datagrams: UInt64,
+        polls: Int) async throws -> Bool
+    {
+        for _ in 0..<polls {
+            if await current.connection.receivedDatagrams() != datagrams { return true }
+            try await self.clock.sleep(.milliseconds(500))
+            try self.checkActive(connectionID: current.id)
+        }
+        return await current.connection.receivedDatagrams() != datagrams
+    }
+
+    /// Succeeds when the peer answers on the open connection; redials only when it stays silent.
+    public func ping() async throws {
+        try self.checkActive()
+        if let current = self.active {
+            let datagrams = await current.connection.receivedDatagrams()
+            if try await self.hears(current, since: datagrams, polls: 6) { return }
+        }
+        try await self.checkLiveness()
+    }
+
+    /// Keeps the open connection if it still answers after a fresh one is admitted, else replaces it.
+    private func settleProbe(
+        _ fresh: any OpenClawIDNodeConnection,
+        key: String,
+        current: (id: UUID, connection: any OpenClawIDNodeConnection, key: String)?,
+        datagrams: UInt64) async throws
+    {
+        do {
+            guard let current, self.active?.id == current.id,
+                  try await !self.hears(current, since: datagrams, polls: 3)
+            else {
+                await fresh.close(code: 0)
+                return
+            }
+            let received = await fresh.receivedDatagrams()
+            try self.checkActive(connectionID: current.id)
+            guard key == self.latestKey else { throw OpenClawIDNodeTransportError.closed }
+            self.activate(fresh, key: key, datagrams: received)
+            await current.connection.close(code: 10)
+        } catch {
+            await fresh.close(code: 0)
+            throw error
+        }
+    }
+
+    /// Verifies the route and proves admission on a fresh connection.
     public func checkLiveness() async throws {
         try self.checkActive()
         if let probe = self.probe { return try await probe.value }
         let current = self.active
-        self.lastProbe = self.clock.now()
         let task = Task {
-            let (connection, _) = try await self.dial()
-            await connection.close(code: 0)
+            let datagrams = await current?.connection.receivedDatagrams() ?? 0
+            let (fresh, key) = try await self.dial()
+            try await self.settleProbe(fresh, key: key, current: current, datagrams: datagrams)
         }
         self.probe = task
         let requiresProof = self.requiresProof
@@ -391,7 +500,6 @@ public actor OpenClawIDNodeTunnel: Observable {
             }
             self.probe = nil
             try self.checkActive()
-            self.lastReceived = self.clock.now()
         } catch {
             self.probe = nil
             if requiresProof, Task.isCancelled { throw CancellationError() }
@@ -417,6 +525,10 @@ public actor OpenClawIDNodeTunnel: Observable {
         self.probe = nil
         self.watchdog?.cancel()
         self.watchdog = nil
+        self.networkWatcher?.cancel()
+        self.networkWatcher = nil
+        self.routeCheck?.cancel()
+        self.routeCheck = nil
         self.closeWatcher?.cancel()
         self.closeWatcher = nil
         self.active = nil

@@ -31,7 +31,12 @@ export type StepFactory = (
 ) => RunStepOptions;
 
 export function createGitStepFactory(root: string, step: StepFactory) {
-  return (name: string, ...args: string[]) => step(name, ["git", "-C", root, ...args], root);
+  return (name: string, ...args: string[]) => {
+    if (args[0] === "fetch") {
+      args.splice(1, 0, "--no-auto-maintenance");
+    }
+    return step(name, ["git", "-C", root, ...args], root);
+  };
 }
 
 const MINIMUM_GIT_VERSION = [2, 31] as const;

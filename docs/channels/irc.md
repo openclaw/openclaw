@@ -6,8 +6,7 @@ read_when:
   - You are configuring IRC allowlists, group policy, or mention gating
 ---
 
-Use IRC when you want OpenClaw in classic channels (`#room`) and direct messages.
-Install the official IRC plugin, then configure it under `channels.irc`.
+Connect OpenClaw to IRC channels (`#room`) and direct messages with the official IRC plugin.
 
 ## Quick start
 
@@ -43,13 +42,11 @@ openclaw channels status --probe
 Config changes follow [hot reload](/gateway/configuration/hot-reload). If the
 Gateway is offline, start it with `openclaw gateway run`.
 
-Prefer a private IRC server for bot coordination. If you intentionally use a public IRC network, common choices include Libera.Chat, OFTC, and Snoonet. Avoid predictable public channels for bot or swarm backchannel traffic.
+Prefer a private IRC server. Do not coordinate bots in a public channel that others can find.
 
 ## Inbound durability
 
-OpenClaw writes each accepted IRC `PRIVMSG` to its durable ingress queue before normal policy checks and agent dispatch. Pending or retryable messages survive a Gateway restart and remain serialized per channel or direct-message peer.
-
-IRC does not provide a replayable delivery ID or resend messages missed by a disconnected client. OpenClaw therefore assigns a local ID that is stable only within the current TCP connection. The queue protects the local accept-to-dispatch window; it cannot recover a message that never reached OpenClaw or deduplicate a server resend across connections.
+Channel messages that OpenClaw has received survive a restart. IRC does not resend messages missed while the bot is disconnected, so those are lost. Pending DMs are also dropped on reconnect, because someone else can take over a nickname.
 
 ## Connection settings
 
@@ -68,32 +65,15 @@ IRC does not provide a replayable delivery ID or resend messages missed by a dis
 
 Named accounts inherit the channel-wide reply mode; override it with `channels.irc.accounts.<id>.replyToMode`.
 
-In the default `hybrid` reload mode, adding or editing a non-default named account
-restarts only that IRC account. Other account connections and the Gateway stay
-running, and manually stopped accounts stay stopped. Shared IRC settings,
-`accounts.default`, and account removal restart the whole IRC channel because
-they can affect inheritance or account selection.
+Adding or editing a named account reconnects only that account. Changing shared IRC
+settings or `accounts.default`, or removing an account, reconnects all IRC accounts.
 
-An account restart finishes accepted message admissions before closing its
-ingress queue; the replacement monitor recovers pending channel messages from
-that same queue. Messages missed while disconnected cannot be recovered, and
-pending DMs from an earlier connection are discarded because IRC nicknames can
-change owners.
-
-A dropped network path can leave the socket open with nothing arriving. When the
-server has sent nothing for two minutes, OpenClaw sends it a `PING`; after four
-minutes of silence it closes the connection and reconnects.
+If the server is silent for four minutes, OpenClaw reconnects.
 
 ## Outbound text
 
-IRC sends Markdown as plain text, preserving code contents and link destinations.
-Long replies are rendered before splitting into IRC messages, so code fences and
-inline formatting remain consistent across chunk boundaries. `textChunkLimit`
-and `streaming.chunkMode` control text splitting; the socket also enforces
-IRC's line-size limit.
-
-If nonempty text becomes empty during formatting or IRC sanitization, the send
-fails instead of reporting delivery. Reply references do not count as message content.
+Markdown is sent as plain text that keeps code and link URLs. `textChunkLimit` and
+`streaming.chunkMode` control how long replies are split.
 
 Send directly to a channel or nick with the message CLI:
 
@@ -103,7 +83,7 @@ openclaw message send --channel irc --target '#openclaw' --message 'Hello from O
 
 ## Security defaults
 
-- IRC uses raw TCP/TLS sockets outside OpenClaw operator-managed forward proxy routing. In deployments that require all egress through that forward proxy, set `channels.irc.enabled=false` unless direct IRC egress is explicitly approved.
+- IRC connects directly and does not use an operator-managed forward proxy. If all traffic must go through that proxy, set `channels.irc.enabled=false`.
 - `channels.irc.dmPolicy` defaults to `"pairing"`: unknown DM senders get a pairing code you approve with `openclaw pairing approve irc <code>`.
 - `channels.irc.groupPolicy` defaults to `"allowlist"`.
 - With `groupPolicy="allowlist"`, set `channels.irc.groups` to define allowed channels.
@@ -111,10 +91,10 @@ openclaw message send --channel irc --target '#openclaw' --message 'Hello from O
 
 ## Access control
 
-There are two separate "gates" for IRC channels:
+An IRC channel message must pass two checks:
 
-1. **Channel access** (`groupPolicy` + `groups`): whether the bot accepts messages from a channel at all.
-2. **Sender access** (`groupAllowFrom` / per-channel `groups["#channel"].allowFrom`): who is allowed to trigger the bot inside that channel.
+1. **Channel access** (`groupPolicy` + `groups`): does the bot accept messages from this channel?
+2. **Sender access** (`groupAllowFrom` or `groups["#channel"].allowFrom`): can this person trigger the bot there?
 
 Config keys:
 
@@ -129,11 +109,7 @@ Bare nick matching is mutable and only enabled when `channels.irc.dangerouslyAll
 
 ### Common gotcha: `allowFrom` is for DMs, not channels
 
-If you see logs like:
-
-- `irc: drop group sender alice!ident@host (policy=allowlist)`
-
-...it means the sender wasn't allowed for **group/channel** messages. Fix it by either:
+`irc: drop group sender alice!ident@host (policy=allowlist)` in the logs means the sender is not allowed in **channels**. Fix it by either:
 
 - setting `channels.irc.groupAllowFrom` (global for all channels), or
 - setting per-channel sender allowlists: `channels.irc.groups["#channel"].allowFrom`
@@ -155,11 +131,9 @@ Example (allow anyone in `#openclaw` to talk to the bot):
 
 ## Reply triggering (mentions)
 
-Even if a channel is allowed (via `groupPolicy` + `groups`) and the sender is allowed, OpenClaw defaults to **mention-gating** in group contexts. The bot counts as mentioned when the message contains the connected bot nick or matches your configured mention patterns.
+By default the bot replies in channels only when a message contains its nick or matches a configured mention pattern. Other messages log `drop channel … (missing-mention)`.
 
-That means you may see logs like `drop channel … (missing-mention)` unless the message includes a mention pattern that matches the bot.
-
-To make the bot reply in an IRC channel **without needing a mention**, disable mention gating for that channel:
+To reply **without a mention** in one channel:
 
 ```json5
 {
@@ -177,7 +151,7 @@ To make the bot reply in an IRC channel **without needing a mention**, disable m
 }
 ```
 
-Or to allow **all** IRC channels (no per-channel allowlist) and still reply without mentions:
+To allow **all** channels and reply without mentions:
 
 ```json5
 {
@@ -248,7 +222,7 @@ Notes:
 - Run `openclaw doctor --fix` to migrate retired unprefixed keys to `id:` entries before starting the Gateway.
 - The first matching sender policy wins; `"*"` is the wildcard fallback.
 
-For more on group access vs mention-gating (and how they interact), see: [/channels/groups](/channels/groups).
+See [Groups](/channels/groups) for shared rules.
 
 ## NickServ
 

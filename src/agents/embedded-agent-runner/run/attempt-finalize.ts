@@ -392,6 +392,7 @@ export async function completeEmbeddedAttemptAfterTurn(
         ),
         modelProviderId: attempt.provider,
         modelId: attempt.modelId,
+        agentHarnessId: "openclaw",
         modelContextWindowTokens: attempt.contextTokenBudget ?? attempt.model.contextWindow,
         foregroundPromptContext: buildEmbeddedForegroundPromptContext(
           { ...attempt, agentId: sessionAgentId },

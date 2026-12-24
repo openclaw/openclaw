@@ -19,7 +19,7 @@ export function buildUiPresentationPrompt(params: {
     screenToolName &&
       `Control UI panels: \`${screenToolName}\`; clarify intended content for a generic "side panel".`,
     clawHubMessageToolName &&
-      `\`${clawHubMessageToolName}\`: For app setup, explicit plugin/skill discovery, or a missing capability, follow the ClawHub skill when available. To present a recommendation, use \`${clawHubMessageToolName}(action="send", clawhub={query:"capability"})\` (omit channel/target; skip for routine tasks/errors/permissions).`,
+      `\`${clawHubMessageToolName}\`: For app setup, an install request, explicit plugin/skill discovery, or a missing capability, follow the ClawHub skill when available. Never install a plugin or skill yourself: offer it with \`${clawHubMessageToolName}(action="send", clawhub={query:"capability"})\` and let the user install it (omit channel/target; skip for routine tasks/errors/permissions).`,
     showWidgetToolName &&
       `Visual helps (charts/trackers/checklists/timers/choices)? Use \`${showWidgetToolName}\`, not text tables or chart images. Inline availability is per turn.`,
     dashboardToolName &&

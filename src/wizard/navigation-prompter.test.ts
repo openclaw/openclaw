@@ -2,6 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
 import {
+  runWizardStepWithBackFromFirstPrompt,
   runWizardWithPromptNavigation,
   runWizardWithPromptNavigationScope,
 } from "./navigation-prompter.js";
@@ -133,4 +134,52 @@ it("preserves optional client actions inside a navigation scope", async () => {
   expect(outcome).toEqual({ status: "completed", value: "completed" });
   expect(deviceCode).toHaveBeenCalledWith({ title: "Link device", code: "ABCD" });
   expect(openUrl).toHaveBeenCalledWith("https://example.com/link");
+});
+
+it("lets optional text leave a provider step and locks back after a blank answer", async () => {
+  const optionalText = vi.fn<WizardPrompter["text"]>().mockResolvedValue("");
+  optionalText.mockRejectedValueOnce(back);
+  const select = scriptedSelect("done");
+  const base = createWizardPrompter({ optionalText, select });
+  const run = () =>
+    runWizardStepWithBackFromFirstPrompt(base, async (prompter) => {
+      await prompter.optionalText?.({ message: "Account label" });
+      return await pick(prompter, "Next", ["done"]);
+    });
+  await expect(run()).resolves.toEqual({ status: "back" });
+  expect(optionalText.mock.calls[0]?.[0].navigation?.canGoBack).toBe(true);
+  await expect(run()).resolves.toEqual({ status: "completed", value: "done" });
+  expect(selectParamsAt(select, 0).navigation?.canGoBack).toBe(false);
+  expect(base.text).not.toHaveBeenCalled();
+});
+
+it("leaves a step only from its first question", async () => {
+  const leaving = scriptedSelect(back);
+  await expect(
+    runWizardStepWithBackFromFirstPrompt(createWizardPrompter({ select: leaving }), (prompter) =>
+      pick(prompter, "First", ["alpha"]),
+    ),
+  ).resolves.toEqual({ status: "back" });
+
+  const answering = scriptedSelect("alpha", "two");
+  const outcome = await runWizardStepWithBackFromFirstPrompt(
+    createWizardPrompter({ select: answering }),
+    async (prompter) => [
+      await pick(prompter, "First", ["alpha"]),
+      await pick(prompter, "Second", ["two"]),
+    ],
+  );
+  expect(outcome).toEqual({ status: "completed", value: ["alpha", "two"] });
+  expect(selectParamsAt(answering, 0).navigation).toMatchObject({ canGoBack: true });
+  expect(selectParamsAt(answering, 1).navigation).toMatchObject({ canGoBack: false });
+
+  const locked = scriptedSelect("alpha");
+  await runWizardStepWithBackFromFirstPrompt(
+    createWizardPrompter({ select: locked }),
+    async (prompter, lockBack) => {
+      lockBack();
+      return await pick(prompter, "First", ["alpha"]);
+    },
+  );
+  expect(selectParamsAt(locked, 0).navigation).toMatchObject({ canGoBack: false });
 });

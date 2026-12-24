@@ -1101,7 +1101,7 @@ export default definePluginEntry({
         return (
           "Check the model ID with `openclaw models list --refresh --provider ollama`. " +
           (local
-            ? "If discovery is not configured, set OLLAMA_API_KEY=ollama-local for a keyless server."
+            ? "If discovery is not configured, set the OLLAMA_API_KEY environment variable to ollama-local for a keyless server, both for this command and for the Gateway."
             : "If the server requires a key, check its configured credentials.")
         );
       },

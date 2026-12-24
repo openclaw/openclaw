@@ -25,9 +25,9 @@ for common tasks; you do not need to write a plugin to use them.
 | Let another service start work through an HTTP request                                                         | **[Webhooks](/automation/cron-jobs#webhooks)**                          |
 | Export telemetry rather than change behavior                                                                   | **[Diagnostic events](/gateway/logging#diagnostics-and-opentelemetry)** |
 
-These are separate systems. `hooks.internal` configures this page's event
-handlers; `hooks.enabled` configures HTTP ingress. Internal event names such as
-`message:received` are not typed plugin names such as `message_received`.
+`hooks.internal` configures this page's event handlers; `hooks.enabled` configures
+HTTP webhooks. Internal event names such as `message:received` differ from plugin
+hook names such as `message_received`.
 
 <Warning>
 Internal hooks are trusted code, not sandboxed scripts. They run with the
@@ -37,9 +37,8 @@ before enabling it, especially code from a workspace or downloaded package.
 
 ## Quick start
 
-Start with `command-logger`: it needs no extra binaries or model calls and gives
-you a concrete file to inspect. Run these commands on the **Gateway host**, with
-the same profile and config as that Gateway:
+Start with `command-logger`: it needs no extra binaries or model calls. Run these
+commands on the **Gateway host**, with the same profile and config as that Gateway:
 
 ```bash
 openclaw hooks list
@@ -61,8 +60,7 @@ tail -n 5 ~/.openclaw/logs/commands.log
 
 Look for a new JSON line with `"action":"new"` or `"action":"reset"`, a recent
 `timestamp`, and that conversation's `sessionKey`. With a custom state directory,
-read `<stateDir>/logs/commands.log` instead. This proves that a handler ran;
-`openclaw hooks check` alone does not.
+read `<stateDir>/logs/commands.log` instead.
 
 The log contains session and sender identifiers. Disable the hook after trying
 it if you do not want to retain those records:
@@ -73,83 +71,60 @@ openclaw hooks disable command-logger
 
 ### Eligible, enabled, and loaded
 
-Keep these three checks separate:
+A hook runs only when all three are true:
 
 - **Requirements satisfied**: the hook's OS, binaries, environment, and config
-  requirements pass on the host doing the check.
-- **Enabled by config**: the per-hook/source policy allows it. Workspace hooks
-  require explicit opt-in; bundled and managed hooks do not require that
-  per-hook flag when broad discovery is enabled.
-- **Loaded**: the running Gateway selected the hook, imported its handler, and
-  registered its events. This also requires the master switch and configured
-  name selection to allow it.
+  requirements pass on that host.
+- **Enabled by config**: workspace hooks always need an explicit opt-in; bundled
+  and managed hooks do not when broad discovery is on.
+- **Loaded**: the running Gateway selected the hook and imported its handler.
 
-The CLI's `ready`, `eligible`, and `loadable` fields describe the first two checks
-plus a nonempty event list. They do **not** prove that the Gateway imported the
-handler, that the global selection includes it, or that its event has fired.
+The CLI's `ready`, `eligible`, and `loadable` fields cover only the first two. They
+do **not** prove that the Gateway loaded the handler or that its event has fired.
 After changes, check the actual side effect or hook-specific log.
 
-Config reload prepares the selected handlers before replacing them together.
-If a selected handler cannot load, the previous handlers stay active. An event
-already running finishes with its original handlers; subsequent events use the
-new selection. Reload does not replay `gateway:startup`.
+If a selected handler cannot load after a config reload, the previous handlers stay
+active. Reload does not replay `gateway:startup`.
 
 ### Local, remote, and agent scope
 
-`hooks list`, `info`, and `check` request the selected Gateway's inventory. An
-implicit local Gateway can fall back to local discovery when unavailable or
-when it lacks the report method. A configured remote Gateway or explicit
-`OPENCLAW_GATEWAY_URL` does not fall back to your laptop's hooks on failure.
+`hooks list`, `info`, and `check` ask the selected Gateway. If an implicit local
+Gateway is unavailable, they inspect local files instead. A configured remote
+Gateway or explicit `OPENCLAW_GATEWAY_URL` has no such fallback.
 
-`hooks enable` and `hooks disable` always inspect and modify **local config**.
-They do not update a remote Gateway over RPC. Run them on the Gateway host to
-change that host's hooks.
+`hooks enable` and `hooks disable` always change **local config**. Run them on the
+Gateway host to change that host's hooks.
 
-`--agent <id>` selects the workspace to inspect, not an isolated hook registry.
-The saved `hooks.internal.entries.<hookKey>` entry is global. The Gateway
-loads directory hooks from its selected workspace into a process-wide registry;
-it does not load every agent's `hooks/` directory merely because you inspected
-it. A loaded handler must filter the event's agent or session when it should
-only act for a particular agent. See [Hook discovery](/automation/hooks/configuration#hook-discovery).
+`--agent <id>` selects the workspace to inspect. It does not limit a hook to that
+agent: the saved `hooks.internal.entries.<hookKey>` entry is global, and a handler
+must filter the event's agent or session itself. See
+[Hook discovery](/automation/hooks/configuration#hook-discovery).
 
 ## Plugin hooks
 
-Plugin-managed internal hooks appear as `plugin:<id>` in `hooks list`. They
-participate in this event system, but you enable or disable the owning plugin
-rather than toggling them with `hooks enable` or `hooks disable`. The directory
-loader's configured-name selection is not a policy gate for typed `api.on`
-hooks or a substitute for plugin activation.
+Hooks that a plugin provides appear as `plugin:<id>` in `hooks list`. Enable or
+disable the owning plugin instead of using `hooks enable` or `hooks disable`.
 
-The legacy `api.registerHook` API registers internal events. It does not invoke
-typed lifecycle names such as `before_tool_call`, `message_received`, or
-`session_start`; registering those names emits a warning directing authors to
-`api.on(...)`. For new integrations needing typed lifecycle control, use the
-[Plugin hooks](/plugins/hooks) reference.
+The legacy `api.registerHook` API registers internal events only. Registering names
+such as `before_tool_call`, `message_received`, or `session_start` with it logs a
+warning; use `api.on(...)` from the [Plugin hooks](/plugins/hooks) reference.
 
 ## Best practices
 
-Handlers for one event run sequentially: family listeners first, then exact
-listeners, in registration order within each group. The dispatcher awaits each
-handler, catches and logs thrown errors, and continues to later handlers.
-There is no priority option for directory hooks.
+Handlers for one event run one after another: family listeners first, then exact
+listeners, in registration order. A thrown error is logged and later handlers still
+run. There is no priority option. Different events can overlap.
 
-This sequencing does not serialize different events. Message notifications,
-patch notifications, and automatic reset work can overlap with other events and
-agent processing. There is no general handler timeout, cancellation signal,
-durable event queue, automatic retry, or exactly-once guarantee. Restart or
-process exit can lose in-flight work.
+There is no handler timeout, automatic retry, or exactly-once guarantee. A restart
+can lose work in progress. So:
 
-Keep side effects short and bounded. Await the work that belongs to the handler,
-set timeouts on network calls, limit data sizes, and design repeatable operations
-so retries do not duplicate their effects. Do not use `void doHeavyWork(event)` as a general solution: that work
-escapes the handler's wait/error boundary and can outlive its session or process.
-If work needs a durable job lifecycle, use an automation or service that owns it.
-
-Filter unrelated events early and avoid logging message bodies, whole config
-objects, or credentials. Message and session data can be private. Keep only the
-minimum needed for the side effect, protect output files, and set retention.
-Long-lived timers, watchers, sockets, and clients belong to a plugin service
-with an explicit shutdown lifecycle, not a request/event handler.
+- Keep side effects short, await your own work, and set timeouts on network calls.
+- Make operations safe to repeat.
+- Filter unrelated events early.
+- Do not log message bodies, whole config objects, or credentials. Protect output
+  files and set retention.
+- For durable jobs, use an [automation](/automation/cron-jobs). For timers,
+  watchers, sockets, and clients, use a plugin service with a shutdown step.
 
 ## CLI reference
 
@@ -157,9 +132,6 @@ See [`openclaw hooks`](/cli/hooks) for every public report and toggle option,
 JSON output fields, exit behavior, and install/update aliases.
 
 ## Detailed topics
-
-These pages hold the reference and how-to material that used to follow the
-quick start on this page.
 
 | Page                                                                | Read it when                                                                            |
 | ------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
@@ -169,11 +141,9 @@ quick start on this page.
 | [Hook event types and context](/automation/hooks/event-types)       | You need an event key's trigger, wait behavior, or context fields.                      |
 | [Hook troubleshooting](/automation/hooks/troubleshooting)           | A hook is not discovered, not eligible, or not executing.                               |
 
-## Where each section moved
+<a id="where-each-section-moved" />
 
-Every section heading from the previous single-page version keeps its anchor
-here, so an existing link such as `/automation/hooks#session-memory` still
-resolves. Each entry points at the page that now holds the content.
+## Section index
 
 - <a id="writing-hooks" />[Writing hooks](/automation/hooks/writing-hooks#writing-hooks)
 - <a id="hook-structure" />[Hook structure](/automation/hooks/writing-hooks#hook-structure)

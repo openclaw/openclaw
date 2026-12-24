@@ -17,8 +17,6 @@ import {
   createEmbeddedRunHandle,
 } from "../agents/embedded-agent-runner/runs.test-support.js";
 import { WORKTREE_MUTATION_LEASE_SCOPE } from "../agents/worktrees/capacity-contract.js";
-import { retiredCheckoutRecordId } from "../agents/worktrees/orphan-paths.js";
-import { updateRegistryWorktree } from "../agents/worktrees/registry.js";
 import { getRegistryWorktree } from "../agents/worktrees/registry.test-support.js";
 import { acquireWorktreeRunLease } from "../agents/worktrees/run-lease.js";
 import {
@@ -26,13 +24,13 @@ import {
   ManagedWorktreeService,
   WorktreeSnapshotError,
 } from "../agents/worktrees/service.js";
+import { expireRemovedWorktree } from "../agents/worktrees/service.test-support.js";
 import {
   applySessionEntryLifecycleMutation,
   loadSessionEntry,
   patchSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import { recordSessionParticipant } from "../config/sessions/session-accessor.sqlite-participants.native.js";
-import { ignoreMissingPath } from "../infra/errno.js";
 import * as workerAdmission from "../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../infra/sqlite-worker-owner-probe.test-support.js";
 import { applySessionEntryPatch } from "../plugin-sdk/session-store-runtime.js";
@@ -956,8 +954,8 @@ test("automatic archive preserves a checkout rearchived during cleanup", async (
   await expect(fixture.transcript()).resolves.toEqual(transcript);
 });
 
-test.each(["expired", "source-missing"] as const)(
-  "patch preserves an archived conversation on %s restore failure",
+test.each(["expired", "source-missing", "expired-source-missing"] as const)(
+  "unarchive handles a removed worktree (%s)",
   async (failure) => {
     const fixture = await archiveFixture();
     const { worktree, workspace } = fixture;
@@ -966,32 +964,27 @@ test.each(["expired", "source-missing"] as const)(
     await patchSessionEntryCore(fixture.scope, (entry) => ({ ...entry!, archivedAt: 1 }), {
       skipMaintenance: true,
     });
-    if (failure === "expired") {
-      // Model completed physical cleanup: GC correctly defers expiry while the
-      // retired checkout remains, which depends on host load and process visibility.
-      const parent = path.dirname(worktree.path);
-      const siblings = (await fs.readdir(parent).catch(ignoreMissingPath)) ?? [];
-      for (const name of siblings) {
-        if (retiredCheckoutRecordId(name) === worktree.id) {
-          await fs.rm(path.join(parent, name), { recursive: true, force: true });
-        }
-      }
-      await updateRegistryWorktree(process.env, worktree.id, {
-        removedAt: Date.now() - 31 * 24 * 60 * 60 * 1000 - 1,
-      });
-      await new ManagedWorktreeService().gc();
+    if (failure !== "source-missing") {
+      await expireRemovedWorktree(worktree);
       expect(fixture.registry()).toBeUndefined();
-    } else if (failure === "source-missing") {
+    }
+    if (failure !== "expired") {
       await fs.rename(workspace, `${workspace}-offline`);
     }
     const restored = await fixture.patch({ archived: false });
+    if (failure === "expired") {
+      expect(restored).toMatchObject({ ok: true });
+      expect(fixture.entry()?.archivedAt).toBeUndefined();
+      expect(fixture.registry()).toBeUndefined();
+      await expect(fixture.transcript()).resolves.toEqual(transcript);
+      await expect(fs.access(worktree.path)).rejects.toThrow();
+      return;
+    }
     expect(restored).toMatchObject({ ok: false, error: { code: "UNAVAILABLE", retryable: true } });
     expect(restored.error?.message).toContain("worktree");
     expect(restored.error?.message).not.toMatch(/worktree slot/i);
     expect(restored.error?.message).toContain("new worktree task");
-    expect(restored.error?.message).toContain(
-      failure === "expired" ? "expired" : "source repository is missing",
-    );
+    expect(restored.error?.message).toContain("source repository is missing");
     await expect(fixture.transcript()).resolves.toEqual(transcript);
     expect(fixture.entry()?.archivedAt).toBe(1);
     await expect(fs.access(worktree.path)).rejects.toThrow();

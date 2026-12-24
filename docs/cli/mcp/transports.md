@@ -1,5 +1,5 @@
 ---
-summary: "Stdio, SSE/HTTP, and Streamable HTTP transport fields plus the MCP OAuth workflow"
+summary: "Config fields for local and remote MCP servers, and how to sign in with OAuth"
 title: "Transports and OAuth"
 read_when:
   - Choosing a transport for a saved MCP server
@@ -7,98 +7,73 @@ read_when:
   - Running or repairing the MCP OAuth login flow
 ---
 
-These are the transport shapes a saved MCP server definition can use, and the
-OAuth workflow that HTTP transports can authenticate with.
-
-When Codex owns the MCP connection, explicit `connectionTimeoutMs` values control
-startup, including initialization and initial tool discovery, and
-`requestTimeoutMs` values control tool calls. OpenClaw preserves millisecond
-precision when converting these values to Codex's seconds-based settings; unset
-values keep Codex's defaults. The `supportsParallelToolCalls` hint is also
-forwarded. Codex can additionally run tools with a `readOnlyHint` annotation in
-parallel.
+An MCP server is either a local program (stdio) or a remote URL. These are the
+fields you can set for each one under `mcp.servers.<name>`.
 
 ## Stdio transport
 
-Launches a local child process and communicates over stdin/stdout.
+Starts a local program and talks to it over standard input and output.
 
-| Field     | Description                       |
-| --------- | --------------------------------- |
-| `command` | Executable to spawn (required)    |
-| `args`    | Array of command-line arguments   |
-| `env`     | Extra environment variables       |
-| `cwd`     | Working directory for the process |
+| Field     | Description                          |
+| --------- | ------------------------------------ |
+| `command` | Program to start (required).         |
+| `args`    | Command-line arguments, as an array. |
+| `env`     | Extra environment variables.         |
+| `cwd`     | Working directory.                   |
 
-`workingDirectory` is a retired alias for `cwd`. The MCP server schema rejects
-it with `Unrecognized key: "workingDirectory"`. Use `cwd` in new config; run
-`openclaw doctor --fix` to migrate existing values to `cwd`.
+If your config still has `workingDirectory`, run `openclaw doctor --fix` to change it
+to `cwd`.
 
-Shutdown can force a slow anchor and relay to exit after their control, output,
-and lineage pipes close. A still-live anchor is killed and reaped through its
-relay. If the anchor group is already gone, the host can kill an unresponsive
-relay directly. The host then confirms actual exit and group disappearance. Confirmed cleanup
-completes normally; a later connection starts a fresh server. Unconfirmed cleanup still reports an error with the missing
-closure facts, elapsed time, and any failed signal delivery. The cleanup deadline
-does not change when shutdown escalates.
-
-For a supported `docker run` command, OpenClaw assigns container ownership labels
-and a temporary Docker CID file. Closing the connection sends the container's
-configured stop signal with the existing two-second stdio grace, then removes
-that exact container through the same Docker daemon, including when initialization
-times out. On Gateway startup, OpenClaw also reclaims labeled containers from a previous
-Gateway whose process is proven to have exited. Containers without this state
-directory's ownership label are left alone; an unavailable daemon or an unknown
-process identity produces a warning and preserves the container.
-
-Connection deadlines stay unchanged. If Docker is still creating a container,
-cleanup retains its client and exclusive state ownership until Docker reports
-the container ID or the client exits. A warning identifies pending cleanup.
-Unconfirmed removal also retains state ownership; inspect Docker and restart the
-owning OpenClaw process before retrying.
-
-This also supports a single literal `sh -c 'exec docker run ...'` wrapper.
-Shell expansions, pipelines, additional commands, unknown Docker options, existing
-CID files, and `openclaw.mcp.*` label conflicts disable automatic container custody
-and produce a warning. The original command still runs. Use a direct `docker run`
-argument array for predictable cleanup. Recovery inspects only Docker daemons
-referenced by the current enabled MCP configuration, so retain the server definition
-until any containers from an interrupted Gateway have been reclaimed.
+**Docker.** For `docker run`, give the command and its arguments directly, not
+through a shell script. OpenClaw then stops and removes the container when the
+connection closes, and cleans up after a crash at the next Gateway start. Keep the
+server in your config until that is done. If a log warning says that a container
+could not be removed, check Docker and restart OpenClaw.
 
 <Warning>
-**Stdio env safety filter**
-
-OpenClaw rejects interpreter-startup, loader-hijack, and shell-init env keys before spawning a stdio MCP server, even if they appear in a server's `env` block. This uses the same host environment security policy as other OpenClaw-spawned processes: it blocks known interpreter startup hooks (for example `NODE_OPTIONS`, `PYTHONSTARTUP`, `PERL5OPT`, `RUBYOPT`, `BASHOPTS`, `KSH_ENV`), shared-library and function-injection prefixes (`DYLD_*`, `LD_*`, `BASH_FUNC_*`), and similar runtime-control variables. Startup drops these silently and logs a warning so they cannot inject an implicit prelude, swap the interpreter, enable a debugger, or hijack the dynamic linker against the stdio process. An explicit allowlist keeps ordinary MCP credential env vars usable (`GITHUB_TOKEN`, `GH_TOKEN`, `GITLAB_TOKEN`, `NPM_TOKEN`, `NODE_AUTH_TOKEN`, `DATABASE_URL`, `MONGODB_URI`, `REDIS_URL`, `AMQP_URL`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`), along with ordinary proxy and server-specific env vars (`HTTP_PROXY`, custom `*_API_KEY`, etc.). Other `AWS_*` keys such as `AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE` remain blocked because they point at credential files rather than carry a credential value directly.
-
-If your MCP server genuinely needs one of the blocked variables, set it on the gateway host process instead of under the stdio server's `env`.
+OpenClaw ignores `env` variables that can change how a program is loaded, such as `NODE_OPTIONS`, `PYTHONSTARTUP`, `PERL5OPT`, `RUBYOPT`, `BASHOPTS`, `KSH_ENV`, `LD_*`, `DYLD_*`, and `BASH_FUNC_*`, and logs a warning. It also ignores AWS variables that point to credential files, such as `AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE`. Ordinary tokens, API keys, and proxy variables work. If a server really needs a blocked variable, set it for the Gateway process.
 </Warning>
 
 ## SSE / HTTP transport
 
-Connects to a remote MCP server over HTTP Server-Sent Events.
+Connects to a remote server with HTTP Server-Sent Events. This is the default for a
+`url`. For the newer protocol, see
+[Streamable HTTP transport](#streamable-http-transport). Both use these fields:
 
-| Field                       | Description                                                      |
-| --------------------------- | ---------------------------------------------------------------- |
-| `url`                       | HTTP or HTTPS URL of the remote server (required)                |
-| `headers`                   | Optional key-value map of HTTP headers (for example auth tokens) |
-| `connectionTimeoutMs`       | Per-server connection timeout in ms (optional)                   |
-| `requestTimeoutMs`          | Per-server MCP request timeout in milliseconds                   |
-| `auth: "oauth"`             | Use MCP OAuth credentials saved by `openclaw mcp login`          |
-| `sslVerify`                 | Set false only for explicitly trusted private HTTPS endpoints    |
-| `clientCert` / `clientKey`  | mTLS client certificate and key paths                            |
-| `supportsParallelToolCalls` | Hint that concurrent calls are safe for this server              |
+| Field                       | Description                                                                                 |
+| --------------------------- | ------------------------------------------------------------------------------------------- |
+| `url`                       | HTTP or HTTPS URL (required).                                                               |
+| `transport`                 | `"sse"` (default) or `"streamable-http"`.                                                   |
+| `headers`                   | HTTP headers, for example for a token.                                                      |
+| `connectionTimeoutMs`       | Time allowed to connect, in milliseconds.                                                   |
+| `requestTimeoutMs`          | Time allowed for each request, in milliseconds.                                             |
+| `auth: "oauth"`             | Use the sign-in from `openclaw mcp login`. A static `Authorization` header is then ignored. |
+| `sslVerify`                 | Set to `false` only for a private HTTPS server that you trust.                              |
+| `clientCert`, `clientKey`   | Certificate and key paths for mutual TLS.                                                   |
+| `supportsParallelToolCalls` | The server can handle several tool calls at once.                                           |
 
-Example:
+Do not write tokens directly in the config. Use `${MCP_TOKEN}` and set the
+environment variable. `openclaw mcp doctor` warns about literal secrets in `headers`
+and `env`.
+
+If the connection drops during a tool call, OpenClaw reports the failure and does not
+repeat the call, because the tool may already have changed something.
+
+## Streamable HTTP transport
+
+Set `transport` to `"streamable-http"`. Without it, OpenClaw uses SSE.
 
 ```json
 {
   "mcp": {
     "servers": {
-      "remote-tools": {
-        "url": "https://mcp.example.com",
-        "auth": "oauth",
-        "requestTimeoutMs": 20000,
+      "streaming-tools": {
+        "url": "https://mcp.example.com/stream",
+        "transport": "streamable-http",
+        "connectionTimeoutMs": 10000,
+        "requestTimeoutMs": 30000,
         "headers": {
-          "Authorization": "Bearer <token>"
+          "Authorization": "Bearer ${MCP_TOKEN}"
         }
       }
     }
@@ -106,34 +81,93 @@ Example:
 }
 ```
 
-Sensitive values in `url` (userinfo) and `headers` are redacted in logs and status output. `openclaw mcp doctor` warns when sensitive-looking `headers` or `env` entries contain literal values, so operators can move those values out of committed config.
+If you have `type: "http"` from another MCP client, `openclaw mcp set` accepts it and
+`openclaw doctor --fix` corrects it in an existing config.
 
-Doctor checks the authored values, including values from `$include` files, before environment substitution. References such as `${MCP_TOKEN}` and `Bearer ${MCP_TOKEN}` do not trigger the literal-value warning when the variable is set. Nonempty literal fallbacks such as `${MCP_TOKEN:-literal-token}`, escaped placeholders, and literal text around references still warn; `Bearer` and `Basic` auth scheme prefixes are allowed. Connection probes still use the resolved values.
-
-If a legacy SSE message endpoint returns HTTP 404, or a stateful Streamable HTTP
-session expires, OpenClaw retires that connection and reconnects on the next
-discovery. The failed call is reported without replaying it, because a tool may
-have already changed state before the connection failed.
+OpenClaw supports servers that use MCP `2026-07-28` and older servers that use the
+`initialize` handshake. A tool call that needs a form is refused unless the server
+uses the older handshake and [MCP Apps](/cli/mcp/apps) is on.
 
 ## OAuth workflow
 
-OAuth is for HTTP MCP servers that advertise the MCP OAuth flow. Static `Authorization` headers are ignored for a server while `auth: "oauth"` is enabled. By default, OAuth credentials are shared and operator-managed. Credentials saved by `openclaw mcp login` work with embedded MCP, CLI runners, and the local Codex app-server.
+Use OAuth when the server supports it. By default, everyone who uses OpenClaw shares
+one sign-in. To give each person their own account, see
+[Separate accounts for each person](#separate-accounts-for-each-person).
 
-Native MCP OAuth sessions live in the owner-only shared SQLite database at `<state-dir>/state/openclaw.sqlite` (`mcp_oauth_stores`). The row can contain access and refresh tokens, dynamic client registration secrets, discovery metadata, and the temporary PKCE verifier. Refresh, login, and logout use the same SQLite lease, so parallel OpenClaw processes cannot consume one refresh token or resurrect a logged-out session.
+1. Save the server with OAuth:
 
-When OpenClaw uses dynamic client registration for the first time, it registers with the server's authorization server as `OpenClaw MCP` and sends the OpenClaw homepage and logo, which the server can show on its consent screen. A saved sign-in keeps the registration it was created with. A consent screen picks up changed registration details only after OpenClaw registers again, for example after `openclaw mcp logout <name>` and a new sign-in.
+   ```bash
+   openclaw mcp set docs '{"url":"https://mcp.example.com/mcp","transport":"streamable-http","auth":"oauth","oauth":{"scope":"docs.read"}}'
+   ```
 
-Upgrades from the retired `<state-dir>/mcp-oauth/*.json` store are handled only by `openclaw doctor --fix`. Runtime code never reads, writes, or falls back to those files.
+2. Sign in, and approve the request until the page says **You're connected.**
 
-OpenClaw reuses a saved client registration or token only when it records the authorization server that issued it, so it never presents those credentials to a different server. Sign-ins saved before OpenClaw recorded the issuer, including ones imported from the retired JSON store, show as needing sign-in. Sign in again to replace them; until then, OpenClaw withholds that server's account tools as described below.
+   ```bash
+   openclaw mcp login docs
+   ```
 
-Without shared credentials, turns continue without account tools. Owners can request a connection in direct chat. Only the reply button receives the address (**Sign in** in Control UI, `Connect <name>` elsewhere). Groups receive no button. Alternatively, run `openclaw mcp login <name>` with the Gateway running. Either method retains tokens through renewal across callback types. After approval, send another message without restarting the Gateway.
+3. Check it. If it shows `authorization-required`, sign in again.
 
-If a server rejects a token with `insufficient_scope`, OpenClaw preserves the requested scope and asks for `openclaw mcp login <name>` instead of repeating a refresh that cannot grant new scope. That login starts a new authorization request while keeping the previous token until replacement credentials are saved.
+   ```bash
+   openclaw mcp status --verbose
+   ```
 
-When a remote MCP service is already backed by a separate OpenClaw refresh-capable auth profile, you can optionally set `oauth.authProfileId`. OpenClaw refreshes either credential source before runtime projection and passes only the current access token to the downstream MCP client.
+The next message can use the account; you do not need to restart the Gateway. You can
+also ask the agent to connect in a direct chat and use its **Sign in** button.
 
-Set `oauth.identity: "per-requester"` when every authenticated sender should connect a separate account. Per-requester OAuth requires an HTTP server URL and cannot use `oauth.authProfileId`. Configure `gateway.publicOrigin` as the externally reachable HTTPS origin of the Gateway; HTTP is accepted only for literal loopback hosts (`localhost`, `127.0.0.1`, or `[::1]`) during local development. The provider redirects to `<gateway.publicOrigin>/oauth/mcp/callback` after authorization.
+To sign out, run `openclaw mcp logout docs`. If sign-in gets stuck, sign out and try
+again.
+
+<a id="use-the-manual-fallback-when-needed" />
+
+### If the browser is on another device
+
+If the page cannot load after you approve, copy its full address and pass it to the
+CLI, or paste it into the chat where you started:
+
+```bash
+openclaw mcp login docs --callback-url 'http://127.0.0.1:18789/oauth/mcp/callback?code=abc123&state=<state>'
+```
+
+The code works once. If the Gateway is stopped, use the `code` value from the address
+instead, and `--issuer` if the address contains `iss`:
+
+```bash
+openclaw mcp login docs --code abc123 --issuer https://accounts.example.com
+```
+
+With `gateway.publicOrigin` set, the browser returns to
+`<gateway.publicOrigin>/oauth/mcp/callback`, which also works from other devices.
+Otherwise it returns to `http://127.0.0.1:<gateway-port>/oauth/mcp/callback`.
+
+### Sign-in problems
+
+| Problem                                   | Fix                                                                |
+| ----------------------------------------- | ------------------------------------------------------------------ |
+| `invalid_redirect_uri`                    | Ask the provider to allow OpenClaw's callback address.             |
+| `invalid_scope`                           | Check which scopes the provider supports.                          |
+| `insufficient_scope`                      | Run `openclaw mcp login <name>` again to approve more permissions. |
+| An older sign-in shows as needing sign-in | Sign in again once.                                                |
+| Files remain in `<state-dir>/mcp-oauth/`  | Run `openclaw doctor --fix` to import them.                        |
+
+Sign-ins are stored in `<state-dir>/state/openclaw.sqlite`. Protect this file: it
+contains access and refresh tokens.
+
+### Use an existing auth profile
+
+If OpenClaw already has an auth profile for the service, set `oauth.authProfileId`
+instead of signing in again:
+
+```bash
+openclaw mcp set docs '{"url":"https://mcp.example.com/mcp","transport":"streamable-http","auth":"oauth","oauth":{"authProfileId":"docs:mcp"}}'
+```
+
+### Separate accounts for each person
+
+Set `oauth.identity: "per-requester"` so that each person connects their own account.
+This needs `gateway.publicOrigin`, the HTTPS address of your Gateway. Plain HTTP works
+only for `localhost`, `127.0.0.1`, or `[::1]`. You cannot combine it with
+`oauth.authProfileId`.
 
 ```json5
 {
@@ -156,172 +190,37 @@ Set `oauth.identity: "per-requester"` when every authenticated sender should con
 }
 ```
 
-The per-requester flow is sender-driven:
+When someone first uses the server, OpenClaw gives them a sign-in link. After they
+sign in, they repeat the request. In the Control UI, they can ask the agent to connect
+the server.
 
-1. The sender calls a tool from the server before connecting an account.
-2. OpenClaw returns a sign-in link for that sender instead of exposing another sender's credentials.
-3. The provider redirects through the Gateway callback. After the callback succeeds, the sender retries the tool call with their connected account.
+- Settings, `mcp login`, and `mcp logout` manage only the shared sign-in.
+- Scheduled jobs and subagents cannot use a person's account.
 
-In authenticated Control UI chat, ask the agent to connect the server to get
-an OAuth link for your current verified profile. Verified people using Gateway
-chat through a trusted proxy or calling the OpenAI-compatible APIs use the same
-personal account as MCP Apps. This does not change transport sender IDs or turn
-attribution. If you previously connected through a shared Gateway backend identity,
-sign in once as yourself; the existing backend credential is not copied or deleted.
-
-Settings → MCP and the CLI still manage shared operator credentials, not personal
-connections. Scheduled work and subagents do not inherit a person's account. If
-several people steer the same ongoing browser turn, start a new turn before
-requesting personal access.
-
-For per-requester accounts, missing `gateway.publicOrigin` is reported by the sign-in result and `openclaw doctor`. Shared operator sign-in instead falls back to the Gateway's loopback address. `openclaw mcp login` and `openclaw mcp logout` manage only shared credentials, not per-requester accounts.
-
-Sign-in links are single-use bearer links: any chat participant who opens one connects their own account to the sender the link was issued for. Use per-requester OAuth only on mutually trusted chat surfaces or in a private session; a requester-private sign-in handoff is tracked as follow-up work.
-
-The shared operator flow uses the following commands:
-
-<Steps>
-  <Step title="Save the server">
-    Add or update the server with `auth: "oauth"` and any optional OAuth metadata.
-
-    ```bash
-    openclaw mcp set docs '{"url":"https://mcp.example.com/mcp","transport":"streamable-http","auth":"oauth","oauth":{"scope":"docs.read"}}'
-    ```
-
-    For an auth-profile-backed bearer, save the profile binding:
-
-    ```bash
-    openclaw mcp set docs '{"url":"https://mcp.example.com/mcp","transport":"streamable-http","auth":"oauth","oauth":{"authProfileId":"docs:mcp"}}'
-    ```
-
-  </Step>
-  <Step title="Start login">
-    Run login to create the authorization request.
-
-    ```bash
-    openclaw mcp login docs
-    ```
-
-    With the Gateway running, login asks that Gateway to create the sign-in link and prints it. The provider redirects to `<gateway.publicOrigin>/oauth/mcp/callback`, or to `http://127.0.0.1:<gateway-port>/oauth/mcp/callback` without a public origin. Approve the request until the page says **You're connected.** The Gateway saves credentials in shared SQLite and the next agent turn can use them.
-
-    With the Gateway stopped, login keeps its local loopback flow: it starts a callback listener and waits for the browser to return. In an interactive terminal it also asks for the address the browser ended on, so a browser on another device can finish by pasting it; whichever answer comes first completes sign-in. Offline login resolves configured `mcp.servers`; the running Gateway can also resolve plugin-declared servers.
-
-    If the service declines to register OpenClaw, sign-in stops before the consent page. Chat, Settings, and the CLI show the HTTP status, any recognized OAuth error code, and a next step. For `invalid_redirect_uri`, ask the provider to approve OpenClaw's callback address. For `invalid_scope`, check which permissions the provider supports. After the provider or settings change, start sign-in again. The CLI omits the provider's raw registration response even with `--debug`.
-
-    Providers may register an HTTP loopback callback without a port, as allowed by RFC 8252. OpenClaw retains that registration for the same `127.0.0.1`, `[::1]`, or `localhost` callback while sending the listener's port in authorization and token requests. Other callback components must match; non-loopback callbacks still require an exact match.
-
-  </Step>
-  <Step title="Use the manual fallback when needed">
-    With a running Gateway, if the browser is on another device and cannot load the loopback callback, copy the complete failed redirect address. Paste it into the direct chat that started sign-in, or pass it to the CLI:
-
-    ```bash
-    openclaw mcp login docs --callback-url 'http://127.0.0.1:18789/oauth/mcp/callback?code=abc123&state=<state>'
-    ```
-
-    Keep the entire URL, including `state` and any `iss` value. The code is single-use and bound to the original state and PKCE verifier.
-
-    For an offline CLI attempt only, use the returned code with `--code`. If the redirect includes `iss`, pass its exact decoded value with `--issuer`:
-
-    ```bash
-    openclaw mcp login docs --code abc123 --issuer https://accounts.example.com
-    ```
-
-  </Step>
-  <Step title="Check authorization">
-    Use status or doctor to confirm that tokens are present and do not require additional authorization. If status reports `authorization-required` or doctor asks for additional authorization, run `openclaw mcp login <name>` again.
-
-    ```bash
-    openclaw mcp status --verbose
-    openclaw mcp doctor docs --probe
-    ```
-
-  </Step>
-  <Step title="Clear credentials">
-    Logout removes stored OAuth credentials but keeps the saved server definition.
-
-    ```bash
-    openclaw mcp logout docs
-    ```
-
-  </Step>
-</Steps>
-
-If the provider rotates tokens or the authorization state gets stuck, run `openclaw mcp logout <name>`, then repeat `login`. `logout` can clear credentials for a saved HTTP server even after `auth: "oauth"` has been removed from config, as long as the server name and URL still identify the credential store entry.
+<Warning>
+Anyone in the chat who opens a sign-in link connects their own account to the person the link was made for. Use this only in private chats or with people who trust each other.
+</Warning>
 
 ### Control UI callback relay
 
-For shared MCP sign-in in the Control UI, the provider normally sends your
-browser directly to your Gateway at `/oauth/provider/callback`. A remote Gateway
-can use a relay when the provider uses the configured `oauth.clientMetadataUrl`
-as the client ID. This lets one public client document serve Gateways at
-different HTTPS addresses without listing every address.
+When you sign in from the Control UI, the provider normally sends the browser back to
+`/oauth/provider/callback` on your Gateway. Some providers allow only the addresses listed in a public client
+document (`oauth.clientMetadataUrl`). If your Gateway is not listed, a relay page on
+the same site as that document can forward the browser instead. For
+`https://client.example.com/openclaw.json`, the document must list
+`https://client.example.com/oauth/relay/callback`.
 
-The Gateway checks the document's `redirect_uris`. It prefers its own callback
-if listed, including a matching HTTP loopback callback registered without a
-port. Otherwise it looks for the exact relay URI on the document's HTTPS
-origin. For example, a document at `https://client.example.com/openclaw.json`
-must list `https://client.example.com/oauth/relay/callback`. If the Gateway
-cannot read the document or neither callback is listed, it keeps its own
-callback; a provider requiring a listed URI may reject it.
+The relay page asks you to confirm your Gateway address first. Check it carefully, and
+use only a client document from a site you trust: its relay page sees the
+authorization code. `openclaw mcp login` and separate accounts do not use the relay.
 
-On first use, the relay page asks you to confirm your Gateway address before
-you sign in with the provider. Check the address, and use a client document
-from an origin you trust: its relay page receives the authorization code and
-forwards your browser to your Gateway. The Gateway, not the relay, exchanges
-the code for tokens. Dynamically registered clients, `openclaw mcp login`, and
-per-requester sign-in do not use this relay.
+## Codex
 
-## Streamable HTTP transport
+For servers that Codex connects to, `connectionTimeoutMs` limits startup and
+`requestTimeoutMs` limits tool calls. Without them, Codex uses its own defaults.
 
-`streamable-http` is an additional transport option alongside `sse` and `stdio`. It uses HTTP streaming for bidirectional communication with remote MCP servers.
+## Related
 
-On each `streamable-http` connection, OpenClaw first sends `server/discover`. A server that offers `2026-07-28` can use that protocol. A legacy-only counteroffer can select the `initialize` handshake. OpenClaw also tries that handshake when an older server rejects or leaves the discovery probe unanswered. A version error that lists modern revisions with no modern overlap ends the attempt, including when it also lists an older revision. OpenClaw waits up to 5 seconds (or half of `connectionTimeoutMs`, if shorter) for that answer. A sign-in or token refresh that fails is not tried a second time. Ordinary session tools use the `initialize` handshake over `stdio` and `sse`.
-
-Ordinary session tools return completed actions and server refusals on `2026-07-28`. A server can defer work using only its request state. An embedded request for client input ends the call. Operations that require form confirmation remain refused even with the [MCP Apps host](/cli/mcp/apps) enabled. Servers using the legacy handshake retain URL elicitation and can request forms when the Apps host is enabled.
-
-For an `initialize` handshake, HTTP 429 responses are
-retried up to twice within the existing connection timeout. OpenClaw waits for
-`Retry-After` (seconds or an HTTP date), or one then two seconds if the header is
-missing or invalid. The bundled runtime honors a valid `Retry-After` even if the connection times out during the wait. It delays new handshakes for the same
-workspace, agent, requester and server configuration, even across runs.
-Tool calls are not replayed. If a rejected initialization
-already allocated a session, OpenClaw disposes that session through its normal
-failure handling.
-
-| Field                       | Description                                                                            |
-| --------------------------- | -------------------------------------------------------------------------------------- |
-| `url`                       | HTTP or HTTPS URL of the remote server (required)                                      |
-| `transport`                 | Set to `"streamable-http"` to select this transport; when omitted, OpenClaw uses `sse` |
-| `headers`                   | Optional key-value map of HTTP headers (for example auth tokens)                       |
-| `connectionTimeoutMs`       | Per-server connection timeout in ms (optional)                                         |
-| `requestTimeoutMs`          | Per-server MCP request timeout in milliseconds                                         |
-| `auth: "oauth"`             | Use MCP OAuth credentials saved by `openclaw mcp login`                                |
-| `sslVerify`                 | Set false only for explicitly trusted private HTTPS endpoints                          |
-| `clientCert` / `clientKey`  | mTLS client certificate and key paths                                                  |
-| `supportsParallelToolCalls` | Hint that concurrent calls are safe for this server                                    |
-
-OpenClaw config uses `transport: "streamable-http"` as the current spelling. CLI-native MCP `type: "http"` values are accepted when saved through `openclaw mcp set` and repaired by `openclaw doctor --fix` in existing config, but `transport` is what embedded OpenClaw consumes directly.
-
-Example:
-
-```json
-{
-  "mcp": {
-    "servers": {
-      "streaming-tools": {
-        "url": "https://mcp.example.com/stream",
-        "transport": "streamable-http",
-        "connectionTimeoutMs": 10000,
-        "requestTimeoutMs": 30000,
-        "headers": {
-          "Authorization": "Bearer <token>"
-        }
-      }
-    }
-  }
-}
-```
-
-<Note>
-Registry commands do not start the channel bridge. Only `probe` and `doctor --probe` open a live MCP client session to prove the target server is reachable.
-</Note>
+- [Connect MCP servers](/tools/mcp)
+- [Manage saved MCP servers](/cli/mcp/registry)
+- [MCP configuration](/gateway/config-extensions#mcp)

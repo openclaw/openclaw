@@ -24,6 +24,38 @@ describe("buildHarnessVisibleReplyGuidance", () => {
     },
   );
 
+  it.each(["agent:main:main", "agent:main:dashboard:operator"])(
+    "names the targetless send that publishes HTML in a web chat turn (%s)",
+    (agentSessionKey) => {
+      const guidance = buildHarnessVisibleReplyGuidance({
+        sourceReplyDeliveryMode: "automatic",
+        messageToolAvailable: true,
+        currentConversation: { agentSessionKey, currentChannelProvider: "webchat" },
+        requireExplicitMessageTarget: false,
+      });
+
+      expect(guidance).toContain("OpenClaw delivers your final response automatically");
+      expect(guidance).not.toContain("target required this turn");
+      expect(guidance).toContain("`send` without `target` posts to this session's chat");
+      expect(guidance).toContain("`media=<path>`");
+    },
+  );
+
+  it("keeps the target requirement in a web chat turn that enforces explicit targets", () => {
+    const guidance = buildHarnessVisibleReplyGuidance({
+      sourceReplyDeliveryMode: "automatic",
+      messageToolAvailable: true,
+      currentConversation: {
+        agentSessionKey: "agent:main:dashboard:operator",
+        currentChannelProvider: "webchat",
+      },
+      requireExplicitMessageTarget: true,
+    });
+
+    expect(guidance).toContain("target required this turn");
+    expect(guidance).not.toContain("without `target`");
+  });
+
   it("promises automatic delivery to the caller only for automatic routeless turns", () => {
     expect(
       buildHarnessVisibleReplyGuidance({

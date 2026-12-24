@@ -175,7 +175,6 @@ export type SidebarRecentSession = Readonly<{
   channelSession?: boolean;
   channelPresentation?: SessionChannelPresentation;
   workSession?: boolean;
-  acpSession?: boolean;
   worktreeId?: string;
   workspaceKind?: "worktree" | "checkout";
   execNode?: string;

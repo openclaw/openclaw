@@ -22,6 +22,7 @@ const OAUTH_BASE_URL = "https://auth.stencil.so/oauth";
 const CLIENT_ID = "openclaw";
 const SCOPE = "openid profile offline_access inference";
 const REQUEST_TIMEOUT_MS = 30_000;
+const ACCOUNT_LOOKUP_WINDOW_MS = 60_000;
 
 class StencilOAuthError extends Error {
   readonly code: string | undefined;
@@ -179,26 +180,31 @@ export async function loginStencilOAuth(ctx: ProviderAuthContext): Promise<Stenc
   let credentials: OAuthCredentials | undefined;
   try {
     let intervalMs = Math.ceil(intervalSeconds * 1000);
-    while (Date.now() < expiresAt) {
-      await sleep(Math.min(intervalMs, expiresAt - Date.now()), ctx.signal);
+    let deadline = expiresAt;
+    while (Date.now() < deadline) {
+      await sleep(Math.min(intervalMs, deadline - Date.now()), ctx.signal);
       assertCurrent();
-      if (Date.now() >= expiresAt) {
+      if (Date.now() >= deadline) {
         break;
       }
       try {
-        credentials ??= parseToken(
-          await requestOAuthJson(
-            "token",
-            {
-              form: {
-                grant_type: "urn:ietf:params:oauth:grant-type:device_code",
-                device_code: deviceCode,
+        if (!credentials) {
+          credentials = parseToken(
+            await requestOAuthJson(
+              "token",
+              {
+                form: {
+                  grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+                  device_code: deviceCode,
+                },
               },
-            },
-            ctx.signal,
-            assertCurrent,
-          ),
-        );
+              ctx.signal,
+              assertCurrent,
+            ),
+          );
+          // The spent code's expiry must not cut off the account lookup.
+          deadline = Math.max(expiresAt, Date.now() + ACCOUNT_LOOKUP_WINDOW_MS);
+        }
         assertCurrent();
         // Stencil rotates refresh tokens, so core needs a stable account id to
         // accept a refreshed credential as the same account.
@@ -237,6 +243,9 @@ export async function loginStencilOAuth(ctx: ProviderAuthContext): Promise<Stenc
           throw error;
         }
       }
+    }
+    if (credentials) {
+      throw new Error("omp pass sign-in could not load your account. Retry sign-in.");
     }
     throw new ProviderAuthFailure("device_code_expired");
   } finally {

@@ -364,6 +364,57 @@ it("reuses resident transcript bytes for admitted reads outside the actor withou
     });
   }));
 
+it("reads history once and keeps its messages while each turn saves a new system prompt entry", () =>
+  withTranscriptState("skipped-prompt-turns", async ({ scope: target }) => {
+    const { source } = await seedUser(target);
+    const saveTurn = async (writer: SessionManager, turn: number) => {
+      await writer.appendCustomEntryAsync("openclaw.system-prompt", {
+        prefix: `stable prefix ${turn}`,
+        restart: false,
+      });
+      await writer.appendMessageAsync(assistantText(`answer ${turn}`));
+      await writer.appendMessageAsync(userMessage(`question ${turn}`, turn + 2));
+    };
+    await saveTurn(source, 0);
+    await saveTurn(source, 1);
+    await withActor(target, async () => {
+      const reads: string[] = [];
+      const spies = [historyLane, sessionStoreLane].map(({ pool }) => {
+        const run = pool.run.bind(pool);
+        return vi.spyOn(pool, "run").mockImplementation((input, options) =>
+          run(async () => {
+            const request = typeof input === "function" ? await input() : input;
+            reads.push(request.kind);
+            return request;
+          }, options),
+        );
+      });
+      try {
+        const turns: Array<{ reads: string[]; newMessages: number }> = [];
+        let known = new Set<unknown>();
+        for (let turn = 2; turn < 5; turn++) {
+          reads.length = 0;
+          const manager = await openCohort(target, 100);
+          const { messages } = await manager[sessionManagerReadInitialContext]();
+          turns.push({
+            reads: [...reads],
+            newMessages: messages.filter((message) => !known.has(message)).length,
+          });
+          known = new Set(messages);
+          expect(messages).toEqual(await readMessages(target));
+          await saveTurn(manager, turn);
+        }
+        expect(turns).toEqual([
+          { reads: ["transcript-hydration"], newMessages: 5 },
+          { reads: [], newMessages: 2 },
+          { reads: [], newMessages: 2 },
+        ]);
+      } finally {
+        spies.forEach((spy) => spy.mockRestore());
+      }
+    });
+  }));
+
 it("reloads a durable sibling transcript under the parent writer without borrowing its actor", () =>
   withOpenClawTestState({ label: "sibling-transcript-reload" }, async (state) => {
     const parent = sessionScope(state.statePath("transcript.sqlite"), "parent");
