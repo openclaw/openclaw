@@ -14,6 +14,7 @@ import {
   expectRespondOk,
   getAgentList,
 } from "./agents-mutate.test-support.js";
+import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlers } from "./types.js";
 
 type AgentCreateMocks = {
@@ -80,7 +81,31 @@ export function registerAgentCreateTests({
         expect(mocks.writeConfigFile).not.toHaveBeenCalled();
       },
     );
-    it.each(["admit", "missing", "non-admin", "revoked", "stale"] as const)(
+    it("invalidates inherit-main mutation authority when its device source is revoked", () => {
+      let current = true;
+      const guard = captureGatewayDeviceRevocation({}, {}, () => current);
+      try {
+        const req = {
+          type: "req",
+          id: "inherit",
+          method: "agents.create",
+          params: { accessPreset: "inherit-main" },
+        } as const;
+        const missing = readGatewayRequestMutationAuthority({ req, client: null });
+        expect(missing.assertCurrent).toThrow("inherit-main");
+        const authority = readGatewayRequestMutationAuthority({
+          req,
+          client: null,
+          hasCurrentClientAuthority: guard.isCurrent,
+        });
+        authority.assertCurrent();
+        current = false;
+        expect(authority.assertCurrent).toThrow("inherit-main");
+      } finally {
+        guard.release();
+      }
+    });
+    it.each(["admit", "deferred", "missing", "non-admin", "revoked", "stale"] as const)(
       "checks direct operator inheritance: %s",
       async (scenario) => {
         let current = true;
@@ -89,7 +114,16 @@ export function registerAgentCreateTests({
           connect: { role: "operator", scopes: ["operator.admin"] },
           internal: { authenticatedOperator: true },
         };
+        const deferred = scenario === "deferred";
         const context = createContext() as never;
+        if (deferred) {
+          Object.assign(context, { getRuntimeConfig: () => agentConfig({ other: {} }) });
+          mocks.configApplicationStatus.mockReturnValue({
+            status: "deferred",
+            reason: "Reload off",
+            appliesWhen: "Restart",
+          });
+        }
         const guard = captureGatewayDeviceRevocation(context, {}, () => current);
         const release = vi.fn();
         if (scenario !== "missing") {
@@ -119,7 +153,7 @@ export function registerAgentCreateTests({
             params: {
               name: "Scout",
               accessPreset: "inherit-main",
-              onboarding: scenario !== "admit",
+              onboarding: scenario !== "admit" && !deferred,
             },
             client: client as never,
             context,
@@ -135,8 +169,12 @@ export function registerAgentCreateTests({
               : {}),
             ...(scenario !== "missing" ? { hasCurrentClientAuthority: guard.isCurrent } : {}),
           });
-          if (scenario === "admit") {
-            expectRespondOk(respond, { ok: true });
+          if (scenario === "admit" || deferred) {
+            if (deferred) {
+              expectRespondErrorContaining(respond, "saved but deferred");
+            } else {
+              expectRespondOk(respond, { ok: true });
+            }
             expect(mocks.loadConfigReturn).toMatchObject({
               agents: { entries: { scout: { tools: source } } },
             });

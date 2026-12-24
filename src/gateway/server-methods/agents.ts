@@ -7,7 +7,7 @@ import {
   validateAgentsUpdateParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { validateAgentIdInput } from "../../agents/agent-create.js";
-import { AgentCreationAccessError, creationAccess } from "../../agents/agent-creation-access.js";
+import { AgentCreationAccessError } from "../../agents/agent-creation-access.js";
 import { AgentSharedStoreOwnerError } from "../../agents/agent-delete-databases.js";
 import { resolveAgentIdForDeletion } from "../../agents/agent-delete-safety.js";
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
@@ -37,7 +37,6 @@ import {
 } from "../../process/gateway-work-admission.js";
 import { normalizeAgentIdSelectorStrict } from "../../routing/session-key.js";
 import { resolveUserPath } from "../../utils.js";
-import { readGatewayDeviceSourceAuthority } from "../device-revocation.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { reviveAgentDatabasesAfterConfigCommit } from "../server-reload-agent-databases.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
@@ -71,7 +70,10 @@ import {
   localStateOwnerChangedError,
 } from "./local-state-owner.js";
 import { respondError } from "./response.js";
-import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
+import {
+  inheritMainRefusal,
+  readGatewayRequestMutationAuthority,
+} from "./session-mutation-guards.js";
 import type { GatewayRequestHandlers, RespondFn } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
@@ -138,10 +140,8 @@ export const agentsHandlers: GatewayRequestHandlers = {
     }
 
     const inherit = params.accessPreset === "inherit-main";
-    const directRequired =
-      "inherit-main requires a current direct operator with admin access. Ask an admin to create this agent, or choose Default access or Restricted.";
-    if (inherit && isSyntheticGatewayCaller(client)) {
-      return respondError(respond, ErrorCodes.INVALID_REQUEST, directRequired);
+    if (inherit && (isSyntheticGatewayCaller(client) || client?.internal?.remoteIngressPrincipal)) {
+      return respondError(respond, ErrorCodes.INVALID_REQUEST, inheritMainRefusal);
     }
     let assertOwnerCurrent: (() => void) | undefined;
     try {
@@ -167,32 +167,18 @@ export const agentsHandlers: GatewayRequestHandlers = {
       const attended = params.onboarding && params.accessPreset && isAttendedSessionCreator(client);
       let operator =
         inherit || attended
-          ? await retainOperator(inherit ? directRequired : firstTurnFailure)
+          ? await retainOperator(inherit ? inheritMainRefusal : firstTurnFailure)
           : undefined;
-      const source = readGatewayDeviceSourceAuthority(hasCurrentClientAuthority);
-      let preparation: PreparedAgentOnboarding | undefined;
-      const request = readGatewayRequestMutationAuthority(options);
-      const assertPresetCurrent = () => {
-        if (!params.accessPreset) {
-          return;
-        }
-        if (!preparation) {
-          request.assertCurrent();
-        }
-        if (
-          inherit &&
-          (!source?.() ||
-            operator?.signal?.aborted ||
-            !operator?.scopes.includes("operator.admin") ||
-            client?.internal?.remoteIngressPrincipal)
-        ) {
-          throw new AgentCreationAccessError(directRequired);
-        }
-      };
-      if (inherit) {
-        assertPresetCurrent();
-        creationAccess(context.getRuntimeConfig(), "inherit-main");
+      if (inherit && !operator?.scopes.includes("operator.admin")) {
+        throw new AgentCreationAccessError(inheritMainRefusal);
       }
+      const assertPreset = params.accessPreset
+        ? readGatewayRequestMutationAuthority(options).assertCurrent
+        : undefined;
+      if (inherit) {
+        assertPreset?.();
+      }
+      let preparation: PreparedAgentOnboarding | undefined;
       if (params.onboarding) {
         const identity = validateAgentIdInput(params.agentId ?? params.name, {
           displayName: params.name,
@@ -225,13 +211,9 @@ export const agentsHandlers: GatewayRequestHandlers = {
           avatar: params.avatar,
           beforePersistentApply: () => {
             assertOwnerCurrent?.();
-            assertPresetCurrent();
-            preparation?.assertAuthorityCurrent();
+            (assertPreset ?? preparation?.assertAuthorityCurrent)?.();
           },
-          assertBeforePublish: () => {
-            assertPresetCurrent();
-            preparation?.assertCurrent();
-          },
+          assertBeforePublish: preparation?.assertCurrent ?? assertPreset,
           ...(preparation ? { expectedConfigHash: preparation.expectedConfigHash } : {}),
           assertIdentityInputAllowed: captureGatewayClientUploadCommitGuard({
             method: "agents.create",
