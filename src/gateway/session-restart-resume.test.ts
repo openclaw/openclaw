@@ -284,6 +284,9 @@ it.for(["prepared", "managed", "crash", "slow-crash", "failed"] as const)(
               crash ? { lifecycleRunId: "predecessor" } : { resumeAfterRestart: {} },
             );
             expect(admission.observation.isAgentInputRecoveryPending("main")).toBe(false);
+            expect(
+              admission.observation.isAgentInputRecoveryPending("main", "agent:main:main"),
+            ).toBe(true);
             if (mode === "prepared") {
               open.resolve();
               await withinTest(
