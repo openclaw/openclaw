@@ -116,7 +116,8 @@ final class ChatSideChatOpening {
         let sent = replay?.turn ?? turn
         let response: OpenClawChatSendResponse
         do {
-            response = try ChatSideChat.openedTurn(try await send(request), key: self.key, turn: sent)
+            let data = try await send(request)
+            response = try ChatSideChat.openedTurn(data, key: self.key, turn: sent)
         } catch let rejected as OpenClawChatOpeningTurnRejected {
             self.unconfirmed = nil
             throw rejected
