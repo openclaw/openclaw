@@ -6,10 +6,12 @@ import {
 } from "../../src/state/openclaw-agent-cache-projection.ts";
 import { quote, type Catalog, type Item } from "./postgres-schema-catalog.mts";
 
+const afterTriggerEvent = z.enum(["INSERT", "UPDATE", "DELETE"]);
+
 export type TriggerDefinition = {
   name: string;
   table: string;
-  event: string;
+  event: z.infer<typeof afterTriggerEvent>;
   columns: string[];
   condition: string | null;
   body: string;
@@ -51,7 +53,7 @@ function parseTrigger(item: Item, data: Catalog): TriggerDefinition {
   return {
     name: name!,
     table: table!,
-    event: event!.toUpperCase(),
+    event: afterTriggerEvent.parse(event!.toUpperCase()),
     columns: watched?.split(/,\s*/) ?? [],
     condition,
     body: body!,
@@ -125,7 +127,7 @@ export async function assertPostgresTriggers(
             table: "cache_entries",
             columns: [],
             functionName: openVoiceFunction,
-            event: "BEFORE INSERT OR UPDATE",
+            event: "BEFORE INSERT OR UPDATE" as const,
             condition: null,
           }
         : parseTrigger(item, data),

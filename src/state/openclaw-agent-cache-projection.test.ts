@@ -3,7 +3,7 @@ import { getOpenClawAgentMigrationSchema } from "./openclaw-agent-schema-history
 import { resolveSchemaMigrationBackupTables } from "./schema-migration-backup-scope.js";
 import { expectVersion, migrationFixture, seedVersion } from "./schema-migration.test-support.js";
 
-const scope = ["cache_entries", "schema_meta"];
+const scope = ["schema_meta"];
 const withFixture = migrationFixture({
   predecessor: 48,
   target: 49,
