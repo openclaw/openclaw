@@ -129,7 +129,7 @@ export async function runMemoryIndex(
           postIndexStatus.vector?.available ??
           postIndexStatus.vector?.storeAvailable;
         const vectorLoadErr = postIndexStatus.vector?.loadError;
-        defaultRuntime.log(terminalText`${outcome}`);
+        defaultRuntime.log(outcome);
         if (vectorEnabled && vectorAvailable === false) {
           defaultRuntime.error(
             terminalText`Memory index WARNING (${agentId}): chunks_vec not updated — ${formatMemoryVectorDegradedWriteReason(vectorLoadErr)}. Vector recall degraded.`,

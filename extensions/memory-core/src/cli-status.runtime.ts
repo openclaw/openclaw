@@ -255,9 +255,9 @@ export async function runMemoryStatus(
         : `${filesIndexed}/${totalFiles} files · ${chunksIndexed} chunks`;
     if (opts.index) {
       const line = indexError
-        ? `Memory index failed: ${indexError}`
+        ? terminalText`Memory index failed: ${indexError}`
         : formatMemoryIndexOutcome(status, scan, agentId);
-      defaultRuntime.log(terminalText`${line}`);
+      defaultRuntime.log(line);
     }
     const requestedProvider = status.requestedProvider ?? status.provider;
     const modelLabel = status.model ?? status.provider;

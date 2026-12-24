@@ -73,10 +73,17 @@ merge a nested value such as voice settings.
     `supportsMultimodalEmbeddings({ model })` boolean is deprecated; `true`
     counts as image and audio.
 
-    The transport from `getEmbeddingProvider("openai-compatible")` accepts
-    `openAICompatibleMedia: { model, serialize }` on `create`. It uses this model
-    for batches containing inline data and calls `serialize` only for those inputs.
-    Text-only batches use the normal model.
+    For local media only, pass `openAICompatibleMedia: { model, serialize, assertDirectLoopback }`
+    to the adapter returned by `getEmbeddingProvider("openai-compatible")` when
+    calling `create`. The transport calls `serialize` only for inputs with inline
+    data and uses the media model for the entire batch. Text-only batches use
+    the normal model.
+
+    Implement `assertDirectLoopback(url: string): void` as a synchronous check.
+    Throw unless the resolved request URL uses the configured loopback origin
+    directly, without a provider or environment proxy. The transport calls it
+    after waiting for the local service, just before sending media, and refuses
+    redirects. Text-only requests do not call it.
 
     OpenAI-compatible endpoints can use `createRemoteEmbeddingProvider`
     from `openclaw/plugin-sdk/memory-core-host-engine-embeddings`. Its optional

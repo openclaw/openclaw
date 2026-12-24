@@ -974,3 +974,23 @@ it("qualifies json search results when the index remains stale", async () => {
       "Run: openclaw memory status --index --agent main. Rebuilding may call the configured embedding provider and can incur provider cost.",
   });
 });
+
+it.each(["index", "status --index"])(
+  "prints skipped media separately without trusting filename newlines in %s",
+  async (command) => {
+    mockStatus(
+      { files: 1, custom: { skippedMediaFiles: ["Skipped a\nb.webp", "Skipped c.webp"] } },
+      {
+        sync: async () => {},
+        probeVectorAvailability: async () => true,
+        probeEmbeddingAvailability: async () => ({ ok: true }),
+      },
+    );
+    const log = spyRuntimeLogs(defaultRuntime);
+    await run(command);
+    expectLogged(
+      log,
+      "Memory index updated (main): 1 file indexed.\nSkipped a\\nb.webp\nSkipped c.webp",
+    );
+  },
+);
