@@ -8,7 +8,11 @@ import { isCronJobActive } from "../active-jobs.js";
 import { STARTUP_INTERRUPTED_ERROR } from "../execution-error-constants.js";
 import { isPluginCommandCronJob } from "../plugin-command-schedule.js";
 import { coerceFiniteScheduleNumber } from "../schedule-number.js";
-import { computeNextRunAtMs, computePreviousRunAtMs } from "../schedule.js";
+import {
+  computeNextRunAtMs,
+  computePreviousRunAtMs,
+  matchesOnlyLegacyCronExpression,
+} from "../schedule.js";
 import {
   cronSourceIdentity,
   createCronSourceIdentity,
@@ -292,6 +296,34 @@ function isStaggeredCronRunAtMs(job: CronJob, runAtMs: number): boolean {
   }
   const previous = computeStaggeredCronPreviousRunAtOrBeforeMs(job, runAtMs);
   return previous === runAtMs;
+}
+
+export function isLegacyCronSlot(job: CronJob): boolean {
+  const { schedule, state } = job;
+  const slot = state.nextRunAtMs;
+  if (
+    schedule.kind !== "cron" ||
+    typeof schedule.expr !== "string" ||
+    !schedule.expr.includes("?") ||
+    !isJobEnabled(job) ||
+    !hasScheduledNextRunAtMs(slot) ||
+    state.restartRetryConsumed ||
+    state.admissionDeferred ||
+    state.startupCatchupAtMs === slot ||
+    state.pacedNextRunAtMs === slot ||
+    state.forcePreservedNextRunAtMs === slot ||
+    (resolveJobLastRunStatus(job) === "error" && state.lastErrorReason === "rate_limit") ||
+    hasPendingCronTriggerInterval(job, slot - 1) ||
+    slot <= (resolveJobErrorBackoffUntilMs(job, DEFAULT_ERROR_BACKOFF_SCHEDULE_MS) ?? 0)
+  ) {
+    return false;
+  }
+  const offset = resolveStableCronOffsetMs(job.id, resolveCronStaggerMs(schedule));
+  try {
+    return matchesOnlyLegacyCronExpression(schedule, slot - offset);
+  } catch {
+    return false;
+  }
 }
 
 function isStaleFutureCronSlot(job: CronJob, nowMs: number): boolean {

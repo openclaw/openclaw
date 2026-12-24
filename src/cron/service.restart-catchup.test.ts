@@ -368,6 +368,42 @@ describe("CronService restart catch-up", () => {
     );
   });
 
+  it.each(["2026-12-24T03:00Z", "2026-12-25T00:00Z"])(
+    "repairs a saved daily slot for a monthly agent job before admission at %s",
+    async (restart) => {
+      vi.setSystemTime(time(restart));
+      const schedule = { kind: "cron", expr: "0 9 1 * ?", tz: "Asia/Tokyo" } as const;
+      await using h = await restartFixture({
+        schedule,
+        sessionTarget: "isolated",
+        payload: { kind: "agentTurn", message: "monthly" },
+        state: { nextRunAtMs: time("2026-12-25T00:00Z") },
+      });
+      expect(h.cron.getJob("restart-job")).toMatchObject({
+        schedule,
+        state: { nextRunAtMs: time("2027-01-01T00:00Z") },
+      });
+      expect(h.deps.runIsolatedAgentJob).not.toHaveBeenCalled();
+    },
+  );
+
+  it("preserves an explicit retry even when it coincides with a legacy daily slot", async () => {
+    vi.setSystemTime(time("2026-12-24T23:58Z"));
+    const retryAt = time("2026-12-25T00:00Z");
+    await using h = await restartFixture({
+      schedule: { kind: "cron", expr: "0 9 1 * ?", tz: "Asia/Tokyo" },
+      sessionTarget: "isolated",
+      payload: { kind: "agentTurn", message: "retry" },
+      state: {
+        lastRunAtMs: time("2026-12-24T23:57Z"),
+        lastRunStatus: "error",
+        lastErrorReason: "rate_limit",
+        nextRunAtMs: retryAt,
+      },
+    });
+    expect(h.cron.getJob("restart-job")?.state.nextRunAtMs).toBe(retryAt);
+  });
+
   it("does not defer an isolated cron job whose persisted due slot finished as skipped", async () => {
     vi.setSystemTime(time("2025-12-13T11:00:00Z"));
     await using h = await restartFixture({

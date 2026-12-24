@@ -1,5 +1,5 @@
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
-import { Cron, CronDate } from "croner";
+import { Cron, CronDate, CronPattern } from "croner";
 import { parseOffsetlessIsoDateTimeInTimeZone } from "../infra/format-time/parse-offsetless-zoned-datetime.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { resolveCronTimezone } from "./expression.js";
@@ -21,7 +21,7 @@ function resolveCachedCron(expr: string, timezone: string): Cron {
     return cached;
   }
   pruneMapToMaxSize(cronEvalCache, CRON_EVAL_CACHE_MAX - 1);
-  const next = new Cron(expr.replaceAll("?", "*"), { timezone, catch: false });
+  const next = new Cron(expr, { timezone, catch: false });
   cronEvalCache.set(key, next);
   return next;
 }
@@ -35,7 +35,23 @@ function resolveCronFromSchedule(schedule: { tz?: string; expr?: unknown }) {
     return undefined;
   }
   const timezone = resolveCronTimezone(schedule.tz);
-  return { cron: resolveCachedCron(expr, timezone), timezone };
+  return { cron: resolveCachedCron(expr.replaceAll("?", "*"), timezone), timezone };
+}
+
+export function matchesOnlyLegacyCronExpression(
+  schedule: Extract<CronSchedule, { kind: "cron" }>,
+  slotMs: number,
+): boolean {
+  if (slotMs % 1_000 !== 0) {
+    return false;
+  }
+  const instant = new Date(slotMs);
+  const resolved = resolveCronFromSchedule(schedule);
+  return (
+    resolved !== undefined &&
+    !matchesCronOccurrence(resolved.cron, instant) &&
+    matchesCronOccurrence(resolveCachedCron(schedule.expr.trim(), resolved.timezone), instant)
+  );
 }
 
 function hasNearbyCronTimezoneTransition(
@@ -263,6 +279,30 @@ export function computeNextRunAtMs(schedule: CronSchedule, nowMs: number): numbe
     : undefined;
 }
 
+function previousCronRun(cron: Cron, before: Date, timezone: string): Date | undefined {
+  try {
+    return cron.previousRuns(1, before)[0];
+  } catch (err) {
+    const expr = cron.getPattern();
+    if (
+      !(err instanceof TypeError) ||
+      !expr ||
+      !/^(?:\S+\s+){2,3}29\s+(?:0?2|FEB)\s+\*(?:\s+\S+)?$/i.test(expr)
+    ) {
+      throw err;
+    }
+    const local = new CronDate(before, timezone);
+    const years = new CronPattern(expr).year;
+    const lastFebruary = local.month < 2 ? local.year - 1 : local.year;
+    for (let year = lastFebruary; year > 0; year--) {
+      if (years[year] && new Date(Date.UTC(year, 2, 0)).getUTCDate() === 29) {
+        return cron.previousRuns(1, `${year}-03-01T00:00:00`)[0];
+      }
+    }
+    return undefined;
+  }
+}
+
 export function computePreviousRunAtMs(schedule: CronSchedule, nowMs: number): number | undefined {
   if (schedule.kind !== "cron" || asDateTimestampMs(nowMs) === undefined) {
     return undefined;
@@ -272,7 +312,7 @@ export function computePreviousRunAtMs(schedule: CronSchedule, nowMs: number): n
     return undefined;
   }
   const { cron, timezone } = resolvedCron;
-  let previousMs = cron.previousRuns(1, new Date(nowMs))[0]?.getTime();
+  let previousMs = previousCronRun(cron, new Date(nowMs), timezone)?.getTime();
   if (
     previousMs !== undefined &&
     previousMs < nowMs &&
@@ -286,7 +326,7 @@ export function computePreviousRunAtMs(schedule: CronSchedule, nowMs: number): n
     const transitionMs = findCronTimezoneTransitionMs(firstCurrentOccurrenceMs, nowMs, timezone);
     if (transitionMs !== undefined) {
       const overlapEndMs = transitionMs + nowMs - firstCurrentOccurrenceMs;
-      const candidateMs = cron.previousRuns(1, new Date(overlapEndMs))[0]?.getTime();
+      const candidateMs = previousCronRun(cron, new Date(overlapEndMs), timezone)?.getTime();
       if (candidateMs !== undefined) {
         previousMs = candidateMs;
       }
@@ -307,7 +347,7 @@ export function computePreviousRunAtMs(schedule: CronSchedule, nowMs: number): n
     const beforeTransition = new Date(transitionMs - 1_000);
     const candidate = matchesCronOccurrence(cron, beforeTransition)
       ? beforeTransition
-      : cron.previousRuns(1, beforeTransition)[0];
+      : previousCronRun(cron, beforeTransition, timezone);
     const candidateMs = candidate?.getTime();
     if (candidateMs === undefined || candidateMs >= previousMs) {
       return undefined;

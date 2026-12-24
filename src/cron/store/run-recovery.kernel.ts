@@ -7,6 +7,7 @@ import { createCronExecutionId } from "../run-id.js";
 import { failureNotificationDeliveryFromJobState } from "../service/failure-alerts.js";
 import {
   isJobEnabled,
+  isLegacyCronSlot,
   isRecurringTimeSchedule,
   recomputeJobNextRunAtMs,
   resolveCronRestartRetryAtMs,
@@ -188,6 +189,14 @@ export function recoverCronJobInDatabase(
       delete job.state.restartResume;
       updateCronRuntimeRow(database.db, storeKey, job, previousEnabled);
       return recoverUnmarkedReceipt(receipt);
+    } else if (job.state.nextRunAtMs !== undefined && isLegacyCronSlot(job)) {
+      recomputeJobNextRunAtMs({
+        state,
+        job,
+        nowMs: job.state.nextRunAtMs,
+        deferredNotifications: notifications,
+      });
+      updateCronRuntimeRow(database.db, storeKey, job, previousEnabled);
     }
     return {};
   }
