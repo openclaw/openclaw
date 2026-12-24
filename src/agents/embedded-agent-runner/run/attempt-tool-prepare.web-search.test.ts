@@ -308,7 +308,14 @@ it.each([
   {
     name: "native withheld from children by deployment policy",
     provider: "openai",
-    deploymentDenied: true,
+    gatewayPolicy: { allow: ["sessions_spawn"] },
+    expected: false,
+    callable: true,
+  },
+  {
+    name: "native withheld from children by a deployment action rule",
+    provider: "openai",
+    gatewayPolicy: { allow: ["web_search"], actions: { web_search: ["query"] } },
     expected: false,
     callable: true,
   },
@@ -321,7 +328,7 @@ it.each([
       toolSearch: { enabled: false },
       ...(scenario.deny ? { deny: ["web_search"] } : {}),
       ...(scenario.disabled ? { web: { search: { enabled: false } } } : {}),
-      ...(scenario.deploymentDenied ? { gatewayPolicy: { allow: ["sessions_spawn"] } } : {}),
+      gatewayPolicy: scenario.gatewayPolicy,
     },
   };
   codingTools.mockImplementation((options) => {
@@ -362,7 +369,7 @@ it.each([
     preparedToolBase: result,
   });
   expect(result.inheritedToolAllowlist).toEqual(
-    scenario.callable && !scenario.deploymentDenied ? ["web_search"] : [],
+    scenario.callable && !scenario.gatewayPolicy ? ["web_search"] : [],
   );
   const catalog = await prepareEmbeddedAttemptToolCatalog({
     attempt,
