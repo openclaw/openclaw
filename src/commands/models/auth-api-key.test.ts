@@ -467,6 +467,24 @@ it("saves nothing for one agent when config binds the provider to a shared key",
   expect(savedProfile("sample:existing", null)).toMatchObject({ key: "shared-key" });
 });
 
+it.each([
+  ["no key in the provider entry", undefined, "sample:shared"],
+  ["no key in the provider entry and an own key under another name", undefined, "sample:own"],
+  ["the provider entry naming the shared key", "sample:shared", "sample:shared"],
+])("replaces the shared key and keeps an agent's own with %s", async (_, apiKey, ownId) => {
+  const config = boundConfig(apiKey);
+  severalAgents(config);
+  await seedKey("sample:shared", "shared-key");
+  await seedKey(ownId, "reader-key", "reader");
+  const target = { agentId: "main", agentDir: agentDir("main"), keepSharedKey: true };
+  expect(await save("shared-key-2", undefined, target)).toMatchObject({
+    profileId: "sample:shared",
+  });
+  expect(savedProfile("sample:shared", null)).toMatchObject({ key: "shared-key-2" });
+  expect(profiles("reader")).toEqual({ [ownId]: keyCredential("reader-key") });
+  expect((await readConfig()).models).toEqual(config.models);
+});
+
 it.each(["main", "main with its own directory", "sole agent", "explicit profile"])(
   "still replaces the shared key from the CLI for %s",
   async (target) => {
@@ -692,14 +710,14 @@ it.each([
 it.each([false, true])(
   "preserves a shared key when an agent override wins the write wait (existing database=%s)",
   async (existingDatabase) => {
-    const profileId = "sample:shared";
+    const profileId = "sample:manual";
     await seedKey(profileId, "synthetic-before");
     if (existingDatabase) {
       await seedKey("sample:other", "synthetic-other", "reader");
     }
     writeConfig({
       agents: { ownership: "explicit", entries: { writer: {}, reader: {} } },
-      models: { providers: { sample: { ...connection, apiKey: profileId } } },
+      models: { providers: { sample: { ...connection, apiKey: "old-inline" } } },
     });
     const beforeConfig = fs.readFileSync(configPath(), "utf8");
     const update = authStoreRuntime.updateAuthProfileStoreWithLock;

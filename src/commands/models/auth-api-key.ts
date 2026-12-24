@@ -14,6 +14,7 @@ import {
 } from "../../agents/auth-profiles.js";
 import {
   listCandidateAuthProfileStores,
+  loadCandidateAuthProfileStoreAsync,
   prepareCandidateAuthProfileCredentialRead,
 } from "../../agents/auth-profiles/candidate-stores.js";
 import { resolveDefaultTokenProfileId } from "../../agents/auth-profiles/identity.js";
@@ -41,7 +42,7 @@ import { resolvePathViaExistingAncestorSync } from "../../infra/boundary-path.js
 import { registerSecretValueForRedaction } from "../../logging/secret-redaction-registry.js";
 import { applyAuthProfileConfig } from "../../plugins/provider-auth-helpers.js";
 import { captureGatewayRootWorkAdmissionContinuationScope } from "../../process/gateway-work-admission.js";
-import { LEGACY_IMPLICIT_AGENT_ID } from "../../routing/session-key.js";
+import { LEGACY_IMPLICIT_AGENT_ID, normalizeAgentId } from "../../routing/session-key.js";
 import { AuthProfileCredentialPublicationPendingError } from "../../state/user-model-account-authority.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import { normalizeSecretInput } from "../../utils/normalize-secret-input.js";
@@ -155,16 +156,34 @@ export async function saveModelProviderApiKey(params: {
       `Nothing was saved. The ${provider} key is set in config for all agents. Change it in Settings → Models`,
     );
   }
-  const connectionId = agentOnly ? undefined : configuredId;
-  const connectionBinding =
-    connectionId === undefined ? undefined : configuredBinding(config, connectionId);
+  const entryId = agentOnly ? undefined : configuredId;
+  const entryBinding = entryId === undefined ? undefined : configuredBinding(config, entryId);
+  const agentStores = entryId
+    ? (await listCandidateAuthProfileStores({ cfg: config })).filter(
+        (candidate) =>
+          candidate.databasePath !==
+          resolvePathViaExistingAncestorSync(resolveSharedAuthStorePath()),
+      )
+    : [];
+  const otherAgentStores = agentStores.filter(
+    (candidate) => candidate.agentId !== normalizeAgentId(params.agentId),
+  );
   const store = await ensureAuthProfileStoreWithoutExternalProfilesAsync(params.agentDir);
-  const replacementId = !connectionId
-    ? resolveAuthProfileOrder({ cfg: config, store, provider }).find((id) => {
-        const credential = store.profiles[id];
-        return credential?.type === "api_key" && !credential.keyRef;
-      })
-    : undefined;
+  const profileOrder = resolveAuthProfileOrder({ cfg: config, store, provider });
+  const replaceableId = profileOrder.find((id) => {
+    const credential = store.profiles[id];
+    return credential?.type === "api_key" && !credential.keyRef;
+  });
+  const keepsAgentAccounts =
+    entryBinding === undefined &&
+    replaceableId === profileOrder[0] &&
+    (await Promise.all(otherAgentStores.map(loadCandidateAuthProfileStoreAsync))).some((other) =>
+      Object.values(other?.profiles ?? {}).some(
+        (credential) => normalizeProviderId(credential.provider) === provider,
+      ),
+    );
+  const connectionId = keepsAgentAccounts ? undefined : entryId;
+  const replacementId = connectionId ? undefined : replaceableId;
   const configuredReference = connectionId
     ? resolveProviderEntryApiKeyProfileReference({ cfg: config, provider: connectionId, store })
     : undefined;
@@ -192,13 +211,11 @@ export async function saveModelProviderApiKey(params: {
       : params.agentDir;
   const overridesSharedKey = agentOnly && ownerDir === undefined;
   const agentDir = agentOnly ? params.agentDir : ownerDir;
-  const localCandidates = connectionId
-    ? (await listCandidateAuthProfileStores({ cfg: config })).filter(
-        (candidate) =>
-          candidate.databasePath !==
-          resolvePathViaExistingAncestorSync(resolveSharedAuthStorePath()),
-      )
-    : [];
+  const localCandidates = !connectionId
+    ? []
+    : entryBinding === profileId
+      ? agentStores.filter((candidate) => !otherAgentStores.includes(candidate))
+      : agentStores;
   const readLocalCredentials = await Promise.all(
     localCandidates.map((candidate) =>
       prepareCandidateAuthProfileCredentialRead(candidate, profileId),
@@ -272,9 +289,8 @@ export async function saveModelProviderApiKey(params: {
         const id = params.profileId || agentOnly ? undefined : configuredKey(current);
         if (
           !params.profileId &&
-          (id !== connectionId ||
-            (id !== undefined &&
-              !isDeepStrictEqual(configuredBinding(current, id), connectionBinding)))
+          (id !== entryId ||
+            (id !== undefined && !isDeepStrictEqual(configuredBinding(current, id), entryBinding)))
         ) {
           throw new Error(
             "The provider connection changed during the key update. Reopen the connection and save the key again",
@@ -286,7 +302,7 @@ export async function saveModelProviderApiKey(params: {
           provider,
           mode: "api_key",
         });
-        if (id && next.models?.providers?.[id]) {
+        if (connectionId && id && next.models?.providers?.[id]) {
           next = {
             ...next,
             models: {
