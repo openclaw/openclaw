@@ -451,6 +451,10 @@ type StreamFn = (
   context: unknown,
   options: unknown,
 ) => { result(): Promise<StreamResult> } | Promise<{ result(): Promise<StreamResult> }>;
+type EmbeddedThinking = {
+  providerThinkingLevel: string | undefined;
+  agentCoreThinkingLevel: string | undefined;
+};
 type Readers = {
   refreshRemoteModelCatalog(params: {
     config: object;
@@ -488,9 +492,18 @@ type Readers = {
   ): Promise<{ model?: Entry }>;
   registerProviderStreamForModel(params: object): StreamFn | undefined;
   applyExtraParamsToAgent(agent: { streamFn: StreamFn }, ...params: unknown[]): unknown;
-  mapThinkingLevelForProvider(level: string, model: Entry): string;
-  mapThinkingLevel(level: string): string | undefined;
-};
+} & (
+  | {
+      prepareEmbeddedThinking(level: string, model: Entry): EmbeddedThinking;
+      mapThinkingLevelForProvider?: never;
+      mapThinkingLevel?: never;
+    }
+  | {
+      prepareEmbeddedThinking?: never;
+      mapThinkingLevelForProvider(level: string, model: Entry): string | undefined;
+      mapThinkingLevel(level: string | undefined): string | undefined;
+    }
+);
 const READERS: Array<[keyof Readers, string?]> = [
   ["refreshRemoteModelCatalog"],
   ["prepareRemoteModelCatalogStartupSnapshot"],
@@ -502,8 +515,6 @@ const READERS: Array<[keyof Readers, string?]> = [
   ["resolveModelAsync"],
   ["registerProviderStreamForModel"],
   ["applyExtraParamsToAgent"],
-  ["mapThinkingLevelForProvider"],
-  ["mapThinkingLevel"],
 ];
 const found: Partial<Record<keyof Readers, unknown>> = {};
 for (const [name, marker] of args.refreshOnly
@@ -514,6 +525,12 @@ for (const [name, marker] of args.refreshOnly
   found[name] = await releasedExport(name, marker);
 }
 if (!args.refreshOnly) {
+  found.prepareEmbeddedThinking = await releasedExport("prepareEmbeddedThinking", undefined, true);
+  if (!found.prepareEmbeddedThinking) {
+    for (const name of ["mapThinkingLevelForProvider", "mapThinkingLevel"] as const) {
+      found[name] = await releasedExport(name);
+    }
+  }
   for (const name of [
     "resolveThinkingSelectionForModel",
     "normalizeThinkLevel",
@@ -577,7 +594,16 @@ async function runtimeModel(entry: Entry): Promise<{ source: string; model: Entr
 }
 
 async function captureRequest(model: Entry, level: string) {
-  const providerThinkingLevel = reader.mapThinkingLevelForProvider(level, model);
+  let thinking: EmbeddedThinking;
+  if (reader.prepareEmbeddedThinking) {
+    thinking = reader.prepareEmbeddedThinking(level, model);
+  } else {
+    const providerThinkingLevel = reader.mapThinkingLevelForProvider(level, model);
+    thinking = {
+      providerThinkingLevel,
+      agentCoreThinkingLevel: reader.mapThinkingLevel(providerThinkingLevel),
+    };
+  }
   const agent = {
     streamFn:
       reader.registerProviderStreamForModel({
@@ -593,7 +619,7 @@ async function captureRequest(model: Entry, level: string) {
     model.provider,
     model.id,
     undefined,
-    providerThinkingLevel,
+    thinking.providerThinkingLevel,
     undefined,
     undefined,
     model,
@@ -610,7 +636,7 @@ async function captureRequest(model: Entry, level: string) {
       { messages: [{ role: "user", content: "hi", timestamp: 0 }] },
       {
         apiKey: SYNTHETIC_KEY,
-        reasoning: reader.mapThinkingLevel(providerThinkingLevel),
+        reasoning: thinking.agentCoreThinkingLevel,
         sessionId: SESSION_ID,
       },
     );

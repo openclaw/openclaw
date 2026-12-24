@@ -46,7 +46,7 @@ import {
   resolveManifestModelCatalogProviderAliasMetadata,
 } from "./model.static-catalog.js";
 import { resolveAttemptThinkLevel } from "./run/runtime-resolution.js";
-import { mapThinkingLevel, mapThinkingLevelForProvider } from "./utils.js";
+import { mapThinkingLevel, prepareEmbeddedThinking } from "./utils.js";
 
 const k3Profiles = [
   { modelId: "kimi-k3", profileId: "openclaw/moonshot-kimi-k3" },
@@ -277,7 +277,7 @@ it.each(requiredProfiles)("preserves $modelId omission and session intent", asyn
       level: initial,
     });
     expect(admitted).toBe(required);
-    const thinkingLevel = mapThinkingLevelForProvider(admitted, normalized);
+    const thinkingLevel = prepareEmbeddedThinking(admitted, normalized).providerThinkingLevel;
     const { session, sessionManager } = await createTestSession({
       model: normalized,
       thinkingLevel: mapThinkingLevel(thinkingLevel),

@@ -13,7 +13,7 @@ import "../../src/agents/ai-transport-runtime-host.js";
 import { applyExtraParamsToAgent } from "../../src/agents/embedded-agent-runner/extra-params.js";
 import {
   mapThinkingLevel,
-  mapThinkingLevelForProvider,
+  prepareEmbeddedThinking,
 } from "../../src/agents/embedded-agent-runner/utils.js";
 import { prepareCandidateModelProfile } from "../../src/agents/model-profile-selection.js";
 import { prepareThinkingProfileFixture } from "../../src/agents/model-profile-thinking.test-support.js";
@@ -220,7 +220,7 @@ it.each(["api.minimax.io", "api.minimaxi.com"])(
         supported: true,
         ...(fromProfile ? { requestedProfileDefault: true } : {}),
       });
-      const effective = mapThinkingLevelForProvider(selected.level, model);
+      const effective = prepareEmbeddedThinking(selected.level, model).providerThinkingLevel;
       const agent = { streamFn: createAnthropicMessagesTransportStreamFn() };
       applyExtraParamsToAgent(
         agent,

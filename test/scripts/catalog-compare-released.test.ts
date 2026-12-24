@@ -162,6 +162,7 @@ describe("catalog compare released report", () => {
       hasNormalizer: true,
       hasProfile: true,
       savedLevel: "persistent",
+      thinkingReader: "prepared",
     },
     {
       hasSelector: true,
@@ -169,6 +170,7 @@ describe("catalog compare released report", () => {
       hasNormalizer: true,
       hasProfile: false,
       savedLevel: "ultra",
+      thinkingReader: "both",
     },
     {
       hasSelector: true,
@@ -176,6 +178,7 @@ describe("catalog compare released report", () => {
       hasNormalizer: false,
       hasProfile: true,
       savedLevel: "high",
+      thinkingReader: "legacy",
     },
     {
       hasSelector: false,
@@ -183,10 +186,13 @@ describe("catalog compare released report", () => {
       hasNormalizer: false,
       hasProfile: false,
       savedLevel: "high",
+      thinkingReader: "legacy",
     },
   ])(
-    "keeps a removed $savedLevel preference distinct from a request (selector=$hasSelector, origin=$hasOrigin)",
-    ({ hasSelector, hasOrigin, hasNormalizer, hasProfile, savedLevel }) => {
+    "keeps a removed $savedLevel preference distinct from a request (selector=$hasSelector, origin=$hasOrigin, thinking=$thinkingReader)",
+    ({ hasSelector, hasOrigin, hasNormalizer, hasProfile, savedLevel, thinkingReader }) => {
+      const hasPreparedThinking = thinkingReader !== "legacy";
+      const hasLegacyThinking = thinkingReader !== "prepared";
       const root = fs.realpathSync(tempDirs.make("catalog-report-"));
       fs.writeFileSync(path.join(root, "npm"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
       const version = "2099.1.1";
@@ -239,9 +245,21 @@ describe("catalog compare released report", () => {
       function resolveModelAsync(provider) {
         return { model: { provider, id: "backing", compat: { defaultThinkingLevel: "medium" } } };
       }
-      function mapThinkingLevelForProvider(level) { return level; }
-      function mapThinkingLevel(level) { return level; }
-      function applyExtraParamsToAgent() {}
+      function prepareEmbeddedThinking(level, model) {
+        if (model.provider !== "fixture" || model.id !== "backing") throw new Error("wrong thinking model");
+        return { providerThinkingLevel: "provider:" + level, agentCoreThinkingLevel: level };
+      }
+      function mapThinkingLevelForProvider(level) {
+        if (${hasPreparedThinking}) throw new Error("legacy provider mapping used");
+        return level;
+      }
+      function mapThinkingLevel(level) {
+        if (${hasPreparedThinking}) throw new Error("legacy core mapping used");
+        return level;
+      }
+      function applyExtraParamsToAgent(agent, config, provider, model, unused, level) {
+        if (${hasPreparedThinking} && !level.startsWith("provider:")) throw new Error("wrong provider thinking");
+      }
       function registerProviderStreamForModel() {
         return (model, context, {reasoning}) => ({
           result: () => Promise.resolve({stopReason: "tested-" + reasoning}),
@@ -254,7 +272,9 @@ describe("catalog compare released report", () => {
         ${hasProfile ? "prepareProvisionalModelProfile as prepare, resolveProviderModelProfilePolicy as policy," : ""}
         ${hasNormalizer ? "normalizeThinkLevel as normalize," : ""}
         ${hasOrigin ? "hasProfileDefaultOrigin as origin," : ""}
-        resolveModelAsync, mapThinkingLevelForProvider, mapThinkingLevel,
+        resolveModelAsync,
+        ${hasPreparedThinking ? "prepareEmbeddedThinking as thinking," : ""}
+        ${hasLegacyThinking ? "mapThinkingLevelForProvider, mapThinkingLevel," : ""}
         applyExtraParamsToAgent, registerProviderStreamForModel };
     `,
       );

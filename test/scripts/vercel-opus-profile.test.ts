@@ -12,7 +12,7 @@ import { SYSTEM_PROMPT_CACHE_BOUNDARY } from "../../packages/ai/src/utils/system
 import { applyExtraParamsToAgent } from "../../src/agents/embedded-agent-runner/extra-params.js";
 import {
   mapThinkingLevel,
-  mapThinkingLevelForProvider,
+  prepareEmbeddedThinking,
 } from "../../src/agents/embedded-agent-runner/utils.js";
 import { prepareCandidateModelProfile } from "../../src/agents/model-profile-selection.js";
 import { prepareThinkingProfileFixture } from "../../src/agents/model-profile-thinking.test-support.js";
@@ -196,7 +196,7 @@ it("carries the registered Opus default into the Vercel Messages request", async
     } else if (preparedModelProfile === alternate) {
       expect(selected).toStrictEqual(expectedProfileThinking("low", "low", true));
     }
-    const thinking = mapThinkingLevelForProvider(selected.level, target);
+    const thinking = prepareEmbeddedThinking(selected.level, target).providerThinkingLevel;
     const result = await runWithAiTransportHost(host, async () => {
       const agent = {
         streamFn: expectDefined(createBoundaryAwareStreamFnForModel(target), "Messages stream"),

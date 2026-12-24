@@ -9,7 +9,7 @@ import type { ThinkingLevel } from "../runtime/index.js";
 
 export type { ProviderThinkLevel };
 
-export function mapThinkingLevelForProvider(
+function mapThinkingLevelForProvider(
   level: ThinkLevel | undefined,
   model: ThinkingCatalogEntry | Model,
 ): ProviderThinkLevel | undefined {

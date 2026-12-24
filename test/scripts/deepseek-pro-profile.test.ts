@@ -11,7 +11,7 @@ import { createBundledStaticCatalogModelResolver } from "../../src/agents/embedd
 import { resolveAttemptThinkLevel } from "../../src/agents/embedded-agent-runner/run/runtime-resolution.js";
 import {
   mapThinkingLevel,
-  mapThinkingLevelForProvider,
+  prepareEmbeddedThinking,
 } from "../../src/agents/embedded-agent-runner/utils.js";
 import { prepareCandidateModelProfile } from "../../src/agents/model-profile-selection.js";
 import {
@@ -179,7 +179,7 @@ async function verifySelection(
       prepareThinkingAttemptFixture({ ...run, admittedLevel: selection.level }),
     );
     expect(initial).toBe(level);
-    const thinkingLevel = mapThinkingLevelForProvider(initial, model);
+    const thinkingLevel = prepareEmbeddedThinking(initial, model).providerThinkingLevel;
     const wrapped = expectDefined(
       provider.wrapStreamFn?.({
         provider: provider.id,

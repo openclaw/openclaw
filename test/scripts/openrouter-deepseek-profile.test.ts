@@ -6,7 +6,7 @@ import { beforeAll, expect, it } from "vitest";
 import { applyExtraParamsToAgent } from "../../src/agents/embedded-agent-runner/extra-params.js";
 import {
   mapThinkingLevel,
-  mapThinkingLevelForProvider,
+  prepareEmbeddedThinking,
 } from "../../src/agents/embedded-agent-runner/utils.js";
 import { prepareCandidateModelProfile } from "../../src/agents/model-profile-selection.js";
 import { prepareThinkingProfileFixture } from "../../src/agents/model-profile-thinking.test-support.js";
@@ -99,7 +99,7 @@ async function request(
     }),
     providerRuntimeHandle,
   );
-  const thinkingLevel = mapThinkingLevelForProvider(level, model);
+  const thinkingLevel = prepareEmbeddedThinking(level, model).providerThinkingLevel;
   const admitted = prepared
     ? clampThinkingLevel(model, mapThinkingLevel(thinkingLevel))
     : undefined;

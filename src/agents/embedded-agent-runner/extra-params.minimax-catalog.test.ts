@@ -10,7 +10,7 @@ import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-
 import { registerSingleProviderPlugin } from "../../test-utils/plugin-registration.js";
 import "../ai-transport-runtime-host.js";
 import { applyExtraParamsToAgent } from "./extra-params.js";
-import { mapThinkingLevel, mapThinkingLevelForProvider } from "./utils.js";
+import { mapThinkingLevel, prepareEmbeddedThinking } from "./utils.js";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -84,7 +84,7 @@ it.each([undefined, "off", "high"] as const)(
       agentRuntime: "openclaw",
       providerPolicySource: { providers: [{ provider: plugin }] },
     });
-    const level = mapThinkingLevelForProvider(selection.level, model);
+    const level = prepareEmbeddedThinking(selection.level, model).providerThinkingLevel;
     const agent = { streamFn: createAnthropicMessagesTransportStreamFn() };
     applyExtraParamsToAgent(agent, {}, provider, id, undefined, level, undefined, undefined, model);
     const response = await agent.streamFn(
