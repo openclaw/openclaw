@@ -1509,6 +1509,16 @@ it.skipIf(!connection)(
       await expect(reclaim(new AbortController().signal)).rejects.toMatchObject({ code: "53300" });
       expect(await schemaExists(admin, schemas[runtime]!)).toBe(true);
       await client.end();
+      await withPostgresConnection(
+        { connection: url.toString(), schemaPrefix: "openclaw" },
+        async (db) => {
+          const { rows } = await db.query(
+            "SELECT current_setting('lock_timeout') AS lock_wait, current_setting('statement_timeout') AS statement",
+          );
+          expect(rows).toEqual([{ lock_wait: "1s", statement: "1h" }]);
+        },
+        { signal: new AbortController().signal, allowSingleConnection: true },
+      );
       const table = `"${schemas[runtime]}".openclaw_schema_meta`;
       await admin.query(`BEGIN; LOCK TABLE ${table} IN ACCESS SHARE MODE`);
       const controller = new AbortController();

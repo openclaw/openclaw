@@ -57,6 +57,8 @@ export async function withPostgresConnection<T>(
   let backend: Backend | undefined;
   let cancellation: Promise<unknown> | undefined;
   let closing: Promise<void> | undefined;
+  let singleConnection = false;
+  let disconnect: ReturnType<typeof setTimeout> | undefined;
   const close = () => (closing ??= client.end());
   const interrupt = async () => {
     if (!backend || !control) {
@@ -76,6 +78,12 @@ export async function withPostgresConnection<T>(
     });
   };
   const abort = () => {
+    if (singleConnection) {
+      disconnect = setTimeout(() => {
+        void close().catch(() => {});
+      }, 1500);
+      return;
+    }
     cancellation = interrupt().catch(() => undefined);
   };
   signal?.addEventListener("abort", abort, { once: true });
@@ -104,8 +112,8 @@ export async function withPostgresConnection<T>(
         if (!allowSingleConnection || !isCancellationCapacityError(error)) {
           throw error;
         }
-        await client.query("SET statement_timeout = '1s'");
-        signal.removeEventListener("abort", abort);
+        await client.query("SET lock_timeout = '1s'");
+        singleConnection = true;
       }
       signal.throwIfAborted();
     }
@@ -117,6 +125,7 @@ export async function withPostgresConnection<T>(
     throw error;
   } finally {
     signal?.removeEventListener("abort", abort);
+    clearTimeout(disconnect);
     await cancellation;
     await Promise.all([close(), control?.end()]);
   }

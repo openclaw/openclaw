@@ -463,7 +463,7 @@ After a PostgreSQL major-version upgrade, run `REINDEX` on the `idx_memory_index
 Rollback copies default to portable local directories. With `database.postgres.recoveryCaptures: "server"`, copies occupy `restore_<uuid>` schemas on the same server. Losing it destroys them. Also run `openclaw backup create`.
 
 - Successful updates delete their copies. Shared-state update copies stay local.
-- After manual directory deletion, the next Doctor capture reclaims its schema without directory sync. Automatic retention needs sync and two connections. Single-connection cleanup limits statements to one second.
+- After manual directory deletion, the next Doctor capture reclaims its schema without directory sync. Automatic retention needs sync and two connections. Single-connection cleanup limits lock waits to one second.
 - Standalone Doctor applies `database.postgres.recoveryCaptureRetention` per store after capture: `maxEntries` (minimum 2), `maxAgeDays`, or both. Updates skip retention. Each run’s first verified and latest copies count but survive both limits.
 - Doctor reports unverifiable copies without counting or deleting them. Cleanup failures warn and retry next capture. Ownership loss or anchor changes stop cleanup.
 - Remove unsupported settings before downgrading.
