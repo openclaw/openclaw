@@ -22,6 +22,7 @@ import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { expectRpc, makeChatHost, requestCalls } from "./chat-host.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import "./chat-outbox-readiness.ts";
 import { idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
 import { setChatQueuePaused } from "./chat-queue-pause.ts";
 import { removeQueuedMessage } from "./chat-queue.ts";

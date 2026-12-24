@@ -37,6 +37,7 @@ import {
   releaseChatMediaResourceOwner,
   type AttachmentItem,
 } from "./components/chat-message-media.ts";
+import "./components/chat-session-workspace-content.runtime.ts";
 import { createSessionWorkspaceProps } from "./components/chat-session-workspace-panel.ts";
 import {
   clearSessionWorkspacePreviews,

@@ -11,6 +11,7 @@ import { createStorageMock } from "../../test-helpers/storage.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { expectRequestCounts, makeChatHost, makeRequestMock } from "./chat-host.test-support.ts";
+import "./chat-outbox-readiness.ts";
 import { createTestChatPane } from "./chat-pane.test-support.ts";
 import { handlePageGatewayEvent } from "./chat-state-events.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";

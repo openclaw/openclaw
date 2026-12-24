@@ -13,6 +13,7 @@ import {
 } from "./chat-host.test-support.ts";
 import { flushStoredChatOutbox } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import "./chat-outbox-readiness.ts";
 import { admitHostQueueItems, idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
 import { resumeStoredChatOutboxes as drain } from "./chat-send-actions.ts";
 import { chatOutboxDrainDependencies } from "./chat-send-delivery.ts";
