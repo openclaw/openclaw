@@ -11,6 +11,7 @@ import {
   projectSidebarSessionReference,
   type SidebarReferenceMemo,
 } from "./app-sidebar-agent-session-rows.ts";
+import { sidebarRouteBelow } from "./app-sidebar-route-selection.ts";
 import type {
   CatalogBackingSessionDisplay,
   SidebarSessionCatalog,
@@ -186,7 +187,7 @@ export function revealSidebarCatalogSelection(
 ) {
   const disclosure = host.sessionProjection.children;
   const row = host.catalogSessionRows().get(disclosure.selectedRootKey ?? "");
-  if (!row?.containsActiveDescendant) {
+  if (!row || !sidebarRouteBelow(row, host.sidebarRouteSelection())) {
     return;
   }
   const revealSection = (id: string) => {

@@ -377,12 +377,25 @@ it("keeps compacted context and the tool refusal note in the fork run", async ()
       { role: "compactionSummary", summary: "Earlier conversation summarized" },
       { role: "user", content: "Kept question" },
     ]);
-    expect(JSON.stringify(contexts[2])).not.toContain("Discarded conversation");
     await forkSessionLatestTurn({ ...input, entryId: keptId!, runId: "historical-note-fork-run" });
     expect(spy.mock.calls[1]?.[0]?.sessionManager?.buildSessionContext().messages).toMatchObject([
       { role: "user", content: "Discarded conversation" },
       { role: "user", content: "Kept question" },
     ]);
+    const turnLookups = () => contextReads.mock.calls.filter((call) => call[6] === "turn").length;
+    const before = turnLookups();
+    // A side question names its own model and asker, so it doesn't look for the chat's turn.
+    const requester = { senderId: "asker", senderIsOwner: false };
+    await forkSessionLatestTurn({ ...input, requester, runId: "own-asker-fork-run" });
+    expect(turnLookups()).toBe(before);
+    await forkSessionLatestTurn({ ...input, runId: "turn-asker-fork-run" });
+    expect(turnLookups()).toBe(before + 1);
+    const sent = (index: number) => {
+      const run = spy.mock.calls.at(index)![0];
+      const { provider, model: sentModel, prompt } = run;
+      return [provider, sentModel, prompt, run.sessionManager?.buildSessionContext().messages];
+    };
+    expect(sent(-2)).toEqual(sent(-1));
     expect((await SessionManager.openAsync(scope)).getEntries()).toEqual(parent);
   });
 });

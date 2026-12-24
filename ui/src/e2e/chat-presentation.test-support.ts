@@ -14,6 +14,19 @@ export const polledAttribute = (target: Locator, name: string) =>
   expect.poll(() => target.getAttribute(name));
 export const polledStyle = (target: Locator, name: keyof CSSStyleDeclaration) =>
   expect.poll(() => target.evaluate((node, key) => getComputedStyle(node)[key], name));
+export async function expectTranscriptFailure(page: Page, text: string) {
+  const match = page.getByText(text, { exact: true });
+  const row = page
+    .locator(".chat-thread .chat-run-failure-row, .chat-conversation-notices .chat-run-failure-row")
+    .filter({ has: match });
+  await row.getByText(text, { exact: true }).waitFor();
+  expect(await row.count()).toBe(1);
+  expect(
+    await page.locator(".chat-footer .chat-error, .chat-footer .chat-run-failure-row").count(),
+  ).toBe(0);
+  return row;
+}
+
 export async function layoutBox(target: Locator) {
   const box = await target.boundingBox();
   expect(box, `Layout box for ${String(target)}`).not.toBeNull();

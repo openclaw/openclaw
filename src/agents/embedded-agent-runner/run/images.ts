@@ -8,9 +8,10 @@ import {
 import { normalizeMimeType } from "@openclaw/media-core/mime";
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import type {
-  ModelInputContent,
-  ProviderContext,
+import {
+  isMediaUserMessage,
+  type ModelInputContent,
+  type ProviderContext,
 } from "../../../../packages/ai/src/provider-types.js";
 import type { Context, ImageContent, TextContent } from "../../../llm/types.js";
 import { DEFAULT_MEDIA_TOTAL_TIMEOUT_MS } from "../../../media/fetch.js";
@@ -34,6 +35,7 @@ import {
 } from "../../../media/store.image-derivatives.js";
 import { getMediaDir } from "../../../media/store.js";
 import { loadWebMediaRaw, type WebMediaResult } from "../../../media/web-media.js";
+import { findExternalContentFrames } from "../../../security/external-content.js";
 import type { UserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.types.js";
 import { resolveUserPath } from "../../../utils.js";
 import {
@@ -109,7 +111,11 @@ function managedInboundMediaId(source: string): string | undefined {
 export function detectImageReferences(prompt: string): MediaFileRef[] {
   const refs: MediaFileRef[] = [];
   const seen = new Set<string>();
-  const pathPrompt = prompt.replace(LEGACY_ATTACHMENT_MARKER_PATTERN, (marker) =>
+  let ownText = prompt;
+  for (const { start, end } of findExternalContentFrames(prompt)) {
+    ownText = ownText.slice(0, start) + " ".repeat(end - start) + ownText.slice(end);
+  }
+  const pathPrompt = ownText.replace(LEGACY_ATTACHMENT_MARKER_PATTERN, (marker) =>
     " ".repeat(marker.length),
   );
 
@@ -343,10 +349,11 @@ export async function detectAndLoadPromptImages(
   );
   const mediaImageLayout =
     (message ? readPersistedMediaImageLayout(message) : undefined) ?? params.mediaImageLayout;
-  const suppressed = new Set([
-    ...(mediaImageLayout?.suppressedFactIndexes ?? []),
-    ...media.flatMap((fact, index) => (fact.hydrationSuppressed === true ? [index] : [])),
-  ]);
+  const omittedFactIndexes = new Set(mediaImageLayout?.suppressedFactIndexes ?? []);
+  const hydrationSuppressedFactIndexes = new Set(
+    media.flatMap((fact, index) => (fact.hydrationSuppressed === true ? [index] : [])),
+  );
+  const suppressed = new Set([...omittedFactIndexes, ...hydrationSuppressedFactIndexes]);
   const imageFactIndexes = media.flatMap((fact, factIndex) =>
     isImageMediaFact(fact) && !suppressed.has(factIndex) ? [factIndex] : [],
   );
@@ -379,9 +386,15 @@ export async function detectAndLoadPromptImages(
           : ("offloaded" as const),
     }));
   })();
+  // Hydration suppression only blocks reloading a fact from its source; inline
+  // slots keep replaying already-persisted image blocks. Explicit layout
+  // omissions drop the slot entirely.
   const slots = mediaImageLayout?.slots.length
     ? mediaImageLayout.slots.filter(
-        (slot) => slot.factIndex === undefined || !suppressed.has(slot.factIndex),
+        (slot) =>
+          slot.factIndex === undefined ||
+          (!omittedFactIndexes.has(slot.factIndex) &&
+            !(slot.kind === "offloaded" && hydrationSuppressedFactIndexes.has(slot.factIndex))),
       )
     : inferredSlots;
   const layoutInlineIndexes = (mediaImageLayout?.slots ?? slots).flatMap((slot) =>
@@ -398,7 +411,7 @@ export async function detectAndLoadPromptImages(
       image,
       factIndex: existingIndexes?.[index] ?? null,
     }))
-    .filter((entry) => entry.factIndex === null || !suppressed.has(entry.factIndex));
+    .filter((entry) => entry.factIndex === null || !omittedFactIndexes.has(entry.factIndex));
   const takeExisting = (
     factIndex: number | undefined,
     allowUnowned: boolean,
@@ -647,6 +660,32 @@ async function materializeAudioFact(
   return { type: "audio", data: loaded.buffer.toString("base64"), mimeType };
 }
 
+export async function materializeCurrentInputAudio(
+  media: readonly MediaFact[],
+  options: Omit<PromptMediaOptions, "model" | "provider" | "supportsNativeAudio">,
+) {
+  const budget = { remaining: MAX_AUDIO_BYTES };
+  const clips: { mimeType: string; data: string }[] = [];
+  for (const fact of media) {
+    if (!fact.nativeAudio) {
+      continue;
+    }
+    const block = await materializeAudioFact(
+      fact,
+      { ...options, model: {}, supportsNativeAudio: true },
+      budget,
+      true,
+    );
+    if (block.type === "audio") {
+      clips.push({ mimeType: block.mimeType, data: block.data });
+    }
+  }
+  if (!clips.length) {
+    throw new Error("Unable to load the recording. Attach the original audio again.");
+  }
+  return clips;
+}
+
 async function materializeVideoFact(
   fact: MediaFact,
   budget: { remaining: number },
@@ -685,13 +724,7 @@ async function materializePromptMediaMessages(
   let hydrated: AgentMessage[] | undefined;
   const videoBudget = { remaining: MAX_VIDEO_BYTES };
   const audioBudget = { remaining: MAX_AUDIO_BYTES };
-  const activeUserIndex = messages.findLastIndex(
-    (message) =>
-      message.role === "user" &&
-      !message.runtimeContextCarrier &&
-      !message.runtimeContext &&
-      !message.operatorMessage,
-  );
+  const activeUserIndex = messages.findLastIndex(isMediaUserMessage);
   const newestFirst = options.provider && options.supportsNativeAudio;
   for (let offset = 0; offset < messages.length; offset++) {
     const index = newestFirst ? messages.length - 1 - offset : offset;

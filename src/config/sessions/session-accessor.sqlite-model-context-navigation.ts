@@ -22,14 +22,13 @@ import { chunkItems } from "../../utils/chunk-items.js";
 import {
   getActiveTranscriptKysely,
   readCurrentProjectionSnapshot,
-  selectActiveTranscriptEventRows,
   selectActiveTranscriptIdentityRows,
 } from "./session-accessor.sqlite-projection-read.js";
 import type { resolveSqliteTranscriptReadScope } from "./session-accessor.sqlite-read-scope.js";
 import { readLatestActiveBoundaryMetadata } from "./session-accessor.sqlite-reset-window.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope-helpers.js";
+import { readCacheTtlProjectionPrefix } from "./session-cache-ttl-prefix.js";
 import { isIndexedSessionEntry } from "./session-entry-codec.js";
-import type { SessionModelContextLimits } from "./session-history-read.types.js";
 import {
   MODEL_CONTEXT_PAGE_SIZE,
   type ModelContextNavigationRow,
@@ -41,7 +40,6 @@ import { sameSessionTranscriptContextVersion } from "./session-transcript-contex
 import type { SessionTranscriptContextVersion } from "./session-transcript-context-version.types.js";
 import type { resolveSqliteSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
-import { transcriptPredicateSql } from "./transcript-payload.js";
 import { parseSessionTranscriptTreeEntry } from "./transcript-tree.js";
 
 export const MODEL_CONTEXT_PAYLOAD_BATCH_SIZE = 400;
@@ -111,68 +109,6 @@ function readCompactedModelContextPageSequences(
   return Array.from(iterateSqliteQuerySync(database.db, pages), (row) => row.seq);
 }
 
-function readPrefixModelSource(
-  database: Pick<OpenClawAgentDatabase, "db">,
-  sessionId: string,
-  start: number,
-  lastSeq: number,
-  readRows: (
-    after: number,
-    end: number,
-    sequences?: number[],
-  ) => Iterable<ModelContextNavigationRow>,
-) {
-  const candidates = selectActiveTranscriptEventRows(database)
-    .innerJoin("transcript_event_identities as identity", (join) =>
-      join
-        .onRef("identity.session_id", "=", "active.session_id")
-        .onRef("identity.seq", "=", "active.event_seq"),
-    )
-    .select([
-      "active.event_seq",
-      "active.active_position",
-      "identity.event_id",
-      "identity.event_type",
-    ])
-    .where("active.session_id", "=", sessionId)
-    .where("active.active_position", "<", start)
-    .where((eb) =>
-      eb.or([
-        eb("identity.event_type", "=", "model_change"),
-        eb.and([
-          eb("identity.event_type", "=", "message"),
-          eb(transcriptPredicateSql(database.db, "message_role", "event"), "=", "assistant"),
-        ]),
-      ]),
-    )
-    .orderBy("active.active_position", "desc");
-  // The newest candidate normally matches. Transcript artifacts can precede it, so widen each
-  // batch, and leave a longer artifact run to the full read.
-  for (
-    let offset = 0, size = 1;
-    offset + size <= MODEL_CONTEXT_PAYLOAD_BATCH_SIZE;
-    offset += size, size *= 4
-  ) {
-    const batch = Array.from(
-      iterateSqliteQuerySync(database.db, candidates.limit(size).offset(offset)),
-    );
-    if (batch.length === 0) {
-      return undefined;
-    }
-    const sequences = batch.map((identity) => identity.event_seq);
-    const rows = new Map(
-      Array.from(readRows(-1, lastSeq, sequences), (row) => [row.entry.seq, row] as const),
-    );
-    for (const identity of batch) {
-      const row = rows.get(identity.event_seq);
-      if (row && isModelContextSource(row.entry)) {
-        return { identity, row };
-      }
-    }
-  }
-  return undefined;
-}
-
 export function readCompactedModelContextNavigation(
   database: Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">,
   resolved: ReturnType<typeof resolveSqliteTranscriptReadScope>,
@@ -182,14 +118,13 @@ export function readCompactedModelContextNavigation(
     sequences?: number[],
   ) => Iterable<ModelContextNavigationRow>,
   options: {
-    kind: "model" | "messages";
+    kind: "model" | "fork" | "messages";
     prefixToken: string | undefined;
     through?: TranscriptEntryAnchor;
     fence?: ReturnType<typeof resolveSqliteSessionTranscriptReadFence>;
-    forkWindow?: SessionModelContextLimits;
   },
 ) {
-  const { kind, through, fence, forkWindow } = options;
+  const { kind, through, fence } = options;
   try {
     const result = readCurrentProjectionSnapshot(database, resolved, (projection) => {
       if (
@@ -199,7 +134,8 @@ export function readCompactedModelContextNavigation(
       ) {
         return undefined;
       }
-      const boundary = readLatestActiveBoundaryMetadata(projection, "context", fence?.beforeRawSeq);
+      const beforeSeq = fence?.beforeRawSeq ?? (through && through.rawSeq + 1);
+      const boundary = readLatestActiveBoundaryMetadata(projection, "context", beforeSeq);
       if (!boundary) {
         return undefined;
       }
@@ -226,9 +162,6 @@ export function readCompactedModelContextNavigation(
       const { activeEventCount, indexedSeq } = projection.state;
       const end = through ? positionOf(through.entryId, through.rawSeq) : activeEventCount - 1;
       if (start === undefined || end === undefined || start > pivot || end < pivot) {
-        return undefined;
-      }
-      if (forkWindow && end - start + 1 > forkWindow.maxEvents) {
         return undefined;
       }
       const lastSeq = through?.rawSeq ?? indexedSeq;
@@ -359,7 +292,6 @@ export function readCompactedModelContextNavigation(
       // A turn fence or anchor checks different ancestry. Only share complete prefix
       // checks when the session token still matches the one captured before the snapshot.
       const token =
-        !forkWindow &&
         !fence &&
         !through &&
         options.prefixToken !== undefined &&
@@ -405,7 +337,6 @@ export function readCompactedModelContextNavigation(
               eb("identity.event_type", "is", null),
               ...(fence ? [eb("active.event_seq", ">=", fence.beforeRawSeq)] : []),
               eb("identity.event_type", "in", ["thinking_level_change", "reset", "branch_summary"]),
-              ...(forkWindow ? [eb("identity.event_type", "in", ["custom", "model_change"])] : []),
               eb("facts.seq", "is", null),
               eb.and([
                 eb("identity.event_type", "=", "message"),
@@ -431,11 +362,6 @@ export function readCompactedModelContextNavigation(
           ),
       );
       const pending = new Map<string, (typeof window)[number]>();
-      const rows = new Map([[seq, boundaryRow]]);
-      const custom: (typeof window)[number][] = [];
-      let prefixBytes = 0;
-      let lastModelChange: (typeof window)[number] | undefined;
-      let lastReset: (typeof window)[number] | undefined;
       let thinking = reusePrefix ? verified.thinking : undefined;
       for (const row of reusePrefix ? [] : prefix) {
         if (
@@ -447,9 +373,6 @@ export function readCompactedModelContextNavigation(
         }
         if (row.event_type === "reset" || row.event_type === "branch_summary") {
           pending.clear();
-          if (forkWindow && row.event_type === "reset") {
-            lastReset = row;
-          }
           continue;
         }
         if (row.event_type === "thinking_level_change") {
@@ -461,28 +384,11 @@ export function readCompactedModelContextNavigation(
           };
           continue;
         }
-        if (forkWindow && row.event_type === "model_change") {
-          lastModelChange = row;
-          continue;
-        }
         if (row.dependency_navigation_json === null) {
           return undefined;
         }
         // SAFETY: Stored dependency navigation is produced by the transcript facts owner.
         const entry = JSON.parse(row.dependency_navigation_json) as ContextEntry;
-        if (forkWindow && row.event_type === "custom") {
-          if (entry.type !== "custom" || entry.id !== row.event_id) {
-            return undefined;
-          }
-          entry.seq = row.event_seq;
-          const bytes = Buffer.byteLength(row.dependency_navigation_json, "utf8");
-          prefixBytes += bytes;
-          if (prefixBytes > forkWindow.maxBytes) {
-            return undefined;
-          }
-          rows.set(row.event_seq, { entry, bytes, withoutCheckpointBytes: bytes });
-          custom.push(row);
-        }
         if (entry.type === "message" && isPendingBackgroundResultMessage(entry.message)) {
           pending.set(row.event_id, row);
           continue;
@@ -497,23 +403,54 @@ export function readCompactedModelContextNavigation(
           pending.delete(id);
         }
       }
+      if (kind === "fork") {
+        // Kept tool results can depend on projections saved before the compaction.
+        const anchor = { activePosition: start, id: "", entry: {} };
+        const cached = readCacheTtlProjectionPrefix(projection, anchor)?.entries ?? [];
+        const ids = cached.flatMap(({ id }) => (typeof id === "string" ? [id] : []));
+        const saved = activeRows.where("identity.event_id", "in", ids);
+        for (const row of iterateSqliteQuerySync(database.db, saved)) {
+          pending.set(row.event_id!, row);
+        }
+      }
       if (window.some((row) => row.event_type === "thinking_level_change")) {
         thinking = undefined;
       }
-      const carried = [
-        ...custom,
-        ...(thinking ? [thinking] : []),
-        ...(lastModelChange ? [lastModelChange] : []),
-        ...(lastReset ? [lastReset] : []),
-        ...pending.values(),
-      ].toSorted((left, right) => left.active_position - right.active_position);
-      const missing = [...carried, ...window].filter((row) => !rows.has(row.event_seq));
-      for (const batch of chunkItems(missing, MODEL_CONTEXT_PAYLOAD_BATCH_SIZE)) {
-        const sequences = batch.map((row) => row.event_seq);
-        for (const row of readRows(-1, lastSeq, sequences)) {
-          rows.set(row.entry.seq, row);
+      const rows = new Map([[seq, boundaryRow]]);
+      const loadRows = (identities: typeof window) => {
+        for (const batch of chunkItems(identities, MODEL_CONTEXT_PAYLOAD_BATCH_SIZE)) {
+          const sequences = batch.map((row) => row.event_seq);
+          for (const row of readRows(-1, lastSeq, sequences)) {
+            rows.set(row.entry.seq, row);
+          }
+        }
+      };
+      loadRows(window.filter((row) => row.event_seq !== seq));
+      // No reply since the compaction: carry the earlier model, and for forks all rows after it.
+      const tail = thinking ? new Map(pending).set(thinking.event_id, thinking) : new Map(pending);
+      const isMessage = (entry: ContextEntry) => entry.type === "message";
+      const loaded = [...rows.values()].map(({ entry }) => entry);
+      const forkTail = kind === "fork" && !loaded.some(isMessage);
+      if (forkTail || !loaded.some(isModelContextSource)) {
+        const candidates = activeRows
+          .where("active.active_position", "<", start)
+          .where("identity.event_type", "is not", null)
+          .clearOrderBy()
+          .orderBy("active.active_position", "desc");
+        for (const row of iterateSqliteQuerySync(database.db, candidates)) {
+          const [candidate] = readRows(row.event_seq - 1, row.event_seq);
+          const isSource = candidate !== undefined && isModelContextSource(candidate.entry);
+          if (forkTail || isSource) {
+            tail.set(row.event_id!, row);
+          }
+          if (isSource && (!forkTail || isMessage(candidate.entry))) {
+            break;
+          }
         }
       }
+      const carried = [...tail.values()].toSorted((a, b) => a.active_position - b.active_position);
+      loadRows(carried);
+      const retained = [...carried, ...window];
       const fenceParent = fence ? rows.get(window.at(-1)!.event_seq)?.entry : undefined;
       if (
         fence &&
@@ -522,21 +459,6 @@ export function readCompactedModelContextNavigation(
       ) {
         return undefined;
       }
-      let hasModel = window.some((row) => {
-        const entry = rows.get(row.event_seq)?.entry;
-        return entry !== undefined && isModelContextSource(entry);
-      });
-      if (!hasModel && !forkWindow) {
-        const model = readPrefixModelSource(database, sessionId, start, lastSeq, readRows);
-        if (model) {
-          rows.set(model.row.entry.seq, model.row);
-          carried.push(model.identity);
-          carried.sort((left, right) => left.active_position - right.active_position);
-          hasModel = true;
-        }
-      }
-      let hasAssistant = false;
-      const retained = [...carried, ...window];
       const ids = new Set(retained.map((row) => row.event_id));
       const entries: ContextEntry[] = [];
       for (const identity of retained) {
@@ -546,7 +468,6 @@ export function readCompactedModelContextNavigation(
           entry.id !== identity.event_id ||
           entry.type !== identity.event_type ||
           (entry.id === keepId && !isIndexedSessionEntry(entry)) ||
-          (forkWindow && entry.type === "label" && !ids.has(entry.targetId)) ||
           entry.parentId === entry.id ||
           (Object.hasOwn(entry, "parentId") && !parseSessionTranscriptTreeEntry(entry))
         ) {
@@ -558,43 +479,14 @@ export function readCompactedModelContextNavigation(
         } catch {
           return undefined;
         }
-        if (
-          identity.active_position >= start &&
-          placement?.resultEntryIds.some((id) => !ids.has(id))
-        ) {
+        if (placement?.resultEntryIds.some((id) => !ids.has(id))) {
           return undefined;
         }
-        hasAssistant ||=
-          identity.active_position >= start &&
-          entry.type === "message" &&
-          entry.message.role === "assistant";
         entry.parentId = entries.at(-1)?.id ?? null;
         entries.push(entry);
       }
-      if (
-        !hasModel ||
-        (forkWindow &&
-          (!hasAssistant ||
-            [...rows.values()].reduce((bytes, row) => bytes + row.bytes, 0) > forkWindow.maxBytes))
-      ) {
+      if (!entries.some(isModelContextSource) || (kind === "fork" && !entries.some(isMessage))) {
         return undefined;
-      }
-      let boundaryCount: number | undefined;
-      if (forkWindow) {
-        boundaryCount = executeSqliteQueryTakeFirstSync(
-          database.db,
-          selectActiveTranscriptIdentityRows(database)
-            .select((eb) => eb.fn.count<number>("identity.seq").as("count"))
-            .where("identity.session_id", "=", sessionId)
-            .where("identity.event_type", "in", ["compaction", "reset"])
-            .where("active.active_position", "<=", end)
-            .$if(fence !== undefined, (query) =>
-              query.where("active.event_seq", "<", fence!.beforeRawSeq),
-            ),
-        )?.count;
-        if (boundaryCount === undefined) {
-          return undefined;
-        }
       }
       if (token !== undefined && !reusePrefix && pending.size === 0 && prefixes) {
         prefixes.delete(sessionId);
@@ -602,7 +494,7 @@ export function readCompactedModelContextNavigation(
         pruneMapToMaxSize(prefixes, MAX_VERIFIED_PREFIXES);
       }
       const newest =
-        fence || through || forkWindow
+        fence || through
           ? undefined
           : executeSqliteQueryTakeFirstSync(
               database.db,
@@ -610,7 +502,7 @@ export function readCompactedModelContextNavigation(
                 .selectFrom("transcript_event_identities")
                 .select(["seq", "event_id", "event_type"])
                 .where("session_id", "=", sessionId)
-                .where("seq", "<=", projection.state.indexedSeq)
+                .where("seq", "<=", indexedSeq)
                 .orderBy("seq", "desc")
                 .limit(1),
             );
@@ -618,12 +510,9 @@ export function readCompactedModelContextNavigation(
         rows,
         entries,
         appendParentId:
-          newest?.seq === projection.state.indexedSeq && newest.event_type !== "leaf"
-            ? newest.event_id
-            : undefined,
-        boundaryCount,
+          newest?.seq === indexedSeq && newest.event_type !== "leaf" ? newest.event_id : undefined,
         observedSeqs:
-          kind === "messages" || forkWindow
+          kind === "messages"
             ? []
             : readCompactedModelContextPageSequences(database, sessionId, start, lastSeq, window),
       };

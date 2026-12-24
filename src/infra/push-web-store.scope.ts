@@ -8,7 +8,10 @@ import {
   registerOpenClawStateDatabaseLifecycleListener,
 } from "../state/openclaw-state-db-cache.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
-import type { BoundWebPushSubscription } from "./push-web-store.records.js";
+import {
+  sameWebPushSubscriptionOwner,
+  type BoundWebPushSubscription,
+} from "./push-web-store.records.js";
 import { SQLITE_WORKER_MAX_REQUESTS_PER_WORKER } from "./sqlite-worker-broker.js";
 import { SQLITE_WORKER_MAX_MESSAGE_BYTES, SqliteWorkerError } from "./sqlite-worker-contract.js";
 import type { DatabasePathIdentity } from "./sqlite-worker-identity.js";
@@ -119,11 +122,7 @@ function runScope<T>(
 }
 
 function sameBinding(a: BoundWebPushSubscription, b: BoundWebPushSubscription): boolean {
-  return (
-    a.subscriptionId === b.subscriptionId &&
-    a.deviceId === b.deviceId &&
-    a.userProfileId === b.userProfileId
-  );
+  return a.subscriptionId === b.subscriptionId && sameWebPushSubscriptionOwner(a, b);
 }
 
 export function readWebPushEventBindings(

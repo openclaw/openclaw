@@ -582,9 +582,13 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     }
     if (this.childSessionCanonicalListRevision !== sessions.canonicalListRevision) {
       this.childSessionCanonicalListRevision = sessions.canonicalListRevision;
-      this.loadedChildSessionKeys = new Set(
-        [...this.loadedChildSessionKeys].filter((key) => this.childSessionQueries.has(key)),
+      // Kept when nothing retires, so a list read leaves the sidebar tree's input unchanged.
+      const loaded = [...this.loadedChildSessionKeys].filter((key) =>
+        this.childSessionQueries.has(key),
       );
+      if (loaded.length !== this.loadedChildSessionKeys.size) {
+        this.loadedChildSessionKeys = new Set(loaded);
+      }
       this.lineage.reset(true);
       this.requestSessionDataUpdate();
     }

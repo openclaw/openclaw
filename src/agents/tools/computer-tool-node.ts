@@ -56,6 +56,11 @@ const DANGEROUS_DENY_HINT = "blocked by gateway.nodes.commands.deny";
 const PLATFORM_ALLOWLIST_HINT = "is not in the allowlist for platform";
 const BUTTON_NOT_HELD_HINT = "left button is not held by computer control";
 const COMPUTER_CLOSE_WAIT_MS = 5_000;
+const GATEWAY_PRE_EFFECT_STALE_ERRORS = new Set([
+  `${COMPUTER_STALE_OBSERVATION}: refresh the Gateway computer before acting`,
+  `${COMPUTER_STALE_OBSERVATION}: Gateway computer is unavailable`,
+  `${COMPUTER_STALE_OBSERVATION}: Gateway computer generation changed`,
+]);
 const cleanupLog = createSubsystemLogger("agents/computer/cleanup");
 const DEFINITIVE_NODE_COMMAND_REASONS = new Set([
   "command required",
@@ -356,13 +361,6 @@ export class ComputerToolSession {
       capabilities?.actions ?? COMPUTER_TOOL_ACTIONS,
       this.options.registerRunCleanup !== undefined,
     );
-    if (
-      params.action === "take_control" &&
-      !this.options.transport &&
-      !(binding.host.host === "node" && binding.host.environmentId)
-    ) {
-      throw new Error("take_control is only available for an attached or session desktop");
-    }
     const providerAction = params.action === "take_control" ? "screenshot" : params.action;
     if (!advertisedActions.includes(providerAction)) {
       return { unavailableAction: params.action, availableActions: advertisedActions };
@@ -444,7 +442,7 @@ export class ComputerToolSession {
     this.setTarget(resolved.target);
     this.observationState = undefined;
     const binding = this.executionTargets.get(computerHostKey(resolved.target))!;
-    await binding.invoke({
+    const request: Parameters<ComputerBinding["invoke"]>[0] = {
       command: COMPUTER_ACT_COMMAND,
       commandParams: { action: "__take_control", executionId: this.options.executionId },
       idempotencyKey: nodeToolIdempotencyKey({
@@ -453,8 +451,47 @@ export class ComputerToolSession {
         toolCallId,
       }),
       signal,
-    });
+    };
+    try {
+      await binding.invoke(request);
+    } catch (error) {
+      if (
+        binding.host.host !== "gateway" ||
+        !(error instanceof Error) ||
+        !GATEWAY_PRE_EFFECT_STALE_ERRORS.has(error.message.replace(/^Error: /u, ""))
+      ) {
+        throw error;
+      }
+      const refreshed = await this.refreshGatewayBinding(binding, resolved.target, signal);
+      await refreshed.invoke(request);
+    }
     signal?.throwIfAborted();
+  }
+
+  private async refreshGatewayBinding(
+    binding: ComputerBinding,
+    target: ComputerTarget,
+    signal?: AbortSignal,
+  ): Promise<ComputerBinding> {
+    this.setTarget(target);
+    this.observationState = undefined;
+    this.assertOpen();
+    signal?.throwIfAborted();
+    const refreshed = await resolveComputerBinding({
+      executionId: this.options.executionId,
+      target: "gateway",
+      gatewayOpts: binding.gatewayOpts,
+      signal,
+    });
+    this.cleanupBindings.add(binding);
+    this.executionTargets.set(computerHostKey(target), refreshed);
+    this.assertOpen();
+    signal?.throwIfAborted();
+    this.bindCapabilities(refreshed);
+    if (binding.capabilities?.provider.generation !== refreshed.capabilities?.provider.generation) {
+      this.heldButtonTarget = undefined;
+    }
+    return refreshed;
   }
 
   async captureScreenshot(
@@ -491,26 +528,7 @@ export class ComputerToolSession {
         ) {
           throw error;
         }
-        this.setTarget(resolved.target);
-        this.observationState = undefined;
-        this.assertOpen();
-        signal?.throwIfAborted();
-        const refreshed = await resolveComputerBinding({
-          executionId: this.options.executionId,
-          target: "gateway",
-          gatewayOpts: binding.gatewayOpts,
-          signal,
-        });
-        this.cleanupBindings.add(binding);
-        this.executionTargets.set(targetKey, refreshed);
-        this.assertOpen();
-        signal?.throwIfAborted();
-        this.bindCapabilities(refreshed);
-        if (
-          binding.capabilities?.provider.generation !== refreshed.capabilities?.provider.generation
-        ) {
-          this.heldButtonTarget = undefined;
-        }
+        const refreshed = await this.refreshGatewayBinding(binding, resolved.target, signal);
         payload = await capture(refreshed);
       }
       const parsed = parseScreenSnapshotResult(payload);

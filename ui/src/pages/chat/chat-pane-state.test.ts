@@ -500,9 +500,10 @@ describe("failed run recovery actions", () => {
       );
     },
   );
-  it("requires a known elapsed reset to continue on the same route", () => {
+  it("requires an elapsed reset or a confirmed route away from the limited CLI", () => {
     using now = vi.spyOn(Date, "now");
     now.mockReturnValue(1_800_000_000_000);
+    let runtime: string | undefined;
     const { providerFailureContinue } = createChatPaneRunRecoveryActions(
       {
         sessionKey: "session-a",
@@ -516,18 +517,28 @@ describe("failed run recovery actions", () => {
         isCurrent: () => true,
         latestFailedRunId: () => "run-a",
         canContinue: () => true,
-        readConfirmedModel: () => undefined,
+        readConfirmedModel: () => ({
+          modelProvider: "anthropic",
+          model: "fixture-model",
+          agentRuntime: runtime ? { id: runtime, source: "session" as const } : undefined,
+        }),
       },
     );
     const action = (rateLimitResetAt?: number) =>
       providerFailureContinue?.({
         runId: "run-a",
         summary: "Rate limited",
-        cause: { provider: "acme", failoverReason: "rate_limit", rateLimitResetAt },
+        cause: { provider: "claude-cli", failoverReason: "rate_limit", rateLimitResetAt },
       });
+    expect(action()).toBeUndefined();
+    runtime = "claude-cli";
     expect(action()).toBeUndefined();
     expect(action(1_800_000_000_000)).toBeTypeOf("function");
     expect(action(1_800_000_000_001)).toBeUndefined();
+    runtime = "auto";
+    expect(action(1_800_000_000_001)).toBeUndefined();
+    runtime = "openclaw";
+    expect(action(1_800_000_000_001)).toBeTypeOf("function");
   });
   it("continues once from the current failed run without replaying the original prompt", () => {
     const state = {
@@ -609,11 +620,16 @@ describe("failed run recovery actions", () => {
       handleSendChat: vi.fn(async () => {}),
     };
     let modelProvider = "original-provider";
+    let runtime = "claude-cli";
     const options = {
       canSend: true,
       isCurrent: () => true,
       latestFailedRunId: () => "run-a",
-      readConfirmedModel: () => ({ modelProvider, model: "same-model-id" }),
+      readConfirmedModel: () => ({
+        modelProvider,
+        model: "same-model-id",
+        agentRuntime: { id: runtime, source: "session" as const },
+      }),
       cancelRetry: vi.fn(),
       onStartNewSession: vi.fn(),
     };
@@ -625,6 +641,10 @@ describe("failed run recovery actions", () => {
     actions.onStartNewSession?.("run-a", "Recover in a new session");
     expect(options.onStartNewSession).toHaveBeenCalledExactlyOnceWith("Recover in a new session");
     modelProvider = "original-provider";
+    runtime = "openclaw";
+    actions.onRetryRun?.("run-a");
+    expect(state.handleSendChat).not.toHaveBeenCalled();
+    runtime = "claude-cli";
     actions.onRetryRun?.("run-a");
     expect(options.cancelRetry).toHaveBeenCalledOnce();
     expect(state.handleSendChat).toHaveBeenCalledExactlyOnceWith(

@@ -34,7 +34,7 @@ export function prepareSessionForkContext(
   events: readonly unknown[],
   read: SessionModelContextForkRead,
 ): SessionModelContextForkFacts {
-  if (read === "retained") {
+  if (read === "history") {
     return {};
   }
   const branch = new SessionManagerNavigation({ events }).getBranch();
@@ -79,5 +79,5 @@ export function prepareSessionForkContext(
   }
   return read === "latest-message"
     ? { latestMessageId: branch.findLast((entry) => entry.type === "message")?.id }
-    : { turn: findSessionForkTurn(branch) };
+    : { turn: findSessionForkTurn(branch.toReversed()) };
 }

@@ -50,7 +50,6 @@ export type SessionTranscriptContextSelection =
 export type SessionTranscriptModelContext = {
   events: TranscriptEvent[];
   version?: SessionTranscriptContextVersion;
-  boundaryCount?: number;
   forkFacts?: SessionModelContextForkFacts;
 };
 
@@ -64,8 +63,8 @@ export type SessionForkHistoryBudget = {
 export type SessionModelContextForkRead =
   | "latest-message"
   | "turn"
-  | "retained"
   | "token-pressure"
+  | "history"
   | SessionForkHistoryBudget;
 
 export type SessionModelContextForkFacts = {
@@ -135,6 +134,7 @@ export type SessionTranscriptEventMatch =
   | { kind: "latest" }
   | { kind: "custom-entry"; customType: string }
   | { kind: "canvas-widget"; docId: string }
+  | { kind: "memory-import" }
   | { kind: "visible-final"; runId: string }
   | {
       kind: "idempotency";

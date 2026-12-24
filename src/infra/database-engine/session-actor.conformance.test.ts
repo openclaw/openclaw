@@ -330,7 +330,8 @@ describe
         expect(afterPartialPair.transcript.watermark).toEqual(
           beforePartialPair.transcript.watermark,
         );
-        expect(afterPartialPair.pendingInputs).toEqual(beforePartialPair.pendingInputs);
+        expect(beforePartialPair.hasUnconsumedInputs).toBe(false);
+        expect(afterPartialPair.hasUnconsumedInputs).toBe(false);
 
         const anchor = (
           await readSessionTranscriptAnchorsAsync(first.scope, { entryIds: [firstMessageId] })

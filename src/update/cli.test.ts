@@ -998,6 +998,7 @@ it("keeps a global package inside a Git prefix on the package update path", asyn
 it("refuses --no-restart from another checkout before preparation or creating a trial", async () => {
   const installed = path.join(home.home, "installation-a");
   await fs.mkdir(installed);
+  await fs.writeFile(path.join(installed, "package.json"), '{"name":"openclaw"}');
   await runCommandWithTimeout(["git", "init", installed], { timeoutMs: 10_000 });
   await fs.mkdir(resolvePrefix(), { recursive: true });
   await switchLink(installed);

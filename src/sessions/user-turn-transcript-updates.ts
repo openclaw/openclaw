@@ -5,6 +5,7 @@ import {
 } from "../config/sessions/session-message-rewrite.js";
 import { readPersistedMediaFacts } from "../media/media-facts.js";
 import type { PersistedUserTurnMessage } from "./user-turn-input.types.js";
+import type { RewriteAdmittedUserTurn } from "./user-turn-transcript-admission.js";
 import {
   isUserMessage,
   prepareModelPromptProjection,
@@ -61,6 +62,7 @@ export async function confirmPersistedSteerTargetRunId(
     message: rewritten.message,
     messageId: admission.entryId,
     messageSeq: admission.activeMessagePosition + 1,
+    anchor: admission,
   });
   return { admission, message: rewritten.message };
 }
@@ -84,23 +86,26 @@ export async function confirmPersistedRecording(
   admission: UserTurnTranscriptAdmissionReceipt,
   revision: string,
   assertCurrent?: () => void,
+  rewrite?: RewriteAdmittedUserTurn,
 ) {
-  const rewritten = await rewritePreparedTranscriptMessageAtAnchor(
-    admission,
-    (message) => {
-      if (
-        !isUserMessage(message) ||
-        !message.excludeFromContext ||
-        message["__openclaw"]?.chatSendRuntime?.recordingRevision !== revision
-      ) {
-        return undefined;
-      }
-      const next = { ...message };
-      delete next.excludeFromContext;
-      return next;
-    },
-    { active: "sequence", assertCurrent },
-  );
+  const confirm = (message: unknown) => {
+    if (
+      !isUserMessage(message) ||
+      !message.excludeFromContext ||
+      message["__openclaw"]?.chatSendRuntime?.recordingRevision !== revision
+    ) {
+      return undefined;
+    }
+    const next = { ...message };
+    delete next.excludeFromContext;
+    return next;
+  };
+  const rewritten = rewrite
+    ? await rewrite(confirm, assertCurrent)
+    : await rewritePreparedTranscriptMessageAtAnchor(admission, confirm, {
+        active: "sequence",
+        assertCurrent,
+      });
   if (!rewritten) {
     return undefined;
   }
@@ -144,6 +149,7 @@ async function annotateAudioApiKeyFailures(
     message: rewritten.message,
     messageId: next.entryId,
     messageSeq: next.activeMessagePosition + 1,
+    anchor: next,
   });
   return { admission: next, message: rewritten.message };
 }
@@ -219,9 +225,11 @@ export function preparePersistedModelPromptProjection(
       params.onCommitted(admission, rewritten.message);
       if (!rewritten.unchanged) {
         await publishTranscriptUpdate(admission, {
+          modelPromptProjectionOnly: true,
           message: rewritten.message,
           messageId: admission.entryId,
           messageSeq: admission.activeMessagePosition + 1,
+          anchor: admission,
         });
       }
       return rewritten.message;

@@ -490,7 +490,9 @@ describe("opencode provider plugin", () => {
       MODELS_URL,
     ]);
     expect(
-      first.models.filter((model) => model.inference === undefined).map((model) => model.id),
+      first.models
+        .filter((model) => model.inference?.chat !== false && !model.inference?.chatEvidence)
+        .map((model) => model.id),
     ).toEqual([
       "x-preview-f-free",
       "fresh-claude-fixture",

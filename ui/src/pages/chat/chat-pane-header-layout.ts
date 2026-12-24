@@ -4,7 +4,6 @@ import { t } from "../../i18n/index.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import type { PresentationValue } from "../../lib/presentation.ts";
 import { captureChatDetailsSnapshot } from "./chat-details-snapshot.ts";
-import { chatGoalPresentation } from "./chat-goals.ts";
 import {
   canLoadChatBranches,
   chatBranchesScopeKey,
@@ -92,12 +91,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
     this.dashboardControls = action;
   };
 
-  protected mobileChatActivities(
-    state: ChatPageHost,
-    selectedSession: GatewaySessionRow | undefined,
-    chatProps: ChatProps,
-  ): ChatProps["mobileActivities"] {
-    const goalPresentation = chatGoalPresentation(state, selectedSession?.goal ?? undefined);
+  protected mobileChatActivities(chatProps: ChatProps): ChatProps["mobileActivities"] {
     const openDetailsPage = (details: MobileDetailsRoute, title: string, source?: HTMLElement) =>
       this.navigateMobileHost(
         {
@@ -114,12 +108,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
         source,
       );
     return {
-      goal: goalPresentation
-        ? {
-            executionConfirmed: goalPresentation.executionConfirmed,
-            onOpen: (source) => openDetailsPage({ kind: "goal" }, t("sessionsView.goal"), source),
-          }
-        : undefined,
+      onOpenGoal: (source) => openDetailsPage({ kind: "goal" }, t("sessionsView.goal"), source),
       onOpenSubagents: () => {
         const working = listSubagents(chatProps).filter(
           (agent) => agent.status === "running" || agent.status === "waiting",
@@ -382,7 +371,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
             progressCardError: this.detailsProgressCardError ?? undefined,
             showTaskProgress: this.showTaskProgress,
             desktopPresentation: {
-              peopleLabel: t("chat.mobileDetails.people"),
+              peopleLabel: t("chat.sessionHeader.participants"),
               outputsLabel: t("chat.mobileDetails.outputs"),
               subagentsWorkingLabel: t("chat.subagentsPanel.desktopWorking"),
             },

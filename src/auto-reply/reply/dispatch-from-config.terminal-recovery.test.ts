@@ -4,6 +4,7 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { FailoverError } from "../../agents/failover-error.js";
 import { formatBillingErrorMessage } from "../../agents/failover/user-copy.js";
+import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import {
   readAgentRunTerminalError,
   readAgentRunTerminalOutcome,
@@ -248,7 +249,7 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     }
     expect(dispatchParams.dispatcher.sendFinalReply).toHaveBeenCalledWith(
       expect.objectContaining({
-        text: expect.stringContaining("Check the conversation before trying again"),
+        text: "OpenClaw couldn’t finish this reply.",
       }),
     );
   });
@@ -317,6 +318,17 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     const replyResolver: ReplyResolver = async (_ctx, options) => {
       options?.onAgentRunStart?.("stopped-run");
       options?.onAgentRunTerminalOutcome?.("aborted");
+      return undefined;
+    };
+
+    const result = await dispatchReplyFromConfig(createVisibleDispatchParams(replyResolver));
+
+    expect(readAgentRunTerminalOutcome(result)).toBe("aborted");
+  });
+
+  it("reports a claimed reply cancelled by reset before the agent starts as aborted", async () => {
+    const replyResolver: ReplyResolver = async (_ctx, options) => {
+      expect(options?.replyOperation?.abort(createAgentRunDirectAbortError("reset"))).toBe(true);
       return undefined;
     };
 

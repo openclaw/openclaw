@@ -7,6 +7,7 @@ import { buildInboundHistoryFromEntries } from "openclaw/plugin-sdk/reply-histor
 import { isMatrixMediaSizeLimitError } from "../media-errors.js";
 import { formatMatrixMessageText, resolveMatrixMessageAttachment } from "../media-text.js";
 import { fetchMatrixPollSnapshot, type MatrixPollSnapshot } from "../poll-summary.js";
+import { resolveMatrixThreadRootId } from "../relations.js";
 import { resolveMatrixMonitorCommandAccess } from "./access-state.js";
 import type { createMatrixEventContextResolver } from "./event-context.js";
 import {
@@ -26,6 +27,7 @@ import { resolveMentions, stripMatrixMentionPrefix } from "./mentions.js";
 import { isMatrixAudioContent, matrixPreflightAudio } from "./preflight-audio.js";
 import { createRoomHistoryTracker, type HistoryEntry } from "./room-history.js";
 import { resolveMatrixInboundRouteAsync } from "./route.js";
+import { resolveMatrixThreadRouting } from "./threads.js";
 import type { MatrixRawEvent } from "./types.js";
 
 export async function resolveMatrixIngressContent(config: {
@@ -76,9 +78,6 @@ export async function resolveMatrixIngressContent(config: {
     isRoom,
     locationPayload,
     reservedHistorySlot,
-    threadRootId,
-    thread,
-    historyThreadId,
     discardReservedHistorySlot,
     markReservedHistorySlotConsumed,
     roomConfig,
@@ -91,19 +90,28 @@ export async function resolveMatrixIngressContent(config: {
   } = access;
   const { resolveMessageIngress } = accessState;
   let content = accessContent;
-  let pollSnapshotPromise: Promise<MatrixPollSnapshot | null> | null = null;
-  const getPollSnapshot = async (): Promise<MatrixPollSnapshot | null> => {
-    if (!isPollEvent) {
-      return null;
-    }
-    pollSnapshotPromise ??= fetchMatrixPollSnapshot(client, roomId, event).catch((err: unknown) => {
+  let pollSnapshot: MatrixPollSnapshot | null = null;
+  if (isPollEvent) {
+    pollSnapshot = await fetchMatrixPollSnapshot(client, roomId, event).catch((err: unknown) => {
       logVerboseMessage(
         `matrix: failed resolving poll snapshot room=${roomId} id=${event.event_id ?? "unknown"}: ${String(err)}`,
       );
       return null;
     });
-    return await pollSnapshotPromise;
-  };
+    if (!pollSnapshot) {
+      discardReservedHistorySlot();
+      return undefined;
+    }
+  }
+  const threadRootId = resolveMatrixThreadRootId(pollSnapshot?.rootEvent.content ?? content);
+  const thread = resolveMatrixThreadRouting({
+    isDirectMessage,
+    threadReplies: handler.threadReplies,
+    dmThreadReplies: handler.dmThreadReplies,
+    messageId: pollSnapshot?.pollEventId ?? messageId,
+    threadRootId,
+  });
+  const historyThreadId = threadRootId ? thread.threadId : undefined;
 
   const mentionPrecheckText = resolveMatrixMentionPrecheckText({
     eventType,
@@ -117,8 +125,6 @@ export async function resolveMatrixIngressContent(config: {
     content,
     mediaUrl,
   });
-  const pendingHistoryPollText =
-    !pendingHistoryText && isPollEvent && historyLimit > 0 ? (await getPollSnapshot())?.text : "";
   if (!mentionPrecheckText && !mediaUrl && !isPollEvent) {
     discardReservedHistorySlot();
     return undefined;
@@ -206,7 +212,7 @@ export async function resolveMatrixIngressContent(config: {
       deferredPrefix: {
         ...paramsLocal,
         audioPreflightMode: "run" as const,
-        reservedHistorySlot: reserved,
+        reservedHistorySlot: { ...reserved, threadId: historyThreadId },
       },
     } as const;
   }
@@ -321,7 +327,7 @@ export async function resolveMatrixIngressContent(config: {
   if (mentionDecision.shouldSkip) {
     const pendingHistoryBody = preflightAudioTranscript
       ? formatAudioTranscriptForAgent(preflightAudioTranscript)
-      : pendingHistoryText || pendingHistoryPollText;
+      : pendingHistoryText || pollSnapshot?.text;
     if (historyLimit > 0 && pendingHistoryBody) {
       const pendingEntry: HistoryEntry = {
         sender: senderId,
@@ -354,12 +360,7 @@ export async function resolveMatrixIngressContent(config: {
     });
   }
 
-  if (isPollEvent) {
-    const pollSnapshot = await getPollSnapshot();
-    if (!pollSnapshot) {
-      discardReservedHistorySlot();
-      return undefined;
-    }
+  if (pollSnapshot) {
     content = {
       msgtype: "m.text",
       body: pollSnapshot.text,
@@ -460,6 +461,8 @@ export async function resolveMatrixIngressContent(config: {
 
   return {
     ...access,
+    threadRootId,
+    thread,
     resolveMessageIngress,
     route: _route,
     hasExplicitSessionBinding,

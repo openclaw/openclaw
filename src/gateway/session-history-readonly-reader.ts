@@ -35,7 +35,10 @@ import { buildRunUserTurnIdempotencyKey } from "../sessions/user-turn-transcript
 import { withScopedOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly-scope.js";
 import type { OpenClawAgentReadOnlyDatabase } from "../state/openclaw-agent-db-readonly.js";
 import { isSubagentCoordinationHistoryInput } from "./chat-display-projection.history.js";
-import type { SessionArtifactReadQuery } from "./session-artifact-read.js";
+import type {
+  ArtifactSummaryExternalSeed,
+  SessionArtifactReadQuery,
+} from "./session-artifact-read.js";
 import type { PreparedSessionHistoryReadTarget } from "./session-history-read.types.js";
 import { createBoundSessionHistorySubagentSource } from "./session-history-subagent-sources.js";
 import { aggregateSessionTranscriptUsage } from "./session-transcript-derived-readers.js";
@@ -198,15 +201,24 @@ export function createReadonlySessionHistoryReader(
           options,
         ),
       ),
-    readArtifactSummaries: async (query: Extract<SessionArtifactReadQuery, { kind: "list" }>) => {
-      const { readArtifactSummariesFromProjection } = await import("./session-artifact-read.js");
-      const projectAttachment =
-        query.includeAttachments ||
-        (query.messageRole === "assistant" && !query.downloadArtifactIds && !query.runId)
-          ? (await import("./session-file-attachment-message.js")).sessionFileAttachmentMessage
-          : undefined;
+    readArtifactSummaries: async (
+      query: Extract<SessionArtifactReadQuery, { kind: "list" }>,
+      externalSeed?: ArtifactSummaryExternalSeed,
+      assistantFallback?: boolean,
+    ) => {
+      const { readArtifactSummariesSyncFromProjection } =
+        await import("./session-artifact-read.js");
+      const projectAttachment = query.includeAttachments
+        ? (await import("./session-file-attachment-message.js")).sessionFileAttachmentMessage
+        : undefined;
       return readSnapshot((projection) =>
-        readArtifactSummariesFromProjection(projection, query, projectAttachment),
+        readArtifactSummariesSyncFromProjection(
+          projection,
+          query,
+          projectAttachment,
+          externalSeed,
+          assistantFallback,
+        ),
       );
     },
     readReactions: () =>

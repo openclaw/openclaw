@@ -29,7 +29,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { withoutFileLogging } from "../logging/state.js";
 import { loadGatewayStartupPluginPlanWithMetadata } from "../plugins/channel-plugin-ids.js";
 import { withPluginDiagnosticsReport } from "../plugins/status.js";
-import { normalizeAgentId } from "../routing/session-key.js";
+import { normalizeAgentIdSelectorStrict } from "../routing/session-key.js";
 import { defaultRuntime } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { summarizeStringEntries } from "../shared/string-sample.js";
@@ -277,7 +277,8 @@ function resolveHooksReportTarget(config: OpenClawConfig, rawAgentId?: string) {
   if (rawAgentId !== undefined && !requested) {
     throw new Error("--agent must not be blank");
   }
-  const requestedAgentId = requested ? normalizeAgentId(requested) : undefined;
+  const normalized = requested ? normalizeAgentIdSelectorStrict(requested) : undefined;
+  const requestedAgentId = normalized?.ok ? normalized.value : requested;
   if (requestedAgentId) {
     resolveConfiguredAgentId(config, requestedAgentId);
   }
@@ -324,15 +325,25 @@ async function loadHooksReport<T>(
 ): Promise<T | undefined> {
   const signal = getAsyncWorkSignal();
   const config = await captureRuntimeConfigAsyncReader({ skipPluginValidation: true })();
-  const target = resolveHooksReportTarget(config, agentId);
-  const { callGateway } = await import("../gateway/call.js");
+  const { callGateway, isImplicitLocalGatewayTarget } = await import("../gateway/call.js");
+  const requested = agentId?.trim();
+  const local = await isImplicitLocalGatewayTarget({ config });
+  const explicit = local || !requested ? undefined : normalizeAgentIdSelectorStrict(requested);
+  let target: HooksReportTarget | undefined;
+  let rpcAgentId: string;
+  if (explicit?.ok) {
+    rpcAgentId = explicit.value;
+  } else {
+    target = resolveHooksReportTarget(config, agentId);
+    rpcAgentId = target.agentId;
+  }
   let report: HookStatusReport;
   try {
     report = await callGateway<HookStatusReport>({
       config,
       method: "hooks.status",
       signal,
-      params: { agentId: target.agentId },
+      params: { agentId: rpcAgentId },
       timeoutMs: GATEWAY_HOOKS_STATUS_TIMEOUT_MS,
       clientName: GATEWAY_CLIENT_NAMES.CLI,
       mode: GATEWAY_CLIENT_MODES.CLI,
@@ -342,6 +353,7 @@ async function loadHooksReport<T>(
       return undefined;
     }
     if (
+      !target ||
       !(await canFallbackToImplicitLocalGateway({
         config,
         error,

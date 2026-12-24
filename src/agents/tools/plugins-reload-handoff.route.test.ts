@@ -225,6 +225,7 @@ it.each([
         expect(resumedText).toContain('"answer":"Retained result"');
         expect(deferredWork).toHaveBeenCalledTimes(1);
         expect(options.source).toBe("tool_handoff");
+        expect(options.sourceRunId).toBe(runId);
         expect(options.handoffLane).toBe(CommandLane.CronNested);
       }
       if (expectedRoute) {

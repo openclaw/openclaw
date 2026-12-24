@@ -1,6 +1,7 @@
 import type { GatewayEventFrame } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { createSessionEventRefreshCoordinator } from "./event-refresh-coordinator.ts";
+import { deliverToSessionListener } from "./listener-delivery.ts";
 import { projectSessionResultRows, reconcileRosterPresentationMetadata } from "./reconcile.ts";
 import { createSessionDescribeReads } from "./session-describe.ts";
 import {
@@ -264,21 +265,23 @@ export function createSessionRosterObservations(
         }
         for (const entry of changedLists) {
           for (const listener of entry.listeners) {
-            listener(entry.snapshot);
+            deliverToSessionListener(() => listener(entry.snapshot));
           }
         }
         for (const entry of changedRows) {
           if (isAttached(entry)) {
-            if (entry.snapshot.retired && event) {
-              entry.listener(entry.snapshot.row, { eventPending: true });
-            } else {
-              entry.listener(entry.snapshot.row);
-            }
+            deliverToSessionListener(() => {
+              if (entry.snapshot.retired && event) {
+                entry.listener(entry.snapshot.row, { eventPending: true });
+              } else {
+                entry.listener(entry.snapshot.row);
+              }
+            });
           }
         }
         for (const entry of invalidateNow) {
           if (isCurrent(entry)) {
-            entry.onInvalidate?.(reason);
+            deliverToSessionListener(() => entry.onInvalidate?.(reason));
           }
         }
       },

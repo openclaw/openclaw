@@ -13,3 +13,5 @@ export type ChatSplitLayout = {
   columnWeights: number[];
   activePaneId: string;
 };
+
+export type SplitPaneSource = { paneId: string; columnId: string };

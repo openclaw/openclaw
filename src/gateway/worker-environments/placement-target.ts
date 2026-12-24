@@ -1,4 +1,5 @@
 import { supportsCurrentWorkerLaunch } from "../../worker/worker-build-identity.js";
+import { usesGatewayWorkerBundle } from "./device-provider-identity.js";
 import type { WorkerEnvironmentRecord } from "./environment-record.js";
 import type { WorkerSessionPlacementRecord } from "./placement-record.js";
 import { isWorkerRetainedWindowOpen } from "./retained-work-window.js";
@@ -67,11 +68,13 @@ export function isCurrentActiveWorkerEnvironment(
   placement: Extract<WorkerSessionPlacementRecord, { state: "active" | "draining" }>,
   environment: WorkerEnvironmentRecord | undefined,
 ): boolean {
-  return (
+  return Boolean(
+    environment &&
     isExactAttachedEnvironment(environment, placement) &&
     isWorkerRetainedWindowOpen(environment) &&
-    environment?.bootstrapReceipt?.bundleHash === placement.workerBundleHash &&
-    supportsCurrentWorkerLaunch(environment?.bootstrapReceipt)
+    environment.bootstrapReceipt?.bundleHash === placement.workerBundleHash &&
+    (!usesGatewayWorkerBundle(environment) ||
+      supportsCurrentWorkerLaunch(environment.bootstrapReceipt)),
   );
 }
 

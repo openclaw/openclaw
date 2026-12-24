@@ -1,6 +1,5 @@
 import { isMainThread } from "node:worker_threads";
 import type { AgentMessage, SessionTreeEntry } from "@openclaw/agent-core";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { sql, type Compilable, type Expression } from "kysely";
 import {
   iterateSessionContextEntries,
@@ -11,14 +10,17 @@ import {
   isSyntheticMissingToolResult,
   SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY,
 } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
+import { OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
 import {
   jsonNativeFieldsValid,
   jsonLastStringValue,
+  jsonPathValue,
   jsonObjectTextLookup,
   jsonValid,
 } from "../../infra/database-engine/json-values.js";
 import {
   executeSqliteQueryTakeFirstSync,
+  executeSqliteQuerySync,
   iterateSqliteQuerySync,
   prepareSqliteQuerySync,
   sqliteNumberSet,
@@ -94,7 +96,6 @@ import {
 
 export type { SessionModelContextLimits } from "./session-history-read.types.js";
 type TranscriptContextSnapshot = {
-  boundaryCount?: number;
   prepared?: { requests: ModelContextRequest[]; prefix: ModelContextPrefix };
   header: TranscriptEvent;
   entries: ContextEntry[];
@@ -411,7 +412,7 @@ export function readSessionTranscriptModelContext(
   scope: SessionTranscriptReadScope,
   through?: TranscriptEntryAnchor,
   limits?: SessionModelContextLimits,
-  forkWindow?: SessionModelContextLimits,
+  kind: "model" | "fork" = "model",
 ): SessionTranscriptModelContext {
   if (
     limits &&
@@ -424,27 +425,57 @@ export function readSessionTranscriptModelContext(
   }
   const result = withTranscriptContextSnapshot(
     scope,
-    ({
-      header,
-      entries,
-      readModelEntries,
-      readModelEntrySizes,
-      version,
-      prepared,
-      boundaryCount,
-    }) => {
-      const context = projectSessionModelContext(
+    ({ header, entries, readModelEntries, readModelEntrySizes, version, prepared }) => {
+      return projectSessionModelContext(
         { header, entries, readModelEntries, readModelEntrySizes, version, prepared },
         limits,
       );
-      if (boundaryCount !== undefined) {
-        context.boundaryCount = boundaryCount;
-      }
-      return context;
     },
-    { kind: "model", through, limits, forkWindow },
+    { kind, through, limits },
   );
   return result.found ? result.value : { events: [] };
+}
+
+/** Follows parent links back from an entry, so a compaction inside its turn doesn't hide the turn's input. */
+export function readSessionForkTurnEntries(through: TranscriptEntryAnchor) {
+  const resolved = resolveSqliteTranscriptReadScope(through);
+  const result = withOpenClawAgentDatabaseReadOnly(({ db }) => {
+    const entry = transcriptEventJsonSql(db, "event");
+    const role = transcriptPredicateSql(db, "message_role", "event");
+    const provider = jsonLastStringValue(db, entry, ["message", "provider"]);
+    const model = jsonLastStringValue(db, entry, ["message", "model"]);
+    const steered = jsonLastStringValue(db, entry, ["message", "__openclaw", "steerTargetRunId"]);
+    const excluded = jsonPathValue(db, entry, sql.lit("$.message.excludeFromContext"));
+    /* kysely-allow-raw: like the normal context, skip rows marked excludeFromContext. */
+    const shown = sql`(CASE WHEN ${jsonNativeFieldsValid(db, entry)} THEN CAST(${excluded} AS TEXT) IN ('1', 'true') END) IS NOT TRUE`;
+    const input = sql`(${role} = 'user' AND ${shown} AND ${steered} IS NULL)`;
+    const reply = sql`(child.replied IS NOT TRUE AND ${role} = 'assistant' AND ${shown})`;
+    const ancestors = /* kysely-allow-raw: recursive walk. */ sql<Record<"id" | "entry", string>>`(
+        SELECT event_id AS id, event_id AS parent_id, seq + 1 AS seq, NULLIF(event_id, event_id) AS entry, FALSE AS replied
+        FROM transcript_event_identities
+        WHERE session_id = ${resolved.sessionId} AND event_id = ${through.entryId}
+        UNION ALL
+        SELECT child.parent_id, CASE WHEN ${input} THEN NULL ELSE identity.parent_id END, identity.seq,
+          CASE WHEN identity.seq IS NULL THEN ''
+            WHEN ${input} OR ${reply} THEN ${entry} END,
+          child.replied OR (${reply} AND ${model} <> '' AND ${provider} NOT IN ('', ${OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER}))
+        FROM ancestor AS child
+        LEFT JOIN transcript_event_identities AS identity ON identity.session_id = ${resolved.sessionId}
+          AND identity.event_id = child.parent_id AND identity.seq < child.seq
+        LEFT JOIN transcript_events AS event ON event.session_id = identity.session_id AND event.seq = identity.seq
+        WHERE child.parent_id IS NOT NULL
+          AND (identity.seq < (SELECT MAX(seq) FROM transcript_event_identities
+            WHERE session_id = ${resolved.sessionId} AND event_type = 'reset' AND seq <= ${through.rawSeq})) IS NOT TRUE)`;
+    const query = getSessionKysely(db).withRecursive("ancestor", () => ancestors);
+    const rows = query.selectFrom("ancestor").selectAll().where("entry", "is not", null);
+    return executeSqliteQuerySync(db, rows).rows.map((row) => {
+      if (!row.entry) {
+        throw new Error(`Session "${through.sessionKey}" has no readable entry "${row.id}".`);
+      }
+      return JSON.parse(row.entry);
+    });
+  }, toDatabaseOptions(resolved));
+  return result.found ? result.value : [];
 }
 
 export function readSessionTranscriptContextMessages<T>(
@@ -506,18 +537,15 @@ function withTranscriptContextSnapshot<T>(
   read: (snapshot: TranscriptContextSnapshot) => T,
   selection:
     | {
-        kind: "model";
+        kind: "model" | "fork";
         through?: TranscriptEntryAnchor;
         limits?: SessionModelContextLimits;
-        forkWindow?: SessionModelContextLimits;
       }
     | { kind: "messages"; seed?: SessionContextSeedRequest },
 ): { found: true; value: T } | { found: false } {
-  const { through, limits, forkWindow } = selection.kind === "model" ? selection : {};
+  const { through, limits } = selection.kind === "messages" ? {} : selection;
   const seed = selection.kind === "messages" ? selection.seed : undefined;
-  const compactedReader =
-    forkWindow !== undefined ||
-    (!isMainThread && (selection.kind === "messages" || limits !== undefined));
+  const compactedReader = !isMainThread && (selection.kind !== "model" || limits !== undefined);
   const resolved = resolveSqliteTranscriptReadScope(scope);
   return withOpenClawAgentDatabaseReadOnly(
     (database) =>
@@ -556,9 +584,6 @@ function withTranscriptContextSnapshot<T>(
               .limit(1),
           );
           assertTranscriptNavigationValid(header?.navigation_valid);
-          const transcriptHeader: TranscriptEvent = header
-            ? JSON.parse(header.event_json)
-            : undefined;
           function* readRows(
             after: number,
             end: number,
@@ -582,11 +607,11 @@ function withTranscriptContextSnapshot<T>(
                   .select([
                     "seq",
                     transcriptEventModelNavigationSql(database.db).as("navigation_json"),
-                    (selection.kind === "model"
+                    (selection.kind !== "messages"
                       ? transcriptEventModelBytesSql(database.db)
                       : sql.lit(0)
                     ).as("model_bytes"),
-                    (selection.kind === "model"
+                    (selection.kind !== "messages"
                       ? transcriptEventRetainedModelBytesSql(database.db)
                       : sql.lit(null)
                     ).as("retained_bytes"),
@@ -619,7 +644,6 @@ function withTranscriptContextSnapshot<T>(
             entries,
             anchorFound,
             prepared,
-            boundaryCount,
           } = readModelContextNavigationPages({
             database: database.db,
             navigationWriteRevision,
@@ -635,8 +659,7 @@ function withTranscriptContextSnapshot<T>(
             readRows,
             readCompacted:
               compactedReader &&
-              !(forkWindow && isRecord(transcriptHeader) && transcriptHeader.inheritedThrough) &&
-              (!fence || (selection.kind === "model" && !through)) &&
+              (!fence || (selection.kind !== "messages" && !through)) &&
               !isPostgresSqlConnection(database.db)
                 ? () =>
                     readCompactedModelContextNavigation(database, resolved, readRows, {
@@ -647,7 +670,6 @@ function withTranscriptContextSnapshot<T>(
                           : undefined,
                       through,
                       fence,
-                      forkWindow,
                     })
                 : undefined,
           });
@@ -751,8 +773,7 @@ function withTranscriptContextSnapshot<T>(
             hydrateContextEntry(readPayload(entry).rows[0]!.event_json, entry);
           return read({
             prepared,
-            boundaryCount,
-            header: transcriptHeader,
+            header: header ? JSON.parse(header.event_json) : undefined,
             entries,
             version,
             readEntry,

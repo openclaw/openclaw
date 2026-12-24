@@ -21,7 +21,8 @@ fi
 
 simulator_id="$1"
 
-readonly kept_categories="widgets,siri,icloud,store,pim,web,health,photos,apps,messaging,connectivity,telemetry,other"
+readonly kept_categories="icloud,store,pim,web,photos,messaging,connectivity"
+readonly kept_services="com.apple.assistantd,com.apple.gamed"
 
 run_timed() {
   local phase="$1"
@@ -37,7 +38,6 @@ run_timed() {
 }
 
 
-run_timed cold-boot xcrun simctl bootstatus "$simulator_id" -b
-run_timed configure "$simslim_binary" on "$simulator_id" --except "$kept_categories"
+run_timed configure "$simslim_binary" on "$simulator_id" --except "$kept_categories" --keep "$kept_services"
 run_timed ready xcrun simctl bootstatus "$simulator_id" -b
-run_timed verify "$simslim_binary" verify "$simulator_id" --except "$kept_categories"
+run_timed verify "$simslim_binary" verify "$simulator_id" --except "$kept_categories" --keep "$kept_services"

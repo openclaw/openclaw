@@ -744,7 +744,11 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
         const updateRunId = managedUpdateOwner
           ? managedUpdateOwner.updateRunId
           : activeRestartRequest?.restartIntent?.updateRunId;
-        if (isRestart && updateRunId) {
+        const localUpdate =
+          !managedUpdateOwner &&
+          updateRunId === undefined &&
+          activeRestartRequest?.restartReason === "update.run";
+        if (isRestart && updateRunId !== null && (updateRunId || localUpdate)) {
           await eagerLifecycleRuntime.recordUpdateRestartFence(
             updateRunId,
             Date.now() - (performance.now() - acceptedRequest.acceptedAtMs),

@@ -539,6 +539,11 @@ function buildFailedCandidateAttempt(
     reason: described.reason ?? "unknown",
     timeout: described.timeout,
     cliTimeout: described.cliTimeout,
+    ...(described.reason === "rate_limit" &&
+      described.provider &&
+      described.provider !== candidate.provider && {
+        rateLimitProvider: described.provider,
+      }),
     rateLimitRetriesExhausted: described.rateLimitRetriesExhausted,
     ...(authProfileReason ? { authProfileReason } : {}),
     rateLimitResetAt: described.rateLimitResetAt,

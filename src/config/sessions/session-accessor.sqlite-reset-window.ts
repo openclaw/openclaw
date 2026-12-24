@@ -10,6 +10,7 @@ import {
 } from "../../infra/kysely-sync.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import { sqlPublicationAnchor } from "../../infra/sql-connection.js";
+import { stageSqliteTransactionState } from "../../infra/sqlite-post-commit.js";
 import { hasUncommittedSqliteWrites } from "../../infra/sqlite-schema-facts.js";
 import {
   iterateUnindexedActiveTranscriptNavigation,
@@ -446,31 +447,45 @@ export function resolveTranscriptBoundaryWindow(
   scope: BoundaryWindowScope = "history",
   beforeRawSeq?: number,
 ): ResetMessageWindow | null {
-  if (beforeRawSeq !== undefined || hasUncommittedSqliteWrites(projection.database.db)) {
+  if (beforeRawSeq !== undefined) {
     return findLatestResetMessageWindow(projection, scope, beforeRawSeq);
   }
+  const uncommitted = hasUncommittedSqliteWrites(projection.database.db);
   const key = `${projection.database.path}\0${projection.resolved.sessionId}\0${scope}`;
   const cached = resetMessageWindowCache.get(key);
   const generation = projection.generation;
   if (cached?.database === projection.database.db && "window" in cached) {
-    if (cached.generation === generation && cached.indexedSeq === projection.state.indexedSeq) {
+    if (
+      !uncommitted &&
+      cached.generation === generation &&
+      cached.indexedSeq === projection.state.indexedSeq
+    ) {
       return cached.window;
     }
     if (cached.generation === generation && cached.window) {
       const latestBoundary = readLatestActiveBoundaryMetadata(projection, scope);
       if (latestBoundary?.seq === cached.window.boundarySeq) {
-        cacheResetMessageWindow(key, { ...cached, indexedSeq: projection.state.indexedSeq });
+        if (!uncommitted) {
+          cacheResetMessageWindow(key, { ...cached, indexedSeq: projection.state.indexedSeq });
+        }
         return cached.window;
       }
     }
   }
   const window = findLatestResetMessageWindow(projection, scope);
-  cacheResetMessageWindow(key, {
+  const entry = {
     database: projection.database.db,
     generation,
     indexedSeq: projection.state.indexedSeq,
     window,
-  });
+  };
+  if (!uncommitted) {
+    cacheResetMessageWindow(key, entry);
+  } else {
+    stageSqliteTransactionState(projection.database.db, {
+      commit: () => cacheResetMessageWindow(key, entry),
+    });
+  }
   return window;
 }
 

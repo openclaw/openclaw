@@ -418,15 +418,24 @@ it("rejects a retained recording after the chosen route changes without offloadi
   });
 });
 
-it.each([true, false])(
-  "uses the discovered Responses endpoint when refreshed audio support is %s",
-  async (supported) => {
+it.each(
+  (
+    [
+      "openai-responses",
+      "google-generative-ai",
+      "openai-completions",
+      "google-interactions",
+    ] as const
+  ).flatMap((api) => [true, false].map((supported) => ({ api, supported }))),
+)(
+  "uses the discovered $api endpoint when refreshed audio support is $supported",
+  async ({ api, supported }) => {
     await withOpenClawTestState({ label: "refresh-recording" }, async (state) => {
       const params = attachmentParams("discovery", "clip.wav", wav);
       assert(params.attachments[0]);
       Object.assign(params.attachments[0], { type: "native-audio", mimeType: "audio/wav" });
       const cfg = enabledConfig(state, { mode: "off" });
-      const route = { api: "openai-responses" as const, baseUrl: "https://fixture.invalid/v1" };
+      const route = { api, baseUrl: "https://fixture.invalid/v1" };
       const row = {
         ...route,
         provider: "fixture",

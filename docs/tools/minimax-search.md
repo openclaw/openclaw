@@ -7,9 +7,8 @@ read_when:
 title: "MiniMax search"
 ---
 
-OpenClaw supports MiniMax as a `web_search` provider through the MiniMax
-Token Plan search API. It returns structured search results with titles, URLs,
-snippets, and related queries.
+MiniMax is a `web_search` provider that uses the MiniMax Token Plan search API. It
+returns titles, URLs, snippets, and related queries.
 
 ## Get a Token Plan credential
 
@@ -29,11 +28,10 @@ snippets, and related queries.
   </Step>
 </Steps>
 
-OpenClaw also accepts `MINIMAX_CODING_API_KEY`, `MINIMAX_OAUTH_TOKEN`, and
-`MINIMAX_API_KEY` as env aliases, checked in that order after
-`MINIMAX_CODE_PLAN_KEY`. `MINIMAX_API_KEY` should point at a search-enabled
-Token Plan credential; ordinary MiniMax model API keys may not be accepted by
-the Token Plan search endpoint.
+OpenClaw checks these environment variables in order: `MINIMAX_CODE_PLAN_KEY`,
+`MINIMAX_CODING_API_KEY`, `MINIMAX_OAUTH_TOKEN`, `MINIMAX_API_KEY`. For a gateway
+install, put them in `~/.openclaw/.env`. The search API may not accept an ordinary
+MiniMax model API key, so use a Token Plan credential.
 
 ## Config
 
@@ -61,10 +59,6 @@ the Token Plan search endpoint.
 }
 ```
 
-**Environment alternative:** set `MINIMAX_CODE_PLAN_KEY`, `MINIMAX_CODING_API_KEY`,
-`MINIMAX_OAUTH_TOKEN`, or `MINIMAX_API_KEY` in the Gateway environment.
-For a gateway install, put it in `~/.openclaw/.env`.
-
 ## Region selection
 
 MiniMax Search uses these endpoints:
@@ -72,21 +66,16 @@ MiniMax Search uses these endpoints:
 - Global: `https://api.minimax.io/v1/coding_plan/search`
 - CN: `https://api.minimaxi.com/v1/coding_plan/search`
 
-OpenClaw resolves the region in this order:
+OpenClaw picks the region in this order:
 
-1. Plugin-owned `plugins.entries.minimax.config.webSearch.region`, when set.
-2. `MINIMAX_API_HOST`, when it points at a `minimaxi.com` host.
-3. `models.providers.minimax.baseUrl` or `models.providers.minimax-portal.baseUrl`, when either points at a `minimaxi.com` host.
+1. `plugins.entries.minimax.config.webSearch.region`, when set.
+2. CN, when `MINIMAX_API_HOST` points at a `minimaxi.com` host.
+3. CN, when `models.providers.minimax.baseUrl` or
+   `models.providers.minimax-portal.baseUrl` points at a `minimaxi.com` host.
+4. Global.
 
-Steps 2 and 3 only detect the CN host; anything else resolves to `global`.
-
-That means CN onboarding or `MINIMAX_API_HOST=https://api.minimaxi.com/...`
-automatically keeps MiniMax Search on the CN host too.
-
-Even when you authenticated MiniMax through the OAuth `minimax-portal` path,
-web search still registers as provider id `minimax`; the OAuth provider base URL
-is used as a region hint for CN/global host selection, and `MINIMAX_OAUTH_TOKEN`
-can satisfy the MiniMax Search bearer credential.
+The search provider id is always `minimax`, also when you signed in with OAuth
+(`minimax-portal`).
 
 ## Supported parameters
 
@@ -95,7 +84,7 @@ can satisfy the MiniMax Search bearer credential.
 | `query`   | string  | required        | Search query string.                                                        |
 | `count`   | integer | 1-10, default 5 | Number of results to return. OpenClaw trims the returned list to this size. |
 
-Provider-specific filters are not currently supported.
+Filters are not supported.
 
 ## Related
 

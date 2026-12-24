@@ -11,6 +11,7 @@ on:
         options:
           - "79f5aeb133830a1db60b55cff3cf7a617086aa07"
           - "ba284782cf1705d7e5f1f085b9cdefbb55932af6"
+          - "1b3297c99cd5eb1710aa00fcf0bf9641c5997068"
       case:
         description: Planner case to measure
         type: choice
@@ -172,6 +173,10 @@ jobs:
               WORKLOAD_SHA=ba284782cf1705d7e5f1f085b9cdefbb55932af6
               WORKLOAD=reviewed
               ;;
+            1b3297c99cd5eb1710aa00fcf0bf9641c5997068)
+              WORKLOAD_SHA=1b3297c99cd5eb1710aa00fcf0bf9641c5997068
+              WORKLOAD=december-reviewed
+              ;;
             *) echo 'Unreviewed workload SHA' >&2; exit 1 ;;
           esac
           case "$BENCHMARK_CASE" in
@@ -207,6 +212,17 @@ jobs:
         with:
           repository: openclaw/openclaw
           ref: ba284782cf1705d7e5f1f085b9cdefbb55932af6
+          path: workload
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+
+      - name: Checkout December planner workload
+        if: ${{ steps.selection.outputs.workload == 'december-reviewed' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: openclaw/openclaw
+          ref: 1b3297c99cd5eb1710aa00fcf0bf9641c5997068
           path: workload
           fetch-depth: 1
           persist-credentials: false
