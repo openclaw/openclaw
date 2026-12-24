@@ -124,17 +124,22 @@ export function stopChatRealtimeTalk(
   const playback = state.realtimeTalk.snapshot.realtimeTalkPlayback;
   state.realtimeTalk.snapshot.realtimeTalkVoiceController?.dispose();
   state.realtimeTalk.snapshot.realtimeTalkInputLevel.set(0);
-  // WebRTC assigns orders for missing predecessors synchronously during stop.
+  const retire = (conversation: RealtimeTalkConversationState) => {
+    state.realtimeTalk.update({ ...idleTalkState(), realtimeTalkConversationState: conversation });
+  };
+  if (!options.preserveConversation) {
+    retire(createRealtimeTalkConversationState());
+  }
   const closed = session?.stop(
     { disposition: options.disposition ?? "detach" },
     options.userStopped === true,
   );
-  state.realtimeTalk.update({
-    ...idleTalkState(),
-    realtimeTalkConversationState: options.preserveConversation
-      ? continueRealtimeTalkConversation(state.realtimeTalk.snapshot.realtimeTalkConversationState)
-      : createRealtimeTalkConversationState(),
-  });
+  if (options.preserveConversation) {
+    // WebRTC synchronously assigns outstanding caption IDs during stop.
+    retire(
+      continueRealtimeTalkConversation(state.realtimeTalk.snapshot.realtimeTalkConversationState),
+    );
+  }
   playback?.stop();
   const retired = state.realtimeTalk.snapshot;
   const sessionKey = state.sessionKey;
