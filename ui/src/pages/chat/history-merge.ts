@@ -449,7 +449,9 @@ export function getChatSessionProjection(
     if (cardIndex < 0) {
       return createSessionProjection(scope);
     }
-    const retained = current.entries.slice(0, cardIndex + 1);
+    const retained = current.entries
+      .slice(0, cardIndex + 1)
+      .filter((entry) => isLocalPresentationMessage(entry.message) || !entry.live);
     return {
       ...createSessionProjection(scope),
       entries: retained,
@@ -769,7 +771,11 @@ function retainLocalPresentationEntryOrder(
     if (found < 0 && anchorSequence === null) {
       continue;
     }
-    const at = found < 0 ? withoutCard.length : found;
+    let at = found;
+    if (found < 0) {
+      const firstPending = withoutCard.findIndex((entry) => entry.pending);
+      at = firstPending < 0 ? withoutCard.length : firstPending;
+    }
     const next = [...withoutCard.slice(0, at), cardEntry, ...withoutCard.slice(at)];
     if (next.length === entries.length && next.every((entry, index) => entry === entries[index])) {
       continue;
