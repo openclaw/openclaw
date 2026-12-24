@@ -140,7 +140,7 @@ export async function startGatewayWizard(params: {
     create: () => WizardSession,
     assertCurrent: () => void,
   ) => Promise<WizardSession | undefined>;
-  createSession: (assertCurrent: () => void) => WizardSession;
+  createSession: (assertCurrent: () => void, authority?: AbortSignal) => WizardSession;
   respondStarted?: (session: WizardSession) => Promise<void>;
 }): Promise<void> {
   const { client, context, respond } = params.request;
@@ -172,9 +172,8 @@ export async function startGatewayWizard(params: {
           connection,
         )
       : undefined;
-  const device = target
-    ? readGatewayDeviceRevocationSignal(params.request.hasCurrentClientAuthority)
-    : undefined;
+  const revocation = readGatewayDeviceRevocationSignal(params.request.hasCurrentClientAuthority);
+  const device = target ? revocation : undefined;
   let session: WizardSession | undefined;
   // A mobile browser can suspend the UI socket while the provider handles sign-in.
   // Only the work outlives that socket; wizard access stays bound to the original client.
@@ -204,7 +203,13 @@ export async function startGatewayWizard(params: {
     }
     const create = () => {
       assertCurrent();
-      const createSession = () => params.createSession(assertCurrent);
+      const createSession = () => {
+        const authority =
+          revocation && continuation
+            ? AbortSignal.any([revocation, continuation.signal])
+            : (revocation ?? continuation?.signal);
+        return params.createSession(assertCurrent, authority);
+      };
       return continuation ? continuation.run(createSession) : createSession();
     };
     session = await (params.admit?.(create, assertCurrent) ??

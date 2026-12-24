@@ -27,6 +27,10 @@ import { ensureGatewayOwnerProfile, ensureProfileForEmail } from "../../state/us
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import type { WizardPrompter } from "../../wizard/prompts.js";
 import type { WizardSession } from "../../wizard/session.js";
+import {
+  captureGatewayDeviceRevocation,
+  invalidateGatewayDeviceRevocation,
+} from "../device-revocation.js";
 import { authorizationClient } from "../server-methods.authorization.test-support.js";
 import {
   bindWizardLoginOwner,
@@ -110,8 +114,12 @@ async function callWizard(
   params: Record<string, unknown>,
   context: WizardTestContext,
   respond = vi.fn(),
+  hasCurrentClientAuthority?: () => boolean,
 ) {
-  await expectDefined(wizardHandlers[method], method)({ params, respond, context } as never);
+  await expectDefined(
+    wizardHandlers[method],
+    method,
+  )({ params, respond, context, hasCurrentClientAuthority } as never);
   return respond;
 }
 
@@ -168,6 +176,33 @@ it.each(["wizard.next", "wizard.cancel", "wizard.status"] as const)(
 );
 
 describe("hosted wizard runtime isolation", () => {
+  it.each(["cancel", "revoke"])("interrupts a pending desktop check on %s", async (action) => {
+    const finish = createDeferred();
+    const pending = createDeferred<AbortSignal>();
+    const context = createWizardContext(async (opts, _runtime, prompter) => {
+      prompter.progress("Checking desktop access");
+      pending.resolve(expectDefined(opts.desktopSetupScope, "desktop scope").signal);
+      await finish.promise;
+    });
+    const device = captureGatewayDeviceRevocation(context, { deviceId: "fixture" }, () => true);
+    const respond = vi.fn();
+    try {
+      await callWizard("wizard.start", { mode: "local" }, context, respond, device.isCurrent);
+      const { sessionId } = readSuccessfulResponse(respond);
+      const signal = await pending.promise;
+      expect(signal.aborted).toBe(false);
+      if (action === "cancel") {
+        await invokeWizard("wizard.cancel", { sessionId }, context);
+      } else {
+        invalidateGatewayDeviceRevocation(context, "fixture");
+      }
+      expect(signal.aborted).toBe(true);
+    } finally {
+      finish.resolve();
+      device.release();
+      await cancelWizardSessions(context.wizardSessions);
+    }
+  });
   it.each([
     { flow: "setup", cancel: false },
     { flow: "channels", cancel: false },
