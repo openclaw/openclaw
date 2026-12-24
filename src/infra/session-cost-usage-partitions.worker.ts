@@ -1011,29 +1011,31 @@ export function readUsageFileKeysInRange(
 
 export function readSessionUsageArchiveUpdatesInDatabase(
   db: EngineConnection,
-  currentKey?: (key: string) => string | undefined,
+  archive?: {
+    currentKey: (key: string) => string | undefined;
+    readonly exactKeys: readonly string[] | undefined;
+  },
   checkProgress?: () => void,
 ): Map<string, number> {
   const updates = new Map<string, number>();
   if (isPostgresSqlConnection(db) || !hasSessionUsageTables(db)) {
     return updates;
   }
-  // Old decode paths may belong to another temporary directory. Match their
-  // archive hashes without loading transcript checkpoints or rollup bodies.
   const query = getNodeSqliteKysely<UsageTablesDatabase>(db)
     .selectFrom("session_usage_sources")
     .select(["rollup_key", "rollup_updated_at"]);
-  // Two indexed ranges skip the entire sqlite: prefix, including on large shared stores.
+  const keys = archive?.exactKeys;
+  checkProgress?.();
+  const ranges = keys
+    ? [query.where("rollup_key", "in", sqliteStringSet(keys)).orderBy("rollup_key")]
+    : [query.where("rollup_key", "<", "sqlite:"), query.where("rollup_key", ">=", "sqlite;")];
   let scanned = 0;
-  for (const range of [
-    query.where("rollup_key", "<", "sqlite:"),
-    query.where("rollup_key", ">=", "sqlite;"),
-  ]) {
+  for (const range of ranges) {
     for (const row of iterateSqliteQuerySync(db, range)) {
-      if (scanned++ % 256 === 0) {
+      if (++scanned % 256 === 0) {
         checkProgress?.();
       }
-      if (!currentKey || currentKey(row.rollup_key)) {
+      if (!archive || archive.currentKey(row.rollup_key)) {
         updates.set(row.rollup_key, row.rollup_updated_at);
       }
     }
