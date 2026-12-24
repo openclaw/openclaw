@@ -13,16 +13,15 @@ import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { acquireTestPortBlock } from "../test-utils/port-claims.js";
 import { sendChatAndWait } from "./gateway-chat-fixture.test-support.js";
 import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
-import { createPluginEnabledGatewayTestEnv } from "./test-helpers.env.js";
+import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
 import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
 
 it("runs a goal started as the first message of a new session, like one started after a turn", async ({
   signal,
 }) => {
-  const state = await createOpenClawTestState({
-    label: "chat-send-goal-first-turn",
-    env: createPluginEnabledGatewayTestEnv(),
-  });
+  const state = await createOpenClawTestState(
+    kernelGatewayTestStateOptions("chat-send-goal-first-turn"),
+  );
   const endpoint = createServer((request, response) => {
     void (async () => {
       await readRequestText(request);
@@ -59,6 +58,11 @@ it("runs a goal started as the first message of a new session, like one started 
           workspace: state.workspaceDir,
           skipBootstrap: true,
           model: { primary: model.modelRef, fallbacks: [] },
+          models: {
+            [model.modelRef]: {
+              params: { transport: "sse", openaiWsWarmup: false },
+            },
+          },
         },
       },
       models: {
@@ -67,6 +71,7 @@ it("runs a goal started as the first message of a new session, like one started 
         providers: { [model.providerId]: { ...model.config, agentRuntime: { id: "openclaw" } } },
       },
       hooks: { enabled: false },
+      plugins: { enabled: false },
     } satisfies OpenClawConfig;
     await state.writeConfig(cfg);
     const { client, server } = await startGatewayWithClient({
