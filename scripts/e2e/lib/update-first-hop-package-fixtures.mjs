@@ -78,9 +78,23 @@ export function inspectFirstHopSource(packageRoot, tarball, options = {}) {
   if (options.version && (!release || release.integrity !== integrity)) {
     throw new Error(`first-hop source integrity mismatch for ${options.version}`);
   }
-  const manifest = JSON.parse(
-    execFileSync("tar", ["-xOf", tarball, "package/package.json"], { encoding: "utf8" }),
-  );
+  let manifest;
+  if (options.version && options.metadataDir) {
+    fs.mkdirSync(options.metadataDir);
+    execFileSync("tar", [
+      "-xzf",
+      tarball,
+      "-C",
+      options.metadataDir,
+      "package/package.json",
+      "package/dist/build-info.json",
+    ]);
+    manifest = readJson(path.join(options.metadataDir, "package/package.json"));
+  } else {
+    manifest = JSON.parse(
+      execFileSync("tar", ["-xOf", tarball, "package/package.json"], { encoding: "utf8" }),
+    );
+  }
   if (releases.some((entry) => entry.version === manifest.version) && !release) {
     throw new Error(`first-hop source integrity mismatch for ${manifest.version}`);
   }
@@ -486,6 +500,7 @@ function main() {
       `${JSON.stringify(
         inspectFirstHopSource(packageRoot, outputTarball, {
           version: sequence || undefined,
+          metadataDir: process.argv[6],
           expectedMissingChunk: sequence
             ? undefined
             : process.env.OPENCLAW_UPDATE_FIRST_HOP_EXPECTED_MISSING_CHUNK,
