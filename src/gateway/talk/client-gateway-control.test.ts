@@ -47,7 +47,7 @@ function responseEvent(owner: ControlOwner, type: string, responseId: string) {
 }
 
 describe("Talk client Gateway control owner", () => {
-  it("sequences the delegation result for the owning browser only while the call is active", async () => {
+  it("sequences admission and delivery of the same delegation for the active browser", async () => {
     const voiceSessionId = "voice-delegation";
     const events: unknown[] = [];
     const context: TalkClientGatewayControlOptions["context"] = controlContext(undefined, (event) =>
@@ -63,12 +63,15 @@ describe("Talk client Gateway control owner", () => {
     const delivery = { delegationItemId: "delegation-1", runId: "run-1" };
     await activate(owner);
     owner.control.onReady?.();
+    owner.publishDelegationConsultAdmission(delivery.runId);
     owner.publishDelegationConsultDelivery(delivery);
     await owner.close();
     owner.publishDelegationConsultDelivery(delivery);
 
-    expect(context.broadcastToConnIds).toHaveBeenCalledTimes(2);
+    expect(context.broadcastToConnIds).toHaveBeenCalledTimes(3);
     expect(Value.Check(TalkEventSchema, events[1])).toBe(true);
+    expect(events[1]).toMatchObject({ type: "tool.call", turnId: "run-1", seq: 2 });
+    expect(Value.Check(TalkEventSchema, events[2])).toBe(true);
     expect(context.broadcastToConnIds).toHaveBeenLastCalledWith(
       "talk.event",
       {
@@ -76,14 +79,14 @@ describe("Talk client Gateway control owner", () => {
         talkEvent: {
           type: "tool.result",
           sessionId: voiceSessionId,
-          id: "voice-delegation:2",
-          seq: 2,
+          id: "voice-delegation:3",
+          seq: 3,
           timestamp: expect.any(String),
           mode: "realtime",
           transport: "webrtc",
           provider: "openai",
           brain: "agent-consult",
-          turnId: "delegation-1",
+          turnId: "run-1",
           final: true,
           itemId: "delegation-1",
           payload: { name: "openclaw_agent_consult", result: { runId: "run-1" } },

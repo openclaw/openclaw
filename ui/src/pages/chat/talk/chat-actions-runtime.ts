@@ -360,7 +360,10 @@ export async function startChatRealtimeSession(
         if (state.client !== client || state.sessionKey !== sessionKey) {
           return;
         }
-        if (event.type === "session.ready") {
+        if (event.type === "tool.call") {
+          // Gateway-owned consults need placement before the first status, not local adoption.
+          state.realtimeTalk.update({ realtimeTalkConsultRunId: event.runId });
+        } else if (event.type === "session.ready") {
           voiceController?.ready(session);
         } else if (event.type === "session.closed") {
           voiceController?.failed(session);

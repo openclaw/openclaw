@@ -93,7 +93,7 @@ export function createTalkClientGatewayControlOwner(
         "talk.event",
         { voiceSessionId: params.voiceSessionId, talkEvent },
         new Set([params.connId]),
-        { dropIfSlow: talkEvent.final !== true },
+        { dropIfSlow: talkEvent.type !== "tool.call" && talkEvent.final !== true },
       ),
     captureBridgeEvents: false,
   });
@@ -417,16 +417,25 @@ export function createTalkClientGatewayControlOwner(
       params.assertConnectionOpen?.();
     },
     runAgentConsult,
+    publishDelegationConsultAdmission: (runId) => {
+      assertActive();
+      harness.emit({
+        type: "tool.call",
+        turnId: runId,
+        final: false,
+        payload: { name: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME, runId },
+      });
+    },
     publishDelegationConsultDelivery: (delivery) => {
       try {
         assertActive();
       } catch {
         return;
       }
-      // The browser owns speech turns. Only the delegation item is known before readback.
+      // The run identifies the consult turn. Only this item identifies the spoken readback.
       harness.emit({
         type: "tool.result",
-        turnId: delivery.delegationItemId,
+        turnId: delivery.runId,
         itemId: delivery.delegationItemId,
         final: true,
         payload: {

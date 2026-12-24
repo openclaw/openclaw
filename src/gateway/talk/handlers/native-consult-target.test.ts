@@ -857,6 +857,64 @@ it("restores bounded relay history after the original voice provider finishes cl
   }
 });
 
+it.each(["browser", "cancelled", "gateway"] as const)(
+  "announces only admitted browser delegations before agent dispatch (%s)",
+  async (mode) => {
+    const { voiceSessionId } = await createNativeTalkCall(dispatch, true, {
+      capabilities: mode === "gateway" ? ["gateway-control-v1"] : ["voice-transcript"],
+    });
+    const run = expectDefined(callback, "browser delegation");
+    const caller = new AbortController();
+    const broadcast = vi.mocked(context.broadcastToConnIds);
+    broadcast.mockClear();
+    const register = voiceSessions.registerClientVoiceConsultRun;
+    const registration = vi
+      .spyOn(voiceSessions, "registerClientVoiceConsultRun")
+      .mockImplementationOnce(async (params) => {
+        const release = await register(params);
+        expect(broadcast).not.toHaveBeenCalled();
+        if (mode === "cancelled") {
+          caller.abort(new Error("Cancelled during registration"));
+        }
+        return release;
+      });
+    onTestFinished(() => registration.mockRestore());
+    run.adoptCompletionClaims?.();
+    const pending = run({ prompt: "Check my calendar", signal: caller.signal });
+    if (mode === "cancelled") {
+      await expect(pending).rejects.toThrow("Cancelled during registration");
+      run.claimFailureAppend?.();
+      expect(broadcast).not.toHaveBeenCalled();
+      expect(mocks.runEmbeddedAgent).not.toHaveBeenCalled();
+      return;
+    }
+    await pending;
+    run.claimAppend?.();
+    const runId = expectDefined(mocks.runEmbeddedAgent.mock.calls[0]?.[0].runId, "admitted run");
+    if (mode === "gateway") {
+      expect(broadcast).not.toHaveBeenCalled();
+      return;
+    }
+    expect(broadcast).toHaveBeenCalledExactlyOnceWith(
+      "talk.event",
+      {
+        voiceSessionId,
+        talkEvent: expect.objectContaining({
+          sessionId: voiceSessionId,
+          type: "tool.call",
+          turnId: runId,
+          transport: "webrtc",
+          final: false,
+          payload: { name: "openclaw_agent_consult", runId },
+        }),
+      },
+      new Set([client.connId]),
+      { dropIfSlow: false },
+    );
+    expect(broadcast).toHaveBeenCalledBefore(mocks.runEmbeddedAgent);
+  },
+);
+
 it.for(["status", "cancelled", "successor"] as const)(
   "keeps a native relay consult bound while voice registration waits (%s)",
   async (phase, { signal }) => {

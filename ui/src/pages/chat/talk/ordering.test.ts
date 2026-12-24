@@ -86,11 +86,13 @@ function createCall(
     }
   };
   const onStatus = vi.fn();
+  const onTalkEvent = vi.fn();
   const session = new RealtimeTalkSession(
     { request, addEventListener } as unknown as GatewayBrowserClient,
     "agent:main:main",
     {
       onStatus,
+      onTalkEvent,
       onTranscriptOrder: (orders) => {
         conversation = orderRealtimeTalkConversation(conversation, orders);
       },
@@ -110,6 +112,7 @@ function createCall(
     request,
     requests,
     onStatus,
+    onTalkEvent,
     transcripts,
     dispatch,
     finishConsult: (text: string) =>
@@ -287,7 +290,7 @@ describe("browser Talk provider item ordering", () => {
             voiceSessionId,
             talkEvent: events.next({
               type: "tool.result",
-              turnId: itemId,
+              turnId: runId,
               itemId,
               final: isFinal,
               payload: { name, result: { runId } },
@@ -309,6 +312,30 @@ describe("browser Talk provider item ordering", () => {
       });
       turn("done", "turn_user", "user", " Can you check what files are in your workspace folder?");
       turn("created", "turn_ack", "assistant", " Sure, I\u2019ll");
+      call.onTalkEvent.mockClear();
+      const announce = (voiceSessionId: string, name: string) =>
+        call.dispatch({
+          event: "talk.event",
+          payload: {
+            voiceSessionId,
+            talkEvent: events.next({
+              type: "tool.call",
+              turnId: runId,
+              final: false,
+              payload: { name, runId },
+            }),
+          },
+        });
+      announce("voice-2", "openclaw_agent_consult");
+      announce("voice-1", "describe_view");
+      expect(call.onTalkEvent).not.toHaveBeenCalled();
+      announce("voice-1", "openclaw_agent_consult");
+      expect(call.onTalkEvent).toHaveBeenCalledExactlyOnceWith({
+        type: "tool.call",
+        name: "openclaw_agent_consult",
+        runId,
+      });
+      expect(call.transcripts.at(-1)?.consultDelivery).toBeUndefined();
       if (ackDoneBeforeAppend) {
         turn("done", "turn_ack", "assistant", ` ${ack}`);
         bind("item_delegation");

@@ -105,6 +105,7 @@ export function createTalkClientAgentConsultRunner(params: {
   getVoiceSessionSource?: () => ClientVoiceSessionSource | undefined;
   initialItems: Array<{ role: "user" | "assistant"; text: string }>;
   includeDeliveryRunId?: boolean;
+  onDelegationConsultAdmitted?: (runId: string) => void;
   runIdPrefix?: string;
   surface?: string;
   registerRun?: (params: { runId: string; assertCurrent: () => void }) => Promise<{
@@ -397,6 +398,9 @@ export function createTalkClientAgentConsultRunner(params: {
               }
               assertConsultCurrent();
               if (owner) {
+                if (owner.source === "native-delegation") {
+                  params.onDelegationConsultAdmitted?.(runId);
+                }
                 owner.identity = { runId, sessionId };
                 owner.completionClaim = prepareEmbeddedAgentRunCompletionClaim(
                   sessionId,
@@ -416,8 +420,6 @@ export function createTalkClientAgentConsultRunner(params: {
                   owner.requesterFinalRegistration = finalRegistration;
                   requesterFinalRegistration = finalRegistration;
                 }
-              }
-              if (owner) {
                 owner.cleanup = () => {
                   try {
                     releaseVoice?.();

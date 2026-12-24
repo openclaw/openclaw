@@ -47,7 +47,7 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
   private responseState: "idle" | "requested" | "active" = "idle";
   private responseCreatePending = false;
   private readonly delegationDeliveries = new Map<string, string | null>();
-  private stopDelegationDeliveryEvents?: () => void;
+  private stopDelegationEvents?: () => void;
   private pendingDelegationDeliveryId?: string;
   private assistantTurn?: { id: string; delegationId?: string };
   private readonly responseOutcomes = new RealtimeTalkResponseOutcomeOwner(
@@ -86,10 +86,10 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       this.session.provider === "openai" &&
       this.session.model?.toLowerCase().startsWith("gpt-live-")
     ) {
-      this.stopDelegationDeliveryEvents = subscribeTalkGatewayEvent(
+      this.stopDelegationEvents = subscribeTalkGatewayEvent(
         this.ctx.client,
         "talk.event",
-        (payload) => this.recordDelegationDelivery(payload),
+        (payload) => this.handleDelegationEvent(payload),
       );
     }
     const peer = new RTCPeerConnection();
@@ -251,8 +251,8 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       this.responseOutcomes.reset();
       this.responseState = "idle";
       this.responseCreatePending = false;
-      this.stopDelegationDeliveryEvents?.();
-      this.stopDelegationDeliveryEvents = undefined;
+      this.stopDelegationEvents?.();
+      this.stopDelegationEvents = undefined;
       this.delegationDeliveries.clear();
       this.pendingDelegationDeliveryId = undefined;
       this.assistantTurn = undefined;
@@ -519,18 +519,27 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     return !this.closed;
   }
 
-  private recordDelegationDelivery(payload: unknown): void {
+  private handleDelegationEvent(payload: unknown): void {
     if (this.closed || !isRecord(payload) || payload.voiceSessionId !== this.ctx.voiceSessionId) {
       return;
     }
     const event = asOptionalRecord(payload.talkEvent);
     const tool = asOptionalRecord(event?.payload);
-    const runId = asOptionalRecord(tool?.result)?.runId;
     if (
-      event?.type === "tool.result" &&
+      !event ||
+      event.sessionId !== payload.voiceSessionId ||
+      tool?.name !== REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME
+    ) {
+      return;
+    }
+    if (event.type === "tool.call" && typeof tool.runId === "string" && tool.runId) {
+      this.ctx.callbacks.onTalkEvent?.({ type: "tool.call", name: tool.name, runId: tool.runId });
+      return;
+    }
+    const runId = asOptionalRecord(tool.result)?.runId;
+    if (
+      event.type === "tool.result" &&
       event.final === true &&
-      event.sessionId === payload.voiceSessionId &&
-      tool?.name === REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME &&
       typeof event.itemId === "string" &&
       event.itemId &&
       typeof runId === "string" &&

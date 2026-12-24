@@ -700,6 +700,18 @@ it("propagates normalized microphone levels and resets them on error", async () 
   expect(read().realtimeTalkInputLevel.value).toBe(0);
 });
 
+it("ties Gateway consult placement to the active call without creating a local Chat run", async () => {
+  const { callbacks } = await start();
+  const event = { type: "tool.call", name: "openclaw_agent_consult", runId: "consult-1" } as const;
+  callbacks.onTalkEvent?.(event);
+  expect(read().realtimeTalkConsultRunId).toBe("consult-1");
+  expect(state.chatRunId).toBeFalsy();
+  await state.toggleRealtimeTalk();
+  await start();
+  callbacks.onTalkEvent?.(event);
+  expect(read().realtimeTalkConsultRunId).toBeNull();
+});
+
 it.each(["active", "ended", "replaced"])(
   "adopts accepted work in Chat while only the active call owns its placement (%s)",
   async (call) => {

@@ -57,7 +57,10 @@ export type RealtimeTalkCallbacks = {
   onTranscriptOrder?: (items: ReadonlyArray<RealtimeTalkTranscriptOrder>) => void;
   onTranscriptItem?: (item: RealtimeTalkTranscriptItem) => void;
   onTalkEvent?: (
-    event: { type: "session.ready" } | { type: "session.closed"; outcome?: "completed" },
+    event:
+      | { type: "session.ready" }
+      | { type: "session.closed"; outcome?: "completed" }
+      | { type: "tool.call"; name: typeof REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME; runId: string },
   ) => void;
   onVideoStream?: (stream: MediaStream | null) => void;
   onVideoError?: (error: unknown) => void;
