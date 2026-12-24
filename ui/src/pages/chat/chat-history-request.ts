@@ -63,12 +63,12 @@ export type ChatHistoryRecovery = Promise<
 
 type SharedChatHistoryResponse = ChatHistoryResponse & {
   observation?: Omit<ChatHistoryObservation, "run">;
-  consumersAtIssue: WeakMap<SharedChatHistoryConsumer, ChatHistoryRunObservation | undefined>;
 };
 
 type SharedChatHistoryRequest = {
   controller: AbortController;
   deadline: AbortController;
+  retrying?: boolean;
   consumers: Set<SharedChatHistoryConsumer>;
   promise: Promise<SharedChatHistoryResponse>;
 };
@@ -77,7 +77,8 @@ type SharedChatHistoryConsumer = {
   owner: object;
   isCurrent: () => boolean;
   signal?: AbortSignal;
-  captureRun?: () => ChatHistoryRunObservation | undefined;
+  run?: ChatHistoryRunObservation;
+  captureRun?: (afterTimeout: boolean) => ChatHistoryRunObservation | undefined;
   onRetry?: () => void;
 };
 
@@ -93,8 +94,8 @@ type SharedChatHistoryArgs = [
   sessionKey: string,
   requestAgentId: string | undefined,
   consumerOwner: object,
-  consumerObservation: Pick<SharedChatHistoryConsumer, "isCurrent" | "signal" | "captureRun"> & {
-    onRetry?: (recovery: ChatHistoryRecovery) => void;
+  consumerObservation: Pick<SharedChatHistoryConsumer, "isCurrent" | "signal" | "onRetry"> & {
+    captureRun?: (recovery?: ChatHistoryRecovery) => ChatHistoryRunObservation | undefined;
   },
   cursor?: string,
   inputRunIds?: string[],
@@ -155,7 +156,7 @@ export function requestSharedHistory(
   const consumer: SharedChatHistoryConsumer = {
     owner: consumerOwner,
     ...consumerObservation,
-    onRetry: () => consumerObservation.onRetry?.(result),
+    captureRun: (retry) => consumerObservation.captureRun?.(retry ? result : undefined),
   };
   if (
     fresh ||
@@ -177,22 +178,18 @@ export function requestSharedHistory(
     const attempt = async (signal: AbortSignal, afterTimeout: boolean) => {
       const initial = prepared;
       prepared = undefined;
-      const consumersAtIssue = new WeakMap(
-        [...consumers].map(
-          (entry) =>
-            [entry, initial?.owner === entry.owner ? initial.run : entry.captureRun?.()] as const,
-        ),
-      );
+      let retain = false;
+      const retry = afterTimeout && method === "chat.history";
+      for (const entry of consumers) {
+        entry.run = initial?.owner === entry.owner ? initial.run : entry.captureRun?.(retry);
+        retain ||= retry && Boolean(entry.run);
+      }
       const observation =
         initial?.observation ??
         (sessions ? { owner: sessions, reconcile: sessions.captureReconcile() } : undefined);
       if (initial && !initial.result.ok) {
         throw new GatewayRequestError(initial.result.error);
       }
-      const retain =
-        afterTimeout &&
-        method === "chat.history" &&
-        [...consumers].some((entry) => consumersAtIssue.get(entry));
       const response = attachHistoryActivity(
         initial?.result.ok
           ? (initial.result.payload as ChatHistoryResponse) // SAFETY: canonical chat.startup payload.
@@ -227,7 +224,7 @@ export function requestSharedHistory(
           };
         }
       }
-      return { ...response, observation, consumersAtIssue };
+      return { ...response, observation };
     };
     const promise = retryChatHistoryRead({
       method,
@@ -236,10 +233,11 @@ export function requestSharedHistory(
       isCurrent: () => [...consumers].some((entry) => entry.isCurrent()),
       request: attempt,
       onRetry: () => {
+        if (shared) {
+          shared.retrying = true;
+        }
         for (const entry of consumers) {
-          if (entry.isCurrent()) {
-            entry.onRetry?.();
-          }
+          entry.onRetry?.();
         }
       },
     }).finally(() => {
@@ -260,11 +258,14 @@ export function requestSharedHistory(
         requests.delete(requestKey);
       }
     },
-  ).then(({ consumersAtIssue, observation, ...response }) =>
-    observation
-      ? { ...response, observation: { ...observation, run: consumersAtIssue.get(consumer) } }
+  ).then((response) =>
+    response.observation
+      ? { ...response, observation: { ...response.observation, run: consumer.run } }
       : response,
   );
+  if (pending.retrying) {
+    consumer.onRetry?.();
+  }
   return subscribeToSharedRequest(
     { promise: result, subscribers: new Set<SharedChatHistoryConsumer>() },
     consumer,

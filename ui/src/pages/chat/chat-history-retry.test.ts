@@ -4,12 +4,14 @@ import {
   reduceSessionProjection,
 } from "@openclaw/gateway-client/browser";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { missingScopeErrorShape } from "../../../../packages/gateway-protocol/src/schema/error-codes.js";
 import {
   getLatestWebSocket,
   MockWebSocket,
   stubWindowGlobals,
 } from "../../api/gateway-socket.test-support.ts";
 import { GatewayBrowserClient, GatewayRequestError } from "../../api/gateway.ts";
+import { formatMissingOperatorReadScopeMessage } from "../../lib/permission-error.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { gatewaySuccessFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { handleChatGatewayEvent } from "./chat-gateway.ts";
@@ -576,6 +578,173 @@ describe("shared chat history transient recovery", () => {
       expect(getChatHistoryLoadState(visible).phase).toBe("committed");
       expect(visible.chatMessages.at(-1)).toMatchObject({ content: "Saved reply" });
     }
+  });
+
+  it.each([
+    [30_250, "answer"],
+    [30_250, "denial"],
+    [30_750, "answer"],
+    [30_750, "denial"],
+  ] as const)(
+    "settles a shared retry for a pane joining at %i ms (%s)",
+    async (joinAt, outcome) => {
+      const { client, socket, reads, reply } = await connectHistoryClient();
+      const options = { client, sessionKey: "main", currentSessionId: "s", chatRunId: "run" };
+      const first = makeChatHost(options);
+      const second = makeChatHost({ ...options, sessions: first.sessions });
+      const history = () => reads().filter((frame) => frame.method === "chat.history");
+      const initial = loadChatHistory(first, { deferBranches: true });
+      await vi.advanceTimersByTimeAsync(joinAt);
+      expect(isChatHistoryRetrying(first)).toBe(true);
+      const joined = loadChatHistory(second, { deferBranches: true });
+      expect(isChatHistoryRetrying(second)).toBe(true);
+      retireChatHistoryRead(first, true);
+      await vi.advanceTimersByTimeAsync(31_000 - joinAt);
+      expect(history()).toHaveLength(2);
+      reply(history()[0].id, []);
+      await vi.advanceTimersByTimeAsync(29_000);
+      await Promise.all([initial, joined]);
+      const waiting = getChatHistoryLoadState(second);
+      expect(waiting).toMatchObject({ phase: "failed", retryable: true });
+      const id = history()[1].id;
+      socket.emitMessage(
+        outcome === "answer"
+          ? gatewaySuccessFrame(id, {
+              sessionInfo: { key: "main", sessionId: "s", status: "done", lastRunId: "run" },
+              messages: [
+                {
+                  role: "assistant",
+                  content: "Saved reply",
+                  stopReason: "stop",
+                  __openclaw: { id: "saved", seq: 1, runId: "run" },
+                },
+              ],
+            })
+          : { type: "res", id, ok: false, error: { code: "FORBIDDEN", message: "History denied" } },
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.dynamicImportSettled();
+      expect(getChatHistoryLoadState(first).phase).toBe("pending-presentation");
+      expect(first.chatMessages).toEqual([]);
+      expect(isChatHistoryRetrying(second)).toBe(false);
+      if (joinAt > 30_500) {
+        expect(getChatHistoryLoadState(second)).toBe(waiting);
+        expect(second.chatMessages).toEqual([]);
+      } else if (outcome === "answer") {
+        expect(getChatHistoryLoadState(second).phase).toBe("committed");
+        expect(second.chatMessages.at(-1)).toMatchObject({ content: "Saved reply" });
+      } else {
+        expect(getChatHistoryLoadState(second)).toMatchObject({
+          phase: "failed",
+          retryable: false,
+          message: "History denied",
+        });
+      }
+      expect(history()).toHaveLength(2);
+      expect(reads().some(({ method }) => method === "chat.send")).toBe(false);
+    },
+  );
+
+  it.each([
+    "PERMISSION_DENIED",
+    "FORBIDDEN",
+    "missing scope",
+    "without cursor",
+    "replacement",
+    "hidden",
+    "session",
+    "connection",
+    "leaf",
+    "new turn",
+    "superseded",
+    "unavailable",
+    "timeout",
+  ] as const)("checks ownership before surfacing a late history error: %s", async (kind) => {
+    const { client, socket, reads, reply } = await connectHistoryClient();
+    const state = makeChatHost({
+      client,
+      sessionKey: "main",
+      currentSessionId: "s",
+      chatRunId: "run",
+    });
+    if (kind !== "without cursor") {
+      setChatHistoryCursor(state, "cursor");
+    }
+    const history = () => reads().filter((frame) => frame.method === "chat.history");
+    const loading = loadChatHistory(state, { deferBranches: true });
+    if (kind === "replacement") {
+      socket.emitMessage(gatewaySuccessFrame(history()[0].id, { kind: "reset" }));
+    }
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(history()).toHaveLength(kind === "replacement" ? 3 : 2);
+    reply(history().at(-2)!.id, []);
+    const id = history().at(-1)!.id;
+    handleChatGatewayEvent(state, {
+      sessionKey: "main",
+      runId: "run",
+      state: "final",
+      seq: 1,
+      message: { role: "assistant", content: "Finished" },
+    });
+    await vi.advanceTimersByTimeAsync(29_125);
+    await loading;
+    expect(state.chatMessages.at(-1)).toMatchObject({ content: "Finished" });
+    expect(getChatHistoryLoadState(state).phase).toBe(kind === "replacement" ? "failed" : "idle");
+    if (kind === "hidden") {
+      retireChatHistoryRead(state);
+    } else if (kind === "session") {
+      state.currentSessionId = "next";
+    } else if (kind === "connection") {
+      state.connectionEpoch++;
+    } else if (kind === "leaf") {
+      state.chatDisplayedLeafEntryId = "next";
+    } else if (kind === "new turn") {
+      state.chatRunId = "next";
+    } else if (kind === "superseded") {
+      const manual = loadChatHistory(state, { deferBranches: true });
+      socket.emitMessage({
+        type: "res",
+        id: history().at(-1)!.id,
+        ok: false,
+        error: { code: "FORBIDDEN", message: "Newer denial" },
+      });
+      await manual;
+    }
+    const previous = getChatHistoryLoadState(state);
+    if (kind === "timeout") {
+      socket.emitMessage({ type: "event", event: "tick", payload: {} });
+      await vi.advanceTimersByTimeAsync(31_000);
+    } else {
+      const error =
+        kind === "PERMISSION_DENIED" || kind === "FORBIDDEN"
+          ? { code: kind, message: "History denied" }
+          : kind === "unavailable"
+            ? { code: "UNAVAILABLE", message: "Unavailable", retryable: true }
+            : missingScopeErrorShape({
+                missingScope: "operator.read",
+                requiredScopes: ["operator.read"],
+              });
+      socket.emitMessage({ type: "res", id, ok: false, error });
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    if (kind === "PERMISSION_DENIED" || kind === "FORBIDDEN") {
+      expect(getChatHistoryLoadState(state)).toMatchObject({
+        phase: "failed",
+        retryable: false,
+        message: "History denied",
+      });
+    } else if (kind === "missing scope" || kind === "replacement" || kind === "without cursor") {
+      expect(getChatHistoryLoadState(state)).toMatchObject({
+        phase: "failed",
+        retryable: false,
+        message: formatMissingOperatorReadScopeMessage("session history"),
+      });
+      expect(state.chatMessages).toEqual([]);
+    } else {
+      expect(getChatHistoryLoadState(state)).toBe(previous);
+      expect(state.chatMessages.at(-1)).toMatchObject({ content: "Finished" });
+    }
+    expect(reads().some(({ method }) => method === "chat.send")).toBe(false);
   });
 
   it.each(["held", "before deadline", "after deadline"])(

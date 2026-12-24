@@ -12,7 +12,10 @@ import {
   isAgentDatabaseInspectionPendingError,
   resolveGatewayReadRetryDelayMs,
 } from "../../lib/gateway-availability.ts";
-import { isGatewaySessionTargetChangedError } from "../../lib/gateway-errors.ts";
+import {
+  isGatewayAccessDeniedError,
+  isGatewaySessionTargetChangedError,
+} from "../../lib/gateway-errors.ts";
 
 export const CHAT_HISTORY_RETRY_WINDOW_MS = 60_000;
 
@@ -69,11 +72,20 @@ export async function retryChatHistoryRead<T>(options: {
       }
     }
   } catch (error) {
-    signal.throwIfAborted();
+    if (!options.signal || options.signal.aborted || !isChatHistoryDenied(error)) {
+      signal.throwIfAborted();
+    }
     throw error;
   } finally {
     clearTimeout(timeout);
   }
+}
+
+export function isChatHistoryDenied(error: unknown): boolean {
+  return (
+    isGatewayAccessDeniedError(error) ||
+    (error instanceof GatewayRequestError && error.gatewayCode === "PERMISSION_DENIED")
+  );
 }
 
 export function isRetryableChatReadError(
