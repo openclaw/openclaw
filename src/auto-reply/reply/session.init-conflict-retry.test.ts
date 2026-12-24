@@ -1,6 +1,11 @@
 import path from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { createDeferred, nextEventLoopTurn, withinTest } from "../../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  nextEventLoopTurn,
+  withinTest,
+} from "../../../test/helpers/promise.js";
 import { AgentHarnessSessionCleanupError } from "../../agents/harness/errors.js";
 import { registerAgentHarness } from "../../agents/harness/registry.js";
 import {
@@ -186,6 +191,18 @@ describe("initSessionState conflict retry wiring", () => {
     let initialization: Promise<unknown> | undefined;
     try {
       await withinTest(started.promise, signal);
+      const queue = WRITER_QUEUES.get(storePath);
+      if (!queue?.wake) {
+        throw new Error("expected an active session store writer");
+      }
+      // Observe the enqueue itself; cold session reads can outlast a polling window.
+      const queued = createDeferred();
+      const wake = queue.wake;
+      queue.wake = () => {
+        queue.wake = wake;
+        wake();
+        queued.resolve();
+      };
       initialization = initSessionState({
         cfg,
         commandAuthorized: true,
@@ -196,7 +213,15 @@ describe("initSessionState conflict retry wiring", () => {
         () => undefined,
         (error: unknown) => error,
       );
-      await vi.waitFor(() => expect(WRITER_QUEUES.get(storePath)?.pending).toHaveLength(1));
+      await withinTest(
+        awaitGateBeforeSettlement(
+          queued.promise,
+          initialization,
+          "initialization bypassed the writer",
+        ),
+        signal,
+      );
+      expect(WRITER_QUEUES.get(storePath)?.pending).toHaveLength(1);
       const reason = new Error("turn canceled before writer admission");
       controller.abort(reason);
       expect(WRITER_QUEUES.get(storePath)?.pending).toHaveLength(0);
