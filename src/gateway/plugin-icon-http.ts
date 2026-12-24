@@ -18,7 +18,7 @@ import { readRemoteMediaBuffer } from "../media/fetch.js";
 import { readImageMetadataFromHeader } from "../media/image-header-metadata.js";
 import { createImageProcessor, MAX_IMAGE_INPUT_PIXELS } from "../media/image-ops.js";
 import { resolveClawHubCatalogIconUrl } from "../plugins/catalog-icon-registry.js";
-import { recoverInstalledClawHubRelease } from "../plugins/clawhub-release-presentation.js";
+import { prepareInstalledClawHubRelease } from "../plugins/management-catalog.js";
 import {
   resolveManagedPluginIconSources,
   resolveManagedPluginActivityIconSource,
@@ -293,13 +293,13 @@ async function loadPluginIcon(
       }
     } else {
       try {
+        let { verifiedVersion, publisherOnly } = source;
         if (source.legacyRelease) {
           const file = source.file && (await loadPackageIcon(source.file));
           if (file) {
             return file;
           }
-          const artwork: { packageIcon?: string; publisherIcon?: string } = {};
-          const release = await recoverInstalledClawHubRelease(source.legacyRelease, artwork);
+          const { release, artwork } = await prepareInstalledClawHubRelease(source.legacyRelease);
           if (release?.iconUrl) {
             const icon = await loadCatalogIcon({ iconUrl: release.iconUrl, requireHttps: true });
             if (icon) {
@@ -314,7 +314,11 @@ async function loadPluginIcon(
               }
             }
           }
-          continue;
+          if (!artwork.packageLookup) {
+            continue;
+          }
+          verifiedVersion = artwork.packageLookup.verifiedVersion;
+          publisherOnly = !verifiedVersion;
         }
         const value = await fetchClawHubJson<unknown>({
           ...source,
@@ -335,9 +339,8 @@ async function loadPluginIcon(
         }
         // Prepared legacy releases need the same current-version check as cold reads.
         const packageIcon =
-          source.publisherOnly ||
-          (source.verifiedVersion !== undefined &&
-            value.package.latestVersion !== source.verifiedVersion)
+          publisherOnly ||
+          (verifiedVersion !== undefined && value.package.latestVersion !== verifiedVersion)
             ? undefined
             : readClawHubStringField(value.package, "icon", "plugin icon");
         const image = owner ? readClawHubStringField(owner, "image", "plugin owner") : undefined;
@@ -347,7 +350,7 @@ async function loadPluginIcon(
         for (const iconUrl of urls) {
           const icon = await loadCatalogIcon({
             iconUrl,
-            requireHttps: source.verifiedVersion !== undefined || undefined,
+            requireHttps: Boolean(source.legacyRelease || verifiedVersion) || undefined,
           });
           if (icon) {
             return icon;

@@ -1,5 +1,6 @@
 import type { PluginInstallRecordMapState } from "../config/plugin-install-record-map.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
+import type { ClawHubReleaseArtwork } from "./clawhub-release-presentation.js";
 import type { InstalledPluginIndex } from "./installed-plugin-index-types.js";
 import type { PluginManifestRecord } from "./manifest-registry.types.js";
 import type { OfficialCatalogResult } from "./official-external-plugin-catalog.types.js";
@@ -33,7 +34,10 @@ export type PluginCacheManagement<TCache> = {
   pluginVersionCategories?: Map<string, PluginCacheFact<Map<string, string[] | null> | null>>;
   installedClawHubReleases?: Map<
     string,
-    PluginCacheFact<PluginInstallRecord["clawhubReleasePresentation"]>
+    PluginCacheFact<{
+      release: PluginInstallRecord["clawhubReleasePresentation"];
+      artwork: ClawHubReleaseArtwork;
+    }>
   >;
   pluginPublisherHandles?: Map<string, PluginCacheFact<string | undefined>>;
 };

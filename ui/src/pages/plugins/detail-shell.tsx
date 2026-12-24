@@ -100,6 +100,7 @@ export function renderPluginDetailShell(props: {
   readme?: JSX.Element;
   sidebar?: JSX.Element;
   recommendations?: JSX.Element;
+  footer?: JSX.Element;
   panel: JSX.Element;
   notices?: JSX.Element;
 }): JSX.Element {
@@ -123,7 +124,10 @@ export function renderPluginDetailShell(props: {
             {props.icon}
           </div>
         ) : undefined}
-        <div class="plugin-catalog-detail__heading">
+        <div
+          class="plugin-catalog-detail__heading"
+          style={props.id === "plugin-installed-detail" ? { "align-self": "start" } : undefined}
+        >
           <div class="plugin-catalog-detail__name">
             <div class="plugin-catalog-detail__title-row">
               <h1
@@ -161,6 +165,7 @@ export function renderPluginDetailShell(props: {
         {props.sidebar ? (
           <aside class="plugin-catalog-detail__sidebar">{props.sidebar}</aside>
         ) : undefined}
+        {props.footer}
       </div>
     </section>
   );

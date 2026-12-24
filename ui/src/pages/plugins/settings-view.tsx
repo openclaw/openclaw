@@ -492,7 +492,7 @@ function PluginOverview(props: DetailProps): JSX.Element {
           />
         }
         identity={renderPluginPublisher(catalog(), props.inspection?.overview?.publisherName)}
-        recommendations={
+        footer={
           <PluginRecommendedPrompts
             id={plugin().id}
             name={plugin().name}

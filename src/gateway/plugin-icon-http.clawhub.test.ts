@@ -2,6 +2,12 @@ import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import {
+  clearManagedPluginCatalogCache,
+  prepareInstalledClawHubRelease,
+  resolveInstalledPluginPresentation,
+} from "../plugins/management-catalog.js";
+import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { createTestGatewayHttpServer } from "./http-server.test-support.js";
 
 const mocks = vi.hoisted(() => ({
@@ -71,6 +77,7 @@ afterAll(() => server.close());
 
 beforeEach(() => {
   clearPluginIconCacheForTest();
+  clearManagedPluginCatalogCache();
   vi.clearAllMocks();
   writeFileSync(localIconPath, PNG_BYTES);
   mocks.resolveIconSource.mockReset().mockResolvedValue([source]);
@@ -539,5 +546,75 @@ it.each([
     if (expectedUrl) {
       expect(response.headers.get("cache-control")).toBe("private, no-cache");
     }
+  },
+);
+
+it.each(["icon", "details"])(
+  "shares a pending history scan when %s starts first",
+  async (first) => {
+    const digest = "a".repeat(64);
+    const snapshot = createPluginMetadataSnapshotFixture({
+      plugins: [{ id: "calendar", origin: "global", format: "bundle", version: "1.0.0" }],
+    });
+    const record = snapshot.index.plugins[0];
+    if (!record) {
+      throw new Error("Missing fixture record");
+    }
+    const read = () =>
+      resolveInstalledPluginPresentation({
+        record,
+        manifest: snapshot.byPluginId.get("calendar"),
+        installRecord: {
+          source: "clawhub",
+          clawhubUrl: source.baseUrl,
+          clawhubPackage: packageName,
+          clawhubFamily: "bundle-plugin",
+          integrity: digest,
+          version: "1.0.0",
+        },
+        hostedListingAuthoritative: false,
+      });
+    const legacyRelease = read().legacyRelease;
+    if (!legacyRelease) {
+      throw new Error("Missing legacy lookup");
+    }
+    mocks.resolveIconSource.mockResolvedValue([{ ...source, legacyRelease }]);
+    const requested = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    mocks.fetchMetadata.mockImplementation(async (input) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (url.pathname.endsWith("/versions")) {
+        requested.resolve();
+        await resume.promise;
+        return Response.json({ items: [{ version: "1.0.0" }], nextCursor: null });
+      }
+      if (url.href === metadataUrl) {
+        return Response.json({
+          package: {
+            name: packageName,
+            stats: { versions: 1 },
+            latestVersion: "1.0.0",
+            icon: packageUrl,
+          },
+          owner: { image: publisherUrl },
+        });
+      }
+      return Response.json({
+        package: { name: packageName, family: "bundle-plugin" },
+        version: { version: "1.0.0", sha256hash: digest },
+      });
+    });
+    const initial = first === "icon" ? request() : prepareInstalledClawHubRelease(legacyRelease);
+    await requested.promise;
+    const other = first === "icon" ? prepareInstalledClawHubRelease(legacyRelease) : request();
+    resume.resolve();
+    const results = await Promise.all([initial, other]);
+    const image = results[first === "icon" ? 0 : 1];
+    expect(image).toMatchObject({ status: 200 });
+    expect(read().plugin.clawhubRelease).toMatchObject({ packageName, version: "1.0.0" });
+    expect(mocks.readRemoteMediaBuffer.mock.calls.map(([params]) => params.url)).toEqual([
+      packageUrl,
+    ]);
+    expect(mocks.fetchMetadata).toHaveBeenCalledTimes(3);
   },
 );

@@ -128,9 +128,16 @@ function isBundleReleaseVersion(value: unknown): value is string {
   );
 }
 
+export type ClawHubReleaseArtwork = {
+  packageIcon?: string;
+  publisherIcon?: string;
+  // Exact pins do not need a package read unless the icon route needs fallback art.
+  packageLookup?: { verifiedVersion?: string };
+};
+
 export async function recoverInstalledClawHubRelease(
   lookup: ClawHubReleaseLookup,
-  artwork?: { packageIcon?: string; publisherIcon?: string },
+  artwork?: ClawHubReleaseArtwork,
 ): Promise<ClawHubReleasePresentation | undefined> {
   const { packageName, baseUrl } = lookup;
   const integrity = normalizeClawHubSha256Integrity(lookup.integrity);
@@ -307,15 +314,11 @@ export async function recoverInstalledClawHubRelease(
   if (!artwork || signal.aborted) {
     return match;
   }
-  // A missing or mismatched pin can still identify the publisher, not package artwork.
-  try {
-    const pkg = registryPackage ?? (await readPackage());
-    const artworkVersion = match?.version ?? filesOnly;
-    if (artworkVersion && pkg?.latestVersion === artworkVersion) {
-      artwork.packageIcon = icon(pkg.icon);
-    }
-  } catch {
-    return match;
+  const verifiedVersion = match?.version ?? filesOnly;
+  if (!registryPackage) {
+    artwork.packageLookup = { verifiedVersion };
+  } else if (verifiedVersion && registryPackage.latestVersion === verifiedVersion) {
+    artwork.packageIcon = icon(registryPackage.icon);
   }
   return match;
 }

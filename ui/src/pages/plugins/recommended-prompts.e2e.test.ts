@@ -8,6 +8,7 @@ import { createControlUiE2eArtifactDir } from "../../test-helpers/control-ui-e2e
 import { evaluateControlUiContext } from "../../test-helpers/control-ui-e2e-context.ts";
 import { takeControlUiScreenshotFrame } from "../../test-helpers/control-ui-e2e-screenshot.ts";
 import { controlUiSessionUrl, waitForControlUiRoute } from "../../test-helpers/control-ui-e2e.ts";
+import { observeLayoutShifts } from "../../test-helpers/control-ui-layout-shift.ts";
 import {
   calendarDiscoveryPlugin,
   calendarInspection,
@@ -868,14 +869,14 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
     }
   });
   it.each([
-    "mirror",
-    "missing embedded release",
-    "no saved version",
-    "first inspection prepared",
+    ["mirror", 820],
+    ["missing embedded release", 1280],
+    ["no saved version", 400],
+    ["first inspection prepared", 1280],
   ] as const)(
-    "refreshes local Settings artwork when the verified release arrives: %s",
-    async (scenario) => {
-      const context = await newContext();
+    "refreshes local Settings artwork without moving controls when the verified release arrives: %s at %ipx",
+    async (scenario, width) => {
+      const context = await newContext({ width, height: 1000 });
       const page = await context.newPage();
       const alreadyPrepared = scenario === "first inspection prepared";
       const mirror = scenario === "mirror";
@@ -1007,6 +1008,13 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
         await page.getByText("Local install details", { exact: true }).waitFor();
         expect(await recommendation(page).count()).toBe(0);
         expect((await localIcon).ok()).toBe(true);
+        const tool = page.getByText("calendar_create", { exact: true });
+        await tool.waitFor();
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        await settleLaunch(page);
+        const initialToolBounds = await tool.boundingBox();
+        expect(initialToolBounds).not.toBeNull();
+        const shifts = await observeLayoutShifts(page);
         const refreshedIcon = page.waitForResponse(isIcon);
         await gateway.setMethodResponse("plugins.inspect", recovered);
         if (mirror || versionless) {
@@ -1027,6 +1035,12 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
             .locator(".plugin-recommended-prompts__text > span:last-child")
             .allTextContents(),
         ).toEqual([prompts[1]]);
+        await settleLaunch(page);
+        expect(await tool.boundingBox()).toEqual(initialToolBounds);
+        const layoutShifts = await shifts.evaluate((probe) => probe.read());
+        await shifts.evaluate((probe) => probe.stop());
+        await shifts.dispose();
+        expect(layoutShifts.entries).toEqual([]);
         expect(
           (await gateway.getRequests("plugins.catalog.get")).map((read) => read.params),
         ).toEqual(mirror ? [params] : [params, { id: plugin.catalogId, version }]);

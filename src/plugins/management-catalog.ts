@@ -14,6 +14,7 @@ import { isExactRegistryVersion, parseRegistryNpmSpec } from "../infra/npm-regis
 import { normalizeCatalogIconUrl } from "./catalog-icon-registry.js";
 import {
   type ClawHubReleaseLookup,
+  type ClawHubReleaseArtwork,
   isInstalledClawHubBundle,
   matchesInstalledClawHubRelease,
   readInstalledClawHubPresentation,
@@ -293,24 +294,25 @@ export async function prepareInstalledClawHubRelease(lookup: ClawHubReleaseLooku
   const key = JSON.stringify(lookup);
   const existing = cache.get(key);
   if (existing) {
-    if ("pending" in existing) {
-      await existing.pending;
-    }
-    return;
+    return "pending" in existing ? (await existing.pending).value : existing.value;
   }
-  const pending = recoverInstalledClawHubRelease(lookup).then((value) => ({ value }));
+  const artwork: ClawHubReleaseArtwork = {};
+  const pending = recoverInstalledClawHubRelease(lookup, artwork).then((release) => ({
+    value: { release, artwork },
+  }));
   cache.set(key, { pending });
   const result = await pending;
-  if (result.value) {
+  if (result.value.release) {
     cache.set(key, result);
   } else {
     cache.delete(key);
   }
+  return result.value;
 }
 
 function preparedRelease(lookup: ClawHubReleaseLookup) {
   const fact = getManagedPluginCache().installedClawHubReleases?.get(JSON.stringify(lookup));
-  return fact && "value" in fact ? fact.value : undefined;
+  return fact && "value" in fact ? fact.value.release : undefined;
 }
 
 function mergeCatalogMetadata(
