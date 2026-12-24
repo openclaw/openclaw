@@ -3,7 +3,7 @@ import { roleScopesAllow } from "../../../../src/shared/operator-scope-compat.js
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
-import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
+import { ignoreOptionalImportFailure } from "../../app/stale-chunk-reload.ts";
 import { readyVoiceByAgent } from "../../lib/model-auth-request-state.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
@@ -182,12 +182,16 @@ export class ComposerMicrophoneOwner extends EventTarget {
     this.issue = null;
     const request = ++this.discoveryRequest;
     this.notify();
-    const result = await retryControlUiImport(() => import("./talk/device-discovery.ts")).then(
+    // This optional picker can show its own recovery while the Gateway is offline.
+    const result = await import("./talk/device-discovery.ts").then(
       ({ discoverRealtimeTalkInputs }) =>
         discoverRealtimeTalkInputs(
           () => requestPermission && this.open && request === this.discoveryRequest,
         ).catch(() => ({ devices: [], issue: "failed" as const })),
-      () => ({ devices: [], issue: "load-failed" as const }),
+      (error: unknown) => {
+        ignoreOptionalImportFailure(error);
+        return { devices: [], issue: "load-failed" as const };
+      },
     );
     if (request !== this.discoveryRequest) {
       return;
