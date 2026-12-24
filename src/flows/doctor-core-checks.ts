@@ -25,8 +25,10 @@ import {
   collectCodexRuntimeCompatibilityWarnings,
   collectDisabledCodexPluginRouteIssues,
 } from "../commands/doctor/shared/codex-route-warnings.js";
+import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import { isDefaultInstallIdentity } from "../config/paths.js";
 import { hasAmbiguousGatewayAuthModeConfig } from "../gateway/auth-mode-policy.js";
+import { isAbortError } from "../infra/abort-signal.js";
 import type { SkillStatusEntry } from "../skills/discovery/status.js";
 import { acpAgentModelCheck } from "./doctor-acp-agent-model-check.js";
 import { finalConfigValidationCheck } from "./doctor-config-validation-check.js";
@@ -54,12 +56,15 @@ const GATEWAY_HEALTH_CHECK_ID = "core/doctor/gateway-health";
 const TELEGRAM_GENERAL_TOPIC_CONVERSATIONS_CHECK_ID =
   "core/doctor/telegram-general-topic-conversations";
 
-async function findRestorableConfigBackup(configPath?: string): Promise<string | undefined> {
+async function findRestorableConfigBackup(
+  configPath: string | undefined,
+  env: NodeJS.ProcessEnv,
+): Promise<string | undefined> {
   const { createConfigIO } = await import("../config/io.factory.js");
   const { findDoctorConfigRecoveryBackupPath } =
     await import("../commands/doctor-config-preflight-legacy-config.js");
-  const snapshot = await createConfigIO({ configPath, observe: false }).readConfigFileSnapshot();
-  return findDoctorConfigRecoveryBackupPath(snapshot);
+  const io = createConfigIO({ configPath, env, observe: false });
+  return findDoctorConfigRecoveryBackupPath(await io.readConfigFileSnapshot(), env);
 }
 
 const gatewayConfigCheck: CoreHealthCheck = {
@@ -71,7 +76,15 @@ const gatewayConfigCheck: CoreHealthCheck = {
       const backupPath =
         ctx.mode === "lint"
           ? undefined
-          : await findRestorableConfigBackup(ctx.configPath).catch(() => undefined);
+          : await findRestorableConfigBackup(
+              ctx.configPath,
+              cloneEnvWithPlatformSemantics(ctx.env ?? process.env),
+            ).catch((error: unknown) => {
+              if (isAbortError(error)) {
+                throw error;
+              }
+              return undefined;
+            });
       findings.push({
         checkId: "core/doctor/gateway-config",
         category: "fix-now",
