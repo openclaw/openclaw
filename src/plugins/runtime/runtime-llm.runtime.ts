@@ -463,7 +463,6 @@ export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
                       ...(audit.sessionKey ? { sessionKey: audit.sessionKey } : {}),
                       runId: completionRunId,
                       requestId: `${completionRunId}:${++attempt}`,
-                      priority: "background",
                     },
                     options: {
                       maxTokens: asFiniteNumber(params.maxTokens),

@@ -690,7 +690,6 @@ describe("runtime.llm.complete", () => {
         sessionKey: "agent:main:trusted-session",
         runId,
         requestId: `${String(runId)}:1`,
-        priority: "background",
       },
     });
   });
@@ -749,7 +748,6 @@ describe("runtime.llm.complete", () => {
           sessionKey: "agent:main:failover-session",
           runId,
           requestId: `${String(runId)}:${index + 1}`,
-          priority: "background",
         },
       ]),
     );

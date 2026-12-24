@@ -22,6 +22,10 @@ import {
 import { markTrustedOtelDiagnosticListener } from "../../infra/diagnostic-otel-listener-provenance.js";
 import { flushDiagnosticsTimeline } from "../../infra/diagnostics-timeline.js";
 import { bindModelLlmRuntime } from "../../llm/model-runtime-binding.js";
+import {
+  getModelTransportContext,
+  withModelTransportContext,
+} from "../../llm/model-transport-context.js";
 import { flushLogger, setLoggerOverride } from "../../logging/logger.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { createRuntimeLlm } from "./runtime-llm.runtime.js";
@@ -454,6 +458,87 @@ describe("runtime.llm.complete diagnostics", () => {
       expect(warnings).toEqual([expect.objectContaining({ message: runId })]);
       const warningRunId = warnings[0]?.message?.match(/runId="([^"]+)"/u)?.[1];
       expect(terminal[0]).toMatchObject({ runId: warningRunId });
+    },
+  );
+
+  it.each([false, true])(
+    "inherits transport priority while isolating completion identity with timeline enabled=%s",
+    async (timeline) => {
+      const { completeWithPreparedSimpleCompletionModel } =
+        await import("../../agents/simple-completion-execution.js");
+      hoisted.completeWithPreparedSimpleCompletionModel.mockImplementation(
+        completeWithPreparedSimpleCompletionModel,
+      );
+      const contexts: ReturnType<typeof getModelTransportContext>[] = [];
+      const model = preparedModel.model;
+      hoisted.acquireSimpleCompletionModelForAgent.mockResolvedValue({
+        ...preparedModel,
+        model: bindModelLlmRuntime(
+          model,
+          {
+            ...defaultLlmRuntime,
+            completeSimple: async (current) => {
+              contexts.push(getModelTransportContext());
+              return makeAssistantMessageFixture({
+                api: current.api,
+                provider: current.provider,
+                model: current.id,
+                content: [{ type: "text", text: "done" }],
+                stopReason: "stop",
+              });
+            },
+          },
+          model,
+        ),
+      });
+      const outerContext = {
+        sessionKey: "foreground-session",
+        runId: "foreground-run",
+        requestId: "foreground-call",
+        priority: "interactive" as const,
+        onRateLimitWait: vi.fn(),
+      };
+      const sessionKey = "agent:main:transport-session";
+      const llm = createRuntimeLlm({
+        getConfig: () => cfg,
+        authority: { allowComplete: true, sessionKey },
+      });
+      const file = path.join(tempDirs.make("runtime-llm-priority-"), "timeline.jsonl");
+      const complete = () => llm.complete({ messages: [{ role: "user", content: "Ping" }] });
+      try {
+        await withEnvAsync(
+          {
+            OPENCLAW_DIAGNOSTICS: timeline ? "timeline" : undefined,
+            OPENCLAW_DIAGNOSTICS_TIMELINE_PATH: timeline ? file : undefined,
+          },
+          async () => {
+            await withModelTransportContext(outerContext, async () => {
+              await expect(complete()).resolves.toMatchObject({ text: "done", stopReason: "stop" });
+              expect(getModelTransportContext()).toBe(outerContext);
+            });
+            expect(getModelTransportContext()).toBeUndefined();
+            await expect(complete()).resolves.toMatchObject({ text: "done", stopReason: "stop" });
+            expect(getModelTransportContext()).toBeUndefined();
+          },
+        );
+      } finally {
+        flushDiagnosticsTimeline();
+      }
+
+      expect(contexts).toHaveLength(2);
+      for (const context of contexts) {
+        expect(context).toMatchObject({
+          sessionKey,
+          runId: expect.any(String),
+          requestId: `${context?.runId}:1`,
+        });
+        expect(context?.runId).not.toBe(outerContext.runId);
+        expect(context?.requestId).not.toBe(outerContext.requestId);
+        expect(context?.onRateLimitWait).toBeUndefined();
+      }
+      expect(contexts[0]?.priority).toBe("interactive");
+      expect(contexts[1]?.priority).toBeUndefined();
+      expect(outerContext.onRateLimitWait).not.toHaveBeenCalled();
     },
   );
 
