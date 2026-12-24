@@ -30,6 +30,7 @@ import {
 } from "./command-specs.js";
 import {
   expandExplicitSkillReferences,
+  hasLeadingSlashInvocation,
   hasSkillReferenceCandidate,
 } from "./chat-command-invocation.js";
 export {
@@ -151,10 +152,8 @@ export async function expandExplicitSkillReferencesForAgent(
   assertCurrent?: () => void,
 ): Promise<ReturnType<typeof expandExplicitSkillReferences> | null> {
   const { text } = params;
-  if (!text.includes("$") && !text.trimStart().startsWith("/")) {
-    return null;
-  }
-  if (!text.trimStart().startsWith("/") && !hasSkillReferenceCandidate(text)) {
+  const leadingSlash = hasLeadingSlashInvocation(text);
+  if (!leadingSlash && !hasSkillReferenceCandidate(text)) {
     return null;
   }
   const skillFilter = resolveEffectiveAgentSkillFilter(params.cfg, params.agentId);

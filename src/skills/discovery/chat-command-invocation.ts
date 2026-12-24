@@ -101,6 +101,11 @@ export function hasSkillReferenceCandidate(text: string): boolean {
   return !skillReferenceNames(text).next().done;
 }
 
+export function hasLeadingSlashInvocation(text: string): boolean {
+  const index = text.search(/\S/u);
+  return index >= 0 && text[index] === "/" && !isInsideCode(index, findCodeRegions(text));
+}
+
 export function resolveSkillCommandInvocation(params: {
   commandBodyNormalized: string;
   skillCommands: SkillCommandSpec[];
@@ -167,7 +172,7 @@ export function expandExplicitSkillReferences(params: {
   skillCommands: SkillCommandSpec[];
   allSkillCommands?: SkillCommandSpec[];
 }): { body: string; error?: string; skills: SkillCommandSpec[] } {
-  const leadingSlash = params.text.trimStart().startsWith("/");
+  const leadingSlash = hasLeadingSlashInvocation(params.text);
   const leadingInvocation = leadingSlash
     ? resolveSkillCommandInvocation({
         commandBodyNormalized: params.text,

@@ -410,4 +410,60 @@ describe("skill commands", () => {
   ])("code-region candidate detection: %s", (_name, text, expected) => {
     expect(hasSkillReferenceCandidate(text)).toBe(expected);
   });
+
+  it.each([
+    ["four-space indented /skill", "    /skill hidden-skill"],
+    ["tab indented /skill", "\t/skill hidden-skill"],
+    ["four-space indented direct command", "    /hidden_skill"],
+    ["indented /skill after a paragraph break", "Para\n\n    /skill hidden-skill"],
+    ["slash form in a backtick fence", "```\n/skill hidden-skill\n```"],
+    ["slash form in a tilde fence", "~~~\n/skill hidden-skill\n~~~"],
+    ["slash form in inline code", "`/skill hidden-skill`"],
+    ["slash form after paragraph text", "Para\n    /skill hidden-skill"],
+  ])("keeps a slash invocation literal in Markdown code: %s", (_name, text) => {
+    const hidden = makeCommand("hidden_skill", "hidden-skill");
+    expect(expand(text, [], [hidden])).toEqual({ body: text, skills: [] });
+  });
+
+  it("does not expand an allowed slash invocation inside indented code", () => {
+    const text = "    /skill demo-skill";
+    expect(expand(text, [makeCommand("demo_skill", "demo-skill")])).toEqual({
+      body: text,
+      skills: [],
+    });
+  });
+
+  it.each([
+    ["top-level /skill", "/skill hidden-skill"],
+    ["one-space indented /skill", " /skill hidden-skill"],
+    ["two-space indented /skill", "  /skill hidden-skill"],
+    ["three-space indented /skill", "   /skill hidden-skill"],
+    ["top-level direct command", "/hidden_skill"],
+    ["three-space indented direct command", "   /hidden_skill"],
+  ])("still rejects an excluded slash invocation outside code: %s", (_name, text) => {
+    const hidden = makeCommand("hidden_skill", "hidden-skill");
+    const result = expand(text, [], [hidden]);
+    expect(result.error).toContain('Skill "hidden-skill" is not available');
+    expect(result.skills).toEqual([]);
+  });
+
+  it.each(["/skill demo-skill", "   /skill demo-skill", "/demo_skill"])(
+    "still expands an allowed slash invocation outside code: %s",
+    (text) => {
+      const demo = makeCommand("demo_skill", "demo-skill");
+      const result = expand(text, [demo]);
+      expect(result.error).toBeUndefined();
+      expect(result.skills).toEqual([demo]);
+      expect(result.body).toContain("User request:");
+    },
+  );
+
+  it("expands a bare dollar reference after an indented slash example", () => {
+    const demo = makeCommand("demo_skill", "demo-skill");
+    const hidden = makeCommand("hidden_skill", "hidden-skill");
+    const text = "    /skill hidden-skill\n\nRun $demo-skill";
+    const result = expand(text, [demo], [demo, hidden]);
+    expect(result.error).toBeUndefined();
+    expect(result.skills).toEqual([demo]);
+  });
 });
