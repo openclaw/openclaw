@@ -14,6 +14,7 @@ import {
   calendarInspection,
   calendarPlugin,
   describeControlUiE2e,
+  enabledWorkboardCapabilities,
   initialInventory,
   installMockGateway,
   inventory,
@@ -1024,6 +1025,45 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
         expect(await actions.boundingBox()).toEqual(initialActions);
         expect(loading).toEqual(before);
         expect(await tool.boundingBox()).toEqual(initialTool);
+        if (sidebar || scenario === "more" || scenario === "empty") {
+          const refreshed = {
+            ...verified,
+            description: "Refreshed inventory summary",
+            clawhubFamily: "bundle-plugin" as const,
+          };
+          const reads = (await gateway.getRequests("plugins.inspect")).length;
+          await gateway.setMethodResponse("plugins.list", inventory([refreshed], 2));
+          await gateway.setMethodResponse("plugins.inspect", {
+            ...calendarInspection,
+            plugin: refreshed,
+            source: { ...calendarInspection.source, integrity: "a".repeat(64) },
+          });
+          await gateway.setMethodResponse("plugins.uiDescriptors", {
+            ...enabledWorkboardCapabilities(),
+            methods,
+            generation: 2,
+            controlUiTabs: [],
+          });
+          await gateway.emitGatewayEvent("plugins.changed", { generation: 2 });
+          await gateway.waitForRequest("plugins.inspect", { after: reads });
+          await page.getByText(refreshed.description, { exact: true }).waitFor({ timeout: 5000 });
+          await settleLaunch(page);
+          const refreshedTool = await tool.boundingBox();
+          const refreshedSummary = await summary.boundingBox();
+          await frame("refreshed");
+          if (dir) {
+            writeFileSync(
+              `${dir}/refresh.json`,
+              JSON.stringify({ initialTool, refreshedTool, initialSummary, refreshedSummary }),
+            );
+          }
+          expect(refreshedTool).toEqual(initialTool);
+          expect(refreshedSummary?.y).toBe(initialSummary?.y);
+          expect(await recommendation(page).count()).toBe(replacements.length);
+          if (sidebar) {
+            expect(await example.boundingBox()).toEqual(before);
+          }
+        }
         if (scenario === "more") {
           const last = recommendation(page).last();
           await last.scrollIntoViewIfNeeded();

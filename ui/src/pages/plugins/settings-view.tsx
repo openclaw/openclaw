@@ -369,9 +369,28 @@ function PluginOverview(props: DetailProps): JSX.Element {
         "code-plugin",
     );
   };
-  const initialExamples = () => inventoryPlugin().recommendedPrompts?.length ?? 0;
-  // With no installed version there is no metadata column until the first inspection.
-  const earlySummary = () => !inventoryPlugin().version && inventoryPlugin().description;
+  // Only placement belongs to the mounted install. Release recovery may change
+  // the version and prompt count in subsequent snapshots of that same install.
+  const layout = createMemo(
+    () => {
+      const owner = inventoryPlugin();
+      return {
+        id: owner.id,
+        installedAt: owner.installedAt,
+        origin: owner.origin,
+        packageName: owner.clawhubPackage,
+        examples: owner.recommendedPrompts?.length ?? 0,
+        earlySummary: !owner.version && Boolean(owner.description),
+      };
+    },
+    {
+      equals: (previous, next) =>
+        previous.id === next.id &&
+        previous.installedAt === next.installedAt &&
+        previous.origin === next.origin &&
+        previous.packageName === next.packageName,
+    },
+  );
   const catalog = createMemo(() => props.catalog ?? props.inspection?.catalog);
   const components = createMemo(() => props.inspection?.components);
   const installedCatalogFallback = () =>
@@ -535,18 +554,18 @@ function PluginOverview(props: DetailProps): JSX.Element {
         recommendations={
           recoveryLayout() ? (
             <>
-              <Show when={initialExamples()}>
+              <Show when={layout().examples}>
                 {/* Size from inventory, never from a later replacement list. */}
                 <div
                   style={{
-                    "block-size": `${2 + 6 * Math.min(3, initialExamples())}rem`,
+                    "block-size": `${2 + 6 * Math.min(3, layout().examples)}rem`,
                     "overflow-y": "auto",
                   }}
                 >
                   {renderExamples()}
                 </div>
               </Show>
-              <Show when={earlySummary()}>
+              <Show when={layout().earlySummary}>
                 <div style={{ "block-size": "4.5rem", "overflow-y": "auto" }}>
                   {renderSummary()}
                 </div>
@@ -558,8 +577,8 @@ function PluginOverview(props: DetailProps): JSX.Element {
         }
         footer={
           <>
-            {earlySummary() ? undefined : renderSummary()}
-            {initialExamples() ? undefined : renderExamples()}
+            {layout().earlySummary ? undefined : renderSummary()}
+            {layout().examples ? undefined : renderExamples()}
           </>
         }
         titleAction={
