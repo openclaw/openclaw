@@ -23,7 +23,6 @@ export function loadValidatedPublicSurfaceModule(params: {
   origin: PluginOrigin;
   pluginId?: string;
   capturedSource?: true;
-  useRuntimeRecord?: boolean;
 }): object {
   const boundary = {
     boundaryLabel: "plugin root",
@@ -96,7 +95,6 @@ export function loadBundledPluginPublicArtifactModuleFromCandidatesSync<T extend
   env?: NodeJS.ProcessEnv;
   owner?: Pick<PluginManifestRecord, "id" | "rootDir" | "source" | "origin">;
   retainedAt?: string;
-  independent?: boolean;
 }): T | null {
   for (const artifactBasename of params.artifactCandidates) {
     let location: FacadeModuleLocation | null;
@@ -116,14 +114,12 @@ export function loadBundledPluginPublicArtifactModuleFromCandidatesSync<T extend
         entrySource: params.owner.source,
         artifactBasename,
         origin: params.owner.origin,
-        ...(params.independent ? { useRuntimeRecord: false } : {}),
       });
       location = resolved
         ? {
             ...resolved,
             pluginId: params.owner.id,
             origin: params.owner.origin,
-            ...(params.independent ? { useRuntimeRecord: false } : {}),
           }
         : null;
     } else {

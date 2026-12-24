@@ -40,16 +40,14 @@ export type ResolvePluginWebProvidersParams = {
   onlyPluginIds?: readonly string[];
   includeUnloadedCandidates?: boolean;
   providerId?: string;
-  mode?: "runtime" | "setup" | "inspection";
+  mode?: "runtime" | "setup";
   origin?: WebProviderOrigin;
   manifestRecords?: readonly PluginManifestRecord[];
   installRecords?: PluginLoadOptions["installRecords"];
   pendingStateMigrations?: PluginLoadOptions["pendingStateMigrations"];
 };
 
-export type ResolveRuntimeWebProvidersParams = Omit<ResolvePluginWebProvidersParams, "mode"> & {
-  mode?: ResolvePluginWebProvidersParams["mode"];
-};
+export type ResolveRuntimeWebProvidersParams = Omit<ResolvePluginWebProvidersParams, "mode">;
 
 export type WebProviderRuntimeResolution<TEntry> = {
   contract: "webSearchProviders" | "webFetchProviders";
@@ -125,90 +123,42 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
 ): TEntry[] | TResult {
   const env = params.env ?? process.env;
   const workspaceDir = params.workspaceDir ?? getActivePluginRegistryWorkspaceDir();
-  if (params.mode === "setup" || params.mode === "inspection") {
-    const setupCandidatePluginIds =
-      params.mode === "setup"
-        ? (deps.resolveCandidatePluginIds({
-            config: params.config,
-            workspaceDir,
-            env,
-            onlyPluginIds: params.onlyPluginIds,
-            origin: params.origin,
-            ...(params.manifestRecords ? { manifestRecords: params.manifestRecords } : {}),
-          }) ?? [])
-        : undefined;
-    if (params.mode === "setup") {
-      const bundledArtifactProviders = deps.resolveBundledPublicArtifactProviders?.({
-        config: params.config,
-        workspaceDir,
-        env,
-        onlyPluginIds: setupCandidatePluginIds,
-        ...(params.manifestRecords ? { manifestRecords: params.manifestRecords } : {}),
-      });
-      if (bundledArtifactProviders) {
-        return bundledArtifactProviders;
-      }
-    }
-    const activation =
-      params.mode === "setup"
-        ? {
-            config: params.config,
-            activationSourceConfig: params.config,
-            autoEnabledReasons: {},
-            manifestRecords: params.manifestRecords,
-          }
-        : deps.resolveBundledResolutionConfig({
-            config: params.config,
-            workspaceDir,
-            env,
-            ...(params.manifestRecords ? { manifestRecords: params.manifestRecords } : {}),
-          });
-    const config = activation.config ?? params.config;
-    const activationSourceConfig = activation.activationSourceConfig ?? params.config;
-    const candidateConfig = params.mode === "setup" ? params.config : config;
-    const candidateManifestRecords =
-      params.mode === "setup"
-        ? params.manifestRecords
-        : (activation.manifestRecords ?? params.manifestRecords);
-    const discoveredPluginIds =
-      setupCandidatePluginIds ??
+  if (params.mode === "setup") {
+    const pluginIds =
       deps.resolveCandidatePluginIds({
-        config: candidateConfig,
+        config: params.config,
         workspaceDir,
         env,
         onlyPluginIds: params.onlyPluginIds,
         origin: params.origin,
-        ...(candidateManifestRecords ? { manifestRecords: candidateManifestRecords } : {}),
-      }) ??
-      (params.mode === "setup" ? [] : undefined);
-    const manifestRecords =
-      activation.manifestRecords ??
-      params.manifestRecords ??
-      getCurrentPluginMetadataSnapshot({
-        config,
-        env,
-        workspaceDir,
-        allowWorkspaceScopedSnapshot: true,
-      })?.plugins;
+        ...(params.manifestRecords ? { manifestRecords: params.manifestRecords } : {}),
+      }) ?? [];
+    const bundledArtifactProviders = deps.resolveBundledPublicArtifactProviders?.({
+      config: params.config,
+      workspaceDir,
+      env,
+      onlyPluginIds: pluginIds,
+      ...(params.manifestRecords ? { manifestRecords: params.manifestRecords } : {}),
+    });
+    if (bundledArtifactProviders) {
+      return bundledArtifactProviders;
+    }
     const loaded = loadRegistry(
       buildPluginRuntimeLoadOptions(
         {
-          config:
-            params.mode === "setup"
-              ? withActivatedPluginIds({ config, pluginIds: discoveredPluginIds ?? [] })
-              : config,
-          activationSourceConfig,
-          autoEnabledReasons: activation.autoEnabledReasons,
+          config: withActivatedPluginIds({ config: params.config, pluginIds }),
+          activationSourceConfig: params.config,
+          autoEnabledReasons: {},
           workspaceDir,
           env,
           logger: pluginRuntimeLoaderLogger,
           installRecords: params.installRecords,
-          ...(manifestRecords
-            ? { manifestRegistry: { plugins: [...manifestRecords], diagnostics: [] } }
+          ...(params.manifestRecords
+            ? { manifestRegistry: { plugins: [...params.manifestRecords], diagnostics: [] } }
             : {}),
         },
         {
-          onlyPluginIds: discoveredPluginIds,
+          onlyPluginIds: pluginIds,
           cache: true,
           activate: false,
           pendingStateMigrations: params.pendingStateMigrations,
@@ -216,7 +166,7 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
       ),
     );
     return selectLoaded(loaded, (registry) =>
-      deps.mapRegistryProviders({ registry, onlyPluginIds: discoveredPluginIds }),
+      deps.mapRegistryProviders({ registry, onlyPluginIds: pluginIds }),
     );
   }
 

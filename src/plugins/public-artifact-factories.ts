@@ -9,7 +9,6 @@ export type BundledPublicArtifactParams = {
   pluginId: string;
   env?: NodeJS.ProcessEnv;
   owner?: Pick<PluginManifestRecord, "id" | "rootDir" | "source" | "origin">;
-  independent?: boolean;
 };
 
 export function collectPublicArtifactFactories<T>(params: {
@@ -60,7 +59,6 @@ export function loadBundledPublicArtifactEntries<T extends object>(
     artifactCandidates: params.artifactCandidates,
     env: params.env,
     owner: params.owner,
-    ...(params.independent ? { independent: true } : {}),
   });
   if (!mod) {
     return null;

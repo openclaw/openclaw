@@ -327,7 +327,6 @@ async function prepareSnapshot(
           sourceConfig,
           resolvedConfig,
           context,
-          inspectPluginContracts: params.inspectChannelContracts !== undefined,
           allowUnavailableSecretOwners: params.allowUnavailableSecretOwners,
           forceColdRefKeys: params.forceColdRefKeys,
         })

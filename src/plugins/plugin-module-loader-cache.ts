@@ -356,7 +356,6 @@ type PluginModuleBoundaryParams = {
   rejectHardlinks: boolean;
   surfaceLabel: string;
   pluginId?: string;
-  useRuntimeRecord?: boolean;
 };
 
 function resolvePublicSurfaceInstance(params: PluginModuleBoundaryParams) {
@@ -365,9 +364,6 @@ function resolvePublicSurfaceInstance(params: PluginModuleBoundaryParams) {
     !isPathInside(getPluginCacheRoot(params.boundaryRoot).rootDir, params.modulePath)
   ) {
     throw new Error(`Unable to open ${params.surfaceLabel}: outside ${params.boundaryLabel}`);
-  }
-  if (params.useRuntimeRecord === false) {
-    return undefined;
   }
   const owner = resolvePluginRuntimeRecord(params);
   const instance = owner ? getPluginInstance(owner) : undefined;

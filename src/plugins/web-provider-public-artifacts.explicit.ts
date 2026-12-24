@@ -24,7 +24,6 @@ export type BundledExplicitWebProviderParams = {
   onlyPluginIds: readonly string[];
   env?: NodeJS.ProcessEnv;
   manifestRecords?: readonly PluginManifestRecord[];
-  independent?: boolean;
 };
 
 function isWebProviderPlugin(

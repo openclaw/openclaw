@@ -129,7 +129,6 @@ async function runRuntimeWebTools(params: {
   config: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
   manifestRegistry?: Parameters<typeof createResolverContext>[0]["manifestRegistry"];
-  inspectPluginContracts?: boolean;
   allowUnavailableSecretOwners?: boolean;
 }) {
   const sourceConfig = structuredClone(params.config);
@@ -143,7 +142,6 @@ async function runRuntimeWebTools(params: {
     sourceConfig,
     resolvedConfig,
     context,
-    inspectPluginContracts: params.inspectPluginContracts,
     allowUnavailableSecretOwners: params.allowUnavailableSecretOwners,
   });
   return { ...result, resolvedConfig, context };
@@ -291,61 +289,6 @@ describe("runtime web tools resolution", () => {
       env: context.env,
       manifestRecords: manifestRegistry.plugins,
     });
-  });
-
-  it("loads web-provider contracts through setup inspection when requested", async () => {
-    explicitFetch.mockReturnValueOnce([]);
-    const manifestRegistry = {
-      plugins: [
-        createPluginManifestRecordFixture({
-          id: "firecrawl",
-          contracts: { webFetchProviders: ["firecrawl"] },
-        }),
-      ],
-    };
-
-    await runRuntimeWebTools({
-      manifestRegistry,
-      config: firecrawlConfig(envRef("FIRECRAWL_API_KEY"), { provider: "firecrawl" }),
-      env: {
-        FIRECRAWL_API_KEY: "firecrawl-key", // pragma: allowlist secret
-      },
-      inspectPluginContracts: true,
-    });
-
-    expect(fallbackFetch).toHaveBeenCalledWith(expect.objectContaining({ mode: "inspection" }));
-  });
-
-  it("uses bundled web-provider artifacts before the independent loader during inspection", async () => {
-    const result = await runRuntimeWebTools({
-      config: firecrawlConfig(envRef("FIRECRAWL_API_KEY"), { provider: "firecrawl" }),
-      env: {
-        FIRECRAWL_API_KEY: "firecrawl-key", // pragma: allowlist secret
-      },
-      inspectPluginContracts: true,
-    });
-
-    expect(result.metadata.fetch.selectedProvider).toBe("firecrawl");
-    expect(explicitFetch).toHaveBeenCalledWith(
-      expect.objectContaining({ onlyPluginIds: ["firecrawl"], independent: true }),
-    );
-    expect(fallbackFetch).not.toHaveBeenCalled();
-  });
-
-  it("uses bundled web-provider artifacts for unpinned inspection before runtime registration", async () => {
-    await runRuntimeWebTools({
-      config: asConfig({
-        ...webTool("search", { enabled: true }),
-        plugins: { entries: {} },
-      }),
-      env: {
-        BRAVE_API_KEY: "brave-key", // pragma: allowlist secret
-      },
-      inspectPluginContracts: true,
-    });
-
-    expect(bundledSearch).toHaveBeenCalledWith(expect.objectContaining({ independent: true }));
-    expect(fallbackSearch).not.toHaveBeenCalled();
   });
 
   it("does not auto-select a keyless provider when no credentials are configured", async () => {

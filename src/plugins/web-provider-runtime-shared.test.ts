@@ -1079,117 +1079,16 @@ describe("web-provider-runtime-shared", () => {
     });
   });
 
-  it("serves ordinary setup reads from bundled public artifacts", () => {
+  it("serves setup reads from bundled public artifacts before loading plugins", () => {
     const resolveBundledPublicArtifactProviders = vi.fn(() => ["artifact"]);
-    const mapRegistryProviders = vi.fn(() => []);
-    const deps = resolution({ mapRegistryProviders, resolveBundledPublicArtifactProviders });
-    const resolveActivation = vi.spyOn(deps, "resolveBundledResolutionConfig");
-    const providers = resolvePluginWebProviders({ config: {}, mode: "setup" }, deps);
+
+    const providers = resolvePluginWebProviders(
+      { config: {}, mode: "setup" },
+      resolution({ mapRegistryProviders: vi.fn(() => []), resolveBundledPublicArtifactProviders }),
+    );
 
     expect(providers).toEqual(["artifact"]);
-    expect(resolveBundledPublicArtifactProviders).toHaveBeenCalledWith(
-      expect.objectContaining({ onlyPluginIds: ["brave"] }),
-    );
-    expect(resolveActivation).not.toHaveBeenCalled();
     expect(mocks.loadOpenClawPlugins).not.toHaveBeenCalled();
-  });
-
-  it("returns an empty bundled artifact result without activating or loading plugins", () => {
-    const resolveBundledPublicArtifactProviders = vi.fn(() => []);
-    const mapRegistryProviders = vi.fn(() => []);
-    const deps = resolution({ mapRegistryProviders, resolveBundledPublicArtifactProviders });
-    const resolveActivation = vi.spyOn(deps, "resolveBundledResolutionConfig");
-
-    const providers = resolvePluginWebProviders({ config: {}, mode: "setup" }, deps);
-
-    expect(providers).toEqual([]);
-    expect(resolveActivation).not.toHaveBeenCalled();
-    expect(mocks.loadOpenClawPlugins).not.toHaveBeenCalled();
-  });
-
-  it("loads restart inspection reads in an independent plugin scope", () => {
-    const mapRegistryProviders = vi.fn(() => ["provider"]);
-    const loadedRegistry = createEmptyPluginRegistry();
-    mocks.loadOpenClawPlugins.mockReturnValue(loadedRegistry);
-
-    const providers = resolvePluginWebProviders(
-      { config: {}, mode: "inspection" },
-      resolution({ mapRegistryProviders }),
-    );
-
-    expect(providers).toEqual(["provider"]);
-    expect(mocks.loadOpenClawPlugins).toHaveBeenCalledWith(
-      expect.objectContaining({ activate: false }),
-    );
-    expect(mapRegistryProviders).toHaveBeenCalledWith({
-      registry: loadedRegistry,
-      onlyPluginIds: ["brave"],
-    });
-  });
-
-  it("skips public artifacts during restart inspection", () => {
-    const resolveBundledPublicArtifactProviders = vi.fn(() => ["artifact"]);
-    const mapRegistryProviders = vi.fn(() => ["provider"]);
-    const loadedRegistry = createEmptyPluginRegistry();
-    mocks.loadOpenClawPlugins.mockReturnValue(loadedRegistry);
-
-    const providers = resolvePluginWebProviders(
-      { config: {}, mode: "inspection", onlyPluginIds: ["brave"] },
-      resolution({ mapRegistryProviders, resolveBundledPublicArtifactProviders }),
-    );
-
-    expect(providers).toEqual(["provider"]);
-    expect(resolveBundledPublicArtifactProviders).not.toHaveBeenCalled();
-  });
-
-  it("lets the loader enforce activation for an unapproved workspace provider", () => {
-    const loadedRegistry = createEmptyPluginRegistry();
-    const manifestRecords = [
-      createPluginManifestRecordFixture({
-        id: "workspace-provider",
-        origin: "workspace",
-        contracts: { webSearchProviders: ["workspace-provider"] },
-      }),
-    ];
-    const resolveCandidatePluginIds = vi.fn(() => ["workspace-provider"]);
-    const mapRegistryProviders = vi.fn(() => ["provider"]);
-    mocks.loadOpenClawPlugins.mockReturnValue(loadedRegistry);
-
-    const providers = resolvePluginWebProviders(
-      { config: {}, mode: "inspection", manifestRecords },
-      resolution({
-        resolveCandidatePluginIds,
-        mapRegistryProviders,
-        resolveBundledPublicArtifactProviders: () => null,
-      }),
-    );
-
-    expect(providers).toEqual(["provider"]);
-    expect(loadedPluginScopes()).toEqual([["workspace-provider"]]);
-    expect(requireRecord(mocks.loadOpenClawPlugins.mock.calls[0]?.[0]).values).toMatchObject({
-      config: {},
-    });
-    expect(resolveCandidatePluginIds).toHaveBeenCalledWith(
-      expect.objectContaining({ manifestRecords }),
-    );
-  });
-
-  it("preserves unrestricted provider discovery during restart inspection", () => {
-    const loadedRegistry = createEmptyPluginRegistry();
-    const resolveCandidatePluginIds = vi.fn(() => undefined);
-    const mapRegistryProviders = vi.fn(() => ["provider"]);
-    mocks.loadOpenClawPlugins.mockReturnValue(loadedRegistry);
-
-    const providers = resolvePluginWebProviders(
-      { config: {}, mode: "inspection" },
-      resolution({ resolveCandidatePluginIds, mapRegistryProviders }),
-    );
-
-    expect(providers).toEqual(["provider"]);
-    expect(loadedPluginScopes()).toEqual([undefined]);
-    expect(resolveCandidatePluginIds).toHaveBeenCalledWith(
-      expect.objectContaining({ onlyPluginIds: undefined }),
-    );
   });
 
   it("caches a scoped setup load when artifacts do not cover the candidates", () => {

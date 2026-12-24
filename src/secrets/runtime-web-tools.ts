@@ -315,7 +315,6 @@ async function resolveBundledWebProviders(params: {
   kind: "search" | "fetch";
   sourceConfig: OpenClawConfig;
   context: ResolverContext;
-  inspectionMode?: boolean;
   configuredBundledPluginId?: string;
   hasCustomPluginRisk: boolean;
   installRecords: Record<string, PluginInstallRecord>;
@@ -342,7 +341,6 @@ async function resolveBundledWebProviders(params: {
       onlyPluginIds,
       env,
       manifestRecords: params.context.manifestRegistry?.plugins,
-      ...(params.inspectionMode ? { independent: true as const } : {}),
     });
     if (bundled && bundled.length > 0) {
       return bundled;
@@ -356,7 +354,6 @@ async function resolveBundledWebProviders(params: {
     const bundled = resolve({
       config: params.sourceConfig,
       env,
-      ...(params.inspectionMode ? { independent: true as const } : {}),
       manifestRecords: params.context.manifestRegistry?.plugins,
     });
     if (bundled && bundled.length > 0) {
@@ -371,7 +368,6 @@ async function resolveBundledWebProviders(params: {
   return resolve({
     config: params.sourceConfig,
     env,
-    ...(params.inspectionMode ? { mode: "inspection" as const } : {}),
     ...(onlyPluginIds ? { onlyPluginIds } : {}),
     ...(origin ? { origin } : {}),
     manifestRecords: params.context.manifestRegistry?.plugins,
@@ -384,7 +380,6 @@ export async function resolveRuntimeWebTools(params: {
   sourceConfig: OpenClawConfig;
   resolvedConfig: OpenClawConfig;
   context: ResolverContext;
-  inspectPluginContracts?: boolean;
   allowUnavailableSecretOwners?: boolean;
   forceColdRefKeys?: ReadonlySet<string>;
 }) {
@@ -479,7 +474,6 @@ export async function resolveRuntimeWebTools(params: {
           kind,
           sourceConfig: params.sourceConfig,
           context: params.context,
-          ...(params.inspectPluginContracts ? { inspectionMode: true } : {}),
           configuredBundledPluginId,
           hasCustomPluginRisk,
           installRecords: providerInstallRecords,
