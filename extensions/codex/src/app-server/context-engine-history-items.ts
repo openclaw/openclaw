@@ -10,6 +10,7 @@ import {
   sanitizeAssistantVisibleText,
   stripInlineDirectiveTagsForDelivery,
 } from "openclaw/plugin-sdk/text-chunking";
+import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { projectCodexModelHistory } from "./codex-model-history.js";
 import { isModelAuthoredAssistant } from "./confirmed-source-reply-history.js";
 import {
@@ -21,7 +22,7 @@ import {
   renderMessageBody,
 } from "./context-engine-projection.js";
 import type { JsonValue } from "./protocol.js";
-import { codexToolCallKey, resolveToolResultCut } from "./tool-result-settlement.js";
+import { codexToolCallKey } from "./tool-result-settlement.js";
 import { buildCodexUserInput } from "./user-input.js";
 
 const FRAGMENT_PREFIX =
@@ -31,6 +32,8 @@ const FRAME_BYTES = Buffer.byteLength(FRAGMENT_PREFIX + FRAGMENT_SUFFIX);
 const PAYLOAD_BYTES = 8192 - FRAME_BYTES;
 const HISTORY_OVERFLOW =
   "Selected history or restored attachments exceed their rendered allowance. Start a new conversation with a smaller attachment.";
+const MAX_REPLAYED_RESULT_CHARS = 8_000;
+const SHORTENED_RESULT_EDGE_CHARS = 1_000;
 type ProjectionParams = Parameters<typeof projectContextEngineAssemblyForCodex>[0];
 type PromptBudget = NonNullable<
   Parameters<typeof assembleHarnessContextEngine>[0]["promptBudget"]
@@ -136,14 +139,17 @@ export function omitLargeCodexToolResults(
         return undefined;
       }
       outstanding.delete(message.toolCallId);
-      const cut = resolveToolResultCut(message);
-      if (!cut) {
+      const full = message.content
+        .flatMap((part) => (part.type === "text" ? [part.text] : []))
+        .join("\n");
+      if (full.length <= MAX_REPLAYED_RESULT_CHARS) {
         kept.push(message);
         continue;
       }
       calls.add(call);
-      const { text: full, start, end } = cut;
-      const text = `${full.slice(0, start)}\n[Output omitted to fit the history allowance: ${end - start} characters. The saved transcript keeps it in full.]\n${full.slice(end)}`;
+      const head = sliceUtf16Safe(full, 0, SHORTENED_RESULT_EDGE_CHARS);
+      const tail = sliceUtf16Safe(full, -SHORTENED_RESULT_EDGE_CHARS);
+      const text = `${head}\n[Output omitted to fit the history allowance: ${full.length - head.length - tail.length} characters. The saved transcript keeps it in full.]\n${tail}`;
       kept.push({ ...message, content: [{ type: "text", text }] });
       continue;
     }

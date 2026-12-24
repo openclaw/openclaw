@@ -723,34 +723,13 @@ async function appendLargeToolExchange(
   }
 }
 
-const processNote = (...sessions: number[]) =>
-  `Still running: ${sessions.map((id) => `pid 4${id} (${"n".repeat(200)}) as session p${id}`).join(", ")}. process kill <session> stops one; their later output is discarded.`;
-
-it("resumes when a completed read quotes the live process note in the omitted part", async () => {
-  const params = await sqliteSeedParams();
-  const harness = selectedHarness();
-  await runTurn(params, harness, "codex-first");
-  await appendLargeToolExchange(params, {
-    largeText: `${"r".repeat(70_000)}${processNote(1)}${"r".repeat(70_000)}`,
-  });
-  params.contextTokenBudget = 32_000;
-  const delivered = JSON.stringify(selectedItems(await runTurn(params, harness, "codex-resume")));
-  expect(delivered).toContain("Output omitted to fit the history allowance");
-  expect(delivered).toContain("TOOL_HEAVY_ANSWER");
-  expect(delivered).not.toContain("Still running: ");
-});
-
 it("resumes without the oversized output of a completed tool exchange", async () => {
   const params = await sqliteSeedParams();
   const harness = selectedHarness();
   await runTurn(params, harness, "codex-first");
   const before = await readCodexAppServerBinding(params.sessionFile);
-  const foreground = processNote(1);
-  const background = processNote(2);
-  const output = `${"r".repeat(2_000)}LARGE_RESULT${"r".repeat(143_000)}`;
   await appendLargeToolExchange(params, {
-    largeResult: { toolName: "exec", details: { status: "completed" } },
-    largeText: `${foreground}\n\n${output}\n${background}`,
+    largeText: `RESULT_HEAD${"r".repeat(72_000)}LARGE_RESULT${"r".repeat(72_966)}RESULT_TAIL`,
   });
   params.contextTokenBudget = 32_000;
   const resumed = await runTurn(params, harness, "codex-resume");
@@ -767,11 +746,11 @@ it("resumes without the oversized output of a completed tool exchange", async ()
   );
   for (const visible of [
     "TOOL_HEAVY_QUESTION",
-    "tool call: exec",
+    "tool call: read",
     "PROGRESS_UPDATE",
-    foreground,
-    `Output omitted to fit the history allowance: ${foreground.length + background.length + 143_015} characters`,
-    background,
+    "RESULT_HEAD",
+    "Output omitted to fit the history allowance: 143000 characters",
+    "RESULT_TAIL",
     "TOOL_HEAVY_ANSWER",
   ]) {
     expect(delivered.split(visible)).toHaveLength(2);
@@ -800,6 +779,16 @@ function mixedAnswer(...blocks: string[]) {
     ],
   };
 }
+
+const liveHandle = `${"r".repeat(70_000)}{"session_id":41}${"r".repeat(75_000)}`;
+
+const dispatchedRead = (source: string, sourceName: string) => ({
+  toolName: "dispatch_action",
+  details: {
+    tool: { id: `${source}:${sourceName}:read`, source, sourceName, name: "read" },
+    result: { content: [] },
+  },
+});
 
 const pendingSend = {
   runId: "run-1",
@@ -974,18 +963,12 @@ it.each([
     { conflictingDetails: { status: "running", processId: "process-1" } },
   ],
   [
-    "a note before the output that names more live processes than the kept start holds",
-    {
-      largeResult: { toolName: "exec", details: { status: "completed" } },
-      largeText: `${processNote(1, 2, 3, 4, 5)}\n\n${"r".repeat(145_000)}`,
-    },
+    "a dispatched MCP tool that is also named read",
+    { largeResult: dispatchedRead("mcp", "docs"), largeText: liveHandle },
   ],
   [
-    "a note after the output that names more live processes than the kept end holds",
-    {
-      largeResult: { toolName: "exec", details: { status: "completed" } },
-      largeText: `${"r".repeat(145_000)}\n${processNote(1, 2, 3, 4, 5)}\n`,
-    },
+    "a native Code Mode cell that printed a live session",
+    { largeResult: { toolName: "exec" }, largeText: liveHandle },
   ],
 ] as const)("still fails an oversized tool exchange with %s", async (_case, options) => {
   const params = await sqliteSeedParams();
@@ -1021,94 +1004,34 @@ it("keeps the allowance error when the saved receipts cannot be read", async () 
 const savedResult = (fields: Record<string, unknown> = {}, timestamp = 3) => ({
   role: "toolResult" as const,
   toolCallId: "call",
-  toolName: "exec",
+  toolName: "read",
   content: [{ type: "text" as const, text: "RESULT" }],
   isError: false,
   timestamp,
   ...fields,
 });
 
-const dispatchedResult = (name: string, details?: Record<string, unknown>) => ({
-  toolName: "tool_call",
-  details: { tool: { name }, result: { details } },
-});
-
-const truncatedDetails = (fields: Record<string, unknown> = {}) => ({
-  details: { persistedDetailsTruncated: true, ...fields },
-});
-
 it.each([
   [true, {}],
-  [true, { toolName: "bash" }],
-  [true, { toolName: "read" }],
-  [true, { toolName: "web_fetch", details: { status: 200 } }],
-  [true, { toolName: "memory_get", details: { status: "ok" } }],
-  [true, { toolName: "memory_get", ...truncatedDetails({ status: "ok" }) }],
-  [true, dispatchedResult("memory_get", { status: "ok" })],
-  [true, { details: { status: "completed" } }],
-  [true, { isError: true, details: { status: "failed" } }],
-  [true, { toolName: "process", details: { status: "completed", sessionId: "p1" } }],
-  [true, dispatchedResult("process", { status: "completed" })],
-  [true, dispatchedResult("read")],
-  [true, { toolName: "read", ...truncatedDetails({ originalDetailKeys: ["truncation"] }) }],
-  [true, truncatedDetails({ status: "completed", originalDetailKeys: ["status", "aggregated"] })],
-  [false, truncatedDetails({ status: "running" })],
-  [false, truncatedDetails()],
-  [false, { toolName: "dispatch_action", ...truncatedDetails({ status: "completed" }) }],
+  [true, { toolName: "ls" }],
+  [true, { isError: true }],
+  [true, { details: { persistedDetailsTruncated: true, originalDetailKeys: ["kind", "content"] } }],
+  [false, dispatchedRead("mcp", "docs")],
+  [false, dispatchedRead("openclaw", "core")],
+  [false, { toolName: "docs__read" }],
+  [false, { toolName: "exec" }],
+  [false, { toolName: "exec", details: { status: "completed", exitCode: 0 } }],
+  [false, { toolName: "bash", details: { exitCode: 0 } }],
   [false, { toolName: "process", details: { status: "completed", sessions: [] } }],
-  [false, dispatchedResult("process", { status: "completed", sessions: [] })],
-  [
-    false,
-    {
-      toolName: "process",
-      ...truncatedDetails({ status: "completed", originalDetailKeys: ["status", "sessions"] }),
-    },
-  ],
-  [false, { toolName: "terminal", details: { sessions: [{ status: "running" }] } }],
-  [false, { toolName: "sessions_list", details: { sessions: [{ status: "running" }] } }],
-  [false, { toolName: "subagents", details: { status: "ok", active: [{ runId: "run-1" }] } }],
+  [false, { toolName: "web_fetch", details: { status: 200 } }],
+  [false, { toolName: "memory_get", details: { status: "ok" } }],
   [false, { toolName: "sessions_send", details: pendingSend }],
-  [false, dispatchedResult("sessions_send", pendingSend)],
-  [false, { toolName: "agents_wait", details: { completed: [], pending: ["run-1"] } }],
-  [false, { toolName: "sessions_yield", details: { status: "already_pending" } }],
-  [false, { toolName: "openclaw__process", details: { mcpServer: "openclaw" } }],
-  [false, { toolName: "spawn_agent" }],
-  [false, dispatchedResult("exec", { status: "running" })],
-  [false, { toolName: "read", details: { status: "running" } }],
-  [false, { details: { status: "approval-pending" } }],
-  [false, { details: { status: "interrupted", reason: "sessions_yield" } }],
+  [false, { details: { status: "running" } }],
   [false, { isError: true, details: { reason: "missing_tool_result" } }],
   [false, { isError: true, details: { openclawSyntheticMissingToolResult: true } }],
   [false, { __openclaw: { toolOutput: { outcome: "unknown" } } }],
 ])("reports %s for shortening %j", (allowed, fields) => {
   expect(settlement.canShortenToolResult(savedResult(fields))).toBe(allowed);
-});
-
-it("keeps notes about live processes whole when shortening command output", () => {
-  const unconfirmed =
-    "OpenClaw could not confirm that every process started by this command stopped. Use background: true for long-running services.";
-  for (const note of [processNote(1), unconfirmed]) {
-    for (const [before, after, allowed] of [
-      [1_000 - note.length, 9_000, true],
-      [1_001 - note.length, 9_000, false],
-      [4_000, 4_000, false],
-      [9_000, 1_000 - note.length, true],
-      [9_000, 1_001 - note.length, false],
-    ] as const) {
-      const content = [{ type: "text", text: `${"r".repeat(before)}${note}${"r".repeat(after)}` }];
-      const details = { status: "completed" };
-      for (const command of [
-        { toolName: "exec", details },
-        { toolName: "process", details },
-        dispatchedResult("exec", details),
-      ]) {
-        expect(settlement.canShortenToolResult(savedResult({ ...command, content }))).toBe(allowed);
-      }
-      for (const other of [{ toolName: "read" }, { toolName: "bash" }, dispatchedResult("read")]) {
-        expect(settlement.canShortenToolResult(savedResult({ ...other, content }))).toBe(true);
-      }
-    }
-  }
 });
 
 it("checks every saved result of the requested call across pages", async () => {
@@ -1126,7 +1049,7 @@ it("checks every saved result of the requested call across pages", async () => {
     appendSqliteHistoryMessage(params, message);
   const call = (timestamp: number) => ({
     ...assistantMessage("", timestamp),
-    content: [{ type: "toolCall" as const, id: "call", name: "exec", arguments: {} }],
+    content: [{ type: "toolCall" as const, id: "call", name: "read", arguments: {} }],
     stopReason: "toolUse" as const,
   });
   await append(call(1));
@@ -1134,7 +1057,7 @@ it("checks every saved result of the requested call across pages", async () => {
   await append(userMessage("q".repeat(5_000_000), 3));
   await append(call(4));
   expect(await settled([["call", 4]])).toBe(false);
-  await append(savedResult({ details: { status: "completed" } }, 5));
+  await append(savedResult({}, 5));
   expect(await settled([["call", 4]])).toBe(true);
   expect(await settled([["call", 1]])).toBe(false);
   expect(await settled([["other", 4]])).toBe(false);
