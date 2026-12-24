@@ -34,30 +34,36 @@ function recoverRateLimit(scenario: Parameters<typeof recoverAfterTransportDrop>
   });
 }
 
-async function fetchRealPerDayCapErrorMessage(): Promise<string | undefined> {
-  const { default: openrouterPlugin } = await loadBundledPluginFacade<{
+async function fetchRateLimit(
+  pluginId: "openrouter" | "zai",
+  error: { code: string | number; message: string },
+  retryAfter?: string,
+) {
+  const { default: plugin } = await loadBundledPluginFacade<{
     default: Parameters<typeof registerSingleProviderPlugin>[0];
-  }>({ pluginId: "openrouter", artifactBasename: "index.js" });
-  await registerSingleProviderPlugin(openrouterPlugin);
-  const message = "Rate limit exceeded: free-models-per-day-high-balance.";
+  }>({ pluginId, artifactBasename: "index.js" });
+  const provider = await registerSingleProviderPlugin(plugin);
   const server = createServer((request, response) => {
     request.resume();
-    respondJson(response, { error: { code: 429, message } }, 429);
+    if (retryAfter) {
+      response.setHeader("Retry-After", retryAfter);
+    }
+    respondJson(response, { error }, 429);
   });
   const url = await listenLoopback(server);
   try {
     const model = makeProviderModelFixture<"openai-completions">({
-      id: "example/model",
+      id: pluginId === "zai" ? "glm-4.7" : "example/model",
       api: "openai-completions",
-      provider: "openrouter",
+      provider: provider.id,
       baseUrl: `${url}/api/v1`,
     });
-    const result = await streamOpenAICompletions(
-      model,
-      { messages: [{ role: "user", content: "hello", timestamp: 1 }] },
-      { apiKey: ["test", "key"].join("-") },
-    ).result();
-    return buildAssistantFailoverSignal(result).message;
+    const context = { messages: [{ role: "user" as const, content: "hello", timestamp: 1 }] };
+    const streamFn = () =>
+      streamOpenAICompletions(model, context, { apiKey: ["test", "key"].join("-") });
+    const wrapped = provider.wrapStreamFn?.({ provider: provider.id, modelId: model.id, streamFn });
+    const stream = wrapped ? await wrapped(model, context) : streamFn();
+    return { assistant: await stream.result(), provider };
   } finally {
     await closeHttpServer(server);
   }
@@ -96,7 +102,11 @@ it.each(["assistant", "prompt", "coerced"] as const)(
 );
 
 it("routes a real HTTP per-day 429 straight to fallback with zero same-model retries", async () => {
-  const realErrorMessage = await fetchRealPerDayCapErrorMessage();
+  const { assistant } = await fetchRateLimit("openrouter", {
+    code: 429,
+    message: "Rate limit exceeded: free-models-per-day-high-balance.",
+  });
+  const realErrorMessage = buildAssistantFailoverSignal(assistant).message;
   expect(realErrorMessage).toContain("free-models-per-day-high-balance");
 
   const fixture = await recoverRateLimit({ errorMessage: realErrorMessage });
@@ -161,6 +171,21 @@ async function zaiFailure(errorCode: string, errorMessage: string) {
   const response = await wrapped(model, { messages: [] });
   return { assistant: await response.result(), provider };
 }
+
+it.each([
+  { code: "1308", retryAfter: undefined },
+  { code: 1314, retryAfter: "1" },
+])(
+  "skips a Z.AI retry for HTTP 429 with an empty message ($code)",
+  async ({ code, retryAfter }) => {
+    const { assistant, provider } = await fetchRateLimit("zai", { code, message: "" }, retryAfter);
+    expect(assistant.errorCode).toBe(String(code));
+    expect(assistant.errorType).toBe("usage_limit_reached");
+    const fixture = await recoverRateLimit({ assistant, providerOwner: provider });
+    expect(fixture.recovery.action).toBe("proceed");
+    expect(sleepWithAbort).not.toHaveBeenCalled();
+  },
+);
 
 it.each([
   ["1308", "proceed", 0],

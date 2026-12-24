@@ -26,7 +26,10 @@ import {
   transformProviderStreamMessages,
 } from "openclaw/plugin-sdk/provider-stream-shared";
 import { fetchZaiUsage } from "openclaw/plugin-sdk/provider-usage";
-import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  isRecord,
+  normalizeLowercaseStringOrEmpty,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
 import { detectZaiEndpoint, type ZaiEndpointId } from "./detect.js";
 import { buildZaiModelDefinition, resolveZaiBaseUrl } from "./model-definitions.js";
 import {
@@ -56,10 +59,31 @@ const PLAN_WINDOW_CODES = new Set([
   "1321",
 ]);
 
-const CODE_ONLY_429 =
-  /^429(?: status code \(no body\)|:?\s*\{\s*"code"\s*:\s*(?:"\d+"|\d+)\s*\})?$/;
 const EXPIRED_ENTERPRISE_PLAN =
   "429 Your enterprise package has expired. Please contact your enterprise administrator.";
+
+function isCodeOnly429(text: string, code: string): boolean {
+  const detail = /^429\b:?\s*(.*)$/s.exec(text)?.[1];
+  if (detail === undefined) {
+    return false;
+  }
+  if (!detail || detail === "status code (no body)") {
+    return true;
+  }
+  if (!detail.startsWith("{")) {
+    return false;
+  }
+  try {
+    const error: unknown = JSON.parse(detail);
+    return (
+      isRecord(error) &&
+      (error.code === code || error.code === Number(code)) &&
+      (error.message == null || (typeof error.message === "string" && !error.message.trim()))
+    );
+  } catch {
+    return false;
+  }
+}
 
 function withPlanWindowErrors(streamFn: StreamFn): StreamFn {
   return (model, context, options) =>
@@ -76,7 +100,7 @@ function withPlanWindowErrors(streamFn: StreamFn): StreamFn {
           }
           const text = message.errorMessage?.replace(/; Retry-After: \S+ seconds$/, "");
           if (
-            CODE_ONLY_429.test(text ?? "") ||
+            isCodeOnly429(text ?? "", code) ||
             (code === "1314" && text === EXPIRED_ENTERPRISE_PLAN)
           ) {
             message.errorType = "usage_limit_reached";
