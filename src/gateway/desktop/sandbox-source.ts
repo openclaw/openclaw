@@ -153,8 +153,6 @@ export async function observeSandboxDesktop(params: {
     chat: ChatRef;
     databaseIdentity: string;
     assertCurrent: () => void;
-    assertSessionCurrent: () => void;
-    release: () => void;
   };
 }): Promise<DesktopObserveResult> {
   const { target, registry, control, requester, isAdmitted, session } = params;
@@ -171,17 +169,7 @@ export async function observeSandboxDesktop(params: {
   const signal = requester.signal
     ? AbortSignal.any([controller.signal, requester.signal])
     : controller.signal;
-  const isCurrent = () => {
-    if (signal.aborted || !requester.isCurrent()) {
-      return false;
-    }
-    try {
-      session.assertSessionCurrent();
-      return true;
-    } catch {
-      return false;
-    }
-  };
+  const isCurrent = () => !signal.aborted && requester.isCurrent();
   const unsubscribe = onSessionIdentityMutation((change) => {
     if (
       change.databaseIdentity === session.databaseIdentity &&
@@ -193,7 +181,6 @@ export async function observeSandboxDesktop(params: {
   const release = () => {
     unsubscribe();
     signal.removeEventListener("abort", release);
-    session.release();
   };
   signal.addEventListener("abort", release, { once: true });
   registerSecretValueForRedaction(target.password);

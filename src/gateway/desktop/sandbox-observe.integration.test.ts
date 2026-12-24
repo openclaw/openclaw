@@ -109,8 +109,6 @@ it("authenticates single-use observations on the current noVNC port and closes t
       chat,
       databaseIdentity,
       assertCurrent: () => {},
-      assertSessionCurrent: () => {},
-      release: () => {},
     },
   };
   const expired = await observeSandboxDesktop({ ...options, control: false });

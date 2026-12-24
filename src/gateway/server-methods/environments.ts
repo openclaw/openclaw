@@ -707,7 +707,6 @@ export const environmentsHandlers: GatewayRequestHandlers = {
       }
       await respondUnavailableOnThrow(respond, async () => {
         const caller = await resolveSessionEnvironmentCaller(options, params.source);
-        let observing = false;
         try {
           const {
             resolveSandboxDesktopTarget,
@@ -740,12 +739,9 @@ export const environmentsHandlers: GatewayRequestHandlers = {
             session: caller,
           });
           caller.assertCurrent();
-          observing = true;
           respond(true, observed);
         } finally {
-          if (!observing) {
-            caller.release();
-          }
+          caller.release();
         }
       });
     },

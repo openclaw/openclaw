@@ -55,7 +55,6 @@ export async function resolveSessionEnvironmentCaller(
   chat: ChatRef;
   databaseIdentity: string;
   loadEntry: () => Promise<InternalSessionEntry>;
-  assertSessionCurrent: () => void;
   assertCurrent: () => void;
   signal?: AbortSignal;
   release: () => void;
@@ -188,9 +187,6 @@ export async function resolveSessionEnvironmentCaller(
           );
         }
         return entry;
-      },
-      assertSessionCurrent: () => {
-        read.readCurrent(context.getRuntimeConfig());
       },
       assertCurrent,
       signal,
