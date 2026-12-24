@@ -2326,6 +2326,66 @@ describe("dispatchReplyFromConfig", () => {
     },
   );
 
+  it.each([
+    { failure: "partial", notices: 1 },
+    { failure: "refused", notices: 1 },
+    { failure: "response-lost", notices: 1 },
+    { failure: "held-for-retry", notices: 0 },
+    { failure: "response-lost-held", notices: 0 },
+    { failure: "none", notices: 0 },
+  ])("tells the person when the final reply fails ($failure)", async ({ failure, notices }) => {
+    setNoAbort();
+    const delivered: ReplyPayload[] = [];
+    const dispatcher = createReplyDispatcher({
+      deliver: async (reply) => {
+        delivered.push(reply);
+        if (delivered.length > 1 || failure === "none") {
+          return { visibleReplySent: true };
+        }
+        const refused = new PlatformMessageNotDispatchedError("later part rejected", {
+          cause: undefined,
+          retryable: false,
+        });
+        if (failure === "partial") {
+          throw createChannelPartialDeliveryError(refused, {
+            visibleReplySent: true,
+            messageIds: ["accepted-prefix"],
+          });
+        }
+        if (failure === "refused") {
+          throw refused;
+        }
+        if (failure === "held-for-retry" || failure === "response-lost-held") {
+          throw Object.assign(
+            new OutboundDeliveryError("queued final", {
+              cause:
+                failure === "held-for-retry"
+                  ? new PlatformMessageNotDispatchedError("offline", { cause: undefined })
+                  : new Error("provider response lost after dispatch"),
+            }),
+            { queueCustody: "held" as const },
+          );
+        }
+        throw new Error("provider response lost after dispatch");
+      },
+    });
+    await dispatchReplyFromConfig({
+      ctx: buildTestCtx({ Provider: "signal", Surface: "signal" }),
+      cfg: emptyConfig,
+      dispatcher,
+      replyResolver: async () => ({ text: "The full answer." }),
+    });
+    dispatcher.markComplete();
+    await dispatcher.waitForIdle();
+
+    expect(delivered[0]).toMatchObject({ text: "The full answer." });
+    expect(delivered.slice(1)).toEqual(
+      Array.from({ length: notices }, () =>
+        expect.objectContaining({ isError: true, isStatusNotice: true }),
+      ),
+    );
+  });
+
   it("shares a deferred native block settlement with its callback before admitting a final", async () => {
     setNoAbort();
     const blockStarted = createDeferred();
