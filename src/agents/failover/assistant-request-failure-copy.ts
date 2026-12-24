@@ -550,12 +550,14 @@ export function renderThinkingFailureCopy(
     if (!detail) {
       return undefined;
     }
-    // A bare validation status leaves the body as the only diagnostic.
-    // Never replace a specific headline with an unrelated response body.
+    // A validation headline can name the parameter category without naming
+    // any field. Only then can the body supply the missing diagnostic.
     const status = extractErrorHttpStatus(raw);
     if (
       (status?.code === 400 || status?.code === 422) &&
-      /^(?:bad request|unprocessable (?:entity|content))?$/iu.test(status.rest)
+      /^(?:bad request|unprocessable (?:entity|content)|param(?:eter)?\s+incorrect[.!]?)?$/iu.test(
+        status.rest,
+      )
     ) {
       // The transport may have a separate access or throttling label.
       failure.rejection = {

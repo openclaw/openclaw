@@ -159,7 +159,6 @@ export function formatAssistantErrorText(
   if (providerRefusalText) {
     return providerRefusalText;
   }
-  const formatCopy = renderFormatErrorCopy(raw);
   const classifiedFacts = facts ?? classifyAssistantErrorFacts(msg, opts);
   if (classifiedFacts.storageFailure) {
     return renderAssistantRequestFailureCopy(classifiedFacts);
@@ -231,19 +230,23 @@ export function formatAssistantErrorText(
     return transientCopy;
   }
 
-  if (
-    (formatStatus === 400 || formatStatus === 422) &&
-    formatCopy !== PROVIDER_SCHEMA_REJECTION_USER_TEXT &&
-    !formatCopy.startsWith("LLM request rejected:")
-  ) {
-    return formatCopy;
-  }
   if (failoverReason === "context_overflow") {
     return CONTEXT_OVERFLOW_ERROR_MESSAGE;
   }
   const thinkingCopy = renderThinkingFailureCopy(msg);
   if (thinkingCopy) {
     return thinkingCopy;
+  }
+
+  // Only use headline advice after checking the selected rejection. A
+  // proxy can report a token or cache limit from an earlier attempt.
+  const formatCopy = renderFormatErrorCopy(raw);
+  if (
+    (formatStatus === 400 || formatStatus === 422) &&
+    formatCopy !== PROVIDER_SCHEMA_REJECTION_USER_TEXT &&
+    !formatCopy.startsWith("LLM request rejected:")
+  ) {
+    return formatCopy;
   }
 
   if (isInvalidStreamingEventOrderError(raw)) {

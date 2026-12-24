@@ -358,15 +358,20 @@ describe("renderAssistantRequestFailureCopy", () => {
     );
   });
 
+  const effortHeadline = "Unsupported parameter: 'reasoning_effort'.";
+  const outputHeadline = "max_tokens (384000) exceeds model's maximum output tokens (65536)";
+  const cacheHeadline = "A maximum of 4 blocks with cache_control may be provided. Found 5.";
   it.each([
-    [422, "reasoning.summary", "reasoning summary setting"],
-    [422, "reasoning.effort", "/think minimal"],
-    [422, "service_tier", undefined],
-    [503, "reasoning.summary", undefined],
+    [effortHeadline, 422, "reasoning.summary", "reasoning summary setting"],
+    [effortHeadline, 422, "reasoning.effort", "/think minimal"],
+    [effortHeadline, 422, "service_tier", undefined],
+    [effortHeadline, 503, "reasoning.summary", undefined],
+    [outputHeadline, 422, "reasoning.summary", "reasoning summary setting"],
+    [outputHeadline, 422, "reasoning.effort", "/think minimal"],
+    [cacheHeadline, 422, "reasoning.summary", "reasoning summary setting"],
   ] as const)(
-    "uses the final proxy rejection for live and saved advice (%i, %s)",
-    (status, param, advice) => {
-      const message = "Unsupported parameter: 'reasoning_effort'.";
+    "uses the final proxy rejection for live and saved advice (%s, %i, %s)",
+    (message, status, param, advice) => {
       const error = {
         message,
         attempts: [{ status, details: { error: { param, message: "Reasoning is required." } } }],
@@ -434,12 +439,15 @@ describe("renderAssistantRequestFailureCopy", () => {
   it.each([
     [400, "Bad Request", true, undefined],
     [422, "Unprocessable Entity", true, undefined],
+    [400, "Param Incorrect", true, undefined],
+    [400, "Param Incorrect", false, "invalid_api_key"],
+    [400, "Param Incorrect: service_tier", false, undefined],
     [400, "Invalid service tier.", false, undefined],
     [429, "Bad Request", false, undefined],
     [400, "Bad Request", false, "503"],
     [400, "Bad Request", false, "invalid_api_key"],
   ] as const)(
-    "uses a validation body only with a bare status and no conflicting label (%i, %s, %s, %s)",
+    "uses a validation body only with a generic headline and no conflicting label (%i, %s, %s, %s)",
     (status, message, advise, errorCode) => {
       const error = {
         type: "invalid_request_error",
