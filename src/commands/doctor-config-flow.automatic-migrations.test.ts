@@ -16,6 +16,7 @@ import {
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { useHistoricalFetchOrders } from "../test-utils/historical-fetch-orders.test-helpers.js";
 import { getFreePort } from "../test-utils/ports.js";
 import { createWebFetchTestProvider } from "../test-utils/web-provider-runtime.test-helpers.js";
 import {
@@ -200,6 +201,7 @@ it.each(["config", "shared state"])(
             db.prepare("UPDATE schema_meta SET app_version = ? WHERE meta_key = 'primary'").run(
               "2026.12.16",
             );
+            useHistoricalFetchOrders({ other: 60, firecrawl: 50 });
             const competing = vi
               .spyOn(fetchProviders, "resolvePluginWebFetchProvidersAsync")
               .mockResolvedValue(

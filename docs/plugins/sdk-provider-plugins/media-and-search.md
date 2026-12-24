@@ -307,7 +307,7 @@ merge a nested value such as voice settings.
     Declare your provider IDs in `contracts.webFetchProviders` and
     `contracts.webSearchProviders`. At runtime, only `tools.web.fetch.provider`
     selects a fetch fallback. A readable direct response does not call your provider.
-    New fetch providers must omit `autoDetectOrder`. For providers that used it in credential-ordered releases, retain the original number for upgrade migration only. If the plugin updates first and removes it, the current plugin ID does not establish its prior rank. A verified unchanged legacy registration without a rank sorts last during migration. Unverified history needs an explicit selection; a new registration must not claim a historical rank. Web search auto-detection is independent.
+    New fetch providers must omit `autoDetectOrder`. Current OpenClaw does not use a plugin’s declared priority, even during migration. If your plugin still supports an older credential-ordered OpenClaw release, changing or removing its old priority can change fallback on that host. A refreshed plugin install receipt does not establish what served before the refresh. When the earlier winner cannot be verified independently, the operator chooses the fallback. Web search auto-detection is independent.
 
     During web fetch fallback, `context.sourceMaxChars` is the most
     extracted text the host needs. Return it unwrapped in `text` and set

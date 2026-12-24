@@ -29,26 +29,70 @@ const providerResolution = {
   resolveBundledPublicArtifactProviders: resolveBundledWebFetchProvidersFromPublicArtifacts,
 } satisfies WebProviderRuntimeResolution<PluginWebFetchProviderEntry>;
 
-export async function inspectHistoricalFetchRegistrations(
+export async function inspectHistoricalFetchRegistrations<T>(
   entries: PluginWebFetchProviderEntry[],
   env: NodeJS.ProcessEnv,
   writer: string | null,
+  release: string | null,
+  credential: (entry: PluginWebFetchProviderEntry) => T | undefined,
 ) {
-  const unranked = entries.filter((entry) => !Number.isFinite(entry.autoDetectOrder));
-  const history = unranked.length
-    ? await (
-        await import("./installed-web-fetch-history.js")
-      ).readUnrankedWebFetchHistory(unranked, env, writer)
-    : undefined;
-  const unverified = unranked.filter((entry) => {
-    const fact = history?.get(entry.id);
-    return fact !== "introduced" && (fact !== "verified" || entry.autoDetectOrder != null);
-  });
+  const contenders: {
+    entry: PluginWebFetchProviderEntry;
+    input: T;
+    id: string;
+    pluginId: string;
+    autoDetectOrder?: number;
+    orderVerified: boolean;
+  }[] = [];
+  const unverified: string[] = [];
+  if (!entries.length && !writer) {
+    return { ordered: contenders, unverified };
+  }
+  const { readHistoricalWebFetchRegistrations } = await import("./installed-web-fetch-history.js");
+  const history = await readHistoricalWebFetchRegistrations(entries, env, writer, release);
+  if (!history) {
+    return null;
+  }
+  const liveIds = new Set(entries.map((entry) => entry.id));
+  for (const id of history.keys()) {
+    if (!liveIds.has(id)) {
+      unverified.push(id);
+    }
+  }
+  for (const entry of entries) {
+    const fact = history.get(entry.id) ?? "unknown";
+    if (fact === "introduced") {
+      continue;
+    }
+    if (fact === "unknown") {
+      unverified.push(entry.id);
+      continue;
+    }
+    const input = credential(entry);
+    if (input === undefined) {
+      continue;
+    }
+    const orderVerified = fact !== "eligible";
+    const order = typeof fact === "number" ? fact : undefined;
+    if (order != null && !Number.isFinite(order)) {
+      unverified.push(entry.id);
+      continue;
+    }
+    contenders.push({
+      entry,
+      input,
+      id: entry.id,
+      pluginId: entry.pluginId,
+      autoDetectOrder: order,
+      orderVerified,
+    });
+  }
+  if (contenders.length > 1) {
+    unverified.push(...contenders.filter((c) => !c.orderVerified).map((c) => c.id));
+  }
   return {
+    ordered: unverified.length ? [] : sortPluginEntriesForAutoDetect(contenders),
     unverified,
-    ordered: sortPluginEntriesForAutoDetect(
-      entries.filter((entry) => history?.get(entry.id) !== "introduced"),
-    ),
   };
 }
 

@@ -145,23 +145,25 @@ async function planFetchRepair(
       "The state writer has advanced or the previous fetch route was not recorded. OpenClaw cannot verify that a credential configured now was used before the upgrade",
     );
   }
-  const { ordered, unverified } = await inspectHistoricalFetchRegistrations(
+  const inspected = await inspectHistoricalFetchRegistrations(
     entries,
     env,
     oldWriter ? state : null,
+    oldWriter ? state : (touched ?? null),
+    (entry) => credential(entry, config, env),
   );
+  if (!inspected) {
+    return advise("OpenClaw could not read the previous fetch provider inventory");
+  }
+  const { ordered, unverified } = inspected;
   if (unverified.length) {
     return advise(
-      "OpenClaw cannot verify the previous fetch registration of " +
-        unverified.map((e) => JSON.stringify(e.id)).join(", "),
+      "OpenClaw cannot verify the previous fetch registration or order of " +
+        unverified.map((id) => JSON.stringify(id)).join(", "),
     );
   }
   const cache: SecretRefResolveCache = {};
-  for (const entry of ordered) {
-    const input = credential(entry, config, env);
-    if (input === undefined) {
-      continue;
-    }
+  for (const { entry, input } of ordered) {
     if (input === null) {
       return advise("OpenClaw cannot verify the credential source for " + entry.id);
     }

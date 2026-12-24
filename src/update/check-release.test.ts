@@ -11,6 +11,7 @@ import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
 } from "../state/openclaw-schema-versions.js";
+import { useHistoricalFetchOrders } from "../test-utils/historical-fetch-orders.test-helpers.js";
 import { createWebFetchTestProvider } from "../test-utils/web-provider-runtime.test-helpers.js";
 import { checkRelease } from "./check-release.js";
 
@@ -108,6 +109,7 @@ it.each(["read-only", "include"])(
   "keeps the current release serving until the %s config preserves the verified fetch slot",
   async (source) => {
     vi.stubEnv("OPENCLAW_CONFIG_READONLY", source === "read-only" ? "1" : undefined);
+    useHistoricalFetchOrders({ reader: 50 });
     const providers = vi
       .spyOn(fetchProviders, "resolvePluginWebFetchProvidersAsync")
       .mockResolvedValue([
@@ -221,6 +223,7 @@ it("holds preflight for an unreadable authored file credential and admits it onc
     plugins: { entries: { firecrawl: { config: { webFetch: { apiKey: ref } } } } },
     secrets: { providers: { fixture: { source: "file", path: keyfile } } },
   });
+  useHistoricalFetchOrders({ firecrawl: 50 });
   const providers = vi
     .spyOn(fetchProviders, "resolvePluginWebFetchProvidersAsync")
     .mockResolvedValue([
@@ -259,6 +262,7 @@ it("keeps a writable executable-backed fetch choice on the old release until dec
       },
     },
   };
+  useHistoricalFetchOrders({ firecrawl: 50 });
   const providers = vi
     .spyOn(fetchProviders, "resolvePluginWebFetchProvidersAsync")
     .mockResolvedValue([

@@ -6,6 +6,7 @@ import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { hashJson } from "../../../plugins/installed-plugin-index-hash.js";
 import * as fetchHistory from "../../../plugins/installed-web-fetch-history.js";
 import type { PluginWebFetchProviderEntry } from "../../../plugins/web-provider-types.js";
+import { useHistoricalFetchOrders } from "../../../test-utils/historical-fetch-orders.test-helpers.js";
 import { withTempDir } from "../../../test-utils/temp-dir.js";
 import { VERSION } from "../../../version.js";
 import {
@@ -41,13 +42,18 @@ function entry(id: string, order?: number): PluginWebFetchProviderEntry {
   };
 }
 
-function retainedReaderFixture() {
+function retainedReaderFixture(
+  id = "reader",
+  packageName = "@fixture/reader",
+  packageVersion = "1.0.0",
+) {
   const digest = "a".repeat(64),
+    closure = "c".repeat(64),
     owner = {
-      id: "reader",
-      packageName: "@fixture/reader",
-      packageVersion: "1.0.0",
-      rootDir: "/fixture/reader",
+      id,
+      packageName,
+      packageVersion,
+      rootDir: `/fixture/${id}`,
       origin: "global" as const,
     };
   const install = {
@@ -57,7 +63,7 @@ function retainedReaderFixture() {
     installPath: owner.rootDir,
     integrity: "synthetic-integrity",
     sourceSnapshotDigests: {
-      reader: { contentDigest: digest, dependencyClosureDigest: "c".repeat(64) },
+      [id]: { contentDigest: digest, dependencyClosureDigest: closure },
     },
   };
   const prior = {
@@ -77,7 +83,7 @@ function retainedReaderFixture() {
       modelSupportPatterns: [],
       autoEnableProviderIds: [],
       commandAliases: [],
-      contracts: { webFetchProviders: ["reader"] },
+      contracts: { webFetchProviders: [id] },
     },
   };
   return {
@@ -85,7 +91,7 @@ function retainedReaderFixture() {
     digest,
     prior,
     install,
-    closure: install.sourceSnapshotDigests.reader.dependencyClosureDigest,
+    closure,
   };
 }
 
@@ -94,6 +100,15 @@ const env = { EARLY: "first" };
 
 describe("legacy credential-ordered fetch provider migration", () => {
   beforeEach(() => {
+    useHistoricalFetchOrders({
+      early: 45,
+      firecrawl: 50,
+      late: 55,
+      first: 40,
+      second: 60,
+      working: 60,
+      third: 40,
+    });
     resolveProviders
       .mockReset()
       .mockResolvedValue([entry("late", 55), entry("firecrawl", 50), entry("early", 45)]);
@@ -173,6 +188,7 @@ describe("legacy credential-ordered fetch provider migration", () => {
   it.each([40, 80])(
     "never runs an executable credential, and only stops if it could win (order %i)",
     async (order) => {
+      useHistoricalFetchOrders({ working: 60, external: order });
       const config = {
         ...legacy,
         plugins: {
@@ -214,10 +230,8 @@ describe("legacy credential-ordered fetch provider migration", () => {
   ] as const)(
     "pins the old keyed winner by order then provider ID (%s, %s)",
     async (tinyOrder, fireOrder, winner) => {
-      resolveProviders.mockResolvedValue([
-        entry("tinyfish", tinyOrder),
-        entry("firecrawl", fireOrder),
-      ]);
+      useHistoricalFetchOrders({ tinyfish: tinyOrder, firecrawl: fireOrder });
+      resolveProviders.mockResolvedValue([entry("tinyfish", 0), entry("firecrawl", 999)]);
       const pinned = await preserveLegacyWebFetchProvider(legacy, {
         FIRECRAWL: "fixture",
         TINYFISH: "fixture",
@@ -253,8 +267,13 @@ describe("legacy credential-ordered fetch provider migration", () => {
         entry("firecrawl", 50),
       ]);
       const history = vi
-        .spyOn(fetchHistory, "readUnrankedWebFetchHistory")
-        .mockResolvedValue(new Map([["reader", "introduced"]]));
+        .spyOn(fetchHistory, "readHistoricalWebFetchRegistrations")
+        .mockResolvedValue(
+          new Map([
+            ["reader", "introduced"],
+            ["firecrawl", "eligible"],
+          ]),
+        );
       try {
         const result = await preserveLegacyWebFetchProvider(config, keys);
         const restart = await preserveLegacyWebFetchProvider(result.config, {});
@@ -274,15 +293,20 @@ describe("legacy credential-ordered fetch provider migration", () => {
   );
 
   it.each([
-    ["verified", false, "reader"],
-    ["verified", true, "firecrawl"],
+    ["unranked", false, "reader"],
+    ["unranked", true, "firecrawl"],
     ["unknown", true, undefined],
   ] as const)(
     "uses release last-place order only for a %s unranked registration (ranked key %s)",
     async (status, rankedKey, expected) => {
       const history = vi
-        .spyOn(fetchHistory, "readUnrankedWebFetchHistory")
-        .mockResolvedValue(new Map([["reader", status]]));
+        .spyOn(fetchHistory, "readHistoricalWebFetchRegistrations")
+        .mockResolvedValue(
+          new Map<string, fetchHistory.HistoricalFetchRegistration>([
+            ["reader", status],
+            ["firecrawl", 50],
+          ]),
+        );
       try {
         resolveProviders.mockResolvedValue([entry("reader"), entry("firecrawl", 50)]);
         const keys = { READER: "fixture", ...(rankedKey ? { FIRECRAWL: "fixture" } : {}) };
@@ -304,6 +328,13 @@ describe("legacy credential-ordered fetch provider migration", () => {
     },
   );
 
+  it("does not complete or pin a fetch choice with an unreadable prior inventory", async () => {
+    vi.spyOn(fetchHistory, "readHistoricalWebFetchRegistrations").mockResolvedValue(null);
+    const plan = await preserveLegacyWebFetchProvider(legacy, env, "2026.12.18");
+    expect(plan.config).toBe(legacy);
+    expect(plan.warnings?.[0]).toMatch(/could not read.*inventory.*config set.*config unset/is);
+  });
+
   it("never promotes a candidate-appended source admission into historical eligibility on later Doctor runs", async () => {
     const { owner, digest, prior, install, closure } = retainedReaderFixture();
     const { sourceSnapshotDigests: _unrecorded, ...originalInstall } = install;
@@ -321,13 +352,13 @@ describe("legacy credential-ordered fetch provider migration", () => {
     };
     let snapshot: typeof base = base;
     const history = vi
-      .spyOn(fetchHistory, "readUnrankedWebFetchHistory")
+      .spyOn(fetchHistory, "readHistoricalWebFetchRegistrations")
       .mockImplementation(
         async () =>
           new Map([
             [
               "reader",
-              fetchHistory.classifyUnrankedWebFetchHistory(
+              fetchHistory.classifyHistoricalWebFetchRegistration(
                 "reader",
                 owner,
                 digest,
@@ -347,7 +378,7 @@ describe("legacy credential-ordered fetch provider migration", () => {
       ] as const) {
         snapshot = previous;
         expect(
-          fetchHistory.classifyUnrankedWebFetchHistory(
+          fetchHistory.classifyHistoricalWebFetchRegistration(
             "reader",
             owner,
             digest,
@@ -440,72 +471,159 @@ describe("legacy credential-ordered fetch provider migration", () => {
     },
   );
 
+  it("uses the released stock declaration, not the current registration, as order proof", () => {
+    const { owner, prior } = retainedReaderFixture(
+      "firecrawl",
+      "@openclaw/firecrawl-plugin",
+      "2026.12.18",
+    );
+    const classify = (
+      record: Parameters<typeof fetchHistory.classifyHistoricalWebFetchRegistration>[1],
+      previous?: typeof prior,
+    ) =>
+      fetchHistory.classifyHistoricalWebFetchRegistration(
+        "firecrawl",
+        record,
+        undefined,
+        previous,
+        undefined,
+        undefined,
+        "2026.12.19",
+      );
+    expect(classify({ ...owner, origin: "bundled" })).toBe(50);
+    expect(classify(owner)).toBe("unknown");
+    const retained = retainedReaderFixture("reader-plugin");
+    expect(
+      fetchHistory.classifyHistoricalWebFetchRegistration(
+        "reader-service",
+        retained.owner,
+        retained.digest,
+        {
+          ...retained.prior,
+          contributions: {
+            ...retained.prior.contributions,
+            contracts: { webFetchProviders: ["reader-service"] },
+          },
+        },
+        retained.install,
+        retained.closure,
+      ),
+    ).toBe("unknown");
+    expect(classify({ ...owner, origin: "bundled", packageName: "unrelated" })).toBe("unknown");
+    expect(classify({ ...owner, origin: "bundled" }, { ...prior, enabled: false })).toBe("unknown");
+  });
+
   it("distinguishes the trusted search-only release from a same-name third-party registration", () => {
     const owner = {
       id: "tavily",
       packageName: "@openclaw/tavily-plugin",
       origin: "bundled" as const,
     };
-    expect(fetchHistory.classifyUnrankedWebFetchHistory("tavily", owner)).toBe("introduced");
-    expect(fetchHistory.classifyUnrankedWebFetchHistory("different", owner)).toBe("unknown");
+    expect(fetchHistory.classifyHistoricalWebFetchRegistration("tavily", owner)).toBe("introduced");
+    expect(fetchHistory.classifyHistoricalWebFetchRegistration("different", owner)).toBe("unknown");
     expect(
-      fetchHistory.classifyUnrankedWebFetchHistory("tavily", { ...owner, origin: "config" }),
+      fetchHistory.classifyHistoricalWebFetchRegistration(
+        "tavily",
+        owner,
+        undefined,
+        retainedReaderFixture("tavily").prior,
+      ),
     ).toBe("unknown");
     expect(
-      fetchHistory.classifyUnrankedWebFetchHistory("tavily", { ...owner, packageName: "other" }),
+      fetchHistory.classifyHistoricalWebFetchRegistration("tavily", { ...owner, origin: "config" }),
+    ).toBe("unknown");
+    expect(
+      fetchHistory.classifyHistoricalWebFetchRegistration("tavily", {
+        ...owner,
+        packageName: "other",
+      }),
     ).toBe("unknown");
   });
-  it("admits a declared unranked reader only for matching installed source and dependency closure", () => {
-    const { owner, digest, prior, install, closure } = retainedReaderFixture();
-    expect(
-      fetchHistory.classifyUnrankedWebFetchHistory("reader", owner, digest, prior, install),
-    ).toBe("unknown");
-    expect(
-      fetchHistory.classifyUnrankedWebFetchHistory(
-        "reader",
+  it.each([false, true])(
+    "does not use a stock provider's live rank when a second declared registration is keyed: %s",
+    async (competes) => {
+      const stock = entry("stock"),
+        other = entry("second");
+      for (const candidate of [stock, other]) {
+        Object.defineProperty(candidate, "autoDetectOrder", {
+          get() {
+            throw new Error("unproved rank read");
+          },
+        });
+      }
+      resolveProviders.mockResolvedValue([stock, other]);
+      const history = vi
+        .spyOn(fetchHistory, "readHistoricalWebFetchRegistrations")
+        .mockResolvedValue(
+          new Map([
+            ["stock", "eligible"],
+            ["second", "eligible"],
+          ]),
+        );
+      try {
+        const result = await preserveLegacyWebFetchProvider(legacy, {
+          STOCK: "fixture",
+          ...(competes ? { SECOND: "fixture" } : {}),
+        });
+        expect(result.config.tools?.web?.fetch?.provider).toBe(competes ? undefined : "stock");
+        if (competes) {
+          expect(result.warnings?.[0]).toMatch(/cannot verify.*order.*config unset/is);
+          expect(result.config).toBe(legacy);
+        }
+      } finally {
+        history.mockRestore();
+      }
+    },
+  );
+
+  it.each(["0.1.0", "0.2.0"])(
+    "does not infer the earlier order from a changed or refreshed managed receipt (%s)",
+    async (version) => {
+      const tiny = retainedReaderFixture("tinyfish", "@tiny-fish/openclaw-plugin", version),
+        other = retainedReaderFixture("reference-reader");
+      const facts = new Map(
+        [tiny, other].map((f) => [
+          f.owner.id,
+          fetchHistory.classifyHistoricalWebFetchRegistration(
+            f.owner.id,
+            { ...f.owner, packageVersion: f === tiny ? "0.2.0" : f.owner.packageVersion },
+            f === tiny && version === "0.1.0" ? "b".repeat(64) : f.digest,
+            f.prior,
+            f.install,
+            f.closure,
+          ),
+        ]),
+      );
+      vi.spyOn(fetchHistory, "readHistoricalWebFetchRegistrations").mockResolvedValue(facts);
+      resolveProviders.mockResolvedValue([entry("tinyfish", 60), entry("reference-reader", 70)]);
+      const config = { meta: { lastTouchedVersion: "2026.12.19" } };
+      const plan = await preserveLegacyWebFetchProvider(
+        config,
+        { TINYFISH: "fixture", "REFERENCE-READER": "fixture" },
+        "2026.12.19",
+      );
+      expect(plan.config).toBe(config);
+      expect(plan.warnings?.[0]).toMatch(/cannot verify.*config set.*config unset/is);
+    },
+  );
+
+  it("recognizes the released official external package without promoting its current receipt to an earlier rank", () => {
+    const f = retainedReaderFixture("firecrawl", "@openclaw/firecrawl-plugin", "2026.12.18");
+    const owner = { ...f.owner, trustedOfficialInstall: true };
+    const classify = (digest: string, closure: string, install = f.install) =>
+      fetchHistory.classifyHistoricalWebFetchRegistration(
+        "firecrawl",
         owner,
         digest,
-        prior,
-        install,
-        "d".repeat(64),
-      ),
-    ).toBe("unknown");
-    expect(
-      fetchHistory.classifyUnrankedWebFetchHistory(
-        "reader",
-        owner,
-        digest,
-        prior,
+        f.prior,
         install,
         closure,
-      ),
-    ).toBe("verified");
-    expect(
-      fetchHistory.classifyUnrankedWebFetchHistory(
-        "reader",
-        owner,
-        "b".repeat(64),
-        prior,
-        install,
-        closure,
-      ),
-    ).toBe("unknown");
-    expect(
-      fetchHistory.classifyUnrankedWebFetchHistory("other", owner, digest, prior, install, closure),
-    ).toBe("unknown");
-    expect(
-      fetchHistory.classifyUnrankedWebFetchHistory(
-        "reader",
-        owner,
-        digest,
-        prior,
-        {
-          ...install,
-          integrity: "changed",
-        },
-        closure,
-      ),
-    ).toBe("unknown");
+        "2026.12.19",
+      );
+    expect(classify(f.digest, f.closure)).toBe("eligible");
+    expect(classify("b".repeat(64), f.closure)).toBe("unknown");
+    expect(classify(f.digest, "d".repeat(64))).toBe("unknown");
+    expect(classify(f.digest, f.closure, { ...f.install, integrity: "replaced" })).toBe("unknown");
   });
 
   it("preserves a provider with a plugin-scoped fallback credential without writing the key", async () => {
@@ -601,3 +719,80 @@ describe("legacy credential-ordered fetch provider migration", () => {
     ).toBe("early");
   });
 });
+
+it.each([
+  [true, true],
+  [false, true],
+  [false, false],
+] as const)(
+  "checks a disappeared historical fetch registration before pinning stock (formerly enabled: %s, stock indexed: %s)",
+  async (enabled, stockIndexed) => {
+    const { withOpenClawTestState } = await import("../../../test-utils/openclaw-test-state.js");
+    const { stageBundledPluginSourceRoot } =
+      await import("../../../plugins/test-helpers/vitest-plugin-host-graph.js");
+    const { createInstalledPluginIndex } =
+      await import("../../../plugins/test-helpers/installed-plugin-index.js");
+    const { writePersistedInstalledPluginIndex } =
+      await import("../../../plugins/installed-plugin-index-store-write.js");
+    const real = await vi.importActual<
+      typeof import("../../../plugins/web-fetch-providers.runtime.js")
+    >("../../../plugins/web-fetch-providers.runtime.js");
+    await withOpenClawTestState(
+      {
+        label: "disappeared-fetch-winner",
+        env: {
+          OPENCLAW_BUNDLED_PLUGINS_DIR: stageBundledPluginSourceRoot("firecrawl"),
+          OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1",
+          OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
+          FIRECRAWL_API_KEY: "fixture",
+        },
+      },
+      async (state) => {
+        const config = {
+          meta: { lastTouchedVersion: "2026.12.19" },
+          plugins: { allow: ["firecrawl"], entries: { firecrawl: { enabled: true } } },
+        };
+        const { prior } = retainedReaderFixture("former-winner");
+        const index = createInstalledPluginIndex();
+        await writePersistedInstalledPluginIndex(
+          {
+            ...index,
+            hostContractVersion: "2026.12.19",
+            plugins: index.plugins.flatMap((row) =>
+              [
+                { ...row, ...prior, enabled },
+                {
+                  ...row,
+                  ...prior,
+                  origin: "bundled" as const,
+                  pluginId: "firecrawl",
+                  packageName: "@openclaw/firecrawl-plugin",
+                  contributions: {
+                    ...prior.contributions,
+                    contracts: { webFetchProviders: ["firecrawl"] },
+                  },
+                },
+              ].slice(0, stockIndexed ? 2 : 1),
+            ),
+          },
+          { env: state.env },
+        );
+        const providers = await real.resolvePluginWebFetchProvidersAsync({
+          config,
+          env: state.env,
+        });
+        expect(providers.map((p) => p.id)).toEqual(["firecrawl"]);
+        resolveProviders.mockResolvedValue(providers);
+        const result = await preserveLegacyWebFetchProvider(config, state.env, "2026.12.19");
+        if (enabled) {
+          expect(result.config).toBe(config);
+          expect(result.warnings?.[0]).toMatch(
+            /cannot verify.*former-winner.*config set.*config unset/is,
+          );
+        } else {
+          expect(result.config.tools?.web?.fetch?.provider).toBe("firecrawl");
+        }
+      },
+    );
+  },
+);
