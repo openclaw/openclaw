@@ -470,11 +470,11 @@ describe("release validation no-push transport", () => {
     ).toBeUndefined();
   });
 
-  it("limits beta.2 hosted routing to self-contained FRV across replacement SHAs", () => {
+  it("limits beta.2 and beta.3 hosted routing to self-contained FRV across replacement SHAs", () => {
     const release = readWorkflow(RELEASE_CHECKS);
     const scope = step(
       job(release, "resolve_target"),
-      "Select hosted lanes for self-contained beta.2 qualification",
+      "Select hosted lanes for self-contained beta.2 and beta.3 qualification",
     );
     const direct = step(
       job(readWorkflow(FULL_RELEASE), "npm_telegram"),
@@ -490,7 +490,11 @@ describe("release validation no-push transport", () => {
     for (const [digit, version, profile, ref, hosted] of [
       ["a", "2026.12.21-beta.2", "beta", "release/2026.12.21", true],
       ["b", "2026.12.21-beta.2", "beta", "refs/heads/release/2026.12.21", true],
-      ["c", "2026.12.21-beta.3", "beta", "release/2026.12.21", false],
+      ["c", "2026.12.21-beta.3", "beta", "release/2026.12.21", true],
+      ["f", "2026.12.21-beta.3", "beta", "refs/heads/release/2026.12.21", true],
+      ["1", "2026.12.21-beta.4", "beta", "release/2026.12.21", false],
+      ["2", "2026.12.21-beta.3", "stable", "release/2026.12.21", false],
+      ["3", "2026.12.21-beta.3", "beta", "release/2026.12.22", false],
       ["d", "2026.12.21-beta.2", "stable", "release/2026.12.21", false],
       ["e", "2026.12.21-beta.2", "beta", "release/2026.12.22", false],
     ] as const) {

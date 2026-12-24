@@ -151,7 +151,7 @@ on:
   workflow_call:
     inputs:
       beta2_hosted:
-        description: Use GitHub-hosted Telegram for self-contained 2026.12.21-beta.2 FRV only
+        description: Use GitHub-hosted Telegram for self-contained 2026.12.21-beta.2 and 2026.12.21-beta.3 FRV only
         type: boolean
         required: false
         default: false
