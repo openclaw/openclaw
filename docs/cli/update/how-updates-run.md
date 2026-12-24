@@ -34,6 +34,11 @@ run finishes `skipped` with reason `already-current`. A same-version explicit
 
 ## Validation and activation
 
+When the Gateway prepares an update, automatic restarts for plugin or config
+reloads wait. One restart applies both changes when the release is ready.
+If preparation fails, the pending restart can still proceed. An explicit
+restart can interrupt the update.
+
 An update moves through these phases. The old Gateway keeps serving until
 `activating`.
 
