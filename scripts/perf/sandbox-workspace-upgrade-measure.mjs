@@ -390,7 +390,9 @@ function launchGateway(label) {
     );
     const capture = (chunk) => {
       tail = (tail + chunk.toString().replaceAll(token, "[task-token]")).slice(-12_000);
-      preparationNoticeSeen ||= tail.includes("Preparing shared sandbox workspaces.");
+      preparationNoticeSeen ||= tail.includes(
+        "OpenClaw is preparing shared workspaces to keep shared and private files separate.",
+      );
       if (/\[gateway\] ready(?:\s|$)/u.test(tail)) {
         clearTimeout(timer);
         resolve(performance.now() - began);
