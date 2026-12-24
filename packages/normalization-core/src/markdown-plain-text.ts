@@ -62,10 +62,7 @@ function splitTableRow(line: string): string[] | undefined {
   return cells.length > 0 ? cells : undefined;
 }
 
-function visitTableRows(
-  lines: string[],
-  visit: (index: number, cells: string[], columns: number) => void,
-): void {
+function visitTableRows(lines: string[], visit: (index: number, cells: string[]) => void): void {
   const rows = lines.map(splitTableRow);
   for (let index = 0; index < lines.length - 1; index += 1) {
     const header = rows[index];
@@ -78,10 +75,10 @@ function visitTableRows(
     ) {
       continue;
     }
-    visit(index, header, header.length);
-    visit(++index, [], header.length);
+    visit(index, header);
+    visit(++index, []);
     for (let row = rows[index + 1]; row; row = rows[index + 1]) {
-      visit(++index, row, header.length);
+      visit(++index, row);
     }
   }
 }
@@ -113,7 +110,7 @@ export function flattenMarkdownToPlainText(text: string): string {
           if (literal === undefined) {
             return "\0\0";
           }
-          const unquoted = literal.replace(/([\r\n])(?:[ \t]*>)+[ \t]?/g, "$1");
+          const unquoted = literal.replace(/([\r\n])(?: {0,3}>[ \t]?)+/g, "$1");
           return `\0${code.push(unquoted) - 1}\0`;
         },
       ),
@@ -265,9 +262,10 @@ function findDestinationEnd(
 
 type LinkOptions = { images?: "label" | "omit"; transformText?: (text: string) => string };
 
-const LIST_ITEM = /^(?:[-+*]|\d+[.)])(?:[ \t]|$)/;
+const LIST_ITEM = /^(?:[-+*]|(\d{1,9})[.)])(?:[ \t]+|$)/;
 const HEADING = /^#{1,6}(?:[ \t]|$)/;
 const BLOCK_DIVIDER = /^(?:=+|-+|([-*_])(?:[ \t]*\1){2,})[ \t]*$/;
+const TABLE_CELL = /(?:\\.|[^\\|`]|`+[^\s`[\]]+`+|`+)+/g;
 
 export function stripInlineLinks(text: string, options: LinkOptions = {}): string {
   if (!text.includes("`") || !/[\r\n]/.test(text)) {
@@ -277,33 +275,41 @@ export function stripInlineLinks(text: string, options: LinkOptions = {}): strin
   const lines = text.split(/(?<=\n)|(?<=\r)(?!\n)/);
   const tableRows = new Set<number>();
   if (text.includes("|")) {
-    visitTableRows(lines, (index, row, columns) => {
-      if (row.length === columns) {
-        tableRows.add(index);
-      }
-    });
+    visitTableRows(lines, (index) => tableRows.add(index));
   }
   let output = "";
   let block = "";
   let quoteDepth = 0;
+  let listIndent = 0;
   for (const [index, line] of lines.entries()) {
-    const quote = /^(?:[ \t]*>)+/.exec(line)?.[0] ?? "";
+    const quote = /^(?: {0,3}>[ \t]?)+/.exec(line)?.[0] ?? "";
     const depth = quote.replace(/[ \t]/g, "").length;
-    const body = line.slice(quote.length).trim();
+    const content = line.slice(quote.length).trimEnd();
+    const body = content.trimStart();
+    const indent = content.slice(0, content.length - body.length).replace(/\t/g, "    ").length;
+    const canInterrupt = !block || indent < listIndent + 4;
+    const item = canInterrupt ? LIST_ITEM.exec(body) : null;
+    const startsItem =
+      item && (indent < listIndent || (item[0].length < body.length && Number(item[1] ?? 1) === 1));
     const table = tableRows.has(index);
-    const separate = table || !body || HEADING.test(body) || BLOCK_DIVIDER.test(body);
-    if (block && (separate || depth !== quoteDepth || LIST_ITEM.test(body))) {
+    const separate =
+      table || !body || (canInterrupt && (HEADING.test(body) || BLOCK_DIVIDER.test(body)));
+    const startsQuote = depth > quoteDepth || (canInterrupt && body.startsWith(">"));
+    if (block && (separate || startsQuote || startsItem)) {
       output += stripLinksInBlock(block, options);
       block = "";
     }
+    if (!block) {
+      quoteDepth = depth;
+      listIndent = item && !separate ? indent + item[0].length : 0;
+    }
     if (separate) {
       output += table
-        ? line.replace(/(?:\\.|[^\\|])+/g, (part) => stripLinksInBlock(part, options))
+        ? line.replace(TABLE_CELL, (part) => stripLinksInBlock(part, options))
         : stripLinksInBlock(line, options);
     } else {
       block += line;
     }
-    quoteDepth = depth;
   }
   return output + (block ? stripLinksInBlock(block, options) : "");
 }

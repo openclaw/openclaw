@@ -62,9 +62,30 @@ describe("flattenMarkdownToPlainText", () => {
       "Use one [docs](guide.md).",
     ],
     [
+      "a multiline link continuing a quote without a marker",
+      "> Follow [the\nguide](https://docs.example/test).\n\nSee `item`.",
+      "Follow the guide. See item.",
+    ],
+    ["a lazy quote continuation", "> Use `one\n[docs](guide.md)`.", "Use one [docs](guide.md)."],
+    [
+      "an ordinal that cannot start a list mid-paragraph",
+      "Use `one\n2. [docs](guide.md)`.",
+      "Use one 2. [docs](guide.md).",
+    ],
+    [
+      "indented punctuation on continuation lines",
+      "Use `one\n    - [a](x)\n    > [b](y)\n    ## [c](z)`.",
+      "Use one - [a](x) > [b](y) ## [c](z).",
+    ],
+    [
       "separate table cells with unmatched backticks",
       "| First `` | [docs](guide.md) | Last `` |\n|---|---|---|\n| a | b | c |",
       "First `` docs Last `` a b c",
+    ],
+    [
+      "short and long table rows with unmatched backticks",
+      "| A | B | C |\n|---|---|---|\n| Start `` | [docs](guide.md) `` |\n| Next `` | [page](p) `` | D | E |",
+      "A B C Start `` docs `` Next `` page `` D E",
     ],
     [
       "a soft break inside the same list item",
