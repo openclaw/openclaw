@@ -1,4 +1,9 @@
 import fs from "node:fs/promises";
+import {
+  collectNestedErrorCandidates,
+  extractErrorCode,
+} from "@openclaw/normalization-core/error-coercion";
+import { isAbortError } from "../../infra/abort-signal.js";
 import { readResponseWithLimit } from "../../infra/http-response-body.js";
 import { fetchWithSsrFGuard } from "../../infra/net/fetch-guard.js";
 import { verifyMacGatewayArchive } from "./mac-gateway-archive.js";
@@ -6,11 +11,47 @@ import { verifyMacGatewayArchive } from "./mac-gateway-archive.js";
 const feed = "https://raw.githubusercontent.com/openclaw/openclaw/main/appcast.xml";
 const sparkleKey = "AGCY8w5vHirVfGGDGc8Szc5iuOqupZSh9pMj/Qs67XI=";
 
+export class TemporaryMacDownloadError extends Error {}
+
+const temporaryCodes = new Set([
+  "ECONNRESET",
+  "ETIMEDOUT",
+  "EAI_AGAIN",
+  "ENETUNREACH",
+  "EHOSTUNREACH",
+  "ENETDOWN",
+  "UND_ERR_SOCKET",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_BODY_TIMEOUT",
+]);
+
+function transferFailure(error: unknown): never {
+  if (
+    !isAbortError(error) &&
+    collectNestedErrorCandidates(error).some(
+      (cause) =>
+        (cause instanceof Error && cause.name === "TimeoutError") ||
+        temporaryCodes.has(extractErrorCode(cause) ?? ""),
+    )
+  ) {
+    throw new TemporaryMacDownloadError();
+  }
+  throw error;
+}
+
+function unavailable(status: number): never {
+  if ([408, 502, 503, 504].includes(status)) {
+    throw new TemporaryMacDownloadError();
+  }
+  throw new Error("Mac release unavailable");
+}
+
 async function* boundedArchive(reader: ReadableStreamDefaultReader<Uint8Array>, size: number) {
   let remaining = size;
   try {
     for (;;) {
-      const { value, done } = await reader.read();
+      const { value, done } = await reader.read().catch(transferFailure);
       if (done) {
         if (remaining !== 0) {
           throw new Error("Truncated Mac release");
@@ -49,15 +90,17 @@ export async function downloadMacGatewayRelease(
     url: feed,
     maxRedirects: 0,
     timeoutMs: 15000,
-  });
+  }).catch(transferFailure);
   let xml: string;
   try {
     if (!appcast.response.ok) {
-      throw new Error("Mac release feed unavailable");
+      unavailable(appcast.response.status);
     }
-    xml = (await readResponseWithLimit(appcast.response, 4 * 1024 * 1024, { signal })).toString(
-      "utf8",
-    );
+    xml = (
+      await readResponseWithLimit(appcast.response, 4 * 1024 * 1024, { signal }).catch(
+        transferFailure,
+      )
+    ).toString("utf8");
   } finally {
     await appcast.release();
   }
@@ -76,11 +119,11 @@ export async function downloadMacGatewayRelease(
     policy: { hostnameAllowlist: ["github.com", "release-assets.githubusercontent.com"] },
     maxRedirects: 2,
     timeoutMs: 300000,
-  });
+  }).catch(transferFailure);
   try {
     const reader = archive.response.body?.getReader();
     if (archive.response.status !== 200 || !reader) {
-      throw new Error("Mac release unavailable");
+      unavailable(archive.response.status);
     }
     guard.beforeRequest();
     await fs.writeFile(destination, boundedArchive(reader, size), {

@@ -152,28 +152,23 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-it("requests only the missing permission once, rechecks and retires the private endpoint on exit", async () => {
-  const { options, children } = fixture(
-    "screenRecording",
-    "screenRecording",
-    JSON.stringify(endpoint),
-  );
-  const lease = await acquireMacGatewayDesktop(options);
-  expect(mac.spawn.mock.calls.map(([, args]) => args[1])).toEqual([
-    "check",
-    "screenRecording",
-    "check",
-  ]);
-  expect(options.onStep).toHaveBeenCalledWith(
-    "screenRecording",
-    expect.stringContaining("Screen & System Audio Recording"),
-  );
-  expect(lease.env.OPENCLAW_CUA_DRIVER_ENDPOINT).toBe(JSON.stringify(endpoint));
-  expect(lease.isCurrent()).toBe(true);
-  children.at(-1)?.emit("close");
-  expect(lease.isCurrent()).toBe(false);
-  expect(options.onStop).toHaveBeenCalledOnce();
-});
+it.each([
+  ["screenRecording", "Screen & System Audio Recording"],
+  ["eventPosting", "mouse and keyboard control"],
+])(
+  "requests only missing %s once, rechecks and retires the private endpoint on exit",
+  async (grant, guidance) => {
+    const { options, children } = fixture(grant, grant, JSON.stringify(endpoint));
+    const lease = await acquireMacGatewayDesktop(options);
+    expect(mac.spawn.mock.calls.map(([, args]) => args[1])).toEqual(["check", grant, "check"]);
+    expect(options.onStep).toHaveBeenCalledWith(grant, expect.stringContaining(guidance));
+    expect(lease.env.OPENCLAW_CUA_DRIVER_ENDPOINT).toBe(JSON.stringify(endpoint));
+    expect(lease.isCurrent()).toBe(true);
+    children.at(-1)?.emit("close");
+    expect(lease.isCurrent()).toBe(false);
+    expect(options.onStop).toHaveBeenCalledOnce();
+  },
+);
 it.each([0, 1])(
   "joins an isolated helper and its driver before saving (driver exit %i)",
   async (status) => {
@@ -306,7 +301,7 @@ it("never downloads a missing helper on a passive probe", async () => {
   expect(mac.spawn).not.toHaveBeenCalled();
 });
 
-it.each(["accessibility", "screenRecording", "console"])(
+it.each(["accessibility", "screenRecording", "eventPosting", "console"])(
   "returns actionable %s guidance without prompting during passive startup",
   async (reason) => {
     const { options } = fixture(reason);
@@ -326,7 +321,7 @@ it("refuses a different console user before installation", async () => {
 });
 const releaseUrl = `https://github.com/openclaw/openclaw/releases/download/v${VERSION}/OpenClaw-${VERSION}.zip`;
 const signature = Buffer.alloc(64).toString("base64");
-function releaseFixture(url = releaseUrl, body = "ZIP") {
+function releaseFixture(url = releaseUrl, body: string | ReadableStream<Uint8Array> = "ZIP") {
   mac.installed.clear();
   const feed = `<item><enclosure url="${url}" length="3" type="application/octet-stream" sparkle:edSignature="${signature}"/></item>`;
   const release = vi.fn(async () => {});
@@ -337,16 +332,7 @@ function releaseFixture(url = releaseUrl, body = "ZIP") {
 }
 const bundled = "/Applications/OpenClaw.app/Contents/Helpers/OpenClawGatewayDesktop.app";
 
-it.each([
-  "ready",
-  "login",
-  "committed",
-  "rolled-back",
-  "disabled",
-  "revoked",
-  "shutdown",
-  "install",
-] as const)("settles Mac provisioning maintenance: %s", async (mode) => {
+function maintenanceFixture() {
   const clock = createGatewaySchedulerClock();
   const scheduler = createTestGatewayScheduler(clock.clock);
   const id = "cua-computer";
@@ -367,9 +353,31 @@ it.each([
     getConfig: () => config,
     getPluginRegistry: () => registry,
   });
+  const warn = vi.fn();
+  const task = scheduleMacGatewayMaintenance({
+    service,
+    scheduler,
+    delayMs: 10,
+    isClosing: () => false,
+    isBusy: () => false,
+    log: { warn },
+  });
+  return { clock, scheduler, service, config, warn, task };
+}
+
+it.each([
+  "ready",
+  "login",
+  "committed",
+  "rolled-back",
+  "disabled",
+  "revoked",
+  "shutdown",
+  "install",
+] as const)("settles Mac provisioning maintenance: %s", async (mode) => {
+  const { clock, scheduler, service, config, warn, task } = maintenanceFixture();
   using consentCheck = vi.spyOn(consent, "hasComputerConsent").mockResolvedValue(true);
   const trial = vi.mocked(updateStore.readTrial);
-  const warn = vi.fn();
   releaseFixture(mode === "install" ? "" : releaseUrl);
   const settlement = mode === "committed" || mode === "rolled-back";
   const success = mode === "ready" || mode === "login" || settlement;
@@ -392,14 +400,6 @@ it.each([
     mac.uid = 502;
   }
   try {
-    const task = scheduleMacGatewayMaintenance({
-      service,
-      scheduler,
-      delayMs: 10,
-      isClosing: () => false,
-      isBusy: () => false,
-      log: { warn },
-    });
     await clock.advanceBy(10);
     if (mode !== "ready" && mode !== "install") {
       expect(mac.fetch).not.toHaveBeenCalled();
@@ -434,6 +434,92 @@ it.each([
     await service.close();
   }
 });
+
+it.each(["network", "exhausted", "shutdown", "cancelled", "identity", "signature", "policy"])(
+  "settles Mac download: %s",
+  async (mode) => {
+    using consentCheck = vi.spyOn(consent, "hasComputerConsent").mockResolvedValue(true);
+    const { clock, scheduler, service, warn, task } = maintenanceFixture();
+    const reset = new TypeError("fetch failed", {
+      cause: Object.assign(new Error(), { code: "ECONNRESET" }),
+    });
+    const temporary = mode === "network" || mode === "exhausted" || mode === "shutdown";
+    if (mode === "exhausted") {
+      releaseFixture(
+        releaseUrl,
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.error(reset);
+          },
+        }),
+      );
+    } else if (temporary) {
+      mac.fetch.mockRejectedValueOnce(reset);
+    } else if (mode === "cancelled") {
+      mac.fetch.mockRejectedValueOnce(new DOMException("Cancelled", "AbortError"));
+    } else if (mode === "policy") {
+      mac.fetch.mockResolvedValueOnce({
+        response: new Response(null, { status: 403 }),
+        release: vi.fn(),
+      });
+    }
+    if (mode === "exhausted") {
+      mac.fetch
+        .mockResolvedValueOnce({ response: new Response(null, { status: 503 }), release: vi.fn() })
+        .mockRejectedValueOnce(
+          Object.assign(new Error("request timed out"), { name: "TimeoutError" }),
+        );
+    }
+    releaseFixture();
+    if (mode === "identity" || mode === "network") {
+      mac.verify.mockReturnValueOnce(true);
+    }
+    if (mode === "identity") {
+      mac.run.mockImplementation(async (file: string) => {
+        if (file === "/usr/bin/codesign") {
+          throw Object.assign(new Error("rejected"), { code: "ECONNRESET" });
+        }
+        return { stdout: mac.version };
+      });
+    }
+    if (mode === "signature") {
+      mac.verify.mockReturnValueOnce(false);
+    }
+    try {
+      await clock.advanceBy(10);
+      if (temporary) {
+        expect(scheduler.nextWakeAtMs).not.toBeNull();
+        if (mode === "shutdown") {
+          await task.stop();
+        }
+        await clock.advanceBy(29_999);
+        expect(mac.fetch).toHaveBeenCalledTimes(mode === "exhausted" ? 2 : 1);
+        await clock.advanceBy(1);
+        if (mode === "exhausted") {
+          await clock.advanceBy(59_999);
+          expect(mac.fetch).toHaveBeenCalledTimes(3);
+          await clock.advanceBy(1);
+        }
+      }
+      const attempts = mode === "exhausted" ? 3 : mode === "network" ? 2 : 1;
+      expect(consentCheck).toHaveBeenCalledTimes(attempts);
+      expect(mac.cleanup).toHaveBeenCalledTimes(attempts);
+      expect(mac.rename).toHaveBeenCalledTimes(mode === "network" ? 1 : 0);
+      expect(warn).toHaveBeenCalledTimes(mode === "network" || mode === "shutdown" ? 0 : 1);
+      expect(scheduler.nextWakeAtMs).toBeNull();
+      if (mode === "identity") {
+        expect(mac.run).toHaveBeenCalledWith(
+          "/usr/bin/codesign",
+          expect.anything(),
+          expect.anything(),
+        );
+      }
+    } finally {
+      await scheduler.stop();
+      await service.close();
+    }
+  },
+);
 
 it("copies and rechecks a matching signed local helper without fetching the archive", async () => {
   mac.installed = new Set([bundled]);

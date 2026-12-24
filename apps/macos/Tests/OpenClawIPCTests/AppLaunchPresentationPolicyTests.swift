@@ -16,7 +16,8 @@ struct AppLaunchRuntimePlanTests {
         #expect(GatewayDesktopHost.missing([:]) == .accessibility)
         #expect(GatewayDesktopHost.missing([.screenRecording: true]) == .accessibility)
         #expect(GatewayDesktopHost.missing([.accessibility: true]) == .screenRecording)
-        #expect(GatewayDesktopHost.missing([.accessibility: true, .screenRecording: true]) == nil)
+        #expect(GatewayDesktopHost.missing([.accessibility: true, .screenRecording: true]) == .eventPosting)
+        #expect(GatewayDesktopHost.missing([.accessibility: true, .screenRecording: true, .eventPosting: true]) == nil)
     }
 
     @Test(arguments: [

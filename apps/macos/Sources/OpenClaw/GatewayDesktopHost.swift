@@ -6,13 +6,13 @@ import OpenClawIPC
 enum GatewayDesktopHost {
     static let bundleIdentifier = "ai.openclaw.gateway-desktop"
     static let argument = "--gateway-desktop-host"
-    static let required: [Capability] = [.accessibility, .screenRecording]
+    static let required: [Capability] = [.accessibility, .screenRecording, .eventPosting]
 
     static func runIfRequested(arguments: [String], bundle: Bundle) -> Int32? {
         let dedicated = bundle.bundleIdentifier == self.bundleIdentifier
         guard dedicated || arguments.dropFirst().contains(self.argument) else { return nil }
         guard dedicated, arguments.count == 3, arguments[1] == self.argument,
-              ["check", "accessibility", "screenRecording"].contains(arguments[2]),
+              arguments[2] == "check" || self.required.contains(where: { $0.rawValue == arguments[2] }),
               getuid() != 0, geteuid() == getuid(), getppid() > 1,
               isatty(STDIN_FILENO) == 0, CuaDriverArtifact.bundledExecutableURL != nil
         else { return 2 }
@@ -54,7 +54,7 @@ enum GatewayDesktopHost {
                 _ = await PermissionManager.ensure([missing], interactive: true) {
                     !Task.isCancelled && desktop.consoleState() == .unlocked
                 }
-                if !Task.isCancelled, desktop.consoleState() == .unlocked,
+                if missing != .eventPosting, !Task.isCancelled, desktop.consoleState() == .unlocked,
                    await PermissionManager.grantedStatus([missing])[missing] != true,
                    !Task.isCancelled, desktop.consoleState() == .unlocked
                 {

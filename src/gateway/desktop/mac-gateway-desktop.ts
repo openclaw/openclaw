@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 import { z } from "zod";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { VERSION } from "../../version.js";
-import { downloadMacGatewayRelease } from "./mac-gateway-release.js";
+import { downloadMacGatewayRelease, TemporaryMacDownloadError } from "./mac-gateway-release.js";
 import type { DesktopComputerLease } from "./managed-linux.js";
 
 const appName = "OpenClawGatewayDesktop.app";
@@ -23,12 +23,15 @@ const steps = {
   console: "Sign in and unlock the Gateway Mac as the user running OpenClaw.",
   accessibility:
     "On the Gateway Mac, allow OpenClaw Gateway Desktop in System Settings → Privacy & Security → Accessibility.",
+  eventPosting:
+    "On the Gateway Mac, allow mouse and keyboard control (Event Posting) for OpenClaw Gateway Desktop with full access in System Settings → Privacy & Security → Accessibility.",
   screenRecording:
     "On the Gateway Mac, allow OpenClaw Gateway Desktop in System Settings → Privacy & Security → Screen & System Audio Recording.",
 };
 
 const guidance = {
   ...steps,
+  download: "Check the Gateway Mac’s network connection and retry desktop setup.",
   install:
     "The matching signed OpenClaw Gateway Desktop helper is missing or could not be verified. Update OpenClaw on the Gateway Mac and retry.",
   startup: "The desktop helper could not start. Retry desktop setup on the Gateway Mac.",
@@ -279,7 +282,7 @@ type ProvisionOptions = Guard & { setupConfirmed: boolean };
 
 export async function provisionMacGatewayDesktop(
   options: ProvisionOptions,
-): Promise<"retry" | void> {
+): Promise<"retry" | "retryDownload" | void> {
   if (!options.setupConfirmed) {
     throw new Error("Gateway desktop setup not confirmed");
   }
@@ -293,7 +296,14 @@ export async function provisionMacGatewayDesktop(
   if (trial && trial.phase !== "committed" && trial.phase !== "rolled-back") {
     return "retry";
   }
-  await prepare(options, user.homedir, true);
+  try {
+    await prepare(options, user.homedir, true);
+  } catch (error) {
+    if (error instanceof MacGatewayDesktopError && error.reason === "download") {
+      return "retryDownload";
+    }
+    throw error;
+  }
 }
 
 async function consoleUser(options: Guard) {
@@ -312,9 +322,11 @@ async function consoleUser(options: Guard) {
 
 async function prepare(options: Guard, home: string, allowInstall: boolean) {
   check(options);
-  const app = await install(options, home, allowInstall).catch(() => {
+  const app = await install(options, home, allowInstall).catch((error: unknown) => {
     check(options);
-    throw new MacGatewayDesktopError("install");
+    throw new MacGatewayDesktopError(
+      error instanceof TemporaryMacDownloadError ? "download" : "install",
+    );
   });
   check(options);
   return app;
@@ -336,7 +348,12 @@ export async function acquireMacGatewayDesktop(options: Options): Promise<MacGat
     try {
       const line = await host.response;
       check(options);
-      if (line === "console" || line === "accessibility" || line === "screenRecording") {
+      if (
+        line === "console" ||
+        line === "accessibility" ||
+        line === "screenRecording" ||
+        line === "eventPosting"
+      ) {
         if (!prompted.has(line)) {
           options.onStep(line, steps[line]);
         }
