@@ -1,26 +1,22 @@
 import { expect, it } from "vitest";
-import type { MockGatewayRequest } from "../test-helpers/control-ui-e2e.ts";
 import {
+  controlUiBundledSettingsStorageKey,
   defaultControlUiFeatureMethods,
   installMockGateway,
 } from "../test-helpers/control-ui-e2e.ts";
+import {
+  seedChatSettings,
+  splitColumns,
+  splitTranscripts,
+} from "./chat-layout-fixtures.test-support.ts";
 import { chatInputs, openSideDraft, sideDraftPane } from "./chat-side-fork.test-support.ts";
-import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
+import {
+  createControlUiE2eSuite,
+  holdModuleResponse,
+} from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Side chat draft composer" });
-
-function requestedKey(request: MockGatewayRequest): string {
-  const params = request.params;
-  if (
-    !params ||
-    typeof params !== "object" ||
-    !("key" in params) ||
-    typeof params.key !== "string"
-  ) {
-    throw new Error("sessions.create did not include a session key");
-  }
-  return params.key;
-}
 
 suite.define(() => {
   it("mentions a person in the first Side chat message", async () => {
@@ -54,19 +50,82 @@ suite.define(() => {
     });
   });
 
-  it("sends a slash command typed first through the new Side chat", async () => {
+  it("sends a slash command typed first as the Side chat's first message", async () => {
     await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
       const gateway = await installMockGateway(page);
       await page.goto(`${suite.server.baseUrl}chat`);
       const side = await openSideDraft(page);
+      await gateway.deferNext("sessions.create");
       await side.fill("/status");
       await sideDraftPane(page).locator(".chat-send-btn--send:enabled").click();
       const create = await gateway.waitForRequest("sessions.create");
-      expect(create.params).toMatchObject({ fork: true, surface: "side-chat" });
-      expect(create.params).not.toHaveProperty("message");
+      expect(create.params).toMatchObject({ fork: true, surface: "side-chat", message: "/status" });
+      const parent = chatInputs(page).first();
+      await parent.click();
+      await gateway.resolveDeferred("sessions.create");
       await expect.poll(() => sideDraftPane(page).count()).toBe(0);
-      const sent = await gateway.waitForRequest("chat.send");
-      expect(sent.params).toMatchObject({ message: "/status", sessionKey: requestedKey(create) });
+      await expect.poll(() => chatInputs(page).count()).toBe(2);
+      expect(await chatInputs(page).last().inputValue()).toBe("");
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+    });
+  });
+
+  it("keeps typing in the parent while Side chat loads for the first time", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      const held = await holdModuleResponse(
+        page,
+        controlUiE2eBuiltModuleRequest("ui/src/pages/chat/side-chat.runtime.ts"),
+      );
+      try {
+        const gateway = await installMockGateway(page);
+        await page.goto(`${suite.server.baseUrl}chat`);
+        const parent = chatInputs(page).first();
+        await parent.click();
+        await page.keyboard.press("ControlOrMeta+Shift+S");
+        await held.request;
+        await page.keyboard.type("Keep typing");
+        held.release();
+        const draft = sideDraftPane(page).getByRole("textbox", { name: "Chat composer" });
+        await draft.waitFor();
+        await page.waitForTimeout(500);
+        await page.keyboard.type(" here");
+        expect(await parent.inputValue()).toBe("Keep typing here");
+        expect(await draft.inputValue()).toBe("");
+        expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
+      } finally {
+        held.release();
+      }
+    });
+  });
+
+  it("keeps saved split widths while a Side chat is unsent", async () => {
+    await suite.withPage({ viewport: { width: 1800, height: 900 } }, async ({ page }) => {
+      const rows = ["a", "b"].map((suffix) => ({
+        key: `agent:main:split-${suffix}`,
+        kind: "direct",
+        label: `Split ${suffix}`,
+        updatedAt: 1,
+      }));
+      await seedChatSettings(page, suite.server.baseUrl, {
+        chatSplitLayout: splitColumns(rows, 0),
+      });
+      await installMockGateway(page, {
+        sessionKey: rows[0]!.key,
+        sessions: rows,
+        sessionTranscripts: splitTranscripts(rows),
+      });
+      await page.goto(`${suite.server.baseUrl}chat/main/split-a`);
+      await expect.poll(() => chatInputs(page).count()).toBe(2);
+      await chatInputs(page).first().click();
+      await openSideDraft(page, () => page.keyboard.press("ControlOrMeta+Shift+S"));
+      await expect.poll(() => chatInputs(page).count()).toBe(3);
+      const saved = await page.evaluate(
+        (key) => JSON.parse(localStorage.getItem(key) ?? "{}").chatSplitLayout,
+        controlUiBundledSettingsStorageKey(suite.server.baseUrl),
+      );
+      expect(saved.columns.flatMap((column: { panes: unknown[] }) => column.panes)).toHaveLength(2);
+      expect(saved.columnWeights[0]).toBeCloseTo(0.5);
+      expect(saved.columnWeights[1]).toBeCloseTo(0.5);
     });
   });
 

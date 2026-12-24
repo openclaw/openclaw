@@ -416,10 +416,33 @@ export function createChatPageState(
   }
 
   function withoutCreatingPanes(layout: ChatSplitLayout | undefined) {
-    return creatingPaneIds(layout).reduce<ChatSplitLayout | undefined>(
-      (saved, id) => saved && closePane(saved, id, retainedSessions.unboundPaneIds),
-      layout,
-    );
+    let saved = layout;
+    for (const id of creatingPaneIds(layout)) {
+      const location = saved && findPane(saved, id);
+      if (!saved || !location) {
+        continue;
+      }
+      const solo = location.column.panes.length === 1;
+      const weights = [...(solo ? saved.columnWeights : location.column.paneWeights)];
+      const index = solo ? location.columnIndex : location.paneIndex;
+      const neighbor = index > 0 ? index - 1 : index + 1;
+      weights[neighbor] = (weights[neighbor] ?? 0) + (weights[index] ?? 0);
+      weights[index] = 0;
+      saved = closePane(
+        solo
+          ? { ...saved, columnWeights: weights }
+          : {
+              ...saved,
+              columns: saved.columns.with(location.columnIndex, {
+                ...location.column,
+                paneWeights: weights,
+              }),
+            },
+        id,
+        retainedSessions.unboundPaneIds,
+      );
+    }
+    return saved;
   }
 
   function paneCreating(pane: ChatSplitPane): boolean {

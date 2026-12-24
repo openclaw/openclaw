@@ -398,11 +398,11 @@ Omit `channel` and `target` to reply to the current conversation.
 
 ## Side chat
 
-Side chat lets you ask a question beside the current conversation without interrupting it. Open it from **Panels**, with Shift-Command-S (Apple) or Ctrl-Shift-S, or by typing `/btw` or `/side`. Add a question after either command to send it in Side chat.
+Side chat lets you ask a question beside the conversation without interrupting it. Open it from **Panels**, with Shift-Command-S (Apple) or Ctrl-Shift-S, or by typing `/btw` or `/side`. Add a question to send it in Side chat.
 
 Side chat starts with the conversation so far, through the last completed reply if the agent is busy. It uses that history as background and answers your question rather than continuing the original task. The original chat keeps its draft and never sees the side exchange. Select **Show context** to read the earlier messages.
 
-Sent side chats stay in the sidebar after closing; empty desktop ones aren't created until sent.
+Sent side chats stay in the sidebar after closing. Empty ones from wide, non-incognito chats start on first send.
 
 ### Session headline
 

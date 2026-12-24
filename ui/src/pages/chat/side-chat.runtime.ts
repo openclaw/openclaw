@@ -48,6 +48,7 @@ export type SideChatHost = {
   parentSessionKey: string;
   agentId: string;
   current: () => boolean;
+  focused: { element: Element | null; value: string | null };
   split: (sessionKey: string, options: PaneSessionChangeOptions) => boolean | void;
 };
 
@@ -57,7 +58,6 @@ type DraftOptions = {
   create: (pane: PendingSideChat, question: string, turn: SideChatTurn | undefined) => void;
 };
 
-const COMMAND = /^[!/]/u;
 const openDrafts = new WeakMap<object, string>();
 const forking = new WeakSet<object>();
 
@@ -85,10 +85,8 @@ function restoreInput(composer: CreationComposer, input: SideChatInput): void {
   composer.attachmentDraft.replace(input.attachments);
 }
 
-function captureFocusIntent(): () => boolean {
-  const from = document.activeElement;
-  const value =
-    from instanceof HTMLTextAreaElement || from instanceof HTMLInputElement ? from.value : null;
+function focusUnchanged(focused: SideChatHost["focused"]): () => boolean {
+  const { element: from, value } = focused;
   return () => {
     const active = document.activeElement;
     if (!active || active === document.body) {
@@ -121,13 +119,13 @@ function openDraft(host: SideChatHost, options: DraftOptions): boolean {
     open.focus.current?.();
     return true;
   }
-  const owns = captureFocusIntent();
+  const owns = focusUnchanged(host.focused);
   const scope = gatewayPresentationScope(context.gateway);
   const creation = { sessionKey: key, admitted: false };
   const canDisplay = () => gatewayPresentationScope(context.gateway) === scope;
   const displayName = t("chat.sidePanel.companion");
   let drafting = false;
-  let sent: { input: SideChatInput; command: boolean } | undefined;
+  let sent: SideChatInput | undefined;
   let pane: PendingSplitPane | undefined;
   const composer = new CreationComposer(context, host.agentId, false, () => queueMicrotask(send));
   composer.assistantName = host.state.assistantName;
@@ -150,7 +148,7 @@ function openDraft(host: SideChatHost, options: DraftOptions): boolean {
   const handle = context.chatSubmissions.beginBackgroundCreate(draftEntry());
   const release = () => {
     if (sent) {
-      releaseChatAttachmentPayloads(sent.input.attachments);
+      releaseChatAttachmentPayloads(sent.attachments);
       sent = undefined;
     }
     composer.dispose();
@@ -158,13 +156,12 @@ function openDraft(host: SideChatHost, options: DraftOptions): boolean {
   const pending: PendingSideChat = {
     key,
     handoff: (rejected) =>
-      sent && (sent.command || rejected)
+      sent && rejected
         ? {
-            draft: sent.input.text,
+            draft: sent.text,
             restore: {
-              attachments: cloneChatAttachmentsForIndependentOwner(sent.input.attachments),
-              ...(sent.input.mentions?.length ? { mentions: sent.input.mentions } : {}),
-              ...(sent.command && !rejected ? { send: true } : {}),
+              attachments: cloneChatAttachmentsForIndependentOwner(sent.attachments),
+              ...(sent.mentions?.length ? { mentions: sent.mentions } : {}),
             },
           }
         : undefined,
@@ -175,7 +172,7 @@ function openDraft(host: SideChatHost, options: DraftOptions): boolean {
       release();
     },
     fail: (error) => {
-      const input = sent?.input;
+      const input = sent;
       if (error === undefined || !input || !pane?.isOpen()) {
         handle.clear();
         release();
@@ -200,17 +197,16 @@ function openDraft(host: SideChatHost, options: DraftOptions): boolean {
       restoreInput(composer, input);
       return;
     }
-    const command = COMMAND.test(input.text.trim());
-    let turn: SideChatTurn | undefined;
+    let turn: SideChatTurn;
     try {
-      turn = command ? undefined : prepareTurn(context, input);
+      turn = prepareTurn(context, input);
     } catch (error) {
       restoreInput(composer, input);
       showToast({ severity: "error", message: formatUiError(error) });
       return;
     }
     drafting = false;
-    sent = { input, command };
+    sent = input;
     handle.update({
       creation,
       displayName,
@@ -225,7 +221,7 @@ function openDraft(host: SideChatHost, options: DraftOptions): boolean {
         "available",
       ),
     });
-    options.create(pending, command ? "" : input.text, turn);
+    options.create(pending, input.text, turn);
   }
   if (!host.split(key, { splitRight: { draft: "", pending: (next) => (pane = next) } }) || !pane) {
     handle.clear();

@@ -520,6 +520,14 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     const parentSessionKey = state.sessionKey;
     const client = state.client;
     const agentId = resolveChatAgentId(state);
+    const element = document.activeElement;
+    const focused = {
+      element,
+      value:
+        element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement
+          ? element.value
+          : null,
+    };
     const current = () =>
       this.isConnected &&
       this.state === state &&
@@ -540,6 +548,7 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
             parentSessionKey,
             agentId,
             current,
+            focused,
             split: (key, options) => this.onPaneSessionChange?.(this.paneId, key, options),
           },
           question,
