@@ -660,6 +660,7 @@ async function notifyOnExit(
               `exec: delivering exit wake ${owed.id} for ${session.id} (${sessionKind(eventSessionKey)} session; yielded run ${session.yieldWaiterRunId ?? "none"}).`,
             );
           }
+          session.exitNoticeStored = stored;
           beginNotifyOnExit(session);
           void wakeOwedExec(
             owed,

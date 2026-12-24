@@ -797,7 +797,7 @@ it.each([
   expect(observed).toEqual([...trace, "record"]);
   expect(recordDeferredOutcome).toHaveBeenCalledExactlyOnceWith(
     { kind: "exited", exitCode: 0 },
-    { requireAdmittingWriter: true },
+    { requireAdmittingWriter: true, noticeStored: path === "notify" ? true : undefined },
   );
   expect(outcome.status).toBe("completed");
   const retained = getFinishedSession(run.session.id);
