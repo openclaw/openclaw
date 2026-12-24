@@ -599,18 +599,21 @@ async function createBackupArchiveAttempt(
       if (
         path.sep === "/" &&
         inventoryPath.includes("\\") &&
+        (isDirectory || entryStat.isFile() || entryStat.isSymbolicLink()) &&
         result.assets.some(
           ({ sourcePath: root }) =>
             isPathInside(root, inventoryPath) && path.relative(root, inventoryPath).includes("\\"),
         )
       ) {
-        if (opts.agentSchemaRecovery && !requiredSourcePaths.has(resolvedEntryPath)) {
+        if (!opts.agentSchemaRecovery) {
+          throw new Error(
+            `Backup cannot preserve a literal backslash in a name: ${inventoryPath}. Rename it and retry.`,
+          );
+        }
+        if (!requiredSourcePaths.has(resolvedEntryPath)) {
           skippedEntries.set(resolvedEntryPath, "nonportable");
           return false;
         }
-        throw new Error(
-          `Backup cannot preserve a literal backslash in a name: ${inventoryPath}. Rename it and retry.`,
-        );
       }
       if (sqliteSourceKind === "opaque" && entryStat.isFile()) {
         opaqueSqliteSourcePaths.set(resolvedEntryPath, "archived");

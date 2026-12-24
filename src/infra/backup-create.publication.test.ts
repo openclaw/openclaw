@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -170,6 +171,23 @@ it.each(["EPERM", "EXDEV"])("fails closed without hard-link support (%s)", async
 });
 
 describe("backup traversal", () => {
+  it.skipIf(process.platform === "win32")(
+    "ignores a named pipe with a backslash and backs up the regular file beside it",
+    async () => {
+      await withBackupFixture({ layout: "split" }, async (state) => {
+        await state.writeConfig({
+          agents: { entries: { main: { workspace: state.workspaceDir } } },
+        });
+        execFileSync("mkfifo", [path.join(state.workspaceDir, "events\\input")]);
+        await fs.writeFile(path.join(state.workspaceDir, "keep.txt"), "notes");
+        const result = await createVerifiedBackup(state, { includeWorkspace: true });
+        const entries = await listArchiveEntryDetails(result.archivePath);
+        expect(entries.some((entry) => entry.path.endsWith("/keep.txt"))).toBe(true);
+        expect(entries.some((entry) => entry.path.endsWith("/events/input"))).toBe(false);
+      });
+    },
+  );
+
   it.skipIf(process.platform === "win32")(
     "does not publish a backup that would turn a literal backslash into a directory",
     async () => {
