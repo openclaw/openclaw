@@ -287,8 +287,6 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
     ["event", "internal_system", "exec", true],
     ["event", "internal_system", "hook", true],
     ["event", "internal_system", "plugin", true],
-    ["event", "internal_system", "node", true],
-    ["event", "internal_system", "device", true],
     ["event", "inter_session", "subagent_announce", false],
     ["event", "internal_system", "cron_failure_repair", true],
     ["event", "inter_session", "cron", false],

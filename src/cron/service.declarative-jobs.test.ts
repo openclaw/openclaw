@@ -127,6 +127,26 @@ it("keeps an existing create-only declaration byte-for-byte without granting vis
   expect((await loadCronStore(storePath)).jobs).toEqual([before]);
 });
 
+it("clears agent creation when a pause also offers ownership", async () => {
+  const { cron, storePath } = await setup();
+  const { job } = await add(cron, declaration(), { agentSessionKey: "agent:ops:main" });
+  expect(job.createdByAgent).toBe(true);
+  await cron.update(job.id, { enabled: false }, { offerOwnerProfileId: "recipient" });
+  const offered = await storedJob(storePath);
+  expect(offered.pendingOwnerProfileId).toBe("recipient");
+  expect(offered.createdByAgent).toBeUndefined();
+});
+
+it("never restores agent creation after an operator replaces a declaration", async () => {
+  const { cron, storePath } = await setup();
+  const agent = { agentSessionKey: "agent:ops:main" };
+  const created = await add(cron, declaration(), agent);
+  expect(created.job.createdByAgent).toBe(true);
+  expectUpdate(await add(cron), created.id);
+  await add(cron, declaration(), agent);
+  expect(await storedJob(storePath)).not.toHaveProperty("createdByAgent");
+});
+
 it("creates, no-ops, and converges in place while preserving state and enablement", async () => {
   const { cron } = await setup();
   const created = await add(cron, declaration({ declarationKey: "  agent:ops:daily-report  " }), {

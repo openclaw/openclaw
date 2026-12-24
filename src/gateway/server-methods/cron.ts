@@ -710,6 +710,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       operatorCapture?.operatorSource !== undefined &&
       operatorCapture.operatorSource !== currentJob.operatorSource?.source;
     const updateOptions: CronUpdateOptions = {
+      agentSessionKey: callerScope?.sessionKey,
       editorProfileId,
       ...(offerOwnerProfileId !== undefined ? { offerOwnerProfileId } : {}),
       ...(acceptingOwner ? { expectedOfferedOwner: acceptingOwner } : {}),

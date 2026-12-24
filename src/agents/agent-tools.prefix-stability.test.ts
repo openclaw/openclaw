@@ -625,7 +625,8 @@ it("offers the session's tool definitions and refuses tools outside the replayed
   const calls = vi
     .spyOn(gateway, "callGatewayTool")
     .mockResolvedValueOnce({
-      scheduledToolPolicy: { mode: "account" },
+      scheduledToolPolicy: { mode: "account", ownerSessionKey: requesterSessionKey },
+      createdByAgent: true,
       configRevision: "checked",
     })
     .mockResolvedValueOnce({ removed: true });

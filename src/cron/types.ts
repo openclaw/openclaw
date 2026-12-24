@@ -374,6 +374,7 @@ export type CronJob = CronJobBase<
     accountId?: string;
   };
   scheduledToolPolicy?: CronScheduledToolPolicy;
+  createdByAgent?: true;
   trigger?: CronTrigger;
   state: CronJobState;
 };
@@ -469,6 +470,7 @@ export type CronJobCreate = Omit<
   | "updatedAtMs"
   | "state"
   | "scheduledToolPolicy"
+  | "createdByAgent"
   | "ownerProfileId"
   | "pendingOwnerProfileId"
   | "streamExecutionHost"
@@ -493,6 +495,7 @@ export type CronJobPatch = Partial<
     | "owner"
     | "pendingOwnerProfileId"
     | "scheduledToolPolicy"
+    | "createdByAgent"
     | "streamExecutionHost"
     | "payloadSource"
     | "pacing"

@@ -71,6 +71,7 @@ export function cronJobDefinitionFromReadView(
     canAcceptTransfer: _canAcceptTransfer,
     transferBlockedBySuspension: _transferBlockedBySuspension,
     configRevision: _configRevision,
+    createdByAgent: _createdByAgent,
     reauthorizationRequired: _reauthorizationRequired,
     streamExecutionHost: _streamExecutionHost,
     payloadSource: _payloadSource,

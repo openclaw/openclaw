@@ -178,6 +178,7 @@ export function planCronJobMutation(
     next.jobs = next.jobs.filter((job) => !ids.has(job.id));
   } else {
     const options = mutation.options;
+    const { agentSessionKey } = options;
     const validation = { ...options, defaultAgentId, cronConfig, configuredChannels };
     let previousJob: CronStoredJob | undefined;
     let nextJob: CronStoredJob;
@@ -335,6 +336,9 @@ export function planCronJobMutation(
             };
           }
         }
+        if (agentSessionKey && agentSessionKey === nextJob.owner?.sessionKey) {
+          nextJob.createdByAgent = true;
+        }
         if (options.createdActor) {
           nextJob.createdActor = options.createdActor;
           const ownerProfileId =
@@ -466,6 +470,19 @@ export function planCronJobMutation(
       });
       if (options.watchedCommandExited) {
         nextJob.state.oneShotEnded = true;
+      }
+    }
+    if (previousJob?.createdByAgent) {
+      const keys = mutation.kind === "update" ? Object.keys(mutation.patch) : [];
+      const lifecycleOnly =
+        keys.length > 0 && keys.every((key) => key === "enabled" || key === "state");
+      if (
+        previousJob.owner?.sessionKey !== nextJob.owner?.sessionKey ||
+        previousJob.ownerProfileId !== nextJob.ownerProfileId ||
+        previousJob.pendingOwnerProfileId !== nextJob.pendingOwnerProfileId ||
+        (!lifecycleOnly && (!agentSessionKey || agentSessionKey !== nextJob.owner?.sessionKey))
+      ) {
+        delete nextJob.createdByAgent;
       }
     }
     if (previousJob?.pluginCommand !== undefined) {

@@ -100,7 +100,9 @@ Ask the agent to list, inspect, update, run, or remove automations. What it can 
 - Create command jobs through the CLI or Gateway API, not in chat.
 - An agent-turn job needs `operator.write` authority to run. If it is missing, save or enable the job while signed in as its owner with that scope.
 - Owner status is checked again before each change. If access is denied or expires, ask again as an owner or administrator, or use the **Automations** page.
-- Exception: When the host reports a completed or silent background command or verifies a subagent’s completion, the agent can remove only schedules it created in that conversation. Plain reminders are not covered.
+- When the host reports a background command finishing (even without output), a still-running silent command, a CLI agent timing out without output, or a verified subagent completion, the agent can remove only account-scoped schedules it created in that conversation. Its own edits there, restarts, pauses, resumes, and automatic status updates preserve this permission. A direct human edit, an edit from another conversation, or an ownership offer or transfer permanently removes it.
+- Schedules stored before this change have no creator mark. They load and run as before but stay protected from this cleanup, as do plain reminders, plugin commands, and required template schedules.
+- After a downgrade, older versions include the mark in the run hash and may refuse to run marked schedules with saved operator authority, but they keep the mark even after an owner edits the schedule.
 
 ### CLI management
 

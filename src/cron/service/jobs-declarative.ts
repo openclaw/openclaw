@@ -34,6 +34,7 @@ export function declarativeFields(job: CronStoredJob, includeEnabled: boolean) {
     trigger: job.trigger,
     payload: job.payload,
     scheduledToolPolicy: job.scheduledToolPolicy,
+    createdByAgent: job.createdByAgent,
     toolsAllowProvenance: job.toolsAllowProvenance,
     toolsAllowExecTarget: job.toolsAllowExecTarget,
     runtimeAuthority: job.runtimeAuthority,

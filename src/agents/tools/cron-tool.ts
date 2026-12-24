@@ -312,7 +312,13 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
             );
           }
           const policy = target.scheduledToolPolicy;
-          if (agentCreatedOnly && (!isRecord(policy) || policy.mode !== "account")) {
+          if (
+            agentCreatedOnly &&
+            (target.createdByAgent !== true ||
+              !isRecord(policy) ||
+              policy.mode !== "account" ||
+              policy.ownerSessionKey !== sessionKey)
+          ) {
             throw new Error(
               "Only schedules this agent created in this conversation can be removed on this turn.",
             );

@@ -63,7 +63,11 @@ describe("automation invocation tools", () => {
     const args = { action: "remove", jobId, agentCreatedOnly: true };
     await expect(createTestCronTool().execute("unbound", args)).rejects.toThrow("conversation");
     expect(callGatewayMock).not.toHaveBeenCalled();
-    callGatewayMock.mockResolvedValueOnce({ configRevision: "checked" });
+    callGatewayMock.mockResolvedValueOnce({
+      configRevision: "checked",
+      createdByAgent: true,
+      scheduledToolPolicy: { mode: "account", ownerSessionKey: "agent:main:main" },
+    });
     await expect(createInvocation().tool.execute("self", args)).rejects.toThrow("conversation");
     expect(callGatewayMock.mock.calls.map(([call]) => call.method)).toEqual(["cron.get"]);
   });

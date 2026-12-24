@@ -16,6 +16,7 @@ type CronJobMutationOptions = Pick<
   | "keepDeclarationFor"
   | "systemOwned"
   | "createdActor"
+  | "agentSessionKey"
   | "inferenceBinding"
   | "sourceConversation"
   | "operatorSource"

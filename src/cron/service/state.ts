@@ -643,6 +643,7 @@ export type CronAddInput = CronJobCreate;
 export type CronUpdateInput = CronJobPatch;
 export type CronUpdateOptions = Pick<
   CronAddOptions,
+  | "agentSessionKey"
   | "operatorSource"
   | "directGatewayCapture"
   | "operatorSourceExecutionRevision"
