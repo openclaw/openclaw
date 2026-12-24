@@ -387,12 +387,25 @@ function packNegativeUpdateFixture(candidateTarball, outputTarball, expectedMiss
   };
 }
 
-export function packFutureUpdateFixture(candidateTarball, outputTarball, sequence = 0) {
+export function packFutureUpdateFixture(
+  candidateTarball,
+  outputTarball,
+  sequence = 0,
+  diagnosticsDir = "",
+) {
   return {
     method: "candidate-same-schema-self-update-fixture",
-    ...packTransformedFixture(candidateTarball, outputTarball, (root) =>
-      markFutureUpdateFixture(root, sequence),
-    ),
+    ...packTransformedFixture(candidateTarball, outputTarball, (root) => {
+      const buildInfo = path.join(root, "dist/build-info.json");
+      if (diagnosticsDir) {
+        fs.copyFileSync(buildInfo, path.join(diagnosticsDir, "candidate-build-info.json"));
+      }
+      const details = markFutureUpdateFixture(root, sequence);
+      if (diagnosticsDir) {
+        fs.copyFileSync(buildInfo, path.join(diagnosticsDir, "future-build-info.json"));
+      }
+      return details;
+    }),
   };
 }
 
@@ -515,7 +528,8 @@ function main() {
     "first-hop-tarball": (source, output, fixtureSequence) =>
       packFirstHopUpdateFixture(source, output, fixtureSequence, "", originalMetadataDir),
     "negative-tarball": packNegativeUpdateFixture,
-    "future-tarball": packFutureUpdateFixture,
+    "future-tarball": (source, output, fixtureSequence) =>
+      packFutureUpdateFixture(source, output, fixtureSequence, process.argv[6]),
     "unsupported-admission-tarball": packUnsupportedAdmissionFixture,
     "future-plugin-tarball": packFuturePluginFixture,
     "future-runtime-tarball": (source, output, fixtureSequence) =>
