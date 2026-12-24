@@ -19,6 +19,7 @@ import {
 } from "../infra/gateway-service-installation-context.js";
 import type { ProxyHandle } from "../infra/net/proxy/proxy-lifecycle.js";
 import { holdPackageReleaseLeaseForModule } from "../infra/package-release-lease.js";
+import { tryParseLogLevel } from "../logging/levels.js";
 import type { PluginCliLoadSession } from "../plugins/cli-registry-loader.js";
 import { getPluginCache } from "../plugins/plugin-cache.js";
 import { reportLauncherUsageError } from "../update/launcher-usage-error.js";
@@ -28,6 +29,7 @@ import {
   resolveCliArgvInvocation,
 } from "./argv-invocation.js";
 import {
+  getFlagValue,
   hasFlag,
   normalizeRootLogLevelArgv,
   normalizeRootNoColorArgv,
@@ -416,6 +418,15 @@ function findBuiltInCommandDescriptor(primary: string) {
   );
 }
 
+function applyRootLogLevel({ argv, primary }: ReturnType<typeof resolveCliArgvInvocation>): void {
+  const mayOwnOption = primary !== null && !findBuiltInCommandDescriptor(primary);
+  const rootArgv = mayOwnOption ? argv.slice(0, argv.indexOf(primary, 2)) : argv;
+  const logLevel = tryParseLogLevel(getFlagValue(rootArgv, "--log-level") ?? undefined);
+  if (logLevel) {
+    process.env.OPENCLAW_LOG_LEVEL = logLevel;
+  }
+}
+
 function resolvesMachineOutput(
   descriptor: {
     machineOutput?: (params: { argv: readonly string[]; stdoutIsTTY: boolean }) => boolean;
@@ -799,6 +810,10 @@ async function runCliWithPreparedOutputMode(
   ) {
     const { initializeSqliteRuntime } = await import("../infra/sqlite-runtime-initialize.js");
     await initializeSqliteRuntime();
+  }
+
+  if (!isHelpOrVersionInvocation) {
+    applyRootLogLevel(normalizedInvocation);
   }
 
   if (

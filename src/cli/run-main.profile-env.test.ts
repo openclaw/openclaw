@@ -16,7 +16,7 @@ import { runCliWithExitFinalization } from "./one-shot-exit.js";
 const startup = vi.hoisted(() => ({
   readConfig: vi.fn(async () => ({ proxy: { selected: "synthetic" } })),
   loadDotEnv: vi.fn(() => process.env.OPENCLAW_PROFILE),
-  prepareDatabase: vi.fn(async () => {}),
+  prepareDatabase: vi.fn(async () => false),
   startProxy: vi.fn(async () => null),
   ensurePath: vi.fn(),
   ensureDispatcher: vi.fn(),
@@ -99,6 +99,7 @@ describe("runCli environment and passive startup", () => {
     "OPENCLAW_GATEWAY_URL",
     "OPENCLAW_GATEWAY_TOKEN",
     "OPENCLAW_GATEWAY_PASSWORD",
+    "OPENCLAW_LOG_LEVEL",
   ]);
 
   beforeEach(() => {
@@ -113,6 +114,7 @@ describe("runCli environment and passive startup", () => {
     deleteTestEnvValue("OPENCLAW_GATEWAY_URL");
     deleteTestEnvValue("OPENCLAW_GATEWAY_TOKEN");
     deleteTestEnvValue("OPENCLAW_GATEWAY_PASSWORD");
+    deleteTestEnvValue("OPENCLAW_LOG_LEVEL");
   });
 
   afterEach(() => {
@@ -249,6 +251,25 @@ describe("runCli environment and passive startup", () => {
     expect(startup.loadDotEnv).toHaveBeenCalledBefore(startup.prepareDatabase);
     expect(startup.loadDotEnv).toHaveReturnedWith("rawdog");
     expect(process.env.OPENCLAW_PROFILE).toBe("rawdog");
+  });
+
+  it.each([
+    ["--log-level error models status --json", "error"],
+    ["models status --json --log-level=debug", "debug"],
+    ["gateway run --log-level error", "error"],
+    ["--log-level debug external-plugin serve", "debug"],
+    ["external-plugin serve --log-level debug", undefined],
+    ["models status --log-level loud", undefined],
+  ])("applies the root log level before dotenv loading: %s", async (args, expected) => {
+    const workDir = tempDirs.make("cli-log-level-work-");
+    using _ = vi.spyOn(process, "cwd").mockReturnValue(workDir);
+    writeFileSync(path.join(workDir, ".env"), "");
+    startup.loadDotEnv.mockImplementationOnce(() => process.env.OPENCLAW_LOG_LEVEL);
+    startup.prepareDatabase.mockResolvedValueOnce(true);
+
+    await runCli(["node", "openclaw", ...args.split(" ")]);
+
+    expect(startup.loadDotEnv).toHaveReturnedWith(expected);
   });
 
   it("leaves a profile-prefixed pairing code to the container's own CLI", async () => {
