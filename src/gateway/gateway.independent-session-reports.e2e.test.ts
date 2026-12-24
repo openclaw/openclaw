@@ -761,9 +761,9 @@ it("skips automatic subagent settlement for async follow-ups to independent sess
       if (request.tools.length === 0) {
         return { text: "Followup settlement" };
       }
-      const { prompt, result } = request;
-      if (prompt.includes("[Subagent Context]")) {
-        settlementPrompts.push(prompt);
+      const { modelInput, prompt, result } = request;
+      if (modelInput.includes("[Subagent Context]")) {
+        settlementPrompts.push(modelInput);
         return { text: `${marker}_SETTLED` };
       }
       if (prompt.includes(`${marker}_CREATE`)) {
