@@ -13,9 +13,8 @@ Run OpenClaw on Kubernetes with Kustomize. These manifests are a minimal startin
 ## What you need
 
 - Git
-- A running Kubernetes cluster (AKS, EKS, GKE, k3s, kind, OpenShift, etc.)
-- `kubectl` connected to your cluster
-- An API key for at least one model provider
+- `kubectl` connected to a running Kubernetes cluster
+- A model provider API key
 
 <a id="step-by-step" />
 <a id="1-deploy" />
@@ -23,18 +22,11 @@ Run OpenClaw on Kubernetes with Kustomize. These manifests are a minimal startin
 
 ## Quick start
 
-Get the setup files from `main`:
-
 ```bash
 git clone --depth 1 --branch main https://github.com/openclaw/openclaw.git
 cd openclaw
-```
 
-Then deploy:
-
-```bash
-# Export the key for the provider you configured. Use ANTHROPIC_API_KEY,
-# GEMINI_API_KEY, OPENAI_API_KEY, or OPENROUTER_API_KEY.
+# Or export GEMINI_API_KEY, OPENAI_API_KEY, or OPENROUTER_API_KEY.
 export ANTHROPIC_API_KEY="..."
 ./scripts/k8s/deploy.sh
 
@@ -98,7 +90,7 @@ The Deployment uses `/readyz` for startup and readiness, and `/healthz` for live
 
 ### Agent instructions
 
-Edit the `AGENTS.md` in `scripts/k8s/manifests/configmap.yaml` and redeploy. If the Gateway has already started once, also delete the saved copy; see [Gateway config](#gateway-config).
+Edit `AGENTS.md` in `scripts/k8s/manifests/configmap.yaml`, redeploy, then [reset any saved copy](#gateway-config).
 
 ```bash
 ./scripts/k8s/deploy.sh
@@ -106,24 +98,20 @@ Edit the `AGENTS.md` in `scripts/k8s/manifests/configmap.yaml` and redeploy. If 
 
 ### Gateway config
 
-Edit `openclaw.json` in `scripts/k8s/manifests/configmap.yaml`. See [Gateway configuration](/gateway/configuration) for the full reference.
+Edit [`openclaw.json`](/gateway/configuration) in `scripts/k8s/manifests/configmap.yaml`. Redeploying preserves PVC files.
 
-The ConfigMap is used only on the first start. After that, `openclaw.json` and `AGENTS.md` on the PVC are the ones in use, and redeploying does not change them. To replace one with the ConfigMap version, delete it and restart:
+If a fresh install fails with `agents: Invalid input`, scale the Deployment to zero, back up the PVC, remove only `agents.entries` from the saved starter `openclaw.json`, then redeploy.
+
+Resetting discards customizations, including added channels. Replacing an older starter config switches from agent `default` to `main`, which does not use sessions or state in `/home/node/.openclaw/agents/default`.
+
+To reset `openclaw.json` or `/home/node/.openclaw/workspace/AGENTS.md`, delete that file and restart:
 
 ```bash
 kubectl exec -n openclaw deploy/openclaw -- rm /home/node/.openclaw/openclaw.json
 kubectl rollout restart -n openclaw deploy/openclaw
 ```
 
-This discards changes you made through OpenClaw, such as added channels. Keep
-`openclaw.json.last-good` and the `openclaw.json.bak*` files. If the new file is not valid,
-OpenClaw restores a backup and the log says where it saved yours.
-
-The same applies to `/home/node/.openclaw/workspace/AGENTS.md`.
-
-Older versions of this starter config defined an agent with the ID `default`. If you replace a
-config that has it with the current starter config, OpenClaw uses the built-in `main` agent instead.
-`main` does not use the sessions and other agent state in `/home/node/.openclaw/agents/default`.
+Keep `openclaw.json.last-good` and `openclaw.json.bak*`. For invalid config, OpenClaw restores a backup and logs where it saved yours.
 
 ### Temporary storage
 

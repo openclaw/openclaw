@@ -130,8 +130,7 @@ it("keeps credentials secret-backed and state writable under the read-only gatew
     gateway: { mode: "local", port: 18789, auth: { mode: "token" } },
     agents: { defaults: { workspace: "~/.openclaw/workspace" } },
   });
-  // The pinned image rejects agents.entries.
-  expect(seed.agents).not.toHaveProperty("entries");
+  expect(seed.agents, "The pinned image rejects agents.entries").not.toHaveProperty("entries");
 });
 
 it.skipIf(process.platform === "win32")(
