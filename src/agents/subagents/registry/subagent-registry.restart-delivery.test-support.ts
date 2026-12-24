@@ -3,6 +3,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { WorkerTaskError } from "@openclaw/worker-runtime";
 import { expect, it, onTestFinished, vi, type Mock } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { createQueueTestRun } from "../../../auto-reply/reply/queue.test-helpers.js";
 import * as sessionEvents from "../../../auto-reply/reply/session-event-handoff.js";
 import { getRuntimeConfig, type OpenClawConfig } from "../../../config/config.js";
 import { setRuntimeConfigSnapshot } from "../../../config/io.js";
@@ -27,7 +28,18 @@ import {
   markGatewayRestartDraining,
   resetGatewayWorkAdmission,
 } from "../../../process/gateway-work-admission.js";
-import { sessionControllerMailboxes } from "../../../sessions/session-controller.mailbox.js";
+import { releaseSessionControllerClaim } from "../../../sessions/session-controller.mailbox-claim.js";
+import {
+  abortSessionControllerInput,
+  bindSessionControllerSource,
+} from "../../../sessions/session-controller.mailbox-source.js";
+import {
+  claimSessionControllerInput,
+  reserveSessionControllerSource,
+  retireSessionControllerInput,
+  sessionControllerMailboxes,
+} from "../../../sessions/session-controller.mailbox.js";
+import { captureSessionTarget } from "../../../sessions/session-controller.target.js";
 import { createSubagentRunParams } from "../../subagent-test-fixtures.test-helpers.js";
 import { maybeWakeRequesterAfterAllChildrenSettled } from "../announce/subagent-announce.requester-settle-wake.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
@@ -70,20 +82,24 @@ export function registerRequesterRestartDeliveryTests<Response>({
     { reason: "restart-interrupted", deferred: false },
     { reason: "stopped", deferred: true },
     { reason: "restart-interrupted", deferred: true },
+    { reason: "resuming", deferred: false },
+    { reason: "stopped-with-command", deferred: false },
+    { reason: "stopped-while-resuming", deferred: false },
   ])(
     "recovers a saved child wake once only for a resumable parent ($reason, deferred=$deferred)",
     async ({ reason, deferred }) => {
       const { sessionStore, sessionStorePath } = getFixture();
       const requesterRunId = "parent-before-restart";
+      const interruptedRunId = "parent-during-restart";
       const child = visibleChild("saved-wake");
       const childSessionIdentity = await prepareChildSession(child.childSessionKey, "sess-child");
       const parent = {
         ...sessionStore[requesterSessionKey]!,
         status: "killed" as const,
         abortedLastRun: true,
-        lastRunId: requesterRunId,
+        lastRunId: interruptedRunId,
         resumeAfterRestart:
-          reason === "restart-interrupted" ? { sourceRunId: requesterRunId } : undefined,
+          reason === "restart-interrupted" ? { sourceRunId: interruptedRunId } : undefined,
       };
       sessionStore[requesterSessionKey] = parent;
       await replaceSessionEntry(
@@ -111,6 +127,34 @@ export function registerRequesterRestartDeliveryTests<Response>({
           rearmGeneration: 1,
         },
       });
+      const queuedInput =
+        reason.endsWith("resuming") || reason === "stopped-with-command"
+          ? reserveSessionControllerSource(requesterSessionKey, {
+              policy: { mode: "followup" },
+              target: captureSessionTarget({
+                storeScope: sessionStorePath,
+                sessionKey: requesterSessionKey,
+                agentId: "main",
+                incarnation: parent.sessionId,
+              }),
+            })
+          : undefined;
+      if (queuedInput) {
+        onTestFinished(() => retireSessionControllerInput(queuedInput));
+      }
+      if (queuedInput && reason.endsWith("resuming")) {
+        const resumedRun = createQueueTestRun({ prompt: "resume" });
+        resumedRun.run.inputProvenance = { kind: "internal_system", sourceTool: "restart" };
+        bindSessionControllerSource(queuedInput, resumedRun);
+        if (reason === "stopped-while-resuming") {
+          const pending = claimSessionControllerInput(resumedRun);
+          await vi.advanceTimersByTimeAsync(0);
+          const claim = await pending;
+          onTestFinished(() => releaseSessionControllerClaim(claim));
+          expect(abortSessionControllerInput(queuedInput, new Error("stopped"))).toBe(true);
+          expect(queuedInput.phase).toBe("claimed");
+        }
+      }
       const context = createGatewayContext();
       bindGatewayContextResolver(subagentRuns.get(child.runId)!, context.resolveGatewayContext);
       await registry.initSubagentRegistry();
@@ -123,6 +167,14 @@ export function registerRequesterRestartDeliveryTests<Response>({
       }
       await registry.activateSubagentRegistry(() => context);
       await vi.advanceTimersByTimeAsync(0);
+      if (queuedInput && reason === "resuming") {
+        try {
+          await vi.waitFor(() => expect(queuedInput.mailbox.entries).toHaveLength(2));
+          expect(getRequesterWakeCalls()).toHaveLength(0);
+        } finally {
+          retireSessionControllerInput(queuedInput);
+        }
+      }
       await flushOwnedWork();
       if (capacity) {
         expect(getRequesterWakeCalls()).toHaveLength(0);
@@ -137,7 +189,7 @@ export function registerRequesterRestartDeliveryTests<Response>({
       ).toBeUndefined();
       await registry.testing.sweepOnceForTests();
       await flushOwnedWork();
-      expect(getRequesterWakeCalls()).toHaveLength(reason === "stopped" ? 0 : 1);
+      expect(getRequesterWakeCalls()).toHaveLength(reason.startsWith("stopped") ? 0 : 1);
     },
   );
 
