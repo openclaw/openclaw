@@ -69,6 +69,23 @@ itWithTrigramFts("counts every query word before promoting mixed-script matches"
   expect(hits.map((hit) => hit.id)).not.toContain("fewer");
 });
 
+itWithTrigramFts("keeps the mixed-script candidate limit when adding a found note", async () => {
+  const { db, search } = createKeywordSearch("trigram");
+  const notes = [
+    ["partial-a", "supplier refunded deliverystatus"],
+    ["partial-b", "supplier refunded deliverystatus"],
+    ["zh-a", "有虫 退款"],
+    ["zh-b", "有虫 退款"],
+    ["found", `supplier refund delivery ${"other ".repeat(100)}`],
+  ] as const;
+  for (const [id, text] of notes) {
+    insertKeywordFixture(db, { id, path: `memory/${id}.md`, text });
+  }
+  const options = { limit: 2, boostFallbackRanking: true, matchAny: true };
+  const hits = await search("有虫 退款 supplier refund delivery", options);
+  expect(hits.map((hit) => hit.id).toSorted()).toEqual(["found", "zh-a", "zh-b"]);
+});
+
 itWithTrigramFts("requires every exact word when looking behind partial matches", async () => {
   const { db, search } = createKeywordSearch("trigram");
   const notes = [

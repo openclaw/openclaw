@@ -640,9 +640,12 @@ export async function searchKeyword(
       }
     }
   }
-  return rescued.length === 0 && results.length > params.limit
-    ? results.toSorted((left, right) => right.score - left.score).slice(0, params.limit)
-    : results;
+  const found = results.splice(results.length - rescued.length);
+  const kept =
+    results.length > params.limit
+      ? results.toSorted((left, right) => right.score - left.score).slice(0, params.limit)
+      : results;
+  return [...kept, ...found];
 }
 
 export async function searchPathKeyword(
