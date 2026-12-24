@@ -8,6 +8,10 @@ import { isSubagentRegistryWriteCommand } from "../../agents/subagent-test-fixtu
 import { loadSubagentRegistryFromSqlite } from "../../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
 import { rowToSubagentRunRecord } from "../../agents/subagents/registry/subagent-registry.store.codec.js";
 import { getSubagentRunByChildSessionKey } from "../../agents/subagents/registry/subagent-registry.test-helpers.js";
+import {
+  resolveConversationBindingSelection,
+  withConversationBindingRouteFacts,
+} from "../../channels/conversation-binding-route-facts.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import {
@@ -324,6 +328,42 @@ describe("abort handling", () => {
 
     expect(original.cancel).toHaveBeenCalledOnce();
     expect(linked.cancel).not.toHaveBeenCalled();
+  });
+
+  it("ignores a replayed stop routed to a newer link but accepts a fresh stop", async () => {
+    const sessionKey = "agent:main:acp:replay";
+    const { cfg, start } = await storedSession(sessionKey);
+    const active = start();
+    bindAcpSessionForTest(sessionKey, 2500);
+    const conversation = { channel: "telegram", accountId: "default", conversationId: "123" };
+    const binding = await getSessionBindingService().resolveByConversationAsync(conversation);
+    const route = withConversationBindingRouteFacts(
+      { sessionKey, agentId: "main" },
+      resolveConversationBindingSelection(binding),
+      "main",
+      conversation,
+    );
+    const stop = (timestamp: number) =>
+      tryFastAbortFromMessage({
+        cfg,
+        ctx: buildTestCtx({
+          ...route,
+          SessionKey: sessionKey,
+          Provider: "telegram",
+          Surface: "telegram",
+          From: "telegram:123",
+          CommandAuthorized: true,
+          CommandBody: "/stop",
+          RawBody: "/stop",
+          Timestamp: timestamp,
+          ProviderMessageTimestamp: timestamp,
+        }),
+      });
+
+    expect(await stop(1000)).toMatchObject({ handled: true, aborted: false });
+    expect(active.cancel).not.toHaveBeenCalled();
+    await stop(2000);
+    expect(active.cancel).toHaveBeenCalledOnce();
   });
 
   it("fast-aborts authorized slash stop before queuing even with text commands disabled", async () => {

@@ -13,6 +13,7 @@ import {
   resolveInternalSessionKey,
   resolveMainSessionAlias,
 } from "../../agents/tools/sessions-helpers.js";
+import { readConversationBindingRouteFacts } from "../../channels/conversation-binding-route-facts.js";
 import { readChannelContextGatewayContextResolver } from "../../channels/message-access/admission-evidence.js";
 import { resolveSessionStorePathCore } from "../../config/sessions.js";
 import {
@@ -522,7 +523,7 @@ export async function executeFastAbortRequest(
     const selection: { target: SessionAbortTargetIdentity | null } = { target: null };
     const retirements: Promise<void>[] = [];
     let selectedCapture = mainCapture;
-    let authorized = false;
+    let staleBinding = false;
     const stopState: { execution?: ReturnType<typeof abortSessionRunTargetWithOutcome> } = {};
     const stopMessage = resolveAbortCutoffFromContext(ctx);
     const abortCutoff = shouldPersistAbortCutoff({
@@ -566,8 +567,22 @@ export async function executeFastAbortRequest(
               cfg,
               commandAuthorized: ctx.CommandAuthorized,
             });
-            authorized = auth.isAuthorizedSender;
-            if (!authorized) {
+            if (!auth.isAuthorizedSender) {
+              return false;
+            }
+            const route = readConversationBindingRouteFacts(ctx);
+            const sentAt = stopMessage?.timestamp;
+            const bindingCutoff =
+              sentAt !== undefined && sentAt === ctx.ProviderMessageTimestamp && sentAt % 1000 === 0
+                ? sentAt + 999
+                : sentAt;
+            if (
+              route?.kind === "agent" &&
+              bindingCutoff !== undefined &&
+              route.boundAt > bindingCutoff &&
+              normalizeStoreSessionKey(route.targetSessionKey) === resolvedTargetKey
+            ) {
+              staleBinding = true;
               return false;
             }
             const bindingContext = commandSessionKey
@@ -579,7 +594,7 @@ export async function executeFastAbortRequest(
                     cfg,
                     ...bindingContext,
                     activeSessionKey: commandSessionKey,
-                    boundAtOrBeforeMs: stopMessage?.timestamp,
+                    boundAtOrBeforeMs: bindingCutoff,
                     skipConfiguredFallbackWhenActiveSessionNonAcp: false,
                     fallbackToActiveAcpWhenUnbound: false,
                   })
@@ -692,8 +707,8 @@ export async function executeFastAbortRequest(
         throw error;
       }
     }, retirements);
-    if (!authorized || !executionOutcome) {
-      return { handled: false, aborted: false };
+    if (!executionOutcome) {
+      return { handled: staleBinding, aborted: false };
     }
     return {
       handled: true,
