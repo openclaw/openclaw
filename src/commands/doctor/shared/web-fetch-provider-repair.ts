@@ -84,11 +84,9 @@ async function planFetchRepair(
   managedPreflight = false,
 ): Promise<Decision> {
   const fetch = config.tools?.web?.fetch;
-  if (
-    config.meta?.migrations?.webFetchProvider ||
-    config.plugins?.enabled === false ||
-    fetch?.enabled === false
-  ) {
+  const saved = normalizeLowercaseStringOrEmpty(fetch?.provider);
+  const completed = config.meta?.migrations?.webFetchProvider === true;
+  if ((completed && !saved) || config.plugins?.enabled === false || fetch?.enabled === false) {
     return undefined;
   }
   const touched = config.meta?.lastTouchedVersion ?? config.wizard?.lastRunVersion;
@@ -96,20 +94,19 @@ async function planFetchRepair(
     return undefined;
   }
   const state =
-    writer === undefined
+    writer === undefined && !completed
       ? ((await (
           await import("../../../state/existing-state-writer.js")
         ).readExistingStateWriterVersion(env)) ?? null)
-      : writer;
-  const saved = normalizeLowercaseStringOrEmpty(fetch?.provider);
+      : (writer ?? null);
   const collision =
     isLegacy(VERSION) &&
     (!touched || touched === VERSION) &&
     (state === VERSION || (!state && touched === VERSION));
   const oldWriter = state !== VERSION && isLegacy(state);
   const historical = oldWriter || isLegacy(touched);
-  if (!collision && !historical && (fresh || !saved)) {
-    return fresh && !saved ? "complete" : undefined;
+  if (!collision && !historical && !saved) {
+    return fresh ? "complete" : undefined;
   }
   const { resolvePluginWebFetchProvidersAsync } =
     await import("../../../plugins/web-fetch-providers.runtime.js");
@@ -131,6 +128,12 @@ async function planFetchRepair(
       warning: `${preference}${reason}. Your fetch selection was not changed. To retain a fallback, run ${choices}.`,
     };
   };
+  if (completed) {
+    return {
+      ...advise("Built-in fetch stays available without the saved plugin"),
+      advisoryOnly: false,
+    };
+  }
   const { readHistoricalWebFetchRegistrations } =
     await import("../../../plugins/installed-web-fetch-history.js");
   const previous = await readHistoricalWebFetchRegistrations(

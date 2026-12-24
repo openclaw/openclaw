@@ -74,21 +74,33 @@ describe("legacy fetch choices", () => {
     resolveProviders.mockResolvedValue([reader]);
     expect((await preserveLegacyWebFetchProvider(legacy, env, "2026.12.16")).config).toBe(legacy);
   });
-  it("preserves an available saved choice after its key disappears", async () => {
-    const cfg = { ...legacy, tools: { web: { fetch: { provider: "early" } } } };
-    expect(await preserveLegacyWebFetchProvider(cfg, {})).toEqual({ config: cfg, changes: [] });
-  });
-  it("never replaces an unavailable saved ID and blocks managed admission even without a current credential", async () => {
-    const cfg = { ...legacy, tools: { web: { fetch: { provider: "absent" } } } };
-    const result = await preserveLegacyWebFetchProvider(cfg, {});
-    expect(result.config).toBe(cfg);
-    expect(result.warnings?.[0]).toMatch(
-      /saved fetch provider "absent" is unavailable.*config set.*config unset/is,
-    );
-    expect(await webFetchRepairRefusal(cfg, {}, "2026.12.16", vi.fn())).toMatch(
-      /absent.*installed CLI/is,
-    );
-  });
+  it.each([true, false])(
+    "preserves an available saved choice after its key disappears (completed: %s)",
+    async (completed) => {
+      const cfg: OpenClawConfig = {
+        meta: completed ? { ...legacy.meta, migrations: { webFetchProvider: true } } : legacy.meta,
+        tools: { web: { fetch: { provider: "early" } } },
+      };
+      expect(await preserveLegacyWebFetchProvider(cfg, {})).toEqual({ config: cfg, changes: [] });
+    },
+  );
+  it.each([true, false])(
+    "never replaces an unavailable saved ID and blocks managed admission even without a current credential (completed: %s)",
+    async (completed) => {
+      const cfg: OpenClawConfig = {
+        meta: completed ? { ...legacy.meta, migrations: { webFetchProvider: true } } : legacy.meta,
+        tools: { web: { fetch: { provider: "absent" } } },
+      };
+      const result = await preserveLegacyWebFetchProvider(cfg, {});
+      expect(result.config).toBe(cfg);
+      expect(result.warnings?.[0]).toMatch(
+        /saved fetch provider "absent" is unavailable.*config set.*config unset/is,
+      );
+      expect(await webFetchRepairRefusal(cfg, {}, "2026.12.16", vi.fn())).toMatch(
+        /absent.*installed CLI/is,
+      );
+    },
+  );
   it("records fresh evaluation once without pinning a key added later", async () => {
     const plan = await preserveLegacyWebFetchProvider({}, {}, null, true);
     expect(plan.config.meta?.migrations?.webFetchProvider).toBe(true);
@@ -177,7 +189,7 @@ describe("legacy fetch choices", () => {
     { ...legacy, tools: { web: { fetch: { enabled: false } } } },
     {
       meta: { ...legacy.meta, migrations: { webFetchProvider: true } },
-      tools: { web: { fetch: { provider: "chosen" } } },
+      tools: { web: { fetch: { provider: "  " } } },
     },
     { ...legacy, plugins: { enabled: false } },
   ] satisfies OpenClawConfig[])(
