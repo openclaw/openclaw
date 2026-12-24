@@ -61,6 +61,7 @@ import { ChatConversationLoading } from "./chat-conversation-loading.tsx";
 import { ChatConversationMobile } from "./chat-conversation-presentation.ts";
 import { CHAT_HISTORY_BOUNDARY_HEIGHT_PX, ChatHistoryBoundary } from "./chat-history-boundary.tsx";
 import { handoffRetiringChatHistoryAction } from "./chat-history-focus.ts";
+import { ChatErrorBoundary } from "./chat-lazy-boundary.tsx";
 import { ChatPositionRail } from "./chat-position-rail-solid.tsx";
 import { watchChatSearchHighlight } from "./chat-search-highlight.ts";
 import {
@@ -190,11 +191,13 @@ export function ChatThread(input: ChatThreadInput) {
           return (
             <>
               {ready() ? (
-                <ChatThreadContent
-                  {...input}
-                  presented={isPresented()}
-                  projectAutomations={projectAutomations()}
-                />
+                <ChatErrorBoundary>
+                  <ChatThreadContent
+                    {...input}
+                    presented={isPresented()}
+                    projectAutomations={projectAutomations()}
+                  />
+                </ChatErrorBoundary>
               ) : (
                 <div
                   class={[
