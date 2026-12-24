@@ -17,6 +17,7 @@ import {
 } from "../components/command-palette-mode.ts";
 import type { OpenClawModalDialog } from "../components/modal-dialog.tsx";
 import type { ChatAttachment } from "../lib/chat/chat-types.ts";
+import { isComposingKeyboardEvent } from "../lib/ime.ts";
 import {
   KEYBOARD_SHORTCUT_COMBOS,
   matchesShortcutCombo,
@@ -410,7 +411,7 @@ function createCommandPaletteLoading(host: Pick<CommandPaletteShellHost, "contex
       if (keepPaletteReturnNative(event, current.mode)) {
         return;
       }
-      if (composing || event.isComposing || event.keyCode === 229) {
+      if (composing || isComposingKeyboardEvent(event)) {
         event.stopPropagation();
         return;
       }

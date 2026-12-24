@@ -108,6 +108,7 @@ describe("cold command palette input custody", () => {
         expect(state.mode()).toBe("search");
         compose(input, true);
         await vi.advanceTimersByTimeAsync(20);
+        input.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", bubbles: true }));
       }
       expect(state.mode()).toBe("compose");
       keydown(input, { ctrlKey: true });
@@ -119,6 +120,19 @@ describe("cold command palette input custody", () => {
     vi.spyOn(navigator, "userAgent", "get").mockReturnValue("iPhone");
     const { state, input } = await mountLoader();
     type(input, "Keep this mobile prompt");
+    const compositionEnd = new CompositionEvent("compositionend", { bubbles: true });
+    input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    input.dispatchEvent(compositionEnd);
+    const confirmation = new KeyboardEvent("keydown", {
+      key: "Enter",
+      keyCode: 13,
+      bubbles: true,
+      cancelable: true,
+    });
+    Object.defineProperty(confirmation, "timeStamp", { value: compositionEnd.timeStamp + 1 });
+    input.dispatchEvent(confirmation);
+    expect(confirmation.defaultPrevented).toBe(false);
+    input.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", bubbles: true }));
     expect(keydown(input).defaultPrevented).toBe(true);
     expect(state.submitRequested()).toBe(false);
     state.setMode("compose");
