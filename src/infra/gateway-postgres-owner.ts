@@ -6,7 +6,7 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { getDatabaseEngineInput } from "./database-engine/context.js";
 import type { DatabaseEngineInput } from "./database-engine/types.js";
 import { GatewayStateOwnerContentionError } from "./gateway-state-owner-errors.js";
-import { splitPostgresApplicationName } from "./postgres-application-name.js";
+import { createNamedPostgresClient } from "./postgres-application-name.js";
 
 export type GatewayPostgresOwner = {
   release(this: void): Promise<void>;
@@ -56,8 +56,8 @@ async function acquireGatewayPostgresOwner(
 ): Promise<GatewayPostgresOwner> {
   const key = ownerLockKey(input.schemaPrefix);
   const { Client } = await import("pg");
-  const client = new Client({
-    connectionString: splitPostgresApplicationName(input.connection).connectionString,
+  const { client } = createNamedPostgresClient(Client, {
+    connectionString: input.connection,
     application_name: `${APPLICATION}:${process.pid}:${hostname()}`,
     connectionTimeoutMillis: timing.timeoutMs,
     keepAlive: true,
