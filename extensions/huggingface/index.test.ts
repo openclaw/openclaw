@@ -31,14 +31,12 @@ describe("huggingface plugin", () => {
     vi.restoreAllMocks();
   });
 
-  it("starts new setups on a bundled model that is not deprecated", () => {
+  it("keeps the starter out of the manifest so refreshed capabilities apply", () => {
     const starterModel = registerProvider()?.auth[0]?.starterModel;
-    const row = manifest.modelCatalog.providers.huggingface.models.find(
-      ({ id }) => `huggingface/${id}` === starterModel,
-    );
     expect(starterModel).toBe("huggingface/deepseek-ai/DeepSeek-V4.1-Flash");
-    expect(row).toBeDefined();
-    expect(row).not.toHaveProperty("status");
+    expect(
+      manifest.modelCatalog.providers.huggingface.models.map(({ id }) => `huggingface/${id}`),
+    ).not.toContain(starterModel);
   });
 
   it("limits policy metadata to the matching chat route", () => {

@@ -26,6 +26,7 @@ import manifest from "./openclaw.plugin.json" with { type: "json" };
 
 const HUGGINGFACE_MANIFEST_CATALOG = manifest.modelCatalog.providers.huggingface;
 export const HUGGINGFACE_BASE_URL = HUGGINGFACE_MANIFEST_CATALOG.baseUrl;
+export const HUGGINGFACE_STARTER_MODEL_ID = "deepseek-ai/DeepSeek-V4.1-Flash";
 const HUGGINGFACE_DISCOVERY_TIMEOUT_MS = 30_000;
 
 const HUGGINGFACE_DEFAULT_COST = {
@@ -52,7 +53,6 @@ type HFModelEntry = {
     audioInput?: boolean;
   };
   reasoning?: unknown;
-  supported_parameters?: string[];
   providers?: Array<{
     status?: string;
     context_length?: number;
@@ -62,10 +62,23 @@ type HFModelEntry = {
   }>;
 };
 
-export const HUGGINGFACE_MODEL_CATALOG: ModelDefinitionConfig[] = buildManifestModelProviderConfig({
+const HUGGINGFACE_MANIFEST_MODELS: ModelDefinitionConfig[] = buildManifestModelProviderConfig({
   providerId: "huggingface",
   catalog: HUGGINGFACE_MANIFEST_CATALOG,
 }).models;
+
+export const HUGGINGFACE_MODEL_CATALOG: ModelDefinitionConfig[] = [
+  ...HUGGINGFACE_MANIFEST_MODELS,
+  {
+    id: HUGGINGFACE_STARTER_MODEL_ID,
+    name: "DeepSeek V4.1 Flash",
+    reasoning: true,
+    input: ["text", "image"],
+    cost: HUGGINGFACE_DEFAULT_COST,
+    contextWindow: 1040000,
+    maxTokens: 32768,
+  },
+];
 
 // The router can choose any available provider. A larger limit on a
 // different route must not raise the budget for this model.
@@ -155,7 +168,7 @@ export async function discoverHuggingfaceModels(
     fetchGuard: (params) => fetchWithSsrFGuard(withTrustedEnvProxyGuardedFetchMode(params)),
     projectRows(rows, fallback): ModelDefinitionConfig[] {
       const catalogById = new Map(
-        HUGGINGFACE_MODEL_CATALOG.map((model) => [model.id, model] as const),
+        HUGGINGFACE_MANIFEST_MODELS.map((model) => [model.id, model] as const),
       );
       const eligibleCapabilities = collectEligibleLiveModelCapabilities(rows, (row) =>
         readLiveModelCatalogStringField(row, "id"),
@@ -194,7 +207,10 @@ export async function discoverHuggingfaceModels(
       }
       // Only bundled IDs have trusted defaults. Classify the selected listing
       // together so a named chat type is evidence for its siblings.
-      const classified = buildOpenAICompatibleLiveModels([...selected.values()], fallback);
+      const classified = buildOpenAICompatibleLiveModels([...selected.values()], {
+        ...fallback,
+        models: HUGGINGFACE_MANIFEST_MODELS,
+      });
       const byId = new Map(classified.map((model) => [model.id, model]));
       const models: ModelDefinitionConfig[] = [];
       for (const [id, entry] of selected) {
@@ -219,26 +235,7 @@ export async function discoverHuggingfaceModels(
                 !provider.supported_parameters.includes("reasoning_effort"),
             )
           : entry.reasoning !== undefined && entry.reasoning !== null;
-        const bundledModel = catalogById.get(id);
-        // The listing can narrow bundled capabilities, never widen them.
-        const listed =
-          bundledModel &&
-          buildOpenAICompatibleLiveModels([entry], fallback, undefined, undefined, "account")[0];
-        const imageDenied =
-          listed?.input.includes("image") === false ||
-          (Array.isArray(modalities) && !modalities.includes("image"));
-        const reasoningDenied =
-          listed?.reasoning === false ||
-          entry.reasoning === null ||
-          (Array.isArray(entry.supported_parameters) &&
-            !entry.supported_parameters.some((name) =>
-              ["reasoning", "include_reasoning", "reasoning_effort"].includes(name),
-            ));
-        const staticModel = bundledModel && {
-          ...bundledModel,
-          reasoning: bundledModel.reasoning && !reasoningDenied,
-          input: bundledModel.input.filter((input) => input !== "image" || !imageDenied),
-        };
+        const staticModel = catalogById.get(id);
         const advertisedAudio = evidence.input.includes("audio");
         const model: ModelDefinitionConfig = staticModel
           ? advertisedAudio && !staticModel.input.includes("audio")

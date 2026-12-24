@@ -35,27 +35,33 @@ requests are rejected.
 During interactive onboarding, the **Default Hugging Face model** dropdown
 loads from the Inference API when your token is valid; otherwise it shows the
 built-in catalog. The choice is saved as `agents.defaults.model.primary`.
+The dropdown and `openclaw models list` may not show the default model until the
+live list is loaded and includes it. You can still use it: set the full ref with the command below.
 
 ## Models
 
 Model refs use the form `huggingface/<org>/<model>` (Hub-style ids). Built-in
 catalog:
 
-| Model               | Ref (prefix with `huggingface/`)  |
-| ------------------- | --------------------------------- |
-| DeepSeek V4.1 Flash | `deepseek-ai/DeepSeek-V4.1-Flash` |
-| DeepSeek V3.1       | `deepseek-ai/DeepSeek-V3.1`       |
-| GPT-OSS 120B        | `openai/gpt-oss-120b`             |
+| Model         | Ref (prefix with `huggingface/`) |
+| ------------- | -------------------------------- |
+| DeepSeek V3.1 | `deepseek-ai/DeepSeek-V3.1`      |
+| GPT-OSS 120B  | `openai/gpt-oss-120b`            |
 
 Earlier releases set up `huggingface/deepseek-ai/DeepSeek-R1`. As of December 2026,
 the Inference Providers model list no longer includes it. If your config still uses it,
 switch to the current default. If you use a model allowlist, first add the full ref to
-`agents.defaults.modelPolicy.allow`. With `models.mode: "replace"`, first add
+`agents.defaults.modelPolicy.allow`, or to `agents.entries.*.modelPolicy.allow` if that
+agent has its own list. With `models.mode: "replace"`, first add
 `deepseek-ai/DeepSeek-V4.1-Flash` to `models.providers.huggingface.models`.
 
 ```bash
 openclaw models set huggingface/deepseek-ai/DeepSeek-V4.1-Flash
 ```
+
+The command may warn that this model is not in the local catalog. The choice is still
+saved. To see the model in the live list, run
+`openclaw models list --refresh --provider huggingface`.
 
 With a configured key, OpenClaw also discovers models from
 `https://router.huggingface.co/v1/models` at onboarding and Gateway startup.

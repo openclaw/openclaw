@@ -48,7 +48,8 @@ API. OpenClaw supports it with the official `@openclaw/synthetic-provider` plugi
 
     Earlier releases set `synthetic/hf:MiniMaxAI/MiniMax-M3`, which Synthetic no
     longer lists. If your config still uses it, switch to the current default. If you
-    use a model allowlist, first add the full ref to `agents.defaults.modelPolicy.allow`.
+    use a model allowlist, first add the full ref to `agents.defaults.modelPolicy.allow`,
+    or to `agents.entries.*.modelPolicy.allow` if that agent has its own list.
     With `models.mode: "replace"`, first add `syn:large:text` to
     `models.providers.synthetic.models`.
 
