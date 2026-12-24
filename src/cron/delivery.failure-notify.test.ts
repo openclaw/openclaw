@@ -152,6 +152,22 @@ describe("sendCronAnnouncePayloadStrict", () => {
     expect(result).toMatchObject({ status: "sent", payloads: [{ text: "Automation failed" }] });
   });
 
+  it("sends the report without a link for a Telegram owner handle guessed to be a DM", async () => {
+    const id = "@newsfeed";
+    const result = await send({
+      cfg: { commands: { ownerAllowFrom: [`telegram:${id}`] } },
+      target: { channel: "telegram", to: id },
+      transcriptRoute: {
+        ...directRoute,
+        peer: { kind: "direct", id },
+        to: `telegram:${id}`,
+        recipientSessionExact: false,
+      },
+      inspectionUrl: "https://control.example.test/automations",
+    });
+    expect(result).toMatchObject({ status: "sent", payloads: [{ text: "Automation failed" }] });
+  });
+
   it("links a workspace-qualified Slack DM to the plain user owner", async () => {
     const id = "team:T12345678:user:U12345678";
     const inspectionUrl = "https://control.example.test/automations";

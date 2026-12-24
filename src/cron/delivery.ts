@@ -188,7 +188,7 @@ export async function sendCronAnnouncePayloadStrict(params: {
   let inspectionUrl: string | undefined;
   const route = params.transcriptRoute;
   const peerId = route ? route.chatType === "direct" && route.peer.id : delivery.ownerPeerId;
-  if (params.inspectionUrl && peerId) {
+  if (params.inspectionUrl && peerId && (channelId !== "telegram" || /^\d+$/.test(peerId))) {
     try {
       const isOwner = (senderId: string) =>
         decideChannelOwnerPrincipal(params.cfg, {
