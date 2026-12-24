@@ -46,10 +46,7 @@ import type {
 } from "../../embedded-agent-messaging.types.js";
 import { withAssistantReplySource } from "../../embedded-agent-reply-source.js";
 import type { EmbeddedAgentSubscribeState } from "../../embedded-agent-subscribe.handlers.types.js";
-import {
-  endsInToolNarration,
-  readVisibleSpeech,
-} from "../../embedded-agent-subscribe.run-state.js";
+import { endsInToolNarration } from "../../embedded-agent-subscribe.run-state.js";
 import type { ToolResultFormat } from "../../embedded-agent-subscribe.shared-types.js";
 import { isToolAuthoredSourceReplyForAssistant } from "../../embedded-agent-tool-authored-source-reply.js";
 import {
@@ -424,16 +421,13 @@ export function buildEmbeddedRunPayloads(params: {
                   errorContext: false,
                 }));
         // Authored speech is a reply of its own, so it outlives an omitted caption. Words that
-        // were both spoken and shown stay readable.
+        // were tagged to be both spoken and shown stay readable.
         const ttsFacts =
           shouldUseCanonicalFinalAnswer && (!omitAssistantText || storedDelivery?.tts?.text?.trim())
             ? storedDelivery?.tts
             : undefined;
         const cleanedText = omitAssistantText
-          ? (appendReplyMediaFailures(
-              assistantForPayload && readVisibleSpeech(assistantForPayload),
-              mediaFailures ?? [],
-            ) ?? "")
+          ? (appendReplyMediaFailures(storedDelivery?.tts?.visibleText, mediaFailures ?? []) ?? "")
           : parseReplyDirectives(
               ttsFacts ? extractTtsDirectiveFacts(renderedText).cleanedText : renderedText,
             ).text;

@@ -118,6 +118,12 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
   const finalDeliveries: Array<Awaited<ReturnType<typeof state.sendFinalPayload>>> = [];
   const sentFinalPayloadDedupeKeys = new Set<string>();
   let deferredTtsTextPending = explicitSilence ? "" : state.progressState.accumulatedBlockTtsText;
+  const spokenMessageIndexes = new Set<number | undefined>();
+  const readPendingBlockSpeech = () =>
+    state.progressState.blockTtsRanges
+      .filter((range) => !spokenMessageIndexes.has(range.assistantMessageIndex))
+      .map(({ start, end }) => state.progressState.accumulatedBlockTtsText.slice(start, end))
+      .join("");
   let continuationSettlementAttempted = false;
   let continuationSettlementRegistered = false;
   const settleContinuation = async (statusDelivered: boolean) => {
@@ -185,14 +191,8 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
         ...(shouldAttachDeferredText ? { deferredTtsText: deferredTtsTextPending } : {}),
       });
       const metadata = getReplyPayloadMetadata(reply);
-      const speech = metadata?.tts ?? extractTtsDirectiveFacts(reply.text ?? "").facts;
-      // An earlier answer leaves the current one's speech pending, unless it just spoke it.
-      const spokePending =
-        !metadata?.precedingInputAnswer ||
-        (!deferFinalTtsText &&
-          speech?.text !== undefined &&
-          speech.text === extractTtsDirectiveFacts(deferredTtsTextPending).facts?.text);
-      if (terminal && speech && spokePending) {
+      const hasSpeech = Boolean(metadata?.tts ?? extractTtsDirectiveFacts(reply.text ?? "").facts);
+      if (terminal && !metadata?.precedingInputAnswer && hasSpeech) {
         deferredTtsTextPending = "";
       }
       state.observeDeliveryProgress(finalReply.dispatcherOutcome, "reply:final_delivered");
@@ -205,6 +205,17 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
       finalDeliveries.push(finalReply);
       if (shouldAttachDeferredText) {
         deferredTtsTextPending = "";
+      }
+      if (
+        metadata?.precedingInputAnswer &&
+        metadata.assistantMessageIndex !== undefined &&
+        hasSpeech &&
+        (finalReply.queuedFinal || finalReply.routedFinalCount > 0) &&
+        deferredTtsTextPending
+      ) {
+        // This answer was sent with its own speech, so only the other messages still need theirs.
+        spokenMessageIndexes.add(metadata.assistantMessageIndex);
+        deferredTtsTextPending = readPendingBlockSpeech();
       }
       queuedFinal ||= finalReply.queuedFinal;
       routedFinalCount += finalReply.routedFinalCount;

@@ -43,10 +43,22 @@ describe("extractTtsDirectiveFacts", () => {
     ({ input, expected, speech }) => {
       expect(extractTtsDirectiveFacts(input)).toEqual({
         cleanedText: expected,
-        facts: { tagged: true, text: speech },
+        facts: { tagged: true, text: speech, visibleText: speech },
       });
     },
   );
+
+  it.each([
+    ["Is it ready? [[tts:text]]It is ready.[[/tts:text]]", "It is ready.", undefined],
+    ["Hidden: [[tts:text]]One.[[/tts:text]] [[tts:Two.]]", "One.", "Two."],
+    ["[[tts:One.]] note [[tts:Two.]]", "One.", "One.\nTwo."],
+  ])("records only tagged words as visible speech: %s", (input, text, visibleText) => {
+    expect(extractTtsDirectiveFacts(input).facts).toEqual({
+      tagged: true,
+      text,
+      ...(visibleText ? { visibleText } : {}),
+    });
+  });
 
   it.each([
     ["[[tts:text]]", "", undefined],

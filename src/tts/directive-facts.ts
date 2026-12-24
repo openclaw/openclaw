@@ -17,6 +17,10 @@ function resolveTtsDirectiveBody(body: string): string | undefined {
   return text && !text.includes("=") && text.toLowerCase() !== "text" ? text : undefined;
 }
 
+export function joinVisibleSpeech(...texts: Array<string | undefined>): string | undefined {
+  return texts.filter(Boolean).join("\n") || undefined;
+}
+
 export function extractTtsDirectiveFacts(text: string): {
   cleanedText: string;
   facts?: AssistantDeliveryTtsFacts;
@@ -65,6 +69,9 @@ export function extractTtsDirectiveParts(texts: readonly string[]): Array<{
     if (next.text == null) {
       next.text = visible;
     }
+    if (visible) {
+      next.visibleText = joinVisibleSpeech(next.visibleText, visible);
+    }
     return visible;
   });
 
@@ -73,6 +80,7 @@ export function extractTtsDirectiveParts(texts: readonly string[]): Array<{
     const spoken = resolveTtsDirectiveBody(String(body));
     if (spoken) {
       next.text ??= spoken;
+      next.visibleText = joinVisibleSpeech(next.visibleText, spoken);
       return spoken;
     }
     const tokens = String(body).split(/\s+/).filter(Boolean);
@@ -111,10 +119,9 @@ export function extractTtsDirectiveParts(texts: readonly string[]): Array<{
   return parts;
 }
 
-/** Writes authored speech back as directives, without the other text around it. */
+/** Writes authored speech back as directives, with only the words it also showed as text. */
 export function formatTtsSpeechDirectives(
   facts: AssistantDeliveryTtsFacts | undefined,
-  options?: { visible?: boolean },
 ): string | undefined {
   const text = facts?.text?.trim();
   if (!text) {
@@ -124,9 +131,7 @@ export function formatTtsSpeechDirectives(
     const pairs = Object.entries({ ...(provider ? { provider } : {}), ...values });
     return `[[tts:${pairs.map(([key, value]) => `${key}=${value}`).join(" ")}]]`;
   });
-  // [[tts]] also shows its text; [[tts:text]] is only spoken.
-  const tag = options?.visible ? "tts" : "tts:text";
-  return `${settings.join("")}[[${tag}]]${text}[[/${tag}]]`;
+  return `${settings.join("")}[[tts:text]]${text}[[/tts:text]]${facts?.visibleText ?? ""}`;
 }
 
 type TtsDirectiveTextStreamCleaner = {

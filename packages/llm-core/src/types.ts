@@ -367,6 +367,8 @@ export function setRuntimeContextRetention(
 export type AssistantDeliveryTtsFacts = {
   tagged: true;
   text?: string;
+  /** Tagged words that the message also shows, as in `[[tts:words]]`. */
+  visibleText?: string;
   directives?: Array<{
     provider?: string;
     values: Record<string, string>;

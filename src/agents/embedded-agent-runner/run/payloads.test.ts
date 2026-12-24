@@ -248,8 +248,9 @@ describe("buildEmbeddedRunPayloads tool-error warnings", () => {
   );
 
   it.each([
-    { name: "speech only", text: "", shown: undefined },
-    { name: "speech beside a caption", text: "Checking the first file.", shown: undefined },
+    { name: "speech only", text: "" },
+    { name: "speech beside a caption", text: "Checking the first file." },
+    { name: "speech beside a caption with the same words", text: "Spoken answer. Checking." },
     { name: "speech shown as text", text: "Spoken answer.", shown: "Spoken answer." },
     {
       name: "speech shown as text beside a caption",
@@ -257,7 +258,11 @@ describe("buildEmbeddedRunPayloads tool-error warnings", () => {
       shown: "Spoken answer.",
     },
   ])("keeps authored speech from a steered tool call ($name)", ({ text, shown }) => {
-    const tts = { tagged: true as const, text: "Spoken answer." };
+    const tts = {
+      tagged: true as const,
+      text: "Spoken answer.",
+      ...(shown ? { visibleText: shown } : {}),
+    };
     const beforeTool: AssistantMessage = {
       ...makeAgentAssistantMessage({
         stopReason: "toolUse",

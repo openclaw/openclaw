@@ -383,14 +383,16 @@ it.each([
 it.each([
   { name: "speech only", text: "[[tts:text]]Spoken A1[[/tts:text]]" },
   { name: "speech beside a caption", text: "A1 [[tts:text]]Spoken A1[[/tts:text]]" },
+  {
+    name: "speech beside a caption with the same words",
+    text: "Is Spoken A1 done? [[tts:text]]Spoken A1[[/tts:text]]",
+  },
   { name: "speech shown as text", text: "[[tts:Spoken A1]]", shown: "Spoken A1" },
   { name: "shown speech beside a caption", text: "A1 [[tts:Spoken A1]]", shown: "Spoken A1" },
   { name: "shown speech block", text: "A1 [[tts]]Spoken A1[[/tts]]", shown: "Spoken A1" },
 ])("keeps steered pre-tool $name", async ({ text, shown }) => {
   const h = setup({ deferred: true });
-  const speech = shown
-    ? "[[tts:voice=nova]][[tts]]Spoken A1[[/tts]]"
-    : "[[tts:voice=nova]][[tts:text]]Spoken A1[[/tts:text]]";
+  const speech = `[[tts:voice=nova]][[tts:text]]Spoken A1[[/tts:text]]${shown ?? ""}`;
   const progress = answer("[[tts:voice=nova]]" + text, "toolUse");
   progress.content.push(readCall());
   const final = answer("A3");

@@ -107,21 +107,34 @@ it.each([
 );
 
 it.each([
-  { name: "once when both hold the same speech", block: speech, spoken: [speech] },
-  { name: "separately when they differ", block: "Current.", spoken: [speech, "Current."] },
-])("speaks an earlier answer and streamed blocks $name", async ({ block, spoken }) => {
+  { name: "once when both come from one message", blockMessage: 1, voices: ["nova"] },
+  { name: "separately when the messages differ", blockMessage: 2, voices: ["nova", "echo"] },
+])("speaks an earlier answer and the same words in a block $name", async (testCase) => {
+  const { blockMessage, voices } = testCase;
   await dispatchReplyFromConfig({
     ctx: buildTestCtx({ Provider: "telegram", Surface: "telegram" }),
-    cfg: { tts: { auto: "tagged", provider: "openai" } },
+    cfg: {
+      tts: { auto: "tagged", provider: "openai", modelOverrides: { allowProvider: true } },
+    },
     dispatcher,
     replyResolver: async (_ctx, opts) => {
-      await opts?.onBlockReply?.({ text: `[[tts:text]]${block}[[/tts:text]]` });
+      const voice = voices.at(-1);
+      await opts?.onBlockReply?.(
+        setReplyPayloadMetadata(
+          { text: `[[tts:provider=${voice}]][[tts:text]]${speech}[[/tts:text]]` },
+          { assistantMessageIndex: blockMessage },
+        ),
+      );
       return [
         setReplyPayloadMetadata(
           {},
-          { precedingInputAnswer: true, tts: { tagged: true, text: speech } },
+          {
+            assistantMessageIndex: 1,
+            precedingInputAnswer: true,
+            tts: { tagged: true, text: speech, directives: [{ provider: "nova", values: {} }] },
+          },
         ),
-        { text: "See you tomorrow." },
+        setReplyPayloadMetadata({ text: "See you tomorrow." }, { assistantMessageIndex: 3 }),
       ];
     },
   });
@@ -129,9 +142,11 @@ it.each([
   await dispatcher.waitForIdle();
 
   expect(
-    vi.mocked(ttsSynthesis.textToSpeechCore).mock.calls.map(([request]) => request.text),
-  ).toEqual(spoken);
-  expect(delivered.filter((payload) => payload.mediaUrl)).toHaveLength(spoken.length);
+    vi
+      .mocked(ttsSynthesis.textToSpeechCore)
+      .mock.calls.map(([request]) => [request.text, request.overrides?.provider]),
+  ).toEqual(voices.map((voice) => [speech, voice]));
+  expect(delivered.filter((payload) => payload.mediaUrl)).toHaveLength(voices.length);
 });
 
 it.each([true, false])(

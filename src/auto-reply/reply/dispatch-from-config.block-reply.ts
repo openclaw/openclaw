@@ -84,11 +84,17 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
           state.progressState.accumulatedBlockText += "\n";
         }
         state.progressState.accumulatedBlockText += payload.text;
+        const start = state.progressState.accumulatedBlockTtsText.length;
         state.progressState.accumulatedBlockTtsText = appendTtsBlockSource(
           state.progressState.accumulatedBlockTtsText,
           payload.text,
           cleanBlockTtsDirectiveText,
         );
+        state.progressState.blockTtsRanges.push({
+          assistantMessageIndex: getReplyPayloadMetadata(payload)?.assistantMessageIndex,
+          start,
+          end: state.progressState.accumulatedBlockTtsText.length,
+        });
       }
       let source: BlockReplySource | undefined;
       let cleanedPayload = payload;
