@@ -495,6 +495,105 @@ describe("runPostCorePluginConvergence", () => {
     expect(result.configChanges).toEqual([]);
   });
 
+  async function convergeDiscord(
+    cfg: OpenClawConfig,
+    options: {
+      alreadyInstalled?: boolean;
+      configFile?: "symlink" | "shared include";
+      env?: NodeJS.ProcessEnv;
+      packageName?: string;
+      savedConfig?: OpenClawConfig;
+    } = {},
+  ) {
+    const stateDir = makeTempDir();
+    const configPath = path.join(stateDir, "openclaw.json");
+    const sourcePath = options.configFile ? path.join(stateDir, "source.json") : configPath;
+    writeJson(sourcePath, options.savedConfig ?? cfg);
+    if (options.configFile === "symlink") {
+      fs.symlinkSync(sourcePath, configPath);
+    } else if (options.configFile === "shared include") {
+      writeJson(configPath, { $include: ["./source.json"] });
+    }
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+    const packageName = options.packageName ?? "@openclaw/discord";
+    const installPath = writeManagedNpmPlugin({
+      stateDir,
+      packageName,
+      pluginId: "discord",
+      version: "1.0.0",
+    });
+    writeJson(path.join(installPath, "openclaw.plugin.json"), {
+      id: "discord",
+      channels: ["discord"],
+      configSchema: { type: "object", properties: { mode: { type: "string" } } },
+    });
+    const records: Records = { discord: { source: "npm", spec: packageName, installPath } };
+    mockRepairs(records, { repairedPluginIds: ["discord"] });
+    return converge(cfg, {
+      configPersistence: "caller",
+      baselineInstallRecords: options.alreadyInstalled ? records : {},
+      env: {
+        OPENCLAW_STATE_DIR: stateDir,
+        ...bundledEnv(tempDirs.make("openclaw-post-core-bundled-")),
+        ...options.env,
+      },
+    });
+  }
+
+  it.each([undefined, { config: { mode: "fixture" } }])(
+    "enables a new official plugin for a configured channel (entry %j)",
+    async (entry) => {
+      const channels = { discord: { token: "fixture" } };
+      const result = await convergeDiscord({
+        channels,
+        ...(entry ? { plugins: { entries: { discord: entry } } } : {}),
+      });
+
+      expect(result.config).toEqual({
+        channels,
+        plugins: { entries: { discord: { ...entry, enabled: true } } },
+      });
+      expect(result.configChanges).toEqual([
+        'Enabled plugin "discord" for its configured channel.',
+      ]);
+    },
+  );
+
+  it.each<[string, Partial<OpenClawConfig>, Parameters<typeof convergeDiscord>[1]?]>([
+    ["plugins are off", { plugins: { enabled: false } }],
+    ["the plugin is denied", { plugins: { deny: ["discord"] } }],
+    ["the plugin is off", { plugins: { entries: { discord: { enabled: false } } } }],
+    ["the allowlist omits it", { plugins: { allow: ["existing"] } }],
+    ["the channel is off", { channels: { discord: { token: "fixture", enabled: false } } }],
+    ["only the environment names it", { channels: {} }, { env: { DISCORD_BOT_TOKEN: "fixture" } }],
+    ["its settings are invalid", { plugins: { entries: { discord: { config: { mode: 1 } } } } }],
+    ["it was already installed", {}, { alreadyInstalled: true }],
+    ["it is not an official package", {}, { packageName: "@fixture/discord" }],
+    ["the config is read-only", {}, { env: { OPENCLAW_CONFIG_READONLY: "1" } }],
+    ["its channel was removed during the install", {}, { savedConfig: {} }],
+    ["the config comes from an include list", {}, { configFile: "shared include" }],
+  ])("does not enable a channel plugin when %s", async (_reason, overrides, options) => {
+    const cfg: OpenClawConfig = { channels: { discord: { token: "fixture" } }, ...overrides };
+    const before = structuredClone(cfg);
+
+    const result = await convergeDiscord(cfg, options);
+
+    expect(result.config).toEqual(before);
+    expect(result.configChanges).toEqual([]);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "does not enable a channel plugin when the config is a symlink",
+    async () => {
+      const cfg: OpenClawConfig = { channels: { discord: { token: "fixture" } } };
+
+      const result = await convergeDiscord(cfg, { configFile: "symlink" });
+
+      expect(result.config).toEqual(cfg);
+      expect(result.configChanges).toEqual([]);
+    },
+  );
+
   it("retires payload and record state before repair across two starts", async () => {
     const stateDir = makeTempDir();
     const bundledRoot = tempDirs.make("openclaw-post-core-bundled-");
