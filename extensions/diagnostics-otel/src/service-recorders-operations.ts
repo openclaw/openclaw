@@ -81,8 +81,12 @@ export function recordDatabaseRequest(
       kind: SpanKind.CLIENT,
     },
   );
-  if (postgres && request.isRecording()) {
-    const parent = trace.setSpan(parentContext, request);
+  const parent =
+    postgres && request.isRecording()
+      ? trace.setSpanContext(parentContext, request.spanContext())
+      : undefined;
+  request.end(endTimeMs);
+  if (postgres && parent) {
     for (const statement of postgres.statements) {
       const summary = `${statement.operation} ${statement.store}`;
       const span = runtime.spanWithDuration(
@@ -101,7 +105,6 @@ export function recordDatabaseRequest(
       span.end(statement.startedAt + statement.durationMs);
     }
   }
-  request.end(endTimeMs);
 }
 
 export function createOperationsRecorders(
