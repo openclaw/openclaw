@@ -726,21 +726,50 @@ ${snapshot.raw}`;
     expect(await listClobberFiles(configPath)).toEqual([]);
   });
 
+  async function prepareMissingConfigRecovery() {
+    const { io, ioOptions, configPath, warn } = createTestConfigIO(home);
+    await seedConfigBackup(configPath, recoverableCoreConfig);
+    const healthy = await io.readConfigFileSnapshot();
+    expect(await io.promoteConfigSnapshotToLastKnownGood(healthy)).toBe(true);
+    await fsp.unlink(configPath);
+    const recovery = await prepareConfigRecoveryFromContext(
+      createConfigIoContext(ioOptions),
+      await io.readConfigFileSnapshot(),
+      "doctor-repair",
+    );
+    if (!recovery) {
+      throw new Error("Expected a prepared config recovery");
+    }
+    return { recovery, configPath, healthy, warn };
+  }
+
+  it("leaves the config missing and reports how to recover when hard links are unavailable", async () => {
+    const { recovery, configPath, healthy } = await prepareMissingConfigRecovery();
+    const backupPath = `${configPath}.bak`;
+    const publication = vi
+      .spyOn(directoryDurability, "publishFileNoClobber")
+      .mockRejectedValueOnce(
+        Object.assign(new Error("Hard links are unavailable"), { code: "ENOTSUP" }),
+      );
+    try {
+      await expect(recovery.apply()).rejects.toThrow(
+        `Could not restore config from ${backupPath} to ${configPath}. Copy the backup to the config path manually, then run "openclaw doctor --fix" again.`,
+      );
+      expect(publication).toHaveBeenCalledExactlyOnceWith(expect.any(String), expect.any(String), {
+        strategy: "link-required",
+        durability: "degrade",
+      });
+      await expectPathMissing(configPath);
+      await expectRaw(backupPath, healthy.raw);
+    } finally {
+      publication.mockRestore();
+    }
+  });
+
   it.each(["before the source guard", "during publication"] as const)(
     "preserves a config created %s while restoring a missing file",
     async (timing) => {
-      const { io, ioOptions, configPath, warn } = createTestConfigIO(home);
-      await seedConfigBackup(configPath, recoverableCoreConfig);
-      const healthy = await io.readConfigFileSnapshot();
-      expect(await io.promoteConfigSnapshotToLastKnownGood(healthy)).toBe(true);
-      await fsp.unlink(configPath);
-      const missing = await io.readConfigFileSnapshot();
-      const recovery = await prepareConfigRecoveryFromContext(
-        createConfigIoContext(ioOptions),
-        missing,
-        "doctor-repair",
-      );
-      expect(recovery).not.toBeNull();
+      const { recovery, configPath, healthy, warn } = await prepareMissingConfigRecovery();
       const replacement = '{"gateway":{"mode":"remote"}}\n';
       const publish = directoryDurability.publishFileNoClobber;
       const publication = vi.spyOn(directoryDurability, "publishFileNoClobber");
@@ -753,7 +782,7 @@ ${snapshot.raw}`;
             return await publish(...args);
           });
         }
-        await expect(recovery?.apply()).rejects.toMatchObject({
+        await expect(recovery.apply()).rejects.toMatchObject({
           name: "ConfigMutationConflictError",
           message: expect.stringContaining("config recovery target appeared"),
           retryable: false,

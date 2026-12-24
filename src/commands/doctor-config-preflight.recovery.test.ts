@@ -18,7 +18,7 @@ import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { withPluginGenerationSourceCustody } from "../plugins/plugin-generation-source-lookup.js";
 import { writeArtifacts } from "../plugins/public-surface.test-support.js";
 import { seedInstalledPluginIndex } from "../plugins/test-helpers/installed-plugin-index.js";
-import { createNonExitingRuntime } from "../runtime.js";
+import { createNonExitingRuntime, type RuntimeEnv } from "../runtime.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import * as cleanupService from "./cleanup-service.js";
 import { runDoctorConfigPreflight } from "./doctor-config-preflight.js";
@@ -63,6 +63,7 @@ const missingConfigBackup = {
   gateway: { mode: "local", port: 19201 },
   plugins: { enabled: false },
 };
+const globalPostgres = { engine: "postgres" } as const;
 
 it.for([
   { scenario: "matching .last-good", suffix: ".last-good", restore: true },
@@ -73,24 +74,53 @@ it.for([
   { scenario: "a redacted .bak", suffix: ".bak", redacted: true },
   { scenario: "a redacted .last-good", suffix: ".last-good", redacted: true },
   { scenario: "a newer writer", suffix: ".bak", newer: true },
+  {
+    scenario: "a newer .bak and a compatible .last-good",
+    suffix: ".bak",
+    newer: true,
+    fallback: true,
+    restore: true,
+  },
+  { scenario: "global PostgreSQL", suffix: ".bak", database: globalPostgres },
+  {
+    scenario: "agent-only PostgreSQL",
+    suffix: ".bak",
+    database: { families: { agent: { engine: "postgres" } } },
+  },
   { scenario: "an update in progress", suffix: ".bak", updating: true },
 ])("handles a missing config with $scenario", async (row, { configPath, home }) => {
-  const { suffix, restore, noHealth, tampered, redacted, newer, updating } = row;
+  const { suffix, restore, noHealth, tampered, redacted, newer, updating, fallback, database } =
+    row;
   const backupPath = `${configPath}${suffix}`;
   const config = {
     ...missingConfigBackup,
     ...(redacted ? { gateway: { ...missingConfigBackup.gateway, auth: { token: "***" } } } : {}),
     ...(newer ? { meta: { lastTouchedVersion: "9999.1.1" } } : {}),
+    ...(database ? { database } : {}),
   };
   const raw = `// Authored config\n${JSON.stringify(config, null, 2)}\n`;
   const backup = tampered ? raw.replace("19201", "19202") : raw;
+  const restoredPath = fallback ? `${configPath}.last-good` : backupPath;
+  const restoredRaw = fallback ? JSON.stringify(missingConfigBackup, null, 2) : raw;
   await fs.writeFile(backupPath, backup);
+  if (fallback) {
+    await fs.writeFile(restoredPath, restoredRaw);
+  }
   if (!noHealth) {
     const fingerprint = createConfigHealthFingerprint({ raw, parsed: config, stat: null });
     patchConfigHealthEntryToStore(
       { env: process.env, homedir: () => home, logger: console },
       configPath,
-      { lastKnownGood: fingerprint, lastPromotedGood: fingerprint },
+      {
+        lastKnownGood: fingerprint,
+        lastPromotedGood: fallback
+          ? createConfigHealthFingerprint({
+              raw: restoredRaw,
+              parsed: missingConfigBackup,
+              stat: null,
+            })
+          : fingerprint,
+      },
     );
   }
   note.mockClear();
@@ -104,24 +134,51 @@ it.for([
   expect(result.snapshot.exists).toBe(Boolean(restore));
   await expectFiles({ [backupPath]: backup });
   await expectClobbered(configPath);
+  const notes = note.mock.calls.map(([message]) => String(message));
+  const skippedNotes = notes.filter((message) => message.includes("Doctor skipped"));
   if (!restore) {
     await expect(fs.lstat(configPath)).rejects.toMatchObject({ code: "ENOENT" });
+    if (newer || database) {
+      expect(skippedNotes).toHaveLength(1);
+      expect(skippedNotes[0]).toContain(backupPath);
+      expect(skippedNotes[0]).toContain(newer ? "older than the config" : "selects PostgreSQL");
+      expect(skippedNotes[0]).toContain(`copy the verified backup to ${configPath}`);
+      expect(skippedNotes[0]).toContain("doctor --fix");
+    } else {
+      expect(skippedNotes).toHaveLength(0);
+    }
     return;
   }
-  await expectFiles({ [configPath]: backup });
-  const notes = note.mock.calls.map(([message]) => String(message)).join("\n");
-  expect(notes).toContain(`The config file was missing and was recovered from ${backupPath}.`);
-  expect(notes).toContain("reset --scope config");
+  await expectFiles({ [configPath]: restoredRaw, [restoredPath]: restoredRaw });
+  expect(skippedNotes).toHaveLength(0);
+  const configNotes = notes.join("\n");
+  expect(configNotes).toContain(
+    `The config file was missing and was recovered from ${restoredPath}.`,
+  );
+  expect(configNotes).toContain("reset --scope config");
   expect(listConfigAuditRecordsForTests({ env: process.env, homedir: () => home })).toContainEqual(
     expect.objectContaining({
       event: "config.observe",
       exists: false,
       clobberedPath: null,
       restoredFromBackup: true,
-      restoredBackupPath: backupPath,
+      restoredBackupPath: restoredPath,
     }),
   );
 });
+
+async function onboardConfigReset(home: string, runtime: RuntimeEnv) {
+  const trash = vi.spyOn(fsSafe, "movePathToTrash").mockImplementationOnce(async (source) => {
+    const trashed = path.join(home, "trashed-config.json");
+    await fs.rename(source, trashed);
+    return trashed;
+  });
+  try {
+    await handleReset("config", path.join(home, "workspace"), runtime);
+  } finally {
+    trash.mockRestore();
+  }
+}
 
 it.for([
   { reset: "config", scope: "config" },
@@ -145,16 +202,7 @@ it.for([
     expect(await io.promoteConfigSnapshotToLastKnownGood(snapshot)).toBe(true);
     const runtime = { ...createNonExitingRuntime(), log: vi.fn(), error: vi.fn() };
     if (row.scope === "onboard") {
-      const trash = vi.spyOn(fsSafe, "movePathToTrash").mockImplementationOnce(async (source) => {
-        const trashed = path.join(home, "trashed-config.json");
-        await fs.rename(source, trashed);
-        return trashed;
-      });
-      try {
-        await handleReset("config", path.join(home, "workspace"), runtime);
-      } finally {
-        trash.mockRestore();
-      }
+      await onboardConfigReset(home, runtime);
     } else {
       const stop = vi.spyOn(cleanupService, "stopGatewayForCleanup").mockResolvedValue(true);
       try {
@@ -227,23 +275,59 @@ it("keeps the previous config deleted when reset runs without a state database",
   expect(second.snapshot.sourceConfig.gateway?.mode).toBeUndefined();
 });
 
-it("reports a reset that could not be recorded", async ({ configPath }) => {
-  await fs.writeFile(configPath, JSON.stringify(missingConfigBackup));
-  await fs.writeFile(`${configPath}.last-good`, JSON.stringify(missingConfigBackup));
-  const patch = vi
-    .spyOn(configHealthState, "patchConfigHealthEntryToStore")
-    .mockImplementationOnce(() => undefined);
+it.for([
+  { entry: "reset", store: "unwritable SQLite" },
+  { entry: "onboard", store: "unwritable SQLite" },
+  { entry: "reset", store: "PostgreSQL" },
+  { entry: "onboard", store: "PostgreSQL" },
+])(
+  "removes the config with $entry using $store",
+  async ({ entry, store }, { configPath, home }) => {
+    const postgres = store === "PostgreSQL";
+    const raw = JSON.stringify({
+      ...missingConfigBackup,
+      ...(postgres ? { database: globalPostgres } : {}),
+    });
+    await fs.writeFile(configPath, raw);
+    await fs.writeFile(`${configPath}.last-good`, raw);
+    const patch = vi
+      .spyOn(configHealthState, "patchConfigHealthEntryToStore")
+      .mockImplementationOnce(() => undefined);
+    const runtime = { ...createNonExitingRuntime(), log: vi.fn(), error: vi.fn() };
+    try {
+      if (entry === "onboard") {
+        await onboardConfigReset(home, runtime);
+      } else {
+        await resetCommand(runtime, { scope: "config", yes: true, nonInteractive: true });
+      }
+      await expect(fs.lstat(configPath)).rejects.toMatchObject({ code: "ENOENT" });
+      if (postgres) {
+        expect(patch).not.toHaveBeenCalled();
+        expect(runtime.error).not.toHaveBeenCalled();
+      } else {
+        expect(patch).toHaveBeenCalledOnce();
+        expect(runtime.error).toHaveBeenCalledExactlyOnceWith(
+          expect.stringContaining("the reset could not be recorded"),
+        );
+      }
+    } finally {
+      patch.mockRestore();
+    }
+  },
+);
+
+it("ignores a config path set inside the config being reset", async ({ configPath, home }) => {
+  const otherPath = path.join(home, "other.json");
+  await fs.writeFile(otherPath, JSON.stringify({ database: { engine: "postgres" } }));
+  const config = { ...missingConfigBackup, env: { vars: { OPENCLAW_CONFIG_PATH: otherPath } } };
+  await fs.writeFile(configPath, JSON.stringify(config));
+  await fs.writeFile(`${configPath}.last-good`, JSON.stringify(config));
+  const envPath = process.env.OPENCLAW_CONFIG_PATH;
   const runtime = { ...createNonExitingRuntime(), log: vi.fn(), error: vi.fn() };
-  try {
-    await expect(
-      resetCommand(runtime, { scope: "config", yes: true, nonInteractive: true }),
-    ).rejects.toMatchObject({ code: 1 });
-  } finally {
-    patch.mockRestore();
-  }
-  expect(runtime.error).toHaveBeenCalledWith(
-    expect.stringContaining("the reset could not be recorded"),
-  );
+  await resetCommand(runtime, { scope: "config", yes: true, nonInteractive: true });
+  expect(process.env.OPENCLAW_CONFIG_PATH).toBe(envPath);
+  const deps = { env: process.env, homedir: () => home, logger: console };
+  expect(readConfigHealthStateFromStore(deps).entries?.[configPath]?.lastKnownGood?.bytes).toBe(0);
 });
 
 it("promotes the first config written after a reset", async ({ configPath }) => {

@@ -4,6 +4,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
 import { readPersistedAuthProfileStoreRaw } from "../agents/auth-profiles/sqlite.js";
+import * as configHealthState from "../config/io.health-state.js";
 import { resolveSessionArtifactDirectory } from "../config/sessions/paths.js";
 import {
   loadSessionEntry,
@@ -467,7 +468,16 @@ describe("reset canonical sessions", () => {
         await expectFileText(credentials, "keep credentials");
 
         const before = await fs.readFile(databasePath);
-        await reset(runtime, false, true);
+        await fs.writeFile(`${state.configPath}.bak`, config);
+        error.mockClear();
+        const patch = vi.spyOn(configHealthState, "patchConfigHealthEntryToStore");
+        try {
+          await reset(runtime, false, true);
+          expect(patch).toHaveBeenCalledTimes(kind === "state" ? 0 : 1);
+          expect(error).not.toHaveBeenCalled();
+        } finally {
+          patch.mockRestore();
+        }
         await expectMissing(state.configPath, credentials);
         expect(await fs.readFile(databasePath)).toEqual(before);
       }),

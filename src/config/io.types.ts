@@ -156,3 +156,8 @@ export type ConfigRecoveryCandidatePreparation =
 export type PrepareConfigRecoveryCandidate = (
   candidate: ConfigRecoveryCandidate,
 ) => ConfigRecoveryCandidatePreparation;
+
+export type AcceptConfigRecoveryCandidate = (
+  candidate: ConfigRecoveryCandidate,
+  backupPath: string,
+) => boolean;

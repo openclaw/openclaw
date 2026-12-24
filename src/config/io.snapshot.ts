@@ -48,6 +48,7 @@ import {
   finalizeReadConfigSnapshotInternalResult,
 } from "./io.snapshot-shared.js";
 import type {
+  AcceptConfigRecoveryCandidate,
   BestEffortConfigSnapshot,
   ConfigSnapshotReadOptions,
   ConfigSnapshotMetadataReadOptions,
@@ -472,6 +473,7 @@ export async function prepareConfigRecoveryFromContext(
   context: ConfigIoContext,
   current: ConfigFileSnapshot,
   intent?: "doctor-repair",
+  acceptCandidate?: AcceptConfigRecoveryCandidate,
 ): Promise<PreparedConfigRecovery | null> {
   return await withArtifactPreservingStateReads(async () => {
     const recoverableSource = current.exists
@@ -503,6 +505,7 @@ export async function prepareConfigRecoveryFromContext(
       parsed: current.parsed,
       prepareBackup: previewContext.prepareRecoveryBackupCandidate,
       prepareBackupAsync: previewContext.prepareRecoveryBackupCandidateAsync,
+      acceptCandidate,
     });
     if (!plan) {
       return null;

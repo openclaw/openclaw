@@ -38,6 +38,7 @@ import { resolveConfigObserveSuspiciousReasons } from "./io.observe-suspicious.j
 import { hashConfigRaw, resolveGatewayMode } from "./io.read-helpers.js";
 import type { ConfigSnapshotReadMeasure, NormalizedConfigIoDeps } from "./io.read.types.js";
 import type {
+  AcceptConfigRecoveryCandidate,
   ConfigRecoveryCandidate,
   ConfigRecoveryCandidatePreparation,
   PrepareConfigRecoveryCandidate,
@@ -72,6 +73,7 @@ type ConfigRecoveryParams = {
   prepareBackupAsync?: (
     candidate: ConfigRecoveryCandidate,
   ) => Promise<ConfigRecoveryCandidatePreparation>;
+  acceptCandidate?: AcceptConfigRecoveryCandidate;
   assertCurrent?: () => void;
   allowBackupRecovery?: () => Promise<boolean>;
   measure?: ConfigSnapshotReadMeasure;
@@ -83,13 +85,26 @@ type ConfigReadRecoveryResult = Pick<ConfigRecoveryCandidate, "raw" | "parsed">;
 
 async function publishMissingConfig(params: {
   fs: typeof fs;
-  filePath: string;
+  publicationPath: string;
+  configPath: string;
+  backupPath: string;
   content: string;
   mode: number;
   assertCurrent: () => void;
 }): Promise<void> {
-  const { fs: ioFs, filePath, content, mode, assertCurrent } = params;
-  const tempPath = path.join(path.dirname(filePath), `.openclaw-recovery-${randomUUID()}.tmp`);
+  const {
+    fs: ioFs,
+    publicationPath,
+    configPath,
+    backupPath,
+    content,
+    mode,
+    assertCurrent,
+  } = params;
+  const tempPath = path.join(
+    path.dirname(publicationPath),
+    `.openclaw-recovery-${randomUUID()}.tmp`,
+  );
   assertCurrent();
   const temp = await ioFs.promises.open(tempPath, "wx", mode);
   try {
@@ -101,8 +116,8 @@ async function publishMissingConfig(params: {
     }
     assertCurrent();
     try {
-      await publishFileNoClobber(tempPath, filePath, {
-        strategy: "link-or-copy",
+      await publishFileNoClobber(tempPath, publicationPath, {
+        strategy: "link-required",
         durability: "degrade",
       });
     } catch (error) {
@@ -114,7 +129,10 @@ async function publishMissingConfig(params: {
           },
         );
       }
-      throw error;
+      throw new Error(
+        `Could not restore config from ${backupPath} to ${configPath}. Copy the backup to the config path manually, then run "openclaw doctor --fix" again. To start over instead, run "openclaw reset --scope config".`,
+        { cause: error },
+      );
     }
   } finally {
     await ioFs.promises.rm(tempPath, { force: true }).catch(() => undefined);
@@ -125,7 +143,7 @@ function createRecoveryCommitEffect(params: {
   deps: ObserveRecoveryDeps;
   configPath: string;
   raw: string;
-  sourceMissing?: boolean;
+  missingSourceBackupPath?: string;
   beforeCommit?: () => void;
 }): ConfigRecoveryEffect<void> {
   const { path: publicationPath, pathProof } = captureConfigRootWriteTarget(
@@ -156,10 +174,12 @@ function createRecoveryCommitEffect(params: {
         health,
         beforeCommit: params.beforeCommit,
         write: (assertCurrent) => {
-          if (params.sourceMissing) {
+          if (params.missingSourceBackupPath) {
             return publishMissingConfig({
               fs: params.deps.fs,
-              filePath: publicationPath,
+              publicationPath,
+              configPath: params.configPath,
+              backupPath: params.missingSourceBackupPath,
               content: params.raw,
               mode: options.mode,
               assertCurrent: () => {
@@ -420,7 +440,8 @@ function* planSuspiciousConfigRead(
     if (
       !prepared.ok ||
       ((promotedFallback || raw === null) &&
-        collectPollutedSecretPlaceholders(prepared.candidate.parsed).length > 0)
+        collectPollutedSecretPlaceholders(prepared.candidate.parsed).length > 0) ||
+      params.acceptCandidate?.(prepared.candidate, candidatePath) === false
     ) {
       continue;
     }
@@ -502,7 +523,7 @@ function* planSuspiciousConfigRead(
           deps,
           configPath,
           raw: preparedCandidate.raw,
-          sourceMissing: raw === null,
+          missingSourceBackupPath: raw === null ? backupPath : undefined,
           beforeCommit: () => {
             beforeCommit?.();
             assertUnchanged();

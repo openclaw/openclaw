@@ -26,6 +26,7 @@ import { displayPath, resolveConfigDir, shortenHomeInString, sleep } from "../ut
 import { VERSION } from "../version.js";
 import {
   moveToTrash,
+  readConfigBeforeReset,
   recordConfigReset,
   removeAgentSessions,
   removeWorkspaceDirs,
@@ -240,19 +241,20 @@ export async function handleReset(scope: ResetScope, workspaceDir: string, runti
     }
   };
 
+  const configPath = resolveConfigPath();
+  const cfg = await readConfigBeforeReset(configPath);
   if (scope !== "config") {
     await removeAgentSessions(
       {
         cfg: await readSourceConfigBestEffort(),
-        configPath: resolveConfigPath(),
+        configPath,
         stateDir: resolveStateDir(),
       },
       runtime,
     );
   }
-  const configPath = resolveConfigPath();
   await trashRequiredPath(configPath);
-  await recordConfigReset(configPath, runtime);
+  await recordConfigReset(configPath, runtime, cfg);
   if (scope === "config") {
     throwIfResetFailed(failures);
     return;
