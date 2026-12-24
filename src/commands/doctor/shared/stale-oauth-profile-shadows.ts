@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveAgentDir, listAgentEntries } from "../../../agents/agent-scope.js";
 import { hasUsableOAuthCredential } from "../../../agents/auth-profiles/credential-state.js";
 import {
@@ -94,13 +95,71 @@ async function collectCandidateAgentDirs(
   return { dirs: [...dirs].toSorted((left, right) => left.localeCompare(right)), warnings };
 }
 
+function parseOAuthScopes(scope: string | undefined): Set<string> {
+  const normalized = normalizeOptionalString(scope);
+  return new Set(normalized ? normalized.split(/\s+/u) : []);
+}
+
+function coversOAuthScopes(localScope: string | undefined, mainScope: string | undefined): boolean {
+  const localScopes = parseOAuthScopes(localScope);
+  if (localScopes.size === 0) {
+    return true;
+  }
+  const mainScopes = parseOAuthScopes(mainScope);
+  for (const scope of localScopes) {
+    if (!mainScopes.has(scope)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function canSharedOAuthCredentialReplaceLocal(
+  local: OAuthCredential,
+  main: OAuthCredential,
+): boolean {
+  if (normalizeOptionalString(local.authFlow) !== normalizeOptionalString(main.authFlow)) {
+    return false;
+  }
+  if (
+    !coversOAuthScopes(local.grantedScope, main.grantedScope) ||
+    !coversOAuthScopes(local.authorizationScope, main.authorizationScope)
+  ) {
+    return false;
+  }
+  const localProjectId = normalizeOptionalString(local.projectId);
+  if (localProjectId !== undefined && localProjectId !== normalizeOptionalString(main.projectId)) {
+    return false;
+  }
+  const localTokenEndpoint = normalizeOptionalString(local.tokenEndpoint);
+  if (
+    localTokenEndpoint !== undefined &&
+    localTokenEndpoint !== normalizeOptionalString(main.tokenEndpoint)
+  ) {
+    return false;
+  }
+  const localDeviceAuthEndpoint = normalizeOptionalString(local.deviceAuthorizationEndpoint);
+  if (
+    localDeviceAuthEndpoint !== undefined &&
+    localDeviceAuthEndpoint !== normalizeOptionalString(main.deviceAuthorizationEndpoint)
+  ) {
+    return false;
+  }
+  return true;
+}
+
 function shouldRemoveLocalOAuthShadow(params: {
   local: OAuthCredential;
   main: OAuthCredential | undefined;
   now: number;
 }): boolean {
   const { local, main, now } = params;
-  if (!main || isLegacyOAuthRef(local.oauthRef) || local.provider !== main.provider) {
+  if (
+    !main ||
+    isLegacyOAuthRef(local.oauthRef) ||
+    local.provider !== main.provider ||
+    !canSharedOAuthCredentialReplaceLocal(local, main)
+  ) {
     return false;
   }
   if (areOAuthCredentialsEquivalent(local, main)) {

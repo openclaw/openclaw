@@ -207,6 +207,97 @@ describe("stale OAuth profile shadow doctor repair", () => {
     expect(loadPersistedAuthProfileStore()?.profiles).toEqual(shared.profiles);
   });
 
+  it("keeps a local OAuth login when the newer shared login has narrower flow or scopes", async () => {
+    writeConfigMachineState(SHARED_AUTH_STORE_STATE_KEY, { location: "state-db" });
+    const mainDir = path.join(stateDir, "agents", "main", "agent");
+    const chatProfileId = "openai:chat";
+    const scopedProfileId = "openai:scoped";
+    const replaceableProfileId = "openai:replaceable";
+    const baseIdentity = {
+      provider: "openai",
+      issuer: "https://auth.example.test",
+      clientId: "client-1",
+      accountId: "acct-shared",
+    };
+    const localChat = oauthCredential({
+      ...baseIdentity,
+      access: "local-chat-access",
+      refresh: "local-chat-refresh",
+      expires: now + 1_800_000,
+      authFlow: "chatgpt-token-sharing",
+      grantedScope: "openid resource.invoke chatgpt.tokens.use.direct",
+    });
+    const localScoped = oauthCredential({
+      ...baseIdentity,
+      access: "local-scoped-access",
+      refresh: "local-scoped-refresh",
+      expires: now + 1_800_000,
+      authFlow: "chatgpt-token-sharing",
+      grantedScope: "openid resource.invoke chatgpt.tokens.use.direct",
+    });
+    const localReplaceable = oauthCredential({
+      ...baseIdentity,
+      access: "local-old-access",
+      refresh: "local-old-refresh",
+      expires: now + 1_800_000,
+      authFlow: "chatgpt-token-sharing",
+      grantedScope: "openid resource.invoke",
+    });
+    writePersistedAuthProfileStoreRaw({
+      version: 1,
+      profiles: {
+        [chatProfileId]: oauthCredential({
+          ...baseIdentity,
+          access: "shared-identity-access",
+          refresh: "shared-identity-refresh",
+          expires: now + 3_600_000,
+          authFlow: "chatgpt-identity",
+          grantedScope: "openid",
+        }),
+        [scopedProfileId]: oauthCredential({
+          ...baseIdentity,
+          access: "shared-narrow-access",
+          refresh: "shared-narrow-refresh",
+          expires: now + 3_600_000,
+          authFlow: "chatgpt-token-sharing",
+          grantedScope: "openid resource.invoke",
+        }),
+        [replaceableProfileId]: oauthCredential({
+          ...baseIdentity,
+          access: "shared-covering-access",
+          refresh: "shared-covering-refresh",
+          expires: now + 3_600_000,
+          authFlow: "chatgpt-token-sharing",
+          grantedScope: "openid profile resource.invoke chatgpt.tokens.use.direct",
+        }),
+      },
+    });
+    writePersistedAuthProfileStoreRaw(
+      {
+        version: 1,
+        profiles: {
+          [chatProfileId]: localChat,
+          [scopedProfileId]: localScoped,
+          [replaceableProfileId]: localReplaceable,
+        },
+      },
+      mainDir,
+    );
+
+    const { hits } = await scanStaleOAuthProfileShadows({ cfg: {}, now });
+    expect(hits).toEqual([
+      expect.objectContaining({ agentDir: mainDir, profileId: replaceableProfileId }),
+    ]);
+
+    const result = await repairStaleOAuthProfileShadows({ cfg: {} });
+    expect(result.warnings).toEqual([]);
+    expect(result.changes).toHaveLength(1);
+    expect(loadPersistedAuthProfileStore(mainDir)?.profiles).toEqual({
+      [chatProfileId]: localChat,
+      [scopedProfileId]: localScoped,
+    });
+  });
+
   it("repairs shadows against the OPENCLAW_AGENT_DIR shared-main store", async () => {
     const profileId = "anthropic:default";
     const relocatedMainAgentDir = path.join(tempRoot, "relocated-main-agent");
