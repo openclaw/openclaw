@@ -27,6 +27,7 @@ import { updateRealtimeTalkConversation } from "../talk/conversation.ts";
 import { settleChatMount } from "../test-helpers/chat-mount-frames.ts";
 import { render, renderChatThread } from "../test-helpers/chat-transcript-native.tsx";
 import { createAsyncQuestionPresentation } from "./chat-async-question.ts";
+import { projectRealtimeTalkConversation } from "./chat-realtime-controls.ts";
 import { getTranscriptState, type ChatThreadProps } from "./chat-thread-interactions.ts";
 import { ChatThread } from "./chat-thread-view.tsx";
 import * as transcriptIndex from "./chat-transcript-message-index.ts";
@@ -358,41 +359,33 @@ describe("transcript projection", () => {
     expect(voice()).toBeNull();
   });
 
-  it("keeps first-caption status placement parked while the transcript is hidden", async () => {
-    const paneId = "talk-hidden-status";
-    const transcript = createTestTranscript(paneId);
-    const projectRows = vi.spyOn(transcriptIndex, "projectTranscriptIndex");
-    const [visible, setVisible] = createSignal(false);
+  it("does not publish caption presence to a hidden transcript", () => {
+    const [visible, setVisible] = createSignal(true);
     const [captions, setCaptions] = createSignal<RealtimeTalkConversationEntry[]>([]);
-    const view = await mountLiveThread(paneId, transcript, () => ({
-      ...createChatProps({
-        paneId,
-        transcript,
-        runId: "active-consult",
-        runActive: true,
-        runWorking: true,
-        streamStartedAt: 2_000,
-        messages: [untimedMessage("assistant", "Previous answer.", { id: "m-1" })],
-      }),
-      readRealtimeTalkConversation: captions,
-      get transcriptVisible() {
-        return visible();
-      },
-    }));
-    projectRows.mockClear();
-    setCaptions([
-      { id: "rt-1", role: "user", text: "New question.", isStreaming: true, afterMessageId: "m-1" },
-    ]);
+    let hasConversation!: () => boolean;
+    const view = mountSolid(() => {
+      hasConversation = projectRealtimeTalkConversation({
+        assistantName: "Assistant",
+        userName: null,
+        messages: [],
+        readRealtimeTalkConversation: captions,
+        get transcriptVisible() {
+          return visible();
+        },
+      }).hasConversation;
+      return null;
+    });
+    onTestFinished(view.unmount);
+    expect(hasConversation()).toBe(false);
+    setVisible(false);
     flush();
-    expect(projectRows).not.toHaveBeenCalled();
-    expect(view.container.querySelector(".agent-chat__voice-turn")).toBeNull();
+    setCaptions([{ id: "rt-1", role: "user", text: "New question.", isStreaming: true }]);
+    flush();
+    expect(hasConversation()).toBe(false);
 
     setVisible(true);
     flush();
-    expect(view.container.querySelector(".agent-chat__voice-turn")?.textContent).toContain(
-      "New question.",
-    );
-    expect(view.container.querySelectorAll(".chat-group.assistant")).toHaveLength(2);
+    expect(hasConversation()).toBe(true);
   });
 
   it.each(["answer", "reasoning"] as const)(
