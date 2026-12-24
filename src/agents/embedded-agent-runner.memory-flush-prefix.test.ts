@@ -10,6 +10,7 @@ import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { loadAndActivateRootPluginRegistry } from "../plugins/loader.js";
 import { clearActivePluginRegistry } from "../plugins/runtime.js";
 import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
+import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { prepareSystemAgentRunAdmission } from "./admitted-run-context.js";
 import { bindSessionMcpRuntimeTestScheduler } from "./agent-bundle-mcp-manager.test-support.js";
@@ -112,6 +113,15 @@ it.each([
         workspaceDir: state.workspaceDir,
         throwOnLoadError: true,
       });
+      const [sessionUserProfileId, otherUserProfileId] = await Promise.all(
+        ["alice", "bob"].map(async (name) => {
+          const { id } = ensureProfileForEmail(`${name}@example.test`);
+          const personalDir = path.join(state.workspaceDir, "users", id);
+          await fs.mkdir(personalDir, { recursive: true });
+          await fs.writeFile(path.join(personalDir, "USER.md"), `${name} preferences`);
+          return id;
+        }),
+      );
       const sessionId = "flush-wire-source";
       const sessionKey = "agent:main:" + sessionId;
       const target = {
@@ -198,7 +208,7 @@ it.each([
         operatorProfileId: "wire-operator",
         sessionUserProfileId:
           pluginPlan || arm === "scheduled-different-profile" || arm === "overflow"
-            ? "wire-session-user"
+            ? sessionUserProfileId
             : undefined,
         thinkLevel: "off" as const,
         senderIsOwner: true,
@@ -220,7 +230,9 @@ it.each([
         expect(requests).toHaveLength(2);
         const followupRun = createTestFollowupRun({
           ...common,
-          ...(arm === "scheduled-different-profile" ? { sessionUserProfileId: "other-user" } : {}),
+          ...(arm === "scheduled-different-profile"
+            ? { sessionUserProfileId: otherUserProfileId }
+            : {}),
           ...(arm === "different-model"
             ? { model: "other-flush-model", modelSelectionLocked: true }
             : {}),
