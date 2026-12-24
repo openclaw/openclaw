@@ -15,7 +15,11 @@ import { resolveCliDatabaseProcessRole } from "./cli/database-process-role.js";
 import { CliArgumentError } from "./cli/expected-cli-error.js";
 import { shouldPreserveGatewayProcessArgv } from "./cli/gateway-run-argv.js";
 import { tryOutputPrecomputedCommandHelp } from "./cli/precomputed-help.js";
-import { applyCliProfileEnv, parseCliProfileArgs } from "./cli/profile.js";
+import {
+  applyCliProfileEnv,
+  parseCliProfileArgs,
+  resolveCliProfileEnvError,
+} from "./cli/profile.js";
 import { isNativeHookRelayArgv } from "./cli/respawn-policy.js";
 import {
   isUpdateAdmissionInvocation,
@@ -57,6 +61,9 @@ const ENTRY_WRAPPER_PAIRS = [
 ] as const;
 
 async function writeCapturedCliArgumentError(message: string): Promise<void> {
+  if (resolveCliProfileEnvError()) {
+    delete process.env.OPENCLAW_PROFILE;
+  }
   const { loadCliDotEnv } = await import("./cli/dotenv.js");
   loadCliDotEnv();
   await configureGatewayStartupTraceConsoleFormatting(gatewayEntryStartupTrace);
@@ -385,6 +392,10 @@ export async function runMainOrRootHelp(
         requestExitAfterOneShotOutput(defaultRuntime, exitCode);
         return;
       }
+      const profileEnvError = resolveCliProfileEnvError();
+      if (profileEnvError) {
+        delete process.env.OPENCLAW_PROFILE;
+      }
       if (await tryHandleRootHelpFastPath(argv)) {
         await flushEntryStartupTraceForEarlyReturn(argv);
         requestExitAfterOneShotOutput(defaultRuntime);
@@ -393,6 +404,12 @@ export async function runMainOrRootHelp(
       if (await tryHandlePrecomputedCommandHelpFastPath(argv)) {
         await flushEntryStartupTraceForEarlyReturn(argv);
         requestExitAfterOneShotOutput(defaultRuntime);
+        return;
+      }
+      if (profileEnvError) {
+        await writeCapturedCliArgumentError(profileEnvError);
+        process.exitCode = 2;
+        requestExitAfterOneShotOutput(defaultRuntime, 2);
         return;
       }
       const { runCli } = await gatewayEntryStartupTrace.measure(

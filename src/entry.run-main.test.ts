@@ -58,6 +58,39 @@ describe("entry run-main boundary", () => {
     }
   });
 
+  it.each<[string, NodeJS.ProcessEnv, string[], "rejected" | "help" | "runs"]>([
+    ["rejects", {}, ["status"], "rejected"],
+    ["rejects a container command with", {}, ["--container", "demo", "status"], "rejected"],
+    ["shows root help with", {}, ["--help"], "help"],
+    ["keeps a custom state dir with", { OPENCLAW_STATE_DIR: "/custom" }, ["status"], "runs"],
+    ["keeps a custom workspace with", { OPENCLAW_WORKSPACE_DIR: "/custom" }, ["status"], "runs"],
+  ])("%s an invalid OPENCLAW_PROFILE", async (_name, overrides, args, outcome) => {
+    for (const key of ["OPENCLAW_CONTAINER", "OPENCLAW_STATE_DIR", "OPENCLAW_WORKSPACE_DIR"]) {
+      vi.stubEnv(key, overrides[key]);
+    }
+    vi.stubEnv("OPENCLAW_PROFILE", "my profile");
+    const runCli = vi.fn(async () => {});
+    const outputPrecomputedRootHelpText = vi.fn(() => true);
+    // mock-isolation: Observe whether startup reaches command loading without running a command.
+    vi.doMock("./cli/run-main.js", () => ({ runCli }));
+    // mock-isolation: Built help metadata is absent from source checkouts.
+    vi.doMock("./cli/root-help-metadata.js", () => ({ outputPrecomputedRootHelpText }));
+    try {
+      await runMainOrRootHelp(["node", "openclaw", ...args]);
+    } finally {
+      vi.doUnmock("./cli/root-help-metadata.js");
+    }
+    expect(runCli).toHaveBeenCalledTimes(outcome === "runs" ? 1 : 0);
+    expect(outputPrecomputedRootHelpText).toHaveBeenCalledTimes(outcome === "help" ? 1 : 0);
+    expect(process.env.OPENCLAW_PROFILE).toBe(outcome === "runs" ? "my profile" : undefined);
+    expect(process.exitCode ?? 0).toBe(outcome === "rejected" ? 2 : 0);
+    expect(errorSpy.mock.calls).toEqual(
+      outcome === "rejected"
+        ? [[expect.stringContaining('Invalid OPENCLAW_PROFILE "my profile"')]]
+        : [],
+    );
+  });
+
   const newer = new StartupMaintenanceRequiredError("newer-schema", "State schema is too new");
   it.each([
     { command: "run", error: newer, code: 78 },

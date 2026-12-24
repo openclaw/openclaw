@@ -15,6 +15,7 @@ import { getCommandPathWithRootOptions, getPrimaryCommand } from "./argv.js";
 import { parseCliContainerArgs } from "./container-target.js";
 import {
   isValidProfileName,
+  normalizeProfileName,
   resolveProfileGatewayPort,
   resolveProfileStateDir,
 } from "./profile-utils.js";
@@ -115,6 +116,19 @@ function selectPairCodeProfile(
   return { ok: true, profile: codeProfile, argv };
 }
 
+export function resolveCliProfileEnvError(env: NodeJS.ProcessEnv = process.env): string | null {
+  const profile = normalizeOptionalString(env.OPENCLAW_PROFILE);
+  if (
+    !profile ||
+    isValidProfileName(profile) ||
+    normalizeOptionalString(env.OPENCLAW_STATE_DIR) ||
+    normalizeOptionalString(env.OPENCLAW_WORKSPACE_DIR)
+  ) {
+    return null;
+  }
+  return `Invalid OPENCLAW_PROFILE ${JSON.stringify(profile)} (use letters, numbers, "_", "-" only). Correct or unset it.`;
+}
+
 export function applyCliProfileEnv(params: {
   profile: string;
   env?: NodeJS.ProcessEnv;
@@ -127,7 +141,7 @@ export function applyCliProfileEnv(params: {
     return;
   }
 
-  const inheritedProfile = normalizeOptionalString(env.OPENCLAW_PROFILE) ?? "default";
+  const inheritedProfile = normalizeProfileName(env.OPENCLAW_PROFILE) ?? "default";
   const existingStateDir = normalizeOptionalString(env.OPENCLAW_STATE_DIR);
   const existingConfigPath = normalizeOptionalString(env.OPENCLAW_CONFIG_PATH);
   const inheritedProfileStateDir = resolveProfileStateDir(inheritedProfile, env, homedir);
