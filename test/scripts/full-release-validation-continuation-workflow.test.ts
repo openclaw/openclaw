@@ -16,6 +16,7 @@ const workflow = parse(source) as {
     {
       if?: string;
       uses?: string;
+      outputs?: Record<string, string>;
       secrets?: Record<string, string>;
       env?: Record<string, string>;
       with?: Record<string, unknown>;
@@ -45,8 +46,8 @@ function step(job: string, name: string) {
   return match;
 }
 
-it("binds both release callers to the admitted managed Boat watcher", () => {
-  const revision = "ec3f0296a7df35dd69c5dd544dcf1ef93a16fe0b";
+it("binds both release callers to the admitted GitHub-hosted watcher", () => {
+  const revision = "7c2b81b8648c4e02ec43948874c645330c112c9e";
   expect(workflow.jobs).not.toHaveProperty("boat_release_runners");
   expect(workflow.jobs).not.toHaveProperty("cleanup_boat_release_runners");
   for (const name of ["release_decision", "diagnostic_drain"]) {
@@ -61,11 +62,42 @@ it("binds both release callers to the admitted managed Boat watcher", () => {
       "release_execution_plan",
     ]);
     expect(caller.if).toBe("always()");
-    expect(caller.with?.runner_label).toBe("boat");
-    expect(caller.secrets).toEqual({
-      BOAT_API_KEY: "${{ secrets.BOAT_API_KEY }}",
-      BOAT_RUNNER_APP_PRIVATE_KEY: "${{ secrets.BOAT_RUNNER_APP_PRIVATE_KEY }}",
-    });
+    const selector = workflowJob("resolve_target").outputs?.hosted_watchers;
+    const label = caller.with?.runner_label;
+    assert(selector && typeof label === "string" && caller.secrets);
+    const secrets = { BOAT_API_KEY: "key", BOAT_RUNNER_APP_PRIVATE_KEY: "private" };
+    expect(Object.keys(caller.secrets)).toEqual(Object.keys(secrets));
+    for (const [ref, profile, version, sha, hosted] of [
+      ["release/2026.12.24", "beta", "2026.12.24-beta.1", "a", true],
+      ["refs/heads/release/2026.12.24", "beta", "2026.12.24-beta.1", "a", true],
+      ["release/2026.12.21", "beta", "2026.12.24-beta.1", "a", false],
+      ["release/2026.12.24", "stable", "2026.12.24-beta.1", "a", false],
+      ["release/2026.12.24", "beta", "2026.12.24-beta.2", "a", false],
+      ["release/2026.12.24", "beta", "2026.12.24-beta.1", "b", false],
+    ] as const) {
+      const selected = runInNewContext(selector.slice(3, -2), {
+        github: {
+          repository: "openclaw/openclaw",
+          event_name: "workflow_dispatch",
+          ref: "refs/heads/release-ci/test",
+          sha: "a",
+        },
+        startsWith: (value: string, prefix: string) => value.startsWith(prefix),
+        inputs: { target_context_ref: ref, release_profile: profile },
+        steps: {
+          resolve: { outputs: { sha } },
+          release_inputs: { outputs: { target_version: version } },
+        },
+      });
+      expect(selected).toBe(hosted);
+      const needs = { resolve_target: { outputs: { hosted_watchers: String(selected) } } };
+      expect(runInNewContext(label.slice(3, -2), { needs })).toBe(hosted ? "ubuntu-24.04" : "boat");
+      for (const [key, expression] of Object.entries(caller.secrets)) {
+        expect(runInNewContext(expression.slice(3, -2), { needs, secrets })).toBe(
+          hosted ? "" : secrets[key as keyof typeof secrets],
+        );
+      }
+    }
     const admission = caller.with?.source_admitted;
     assert(typeof admission === "string");
     for (const result of ["success", "failure", "cancelled", "skipped"]) {
@@ -80,15 +112,16 @@ it("binds both release callers to the admitted managed Boat watcher", () => {
     );
   }
   const selectedSource = readFileSync(
-    "test/scripts/fixtures/full-release-state-watcher-ec3f029.yml",
+    "test/scripts/fixtures/full-release-state-watcher-7c2b81b.yml",
     "utf8",
   );
   expect(createHash("sha256").update(selectedSource).digest("hex")).toBe(
-    "e426959d9b6958f066acbe05c7cd76d6689dfbc3d052d9252caceb481f83cb24",
+    "19fcfe65a663cf9868617709901862a2cb5552b446ccbc6a18db60476eef0782",
   );
   const selected = parse(selectedSource);
   expect(Object.keys(selected.jobs)).toEqual(["provision", "watch", "startup", "cleanup"]);
   expect(selected.jobs.watch["runs-on"]).toContain("vars.BOAT_RELEASE_RUNNER_GROUP");
+  expect(selected.jobs.watch["runs-on"]).toContain("inputs.runner_label == 'ubuntu-24.04'");
   expect(selected.jobs.watch["runs-on"]).toContain("needs.provision.outputs.label");
   expect(selected.jobs.watch.needs).toEqual(["provision"]);
   expect(selected.jobs.cleanup.needs).toEqual(["provision", "watch"]);

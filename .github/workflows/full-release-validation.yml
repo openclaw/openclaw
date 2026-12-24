@@ -209,6 +209,10 @@ jobs:
       cross_os_suite_filter: ${{ steps.filters.outputs.cross_os_suite_filter }}
       candidate_required: ${{ steps.candidate_request.outputs.required }}
       target_version: ${{ steps.release_inputs.outputs.target_version }}
+      hosted_watchers: >-
+        ${{ github.repository == 'openclaw/openclaw' && github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/release-ci/') &&
+        (inputs.target_context_ref == 'release/2026.12.24' || inputs.target_context_ref == 'refs/heads/release/2026.12.24') && inputs.release_profile == 'beta' &&
+        steps.resolve.outputs.sha == github.sha && steps.release_inputs.outputs.target_version == '2026.12.24-beta.1' }}
       coverage_policy: ${{ steps.release_inputs.outputs.coverage_policy }}
       ci_release_scope: ${{ steps.release_inputs.outputs.ci_release_scope }}
       skip_package_telegram_e2e: ${{ steps.release_inputs.outputs.skip_package_telegram_e2e }}
@@ -2833,11 +2837,11 @@ jobs:
         release_execution_plan,
       ]
     if: always()
-    uses: openclaw/openclaw/.github/workflows/full-release-state-watcher.yml@ec3f0296a7df35dd69c5dd544dcf1ef93a16fe0b
+    uses: openclaw/openclaw/.github/workflows/full-release-state-watcher.yml@7c2b81b8648c4e02ec43948874c645330c112c9e
     with:
       mode: decision
       source_admitted: ${{ needs.resolve_target.result == 'success' }}
-      runner_label: boat
+      runner_label: ${{ needs.resolve_target.outputs.hosted_watchers == 'true' && 'ubuntu-24.04' || 'boat' }}
       fail_fast: ${{ inputs.fail_fast }}
       release_profile: ${{ inputs.release_profile }}
       rerun_group: ${{ inputs.rerun_group }}
@@ -2848,8 +2852,8 @@ jobs:
       plugin_npm_preparation_result: ${{ needs.prepare_plugin_npm.result }}
       docker_preparation_result: ${{ needs.prepare_docker_release.result }}
     secrets:
-      BOAT_API_KEY: ${{ secrets.BOAT_API_KEY }}
-      BOAT_RUNNER_APP_PRIVATE_KEY: ${{ secrets.BOAT_RUNNER_APP_PRIVATE_KEY }}
+      BOAT_API_KEY: ${{ needs.resolve_target.outputs.hosted_watchers != 'true' && secrets.BOAT_API_KEY || '' }}
+      BOAT_RUNNER_APP_PRIVATE_KEY: ${{ needs.resolve_target.outputs.hosted_watchers != 'true' && secrets.BOAT_RUNNER_APP_PRIVATE_KEY || '' }}
 
   diagnostic_drain:
     name: Diagnostic Drain
@@ -2864,11 +2868,11 @@ jobs:
         release_execution_plan,
       ]
     if: always()
-    uses: openclaw/openclaw/.github/workflows/full-release-state-watcher.yml@ec3f0296a7df35dd69c5dd544dcf1ef93a16fe0b
+    uses: openclaw/openclaw/.github/workflows/full-release-state-watcher.yml@7c2b81b8648c4e02ec43948874c645330c112c9e
     with:
       mode: drain
       source_admitted: ${{ needs.resolve_target.result == 'success' }}
-      runner_label: boat
+      runner_label: ${{ needs.resolve_target.outputs.hosted_watchers == 'true' && 'ubuntu-24.04' || 'boat' }}
       fail_fast: ${{ inputs.fail_fast }}
       release_profile: ${{ inputs.release_profile }}
       rerun_group: ${{ inputs.rerun_group }}
@@ -2879,8 +2883,8 @@ jobs:
       plugin_npm_preparation_result: ${{ needs.prepare_plugin_npm.result }}
       docker_preparation_result: ${{ needs.prepare_docker_release.result }}
     secrets:
-      BOAT_API_KEY: ${{ secrets.BOAT_API_KEY }}
-      BOAT_RUNNER_APP_PRIVATE_KEY: ${{ secrets.BOAT_RUNNER_APP_PRIVATE_KEY }}
+      BOAT_API_KEY: ${{ needs.resolve_target.outputs.hosted_watchers != 'true' && secrets.BOAT_API_KEY || '' }}
+      BOAT_RUNNER_APP_PRIVATE_KEY: ${{ needs.resolve_target.outputs.hosted_watchers != 'true' && secrets.BOAT_RUNNER_APP_PRIVATE_KEY || '' }}
 
   summary:
     name: Verify full validation
