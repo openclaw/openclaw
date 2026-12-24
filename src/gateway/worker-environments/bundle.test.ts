@@ -299,6 +299,50 @@ describe("worker bundle producer", () => {
     });
   });
 
+  it("leaves package-shipped wasm out of npm Zstd storage and restores the same bundle", async () => {
+    await withTestDir({ prefix: "openclaw-worker-zstd-shared-" }, async (root) => {
+      const packageRoot = path.join(root, "package");
+      await writeFixture(packageRoot);
+      const wasm = Buffer.from("\0asm-quickjs-fixture");
+      const sourcePath = path.join(packageRoot, "dist/extensions/code-mode-quickjs/assets");
+      await fs.mkdir(sourcePath, { recursive: true });
+      await fs.writeFile(path.join(sourcePath, "quickjs.wasm"), wasm);
+      await fs.writeFile(artifactPath(packageRoot, "worker-chunk-quickjs.wasm"), wasm);
+      const source = await producer(packageRoot, path.join(root, "source-cache")).prepare();
+      const archive = await preparePackagedWorkerBundle(packageRoot, "zstd");
+      const archived: string[] = [];
+      await tar.list({ file: archive, onEntry: (entry) => void archived.push(entry.path) });
+      expect(archived).not.toContain("worker-chunk-quickjs.wasm");
+      await fs.rm(path.join(packageRoot, "dist/worker"), { recursive: true });
+
+      const restored = await producer(packageRoot, path.join(root, "cache")).prepare();
+      expect(restored.bundleHash).toBe(source.bundleHash);
+      await expect(producer(packageRoot, path.join(root, "cache")).prepare()).resolves.toEqual(
+        restored,
+      );
+      const destination = path.join(root, "restored");
+      await extractWorkerBundleArchive({
+        tarballPath: restored.tarballPath,
+        destination,
+        expectedBundleHash: source.bundleHash,
+        limits: DEFAULT_WORKER_BUNDLE_ARCHIVE_LIMITS,
+      });
+      await expect(
+        fs.readFile(path.join(destination, "worker-chunk-quickjs.wasm")),
+      ).resolves.toEqual(wasm);
+
+      await fs.writeFile(path.join(sourcePath, "quickjs.wasm"), "changed");
+      await expect(producer(packageRoot, path.join(root, "changed")).prepare()).rejects.toThrow(
+        "OpenClaw package file dist/extensions/code-mode-quickjs/assets/quickjs.wasm does not match the worker bundle. Reinstall OpenClaw.",
+      );
+      await fs.rm(path.join(sourcePath, "quickjs.wasm"));
+      await expect(producer(packageRoot, path.join(root, "missing")).prepare()).rejects.toThrow(
+        "OpenClaw package file dist/extensions/code-mode-quickjs/assets/quickjs.wasm is missing. Reinstall OpenClaw.",
+      );
+      await expectMissing(path.join(root, "missing"));
+    });
+  });
+
   it("hashes and archives only the dedicated deploy artifacts", async () => {
     await withTestDir({ prefix: "openclaw-worker-bundle-" }, async (root) => {
       const packageA = path.join(root, "package-a");

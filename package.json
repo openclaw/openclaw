@@ -86,6 +86,7 @@
     "!dist/worker",
     "dist/worker-artifacts/*.tar.gz",
     "dist/worker-artifacts/*.tar.zst",
+    "dist/worker-artifacts/*.package-files.json",
     ".openclaw-lifecycle-pending",
     "!dist/.buildstamp",
     "!dist/.runtime-postbuildstamp",

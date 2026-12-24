@@ -17,6 +17,7 @@ import {
   WORKER_BUNDLE_ARTIFACT_PATHS,
   WORKER_BUNDLE_CHUNK_PATH_PATTERN,
   WORKER_BUNDLE_MANIFEST_VERSION,
+  WORKER_BUNDLE_PACKAGE_FILES_SUFFIX,
 } from "../../shared/worker-bundle-hash.js";
 import { WORKER_BUNDLE_ZSTD_WINDOW_LOG } from "../../shared/worker-bundle-limits.js";
 import {
@@ -115,10 +116,32 @@ const WORKER_ARTIFACT_PATHS_JS = `const artifactPaths = ${JSON.stringify(WORKER_
 const chunkPathPattern = ${WORKER_BUNDLE_CHUNK_PATH_PATTERN.toString()};`;
 
 const SELECT_NPM_WORKER_FILES_JS = String.raw`const fs = require("node:fs");
-const expected = "package/dist/worker-artifacts/" + process.argv[2] + ".tar.";
-const selected = fs.readFileSync(process.argv[1], "utf8").split("\n").filter((entry) => entry === expected + "gz" || entry === expected + "zst");
-if (selected.length !== 1) throw new Error("missing or duplicate packaged worker bundle archive");
+const expected = "package/dist/worker-artifacts/" + process.argv[2];
+const packageFiles = expected + "${WORKER_BUNDLE_PACKAGE_FILES_SUFFIX}";
+const selected = fs.readFileSync(process.argv[1], "utf8").split("\n").filter((entry) => entry === expected + ".tar.gz" || entry === expected + ".tar.zst" || entry === packageFiles);
+if (selected.filter((entry) => entry !== packageFiles).length !== 1) throw new Error("missing or duplicate packaged worker bundle archive");
 process.stdout.write(selected.join("\n") + "\n");`;
+
+// Without a source root, lists the package members to extract; with one, copies them into the install.
+const NPM_PACKAGE_FILES_JS = String.raw`const crypto = require("node:crypto");
+const fs = require("node:fs");
+const path = require("node:path");
+try {
+  for (const file of JSON.parse(fs.readFileSync(process.argv[1], "utf8"))) {
+    if (!process.argv[2]) {
+      process.stdout.write("package/" + file.source + "\n");
+      continue;
+    }
+    const contents = fs.readFileSync(path.join(process.argv[2], file.source));
+    if (contents.byteLength !== file.size || crypto.createHash("sha256").update(contents).digest("hex") !== file.sha256) {
+      throw new Error("worker npm package file does not match the worker bundle: " + file.source);
+    }
+    fs.writeFileSync(path.join(process.argv[3], file.path), contents, { flag: "wx" });
+  }
+} catch (error) {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exitCode = 1;
+}`;
 
 const DECODE_NPM_WORKER_JS = String.raw`const fs = require("node:fs");
 const zlib = require("node:zlib");
@@ -430,6 +453,14 @@ case "$install" in
       node -e '${DECODE_NPM_WORKER_JS}' "$staging/$hash.tar.zst" "$staging/$hash.tar"
       tar -xf "$staging/$hash.tar" -C "$staging"
       rm -f "$staging/$hash.tar.zst" "$staging/$hash.tar"
+      package_files=$staging/$hash${WORKER_BUNDLE_PACKAGE_FILES_SUFFIX}
+      if [ -f "$package_files" ]; then
+        node -e '${NPM_PACKAGE_FILES_JS}' "$package_files" > "$staging/npm-package-files.txt"
+        mkdir "$staging/.package"
+        tar -xzf "$package_archive" -C "$staging/.package" --strip-components=1 -T "$staging/npm-package-files.txt"
+        node -e '${NPM_PACKAGE_FILES_JS}' "$package_files" "$staging/.package" "$staging"
+        rm -rf "$package_files" "$staging/.package" "$staging/npm-package-files.txt"
+      fi
     else
       tar -xzf "$staging/$hash.tar.gz" -C "$staging"
       rm -f "$staging/$hash.tar.gz"

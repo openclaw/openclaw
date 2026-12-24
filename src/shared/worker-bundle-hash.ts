@@ -41,6 +41,12 @@ export const WORKER_BUNDLE_ARTIFACT_PATHS = [
   WORKER_BUNDLE_RSYNC_RECEIVER_PATH,
 ] as const;
 
+/**
+ * Next to a packaged `<bundleHash>.tar.zst`, lists the worker files the archive leaves
+ * out because the npm package already ships them byte-identical.
+ */
+export const WORKER_BUNDLE_PACKAGE_FILES_SUFFIX = ".package-files.json";
+
 export const WORKER_BUNDLE_CHUNK_PATH_PATTERN = /^worker-chunk-[A-Za-z0-9_-]+\.(?:mjs|wasm)$/u;
 
 export function workerBundleArchiveRelativePath(sha256: string): string {
