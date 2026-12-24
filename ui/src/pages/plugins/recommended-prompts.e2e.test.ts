@@ -959,6 +959,8 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
   it.each([
     [400, "readme"],
     [1280, "readme"],
+    [400, "inspection"],
+    [1280, "inspection"],
     [400, "summary"],
     [1280, "summary"],
     [400, "sidebar"],
@@ -973,7 +975,8 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
     "keeps a visible installed example stationary when details arrive at %ipx: %s",
     async (width, scenario) => {
       const sidebar = scenario === "sidebar";
-      const expands = scenario !== "readme";
+      const inspectionOnly = scenario === "inspection";
+      const expands = scenario !== "readme" && !inspectionOnly;
       const context = await newContext({ width, height: 1100 });
       const page = await context.newPage();
       const replacements =
@@ -1003,7 +1006,16 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
         featureMethods: methods,
         methodResponses: {
           ...responses(plugin),
-          "plugins.list": inventory([plugin]),
+          "plugins.list": inventory([
+            inspectionOnly
+              ? {
+                  ...plugin,
+                  recommendedPrompts: undefined,
+                  clawhubRelease: undefined,
+                  clawhubFamily: "bundle-plugin" as const,
+                }
+              : plugin,
+          ]),
           "plugins.inspect": {
             ...calendarInspection,
             plugin,
