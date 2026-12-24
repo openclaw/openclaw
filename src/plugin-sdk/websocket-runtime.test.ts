@@ -1,3 +1,4 @@
+import { Socket } from "node:net";
 import { expect, expectTypeOf, it, vi } from "vitest";
 import { startWebSocketKeepalive, type WebSocketKeepaliveSocket } from "./websocket-runtime.js";
 
@@ -33,8 +34,11 @@ it.each([undefined, { controlUiOperator: false }] as const)(
       terminate: vi.fn(),
     } satisfies WebSocketKeepaliveSocket;
     const missed = vi.fn();
+    const receivingSocket = Object.defineProperty(new Socket(), "bytesRead", {
+      get: () => performance.now(),
+    });
     const stop = options
-      ? startWebSocketKeepalive(socket, missed, undefined, options)
+      ? startWebSocketKeepalive(socket, missed, receivingSocket, options)
       : startWebSocketKeepalive(socket, missed);
     try {
       vi.advanceTimersByTime(25_000);

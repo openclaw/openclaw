@@ -789,14 +789,20 @@ it.each([
   { peer: "finishes the upload and answers", uploadMs: 120_000, closedAfterMs: undefined },
   { peer: "sends nothing", uploadMs: 0, closedAfterMs: 50_000 },
   { peer: "stops during the upload", uploadMs: 60_000, closedAfterMs: 100_000 },
-  { peer: "keeps sending without an answer", uploadMs: 3_600_000, closedAfterMs: 875_000 },
-])("waits for a pong behind an upload: $peer", async ({ uploadMs, closedAfterMs }) => {
+  { peer: "keeps sending without an answer", uploadMs: 3_600_000, closedAfterMs: 250_000 },
+  { peer: "is a worker", uploadMs: 3_600_000, closedAfterMs: 50_000, worker: true },
+])("waits for a pong behind an upload: $peer", async ({ uploadMs, closedAfterMs, worker }) => {
   vi.useFakeTimers();
   socket = makeSocket({ ping: true });
+  if (worker) {
+    Object.assign(socket, { [GATEWAY_WS_CONNECTION_KIND_PROPERTY]: "worker" });
+    markPublicWorkerIngress(socket as never, { clientIp: "203.0.113.10" });
+  }
   socket.ping?.mockImplementation((_data, _mask, callback) => callback?.());
   const transport = Object.assign(attachWs({ socket }).upgradeReq.socket, { bytesRead: 0 });
   await vi.dynamicImportSettled();
-  registerClient(attachMessage.mock.calls[0]![0], socket, { connect: nativeOperatorConnect });
+  const attached = (worker ? attachWorker : attachMessage).mock.calls[0]![0];
+  registerClient(attached, socket, { connect: nativeOperatorConnect });
   const upload = setInterval(() => (transport.bytesRead += 10_240), 1_000);
   setTimeout(() => clearInterval(upload), uploadMs);
   try {

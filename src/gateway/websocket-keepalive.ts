@@ -1,5 +1,4 @@
 import type { Socket } from "node:net";
-import { MAX_PAYLOAD_BYTES } from "./payload-limits.js";
 
 export type WebSocketKeepaliveSocket = {
   readonly readyState: number;
@@ -19,8 +18,7 @@ type ControlUiKeepaliveSocket = Omit<WebSocketKeepaliveSocket, "ping" | "on" | "
 
 const KEEPALIVE_INTERVAL_MS = 25_000;
 const DEFAULT_PONG_GRACE_MS = 25_000;
-const MIN_UPLOAD_BYTES_PER_SECOND = 32_000;
-const UPLOAD_PONG_EXTENSION_MS = (MAX_PAYLOAD_BYTES / MIN_UPLOAD_BYTES_PER_SECOND) * 1000;
+const UPLOAD_PONG_EXTENSION_MS = 185_000;
 const CONTROL_UI_PONG_GRACE_MS = 90_000;
 const PING_WRITE_TIMEOUT_MS = 25_000;
 
@@ -33,14 +31,14 @@ export type WebSocketHeartbeatDiagnostics = PingWrite & {
 };
 
 type MissedPongHandler = (diagnostics: WebSocketHeartbeatDiagnostics) => void;
-type KeepaliveTransport = Pick<Socket, "setTimeout" | "on" | "off" | "timeout"> &
-  Partial<Pick<Socket, "bytesRead">>;
+type KeepaliveTransport = Pick<Socket, "setTimeout" | "on" | "off" | "timeout">;
+type UploadTransport = KeepaliveTransport & Partial<Pick<Socket, "bytesRead">>;
 
 export function startWebSocketKeepalive(
   socket: ControlUiKeepaliveSocket,
   onMissedPong: MissedPongHandler | undefined,
-  transport: KeepaliveTransport | undefined,
-  options: { controlUiOperator?: boolean },
+  transport: UploadTransport | undefined,
+  options: { controlUiOperator?: boolean; uploadGrace?: boolean },
 ): () => void;
 export function startWebSocketKeepalive(
   socket: WebSocketKeepaliveSocket,
@@ -51,8 +49,8 @@ export function startWebSocketKeepalive(
 export function startWebSocketKeepalive(
   socket: WebSocketKeepaliveSocket,
   onMissedPong?: MissedPongHandler,
-  transport?: KeepaliveTransport,
-  options?: { controlUiOperator?: boolean },
+  transport?: UploadTransport,
+  options?: { controlUiOperator?: boolean; uploadGrace?: boolean },
 ): () => void {
   const controlUiSocket = options?.controlUiOperator
     ? (socket as ControlUiKeepaliveSocket) // SAFETY: Only the wider socket overload permits a true opt-in.
@@ -134,7 +132,7 @@ export function startWebSocketKeepalive(
       stop();
       return;
     }
-    const bytesRead = transport?.bytesRead ?? 0;
+    const bytesRead = (options?.uploadGrace && transport?.bytesRead) || 0;
     const uploadExtensionMs = bytesRead > lastBytesRead ? UPLOAD_PONG_EXTENSION_MS : 0;
     lastBytesRead = bytesRead;
     if (awaitingPong && onMissedPong) {

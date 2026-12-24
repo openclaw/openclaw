@@ -118,16 +118,15 @@ export function attachGatewayWsConnectionHandler(params: AttachGatewayWsConnecti
         client.webSocket = socket;
         const operator =
           connectionKind === "gateway" && (client.connect.role ?? "operator") === "operator";
+        const controlUiOperator =
+          operator &&
+          isBrowserOperatorUiClient(client.connect.client) &&
+          !isBrowserCopilotClient(client.connect.client);
         const stopKeepalive = startWebSocketKeepalive(
           socket,
           onHeartbeatTimeout,
           upgradeReq.socket,
-          {
-            controlUiOperator:
-              operator &&
-              isBrowserOperatorUiClient(client.connect.client) &&
-              !isBrowserCopilotClient(client.connect.client),
-          },
+          { controlUiOperator, uploadGrace: connectionKind === "gateway" && !controlUiOperator },
         );
         if (operator) {
           operators++;
