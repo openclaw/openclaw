@@ -87,6 +87,7 @@ async function createFixture(
     runTrace: { traceId: "1234567890abcdef1234567890abcdef" },
     skillUsagePaths: [],
     skillsSnapshot: undefined,
+    skillEnv: { SKILL_FIXTURE_KEY: "own" },
     codeModeSkills: [],
     toolSearchCatalogExecutor: async () => ({ content: [], details: {} }),
   });
@@ -358,6 +359,7 @@ it.each([
     expect(codingTools).not.toHaveBeenCalled();
   } else {
     expect(codingTools.mock.calls[0]?.[0]?.modelAuthProfileId).toBe("selected-search-profile");
+    expect(codingTools.mock.calls[0]?.[0]?.skillEnv).toEqual({ SKILL_FIXTURE_KEY: "own" });
   }
   expect(result.webSearchUnconfigured).toBe(scenario.expected);
   const setup = createAttemptSetupFixture({ sandboxSessionKey: attempt.sessionKey! });
