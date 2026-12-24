@@ -1,16 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
-import { getChannelSetupPlugin } from "../channels/plugins/setup-registry.js";
-import type { ChannelSetupDmPolicy } from "../channels/plugins/setup-wizard-types.js";
+import type {
+  ChannelSetupDmPolicy,
+  ChannelSetupPlugin,
+} from "../channels/plugins/setup-wizard-types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import type { WizardPrompter } from "../wizard/prompts.js";
 import { maybeConfigureCommandOwner, maybeConfigureDmPolicies } from "./channel-setup.prompts.js";
-
-vi.mock(import("../channels/plugins/setup-registry.js"), async (importOriginal) => {
-  const original = await importOriginal();
-  return { ...original, getChannelSetupPlugin: vi.fn(original.getChannelSetupPlugin) };
-});
 
 describe("maybeConfigureDmPolicies", () => {
   it("localizes DM policy guidance and options", async () => {
@@ -114,13 +111,13 @@ it.each([
   },
   { name: "does not fill in a prefixed ID", allowFrom: ["tg:42"], expected: undefined },
 ])("$name for the operator ID", async ({ allowFrom, expected }) => {
-  vi.mocked(getChannelSetupPlugin).mockReturnValueOnce({
+  const plugin = {
     config: { resolveAllowFrom: () => allowFrom },
-  } as unknown as ReturnType<typeof getChannelSetupPlugin>);
+  } as unknown as ChannelSetupPlugin;
   const text = vi.fn<WizardPrompter["text"]>(async () => "42");
   await maybeConfigureCommandOwner({
     cfg: {},
-    channels: [{ id: "telegram", label: "Telegram", accountId: "default" }],
+    channels: [{ id: "telegram", label: "Telegram", accountId: "default", plugin }],
     prompter: createWizardPrompter({
       select: vi.fn(async () => "setup") as WizardPrompter["select"],
       text,

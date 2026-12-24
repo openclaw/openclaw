@@ -115,7 +115,11 @@ export async function linkTelegramOwner(params: {
     sender = check.sender;
     if (!sender) {
       await prompter.openUrl?.(url);
-      await prompter.note(t("wizard.telegram.linkNotSeen"), t("wizard.telegram.linkTitle"));
+      const notSeen = t("wizard.telegram.linkNotSeen");
+      await prompter.note(
+        prompter.openUrl ? notSeen : `${notSeen}\n${url}`,
+        t("wizard.telegram.linkTitle"),
+      );
     }
   }
   const allowed = await prompter.confirm({

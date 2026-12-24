@@ -27,7 +27,12 @@ export function formatAccountLabel(accountId: string): string {
 
 export async function maybeConfigureCommandOwner(params: {
   cfg: OpenClawConfig;
-  channels: Array<{ id: ChannelChoice; label: string; accountId: string }>;
+  channels: Array<{
+    id: ChannelChoice;
+    label: string;
+    accountId: string;
+    plugin?: ChannelSetupPlugin;
+  }>;
   prompter: WizardPrompter;
   operatorProfile?: SetupChannelsOptions["operatorProfile"];
 }): Promise<OpenClawConfig> {
@@ -60,7 +65,7 @@ export async function maybeConfigureCommandOwner(params: {
             .map(({ id, label }) => ({ value: id, label })),
         });
   const channel = channels.find(({ id }) => id === channelId)!;
-  const allowFrom = getChannelSetupPlugin(channel.id)?.config.resolveAllowFrom?.({
+  const allowFrom = channel.plugin?.config.resolveAllowFrom?.({
     cfg,
     accountId: channel.accountId,
   });
