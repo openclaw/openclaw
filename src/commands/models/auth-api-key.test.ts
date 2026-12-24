@@ -500,6 +500,23 @@ it.each([
   ]);
 });
 
+it("leaves another agent on its unlisted sign-in when saving one agent's key", async () => {
+  severalAgents(boundConfig());
+  await seedKey("sample:manual", "shared-key");
+  const signIn = { type: "token" as const, provider: "sample", token: "reader-plan" };
+  await replaceCredential("sample:plan", signIn, "reader");
+  await save("writer-key", undefined, { keepSharedKey: true });
+  const cfg = await readConfig();
+  const orderFor = (id: string) =>
+    resolveAuthProfileOrder({
+      cfg,
+      store: ensureAuthProfileStoreWithoutExternalProfiles(agentDir(id)),
+      provider: "sample",
+    });
+  expect(orderFor("writer")).toEqual(["sample:manual"]);
+  expect(orderFor("reader")[0]).toBe("sample:plan");
+});
+
 it.each(["main", "main with its own directory", "sole agent", "explicit profile"])(
   "still replaces the shared key from the CLI for %s",
   async (target) => {

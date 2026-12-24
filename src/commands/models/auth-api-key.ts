@@ -305,7 +305,7 @@ export async function saveModelProviderApiKey(params: {
           (profile) => normalizeProviderId(profile.provider) === provider,
         );
         let next =
-          keepsAgentAccounts && !listsProvider
+          (agentOnly || keepsAgentAccounts) && !listsProvider
             ? current
             : applyAuthProfileConfig(current, {
                 ...current.auth?.profiles?.[profileId],
