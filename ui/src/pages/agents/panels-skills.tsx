@@ -149,10 +149,10 @@ function AgentSkillsContent(
       skill,
       text: normalizeLowercaseStringOrEmpty(
         [skill.emoji, skill.name, skill.description, skill.source].join(" "),
-      ).normalize("NFKC"),
+      ).normalize("NFC"),
     })),
   );
-  const filter = createMemo(() => normalizeLowercaseStringOrEmpty(params.filter).normalize("NFKC"));
+  const filter = createMemo(() => normalizeLowercaseStringOrEmpty(params.filter).normalize("NFC"));
   const filtered = createMemo(
     () =>
       filter()
