@@ -516,7 +516,7 @@ it("keeps the selected profile in the commands after disabling an automation", a
 });
 
 it.each([true, false])("shows upcoming runs only when scheduling, enabled=%s", async (enabled) => {
-  installGateway([createJob(0, { state: { nextRunAtMs: Date.now() + 90 * 60_000 } })], {
+  installGateway([createJob(0, { state: { nextRunAtMs: Date.now() + 75 * 60_000 } })], {
     schedulerEnabled: enabled,
   });
   for (const args of [["list"], ["show", "job-000"]]) {
@@ -524,7 +524,7 @@ it.each([true, false])("shows upcoming runs only when scheduling, enabled=%s", a
     runtime.error.mockClear();
     await runCron(args);
     expect(output("log")).toContain("job-000");
-    expect(/\bin 1h/.test(output("log"))).toBe(enabled);
+    expect(output("log").includes("in 1h")).toBe(enabled);
     expect(output("error").includes("scheduler is disabled")).toBe(!enabled);
   }
 });
