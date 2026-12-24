@@ -318,13 +318,17 @@ export function guardSqliteWalWriteback(
     process.platform === "linux" && options.databasePath && fs.existsSync(options.databasePath)
       ? fs.realpathSync.native(options.databasePath)
       : undefined;
-  let enabled = Boolean(databasePath);
+  let scheduledScanEnabled = Boolean(databasePath);
   let inspecting = false;
   let invalidated = false;
-  const reportScanFailure = (error: unknown) => {
-    const message = enabled
-      ? "SQLite WAL sidecar inspection failed"
-      : "SQLite WAL split-brain detection disabled";
+  const handleScanFailure = (error: unknown, mode: "scheduled" | "sync") => {
+    const restricted = mode === "scheduled" && isSqliteWalProcfsRestricted(error);
+    if (restricted) {
+      scheduledScanEnabled = false;
+    }
+    const message = restricted
+      ? "SQLite WAL scheduled sidecar inspection disabled"
+      : "SQLite WAL sidecar inspection failed";
     log.warn(message, {
       databaseLabel: options.databaseLabel,
       databasePath,
@@ -342,14 +346,15 @@ export function guardSqliteWalWriteback(
     if (inspecting) {
       throw new Error("SQLite WAL inspection is pending; await maintenance.stop() before close");
     }
-    if (!enabled || !databasePath || invalidated || !db.isOpen) {
+    // A denied periodic scan cannot tell us whether procfs is readable at close.
+    if (!databasePath || invalidated || !db.isOpen) {
       return;
     }
     let event: SqliteWalSplitBrainEvent | undefined;
     try {
       event = detectSqliteWalSplitBrainSync(databasePath);
     } catch (error) {
-      reportScanFailure(error);
+      handleScanFailure(error, "sync");
     }
     contain(event);
   };
@@ -359,8 +364,8 @@ export function guardSqliteWalWriteback(
   }
   return {
     check,
-    get enabled() {
-      return enabled;
+    get scheduledScanEnabled() {
+      return scheduledScanEnabled;
     },
     get inspecting() {
       return inspecting;
@@ -369,7 +374,7 @@ export function guardSqliteWalWriteback(
       return invalidated;
     },
     inspect: async (exclusive: boolean) => {
-      if (!enabled || !databasePath || invalidated || !db.isOpen) {
+      if (!scheduledScanEnabled || !databasePath || invalidated || !db.isOpen) {
         return;
       }
       // Only a full local pass reserves the connection. Short ticks and idle
@@ -382,10 +387,7 @@ export function guardSqliteWalWriteback(
         try {
           event = await detectSqliteWalSplitBrain(databasePath);
         } catch (error) {
-          if (isSqliteWalProcfsRestricted(error)) {
-            enabled = false;
-          }
-          reportScanFailure(error);
+          handleScanFailure(error, "scheduled");
         }
         if (db.isOpen) {
           contain(event);
@@ -727,7 +729,7 @@ function configureSqliteWalMaintenanceInternal(
         : undefined,
     checkpointOwner.adopt,
     (error) => checkpointOwner.recordError(error),
-    sidecars.enabled ? sidecars.inspect : undefined,
+    sidecars.scheduledScanEnabled ? sidecars.inspect : undefined,
     () => stopCheckpointTick?.(),
   );
   const schedule = (phase: string, intervalMs: number, run: () => Promise<void>) =>

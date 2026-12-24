@@ -742,6 +742,7 @@ describe("sqlite WAL maintenance", () => {
     ["worker", "tick", "open"],
     ["agent", "tick", "open"],
     ["agent", "deferred", "open"],
+    ["agent", "deferred-flush", "open"],
     ["shared", "tick", "open"],
     ["agent", "close", "open"],
     ["shared", "close", "open"],
@@ -783,6 +784,7 @@ describe("sqlite WAL maintenance", () => {
             childRole,
             databasePath,
             staleCloseMarker,
+            action,
           ],
           {
             env: { ...process.env, OPENCLAW_TEST_CONSOLE: "1" },
@@ -873,6 +875,9 @@ describe("sqlite WAL maintenance", () => {
 
         expect(childResult, stale.stderr()).toEqual({ code: null, signal: "SIGKILL" });
         expect(containmentWatchdogFired).toBe(false);
+        if (action === "deferred-flush") {
+          expect(fs.readFileSync(`${staleCloseMarker}.admission`, "utf8")).toBe("entered");
+        }
         if (fs.existsSync(staleCloseMarker)) {
           throw new Error(`Stale connection reached ${fs.readFileSync(staleCloseMarker, "utf8")}`);
         }
@@ -982,33 +987,38 @@ describe("sqlite WAL maintenance", () => {
     },
   );
 
-  it.runIf(process.platform === "linux")(
-    "disables split-brain detection after a restricted procfs scan error",
-    async () => {
-      vi.useFakeTimers();
-      const { writer, databasePath } = resources.wal({ checkpointIntervalMs: 100 });
+  it.runIf(process.platform === "linux").each(["EACCES", "EPERM"])(
+    "limits a procfs %s to scheduled scans and still checks before writeback",
+    async (code) => {
+      const clock = sqliteSchedulerClock();
+      const { writer, maintenance } = resources.wal({ checkpointIntervalMs: 100 });
       const prepare = vi.spyOn(writer, "prepare");
       const readdir = vi.spyOn(fs.promises, "readdir").mockImplementationOnce(async () => {
         throw Object.assign(new Error("restricted procfs"), {
-          code: "EACCES",
+          code,
           path: "/proc/self/fd",
         });
       });
       writer.exec("CREATE TABLE events (value TEXT NOT NULL);");
 
-      await vi.advanceTimersByTimeAsync(100);
+      await clock.advanceBy(100);
       expect(readdir).toHaveBeenCalledTimes(1);
       expect(() => writer.prepare("INSERT INTO events VALUES (?)").run("still-open")).not.toThrow();
 
-      fs.unlinkSync(`${databasePath}-wal`);
-      fs.unlinkSync(`${databasePath}-shm`);
-      await vi.advanceTimersByTimeAsync(100);
+      await clock.advanceBy(100);
 
       expect(readdir).toHaveBeenCalledTimes(1);
       expect(
         prepare.mock.calls.filter(([sql]) => sql === "PRAGMA wal_checkpoint(PASSIVE);"),
       ).toHaveLength(2);
       expect(writer.isOpen).toBe(true);
+
+      const synchronous = vi.spyOn(fs, "readdirSync");
+      expect(maintenance.checkpoint()).toBe(true);
+      expect(synchronous).toHaveBeenCalledWith("/proc/self/fd");
+      synchronous.mockClear();
+      expect(maintenance.close()).toBe(true);
+      expect(synchronous).toHaveBeenCalledWith("/proc/self/fd");
     },
   );
 

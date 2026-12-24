@@ -10,7 +10,17 @@ import { observeSqliteWalPeriodicWork } from "./sqlite-wal-scheduler.test-suppor
 import { registerDeferredSqliteWalWriteAdmission } from "./sqlite-wal-write-admission.js";
 import { configureSqliteWalMaintenance, type SqliteWalMaintenance } from "./sqlite-wal.js";
 
-const [role, databasePath, staleCloseMarker] = process.argv.slice(2);
+function watchForCheckpoint(db: DatabaseSync, marker: string) {
+  const prepare = db.prepare.bind(db);
+  db.prepare = (sql) => {
+    if (sql.startsWith("PRAGMA wal_checkpoint(")) {
+      fs.writeFileSync(marker, "checkpoint");
+    }
+    return prepare(sql);
+  };
+}
+
+const [role, databasePath, staleCloseMarker, action] = process.argv.slice(2);
 assert.ok(
   role === "worker" ||
     role === "stale" ||
@@ -50,16 +60,10 @@ if (role === "worker") {
       db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
       fs.copyFileSync(databasePath, `${databasePath}.seed`);
       db.prepare("INSERT INTO events VALUES (?)").run("stale");
-      const prepare = db.prepare.bind(db);
-      db.prepare = (sql) => {
-        if (sql.startsWith("PRAGMA wal_checkpoint(")) {
-          fs.writeFileSync(staleCloseMarker, "checkpoint");
-        }
-        return prepare(sql);
-      };
+      watchForCheckpoint(db, staleCloseMarker);
       fs.unlinkSync(`${databasePath}-wal`);
       fs.unlinkSync(`${databasePath}-shm`);
-      if (process.argv[5] === "cleanup") {
+      if (action === "cleanup") {
         throw new Error("release failed before explicit checkpoint");
       }
     },
@@ -118,6 +122,14 @@ if (role === "worker") {
   // Natural exit closes registered databases. Without this marker, that disposal
   // guard can impersonate the scheduled scan while a write lease is still pending.
   process.prependOnceListener("exit", () => fs.writeFileSync(staleCloseMarker, "process exit"));
+  // Queue while healthy. The parent replaces the files only after this scan
+  // finishes, so the queued checkpoint depends on its lease-time check.
+  const flush =
+    action === "deferred-flush" ? registerDeferredSqliteWalWriteAdmission(stale) : undefined;
+  if (flush) {
+    watchForCheckpoint(stale, staleCloseMarker);
+    await tick();
+  }
   const nextMessage = once(process, "message");
   process.stdout.write("stale-ready\n");
   const [message] = await nextMessage;
@@ -127,6 +139,9 @@ if (role === "worker") {
     } else {
       await closeOpenClawStateDatabaseByPathAsync(databasePath);
     }
+  } else if (message === "deferred-flush") {
+    assert.ok(flush);
+    flush(() => fs.writeFileSync(`${staleCloseMarker}.admission`, "entered"));
   } else if (message === "checkpoint") {
     maintenance.checkpoint();
   } else if (message === "dispose") {
