@@ -415,7 +415,7 @@ openclaw update repair --channel beta
 | `--timeout <seconds>`                            | Override each phase deadline. By default Doctor has none, plugin updates get 20 minutes, and other phases scale with database size.                    |
 | `--yes`                                          | Skip prompts. Does not accept capability changes.                                                                                                      |
 | `--accept-capabilities`                          | Accept reviewed plugin capability changes for this run.                                                                                                |
-| `--no-restart`                                   | No effect. Repair always restarts a Gateway that it stopped itself.                                                                    |
+| `--no-restart`                                   | No effect. Repair always restarts a Gateway that it stopped itself.                                                                                    |
 
 An invalid `--channel` exits 1 and changes nothing. With `--json`, it returns `ok: false` and `error.type: "cli_error"`.
 

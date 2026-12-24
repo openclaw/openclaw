@@ -99,7 +99,6 @@ context. A new message or retry starts a new resolution. The legacy
 `readChannelIngressStoreAllowFromForDmPolicy` helper still returns an empty list on
 failure; use the runtime resolver for receive paths that need retryable failures.
 
-
 For a result that will enter a host context, resolve after the channel's route
 owner has selected the final agent and session. `contextBinding` freezes those
 facts with the final host-context message id (after any reply-ID mapping) and
