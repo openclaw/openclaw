@@ -54,6 +54,8 @@ it("alerts a polling parent to results awaiting delivery outside the recent wind
     const endedAt = Date.now() - 120_000;
     const wake = createRun({
       runId: "wake",
+      generation: 1,
+      expectsCompletionMessage: true,
       endedAt,
       delivery: { status: "delivered" },
       requesterSettleWake: { status: "dispatching", attemptCount: 1, rearmGeneration: 1 },
@@ -83,20 +85,27 @@ it("alerts a polling parent to results awaiting delivery outside the recent wind
 
     const pending = createRun({
       runId: "pending",
+      generation: 2,
       childSessionKey: wake.childSessionKey,
       endedAt,
       expectsCompletionMessage: true,
     });
-    subagentRuns.set(wake.runId, wake);
     subagentRuns.set(pending.runId, pending);
+    subagentRuns.set(wake.runId, wake);
     const result = await list();
     expect(result.details).toMatchObject({
       active: [],
       recent: [],
       pendingResultCount: 4,
-      queuedResultCount: 2,
-      text: expect.stringMatching(/2 queued.*2 failed or suspended.*sessions_yield/),
+      queuedResultCount: 1,
+      text: expect.stringMatching(
+        /1 queued.*2 failed or suspended.*1 from earlier runs.*sessions_yield/,
+      ),
     });
+    subagentRuns.set(pending.runId, { ...pending, delivery: { status: "delivered" } });
+    const historical = await list();
+    expect(historical.details).toMatchObject({ pendingResultCount: 3, queuedResultCount: 0 });
+    expect(resultText(historical)).not.toContain("sessions_yield");
   });
 });
 

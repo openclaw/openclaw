@@ -365,6 +365,7 @@ describe("subagent registry state", () => {
 
     it("captures parent and yielded-child facts after the final scoped hydration", async () => {
       const parent = record("parent", {
+        generation: 2,
         pauseReason: "sessions_yield",
         endedAt: Date.now(),
       });
@@ -374,7 +375,16 @@ describe("subagent registry state", () => {
         completion: { required: true },
         delivery: { status: "pending" },
       });
-      save(runMap(parent, child));
+      const older = record("older", {
+        childSessionKey: parent.childSessionKey,
+        generation: 1,
+        endedAt: 500,
+        expectsCompletionMessage: true,
+        completion: { required: true, resultText: "historical result" },
+        delivery: { status: "delivered" },
+        requesterSettleWake: { status: "pending", attemptCount: 0 },
+      });
+      save(runMap(older, parent, child));
       const gate = holdFirstCompactRead("subagents.runs", "ids");
       const reading = readContext(parent.requesterSessionKey);
       const context = await gate.during(reading, () => {
@@ -399,6 +409,10 @@ describe("subagent registry state", () => {
       expect(hydrated[0]?.[1]).toEqual({
         type: "subagents.runs",
         scope: { kind: "ids", runIds: [parent.runId, child.runId] },
+      });
+      expect(context.pendingResults?.counts).toEqual({
+        pendingResultCount: 1,
+        queuedResultCount: 0,
       });
     });
 

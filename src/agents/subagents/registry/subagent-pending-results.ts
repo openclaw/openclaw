@@ -5,19 +5,17 @@ import {
   resolveInternalSessionKey,
   resolveMainSessionAlias,
 } from "../../tools/sessions-resolution.js";
-import {
-  hasConsumedRequesterInput,
-  hasOutstandingSubagentCompletion,
-  hasQueuedSubagentCompletion,
-} from "./subagent-delivery-state.js";
+import { getPendingSubagentResultState } from "./subagent-delivery-state.js";
 import { getSubagentRunsForRequesterSession } from "./subagent-registry-memory.js";
+import type { SubagentRunReadRecord } from "./subagent-registry-read.types.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
+import { recordLatestSubagentRun } from "./subagent-run-generation.js";
 
 export function readPendingSubagentResults(params: {
   sessionKey?: string;
   agentId?: string;
   config?: OpenClawConfig;
-  runs?: Iterable<SubagentRunRecord>;
+  runs?: Iterable<SubagentRunReadRecord | SubagentRunRecord>;
 }) {
   const key = params.sessionKey?.trim();
   if (!key) {
@@ -38,34 +36,50 @@ export function readPendingSubagentResults(params: {
     return undefined;
   }
   let pendingResultCount = 0;
-  let queuedResultCount = 0;
   let stalled = 0;
+  const latest = new Map<string, SubagentRunReadRecord>();
+  const queued: SubagentRunReadRecord[] = [];
   for (const entry of runs) {
     if (
       entry.requesterSessionKey !== sessionKey ||
-      (entry.requesterAgentId ?? sessionOwner) !== agentId ||
-      !hasOutstandingSubagentCompletion(entry) ||
-      hasConsumedRequesterInput(entry) ||
+      (entry.requesterAgentId ?? sessionOwner) !== agentId
+    ) {
+      continue;
+    }
+    recordLatestSubagentRun(latest, entry.childSessionKey, entry);
+    const state = "task" in entry ? getPendingSubagentResultState(entry) : entry.pendingResult;
+    if (
+      !state ||
       (entry.requesterStorePath !== undefined &&
         !isSystemEventStoreCurrent(sessionKey, entry.requesterStorePath, agentId))
     ) {
       continue;
     }
     pendingResultCount++;
-    if (hasQueuedSubagentCompletion(entry)) {
-      queuedResultCount++;
-    } else if (entry.delivery?.status === "failed" || entry.delivery?.status === "suspended") {
+    if (state === "queued") {
+      queued.push(entry);
+    } else if (state === "stalled") {
       stalled++;
     }
   }
   if (!pendingResultCount) {
     return undefined;
   }
+  let queuedResultCount = 0;
+  for (const entry of queued) {
+    if (latest.get(entry.childSessionKey) === entry) {
+      queuedResultCount++;
+    }
+  }
   const counts = [`${queuedResultCount} queued`];
   if (stalled) {
     counts.push(`${stalled} failed or suspended`);
   }
-  const unconfirmed = pendingResultCount - queuedResultCount - stalled;
+  const earlier = queued.length - queuedResultCount;
+  if (earlier) {
+    counts.push(`${earlier} from earlier runs`);
+  }
+  const unconfirmed = pendingResultCount - queued.length - stalled;
   if (unconfirmed) {
     counts.push(`${unconfirmed} with unknown delivery status`);
   }

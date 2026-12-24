@@ -446,24 +446,22 @@ export async function buildControlledSubagentRunsReadContext(
     const visible = selectControlledSubagentRunFacts(latest, key, agentId, cfg);
     return {
       runIds: visible.map((entry) => entry.runId),
-      sessionKeys: [
-        key,
-        ...visible
-          .filter((entry) => isSubagentPausedByYield(entry))
-          .map((entry) => entry.childSessionKey),
-      ],
+      sessionKeys: visible
+        .filter((entry) => isSubagentPausedByYield(entry))
+        .map((entry) => entry.childSessionKey),
     };
   };
   return withSubagentSessionListRead([key], select, (selection, snapshot, readIndex) => {
     const visibleIds = new Set(selection.runIds);
     const runs = [...snapshot.values()].filter((entry) => visibleIds.has(entry.runId));
-    const list = captureSubagentListReadContext(runs, readIndex(), snapshot, recentMinutes);
+    const index = readIndex();
+    const list = captureSubagentListReadContext(runs, index, snapshot, recentMinutes);
     return {
       pendingResults: readPendingSubagentResults({
         sessionKey: key,
         agentId,
         config: cfg,
-        runs: snapshot.values(),
+        runs: index.inputs.runs.values(),
       }),
       runs: list.view.latest,
       list,
