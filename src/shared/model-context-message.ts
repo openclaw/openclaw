@@ -9,50 +9,6 @@ import {
 
 export const MODEL_CONTEXT_PRIVATE_METADATA_KEYS = ["upstreamUserText"] as const;
 
-export const UNSETTLED_TOOL_RESULT_STATUSES: readonly string[] = [
-  "running",
-  "started",
-  "queued",
-  "pending",
-  "approval-pending",
-  "skipped",
-  "waiting",
-  "inProgress",
-  "in_progress",
-  "interrupted",
-  "unknown",
-  "accepted",
-];
-
-export const DISPATCH_RECEIPT_TOOLS: readonly string[] = ["dispatch_action", "tool_call"];
-export const UNSETTLED_TOOL_RESULT_REASONS: readonly string[] = [
-  "missing_tool_result",
-  "outcome-unknown",
-];
-
-function isPendingReceipt(details: unknown): boolean {
-  const receipt = asOptionalRecord(details);
-  const status = receipt?.status;
-  return (
-    (typeof receipt?.reason === "string" &&
-      UNSETTLED_TOOL_RESULT_REASONS.includes(receipt.reason)) ||
-    (typeof status === "string" && UNSETTLED_TOOL_RESULT_STATUSES.includes(status))
-  );
-}
-
-export function isUnsettledToolReceipt(
-  message: Extract<AgentMessage, { role: "toolResult" }>,
-): boolean {
-  if (isPendingReceipt(message.details)) {
-    return true;
-  }
-  if (!DISPATCH_RECEIPT_TOOLS.includes(message.toolName)) {
-    return false;
-  }
-  const target = asOptionalRecord(asOptionalRecord(message.details)?.result);
-  return isPendingReceipt(target?.details);
-}
-
 const stripDetails = memoizeFrozenPlainDataProjection((record: Record<string, unknown>) => {
   const details = asOptionalRecord(record.details);
   if (
@@ -119,17 +75,4 @@ export function projectModelContextMessages(
     output.push({ ...record, __openclaw: projected });
   }
   return output;
-}
-
-/** Carry settlement only when hydrating replay, never when estimating model or fork budgets. */
-export function projectSessionReplayMessage(
-  message: AgentMessage,
-  onFreshMetadata?: (metadata: Record<string, unknown>) => void,
-): AgentMessage {
-  const projected = projectModelContextMessages([message], onFreshMetadata)[0]!;
-  if (message.role !== "toolResult" || !isUnsettledToolReceipt(message)) {
-    return projected;
-  }
-  const replay = { ...projected, openclawUnsettledToolResult: true };
-  return replay;
 }

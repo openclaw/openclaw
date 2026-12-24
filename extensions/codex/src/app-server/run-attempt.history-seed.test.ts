@@ -35,6 +35,7 @@ import {
   readTranscriptMessagesByIdentity,
 } from "./sqlite-session.test-helpers.js";
 import { isCodexTurnContextHandoff } from "./test-support.js";
+import * as settlement from "./tool-result-settlement.js";
 import { attachCodexMirrorIdentity } from "./upstream-prompt-provenance.js";
 
 setupRunAttemptTestHooks();
@@ -626,12 +627,23 @@ it("delivers a missed tool result with its call to a reused host-seeded thread",
   expect(delivered).not.toContain("NATIVE_RESULT_CODE");
 });
 
+async function sqliteSeedParams() {
+  const { params } = hostSeedParams();
+  await attachSqliteSessionTarget(
+    params,
+    path.join(tempDir, "history-seed.sqlite"),
+    params.sessionId,
+  );
+  return params;
+}
+
 async function appendLargeToolExchange(
-  { params, transcript }: ReturnType<typeof hostSeedParams>,
+  params: EmbeddedRunAttemptParams,
   options: {
     answer?: boolean;
     unansweredCall?: boolean;
     extraResult?: { toolName?: string; isError: boolean; details: Record<string, unknown> };
+    conflictingDetails?: Record<string, unknown>;
     commentaryAfterResult?: Record<string, unknown>;
     answerFields?: Record<string, unknown>;
   } = {},
@@ -642,8 +654,8 @@ async function appendLargeToolExchange(
     model: params.modelId,
   });
   const later = Date.now() + 60_000;
-  await transcript.appendMessageAsync(userMessage("TOOL_HEAVY_QUESTION", later));
-  await transcript.appendMessageAsync({
+  await appendSqliteHistoryMessage(params, userMessage("TOOL_HEAVY_QUESTION", later));
+  await appendSqliteHistoryMessage(params, {
     ...previous("", later + 1),
     content: [
       { type: "toolCall", id: "lookup", name: "read", arguments: { path: "LOOKUP_ARGUMENT.txt" } },
@@ -660,17 +672,26 @@ async function appendLargeToolExchange(
     ],
     stopReason: "toolUse",
   });
-  await transcript.appendMessageAsync(previous("PROGRESS_UPDATE", later + 2));
-  await transcript.appendMessageAsync({
-    role: "toolResult",
+  await appendSqliteHistoryMessage(params, previous("PROGRESS_UPDATE", later + 2));
+  const lookup = {
+    role: "toolResult" as const,
     toolCallId: "lookup",
     toolName: "read",
-    content: [{ type: "text", text: `LARGE_RESULT ${"r".repeat(145_000)}` }],
+    content: [{ type: "text" as const, text: `LARGE_RESULT ${"r".repeat(145_000)}` }],
     isError: false,
     timestamp: later + 3,
-  });
+  };
+  await appendSqliteHistoryMessage(params, lookup);
+  if (options.conflictingDetails) {
+    await appendSqliteHistoryMessage(params, {
+      ...lookup,
+      content: [{ type: "text", text: "STILL_READING" }],
+      details: options.conflictingDetails,
+      timestamp: later + 3.1,
+    });
+  }
   if (options.extraResult) {
-    await transcript.appendMessageAsync({
+    await appendSqliteHistoryMessage(params, {
       role: "toolResult",
       toolCallId: "pending",
       toolName: "read",
@@ -680,13 +701,13 @@ async function appendLargeToolExchange(
     });
   }
   if (options.commentaryAfterResult) {
-    await transcript.appendMessageAsync({
+    await appendSqliteHistoryMessage(params, {
       ...previous("STILL_ANALYZING", later + 3.5),
       ...options.commentaryAfterResult,
     });
   }
   if (options.answer !== false) {
-    await transcript.appendMessageAsync({
+    await appendSqliteHistoryMessage(params, {
       ...previous("TOOL_HEAVY_ANSWER", later + 4),
       ...options.answerFields,
     });
@@ -694,12 +715,11 @@ async function appendLargeToolExchange(
 }
 
 it("resumes with completed oversized tool exchanges as visible text and an omission notice", async () => {
-  const seed = hostSeedParams();
-  const { params } = seed;
+  const params = await sqliteSeedParams();
   const harness = selectedHarness();
   await runTurn(params, harness, "codex-first");
   const before = await readCodexAppServerBinding(params.sessionFile);
-  await appendLargeToolExchange(seed);
+  await appendLargeToolExchange(params);
   params.contextTokenBudget = 32_000;
   const resumed = await runTurn(params, harness, "codex-resume");
   expect(resumed.some(({ method }) => method === "thread/start")).toBe(false);
@@ -721,7 +741,7 @@ it("resumes with completed oversized tool exchanges as visible text and an omiss
   expect(delivered).not.toContain("tool call: read");
   const after = await readCodexAppServerBinding(params.sessionFile);
   expect(after?.historyCoveredThrough).not.toEqual(before?.historyCoveredThrough);
-  const saved = JSON.stringify(await fs.readFile(params.sessionFile, "utf8"));
+  const saved = JSON.stringify(await readTranscriptMessagesByIdentity(params));
   expect(saved).toContain("LARGE_RESULT");
 });
 
@@ -744,11 +764,10 @@ function mixedAnswer(...blocks: string[]) {
 }
 
 it("resumes after a created goal when an answer contains both commentary and final text", async () => {
-  const seed = hostSeedParams();
-  const { params } = seed;
+  const params = await sqliteSeedParams();
   const harness = selectedHarness();
   await runTurn(params, harness, "codex-first");
-  await appendLargeToolExchange(seed, {
+  await appendLargeToolExchange(params, {
     extraResult: { toolName: "create_goal", isError: false, details: { status: "created" } },
     answerFields: mixedAnswer("[[reply_to_current]] TOOL_HEAVY_ANSWER"),
   });
@@ -869,13 +888,16 @@ it.each([
       },
     },
   ],
+  [
+    "a settled result followed by a running one for the same call",
+    { conflictingDetails: { status: "running", processId: "process-1" } },
+  ],
 ] as const)("still fails an oversized tool exchange with %s", async (_case, options) => {
-  const seed = hostSeedParams();
-  const { params } = seed;
+  const params = await sqliteSeedParams();
   const harness = selectedHarness();
   await runTurn(params, harness, "codex-first");
   const before = await readCodexAppServerBinding(params.sessionFile);
-  await appendLargeToolExchange(seed, options);
+  await appendLargeToolExchange(params, options);
   params.contextTokenBudget = 32_000;
   const offset = harness.requests.length;
   await expect(runTurn(params, harness, "codex-resume")).rejects.toThrow(
@@ -885,6 +907,114 @@ it.each([
   expect((await readCodexAppServerBinding(params.sessionFile))?.historyCoveredThrough).toEqual(
     before?.historyCoveredThrough,
   );
+});
+
+it("keeps the allowance error when the saved receipts cannot be read", async () => {
+  const params = await sqliteSeedParams();
+  const harness = selectedHarness();
+  await runTurn(params, harness, "codex-first");
+  await appendLargeToolExchange(params);
+  params.contextTokenBudget = 32_000;
+  vi.spyOn(settlement, "areCodexToolCallsSettled").mockRejectedValueOnce(new Error("busy"));
+  const offset = harness.requests.length;
+  await expect(runTurn(params, harness, "codex-resume")).rejects.toThrow(
+    "exceed their rendered allowance",
+  );
+  expect(harness.requests.slice(offset).some(({ method }) => method === "turn/start")).toBe(false);
+});
+
+const savedResult = (fields: Record<string, unknown> = {}, timestamp = 3) => ({
+  role: "toolResult" as const,
+  toolCallId: "call",
+  toolName: "exec",
+  content: [{ type: "text" as const, text: "RESULT" }],
+  isError: false,
+  timestamp,
+  ...fields,
+});
+
+const dispatchedResult = (details: Record<string, unknown>) => ({
+  toolName: "tool_call",
+  details: { tool: { name: "process" }, result: { details } },
+});
+
+it.each([
+  [true, {}],
+  [true, { details: { status: "completed" } }],
+  [true, { isError: true, details: { status: "failed" } }],
+  [true, { toolName: "create_goal", details: { status: "created" } }],
+  [true, dispatchedResult({ status: "completed" })],
+  [true, { toolName: "other", details: { result: { details: { status: "running" } } } }],
+  [true, { details: { persistedDetailsTruncated: true, originalDetailKeys: ["diff"] } }],
+  [false, { details: { persistedDetailsTruncated: true, status: "running" } }],
+  [
+    false,
+    {
+      details: {
+        persistedDetailsTruncated: true,
+        originalDetailKeys: ["status", "reason"],
+        status: "failed",
+      },
+    },
+  ],
+  [
+    false,
+    {
+      toolName: "dispatch_action",
+      details: { persistedDetailsTruncated: true, originalDetailKeys: ["tool", "result"] },
+    },
+  ],
+  // Truncated details list only their first 40 keys, or none.
+  [
+    false,
+    {
+      details: {
+        persistedDetailsTruncated: true,
+        originalDetailKeys: Array.from({ length: 40 }, (_, index) => `key${index}`),
+      },
+    },
+  ],
+  [false, { details: { persistedDetailsTruncated: true } }],
+  [false, dispatchedResult({ status: "running" })],
+  [false, { details: { status: "approval-pending" } }],
+  [false, { details: { status: "interrupted", reason: "sessions_yield" } }],
+  [false, { isError: true, details: { reason: "missing_tool_result" } }],
+  [false, { isError: true, details: { openclawSyntheticMissingToolResult: true } }],
+  [false, { __openclaw: { toolOutput: { outcome: "unknown" } } }],
+])("reports settled %s for %j", (settled, fields) => {
+  expect(settlement.isSettledToolResult(savedResult(fields))).toBe(settled);
+});
+
+it("checks every saved result of the requested call across pages", async () => {
+  const params = await sqliteSeedParams();
+  const settled = (calls: Array<[string, number]>) =>
+    settlement.areCodexToolCallsSettled(
+      {
+        sessionFile: params.sessionFile,
+        sessionId: params.sessionId,
+        sessionTarget: params.sessionTarget,
+      },
+      new Set(calls.map(([id, timestamp]) => `${timestamp}:${id}`)),
+    );
+  const append = (message: Parameters<typeof appendSqliteHistoryMessage>[1]) =>
+    appendSqliteHistoryMessage(params, message);
+  const call = (timestamp: number) => ({
+    ...assistantMessage("", timestamp),
+    content: [{ type: "toolCall" as const, id: "call", name: "exec", arguments: {} }],
+    stopReason: "toolUse" as const,
+  });
+  // An earlier turn left the same id running, and one row is larger than a page.
+  await append(call(1));
+  await append(savedResult({ details: { status: "running" } }, 2));
+  await append(userMessage("q".repeat(5_000_000), 3));
+  await append(call(4));
+  expect(await settled([["call", 4]])).toBe(false);
+  await append(savedResult({ details: { status: "completed" } }, 5));
+  expect(await settled([["call", 4]])).toBe(true);
+  expect(await settled([["call", 1]])).toBe(false);
+  expect(await settled([["other", 4]])).toBe(false);
+  await append(savedResult({ details: { status: "running" } }, 6));
+  expect(await settled([["call", 4]])).toBe(false);
 });
 
 it("omits tool details only from exchanges that completed with a visible answer", () => {
@@ -919,6 +1049,16 @@ it("omits tool details only from exchanges that completed with a visible answer"
     omitCompletedCodexToolExchanges([question, call("a", 2), result("a", 3), scheduled, answer])
       ?.messages,
   ).toEqual([question, scheduled, answer]);
+  const reused = [question, call("a", 2), result("a", 3), assistantMessage("ONE", 4)];
+  expect(
+    omitCompletedCodexToolExchanges([
+      ...reused,
+      userMessage("AGAIN", 5),
+      call("a", 6),
+      result("a", 7),
+      answer,
+    ]),
+  ).toMatchObject({ exchanges: 2, calls: new Set(["2:a", "6:a"]) });
   const omitted = omitCompletedCodexToolExchanges([
     question,
     call("a", 2, "CHECKING"),
@@ -929,41 +1069,6 @@ it("omits tool details only from exchanges that completed with a visible answer"
   expect(JSON.stringify(omitted?.messages)).not.toContain("toolCall");
   expect(JSON.stringify(omitted?.messages)).not.toContain("RESULT");
   expect(JSON.stringify(omitted?.messages)).toContain("CHECKING");
-  expect(
-    omitCompletedCodexToolExchanges([
-      question,
-      call("a", 2),
-      { ...result("a", 3), isError: true, details: { status: "failed" } },
-      assistantMessage("<final>Read failed</final>", 9),
-    ])?.exchanges,
-  ).toBe(1);
-  for (const fields of [
-    {
-      isError: true,
-      content: [
-        {
-          type: "text" as const,
-          text: "OpenClaw recorded a native Codex tool.call without a matching tool.result before the turn completed. toolCallId=a; toolName=read",
-        },
-      ],
-    },
-    { isError: true, details: { openclawSyntheticMissingToolResult: true } },
-    { openclawUnsettledToolResult: true },
-    { __openclaw: { toolOutput: { outcome: "unknown" } } },
-    { details: { status: "interrupted", reason: "sessions_yield" } },
-    { details: { status: "inProgress" } },
-    { details: { status: "approval-pending" } },
-    { details: { status: "queued" } },
-  ]) {
-    expect(
-      omitCompletedCodexToolExchanges([
-        question,
-        call("a", 2),
-        { ...result("a", 3), ...fields },
-        answer,
-      ]),
-    ).toBeUndefined();
-  }
   for (const rows of [
     ...[
       "[[reply_to_current]]",
@@ -973,10 +1078,10 @@ it("omits tool details only from exchanges that completed with a visible answer"
     ].map((text) => [question, call("a", 2), result("a", 3), assistantMessage(text, 9)]),
     [question, answer],
     [question, call("a", 2), call("a", 3), result("a", 4), result("a", 5), answer],
+    [question, call("a", 2), result("a", 3), result("a", 4), answer],
     [question, call("a", 2), userMessage("STEER", 3), result("a", 4), answer],
     [question, call("a", 2), result("a", 3), userMessage("NEXT", 4), answer],
     [question, result("a", 3), answer],
-    [question, call("a", 2), result("a", 3), call("a", 4), result("a", 5), answer],
     [question, call("a", 2), result("a", 3), { ...answer, stopReason: "error" }],
   ]) {
     expect(omitCompletedCodexToolExchanges(rows as AgentMessage[])).toBeUndefined();

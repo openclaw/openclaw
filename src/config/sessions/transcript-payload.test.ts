@@ -21,7 +21,6 @@ import {
 } from "./session-accessor.sqlite-projection-read.js";
 import {
   projectModelContextEventSql,
-  projectModelContextJson,
   projectModelContextNavigationSql,
   projectResetBoundaryNavigationSql,
 } from "./session-model-context-projection.js";
@@ -447,77 +446,6 @@ describe("transcript payload storage boundary", () => {
         inputs.map((input) => [Buffer.byteLength(input), Buffer.byteLength(plain)]),
       );
       expect(measured).toBe(5);
-    } finally {
-      database.close();
-    }
-  });
-
-  it("keeps pending receipts out of v1 model costs but flags them during hydration", () => {
-    const database = openNodeSqliteDatabase(":memory:");
-    try {
-      createTable(database);
-      const db = getNodeSqliteKysely<PayloadDatabase>(database);
-      for (const [toolName, status, pending] of [
-        ["exec", "running", true],
-        ["exec", "approval-pending", true],
-        ["exec", "failed", false],
-        ["exec", "completed", false],
-        ["create_goal", "created", false],
-        ["dispatch_action", "running", true],
-        ["tool_call", "approval-pending", true],
-        ["dispatch_action", "completed", false],
-        ["unrelated", "running", false],
-      ] as const) {
-        const receipt = { status, sessionId: "private" };
-        const details =
-          toolName === "exec" || toolName === "create_goal"
-            ? receipt
-            : { tool: { name: "process" }, result: { details: receipt } };
-        const message = {
-          role: "toolResult",
-          toolCallId: "exec",
-          toolName,
-          content: [{ type: "text", text: "receipt" }],
-          isError: status === "failed",
-        };
-        const raw = JSON.stringify({
-          type: "message",
-          message: { ...message, details },
-        });
-        const project = (hydrate: boolean) =>
-          executeSqliteQueryTakeFirstSync(
-            database,
-            db.selectNoFrom(
-              projectModelContextEventSql(
-                database,
-                sql.val(raw),
-                sql.lit(0),
-                undefined,
-                undefined,
-                undefined,
-                hydrate,
-              ).as("event"),
-            ),
-          )!.event;
-        const expected = pending ? { ...message, openclawUnsettledToolResult: true } : message;
-        expect(JSON.parse(project(true)).message).toEqual(expected);
-        expect(
-          JSON.parse(projectModelContextJson(raw, false, false, undefined, true)).message,
-        ).toEqual(expected);
-        const v1 = JSON.stringify({ type: "message", message });
-        expect(project(false)).toBe(v1);
-        expect(projectModelContextJson(raw, false)).toBe(v1);
-        const compressed = prepareTranscriptPayload(
-          database,
-          raw.replace("receipt", "x".repeat(48000)),
-        );
-        const bytes = Buffer.byteLength(v1.replace("receipt", "x".repeat(48000)));
-        expect(JSON.parse(compressed.navigation_json!)).toMatchObject({
-          version: 1,
-          modelBytes: bytes,
-          modelWithoutCheckpointBytes: bytes,
-        });
-      }
     } finally {
       database.close();
     }

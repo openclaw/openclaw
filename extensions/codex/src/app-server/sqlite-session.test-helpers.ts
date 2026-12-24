@@ -1,10 +1,10 @@
+import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import type { EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import {
   appendSessionTranscriptMessageByIdentity,
   readSessionTranscriptEvents,
 } from "openclaw/plugin-sdk/session-transcript-runtime";
-import type { assistantMessage, userMessage } from "./run-attempt-test-harness.js";
 
 export async function attachSqliteSessionTarget(
   params: EmbeddedRunAttemptParams,
@@ -29,7 +29,7 @@ export async function attachSqliteSessionTarget(
 }
 export async function appendSqliteHistoryMessage(
   params: EmbeddedRunAttemptParams,
-  message: ReturnType<typeof userMessage> | ReturnType<typeof assistantMessage>,
+  message: Extract<AgentMessage, { role: "user" | "assistant" | "toolResult" }>,
 ): Promise<void> {
   const target = params.sessionTarget;
   if (!target?.agentId || !target.sessionId || !target.sessionKey || !target.storePath) {

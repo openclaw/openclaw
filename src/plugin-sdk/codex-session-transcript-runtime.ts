@@ -64,7 +64,6 @@ export { resolveSessionTranscriptReadFence as captureCodexSessionTranscriptReadA
 export type { SessionTranscriptContextVersion } from "../config/sessions/session-accessor.sqlite-contract.js";
 export { SessionTranscriptReadFenceError };
 export { resolveRawAssistantAnswerText } from "../shared/assistant-answer-text.js";
-export { isUnsettledToolReceipt } from "../shared/model-context-message.js";
 export { hasPersistedMedia, MEDIA_ONLY_USER_TEXT } from "../sessions/user-turn-media.js";
 
 export {

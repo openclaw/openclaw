@@ -16,7 +16,6 @@ import {
   findSessionTranscriptHeader,
 } from "../../config/sessions/session-entry-codec.js";
 import type {
-  SessionTranscriptModelContext,
   SessionModelContextForkFacts,
   SessionForkHistoryBudget,
   SessionModelContextTokenPressure,
@@ -673,27 +672,7 @@ export class SessionManager extends SessionManagerBranching {
     const context = withSessionContextAdmission(target, options.admission, () =>
       readSessionTranscriptModelContext(target, options.through, options.limits),
     );
-    return SessionManager.fromSelectedEntries(
-      SessionManager.replayEntries(context),
-      options.cwd,
-      context.version,
-    );
-  }
-
-  private static replayEntries(context: SessionTranscriptModelContext) {
-    if (!context.unsettledToolResultIds) {
-      return context.events;
-    }
-    const ids = new Set(context.unsettledToolResultIds);
-    // SAFETY: The accessor returns transcript entries from the same snapshot as the receipt IDs.
-    const entries = context.events.slice() as FileEntry[];
-    for (const [index, entry] of entries.entries()) {
-      if (entry.type === "message" && entry.message.role === "toolResult" && ids.has(entry.id)) {
-        const message = { ...entry.message, openclawUnsettledToolResult: true };
-        entries[index] = { ...entry, message };
-      }
-    }
-    return entries;
+    return SessionManager.fromSelectedEntries(context.events, options.cwd, context.version);
   }
 
   static async openModelContextAsync(
@@ -716,9 +695,10 @@ export class SessionManager extends SessionManagerBranching {
       ) {
         throw new SessionForkContextLimitError();
       }
-      const events = SessionManager.replayEntries(context);
       const manager = SessionManager.fromSelectedEntries(
-        options[sessionManagerSealModelContext] ? freezeTranscriptEvents(events) : events,
+        options[sessionManagerSealModelContext]
+          ? freezeTranscriptEvents(context.events)
+          : context.events,
         options.cwd,
         context.version,
       );

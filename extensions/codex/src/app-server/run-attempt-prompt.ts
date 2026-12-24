@@ -51,12 +51,14 @@ import type { PreparedCodexThreadPrompt } from "./thread-configuration-options.j
 import type { CodexAppServerThreadLifecycleBinding } from "./thread-lifecycle-types.js";
 import { hasAuthoredCodexBaseInstructions } from "./thread-prompt.js";
 import { resolveCodexProjectionStartupBinding } from "./thread-restricted-resume.js";
+import { areCodexToolCallsSettled } from "./tool-result-settlement.js";
 import { buildCodexHistoryProvenancePrefix, buildTurnCollaborationMode } from "./turn-params.js";
 
 export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
   const {
     runtime,
     attemptTools,
+    activeTranscriptTarget,
     historyState,
     hookContext,
     workspaceBootstrapContext,
@@ -340,6 +342,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
                   { toolResults: true },
                 )
             : undefined,
+        areToolCallsSettled: (calls) => areCodexToolCallsSettled(activeTranscriptTarget, calls),
         baseDeveloperInstructions,
         assertCurrent: assertProjectionCurrent,
       });

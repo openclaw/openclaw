@@ -21,7 +21,7 @@ import {
   renderMessageBody,
 } from "./context-engine-projection.js";
 import type { JsonValue } from "./protocol.js";
-import { isSettledToolResult } from "./tool-result-settlement.js";
+import { codexToolCallKey } from "./tool-result-settlement.js";
 import { buildCodexUserInput } from "./user-input.js";
 
 const FRAGMENT_PREFIX =
@@ -122,17 +122,22 @@ function isTerminalAssistantAnswer(message: AgentMessage) {
   return prepareAgentRunTerminalReply({ rawText: visible }).terminalReply.disposition === "visible";
 }
 
-export function omitCompletedCodexToolExchanges(
-  messages: AgentMessage[],
-): { messages: AgentMessage[]; exchanges: number } | undefined {
+/** Callers must confirm that `calls` settled: these messages no longer carry receipt details. */
+export function omitCompletedCodexToolExchanges(messages: AgentMessage[]):
+  | {
+      messages: AgentMessage[];
+      exchanges: number;
+      calls: Set<string>;
+    }
+  | undefined {
   const outstanding = new Set<string>();
-  const seen = new Set<string>();
+  const calls = new Set<string>();
   const kept: AgentMessage[] = [];
   let exchanges = 0;
   let open = false;
   for (const message of messages) {
     if (message.role === "toolResult") {
-      if (!isSettledToolResult(message) || !outstanding.delete(message.toolCallId)) {
+      if (!outstanding.delete(message.toolCallId)) {
         return undefined;
       }
       continue;
@@ -145,7 +150,7 @@ export function omitCompletedCodexToolExchanges(
       continue;
     }
     const visible = message.content.filter((part) => part.type !== "toolCall");
-    const calls = message.content.length - visible.length;
+    const callCount = message.content.length - visible.length;
     if (open && outstanding.size === 0 && isTerminalAssistantAnswer(message)) {
       open = false;
     }
@@ -153,10 +158,10 @@ export function omitCompletedCodexToolExchanges(
       if (part.type !== "toolCall") {
         continue;
       }
-      if (!part.id || seen.has(part.id)) {
+      if (!part.id || outstanding.has(part.id)) {
         return undefined;
       }
-      seen.add(part.id);
+      calls.add(codexToolCallKey(message, part.id));
       outstanding.add(part.id);
       if (!open) {
         open = true;
@@ -164,10 +169,10 @@ export function omitCompletedCodexToolExchanges(
       }
     }
     if (visible.length) {
-      kept.push(calls ? { ...message, content: visible } : message);
+      kept.push(callCount ? { ...message, content: visible } : message);
     }
   }
-  return exchanges && !open ? { messages: kept, exchanges } : undefined;
+  return exchanges && !open ? { messages: kept, exchanges, calls } : undefined;
 }
 
 export function codexToolOmissionNotice(exchanges: number) {
