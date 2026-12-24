@@ -572,6 +572,48 @@ it.each([
     },
   ],
   [
+    "a matching failure reports a 503 outside the rendered JSON",
+    {
+      second: {
+        message: JSON.stringify({
+          attempts: [{ status: 400, details: "Invalid reasoning_effort" }],
+        }),
+        response: { status: 503 },
+      },
+      outcome: "recovered",
+    },
+  ],
+  [
+    "the selected account error only describes the requested effort",
+    {
+      second: {
+        message: "Proxy failed",
+        attempts: [
+          {
+            details: {
+              code: "invalid_api_key",
+              message: "Invalid API key. Requested reasoning_effort: high.",
+            },
+          },
+        ],
+      },
+      outcome: "recovered",
+    },
+  ],
+  [
+    "an earlier account error does not mask the final effort rejection",
+    {
+      second: {
+        message: "Proxy failed",
+        attempts: [
+          { details: { code: "invalid_api_key", message: "Invalid API key." } },
+          { status: 400, details: "Invalid reasoning_effort" },
+        ],
+      },
+      outcome: "blocked",
+    },
+  ],
+  [
     "SDK displays the full proxy body after a transient failure",
     {
       second: { attempts: [{ status: 503, details: "Invalid reasoning_effort" }] },

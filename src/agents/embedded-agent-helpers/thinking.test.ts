@@ -268,6 +268,34 @@ describe("pickFallbackThinkingLevel", () => {
   });
 
   it.each([
+    { code: "invalid_api_key" },
+    { type: "authentication_error" },
+    { code: "model_not_found" },
+    { code: "insufficient_quota" },
+    { message: "Invalid API key. Requested reasoning_effort: high." },
+    { message: "Unknown model. Requested reasoning_effort: high. Supported values are: low." },
+  ])("never records an account or model refusal as an effort rejection (%j)", (fields) => {
+    const error = {
+      message: "Invalid reasoning_effort. Supported values are: low.",
+      ...fields,
+    };
+    const proxy = { message: "Proxy failed", attempts: [{ details: { error } }] };
+    for (const diagnostic of [error, proxy]) {
+      const projected = projectProviderError({
+        status: 400,
+        message: diagnostic.message,
+        error: diagnostic,
+      });
+      for (const failure of [
+        { message: "400 " + JSON.stringify({ error: diagnostic }) },
+        captureApiRejection(projected.errorMessage, projected),
+      ]) {
+        expect(resolveThinkingRetry({ ...failure, attempted: new Set(["high"]) })).toBeUndefined();
+      }
+    }
+  });
+
+  it.each([
     { code: "server_error" },
     { code: "rate_limit_exceeded" },
     { type: "overloaded_error" },
@@ -469,6 +497,17 @@ describe("pickFallbackThinkingLevel", () => {
   });
 
   it.each([
+    ["Reasoning mode cannot be disabled. Summaries are optional.", "minimal"],
+    ["Summaries are optional. Reasoning mode cannot be disabled.", "minimal"],
+    [
+      "Reasoning mode cannot be disabled. Summaries are optional. Supported values are: low.",
+      "low",
+    ],
+  ])("keeps mandatory reasoning recovery through a summary note (%s)", (message, expected) => {
+    expect(pickFallbackThinkingLevel({ message, attempted: new Set(["off"]) })).toBe(expected);
+  });
+
+  it.each([
     "Reasoning is required. Reasoning summaries are optional.",
     "Reasoning is required, while reasoning summaries are optional.",
     "Reasoning is required while reasoning summaries are optional.",
@@ -479,6 +518,8 @@ describe("pickFallbackThinkingLevel", () => {
     "Reasoning summaries are optional but reasoning effort 'off' is not supported.",
     "Reasoning is required, even when reasoning summaries are disabled. Unsupported reasoning effort 'off'.",
     "Invalid value for 'reasoning.effort' with reasoning summaries enabled.",
+    "Invalid value 'off' for reasoning.effort. Reasoning summaries are optional.",
+    "Invalid model parameter: reasoning_effort. Summaries are optional.",
     "Reasoning effort 'off' is not supported with reasoning summaries.",
   ])("keeps an explicit effort offer alongside a summary reference (%s)", (prefix) => {
     const error = {

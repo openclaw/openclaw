@@ -239,6 +239,45 @@ describe("projectProviderError", () => {
       expect(readProviderFailure(JSON.parse(serialized), projection.errorMessage)).toBeUndefined();
     },
   );
+  it.each([400, 503])(
+    "preserves a matching upstream status alongside rendered JSON (%i)",
+    (status) => {
+      const attempts = [
+        { status: 503, details: "Earlier failure" },
+        {
+          status: 400,
+          details: { error: { message: "Invalid value", param: "reasoning.effort" } },
+        },
+      ];
+      const message = JSON.stringify({ attempts });
+      const error = { message, response: { status } };
+      const source = new APIError(400, error, undefined, new Headers());
+      const projected = projectProviderError(source);
+      const wrapped = projectProviderError({
+        status: 400,
+        error,
+        message,
+        body: { message, attempts },
+      });
+      for (const failure of [
+        captureApiRejection(source.message, source),
+        captureApiRejection(projected.errorMessage, projected),
+        captureApiRejection(wrapped.errorMessage, wrapped),
+        captureApiRejection(source.message, { errorBody: error }),
+      ]) {
+        expect(failure.rejection).toEqual({
+          message: "Invalid value",
+          param: "reasoning.effort",
+          upstreamStatus: status,
+        });
+      }
+      const unrelated = { ...error, message: "Another failure" };
+      expect(
+        captureApiRejection(source.message, { errorBody: unrelated }).rejection?.upstreamStatus,
+      ).toBe(400);
+    },
+  );
+
   it.each([0, 600, 5000, 17000])(
     "keeps the final attempt when the SDK displays the whole proxy body (%i extra bytes)",
     (length) => {

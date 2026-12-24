@@ -214,6 +214,7 @@ function buildProjection(snapshot: unknown, signal?: AbortSignal) {
   const diagnostic = asOptionalRecord(bodyValue) ?? body;
   const failure = captureApiRejection(providerMessage, {
     status: rejectionStatus(error),
+    error: diagnostic === nestedError ? undefined : nestedError,
     errorBody: diagnostic,
     errorCode,
     errorType,

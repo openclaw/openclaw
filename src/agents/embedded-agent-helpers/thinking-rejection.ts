@@ -7,21 +7,26 @@ import {
 } from "../../shared/assistant-error-format.js";
 import { isReasoningConstraintErrorMessage } from "../failover/context-overflow-tables.js";
 import {
+  isAuthErrorMessage,
+  isAuthPermanentErrorMessage,
+  isBillingErrorMessage,
   isOverloadedErrorMessage,
   isRateLimitErrorMessage,
   isServerErrorMessage,
   isTimeoutErrorMessage,
   isUnsupportedReasoningEffortParameterError,
 } from "../failover/message-patterns.js";
+import { isModelNotFoundErrorMessage } from "../live-model-errors.js";
 
 const EFFORT_CONTROL =
   /(?<![\w./-])(?:think(?:ing)?(?:[._]|\s+)(?:value|level|budget)|(?:chat_template_kwargs\.)?reasoning(?:[._]|\s+)(?:effort|level|budget))(?![\w/-]|\.[\w/-])/i;
 const SUMMARY = /\b(?:(?:reasoning|thinking)(?:[._]|\s+))?summar(?:y|ies)\b/i;
 
-function explicitlyRejectsEffort(text: string) {
-  const requirement =
-    /\b(?:requires reasoning|reasoning (?:is (?:mandatory|required)|cannot be disabled))\b/i;
-  if (requirement.test(text)) {
+function explicitlyRejectsEffort(text: string, afterSummary: boolean) {
+  // After splitting on a summary, "cannot be disabled for reasoning..."
+  // still describes that summary. Start at the next reasoning subject.
+  const start = text.search(/\b(?:requires )?reasoning/i);
+  if (start >= 0 && isReasoningConstraintErrorMessage(text.slice(start))) {
     return true;
   }
   const effort = text.search(EFFORT_CONTROL);
@@ -30,9 +35,11 @@ function explicitlyRejectsEffort(text: string) {
   }
   // "Invalid effort for summaries" rejects effort. "Summary is invalid
   // for this effort" rejects the summary instead.
+  const prefix = text.slice(0, effort);
   return (
+    (!afterSummary && /\b(?:unsupported|invalid|unrecognized)\b/i.test(prefix)) ||
     /\b(?:unsupported|invalid|unrecognized)(?:\s+(?:value(?: for)?|field|parameter))?[\s:'"`]*$/i.test(
-      text.slice(0, effort),
+      prefix,
     ) ||
     /\b(?:not allowed|not supported|unsupported|invalid|unrecognized)\b/i.test(text.slice(effort))
   );
@@ -46,8 +53,9 @@ function effortSubject(message: string) {
   // Only a clause rejecting effort or requiring reasoning owns the retry.
   return message
     .split(/(?<=[.!?,;])\s+/)
-    .flatMap((part) => part.split(SUMMARY))
-    .filter(explicitlyRejectsEffort)
+    .flatMap((part) =>
+      part.split(SUMMARY).filter((text, index) => explicitlyRejectsEffort(text, index > 0)),
+    )
     .join(" ");
 }
 
@@ -74,7 +82,13 @@ export function readThinkingRejection(params: Partial<ApiRejection>) {
     [message, code, type].some(
       (value) =>
         value &&
-        (isRateLimitErrorMessage(value) ||
+        (isAuthErrorMessage(value) ||
+          isAuthPermanentErrorMessage(value) ||
+          isBillingErrorMessage(value) ||
+          // An invalid model parameter can still be a valid effort diagnostic.
+          (isModelNotFoundErrorMessage(value) &&
+            !/\binvalid model (?:parameter|field|option)\b/i.test(value)) ||
+          isRateLimitErrorMessage(value) ||
           isTimeoutErrorMessage(value) ||
           isOverloadedErrorMessage(value) ||
           isServerErrorMessage(value)),

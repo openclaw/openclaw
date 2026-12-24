@@ -337,9 +337,12 @@ export function captureApiRejection(
   // when available since a bounded preview may contain only its labels.
   const attached = asOptionalRecord(sdk?.error) ?? sdk;
   const sources = Array.isArray(attached?.attempts) ? [sdk, detached] : [detached, sdk];
-  // With no wrapper message the SDK prints the whole proxy response.
-  // Select its last attempt before the transport clips the display text.
+  // The SDK may render the entire proxy body, or a JSON message inside it.
+  // The first matching proxy owns the offer. A second matching diagnostic
+  // can still supply a missing upstream HTTP failure.
   const rendered = readDiagnostic(actual);
+  const statuses: unknown[] = [];
+  let selectedProxy = false;
   for (const body of [rendered, ...sources]) {
     if (!body) {
       continue;
@@ -367,12 +370,14 @@ export function captureApiRejection(
         result.status = bodyStatus;
       }
     }
+    statuses.push(info.upstreamStatus);
     if (
-      !proxy &&
-      !info.param &&
-      !info.code &&
-      !info.type &&
-      !isNonValidationStatus(info.upstreamStatus)
+      selectedProxy ||
+      (!proxy &&
+        !info.param &&
+        !info.code &&
+        !info.type &&
+        !isNonValidationStatus(info.upstreamStatus))
     ) {
       continue;
     }
@@ -382,17 +387,17 @@ export function captureApiRejection(
     const param = prior?.param ?? info.param;
     const code = prior?.code ?? info.code ?? (proxy ? undefined : result.errorCode);
     const type = prior?.type ?? info.type ?? (proxy ? undefined : result.errorType);
-    const upstreamStatus = selectFailureStatus([prior?.upstreamStatus, info.upstreamStatus]);
     result.rejection = {
       message: prior?.message ?? info.message ?? "",
-      ...(upstreamStatus === undefined ? {} : { upstreamStatus }),
       ...(param ? { param } : {}),
       ...(code ? { code } : {}),
       ...(type && type !== code ? { type } : {}),
     };
-    if (proxy) {
-      break;
-    }
+    selectedProxy = proxy;
+  }
+  const upstreamStatus = selectFailureStatus(statuses);
+  if (result.rejection && upstreamStatus !== undefined) {
+    result.rejection.upstreamStatus = upstreamStatus;
   }
   return result;
 }
