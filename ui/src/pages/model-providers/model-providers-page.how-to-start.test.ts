@@ -204,15 +204,10 @@ it.each([
       status: "done",
       modelActivation: { modelRef: "example/free", ...(modelName ? { modelName } : {}) },
     });
-    // The picker, or the button that opens it, appears once the model list has loaded.
-    await waitForSolid(() => {
-      const done = page.querySelector(".model-setup-wizard")!;
-      if (listed) {
-        expect(done.querySelector(".model-setup-wizard__success .model-picker")).not.toBeNull();
-      } else {
-        expect(done.textContent).toContain("Choose a model");
-      }
-    });
+    // The picker appears beside the chat button once the model list has loaded.
+    await waitForSolid(() =>
+      expect(page.querySelector(".model-setup-wizard__success .model-picker")).not.toBeNull(),
+    );
     expect(startChat()?.textContent).toBe("Start a new chat with Example Free");
     startChat()!.click();
     await waitForSolid(() =>

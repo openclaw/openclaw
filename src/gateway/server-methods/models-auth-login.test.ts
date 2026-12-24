@@ -380,26 +380,26 @@ describe("models.authLogin ownership", () => {
     ["never takes over an account from another sign-in", false, "fixture-key"],
   ])("leaves a free start to setup, which %s", async (_case, signInRejected, authChoice) => {
     const reuses = authChoice === "fixture-device" && !signInRejected;
+    const account = {
+      type: "api_key" as const,
+      provider: "fixture",
+      key: "fixture-key",
+      ...(authChoice
+        ? {
+            setup: {
+              replacement: false,
+              modelRef: "fixture/free",
+              configJson: "{}",
+              authChoice,
+              pluginId: "fixture",
+            },
+          }
+        : {}),
+    };
     hooks.store.mockResolvedValue({
       version: 1,
-      profiles: {
-        "fixture:setup-1": {
-          type: "api_key",
-          provider: "fixture",
-          key: "fixture-key",
-          ...(authChoice
-            ? {
-                setup: {
-                  replacement: false,
-                  modelRef: "fixture/free",
-                  configJson: "{}",
-                  authChoice,
-                  pluginId: "fixture",
-                },
-              }
-            : {}),
-        },
-      },
+      // Only the newest account counts, so a refusal never falls back to the older one.
+      profiles: { "fixture:setup-0": account, "fixture:setup-1": account },
       usageStats: { "fixture:setup-1": signInRejected ? { signInRejected } : {} },
     });
     const { h } = browserHarness({
@@ -433,6 +433,42 @@ describe("models.authLogin ownership", () => {
       browserAuthorization: expect.any(Function),
     });
     expect(hooks.login).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["saves nothing when the browser origin is withdrawn first", false],
+    ["keeps checking the model when it is withdrawn after saving", true],
+  ])("a free start %s", async (_case, saveFirst) => {
+    const { h, withdraw } = browserHarness({
+      origin: publishedOrigin.origin,
+      requestHost: "gateway.example",
+      isLocalClient: true,
+    });
+    hooks.choices.mockReturnValue([{ ...choice, onboardingFree: true }]);
+    hooks.store.mockResolvedValue({ version: 1, profiles: {} });
+    let saved = false;
+    hooks.activate.mockImplementation(async (params) => {
+      const save = async () => {
+        await params.beforePersistentEffect?.();
+        saved = true;
+      };
+      if (saveFirst) {
+        await save();
+      }
+      withdraw();
+      params.assertCurrent?.();
+      if (!saveFirst) {
+        await save();
+      }
+      params.onPreparationComplete?.();
+      return { ok: true, modelRef: "fixture/free", latencyMs: 1, lines: [] };
+    });
+    await h.invoke("models.authLogin", {
+      sessionId: "login",
+      authChoice: "fixture/fixture-device",
+    });
+    expect(await h.next()).toMatchObject({ done: true, status: saveFirst ? "done" : "error" });
+    expect(saved).toBe(saveFirst);
   });
 
   it.for(["cancel", "choose another model"] as const)(

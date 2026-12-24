@@ -72,13 +72,17 @@ export function createProviderModelSelection(options: {
       const selected = options.getModel();
       if (authProviderId && !activating) {
         models = catalogModels.filter(available);
-        const retained =
+        let retained =
           selected && models.find((model) => modelCatalogRef(model) === modelCatalogRef(selected));
+        // A free start works even if this list omits its model, and the list may only have paid ones.
+        if (free && selected && !retained) {
+          retained = selected;
+          models = [selected, ...models];
+        }
         // The dialog already offers a chat with this model. Add the picker beside that
         // button instead of swapping the button's action under the pointer.
         choosing ||= Boolean(retained);
-        // A free start works even if this list omits its model, and the list may only have paid ones.
-        select(retained ?? (free ? selected : undefined));
+        select(retained);
         return;
       }
       select(
