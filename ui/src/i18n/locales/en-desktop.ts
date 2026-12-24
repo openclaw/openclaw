@@ -23,6 +23,7 @@ const enDesktop = {
     pickerTitle: "Desktop sources",
     availableDesktops: "Available desktops",
     thisMachine: "This computer",
+    sandboxBrowser: "Sandbox browser",
     refresh: "Refresh",
     refreshing: "Refreshing…",
     loading: "Loading desktop sources…",

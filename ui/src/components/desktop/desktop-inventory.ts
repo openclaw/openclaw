@@ -33,18 +33,17 @@ async function requestDesktopEnvironments(
   }
   if (sessionTarget !== undefined) {
     if (sessionTarget.startsWith("sandbox:")) {
-      const sandbox = sandboxDesktopSource(sessionTarget);
-      if (!sandbox) {
-        return [];
-      }
-      const status = await client.request<{
-        sandboxBrowser?: { environment: EnvironmentSummary };
-      }>("environments.session.status", {
-        sessionKey: sandbox.sessionKey,
-        ...(sandbox.agentId ? { agentId: sandbox.agentId } : {}),
-        includeSandboxBrowser: true,
-      });
-      return status.sandboxBrowser ? [status.sandboxBrowser.environment] : [];
+      return sandboxDesktopSource(sessionTarget)
+        ? [
+            {
+              id: sessionTarget,
+              type: "local",
+              label: t("desktop.sandboxBrowser"),
+              status: "available",
+              desktop: true,
+            },
+          ]
+        : [];
     }
     try {
       return [
@@ -104,15 +103,9 @@ export async function loadDesktopEnvironments(
   }
   if (
     selectedEnvironment?.status === "error" ||
-    (selectedEnvironment &&
-      selectedEnvironment.status !== "available" &&
-      (!options.recoverToPicker || sandboxDesktopSource(selectedEnvironment.id)))
+    (!options.recoverToPicker && selectedEnvironment && selectedEnvironment.status !== "available")
   ) {
-    throw new Error(
-      selectedEnvironment.worker?.error ??
-        selectedEnvironment.desktopSetup?.detail ??
-        t("desktop.sourceUnavailable"),
-    );
+    throw new Error(selectedEnvironment.worker?.error ?? t("desktop.sourceUnavailable"));
   }
   if (
     options.recoverToPicker &&

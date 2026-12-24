@@ -164,5 +164,6 @@ the keyboard and pointer. This needs `operator.admin`, `headless: false`, and `n
 - A tab that the agent opens comes to the front. After the agent closes its tabs, the pane shows an
   empty tab.
 - Taking control does not pause the agent. Stop its run first if it is still working.
-- A Gateway in a bridge-networked container cannot reach the browser's viewer, so the pane shows it
-  as unavailable. Run the Gateway on the Docker host, or give its container host networking.
+- A Gateway in a bridge-networked container cannot reach the browser's viewer, so Desktop shows an
+  error instead of the browser. Run the Gateway on the Docker host, or give its container host
+  networking.

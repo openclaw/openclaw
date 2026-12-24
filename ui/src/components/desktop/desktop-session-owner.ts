@@ -347,7 +347,7 @@ export class DesktopSessionOwner {
         if (attached?.desktop) {
           return attached;
         }
-        if (status.sandboxBrowser && (!attached || status.sandboxBrowser.environment.desktop)) {
+        if (status.sandboxBrowser) {
           return status.sandboxBrowser.sessionId === selected.sessionId
             ? status.sandboxBrowser.environment
             : null;
