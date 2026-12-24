@@ -293,6 +293,7 @@ export async function buildReplyPayloads(params: {
     const applicableFragments = directTextFragmentsByAssistantMessage.get(assistantMessageIndex);
     return applicableFragments ? applicableFragments.join("").trim() === text : false;
   };
+  let reportedTimeout = false;
   const preserveUnsentMediaAfterBlockSend = (payload: ReplyPayload): ReplyPayload | null => {
     if (
       payload.isError ||
@@ -302,6 +303,17 @@ export async function buildReplyPayloads(params: {
       return payload;
     }
     if (params.blockReplyPipeline?.isFinalPayloadRetryBlocked?.(payload)) {
+      if (
+        !reportedTimeout &&
+        params.blockReplyPipeline.isAborted() &&
+        isReplyPayloadTerminalContent(payload)
+      ) {
+        reportedTimeout = true;
+        return {
+          text: "Part of my reply may be missing because delivery timed out.",
+          isError: true,
+        };
+      }
       return null;
     }
     const reply = resolveSendableOutboundReplyParts(payload);
