@@ -405,7 +405,8 @@ export function prepareDeclaredFailureAlert(
     const announcement = asAnnouncement(next);
     const after = resolveFailureAlert(state, announcement);
     if (after?.mode === "announce" && after.to) {
-      const channel = before.channel === "last" ? after.channel : before.channel;
+      const unresolved = before.channel === "last" || after.channel === "last";
+      const channel = unresolved ? after.channel : before.channel;
       const sameChat = sameFailureAlertRecipient({ channel, to: before.to }, after);
       if (sameChat && before.channel === "last") {
         return undefined;
