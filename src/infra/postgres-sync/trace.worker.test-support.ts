@@ -12,7 +12,9 @@ export function createSqliteWorkerBackend(input: {
 }): SqliteWorkerBackend<TraceOperations> {
   const anchor = new DatabaseSync(":memory:");
   const db = new PostgresSyncConnection(input.connection, input.schema, anchor, input.schema);
-  const statement = db.prepare("SELECT current_query() AS sql, ?::int AS value");
+  const statement = db.prepare(
+    "SELECT current_query() AS sql, current_setting('application_name') AS name, ?::int AS value",
+  );
   return {
     execute(command) {
       if (command.input === "connect-failure") {
@@ -60,6 +62,7 @@ export function createSqliteWorkerBackend(input: {
       const row = statement.get(bulk ? 0 : command.input);
       return {
         sql: row?.sql,
+        name: row?.name,
         prepared: db.prepare("SELECT count(*)::int AS n FROM pg_prepared_statements").get()?.n,
       };
     },

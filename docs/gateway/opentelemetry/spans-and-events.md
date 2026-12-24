@@ -35,7 +35,18 @@ Attributes marked "optional" are missing when unknown. Content attributes appear
   - `db.system.name` is `postgresql`. The same `openclaw.sqlite.*` attributes describe the shared store worker. Requests with traced queries include sub-millisecond calls. A failed request has error status even if the connection failed before the first query. A successful retry keeps the failed attempt on its own statement span. Saved `chat.history` pages, pending-input history reads and `chat.message.get` lookups use the `history-page` request class. The `pending-input` phase identifies the pending list. When the client sends `inputRunIds`, `pending-input-receipts` identifies the separate receipt lookup. When callers share a queued read, only the first sampled caller gets its query spans. Shared-state reads, such as `voicewake.get`, use the `state-read` request class and `state.read` phase.
   - Each store query has a client span with `db.system.name`, `db.operation.name` and `db.query.summary`. The summary combines the operation and store family, for example `SELECT agent`. For a batch, durations measure the intervals between command completions reaching the client, not server execution time. Neither SQL text nor parameter values are exported, even with content capture on. A worker request keeps up to 1,024 queries. While RPCs are open, the exporter holds up to 8,192 queries across them so it can send the RPC span first. `openclaw.postgresql.statements_dropped` on a database request counts queries omitted by the worker. On the RPC, it counts queries from entire batches that did not fit, including their worker omissions. The RPC also counts omitted requests in `openclaw.postgresql.requests_dropped` and the failed subset in `openclaw.postgresql.failed_requests_dropped`, even if no query ran. These counts exclude losses inside the OpenTelemetry SDK.
 
-To match a slow query to a trace, set `diagnostics.otel.postgresTraceComment: true`. Sampled store queries then start with a `traceparent` comment identifying the enclosing RPC or run span. Look for its trace ID in PostgreSQL statement logs or `pg_stat_activity`. The comment exposes trace identifiers to database readers and bypasses prepared statement reuse for these queries. Leave it off (the default) to keep reuse. `pg_stat_statements` groups executions by query shape, so its representative text is not a per-execution record.
+To match a slow query to a trace, set `diagnostics.otel.postgresTraceComment: true`. Sampled store queries then start with a `traceparent` comment identifying the enclosing RPC or run span. The comment exposes trace identifiers to database readers and bypasses prepared statement reuse for these queries. Leave it off (the default) to keep reuse.
+
+While a query is running, read the [store session name](/gateway/postgresql#observe-database-work) and trace ID together without returning the SQL text:
+
+```sql
+SELECT pid, application_name,
+       substring(query FROM '^/[*]traceparent=''00-([0-9a-f]{32})-') AS trace_id
+FROM pg_stat_activity
+WHERE state = 'active' AND query LIKE '/*traceparent=%';
+```
+
+`pid` identifies the PostgreSQL backend. In a default name such as `openclaw:agent:4242`, `4242` is the Gateway process ID. Search your trace viewer for `trace_id` to find the request. For completed queries, use PostgreSQL statement logs. `pg_stat_statements` groups executions by query shape, so its representative text is not a per-execution record.
 
 ### Agent and model spans
 

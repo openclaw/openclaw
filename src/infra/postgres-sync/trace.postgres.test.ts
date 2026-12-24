@@ -22,7 +22,7 @@ import { SqliteWorkerBroker } from "../sqlite-worker-broker.js";
 import { usePostgresTestHarness } from "./postgres.test-support.js";
 import type { TraceOperations } from "./trace.worker.test-support.js";
 
-const { connection, prefix, directories } = usePostgresTestHarness("trace");
+const { connection, prefix, directories, client } = usePostgresTestHarness("trace");
 
 it.skipIf(!connection)(
   "attributes only the current worker request's PostgreSQL statements, including failures",
@@ -76,13 +76,17 @@ it.skipIf(!connection)(
         });
         return runWithDiagnosticTraceContext(trace, () => run(input)).finally(unregister);
       };
-      const plain = "SELECT current_query() AS sql, $1::int AS value";
-      expect(await traced(false)).toEqual({ sql: plain, prepared: 1 });
+      const plain =
+        "SELECT current_query() AS sql, current_setting('application_name') AS name, $1::int AS value";
+      const inherited = await client.query<{ application_name: string }>("SHOW application_name");
+      const name = inherited.rows[0]!.application_name || `openclaw:agent:${process.pid}`;
+      const untagged = { sql: plain, name, prepared: 1 };
+      expect(await traced(false)).toEqual(untagged);
       expect(await traced(true)).toEqual({
+        ...untagged,
         sql: `/*traceparent='00-${exported.traceId}-${exported.spanId}-01'*/ ${plain}`,
-        prepared: 1,
       });
-      expect(await run()).toEqual({ sql: plain, prepared: 1 });
+      expect(await run()).toEqual(untagged);
       expect(await traced(true, "batch")).toBe(false);
       await traced(false, "bulk");
       expect(await traced(true, "read-only")).toEqual([
@@ -118,7 +122,7 @@ it.skipIf(!connection)(
       expect(events[3]?.statements).toHaveLength(1024);
       expect(events[4]).not.toHaveProperty("failed");
       expect(JSON.stringify(events)).not.toMatch(
-        /current_query|pg_prepared_statements|private-value|not;a;command/,
+        /current_query|application_name|pg_prepared_statements|private-value|not;a;command/,
       );
       events.length = 0;
       await expect(traced(false, "connect-failure")).rejects.toThrow(
