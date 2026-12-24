@@ -178,6 +178,8 @@ export type ActivateSetupInferenceParams = {
   beforePersistentEffect?: () => void | Promise<void>;
   onPreparationComplete?: () => void;
   onActivationStarted?: () => void;
+  /** Names the account a new sign-in saved, so another try can check it without signing in again. */
+  onCredentialSaved?: (saved: { kind: SavedAuthSetupInferenceKind; modelRef: string }) => void;
   onCommitStarted?: (sourceConfig: OpenClawConfig) => void;
   onActivationCompletion?: (complete: () => Promise<boolean>) => void;
 };

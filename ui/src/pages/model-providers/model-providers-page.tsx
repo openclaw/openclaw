@@ -108,6 +108,8 @@ export function ModelProvidersContent(props: {
     return choice && { id: choice.authProvider, label: choice.groupLabel ?? choice.label, choice };
   });
   // A saved sign-in with the free provider is not a finished setup: its first reply can still fail.
+  // It does not record which option made it, so every saved account with this provider waits until
+  // the question is answered.
   const aiFound = () =>
     firstRunState().candidates.some((candidate) => !isSavedSignIn(candidate, freeStart()?.id));
   const canConnect = () =>

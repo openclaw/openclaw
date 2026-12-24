@@ -90,7 +90,7 @@ export async function runManualStage(params: {
   const freeOption = detection.authOptions.find((option) => option.free);
   const freeProvider = freeOption?.groupLabel ?? freeOption?.label ?? "";
   let freeStartFailed = false;
-  let savedFreeSignIn: SetupInferenceCandidate | undefined;
+  let savedFreeSignIn: Pick<SetupInferenceCandidate, "kind" | "modelRef"> | undefined;
   let askHowToStart = freeOption !== undefined && detection.candidates.length === 0;
   while (true) {
     const candidates = Array.from(candidatesByKind.values());
@@ -178,7 +178,9 @@ export async function runManualStage(params: {
     if (choice === "skip") {
       return null;
     }
-    let candidate = startingFree ? savedFreeSignIn : undefined;
+    let candidate:
+      | (Pick<SetupInferenceCandidate, "kind" | "modelRef"> & Partial<SetupInferenceCandidate>)
+      | undefined = startingFree ? savedFreeSignIn : undefined;
     if (choice.startsWith("candidate:")) {
       const kind = choice.slice("candidate:".length);
       candidate = candidates.find((item) => item.kind === kind);
@@ -206,11 +208,6 @@ export async function runManualStage(params: {
       candidate && !candidate.modelTarget && savedRetryKinds.has(candidate.kind)
         ? parseProviderModelRef(splitTrailingAuthProfile(candidate.modelRef).model)
         : undefined;
-    const savedBefore = new Set(
-      startingFree && !savedFreeSignIn
-        ? (await params.refreshSavedCandidates?.())?.map((entry) => entry.kind)
-        : undefined,
-    );
     const outcome = await runWizardStepWithBackFromFirstPrompt(
       params.prompter,
       async (stepPrompter, lockBack) => {
@@ -241,6 +238,13 @@ export async function runManualStage(params: {
             runtime: params.runtime,
             prompter: stepPrompter,
             beforePersistentEffect: lockBack,
+            ...(startingFree
+              ? {
+                  onCredentialSaved: (saved) => {
+                    savedFreeSignIn = saved;
+                  },
+                }
+              : {}),
           }),
         );
       },
@@ -258,13 +262,9 @@ export async function runManualStage(params: {
     if (startingFree) {
       // Another try checks the account this sign-in saved, never an older one that may cost money.
       // Only a refused account needs a new sign-in.
-      savedFreeSignIn =
-        result.status === "auth"
-          ? undefined
-          : (savedFreeSignIn ??
-            (await params.refreshSavedCandidates?.())?.find(
-              (entry) => entry.credentials && !savedBefore.has(entry.kind),
-            ));
+      if (result.status === "auth") {
+        savedFreeSignIn = undefined;
+      }
     } else if (candidate?.kind.startsWith("saved-auth:")) {
       savedRetryKinds.add(candidate.kind);
     } else if (!candidate && params.refreshSavedCandidates) {

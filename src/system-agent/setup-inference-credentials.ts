@@ -39,6 +39,7 @@ import {
   type StageFailure,
   parseInferenceRef,
   resolveSetupModel,
+  toSavedAuthSetupKind,
   validateSetupModelTarget,
   SetupInferenceCancelledError,
   throwIfSetupInferenceCancelled,
@@ -288,6 +289,10 @@ async function stagePreparedCandidate(
       },
     });
     ctx.effects.credentialsSaved = true;
+    ctx.params.onCredentialSaved?.({
+      kind: toSavedAuthSetupKind(saved.profile.profileId),
+      modelRef,
+    });
     profile = saved.profile;
     preparedConfig = saved.config;
   }

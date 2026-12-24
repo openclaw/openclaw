@@ -793,14 +793,20 @@ describe("setup activation credentials and configuration", () => {
   ])("reports a saved sign-in whose model answered %s in one plain sentence", async (raw, why) => {
     const setup = await fixture();
     setup.run.mockRejectedValueOnce(new Error(raw));
+    const onCredentialSaved = vi.fn();
 
-    expect(await setup.activate()).toEqual({
+    expect(await setup.activate(undefined, undefined, { onCredentialSaved })).toEqual({
       ok: false,
       status: "rate_limit",
       error: `Your sign-in is saved. The model check failed because ${why}`,
       disposition: "rejected-before-promotion",
     });
-    expect(setup.readProfile()?.[1]).toMatchObject(credential);
+    const saved = setup.readProfile();
+    assert.ok(saved);
+    expect(saved[1]).toMatchObject(credential);
+    expect(onCredentialSaved.mock.calls).toEqual([
+      [{ kind: `saved-auth:${encodeURIComponent(saved[0])}`, modelRef }],
+    ]);
     expect(await fs.readFile(setup.configPath, "utf8")).toBe(setup.before);
   });
 

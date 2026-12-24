@@ -54,20 +54,21 @@ function startHarness() {
     if (method === "config.get") {
       return { config: { agents: { defaults: {} } }, hash: "hash", valid: true };
     }
-    if (method === "openclaw.setup.detect") {
+    if (method === "openclaw.setup.detect" || method === "openclaw.setup.options") {
       return {
-        candidates: saved
-          ? [
-              {
-                kind: "saved-auth:example:default",
-                label: "Saved Example sign-in",
-                detail: "example/paid",
-                modelRef: "example/paid",
-                recommended: false,
-                credentials: true,
-              },
-            ]
-          : [],
+        candidates:
+          saved && method === "openclaw.setup.detect"
+            ? [
+                {
+                  kind: "saved-auth:example:default",
+                  label: "Saved Example sign-in",
+                  detail: "example/paid",
+                  modelRef: "example/paid",
+                  recommended: false,
+                  credentials: true,
+                },
+              ]
+            : [],
         unavailableCandidates: [],
         manualProviders: [],
         authOptions: [],
@@ -322,8 +323,14 @@ it("does not repeat the free sign-in among the local models", async () => {
       ? {
           ...(response as object),
           authOptions: [
-            { id: "example/free", label: "Example free models", kind: "oauth", featured: true },
-            { id: "example/other", label: "Example other setup", kind: "oauth", featured: true },
+            {
+              id: "free",
+              label: "Example free models",
+              kind: "oauth",
+              featured: true,
+              free: true,
+            },
+            { id: "other", label: "Example other setup", kind: "oauth", featured: true },
           ],
         }
       : response;
