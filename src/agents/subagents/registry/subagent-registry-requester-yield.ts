@@ -236,6 +236,8 @@ export function listUnsettledRequesterChildrenInRuns(params: {
     }
     return scope;
   };
+  const candidates: SubagentRunRecord[] = [];
+  const currentStoreChildren = new Set<string>();
   for (const entry of getSubagentRequesterRunCandidates(params.runs, requesterSessionKey)) {
     const ownerAgentId = resolveRecordedRequester(entry);
     if (params.requesterAgentId && ownerAgentId !== params.requesterAgentId) {
@@ -246,16 +248,16 @@ export function listUnsettledRequesterChildrenInRuns(params: {
       if (entry.requesterStorePath !== gateway) {
         continue;
       }
-    } else if (entry.requesterStorePath !== undefined) {
-      if (entry.requesterStorePath !== current) {
-        continue;
-      }
-      const existing = latestByChildSessionKey.get(entry.childSessionKey);
-      if (existing && existing.requesterStorePath === undefined) {
-        latestByChildSessionKey.set(entry.childSessionKey, entry);
-        continue;
-      }
-    } else if (latestByChildSessionKey.get(entry.childSessionKey)?.requesterStorePath === current) {
+    } else if (entry.requesterStorePath === current) {
+      currentStoreChildren.add(entry.childSessionKey);
+    }
+    candidates.push(entry);
+  }
+  for (const entry of candidates) {
+    if (
+      currentStoreChildren.has(entry.childSessionKey) &&
+      entry.requesterStorePath !== resolveStoreScope(resolveRecordedRequester(entry)).current
+    ) {
       continue;
     }
     recordLatestSubagentRun(latestByChildSessionKey, entry.childSessionKey, entry);
