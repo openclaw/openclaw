@@ -35,7 +35,7 @@ If Doctor reports that this file is damaged:
 2. Move `services.sqlite` and any `services.sqlite-wal`, `-shm`, or `-journal` files together to another folder. Do this before you restore a backup, and keep them until the repair is done.
 3. Put a [verified backup](/cli/backup#restore-a-full-archive) of the file in the same place. If you have no backup, continue without the file only if this profile has no Gateway or node service installed. Doctor then creates a new database.
 4. On macOS, if you had turned the Gateway off, run `openclaw gateway stop --disable` again. The backup can be older than that choice.
-5. Repeat the same Doctor command, with the same `--container` and `--profile` options.
+5. Repeat the same Doctor command, with the same `--container` or `--profile` option.
 
 ### Retired Tasks and TaskFlow rows
 
