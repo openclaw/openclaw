@@ -28,6 +28,20 @@ describe("TelegramPollingLivenessTracker", () => {
     expect(stall?.message).toContain("active getUpdates stuck");
   });
 
+  it("detects a stall at exactly the threshold", () => {
+    let now = 0;
+    const tracker = new TelegramPollingLivenessTracker({ monotonicNow: () => now });
+    tracker.noteGetUpdatesStarted({ offset: 7 }, now);
+
+    now = POLL_STALL_THRESHOLD_MS - 1;
+    expect(tracker.detectStall({ thresholdMs: POLL_STALL_THRESHOLD_MS })).toBeNull();
+
+    now = POLL_STALL_THRESHOLD_MS;
+    expect(tracker.detectStall({ thresholdMs: POLL_STALL_THRESHOLD_MS })?.message).toContain(
+      "active getUpdates stuck",
+    );
+  });
+
   it("rebases liveness after the watchdog itself was paused", () => {
     let now = 1_000;
     const tracker = new TelegramPollingLivenessTracker({
