@@ -237,10 +237,13 @@ describe("channelsCapabilitiesCommand", () => {
     },
   );
 
-  it("formats completed probes even when probeAccount returns undefined", async () => {
+  it.each([
+    ["probeAccount returns undefined", { probeAccount: async () => undefined }],
+    ["probeAccount is omitted", {}],
+  ] as const)("formats active accounts when %s", async (_label, status) => {
     selectPlugin({
       status: {
-        probeAccount: async () => undefined,
+        ...status,
         formatCapabilitiesProbe: () => [{ text: "Check: local configuration verified" }],
       },
     });

@@ -358,8 +358,8 @@ export async function channelsCapabilitiesCommand(
       lines.push(`Status: ${configuredLabel}, ${enabledLabel}`);
     }
     const formattedProbeLines =
-      report.configured && report.enabled && report.plugin.status?.probeAccount
-        ? report.plugin.status.formatCapabilitiesProbe?.({ probe: report.probe })
+      report.configured && report.enabled
+        ? report.plugin.status?.formatCapabilitiesProbe?.({ probe: report.probe })
         : undefined;
     const probeLines = formattedProbeLines?.length
       ? formattedProbeLines
