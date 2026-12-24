@@ -41,6 +41,7 @@ type ClaudeCliAuthCredential =
 
 type ClaudeCliPreparedExecution = CliBackendPreparedExecution & {
   isolatedCompletionEnforced?: true;
+  isolatedCompletionSystemPromptFileArg?: string;
   secretInput: {
     fd: 3;
     fingerprint: string;
@@ -212,7 +213,6 @@ export function buildAnthropicCliBackend(
     resolveManagedNativeTools: resolveClaudeManagedNativeTools,
     nativeToolSearch: "ToolSearch",
     sideQuestionToolMode: "disabled",
-    isolatedCompletionSystemPromptFileArg: "--system-prompt-file",
     ownsNativeCompaction: true,
     manualCompaction: {
       buildPrompt: (customInstructions) => {
@@ -308,6 +308,9 @@ export function buildAnthropicCliBackend(
         return {
           env,
           ...(isolatedCompletion ? { isolatedCompletionEnforced: true as const } : {}),
+          ...(isolatedCompletion && !context.toolAvailability?.native.length
+            ? { isolatedCompletionSystemPromptFileArg: "--system-prompt-file" }
+            : {}),
           ...(authInput?.clearEnv ? { clearEnv: authInput.clearEnv } : {}),
           ...(authInput?.secretInput ? { secretInput: authInput.secretInput } : {}),
           ...(authInput?.cleanup ? { cleanup: authInput.cleanup } : {}),

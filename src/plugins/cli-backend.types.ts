@@ -440,7 +440,6 @@ type CliBackendPluginBase = {
   nativeToolMode?: CliBackendNativeToolMode;
   hostOwnedTools?: readonly string[];
   sideQuestionToolMode?: CliBackendSideQuestionToolMode;
-  isolatedCompletionSystemPromptFileArg?: string;
 };
 
 type CliBackendNativeCompactionContract =

@@ -132,6 +132,7 @@ describe("Claude CLI adapter equivalence", () => {
     expect(prepared).toEqual({
       env: { CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1", CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1" },
       isolatedCompletionEnforced: true,
+      isolatedCompletionSystemPromptFileArg: "--system-prompt-file",
     });
   });
 

@@ -42,7 +42,6 @@ export type ResolvedCliBackend = Pick<
   | "nativeToolMode"
   | "hostOwnedTools"
   | "sideQuestionToolMode"
-  | "isolatedCompletionSystemPromptFileArg"
   | "runtimeArtifact"
 > & {
   bundleMcp: boolean;
@@ -315,7 +314,6 @@ export function resolveCliBackendConfig(
     nativeToolMode: backend.nativeToolMode,
     hostOwnedTools: backend.hostOwnedTools,
     sideQuestionToolMode: backend.sideQuestionToolMode,
-    isolatedCompletionSystemPromptFileArg: backend.isolatedCompletionSystemPromptFileArg,
     runtimeArtifact: backend.runtimeArtifact,
   };
 }

@@ -578,16 +578,11 @@ it.each([
 it.each([
   { name: "replaces Claude Code's prompt", flag: "--system-prompt-file" },
   {
-    name: "stages the replacement for an inline-only backend",
-    inline: true,
-    flag: "--system-prompt-file",
-  },
-  {
     name: "keeps Claude Code's prompt for native web search",
     native: ["WebSearch"],
     flag: "--append-system-prompt-file",
   },
-])("isolated completion $name", async ({ flag, inline, native = [] }) => {
+])("isolated completion $name", async ({ flag, native = [] }) => {
   const { dir } = fixture.session;
   vi.stubEnv("HOME", dir);
   const config: OpenClawConfig = {
@@ -616,10 +611,6 @@ it.each([
     disableTools: true,
     cliToolAvailability: { native, openClaw: [] },
   });
-  if (inline) {
-    context.preparedBackend.backend.systemPromptFileArg = undefined;
-    context.preparedBackend.backend.systemPromptArg = "--append-system-prompt";
-  }
   try {
     await executePreparedCliRun(context);
   } finally {

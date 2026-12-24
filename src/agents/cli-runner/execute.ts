@@ -313,19 +313,13 @@ export async function executePreparedCliRun(
   }
   const manualCompaction =
     params.controlOperation === "compact" ? backendResolved.manualCompaction : undefined;
-  const isolatedSystemPromptFileArg =
-    params.isolatedCompletion && !params.cliToolAvailability?.native.length
-      ? backendResolved.isolatedCompletionSystemPromptFileArg
-      : undefined;
   const invocationBackend = manualCompaction
     ? {
         ...backend,
         input: manualCompaction.input,
         systemPromptFileArg: manualCompaction.systemPromptFileArg ?? backend.systemPromptFileArg,
       }
-    : isolatedSystemPromptFileArg
-      ? { ...backend, systemPromptFileArg: isolatedSystemPromptFileArg }
-      : backend;
+    : backend;
   const inputImages = promptContext?.forkInputImages ?? imagePayload.images ?? [];
   if (params.beforePrompt && !nodePlacement && !manualCompaction && backendResolved.encodeInput) {
     await params.beforePrompt();
@@ -408,7 +402,7 @@ export async function executePreparedCliRun(
     await context.preparedBackend.beforeExecution?.();
     if (localProcess && sendSystemPrompt) {
       systemPromptFile = await writeCliSystemPromptFile({
-        backend: invocationBackend,
+        backend,
         systemPrompt: sendSystemPrompt,
       });
     }
@@ -802,7 +796,7 @@ export async function executePreparedCliRun(
           }
           // Compaction may be queued behind a turn that replaces the prefix.
           const systemPromptArg = resolveSystemPromptUsage({
-            backend: invocationBackend,
+            backend,
             isNewSession: isNew || resendSystemPromptForSoftResume,
             systemPrompt:
               // The cached prefix belongs to a local process. A paired session may share its ID.
