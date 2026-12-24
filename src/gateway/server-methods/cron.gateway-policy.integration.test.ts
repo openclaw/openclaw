@@ -2392,43 +2392,73 @@ it("keeps an active handoff when a personal admin confirms an earlier suggestion
   });
 });
 
-it("authorizes the saved owner's merged identity, but not another administrator's account", async () => {
-  await withSharedOwner(async ({ cron, rpc, readJobs, stateDir, context }) => {
-    const former = expectDefined(profileWriter("former").authenticatedUserProfile, "former");
-    const current = expectDefined(profileWriter("alex").authenticatedUserProfile, "owner");
-    const job = await cron.add(
-      { ...jobInput, enabled: true },
-      {
-        createdActor: profileActor(former.profileId),
+it.each([false, true])(
+  "authorizes the saved owner's merged identity, but not another administrator's account (saved source: %s)",
+  async (savedSource) => {
+    await withSharedOwner(
+      async ({ cron, rpc, readJobs, stateDir, context, source: sharedSource }) => {
+        const former = expectDefined(profileWriter("former").authenticatedUserProfile, "former");
+        const current = expectDefined(profileWriter("alex").authenticatedUserProfile, "owner");
+        const source = savedSource
+          ? await recoveryFixture(stateDir, former.profileId, {
+              context,
+              trustedProxyUser: "former@example.test",
+            })
+          : undefined;
+        const job = await cron.add(
+          { ...jobInput, enabled: true },
+          source
+            ? ownedBy(former.profileId, {
+                version: 1,
+                kind: "gateway",
+                agentId: "main",
+                sourceRunId: "prior",
+                snapshot: source.snapshot,
+              })
+            : { createdActor: profileActor(former.profileId) },
+        );
+        if (savedSource) {
+          expect(job.operatorSource?.source.snapshot.profileId).toBe(former.profileId);
+        }
+        const independent = savedSource
+          ? await cron.add({ ...jobInput, enabled: true }, ownedBy(former.profileId, sharedSource))
+          : undefined;
+        await mergeCanonicalUserProfiles(former.profileId, current.profileId);
+        const apply = async (profileId: string, email: string, target = job) => {
+          const { client } = await recoveryFixture(stateDir, profileId, {
+            context,
+            trustedProxyUser: email,
+          });
+          client.internal = {
+            ...client.internal,
+            authenticatedControlUi: true,
+            operatorAccessAuthority: null,
+          };
+          return rpc(client, {
+            id: target.id,
+            expectedConfigRevision: resolveCronJobConfigRevision(target),
+            patch: { payload: { kind: "agentTurn", message: "New instructions" } },
+          });
+        };
+        const other = expectDefined(profileWriter("other").authenticatedUserProfile, "other");
+        await expect(apply(other.profileId, "other@example.test")).rejects.toThrow(
+          savedSource ? "original requester" : "signed-in owner",
+        );
+        if (independent) {
+          await expect(apply(current.profileId, "alex@example.test", independent)).rejects.toThrow(
+            "original requester",
+          );
+        }
+        await apply(current.profileId, "alex@example.test");
+        expect((await readJobs()).jobs.find((saved) => saved.id === job.id)).toMatchObject({
+          ownerProfileId: former.profileId,
+          payload: { message: "New instructions" },
+          operatorSource: { source: { snapshot: { profileId: current.profileId } } },
+        });
       },
     );
-    await mergeCanonicalUserProfiles(former.profileId, current.profileId);
-    const apply = async (profileId: string, email: string) => {
-      const { client } = await recoveryFixture(stateDir, profileId, {
-        context,
-        trustedProxyUser: email,
-      });
-      client.internal = {
-        ...client.internal,
-        authenticatedControlUi: true,
-        operatorAccessAuthority: null,
-      };
-      return rpc(client, {
-        id: job.id,
-        expectedConfigRevision: resolveCronJobConfigRevision(job),
-        patch: { payload: { kind: "agentTurn", message: "New instructions" } },
-      });
-    };
-    const other = expectDefined(profileWriter("other").authenticatedUserProfile, "other");
-    await expect(apply(other.profileId, "other@example.test")).rejects.toThrow("signed-in owner");
-    await apply(current.profileId, "alex@example.test");
-    expect((await readJobs()).jobs[0]).toMatchObject({
-      ownerProfileId: former.profileId,
-      payload: { message: "New instructions" },
-      operatorSource: { source: { snapshot: { profileId: current.profileId } } },
-    });
-  });
-});
+  },
+);
 
 it("preserves the stored account and schedule until a Shared owner offer is accepted", async () => {
   await withSharedOwner(async ({ context, admin, rpc, call, readJobs }) => {

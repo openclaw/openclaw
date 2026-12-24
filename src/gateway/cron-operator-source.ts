@@ -17,6 +17,7 @@ import {
   operatorScopeSatisfied,
   intersectOperatorScopes,
 } from "../shared/operator-scope-compat.js";
+import { readResidentUserProfileId } from "../state/user-profile-list.js";
 import { sameScheduleLineage } from "./openclaw-id/schedule-lineage.js";
 import { isSameOpenClawIdTunnelPrincipal } from "./openclaw-id/tunnel-principal.js";
 import { assertProfileSignInRemains } from "./operator-admission.js";
@@ -223,6 +224,7 @@ export async function restoreCronScriptOperatorSource(
 
 type CronSourceCapture = {
   operatorSource?: RestartRecoveryOperatorSource;
+  directGatewayCapture?: boolean;
   usesStandingAuthority?: true;
   assertOperatorSourceCurrent?: () => void;
   disposeOperatorSource?: () => void;
@@ -288,8 +290,18 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
     previous.source.snapshot.openclawIdPrincipal,
     fresh?.snapshot.openclawIdPrincipal,
   );
-  if (sameRequester && !controlOnly && !replaceRemovedDevice) {
-    return params.capture;
+  if (!controlOnly && !replaceRemovedDevice) {
+    if (
+      sameRequester ||
+      (params.capture.directGatewayCapture &&
+        params.patch.payload?.kind === "agentTurn" &&
+        previous.source.kind === "gateway" &&
+        !previous.source.snapshot.participationCeiling &&
+        fresh?.kind === "gateway" &&
+        readResidentUserProfileId(previous.source.snapshot.profileId) === fresh.snapshot.profileId)
+    ) {
+      return params.capture;
+    }
   }
   if (fresh && sameRequester && (sameDevice || replaceRemovedDevice)) {
     const scopes = intersectOperatorScopes(fresh.snapshot.scopes, previous.source.snapshot.scopes);
