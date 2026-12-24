@@ -148,11 +148,11 @@ function AgentSkillsContent(
     rawSkills().map((skill) => ({
       skill,
       text: normalizeLowercaseStringOrEmpty(
-        [skill.name, skill.description, skill.source].join(" "),
-      ).normalize("NFC"),
+        [skill.emoji, skill.name, skill.description, skill.source].join(" "),
+      ).normalize("NFKC"),
     })),
   );
-  const filter = createMemo(() => normalizeLowercaseStringOrEmpty(params.filter).normalize("NFC"));
+  const filter = createMemo(() => normalizeLowercaseStringOrEmpty(params.filter).normalize("NFKC"));
   const filtered = createMemo(
     () =>
       filter()
