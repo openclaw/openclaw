@@ -57,6 +57,7 @@ import {
   countActiveRunsForSession,
   markSubagentRunTerminated,
   registerSubagentRun,
+  startQueuedSubagentRun,
 } from "./subagent-registry.js";
 import { writeSubagentSessionEntry } from "./subagent-registry.persistence.test-support.js";
 import { addSubagentRunForTests, testing } from "./subagent-registry.test-helpers.js";
@@ -673,14 +674,15 @@ it.each(["none", "running", "queued"] as const)(
       defaultSessionId: "parent-session",
       lifecycleRevision: "parent-revision",
     });
-    const child = await register("terminal-owner", true);
+    let child = await register("terminal-owner", true);
+    const runtimeRunId = "accepted-terminal-owner";
     const hold = (runId: string, sessionKey: string) =>
       claimAgentRunContext(
         runId,
         { sessionKey, agentId: "main", projectSessionActive: true },
         { trackOwner: true, ownsContext: true },
       );
-    const claim = hold(child.runId, child.childSessionKey);
+    const claim = hold(runtimeRunId, child.childSessionKey);
     expect(claim).toBeDefined();
     let sibling: Awaited<ReturnType<typeof register>> | undefined;
     let siblingClaim: string | undefined;
@@ -730,15 +732,25 @@ it.each(["none", "running", "queued"] as const)(
     try {
       await projection.ensureMaterialized();
       for (let index = 0; index < 3; index += 1) {
-        recordAgentRunModel(child.runId, { provider: "example", model: `model-${index}` });
-        registerAgentRunContext(child.runId, {
+        recordAgentRunModel(runtimeRunId, { provider: "example", model: `model-${index}` });
+        registerAgentRunContext(runtimeRunId, {
           sessionId: `runtime-session-${index}`,
           projectSessionLifecycle: true,
         });
-        const additionalClaim = hold(child.runId, child.childSessionKey);
-        releaseAgentRunContext(child.runId, additionalClaim);
+        const additionalClaim = hold(runtimeRunId, child.childSessionKey);
+        releaseAgentRunContext(runtimeRunId, additionalClaim);
       }
       await publishedActivity(0);
+      const runtimeKey = getSubagentRunRuntimeKey(child);
+      expect(await startQueuedSubagentRun(child.runId, runtimeRunId)).toBe(true);
+      expect(subagentRuns.has(child.runId)).toBe(false);
+      child = subagentRuns.get(runtimeRunId)!;
+      expect(getSubagentRunRuntimeKey(child)).toBe(runtimeKey);
+      expect(await publishedActivity()).toMatchObject({
+        reason: "swarm",
+        hasActiveSubagentRun: true,
+        session: { hasActiveSubagentRun: true },
+      });
       await mutateSubagentRuns([child.runId], (rows) => ({
         value: undefined,
         postimages: new Map([
@@ -808,7 +820,7 @@ it.each(["none", "running", "queued"] as const)(
       expect(await publishedActivity()).not.toMatchObject({ hasActiveSubagentRun: true });
     } finally {
       stop();
-      releaseAgentRunContext(child.runId, claim);
+      releaseAgentRunContext(runtimeRunId, claim);
       if (sibling) {
         releaseAgentRunContext(sibling.runId, siblingClaim);
       }

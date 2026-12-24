@@ -4,8 +4,10 @@ import {
   onAgentEvent,
 } from "../../../infra/agent-events.js";
 import {
+  buildProjectedAgentRunIndex,
   getAgentRunContext,
   resolveProjectedAgentRunProgressState,
+  type ProjectedAgentRunIndex,
 } from "../../../infra/agent-run-registry.js";
 import {
   isGatewayRestartDraining,
@@ -41,7 +43,7 @@ import {
   settleUnreachableYieldedSubagentRun,
 } from "./subagent-registry-sweep-settle.js";
 import type { SubagentCompletionRequest, SubagentRunRecord } from "./subagent-registry.types.js";
-import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
+import { getSubagentRunRuntimeKey, isSameSubagentRunOwner } from "./subagent-run-generation.js";
 import { isYieldedSubagentRun } from "./subagent-run-liveness.js";
 import { shouldSuppressSubagentSessionEffects } from "./subagent-session-effects-policy.js";
 
@@ -63,21 +65,28 @@ export function createSubagentRegistryListener(config: {
     if (listenerStop) {
       return;
     }
-    const isRunning = (child: SubagentRunRecord) =>
+    const isRunning = (child: SubagentRunRecord, index: ProjectedAgentRunIndex) =>
       resolveProjectedAgentRunProgressState({
         sessionKeys: [child.childSessionKey],
         agentId: child.childAgentId,
+        index,
       }) === "running";
-    const runningCollectors = new Set(
-      [...runs.values()]
-        .filter((child) => child.collect && isRunning(child))
-        .map((child) => child.runId),
-    );
+    const collectors = [...runs.values()].filter((child) => child.collect);
+    const runningCollectors = new WeakSet<object>();
+    if (collectors.length > 0) {
+      const index = buildProjectedAgentRunIndex();
+      for (const child of collectors) {
+        if (isRunning(child, index)) {
+          runningCollectors.add(getSubagentRunRuntimeKey(child));
+        }
+      }
+    }
     const stopSession = sessionChanges.subscribe((evt) => {
       if ("all" in evt || evt.scope !== "runtime" || isGatewayRestartDraining()) {
         return;
       }
       const parents = new Map<string, { sessionKey: string; agentId: string }>();
+      let index: ProjectedAgentRunIndex | undefined;
       for (const child of getSubagentRunsForChildSession(evt.sessionKey, evt.agentId)) {
         if (
           child.collect &&
@@ -85,14 +94,15 @@ export function createSubagentRegistryListener(config: {
           child.requesterAgentId &&
           child.groupId
         ) {
-          const running = isRunning(child);
-          if (running === runningCollectors.has(child.runId)) {
+          const running = isRunning(child, (index ??= buildProjectedAgentRunIndex()));
+          const runtimeKey = getSubagentRunRuntimeKey(child);
+          if (running === runningCollectors.has(runtimeKey)) {
             continue;
           }
           if (running) {
-            runningCollectors.add(child.runId);
+            runningCollectors.add(runtimeKey);
           } else {
-            runningCollectors.delete(child.runId);
+            runningCollectors.delete(runtimeKey);
           }
           const target = {
             sessionKey: child.swarmRequesterSessionKey,
