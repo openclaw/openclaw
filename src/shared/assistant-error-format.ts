@@ -338,6 +338,8 @@ function apiErrorInfo(initialPayload: ErrorPayload, status?: number) {
 export type ApiRejection = {
   message: string;
   status?: number;
+  errorCode?: string;
+  errorType?: string;
   rejection?: { message: string; param?: string; code?: string; type?: string };
 };
 

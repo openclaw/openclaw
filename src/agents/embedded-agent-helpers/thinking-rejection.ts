@@ -22,10 +22,11 @@ export function readThinkingRejection(params: Partial<ApiRejection>) {
   }
   const error = parseApiErrorInfo(envelope) ?? params.rejection;
   const raw = error ? (error.message ?? "") : envelope;
-  // A proxy can leave the transient signal solely in the code or type
-  // while quoting the rejected value in the message.
+  // A bounded body can truncate before the code or type. Use the projected
+  // labels only when no parsed attempt owns the message.
+  const signals = error ? [raw, error.code, error.type] : [raw, params.errorCode, params.errorType];
   if (
-    [raw, error?.code, error?.type].some(
+    signals.some(
       (value) =>
         value &&
         (isRateLimitErrorMessage(value) ||

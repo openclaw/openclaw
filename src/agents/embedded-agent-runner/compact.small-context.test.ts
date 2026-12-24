@@ -404,6 +404,8 @@ const structuredEffort = {
   message: "Unsupported value. Supported values are: low.",
   param: "reasoning.effort",
 };
+// The provider projection keeps a longer message than its 500-character body.
+const longEffortFailure = { message: effortFailure.message + " " + "x".repeat(510) };
 const multipleOffers = {
   ...structuredEffort,
   message: "Unsupported value. Supported values are: medium, low.",
@@ -463,6 +465,14 @@ it.each([
   [
     "structured overload",
     { second: { ...structuredEffort, type: "overloaded_error" }, outcome: "recovered" },
+  ],
+  [
+    "server code with truncated body",
+    { second: { ...longEffortFailure, code: "server_error" }, outcome: "recovered" },
+  ],
+  [
+    "overload type with truncated body",
+    { second: { ...longEffortFailure, type: "overloaded_error" }, outcome: "recovered" },
   ],
   [
     "server failure after HTTP success",

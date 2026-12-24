@@ -808,12 +808,12 @@ export function createColdCheckpointRequest(params: {
   };
 }
 
-type CheckpointRequestFailure = ApiRejection &
-  Pick<CheckpointReply, "errorBody" | "errorCode" | "errorType"> & {
-    aborted?: boolean;
-    responseApi?: string;
-    requestKey?: string;
-  };
+type CheckpointRequestFailure = ApiRejection & {
+  aborted?: boolean;
+  responseApi?: string;
+  requestKey?: string;
+  errorBody?: string;
+};
 
 export class CheckpointSummaryError extends Error {
   override name = "CheckpointSummaryError";
@@ -858,13 +858,10 @@ async function ask(
               ...captureApiRejection(reply.errorMessage ?? failure, reply.errorBody),
               ...(reply.stopReason === "aborted" ? { aborted: true } : {}),
               responseApi: reply.api,
+              errorCode: reply.errorCode,
+              errorType: reply.errorType,
               ...(reply.requestKey
-                ? {
-                    requestKey: reply.requestKey,
-                    errorCode: reply.errorCode,
-                    errorType: reply.errorType,
-                    errorBody: reply.errorBody,
-                  }
+                ? { requestKey: reply.requestKey, errorBody: reply.errorBody }
                 : {}),
             }
           : undefined,
