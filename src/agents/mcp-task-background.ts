@@ -207,6 +207,7 @@ export async function followMcpTask(
         settled.resolve(result);
       }
       const text = session.backgrounded ? await renderResult(result, session) : "";
+      session.maxOutputChars += text.length;
       if (result.isError) {
         await finish(failure(text));
       } else {
