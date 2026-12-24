@@ -1,9 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { handleAgentExecutionError } from "../../auto-reply/reply/agent-runner-error-handler.js";
 import type { AgentTurnParams } from "../../auto-reply/reply/agent-runner-execution.types.js";
+import * as agentEvents from "../../infra/agent-events.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
+import { createAgentCommandLifecycle } from "../command/lifecycle.js";
 import { FailoverError } from "../failover/error.js";
+import { throwFallbackFailureSummary } from "../model-fallback-attempt.js";
 import {
   createSessionLimitError,
   prepareCliLiveSessionStart,
@@ -119,6 +122,49 @@ describe("a local CLI live-session refusal versus a provider rate limit", () => 
         notice: LIVE_SESSION_LIMIT_COPY,
       });
     }
+  });
+
+  it("limits a final CLI slot refusal to that attempt after an earlier provider failure", ({
+    onTestFinished,
+  }) => {
+    const primary = { provider: "primary", model: "first" };
+    const fallback = { provider: "claude-cli", model: "second" };
+    const code = "cli_live_session_limit";
+    const emit = vi.spyOn(agentEvents, "emitAgentEvent").mockImplementation(() => {});
+    onTestFinished(() => {
+      emit.mockRestore();
+    });
+    const lifecycle = createAgentCommandLifecycle({
+      runId: "cli-fallback",
+      lifecycleGeneration: () => "test-generation",
+      startedAt: 100,
+      state: { lifecycleFinishing: false, lifecycleEnded: false },
+    });
+    try {
+      throwFallbackFailureSummary({
+        label: "models",
+        candidates: [
+          { ...primary, routeOrigin: "requested", routeResolution: "raw" },
+          { ...fallback, routeOrigin: "configured-fallback", routeResolution: "raw" },
+        ],
+        attempts: [
+          { ...primary, status: 503, error: "Server failed after accepting the prompt" },
+          { ...fallback, reason: "overloaded", code, error: "No available slot" },
+        ],
+        lastError: new FailoverError("No available slot", {
+          ...fallback,
+          reason: "overloaded",
+          code,
+        }),
+        formatAttempt: (attempt) => attempt.error,
+      });
+    } catch (error) {
+      lifecycle.emitBasicError(error);
+    }
+    const message = String(emit.mock.calls[0]?.[0].data.error);
+    expect(message).toContain("No session slot opened in time for this CLI attempt");
+    expect(message).toContain("Check for earlier results");
+    expect(message).not.toContain("did not receive your message");
   });
 
   it("explains a previous process cleanup timeout without blaming another chat or the saved login", async () => {
