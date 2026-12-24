@@ -264,23 +264,17 @@ export async function prepareUpdate(params: {
         (serving.selection && owner.root === serving.root && servingVersion === serving.version);
       const servingSha = knownBuild ? serving.sha : null;
       const runningRoot = serving.root;
+      const servingBuild = knownBuild ? serving.selection?.capture.release.build : undefined;
+      const before = { version: servingVersion, sha: servingSha, buildId: servingBuild };
+      interrupted.after = { ...before, buildId: servingBuild ?? null };
       if (pin || serving.selection) {
-        await recordPhase("requested", {
-          before: {
-            version: servingVersion,
-            sha: servingSha,
-            buildId: knownBuild ? serving.selection?.capture.release.build : undefined,
-          },
-        });
+        await recordPhase("requested", { before });
       }
       await settleTrialHistory(trial, undefined, env);
+      const excludeRunIds = superseded ? [params.runId, superseded] : [params.runId];
       for (;;) {
         const unfinished = await listUpdateRunsAsync(
-          {
-            active: true,
-            limit: 100,
-            excludeRunIds: superseded ? [params.runId, superseded] : [params.runId],
-          },
+          { active: true, limit: 100, excludeRunIds },
           { env },
           { current: true },
         );

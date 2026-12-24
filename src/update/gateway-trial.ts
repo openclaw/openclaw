@@ -4,6 +4,7 @@ import { isGatewayProtocolResponseError } from "../../packages/gateway-client/sr
 import { settleOwedServiceDefinition } from "../cli/update-cli/update-command-owed.js";
 import { resolveIsNixMode } from "../config/paths.js";
 import { wakeUpdateRunWatcher } from "../gateway/update-run-watcher.js";
+import { resolveLoadedCommitHash } from "../infra/git-commit.js";
 import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import type { UpdateRunStepInput } from "../infra/update-run-mutation.types.js";
@@ -231,7 +232,12 @@ async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix())
   }
   const lock = await readUpdateLock(prefix);
   if (lock?.dead && (await getUpdateRunAsync(lock.runId))?.status === "running") {
-    await finishUpdateRunAsync(lock.runId, { status: "failed", reason: "interrupted" });
+    const after = {
+      version: VERSION,
+      sha: resolveLoadedCommitHash(),
+      buildId: resolveRuntimeServiceBuildId(),
+    };
+    await finishUpdateRunAsync(lock.runId, { status: "failed", reason: "interrupted", after });
   }
   await retireDeadUpdateLock(lock, prefix);
 }

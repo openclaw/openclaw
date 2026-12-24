@@ -621,6 +621,9 @@ it("settles the serving trial before retiring foreign unfinished runs", async ()
     for (let i = 0; i < 101; i++) {
       foreign.push(await createUpdateRunAsync({ trigger: "cli" }));
     }
+    await updateWrites.recordUpdateRunPhaseAsync(foreign[0]!.runId, "activating", {
+      after: { version: "2099.1.1", sha: "candidate", buildId: "staged" },
+    });
     const handedOver = await createUpdateRunAsync({ trigger: "cli" });
     const trial = await createTrialPending(
       {
@@ -666,6 +669,11 @@ it("settles the serving trial before retiring foreign unfinished runs", async ()
         reason: "interrupted",
       });
     }
+    expect((await getUpdateRunAsync(foreign[0]!.runId))?.after).toMatchObject({
+      version: "2026.11.21",
+      sha: null,
+      buildId: null,
+    });
     expect(await readTrial(prefix)).toEqual(committed);
   } finally {
     await closeOpenClawStateDatabaseAsync();

@@ -30,6 +30,7 @@ import * as UpdateNotices from "../gateway/update-run-notice.runtime.js";
 import * as watcherModule from "../gateway/update-run-watcher.js";
 import * as windowsBoot from "../gateway/windows-boot-plugin-command.js";
 import * as resourceProfile from "../infra/gateway-resource-profile.js";
+import { resolveLoadedCommitHash } from "../infra/git-commit.js";
 import * as hostMemory from "../infra/host-memory.js";
 import * as rootModule from "../infra/openclaw-root.js";
 import { PACKAGE_RELEASE_MIN_AGE_MS } from "../infra/package-release-retention.js";
@@ -65,7 +66,7 @@ import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
-import { VERSION } from "../version.js";
+import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
 import { announceReady } from "./gateway-trial.js";
 import * as trialStore from "./store.js";
 import {
@@ -1053,6 +1054,27 @@ it.each(["dead", "reused-pid", "same-pid", "own-live", "live"] as const)(
     }
   },
 );
+
+it("replaces a cleared trial's staged identity when its owner died before recording failure", async () => {
+  await useState("openclaw-trial-");
+  openOpenClawStateDatabase({ env: process.env });
+  const run = await writes.createUpdateRunAsync({ trigger: "cli" });
+  await writes.recordUpdateRunPhaseAsync(run.runId, "activating", {
+    after: { version: "2099.1.1", sha: "candidate", buildId: "staged" },
+  });
+  await seedDeadPreparationLock(run.runId);
+  await announceReady(null);
+  expect(await getUpdateRunAsync(run.runId)).toMatchObject({
+    status: "failed",
+    reason: "interrupted",
+    after: {
+      version: VERSION,
+      sha: resolveLoadedCommitHash(),
+      buildId: resolveRuntimeServiceBuildId(),
+    },
+  });
+  expect(await readUpdateLock()).toBeNull();
+});
 
 it("preserves a new preparer while settling a previously observed dead run", async () => {
   await useState("openclaw-trial-");
