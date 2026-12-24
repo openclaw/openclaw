@@ -391,10 +391,20 @@ function isInfraLikeFile(filename) {
   );
 }
 
-function isStandaloneSubmission(files, entryPattern) {
+function isStandaloneSubmission(files, entryPattern, companion) {
   const roots = files
     .filter((file) => file.status === "added" && entryPattern.test(file.filename))
     .map((file) => file.filename.slice(0, file.filename.lastIndexOf("/") + 1).toLowerCase());
+  if (
+    companion &&
+    !roots.every((root) =>
+      files.some(
+        (file) => file.status === "added" && file.filename.toLowerCase() === root + companion,
+      ),
+    )
+  ) {
+    return false;
+  }
   const inSubmission = (filename) =>
     typeof filename === "string" && roots.some((root) => filename.toLowerCase().startsWith(root));
 
@@ -492,7 +502,7 @@ export function classifyPullRequestCandidateLabels(pullRequest, files) {
   if (
     !clearDesignContext &&
     files.every((file) => file.status === "added") &&
-    isStandaloneSubmission(files, /^extensions\/[^/]+\/openclaw\.plugin\.json$/i)
+    isStandaloneSubmission(files, /^extensions\/[^/]+\/openclaw\.plugin\.json$/i, "package.json")
   ) {
     labelsToAdd.push(candidateLabels.externalPluginCandidate);
   }

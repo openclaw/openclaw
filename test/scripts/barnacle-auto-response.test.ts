@@ -523,21 +523,26 @@ describe("barnacle-auto-response", () => {
     const change = pr("Load third-party plugins after restart", "Installed plugins disappeared.");
     expect(classifyPullRequestCandidateLabels(change, [file("src/plugins/loader.ts")])).toEqual([]);
     const manifest = file("extensions/example/openclaw.plugin.json", "added");
+    const pkg = file("extensions/example/package.json", "added");
+    expect(classifyPullRequestCandidateLabels(change, [manifest])).toEqual([]);
     expect(
       classifyPullRequestCandidateLabels(change, [
         manifest,
+        pkg,
         file("extensions/example/runtime-api.ts", "modified"),
       ]),
     ).toEqual([]);
     expect(
       classifyPullRequestCandidateLabels(change, [
         manifest,
+        pkg,
         file("extensions/example/index.ts", "added"),
       ]),
     ).toEqual([candidateLabels.externalPluginCandidate]);
     expect(
       classifyPullRequestCandidateLabels(change, [
         manifest,
+        pkg,
         file("extensions/example/loader.ts", "renamed", "src/plugins/loader.ts"),
       ]),
     ).toEqual([]);
