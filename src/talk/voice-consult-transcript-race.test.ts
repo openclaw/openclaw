@@ -1,5 +1,5 @@
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { collectTextContentBlocks } from "../agents/content-blocks.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
@@ -133,6 +133,7 @@ describe("spoken copy of a consult reply", () => {
     agentStore = false,
     consultReply: string | null = reply,
     findConsultReply: typeof findTalkConsultReply = findTalkConsultReply,
+    retryLookup?: typeof findTalkConsultReply,
   ) {
     const { appendConsultReply, scope, sessionKey, storePath } = await prepareConsultTurn(
       label,
@@ -163,9 +164,17 @@ describe("spoken copy of a consult reply", () => {
       entryId: "1",
       findConsultReply,
     });
+    const replay = retryLookup
+      ? await appendClientVoiceTranscript({
+          ...target,
+          ...line,
+          entryId: "1",
+          findConsultReply: retryLookup,
+        })
+      : undefined;
     release();
     await closeClientVoiceSession({ ...target, config });
-    return { replyId, result, messages: readMessageTexts(scope) };
+    return { replyId, result, replay, messages: readMessageTexts(scope) };
   }
 
   it.each([
@@ -213,6 +222,24 @@ describe("spoken copy of a consult reply", () => {
 
     expect(result).toBeUndefined();
     expect(messages).toEqual(["earlier question", QUESTION, spoken]);
+  });
+
+  it("replays a duplicate receipt without looking up the consult again", async () => {
+    const lookup = vi.fn(async () => {
+      throw new Error("transcript read unavailable");
+    });
+    const { replyId, result, replay, messages } = await speakAfterConsultReply(
+      "voice-consult-duplicate-replay",
+      { role: "assistant", text: spoken, consultDelivery: { runId } },
+      true,
+      reply,
+      findTalkConsultReply,
+      lookup,
+    );
+    expect(result).toEqual({ duplicateOf: replyId });
+    expect(replay).toEqual(result);
+    expect(lookup).not.toHaveBeenCalled();
+    expect(messages).toEqual(["earlier question", QUESTION, reply]);
   });
 
   it("saves the spoken delivery when the consult reply lookup fails", async () => {

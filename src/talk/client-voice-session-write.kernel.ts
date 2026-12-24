@@ -25,7 +25,7 @@ export type VoiceSessionMutation = ClientVoiceRunBinding & { now: number } & (
         origin: "client" | "relay";
         transcriptSessionKey?: string;
       }
-    | { kind: "confirm"; failureKey: string; role: "user" | "assistant" }
+    | { kind: "confirm"; failureKey: string; role: "user" | "assistant"; duplicateOf?: string }
     | {
         kind: "close";
         transcriptFailurePolicy: "require-success" | "retain-and-close";
@@ -133,6 +133,9 @@ export function mutateVoiceSessionInDatabase(
       if (record.origin !== input.origin) {
         throw new Error("voice session origin does not allow this transcript source");
       }
+      if (record.transcriptDuplicates?.[input.failureKey]) {
+        return record;
+      }
       if (!record.transcriptFailureKeys.includes(input.failureKey)) {
         if (record.transcriptFailureKeys.length >= VOICE_TRANSCRIPT_MAX_UNRESOLVED) {
           throw new Error("voice transcript persistence has too many unresolved entries");
@@ -141,6 +144,10 @@ export function mutateVoiceSessionInDatabase(
       }
       break;
     case "confirm":
+      if (input.duplicateOf) {
+        record.transcriptDuplicates ??= {};
+        record.transcriptDuplicates[input.failureKey] = input.duplicateOf;
+      }
       if (input.role === "user") {
         record.hasUserTranscript = true;
       }

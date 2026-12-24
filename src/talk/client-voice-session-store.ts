@@ -95,6 +95,9 @@ const clientVoiceSessionRecordSchema = z.looseObject({
         .max(VOICE_TRANSCRIPT_MAX_UNRESOLVED)
         .refine((keys) => new Set(keys).size === keys.length),
     ),
+  transcriptDuplicates: z
+    .record(z.string().regex(TRANSCRIPT_FAILURE_KEY_PATTERN), z.string())
+    .optional(),
 });
 
 export function parseStoredVoiceSessionRecord(

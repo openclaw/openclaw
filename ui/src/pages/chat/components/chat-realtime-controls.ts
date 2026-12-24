@@ -1,4 +1,6 @@
 import { createMemo } from "solid-js";
+import { projectAssistantTranscriptText } from "../../../../../src/config/sessions/transcript-assistant-delivery-read.js";
+import { readSessionTranscriptRunId } from "../../../../../src/sessions/transcript-events.js";
 import { createParkedProjection } from "../../../lib/reactive/parked-projection.ts";
 import { projectPresentation } from "../../../lib/reactive/presentation.ts";
 import type { ChatAvatarProps } from "../chat-avatar-view.tsx";
@@ -7,6 +9,8 @@ import type { ChatThreadProps } from "./chat-thread-interactions.ts";
 import { createTranscriptMemo, transcriptArraysEqual } from "./chat-transcript-memo.ts";
 
 const persistedMessageIndexes = createTranscriptMemo<Map<string | null, number>>();
+type SavedCaption = { id: string; index: number };
+const savedConsultReplies = createTranscriptMemo<Map<string, SavedCaption>>();
 
 export function projectRealtimeTalkConversation(
   props: Pick<
@@ -31,12 +35,31 @@ export function projectRealtimeTalkConversation(
         );
       // A live caption sits after the later of its own anchor and any earlier caption's
       // saved message, so a saved turn never lands under captions spoken after it.
-      let saved: { id: string; index: number } | undefined;
+      const replies = () =>
+        savedConsultReplies(props.messages, [], () => {
+          const byRun = new Map<string, SavedCaption>();
+          for (const [index, message] of props.messages.entries()) {
+            const runId = readSessionTranscriptRunId(message);
+            const id = persistedMessageEntryId(message);
+            if (runId && id && projectAssistantTranscriptText(message, id)) {
+              byRun.set(runId, { id, index });
+            }
+          }
+          return byRun;
+        });
+      let saved: SavedCaption | undefined;
       return (props.readRealtimeTalkConversation?.() ?? []).flatMap((entry) => {
-        const index = entry.transcriptId ? indexes().get(entry.transcriptId) : undefined;
-        if (index !== undefined) {
-          if (!saved || index > saved.index) {
-            saved = { id: entry.transcriptId!, index };
+        const id = entry.transcriptId;
+        const index = id ? indexes().get(id) : undefined;
+        const replacement =
+          id && index !== undefined
+            ? { id, index }
+            : entry.consultRunId
+              ? replies().get(entry.consultRunId)
+              : undefined;
+        if (replacement) {
+          if (!saved || replacement.index > saved.index) {
+            saved = replacement;
           }
           return [];
         }

@@ -74,6 +74,47 @@ it("reconciles persisted voice while preserving the live tail", async () => {
   );
 });
 
+it("shows a consult delivery caption until its own saved reply appears", async () => {
+  fixture = createComposerContainer();
+  fixture.style.cssText = "display:block;height:900px;width:100%";
+  document.body.append(fixture);
+  const props = createChatProps({
+    paneId: "talk-consult-caption",
+    transcript: createChatTranscript(() => "talk-consult-caption", { canFollowEnd: () => true }),
+    realtimeTalkActive: true,
+    messages: [
+      {
+        role: "assistant",
+        content: "Earlier consult answer.",
+        __openclaw: { id: "old-reply", runId: "old-consult" },
+      },
+    ],
+    readRealtimeTalkConversation: () => [
+      {
+        id: "rt-delivery",
+        role: "assistant",
+        text: "Here is what I found.",
+        isStreaming: true,
+        consultRunId: "current-consult",
+      },
+    ],
+  });
+  const caption = () => fixture!.querySelector(".agent-chat__voice-turn-text")?.textContent;
+  renderChatPropsInto(fixture, props);
+  await expect.poll(caption).toBe("Here is what I found.");
+  props.messages = [
+    ...props.messages,
+    {
+      role: "assistant",
+      content: "Current consult answer.",
+      __openclaw: { id: "current-reply", runId: "current-consult" },
+    },
+  ];
+  renderChatPropsInto(fixture, props);
+  await expect.poll(() => fixture!.textContent).toContain("Current consult answer.");
+  await expect.poll(caption).toBeUndefined();
+});
+
 it("keeps the active run's separate working row after captions save and Talk ends", async () => {
   await page.viewport(1440, 900);
   fixture = createComposerContainer();

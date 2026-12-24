@@ -22,11 +22,6 @@ export function updateRealtimeTalkConversation(
   state: RealtimeTalkConversationState,
   update: RealtimeTalkTranscriptUpdate,
 ): RealtimeTalkConversationState {
-  // The consult reply already shows what this turn speaks, so it gets no live caption.
-  // The Gateway saves the spoken copy only when it cannot find that reply.
-  if (update.consultDelivery) {
-    return state;
-  }
   const applied = applyRealtimeTalkTranscript(state, update);
   let next = applied;
   if (applied !== state) {
@@ -44,7 +39,8 @@ export function updateRealtimeTalkConversation(
     }
     next = { ...applied, entries };
   }
-  if (!update.transcriptId || next === state) {
+  const consultRunId = update.role === "assistant" ? update.consultDelivery?.runId : undefined;
+  if ((!update.transcriptId && !consultRunId) || next === state) {
     return next;
   }
   const entryIndex =
@@ -55,7 +51,11 @@ export function updateRealtimeTalkConversation(
     return next;
   }
   const entries = next.entries.slice();
-  entries[entryIndex] = { ...entries[entryIndex]!, transcriptId: update.transcriptId };
+  entries[entryIndex] = {
+    ...entries[entryIndex]!,
+    ...(update.transcriptId ? { transcriptId: update.transcriptId } : {}),
+    ...(consultRunId ? { consultRunId } : {}),
+  };
   return { ...next, entries };
 }
 
