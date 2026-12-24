@@ -22,6 +22,8 @@ import {
   foldSessionUsageTimeSeries,
   isSessionLogRole,
   renderSessionLogPreview,
+  completeEntryCost,
+  usagePointCost,
   usageTimestampMatcher,
 } from "./session-cost-usage-details.js";
 import { UsageMemoryLimitError } from "./session-cost-usage-expressions.js";
@@ -129,6 +131,7 @@ export async function readUsageDetailInWorker(params: {
           () => prices[index],
         );
         entry.costTotal = priced.costTotal;
+        entry.costBreakdown = priced.costBreakdown;
       });
     }
   };
@@ -141,7 +144,7 @@ export async function readUsageDetailInWorker(params: {
       logs: chosen.map(({ preview, usage }) => ({
         ...preview,
         tokens: usage?.usage ? computeUsageTokenTotals(usage.usage).totalTokens : undefined,
-        cost: usage?.costTotal,
+        cost: usage ? completeEntryCost(usage) : undefined,
       })),
     };
   };
@@ -443,7 +446,7 @@ export async function readUsageDetailInWorker(params: {
         checkProgress();
         await price(batch.map(({ usage }) => usage));
         for (const { timestamp, usage } of batch) {
-          yield { timestamp, ...computeUsageTokenTotals(usage.usage), cost: usage.costTotal ?? 0 };
+          yield { timestamp, ...computeUsageTokenTotals(usage.usage), ...usagePointCost(usage) };
         }
       }
     }
