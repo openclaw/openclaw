@@ -76,7 +76,7 @@ Provider-owned runner behavior lives on explicit provider hooks such as replay p
     - `<PROVIDER>_API_KEY` (primary key)
     - `<PROVIDER>_API_KEY_*` (numbered list, e.g. `<PROVIDER>_API_KEY_1`)
 
-    For Google providers, `GOOGLE_API_KEY` is also included as fallback. Key selection order preserves priority and deduplicates values.
+    Only `google` uses `GOOGLE_API_KEY` as a fallback. `google-vertex` does not use Gemini keys. Key selection order preserves priority and deduplicates values.
 
   </Accordion>
   <Accordion title="When rotation kicks in">

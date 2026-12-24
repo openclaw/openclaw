@@ -423,7 +423,14 @@ async function resolveAutoProviderModelEntry(
   selectedModel?: string,
 ): Promise<MediaUnderstandingModelConfig | null> {
   const provider = getMediaUnderstandingProvider(providerId, params.providerRegistry);
-  if (!providerSupportsCapability(provider, params.capability)) {
+  // Read an optional plugin-owned opt-out without extending the November SDK.
+  const autoSelect = provider && "autoSelect" in provider ? provider.autoSelect : undefined;
+  const autoSelectDisabled =
+    autoSelect === false ||
+    (typeof autoSelect === "object" &&
+      autoSelect !== null &&
+      Reflect.get(autoSelect, params.capability) === false);
+  if (!providerSupportsCapability(provider, params.capability) || autoSelectDisabled) {
     return null;
   }
   if (

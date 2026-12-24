@@ -58,7 +58,12 @@ import {
   resolveHeliumThinkingFloor,
   shouldStreamGoogleToolArguments,
 } from "./provider-policy.js";
-import { resolveGoogleVertexBaseUrlLocation } from "./src/google-api-base-url.js";
+import {
+  normalizeGoogleVertexEndpointBaseUrl,
+  resolveGoogleVertexLocationId,
+  resolveGoogleVertexProjectId,
+  resolveGoogleVertexOrigin,
+} from "./src/google-api-base-url.js";
 import {
   isGoogleGemini3FlashModel,
   isGoogleGemini3ProModel,
@@ -219,10 +224,9 @@ function resolveGoogleModelPath(modelId: string): string {
 }
 
 function resolveGoogleVertexProject(options: GoogleTransportOptions | undefined): string {
-  const project =
-    normalizeOptionalString((options as { project?: unknown } | undefined)?.project) ||
-    normalizeOptionalString(process.env.GOOGLE_CLOUD_PROJECT) ||
-    normalizeOptionalString(process.env.GCLOUD_PROJECT);
+  const project = resolveGoogleVertexProjectId({
+    project: (options as { project?: unknown } | undefined)?.project,
+  });
   if (!project) {
     throw new Error(
       "Vertex AI requires a project ID. Set GOOGLE_CLOUD_PROJECT/GCLOUD_PROJECT or pass project in options.",
@@ -235,10 +239,10 @@ function resolveGoogleVertexLocation(
   model: GoogleTransportModel,
   options: GoogleTransportOptions | undefined,
 ): string {
-  const location =
-    normalizeOptionalString((options as { location?: unknown } | undefined)?.location) ||
-    resolveGoogleVertexBaseUrlLocation(model.baseUrl) ||
-    normalizeOptionalString(process.env.GOOGLE_CLOUD_LOCATION);
+  const location = resolveGoogleVertexLocationId({
+    location: (options as { location?: unknown } | undefined)?.location,
+    baseUrl: model.baseUrl,
+  });
   if (!location) {
     throw new Error(
       "Vertex AI requires a location. Set a Vertex model baseUrl, GOOGLE_CLOUD_LOCATION, or pass location in options.",
@@ -250,26 +254,9 @@ function resolveGoogleVertexLocation(
 function resolveGoogleVertexBaseOrigin(model: GoogleTransportModel, location: string): string {
   const configured = normalizeOptionalString(model.baseUrl);
   if (configured && !configured.includes("{location}")) {
-    try {
-      const url = new URL(configured);
-      url.pathname = "";
-      url.search = "";
-      url.hash = "";
-      return url.toString().replace(/\/$/u, "");
-    } catch {
-      return configured.replace(/\/+$/u, "");
-    }
+    return normalizeGoogleVertexEndpointBaseUrl(configured, { preserveProxyPath: false });
   }
-  if (location === "global") {
-    return "https://aiplatform.googleapis.com";
-  }
-  // Multi-region locations (eu, us) use the dedicated .rep.googleapis.com host
-  // with the location embedded in the host, matching @google/genai SDK behavior.
-  // A regional prefix (eu-aiplatform.googleapis.com) returns an HTML 404.
-  if (location === "eu" || location === "us") {
-    return `https://aiplatform.${location}.rep.googleapis.com`;
-  }
-  return `https://${location}-aiplatform.googleapis.com`;
+  return resolveGoogleVertexOrigin(location);
 }
 
 export function buildGoogleGenerativeAiParams(

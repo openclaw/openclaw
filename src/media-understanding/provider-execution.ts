@@ -51,17 +51,27 @@ function resolveMediaRequestHeaders(
   );
 }
 
-export function resolveProviderRequestContext(params: {
+type ProviderRequestContextParams = {
   cfg: OpenClawConfig;
   entry: MediaUnderstandingModelConfig;
   config?: MediaUnderstandingConfig;
   providerId: string;
-}) {
+};
+
+function resolveProviderRequestBaseUrl(params: ProviderRequestContextParams): string | undefined {
+  return (
+    params.entry.baseUrl ??
+    params.config?.baseUrl ??
+    findNormalizedProviderValue(params.cfg.models?.providers, params.providerId)?.baseUrl
+  );
+}
+
+export function resolveProviderRequestContext(params: ProviderRequestContextParams) {
   const providerConfig = findNormalizedProviderValue(
     params.cfg.models?.providers,
     params.providerId,
   );
-  const baseUrl = params.entry.baseUrl ?? params.config?.baseUrl ?? providerConfig?.baseUrl;
+  const baseUrl = resolveProviderRequestBaseUrl(params);
   const mergedHeaders: Record<string, string> = {};
   for (const headers of [providerConfig?.headers, params.config?.headers, params.entry.headers]) {
     for (const [key, value] of Object.entries(headers ?? {})) {
@@ -235,14 +245,17 @@ export async function resolveProviderExecutionAuth(params: {
   providerId: string;
   provider?: MediaUnderstandingProvider;
 }): Promise<ProviderExecutionAuth> {
+  // Vertex audio must not switch from ADC or a selected key to another account on 429.
+  const vertexAudio = params.capability === "audio" && params.providerId === "google-vertex";
   const apiKeyAuth = (apiKey: string, source?: string): ProviderExecutionAuth => ({
     kind: "api-key",
-    apiKeys: params.entry.profile
-      ? [apiKey]
-      : collectProviderApiKeysForExecution({
-          provider: params.providerId,
-          primaryApiKey: apiKey,
-        }),
+    apiKeys:
+      params.entry.profile || vertexAudio
+        ? [apiKey]
+        : collectProviderApiKeysForExecution({
+            provider: params.providerId,
+            primaryApiKey: apiKey,
+          }),
     source,
   });
   const providerConfig = findNormalizedProviderValue(
@@ -279,10 +292,25 @@ export async function resolveProviderExecutionAuth(params: {
     ) {
       throw err;
     }
+    if (vertexAudio && params.entry.profile) {
+      throw err;
+    }
+    const baseUrl = params.provider?.resolveAuth
+      ? resolveProviderRequestBaseUrl({
+          cfg: params.cfg,
+          entry: params.entry,
+          config: params.cfg.tools?.media?.[params.capability],
+          providerId: params.providerId,
+        })
+      : undefined;
+    const effectiveProviderConfig =
+      baseUrl && baseUrl !== providerConfig?.baseUrl
+        ? { models: [], ...providerConfig, baseUrl }
+        : providerConfig;
     const context = {
       config: params.cfg,
       provider: params.providerId,
-      providerConfig,
+      providerConfig: effectiveProviderConfig,
     };
     const providerAuth = params.provider?.resolveAuth?.(context);
     if (providerAuth?.kind === "none") {

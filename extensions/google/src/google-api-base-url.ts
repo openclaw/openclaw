@@ -39,7 +39,7 @@ export function isGoogleVertexHostname(hostname: string): boolean {
   );
 }
 
-export function resolveGoogleVertexBaseUrlLocation(baseUrl?: string | null): string | undefined {
+function resolveGoogleVertexBaseUrlLocation(baseUrl?: string | null): string | undefined {
   const raw = normalizeOptionalString(baseUrl);
   // Template endpoints retain the explicit option or environment location.
   if (!raw || raw.includes("{location}")) {
@@ -64,6 +64,57 @@ export function isGoogleVertexBaseUrl(baseUrl?: string | null): boolean {
   }
   const url = URL.parse(raw);
   return url !== null && isGoogleVertexHostname(url.hostname);
+}
+
+export function resolveGoogleVertexProjectId(params?: {
+  project?: unknown;
+  env?: NodeJS.ProcessEnv;
+}): string | undefined {
+  const env = params?.env ?? process.env;
+  return (
+    normalizeOptionalString(params?.project) ||
+    normalizeOptionalString(env.GOOGLE_CLOUD_PROJECT) ||
+    normalizeOptionalString(env.GCLOUD_PROJECT)
+  );
+}
+
+export function resolveGoogleVertexLocationId(params?: {
+  location?: unknown;
+  baseUrl?: string | null;
+  env?: NodeJS.ProcessEnv;
+}): string | undefined {
+  const env = params?.env ?? process.env;
+  return (
+    normalizeOptionalString(params?.location) ||
+    resolveGoogleVertexBaseUrlLocation(params?.baseUrl) ||
+    normalizeOptionalString(env.GOOGLE_CLOUD_LOCATION)
+  );
+}
+
+export function hasGoogleVertexEndpointConfig(params?: {
+  baseUrl?: string | null;
+  env?: NodeJS.ProcessEnv;
+}): boolean {
+  return Boolean(resolveGoogleVertexProjectId(params) && resolveGoogleVertexLocationId(params));
+}
+
+export function normalizeGoogleVertexEndpointBaseUrl(
+  baseUrl: string,
+  options?: { preserveProxyPath?: boolean },
+): string {
+  const trimmed = trimTrailingSlashes(baseUrl);
+  const url = URL.parse(trimmed);
+  if (!url) {
+    return trimmed;
+  }
+  if (!options?.preserveProxyPath || isGoogleVertexHostname(url.hostname)) {
+    return url.origin;
+  }
+  if (/\/v1(?:beta1)?$/iu.test(url.pathname)) {
+    url.pathname = url.pathname.replace(/\/v1(?:beta1)?$/iu, "");
+    return trimTrailingSlashes(url.toString());
+  }
+  return trimmed;
 }
 
 export function normalizeGoogleApiBaseUrl(baseUrl?: string): string {
@@ -119,4 +170,17 @@ export function resolveGoogleGenerativeAiSdkHttpOptions(baseUrl?: string): {
     baseUrl: normalized,
     apiVersion: /(?:^|\/)v\d+(?:(?:alpha|beta)\d*)?(?:\/|$)/i.test(path) ? "" : "v1beta",
   };
+}
+
+export function resolveGoogleVertexOrigin(location: string): string {
+  if (location === "global") {
+    return "https://aiplatform.googleapis.com";
+  }
+  // Multi-region locations (eu, us) use the dedicated .rep.googleapis.com host
+  // with the location embedded in the host, matching @google/genai SDK behavior.
+  // A regional prefix (eu-aiplatform.googleapis.com) returns an HTML 404.
+  if (location === "eu" || location === "us") {
+    return `https://aiplatform.${location}.rep.googleapis.com`;
+  }
+  return `https://${location}-aiplatform.googleapis.com`;
 }

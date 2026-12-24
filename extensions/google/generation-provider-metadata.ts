@@ -11,6 +11,8 @@ import type {
   VideoGenerationProviderConfiguredContext,
 } from "openclaw/plugin-sdk/video-generation";
 import type { GoogleGenerationCapability } from "./model-auth-policy.js";
+import { hasGoogleVertexEndpointConfig } from "./src/google-api-base-url.js";
+import { GCP_VERTEX_CREDENTIALS_MARKER, hasGoogleVertexAdcSync } from "./vertex-adc-config.js";
 
 export const DEFAULT_GOOGLE_IMAGE_MODEL = "gemini-3.1-flash-image";
 const GOOGLE_NANO_BANANA_2_1 = "gemini-nano-banana-2.1";
@@ -21,6 +23,10 @@ export const GOOGLE_MEDIA_UNDERSTANDING_DEFAULT_MODELS = {
   image: "gemini-3-flash-preview",
   audio: "gemini-3-flash-preview",
   video: "gemini-3-flash-preview",
+} as const;
+
+export const GOOGLE_VERTEX_MEDIA_UNDERSTANDING_DEFAULT_MODELS = {
+  audio: "gemini-2.5-flash",
 } as const;
 
 export const DEFAULT_GOOGLE_MUSIC_MODEL = "lyria-3-clip-preview";
@@ -127,6 +133,25 @@ export function createGoogleMediaUnderstandingProviderMetadata(): Omit<
     nativeDocumentInputs: ["pdf"],
     describeImage: undefined,
     describeImages: undefined,
+  };
+}
+
+export function createGoogleVertexMediaUnderstandingProviderMetadata(): Omit<
+  MediaUnderstandingProvider,
+  "transcribeAudio"
+> & { autoSelect: { audio: false } } {
+  return {
+    id: "google-vertex",
+    autoSelect: { audio: false },
+    capabilities: ["audio"],
+    inheritConfiguredImageCapability: true,
+    sharedEntryCapabilities: ["image"],
+    defaultModels: { ...GOOGLE_VERTEX_MEDIA_UNDERSTANDING_DEFAULT_MODELS },
+    resolveAuth: (ctx) =>
+      hasGoogleVertexEndpointConfig({ baseUrl: ctx.providerConfig?.baseUrl }) &&
+      hasGoogleVertexAdcSync()
+        ? { kind: "api-key", apiKey: GCP_VERTEX_CREDENTIALS_MARKER, source: "gcloud adc" }
+        : null,
   };
 }
 

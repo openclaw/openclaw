@@ -51,6 +51,8 @@ Auto-detected whisper.cpp keeps its normal model-run logs enabled so OpenClaw ca
 Gemini CLI and Antigravity are not auto-detected for media understanding. Audio
 does not use a CLI fallback beyond the local binaries above.
 
+[Google Vertex AI](/providers/google-vertex#audio-transcription) requires an explicit `tools.media.models` entry with `capabilities: ["audio"]`.
+
 To disable auto-detection, set `tools.media.audio.enabled: false`. To customize, add capability-tagged entries to `tools.media.models`.
 
 <Note>
