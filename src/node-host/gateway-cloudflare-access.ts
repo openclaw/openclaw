@@ -7,7 +7,6 @@ import {
   normalizeSecretInputString,
   type SecretInput,
 } from "../config/types.secrets.js";
-import { parseTcpPortFromArgs } from "../infra/tcp-port.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { materializeSecretInput } from "../secrets/resolve-secret-input-string.js";
 
@@ -68,18 +67,14 @@ export function nodeHostCloudflareAccessConfigFromEnv(
 
 export function retainNodeHostCloudflareAccessEnv(params: {
   value: NodeHostCloudflareAccessConfig;
-  gateway: { host: string; port: number; tls: boolean };
+  gateway: { host: string; port: number };
   environment: Record<string, string | undefined>;
   installed: { programArguments: string[]; environment?: Record<string, string | undefined> };
 }): void {
   const args = params.installed.programArguments;
-  const host = args.includes("--host") ? args[args.indexOf("--host") + 1] : undefined;
-  const port = parseTcpPortFromArgs(args);
-  if (
-    !host ||
-    port === null ||
-    !nodeHostGatewaysShareOrigin({ host, port, tls: args.includes("--tls") }, params.gateway)
-  ) {
+  const endpoint = ["--host", params.gateway.host, "--port", String(params.gateway.port), "--tls"];
+  const start = args.findIndex((arg, index) => arg === "node" && args[index + 1] === "run") + 2;
+  if (!endpoint.every((arg, index) => args[start + index] === arg)) {
     return;
   }
   for (const input of [params.value.clientId, params.value.clientSecret]) {

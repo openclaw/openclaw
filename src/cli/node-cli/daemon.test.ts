@@ -422,7 +422,7 @@ describe("runNodeDaemonInstall", () => {
     { name: "keeps credentials the saved Gateway still references", expected: "installed" },
     { name: "prefers credentials from the shell", shell: "rotated", expected: "rotated" },
     { name: "drops credentials the saved Gateway no longer references", removed: true },
-    { name: "drops credentials installed for another Gateway", installedHost: "old.local" },
+    { name: "drops credentials installed for another Gateway", installedHost: "old host" },
   ])("on reinstall $name", async ({ shell, removed, installedHost, expected }) => {
     const env = (value?: string) => ({
       CF_ACCESS_CLIENT_ID: value && `${value}-id`,
@@ -440,6 +440,8 @@ describe("runNodeDaemonInstall", () => {
         "--port",
         "443",
         "--tls",
+        "--display-name",
+        "--port=8443",
       ],
       environment: {
         CF_ACCESS_CLIENT_ID: "installed-id",

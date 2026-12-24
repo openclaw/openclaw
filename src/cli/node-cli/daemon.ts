@@ -338,7 +338,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   if (cloudflareAccess && existingManagedCommand) {
     retainNodeHostCloudflareAccessEnv({
       value: cloudflareAccess,
-      gateway: { host, port, tls: Boolean(tls) },
+      gateway: { host, port },
       environment,
       installed: existingManagedCommand,
     });
