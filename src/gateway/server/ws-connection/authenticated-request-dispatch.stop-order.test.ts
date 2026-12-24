@@ -1266,6 +1266,71 @@ it.each([
   },
 );
 
+const pendingSteer = { sessionKey: key, sessionId: "session", runId: "correction" };
+const queuedSteer = { ...pendingSteer, retryQueued: true };
+it.each([
+  ["chat.steerNow", pendingSteer, "sessions.abort", { key }, false],
+  ["chat.steerNow", pendingSteer, "chat.abort", { sessionKey: key, runId: "running" }, false],
+  ["chat.steerNow", queuedSteer, "sessions.abort", { key }, false],
+  ["chat.steerNow", queuedSteer, "chat.abort", { sessionKey: key, runId: "running" }, false],
+  ["chat.send", { ...send, queueMode: "steer" }, "sessions.abort", { key }, false],
+  ["chat.send", { ...send, queueMode: "interrupt" }, "sessions.abort", { key }, false],
+  ["chat.send", { ...send, queueMode: "followup" }, "sessions.abort", { key }, true],
+] as const)(
+  "orders live intervention %s %j before %s %j without waiting for a new send",
+  async (method, params, stopMethod, stopParams, canPass) => {
+    await registerObservedRun();
+    const dispatch = browser("viewer", {
+      buildRequestContext: () => ({ getRuntimeConfig: () => twoAgentConfig }),
+    });
+    const preparation = createEnteredGate();
+    const applying = createEnteredGate();
+    const starts: string[] = [];
+    handle.mockImplementation(async ({ req, respond }) => {
+      if (req.id.startsWith("hold-")) {
+        respond(true);
+        await preparation.hold();
+      } else {
+        starts.push(req.id);
+        if (req.id === "input") {
+          await applying.hold();
+        }
+      }
+    });
+    const requests: Promise<void>[] = [];
+    try {
+      await saturatePreparations(requests);
+      requests.push(
+        dispatch("observe", "sessions.messages.subscribe", { key, includeApprovals: true }),
+        dispatch("input", method, params),
+        dispatch("stop", stopMethod, stopParams),
+        dispatch("other", "sessions.abort", { key: beta }),
+      );
+      await dispatch("parked", "health");
+      expect.soft([...starts]).toEqual([...(canPass ? ["stop"] : []), "other", "parked"]);
+      preparation.release();
+      await applying.entered;
+      await dispatch("applying", "health");
+      const after = starts.slice(starts.indexOf("parked") + 1);
+      expect
+        .soft(after)
+        .toEqual([
+          "observe",
+          "input",
+          ...(!canPass && method === "chat.send" ? ["stop"] : []),
+          "applying",
+        ]);
+    } finally {
+      preparation.release();
+      applying.release();
+      await Promise.all(requests);
+    }
+    if (method === "chat.steerNow") {
+      expect(starts.at(-1)).toBe("stop");
+    }
+  },
+);
+
 it.each([
   ["execute", 1, ["stop"], ["stop", "observe", "send"]],
   ["foreign", 1, [], ["observe", "send", "stop"]],

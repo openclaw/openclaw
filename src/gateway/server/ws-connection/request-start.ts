@@ -659,8 +659,13 @@ export function createBrowserStopOrder() {
         earlier.refreshExact?.();
         return overlaps(earlier);
       });
+    const steersPendingInput = request.method === "chat.steerNow";
+    const needsLiveTurn =
+      steersPendingInput ||
+      (request.method === "chat.send" &&
+        (params?.queueMode === "steer" || params?.queueMode === "interrupt"));
     let queued = false;
-    if (scopedWrite || (effect === "messages" && receipt.targets)) {
+    if ((scopedWrite && !needsLiveTurn) || (effect === "messages" && receipt.targets)) {
       receipt.waitsOnlyForObservers = (parked) =>
         queued && (policy.preparation || waiting()) && !waiting(parked);
     }
@@ -726,7 +731,7 @@ export function createBrowserStopOrder() {
       onStart: () => {
         const queuedExact = receipt.refreshExact?.();
         receipt.refreshExact = undefined;
-        if (removesQueuedInput || queuedExact || writesLabel) {
+        if (removesQueuedInput || queuedExact || writesLabel || steersPendingInput) {
           receipt.started = true;
         } else {
           release();
