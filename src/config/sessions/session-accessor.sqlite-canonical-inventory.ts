@@ -328,6 +328,14 @@ export function scanDoctorSessionEntriesStrict(
   return result.found ? result.value : 0;
 }
 
+export function assertDoctorSessionRowsValid(scope: DoctorSessionScanScope): void {
+  const resolved = resolveSqliteScope({ ...scope, sessionKey: "" });
+  withOpenClawAgentDatabaseReadOnly(
+    (database) => scanCanonicalSqliteSessionEntries(database, undefined, undefined, true),
+    toDatabaseOptions(resolved),
+  );
+}
+
 export function scanDoctorSessionEntriesTolerant(
   scope: DoctorSessionScanScope,
   visit: (summary: DoctorSessionEntrySummary) => void,

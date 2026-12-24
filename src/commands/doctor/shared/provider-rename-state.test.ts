@@ -325,6 +325,22 @@ describe("persisted provider rename", () => {
       });
       expect(warnings.join("\n")).toContain(invalid);
       expect(warnings.join("\n")).not.toContain("outdated session keys");
+
+      seedClaim({
+        ...former,
+        key: "aaa-legacy",
+        entry: { sessionId: "aaa-legacy", updatedAt: 1, ...selection("ollama", "previous") },
+      });
+      await expect(
+        listDeferredProviderRenameStores({ cfg, env: state.env, providerRenames: renames }),
+      ).rejects.toThrow(invalid);
+      const mixed = await maybeRepairCodexSessionRoutes({
+        cfg,
+        env: state.env,
+        shouldRepair: true,
+      });
+      expect(mixed.warnings.join("\n")).toContain(invalid);
+      expect(mixed.warnings.join("\n")).not.toContain("outdated session keys");
     });
   });
 

@@ -16,7 +16,9 @@ export async function repairLegacySessionWorktreeWorkspaces(params: {
   env: NodeJS.ProcessEnv;
   targets?: readonly ExistingAgentDatabaseTarget[];
 }) {
-  const targets = params.targets ?? listExistingAgentDatabaseTargets(params.cfg, params.env);
+  const targets = (
+    params.targets ?? listExistingAgentDatabaseTargets(params.cfg, params.env)
+  ).filter((target) => !target.formerDirectory);
   let found = 0;
   let repaired = 0;
   for (const target of targets) {

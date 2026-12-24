@@ -340,6 +340,9 @@ export async function repairAcpSessionMetaKeysForDoctor(params: {
       warnings: [],
     };
   for (const target of embeddedInput.targets) {
+    if (target.formerDirectory) {
+      continue;
+    }
     embeddedInput.authority?.assertCurrent();
     const scope = { agentId: target.agentId, storePath: target.storePath, env: embeddedInput.env };
     const entries = new Map<string, SessionEntry>();

@@ -41,6 +41,30 @@ export type LegacyMainSessionMigrationResult = {
   warnings: string[];
 };
 
+export function isBlockingLegacyMainSessionOutcome(
+  outcome: LegacyMainSessionMigrationOutcome,
+): boolean {
+  return (
+    outcome.kind === "former-directory-store" ||
+    outcome.kind === "legacy-json-store" ||
+    outcome.kind === "store-unreadable" ||
+    ((outcome.kind === "divergent-aliases" || outcome.kind === "divergent-canonical") &&
+      outcome.resolved !== true)
+  );
+}
+
+export function currentStoresHaveLegacyMainSessions(
+  result: LegacyMainSessionMigrationResult,
+): boolean {
+  return (
+    result.armed &&
+    result.outcomes.some(
+      (outcome) =>
+        outcome.kind !== "former-directory-store" && isBlockingLegacyMainSessionOutcome(outcome),
+    )
+  );
+}
+
 export type PhysicalStore = {
   databaseAgentId: string;
   formerDirectory?: true;

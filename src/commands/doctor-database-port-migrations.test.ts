@@ -12,6 +12,7 @@ import type {
   PluginDoctorStateMigrationEntry,
 } from "../plugins/doctor-contract-module.js";
 import type * as DoctorContractRegistry from "../plugins/doctor-contract-registry.js";
+import { writeConfigMachineState } from "../state/config-machine-state-write.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -23,6 +24,7 @@ import {
 } from "../test-utils/openclaw-test-state.js";
 import { assertDatabasePortPluginMigrationsComplete } from "./doctor-database-port-migrations.js";
 import { doctorDatabasePort } from "./doctor-database-port.js";
+import { repairReservedIncognitoSessionKeys } from "./doctor-session-incognito-key-repair.js";
 
 const controls = vi.hoisted(() => ({ entries: [] as PluginDoctorStateMigrationEntry[] }));
 
@@ -211,45 +213,66 @@ describe("database port legacy import preflight", () => {
     });
   });
 
-  it("names a former agent directory database whose reserved keys Doctor keeps", async () => {
-    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-      const config: OpenClawConfig = {
-        ...sqlitePortConfig(),
-        agents: { entries: { main: {} } },
-      };
-      await state.writeConfig(config);
-      const former = {
-        databaseAgentId: "main",
-        databasePath: path.join(state.agentDir("former"), "openclaw-agent.sqlite"),
-        key: "agent:main:dashboard:incognito-closed",
-      };
-      const current = {
-        ...former,
-        databasePath: path.join(state.agentDir("main"), "openclaw-agent.sqlite"),
-      };
-      const port = () =>
-        doctorDatabasePort({ family: "agent", to: "postgres", dryRun: true }).then(
-          () => "ready",
-          (error: unknown) => String(error),
+  it.each(["agent", "state"] as const)(
+    "names a former agent directory database whose reserved keys block a %s port",
+    async (family) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+        const config: OpenClawConfig = {
+          ...sqlitePortConfig(),
+          agents: { entries: { main: {} } },
+        };
+        await state.writeConfig(config);
+        const former = {
+          databaseAgentId: "main",
+          databasePath: path.join(state.agentDir("former"), "openclaw-agent.sqlite"),
+          key: "agent:main:dashboard:incognito-closed",
+        };
+        const current = {
+          ...former,
+          databasePath: path.join(state.agentDir("main"), "openclaw-agent.sqlite"),
+        };
+        const close = async () => {
+          await closeOpenClawAgentDatabasesAsync();
+          await closeOpenClawStateDatabaseAsync();
+        };
+        const port = async () => {
+          await close();
+          return doctorDatabasePort({ family, to: "postgres", dryRun: true }).then(
+            () => "ready",
+            (error: unknown) =>
+              (error as { code?: string }).code === "RESERVED_INCOGNITO_SESSION_KEYS"
+                ? String(error)
+                : "ready",
+          );
+        };
+        const doctor = () =>
+          repairReservedIncognitoSessionKeys({ apply: true, cfg: config, env: state.env });
+        seedClaim(former);
+        expect(await port()).toContain(
+          family === "agent" ? await fs.realpath(former.databasePath) : "ready",
         );
-      const close = async () => {
-        await closeOpenClawAgentDatabasesAsync();
-        await closeOpenClawStateDatabaseAsync();
-      };
-      seedClaim(former);
-      await close();
-      const refusal = await port();
-      expect(refusal).toContain(await fs.realpath(former.databasePath));
-      expect(refusal).not.toContain("Run openclaw doctor --fix");
 
-      await fs.rename(state.agentDir("former"), state.path("former-backup"));
-      expect(await port()).toBe("ready");
+        writeConfigMachineState("tui.lastSession.main", former.key, { env: state.env });
+        await doctor();
+        const refusal = await port();
+        expect(refusal).toContain(await fs.realpath(former.databasePath));
+        expect(refusal).toContain("move it out of the state directory, run openclaw doctor --fix");
 
-      seedClaim(current);
-      await close();
-      expect(await port()).toContain("Run openclaw doctor --fix");
-    });
-  });
+        await fs.rename(state.agentDir("former"), state.path("former-backup"));
+        expect(await port()).toContain("found unrepaired");
+        await doctor();
+        expect(await port()).toBe("ready");
+
+        seedClaim(current);
+        writeConfigMachineState("tui.lastSession.main", former.key, { env: state.env });
+        await close();
+        await fs.rename(state.path("former-backup"), state.agentDir("former"));
+        expect(await port()).toContain(
+          family === "agent" ? await fs.realpath(former.databasePath) : "found unrepaired",
+        );
+      });
+    },
+  );
 
   it("detects only families whose effective engine moves from SQLite to PostgreSQL", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {

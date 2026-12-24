@@ -35,12 +35,13 @@ import {
   warningForDivergence,
 } from "./legacy-main-session-migration-operations.js";
 import { restoreColdSessionClaims } from "./legacy-main-session-migration-restore.js";
-import type {
-  LegacyMainSessionMigrationMode,
-  LegacyMainSessionMigrationOutcome,
-  LegacyMainSessionMigrationResult,
-  PhysicalStore,
-  SessionComparisonClaim,
+import {
+  isBlockingLegacyMainSessionOutcome,
+  type LegacyMainSessionMigrationMode,
+  type LegacyMainSessionMigrationOutcome,
+  type LegacyMainSessionMigrationResult,
+  type PhysicalStore,
+  type SessionComparisonClaim,
 } from "./legacy-main-session-migration.contract.js";
 import { resolveSessionArtifactDirectory, resolveSessionStorePathCore } from "./paths.js";
 import { resolveSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
@@ -363,16 +364,6 @@ function describeDivergentClaims(
   };
 }
 
-function isBlockingOutcome(outcome: LegacyMainSessionMigrationOutcome): boolean {
-  return (
-    outcome.kind === "former-directory-store" ||
-    outcome.kind === "legacy-json-store" ||
-    outcome.kind === "store-unreadable" ||
-    ((outcome.kind === "divergent-aliases" || outcome.kind === "divergent-canonical") &&
-      outcome.resolved !== true)
-  );
-}
-
 async function migrateLegacyMainSessionKeysInternal(
   params: Parameters<typeof migrateLegacyMainSessionKeys>[0],
 ): Promise<LegacyMainSessionMigrationResult> {
@@ -589,7 +580,7 @@ async function migrateLegacyMainSessionKeysInternal(
     if (legacy.length === 0 && outcomes.length === 0) {
       outcomes.push({ kind: "no-legacy-rows" });
     }
-    const complete = !outcomes.some(isBlockingOutcome);
+    const complete = !outcomes.some(isBlockingLegacyMainSessionOutcome);
     return {
       ...base,
       armed: true,
@@ -672,7 +663,7 @@ async function migrateLegacyMainSessionKeysInternal(
   if (allLegacy.length === 0 && outcomes.length === 0) {
     outcomes.push({ kind: "no-legacy-rows" });
   }
-  const blocking = outcomes.some(isBlockingOutcome);
+  const blocking = outcomes.some(isBlockingLegacyMainSessionOutcome);
   const complete = !blocking;
   const changes =
     params.mode !== "doctor-fix"

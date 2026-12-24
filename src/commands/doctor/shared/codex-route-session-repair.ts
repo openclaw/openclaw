@@ -20,7 +20,10 @@ import {
   scanDoctorSessionEntriesStrict,
   scanDoctorSessionEntriesTolerant,
 } from "../../../config/sessions/session-accessor.js";
-import type { DoctorSessionScanScope } from "../../../config/sessions/session-accessor.sqlite-canonical-inventory.js";
+import {
+  assertDoctorSessionRowsValid,
+  type DoctorSessionScanScope,
+} from "../../../config/sessions/session-accessor.sqlite-canonical-inventory.js";
 import { SessionCanonicalKeyMigrationRequiredError } from "../../../config/sessions/session-canonical-key-error.js";
 import { prepareSqliteTargetFromSessionStorePath } from "../../../config/sessions/session-sqlite-target.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
@@ -529,6 +532,19 @@ function hasProviderRenameSessionRoutes(
   return found;
 }
 
+function describeFormerStoreScanError(scope: DoctorSessionScanScope): string {
+  const store = `${scope.storePath}, a database under a former agent directory`;
+  try {
+    assertDoctorSessionRowsValid(scope);
+    return `${store} with outdated session keys.`;
+  } catch (error) {
+    if (!(error instanceof SessionCanonicalKeyMigrationRequiredError)) {
+      throw error;
+    }
+    return `${store}: ${error.message}`;
+  }
+}
+
 export async function listDeferredProviderRenameStores(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -551,9 +567,7 @@ export async function listDeferredProviderRenameStores(params: {
       if (!hasProviderRenameSessionRoutes(scope, params.providerRenames)) {
         return [];
       }
-      if (error.invalidRow) {
-        throw error;
-      }
+      assertDoctorSessionRowsValid(scope);
       return [target.storePath];
     }
   });
@@ -723,9 +737,7 @@ export async function maybeRepairCodexSessionRoutes(params: {
         hasProviderRenameSessionRoutes(sessionScope, providerRenames ?? [])
       ) {
         warnings.push(
-          error.invalidRow
-            ? `- Left model routes unchanged in ${target.storePath}, a database under a former agent directory: ${error.message}`
-            : `- Left model routes unchanged in ${target.storePath}, a database under a former agent directory with outdated session keys.`,
+          `- Left model routes unchanged in ${describeFormerStoreScanError(sessionScope)}`,
         );
       }
       return [];

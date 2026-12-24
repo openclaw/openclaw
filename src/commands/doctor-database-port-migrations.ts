@@ -37,7 +37,7 @@ class DatabasePortReservedIncognitoKeysError extends DatabasePortError {
   constructor(formerDirectoryDatabase?: string) {
     super(
       formerDirectoryDatabase
-        ? `Database port cannot adopt ${formerDirectoryDatabase}: it is under a former agent directory and has reserved-incognito session keys, which Doctor does not rename there. To port without its sessions, back up that agent directory, move it out of the state directory, then retry adoption.`
+        ? `Database port cannot adopt ${formerDirectoryDatabase}: it is under a former agent directory and has reserved-incognito session keys, which Doctor does not rename there. To port without its sessions, back up that agent directory, move it out of the state directory, run openclaw doctor --fix, then retry adoption.`
         : "Database port found unrepaired reserved-incognito session keys. Run openclaw doctor --fix on the SQLite installation, then retry adoption.",
     );
   }
@@ -48,6 +48,11 @@ function assertDatabasePortReservedIncognitoKeysRepaired(params: {
   includeAgents: boolean;
   isFormerDirectoryDatabase: (sqlitePath: string) => boolean;
 }): void {
+  const currentKeys = new Set<string>();
+  const formerDirectoryKeys = new Map<string, string>();
+  const sharedKeys = new Set<string>();
+  const agentPaths: string[] = [];
+  let pending = false;
   for (const pathname of params.paths) {
     if (readBackupEngine(pathname).engine !== "sqlite") {
       continue;
@@ -55,20 +60,35 @@ function assertDatabasePortReservedIncognitoKeysRepaired(params: {
     using db = openSqliteReadOnlyDatabase(pathname);
     admitSqliteSchema(db);
     const tables = getAdmittedSqliteSchemaFacts(db)!.tables;
-    let pending = false;
-    let formerDirectoryDatabase: string | undefined;
     if (statePortProvider.matchesSqlite(tables)) {
       const state = readReservedIncognitoKeyRepairState(db);
-      pending = state.reservedKeys.length > 0 || state.renames.length > 0;
-    } else if (params.includeAgents && agentPortProvider.matchesSqlite(tables)) {
-      pending = listReservedIncognitoKeys(db).length > 0;
-      if (pending && params.isFormerDirectoryDatabase(pathname)) {
-        formerDirectoryDatabase = pathname;
+      pending ||= state.renames.length > 0;
+      state.reservedKeys.forEach((key) => sharedKeys.add(key));
+    } else if (agentPortProvider.matchesSqlite(tables)) {
+      agentPaths.push(pathname);
+    }
+  }
+  if (params.includeAgents || sharedKeys.size > 0) {
+    for (const pathname of agentPaths) {
+      using db = openSqliteReadOnlyDatabase(pathname);
+      const keys = listReservedIncognitoKeys(db);
+      const former = keys.length > 0 && params.isFormerDirectoryDatabase(pathname);
+      for (const key of keys) {
+        if (former) {
+          formerDirectoryKeys.set(key, pathname);
+        } else {
+          currentKeys.add(key);
+        }
       }
     }
-    if (pending) {
-      throw new DatabasePortReservedIncognitoKeysError(formerDirectoryDatabase);
+  }
+  for (const [key, pathname] of formerDirectoryKeys) {
+    if (params.includeAgents || (sharedKeys.has(key) && !currentKeys.has(key))) {
+      throw new DatabasePortReservedIncognitoKeysError(pathname);
     }
+  }
+  if (pending || sharedKeys.size > 0 || (params.includeAgents && currentKeys.size > 0)) {
+    throw new DatabasePortReservedIncognitoKeysError();
   }
 }
 

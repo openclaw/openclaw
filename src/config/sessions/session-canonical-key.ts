@@ -58,6 +58,7 @@ import {
   hasSqliteSessionOwnerColumns,
   projectSqliteSessionOwner,
 } from "./session-accessor.sqlite-owner-projection.js";
+import { SessionCanonicalKeyMigrationRequiredError } from "./session-canonical-key-error.js";
 import {
   assertCanonicalSessionKeyWrite,
   validateCanonicalSessionRowEntry,
@@ -539,6 +540,7 @@ export function scanCanonicalSqliteSessionEntries(
   database: { agentId: string; db: EngineConnection; path?: string },
   visit?: (summary: { entry: SessionEntry; sessionKey: string }) => void,
   metadata?: CanonicalSessionMetadata,
+  skipOutdatedKeys = false,
 ): number {
   let count = 0;
   for (const row of iterateSqliteQuerySync(
@@ -550,15 +552,27 @@ export function scanCanonicalSqliteSessionEntries(
     }).$if(Boolean(visit), (query) => query.select(sessionEntrySnapshotColumns)),
   )) {
     metadata?.keys.push(row.session_key);
-    const entry = validateCanonicalSessionRowEntry(
-      row,
-      row.entry_valid === 1
-        ? parseCanonicalSqliteSessionEntry({
-            entry_json: row.entry_json,
-            current_session_id: row.current_session_id,
-          })
-        : null,
-    );
+    let entry: SessionEntry | undefined;
+    try {
+      entry = validateCanonicalSessionRowEntry(
+        row,
+        row.entry_valid === 1
+          ? parseCanonicalSqliteSessionEntry({
+              entry_json: row.entry_json,
+              current_session_id: row.current_session_id,
+            })
+          : null,
+      );
+    } catch (error) {
+      if (
+        skipOutdatedKeys &&
+        error instanceof SessionCanonicalKeyMigrationRequiredError &&
+        !error.invalidRow
+      ) {
+        continue;
+      }
+      throw error;
+    }
     if (!entry) {
       continue;
     }
