@@ -306,6 +306,29 @@ describe("sessions-list-tool", () => {
     },
   );
 
+  it.each([
+    ["true", true],
+    [" TRUE ", true],
+    ["false", false],
+    [false, false],
+    [undefined, false],
+    [null, false],
+    ["yes", false],
+    ["ALL", false],
+    [1, false],
+  ] as const)("forwards archived=%j as %j", async (input, archived) => {
+    mocks.gatewayCall.mockResolvedValue({ sessions: [] });
+
+    await createTool().execute("call-archived", { archived: input });
+
+    expect(mocks.gatewayCall).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: "sessions.list",
+        params: expect.objectContaining({ archived }),
+      }),
+    );
+  });
+
   it.each([true, false])("preserves fixed-store owner attribution (owned=%s)", async (owned) => {
     const store = owned ? "/tmp/shared-sessions.sqlite" : "/tmp/ownerless-shared.sqlite";
     mocks.gatewayCall.mockResolvedValueOnce({

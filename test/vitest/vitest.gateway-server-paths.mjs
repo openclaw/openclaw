@@ -172,6 +172,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/openclaw-id/member-profiles.persistence.test.ts",
   "src/gateway/openclaw-id/member-source-role-upgrade.test.ts",
   "src/gateway/openclaw-id/production-authority.test.ts",
+  "src/gateway/openclaw-id/remote-setup-v2.persistence.test.ts",
   "src/gateway/openclaw-id/remote-signout.test.ts",
   "src/gateway/openclaw-id/scheduled-source.persistence.test.ts",
   "src/gateway/openclaw-id/service-upgrade.persistence.test.ts",

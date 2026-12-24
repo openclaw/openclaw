@@ -254,7 +254,7 @@ suite.define(() => {
           0,
         );
         expect(await page.locator("[data-run-failure]").count()).toBe(1);
-        expect(await page.locator(".chat-error--reply").count()).toBe(0);
+        expect(await page.locator(".agent-chat__composer-notices .chat-error").count()).toBe(0);
         await openPrivateChatDocument(page, entryUrl);
         const stored = page.locator("[data-run-failure] .chat-run-failure").first();
         await stored.waitFor({ timeout: 30_000 });
