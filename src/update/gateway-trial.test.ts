@@ -14,6 +14,7 @@ import type * as PluginLifecycleClient from "../cli/plugins-lifecycle-client.js"
 import { resolvePluginBatchReload } from "../cli/plugins-lifecycle-client.js";
 import { collectPluginReloadTargets } from "../cli/update-cli/update-command-plugin-records.js";
 import { createPostCorePluginUpdateResult } from "../cli/update-cli/update-command-plugins-internals.js";
+import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/config.js";
 import { GATEWAY_SERVICE_SELECTOR_ENV_KEYS } from "../daemon/constants.js";
 import * as daemonService from "../daemon/service.js";
 import { createMockGatewayService } from "../daemon/service.test-helpers.js";
@@ -26,7 +27,7 @@ import {
   checkGatewayInstallationReplacement,
   registerGatewayInstallationReplacementHandler,
 } from "../gateway/stale-install.js";
-import * as UpdateNotices from "../gateway/update-run-notice.runtime.js";
+import type * as UpdateNotices from "../gateway/update-run-notice.runtime.js";
 import * as watcherModule from "../gateway/update-run-watcher.js";
 import * as windowsBoot from "../gateway/windows-boot-plugin-command.js";
 import * as resourceProfile from "../infra/gateway-resource-profile.js";
@@ -142,19 +143,24 @@ vi.mock("../infra/update-install-status.js", async (importOriginal) => ({
   ...(await importOriginal<typeof UpdateInstallStatus>()),
   resolveStartupInstallStatus: vi.fn(async () => ({ status: { installKind: "package" } })),
 }));
-vi.mock("../gateway/update-run-watcher.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof watcherModule>()),
-  wakeUpdateRunWatcher: (_runId?: string, advisoryWork?: () => Promise<void>) => {
-    if (advisoryWork) {
-      // The real watcher always owns an update lifecycle before it admits maintenance.
-      if (!mockWatcherLifecycle) {
-        mockWatcherLifecycle = createGatewayUpdateLifecycle(createTestGatewayScheduler());
+vi.mock("../gateway/update-run-watcher.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof watcherModule>();
+  return {
+    ...actual,
+    wakeUpdateRunWatcher: (runId?: string, advisoryWork?: () => Promise<void>) => {
+      if (advisoryWork) {
+        // The real watcher always owns an update lifecycle before it admits maintenance.
+        if (!mockWatcherLifecycle) {
+          mockWatcherLifecycle = createGatewayUpdateLifecycle(createTestGatewayScheduler());
+        }
+        backgroundWork.push(trackAsyncWork(advisoryWork));
+      } else {
+        actual.wakeUpdateRunWatcher(runId);
       }
-      backgroundWork.push(trackAsyncWork(advisoryWork));
-    }
-    return true;
-  },
-}));
+      return true;
+    },
+  };
+});
 
 const bootPlugins = process.platform === "win32" ? "plugins-on-boot" : "plugins";
 const directories: string[] = [];
@@ -911,9 +917,15 @@ it.for([{ overlap: true }, { overlap: false }])(
       step: "notice:ack",
       status: "completed",
     });
-    vi.spyOn(UpdateNotices, "createUpdateRunNotifier").mockRejectedValueOnce(
-      new Error("notice preparation failed"),
-    );
+    const wake = watcherModule.wakeUpdateRunWatcher;
+    let failWake = true;
+    vi.spyOn(watcherModule, "wakeUpdateRunWatcher").mockImplementation((runId, advisoryWork) => {
+      if (failWake && !advisoryWork) {
+        failWake = false;
+        throw new Error("watcher wake failed");
+      }
+      return wake(runId, advisoryWork);
+    });
     await writeTrial({
       ...trialFor(run.runId, "committed"),
       outcome: { status: "succeeded", at: Date.now() },
@@ -987,6 +999,7 @@ it.each([true, false])(
     const scheduler = createTestGatewayScheduler();
     const lifecycle = createGatewayUpdateLifecycle(scheduler);
     const settled = Promise.withResolvers<void>();
+    setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } });
     const watcher = watcherModule.startUpdateRunWatcher({
       lifecycle,
       broadcast: (_event, payload) => {
@@ -1007,6 +1020,7 @@ it.each([true, false])(
       await watcher.stop();
       await lifecycle.stop();
       await scheduler.stop();
+      clearRuntimeConfigSnapshot();
     }
     expect(notices).toEqual(
       acknowledged ? [{ runId: run.runId, kind: "finished", status: "failed" }] : [],

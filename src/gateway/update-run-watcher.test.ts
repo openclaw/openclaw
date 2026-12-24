@@ -291,8 +291,12 @@ describe("Gateway update run watcher", () => {
     };
 
     it("waits when a readiness check outside the startup context wakes it", async () => {
+      const { runId } = beginRun();
+      const startupScanDone = nextPollSchedule();
       const { prepared, waiting, wait } = startDuringStartup();
-      ledger.run = finishedRun();
+      await startupScanDone;
+      await new Promise((resolve) => setImmediate(resolve));
+      ledger.run = finishedRun({ runId });
       const sent = createDeferredCore();
       ledger.notice.mockImplementationOnce(async () => sent.resolve());
       wakeUpdateRunWatcher(ledger.run.runId);
