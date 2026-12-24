@@ -45,7 +45,7 @@ function previousReleaseSelected(prefix: string, previous: string) {
   }
 }
 
-function migrationTrial(prefix: string, scope: "database" | "process" | "launcher") {
+function migrationTrial(prefix: string, scope: "database" | "process" | "registration") {
   let trial: Trial | GitReleaseTrial;
   try {
     trial = readJsonSync<Trial | GitReleaseTrial>(releaseTrialPath(prefix));
@@ -72,8 +72,18 @@ function migrationTrial(prefix: string, scope: "database" | "process" | "launche
       return undefined;
     }
   }
-  if (scope === "launcher" && "phase" in trial && trial.phase === "trial") {
-    return { prefix, runId: trial.runId };
+  if (scope === "registration") {
+    if ("phase" in trial) {
+      if (
+        trial.phase === "trial" &&
+        process.env.OPENCLAW_LAUNCHER_IPC === "1" &&
+        typeof process.send === "function"
+      ) {
+        return { prefix, runId: trial.runId };
+      }
+    } else if (trial.attempts > 0 && trial.buildId && !trial.pending && !trial.restoring) {
+      return { prefix, legacyBuildId: trial.buildId };
+    }
   }
   throw new Error(
     "Release trial is not settled. Start the Gateway to finish activation or rollback, then retry the database operation.",
@@ -91,23 +101,34 @@ export function assertReleaseTrialSettledForMigration(stateDir?: string): void {
   }
 }
 
+function requireTrialCommit(settlement: Promise<boolean>) {
+  const committed = settlement.then((settled) => {
+    if (!settled) {
+      throw new Error("Release trial did not commit; retry after the Gateway restarts.");
+    }
+  });
+  void committed.catch(() => {});
+  return { committed };
+}
+
 export function pendingReleaseTrial(signal: AbortSignal) {
-  const managed = process.env.OPENCLAW_LAUNCHER_IPC === "1" && typeof process.send === "function";
-  const active = migrationTrial(servingTrialPrefix(), managed ? "launcher" : "process");
+  const active = migrationTrial(servingTrialPrefix(), "registration");
   if (!active) {
     return undefined;
   }
-  return import("../update/store.js").then(({ launcherTrial }) => {
-    const committed = launcherTrial({ signal, prefix: active.prefix }).then((trial) => {
-      if (
-        trial?.phase !== "committed" ||
-        trial.outcome?.status !== "succeeded" ||
-        !matchesUpdateRunId(active, trial.runId)
-      ) {
-        throw new Error("Release trial did not commit; retry after the Gateway restarts.");
-      }
-    });
-    void committed.catch(() => {});
-    return { committed };
-  });
+  if (active.legacyBuildId !== undefined) {
+    return import("../gateway/stale-install.js").then(({ waitForLegacyTrialSettlement }) =>
+      requireTrialCommit(waitForLegacyTrialSettlement(active.legacyBuildId, signal)),
+    );
+  }
+  return import("../update/store.js").then(({ launcherTrial }) =>
+    requireTrialCommit(
+      launcherTrial({ signal, prefix: active.prefix }).then(
+        (trial) =>
+          trial?.phase === "committed" &&
+          trial.outcome?.status === "succeeded" &&
+          matchesUpdateRunId(active, trial.runId),
+      ),
+    ),
+  );
 }
