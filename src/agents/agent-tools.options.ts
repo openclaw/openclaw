@@ -119,6 +119,7 @@ export type InternalCodingToolsOptions = OpenClawCodingToolsOptions & {
   sessionEventSteerEligible?: true | (() => boolean);
   sessionEventSteerNarrowed?: () => boolean;
   runWaitsForJobs?: true;
+  sessionEventToolsAllowRef?: string[];
 };
 
 export type PluginCodingToolsOptions = Omit<
