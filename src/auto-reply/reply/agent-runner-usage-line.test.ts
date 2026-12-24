@@ -161,7 +161,11 @@ it.each([
 });
 
 it("shows a lower bound when one call in a completed turn has a partial cost", async () => {
-  const partial = normalizeUsage({ input: 10, output: 2, cost: { total: 0.25, status: "partial" } });
+  const partial = normalizeUsage({
+    input: 10,
+    output: 2,
+    cost: { total: 0.25, status: "partial" },
+  });
   const priced = normalizeUsage({
     input: 10,
     output: 2,
