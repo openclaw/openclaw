@@ -23,6 +23,13 @@ OpenClaw people page: https://www.openclaw.org/people
 4. **Test/CI-only PRs for known `main` failures** → Don't open a PR. The Maintainer team is already tracking those failures, and PRs that only tweak tests or CI to chase them will be closed unless they are required to validate a new fix.
 5. **Questions and setup help** → [Official OpenClaw support](https://community.openclaw.ai/)
 
+## Cloning
+
+For a development checkout, follow the [README development instructions](README.md#development).
+The clone includes the default branch’s full commit history. Git downloads older file contents when you need them.
+
+If you use the maintainer PR tools, follow the [workspace setup instructions](contributing/reference/scripts/pr-tooling.md#qualify-the-workspace-before-review).
+
 ## Issue, PR, and Contact Routing
 
 Start from this routing map before creating GitHub items:
