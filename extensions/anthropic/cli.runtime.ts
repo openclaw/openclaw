@@ -335,15 +335,19 @@ function completeTurn(session: ClaudeCliSession, turn: ClaudeCliTurn) {
   }
 }
 
+async function writeTurnEvent(turn: ClaudeCliTurn, frame: Record<string, unknown>) {
+  if (!turn.events.write(frame)) {
+    await once(turn.events, "drain", { signal: turn.controller.signal });
+  }
+}
+
 async function emitHeldInterimResult(turn: ClaudeCliTurn) {
   const heldResult = turn.heldResult;
   if (!heldResult) {
     return;
   }
   turn.heldResult = undefined;
-  if (!turn.events.write({ ...heldResult, openclaw_interim_result: true })) {
-    await once(turn.events, "drain", { signal: turn.controller.signal });
-  }
+  await writeTurnEvent(turn, { ...heldResult, openclaw_interim_result: true });
 }
 
 async function acceptMessage(session: ClaudeCliSession, message: Record<string, unknown>) {
@@ -432,9 +436,7 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
         turn.pendingBackgroundTaskIds.size === 0
       ) {
         turn.heldResult = undefined;
-        if (!turn.events.write(heldResult)) {
-          await once(turn.events, "drain", { signal: turn.controller.signal });
-        }
+        await writeTurnEvent(turn, heldResult);
         completeTurn(session, turn);
       }
     }
@@ -553,9 +555,7 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
           usage: priorInputResult ? undefined : message.usage,
         }
       : message;
-  if (!turn.events.write(outputMessage)) {
-    await once(turn.events, "drain", { signal: turn.controller.signal });
-  }
+  await writeTurnEvent(turn, outputMessage);
   if (completesTurn) {
     completeTurn(session, turn);
   }
@@ -707,7 +707,7 @@ export async function* executeClaudeCli(
       }
       context.registerTurnStatus?.(createClaudeTurnStatus(context, session, turn));
       context.registerTurnInterrupt?.({
-        async interrupt() {
+        async interrupt(reason) {
           context.assertCurrent?.();
           if (session.currentTurn !== turn && turn.sawTerminalResult) {
             return;
@@ -718,18 +718,20 @@ export async function* executeClaudeCli(
           turn.interrupted = true;
           // The host requests this only after a consumed yield or final source-reply result.
           // Native interrupt would persist a false user stop in the resumable transcript.
+          const sourceReply = reason === "source_reply";
+          const usage = sourceReply
+            ? await transport.drainReplyUsage((frame) => writeTurnEvent(turn, frame))
+            : undefined;
+          turn.controller.signal.throwIfAborted();
           turn.sawTerminalResult = true;
           // Native output owns the session ID; the input ID may still name a fork's parent.
-          if (
-            !turn.events.write({
-              type: "result",
-              subtype: "success",
-              is_error: false,
-              result: "",
-            })
-          ) {
-            await once(turn.events, "drain", { signal: turn.controller.signal });
-          }
+          await writeTurnEvent(turn, {
+            type: "result",
+            subtype: "success",
+            is_error: false,
+            result: "",
+            ...(sourceReply ? { usage, openclaw_source_reply: true } : {}),
+          });
           completeTurn(session, turn);
           session.handle.close("idle");
           await session.handle.waitForExit();
