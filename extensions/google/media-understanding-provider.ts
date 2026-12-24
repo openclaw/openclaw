@@ -9,18 +9,66 @@ import {
   assertOkOrThrowProviderError,
   postJsonRequest,
   readProviderJsonResponse,
+  resolveGoogleVertexOrigin,
+  resolveProviderHttpRequestConfig,
   type ProviderRequestTransportOverrides,
 } from "openclaw/plugin-sdk/provider-http";
 import type { GoogleGenerateContentResponse } from "./generate-content-response.js";
 import {
   createGoogleMediaUnderstandingProviderMetadata,
+  createGoogleVertexMediaUnderstandingProviderMetadata,
   GOOGLE_MEDIA_UNDERSTANDING_DEFAULT_MODELS,
+  GOOGLE_VERTEX_MEDIA_UNDERSTANDING_DEFAULT_MODELS,
 } from "./generation-provider-metadata.js";
 import { resolveGoogleGenerativeAiHttpRequestConfig } from "./http-request.js";
 import { normalizeGoogleModelId } from "./model-id.js";
 import { GOOGLE_BATCH_TRANSCRIPTION_DEFAULTS } from "./model-profiles/batch-transcription.generated.js";
+import {
+  normalizeGoogleVertexEndpointBaseUrl,
+  resolveGoogleVertexLocationId,
+  resolveGoogleVertexProjectId,
+} from "./src/google-api-base-url.js";
+import { isGoogleVertexCredentialsMarker } from "./vertex-adc-config.js";
+import { resolveGoogleVertexAuthorizedUserHeaders } from "./vertex-adc.js";
 
 const DEFAULT_GOOGLE_VIDEO_PROMPT = "Describe the video.";
+
+function buildGeminiInlineMediaPromptConfig(params: {
+  model: string;
+  prompt?: string;
+  defaultPrompt: string;
+  language?: string;
+}): {
+  prompt: string;
+  generationConfig?: { audioTranscriptionConfig: { languageCodes: string[] } };
+} {
+  const language = params.language?.trim();
+  const transcribe = params.model === "gemini-transcribe-1";
+  const instruction = params.prompt?.trim() || params.defaultPrompt;
+  const prompt =
+    language && !transcribe ? `${instruction}\nTranscription language: ${language}.` : instruction;
+  return {
+    prompt,
+    ...(transcribe && language && language !== "auto"
+      ? { generationConfig: { audioTranscriptionConfig: { languageCodes: [language] } } }
+      : {}),
+  };
+}
+
+function extractGeminiGenerateContentText(
+  payload: GoogleGenerateContentResponse,
+  missingTextError: string,
+): string {
+  const parts = payload.candidates?.[0]?.content?.parts ?? [];
+  const text = parts
+    .map((part) => (part?.audioTranscription?.text ?? part?.text)?.trim())
+    .filter(Boolean)
+    .join("\n");
+  if (!text) {
+    throw new Error(missingTextError);
+  }
+  return text;
+}
 
 async function generateGeminiInlineDataText(params: {
   buffer: Buffer;
@@ -55,17 +103,15 @@ async function generateGeminiInlineDataText(params: {
     });
   const url = `${baseUrl}/models/${model}:generateContent`;
 
-  const language = params.language?.trim();
-  // Only the dedicated model accepts structured language hints. General models use the prompt.
-  const transcribe = model === "gemini-transcribe-1";
-  const instruction = params.prompt?.trim() || params.defaultPrompt;
-  const prompt =
-    language && !transcribe ? `${instruction}\nTranscription language: ${language}.` : instruction;
+  const { prompt, generationConfig } = buildGeminiInlineMediaPromptConfig({
+    model,
+    prompt: params.prompt,
+    defaultPrompt: params.defaultPrompt,
+    language: params.language,
+  });
 
   const body = {
-    ...(transcribe && language && language !== "auto"
-      ? { generationConfig: { audioTranscriptionConfig: { languageCodes: [language] } } }
-      : {}),
+    ...(generationConfig ? { generationConfig } : {}),
     contents: [
       {
         role: "user",
@@ -101,15 +147,119 @@ async function generateGeminiInlineDataText(params: {
       params.httpErrorLabel,
       { requestHeaders: headers },
     );
-    const parts = payload.candidates?.[0]?.content?.parts ?? [];
-    // Transcription models answer in `audioTranscription` instead of `text`.
-    const text = parts
-      .map((part) => (part?.audioTranscription?.text ?? part?.text)?.trim())
-      .filter(Boolean)
-      .join("\n");
-    if (!text) {
-      throw new Error(params.missingTextError);
+    const text = extractGeminiGenerateContentText(payload, params.missingTextError);
+    return { text, model };
+  } finally {
+    await release();
+  }
+}
+
+export async function transcribeGoogleVertexAudio(
+  params: AudioTranscriptionRequest,
+): Promise<AudioTranscriptionResult> {
+  const project = resolveGoogleVertexProjectId();
+  if (!project) {
+    throw new Error(
+      "Vertex AI media understanding requires a project ID. Set GOOGLE_CLOUD_PROJECT or GCLOUD_PROJECT.",
+    );
+  }
+  const location = resolveGoogleVertexLocationId({ baseUrl: params.baseUrl });
+  if (!location) {
+    throw new Error(
+      "Vertex AI media understanding requires a location. Set a Vertex baseUrl or GOOGLE_CLOUD_LOCATION.",
+    );
+  }
+  const requestedModel = params.model?.trim();
+  const model = requestedModel
+    ? normalizeGoogleModelId(requestedModel)
+    : GOOGLE_VERTEX_MEDIA_UNDERSTANDING_DEFAULT_MODELS.audio;
+  const origin = resolveGoogleVertexOrigin(location);
+  const configuredBaseUrl =
+    params.baseUrl && !params.baseUrl.includes("{location}") ? params.baseUrl : undefined;
+  const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy } =
+    resolveProviderHttpRequestConfig({
+      baseUrl: configuredBaseUrl,
+      defaultBaseUrl: origin,
+      headers: params.headers,
+      request: params.request,
+      provider: "google-vertex",
+      api: "google-vertex",
+      capability: "audio",
+      transport: "media-understanding",
+    });
+
+  const explicitAuth = params.request?.auth;
+  const usesExplicitApiKeyHeader =
+    explicitAuth?.mode === "header" && explicitAuth.headerName.toLowerCase() === "x-goog-api-key";
+  if (!usesExplicitApiKeyHeader) {
+    headers.delete("x-goog-api-key");
+  }
+  const hasExplicitRequestAuth =
+    explicitAuth?.mode === "authorization-bearer" ||
+    explicitAuth?.mode === "header" ||
+    headers.has("authorization");
+  if (!hasExplicitRequestAuth) {
+    const authHeaders = isGoogleVertexCredentialsMarker(params.apiKey)
+      ? await resolveGoogleVertexAuthorizedUserHeaders(params.fetchFn)
+      : { "x-goog-api-key": params.apiKey };
+    for (const [name, value] of Object.entries(authHeaders)) {
+      if (!headers.has(name)) {
+        headers.set(name, value);
+      }
     }
+  }
+
+  const url =
+    `${normalizeGoogleVertexEndpointBaseUrl(baseUrl, { preserveProxyPath: true })}/v1/projects/${encodeURIComponent(project)}` +
+    `/locations/${encodeURIComponent(location)}/publishers/google/models/` +
+    `${encodeURIComponent(model)}:generateContent`;
+  const { prompt, generationConfig } = buildGeminiInlineMediaPromptConfig({
+    model,
+    prompt: params.prompt,
+    defaultPrompt: GOOGLE_BATCH_TRANSCRIPTION_DEFAULTS.prompt.text,
+    language: params.language,
+  });
+  const body = {
+    ...(generationConfig ? { generationConfig } : {}),
+    contents: [
+      {
+        role: "user",
+        parts: [
+          { text: prompt },
+          {
+            inlineData: {
+              mimeType: params.mime ?? "audio/wav",
+              data: params.buffer.toString("base64"),
+            },
+          },
+        ],
+      },
+    ],
+  };
+
+  const { response: res, release } = await postJsonRequest({
+    url,
+    headers,
+    body,
+    timeoutMs: params.timeoutMs,
+    ...(params.signal ? { signal: params.signal } : {}),
+    fetchFn: params.fetchFn ?? fetch,
+    allowPrivateNetwork,
+    dispatcherPolicy,
+  });
+  try {
+    await assertOkOrThrowProviderError(res, "Vertex audio transcription failed", {
+      requestHeaders: headers,
+    });
+    const payload = await readProviderJsonResponse<GoogleGenerateContentResponse>(
+      res,
+      "Vertex audio transcription failed",
+      { requestHeaders: headers },
+    );
+    const text = extractGeminiGenerateContentText(
+      payload,
+      "Vertex audio transcription response missing text",
+    );
     return { text, model };
   } finally {
     await release();
@@ -146,4 +296,9 @@ export const googleMediaUnderstandingProvider = {
   ...createGoogleMediaUnderstandingProviderMetadata(),
   transcribeAudio: transcribeGeminiAudio,
   describeVideo: describeGeminiVideo,
+} satisfies MediaUnderstandingProvider;
+
+export const googleVertexMediaUnderstandingProvider = {
+  ...createGoogleVertexMediaUnderstandingProviderMetadata(),
+  transcribeAudio: transcribeGoogleVertexAudio,
 } satisfies MediaUnderstandingProvider;
