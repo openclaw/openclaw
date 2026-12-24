@@ -447,6 +447,17 @@ async function loadPluginIcon(
         }
         const value = await (pending.get(source) ?? readPackage(source));
         const urls = packageArtwork(source, value, verifiedVersion, publisherOnly);
+        if (!source.legacyRelease && !verifiedVersion && !publisherOnly) {
+          // Native plugins have no release discovery step. Keep their full
+          // per-image timeout and package-before-publisher fallback order.
+          for (const iconUrl of urls) {
+            const icon = await loadCatalogIcon({ iconUrl });
+            if (icon) {
+              return icon;
+            }
+          }
+          continue;
+        }
         const icon = await loadArtwork(
           urls,
           Boolean(source.legacyRelease || verifiedVersion) || undefined,

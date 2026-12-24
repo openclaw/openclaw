@@ -653,6 +653,37 @@ it("tries a shared legacy release and package icon once before the publisher ava
   ]);
 });
 
+it("preserves the native package image timeout and reuses its response before considering the avatar", async () => {
+  mocks.fetchMetadata.mockImplementation(async () => {
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 4_500);
+    });
+    return metadata();
+  });
+  mocks.readRemoteMediaBuffer.mockImplementation(async ({ url, requestInit }) => {
+    if (url !== packageUrl) {
+      throw new Error("avatar unavailable");
+    }
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 4_000);
+    });
+    requestInit.signal?.throwIfAborted();
+    return imageResult;
+  });
+  const result = await request();
+  expect(result.status).toBe(200);
+  const etag = result.headers.get("etag");
+  expect(etag).toBeTruthy();
+  const head = await request("HEAD");
+  expect(head.status).toBe(200);
+  expect(head.headers.get("etag")).toBe(etag);
+  expect((await request("GET", etag)).status).toBe(304);
+  expectPublicMetadataRequest();
+  expect(mocks.readRemoteMediaBuffer.mock.calls.map(([params]) => params.url)).toEqual([
+    packageUrl,
+  ]);
+}, 14_000);
+
 it("gives the sole eligible image time to load when the package repeats the release URL", async () => {
   const integrity = "a".repeat(64);
   mocks.resolveIconSource.mockResolvedValue([
