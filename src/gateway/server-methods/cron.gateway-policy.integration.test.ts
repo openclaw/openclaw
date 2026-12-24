@@ -4061,7 +4061,9 @@ it("renews a chat-made automation turned on directly by the same person after th
       const profile = (name: string) =>
         expectDefined(roleClient("view", name).authenticatedUserProfile, name).profileId;
       const ownerId = profile("chat-owner");
-      const { context, cron, scheduler } = createPolicyFixture(state.path("cron", "jobs.json"));
+      const { context, cron, scheduler, invoke } = createPolicyFixture(
+        state.path("cron", "jobs.json"),
+      );
       const setSecret = (current: string) => {
         context.sharedGatewaySessionGenerationState = new SharedGatewaySessionGenerationState({
           current,
@@ -4115,6 +4117,7 @@ it("renews a chat-made automation turned on directly by the same person after th
           sourceIngress: "internal",
         });
         const saved = await createInChat(original);
+        const agentSaved = await createInChat(original);
         const direct = await cron.add(
           { ...jobInput, enabled: true },
           ownedBy(ownerId, {
@@ -4160,13 +4163,14 @@ it("renews a chat-made automation turned on directly by the same person after th
         await expect(admit()).rejects.toThrow('start a session for agent "main"');
         delete config.gateway!.roles;
         await cron.update(saved.id, { enabled: false });
-        await cron.update(direct.id, { enabled: false });
+        await cron.update(agentSaved.id, { enabled: false });
 
-        const enable = async (
+        const update = async (
           profileId: string,
           sharedGeneration: string | undefined,
           id = saved.id,
           sourceIngress?: "control-ui" | "internal",
+          patch: CronJobPatch = { enabled: true },
         ) => {
           const { client } = await signIn(profileId, { sharedGeneration, sourceIngress });
           client.internal = { ...client.internal, operatorAccessAuthority: null };
@@ -4174,26 +4178,37 @@ it("renews a chat-made automation turned on directly by the same person after th
           try {
             await dispatchGatewayRequestInProcess(
               "cron.update",
-              { id, patch: { enabled: true } },
+              { id, patch },
               { client, context, hasCurrentClientAuthority: device.isCurrent },
             );
           } finally {
             device.release();
           }
         };
-        await enable(profile("other-admin"), "new-generation");
+        await update(profile("other-admin"), "new-generation");
         expect(stored().operatorSource?.source).toEqual(source);
-        await enable(ownerId, undefined);
+        await update(ownerId, undefined);
         expect(stored().operatorSource?.source).toEqual(source);
         await expect.soft(admit()).rejects.toThrow("OpenClaw's sign-in token or password changed");
 
-        await enable(profile("other-admin"), "new-generation", direct.id);
-        await enable(ownerId, undefined, direct.id, "internal");
+        await update(ownerId, "new-generation", direct.id, "internal", {
+          schedule: { kind: "every", everyMs: 7200000 },
+        });
+        expect(stored(direct.id)).toMatchObject({
+          enabled: true,
+          operatorSource: { source: directSource },
+        });
+        await expect(admit(direct.id)).rejects.toThrow(
+          "OpenClaw's sign-in token or password changed",
+        );
+        await cron.update(direct.id, { enabled: false });
+        await update(profile("other-admin"), "new-generation", direct.id);
+        await update(ownerId, undefined, direct.id, "internal");
         expect(stored(direct.id).operatorSource?.source).toEqual(directSource);
         await expect(admit(direct.id)).rejects.toThrow(
           "OpenClaw's sign-in token or password changed",
         );
-        await enable(ownerId, "new-generation", direct.id);
+        await update(ownerId, "new-generation", direct.id);
         const renewedDirect = expectDefined(await admit(direct.id), "renewed direct admission");
         expect(renewedDirect.authority.scopes).toEqual(["operator.write"]);
         renewedDirect.release();
@@ -4207,7 +4222,7 @@ it("renews a chat-made automation turned on directly by the same person after th
           },
         });
 
-        await enable(ownerId, "new-generation");
+        await update(ownerId, "new-generation");
         const renewed = expectDefined(await admit(), "renewed admission");
         expect(renewed.authority.scopes).toEqual(["operator.write"]);
         renewed.release();
@@ -4219,6 +4234,65 @@ it("renews a chat-made automation turned on directly by the same person after th
           },
         });
 
+        const { sourceAuthority } = await signIn(ownerId, {
+          sharedGeneration: "new-generation",
+          sourceIngress: "internal",
+        });
+        const { operationalRunInstance } = createTestAdmittedRunContext("renew-chat-automation");
+        const authority = claimAgentRunDelegatedAuthority(operationalRunInstance);
+        const scope = createCronCreatorAuthorityRunScope(
+          operationalRunInstance.runId,
+          { kind: "local" },
+          { source: "operator" },
+        );
+        const toolClient = createSyntheticPluginRuntimeClient({ scopes: ["operator.admin"] });
+        toolClient.internal = { ...toolClient.internal, operatorRunAuthority: sourceAuthority };
+        try {
+          const response = await runWithCronCreatorAuthorityCapability(scope, async () => {
+            const identity: AgentRuntimeIdentity = {
+              kind: "agentRuntime",
+              agentId: "main",
+              sessionKey,
+              operationalRunInstance,
+              delegatedAuthority: { kind: "local", ...authority },
+              cronCreatorAuthorityGrant: mintCronCreatorAuthorityGrant(
+                scope,
+                undefined,
+                undefined,
+                undefined,
+                "requester",
+              ),
+              cronManagementGrant: mintCronCreatorAuthorityGrant(scope, undefined, undefined, {
+                method: "cron.update",
+                authority,
+              }),
+            };
+            return await withGatewayToolCallerIdentity(
+              { ...identity, approvalAuthority: authority },
+              () =>
+                invoke(
+                  "cron.update",
+                  { id: agentSaved.id, patch: { enabled: true } },
+                  identity,
+                  undefined,
+                  toolClient,
+                ),
+            );
+          });
+          expect(response[0], response[2]?.message).toBe(true);
+          const renewedAgentJob = expectDefined(await admit(agentSaved.id), "agent renewal");
+          expect(renewedAgentJob.authority.scopes).toEqual(["operator.write"]);
+          renewedAgentJob.release();
+          expect(stored(agentSaved.id).operatorSource?.source).toMatchObject({
+            sessionKey,
+            sourceRunId: "creation",
+            snapshot: { profileId: ownerId, sharedGeneration: "new-generation" },
+          });
+        } finally {
+          revokeCronCreatorAuthorityRunScope(scope);
+          releaseAgentRunDelegatedAuthority(authority);
+        }
+
         expectDefined(await admit(removedDevice.id), "paired device admission").release();
         await expect(admit(removedDeviceAndSecret.id)).rejects.toThrow(
           "OpenClaw's sign-in token or password changed",
@@ -4227,7 +4301,7 @@ it("renews a chat-made automation turned on directly by the same person after th
         for (const { id } of [removedDevice, removedDeviceAndSecret]) {
           await expect(admit(id)).rejects.toThrow("operator authority");
           await cron.update(id, { enabled: false });
-          await enable(ownerId, "new-generation", id);
+          await update(ownerId, "new-generation", id);
           await expect(admit(id)).rejects.toThrow("operator authority");
         }
       } finally {

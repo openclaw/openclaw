@@ -147,7 +147,7 @@ export function retainCronOperatorSource(params: {
     (replaceRemovedDevice ||
       renewSignIn ||
       ((previous.source.snapshot.sharedGeneration === undefined ||
-        fresh.snapshot.sharedGeneration !== undefined) &&
+        previous.source.snapshot.sharedGeneration === fresh.snapshot.sharedGeneration) &&
         isDeepStrictEqual(
           controlSourceGrant(previous.source.snapshot),
           controlSourceGrant(fresh.snapshot),

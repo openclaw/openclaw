@@ -743,15 +743,38 @@ export const cronHandlers: GatewayRequestHandlers = {
           }
         }
       }
-      const sourceBound = Boolean(
+      const principalOrParticipant = Boolean(
         client?.internal?.openclawIdPrincipal ||
-        sealed?.source.kind === "gateway" ||
         sealed?.source.snapshot.openclawIdPrincipal ||
-        sealed?.source.snapshot.participationCeiling ||
+        sealed?.source.snapshot.participationCeiling,
+      );
+      const sourceBound = Boolean(
+        principalOrParticipant ||
+        sealed?.source.kind === "gateway" ||
         currentJob.streamOperatorSource,
       );
+      const inheritedSignIn = callerScope
+        ? client?.internal?.operatorRunAuthority?.recoverySnapshot
+        : undefined;
+      const sharedGeneration = callerScope
+        ? !callerScope.personalEditsOnly &&
+          sealed &&
+          inheritedSignIn?.profileId === sealed.source.snapshot.profileId &&
+          (sealed.source.kind === "gateway" ||
+            (sealed.source.agentId === callerScope.agentId &&
+              sealed.source.sessionKey === callerScope.sessionKey))
+          ? inheritedSignIn.sharedGeneration
+          : undefined
+        : isDirectGatewayUserClient(client) &&
+            human.profileId === sealed?.source.snapshot.profileId &&
+            client?.usesSharedGatewayAuth === true &&
+            !client.internal?.agentToolCaller &&
+            !client.internal?.remoteIngressPrincipal
+          ? client.sharedGatewaySessionGeneration
+          : undefined;
       renewSignIn =
-        !callerScope &&
+        sharedGeneration !== undefined &&
+        !principalOrParticipant &&
         !changingOwner &&
         !takingOwnership &&
         !currentJob.ownerTransferPending &&
@@ -760,17 +783,9 @@ export const cronHandlers: GatewayRequestHandlers = {
         patch.enabled === true &&
         sealed !== undefined &&
         sealed.executionRevision === operatorSourceExecutionRevision &&
-        !sealed.source.snapshot.openclawIdPrincipal &&
-        !sealed.source.snapshot.participationCeiling &&
         (!currentJob.streamOperatorSource || sealed.source.kind === "gateway") &&
-        isDirectGatewayUserClient(client) &&
-        human.profileId === sealed.source.snapshot.profileId &&
-        client?.usesSharedGatewayAuth === true &&
-        !client.internal?.agentToolCaller &&
-        !client.internal?.openclawIdPrincipal &&
-        !client.internal?.remoteIngressPrincipal &&
         sealed.source.snapshot.sharedGeneration !== undefined &&
-        sealed.source.snapshot.sharedGeneration !== client.sharedGatewaySessionGeneration &&
+        sealed.source.snapshot.sharedGeneration !== sharedGeneration &&
         (await cronGatewaySecretChanged({
           snapshot: sealed.source.snapshot,
           context,
