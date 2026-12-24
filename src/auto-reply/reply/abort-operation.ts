@@ -8,6 +8,7 @@ import { captureExecRequestCancellation } from "../../agents/bash-process-contro
 import { captureExecRequestSubagentSelection } from "../../agents/subagents/registry/subagent-control-scope.js";
 import { killAllControlledSubagentRuns } from "../../agents/subagents/registry/subagent-control.js";
 import type { SubagentRequestSessionOrigin } from "../../agents/subagents/registry/subagent-exec-request-ownership.js";
+import { hasRequesterTurn } from "../../agents/subagents/registry/subagent-requester-turn-custody.js";
 import { enqueueStoppedSubagentsNotice } from "../../agents/subagents/registry/subagent-stop-notice.js";
 import {
   resolveInternalSessionKey,
@@ -440,7 +441,7 @@ export async function stopSubagentsForRequester(params: {
   const requestSelection = {
     runs: selected.runs,
     ownsRoot: (entry: (typeof selected.runs)[number]) =>
-      (!params.preservedTurnRunId || entry.requesterTurnRunId !== params.preservedTurnRunId) &&
+      (!params.preservedTurnRunId || !hasRequesterTurn(entry, params.preservedTurnRunId)) &&
       selected.ownsRoot(entry),
     selectPublishedRoot:
       preparation || selected.selectPublishedRoot
