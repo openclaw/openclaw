@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
-import { withTestTimeout } from "../../../test/helpers/promise.js";
+import { withinTest } from "../../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { acquireFileLock } from "../../infra/file-lock.js";
@@ -334,7 +334,7 @@ it.each([
   },
 );
 
-it("yields a repair pass while foreground file preparation holds the lock", async () => {
+it("yields a repair pass while foreground file preparation holds the lock", async ({ signal }) => {
   using owner = acquireSandboxGatewayOwner(state.root);
   const rootDir = path.join(state.root, "sandboxes");
   await fs.mkdir(rootDir);
@@ -358,9 +358,12 @@ it("yields a repair pass while foreground file preparation holds the lock", asyn
     assertCurrent: owner.assertCurrent,
   });
   try {
-    await expect(
-      withTestTimeout(repair, 5000, "Background preparation waited for the foreground lock"),
-    ).resolves.toMatchObject({ pending: true, repaired: 0, warnings: [], pendingRoots: [rootDir] });
+    await expect(withinTest(repair, signal)).resolves.toMatchObject({
+      pending: true,
+      repaired: 0,
+      warnings: [],
+      pendingRoots: [rootDir],
+    });
   } finally {
     await lock.release();
     await repair.catch(() => undefined);
