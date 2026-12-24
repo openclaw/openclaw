@@ -27,7 +27,7 @@ A client built on `packages/gateway-client` picks credentials in this order: exp
 
 After pairing, `hello-ok.auth.deviceToken` holds a token for this device and role.
 
-- Store it with `hello-ok.auth.scopes` when it is new or changed. If it equals the token you already stored, keep the stored scopes.
+- Store it with `hello-ok.auth.scopes` when it is new or changed. If it equals the token you already stored, keep the stored scopes. If you connected with the Gateway token or password, also add the scopes in this response.
 - When you reconnect with it, request the stored scopes again.
 - Treat it as opaque. For a signed-in person, it is bound to that person and device. A WebSocket reconnect also needs the device's signature.
 - `hello-ok.auth.scopes` is what this connection may do now. If you request explicit scopes, they limit the connection.
