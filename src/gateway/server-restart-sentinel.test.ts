@@ -12,6 +12,7 @@ import {
   createUpdateRun,
   finishUpdateRun,
   getUpdateRun,
+  recordUpdateRunPhase,
   recordUpdateRunStep,
 } from "../infra/update-run-ledger.js";
 import { onInternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
@@ -704,48 +705,53 @@ describe("scheduleRestartSentinelWake", () => {
       };
     }
 
-    it.each(["originating session", "system session", "acknowledged update"] as const)(
-      "delivers one confirmation once preparation finishes (%s)",
-      async (kind) => {
-        const sessionKey = kind === "system session" ? undefined : "agent:alpha:main";
-        const run =
-          kind === "acknowledged update"
-            ? createUpdateRun({ trigger: "chat", origin: { sessionKey } })
-            : undefined;
-        if (run) {
-          recordUpdateRunStep(run.runId, {
-            step: "notice:ack",
-            status: "completed",
-            endedAtMs: 1,
-          });
-        }
-        mocks.readRestartSentinel.mockResolvedValue(
-          sentinelFixture({
-            kind: run ? "update" : "restart",
-            status: "ok",
-            ts: 123,
-            ...(sessionKey ? { sessionKey } : {}),
-            ...(run ? { stats: { mode: "npm", runId: run.runId } } : {}),
-          }),
-        );
-        const pending = startPendingWake();
-        await pending.untilWaiting();
-        expect(pending.waitingFor).toHaveLength(1);
-        if (sessionKey) {
-          expect(pending.waitingFor).toEqual(["alpha"]);
-        }
-        expect(mocks.appendAssistantMessageToSessionTranscript).not.toHaveBeenCalled();
-        expect(mocks.clearSentinel).not.toHaveBeenCalled();
+    it.each([
+      "originating session",
+      "system session",
+      "acknowledged update",
+      "update in verification",
+    ] as const)("delivers one confirmation once preparation finishes (%s)", async (kind) => {
+      const sessionKey = kind === "system session" ? undefined : "agent:alpha:main";
+      const run =
+        kind === "acknowledged update" || kind === "update in verification"
+          ? createUpdateRun({ trigger: "chat", origin: { sessionKey } })
+          : undefined;
+      if (run) {
+        recordUpdateRunStep(run.runId, {
+          step: "notice:ack",
+          status: "completed",
+          endedAtMs: 1,
+        });
+      }
+      if (run && kind === "update in verification") {
+        recordUpdateRunPhase(run.runId, "verifying");
+      }
+      mocks.readRestartSentinel.mockResolvedValue(
+        sentinelFixture({
+          kind: run ? "update" : "restart",
+          status: "ok",
+          ts: 123,
+          ...(sessionKey ? { sessionKey } : {}),
+          ...(run ? { stats: { mode: "npm", runId: run.runId } } : {}),
+        }),
+      );
+      const pending = startPendingWake();
+      await pending.untilWaiting();
+      expect(pending.waitingFor).toHaveLength(1);
+      if (sessionKey) {
+        expect(pending.waitingFor).toEqual(["alpha"]);
+      }
+      expect(mocks.appendAssistantMessageToSessionTranscript).not.toHaveBeenCalled();
+      expect(mocks.clearSentinel).not.toHaveBeenCalled();
 
-        pending.finishPreparation();
-        await pending.wake;
+      pending.finishPreparation();
+      await pending.wake;
 
-        expect(mocks.appendAssistantMessageToSessionTranscript).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({ sessionKey: sessionKey ?? "agent:ops:main" }),
-        );
-        expect(mocks.clearSentinel).toHaveBeenCalledExactlyOnceWith(123, queueContext.environment);
-      },
-    );
+      expect(mocks.appendAssistantMessageToSessionTranscript).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ sessionKey: sessionKey ?? "agent:ops:main" }),
+      );
+      expect(mocks.clearSentinel).toHaveBeenCalledExactlyOnceWith(123, queueContext.environment);
+    });
 
     it("keeps the confirmation when the Gateway stops first", async () => {
       mocks.readRestartSentinel.mockResolvedValue(
