@@ -313,7 +313,7 @@ it("continues the selected import after a failed read and model reply, then retr
   const notes = [
     "The lab closes on Mondays. Visitors must be escorted.",
     "The label is Rowan.",
-    "2026-03-03: Alice joined the platform team.\nBob moved to Zurich.\nMay shipped parcel #204812 today.\nIris left on March 3, 2026 at 17:00 UTC.\nThe studio opened in Sept 2025.\nThe printer arrived yesterday.\nThe pass expires on 2026-03-03T17:00:00+00:00.\nThe permit starts at 2026-03-03T17:00:00Z.\nThe badge starts on March 3, 2026 at 09:00 -05:00 and expires at 12:00 -05:00.",
+    "2026-03-03: Alice joined the platform team.\nBob moved to Zurich.\nMay shipped parcel #204812 today.\nIris left on March 3,\n2026 at 17:00 UTC.\nThe studio opened in Sept 2025.\nThe printer\narrived yesterday.\nThe pass expires on 2026-03-03T17:00:00+00:00.\nThe permit starts at 2026-03-03T17:00:00Z.\nThe badge starts on March 3, 2026 at 09:00 -05:00 and expires at 12:00 -05:00.",
   ];
   for (const [index, text] of notes.entries()) {
     await writeFile(path.join(workspace, "memory", `2026-03-0${index + 1}.md`), text);
@@ -489,14 +489,25 @@ it("continues the selected import after a failed read and model reply, then retr
 });
 
 it.each([
-  ["changed case and punctuation", "Load tests need production data, not synthetic rows.", true],
-  ["changed words", "Load tests need staging data.", false],
-  ["joined lines", "The sync moved to Tuesdays. Lesson: load tests need production data", false],
-  ["a dropped sign", "Load tests stop at 5 °C.", false],
-])("saves only the note’s own wording for a quotation with %s", async (_, quotation, matches) => {
-  const lesson = "load tests need production data, not synthetic rows";
+  [
+    "changed case and punctuation",
+    "Load tests need production data, not synthetic rows.",
+    "load tests need production data, not synthetic rows",
+  ],
+  ["a line wrap", "Smoke tests run every night.", "Smoke tests run every night."],
+  ["changed words", "Load tests need staging data.", undefined],
+  [
+    "joined list items",
+    "The sync moved to Tuesdays. - Lesson: load tests need production data",
+    undefined,
+  ],
+  ["joined paragraphs", "Book the lab first. Soak tests need approval.", undefined],
+  ["a joined heading", "Load tests Book the lab first.", undefined],
+  ["the next heading joined", "Smoke tests run every night. # Archive", undefined],
+  ["a dropped sign", "Load tests stop at 5 °C.", undefined],
+])("saves only the note’s own wording for a quotation with %s", async (_, quotation, saved) => {
   const { f, runSelected, checkpoints, key, file } = await openImport(
-    `- The sync moved to Tuesdays.\n- Lesson: ${lesson}; staging missed a slow query.\n- Load tests stop at -5 °C.\n`,
+    "# Load tests\nBook the lab first.\n\nSoak tests need approval.\n\n- The sync moved to Tuesdays.\n- Lesson: load tests need production data, not synthetic rows; staging missed a slow query.\n- Load tests stop at -5 °C.\n- Smoke tests run\n  every night.\n# Archive\n",
   );
   const complete = vi
     .spyOn(await import("../src/agents/isolated-completion.js"), "runIsolatedCompletion")
@@ -508,11 +519,11 @@ it.each([
     });
   onTestFinished(() => complete.mockRestore());
 
-  expect((await runSelected()).text).toContain(matches ? "done" : "needs attention");
-  expect(await checkpoints.lookup(key)).toBe(matches ? file.sha256 : undefined);
+  expect((await runSelected()).text).toContain(saved ? "done" : "needs attention");
+  expect(await checkpoints.lookup(key)).toBe(saved ? file.sha256 : undefined);
   const { hits } = await f.ui("grep", { query: "tests", kind: "claim" });
   expect(hits.map((hit: { record: { title: string } }) => hit.record.title)).toEqual(
-    matches ? [lesson] : [],
+    saved ? [saved] : [],
   );
 });
 
