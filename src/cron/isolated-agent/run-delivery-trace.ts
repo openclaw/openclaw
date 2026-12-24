@@ -313,7 +313,7 @@ export function finalizeCronPromptForResolvedTools(params: {
   execution: "conversation" | "detached";
   messageToolAvailable: boolean;
   deliveryRequested: boolean;
-  resolvedDelivery: SourceDeliveryPlan["target"] & { ok: boolean };
+  resolvedDelivery: ResolvedCronDeliveryTarget;
   sourceDelivery: SourceDeliveryPlan;
   messageToolFormatPrompt?: string;
 }): string {
@@ -344,7 +344,11 @@ export function finalizeCronPromptForResolvedTools(params: {
         : `Your final reply is not sent to anyone.${messageToolAvailable ? " Use the message tool to reach a person." : ""}`;
     promptWithDeliveryGuidance = `${params.prompt}\n\n${guidance}`.trim();
   }
+  const audience = resolvedDelivery.ok ? resolvedDelivery.sessionRoute?.chatType : undefined;
   const appended = [
+    params.deliveryRequested && (audience === "group" || audience === "channel")
+      ? "This reply goes to a shared chat. If the task explicitly asks about the user's projects, including project updates, use the relevant project names. Keep registered project names private in all other replies unless the task itself identifies the project."
+      : undefined,
     buildCronDeliveryTargetRuntimeContext({
       resolvedDeliveryOk: resolvedDelivery.ok,
       messageToolAvailable,
