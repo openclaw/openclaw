@@ -542,12 +542,12 @@ YouTube cards work regardless of `gateway.controlUi.allowExternalEmbedUrls`. Wit
 - **Stop** or `/stop` ends your current reply and its [sub-agents](/tools/subagents#stopping). Check `/subagents list` if any remain.
 - Your draft stays. **Queue paused** covers this pane’s unsent messages (**Resume** or **Clear paused**). Accepted messages can run next.
 - You can stop only your work, from any device. Plain `stop` sends a message.
-- **Run in background** frees the composer. Results return here. Native Codex sessions can’t move requests. To cancel a moved request, use its own **Stop**. Online, the composer’s **Stop** and `/stop` leave it running.
+- **Run in background** frees the composer and starts queued messages in order. Results return here. Use the moved request’s **Stop** to cancel it. Online, composer **Stop** and `/stop` leave it running. Native Codex can’t move requests.
 
 ### Follow-ups while the agent is working
 
-- **Queue** waits until the reply ends or moves to the background.
-- **Steer** sends your message after the current step. Until then, it shows **Steering…**.
+- **Queue** waits until the reply ends.
+- **Steer** gives the agent your message after its current step. The message shows **Steering…** until it enters the conversation.
 
 Choose the default in **Settings → Appearance → Chat → Follow-ups while the agent is
 working**. You can steer, edit, or reorder queued messages above the composer. With a **Can
