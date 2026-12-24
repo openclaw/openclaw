@@ -6,6 +6,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
 import { sha256HexPrefixCore } from "../infra/crypto-digest.js";
 import { pathExists } from "../infra/fs-safe.js";
+import { isImmutableGitCommitRef } from "../infra/git-commit-ref.js";
 import { acquireGitSource } from "../infra/git-source.js";
 import { resolveUserFilesystemPath } from "../infra/home-dir.js";
 import {
@@ -45,7 +46,6 @@ import { emitPluginInstallSecurityEvent } from "./security-events.js";
 
 const GIT_SPEC_PREFIX = "git:";
 const DEFAULT_GIT_TIMEOUT_MS = 120_000;
-const FULL_GIT_COMMIT_PATTERN = /^[0-9a-f]{40}$/i;
 
 /** Resolved Git source metadata persisted into plugin install records. */
 type GitPluginResolution = {
@@ -69,9 +69,7 @@ type ParsedGitPluginSpec = {
 };
 
 /** Returns true for full commit SHAs that do not require branch/tag drift checks. */
-export function isImmutableGitCommitRef(ref: string | undefined): boolean {
-  return FULL_GIT_COMMIT_PATTERN.test(ref ?? "");
-}
+export { isImmutableGitCommitRef };
 
 function splitGitSpecRef(input: string): { base: string; ref?: string } {
   const hashIndex = input.lastIndexOf("#");
