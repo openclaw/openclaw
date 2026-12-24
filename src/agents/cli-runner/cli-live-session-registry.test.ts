@@ -502,6 +502,31 @@ describe("generic plugin-owned live session registry", () => {
     },
   );
 
+  it.each([false, true])(
+    "settles required cleanup before a memory refusal (cleanup fails: %s)",
+    async (fails) => {
+      const cleanup = createDeferred();
+      const owner = await registeredOwner({ cleanup: () => cleanup.promise });
+      const next = await createOwner({ sessionId: owner.sessionId });
+      next.context.params.config = {
+        agents: { defaults: { cliLiveSessionMinFreeMiB: Number.MAX_SAFE_INTEGER } },
+      };
+      owner.session.close("idle");
+      const pending = next.reserve().catch((error: unknown) => error);
+      const failure = new Error("previous resource cleanup failed");
+      if (fails) {
+        cleanup.reject(failure);
+        expect(await pending).toBe(failure);
+        expect(hasModelFallbackStop(failure)).toBe(true);
+      } else {
+        cleanup.resolve();
+        const refusal = await pending;
+        expect(refusal).toMatchObject({ code: "cli_live_session_host_memory" });
+        expect(hasModelFallbackStop(refusal)).toBe(false);
+      }
+    },
+  );
+
   it.each(["native", "ordinary plugin"])(
     "charges terminal owner loss without pinning a conversation or poisoning disposal: %s",
     async (kind) => {

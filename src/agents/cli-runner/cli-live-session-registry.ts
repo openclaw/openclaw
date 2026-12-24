@@ -233,7 +233,7 @@ function admitWaitingStarts(): void {
       ({ key, signal }) => !signal.aborted && !liveSessions.has(key) && !retiringSessions.has(key),
     );
     const next = eligible.find((entry) => entry.foreground) ?? eligible[0];
-    if (!next) {
+    if (!next || requiredCleanupWaits.has(next.signal)) {
       return;
     }
     try {
@@ -353,15 +353,15 @@ export async function prepareCliLiveSessionStart(
         if (live) {
           requiredCleanupWaits.set(signal, captureAgentCleanupScope());
         }
-        const cleanup =
-          live || retiring
-            ? restartCliLiveSession(context, signal).then(() => {
-                requiredCleanupWaits.delete(signal);
-              })
-            : undefined;
         waiters.push(entry);
+        if (live || retiring) {
+          void restartCliLiveSession(context, signal).then(() => {
+            requiredCleanupWaits.delete(signal);
+            admitWaitingStarts();
+          }, entry.ready.reject);
+        }
         admitWaitingStarts();
-        return cleanup ? Promise.all([entry.ready.promise, cleanup]) : entry.ready.promise;
+        return entry.ready.promise;
       },
       onWait,
     );
