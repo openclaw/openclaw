@@ -77,7 +77,11 @@ export type ChatThreadState = Parameters<typeof createAsyncQuestionPresentation>
   threadElement?: HTMLElement;
   commentPins?: ChatCommentPinsHandle;
   observedWorkRun?: { sessionKey: string; runId: string };
-  standaloneTalkStatusRun?: { sessionKey: string; runId: string };
+  standaloneTalkStatusRun?: {
+    sessionKey: string;
+    runId: string;
+    userCaptionIds?: readonly string[];
+  };
   readerExpandedWork?: { sessionKey: string; keys: ReadonlySet<string> };
   search: TranscriptSearchState;
   transcriptRenderDependencies: readonly unknown[];

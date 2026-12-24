@@ -45,6 +45,13 @@ export function projectRealtimeTalkConversation(
   return {
     hasEntries,
     hasVisibleEntries: createMemo(() => presented() && hasEntries()),
+    userCaptionIds: createMemo(
+      () =>
+        captions().turns.flatMap(({ entry, replacement }) =>
+          !replacement && entry.role === "user" ? [entry.id] : [],
+        ),
+      { equals: transcriptArraysEqual },
+    ),
     replacedCaptionIds: createMemo(() => captions().replaced, {
       equals: (left, right) => left.size === right.size && [...left].every((id) => right.has(id)),
     }),
