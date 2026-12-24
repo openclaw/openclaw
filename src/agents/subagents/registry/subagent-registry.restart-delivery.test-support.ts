@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { WorkerTaskError } from "@openclaw/worker-runtime";
 import { expect, it, onTestFinished, vi, type Mock } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import * as sessionEvents from "../../../auto-reply/reply/session-event-handoff.js";
@@ -28,6 +29,7 @@ import {
 } from "../../../process/gateway-work-admission.js";
 import { sessionControllerMailboxes } from "../../../sessions/session-controller.mailbox.js";
 import { createSubagentRunParams } from "../../subagent-test-fixtures.test-helpers.js";
+import { maybeWakeRequesterAfterAllChildrenSettled } from "../announce/subagent-announce.requester-settle-wake.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { loadSubagentRegistryFromSqlite } from "./subagent-registry-state.fixture.test-support.js";
 import type { GatewayRequest } from "./subagent-registry.lifecycle-fixture.test-support.js";
@@ -63,9 +65,14 @@ export function registerRequesterRestartDeliveryTests<Response>({
   | "createGatewayContext"
   | "getLifecycleHandler"
 > & { callGatewayMock: Mock<(request: GatewayRequest) => Promise<Response>> }): void {
-  it.each(["stopped", "restart-interrupted"] as const)(
-    "recovers a saved child wake once only for a resumable parent (%s)",
-    async (reason) => {
+  it.each([
+    { reason: "stopped", deferred: false },
+    { reason: "restart-interrupted", deferred: false },
+    { reason: "stopped", deferred: true },
+    { reason: "restart-interrupted", deferred: true },
+  ])(
+    "recovers a saved child wake once only for a resumable parent ($reason, deferred=$deferred)",
+    async ({ reason, deferred }) => {
       const { sessionStore, sessionStorePath } = getFixture();
       const requesterRunId = "parent-before-restart";
       const child = visibleChild("saved-wake");
@@ -108,9 +115,23 @@ export function registerRequesterRestartDeliveryTests<Response>({
       bindGatewayContextResolver(subagentRuns.get(child.runId)!, context.resolveGatewayContext);
       await registry.initSubagentRegistry();
       expect(loadSubagentRegistryFromSqlite().get(child.runId)?.requesterSettleWake).toBeDefined();
+      const capacity = deferred ? createDeferred() : undefined;
+      if (capacity) {
+        vi.mocked(maybeWakeRequesterAfterAllChildrenSettled).mockRejectedValueOnce(
+          new WorkerTaskError("worker busy", "overloaded", { capacityAvailable: capacity.promise }),
+        );
+      }
       await registry.activateSubagentRegistry(() => context);
       await vi.advanceTimersByTimeAsync(0);
       await flushOwnedWork();
+      if (capacity) {
+        expect(getRequesterWakeCalls()).toHaveLength(0);
+        expect(
+          loadSubagentRegistryFromSqlite().get(child.runId)?.requesterSettleWake,
+        ).toBeDefined();
+        capacity.resolve();
+        await flushOwnedWork();
+      }
       expect(
         loadSubagentRegistryFromSqlite().get(child.runId)?.requesterSettleWake,
       ).toBeUndefined();

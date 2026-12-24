@@ -99,7 +99,7 @@ export function createRequesterSettleBatchCompletion(params: {
 }
 
 export type RequesterSettleWakeParams = RequesterSettleWakeBatchCallbacks & {
-  recovering?: boolean;
+  isRecovering?: (entry: SubagentRunRecord) => boolean;
   requesterSessionKey: string;
   requesterOrigin?: DeliveryContext;
   settledEntry: SubagentRunRecord;

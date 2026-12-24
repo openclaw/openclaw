@@ -346,7 +346,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     if (!hasUsableSessionEntry(requesterEntry)) {
       return false;
     }
-    if (params.recovering) {
+    if (params.isRecovering && settledBatch.some(params.isRecovering)) {
       const stale = settledBatch.filter((member) => isStaleRequesterWake(member, requesterEntry));
       if (stale.length > 0) {
         if (params.isSourceCurrent() && isBatchCurrent()) {
