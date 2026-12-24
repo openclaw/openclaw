@@ -61,7 +61,7 @@ import {
   readFollowupRequest,
   SessionFollowupCompletion,
 } from "../subagents/completion/session-followup-completion.js";
-import { subagentRuns } from "../subagents/registry/subagent-registry-memory.js";
+import * as subagentRegistry from "../subagents/registry/subagent-registry.js";
 import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import * as inProcessGateway from "./in-process-gateway.js";
 import type { AgentToolGatewayRequestCaller } from "./in-process-gateway.js";
@@ -988,6 +988,9 @@ describe("sessions_send dispatch admission", () => {
         }
         return unexpectedRequest(request);
       });
+      const registerSpy = vi
+        .spyOn(subagentRegistry, "registerSubagentRun")
+        .mockResolvedValue(undefined);
       try {
         const result = await inOperatorScope(context, owner, source, async () => {
           const participants = createReplyTurnParticipants({
@@ -1019,29 +1022,35 @@ describe("sessions_send dispatch admission", () => {
           }
         });
         if (createdIndependently) {
-          expect(result.details).toMatchObject({
+          expect(result.details, JSON.stringify(result.details)).toMatchObject({
             runId,
             status: "accepted",
             sessionKey: childSessionKey,
             delivery: { status: "skipped" },
           });
-          expect(subagentRuns.get(runId)).toBeUndefined();
+          expect(registerSpy).not.toHaveBeenCalled();
         } else {
-          expect(result.details).toMatchObject({
+          expect(result.details, JSON.stringify(result.details)).toMatchObject({
             runId,
             status: "accepted",
             sessionKey: childSessionKey,
             delivery: { status: "pending" },
           });
-          expect(subagentRuns.get(runId)).toMatchObject({
-            childSessionKey,
-            requesterSessionKey,
-            completionTarget: "parent",
-            expectsCompletionMessage: true,
-          });
+          expect(registerSpy).toHaveBeenCalledOnce();
+          expect(registerSpy).toHaveBeenCalledWith(
+            expect.objectContaining({
+              runId,
+              childSessionKey,
+              requesterSessionKey,
+              completionTarget: "parent",
+              expectsCompletionMessage: true,
+            }),
+            expect.anything(),
+          );
         }
       } finally {
-        subagentRuns.delete(runId);
+        source.release();
+        registerSpy.mockRestore();
       }
     },
   );
@@ -1056,6 +1065,14 @@ describe("sessions_send dispatch admission", () => {
       spawnDepth: 1,
       createdIndependently: true,
     });
+    const { context, owner, source } = operatorFixture("independent-steer-fallback");
+    const requesterOrigin = captureRequesterOrigin({
+      sessionKey: requesterSessionKey,
+      operatorProfileId: owner.authenticatedUserProfile?.profileId,
+    });
+    if (!requesterOrigin) {
+      throw new Error("Missing test requester origin");
+    }
     const { handle } = createDurableSessionsSendTestRun("active-independent-run");
     const close = await setSessionsSendTestActiveRun(
       childSessionId,
@@ -1067,14 +1084,6 @@ describe("sessions_send dispatch admission", () => {
     const steerSpy = vi
       .spyOn(controllerSteer, "steerSessionControllerOperation")
       .mockResolvedValueOnce({ status: "rejected", reason: "injection_unavailable" });
-    const { context, owner, source } = operatorFixture("independent-steer-fallback");
-    const requesterOrigin = captureRequesterOrigin({
-      sessionKey: requesterSessionKey,
-      operatorProfileId: owner.authenticatedUserProfile?.profileId,
-    });
-    if (!requesterOrigin) {
-      throw new Error("Missing test requester origin");
-    }
     const callGateway = vi.fn(async (request: GatewayRequest) => {
       if (request.method === "sessions.resolve") {
         return { key: childSessionKey, agentId: "main" };
@@ -1089,6 +1098,9 @@ describe("sessions_send dispatch admission", () => {
       }
       return unexpectedRequest(request);
     });
+    const registerSpy = vi
+      .spyOn(subagentRegistry, "registerSubagentRun")
+      .mockResolvedValue(undefined);
     try {
       const result = await inOperatorScope(context, owner, source, async () => {
         const participants = createReplyTurnParticipants({
@@ -1130,9 +1142,10 @@ describe("sessions_send dispatch admission", () => {
         targetDisposition: "queued",
         delivery: { status: "skipped" },
       });
-      expect(subagentRuns.get(runId)).toBeUndefined();
+      expect(registerSpy).not.toHaveBeenCalled();
     } finally {
-      subagentRuns.delete(runId);
+      source.release();
+      registerSpy.mockRestore();
       steerSpy.mockRestore();
       await close();
     }
