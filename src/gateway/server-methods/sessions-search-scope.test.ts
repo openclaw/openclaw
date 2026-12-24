@@ -750,7 +750,7 @@ test("a failed chat store only prevents a complete miss in searches that include
     });
     setRuntimeConfigSnapshot(context.getRuntimeConfig());
     const client = identifiedClient(owner);
-    const key = await seed("main", "faucet", owner, "Leaking faucet");
+    const key = await seed("main", "faucet", owner, "Leaking faucet", { displayName: undefined });
     const unavailable = await seed("work", "flowers", owner, "Garden");
     const read = projected.readSearchTexts;
     vi.spyOn(projected, "readSearchTexts").mockImplementation(async (...args) => {
@@ -776,7 +776,9 @@ test("a failed chat store only prevents a complete miss in searches that include
         error: { details: { relatedChats: "documents" } },
       });
     expect((await find("plants", "main")).payload?.sessions).toEqual([]);
-    expect((await find("dripping tap")).payload?.sessions).toMatchObject([{ key }]);
+    expect((await find("dripping tap")).payload?.sessions).toMatchObject([
+      { key, derivedTitle: "Leaking faucet" },
+    ]);
   });
 });
 

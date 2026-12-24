@@ -21,7 +21,7 @@ All [plugin APIs](/plugins/sdk-overview#api-stability) are also experimental, bu
 | This computer’s desktop | `desktop.host.enabled`                                                  | You want to watch or control the Gateway host through its VNC or Screen Sharing server                                            | [Desktop](/gateway/configuration-reference#desktop)                                                        |
 | OpenClaw ID             | `gateway.openclawId.enabled`                                            | You want to open this claw from your other devices through OpenClaw ID, without opening a port                                    | [OpenClaw ID remote access](#openclaw-id-remote-access)                                                    |
 | Speech bubbles          | `gateway.controlUi.experimental.chatBubbles`                            | You want to try conversation bubbles and compact activity; Home defaults on while the lab is enabled                              | [Chat](/web/control-ui/chat)                                                                               |
-| Local embeddings        | `agents.defaults.experimental.localEmbeddings`                          | Find chats by meaning                                                                                                             | [Local embeddings](#local-embeddings)                                                                      |
+| Find chats by meaning   | `agents.defaults.experimental.localEmbeddings`                          | Word search finds nothing                                                                                                         | [Chat search](#find-chats-by-meaning)                                                                      |
 | Usage-ranked tool index | `agents.defaults.experimental.usageRankedToolIndex`                     | You want frequently and recently used tools to take priority in bounded prompt indexes                                            | [Usage-ranked tool index](#usage-ranked-tool-index)                                                        |
 
 ## Control UI Labs
@@ -41,9 +41,9 @@ These features have left Labs:
 | <a id="code-mode" />Code Mode     | `"auto"` when `tools.codeMode` is unset: only models whose catalog prefers it | **Settings → Agents → Agent defaults → Tools** (Auto or Off). See [Code Mode](/tools/code-mode).                                            |
 | <a id="tool-search" />Tool Search | On when `tools.toolSearch` is unset                                           | **Settings → Agents → Agent defaults → Tools**. See [Tool Search](/tools/tool-search).                                                      |
 
-## Local embeddings
+## Find chats by meaning
 
-If word search finds nothing, **Related chats** can suggest one chat. Leave search open for updates. After the [download](/plugins/sdk-runtime/models#local-embeddings), OpenClaw indexes locally, skipping incognito chats. Restarting rebuilds the index.
+If word search finds nothing, **Related chats** can suggest one chat. Leave search open for updates. After the [download](/plugins/sdk-runtime/models#local-embeddings), OpenClaw indexes locally, skipping incognito chats. Restarts rebuild the index.
 
 ## Usage-ranked tool index
 

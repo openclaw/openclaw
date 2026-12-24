@@ -17,9 +17,9 @@ const enLabs = {
       refresh: "Refresh configuration",
     },
     localEmbeddings: {
-      title: "Local embeddings",
+      title: "Find chats by meaning",
       description:
-        "Suggest one related chat when word search finds nothing. Requires an Apple silicon Mac or Windows or Linux on x64 or Arm64. Turning this on downloads about 302 MB. Chats and plugin comparisons stay on the computer running OpenClaw.",
+        "Suggest one related chat when word search finds nothing. Runs locally after a 302 MB download. Requires Apple silicon or 64-bit Windows or Linux.",
     },
     usageRankedToolIndex: {
       title: "Usage-ranked tool index",

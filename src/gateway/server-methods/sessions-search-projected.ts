@@ -212,7 +212,7 @@ export async function searchProjectedSessionTranscripts(params: {
           .filter(({ hit, row }) => hit.sessionId === row.entry.sessionId)
           .map(({ row }) => row),
       );
-      for (const row of rowsWithCurrentHits) {
+      for (const row of related?.rows ?? rowsWithCurrentHits) {
         if (isIncognitoSessionKey(row.key) || sessionSearchTitle(row)) {
           continue;
         }

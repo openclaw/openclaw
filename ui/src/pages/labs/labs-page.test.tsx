@@ -171,7 +171,7 @@ describe("LabsPage", () => {
       hostEnabled(false),
     ],
     [
-      "Local embeddings",
+      "Find chats by meaning",
       "localEmbeddings",
       true,
       {},
