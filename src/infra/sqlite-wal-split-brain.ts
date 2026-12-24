@@ -35,28 +35,100 @@ function isSqliteWalSidecarSplitBrain(
   descriptor: BigIntStats,
   target: BigIntStats | undefined,
 ): boolean {
-  return (
-    descriptor.nlink === 0n ||
-    !target ||
-    descriptor.dev !== target.dev ||
-    descriptor.ino !== target.ino
-  );
+  return descriptor.nlink === 0n || !sameFile(descriptor, target);
+}
+
+function walSidecars(databasePath: string): string[] {
+  return [`${databasePath}-wal`, `${databasePath}-shm`];
+}
+
+function sidecarForLink(paths: string[], link: string | undefined): string | undefined {
+  return paths.find((file) => link === file || link === `${file} (deleted)`);
+}
+
+function sameFile(descriptor: BigIntStats, current: BigIntStats | undefined): boolean {
+  return current !== undefined && descriptor.dev === current.dev && descriptor.ino === current.ino;
+}
+
+function mismatchEvent(
+  databasePath: string,
+  sidecarPath: string,
+  descriptor: BigIntStats,
+  target: BigIntStats | undefined,
+): SqliteWalSplitBrainEvent {
+  return {
+    event: "sqlite_wal_sidecar_identity_mismatch",
+    databasePath,
+    descriptorDevice: descriptor.dev.toString(),
+    descriptorInode: descriptor.ino.toString(),
+    sidecarPath,
+    ...(target
+      ? {
+          targetDevice: target.dev.toString(),
+          targetInode: target.ino.toString(),
+        }
+      : {}),
+  };
+}
+
+function readSyncUnlessMissing<T>(read: () => T): T | undefined {
+  try {
+    return read();
+  } catch (error) {
+    if (!hasErrnoCode(error, "ENOENT")) {
+      throw error;
+    }
+    return undefined;
+  }
+}
+
+function identity(pathname: string): BigIntStats | undefined {
+  return fs.statSync(pathname, { bigint: true, throwIfNoEntry: false });
+}
+
+export function detectSqliteWalSplitBrainSync(
+  databasePath: string,
+): SqliteWalSplitBrainEvent | undefined {
+  // Synchronous checkpoints and native close cannot yield. Re-read the live
+  // descriptors even when both pathnames have their previously observed inodes.
+  const paths = walSidecars(databasePath);
+  const descriptors = readSyncUnlessMissing(() => fs.readdirSync(PROC_SELF_FD_PATH));
+  for (const name of descriptors ?? []) {
+    const fd = path.join(PROC_SELF_FD_PATH, name);
+    const readLink = () => readSyncUnlessMissing(() => fs.readlinkSync(fd));
+    const link = readLink();
+    const sidecar = sidecarForLink(paths, link);
+    if (!sidecar) {
+      continue;
+    }
+    const descriptor = identity(fd);
+    if (!descriptor || readLink() !== link) {
+      continue;
+    }
+    const target = identity(sidecar);
+    if (
+      isSqliteWalSidecarSplitBrain(descriptor, target) &&
+      sameFile(descriptor, identity(fd)) &&
+      readLink() === link
+    ) {
+      return mismatchEvent(databasePath, sidecar, descriptor, target);
+    }
+  }
+  return undefined;
 }
 
 export async function detectSqliteWalSplitBrain(
   databasePath: string,
 ): Promise<SqliteWalSplitBrainEvent | undefined> {
   const descriptors = await readUnlessMissing(() => fs.promises.readdir(PROC_SELF_FD_PATH));
-  const sidecarPaths = [`${databasePath}-wal`, `${databasePath}-shm`];
+  const sidecarPaths = walSidecars(databasePath);
   for (const descriptorName of descriptors ?? []) {
     const descriptorPath = path.join(PROC_SELF_FD_PATH, descriptorName);
     const linkedPath = await readUnlessMissing(() => fs.promises.readlink(descriptorPath));
     if (linkedPath === undefined) {
       continue;
     }
-    const sidecarPath = sidecarPaths.find(
-      (candidate) => linkedPath === candidate || linkedPath === `${candidate} (deleted)`,
-    );
+    const sidecarPath = sidecarForLink(sidecarPaths, linkedPath);
     if (!sidecarPath) {
       continue;
     }
@@ -79,26 +151,12 @@ export async function detectSqliteWalSplitBrain(
       true,
     );
     if (
-      !current ||
-      current.dev !== descriptor.dev ||
-      current.ino !== descriptor.ino ||
+      !sameFile(descriptor, current) ||
       (await readUnlessMissing(() => fs.promises.readlink(descriptorPath))) !== linkedPath
     ) {
       continue;
     }
-    return {
-      event: "sqlite_wal_sidecar_identity_mismatch",
-      databasePath,
-      descriptorDevice: descriptor.dev.toString(),
-      descriptorInode: descriptor.ino.toString(),
-      sidecarPath,
-      ...(target
-        ? {
-            targetDevice: target.dev.toString(),
-            targetInode: target.ino.toString(),
-          }
-        : {}),
-    };
+    return mismatchEvent(databasePath, sidecarPath, descriptor, target);
   }
   return undefined;
 }

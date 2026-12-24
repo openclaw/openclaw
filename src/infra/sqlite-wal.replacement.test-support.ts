@@ -5,14 +5,16 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
 import { isPostgresSqlConnection } from "./sql-connection.js";
+import { onSqliteWalCheckpoint } from "./sqlite-wal-checkpoint.js";
 import { observeSqliteWalPeriodicWork } from "./sqlite-wal-scheduler.test-support.js";
-import { configureSqliteWalMaintenance } from "./sqlite-wal.js";
+import { configureSqliteWalMaintenance, type SqliteWalMaintenance } from "./sqlite-wal.js";
 
 const [role, databasePath, staleCloseMarker] = process.argv.slice(2);
 assert.ok(
   role === "worker" ||
     role === "stale" ||
     role === "current" ||
+    role === "startup" ||
     role === "agent" ||
     role === "shared",
 );
@@ -36,22 +38,58 @@ if (role === "worker") {
   });
   stale.prepare("INSERT INTO events VALUES (?)").run("stale");
   process.stdout.write("stale-ready\n");
+} else if (role === "startup") {
+  const { withOpenClawStateStartupMigrationCheckpointDatabase } =
+    await import("../state/openclaw-state-db.js");
+  withOpenClawStateStartupMigrationCheckpointDatabase(
+    (db) => {
+      assert.ok(!isPostgresSqlConnection(db));
+      // sqlite-allow-raw -- Seed a checkpointed database before dropping the temporary writer's WAL.
+      db.exec("PRAGMA journal_mode=WAL; CREATE TABLE events (value TEXT);");
+      db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+      fs.copyFileSync(databasePath, `${databasePath}.seed`);
+      db.prepare("INSERT INTO events VALUES (?)").run("stale");
+      const prepare = db.prepare.bind(db);
+      db.prepare = (sql) => {
+        if (sql.startsWith("PRAGMA wal_checkpoint(")) {
+          fs.writeFileSync(staleCloseMarker, "checkpoint");
+        }
+        return prepare(sql);
+      };
+      fs.unlinkSync(`${databasePath}-wal`);
+      fs.unlinkSync(`${databasePath}-shm`);
+      if (process.argv[5] === "cleanup") {
+        throw new Error("release failed before explicit checkpoint");
+      }
+    },
+    {
+      path: databasePath,
+      env: { ...process.env, OPENCLAW_STATE_DIR: path.dirname(databasePath) },
+      retireOnClose: true,
+      singleStatement: true,
+    },
+  );
+  throw new Error("temporary writeback returned");
 } else if (role === "agent" || role === "shared") {
   const env = {
     ...process.env,
     OPENCLAW_STATE_DIR: path.join(path.dirname(databasePath), "state"),
   };
-  const { openOpenClawStateDatabase } = await import("../state/openclaw-state-db.js");
+  const { closeOpenClawStateDatabaseByPathAsync, openOpenClawStateDatabase } =
+    await import("../state/openclaw-state-db.js");
   const agent = role === "agent" ? await import("../state/openclaw-agent-db.js") : undefined;
   if (agent) {
     openOpenClawStateDatabase({ env });
   }
   const scheduled = observeSqliteWalPeriodicWork();
   let stale: DatabaseSync;
+  let maintenance: SqliteWalMaintenance;
   try {
-    const database = agent
-      ? agent.openOpenClawAgentDatabase({ agentId: "main", path: databasePath, env }).db
-      : openOpenClawStateDatabase({ path: databasePath, env }).db;
+    const owner = agent
+      ? agent.openOpenClawAgentDatabase({ agentId: "main", path: databasePath, env })
+      : openOpenClawStateDatabase({ path: databasePath, env });
+    maintenance = owner.walMaintenance;
+    const database = owner.db;
     if (isPostgresSqlConnection(database)) {
       throw new Error("WAL replacement fixture requires a SQLite database");
     }
@@ -66,6 +104,11 @@ if (role === "worker") {
   stale.exec("PRAGMA wal_checkpoint(TRUNCATE);");
   fs.copyFileSync(databasePath, `${databasePath}.seed`);
   stale.prepare("INSERT INTO events VALUES (?)").run("stale");
+  onSqliteWalCheckpoint((checkpoint) => {
+    if (checkpoint.databasePath === databasePath) {
+      fs.writeFileSync(staleCloseMarker, "checkpointed");
+    }
+  });
   const close = stale.close.bind(stale);
   stale.close = () => {
     fs.writeFileSync(staleCloseMarker, "closed");
@@ -74,9 +117,21 @@ if (role === "worker") {
   const nextMessage = once(process, "message");
   process.stdout.write("stale-ready\n");
   const [message] = await nextMessage;
-  assert.equal(message, "tick");
-  await tick();
-  process.send?.("survived-tick");
+  if (message === "close") {
+    if (agent) {
+      await agent.closeOpenClawAgentDatabaseByPathAsync(databasePath, "main");
+    } else {
+      await closeOpenClawStateDatabaseByPathAsync(databasePath);
+    }
+  } else if (message === "checkpoint") {
+    maintenance.checkpoint();
+  } else if (message === "dispose") {
+    stale[Symbol.dispose]();
+  } else {
+    assert.equal(message, "tick");
+    await tick();
+  }
+  process.send?.("survived");
 } else {
   const current = new DatabaseSync(databasePath);
   current.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;");

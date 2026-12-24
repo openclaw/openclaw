@@ -68,58 +68,84 @@ export function cancelSqliteWalWriteAdmission(database: DatabaseSync): void | Pr
 
 export function createSqliteWalMaintenanceScheduler(
   database: DatabaseSync,
-  operation: (request: SqliteWalPeriodicRequest) => SqliteWalPeriodicResult,
+  operation: (request: SqliteWalPeriodicRequest, inspected: boolean) => SqliteWalPeriodicResult,
   prepare: (maxPages: number) => SqliteWalPeriodicRequest | undefined,
   observe: (snapshot: SqliteWalCheckpointSnapshot) => void,
   onError: (error: unknown) => void,
-  pageBudget: () => number,
+  inspect: (() => Promise<void>) | undefined,
   stopCheckpointTick: () => void,
-): () => Promise<void> {
+): (maxPages?: number) => Promise<void> {
   const existingAdmission = admissions.get(database);
   admissions.set(database, { ...existingAdmission, stopCheckpointTick });
   let pending: Promise<void> | undefined;
-  return () => {
-    if (!pending) {
-      const run = async () => {
-        let remaining = pageBudget();
-        let continuation = false;
-        while (true) {
-          const request = prepare(remaining);
-          if (!request || (remaining === 0 && admissions.get(database)?.execute)) {
-            return;
-          }
-          request.continuation = continuation;
-          let result: SqliteWalPeriodicResult | undefined;
-          const admitted = () => {
-            if (prepare(remaining)) {
-              result = operation(request);
-            }
-          };
-          const admission = admissions.get(database);
-          if (admission?.execute) {
-            result = await admission.execute(request);
-            if (result?.checkpoint) {
-              observe(result.checkpoint);
-            }
-          } else if (admission?.admit) {
-            await admission.admit(admitted);
-          } else {
-            admitted();
-          }
-          const reclaimed = result?.reclaimedPages ?? 0;
-          remaining -= reclaimed;
-          if (result?.deferred || reclaimed <= 0 || remaining <= 0) {
-            return;
-          }
-          continuation = true;
-          await setImmediate();
+  let requestedPages = 0;
+  const run = async () => {
+    // A deferred worker must queue before yielding. It checks synchronously
+    // when the next write lease flushes the operation.
+    const scan = admissions.get(database)?.admit ? undefined : inspect;
+    if (scan) {
+      await scan();
+    }
+    let remaining = requestedPages;
+    requestedPages = 0;
+    let continuation = false;
+    while (true) {
+      const request = prepare(remaining);
+      const admission = admissions.get(database);
+      if (!request || (remaining === 0 && admission?.execute)) {
+        break;
+      }
+      request.continuation = continuation;
+      let result: SqliteWalPeriodicResult | undefined;
+      const admitted = () => {
+        if (prepare(remaining)) {
+          result = operation(request, Boolean(scan && !admission?.admit));
         }
       };
-      pending = run()
-        .catch(onError)
-        .finally(() => {
+      if (admission?.execute) {
+        result = await admission.execute(request);
+        if (result?.checkpoint) {
+          observe(result.checkpoint);
+        }
+      } else if (admission?.admit) {
+        await admission.admit(admitted);
+      } else {
+        admitted();
+      }
+      const reclaimed = result?.reclaimedPages ?? 0;
+      remaining -= reclaimed;
+      if (result?.deferred || reclaimed <= 0 || remaining <= 0) {
+        break;
+      }
+      continuation = true;
+      await setImmediate();
+      if (scan) {
+        if (!prepare(remaining)) {
+          return;
+        }
+        await scan();
+      }
+    }
+  };
+  return (maxPages = 0) => {
+    // A full pass arriving during a short tick must survive the shared
+    // inspection and any continuation of the previous pass.
+    requestedPages = Math.max(requestedPages, maxPages);
+    if (!pending) {
+      pending = (async () => {
+        try {
+          while (true) {
+            await run();
+            if (requestedPages === 0) {
+              return;
+            }
+          }
+        } catch (error) {
+          onError(error);
+        } finally {
           pending = undefined;
-        });
+        }
+      })();
     }
     return pending;
   };

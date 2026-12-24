@@ -18,8 +18,14 @@ import {
 } from "./sqlite-maintenance-fixture.test-support.js";
 import { sqliteMaintenanceEntrypoints } from "./sqlite-maintenance-runtime.test-support.js";
 import { admitSqliteSchema } from "./sqlite-schema-facts.js";
-import { detectSqliteWalSplitBrain } from "./sqlite-wal-split-brain.js";
-import { registerSqliteWalWorkerMaintenance } from "./sqlite-wal-write-admission.js";
+import {
+  detectSqliteWalSplitBrain,
+  detectSqliteWalSplitBrainSync,
+} from "./sqlite-wal-split-brain.js";
+import {
+  createSqliteWalMaintenanceScheduler,
+  registerSqliteWalWorkerMaintenance,
+} from "./sqlite-wal-write-admission.js";
 import {
   configureSqliteConnectionPragmas,
   configureSqlitePreSchemaPragmas,
@@ -545,6 +551,97 @@ describe("sqlite WAL maintenance", () => {
     },
   );
 
+  it("treats a missing procfs as no observation during synchronous checks", () => {
+    const databasePath = resources.file();
+    vi.spyOn(fs, "readdirSync").mockImplementationOnce(() => {
+      throw Object.assign(new Error("missing procfs"), { code: "ENOENT" });
+    });
+    expect(detectSqliteWalSplitBrainSync(databasePath)).toBeUndefined();
+  });
+
+  it.runIf(process.platform === "linux")(
+    "rechecks sidecars before a continuation after yielding between batches",
+    async () => {
+      const databasePath = resources.file();
+      const wal = `${databasePath}-wal`;
+      const fd = fs.openSync(wal, "wx");
+      try {
+        const passes: number[] = [];
+        const run = createSqliteWalMaintenanceScheduler(
+          resources.open(),
+          ({ maxPages }) => {
+            passes.push(maxPages);
+            if (passes.length === 1) {
+              queueMicrotask(() => fs.unlinkSync(wal));
+            }
+            return { reclaimedPages: 1 };
+          },
+          (maxPages) => ({ maxPages, checkpointMode: "PASSIVE" }),
+          () => {},
+          (error) => {
+            throw error;
+          },
+          async () => {
+            if (await detectSqliteWalSplitBrain(databasePath)) {
+              throw new Error("sidecar removed");
+            }
+          },
+          () => {},
+        );
+        await expect(run(2)).rejects.toThrow("sidecar removed");
+        expect(passes).toEqual([2]);
+      } finally {
+        fs.closeSync(fd);
+      }
+    },
+  );
+
+  it.runIf(process.platform === "linux").each(["wal", "shm"])(
+    "checks live descriptors when the original -%s pathname is restored",
+    async (suffix) => {
+      const databasePath = resources.file();
+      const sidecarPath = `${databasePath}-${suffix}`;
+      const original = fs.openSync(sidecarPath, "wx");
+      try {
+        expect(await detectSqliteWalSplitBrain(databasePath)).toBeUndefined();
+        expect(detectSqliteWalSplitBrainSync(databasePath)).toBeUndefined();
+        fs.renameSync(sidecarPath, `${sidecarPath}.original`);
+        const stale = fs.openSync(sidecarPath, "wx");
+        try {
+          fs.renameSync(`${sidecarPath}.original`, sidecarPath);
+          expect(detectSqliteWalSplitBrainSync(databasePath)).toMatchObject({
+            databasePath,
+            sidecarPath,
+            descriptorInode: fs.fstatSync(stale, { bigint: true }).ino.toString(),
+          });
+        } finally {
+          fs.closeSync(stale);
+        }
+        expect(detectSqliteWalSplitBrainSync(databasePath)).toBeUndefined();
+      } finally {
+        fs.closeSync(original);
+      }
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "keeps descriptor enumeration asynchronous on short and full maintenance ticks",
+    async () => {
+      const clock = sqliteSchedulerClock();
+      const { writer } = resources.wal({ checkpointIntervalMs: 15_000 });
+      const prepare = vi.spyOn(writer, "prepare");
+      const scan = vi.spyOn(fs, "readdirSync");
+      const inspect = vi.spyOn(fs.promises, "readdir");
+      await clock.advanceBy(10_000);
+      expect(inspect).toHaveBeenCalledWith("/proc/self/fd");
+      await clock.advanceBy(5_000);
+      expect(
+        prepare.mock.calls.filter(([sql]) => sql === "PRAGMA wal_checkpoint(PASSIVE);"),
+      ).toHaveLength(2);
+      expect(scan).not.toHaveBeenCalledWith("/proc/self/fd");
+    },
+  );
+
   it.each(["closed", "reused"] as const)(
     "discards a stale mismatch when its descriptor was %s during target inspection",
     async (retirement) => {
@@ -577,9 +674,50 @@ describe("sqlite WAL maintenance", () => {
     },
   );
 
-  it.runIf(process.platform === "linux").each(["main", "worker", "agent", "shared"] as const)(
-    "preserves the replacement WAL family across fatal containment and reopen from a %s owner",
-    async (thread) => {
+  it.runIf(process.platform === "linux").each(["checkpoint", "cleanup"])(
+    "guards the temporary state connection used for lease release before %s",
+    (action) => {
+      const databasePath = resources.file();
+      const marker = `${databasePath}.writeback`;
+      const child = childProcess.spawnSync(
+        process.execPath,
+        [
+          ...resolveRuntimeWorkerArgv(
+            resolveRuntimeWorkerUrl(sqliteMaintenanceEntrypoints.walReplacement),
+          ),
+          "startup",
+          databasePath,
+          marker,
+          action,
+        ],
+        { encoding: "utf8", timeout: 15_000 },
+      );
+      expect(child.error).toBeUndefined();
+      expect(child.signal, child.stderr).toBe("SIGKILL");
+      expect(child.stderr).toContain("sqlite_wal_sidecar_identity_mismatch");
+      expect(fs.existsSync(marker)).toBe(false);
+      const seed = fs.readFileSync(`${databasePath}.seed`);
+      expect(fs.readFileSync(databasePath).equals(seed)).toBe(true);
+    },
+    20_000,
+  );
+
+  it.runIf(process.platform === "linux").each([
+    ["main", "tick", "open"],
+    ["worker", "tick", "open"],
+    ["agent", "tick", "open"],
+    ["shared", "tick", "open"],
+    ["agent", "close", "open"],
+    ["shared", "close", "open"],
+    ["shared", "checkpoint", "open"],
+    ["shared", "dispose", "open"],
+    ["agent", "close", "exited"],
+    ["shared", "close", "exited"],
+    ["shared", "checkpoint", "exited"],
+    ["shared", "dispose", "exited"],
+  ] as const)(
+    "preserves the replacement WAL family through containment and reopen for %s on %s (peer %s)",
+    async (thread, action, peer) => {
       const tempDir = tempDirs.make("openclaw-sqlite-wal-replacement-");
       const databasePath = path.join(tempDir, "state.sqlite");
       const staleCloseMarker = path.join(tempDir, "stale-close-marker");
@@ -633,7 +771,7 @@ describe("sqlite WAL maintenance", () => {
         });
         childStderr.on("data", (chunk) => (stderr += chunk));
         child.on("message", (message) => {
-          if (message === "survived-tick") {
+          if (message === "survived") {
             survived.resolve();
           }
         });
@@ -652,7 +790,8 @@ describe("sqlite WAL maintenance", () => {
         const originalIdentity = fs.statSync(databasePath, { bigint: true });
         fs.unlinkSync(`${databasePath}-wal`);
         fs.unlinkSync(`${databasePath}-shm`);
-        if (registered) {
+        // Exercise shutdown before the first scan with the original main database still in place.
+        if (registered && action === "tick") {
           fs.unlinkSync(databasePath);
           fs.copyFileSync(`${databasePath}.seed`, databasePath);
           const replacementIdentity = fs.statSync(databasePath, { bigint: true });
@@ -663,6 +802,18 @@ describe("sqlite WAL maintenance", () => {
         }
         current = spawnRole("current", "current-ready");
         await current.ready;
+        if (peer === "exited") {
+          // A surviving peer can prevent SQLite's last-close checkpoint. Leave
+          // its committed WAL in place with no peer lock protecting the family.
+          expect(current.child.kill("SIGKILL")).toBe(true);
+          expect(await current.closed).toEqual({ code: null, signal: "SIGKILL" });
+          current = undefined;
+        }
+        const snapshot = () =>
+          [databasePath, `${databasePath}-wal`, `${databasePath}-shm`].map((file) =>
+            fs.readFileSync(file),
+          );
+        const before = snapshot();
 
         let containmentWatchdogFired = false;
         const timeout = setTimeout(() => {
@@ -672,12 +823,12 @@ describe("sqlite WAL maintenance", () => {
         let childResult: Awaited<typeof stale.closed>;
         try {
           if (registered) {
-            stale.child.send("tick");
+            stale.child.send(action);
           }
           childResult = await Promise.race([
             stale.closed,
             stale.survived.then(() => {
-              throw new Error("Published WAL timer returned before fatal containment");
+              throw new Error(`WAL ${action} returned before fatal containment`);
             }),
           ]);
         } finally {
@@ -687,6 +838,7 @@ describe("sqlite WAL maintenance", () => {
         expect(childResult, stale.stderr()).toEqual({ code: null, signal: "SIGKILL" });
         expect(containmentWatchdogFired).toBe(false);
         expect(fs.existsSync(staleCloseMarker)).toBe(false);
+        expect(snapshot().every((file, index) => file.equals(before[index]))).toBe(true);
         const fatalEvents = stale
           .stderr()
           .split("\n")
@@ -712,9 +864,6 @@ describe("sqlite WAL maintenance", () => {
         expect([`${databasePath}-wal`, `${databasePath}-shm`]).toContain(
           fatalEvents[0].sidecarPath,
         );
-
-        current.child.kill("SIGKILL");
-        await current.closed;
       } finally {
         if (stale.child.exitCode === null && stale.child.signalCode === null) {
           stale.child.kill("SIGKILL");
