@@ -49,7 +49,7 @@ import {
 } from "./run-lifecycle.ts";
 import { applySessionApprovalEvent } from "./session-approval-projection.ts";
 import { applySessionMessagePayload } from "./session-message-apply.ts";
-import { readChatHistoryCursor } from "./session-message-cache.ts";
+import { readChatHistoryCursor, setChatHistoryCursor } from "./session-message-cache.ts";
 import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
 import { rememberAuthoritativeTerminal } from "./terminal-message-identity.ts";
 
@@ -403,6 +403,8 @@ function handleSessionsChangedEvent(
     source.messageId === undefined &&
     source.messageSeq === undefined
   ) {
+    // An existing turn may have changed without advancing the append cursor.
+    setChatHistoryCursor(state, undefined);
     invalidateChatBranches(state);
     refreshChatEventHistory(state, presented, true);
     return true;

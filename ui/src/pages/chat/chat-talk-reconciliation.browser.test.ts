@@ -1,4 +1,4 @@
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { page } from "vitest/browser";
 import "../../styles.css";
 import "../../styles/chat.ts";
@@ -135,6 +135,64 @@ it("shows a consult delivery caption until its own saved reply appears", async (
   renderChatPropsInto(fixture, props);
   await expect.poll(() => fixture!.textContent).toContain("Current consult answer.");
   await expect.poll(caption).toBeUndefined();
+});
+
+it("keeps a spoken response collapsed inside its saved consult answer", async () => {
+  await page.viewport(1280, 820);
+  fixture = createComposerContainer();
+  fixture.style.cssText = "display:block;height:820px;width:100%";
+  document.body.append(fixture);
+  const content =
+    "**Local news**\n\n- [River trail](https://example.org/trail) reopens Saturday.\n- [Library](https://example.org/library) adds Sunday hours.";
+  const spokenResponse =
+    "The trail opens again this Saturday, and you can now visit the library on Sundays.";
+  const question = {
+    role: "user",
+    content: "What’s in the local news?",
+    __openclaw: { id: "question", spokenResponse: "Not an assistant answer." },
+  };
+  const answer = {
+    role: "assistant",
+    content,
+    stopReason: "stop",
+    __openclaw: { id: "reply", runId: "consult" },
+  };
+  const props = createChatProps({
+    paneId: "talk-spoken-response",
+    transcript: createChatTranscript(() => "talk-spoken-response", { canFollowEnd: () => true }),
+    chatBubbleMode: true,
+    messages: [question, answer],
+  });
+  const summary = 'summary[aria-label="Spoken response"]';
+  renderChatPropsInto(fixture, props);
+  await expect.poll(() => fixture!.querySelectorAll(".chat-text a").length).toBe(2);
+  expect(fixture.querySelector(summary)).toBeNull();
+  props.messages = [
+    question,
+    { ...answer, __openclaw: { ...answer["__openclaw"], spokenResponse } },
+  ];
+  renderChatPropsInto(fixture, props);
+  await expect.poll(() => fixture!.querySelectorAll(summary).length).toBe(1);
+  const bubble = fixture.querySelector<HTMLElement>(".chat-group.assistant .chat-bubble")!;
+  const toggle = bubble.querySelector<HTMLElement>(summary)!;
+  const details = toggle.closest("details")!;
+  expect(details.open).toBe(false);
+  toggle.click();
+  expect(details.open).toBe(true);
+  expect(details.textContent).toContain(spokenResponse);
+  expect(fixture.querySelectorAll(".chat-group.assistant")).toHaveLength(1);
+  expect([...bubble.querySelectorAll("a")].map((link) => link.href)).toEqual([
+    "https://example.org/trail",
+    "https://example.org/library",
+  ]);
+  const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  onTestFinished(() => write.mockRestore());
+  fixture
+    .querySelector<HTMLButtonElement>(
+      '.chat-group.assistant button[aria-label="Copy as markdown"]',
+    )!
+    .click();
+  await expect.poll(() => write.mock.calls[0]?.[0]).toBe(content);
 });
 
 it.each([true, false])("scopes the Working row to one run (Talk active: %s)", async (active) => {

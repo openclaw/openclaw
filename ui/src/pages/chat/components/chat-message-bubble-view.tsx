@@ -1,4 +1,5 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { JSX } from "@solidjs/web";
 import {
   createEffect,
@@ -102,6 +103,12 @@ export function GroupedMessage(props: {
   const state = createMemo(() =>
     prepareGroupedMessage(props.preparation, props.messageKey, props.options, props.onOpenSidebar),
   );
+  const spokenResponse = () => {
+    const message = asNullableRecord(props.preparation.message);
+    return message?.role === "assistant"
+      ? normalizeOptionalString(asNullableRecord(message["__openclaw"])?.spokenResponse)
+      : undefined;
+  };
   const messageElements = useContext(TranscriptMessageElementsContext);
   const initialMessageKey = untrack(() => props.messageKey);
   createEffect(
@@ -211,6 +218,13 @@ export function GroupedMessage(props: {
                         />
                       </Match>
                     </Switch>
+                    <Show when={spokenResponse()}>
+                      {(text) => (
+                        <ChatBubbleActivity label={t("chat.messages.spokenResponse")}>
+                          {text()}
+                        </ChatBubbleActivity>
+                      )}
+                    </Show>
                     <Show
                       when={
                         state().sourceRole === "assistant" &&

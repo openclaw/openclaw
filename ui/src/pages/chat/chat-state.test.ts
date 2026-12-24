@@ -67,6 +67,7 @@ import {
 } from "./queued-message-edit.ts";
 import { handleAbortChat } from "./run-lifecycle.ts";
 import { applySessionMessagePayload } from "./session-message-apply.ts";
+import { setChatHistoryCursor } from "./session-message-cache.ts";
 import { createHost as createToolStreamHost } from "./tool-stream.test-helpers.ts";
 
 function textMessage(text: string, role = "assistant") {
@@ -825,6 +826,7 @@ describe("canonical session message recovery", () => {
       ...(!connected ? { chatMessages: [selectedUser] } : {}),
       ...(!otherSession && !identified && connected ? { chatRunId: "active-run" } : {}),
     });
+    setChatHistoryCursor(state, "before-metadata-update");
     emitGatewayEvent(state, "sessions.changed", {
       sessionKey: otherSession ? "agent:other:main" : state.sessionKey,
       agentId: otherSession ? "other" : "main",
