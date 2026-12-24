@@ -627,7 +627,7 @@ export function buildAnthropicProvider(): ProviderPlugin {
     resolveReasoningOutputMode: () => "native",
     // Funding refusals arrive as HTTP 429 rate_limit_error; only error.details.error_code tells them apart.
     classifyFailoverReason: ({ code, errorType, errorMessage }) =>
-      /"error_code"\s*:\s*"credits_required"/.test(errorMessage)
+      /"error_code"\s*:\s*"(?:credits_required|enforced_spend_limit_reached)"/.test(errorMessage)
         ? "billing"
         : (classifyAnthropicFailoverDescriptor(errorType) ??
           classifyAnthropicFailoverDescriptor(code)),
