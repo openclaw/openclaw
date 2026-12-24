@@ -4,6 +4,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { materializeErrorStack, throwSettledAggregate } from "../infra/error-graph-internal.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { enqueueKeyedTask } from "../plugin-sdk/keyed-async-queue.js";
+import { runOutsidePluginCache } from "../plugins/plugin-cache.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { getPreparedSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.js";
 import { registerRuntimeAuthProfileStoreMutationListener } from "./auth-profiles/runtime-snapshots.js";
@@ -604,10 +605,12 @@ export function refreshPreparedModelRuntimeSnapshots(
         ? undefined
         : resolveSafeRefreshAgentIds(currentConfig, options, owners);
       retainedGatewayRunOwners.clear(owners);
-      await configuredRefresh.refreshPreparedModelRuntimeSnapshotsNow(
-        currentConfig,
-        { ...options, agentIds: publicationAgentIds },
-        {
+      let refreshOptions: PreparedModelRuntimeRefreshOptions = {
+        ...options,
+        agentIds: publicationAgentIds,
+      };
+      const prepare = () =>
+        configuredRefresh.refreshPreparedModelRuntimeSnapshotsNow(currentConfig, refreshOptions, {
           owners,
           agentBuildCompletions,
           gatewayLifecycleActive: isPreparedModelRuntimeGatewayLifecycleActive(),
@@ -616,8 +619,17 @@ export function refreshPreparedModelRuntimeSnapshots(
           progress: startup?.progress,
           acquisitionSignal,
           onPluginGenerationRetired: modelRuntimeRecovery.recoverPlugin,
-        },
-      );
+        });
+      await prepare().catch((error: unknown) => {
+        refreshOptions = configuredRefresh.retryOptionsForRetiredPluginGeneration(
+          error,
+          refreshOptions,
+          isPublicationCurrent,
+          acquisitionSignal,
+        );
+        // Leave the retired operation scope; the process owns the current cache.
+        return runOutsidePluginCache(prepare);
+      });
       if (!isPublicationCurrent()) {
         return;
       }
@@ -626,7 +638,7 @@ export function refreshPreparedModelRuntimeSnapshots(
           // The final queue check, dispatch rebuild, and replacement resolution are one synchronous
           // commit. A mutation before it is adopted; a mutation after it starts a new auth transaction.
           commitReplacement,
-          options.pluginMetadataSnapshot,
+          refreshOptions.pluginMetadataSnapshot,
         );
       if (replacement?.degraded) {
         await publicationQueue.enqueue(drain);

@@ -23,6 +23,13 @@ import {
 } from "./server-reload-handlers.config.test-support.js";
 import * as modelRuntime from "./server-reload-model-runtime-scope.js";
 
+export const expectedHotReloadOptions = {
+  allowGatewaySubagentBinding: true,
+  catalogMode: "static",
+  joinSupersedingPublication: true,
+  retryRetiredPluginGeneration: true,
+};
+
 export function registerGatewayTargetedServiceReloadTests({
   createGatewayReloadHandlers,
   startManagedGatewayConfigReloader,
@@ -116,11 +123,10 @@ export function registerGatewayTargetedServiceReloadTests({
         "prepared model runtime owner is stale before config publication",
         { waitForReplacement: true },
       );
-      expect(reloadMocks.refreshPreparedModelRuntimeSnapshots).toHaveBeenCalledWith(nextConfig, {
-        allowGatewaySubagentBinding: true,
-        catalogMode: "static",
-        joinSupersedingPublication: true,
-      });
+      expect(reloadMocks.refreshPreparedModelRuntimeSnapshots).toHaveBeenCalledWith(
+        nextConfig,
+        expectedHotReloadOptions,
+      );
     });
 
     it("forwards the service owner through managed config publication", async () => {

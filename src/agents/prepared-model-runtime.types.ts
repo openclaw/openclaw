@@ -224,6 +224,7 @@ export type PreparedModelRuntimeRefreshOptions = {
   isPublicationCurrent?: () => boolean;
   /** Lifecycle callers may join a newer refresh after their own publication is superseded. */
   joinSupersedingPublication?: boolean;
+  retryRetiredPluginGeneration?: boolean;
   /** Restricts replacement to configured owners whose normalized agent id is present. */
   agentIds?: ReadonlySet<string>;
   /** Auth-only config publications rebuild credentials without replacing plugin capabilities. */

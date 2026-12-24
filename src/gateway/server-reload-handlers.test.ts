@@ -151,7 +151,7 @@ import {
   fixtureLifetime,
   waitForFast,
 } from "./server-reload-handlers.process.test-support.js";
-import { registerGatewayTargetedServiceReloadTests } from "./server-reload-handlers.services.test-support.js";
+import * as services from "./server-reload-handlers.services.test-support.js";
 import { registerGatewaySupersededReloadTests } from "./server-reload-handlers.supersession.test-support.js";
 import { createGatewayReloadHandlers as createGatewayReloadHandlersImpl } from "./server-reload-hot.js";
 import { createManagedReloadSecretHandlers } from "./server-reload-managed-secrets.js";
@@ -1508,12 +1508,7 @@ describe("managed reload transaction ownership", () => {
     const [config, options] = hoisted.refreshPreparedModelRuntimeSnapshots.mock.calls[0]!;
     expect(config).toBe(getRuntimeConfigSnapshot());
     expect(config).not.toBe(result.configA);
-    expect(options).toEqual({
-      catalogMode: "static",
-      joinSupersedingPublication: true,
-      allowGatewaySubagentBinding: true,
-      pluginMetadataSnapshot,
-    });
+    expect(options).toEqual({ ...services.expectedHotReloadOptions, pluginMetadataSnapshot });
     expect(config.models?.providers?.fixture?.apiKey).toBe("synthetic-new-provider-key");
     expect(result.prepareTerminalConfig.mock.calls[0]?.[0].changedPaths).toEqual([
       "channels.slack.streaming.mode",
@@ -1553,9 +1548,7 @@ describe("managed reload transaction ownership", () => {
 describe("gateway hot reload model state", () => {
   function expectPreparedModelRefresh(config: OpenClawConfig, agentIds?: Set<string>) {
     expect(hoisted.refreshPreparedModelRuntimeSnapshots).toHaveBeenCalledWith(config, {
-      allowGatewaySubagentBinding: true,
-      catalogMode: "static",
-      joinSupersedingPublication: true,
+      ...services.expectedHotReloadOptions,
       ...(agentIds ? { agentIds } : {}),
     });
   }
@@ -2116,7 +2109,7 @@ describe("gateway hot reload model state", () => {
   });
 });
 
-registerGatewayTargetedServiceReloadTests({
+services.registerGatewayTargetedServiceReloadTests({
   createGatewayReloadHandlers,
   startManagedGatewayConfigReloader,
   reloadMocks: hoisted,
@@ -4718,9 +4711,11 @@ describe("deferred channel reload lifecycle cancellation", () => {
     }
   });
 
-  it("requests recovery when prepared model refresh fails after commit", async () => {
-    const failure = new Error("prepared runtime refresh failed");
-    hoisted.refreshPreparedModelRuntimeSnapshots.mockRejectedValueOnce(failure);
+  it("defers recovery until active work drains when prepared model refresh fails after commit", async () => {
+    hoisted.refreshPreparedModelRuntimeSnapshots.mockImplementationOnce(async () => {
+      hoisted.activeAgentRunCount.value = 1;
+      throw new Error("Prepared plugin generation retired before publication");
+    });
     const channels = makeChannels();
     const logReload = createInfoWarnErrorLogger();
     const { requestRecoveryRestart, restartEmitted } = createRecoveryRestartMock();
@@ -4743,11 +4738,16 @@ describe("deferred channel reload lifecycle cancellation", () => {
           ),
         ).resolves.toBe("applied-restart-required");
       });
+      expect(requestRecoveryRestart).not.toHaveBeenCalled();
+      expect(logReload.warn).toHaveBeenCalledWith(
+        expect.stringContaining("deferring until 1 admitted agent run(s) complete"),
+      );
+      hoisted.activeAgentRunCount.value = 0;
       await restartEmitted;
       expectCalls(1, requestRecoveryRestart, hoisted.rejectPendingPreparedModelRuntimeReplacement);
       expectCalls(0, channels.stop, channels.start);
       expect(logReload.warn).toHaveBeenCalledWith(
-        "prepared model runtime reload failed after config commit: prepared runtime refresh failed; restarting gateway",
+        "prepared model runtime reload failed after config commit: Prepared plugin generation retired before publication; restarting gateway",
       );
     } finally {
       handlers.stopRestartRetries();

@@ -168,6 +168,7 @@ export function refreshModelRuntimeAfterHotReload({
     ...options,
     catalogMode: "static",
     joinSupersedingPublication: true,
+    retryRetiredPluginGeneration: true,
     allowGatewaySubagentBinding: true,
   });
 }

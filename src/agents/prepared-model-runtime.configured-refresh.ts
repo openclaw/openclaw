@@ -11,7 +11,10 @@ import {
   type RemoteCatalogPublicationResult,
 } from "../model-catalog/remote-overlay.js";
 import { prepareSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.js";
-import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
+import {
+  PreparedModelRuntimePluginGenerationRetiredError,
+  PreparedModelRuntimePublicationSupersededError,
+} from "./prepared-model-runtime.errors.js";
 import {
   recordPreparedModelCatalogReplacement,
   retirePreparedModelRuntimeGeneration,
@@ -137,6 +140,23 @@ function applyRemoteModelCatalogUpdateNow(
   );
   host.pending = completion;
   return racePromiseWithAbortSignal(completion, signal);
+}
+
+export function retryOptionsForRetiredPluginGeneration(
+  error: unknown,
+  options: PreparedModelRuntimeRefreshOptions,
+  isPublicationCurrent: () => boolean,
+  acquisitionSignal: AbortSignal,
+): PreparedModelRuntimeRefreshOptions {
+  if (
+    !options.retryRetiredPluginGeneration ||
+    !(error instanceof PreparedModelRuntimePluginGenerationRetiredError) ||
+    !isPublicationCurrent() ||
+    acquisitionSignal.aborted
+  ) {
+    throw error;
+  }
+  return { ...options, preservePluginGenerations: false, pluginMetadataSnapshot: undefined };
 }
 
 /** Rebuilds active owners after config/plugin runtime publication. */
