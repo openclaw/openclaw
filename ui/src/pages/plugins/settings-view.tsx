@@ -46,6 +46,7 @@ import {
 } from "./plugin-row-message.tsx";
 import type { PluginDetailRead } from "./plugins-detail-reads.ts";
 import {
+  canRecoverInstalledClawHubRelease,
   installedClawHubFamily,
   presentedInstalledPlugin,
   type InspectedClawHubRelease,
@@ -356,14 +357,16 @@ function PluginOverview(props: DetailProps): JSX.Element {
     if (owner.origin === "bundled" || owner.clawhubFamily === "code-plugin") {
       return false;
     }
-    // Older gateways can omit the family, including for mirror installations.
-    return (
-      owner.clawhubFamily === "bundle-plugin" ||
-      Boolean(
-        owner.clawhubRelease ||
-        owner.clawhubPackage ||
-        props.inspection?.source?.kind === "clawhub",
-      )
+    // A public listing alone does not identify the install source (e.g. npm).
+    if (owner.clawhubFamily === "bundle-plugin" || owner.clawhubRelease) {
+      return true;
+    }
+    const inspection = props.inspection;
+    return Boolean(
+      inspection &&
+      canRecoverInstalledClawHubRelease(owner, inspection) &&
+      installedClawHubFamily(owner, props.catalog ?? inspection.catalog, inspection) !==
+        "code-plugin",
     );
   };
   const initialExamples = () => inventoryPlugin().recommendedPrompts?.length ?? 0;

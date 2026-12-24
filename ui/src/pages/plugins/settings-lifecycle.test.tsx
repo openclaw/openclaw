@@ -434,26 +434,32 @@ it.each([false, true])(
   },
 );
 
-it.each(["native", "local"] as const)(
+it.each(["native", "local", "npm", "listed path", "pending npm"] as const)(
   "keeps %s introduction and README in the main Settings column",
   (kind) => {
     const plugin = createPlugin({
       origin: "global",
       version: "1.0.0",
       description: "Installed introduction",
-      ...(kind === "native"
-        ? { clawhubFamily: "code-plugin" as const, clawhubPackage: "workboard" }
-        : {}),
+      ...(kind !== "local" ? { clawhubPackage: "workboard" } : {}),
+      ...(kind === "native" ? { clawhubFamily: "code-plugin" as const } : {}),
     });
     const catalog = createDiscoveryDetail(plugin);
     const { container } = mount({
       result: createResult(plugin),
       catalog: { ...catalog, detail: { ...catalog.detail, readme: "# Installed guide" } },
-      inspection: createInspectResult({
-        plugin,
-        source:
-          kind === "native" ? { kind: "clawhub", packageName: "workboard" } : { kind: "path" },
-      }),
+      inspection:
+        kind === "pending npm"
+          ? null
+          : createInspectResult({
+              plugin,
+              source:
+                kind === "native"
+                  ? { kind: "clawhub", packageName: "workboard" }
+                  : kind === "npm"
+                    ? { kind: "npm", packageName: "@openclaw/workboard" }
+                    : { kind: "path" },
+            }),
     });
     const main = container.querySelector(".plugin-catalog-detail__main");
     expect(main?.querySelector(".plugin-catalog-detail__summary")?.textContent).toBe(
