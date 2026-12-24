@@ -36,6 +36,7 @@ import {
   createCliLiveSessionCapability,
   createSessionLimitError,
   finishCliLiveSessionTurn,
+  getCliLiveSessionBeforeEncoding,
   prepareCliLiveSessionStart,
 } from "./cli-live-session-registry.js";
 import { createCliAbortError } from "./execute-node-claude.js";
@@ -326,7 +327,7 @@ export async function executePluginOwnedProcess(params: {
     requiredGeneration?: string;
     onProcessReused?: () => void;
     onActivated?: () => void;
-    encodeArgs?: () => readonly string[];
+    encodeArgs?: () => readonly string[] | undefined;
   };
 }): Promise<RunExit> {
   const run = params.context.params;
@@ -336,7 +337,7 @@ export async function executePluginOwnedProcess(params: {
     cwd,
     env: params.env,
   });
-  const executionArgs = [...leadingArgv, ...params.executionArgs];
+  let executionArgs = [...leadingArgv, ...params.executionArgs];
   const encodeLiveArgs = params.liveSession?.encodeArgs;
 
   const startedAt = Date.now();
@@ -494,24 +495,37 @@ export async function executePluginOwnedProcess(params: {
         await prepareCliLiveSessionStart(params.context, signal, onSlotWait, forceNewSession);
       }
       signal.throwIfAborted();
+      const createCapability = (beforeEncoding?: string) =>
+        createCliLiveSessionCapability({
+          beforeEncoding,
+          context: params.context,
+          argv: [command, ...executionArgs],
+          argv0: params.executionArgv0,
+          env: params.env,
+          ...params.liveSession,
+          onSlotWait,
+          captureKey: params.mcpCapture?.captureKey,
+          beginCapture: (captureKey) =>
+            params.mcpCapture?.beginCapture(captureKey, assertCaptureCurrent),
+          abortSignal: signal,
+          claimResources: params.context.preparedBackend.claimLiveSessionResources,
+        });
+      liveSession = createCapability();
       if (encodeLiveArgs) {
+        const beforeEncoding = liveSession.fingerprint;
+        const previous = getCliLiveSessionBeforeEncoding(params.context);
+        if (previous && previous !== beforeEncoding) {
+          await liveSession.restart();
+          signal.throwIfAborted();
+        }
         await startCliPromptHook(run);
         signal.throwIfAborted();
-        executionArgs.push(...encodeLiveArgs());
+        const encodedArgs = encodeLiveArgs();
+        if (encodedArgs) {
+          executionArgs = [...leadingArgv, ...encodedArgs];
+          liveSession = createCapability(beforeEncoding);
+        }
       }
-      liveSession = createCliLiveSessionCapability({
-        context: params.context,
-        argv: [command, ...executionArgs],
-        argv0: params.executionArgv0,
-        env: params.env,
-        ...params.liveSession,
-        onSlotWait,
-        captureKey: params.mcpCapture?.captureKey,
-        beginCapture: (captureKey) =>
-          params.mcpCapture?.beginCapture(captureKey, assertCaptureCurrent),
-        abortSignal: signal,
-        claimResources: params.context.preparedBackend.claimLiveSessionResources,
-      });
     } else {
       params.mcpCapture?.beginCapture(params.mcpCapture.captureKey, assertCaptureCurrent);
     }
@@ -521,7 +535,7 @@ export async function executePluginOwnedProcess(params: {
       signal,
     });
     const prepare = scheduledNoticePrompt(run.runId);
-    if (liveSession && (prepare || run.onCommandStart)) {
+    if (liveSession && (prepare || run.onCommandStart || encodeLiveArgs)) {
       const current = liveSession.current();
       if (current && current.fingerprint !== liveSession.fingerprint) {
         await liveSession.restart();

@@ -602,7 +602,7 @@ export async function executePreparedCliRun(
           });
         }
       }
-      const resolveExecutionArgs = (inputArgs: readonly string[] = encodedInput?.args ?? []) => {
+      const resolveBaseArgs = () => {
         const resolvedExecutionArgs = backendResolved.resolveExecutionArgs?.({
           config: params.config,
           agentId: params.agentId,
@@ -641,7 +641,11 @@ export async function executePreparedCliRun(
             `CLI backend ${backendResolved.id} did not enforce exact per-run tool availability`,
           );
         }
-        const args = resolvedExecutionArgs ?? baseArgsWithSkills;
+        return resolvedExecutionArgs ?? baseArgsWithSkills;
+      };
+      let liveBaseArgs: readonly string[] | undefined;
+      const resolveExecutionArgs = (inputArgs: readonly string[] = encodedInput?.args ?? []) => {
+        const args = encodeLiveInput ? (liveBaseArgs ??= resolveBaseArgs()) : resolveBaseArgs();
         return buildCliArgs({
           backend: invocationBackend,
           baseArgs: [...(nodePlacement ? stripGatewayLocalClaudeArgs(args) : args), ...inputArgs],

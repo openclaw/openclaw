@@ -492,9 +492,7 @@ export async function executeCliProcess(params: {
         },
         executionCommand: params.executionCommand,
         executionArgv0: params.executionArgv0,
-        executionArgs: params.encodeLiveInput
-          ? params.executionLeadingArgv
-          : [...params.executionLeadingArgv, ...params.resolveExecutionArgs()],
+        executionArgs: [...params.executionLeadingArgv, ...params.resolveExecutionArgs()],
         env: params.env,
         prompt: params.prompt,
         images: params.images,
@@ -554,9 +552,14 @@ export async function executeCliProcess(params: {
                       const encoded = params.encodeLiveInput?.();
                       outputMode = encoded?.output ?? outputMode;
                       if (outputMode !== "jsonl") {
-                        streamingParser = undefined;
+                        streamingParser = null;
                       }
-                      return params.resolveExecutionArgs(encoded?.args);
+                      return encoded?.args.length
+                        ? [
+                            ...params.executionLeadingArgv,
+                            ...params.resolveExecutionArgs(encoded.args),
+                          ]
+                        : undefined;
                     }
                   : undefined,
                 requiredGeneration: requiredLiveGeneration,

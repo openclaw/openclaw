@@ -90,6 +90,7 @@ export function runPlugin(
     useResume?: boolean;
     forceNewSession?: boolean;
     liveSession?: boolean;
+    encodeArgs?: () => readonly string[] | undefined;
     mcpCapture?: Parameters<typeof executePluginOwnedProcess>[0]["mcpCapture"];
     requiredGeneration?: string;
     onNoOutputTimeout?: NonNullable<
@@ -118,7 +119,10 @@ export function runPlugin(
     ...(options.forceNewSession ? { forceNewSession: true } : {}),
     ...(options.liveSession || options.requiredGeneration
       ? {
-          liveSession: { requiredGeneration: options.requiredGeneration },
+          liveSession: {
+            requiredGeneration: options.requiredGeneration,
+            encodeArgs: options.encodeArgs,
+          },
         }
       : {}),
     ...(options.onNoOutputTimeout ? { onNoOutputTimeout: options.onNoOutputTimeout } : {}),

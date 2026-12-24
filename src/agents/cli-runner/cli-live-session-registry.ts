@@ -41,6 +41,7 @@ type CliLiveSessionOwner = {
 };
 
 type CliLiveSessionRecord = {
+  beforeEncoding?: string;
   handle: CliBackendLiveSessionHandle;
   owner: PreparedCliRunContext["preparedBackend"];
   cleanup?: () => Promise<void>;
@@ -667,7 +668,13 @@ export function acceptsCliLiveSession(context: {
   );
 }
 
+export function getCliLiveSessionBeforeEncoding(context: PreparedCliRunContext) {
+  const record = liveSessions.get(buildCliLiveSessionKey(context));
+  return record?.beforeEncoding ?? record?.handle.fingerprint;
+}
+
 export function createCliLiveSessionCapability(params: {
+  beforeEncoding?: string;
   context: PreparedCliRunContext;
   argv: readonly string[];
   argv0?: string;
@@ -873,6 +880,7 @@ export function createCliLiveSessionCapability(params: {
       const cleanup = params.claimResources?.();
       const record: CliLiveSessionRecord = {
         handle,
+        beforeEncoding: params.beforeEncoding,
         owner: params.context.preparedBackend,
         ...(cleanup ? { cleanup } : {}),
         ...(grant && params.captureKey

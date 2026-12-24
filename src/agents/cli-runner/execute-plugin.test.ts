@@ -876,6 +876,58 @@ describe("plugin-owned CLI execution host boundary", () => {
     },
   );
 
+  it("checks warm compatibility before an SDK encoder reads the prompt", async () => {
+    vi.useFakeTimers();
+    const { context } = await createExecution({ timeoutMs: 250 });
+    const exit = createDeferred();
+    const encodeArgs = vi.fn(() => ["-p", "--image-input"]);
+    const exposed = vi.fn(async () => {});
+    context.params.beforePrompt = exposed;
+    const start = vi.fn(async () => {});
+    context.params.onCommandStart = start;
+    const submit = vi.fn();
+    const run = () =>
+      runPlugin(
+        context,
+        async function* ({ liveSession }) {
+          assert(liveSession);
+          let handle = liveSession.current();
+          if (!handle) {
+            const created: CliBackendLiveSessionHandle = {
+              generation: "encoded",
+              fingerprint: liveSession.fingerprint,
+              isIdle: () => true,
+              close: () => liveSession.remove(created),
+              waitForExit: () => exit.promise,
+            };
+            liveSession.register(created);
+            activeSessions.add(created);
+            handle = created;
+          }
+          liveSession.activate(handle);
+          submit(handle);
+          yield SUCCESS_RESULT;
+        },
+        { liveSession: true, useResume: true, encodeArgs },
+      );
+    try {
+      await run();
+      await run();
+      expect(submit.mock.calls[1]?.[0]).toBe(submit.mock.calls[0]?.[0]);
+      context.systemPrompt = "Changed prompt";
+      const failure = run().catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(250);
+      expect(await failure).toMatchObject({ code: CLI_LIVE_SESSION_CLEANUP_TIMEOUT_ERROR_CODE });
+      expect(encodeArgs).toHaveBeenCalledTimes(2);
+      expect(exposed).toHaveBeenCalledTimes(2);
+      expect(start).toHaveBeenCalledTimes(2);
+      expect(submit).toHaveBeenCalledTimes(2);
+    } finally {
+      exit.resolve();
+      await closeCliLiveSession(context, "restart");
+    }
+  });
+
   it("marks the deadline before aborting a warm replacement inside the plugin iterator", async () => {
     vi.useFakeTimers();
     const { context } = await createExecution({ timeoutMs: 250 });
