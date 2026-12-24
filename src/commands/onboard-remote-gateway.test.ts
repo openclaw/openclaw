@@ -1,8 +1,10 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
-import type {
-  SystemAgentSetupActivateStartParams,
-  WizardNextParams,
+import {
+  validateSystemAgentSetupActivateStartParams,
+  validateSystemAgentSetupAuthStartParams,
+  type SystemAgentSetupActivateStartParams,
+  type WizardNextParams,
 } from "../../packages/gateway-protocol/src/index.js";
 import type { HelloOk } from "../../packages/gateway-protocol/src/schema/frames.js";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
@@ -285,6 +287,39 @@ describe("runRemoteGatewayInferenceOnboarding", () => {
       },
     });
     await expect(work).rejects.toThrow("different model role");
+  });
+
+  it("starts a new provider sign-in with a request the Gateway accepts", async () => {
+    const call = vi.fn(async (options: CallGatewayCliOptions) => {
+      if (options.method === "openclaw.setup.activate.start") {
+        expect(validateSystemAgentSetupActivateStartParams(options.params)).toBe(true);
+      }
+      if (options.method === "openclaw.setup.auth.start") {
+        expect(validateSystemAgentSetupAuthStartParams(options.params)).toBe(true);
+        expect(options.params).toMatchObject({
+          authChoice: "fixture-free",
+          workspace: "/gateway/workspace",
+        });
+        return { sessionId: "fixture-session", done: false, status: "running" };
+      }
+      return setupReply(options, "fixture/free");
+    });
+    await runWithGatewayMocks({
+      callGateway: asGatewayCall(call),
+      runGuidedOnboarding: async (_options, runtime, deps) => {
+        await deps?.detect?.();
+        const result = await deps?.activate?.({
+          kind: "provider-auth",
+          authChoice: "fixture-free",
+          surface: "cli",
+          runtime,
+        });
+        expect(result).toMatchObject({ ok: true, modelRef: "fixture/free" });
+      },
+    });
+    expect(call.mock.calls.map(([options]) => options.method)).toContain(
+      "openclaw.setup.auth.start",
+    );
   });
 
   it.each(["accept", "decline", "cancel"] as const)(
