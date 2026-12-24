@@ -13504,6 +13504,9 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
     expect(qaWorkflow).not.toContain('"${{ inputs.expected_sha }}" !== ""');
     expect(qaWorkflow).toContain('if [[ -n "${EXPECTED_SHA}" ]]; then');
     const matrixJob = workflowJob(QA_LIVE_TRANSPORTS_WORKFLOW, "run_live_matrix");
+    expect(workflowStep(matrixJob, "Build private QA runtime").env).toMatchObject({
+      OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: "1",
+    });
     expect(matrixJob["timeout-minutes"]).toBe(90);
     expect(workflowStep(matrixJob, "Run Matrix live lane").run).toContain(
       "--provider-mode mock-openai",
@@ -13588,6 +13591,9 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
     expect(workflowStep(buzzJob, "Validate required Buzz QA credential env").if).toBe(
       "steps.resolve_buzz.outputs.available == 'true'",
     );
+    expect(workflowStep(buzzJob, "Build private QA runtime").env).toMatchObject({
+      OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: "1",
+    });
     expect(workflowStep(buzzJob, "Build private QA runtime").if).toBe(
       "steps.resolve_buzz.outputs.available == 'true'",
     );
