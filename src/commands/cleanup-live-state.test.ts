@@ -509,9 +509,9 @@ function runCleanup(
     : resetCommand(runtime, { ...options, scope: "full" });
 }
 
-it.each([false, true])(
-  "retains the managed terminal installation for reset and Windows uninstall (uninstall=%s)",
-  async (uninstall) => {
+it.each(["reset", "state-only uninstall", "full uninstall"] as const)(
+  "keeps Windows terminal installations without changing POSIX cleanup (%s)",
+  async (scope) => {
     const state = await makeState();
     const windows = process.platform === "win32";
     const directory = windows ? "terminal-cli" : "bin";
@@ -532,9 +532,9 @@ it.each([false, true])(
     const other = await state.writeText(`${directory}/unrelated`, "remove");
     const otherRuntime = await state.writeText("tools/Node^!/unrelated", "remove");
 
-    await runCleanup(uninstall, quietRuntime(), uninstall);
+    await runCleanup(scope !== "reset", quietRuntime(), scope === "full uninstall");
 
-    if (uninstall && !windows) {
+    if (!windows) {
       for (const file of [launcher, entry, node]) {
         await expect(fs.stat(file)).rejects.toMatchObject({ code: "ENOENT" });
       }

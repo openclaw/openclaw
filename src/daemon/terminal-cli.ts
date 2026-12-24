@@ -25,7 +25,6 @@ import { lstatIfExists } from "../infra/path-existence.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { resolveEnvironmentValue } from "../infra/process-env.js";
 import { appendShellProfilePath, resolveShellConfigRoot } from "../infra/shell-profile.js";
-import { readShellLauncherWords } from "../infra/update-launcher-shell.js";
 import { decodeUtf8Input } from "../infra/utf8-input.js";
 import { getWindowsPowerShellExePath } from "../infra/windows-install-roots.js";
 import {
@@ -64,10 +63,9 @@ async function snapshot(file: string): Promise<Snapshot> {
   return value;
 }
 
-export async function resolveGatewayTerminalCliInstallationPaths(
+export async function resolveWindowsGatewayTerminalCliInstallationPaths(
   env: NodeJS.ProcessEnv,
 ): Promise<string[]> {
-  const windows = process.platform === "win32";
   const launcher = terminalCliPath(resolveStateDir(env));
   const source = await fs.realpath(launcher).catch(ignoreMissingPath);
   const sourceStat = source ? await lstatIfExists(source) : undefined;
@@ -78,15 +76,13 @@ export async function resolveGatewayTerminalCliInstallationPaths(
   if (!previous) {
     return [];
   }
-  const text = windows ? decodeWindowsLauncherScript(previous) : previous.buffer.toString("utf8");
-  if (!text.startsWith(signature) && !(windows && text.startsWith(forwardingSignature))) {
+  const text = decodeWindowsLauncherScript(previous);
+  if (!text.startsWith(signature) && !text.startsWith(forwardingSignature)) {
     return [];
   }
-  const words = windows
-    ? parseCmdScriptCommandLine(text.trimEnd().split(/\r?\n/u).at(-1) ?? "", {
-        delayedExpansion: false,
-      })
-    : readShellLauncherWords(text).map((word) => word.value);
+  const words = parseCmdScriptCommandLine(text.trimEnd().split(/\r?\n/u).at(-1) ?? "", {
+    delayedExpansion: false,
+  });
   const paths = [launcher, ...words.filter((word) => path.isAbsolute(word))];
   const { isManagedReleaseLauncher } = await import("../update/launcher.js");
   for (const argument of paths.slice()) {

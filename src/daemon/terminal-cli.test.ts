@@ -12,11 +12,7 @@ import {
   resolveGitReleasePrefix,
 } from "../infra/git-release-paths.js";
 import { writeLauncher } from "../update/launcher.js";
-import {
-  installDesktopTerminalPath,
-  installGatewayTerminalCli,
-  resolveGatewayTerminalCliInstallationPaths,
-} from "./terminal-cli.js";
+import { installDesktopTerminalPath, installGatewayTerminalCli } from "./terminal-cli.js";
 
 vi.mock("@openclaw/fs-safe/atomic", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@openclaw/fs-safe/atomic")>();
@@ -473,7 +469,7 @@ describe.skipIf(process.platform === "win32")("Gateway terminal installation", (
   });
 
   it.each(["direct", "forwarded"])(
-    "keeps an owned profile shim and its %s selected release through reset",
+    "refreshes an owned profile shim for a %s selected release",
     async (kind) => {
       const f = await fixture("work");
       await f.install();
@@ -549,29 +545,6 @@ describe.skipIf(process.platform === "win32")("Gateway terminal installation", (
         await writeFixtureFile(entry, gitReleaseForwardingEntry(launcher));
         expect(f.run(["--version"])).toEqual(selectedRelease);
       }
-      const configPath = path.join(stateDir, "openclaw.json");
-      const unrelated = path.join(prefix, "unrelated-state");
-      await writeFixtureFile(configPath, JSON.stringify({ gateway: { mode: "local" } }));
-      await writeFixtureFile(unrelated, "remove");
-      const { removeStateAndLinkedPaths } = await import("../commands/cleanup-utils.js");
-      const { createNonExitingRuntime } = await import("../runtime.js");
-      expect(
-        await removeStateAndLinkedPaths(
-          {
-            stateDir,
-            configPath,
-            oauthDir: path.join(stateDir, "credentials"),
-            configInsideState: true,
-            oauthInsideState: true,
-            env: f.env,
-          },
-          createNonExitingRuntime(),
-          { preserveInstallation: "cli" },
-        ),
-      ).toBe(true);
-      expect(f.run(["--version"])).toEqual(selectedRelease);
-      await expectMissing(configPath);
-      await expectMissing(unrelated);
       if (kind === "forwarded") {
         await fs.unlink(f.launcher);
         await fs.unlink(path.join(stateDir, "bin/openclaw"));
@@ -623,11 +596,6 @@ describe.skipIf(process.platform === "win32")("Gateway terminal installation", (
       ).toBe(kind === "symlink" ? "/missing/operator-cli" : "operator command");
       expect(f.warnings.join("\n")).toContain("Keeping existing terminal CLI");
       await expectMissing(path.join(f.home, ".bashrc"));
-      if (kind === "file") {
-        const uid = process.getuid?.() ?? 0;
-        using _ = vi.spyOn(process, "getuid").mockReturnValue(uid + 1);
-        await expect(resolveGatewayTerminalCliInstallationPaths(f.env)).resolves.toEqual([]);
-      }
     },
   );
 
