@@ -262,6 +262,7 @@ export async function handleChatHistoryRequest({
       return;
     }
     const startupProjection = await (startupProjectionPromise ?? readStartupProjection());
+    signal?.throwIfAborted();
     const startupMetadata = method === "chat.startup" ? startupProjection?.metadata : undefined;
     const { pendingInputs, inputReceipts, inputConsumptions, hasCompatibleQueue } =
       await readChatHistoryPendingInputs(

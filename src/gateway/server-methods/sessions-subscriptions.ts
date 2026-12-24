@@ -65,7 +65,16 @@ async function readInitialHistory(
       INITIAL_HISTORY_TIMEOUT_MS,
       () => {
         deadline.abort();
-        return fallback;
+        return {
+          ok: false as const,
+          error: errorShape(
+            ErrorCodes.UNAVAILABLE,
+            "initial chat history timed out; keep the subscription and retry chat.history",
+            {
+              retryable: true,
+            },
+          ),
+        };
       },
       { signal: options.signal },
     );

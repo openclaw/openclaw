@@ -112,7 +112,12 @@ describe("sessions.messages.subscribe approval opt-in", () => {
           approvalReplay: replay,
           initialHistory: {
             ok: false,
-            error: expect.objectContaining({ code: "UNAVAILABLE", retryable: true }),
+            error: expect.objectContaining({
+              code: "UNAVAILABLE",
+              message:
+                "initial chat history timed out; keep the subscription and retry chat.history",
+              retryable: true,
+            }),
           },
         }),
         undefined,

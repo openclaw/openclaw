@@ -47,6 +47,7 @@ import { createSessionGoalFixture } from "../session-goal.test-support.js";
 import { sharingPolicyClient } from "../session-sharing.test-utils.js";
 import { createRpcSourceForTest } from "../test-helpers.rpc-source.js";
 import { historyPayload, historyRpc } from "./chat-history-fixture.test-support.js";
+import { requestHistory } from "./chat-history-fixtures.test-support.js";
 import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 import { createChatMetadataHarness } from "./chat-metadata-runtime.test-support.js";
 import * as pendingHistory from "./chat-pending-inputs.js";
@@ -124,6 +125,30 @@ function queueObservationClient(optIn: boolean) {
 }
 
 describe("pending input read boundary", () => {
+  it("skips pending inputs when startup expires during metadata preparation", () =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const { sessionKey } = await createScope("expired-startup");
+      const context = await createHistoryReadContext();
+      const deadline = new AbortController();
+      const expired = new Error("startup expired");
+      context.readChatStartupProjection = async () => {
+        deadline.abort(expired);
+        return undefined;
+      };
+      using pending = vi.spyOn(pendingHistory, "readChatPendingInputs");
+      const request = requestHistory(
+        "chat.startup",
+        { sessionKey },
+        context,
+        null,
+        undefined,
+        false,
+        deadline.signal,
+      );
+      await expect(request).rejects.toBe(expired);
+      expect(pending).not.toHaveBeenCalled();
+    }));
+
   it.each([false, true])("pairs terminal history and the queue with opt-in=%s", (optIn) =>
     withOpenClawTestState({ scenario: "minimal" }, async () => {
       const scope = await createScope("paired-terminal-queue");
