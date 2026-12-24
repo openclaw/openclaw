@@ -343,10 +343,10 @@ export function guardSqliteWalWriteback(
       terminateForSqliteWalSplitBrain(event, options.databaseLabel);
     }
   };
-  const check = () => {
+  const check = (onBlocked?: (error: unknown) => void) => {
     // A denied periodic scan cannot tell us whether procfs is readable at close.
     if (!databasePath || invalidated || !db.isOpen) {
-      return;
+      return true;
     }
     let event: SqliteWalSplitBrainEvent | undefined;
     try {
@@ -355,11 +355,16 @@ export function guardSqliteWalWriteback(
       // A lease can arrive mid-scan. If its fresh probe fails, the outstanding
       // observation must settle before SQLite may write back.
       if (fullScan) {
+        if (onBlocked) {
+          onBlocked(error);
+          return false;
+        }
         throw error;
       }
       handleScanFailure(error, "sync");
     }
     contain(event);
+    return true;
   };
   if (databasePath) {
     // Native close may checkpoint after maintenance stops, even on a delegated handle.
@@ -551,7 +556,7 @@ function configureSqliteWalMaintenanceInternal(
     request: SqliteWalPeriodicRequest,
     admit?: (stage: "transaction" | "commit") => void,
     maintain?: () => void,
-    inspected = false,
+    inspected: boolean | "lease" = false,
   ): SqliteWalPeriodicResult => {
     if (sidecars.invalidated) {
       return { reclaimedPages: 0 };
@@ -610,8 +615,13 @@ function configureSqliteWalMaintenanceInternal(
       }
       yielded = undefined;
     }
-    const runTickCheckpoint = (mode: SqliteWalCheckpointMode) =>
-      runCheckpoint(mode, { quiet }, inspected);
+    let leaseChecked = inspected === "lease";
+    const runTickCheckpoint = (mode: SqliteWalCheckpointMode) => {
+      // Only the first checkpoint may reuse the synchronous admission probe.
+      const checked = inspected === true || leaseChecked;
+      leaseChecked = false;
+      return runCheckpoint(mode, { quiet }, checked);
+    };
     let deferred = false;
     let truncateDeferred = false;
     const completed = runMaintenance(() => {
@@ -724,7 +734,15 @@ function configureSqliteWalMaintenanceInternal(
   let stopCheckpointTick: (() => void) | undefined;
   const { maintain, drain } = createSqliteWalMaintenanceScheduler(
     db,
-    (request, inspected) => maintainPeriodic(request, undefined, undefined, inspected),
+    (request, inspected) => {
+      // A lease that races the worker scan must pass inspection before
+      // consuming its slot. Later checkpoint failures cannot replay a write.
+      const probe = !inspected && sidecars.closeBlocked;
+      if (probe && !sidecars.check(checkpointOwner.recordError)) {
+        return "wait";
+      }
+      return maintainPeriodic(request, undefined, undefined, probe ? "lease" : inspected);
+    },
     (maxPages) =>
       timerIntervalMs > 0 &&
       !scope.signal.aborted &&

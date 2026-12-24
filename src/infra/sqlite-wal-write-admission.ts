@@ -25,8 +25,10 @@ export type SqliteWalPeriodicResult = {
   deferred?: boolean;
 };
 
+type DeferredMaintenance = () => "wait" | "done";
+
 type MaintenanceAdmission = {
-  admit?: (operation: () => void) => Promise<void>;
+  admit?: (operation: DeferredMaintenance) => Promise<void>;
   execute?: (request: SqliteWalPeriodicRequest) => Promise<SqliteWalPeriodicResult | undefined>;
   flush?: (assertCurrent: () => void) => void;
   cancel?: () => void | Promise<void>;
@@ -70,7 +72,10 @@ export function cancelSqliteWalWriteAdmission(database: DatabaseSync): void | Pr
 
 export function createSqliteWalMaintenanceScheduler(
   database: DatabaseSync,
-  operation: (request: SqliteWalPeriodicRequest, inspected: boolean) => SqliteWalPeriodicResult,
+  operation: (
+    request: SqliteWalPeriodicRequest,
+    inspected: boolean,
+  ) => SqliteWalPeriodicResult | "wait",
   prepare: (maxPages: number) => SqliteWalPeriodicRequest | undefined,
   observe: (snapshot: SqliteWalCheckpointSnapshot) => void,
   onError: (error: unknown) => void,
@@ -108,10 +113,15 @@ export function createSqliteWalMaintenanceScheduler(
       }
       request.continuation = continuation;
       let result: SqliteWalPeriodicResult | undefined;
-      const admitted = () => {
+      const admitted: DeferredMaintenance = () => {
         if (prepare(remaining)) {
-          result = operation(request, Boolean(scan && !admission?.admit));
+          const attempt = operation(request, Boolean(scan && !admission?.admit));
+          if (attempt === "wait") {
+            return "wait";
+          }
+          result = attempt;
         }
+        return "done";
       };
       if (admission?.execute) {
         result = await admission.execute(request);
@@ -176,7 +186,7 @@ export function registerDeferredSqliteWalWriteAdmission(
     return existing;
   }
   let pending:
-    | { operation: () => void; resolve: () => void; reject: (error: unknown) => void }
+    | { operation: DeferredMaintenance; resolve: () => void; reject: (error: unknown) => void }
     | undefined;
   const flush = (assertCurrent: () => void) => {
     const current = pending;
@@ -184,8 +194,12 @@ export function registerDeferredSqliteWalWriteAdmission(
     if (current) {
       try {
         assertCurrent();
-        current.operation();
-        current.resolve();
+        if (current.operation() === "wait") {
+          // No write started. Keep this request and its waiter for the next lease.
+          pending = current;
+        } else {
+          current.resolve();
+        }
       } catch (error) {
         current.reject(error);
       }

@@ -653,9 +653,13 @@ describe("sqlite WAL maintenance", () => {
       const inspection = createDeferredCore<string[]>();
       const read = vi.spyOn(directoryFs, "readdir").mockReturnValueOnce(inspection.promise);
       const running = clock.advanceBy(100);
+      const admitted = vi.fn();
+      const prepare = vi.spyOn(writer, "prepare");
+      const checkpoints = () =>
+        prepare.mock.calls.filter(([sql]) => sql.startsWith("PRAGMA wal_checkpoint("));
+      const check = vi.spyOn(fs, "readdirSync");
       try {
         expect(read).toHaveBeenCalledWith("/proc/self/fd");
-        const check = vi.spyOn(fs, "readdirSync");
         if (probe === "denied") {
           check.mockImplementationOnce(() => {
             throw Object.assign(new Error("descriptor lookup failed"), { code: "EMFILE" });
@@ -664,19 +668,27 @@ describe("sqlite WAL maintenance", () => {
         expect(() => writer.close()).toThrow("SQLite WAL inspection is pending");
         expect(check).not.toHaveBeenCalledWith("/proc/self/fd");
         expect(writer.isOpen).toBe(true);
-        const prepare = vi.spyOn(writer, "prepare");
-        const admitted = vi.fn();
         flush(admitted);
         expect(admitted).toHaveBeenCalledOnce();
         expect(check).toHaveBeenCalledWith("/proc/self/fd");
-        const checkpoints = prepare.mock.calls.filter(([sql]) =>
-          sql.startsWith("PRAGMA wal_checkpoint("),
-        );
-        expect(checkpoints).toHaveLength(probe === "healthy" ? 1 : 0);
-        expect(maintenance.close()).toBe(false);
+        expect(checkpoints()).toHaveLength(probe === "healthy" ? 1 : 0);
+        if (probe === "healthy") {
+          expect(maintenance.close()).toBe(false);
+        }
       } finally {
         inspection.resolve([]);
         await running;
+      }
+      if (probe === "denied") {
+        check.mockClear();
+        expect(checkpoints()).toHaveLength(0);
+        flush(admitted);
+        expect(admitted).toHaveBeenCalledTimes(2);
+        expect(check).toHaveBeenCalledWith("/proc/self/fd");
+        expect(checkpoints()).toHaveLength(1);
+        flush(admitted);
+        expect(admitted).toHaveBeenCalledTimes(2);
+        expect(checkpoints()).toHaveLength(1);
       }
       writer.close();
       expect(writer.isOpen).toBe(false);
