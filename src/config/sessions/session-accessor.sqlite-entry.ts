@@ -9,6 +9,7 @@ import {
   withOpenClawAgentDatabaseRuntime,
 } from "../../state/openclaw-agent-db.js";
 import type { AgentDatabaseExecutionFileIdentity } from "../../state/openclaw-agent-execution-contract.js";
+import { toAgentExecutionConstraints } from "../../state/openclaw-agent-execution-scope.js";
 import { captureOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
 import { prepareSessionMetaPatch } from "./metadata.js";
 import type {
@@ -406,11 +407,21 @@ async function patchSqliteSessionEntrySnapshot(
       : operation();
   };
   let writtenSource: AgentDatabaseExecutionFileIdentity | undefined;
-  const creatingExecution =
-    useWorker && !options.retainedExecution && targetIdentity.key.startsWith("path:")
-      ? captureOpenClawAgentDatabaseExecution(databaseOptions, {
-          expectedCreationIdentity: targetIdentity,
-        })
+  // Shutdown retires idle workers after each write. Hold the file-bound execution
+  // while lifecycle patches queue so overlapping writes share one generation.
+  const shutdownLifecycle =
+    typeof params.update !== "function" &&
+    params.update.kind === "lifecycle" &&
+    params.update.lifecycle.gatewayShutdown &&
+    typeof captured?.databaseIdentity === "string";
+  const queuedExecution =
+    useWorker &&
+    !options.retainedExecution &&
+    (targetIdentity.key.startsWith("path:") || shutdownLifecycle)
+      ? captureOpenClawAgentDatabaseExecution(
+          databaseOptions,
+          toAgentExecutionConstraints(targetIdentity),
+        )
       : undefined;
   const workerPatch = (source: PreparedSessionSourceAuthority, assertSource?: () => void) =>
     patchSessionEntryInWorker({
@@ -428,7 +439,7 @@ async function patchSqliteSessionEntrySnapshot(
       },
       shouldCommit: options.shouldCommit,
       preparedSource: source,
-      retainedExecution: options.retainedExecution ?? creatingExecution,
+      retainedExecution: options.retainedExecution ?? queuedExecution,
       reduction:
         typeof params.update === "function"
           ? undefined
@@ -591,7 +602,7 @@ async function patchSqliteSessionEntrySnapshot(
   try {
     committed = await pendingCommit;
   } finally {
-    await creatingExecution?.release();
+    await queuedExecution?.release();
   }
   if (writtenSource) {
     kickSessionEntryMaintenanceAfterWrite({
