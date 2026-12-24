@@ -596,6 +596,20 @@ it.each([
     },
   ],
   [
+    "a matching 503 conflicts with the displayed validation code",
+    {
+      second: {
+        message: JSON.stringify({
+          attempts: [
+            { status: 422, details: { error: { ...structuredEffort, code: "invalid_value" } } },
+          ],
+        }),
+        attempts: [{ status: 422, details: { error: { ...structuredEffort, code: 503 } } }],
+      },
+      outcome: "recovered",
+    },
+  ],
+  [
     "a rejected service tier only mentions effort",
     {
       second: {

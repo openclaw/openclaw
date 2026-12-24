@@ -68,6 +68,50 @@ describe("pickFallbackThinkingLevel", () => {
     ).toBe("low");
   });
 
+  it("honors failure labels from either copy of the same effort rejection", () => {
+    const validation = { code: "invalid_value", type: "invalid_request_error" };
+    const attempt = (labels: object) => ({
+      status: 422,
+      details: {
+        error: {
+          ...labels,
+          param: "reasoning.effort",
+          message: "Unsupported value. Supported values are: low.",
+        },
+      },
+    });
+    fc.assert(
+      fc.property(
+        fc.constantFrom(503, "429", "invalid_api_key", "server_error", "invalid_prompt"),
+        fc.constantFrom("invalid_request_error", "overloaded_error", "authentication_error"),
+        (code, type) => {
+          const other = { code, type };
+          const expected =
+            code === "invalid_prompt" && type === "invalid_request_error"
+              ? { level: "low" }
+              : undefined;
+          for (const [shown, attached] of [
+            [validation, other],
+            [other, validation],
+          ] as const) {
+            const message = JSON.stringify({ attempts: [attempt(shown)] });
+            const body = { message, attempts: [attempt({ code: 503 }), attempt(attached)] };
+            const projected = projectProviderError({ status: 400, message, body });
+            for (const failure of [
+              captureApiRejection(message, { errorBody: body }),
+              captureApiRejection(projected.errorMessage, projected),
+            ]) {
+              expect(resolveThinkingRetry({ ...failure, attempted: new Set(["high"]) })).toEqual(
+                expected,
+              );
+            }
+          }
+        },
+      ),
+      { numRuns: 64, seed: 25122026 },
+    );
+  });
+
   it("uses the selected proxy path independently of nested traces and routing notes", () => {
     fc.assert(
       fc.property(

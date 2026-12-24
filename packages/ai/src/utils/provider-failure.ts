@@ -204,6 +204,7 @@ export type ApiRejection = {
     param?: string;
     code?: string;
     type?: string;
+    additionalLabels?: readonly string[];
     upstreamStatus?: number;
   };
 };
@@ -266,6 +267,11 @@ export function rememberProviderFailure(
       ...(detail.param ? { param: label(detail.param) } : {}),
       ...(detail.code ? { code: label(detail.code) } : {}),
       ...(detail.type ? { type: label(detail.type) } : {}),
+      ...(detail.additionalLabels && {
+        additionalLabels: Object.freeze(
+          detail.additionalLabels.map((value) => truncateUtf16Safe(value, 256)),
+        ),
+      }),
       ...(detail.upstreamStatus === undefined ? {} : { upstreamStatus: detail.upstreamStatus }),
     });
   const status = failure.status;
@@ -399,11 +405,20 @@ export function captureApiRejection(
     const param = prior?.param ?? info.param;
     const code = prior?.code ?? info.code ?? (proxy ? undefined : result.errorCode);
     const type = prior?.type ?? info.type ?? (proxy ? undefined : result.errorType);
+    // The display can label a validation error while its matching SDK copy
+    // reports an upstream failure. Keep both facts for the retry classifier.
+    const additionalLabels = new Set(prior?.additionalLabels);
+    for (const label of [info.code, info.type]) {
+      if (label && label !== code && label !== type) {
+        additionalLabels.add(label);
+      }
+    }
     result.rejection = {
       message: prior?.message ?? info.message ?? "",
       ...(param ? { param } : {}),
       ...(code ? { code } : {}),
       ...(type && type !== code ? { type } : {}),
+      ...(additionalLabels.size ? { additionalLabels: [...additionalLabels] } : {}),
     };
     selectedProxy = proxy;
   }

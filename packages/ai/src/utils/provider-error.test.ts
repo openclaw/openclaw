@@ -279,31 +279,40 @@ describe("projectProviderError", () => {
   );
 
   it.each([
-    [{ code: 503 }, { code: "503" }],
-    [{ type: "overloaded_error" }, { type: "overloaded_error" }],
-    [{ code: "invalid_api_key" }, { code: "invalid_api_key" }],
-    [{ message: "Other failure", code: 503 }, {}],
-    [{ param: "service_tier", code: 503 }, {}],
-  ] as const)("pairs rendered JSON only with its own final labels (%j)", (extra, expected) => {
-    const detail = { message: "Invalid value", param: "reasoning.effort" };
-    const last = (fields: object) => ({
-      status: 422,
-      details: { error: { ...detail, ...fields } },
-    });
-    const message = JSON.stringify({ attempts: [last({})] });
-    const error = { message, attempts: [last({ code: "server_error" }), last(extra)] };
-    const source = new APIError(400, error, undefined, new Headers());
-    const projected = projectProviderError(source);
-    const failure = captureApiRejection(projected.errorMessage, { ...projected });
-    const replay = projectProviderError(rejectedModelRequestError(failure.message, failure));
-    for (const record of [
-      captureApiRejection(source.message, source),
-      failure,
-      captureApiRejection(replay.errorMessage, replay),
-    ]) {
-      expect(record.rejection).toEqual({ ...detail, upstreamStatus: 422, ...expected });
-    }
-  });
+    [{}, { code: 503 }, { code: "503" }],
+    [{}, { type: "overloaded_error" }, { type: "overloaded_error" }],
+    [{}, { code: "invalid_api_key" }, { code: "invalid_api_key" }],
+    [{}, { message: "Other failure", code: 503 }, {}],
+    [{}, { param: "service_tier", code: 503 }, {}],
+    [{ code: "invalid_value" }, { code: 503 }, { additionalLabels: ["503"] }],
+    [
+      { type: "invalid_request_error" },
+      { type: "overloaded_error" },
+      { additionalLabels: ["overloaded_error"] },
+    ],
+  ] as const)(
+    "pairs rendered JSON only with its own final labels (%j, %j)",
+    (shown, extra, expected) => {
+      const detail = { message: "Invalid value", param: "reasoning.effort" };
+      const last = (fields: object) => ({
+        status: 422,
+        details: { error: { ...detail, ...fields } },
+      });
+      const message = JSON.stringify({ attempts: [last(shown)] });
+      const error = { message, attempts: [last({ code: "server_error" }), last(extra)] };
+      const source = new APIError(400, error, undefined, new Headers());
+      const projected = projectProviderError(source);
+      const failure = captureApiRejection(projected.errorMessage, { ...projected });
+      const replay = projectProviderError(rejectedModelRequestError(failure.message, failure));
+      for (const record of [
+        captureApiRejection(source.message, source),
+        failure,
+        captureApiRejection(replay.errorMessage, replay),
+      ]) {
+        expect(record.rejection).toEqual({ ...detail, upstreamStatus: 422, ...shown, ...expected });
+      }
+    },
+  );
 
   it.each([0, 600, 5000, 17000])(
     "keeps the final attempt when the SDK displays the whole proxy body (%i extra bytes)",
