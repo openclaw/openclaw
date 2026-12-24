@@ -421,17 +421,14 @@ describe("sandbox explain command", () => {
           { sessionId: "shared", updatedAt: 1, sandboxMode: "off" },
         );
         mockCfg = config({ mode: "all" }, { builder: {} }, { session: { store, scope, mainKey } });
-
-        for (const session of sessions) {
+        for (const session of [...sessions, "guest"]) {
+          const guest = session === "guest";
           expect(await explain({ session })).toMatchObject({
-            sessionKey: session === "global" ? "global" : "agent:builder:main",
-            sandbox: { sessionIsSandboxed: false },
+            sessionKey:
+              session === "global" ? "global" : `agent:builder:${guest ? "guest" : "main"}`,
+            sandbox: { sessionIsSandboxed: guest },
           });
         }
-        expect(await explain({ session: "guest" })).toMatchObject({
-          sessionKey: "agent:builder:guest",
-          sandbox: { sessionIsSandboxed: true },
-        });
       });
     },
   );
@@ -439,37 +436,40 @@ describe("sandbox explain command", () => {
   it("keeps a fixed store's global override scoped to its owning agent", async () => {
     await withOpenClawTestState({ label: "sandbox-explain-fixed-owner" }, async (state) => {
       const store = state.statePath("shared.sqlite");
-      const seed = (agentId: string, sessionKey: string, sessionId: string) =>
+      const seed = (agentId: string, sessionKey: string) =>
         replaceSessionEntry(
           { agentId, storePath: store, sessionKey },
-          { sessionId, updatedAt: 1, sandboxMode: "off" },
+          { sessionId: sessionKey, updatedAt: 1, sandboxMode: "off" },
         );
-      await seed("alpha", "global", "alpha-global");
-      const setOwner = (agentId: string) => {
-        mockCfg = {
+      await seed("alpha", "global");
+      const setOwner = (agentId: string) =>
+        (mockCfg = {
           agents: {
             ownership: "explicit",
             entries: { alpha: {}, builder: {} },
             defaults: { sessionStore: { agentId }, sandbox: { mode: "all" } },
           },
           session: { scope: "global", store },
-        };
-      };
+        });
       setOwner("alpha");
-      const check = (agentId: string, sessionIsSandboxed: boolean) =>
-        expect(explain({ session: `agent:${agentId}:main` })).resolves.toMatchObject({
+      const check = (opts: { agent?: string; session?: string }, agentId: string, sand: boolean) =>
+        expect(explain(opts)).resolves.toMatchObject({
           agentId,
           sessionKey: `agent:${agentId}:main`,
           mainSessionKey: "global",
-          sandbox: { sessionIsSandboxed },
+          sandbox: { sessionIsSandboxed: sand },
         });
-      await check("builder", true);
-      await check("alpha", false);
+      for (const opts of [{}, { session: "main" }, { session: "agent:alpha:main" }]) {
+        await check(opts, "alpha", false);
+      }
+      for (const opts of [{ agent: "builder" }, { session: "agent:builder:main" }]) {
+        await check(opts, "builder", true);
+      }
       setOwner("retired");
-      await check("builder", true);
-      await seed("builder", "agent:builder:main", "builder-main");
+      await check({ session: "agent:builder:main" }, "builder", true);
+      await seed("builder", "agent:builder:main");
       setOwner("alpha");
-      await check("builder", false);
+      await check({ session: "agent:builder:main" }, "builder", false);
     });
   });
 

@@ -75,7 +75,9 @@ export async function sandboxExplainCommand(
     requestedAgentId = resolveConfiguredAgentId(cfg, normalized.value);
   }
   const resolvedAgentId = resolveSessionAgentId({
-    sessionKey: requestedSession,
+    sessionKey:
+      requestedSession ||
+      (!requestedAgentId && cfg.session?.scope === "global" ? "global" : undefined),
     config: cfg,
     agentId: requestedAgentId,
   });
