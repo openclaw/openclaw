@@ -17,6 +17,7 @@ import {
   withCronManagementGrant,
 } from "../cron-creator-authority-grant.js";
 import {
+  type CronCallerScope,
   cronJobMatchesCallerScope,
   cronJobMatchesDeclarationScope,
   readCronCallerScope,
@@ -77,8 +78,8 @@ it("recognizes the current personal owner of an unsealed job after a profile mer
       [owner, true],
       [unrelated, false],
     ] as const) {
-      const callerScope = {
-        kind: "agentTool" as const,
+      const callerScope: CronCallerScope = {
+        kind: "agentTool",
         agentId: "main",
         accountId: "default",
         personalProfileId: profileId,
