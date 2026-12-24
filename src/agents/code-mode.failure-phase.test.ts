@@ -375,6 +375,33 @@ describe.each(["node", "quickjs"] as const)("Code Mode %s failure origin", (exec
     }
   });
 
+  it("names the catalog tool when its own execution fails, without its error text", async () => {
+    const file = path.join(tempDirs.make("code-mode-tool-error-"), "gateway.log");
+    setLoggerOverride({ level: "trace", consoleLevel: "silent", file });
+    try {
+      const target = pluginToolWithExecute("publish_fixture", "Publish fixture", async () => {
+        throw new Error("private detail timed out after 5 seconds; retry the request.");
+      });
+      const { run } = createCatalogCodeModeHarness([target], { codeMode: { executor } });
+      await run("try { await publish_fixture({}); } catch {} return true;", "tool-error");
+      await flushLogger();
+      const records = (await fs.readFile(file, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line))
+        .filter((record) => record["1"]?.failurePhase === "bridge");
+      expect(JSON.stringify(records)).not.toContain("private detail");
+      expect(
+        records.map((record) => {
+          const { failureCode, failureKind, callableName } = record["1"];
+          return [record._meta.logLevelName, failureCode, failureKind, callableName];
+        }),
+      ).toEqual([["ERROR", "tool_error", "timeout", "publish_fixture"]]);
+    } finally {
+      setLoggerOverride(null);
+    }
+  });
+
   it.each([false, true])("logs the original bridge cause once (caught: %s)", async (caught) => {
     const log = vi.spyOn(diagnostics, "logCodeModeFailure").mockImplementation(() => {});
     const failure = new TypeError("synthetic failure ".repeat(200));
