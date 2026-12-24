@@ -12,6 +12,7 @@ import {
   readWindowsTaskSupervisorRestartExitCode,
 } from "../daemon/windows-task-supervisor-contract.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
+import { LAUNCHER_NODE_RECOVERY, LAUNCHER_NODE_UNAVAILABLE } from "../shared/update-outcome.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import {
   probeChildRuntimeExecutable,
@@ -115,9 +116,8 @@ export function resolveGatewayUpdateRefusal(): { reason: string; message: string
       accessSync(runtime, constants.X_OK);
     } catch {
       return {
-        reason: "restart-unavailable",
-        message:
-          "The Gateway launcher can no longer run its Node.js executable. Please restart the Gateway with your current Node.js installation, then retry the update.",
+        reason: LAUNCHER_NODE_UNAVAILABLE,
+        message: LAUNCHER_NODE_RECOVERY,
       };
     }
   }

@@ -149,6 +149,7 @@ A refusal happens before anything changes, unless noted.
 | Linux: the unit's `ExecStart` points directly to an installed release instead of the launcher                                        | Restore the launcher path shown in the error in the unit or its `ExecStart` drop-in, reload the same systemd manager, then retry.                                                                                                                                            |
 | `service-membership-unverified`, `inside-gateway-service`, or `inside-gateway-process-tree`                                          | Run the update from an external terminal under the installation's owning account, or use `update.run`, `/update`, or the Control UI. If that is not possible: `openclaw gateway stop && openclaw update --yes && openclaw gateway start`. Repeat any `--channel` or `--tag`. |
 | `global-install-permission-denied`                                                                                                   | The npm directory is not writable. The refusal names the directory, owner, and next action. See [Node and global install permissions](/cli/update/repair-and-recovery#node-and-global-install-permissions).                                                                  |
+| `launcher-node-unavailable`                                                                                                          | Restart the foreground Gateway with a working Node.js installation, then retry the update.                                                                                                                                                                                   |
 | `restart-unavailable`                                                                                                                | See [Update never finishes or rolls back](#startup-tuning-blocks-updates).                                                                                                                                                                                                   |
 | `plugins.load.paths: plugin path not found` (updaters before 2026.7.2-beta.5, including 2026.6.34–2026.6.35 and 2026.7.33–2026.7.35) | Restore the custom plugin directory or remove its configured path, then update. `openclaw doctor --fix` repairs recognized bundled-path aliases.                                                                                                                             |
 | `managed-service-stop-failed` from the Control UI                                                                                    | Update once from an external terminal using the same installation owner, then retry the Control UI update.                                                                                                                                                                   |
@@ -176,6 +177,12 @@ install roots. Run `openclaw update`, or use the CLI from the service's install 
 <a id="startup-tuning-blocks-updates" />
 
 ### Update never finishes or rolls back after 20 minutes
+
+If an update reports `launcher-node-unavailable`, the foreground launcher can no
+longer run the Node.js executable it started with. This can happen after a Node.js
+upgrade. Restart the Gateway from a terminal where `node --version` works, then
+retry the update. Changing `PATH` in another terminal does not change the running
+launcher's executable.
 
 `OPENCLAW_NO_RESPAWN=1` or `NODE_COMPILE_CACHE` in the Gateway environment can stop an
 update from finishing. Current builds refuse such an update with `restart-unavailable`.

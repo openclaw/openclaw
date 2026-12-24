@@ -297,6 +297,12 @@ describe("update status localization", () => {
         "Check this installation and profile. The updater timed out waiting for the old Gateway to exit.",
     },
     {
+      reason: "launcher-node-unavailable",
+      key: "launcherNodeUnavailable",
+      guidance:
+        "The Gateway launcher can no longer run Node.js. Restart the Gateway with a working Node.js installation, then retry the update.",
+    },
+    {
       reason: "restart-unavailable",
       key: "restartUnavailable",
       guidance:

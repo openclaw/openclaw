@@ -14,6 +14,7 @@ import * as openclawRoot from "../infra/openclaw-root.js";
 import * as updateRunReader from "../infra/update-run-reader.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
 import { createUpdateRunRecordFixture } from "../infra/update-run-record.test-support.js";
+import * as runWriter from "../infra/update-run-write.async.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
 import * as stateDatabaseCache from "../state/openclaw-state-db-cache.js";
@@ -1038,6 +1039,72 @@ it.each([
   expect(sent).toEqual([]);
   expect(prepared).toEqual([]);
   expect(createRun).not.toHaveBeenCalled();
+});
+
+it("settles a tagged update when the launcher has lost Node", async () => {
+  install.kind = "package";
+  localRun.status = "running";
+  localRun.phase = "activating";
+  await createTrialPending({
+    runId: "run-cli",
+    target: "releases/new/openclaw",
+    previous: "releases/old/openclaw",
+    version: "2026.11.6",
+  });
+  const finish = vi.spyOn(runWriter, "finishUpdateRunAsync").mockResolvedValue(
+    createUpdateRunRecordFixture("run-cli", {
+      status: "failed",
+      phase: "finished",
+      reason: "launcher-node-unavailable",
+    }),
+  );
+  const reply = { ok: false, code: "launcher-node-unavailable" };
+  restartReply.mockResolvedValueOnce(reply);
+  const json = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+  await runReleaseUpdateCli({
+    json: true,
+    restart: true,
+    runningRoot: "/tmp/openclaw-package",
+    tag: "2026.11.6",
+  });
+  expect(finish).toHaveBeenCalledWith(
+    "run-cli",
+    expect.objectContaining({
+      status: "failed",
+      reason: reply.code,
+      nextAction: expect.stringContaining("Node.js"),
+    }),
+  );
+  expect(await releaseStore.readTrial()).toBeNull();
+  expect(json).toHaveBeenCalledWith(
+    expect.objectContaining({ status: "failed", reason: reply.code }),
+  );
+  expect(process.exitCode).toBe(1);
+});
+
+it("leaves a newer pending trial alone after a tagged restart refusal", async () => {
+  install.kind = "package";
+  localRun.status = "running";
+  localRun.phase = "activating";
+  const newer = await createTrialPending({
+    runId: "another-update",
+    target: "releases/new/openclaw",
+    previous: "releases/old/openclaw",
+    version: "2026.11.6",
+  });
+  const finish = vi.spyOn(runWriter, "finishUpdateRunAsync");
+  const reply = { ok: false, code: "launcher-node-unavailable" };
+  restartReply.mockResolvedValueOnce(reply);
+  await expect(
+    runReleaseUpdateCli({
+      json: false,
+      restart: true,
+      runningRoot: "/tmp/openclaw-package",
+      tag: "2026.11.6",
+    }),
+  ).rejects.toThrow("openclaw update status");
+  expect(finish).not.toHaveBeenCalled();
+  expect(await releaseStore.readTrial()).toEqual(newer);
 });
 
 it("restarts the local Gateway after preparing an explicit package tag and follows its outcome", async () => {

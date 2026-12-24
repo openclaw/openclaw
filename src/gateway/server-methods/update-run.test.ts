@@ -284,8 +284,8 @@ it("refuses an update before stopping a Gateway whose launcher lost its Node exe
     expect(payload).toMatchObject({
       runId: null,
       ok: false,
-      code: "restart-unavailable",
-      message: expect.stringContaining("restart the Gateway"),
+      code: "launcher-node-unavailable",
+      message: expect.stringContaining("Restart the Gateway"),
     });
     expect(prepareUpdate).not.toHaveBeenCalled();
     expect(scheduleGatewayRestart).not.toHaveBeenCalled();

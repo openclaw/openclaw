@@ -73,6 +73,9 @@ export function createRuntimeUpdateRecoverySteps(params: {
   ];
 }
 
+export const LAUNCHER_NODE_UNAVAILABLE = "launcher-node-unavailable";
+export const LAUNCHER_NODE_RECOVERY =
+  "The Gateway launcher can no longer run Node.js. Restart the Gateway with a working Node.js installation, then retry the update.";
 export const UPDATE_ACTIVATION_TIMEOUT_REASON = "update-activation-timeout";
 export const UPDATE_FOREIGN_DESTINATION_REASON = "global-install-foreign-destination";
 export const UPDATE_GLOBAL_PERMISSION_REASON = "global-install-permission-denied";

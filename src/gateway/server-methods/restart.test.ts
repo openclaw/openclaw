@@ -107,6 +107,31 @@ describe("gateway restart handlers", () => {
     resetGatewayWorkAdmission();
   });
 
+  it("keeps the Gateway serving when a tagged update cannot relaunch Node", async () => {
+    vi.stubEnv("OPENCLAW_LAUNCHER_IPC", "1");
+    vi.stubGlobal(
+      "process",
+      Object.create(process, {
+        argv0: { value: process.execPath + ".missing" },
+      }),
+    );
+    try {
+      const respond = await invokeRestartRequest({ reason: "update.run" });
+      expectNoRestart();
+      expect(respond).toHaveBeenCalledWith(
+        true,
+        expect.objectContaining({
+          ok: false,
+          code: "launcher-node-unavailable",
+          message: expect.stringContaining("Node.js"),
+        }),
+      );
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("refuses stale authority before targeted restart effects", async () => {
     await expect(
       invokeRestartRequest({ target: restartTarget }, () => {
