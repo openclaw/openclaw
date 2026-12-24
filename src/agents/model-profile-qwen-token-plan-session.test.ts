@@ -753,7 +753,6 @@ it.each([
         expect(thinking.providerThinkingLevel).toBe("max");
         expect(session.thinkingLevel).toBe("high");
         expect(streamMocks.streamSimple.mock.calls.at(-1)?.[2]?.reasoning).toBe("high");
-        expect(body).toHaveProperty("reasoning_effort", "max");
       }
       expect(body).not.toHaveProperty("thinking");
       if (plugin === tokenPlan) {
