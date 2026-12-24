@@ -118,6 +118,13 @@ it("loads the shared USER.md only for agents that opt in", () =>
       "gamma workspace preferences",
     ]);
   }));
+it("keeps path order between AGENTS.md files when none is shared", () => {
+  const files = ["/w/z/AGENTS.md", "/w/a/AGENTS.md"].map((file) => ({ path: file, content: "" }));
+  expect(prepareContextFilesForPrompt(files).map(({ path: file }) => file)).toEqual([
+    "/w/a/AGENTS.md",
+    "/w/z/AGENTS.md",
+  ]);
+});
 it("loads a symlinked shared AGENTS.md before the workspace file only for agents that opt in", () =>
   withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     // The shared path sorts after the workspace, so path order alone would misplace it.

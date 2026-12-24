@@ -59,11 +59,11 @@ export async function loadCopilotWorkspaceInstructions(params: {
     const files = contextFiles
       .filter((file) => {
         const baseName = getCopilotContextFileBasename(file.path);
-        // The SDK only discovers project documents in its workspace, not a shared AGENTS.md elsewhere.
-        const nativeProjectDoc =
-          COPILOT_NATIVE_PROJECT_DOC_BASENAMES.has(baseName) &&
-          isRelativePathInsideOrEqual(path.relative(targetWorkspaceDir, file.path));
-        return baseName.length > 0 && !nativeProjectDoc;
+        // The SDK cannot discover a shared AGENTS.md outside its instruction directories.
+        return (
+          file.sharedAgents ||
+          (baseName.length > 0 && !COPILOT_NATIVE_PROJECT_DOC_BASENAMES.has(baseName))
+        );
       })
       .toSorted(compareCopilotContextFiles);
     if (files.length === 0) {

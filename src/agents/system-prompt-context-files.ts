@@ -5,6 +5,9 @@ import type { EmbeddedContextFile } from "./embedded-agent-helpers/context-file.
 export const PERSONAL_USER_CONTEXT_INSTRUCTIONS =
   "The personal users/<profile-id>/USER.md belongs to this session's selected person (assigned human owner, otherwise human creator). It supplements shared USER.md and overrides conflicting shared preferences, not higher-priority rules. Other participants do not change this personal context.";
 
+export const SHARED_AGENTS_CONTEXT_INSTRUCTIONS =
+  "The first AGENTS.md below is shared by several agents. This agent's workspace AGENTS.md overrides it where they conflict.";
+
 const CONTEXT_FILE_ORDER = new Map<string, number>([
   ["agents.md", 10],
   ["soul.md", 20],
@@ -61,9 +64,11 @@ export function prepareContextFilesForPrompt<T extends EmbeddedContextFile>(
       if (a.basename !== b.basename) {
         return a.basename.localeCompare(b.basename);
       }
-      // The loader already orders these from general to specific.
-      if (a.basename === "user.md" || a.basename === "agents.md") {
+      if (a.basename === "user.md") {
         return 0;
+      }
+      if (a.file.sharedAgents !== b.file.sharedAgents) {
+        return a.file.sharedAgents ? -1 : 1;
       }
       return options.caseInsensitivePathOrder
         ? a.path.toLowerCase().localeCompare(b.path.toLowerCase())
@@ -87,6 +92,9 @@ export function buildProjectContextSection(files: ReturnType<typeof prepareConte
     if (files.some((file) => file.basename === basename)) {
       lines.push(guidance);
     }
+  }
+  if (files.some(({ file }) => file.sharedAgents)) {
+    lines.push(SHARED_AGENTS_CONTEXT_INSTRUCTIONS);
   }
   if (files.some(({ file }) => file.personalUser)) {
     lines.push(PERSONAL_USER_CONTEXT_INSTRUCTIONS);

@@ -366,6 +366,7 @@ export function buildBootstrapContextFiles(
         path: pathValue,
         content,
         ...(includePersonalUser && file.personalUser ? { personalUser: file.personalUser } : {}),
+        ...(file.sharedAgents ? { sharedAgents: file.sharedAgents } : {}),
       });
     };
     const fileBudget =

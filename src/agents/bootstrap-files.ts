@@ -176,6 +176,7 @@ async function loadSharedAgentsFile(
     return undefined;
   }
   file.origin = { kind: "other", rootPath };
+  file.sharedAgents = true;
   return file;
 }
 
@@ -282,7 +283,6 @@ async function resolveBootstrapFiles(
     params.warn?.(`shared USER.md not found in ${sharedUserDir}`);
   }
   if (sharedAgentsFile) {
-    // Shared rules come first so the agent's own AGENTS.md has the last word.
     rawFiles.unshift(sharedAgentsFile);
   }
   const userIndex = rawFiles.findIndex((file) => file.name === DEFAULT_USER_FILENAME);

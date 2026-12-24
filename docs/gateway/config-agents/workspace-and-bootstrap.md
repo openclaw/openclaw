@@ -168,8 +168,11 @@ it to share one set of instructions between agents, or with coding tools that re
 }
 ```
 
-- Every session of that agent gets the file, including group chats, scheduled runs, and
+- It reaches the same sessions as the workspace `AGENTS.md`, including group chats and
   subagents. Leave it off for agents that must not see personal instructions.
+- Settings that leave out bootstrap files, such as `contextInjection: "never"` and light
+  context for automations, leave it out too.
+- Where the two files conflict, the agent is told to follow the workspace one.
 - `AGENTS.md` can be a symlink to another file named `AGENTS.md`.
 - Both files count toward `agents.defaults.bootstrapTotalMaxChars`.
 - If the file is missing, the agent runs without it and logs a warning.
