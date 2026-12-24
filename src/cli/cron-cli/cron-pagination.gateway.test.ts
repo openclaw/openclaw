@@ -89,6 +89,7 @@ function installGateway(
   jobs: CronJob[],
   options: {
     config?: OpenClawConfig;
+    schedulerEnabled?: boolean;
     beforeList?: (params: Record<string, unknown>, listCall: number, jobs: CronJob[]) => void;
     transformListPage?: (page: unknown, listCall: number) => unknown;
     getError?: Error;
@@ -100,6 +101,7 @@ function installGateway(
   state.deps.defaultAgentId = tryResolveAmbientOwnerAgentId(config);
   let listCalls = 0;
   const cron = {
+    status: async () => ({ enabled: options.schedulerEnabled ?? true }),
     listPage: async (params: Parameters<typeof listPage>[1]) => {
       listCalls += 1;
       options.beforeList?.(params ?? {}, listCalls, jobs);
@@ -511,6 +513,20 @@ it("keeps the selected profile in the commands after disabling an automation", a
     "openclaw --profile work cron list --all",
     "openclaw --profile work cron enable <id>",
   );
+});
+
+it.each([true, false])("shows upcoming runs only when scheduling, enabled=%s", async (enabled) => {
+  installGateway([createJob(0, { state: { nextRunAtMs: Date.now() + 90 * 60_000 } })], {
+    schedulerEnabled: enabled,
+  });
+  for (const args of [["list"], ["show", "job-000"]]) {
+    runtime.log.mockClear();
+    runtime.error.mockClear();
+    await runCron(args);
+    expect(output("log")).toContain("job-000");
+    expect(/\bin 1h/.test(output("log"))).toBe(enabled);
+    expect(output("error").includes("scheduler is disabled")).toBe(!enabled);
+  }
 });
 
 it("reports visibility and scheduler hints when toggling jobs", async () => {
