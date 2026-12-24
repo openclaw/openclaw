@@ -5,6 +5,7 @@ import {
 } from "../../cli/one-shot-exit.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import { throwIfSettledRejected } from "../../infra/error-graph-internal.js";
+import { matchesComputerProviderGeneration } from "../../node-host/computer-command.js";
 import {
   ensureNodeHostPluginRegistry,
   invokeRegisteredNodeHostCommand,
@@ -148,17 +149,24 @@ async function runComputerHost(): Promise<void> {
                   configured: current.commands.includes("computer.act"),
                   available:
                     current.commands.includes("screen.snapshot") &&
-                    current.computerUse?.provider.generation === computerUse.provider.generation,
+                    matchesComputerProviderGeneration(
+                      current.computerUse,
+                      computerUse.provider.generation,
+                    ),
                   computerUse: current.computerUse,
                 };
               },
-              invoke: async ({ command, params, signal, generation, assertCurrent }) => {
-                if (generation !== computerUse.provider.generation || command !== "computer.act") {
+              invoke: async (request) => {
+                const { command, params, signal, generation } = request;
+                if (
+                  !matchesComputerProviderGeneration(computerUse, generation) ||
+                  command !== "computer.act"
+                ) {
                   throw new Error("Desktop provider changed");
                 }
                 const closing = params.action === "__close_execution";
                 if (!closing) {
-                  assertCurrent();
+                  request.assertCurrent();
                 }
                 const payload = await invokeRegisteredNodeHostCommand(
                   command,

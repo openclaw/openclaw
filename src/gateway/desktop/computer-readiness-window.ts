@@ -70,14 +70,15 @@ g.gtk_main()
 const winForms = String.raw`
 Add-Type -AssemblyName System.Windows.Forms
 $form = New-Object Windows.Forms.Form
-$form.Text = $env:OPENCLAW_CHECK_TITLE
+$fixture = [Console]::ReadLine() | ConvertFrom-Json
+$form.Text = $fixture.title
 $cancel = New-Object Windows.Forms.Button
 $cancel.Text = 'Cancel'
 $cancel.Add_Click({$form.Close()})
 $field = New-Object Windows.Forms.TextBox
 $field.Width = 200
 $field.Top = 40
-$field.AccessibleName = $env:OPENCLAW_CHECK_FIELD
+$field.AccessibleName = $fixture.field
 $form.Controls.AddRange(@($cancel, $field))
 $form.ActiveControl = $cancel
 $form.Add_Shown({if ($cancel.Focused) { [Console]::WriteLine('ready') }})
@@ -161,7 +162,7 @@ export function openReadinessWindow({
         }
         return spawn(shell, ["-NoProfile", "-NonInteractive", "-STA", "-Command", winForms], {
           windowsHide: true,
-          env: { ...env, OPENCLAW_CHECK_TITLE: title, OPENCLAW_CHECK_FIELD: field },
+          env,
         });
       }
       default:
@@ -183,6 +184,9 @@ export function openReadinessWindow({
   });
   child.stdin.on("error", () => lost.abort());
   child.stderr.resume();
+  if (process.platform === "win32") {
+    child.stdin.write(JSON.stringify({ title, field }) + "\n");
+  }
   createInterface({ input: child.stdout }).on("line", (line) => {
     if (line === "ready") {
       ready.resolve();

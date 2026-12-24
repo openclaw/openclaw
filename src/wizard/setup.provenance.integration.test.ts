@@ -111,10 +111,16 @@ it.each([true, false])("preserves rebased provenance with consent %s", async (ac
       .fn<WizardPrompter["confirm"]>()
       .mockResolvedValueOnce(acceptRisk)
       .mockResolvedValueOnce(false);
+    let desktopChoices = 0;
     const prompter = createWizardPrompter({
       confirm,
       select: async <T>(params: WizardSelectParams<T>): Promise<T> => {
-        const choice = params.options.find((option) => option.value === false);
+        const desktop = params.message === "Allow OpenClaw to see and control this computer?";
+        if (desktop) {
+          expect(params.initialValue).toBe("skip");
+          desktopChoices++;
+        }
+        const choice = params.options.find((option) => option.value === (desktop ? "skip" : false));
         if (!choice) {
           throw new Error(`Unexpected selection: ${params.message}`);
         }
@@ -151,6 +157,9 @@ it.each([true, false])("preserves rebased provenance with consent %s", async (ac
     await setup;
 
     const saved = JSON.parse(await fs.readFile(configPath, "utf8")) as OpenClawConfig;
+    expect(desktopChoices).toBe(1);
+    expect(saved.desktop).toBeUndefined();
+    expect(saved.plugins).toEqual(config.plugins);
     expect.soft(saved.wizard?.securityAcknowledgedAt).toEqual(expect.any(String));
     expect.soft(saved.telemetry).toEqual({ enabled: false, consentedAt: expect.any(String) });
     expect.soft(saved.gateway?.port).toBe(19001);

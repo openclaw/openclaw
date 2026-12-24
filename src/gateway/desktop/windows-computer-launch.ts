@@ -3,7 +3,7 @@ import { resolveDiagnosticProcessEnv } from "../../infra/process-env.js";
 import { getWindowsPowerShellExePath } from "../../infra/windows-install-roots.js";
 import { buildEncodedPowerShellArgs } from "../../infra/windows-powershell-spawn.js";
 import { runExec } from "../../process/exec.js";
-import type { NativeComputerLaunch, PreparedComputerLaunch } from "./native-computer-launch.js";
+import type { NativeComputerLaunch, PreparedComputerLaunch } from "./computer-launch.js";
 
 const consoleProbe = String.raw`
 $ErrorActionPreference = 'Stop'
@@ -74,8 +74,11 @@ const windowsKeys = [
   "PATHEXT",
 ];
 
-export async function assertWindowsComputerSession(env: NodeJS.ProcessEnv, signal?: AbortSignal) {
-  const id = env.OPENCLAW_DESKTOP_CONSOLE;
+export async function assertWindowsComputerSession(
+  env: NodeJS.ProcessEnv,
+  id: string | undefined,
+  signal?: AbortSignal,
+) {
   if (id && /^[1-9][0-9]{0,9}$/u.test(id)) {
     const script =
       consoleProbe +
@@ -108,7 +111,7 @@ if (!$current -or $current -ne $console -or ![Environment]::UserInteractive -or 
   exit 1
 }
 $launch = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('@launch@')) | ConvertFrom-Json
-$start = [Diagnostics.ProcessStartInfo]::new($launch.exe, $launch.args)
+$start = [Diagnostics.ProcessStartInfo]::new($launch.exe, ($launch.args + " --desktop-login=$current"))
 $start.UseShellExecute = $false
 $start.CreateNoWindow = $true
 $start.RedirectStandardInput = $true
@@ -117,7 +120,6 @@ $keep = '${windowsKeys.join(",")}'.Split(',')
 foreach ($key in @($start.EnvironmentVariables.Keys)) {
   if ($key -notin $keep) { $start.EnvironmentVariables.Remove($key) }
 }
-$start.EnvironmentVariables['OPENCLAW_DESKTOP_CONSOLE'] = [string]$current
 foreach ($key in $launch.profile.psobject.Properties) { $start.EnvironmentVariables[$key.Name] = $key.Value }
 $worker = [Diagnostics.Process]::Start($start)
 try {

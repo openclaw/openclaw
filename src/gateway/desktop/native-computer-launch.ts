@@ -1,17 +1,14 @@
 import { resolveDiagnosticProcessEnv } from "../../infra/process-env.js";
 import { runExec } from "../../process/exec.js";
+import type { NativeComputerLaunch, PreparedComputerLaunch } from "./computer-launch.js";
 import {
   assertWindowsComputerSession,
   prepareWindowsComputerLaunch,
 } from "./windows-computer-launch.js";
 
-export type NativeComputerLaunch = { argv: string[]; env: NodeJS.ProcessEnv };
-
 function unavailable(message: string): never {
   throw new Error(`COMPUTER_DRIVER_UNAVAILABLE: ${message}`);
 }
-
-export type PreparedComputerLaunch = NativeComputerLaunch & { cleanup?(): Promise<void> };
 
 export async function openNativeReadinessWindow<T extends { close(): Promise<void> }>(
   options: { title: string; field: string; signal: AbortSignal; assertCurrent(): void },
@@ -42,20 +39,19 @@ async function nativeReadinessWindowEnv(
   signal?: AbortSignal,
 ): Promise<NodeJS.ProcessEnv> {
   signal?.throwIfAborted();
+  const login = process.argv
+    .find((arg) => arg.startsWith("--desktop-login="))
+    ?.slice("--desktop-login=".length);
   if (process.platform === "win32") {
-    await assertWindowsComputerSession(env, signal);
+    await assertWindowsComputerSession(env, login, signal);
     return resolveDiagnosticProcessEnv(env);
   }
-  if (
-    process.platform !== "linux" ||
-    !env.OPENCLAW_DESKTOP_LOGIN ||
-    env.OPENCLAW_DESKTOP_LOGIN !== env.XDG_SESSION_ID
-  ) {
+  if (process.platform !== "linux" || !login || login !== env.XDG_SESSION_ID) {
     unavailable("Run the check inside the prepared Gateway desktop worker.");
   }
   const current = await linuxDesktop(env, signal);
   if (
-    current.XDG_SESSION_ID !== env.OPENCLAW_DESKTOP_LOGIN ||
+    current.XDG_SESSION_ID !== login ||
     current.DISPLAY !== env.DISPLAY ||
     current.XAUTHORITY !== env.XAUTHORITY
   ) {
@@ -132,7 +128,6 @@ async function linuxDesktop(env: NodeJS.ProcessEnv, signal?: AbortSignal) {
     GDK_BACKEND: "x11",
     ...bus,
     XDG_SESSION_ID: id,
-    OPENCLAW_DESKTOP_LOGIN: id,
     XDG_SESSION_TYPE: session.Type,
   };
   for (const key of [
@@ -242,10 +237,11 @@ export async function prepareNativeComputerLaunch(
 ): Promise<PreparedComputerLaunch> {
   signal?.throwIfAborted();
   if (process.platform === "linux") {
-    return { argv: launch.argv, env: await linuxDesktop(launch.env, signal) };
+    const env = await linuxDesktop(launch.env, signal);
+    return { argv: [...launch.argv, `--desktop-login=${env.XDG_SESSION_ID}`], env };
   }
   if (process.platform === "win32") {
     return prepareWindowsComputerLaunch(launch);
   }
-  unavailable("This launch adapter requires Windows or Linux.");
+  return unavailable("This launch adapter requires Windows or Linux.");
 }

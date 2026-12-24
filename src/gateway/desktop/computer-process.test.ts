@@ -187,7 +187,9 @@ describe("Gateway computer process", () => {
             expect(signal.aborted).toBe(true);
             await gate.promise;
             if (!clean) {
-              throw new mac.MacGatewayDesktopError("cleanup");
+              throw new Error(
+                "COMPUTER_DRIVER_UNAVAILABLE: Could not confirm a clean desktop shutdown.",
+              );
             }
           },
         }));

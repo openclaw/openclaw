@@ -9,7 +9,7 @@ import { readSetupConfigAuthority, writeWizardConfigFile } from "./setup.shared.
 
 const provider = "cua-computer";
 
-export type DesktopSetupScope = { signal: AbortSignal; assertCurrent(): void };
+export type DesktopSetupScope = { signal: AbortSignal; assertCurrent: () => void };
 const checkGuidance = new Map([
   ["provider", "Check that the bundled computer provider is installed and available."],
   ["unsupported", "The driver cannot target the test field safely. Update OpenClaw and retry."],
@@ -66,7 +66,7 @@ async function readDesktopTarget(
   return {
     current,
     effects,
-    async save(next: OpenClawConfig) {
+    save: async (next: OpenClawConfig) => {
       effects.assertCurrent();
       const committed = await writeWizardConfigFile(next, {
         baseSnapshot: snapshot,

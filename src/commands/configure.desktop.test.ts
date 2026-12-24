@@ -7,7 +7,6 @@ import { resetConfigRuntimeState } from "../config/io.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { hasComputerConsent } from "../gateway/desktop/computer-consent.js";
 import * as computer from "../gateway/desktop/computer-process.js";
-import { MacGatewayDesktopError } from "../gateway/desktop/mac-gateway-desktop.js";
 import * as machine from "../infra/current-machine-identity.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
@@ -189,9 +188,9 @@ it.each([
   ["install", "Update OpenClaw on the Gateway Mac"],
   ["accessibility", "Privacy & Security → Accessibility"],
   ["cleanup", "clean desktop shutdown"],
-] as const)("preserves safe Mac %s guidance", async (reason, guidance) => {
+] as const)("preserves safe Mac %s guidance", async (_reason, guidance) => {
   await fixture({}, async ({ check, attempt, read }) => {
-    check.mockRejectedValueOnce(new MacGatewayDesktopError(reason));
+    check.mockRejectedValueOnce(new Error(`COMPUTER_DRIVER_UNAVAILABLE: ${guidance}`));
     const prompts = await attempt(["allow", "skip"]);
     expect(prompts.note).toHaveBeenCalledWith(
       expect.stringContaining(guidance),

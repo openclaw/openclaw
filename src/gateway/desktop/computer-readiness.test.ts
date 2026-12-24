@@ -5,8 +5,12 @@ import { checkGatewayComputerReadiness } from "./computer-readiness.js";
 import type { GatewayComputerService } from "./computer-service.js";
 import { computerCapabilities } from "./computer.test-support.js";
 
-vi.mock("./computer-readiness-window.js", () => ({ openReadinessWindow: vi.fn() }));
-vi.mock("./native-computer-launch.js", () => ({
+vi.mock("./computer-readiness-window.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./computer-readiness-window.js")>()),
+  openReadinessWindow: vi.fn(),
+}));
+vi.mock("./native-computer-launch.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./native-computer-launch.js")>()),
   openNativeReadinessWindow: async (
     { title, field }: { title: string; field: string },
     open: typeof openReadinessWindow,

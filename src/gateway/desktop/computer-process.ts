@@ -36,7 +36,7 @@ export async function checkNativeGatewayDesktop(options: {
     env: process.env,
     pluginIds: ["cua-computer"],
     check: options,
-    assertCurrent: options.assertCurrent,
+    assertCurrent: () => options.assertCurrent(),
   });
   try {
     const capabilities = await child.ready;

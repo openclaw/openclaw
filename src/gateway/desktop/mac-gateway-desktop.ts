@@ -36,7 +36,7 @@ const guidance = {
     "Could not confirm a clean desktop shutdown. Check OpenClaw Gateway Desktop on the Gateway Mac and retry setup.",
 };
 
-export class MacGatewayDesktopError extends Error {
+class MacGatewayDesktopError extends Error {
   constructor(readonly reason: keyof typeof guidance) {
     super("COMPUTER_DRIVER_UNAVAILABLE: " + guidance[reason]);
   }
