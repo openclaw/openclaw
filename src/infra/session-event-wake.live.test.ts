@@ -204,10 +204,10 @@ describeLive("session event wake through a live Gateway", () => {
           [
             "Start the existing completion-gate.cjs fixture using the shell exec tool, command node completion-gate.cjs, with background true and timeoutSeconds 180.",
             "Use Code Mode to invoke the shell exec tool. Do not read, modify, or run any other file. Do not poll or wait for the process.",
-            `Once exec returns its running session, copy the entire following marker verbatim as your only reply, preserving every character and case, then end this turn:\n${startedReply}`,
             busySibling
               ? "When its later completion arrives, copy the entire output marker verbatim, preserving every character and its case. Append ' | code ' and the reported numeric exit code. Return only that single line; do not shorten the marker, add explanations, or call any tools for that completion."
               : "When its later completion arrives, copy the entire output marker verbatim as your only reply, preserving every character and case. Do not call any tools for that completion.",
+            `Do not narrate the launch. Once exec returns its running session, end this turn with only the following marker. Copy it verbatim, including all ${nonce.length} hexadecimal characters after STARTED- and preserving case:\n${startedReply}`,
           ].join("\n"),
         );
         expect(response.status).toBe("ok");
