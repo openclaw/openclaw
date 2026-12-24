@@ -233,7 +233,9 @@ it("keeps local account sign-in when remote access services are missing", async 
 
 it.for([
   { contents: "damaged", mode: 0o600, reason: "is damaged" },
-  { contents: "k".repeat(32), mode: 0o640, reason: "Other users on the Gateway computer" },
+  ...(process.platform === "win32"
+    ? []
+    : [{ contents: "k".repeat(32), mode: 0o640, reason: "Other users on the Gateway computer" }]),
 ])("keeps account sign-in and hides local paths when the key $reason", async (key, { state }) => {
   const file = tunnelKeyPath(state.stateDir);
   await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
