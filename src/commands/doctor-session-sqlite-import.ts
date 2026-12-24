@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import {
   importSqliteSessionRowsBatch,
   restoreColdSessionTranscriptsForImport,
@@ -46,11 +47,13 @@ export async function importLegacySessionRecords(
   {
     target,
     env,
+    assertCurrent,
     expectedIndexIdentity,
     recoveryInventory,
   }: {
     target: SessionStoreTarget;
     env: NodeJS.ProcessEnv;
+    assertCurrent?: () => void;
     expectedIndexIdentity?: MigrationArtifactIdentity;
     recoveryInventory?: ReturnType<typeof collectRecoveryInventory>;
   },
@@ -94,10 +97,15 @@ export async function importLegacySessionRecords(
       return;
     }
     for (let offset = 0; offset < records.length; offset += SESSION_IMPORT_BATCH_SIZE) {
+      assertCurrent?.();
       const batch = records.slice(offset, offset + SESSION_IMPORT_BATCH_SIZE);
+      const assertSourceCurrent = () => {
+        assertCurrent?.();
+        assertRestoredIndexCurrent?.();
+      };
       await restoreColdSessionTranscriptsForImport({
         agentId: target.agentId,
-        ...(assertRestoredIndexCurrent ? { assertCurrent: assertRestoredIndexCurrent } : {}),
+        assertCurrent: assertSourceCurrent,
         env,
         sessionIds: batch.map((record) => record.entry.sessionId),
         storePath: target.sqlitePath ?? target.storePath,
@@ -128,9 +136,7 @@ export async function importLegacySessionRecords(
       const imported = await importSqliteSessionRowsBatch(
         pending.map((entry, index) => ({
           ...entry.params,
-          ...(index === 0 && assertRestoredIndexCurrent
-            ? { beforePersistentApply: assertRestoredIndexCurrent }
-            : {}),
+          ...(index === 0 ? { beforePersistentApply: assertSourceCurrent } : {}),
         })),
       );
       for (const [index, result] of imported.entries()) {
@@ -235,8 +241,10 @@ function prepareRestoredSessionIndex(
       assertSafeSessionSqliteMigrationMove(ref.move, ref.target);
       const identity = readMigrationArtifactIdentity(ref.run.manifestPath);
       if (
-        JSON.stringify(readSessionSqliteMigrationManifest(ref.run.manifestPath)) !==
-          JSON.stringify(ref.run.manifest) ||
+        !isDeepStrictEqual(
+          readSessionSqliteMigrationManifest(ref.run.manifestPath),
+          ref.run.manifest,
+        ) ||
         !sameMigrationArtifact(identity, readMigrationArtifactIdentity(ref.run.manifestPath))
       ) {
         throw new Error(`Session restore receipt changed: ${ref.run.manifestPath}`);

@@ -38,6 +38,8 @@ import type { ChatClawHubCardProps } from "./chat-clawhub-card.tsx";
 
 registerEnglishCatalog(registerPluginManagementEnglish);
 
+const selectedCards = new WeakMap<object, Set<string>>();
+
 type StatusRead =
   | { status: "empty" }
   | { status: "ready"; result: CardStatus }
@@ -51,7 +53,7 @@ export function ChatClawHubCardBody(
   let active = true;
   const [revision, setRevision] = createSignal(0, { ownedWrite: true });
   const notify = () => active && setRevision((value) => value + 1);
-  const [statusRequest, setStatusRequest] = createSignal<Promise<StatusRead>>();
+  const [statusRequest, setStatusRequest] = createSignal<StatusRead | Promise<StatusRead>>();
   const status = createDeferred<StatusRead>(() => statusRequest() ?? { status: "empty" });
   const [retained, setRetained] = createSignal<CardStatus>();
   const pending = () => status().status === "empty" || isPending(() => status());
@@ -82,6 +84,9 @@ export function ChatClawHubCardBody(
   let generation = 0;
   let controller: AbortController | undefined;
   let previousArgs: unknown[] = [];
+  let selection:
+    | { id: string; sessionKey?: string; agentId?: string; intent?: "install" | "manage" }
+    | undefined;
   const connection = createGatewayConnectionLifecycle({ client: null, phase: "stopped" });
   const installations = pluginInstallOperations(context.gateway);
   const mcpLogin = createPluginMcpLogin(
@@ -152,24 +157,47 @@ export function ChatClawHubCardBody(
   function load(force = false) {
     const snapshot = context.gateway.snapshot;
     if (connection.transition(snapshot)) {
+      if (selection) {
+        selection.intent = undefined;
+      }
       mcpLogin.reset();
       resetIcons();
     }
     const card = props.recommendation;
     const agentId = props.agentId;
+    const sessionKey = props.sessionKey;
     const scope = connection.capture();
+    if (
+      selection &&
+      (selection.id !== card?.id ||
+        selection.sessionKey !== sessionKey ||
+        selection.agentId !== agentId)
+    ) {
+      selection = undefined;
+    }
+    const lazy = card?.kind === "plugin" && card.loadOn === "interaction";
+    if (
+      lazy &&
+      !selection &&
+      cards &&
+      selectedCards.get(cards)?.has(JSON.stringify([sessionKey, agentId, card.id]))
+    ) {
+      selection = { id: card.id, sessionKey, agentId };
+    }
+    const preview = lazy && !selection;
     const args = [
       scope?.client,
       agentId,
-      props.sessionKey,
+      sessionKey,
       snapshot.hello,
+      preview ? card : undefined,
       connection.epoch,
-      card?.kind === "plugin" ? snapshot.pluginCapabilities?.generation : undefined,
+      card?.kind === "plugin" && !preview ? snapshot.pluginCapabilities?.generation : undefined,
       card?.id,
       card?.kind,
       card?.kind === "skill" ? card.registry : undefined,
     ];
-    if (!force && args.every((arg, index) => arg === previousArgs[index])) {
+    if ((!force || preview) && args.every((arg, index) => arg === previousArgs[index])) {
       return;
     }
     previousArgs = args;
@@ -182,10 +210,28 @@ export function ChatClawHubCardBody(
       notify();
       return;
     }
+    if (preview) {
+      if (state.presentation) {
+        mcpLogin.reset();
+        resetIcons();
+      }
+      const admin = hasOperatorAdminAccess(snapshot.hello?.auth ?? null);
+      const result: CardStatus = {
+        ...card,
+        preview: true,
+        canInstall: !card.installed && admin,
+        restricted: !admin,
+        disabled: false,
+      };
+      admittedStatus = result;
+      setStatusRequest({ status: "ready", result });
+      notify();
+      return;
+    }
     const canRead = hasOperatorReadAccess(snapshot.hello?.auth ?? null);
     const entry =
-      card.kind === "plugin" && props.sessionKey && agentId && canRead
-        ? cards?.admit(card.id, props.sessionKey, agentId, force || requestGeneration !== 1)
+      card.kind === "plugin" && sessionKey && agentId && canRead
+        ? cards?.admit(card.id, sessionKey, agentId, force || requestGeneration !== 1)
         : undefined;
     if (entry?.status) {
       admittedStatus = entry.status;
@@ -306,10 +352,23 @@ export function ChatClawHubCardBody(
           }
           admittedStatus = result;
           presentCard(result);
+          const intent = selection?.intent;
+          if (selection && intent) {
+            selection.intent = undefined;
+            if (
+              (intent === "install" && result.canInstall) ||
+              (intent === "manage" && result.installed)
+            ) {
+              runPrimary(result);
+            }
+          }
           return { status: "ready", result };
         } catch (error) {
           if (entry && current()) {
             entry.status = undefined;
+          }
+          if (current() && selection) {
+            selection.intent = undefined;
           }
           return current() ? { status: "failed", error } : { status: "empty" };
         }
@@ -374,8 +433,7 @@ export function ChatClawHubCardBody(
   const installing = () =>
     Boolean(installProgress() && installProgress()?.finishedAt === undefined);
   const authState = () => mcpLogin.dialog.state();
-  const signedInPluginId = () => {
-    const result = readyStatus();
+  const signedInPluginId = (result = readyStatus()) => {
     return result?.connection === "connected" && !result.disabled ? result.pluginId : undefined;
   };
   const authorizing = () => authState().phase === "starting" || authState().phase === "step";
@@ -433,10 +491,15 @@ export function ChatClawHubCardBody(
     }
   }
   const statusLabel = () => {
-    if (installing()) {
-      return t("chat.clawhub.installing");
-    }
     const progress = installProgress();
+    if (progress && progress.finishedAt === undefined) {
+      const activity =
+        progress.activities.findLast((step) => step.status === "started") ??
+        progress.activities.at(-1);
+      return activity
+        ? t(`pluginsPage.installProgress.${activity.stage}.${activity.status}`)
+        : t("chat.clawhub.installing");
+    }
     if (progress?.failure) {
       return progress.retry?.kind === "install"
         ? t("chat.clawhub.installFailed")
@@ -489,6 +552,9 @@ export function ChatClawHubCardBody(
       return t("common.retry");
     }
     const result = readyStatus();
+    if (result?.preview && result.installed) {
+      return t("common.continue");
+    }
     if (signedInPluginId()) {
       return t("pluginsPage.detailSettings");
     }
@@ -502,8 +568,7 @@ export function ChatClawHubCardBody(
         ? t("pluginsPage.install")
         : undefined;
   };
-  const runPrimary = () => {
-    const result = readyStatus();
+  const runPrimary = (result = readyStatus()) => {
     if (!active || installing() || (result && result !== admittedStatus)) {
       return;
     }
@@ -516,6 +581,23 @@ export function ChatClawHubCardBody(
       return;
     }
     const progress = installProgress();
+    if (result?.preview && online() && (!progress?.failure || progress.retry?.kind === "install")) {
+      if (!selection) {
+        selection = {
+          id: result.id,
+          sessionKey: props.sessionKey,
+          agentId: props.agentId,
+          intent: result.installed ? "manage" : "install",
+        };
+        if (cards) {
+          const selected = selectedCards.get(cards) ?? new Set();
+          selectedCards.set(cards, selected);
+          selected.add(JSON.stringify([props.sessionKey, props.agentId, result.id]));
+        }
+        load(true);
+      }
+      return;
+    }
     const retryInstall = progress?.retry?.kind === "install";
     if (result?.install && online() && (!progress || retryInstall)) {
       void install(result.install);
@@ -532,7 +614,7 @@ export function ChatClawHubCardBody(
       load(true);
       return;
     }
-    const pluginId = signedInPluginId();
+    const pluginId = signedInPluginId(result);
     if (pluginId) {
       context.navigate("plugin-settings", {
         pathname: pathForPluginSettings(pluginId, context.basePath),
@@ -657,14 +739,19 @@ export function ChatClawHubCardBody(
                           </Show>
                           <Show
                             when={
-                              signedInPluginId() &&
+                              readyStatus()?.kind === "plugin" &&
+                              readyStatus()?.installed &&
+                              !readyStatus()?.disabled &&
                               !installing() &&
                               !authorizing() &&
                               !authFailure() &&
                               !installProgress()?.failure
                             }
                           >
-                            <Icon name="check" style={{ width: "16px", height: "16px" }} />
+                            <Icon
+                              name="check"
+                              style={{ width: "16px", height: "16px", color: "var(--ok)" }}
+                            />
                           </Show>
                           <span class="text-ellipsis" title={statusLabel()}>
                             {statusLabel()}
@@ -717,7 +804,7 @@ export function ChatClawHubCardBody(
                         },
                       ]}
                       disabled={installing() || (authorizing() && mcpLogin.dialog.cancelling)}
-                      onClick={runPrimary}
+                      onClick={() => runPrimary()}
                     >
                       {label()}
                     </button>

@@ -5,6 +5,7 @@ import { normalizeOptionalAgentRuntimeId } from "../agents/agent-runtime-id.js";
 import { resolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
 import { resolveAgentDir } from "../agents/agent-scope.js";
 import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "../agents/auth-profiles/store-runtime.js";
+import { hasRejectedSetupSignIn } from "../agents/auth-profiles/usage-state.js";
 import { areRuntimeModelRefsEquivalent } from "../agents/model-runtime-aliases.js";
 import { resolveModelRuntimePolicy } from "../agents/model-runtime-policy.js";
 import { readUtilityModelSetting } from "../agents/utility-model-setting.js";
@@ -12,6 +13,7 @@ import {
   resolveConfiguredPrimaryModelForAgent,
   resolveConfiguredSetupModelForAgent,
 } from "../agents/utility-model.js";
+import type { InferenceBackendCandidate } from "../commands/onboard-inference-ambient.js";
 import { formatErrorMessage, toErrorObject } from "../infra/errors.js";
 import { enablePluginInConfig } from "../plugins/enable.js";
 import {
@@ -45,13 +47,6 @@ import {
   listSetupNativeSessionCatalogs,
   requiresSetupNativeSessionCatalogConsent,
 } from "./setup-native-session-catalogs.js";
-
-function recommendSetupInferenceCandidate(
-  candidates: SetupInferenceCandidate[],
-): SetupInferenceCandidate[] {
-  const recommended = rankSetupInferenceCandidates(candidates)[0];
-  return candidates.map((candidate) => ({ ...candidate, recommended: candidate === recommended }));
-}
 
 function resolveConfiguredCandidateKind(
   config: Parameters<typeof resolveModelRuntimePolicy>[0]["config"],
@@ -241,17 +236,20 @@ async function listSavedSetupInferenceCandidates(
     if (!modelRef) {
       continue;
     }
+    const rejected = hasRejectedSetupSignIn(store, profileId);
     candidates.push({
       kind: toSavedAuthSetupKind(profileId),
       ...(choice?.modelTarget ? { modelTarget: choice.modelTarget } : {}),
       modelRef,
       brandId: choice?.providerId ?? credential.provider,
       label: `Saved ${choice?.choiceLabel ?? credential.provider} sign-in`,
-      detail: credential.setup?.replacement
+      detail: saved?.replacement
         ? "Saved but inactive. Test this sign-in again, then choose whether to activate it."
-        : "Verify this saved sign-in to use it. No new sign-in is needed.",
+        : rejected
+          ? "Verify this saved sign-in to use it."
+          : "Verify this saved sign-in to use it. No new sign-in is needed.",
       recommended: false,
-      credentials: true,
+      credentials: !rejected,
       ...(choice?.icon ? { icon: choice.icon } : {}),
       ...(choice?.website ? { website: choice.website } : {}),
     });
@@ -277,217 +275,260 @@ export async function listSavedSetupInferenceRetryCandidates(
 }
 
 export async function detectSetupInference(agentId?: string): Promise<SetupInferenceDetection> {
-  const prepared = await prepareSetupInferenceOptions(agentId);
-  let partial: SetupInferenceDetection = {
-    ...prepared.manual,
-    candidates: [],
-    unavailableCandidates: [],
-    recommendedInstalls: listRecommendedToolInstalls(),
-  };
+  return (await scanSetupInference(agentId)).detection;
+}
+
+export async function scanSetupInference(agentId?: string): Promise<{
+  detection: SetupInferenceDetection;
+  automaticLimit?: number;
+}> {
+  const {
+    cfg,
+    targetAgentId,
+    authChoices,
+    detectionRequiredProviders,
+    manual,
+    pluginMetadataSnapshot,
+  } = await prepareSetupInferenceOptions(agentId);
+  const { workspace } = manual;
+  const discoveryChoices = authChoices.filter(
+    (choice) =>
+      choice.appGuidedDiscovery === true && supportsSetupTextInference(choice.onboardingScopes),
+  );
   const controller = new AbortController();
-  const timeoutMs = 30_000;
-  return await raceWithTimeout(
-    () =>
-      (async (): Promise<SetupInferenceDetection> => {
-        const {
-          cfg,
-          targetAgentId,
-          authChoices,
-          detectionRequiredProviders,
-          manual,
-          pluginMetadataSnapshot,
-        } = prepared;
-        const signal = controller.signal;
-        const { workspace } = manual;
-        const requiresDetection = (candidate: Pick<SetupInferenceCandidate, "modelRef">) => {
-          const ref = parseProviderModelRef(candidate.modelRef);
-          return ref !== null && detectionRequiredProviders.has(normalizeProviderId(ref.provider));
-        };
-        const idleProviders: SetupInferenceUnavailableCandidate[] = [];
-        const appGuided = (async (): Promise<SetupInferenceCandidate[]> => {
-          const metadataSnapshot = pluginMetadataSnapshot;
-          const discoveryChoices = authChoices.filter(
-            (choice) =>
-              choice.appGuidedDiscovery === true &&
-              supportsSetupTextInference(choice.onboardingScopes),
-          );
-          if (discoveryChoices.length === 0) {
-            return [];
-          }
-          const { probeSetupProviderChoices } =
-            await import("../plugins/provider-setup-availability.js");
-          const discovered = await probeSetupProviderChoices(
-            {
-              config: cfg,
-              workspaceDir: workspace,
-              choices: discoveryChoices,
-              metadataSnapshot,
-              signal,
-            },
-            async (choice, provider, context): Promise<SetupInferenceCandidate | null> => {
-              const method = provider?.auth.find((candidate) => candidate.id === choice.methodId);
-              if (!method?.appGuidedSetup) {
-                return null;
-              }
-              try {
-                const candidate = await method.appGuidedSetup.detect({ ...context, signal });
-                signal.throwIfAborted();
-                if (!candidate) {
-                  if (await method.appGuidedSetup.detectAvailability?.({ ...context, signal })) {
-                    idleProviders.push({
-                      id: choice.choiceId,
-                      brandId: choice.providerId,
-                      label: choice.choiceLabel,
-                      detail: "server is running",
-                      reason: `No eligible model is loaded. Load one and run setup again, or choose ${choice.choiceLabel} from the provider list.`,
-                    });
-                  }
-                  return null;
-                }
-                const ref = parseProviderModelRef(candidate.modelRef);
-                if (
-                  !ref ||
-                  normalizeProviderId(ref.provider) !== normalizeProviderId(choice.providerId)
-                ) {
-                  setupInferenceLog.warn(
-                    `Ignoring invalid app-guided model ${candidate.modelRef} from ${choice.choiceId}.`,
-                  );
-                  return null;
-                }
-                return Object.assign(
-                  {
-                    kind: toProviderAutoSetupKind(choice.choiceId),
-                    brandId: choice.providerId,
-                    label: choice.choiceLabel,
-                    detail: candidate.detail?.trim() || "available locally",
-                    modelRef: candidate.modelRef,
-                    ...(choice.modelTarget ? { modelTarget: choice.modelTarget } : {}),
-                    recommended: false as const,
-                    credentials: true,
-                  },
-                  choice.icon ? { icon: choice.icon } : {},
-                  choice.website ? { website: choice.website } : {},
-                );
-              } catch (error) {
-                setupInferenceLog.debug(
-                  `App-guided discovery failed for ${choice.choiceId}: ${formatErrorMessage(error)}`,
-                );
-                return null;
-              }
-            },
-          );
-          return discovered.filter((candidate) => candidate !== null);
-        })();
-        const initialDetection: SetupInferenceDetection = {
-          ...manual,
-          candidates: [],
-          unavailableCandidates: [],
-          recommendedInstalls: listRecommendedToolInstalls(),
-        };
-        const local = Promise.all([
-          listSavedSetupInferenceCandidates({
-            cfg,
-            targetAgentId,
-            authChoices,
-            workspace,
-            signal,
-          }).then((saved) => {
-            signal.throwIfAborted();
-            partial = {
-              ...initialDetection,
-              candidates: recommendSetupInferenceCandidate(
-                saved.filter((candidate) => !requiresDetection(candidate)),
-              ),
-            };
-            return saved;
-          }),
-          (async () => {
-            const { detectInferenceBackends } = await import("../commands/onboard-inference.js");
-            return await detectInferenceBackends({ config: cfg, agentId: targetAgentId });
-          })(),
-        ]);
-        const [savedCandidates, detected] = await Promise.race([
-          local,
-          appGuided.then(() => local),
-        ]);
-        signal.throwIfAborted();
-        const configuredModel = detected.find(
-          (candidate) => candidate.kind === "existing-model",
-        )?.modelRef;
-        const configuredCandidateKind = resolveConfiguredCandidateKind(
-          cfg,
-          configuredModel,
-          targetAgentId,
-        );
-        const raw = detected.filter(
-          (candidate) =>
-            candidate.kind !== "gemini-cli" &&
-            !(
-              candidate.kind === configuredCandidateKind &&
-              configuredModel &&
-              areRuntimeModelRefsEquivalent(candidate.modelRef, configuredModel, { config: cfg })
-            ),
-        );
-        const candidates: SetupInferenceCandidate[] = raw.map((candidate) =>
-          Object.assign(
-            candidate,
-            { recommended: false as const },
-            resolveCandidatePresentation(candidate, authChoices),
-          ),
-        );
-        candidates.push(...savedCandidates);
-        if (!configuredModel && manual.setupModel) {
-          candidates.push({
-            kind: "existing-model",
-            modelTarget: "utility",
-            modelRef: manual.setupModel,
-            label: "Configured setup utility",
-            detail: `${manual.setupModel} — regular agent model still needed`,
-            recommended: false,
-            credentials: true,
-          });
+  const { signal } = controller;
+  const ready = new Map<(typeof discoveryChoices)[number], SetupInferenceCandidate>();
+  const idleProviders: SetupInferenceUnavailableCandidate[] = [];
+  const unresolved = new Set(discoveryChoices);
+  let savedCandidates: SetupInferenceCandidate[] | undefined;
+  let detected: InferenceBackendCandidate[] | undefined;
+
+  async function probeApps() {
+    if (discoveryChoices.length === 0) {
+      return;
+    }
+    const { probeSetupProviderChoices } = await import("../plugins/provider-setup-availability.js");
+    await probeSetupProviderChoices(
+      {
+        config: cfg,
+        workspaceDir: workspace,
+        choices: discoveryChoices,
+        metadataSnapshot: pluginMetadataSnapshot,
+        signal,
+      },
+      async (choice, provider, context) => {
+        const method = provider?.auth.find((candidate) => candidate.id === choice.methodId);
+        if (!method?.appGuidedSetup) {
+          return;
         }
-        const pendingCandidates = candidates.filter(requiresDetection);
-        const offeredCandidates = candidates.filter((candidate) => !requiresDetection(candidate));
-        partial = {
-          ...initialDetection,
-          candidates: recommendSetupInferenceCandidate(offeredCandidates),
-          ...(configuredModel ? { configuredModel } : {}),
-          setupComplete: Boolean(configuredModel),
-        };
-        const available = await appGuided;
-        offeredCandidates.push(
-          ...pendingCandidates.filter((candidate) =>
-            available.some((discoveredCandidate) =>
-              areRuntimeModelRefsEquivalent(candidate.modelRef, discoveredCandidate.modelRef, {
-                config: cfg,
-              }),
-            ),
-          ),
-          ...available,
-        );
-        return {
-          ...initialDetection,
-          candidates: recommendSetupInferenceCandidate(offeredCandidates),
-          unavailableCandidates: idleProviders,
-          recommendedInstalls: initialDetection.recommendedInstalls.filter(
-            (install) =>
-              !idleProviders.some(({ brandId }) => brandId === (install.brandId ?? install.id)),
-          ),
-          ...(configuredModel ? { configuredModel } : {}),
-          setupComplete: Boolean(configuredModel),
-        };
-      })().catch((error: unknown) => {
+        try {
+          const candidate = await method.appGuidedSetup.detect({ ...context, signal });
+          signal.throwIfAborted();
+          if (!candidate) {
+            const idle = await method.appGuidedSetup.detectAvailability?.({
+              ...context,
+              signal,
+            });
+            signal.throwIfAborted();
+            unresolved.delete(choice);
+            if (idle) {
+              idleProviders.push({
+                id: choice.choiceId,
+                brandId: choice.providerId,
+                label: choice.choiceLabel,
+                detail: "server is running",
+                reason: `No eligible model is loaded. Load one and run setup again, or choose ${choice.choiceLabel} from the provider list.`,
+              });
+            }
+            return;
+          }
+          const ref = parseProviderModelRef(candidate.modelRef);
+          if (
+            !ref ||
+            normalizeProviderId(ref.provider) !== normalizeProviderId(choice.providerId)
+          ) {
+            setupInferenceLog.warn(
+              `Ignoring invalid app-guided model ${candidate.modelRef} from ${choice.choiceId}.`,
+            );
+            return;
+          }
+          const found = Object.assign(
+            {
+              kind: toProviderAutoSetupKind(choice.choiceId),
+              brandId: choice.providerId,
+              label: choice.choiceLabel,
+              detail: candidate.detail?.trim() || "available locally",
+              modelRef: candidate.modelRef,
+              ...(choice.modelTarget ? { modelTarget: choice.modelTarget } : {}),
+              recommended: false as const,
+              credentials: true,
+            },
+            choice.icon ? { icon: choice.icon } : {},
+            choice.website ? { website: choice.website } : {},
+          );
+          ready.set(choice, found);
+          unresolved.delete(choice);
+        } catch (error) {
+          setupInferenceLog.debug(
+            `App-guided discovery failed for ${choice.choiceId}: ${formatErrorMessage(error)}`,
+          );
+        }
+      },
+    );
+  }
+
+  async function probeNative() {
+    const { detectInferenceBackends } = await import("../commands/onboard-inference.js");
+    const results = await detectInferenceBackends({ config: cfg, agentId: targetAgentId });
+    signal.throwIfAborted();
+    detected = results;
+  }
+
+  async function probeSaved() {
+    const saved = await listSavedSetupInferenceCandidates({
+      cfg,
+      targetAgentId,
+      authChoices,
+      workspace,
+      signal,
+    });
+    signal.throwIfAborted();
+    savedCandidates = saved;
+  }
+
+  const timeoutMs = 30_000;
+  const timedOut = await raceWithTimeout(
+    async () => {
+      try {
+        await Promise.all([probeApps(), probeSaved(), probeNative()]);
+        return false;
+      } catch (error) {
         controller.abort(error);
         throw toErrorObject(error, "Setup inference discovery failed");
-      }),
+      }
+    },
     timeoutMs,
     () => {
       controller.abort(new Error("Setup inference discovery timed out"));
       setupInferenceLog.warn(
         `Setup inference detection timed out after ${timeoutMs}ms; returning partial detection.`,
       );
-      return partial;
+      return true;
     },
   );
+
+  const requiresDetection = (candidate: Pick<SetupInferenceCandidate, "modelRef">) => {
+    const ref = parseProviderModelRef(candidate.modelRef);
+    return ref !== null && detectionRequiredProviders.has(normalizeProviderId(ref.provider));
+  };
+  const configuredModel = detected?.find(
+    (candidate) => candidate.kind === "existing-model",
+  )?.modelRef;
+  const configuredCandidateKind = resolveConfiguredCandidateKind(
+    cfg,
+    configuredModel,
+    targetAgentId,
+  );
+  const raw = (detected ?? []).filter(
+    (candidate) =>
+      candidate.kind !== "gemini-cli" &&
+      !(
+        candidate.kind === configuredCandidateKind &&
+        configuredModel &&
+        areRuntimeModelRefsEquivalent(candidate.modelRef, configuredModel, { config: cfg })
+      ),
+  );
+  const candidates: SetupInferenceCandidate[] = raw.map((candidate) =>
+    Object.assign(
+      {},
+      candidate,
+      { recommended: false },
+      resolveCandidatePresentation(candidate, authChoices),
+    ),
+  );
+  candidates.push(...(savedCandidates ?? []));
+  if (detected && !configuredModel && manual.setupModel) {
+    candidates.push({
+      kind: "existing-model",
+      modelTarget: "utility",
+      modelRef: manual.setupModel,
+      label: "Configured setup utility",
+      detail: `${manual.setupModel} — regular agent model still needed`,
+      recommended: false,
+      credentials: true,
+    });
+  }
+
+  const available = discoveryChoices.flatMap((choice) => ready.get(choice) ?? []);
+  const offered = candidates.filter((candidate) => !requiresDetection(candidate));
+  offered.push(
+    ...candidates.filter(
+      (candidate) =>
+        requiresDetection(candidate) &&
+        available.some((app) =>
+          areRuntimeModelRefsEquivalent(candidate.modelRef, app.modelRef, { config: cfg }),
+        ),
+    ),
+    ...available,
+  );
+  const pending = new Set(
+    timedOut ? Array.from(unresolved, (choice) => normalizeProviderId(choice.providerId)) : [],
+  );
+  const waiting = candidates.filter((candidate) => {
+    if (!timedOut || offered.includes(candidate)) {
+      return false;
+    }
+    const ref = parseProviderModelRef(candidate.modelRef);
+    return ref && pending.has(normalizeProviderId(ref.provider));
+  });
+  const ranked = rankSetupInferenceCandidates([...offered, ...waiting]);
+  const firstUnsafe = timedOut
+    ? ranked.findIndex(
+        (candidate) =>
+          waiting.includes(candidate) ||
+          (candidate.kind !== "existing-model" && !savedCandidates) ||
+          candidate.kind.startsWith("provider-auto:"),
+      )
+    : -1;
+  if (firstUnsafe !== 0 && ranked[0] && ranked[0].credentials !== false) {
+    ranked[0].recommended = true;
+  }
+  const excludeInstalls = new Set(idleProviders.map(({ brandId }) => brandId));
+  if (timedOut) {
+    for (const id of pending) {
+      excludeInstalls.add(id);
+    }
+    for (const app of available) {
+      excludeInstalls.add(app.brandId);
+    }
+    for (const [kind, id] of [
+      ["codex-cli", "codex-cli"],
+      ["claude-cli", "claude-code"],
+    ] as const) {
+      if (!detected || detected.some((candidate) => candidate.kind === kind)) {
+        excludeInstalls.add(id);
+      }
+    }
+  }
+  return {
+    ...(timedOut ? { automaticLimit: firstUnsafe < 0 ? ranked.length : firstUnsafe } : {}),
+    detection: {
+      ...manual,
+      candidates: offered,
+      unavailableCandidates: [...idleProviders],
+      recommendedInstalls: listRecommendedToolInstalls().filter(
+        (install) =>
+          !excludeInstalls.has(install.brandId ?? install.id) && !excludeInstalls.has(install.id),
+      ),
+      prepareOptions: manual.prepareOptions.map((option) => {
+        if (!pending.has(normalizeProviderId(option.brandId ?? option.id))) {
+          return option;
+        }
+        const { website: _website, ...setup } = option;
+        return setup;
+      }),
+      ...(configuredModel ? { configuredModel } : {}),
+      setupComplete: detected ? Boolean(configuredModel) : manual.setupComplete,
+    },
+  };
 }

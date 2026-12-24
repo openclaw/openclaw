@@ -36,6 +36,7 @@ export type SessionEntryCurrentFacts = {
   lastRunId?: unknown;
   activeWriterRunId?: unknown;
   spawnedBy?: unknown;
+  forkSource?: unknown;
   spawnDepth?: unknown;
   completionOwnerSessionKey?: unknown;
   subagentRole?: unknown;
@@ -55,7 +56,7 @@ export type SessionEntryCurrentSource = CapturedSessionEntryReadSource &
     databaseIdentity: string;
     sessionKey: string;
     sessionIdLookup?: string;
-    projection?: "capability";
+    projection?: "capability" | "lineage";
     readCustody?: SessionStoreReadCustody;
   }>;
 

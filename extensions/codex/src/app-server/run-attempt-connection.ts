@@ -39,10 +39,11 @@ import {
   resolveOpenClawExecPolicyForCodexAppServer,
   type CodexAppServerRuntimeOptions,
 } from "./config.js";
-import { isCodexAppServerProxyLaunch } from "./launch-args.js";
+import { ownsCodexAppServerProcess } from "./launch-args.js";
 import { resolveCodexNativeHookRelayEvents } from "./native-hook-relay.js";
 import { createCodexWorkerClientFactory } from "./node-app-server-transport.js";
 import { isCodexAppServerProfilerEnabled } from "./profiler-flag.js";
+import { mapCodexAppServerRemoteWorkspacePath } from "./remote-workspace-path.js";
 import { isCodexResponsesOAuthRun } from "./responses-oauth.js";
 import { ensureCodexWorkspaceDirOnce } from "./run-attempt-lifecycle.js";
 import type { CodexRunAttemptInput } from "./run-attempt-types.js";
@@ -179,8 +180,7 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
   const ownsLocalExecution = (appServer: CodexAppServerRuntimeOptions) =>
     !sandbox?.enabled &&
     !remoteExec &&
-    appServer.start.transport === "stdio" &&
-    !isCodexAppServerProxyLaunch(appServer.start.args) &&
+    ownsCodexAppServerProcess(appServer.start) &&
     !appServer.remoteWorkspaceRoot;
   let scratchEnv: Record<string, string> | undefined;
   let shellEnvironment = baseShellEnvironment;
@@ -425,6 +425,12 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
     await ensureCodexWorkspaceDirOnce(effectiveWorkspace);
   }
   preDynamicStartupStages.mark("effective-workspace");
+  const nativeNodeWorkspace =
+    !workerHostedCloud &&
+    sandbox?.backendId === "node" &&
+    isCodexPairedNodeRemoteExecPlacementSandbox(sandbox)
+      ? sandbox.containerWorkdir
+      : undefined;
   const resolveFinalAppServer = (
     configured: typeof configuredAppServer,
     selection: { modelProvider?: string; model?: string },
@@ -432,8 +438,15 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
     const session = applyCodexSessionPermissionPolicy({
       appServer: configured,
       permissionMode: params.permissionMode,
-      sessionRoot: params.sessionRoot,
-      defaultRoot: effectiveWorkspace,
+      sessionRoot:
+        nativeNodeWorkspace && params.permissionMode && params.sessionRoot
+          ? mapCodexAppServerRemoteWorkspacePath({
+              value: resolveUserPath(params.sessionRoot),
+              localWorkspaceRoot: effectiveWorkspace,
+              remoteWorkspaceRoot: nativeNodeWorkspace,
+            })
+          : params.sessionRoot,
+      defaultRoot: nativeNodeWorkspace ?? effectiveWorkspace,
       pluginConfig,
       canUseAutoReview: canUseCodexModelBackedApprovalsReviewerForModel({
         modelProvider: selection.modelProvider,
@@ -608,7 +621,7 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
         if (
           sandbox?.enabled ||
           params.disableTools ||
-          params.toolsAllow?.length === 0 ||
+          (params.exactToolGrant?.allow ?? params.toolsAllow)?.length === 0 ||
           params.toolExecutionAllow?.length === 0 ||
           remoteExec ||
           appServer.start.transport !== "stdio" ||

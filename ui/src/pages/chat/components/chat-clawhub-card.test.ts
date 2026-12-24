@@ -1,15 +1,17 @@
 /* @vitest-environment jsdom */
 
 import { createComponent, createSignal } from "solid-js";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { retainGatewayResponsePayload } from "../../../../../packages/gateway-client/src/protocol-request.js";
 import type { ClawHubRecommendation } from "../../../../../src/shared/clawhub-recommendations.js";
 import { createDeferred as deferred } from "../../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../../api/gateway-connect-errors.ts";
 import { i18n } from "../../../i18n/index.ts";
+import { prepareChatMessageRender } from "../../../lib/chat/message-display.ts";
 import { normalizeMessage } from "../../../lib/chat/message-normalizer.ts";
 import * as toast from "../../../lib/toast.ts";
 import { gatewayHelloForMethods } from "../../../test-helpers/gateway-methods.ts";
+import { useMockCleanup } from "../../../test-helpers/mock-cleanup.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { createSolidApplicationContextProvider } from "../../../test-helpers/solid-application-context.tsx";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
@@ -23,6 +25,7 @@ import {
 } from "../../plugins/plugins-page.test-support.ts";
 import { subscribeClawHubCardUpdates } from "./chat-clawhub-card-updates.ts";
 import { ChatClawHubCard } from "./chat-clawhub-card.tsx";
+import { GroupedMessage } from "./chat-message-bubble-view.tsx";
 
 const iconFetch = vi.hoisted(() => ({ catalog: vi.fn(), plugin: vi.fn() }));
 vi.mock("../../plugins/icon-loader.ts", () => ({
@@ -110,12 +113,7 @@ describe("ClawHub chat recommendations", () => {
     iconFetch.catalog.mockReset().mockResolvedValue(null);
     iconFetch.plugin.mockReset().mockResolvedValue(null);
   });
-  afterEach(() => {
-    document.body.replaceChildren();
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-  });
+  useMockCleanup({ clearBody: true, realTimers: true, unstubGlobals: true });
 
   it("shares card wakeups and skips snapshots that cannot change load admission", () => {
     const { client } = createClient(async () => detail(false));
@@ -216,6 +214,183 @@ describe("ClawHub chat recommendations", () => {
     expect(report).toHaveBeenCalledExactlyOnceWith(failure);
   });
 
+  it.each([0, 1, 3])("shows %i ordered cards without a request", async (count) => {
+    const { client, request } = createClient(async () => detail(false));
+    const harness = createGateway(client);
+    const context = createContext(harness.gateway);
+    const cards = Array.from({ length: count }, (_, index) => ({
+      ...recommendation,
+      id: "ch_fixture" + index,
+      name: "Fixture " + index,
+      installed: index === 0,
+      pluginId: "fixture-" + index,
+      iconUrl: "https://example.invalid/fixture-" + index + ".png",
+      loadOn: "interaction" as const,
+    }));
+    const preparation = prepareChatMessageRender({
+      role: "assistant",
+      content: [
+        { type: "text", text: "**Welcome**\n\n**Matching apps**" },
+        ...cards,
+        { type: "text", text: "**Other options**\n\n**What would you like to do?**" },
+      ],
+    });
+    const view = mountSolid(
+      () =>
+        createComponent(GroupedMessage, {
+          preparation,
+          messageKey: "dashboard:welcome",
+          options: { isStreaming: false, showReasoning: false },
+        }),
+      { wrapper: createSolidApplicationContextProvider(context).wrapper },
+    );
+    await waitForSolid(() =>
+      expect(view.container.querySelectorAll(".chat-clawhub-card__details")).toHaveLength(count),
+    );
+    expect(view.container.querySelectorAll(".chat-bubble")).toHaveLength(1);
+    await waitForSolid(() =>
+      expect(
+        [
+          ...view.container.querySelectorAll(
+            ".chat-bubble :is(strong, .chat-clawhub-card__name > .text-ellipsis)",
+          ),
+        ].map((el) => el.textContent),
+      ).toEqual([
+        "Welcome",
+        "Matching apps",
+        ...cards.map((card) => card.name),
+        "Other options",
+        "What would you like to do?",
+      ]),
+    );
+    harness.publishPlugins();
+    window.dispatchEvent(new Event("focus"));
+    document.dispatchEvent(new Event("visibilitychange"));
+    harness.emit(client, false);
+    harness.emit(client, true);
+    await waitForSolid(() =>
+      expect(view.container.querySelectorAll('.chat-clawhub-card[aria-busy="false"]')).toHaveLength(
+        count,
+      ),
+    );
+    expect(request).not.toHaveBeenCalled();
+    expect(iconFetch.plugin).not.toHaveBeenCalled();
+    expect(iconFetch.catalog).not.toHaveBeenCalled();
+    expect(view.container.querySelectorAll(".chat-clawhub-card__installed")).toHaveLength(
+      Math.min(1, count),
+    );
+    if (count === 3) {
+      const clicked = view.container.querySelector('[data-clawhub-id="ch_fixture0"]')!;
+      clicked.querySelector<HTMLButtonElement>("button.primary")!.click();
+      harness.publishPlugins();
+      window.dispatchEvent(new Event("focus"));
+      await waitForSolid(() => expect(part(clicked, "install")).not.toBeNull());
+      expect(request).toHaveBeenCalled();
+      for (const [method, params] of request.mock.calls) {
+        expect([method, params]).toEqual(["plugins.catalog.get", { id: "ch_fixture0" }]);
+      }
+      expect(iconFetch.plugin).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ pluginId: "fixture-0" }),
+      );
+      expect(iconFetch.catalog).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ iconUrl: cards[0]!.iconUrl }),
+      );
+    }
+  });
+
+  it.each([false, true])(
+    "continues the clicked card's inline action (installed=%s)",
+    async (installed) => {
+      const catalog = deferred<ReturnType<typeof detail>>();
+      const { card, request, harness, client, context } = mount(
+        async (method) => {
+          if (method === "plugins.catalog.get") {
+            return catalog.promise;
+          }
+          if (method === "plugins.inspect") {
+            return createInspectResult({
+              mcpAuth: [{ serverName: "fixture", state: "requires-authorization" }],
+            });
+          }
+          if (method === "mcp.authLogin") {
+            return { done: true, status: "done" };
+          }
+          if (method === "plugins.install") {
+            return { ok: true, restartRequired: false, plugin: { id: "fixture" } };
+          }
+          throw new Error("Unexpected method: " + method);
+        },
+        { ...recommendation, loadOn: "interaction", installed },
+        "research",
+      );
+      harness.emit(client, false);
+      harness.emit(client, true, {
+        hello: gatewayHelloForMethods(["plugins.install", "plugins.inspect", "mcp.authLogin"]),
+      });
+      const primary = () => card.querySelector<HTMLButtonElement>("button.primary");
+      await waitForSolid(() =>
+        expect(primary()?.textContent).toBe(installed ? "Continue" : "Install"),
+      );
+      expect(request).not.toHaveBeenCalled();
+      primary()!.click();
+      primary()!.click();
+      expect(request.mock.calls.map(([method, params]) => [method, params])).toEqual([
+        ["plugins.catalog.get", { id: recommendation.id }],
+      ]);
+      catalog.resolve(
+        detail(installed, { packageName: "@openclaw/fixture" }, { pluginId: "fixture" }),
+      );
+      const action = installed ? "mcp.authLogin" : "plugins.install";
+      await waitForSolid(() =>
+        expect(request.mock.calls.filter(([method]) => method === action)).toEqual([
+          [
+            action,
+            {
+              ...(installed
+                ? { serverName: "fixture", sessionId: expect.any(String) }
+                : { source: "clawhub", packageName: "@openclaw/fixture" }),
+              sessionKey: "global",
+              agentId: "research",
+            },
+            expect.anything(),
+          ],
+        ]),
+      );
+      expect(context.navigate).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps a clicked welcome card on live status when the Gateway reconnects", async () => {
+    const { card, request, harness, client } = mount(
+      async (method) => {
+        if (method === "plugins.catalog.get") {
+          return detail(true, { packageName: "@openclaw/fixture" }, { pluginId: "fixture" });
+        }
+        throw new Error("Unexpected method: " + method);
+      },
+      { ...recommendation, loadOn: "interaction", installed: false },
+      "research",
+    );
+    const primary = () => card.querySelector<HTMLButtonElement>("button.primary");
+    await waitForSolid(() => expect(primary()?.textContent).toBe("Install"));
+    primary()!.click();
+    await waitForSolid(() =>
+      expect(card.querySelector(".chat-clawhub-card__installed")).not.toBeNull(),
+    );
+    harness.emit(client, false);
+    harness.emit(client, true);
+    await waitForSolid(() =>
+      expect(request.mock.calls.map(([method]) => method)).toEqual([
+        "plugins.catalog.get",
+        "plugins.catalog.get",
+      ]),
+    );
+    await waitForSolid(() =>
+      expect(card.querySelector(".chat-clawhub-card__installed")).not.toBeNull(),
+    );
+    expect(primary()?.textContent).not.toBe("Install");
+  });
+
   it("refreshes translated actions without reloading catalog status", async () => {
     const translate = i18n.t.bind(i18n);
     const subscribe = i18n.subscribe.bind(i18n);
@@ -290,7 +465,7 @@ describe("ClawHub chat recommendations", () => {
     expect(notify).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ severity: "warning", message: "Link a phone to finish setup." }),
     );
-    expect(part(card, "installed svg")).toBeNull();
+    expect(part(card, "installed svg")).not.toBeNull();
     expect(part(card, "install")).toBeNull();
     expect(part(card, "dismiss")).toBeNull();
     expect(part(card, "listing")).not.toBeNull();
@@ -415,7 +590,7 @@ describe("ClawHub chat recommendations", () => {
         expect.anything(),
       );
       expect(part(card, "status")?.textContent?.trim()).toBe("Installed");
-      expect(part(card, "installed svg")).toBeNull();
+      expect(part(card, "installed svg")).not.toBeNull();
       expect(part(card, "status .btn__spinner")).toBeNull();
       part(card, "sign-in")!.click();
       await waitForSolid(() =>

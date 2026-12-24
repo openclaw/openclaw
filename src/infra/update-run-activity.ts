@@ -1,3 +1,7 @@
+import path from "node:path";
+import { formatCliCommand } from "../cli/command-format.js";
+import { resolveGitReleasePrefix } from "./git-release-paths.js";
+import { tryReadJsonObjectSync } from "./json-files.js";
 import {
   inspectUpdateRunDriver,
   sameUpdateRunDriver,
@@ -15,11 +19,19 @@ import {
 } from "./update-run-record.js";
 import { ABANDONED_UPDATE_RUN_MS } from "./update-run-timeouts.js";
 
-function updateRunLastActivity(record: UpdateRunRecord): number {
+export function updateRunLastActivity(record: UpdateRunRecord): number {
   return Math.max(
     record.updatedAtMs,
     ...record.steps.flatMap((step) => [step.startedAtMs ?? 0, step.endedAtMs ?? 0]),
   );
+}
+
+function matchesUpdateRunId(record: UpdateRunRecord, runId: unknown): boolean {
+  return record.runId === runId;
+}
+
+function hasRecordedUpdateRunDriver({ origin }: UpdateRunRecord): boolean {
+  return Boolean(origin.driver || origin.previousDrivers?.length);
 }
 
 function hasUnrecordedUpdateRunDriver(record: UpdateRunRecord): boolean {
@@ -30,14 +42,15 @@ export function isUpdateRunContinuationCandidate(
   record: UpdateRunRecord,
   inheritedRunId: string | undefined,
 ): boolean {
-  return record.runId === inheritedRunId?.trim() && !hasUnrecordedUpdateRunDriver(record);
+  return (
+    matchesUpdateRunId(record, inheritedRunId?.trim()) && !hasUnrecordedUpdateRunDriver(record)
+  );
 }
 
 export function isStaleIdentitylessUpdateRun(record: UpdateRunRecord): boolean {
   return (
     record.status === "running" &&
-    !record.origin.driver &&
-    !record.origin.previousDrivers?.length &&
+    !hasRecordedUpdateRunDriver(record) &&
     Date.now() - updateRunLastActivity(record) > ABANDONED_UPDATE_RUN_MS
   );
 }
@@ -49,7 +62,26 @@ export function recordedUpdateRunDrivers(record: UpdateRunRecord): UpdateRunDriv
   ].map(toUpdateRunDriver);
 }
 
+export function isPendingUpdateRunActivation(record: UpdateRunRecord): boolean {
+  if (record.phase !== "activating" || hasRecordedUpdateRunDriver(record)) {
+    return false;
+  }
+  const trial = tryReadJsonObjectSync(path.join(resolveGitReleasePrefix(), "releases", ".trial"));
+  return trial?.phase === "pending" && matchesUpdateRunId(record, trial.runId);
+}
+
+function pendingActivationGuidance(record: UpdateRunRecord): string | undefined {
+  const run = (command: string) => `\`${formatCliCommand(`openclaw ${command}`)}\``;
+  return isPendingUpdateRunActivation(record)
+    ? `prepared and waiting for the next Gateway start; activate it with ${run("gateway start")} (${run("gateway restart")} if the Gateway is running, ${run("gateway run")} without a Gateway service); if the new version cannot start, the previous version is restored. A node-only host never starts it; run ${run("update")} there instead`
+    : undefined;
+}
+
 export function formatUpdateRunOwnership(record: UpdateRunRecord): string {
+  const pending = pendingActivationGuidance(record);
+  if (pending) {
+    return `Update ${record.runId}: ${pending}.`;
+  }
   const now = Date.now();
   const age = (at: number) => `${Math.max(0, Math.floor((now - at) / 1_000))}s`;
   const drivers = recordedUpdateRunDrivers(record);
@@ -130,7 +162,8 @@ export function inspectUpdateRunDriverAbandonment(
 
 export function staleUpdateRunGuidance(record: UpdateRunRecord): string | undefined {
   return isStaleIdentitylessUpdateRun(record)
-    ? `no activity since ${new Date(updateRunLastActivity(record)).toISOString()}; if no update is running, run \`openclaw update repair\` or start a new \`openclaw update\``
+    ? (pendingActivationGuidance(record) ??
+        `no activity since ${new Date(updateRunLastActivity(record)).toISOString()}; if no update is running, run \`openclaw update repair\` or start a new \`openclaw update\``)
     : undefined;
 }
 

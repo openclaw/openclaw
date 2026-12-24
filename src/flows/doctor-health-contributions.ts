@@ -132,7 +132,7 @@ async function runLegacyStateHealth(ctx: DoctorHealthFlowContext): Promise<void>
       ) {
         const migrated = await runLegacyStateMigrations({
           detected: legacyState,
-          integrityCheck: ctx.options.fullIntegrityCheck ? "full" : "quick",
+          integrityCheck: ctx.options.integrityCheck,
           config: ctx.cfg,
           legacySessionSurfaces,
         });

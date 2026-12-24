@@ -7,6 +7,7 @@ vi.mock("../cli/daemon-cli/diagnostic-readiness.js", () => ({
 }));
 import { validateChannelsStatusParams } from "../../packages/gateway-protocol/src/index.js";
 import { waitForGatewayDiagnosticReadiness } from "../cli/daemon-cli/diagnostic-readiness.js";
+import { ExpectedCliError } from "../cli/expected-cli-error.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { makeMeta } from "../flows/channel-setup.test-helpers.js";
 import { GatewaySecretRefUnavailableError } from "../gateway/credentials.js";
@@ -60,8 +61,7 @@ vi.mock("../plugins/official-external-plugin-repair-hints.js", async (importOrig
 
 vi.mock("../channels/plugins/index.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../channels/plugins/index.js")>()),
-  normalizeChannelId: (channel: string) =>
-    channel === "clickclack" ? undefined : channel === "imsg" ? "imessage" : channel,
+  normalizeChannelId: () => null,
 }));
 
 vi.mock("../channels/plugins/read-only.js", async (importOriginal) => ({
@@ -327,10 +327,20 @@ describe("channelsStatusCommand SecretRef fallback flow", () => {
     expect(payload.configuredChannels).toStrictEqual([]);
   });
 
-  it.each(["all", "clickclack"])("filters JSON fallback channels (%s)", async (channel) => {
+  it.each(["telegrame", "   ", ""])("rejects offline channel %j", async (channel) => {
+    mocks.callGateway.mockRejectedValue(createGatewayTransportError());
+    fallbackConfig({});
+    for (const json of [false, true]) {
+      const status = channelsStatusCommand({ channel, json }, createCapturingTestRuntime().runtime);
+      await expect(status).rejects.toThrow(ExpectedCliError);
+    }
+    expect(mocks.callGateway).toHaveBeenCalledTimes(channel.trim() ? 2 : 0);
+  });
+
+  it.each(["all", "CustomChat"])("filters JSON fallback channels (%s)", async (channel) => {
     mocks.callGateway.mockRejectedValue(new Error("gateway closed"));
-    const channels = channel === "all" ? ["clickclack"] : ["clickclack", "telegram"];
-    fallbackConfig({ channels: Object.fromEntries(channels.map((id) => [id, { enabled: true }])) });
+    const channels = channel === "all" ? ["customchat"] : ["customchat", "telegram"];
+    fallbackConfig({ channels: { CustomChat: { enabled: true } } });
     mocks.listConfiguredAnnounceChannelIdsForConfig.mockReturnValue(channels);
     const { runtime, logs } = createCapturingTestRuntime();
 
@@ -339,6 +349,7 @@ describe("channelsStatusCommand SecretRef fallback flow", () => {
     const payload = JSON.parse(logs.at(-1) ?? "{}");
     expect(payload.gatewayReachable).toBe(false);
     expect(payload.configOnly).toBe(true);
-    expect(payload.configuredChannels).toStrictEqual(["clickclack"]);
+    expect(payload.configuredChannels).toStrictEqual(["customchat"]);
+    expect(mocks.listChannelPlugins).not.toHaveBeenCalled();
   });
 });

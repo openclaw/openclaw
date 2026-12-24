@@ -23,7 +23,10 @@ const toggle = (label: string, onChange: (checked: boolean) => void, checked = f
 const keydown = (target: Element, key: string) =>
   target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
 
-function mountMenu() {
+async function mountMenu(scenario: string) {
+  const { ChatComposerPlusMenu: ColdMenu } = await vi.importActual<
+    typeof import("./chat-composer-plus-menu.tsx")
+  >(`./chat-composer-plus-menu.tsx?cold=${scenario}.tsx`);
   const onChange = vi.fn();
   let setMenu!: Setter<ChatComposerPlusMenuProps>;
   const view = mountSolid(() => {
@@ -37,10 +40,14 @@ function mountMenu() {
     return (
       <>
         <input aria-label="Other field" />
-        <ChatComposerPlusMenu menu={menu()} />
+        <ColdMenu menu={menu()} />
       </>
     );
   });
+  return { ...view, setMenu, onChange, ...menuControls(view) };
+}
+
+function menuControls(view: ReturnType<typeof mountSolid>) {
   const triggerSelector = ".agent-chat__input-btn--attach";
   const trigger = view.container.querySelector<HTMLButtonElement>(triggerSelector)!;
   const panel = view.container.querySelector(".agent-chat__capability-menu-panel")!;
@@ -48,7 +55,7 @@ function mountMenu() {
   const expectOpen = (open = true) =>
     waitForSolid(() => expect(panel.matches(":popover-open")).toBe(open));
   const expectTrigger = () => expect(view.container.querySelector(triggerSelector)).toBe(trigger);
-  return { ...view, setMenu, trigger, panel, onChange, item, expectOpen, expectTrigger };
+  return { trigger, panel, item, expectOpen, expectTrigger };
 }
 
 it.each(["keyboard", "last", "pointer", "external", "closed", "reopened"] as const)(
@@ -69,7 +76,7 @@ it.each(["keyboard", "last", "pointer", "external", "closed", "reopened"] as con
         imported.resolve();
       }
     });
-    const view = mountMenu();
+    const view = await mountMenu(mode);
     view.trigger.focus();
     if (mode === "pointer") {
       view.trigger.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
@@ -150,7 +157,7 @@ it("keeps the menu open and retries a failed content load", async () => {
   vi.doMock("./chat-composer-plus-menu-content.tsx", () => {
     throw new Error("Menu chunk could not be loaded");
   });
-  const view = mountMenu();
+  const view = await mountMenu("retry");
   view.trigger.click();
   await waitForSolid(() => expect(view.getByRole("alert")).toBeTruthy());
   expect(view.panel.matches(":popover-open")).toBe(true);
@@ -163,7 +170,7 @@ it("keeps the menu open and retries a failed content load", async () => {
 });
 
 it("offers attachment actions while the capability menu is still initializing", async () => {
-  const view = mountMenu();
+  const view = await mountMenu("attachments");
   const initialize = vi.fn();
   const open = vi.fn();
   view.setMenu((current) => ({
@@ -211,16 +218,9 @@ it("keeps root actions current after closing a pending capability view", async (
     setMenu = update;
     return <ChatComposerPlusMenu menu={menu()} />;
   });
-  const trigger = view.container.querySelector<HTMLButtonElement>(
-    ".agent-chat__input-btn--attach",
-  )!;
-  const panel = view.container.querySelector(".agent-chat__capability-menu-panel")!;
+  const { trigger, item, expectOpen } = menuControls(view);
   trigger.click();
-  await waitForSolid(() =>
-    expect(
-      view.getByRole("menuitemcheckbox", { name: "Original toggle", hidden: true }),
-    ).toBeTruthy(),
-  );
+  await waitForSolid(() => expect(item("Original toggle")).toBeTruthy());
   view.getByRole("menuitem", { name: "Skills", hidden: true }).click();
   await entered.promise;
   setMenu((current) => ({
@@ -229,17 +229,13 @@ it("keeps root actions current after closing a pending capability view", async (
     view: "root",
     rootToggles: [toggle("Updated toggle", changed, true)],
   }));
-  await waitForSolid(() => expect(panel.matches(":popover-open")).toBe(false));
+  await expectOpen(false);
   ready.resolve();
   await imported.promise;
   flush();
   trigger.click();
-  await waitForSolid(() =>
-    expect(
-      view.getByRole("menuitemcheckbox", { name: "Updated toggle", hidden: true }),
-    ).toBeTruthy(),
-  );
+  await waitForSolid(() => expect(item("Updated toggle")).toBeTruthy());
   expect(view.queryByRole("menuitem", { name: "Manage skills", hidden: true })).toBeNull();
-  view.getByRole("menuitemcheckbox", { name: "Updated toggle", hidden: true }).click();
+  item("Updated toggle").click();
   expect(changed).toHaveBeenCalledExactlyOnceWith(false);
 });

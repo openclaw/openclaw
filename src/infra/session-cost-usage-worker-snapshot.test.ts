@@ -3,8 +3,8 @@ import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { ensureSessionUsageTables } from "../state/openclaw-agent-session-usage-schema.js";
 import { requireNodeSqlite } from "./node-sqlite.js";
@@ -22,6 +22,7 @@ import {
 import { USAGE_COST_QUARTER_SCOPE } from "./session-cost-usage-quarters.js";
 import {
   decodeUsageCostRollupEnvelope,
+  encodeUsageCostRollupFacts,
   USAGE_COST_ROLLUP_SCOPE,
   type UsageCostRollupEntry,
 } from "./session-cost-usage-rollup-codec.js";
@@ -56,6 +57,7 @@ vi.mock("./session-cost-usage-refresh-inputs.worker.js", () => ({
         mtimeMs: file.mtimeMs,
         generation: file.generation ?? null,
       })),
+    readLiveForks: async (markers: readonly unknown[]) => markers.map(() => false),
   }),
   usageRefreshInputs: vi.fn(),
 }));
@@ -76,6 +78,9 @@ const SESSION_NODES_SQL = `CREATE TABLE session_nodes (
   session_key TEXT NOT NULL PRIMARY KEY, current_session_id TEXT NOT NULL,
   entry_json TEXT NOT NULL, updated_at INTEGER NOT NULL
 ) STRICT`;
+const SESSION_WINDOWS_SQL = `CREATE TABLE session_windows (
+  session_id TEXT NOT NULL PRIMARY KEY, session_key TEXT NOT NULL, transcript_updated_at INTEGER
+) STRICT`;
 const pricingFingerprint = "synthetic-pricing";
 function cacheDatabase() {
   const db = new (requireNodeSqlite().DatabaseSync)(":memory:");
@@ -84,10 +89,8 @@ function cacheDatabase() {
     expires_at INTEGER, updated_at INTEGER NOT NULL, PRIMARY KEY (scope, key)
   )`);
   db.exec(SESSION_NODES_SQL);
-  db.exec(`CREATE TABLE session_windows (
-    session_id TEXT NOT NULL PRIMARY KEY, session_key TEXT NOT NULL, transcript_updated_at INTEGER
-  ) STRICT;
-  CREATE TABLE transcript_events (
+  db.exec(SESSION_WINDOWS_SQL);
+  db.exec(`CREATE TABLE transcript_events (
     session_id TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (session_id, seq)
   ) STRICT;
   CREATE TABLE transcript_rewrite_watermarks (
@@ -137,20 +140,29 @@ function reportEntry(file: UsageCostTranscriptFile, tokens: number): UsageCostRo
 function writeRollup(
   db: DatabaseSync,
   key: string,
-  encoded: { valueJson: string; blob: Uint8Array; partitions?: UsageCostPartition[] },
+  encoded: {
+    valueJson: string;
+    blob: Uint8Array;
+    partitions?: UsageCostPartition[];
+    facts?: string;
+    updatedAt?: number;
+  },
 ) {
+  const updatedAt = encoded.updatedAt ?? timestamp;
   const upsert = db.prepare(`INSERT INTO cache_entries (scope, key, value_json, blob, updated_at)
     VALUES (?, ?, ?, ?, ?)
     ON CONFLICT (scope, key) DO UPDATE SET
       value_json = excluded.value_json, blob = excluded.blob, updated_at = excluded.updated_at`);
-  upsert.run(USAGE_COST_ROLLUP_SCOPE, key, encoded.valueJson, encoded.blob, timestamp);
+  upsert.run(USAGE_COST_ROLLUP_SCOPE, key, encoded.valueJson, encoded.blob, updatedAt);
   const { source_id: sourceId } = db
     .prepare(
-      `INSERT INTO session_usage_sources (rollup_key, pricing_fingerprint, rollup_updated_at)
-     VALUES (?, ?, ?) ON CONFLICT (rollup_key) DO UPDATE SET rollup_updated_at = excluded.rollup_updated_at
+      `INSERT INTO session_usage_sources (rollup_key, pricing_fingerprint, rollup_updated_at, rollup_facts)
+     VALUES (?, ?, ?, ?) ON CONFLICT (rollup_key) DO UPDATE SET
+       rollup_updated_at = excluded.rollup_updated_at,
+       rollup_facts = excluded.rollup_facts
      RETURNING source_id`,
     )
-    .get(key, pricingFingerprint, timestamp) as { source_id: number };
+    .get(key, pricingFingerprint, updatedAt, encoded.facts ?? null) as { source_id: number };
   for (const table of ["tools", "models", "quarters"]) {
     db.prepare(`DELETE FROM session_usage_${table} WHERE source_id = ?`).run(sourceId);
   }
@@ -176,7 +188,20 @@ const writeReport = (
   db: DatabaseSync,
   file: UsageCostTranscriptFile,
   entry: UsageCostRollupEntry,
-) => writeRollup(db, file.filePath, partitionUsageCostRollup(entry));
+) => {
+  const facts =
+    entry.version >= 14
+      ? encodeUsageCostRollupFacts(entry, timestamp)
+      : JSON.stringify({
+          version: entry.version,
+          format: 1,
+          updatedAt: timestamp,
+          pricingFingerprint: entry.pricingFingerprint,
+          checkpoint: entry.checkpoint,
+          scannedAt: entry.scannedAt,
+        });
+  return writeRollup(db, file.filePath, { ...partitionUsageCostRollup(entry), facts });
+};
 
 function borrowDatabase(db: DatabaseSync) {
   fixture.withRead.mockImplementation((read: (opened: { db: DatabaseSync }) => unknown) => ({
@@ -217,13 +242,41 @@ function execute(
   );
 }
 
+it("identifies a transcript deleted after full refresh selection", async () => {
+  const file = path.join(tempDirs.make("usage-disappeared-"), "gone.jsonl");
+  fs.writeFileSync(file, "{}\n");
+  const corrupt = path.join(path.dirname(file), "bad.jsonl.zst");
+  fs.writeFileSync(corrupt, "invalid");
+  const bad = { ...reportFile(corrupt, 2), stats: fs.statSync(corrupt) };
+  fixture.inventory.mockResolvedValue([bad, reportFile(file, 1)]);
+  const db = cacheDatabase();
+  borrowDatabase(db);
+  try {
+    const result = await execute({ kind: "refresh", pricingFingerprint }, async (request) => {
+      if (isRecord(request) && request.kind === "refresh-session" && fs.existsSync(file)) {
+        fs.unlinkSync(file);
+      }
+      return { input: undefined, consumed() {} };
+    });
+    expect(result).toMatchObject({
+      unreadableFiles: [{ sessionFile: corrupt }],
+      disappearedDuringScan: [file],
+    });
+  } finally {
+    db.close();
+  }
+});
+
 it.for([
-  { selected: false, scanMs: 11_000 },
-  { selected: true, scanMs: 11_000 },
-  { selected: true, scanMs: 0 },
+  { selected: false, scanMs: 11_000, loss: "none" },
+  { selected: false, scanMs: 11_000, loss: "scan" },
+  { selected: false, scanMs: 0, loss: "checkpoint" },
+  { selected: true, scanMs: 11_000, loss: "none" },
+  { selected: true, scanMs: 0, loss: "none" },
+  { selected: true, scanMs: 0, loss: "none", replayBytes: 12 * 1024 * 1024 },
 ])(
-  "batches whole transcripts and retains pending selectors ($selected, $scanMs ms)",
-  async ({ selected, scanMs }) => {
+  "batches whole transcripts and retains pending selectors ($selected, $scanMs ms, loss: $loss, bytes: $replayBytes)",
+  async ({ selected, scanMs, loss, replayBytes }) => {
     const root = tempDirs.make("usage-batch-quantum-");
     const entry = createUsageTranscriptEntry(7, { cost: 1 });
     Object.assign(entry.message.usage, { output: 3, totalTokens: 10 });
@@ -231,6 +284,9 @@ it.for([
     const files: UsageCostTranscriptFile[] = ["a", "b"].map((name) => {
       const filePath = path.join(root, `${name}.jsonl`);
       fs.writeFileSync(filePath, text);
+      if (replayBytes) {
+        fs.truncateSync(filePath, replayBytes);
+      }
       const stats = fs.statSync(filePath);
       return {
         kind: "jsonl",
@@ -242,6 +298,16 @@ it.for([
         inode: stats.ino,
       };
     });
+    const open = fs.promises.open;
+    using _ =
+      loss === "checkpoint"
+        ? vi.spyOn(fs.promises, "open").mockImplementation((file, ...args) => {
+            if (file === files[0]!.filePath) {
+              fs.unlinkSync(file);
+            }
+            return open(file, ...args);
+          })
+        : undefined;
     fixture.inventory.mockResolvedValue(files);
     const requested = [
       files[0]!,
@@ -261,6 +327,7 @@ it.for([
           kind: "refresh",
           pricingFingerprint,
           maxFiles: 50,
+          ...(replayBytes ? { background: true } : {}),
           sessionFiles: selected ? requested.map((file) => file.sourcePath) : undefined,
         },
         async (value) => {
@@ -274,6 +341,9 @@ it.for([
             }
             output = true;
           } else if (isRecord(value) && value.kind === "refresh-session") {
+            if (loss === "scan" && now === 0) {
+              fs.unlinkSync(files[0]!.filePath);
+            }
             now += scanMs;
           } else if (isRecord(value) && value.kind === "pricing" && Array.isArray(value.input)) {
             output = value.input.map(() => undefined);
@@ -281,12 +351,16 @@ it.for([
           return { input: output, consumed() {} };
         },
       );
-      expect(batches).toEqual(scanMs ? [1] : [2]);
-      expect(written).toEqual((scanMs ? files.slice(0, 1) : files).map((file) => file.filePath));
+      expect(now).toBe(scanMs);
+      const deferred = scanMs > 0 || replayBytes !== undefined;
+      const committed = files.slice(loss === "none" ? 0 : 1, deferred ? 1 : 2);
+      expect(batches).toEqual(committed.length ? [committed.length] : []);
+      expect(written).toEqual(committed.map((file) => file.filePath));
       expect(result).toEqual({
         kind: "refresh",
-        changed: true,
-        ...(scanMs
+        changed: committed.length > 0,
+        ...(loss !== "none" ? { disappearedDuringScan: [files[0]!.sourcePath] } : {}),
+        ...(deferred
           ? {
               remainingFiles: (selected ? requested.slice(1) : files.slice(1)).map((file) => ({
                 sessionFile: file.sourcePath,
@@ -367,7 +441,7 @@ it("reads the report snapshot after discovery and keeps it closed across awaits"
   const write = (tokens: number) => writeReport(db, file, reportEntry(file, tokens));
   write(3);
   borrowDatabase(db);
-  const discovering = createDeferredCore();
+  const discovering = createTestCheckpoint();
   const resume = createDeferredCore();
   fixture.inventory.mockImplementationOnce(async () => {
     discovering.resolve();
@@ -386,10 +460,7 @@ it("reads the report snapshot after discovery and keeps it closed across awaits"
     });
   const pending = report();
   try {
-    await withinTest(
-      awaitGateBeforeSettlement(discovering.promise, pending, "Report did not reach discovery"),
-      signal,
-    );
+    await discovering.waitBefore(pending, "Report did not reach discovery", signal);
     const insideReportSnapshot = db.isTransaction;
     write(7);
     resume.resolve();
@@ -506,8 +577,18 @@ it("rebuilds a usage rollup published by an older accounting version", async () 
     await execute({ kind: "refresh", pricingFingerprint, maxFiles: 50 }, async (value) => {
       let output: unknown;
       if (isRecord(value) && value.kind === "write" && Array.isArray(value.input)) {
-        for (const row of value.input as Array<{ value: Uint8Array; blob: Uint8Array }>) {
-          writeRollup(db, filePath, { ...row, valueJson: new TextDecoder().decode(row.value) });
+        for (const row of value.input as Array<{
+          value: Uint8Array;
+          blob: Uint8Array;
+          partitions?: UsageCostPartition[];
+          updatedAt?: number;
+          usage?: { facts?: string };
+        }>) {
+          writeRollup(db, filePath, {
+            ...row,
+            valueJson: new TextDecoder().decode(row.value),
+            facts: row.usage?.facts,
+          });
         }
         output = true;
       } else if (isRecord(value) && value.kind === "pricing" && Array.isArray(value.input)) {
@@ -531,6 +612,7 @@ it("adds rollup facts to report tables created before them, again after a rollba
       pricing_fingerprint TEXT NOT NULL, rollup_updated_at INTEGER NOT NULL
     ) STRICT`);
     db.exec(SESSION_NODES_SQL);
+    db.exec(SESSION_WINDOWS_SQL);
     const columns = () =>
       db
         .prepare("SELECT name FROM pragma_table_info('session_usage_sources')")

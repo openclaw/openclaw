@@ -48,6 +48,7 @@ import {
   createCoreGatewayMethodDescriptors,
   createGatewayMethodRegistry,
 } from "./methods/registry.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { readGatewayRequestMutationAuthority } from "./server-methods/session-mutation-guards.js";
@@ -120,19 +121,12 @@ async function createHostedCreation(
       },
       entries: { main: {}, reviewer: {} },
     },
-    gateway: {
-      roles: {
-        default: "view",
-        definitions: {
-          view: {
-            agents: ["main"],
-            scopes: ["operator.sessions.write"],
-            sessions: { others: "none" },
-            sandbox: "required",
-          },
-        },
-      },
-    },
+    gateway: gatewayWithRole("view", {
+      agents: ["main"],
+      scopes: ["operator.sessions.write"],
+      sessions: { others: "none" },
+      sandbox: "required",
+    }),
   };
   await state.writeConfig(cfg);
   setRuntimeConfigSnapshot(cfg);

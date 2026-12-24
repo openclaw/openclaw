@@ -12,18 +12,12 @@ import { updateSubagentArchiveAtMs } from "../registry/subagent-registry-helpers
 import type { SwarmCollectorStatus } from "../registry/subagent-registry-read.types.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 
-function resolveStatus(
-  entry: SubagentRunRecord,
-  hasStructuredResult: boolean,
-): SwarmCollectorStatus {
+function resolveStatus(entry: SubagentRunRecord): SwarmCollectorStatus {
   const ended = subagentWorkerOutcomeStatus(entry.endedReason, entry.execution.outcome);
   if (ended === "interrupted" || ended === "killed" || ended === "timeout") {
     return ended;
   }
-  if (ended === "ok") {
-    return "done";
-  }
-  return hasStructuredResult && entry.execution.outcome?.error === "completed" ? "done" : "failed";
+  return ended === "ok" ? "done" : "failed";
 }
 
 export function prepareTerminatedCollectorLaunch(
@@ -84,7 +78,7 @@ export function updateSwarmCollectorCompletion(
           outputTokens: session.outputTokens ?? 0,
         }
       : undefined;
-  const resolvedStatus = resolveStatus(entry, captured?.structured !== undefined);
+  const resolvedStatus = resolveStatus(entry);
   entry.collectorCompletion = {
     status: schemaError && resolvedStatus === "done" ? ("failed" as const) : resolvedStatus,
     ...(captured?.structured !== undefined ? { structured: captured.structured } : {}),

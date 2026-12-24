@@ -1,3 +1,5 @@
+import { raceWithTimeout } from "../../../../packages/retry/src/index.js";
+import { matchesPersistedClientRunId } from "../../../config/sessions/terminal-status.js";
 import {
   clearGatewayContextResolver,
   getGatewayContextResolver,
@@ -12,24 +14,47 @@ import {
 } from "../../../sessions/session-controller.rpc-sources.js";
 import { sessionTargetOwnersMatch } from "../../../sessions/session-controller.target.js";
 import { isDashboardSessionKey } from "../../../sessions/session-key-utils.js";
+import { runInDetachedAsyncContext } from "../../../shared/detached-async-context.js";
 import {
   captureExecRequestCancellation,
-  stopSessionExecProcesses,
+  stopTaskExecProcesses,
 } from "../../bash-process-control.js";
 import { describeEndedTaskCommands } from "../../bash-process-observation.js";
+import {
+  listExecSessionsForCancellation,
+  listRunningSessions,
+  listRunningYieldedCommands,
+  type ProcessSession,
+} from "../../bash-process-registry.js";
 import { resolveActiveEmbeddedRunOwnerByRunId } from "../../embedded-agent-runner/runs.js";
 import { retireRequesterFollowupAuthority } from "../requester-cron-authority.js";
-import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
+import {
+  matchesSubagentChildSessionIdentity,
+  resolveSubagentChildAuthority,
+  resolveSubagentChildAgentId,
+} from "./subagent-child-owner-match.js";
 import type { SubagentKillSession } from "./subagent-control-session.js";
+import {
+  isDeliveryTerminalForRequesterSettle,
+  pendingLateExecRunId,
+} from "./subagent-delivery-state.js";
 import { subagentRegistryLog as log } from "./subagent-registry-lifecycle-log.js";
 import {
   getCurrentSubagentRunOwner,
+  getRecordedSubagentChildAuthority,
   getSubagentRunsForChildSession,
+  getSubagentRunsForRequesterSession,
   subagentRuns,
 } from "./subagent-registry-memory.js";
+import { hasDescendantRunAwaitingSettleFromRuns } from "./subagent-registry-queries.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
-import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
-import { getSubagentRunRuntimeKey } from "./subagent-run-generation.js";
+import { hasRequesterTurn, isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
+import {
+  getSubagentRunRuntimeKey,
+  isSameSubagentRunOwner,
+  isSameSubagentTask,
+  latestSubagentRun,
+} from "./subagent-run-generation.js";
 import { hasSubagentRunEnded, isYieldedSubagentRun } from "./subagent-run-liveness.js";
 
 const retiredExecutions = new WeakMap<object, RpcSourceRef | undefined>();
@@ -148,68 +173,404 @@ function hasRetainedControllerExecution(entry: SubagentRunRecord): boolean {
   return resolver ? getRpcSourceForGateway(current.runId, resolver) !== undefined : false;
 }
 
-function endedSubagentTask(childSessionKey: string, childAgentId?: string) {
-  if (isDashboardSessionKey(childSessionKey)) {
+async function hasActiveBinding(sessionKey: string) {
+  try {
+    const { listSessionBindingsBySessionAsync } =
+      await import("../../../infra/outbound/session-binding-service.js");
+    const bindings = await listSessionBindingsBySessionAsync(sessionKey);
+    return bindings.some((binding) => binding.status === "active");
+  } catch {
     return undefined;
   }
-  const runs = [...getSubagentRunsForChildSession(childSessionKey, childAgentId)];
+}
+
+function reviewRequester(child: SubagentRunRecord) {
+  const requester =
+    subagentRuns.getRequesterCompletion(child) ?? subagentRuns.getRequesterRunInstance(child);
+  return requester && subagentRuns.get(requester.runId);
+}
+
+export function pendingDescendantReview(entry: SubagentRunRecord, replyReady = false) {
   if (
-    runs.length === 0 ||
-    runs.some(
-      (run) =>
-        !hasSubagentRunEnded(run) ||
-        isYieldedSubagentRun(run) ||
-        run.suppressAnnounceReason === "steer-restart" ||
-        run.spawnMode === "session",
-    )
+    (entry.execution.outcome?.status !== "ok" &&
+      !(replyReady && entry.execution.endedAt === undefined)) ||
+    entry.cleanupCompletedAt !== undefined ||
+    entry.completion?.reviewedFinal ||
+    entry.suppressCompletionDelivery ||
+    entry.suppressAnnounceReason ||
+    isDeliveryTerminalForRequesterSettle(entry)
+  ) {
+    return false;
+  }
+  if (entry.wakeOnDescendantSettle) {
+    return true;
+  }
+  const runs = new Map([[entry.runId, entry]]);
+  for (const parent of runs.values()) {
+    for (const child of getSubagentRunsForRequesterSession(parent.childSessionKey)) {
+      const requester = reviewRequester(child);
+      if (
+        requester
+          ? isSameSubagentRunOwner(requester, parent)
+          : hasRequesterTurn(child, parent.runId)
+      ) {
+        runs.set(child.runId, child);
+      }
+    }
+  }
+  return runs.size > 1 && hasDescendantRunAwaitingSettleFromRuns(runs, entry.childSessionKey);
+}
+
+function taskForReview(sessionKey: string, runId: string) {
+  for (const child of getSubagentRunsForRequesterSession(sessionKey)) {
+    const receipt = child.delivery?.requesterDelivery;
+    if (
+      receipt?.state !== "consumed" ||
+      !receipt.runId ||
+      !matchesPersistedClientRunId(receipt.runId, runId)
+    ) {
+      continue;
+    }
+    const parent = reviewRequester(child);
+    if (parent && pendingDescendantReview(parent)) {
+      return parent;
+    }
+  }
+  return undefined;
+}
+
+const TASK_LAUNCH_BINDING_TIMEOUT_MS = 500;
+const boundAtCompletion = new WeakMap<object, boolean | "unresolved">();
+
+export async function captureSubagentProcessTask(
+  runId: string,
+  session: { sessionKey?: string; agentId?: string; sessionId?: string },
+  signal?: AbortSignal,
+) {
+  const registered = subagentRuns.get(runId);
+  if (!session.sessionKey || (registered && hasSubagentRunEnded(registered))) {
+    return undefined;
+  }
+  const entry = registered ?? taskForReview(session.sessionKey, runId);
+  if (!entry || entry.childSessionKey !== session.sessionKey) {
+    return undefined;
+  }
+  const owner = getRecordedSubagentChildAuthority(entry);
+  if (
+    owner.status !== "verified" ||
+    !matchesSubagentChildSessionIdentity(
+      { childSessionIdentity: { sessionId: owner.sessionIdentity.sessionId } },
+      session,
+    ) ||
+    (session.agentId && session.agentId !== owner.childAgentId)
   ) {
     return undefined;
   }
+  const taskRunId = entry.taskRunId ?? entry.runId;
+  if (entry.spawnMode !== "session") {
+    return { taskRunId };
+  }
+  signal?.throwIfAborted();
+  const binding = hasActiveBinding(entry.childSessionKey);
+  const bound = await raceWithTimeout(
+    binding,
+    TASK_LAUNCH_BINDING_TIMEOUT_MS,
+    () => "pending" as const,
+    { signal },
+  );
+  if (bound !== false && bound !== "pending") {
+    return undefined;
+  }
   return {
-    scopes: new Set(
-      runs.flatMap((run) => [
-        run.childSessionKey,
-        ...(run.childSessionIdentity?.sessionId ? [run.childSessionIdentity.sessionId] : []),
-      ]),
-    ),
-    endedAt: Math.max(...runs.map((run) => run.execution.endedAt ?? 0)),
+    taskRunId: bound === false ? taskRunId : undefined,
+    pendingTask: { taskRunId, runtimeKey: getSubagentRunRuntimeKey(entry), binding },
   };
 }
 
-export function stopEndedSubagentProcesses(event: { runIds: readonly string[] | undefined }) {
-  const children = new Map<string, string | undefined>();
-  for (const runId of event.runIds ?? []) {
-    const run = subagentRuns.get(runId);
-    if (run) {
-      children.set(run.childSessionKey, run.childAgentId);
+export function settlePendingSubagentProcessTask(session: ProcessSession) {
+  const { pendingSubagentTask: pendingTask, sessionKey, agentId } = session;
+  if (!pendingTask || !sessionKey) {
+    return;
+  }
+  if (session.startedByTaskRunId && !boundAtCompletion.has(pendingTask.runtimeKey)) {
+    delete session.pendingSubagentTask;
+    return;
+  }
+  runInDetachedAsyncContext(() => {
+    void pendingTask.binding
+      .then((active) =>
+        runWithGatewayDetachedWorkContinuation(async () => {
+          const currentTask = () =>
+            latestSubagentRun(getSubagentRunsForChildSession(sessionKey, agentId), (run) =>
+              isSameSubagentTask(run, { runId: pendingTask.taskRunId }),
+            );
+          const owner = currentTask();
+          const key = owner ? getSubagentRunRuntimeKey(owner) : pendingTask.runtimeKey;
+          const completion = boundAtCompletion.get(key);
+          const taskRunId =
+            active === false && completion !== true && (owner || completion !== undefined)
+              ? pendingTask.taskRunId
+              : undefined;
+          if (taskRunId || session.startedByTaskRunId) {
+            await session.durable?.setTaskRunId?.(taskRunId).catch((error: unknown) => {
+              log.warn("failed to persist a subagent command's task owner", {
+                sessionKey,
+                error,
+              });
+            });
+            session.startedByTaskRunId = taskRunId;
+          }
+          delete session.pendingSubagentTask;
+          for (const member of listExecSessionsForCancellation()) {
+            if (member.pendingSubagentTask === pendingTask) {
+              member.startedByTaskRunId = taskRunId;
+              delete member.pendingSubagentTask;
+            }
+          }
+          if (taskRunId) {
+            const current = currentTask();
+            if (current) {
+              await finishEndedSubagentTask(current);
+            } else if (boundAtCompletion.get(key) === false) {
+              await stopTaskProcesses(taskRunId, sessionKey, agentId);
+            }
+          }
+        }, "subagents:late-task-process-owner"),
+      )
+      .catch((error: unknown) => {
+        log.warn("failed to record a subagent command's task owner", {
+          sessionKey: session.sessionKey,
+          error,
+        });
+      });
+  });
+}
+
+function holdsProcesses(run: SubagentRunRecord) {
+  return (
+    !hasSubagentRunEnded(run) ||
+    isYieldedSubagentRun(run) ||
+    run.suppressAnnounceReason === "steer-restart" ||
+    pendingDescendantReview(run)
+  );
+}
+
+function taskIsLive(taskRunId: string, sessionKey: string, agentId?: string) {
+  for (const run of getSubagentRunsForChildSession(sessionKey, agentId)) {
+    if (isSameSubagentTask(run, { runId: taskRunId }) && holdsProcesses(run)) {
+      return true;
     }
   }
-  for (const [childSessionKey, childAgentId] of children) {
-    const ended = endedSubagentTask(childSessionKey, childAgentId);
-    if (!ended) {
-      continue;
+  return false;
+}
+
+function belongsToTask(
+  session: ProcessSession,
+  taskRunId: string,
+  scopes: ReadonlySet<string>,
+  startedByTaskRunId = session.startedByTaskRunId,
+) {
+  const scope = session.sessionKey ?? session.scopeKey;
+  return Boolean(
+    scope &&
+    scopes.has(scope) &&
+    startedByTaskRunId &&
+    isSameSubagentTask({ runId: startedByTaskRunId }, { runId: taskRunId }),
+  );
+}
+
+function taskCommands(entry: SubagentRunRecord, replyEndedAt?: number) {
+  const { childSessionKey, childAgentId } = entry;
+  const taskRunId = entry.taskRunId ?? entry.runId;
+  const endedAt = entry.execution.endedAt ?? replyEndedAt;
+  if (endedAt === undefined || isDashboardSessionKey(childSessionKey)) {
+    return undefined;
+  }
+  const ended = hasSubagentRunEnded(entry);
+  if (ended && (holdsProcesses(entry) || taskIsLive(taskRunId, childSessionKey, childAgentId))) {
+    return undefined;
+  }
+
+  const bound =
+    entry.spawnMode === "session" ? boundAtCompletion.get(getSubagentRunRuntimeKey(entry)) : false;
+  const scopes = new Set([childSessionKey]);
+  if (entry.childSessionIdentity?.sessionId) {
+    scopes.add(entry.childSessionIdentity.sessionId);
+  }
+  const runs =
+    ended && bound === false
+      ? [...getSubagentRunsForChildSession(childSessionKey, childAgentId)]
+      : [];
+  const oneShot = runs.filter(
+    (run) => run.spawnMode !== "session" && isSameSubagentTask(run, entry),
+  );
+  const legacy =
+    oneShot.length > 0 &&
+    oneShot.length === runs.length &&
+    oneShot.every((run) => (run.execution.endedAt ?? 0) <= endedAt);
+  const legacyScopes = new Set([childSessionKey]);
+  for (const run of oneShot) {
+    if (run.childSessionIdentity?.sessionId) {
+      legacyScopes.add(run.childSessionIdentity.sessionId);
+    }
+  }
+  const matches = (session: ProcessSession) => {
+    const task = session.startedByTaskRunId ?? session.pendingSubagentTask?.taskRunId;
+    if (task) {
+      return belongsToTask(session, taskRunId, scopes, task);
+    }
+    if (session.taskOwnershipChecked || session.startedAt > endedAt) {
+      return false;
+    }
+    const launch = session.startedByRunId;
+    if (
+      launch &&
+      scopes.has(session.sessionKey ?? session.scopeKey ?? "") &&
+      oneShot.some(
+        (run) =>
+          matchesPersistedClientRunId(launch, run.runId) ||
+          matchesPersistedClientRunId(launch, taskRunId),
+      )
+    ) {
+      return true;
+    }
+    const scope = session.scopeKey;
+    return (
+      legacy &&
+      (!launch || !isSameSubagentTask(entry, { runId: entry.runId })) &&
+      scope !== undefined &&
+      legacyScopes.has(scope)
+    );
+  };
+  return { taskRunId, endedAt, bound, matches };
+}
+
+function stopTaskProcesses(
+  taskRunId: string,
+  sessionKey: string,
+  agentId: string | undefined,
+  matches?: (session: ProcessSession) => boolean,
+) {
+  const scopes = new Set([sessionKey]);
+  const select =
+    matches ?? ((session: ProcessSession) => belongsToTask(session, taskRunId, scopes));
+  return stopTaskExecProcesses(select, () => {
+    if (taskIsLive(taskRunId, sessionKey, agentId)) {
+      throw new Error("Subagent task resumed before its processes were stopped");
+    }
+  });
+}
+
+export function captureRestoredSubagentProcessTask(
+  taskRunId: string,
+  { sessionKey, agentId }: { sessionKey: string; agentId: string },
+) {
+  const owner = latestSubagentRun(getSubagentRunsForChildSession(sessionKey, agentId), (run) =>
+    isSameSubagentTask(run, { runId: taskRunId }),
+  );
+  if (!owner || (owner.spawnMode !== "run" && !holdsProcesses(owner))) {
+    return undefined;
+  }
+  const bindingKey = owner.spawnMode === "run" ? undefined : getSubagentRunRuntimeKey(owner);
+  return () => {
+    if (
+      taskIsLive(taskRunId, sessionKey, agentId) ||
+      (bindingKey && boundAtCompletion.get(bindingKey) !== false)
+    ) {
+      return;
     }
     void runWithGatewayDetachedWorkContinuation(
-      () =>
-        stopSessionExecProcesses(
-          ended.scopes,
-          () => {
-            if (!endedSubagentTask(childSessionKey, childAgentId)) {
-              throw new Error("Subagent task resumed before its processes were stopped");
-            }
-          },
-          ended.endedAt,
-        ),
-      "subagents:task-end-processes",
+      () => stopTaskProcesses(taskRunId, sessionKey, agentId),
+      "subagents:restored-task-processes",
     ).catch((error: unknown) => {
-      log.warn("failed to stop an ended subagent's processes", { childSessionKey, error });
+      log.warn("failed to stop a restored subagent's processes", { sessionKey, error });
+    });
+  };
+}
+
+async function finishEndedSubagentTask(run: SubagentRunRecord) {
+  const task = taskCommands(run);
+  if (task?.bound === false) {
+    await stopTaskProcesses(task.taskRunId, run.childSessionKey, run.childAgentId, task.matches);
+  } else if (task?.bound === true) {
+    for (const session of listRunningSessions().filter(task.matches)) {
+      await session.durable?.setTaskRunId?.(undefined);
+    }
+  }
+}
+
+export function stopEndedSubagentProcesses(event: { runIds: readonly string[] | undefined }) {
+  for (const runId of event.runIds ?? []) {
+    const run = subagentRuns.get(runId);
+    if (!run || isDashboardSessionKey(run.childSessionKey) || holdsProcesses(run)) {
+      continue;
+    }
+    const finish = () =>
+      runWithGatewayDetachedWorkContinuation(
+        () => finishEndedSubagentTask(run),
+        "subagents:task-end-processes",
+      ).catch((error: unknown) => {
+        log.warn("failed to stop an ended subagent's processes", {
+          childSessionKey: run.childSessionKey,
+          error,
+        });
+      });
+    const key = getSubagentRunRuntimeKey(run);
+    const bound = boundAtCompletion.get(key);
+    if (bound === "unresolved") {
+      continue;
+    }
+    if (run.spawnMode !== "session" || bound !== undefined) {
+      void finish();
+      continue;
+    }
+    boundAtCompletion.set(key, "unresolved");
+    const scopes = new Set([run.childSessionKey]);
+    for (const session of listExecSessionsForCancellation()) {
+      const pending = session.pendingSubagentTask;
+      if (
+        pending &&
+        belongsToTask(session, run.taskRunId ?? run.runId, scopes, pending.taskRunId)
+      ) {
+        pending.runtimeKey = key;
+      }
+    }
+    runInDetachedAsyncContext(() => {
+      void hasActiveBinding(run.childSessionKey).then((active) => {
+        if (active === undefined) {
+          boundAtCompletion.delete(key);
+          return;
+        }
+        boundAtCompletion.set(key, active);
+        void finish();
+      });
     });
   }
 }
 
-export function describeEndedSubagentCommands(childSessionKey: string, childAgentId?: string) {
-  const ended = endedSubagentTask(childSessionKey, childAgentId);
-  return ended ? describeEndedTaskCommands(ended.scopes, ended.endedAt) : undefined;
+export async function listCommandsAwaitedByReply(
+  entry: SubagentRunRecord,
+  replyEndedAt: number,
+): Promise<ProcessSession[]> {
+  const sessionKey = entry.childSessionKey;
+  const agentId = resolveSubagentChildAgentId(entry);
+  const task = taskCommands(entry, replyEndedAt);
+  const commands =
+    task && agentId ? listRunningYieldedCommands({ agentId, sessionKey }, task.matches) : [];
+  return commands.length > 0 &&
+    (entry.spawnMode !== "session" || (await hasActiveBinding(sessionKey)) === false)
+    ? commands
+    : [];
+}
+
+export function describeReadyEndedSubagentCommands(
+  entry: SubagentRunRecord | undefined,
+  replyEndedAt?: number,
+) {
+  const task = entry && taskCommands(entry, replyEndedAt);
+  return task && task.bound !== true
+    ? describeEndedTaskCommands(task.matches, task.endedAt)
+    : undefined;
 }
 
 export function captureSubagentRetainedWork() {
@@ -223,6 +584,7 @@ export function captureSubagentRetainedWork() {
       !entry.execution.endedAt ||
       isSubagentPausedByYield(entry) ||
       Boolean(entry.requesterSettleWake) ||
+      pendingLateExecRunId(entry) !== undefined ||
       captureSubagentEmbeddedExecution(entry) !== undefined ||
       hasRetainedControllerExecution(entry) ||
       captureExecRequestCancellation({

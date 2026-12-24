@@ -22,8 +22,10 @@ export type PageState = {
   tab: KnowledgeLocation["tab"];
   selectedId: string;
   scribe: string;
+  stoppingImports: Set<string>;
   query: string;
   kind: KnowledgeLocation["kind"];
+  kindExplicit: boolean;
   type: string;
   offset: number;
   browseBack: number[];
@@ -55,6 +57,7 @@ export type PageState = {
   timer: ReturnType<typeof setTimeout> | undefined;
   suggestGeneration: number;
   vocabulary: Awaited<ReturnType<typeof loadVocabulary>> | undefined;
+  recordCount: number;
   scribesCountAgent: string;
   retainedViews: Map<string, Node[]>;
   refreshing: boolean;
@@ -80,8 +83,10 @@ export function createPageState(
     tab: location.tab,
     selectedId: location.record,
     scribe: location.scribe,
+    stoppingImports: new Set(),
     query: location.query,
     kind: location.kind,
+    kindExplicit: location.kindExplicit,
     type: location.type,
     offset: location.offset,
     browseBack: location.back,
@@ -113,12 +118,24 @@ export function createPageState(
     timer: undefined,
     suggestGeneration: 0,
     vocabulary: undefined,
+    recordCount: 0,
     scribesCountAgent: "",
     retainedViews: new Map(),
     refreshing: false,
     refreshAgain: false,
     pendingReplaceLocation: true,
   };
+}
+
+export function usesDefaultBrowseKind(s: PageState) {
+  return !(
+    s.kindExplicit ||
+    s.type ||
+    s.browseQuery ||
+    s.originFilter ||
+    s.includeHistory ||
+    s.offset
+  );
 }
 
 export function loadingLabel(s: PageState) {

@@ -4,7 +4,10 @@ import {
   isSqliteNativeOpenFailure,
   sqliteExtendedResultCode,
 } from "../infra/sqlite-error-diagnostics.js";
-import { isSqliteWorkerError } from "../infra/sqlite-worker-contract.js";
+import {
+  hasSqliteWorkerOutcomeUnknown,
+  isSqliteWorkerError,
+} from "../infra/sqlite-worker-contract.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   OpenClawStateLeaseAcquisitionError,
@@ -19,6 +22,7 @@ const log = createSubsystemLogger("state/lease");
 export async function acquireOpenClawStateLease(params: {
   label: string;
   waitMs: number;
+  onHeld?: (elapsedMs: number) => void;
   signal?: AbortSignal;
   assertCurrent(): void;
   prepare?(this: void): void;
@@ -67,7 +71,24 @@ export async function acquireOpenClawStateLease(params: {
         acquiring = true;
         outcome = await params.acquire(assertCurrent, cancellation?.signal);
       } catch (error) {
+        // The process-global broker may hydrate the lease error in another package copy.
+        // Only bridge its direct SQLite lock cause, never a cleanup or uncertain outcome.
+        const foreignLockCause =
+          acquiring &&
+          error instanceof Error &&
+          !(error instanceof OpenClawStateLeaseError) &&
+          !(error instanceof AggregateError) &&
+          error.name === "OpenClawStateLeaseError" &&
+          "code" in error &&
+          error.code === "OPENCLAW_STATE_LEASE_STORAGE_FAILED" &&
+          error.cause instanceof Error &&
+          !(error.cause instanceof AggregateError) &&
+          isSqliteLockError(error.cause) &&
+          !hasSqliteWorkerOutcomeUnknown(error)
+            ? error.cause
+            : undefined;
         if (
+          !foreignLockCause &&
           !(
             error instanceof OpenClawStateLeaseError &&
             error.code === "OPENCLAW_STATE_LEASE_STORAGE_FAILED"
@@ -81,7 +102,8 @@ export async function acquireOpenClawStateLease(params: {
         ) {
           throw error;
         }
-        const failure = error instanceof OpenClawStateLeaseError ? error.cause : error;
+        const failure =
+          error instanceof OpenClawStateLeaseError ? error.cause : (foreignLockCause ?? error);
         if (isSqliteLockError(failure)) {
           assertCurrent();
           const remainingMs = deadline - performance.now();
@@ -131,6 +153,7 @@ export async function acquireOpenClawStateLease(params: {
           `Waiting for ${params.label} held by ${outcome.holder.owner}; current lease ${expiry}.`,
         );
       }
+      params.onHeld?.(now - startedAt);
       attempt += 1;
       try {
         await sleepWithAbort(

@@ -7,8 +7,6 @@ export function runningRow(key: string): SidebarRecentSession {
     label: "Run",
     renameValue: "",
     updatedAt: Date.now(),
-    active: false,
-    visuallyActive: false,
     hasActiveRun: true,
     modelSelectionLocked: false,
     pinned: false,
@@ -22,7 +20,6 @@ export function runningRow(key: string): SidebarRecentSession {
     children: [],
     isChild: false,
     loadingChildren: false,
-    containsActiveDescendant: false,
     runningChildCount: 0,
   };
 }

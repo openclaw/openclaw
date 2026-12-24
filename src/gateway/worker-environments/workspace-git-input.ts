@@ -56,7 +56,7 @@ export async function writeWorkspaceGitInput(params: {
   parentCommit?: string;
   result?: "tree" | "blobs";
   assertBeforeMutation?: () => void;
-}): Promise<void> {
+}): Promise<string[] | null> {
   const entries = params.entries.toSorted((left, right) => left.path.localeCompare(right.path));
   async function* chunks() {
     for (const [index, entry] of entries.entries()) {
@@ -108,4 +108,5 @@ export async function writeWorkspaceGitInput(params: {
     durable: false,
     maxBytes: MAX_WORKSPACE_INVENTORY_TOTAL_BYTES * 2,
   });
+  return params.result === "blobs" ? entries.map((entry) => entry.path) : null;
 }

@@ -17,13 +17,19 @@ import * as sqlite from "../../../../test/helpers/sqlite-parent-observer.js";
 import { captureRuntimeConfigAsyncReader, getRuntimeConfig } from "../../../config/config.js";
 import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
 import * as sessions from "../../../config/sessions/session-accessor.js";
+import { withOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
+import { registerChatAbortController } from "../../../gateway/chat-abort.js";
+import { armAbortedPartialFallback } from "../../../gateway/server-methods/chat-aborted-partial.js";
+import { createAbortTestRunState } from "../../../gateway/server-methods/chat.abort.test-helpers.js";
 import { emitAgentEvent } from "../../../infra/agent-events.js";
 import { resetSystemEventsForTest } from "../../../infra/system-events.js";
+import { createSubsystemLogger } from "../../../logging/subsystem.js";
 import * as pluginHooks from "../../../plugins/hook-runner-global.js";
 import { createMockPluginRegistry } from "../../../plugins/hooks.test-helpers.js";
 import { withSessionTurn } from "../../../sessions/session-controller.admission.js";
 import * as lifecycle from "../../../sessions/session-controller.lifecycle.js";
+import { trackAsyncWork } from "../../../shared/async-work-scope.js";
 import { resolveOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db.paths.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
 import { observeMainThreadSql } from "../../../test-utils/main-thread-sql-spies.test-support.js";
@@ -62,7 +68,7 @@ import { testing as registryTesting } from "./subagent-registry.test-helpers.js"
 
 const fixture = useSubagentControlFixture();
 beforeEach(() => captureRuntimeConfigAsyncReader()());
-function seedSession(sessionKey: string, entry: Partial<SessionEntry> = {}, agentId = "main") {
+function seedSession(sessionKey: string, entry: Partial<SessionEntry>, agentId = "main") {
   sessions.replaceSessionEntrySync(
     { agentId, sessionKey },
     { sessionId: `${sessionKey.split(":").at(-1)}-session`, updatedAt: Date.now(), ...entry },
@@ -152,6 +158,98 @@ async function admitNativeRun(runId: string, sessionKey: string, detachOnAbort =
   };
   return { id: runId, abort, finish };
 }
+
+it("keeps the child's streamed partial when its parent cancels it through subagents", async () => {
+  const runId = "child-partial";
+  const sessionKey = `agent:main:subagent:${runId}`;
+  const sessionId = `${runId}-session`;
+  const parent = { agentId: "main", sessionKey: "agent:main:main", sessionId: "parent-session" };
+  seedSession(parent.sessionKey, { sessionId: parent.sessionId });
+  seedSession(sessionKey, { sessionId, lifecycleRevision: "original" });
+  await registerSubagentRun(registration(runId, sessionKey));
+  const storePath = resolveSessionStorePathCore(getRuntimeConfig().session?.store, {
+    agentId: "main",
+  });
+  const target = lifecycle.captureSessionTarget({
+    storeScope: storePath,
+    sessionKey,
+    agentId: "main",
+    incarnation: sessionId,
+  });
+  const registered = registerChatAbortController({
+    target,
+    runId,
+    sessionKey,
+    sessionId,
+    agentId: "main",
+    timeoutMs: 30_000,
+  });
+  assert(registered.registered);
+  const ready = sync.createDeferred();
+  const producer = sync.createDeferred<unknown>();
+  const text = "Work completed before cancellation";
+  const warn = vi.fn();
+  const execution = withSessionTurn(
+    { target, sessionKey, sessionId, agentId: "main", controllerInput: registered.entry.input },
+    async (operation, signal) => {
+      assert(operation);
+      registered.markExecutionStarted();
+      armAbortedPartialFallback({
+        context: {
+          chatRunState: createAbortTestRunState([[runId, { buffer: text }]]),
+          trackExecution: trackAsyncWork,
+          logGateway: { ...createSubsystemLogger("test/abort-partial"), warn },
+          broadcast: vi.fn(),
+          nodeSendToSession: vi.fn(),
+          agentRunSeq: new Map(),
+          getRuntimeConfig,
+        },
+        runId,
+        entry: registered.entry,
+        producer: { abortSignal: operation.abortSignal, completed: producer.promise },
+      });
+      ready.resolve();
+      await new Promise<void>((resolve) => {
+        signal.addEventListener("abort", () => resolve(), { once: true });
+      });
+      producer.resolve(undefined);
+    },
+  );
+  await Promise.race([ready.promise, execution]);
+  const beforeParent = await sessions.loadTranscriptEvents(parent);
+  try {
+    const tool = await subagentsTool();
+    const result = await withOwnedSessionTranscriptWrites(
+      {
+        sessionTarget: { ...parent, storePath },
+        assertCommitAllowed: () => {},
+        withTranscriptWrite: trackAsyncWork,
+      },
+      () => tool.execute("stop", { action: "cancel", runId }),
+    );
+    expect(result.details).toMatchObject({ found: true, killed: true });
+    await execution;
+    await expect(registered.entry.adapter.abortedPartialSave).resolves.toBeUndefined();
+    expect(await sessions.loadTranscriptEvents({ agentId: "main", sessionKey, sessionId })).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          message: expect.objectContaining({
+            openclawDisplayContent: [{ type: "text", text }],
+            openclawAbort: { aborted: true, origin: "rpc", runId },
+          }),
+        }),
+      ]),
+    );
+    expect(await sessions.loadTranscriptEvents(parent)).toEqual(beforeParent);
+    expect(warn).not.toHaveBeenCalled();
+  } finally {
+    registered.controller.abort();
+    producer.resolve(undefined);
+    await execution;
+    await registered.entry.adapter.abortedPartialSave;
+    registered.cleanup();
+  }
+});
 
 it.each(["caller admission", "session generation", "session rotation"] as const)(
   "after an acknowledged native claim, %s retirement keeps the admitted Stop's outcome",

@@ -10,7 +10,7 @@ import {
 } from "../../../auto-reply/reply/message-injection-authority.js";
 import { toErrorObject } from "../../../infra/errors.js";
 import type { UserMessage } from "../../../llm/types.js";
-import { hasPromptImageInput } from "../../../media/prompt-image-input.js";
+import { promptAnswerMediaKind } from "../../../media/prompt-image-input.js";
 import type { ReplyBackendMessageInjectionV2 } from "../../../sessions/session-controller.backend-contracts.js";
 import { runBestEffortCallback } from "../../embedded-agent-subscribe.callback.js";
 import {
@@ -28,13 +28,9 @@ import type {
   EmbeddedAgentQueueMessageOptions,
   EmbeddedAgentQueueMessageResult,
 } from "../run-state.js";
-import { SESSIONS_YIELD_ABORT_REASON } from "./attempt-sessions-yield.js";
 import type { EmbeddedAttemptSteeringAdmission } from "./attempt-steering-admission.js";
 
-type SteeringClosure = Pick<
-  EmbeddedAttemptSteeringAdmission,
-  "closedSignal" | "withdrawnYieldMail"
->;
+type SteeringClosure = Pick<EmbeddedAttemptSteeringAdmission, "closedSignal" | "withdrawnMail">;
 
 type EmbeddedAgentActiveSessionSteerTarget = {
   agent?: Partial<
@@ -95,7 +91,7 @@ function notifyQueueObserver(callback: (() => void) | undefined): void {
 async function cancelQueuedSteeringMessage(
   activeSession: EmbeddedAgentActiveSessionSteerTarget,
   queueIdentity: string,
-  withdrawnYieldMail?: UserMessage[],
+  withdrawnMail?: UserMessage[],
 ): Promise<boolean> {
   const cancelSteeringMessage = activeSession.agent?.cancelSteeringMessage;
   if (!cancelSteeringMessage) {
@@ -116,7 +112,7 @@ async function cancelQueuedSteeringMessage(
     log.warn(`failed to retire queued steering display entry: ${String(error)}`);
   }
   if (message.role === "user") {
-    withdrawnYieldMail?.push(message);
+    withdrawnMail?.push(message);
   }
   return true;
 }
@@ -185,15 +181,15 @@ async function steerWithTranscriptLifecycle(
       runtimeReason: MessageInjectionRuntimeReason,
     ) => {
       acceptanceOpen = false;
-      const yieldMail =
+      // The sender already has its receipt; a yield or compaction restart saves this mail.
+      const mail =
         runtimeReason === "steering_closed" &&
         accepted &&
         waitForTranscriptCommit === false &&
-        admission?.closedSignal.reason === SESSIONS_YIELD_ABORT_REASON &&
         userTurnTranscriptRecorder?.message?.provenance?.sourceTool === "sessions_send"
-          ? admission.withdrawnYieldMail
+          ? admission?.withdrawnMail
           : undefined;
-      cancellation ??= cancelQueuedSteeringMessage(activeSession, queueIdentity, yieldMail).then(
+      cancellation ??= cancelQueuedSteeringMessage(activeSession, queueIdentity, mail).then(
         async (removed) => {
           if (!removed) {
             await steering.catch((error: unknown) => {
@@ -318,6 +314,7 @@ async function steerWithTranscriptLifecycle(
       currentInboundContext,
       prepareInjection,
       onAccepted,
+      options.steeringTiming,
     );
     void steering.then(
       () => {
@@ -400,12 +397,12 @@ export async function steerActiveSessionWithOptionalDeliveryWait(
 ): Promise<void | EmbeddedAgentQueueMessageResult> {
   const isInboundUserMessage = options?.isInboundUserMessage === true;
   const mayAnswerPendingQuestion = options?.allowPendingUserInputAnswer !== false;
-  const isPlainTextAnswer = !hasPromptImageInput(options);
-  if (isInboundUserMessage && mayAnswerPendingQuestion && !isPlainTextAnswer) {
+  const mediaKind = promptAnswerMediaKind(options);
+  if (isInboundUserMessage && mayAnswerPendingQuestion && mediaKind) {
     try {
       await cancelPendingAgentQuestionForSession({
         sessionKey,
-        resolvedBy: "image-reply",
+        resolvedBy: `${mediaKind}-reply`,
         authority: resolveQuestionAuthority(canInject, authority),
       });
     } catch (error) {
@@ -415,13 +412,13 @@ export async function steerActiveSessionWithOptionalDeliveryWait(
       if (error instanceof Error && error.name === "QuestionDispatchRefusedError") {
         throw error;
       }
-      log.warn(`failed to cancel ask_user before image steering: ${String(error)}`);
+      log.warn(`failed to cancel ask_user before media steering: ${String(error)}`);
     }
   }
   if (
     isInboundUserMessage &&
     mayAnswerPendingQuestion &&
-    isPlainTextAnswer &&
+    !mediaKind &&
     (await claimEmbeddedPendingUserInputAnswer(text, options, sessionKey, canInject, authority))
   ) {
     onAccepted?.();
@@ -442,6 +439,7 @@ export async function steerActiveSessionWithOptionalDeliveryWait(
         options?.currentInboundContext,
         prepareInjection,
         onAccepted,
+        options?.steeringTiming,
       );
     } catch (error) {
       if (!hasAcceptedSteeringCustody(error)) {
@@ -480,7 +478,7 @@ export async function claimEmbeddedPendingUserInputAnswer(
   if (
     options?.isInboundUserMessage !== true ||
     options.allowPendingUserInputAnswer === false ||
-    hasPromptImageInput(options)
+    promptAnswerMediaKind(options)
   ) {
     return false;
   }

@@ -61,6 +61,7 @@ import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-cloc
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import type { OpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { expectCollected } from "../test-utils/retention.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { dispatchGatewayRequestInProcess } from "./server-in-process-dispatch.js";
 import { handleChatAbortRequest } from "./server-methods/chat-abort-handler.js";
@@ -233,19 +234,12 @@ describe("Activity recap lifecycle with the canonical session store", () => {
     const profile = await ensureCanonicalUserProfileForEmail("recap-owner@example.test");
     cfg = {
       ...cfg,
-      gateway: {
-        roles: {
-          default: "member",
-          definitions: {
-            member: {
-              agents: "*",
-              sessions: { others: "none" },
-              scopes: ["operator.read", "operator.write"],
-              modelPolicy: { allow },
-            },
-          },
-        },
-      },
+      gateway: gatewayWithRole("member", {
+        agents: "*",
+        sessions: { others: "none" },
+        scopes: ["operator.read", "operator.write"],
+        modelPolicy: { allow },
+      }),
     };
     setRuntimeConfigSnapshot(cfg);
     prepare.mockResolvedValue({ ...prepared, useUtilityModel: true });
@@ -772,6 +766,9 @@ describe("Activity recap lifecycle with the canonical session store", () => {
       model: "utility",
       provider: "test",
       purpose: "session-activity-summary",
+      answerTokenBudget: 240,
+      streamParams: { temperature: 0.2 },
+      streamParamsMode: "preferred",
     });
     const [firstPrompt, secondPrompt] = [first, second].map((request) =>
       JSON.parse(request!.prompt),

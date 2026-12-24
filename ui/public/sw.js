@@ -98,6 +98,9 @@ function prepareOfflineShell() {
   }
   if (!offlinePreparation) {
     offlinePreparation = (async () => {
+      if (await caches.match(OFFLINE_SHELL_URL, { cacheName: CACHE_NAME })) {
+        return;
+      }
       const deadline = Date.now() + 60_000;
       while (await waitForForeground(deadline)) {
         const controller = new AbortController();
@@ -531,6 +534,8 @@ self.addEventListener("fetch", (event) => {
         (key) =>
           key === "dashboard" ||
           key === "draft" ||
+          key === "message" ||
+          key === "transcript" ||
           key === "openclaw_mount_recovery" ||
           key === "__openclawSessionFacePreference" ||
           key === "__openclawSessionKey" ||

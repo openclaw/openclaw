@@ -178,12 +178,14 @@ function resolveMinimaxModelCapabilities(
         ...modeCapabilities,
         enabled: true,
         maxInputImages: MINIMAX_H3_MAX_REFERENCE_IMAGES,
+        supportedImageRoles: ["first_frame", "last_frame", "reference_image"],
       },
       videoToVideo: {
         ...modeCapabilities,
         enabled: true,
         maxInputImages: MINIMAX_H3_MAX_REFERENCE_IMAGES,
         maxInputVideos: MINIMAX_H3_MAX_REFERENCE_VIDEOS,
+        supportedImageRoles: ["reference_image"],
       },
     };
   }
@@ -210,6 +212,7 @@ function resolveMinimaxModelCapabilities(
       ...modeCapabilities,
       enabled: true,
       maxInputImages: 1,
+      supportedImageRoles: ["first_frame"],
     },
     videoToVideo: { enabled: false },
   };
@@ -447,6 +450,7 @@ async function submitAndPollMinimaxVideoTask<TPayload>(params: {
     defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
   });
   const completed = await pollProviderOperation<TPayload>({
+    deadline: pollDeadline,
     maxAttempts: MAX_POLL_ATTEMPTS,
     timeoutMessage: `MiniMax video generation task ${taskId} did not finish in time`,
     wait: () =>
@@ -523,6 +527,7 @@ export function buildMinimaxVideoGenerationProvider(
         ...sharedModeCapabilities,
         enabled: true,
         maxInputImages: 1,
+        supportedImageRoles: ["first_frame"],
         maxInputImagesByModel: MINIMAX_H3_MAX_INPUT_IMAGES_BY_MODEL,
         maxInputAudios: 0,
         maxInputAudiosByModel: MINIMAX_H3_MAX_INPUT_AUDIOS_BY_MODEL,
@@ -576,6 +581,7 @@ export function buildMinimaxVideoGenerationProvider(
       const downloadVideoFromUrl = (url: string) =>
         downloadGeneratedVideoAsset({
           url,
+          overflowUrl: url,
           timeoutMs: downloadTimeoutMs ?? DEFAULT_TIMEOUT_MS,
           defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
           fetchFn: fetch,

@@ -12,6 +12,7 @@ import {
   sqliteExtendedResultCode,
 } from "../infra/sqlite-error-diagnostics.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
+import { setSqliteWalAutoCheckpoint } from "../infra/sqlite-wal-write-admission.js";
 import { exchangeSqliteDatabaseAdmissions } from "../infra/sqlite-worker-database-admission-relay.js";
 import { assertExistingDatabaseIdentity } from "../infra/sqlite-worker-identity.js";
 import { serveWorkerMemorySamples } from "../infra/worker-memory.js";
@@ -114,7 +115,17 @@ async function startHeartbeat(
     const database = openTrackedStateDatabase(params.path, {
       existingOnly: true,
       expectedIdentity: params.expectedIdentity,
+      // FULL fsynced every renew COMMIT while it held the state write lock. A renewal lost on
+      // power loss only leaves the previous, still-future expiry; the next tick renews again.
+      synchronous: "NORMAL",
     });
+    try {
+      // SQLite applies its checkpoint threshold per connection, including the heartbeat writer.
+      setSqliteWalAutoCheckpoint(database);
+    } catch (error) {
+      closeTrackedStateDatabase(database);
+      throw error;
+    }
     return { database, close: () => closeTrackedStateDatabase(database) };
   }
   function openHeartbeatDatabase() {
@@ -178,6 +189,7 @@ async function startHeartbeat(
     identity: params.identity,
     leaseMs: params.leaseMs,
     intervalMs: params.heartbeatMs,
+    isActive: () => Atomics.load(shared, state.status) < state.closed,
     execute: (operation) => withRenewalProgress(() => withHeartbeatDatabase(operation)),
     complete: (outcome) =>
       runAutomatic(() => renewInWorker(false, "automatic-renewal", outcome), "automatic-renewal"),
@@ -246,6 +258,7 @@ async function startHeartbeat(
     }
     let expiresAt: number | undefined;
     let contentionError: unknown;
+    let retryAt: number | undefined;
     attempt += 1;
     try {
       if (outcome && "error" in outcome) {
@@ -275,7 +288,19 @@ async function startHeartbeat(
               processOwner?.identity,
             );
           },
-          { operationLabel: "state.lease.renew", logger: { warn() {} } },
+          {
+            operationLabel: "state.lease.renew",
+            databaseLabel: "shared-state",
+            logger: {
+              warn(message, meta) {
+                if (message === "slow SQLite transaction hold" && meta) {
+                  port.postMessage({
+                    slowHold: { ...meta, leaseHeartbeatPhase: path },
+                  } satisfies LeaseHeartbeatReply);
+                }
+              },
+            },
+          },
         );
       expiresAt = outcome
         ? outcome.expiresAt
@@ -327,6 +352,9 @@ async function startHeartbeat(
       }
       assertDatabaseAccess();
       expiresAt = readOpenClawStateLeaseExpiry(db, params.identity);
+      if (outcome && "error" in outcome && !isPostgresSqlConnection(db)) {
+        retryAt = outcome.retryAt;
+      }
     }
     observeDurableExpiry(expiresAt);
     if (expiresAt === undefined) {
@@ -338,11 +366,13 @@ async function startHeartbeat(
     clearTimeout(heartbeat);
     retainedDatabase?.renewals.cancel(scheduledRenewal);
     if (
-      contentionError === undefined &&
+      (contentionError === undefined || retryAt !== undefined) &&
       processOwner === undefined &&
-      (!params.deferActivation || Atomics.load(shared, state.status) === state.ready)
+      (!params.deferActivation ||
+        path === "activation" ||
+        Atomics.load(shared, state.status) === state.ready)
     ) {
-      retainedDatabase?.renewals.schedule(scheduledRenewal, expiresAt);
+      retainedDatabase?.renewals.schedule(scheduledRenewal, expiresAt, retryAt);
       return expiresAt;
     }
     heartbeat = setTimeout(

@@ -41,6 +41,7 @@ import { useApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
 import { requestDebugOverlayToggle } from "./debug-overlay-contract.ts";
+import { bindDebugPaneHistory } from "./debug-pane-history.ts";
 import { CommandLaneRows } from "./lane-table.tsx";
 import "../../styles/debug-data.css";
 
@@ -109,6 +110,11 @@ export function DebugPage() {
   let agent = context.settingsAgentSelection.state.selectedId;
   let client = context.gateway.snapshot.client;
   let needsRefresh = true;
+  let diagnosticsReady = false;
+  let host!: HTMLElement;
+  let lanesPane!: HTMLDivElement;
+  let modelsRow!: HTMLDivElement;
+  let paneHistory: ReturnType<typeof bindDebugPaneHistory>;
   const polling = useVisiblePoll(3000, () => void loadLiveDiagnostics());
   const diagnostics = createPageRequest(publish, {
     task: ([source, selectedAgent]: Parameters<typeof loadGatewayDiagnostics>, { signal }) =>
@@ -116,9 +122,12 @@ export function DebugPage() {
     onComplete: (data) => {
       state.data = data;
       state.diagnosticsError = state.liveError = null;
+      diagnosticsReady = true;
+      paneHistory?.present();
     },
     onError: (error) => {
       state.diagnosticsError = formatUiError(error);
+      paneHistory?.cancel();
     },
   });
   const live = createPageRequest(() => {}, {
@@ -165,6 +174,8 @@ export function DebugPage() {
 
   function invalidate() {
     diagnostics.cancel();
+    diagnosticsReady = false;
+    paneHistory?.cancel();
     live.cancel();
     needsRefresh = true;
     callEpoch += 1;
@@ -178,6 +189,7 @@ export function DebugPage() {
     }
     if (!hasOperatorReadAccess(context.gateway.snapshot.hello?.auth ?? null)) {
       needsRefresh = false;
+      paneHistory?.cancel();
       state.diagnosticsError = formatMissingOperatorReadScopeMessage("gateway diagnostics");
       publish();
       return;
@@ -209,6 +221,12 @@ export function DebugPage() {
     }
   }
   onSettled(() => {
+    paneHistory = bindDebugPaneHistory({
+      host,
+      panes: () => ({ lanes: lanesPane, models: modelsRow.firstElementChild }),
+      scope: () => ({ client, agent }),
+      ready: () => diagnosticsReady,
+    });
     const stopGateway = context.gateway.subscribe(() => {
       const snapshot = context.gateway.snapshot;
       if (lifecycle.transition(snapshot)) {
@@ -239,6 +257,7 @@ export function DebugPage() {
     void loadDiagnostics();
     return () => {
       invalidate();
+      paneHistory?.stop();
       stopSelection();
       stopGateway();
       lifecycle.dispose();
@@ -371,7 +390,12 @@ export function DebugPage() {
             </button>
           }
         >
-          <div class="data-table-container command-lanes-table-wrap">
+          <div
+            ref={(element) => {
+              lanesPane = element;
+            }}
+            class="data-table-container command-lanes-table-wrap"
+          >
             <table class="data-table command-lanes-table settings-table--stacked" role="table">
               <thead>
                 <tr>
@@ -486,7 +510,13 @@ export function DebugPage() {
           </Show>
         </Section>
         <Section title={t("debug.modelsTitle")} description={t("debug.modelsSubtitle")}>
-          <div class="settings-row settings-row--stacked" data-settings-info>
+          <div
+            ref={(element) => {
+              modelsRow = element;
+            }}
+            class="settings-row settings-row--stacked"
+            data-settings-info
+          >
             <CodeBlock title={t("debug.modelsTitle")} value={read("data").models} />
           </div>
         </Section>
@@ -519,7 +549,11 @@ export function DebugPage() {
   }
 
   return (
-    <openclaw-debug-page>
+    <openclaw-debug-page
+      ref={(element) => {
+        host = element;
+      }}
+    >
       <SettingsPageHeader title={t("tabs.debug")} />
       <SettingsWorkspace>
         <DebugPageView />

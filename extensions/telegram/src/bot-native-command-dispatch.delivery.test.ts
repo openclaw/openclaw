@@ -271,6 +271,34 @@ describe("Telegram native argument menus", () => {
     expect(latest?.text).toContain(sentMenu().text);
   });
 
+  it("uses the routed agent cutoff in both the /fast status and button", async () => {
+    const cfg = commandConfig({
+      agents: {
+        ownership: "explicit",
+        defaults: {
+          model: "native-test/plain",
+          models: { "native-test/plain": { params: { fastAutoOnSeconds: 30 } } },
+        },
+        entries: {
+          main: {},
+          alpha: {
+            fastModeDefault: "auto",
+            models: { "native-test/plain": { params: { fastAutoOnSeconds: 15 } } },
+          },
+        },
+      },
+      bindings: [{ agentId: "alpha", match: { channel: "telegram", accountId: "default" } }],
+    });
+    await dispatchCommand(cfg, "/fast", 3115, {}, true);
+    const menu = sentMenu();
+    expect(menu.text).toContain("Current fast mode: auto (15 sec)");
+    expect(menu.text).not.toContain("30 sec");
+    expect(menu.reply_markup.inline_keyboard.flat()).toContainEqual({
+      text: "auto (15 sec)",
+      callback_data: "tgcmd:/fast auto",
+    });
+  });
+
   it.each(["parent", "off"] as const)(
     "uses the %s model settings for a DM-topic keyboard",
     async (thinking) => {
@@ -513,7 +541,7 @@ describe("Telegram registered plugin delivery", () => {
     await bot.handleUpdate({ update_id: 3211, message: groupCommand("/plug", 77) });
     expect(effects().filter(({ method }) => method === "sendDocument")).toHaveLength(1);
     expect(effects().at(-1)?.payload).toMatchObject({
-      text: "Workspace report\n⚠️ private.pdf: Delivery failed. Try sending this file again.",
+      text: "Workspace report\n⚠️ private.pdf: Delivery failed. Try again.",
       message_thread_id: 77,
     });
   });
@@ -658,6 +686,29 @@ describe("Telegram registered plugin delivery", () => {
     expect(harness.replySpy).not.toHaveBeenCalled();
   });
 
+  it("exposes a typed target only after the first command creates its transcript", async () => {
+    const cfg = pluginConfig();
+    const hasTarget: boolean[] = [];
+    registerCommand(
+      async (ctx) => {
+        hasTarget.push(Boolean(ctx.sessionTarget));
+        if (!ctx.sessionTarget) {
+          return { text: "First command" };
+        }
+        const latest = await readLatestAssistantTextByIdentity(ctx.sessionTarget);
+        return { text: `Previous reply was ${latest?.text}` };
+      },
+      { progress: false },
+    );
+    await dispatchCommand(cfg, "/plug", 3207, { message_id: 32107 });
+    await dispatchCommand(cfg, "/plug", 3208, { message_id: 32108 });
+    expect(hasTarget).toEqual([false, true]);
+    expect(effects().map(({ payload }) => payload.text)).toEqual([
+      "First command",
+      "Previous reply was First command",
+    ]);
+  });
+
   it("lets a plugin read the persisted forum transcript despite a stale legacy file", async () => {
     const cfg = pluginConfig({
       groupAllowFrom: [String(from.id)],
@@ -684,15 +735,21 @@ describe("Telegram registered plugin delivery", () => {
     }
     registerCommand(
       async (ctx) => {
-        const marker = parseSqliteSessionFileMarker(ctx.sessionFile);
-        if (!marker || !ctx.sessionId || !ctx.sessionKey) {
+        if (!ctx.sessionTarget) {
           return { text: "No usable transcript identity" };
         }
-        const latest = await readLatestAssistantTextByIdentity({
-          ...marker,
-          sessionId: ctx.sessionId,
-          sessionKey: ctx.sessionKey,
+        expect(ctx.sessionTarget).toEqual({
+          agentId: "main",
+          sessionId: "plugin-forum-current-session",
+          sessionKey,
+          storePath: cfg.session!.store!,
         });
+        expect(parseSqliteSessionFileMarker(ctx.sessionFile)).toEqual({
+          agentId: ctx.sessionTarget.agentId,
+          sessionId: ctx.sessionId,
+          storePath: ctx.sessionTarget.storePath,
+        });
+        const latest = await readLatestAssistantTextByIdentity(ctx.sessionTarget);
         return { text: latest?.text ?? "No transcript found" };
       },
       { progress: false },

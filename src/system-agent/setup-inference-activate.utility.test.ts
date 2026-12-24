@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveConfiguredPrimaryModelForAgent } from "../agents/utility-model.js";
 import { migrateLegacyConfig } from "../commands/doctor/shared/legacy-config-migrate.js";
-import { clearConfigCache, readConfigFileSnapshot as readSnapshot } from "../config/config.js";
+import { readConfigFileSnapshot as readSnapshot } from "../config/config.js";
 import { resolveAgentModelPrimaryValue as primaryModel } from "../config/model-input.js";
 import { buildCatalogModel } from "../plugin-sdk/provider-catalog.test-support.js";
 import { createPluginDoctorConfigContractsFixture } from "../plugins/doctor-contract-registry.test-fixtures.js";
@@ -17,7 +17,6 @@ describe("setup utility activation", () => {
   const utilityDetection = { utilityModel: modelRef, setupModel: modelRef, setupComplete: false };
   async function writeUtilityConfig(configPath: string, config: unknown) {
     await fs.writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`);
-    clearConfigCache();
   }
   it.each([modelRef, "legacy/working", undefined])(
     "preserves implicit primary %s across utility login",
@@ -104,7 +103,6 @@ describe("setup utility activation", () => {
       defaults.utilityModel = `${authoredModel}@${profile[0]}`;
       const authoredConfig = `${JSON.stringify(config, null, 2)}\n`;
       await fs.writeFile(setup.configPath, authoredConfig);
-      clearConfigCache();
 
       const detected = await setup.detect();
       expect(detected).toMatchObject(utilityDetection);

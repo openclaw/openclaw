@@ -1,4 +1,5 @@
 import type { GatewaySessionRow } from "../../api/types.ts";
+import { pendingReconnectDispatch, pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
 import { resolveControlUiAuthToken } from "../../app/control-ui-auth.ts";
 import type { ExecApprovalDecision } from "../../app/exec-approval.ts";
@@ -52,7 +53,9 @@ import { resolvePlacementComposer } from "./chat-pane-placement.ts";
 import { dismissChatError } from "./chat-pane-state.ts";
 import { markQueuedChatSendsWaitingForReconnect } from "./chat-queue-reconnect.ts";
 import { stopChatRealtimeTalk } from "./chat-realtime.ts";
+import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
+import { resetChatSending } from "./chat-send-state.ts";
 import { retireChatModelSelectionOwnership } from "./chat-session.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import {
@@ -262,8 +265,8 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
           : undefined,
       onApprovalDecision:
         overlays && visible
-          ? (approvalId: string, decision: ExecApprovalDecision) =>
-              overlays.decideApproval(decision, approvalId, inlineApproval ?? undefined)
+          ? (approvalId: string, decision: ExecApprovalDecision, ...note: [string?]) =>
+              overlays.decideApproval(decision, approvalId, inlineApproval ?? undefined, ...note)
           : undefined,
     };
   }
@@ -326,9 +329,6 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       !this.sidebarLayoutSource ||
       layoutClientChanged ||
       (snapshot.phase === "connected" && !this.sidebarLayoutSource.ready);
-    if (clientChanged) {
-      this.replaceStagedAttachmentGatewayOwner(snapshot.client);
-    }
     if (snapshot.phase !== "connected" || clientChanged) {
       const presence =
         snapshot.phase === "connected" ? this.context.gateway.readPresence?.() : undefined;
@@ -366,84 +366,92 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       snapshot.client?.offlineRecoveryRetired === true ||
       (snapshot.phase === "connected" && !hasOperatorSelfReadAccess(snapshot.hello?.auth ?? null));
     const metadataOwnerChanged = state.client !== snapshot.client || reactionOwnerChanged;
-    if (sourceChanged || metadataOwnerChanged) {
-      retireChatMetadataRequests(state, { keepPresentation: !metadataOwnerChanged });
-    }
-    if (draftOwnerChanged || reactionOwnerChanged) {
-      this.sessionCompanionThreads.retire();
-    }
-    if (sourceChanged) {
-      if (state.chatSessionMessageSubscription) {
-        disposeSelectedSessionMessageSubscription(state);
+    chatRunPresentation(state).batch(() => {
+      if (sourceChanged || metadataOwnerChanged) {
+        retireChatMetadataRequests(state, { keepPresentation: !metadataOwnerChanged });
       }
-      this.retireTranscriptReads(true);
-      this.retireDetailsOutputs();
-      this.resetSessionReadAcknowledgements();
-      this.headerPresentation.continueInTerminalDialog = null;
-      cancelChatScroll(state);
-      releaseChatMediaResourceOwner(state);
-      if (wasConnected) {
-        if (snapshot.phase === "connected") {
-          markQueuedChatSendsWaitingForReconnect(state);
+      if (sourceChanged) {
+        if (state.chatSessionMessageSubscription) {
+          disposeSelectedSessionMessageSubscription(state);
         }
-        state.chatSending = false;
-        state.chatSendingScopeKey = null;
+        this.retireTranscriptReads(true);
+        this.retireDetailsOutputs();
+        this.resetSessionReadAcknowledgements();
+        this.headerPresentation.continueInTerminalDialog = null;
+        cancelChatScroll(state);
+        releaseChatMediaResourceOwner(state);
+        if (wasConnected) {
+          if (snapshot.phase === "connected") {
+            markQueuedChatSendsWaitingForReconnect(state);
+          }
+          resetChatSending(state);
+        }
+        this.connectionGeneration += 1;
+        if (state.chatInputRecall) {
+          state.chatInputRecall.pending = undefined;
+        }
+        this.retireReplyMessages();
+        this.retireHeaderSessionMutations();
+        invalidateChatAvatarCache(state);
+        state.assistantIdentityRequestVersion += 1;
+        this.resetSessionSuggestions();
+        if (reactionOwnerChanged) {
+          this.resetSessionReactions();
+        }
+        this.clearTypingActors();
+        this.sessionDiscussion.clear();
+        this.sessionDiscussionPanels.clear();
+        this.sessionParticipationTracker.reset();
+        if (state.client !== snapshot.client) {
+          reconcileChatRunLifecycle(state, {
+            clearLocalRun: true,
+            clearToolStream: true,
+            clearRunStatus: true,
+            publishRunState: false,
+          });
+          state.pendingAbort = null;
+        }
+        this.collaboration.sharingStates = new Map();
+        this.sessionSharingHydrationTargets.clear();
+        state.chatSessionApprovalQueue = [];
+        state.chatSessionApprovalReplay = undefined;
+        state.guardianNotices = [];
+        state.pendingHistoryNotice = null;
+        state.chatContextHandoff = null;
+        state.providerPolicyNotice = null;
+        this.resetSessionPullRequests();
+        this.resetOlderMessagesViewport();
+        state.chatLoading = false;
       }
-      this.connectionGeneration += 1;
-      if (state.chatInputRecall) {
-        state.chatInputRecall.pending = undefined;
+      if (
+        sourceChanged ||
+        (previousAssistantAgentId !== assistantAgentId &&
+          isUiSelectedGlobalSessionKey(state, state.sessionKey))
+      ) {
+        retireChatModelSelectionOwnership(state);
+        this.swarm.hydrator?.dispose();
+        this.swarm.hydrator = null;
       }
-      this.retireReplyMessages();
-      this.retireHeaderSessionMutations();
-      invalidateChatAvatarCache(state);
-      state.assistantIdentityRequestVersion += 1;
-      this.resetSessionSuggestions();
-      if (reactionOwnerChanged) {
-        this.resetSessionReactions();
+      if (sourceChanged && snapshot.phase === "connected") {
+        // A previous connection's roster must not override the new hello's
+        // defaults while its authoritative roster refresh is still pending.
+        state.agentsList = null;
       }
-      this.clearTypingActors();
-      this.sessionDiscussion.clear();
-      this.sessionDiscussionPanels.clear();
-      this.sessionParticipationTracker.reset();
-      if (state.client !== snapshot.client) {
-        reconcileChatRunLifecycle(state, {
-          clearLocalRun: true,
-          clearToolStream: true,
-          clearRunStatus: true,
-          publishRunState: false,
-        });
-        state.pendingAbort = null;
+      state.client = snapshot.client;
+      state.connected = snapshot.phase === "connected";
+      state.gatewayWorkPaused = state.connected && !readsAvailable;
+      state.connectionEpoch = this.connectionGeneration;
+      state.hello = snapshot.hello;
+      state.selfUser = snapshot.selfUser ?? null;
+      state.assistantAgentId = assistantAgentId;
+      if (clientChanged) {
+        this.replaceStagedAttachmentGatewayOwner(snapshot.client);
       }
-      this.collaboration.sharingStates = new Map();
-      this.sessionSharingHydrationTargets.clear();
-      state.chatSessionApprovalQueue = [];
-      state.chatSessionApprovalReplay = undefined;
-      state.guardianNotices = [];
-      state.providerPolicyNotice = null;
-      this.resetSessionPullRequests();
-      this.resetOlderMessagesViewport();
-      state.chatLoading = false;
-    }
-    if (
-      sourceChanged ||
-      (previousAssistantAgentId !== assistantAgentId &&
-        isUiSelectedGlobalSessionKey(state, state.sessionKey))
-    ) {
-      retireChatModelSelectionOwnership(state);
-      this.swarm.hydrator?.dispose();
-      this.swarm.hydrator = null;
-    }
-    state.client = snapshot.client;
-    state.connected = snapshot.phase === "connected";
-    state.gatewayWorkPaused = state.connected && !readsAvailable;
+    });
     synchronizeInitialChatSnapshotConnection(state);
     const recoveryReady = readsAvailable && Boolean(state.client?.recoveryScopeReady);
     const resumeOutboxes = recoveryReady && (clientChanged || !this.outboxRecoveryReady);
     this.outboxRecoveryReady = recoveryReady;
-    state.connectionEpoch = this.connectionGeneration;
-    state.hello = snapshot.hello;
-    state.selfUser = snapshot.selfUser ?? null;
-    state.assistantAgentId = assistantAgentId;
     this.refreshBoardSubscriptions();
     const routeSessionKey = this.sessionKey.trim();
     const catalogRouteKey = parseCatalogSessionKey(routeSessionKey);
@@ -545,6 +553,7 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       state.assistantAvatarReason = identity.avatarReason ?? null;
     }
     if (snapshot.phase !== "connected") {
+      this.renewPresentedChatBranches();
       if (wasConnected) {
         const currentSessionId =
           typeof state.currentSessionId === "string" ? state.currentSessionId.trim() : "";
@@ -559,6 +568,8 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       resetToolStream(state, { preserveStreamSegments: state.chatRunId !== null });
       return;
     }
+    const dispatch = snapshot.client && pendingReconnectDispatch(snapshot.client);
+    const release = dispatch?.owner === this ? dispatch.release : undefined;
     this.refreshSwarmRoster();
     if (
       (this.connectedClient !== snapshot.client || (sourceChanged && catalogRouteKey)) &&
@@ -576,6 +587,13 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
         if (!clientIsCurrent()) {
           return;
         }
+        const reply = pendingReconnectReply(startupClient);
+        if (
+          reply &&
+          (!(await reply) || !clientIsCurrent() || state.sessionKey !== startupSessionKey)
+        ) {
+          return;
+        }
         const agentsList = await this.context.agents.ensureList();
         if (!clientIsCurrent()) {
           return;
@@ -583,6 +601,7 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
         if (agentsList) {
           applyChatAgentsList(state, agentsList, startupClient);
           this.refreshBoardSubscriptions();
+          this.renewPresentedChatBranches();
         }
       };
       this.connectedClient = startupClient;
@@ -596,7 +615,9 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       this.headerPresentation.platform = null;
       if (catalogRouteKey) {
         void this.loadHeaderPlatform(startupClient, startupGeneration);
-        void this.loadCatalogSession(catalogRouteKey, false);
+        void this.loadCatalogSession(catalogRouteKey, false).finally(() => {
+          void finishStartup();
+        });
         return;
       }
       const historyRefresh = refreshPageChat(state, {
@@ -605,6 +626,14 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
         deferBranches: true,
         historyLoad: resumedHistory,
       });
+      if (release) {
+        const resumeIfBlocked = () => {
+          if (!startupClient.recoveryScopeReady) {
+            release();
+          }
+        };
+        void historyRefresh.then(resumeIfBlocked, resumeIfBlocked);
+      }
       this.deferSessionHydrationUntilTranscript(
         startupSessionKey,
         historyRefresh.then(() => getChatHistoryLoadState(state).phase === "committed"),
@@ -621,8 +650,14 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
     }
     if (resumeOutboxes && !catalogRouteKey) {
       this.chatState.composerPersistence.persistChangedState();
-      void resumeStoredChatOutboxes(state);
+      const resumed = resumeStoredChatOutboxes(state);
+      if (release) {
+        void resumed.then(release, release);
+      }
+    } else if (clientChanged && (!readsAvailable || !snapshot.hello?.auth?.recoveryScope)) {
+      release?.();
     }
     this.reconcileWaitingApprovalSnapshot();
+    this.renewPresentedChatBranches();
   }
 }

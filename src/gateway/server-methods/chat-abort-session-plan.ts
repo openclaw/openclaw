@@ -1,4 +1,7 @@
-import { captureSessionMcpRuntimeRetirement } from "../../agents/agent-bundle-mcp-manager-cleanup.js";
+import {
+  captureSessionMcpRuntimeRetirement,
+  startSessionMcpRuntimeRetirement,
+} from "../../agents/agent-bundle-mcp-manager-cleanup.js";
 import { captureExecRequestCancellation } from "../../agents/bash-process-control.js";
 import type { SubagentRequestSessionOrigin } from "../../agents/subagents/registry/subagent-exec-request-ownership.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
@@ -26,6 +29,7 @@ import {
   type SessionStopRequest,
   type SessionStopExecution,
 } from "../../sessions/session-controller.stop.js";
+import { captureWaitingRestartTurns } from "../../sessions/session-restart-waiting-turns.js";
 import {
   isExplicitRunStopSource,
   notifySessionRunStopped,
@@ -86,9 +90,19 @@ export function prepareChatSessionAbort(
     {
       sessionKey: params.sessionKey,
       sessionId: params.requiredSessionId ?? params.sessionId,
+      includeUnboundActions:
+        params.requiredSessionId === undefined &&
+        (params.stopSource === "client-session" || params.stopSource === "channel-user"),
       agentId: params.agentId,
     },
     acceptsRequest,
+  );
+  const waitingTurns = captureWaitingRestartTurns(
+    {
+      sessionKeys: isExplicitRunStopSource(params.stopSource) ? sessionKeys : [],
+      agentId: params.agentId,
+    },
+    resolveGatewayContext,
   );
   const sessionOrigin = captureSessionAbortRequestOrigin(params, acceptsRequest);
   const includesSource = (input: SessionControllerInput) =>
@@ -201,6 +215,7 @@ export function prepareChatSessionAbort(
     queuedPlan.hasUnauthorizedRuns ||
     refusedInputs.size > 0 ||
     refusedOperations.size > 0 ||
+    waitingTurns.turns.some(() => !canRequesterAbortChatRun({}, requester)) ||
     (hasWorkerRun && !hasControllerRepresentedWorkerRun && !params.requester.isAdmin);
   const hasProtectedLifecycleRuns = hasProtectedActiveRuns || queuedPlan.hasProtectedRuns;
   const hasUnauthorizedProtectedOwner =
@@ -283,6 +298,7 @@ export function prepareChatSessionAbort(
       ...capturedTargets.map(({ runId }) => runId),
       ...[...controllerRuns.values()].map(({ runId }) => runId),
       ...stopCapture.effects.flatMap((effect) => (effect.run?.runId ? [effect.run.runId] : [])),
+      ...waitingTurns.runIds,
       ...(params.requester.isAdmin && canCancelWorkerSession
         ? (workerCancellation?.runIds ?? [])
         : []),
@@ -319,9 +335,7 @@ export function prepareChatSessionAbort(
     }
     const onCancelled: NonNullable<SessionStopRequest["onCancelled"]> = (target) => {
       for (const retirement of mcpRetirements.get(target) ?? []) {
-        const closing = retirement.retire(() => {});
-        terminalWrites.push(closing);
-        void closing.catch(() => undefined);
+        startSessionMcpRuntimeRetirement(retirement);
       }
       const source = "instance" in target ? targetByInput.get(target) : undefined;
       const controllerRun = controllerRuns.get(target);
@@ -392,7 +406,12 @@ export function prepareChatSessionAbort(
           cancelWorker();
         }
         if (commands.cancel()) {
+          result.aborted = true;
           commands.requestRunIds.forEach(recordRun);
+        }
+        if (!hasUnauthorizedOwner && waitingTurns.stop()) {
+          result.aborted = true;
+          waitingTurns.runIds.forEach(recordRun);
         }
       }
     };
@@ -460,13 +479,15 @@ export function prepareChatSessionAbort(
     abort: abortAuthorizedRuns,
     async finish() {
       let stopFailure: unknown;
+      params.markPhase?.("stopSettlement");
       try {
         await stopExecution?.completed;
       } catch (error) {
         stopFailure = error;
       }
+      params.markPhase?.("terminalPersistence");
       const abortedRunIds = new Set(result.runIds);
-      const [worker, terminal, exec] = await waitForChatAbortAcknowledgment(
+      const [worker, terminal, exec, waiting] = await waitForChatAbortAcknowledgment(
         Promise.allSettled([
           workerCancellationPersistence,
           Promise.all([
@@ -476,6 +497,7 @@ export function prepareChatSessionAbort(
               .map(({ entry }) => waitForChatAbortTerminalPersistence(entry)),
           ]),
           commands.settle(),
+          waitingTurns.settle(),
         ]),
       );
 
@@ -483,7 +505,7 @@ export function prepareChatSessionAbort(
       if (stopFailure !== undefined) {
         failures.add(stopFailure);
       }
-      for (const settled of [worker, terminal, exec]) {
+      for (const settled of [worker, terminal, exec, waiting]) {
         if (settled.status === "rejected") {
           failures.add(settled.reason);
         }

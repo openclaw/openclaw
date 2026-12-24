@@ -26,6 +26,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { formatExactDuration } from "../../infra/format-time/format-duration-exact.js";
 import { formatDurationHuman } from "../../infra/format-time/format-duration.ts";
 import { formatTimestamp } from "../../logging/timestamps.js";
+import { normalizeAgentIdSelectorStrict } from "../../routing/session-key.js";
 import { defaultRuntime, ExitError, type RuntimeEnv } from "../../runtime.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { formatCliCommand } from "../command-format.js";
@@ -47,12 +48,26 @@ export async function assertCronCliJobSpec(job: Parameters<typeof assertSupporte
   }
 }
 
-export function parseCronStringOption(value: unknown, flag: string): string | undefined {
-  const parsed = normalizeOptionalString(value);
+export function parseCronStringOption(
+  value: unknown,
+  flag: string,
+  read = normalizeOptionalString,
+): string | undefined {
+  const parsed = read(value);
   if (typeof value === "string" && !parsed) {
     throw new CronCliError(`${flag} must not be blank`);
   }
   return parsed;
+}
+
+export function requireCronAgentId(value: string): string {
+  const id = normalizeAgentIdSelectorStrict(value);
+  if (!id.ok) {
+    throw new CronCliError(
+      `Invalid --agent id. Use "${formatCliCommand("openclaw agents list")}" to see configured agents.`,
+    );
+  }
+  return id.value;
 }
 
 export function parseCronThinkingOption(value: unknown): string | undefined {

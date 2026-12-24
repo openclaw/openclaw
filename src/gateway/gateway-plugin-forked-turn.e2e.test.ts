@@ -84,6 +84,8 @@ describe("plugin forked turns through the real Gateway", () => {
             {
               ok: true,
               runId,
+              readOnly: false,
+              model: { provider: "mock-openai", model: "fork-proof" },
               text: "FORK_DONE",
               source: { sessionId, lifecycleRevision: expect.anything() },
               error: undefined,

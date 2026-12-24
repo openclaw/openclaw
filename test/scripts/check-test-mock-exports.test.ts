@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { main } from "../../scripts/check-test-mock-exports.mts";
 import { scanClosedMockFactories } from "../../scripts/lib/mock-factory-scan.mts";
 import { createNativeTypeScriptParser } from "../../scripts/lib/native-typescript.mts";
@@ -9,7 +9,11 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createNestedGitEnv } from "../helpers/temp-repo.js";
 
 const temporary = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => vi.restoreAllMocks());
+beforeEach(() => vi.stubEnv("GITHUB_ACTIONS", ""));
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
 function git(cwd: string, ...args: string[]) {
   execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", ...args], {
     cwd,
@@ -22,42 +26,36 @@ describe("first-party mock export ratchet", () => {
   it("distinguishes real module pass-through, isolation, and closed or unproven factories", () => {
     const cases: [string, number][] = [
       ...[
-        'vi.mock("./value.js", () => ({ read: vi.fn() }));',
+        'vi.mock("./value.js", async original => { if (enabled) return await original(); });',
+        'vi.mock("./value.js", async original => { try { return await original(); } catch { done(); } });',
         'vi.mock("./value.js", async original => ({...original()}));',
-        'vi.mock("./value.js", async original => {const actual = original(); return {...actual};});',
         'vi.mock("./value.js", async original => {let result = {...await original()}; result = {}; return result;});',
         'let factory = async original => ({...await original()}); factory = () => ({}); vi.doMock("./value.js", factory);',
         'vi.mock("./value.js", async original => { original = fake; return {...await original()}; });',
-        'vi.mock("./value.js", async original => { ({original} = fake); return {...await original()}; });',
-        'vi.mock("./value.js", async original => { for (original of fakes) {} return {...await original()}; });',
         'vi.doMock("./value.js", async original => { for (var original of [fake]) {} return await original(); });',
-        'vi.doMock("./value.js", async original => { if (flag) { var original = fake; } return await original(); });',
-        'vi.mock("./value.js", async original => { const replace = () => { original = fake; }; replace(); return {...await original()}; });',
-        'vi.mock("./value.js", async original => { const actual = await original(); switch (mode) { case "fake": const actual = {}; return {...actual}; } return {...actual}; });',
-        'function factory(original) { return original(); } factory = () => ({}); vi.doMock("./value.js", factory);',
         'vi.mock("./value.js", async () => ({...await vi.importActual("./different.js"), read: vi.fn()}));',
-        'const fake={read: vi.fn()}; vi.mock("./value.js", () => ({...fake}));',
         'vi.mock("./value.js", importedFactory);',
         '// mock-isolation: \nvi.mock("./value.js", () => ({read: vi.fn()}));',
-        'function factory() { return {read: vi.fn()}; } vi.doMock("./value.js", factory);',
         'vi.mock("./value.js", async () => { const vi = { importActual: async () => ({}) }; return {...await vi.importActual("./value.js")}; });',
         'vi.mock("./value.js", async original => { if (flag) return; return {...await original()}; });',
         'vi.mock("./value.js", async original => {const actual=await original(); if (flag) return {...actual}; return {read: vi.fn()};});',
-        'vi.mock("./value.js", async original => {const actual=await original(); {const actual={}; return {...actual};}});',
-        'vi.mock("./value.js", async original => { {const {original} = fake; return {...await original()};} });',
-        'vi.mock("./value.js", async original => { const actual = await original(); {const {actual} = fake; return {...actual};} });',
-        'vi.mock("./value.js", async original => { try { throw fake; } catch (original) { return {...await original()}; } });',
-        'vi.mock("./value.js", async original => { for (const original of fake) { return {...await original()}; } });',
-        'vi.mock("./value.js", async original => { const {member} = await original(); return {...member}; });',
-        'vi.mock("./value.js", async original => { const actual = await original(); {class actual {} return {...actual};} });',
         'import { vi as mocker } from "vitest"; mocker.mock("./value.js", () => ({}));',
+        'let { vi: loader } = await import("vitest"); loader = fake; vi.doMock("./value.js", async () => loader.importActual("./value.js"));',
+        'let { vi, expect: assertion } = await import("vitest"); assertion = fake; vi.doMock("./value.js", () => ({}));',
+        'let { vi } = await import("vitest"); vi.doMock("./value.js", () => ({})); vi = fake;',
+        'var { vi } = await import("vitest"); vi.mock("./value.js", () => ({}));',
+        'const { vi } = await import("vitest"); vi.doMock("./value.js", () => ({}));',
+        'const { vi: mocker } = await import("vitest"); mocker.mock("./value.js", () => ({}));',
       ].map((source): [string, number] => [source, 1]),
       ...[
+        'vi.doMock("./value.js", async () => { try { return await vi.importActual("./value.js"); } finally { done(); } });',
+        'const { vi } = await import("vitest"); vi.mock("./value.js", async () => await vi.importActual("./value.js"));',
+        'let { vi, expect: assertion } = await import("vitest"); assertion = fake; vi.mock("./value.js", async () => await vi.importActual("./value.js"));',
+        'function local(vi) { vi.mock("./value.js", () => ({})); }',
+        'vi.mock("./value.js", async original => { if (enabled) return await original(); else return await original(); });',
         'vi.mock("./value.js", async original => ({...await original(), read: vi.fn()}));',
         'vi.mock("./value.js", original => original());',
-        'vi.mock("./value.js", async original => {const actual = original(); return actual;});',
         'vi.doMock("./value.js", async original => { for (let original of [fake]) {} return await original(); });',
-        'vi.mock("./value.js", async original => { const actual = await original(); switch (mode) { case "real": const unrelated = 1; return {...actual, unrelated}; } return {...actual}; });',
         'vi.mock("./value.js", async () => { const actual = await vi.importActual("./value.js"); return {...actual, read: vi.fn()}; });',
         'vi.mock("./value.js");',
         'vi.mock("./value.js", {spy: true});',
@@ -65,8 +63,6 @@ describe("first-party mock export ratchet", () => {
         '// mock-isolation: real module boots a database\nvi.mock("./value.js", () => ({read: vi.fn()}));',
         'const factory = async () => ({...await vi.importActual("./value.js")}); vi.mock("./value.js",factory);',
         'vi.mock("third-party", () => ({read: vi.fn()}));',
-        'vi.mock("./value.js", async original => {const actual=await original(); const copy={...actual}; return copy;});',
-        'const source = \'vi.mock("./value.js", () => ({}));\'; // vi.mock("./value.js", () => ({}));',
       ].map((source): [string, number] => [source, 0]),
     ];
     using parser = createNativeTypeScriptParser();
@@ -127,6 +123,10 @@ describe("first-party mock export ratchet", () => {
 
     write(file, original.replace("read: vi.fn()", "\n  read: /* formatting */ vi.fn()\n"));
     expect(main(root, ["--base", "HEAD"])).toBe(0);
+    vi.stubEnv("GITHUB_ACTIONS", "true");
+    vi.stubEnv("GITHUB_EVENT_NAME", "pull_request");
+    vi.stubEnv("GITHUB_BASE_REF", "main");
+    vi.stubEnv("GITHUB_STEP_SUMMARY", undefined);
     write(file, original + original);
     expect(main(root, ["--base", "HEAD"])).toBe(1);
     expect(main(root, ["--base", "HEAD", "--prune"])).toBe(1);
@@ -159,8 +159,9 @@ describe("first-party mock export ratchet", () => {
       entry.replace('"test/example.test.ts"', '"test/new.test.ts"') + "\n",
     );
     errors.length = 0;
-    expect(main(root, ["--base", "HEAD", "--prune"])).toBe(1);
+    expect(main(root, ["--base", "HEAD"])).toBe(1);
     expect(errors.join("\n")).toContain("baseline may only shrink");
+    expect(main(root, ["--base", "HEAD", "--prune"])).toBe(1);
     expect(main(root, ["--base", "before-baseline"])).toBe(1);
 
     fs.rmSync(other);

@@ -303,7 +303,7 @@ export const zh_TW = {
       localGateway: "Gateway：在本機執行，僅供這台機器使用（token 認證）。",
       applyPrompt: "回覆 **yes**，我就會為你完成這些設定。",
       security:
-        "請注意：你的智慧代理將取得這台機器的實際存取權限 — https://docs.openclaw.ai/security",
+        "請注意：你的智慧代理將取得這台機器的實際存取權限 — https://docs.openclaw.ai/gateway/security",
       afterSetup:
         "完成後：輸入 `talk to agent`，就在這裡認識你的智慧代理。頻道是選用的：如果想從其他服務聊天，可以使用 `connect discord`、`connect slack`、`connect telegram`、`connect whatsapp`（或用 `channels` 檢視完整清單）。",
       setupModelNext:
@@ -388,6 +388,8 @@ export const zh_TW = {
       failureUnknown: "Completion 因未知原因失敗。",
       savedSignInModel: "使用已儲存的 {provider} 登入驗證的模型 ID（不含供應商前綴）",
       savedSignInModelNoProfile: "只輸入模型 ID。已儲存的登入資訊保持不變。",
+      savedSignInModelNotFound:
+        "找不到此模型。若要用已儲存的登入嘗試其他模型，請在下方選擇「{group}」。",
       foundNothing: "未在此機器上偵測到既有 AI 存取方式。",
       recommendedInstall: "{label} — {hint}\n  {website}",
       recommendedInstallsTitle: "建議安裝",
@@ -534,7 +536,7 @@ export const zh_TW = {
         "在 Linux 容器中會隱藏僅支援 brew 的技能安裝項，因為官方映像檔不包含 Homebrew。",
       containerBrewManual: "請使用預先安裝 Homebrew 的自訂映像檔，或手動安裝這些依賴。",
       containerInstallsTitle: "容器技能安裝",
-      docsLine: "文件：https://docs.openclaw.ai/skills",
+      docsLine: "文件：https://docs.openclaw.ai/tools/skills",
       enterEnv: "輸入 {env}",
       homebrewCommand: "顯示 Homebrew 安裝命令？",
       homebrewInstallTitle: "Homebrew 安裝",
@@ -1234,7 +1236,7 @@ export const zh_TW = {
       containerSystemdUnavailable:
         "此容器內沒有 systemd 使用者服務。OpenClaw 只會略過背景服務安裝；請以前景方式執行 Gateway，或使用你的容器 supervisor。",
       securityReminder:
-        "在你的電腦上執行 agent 存在風險，請加固設定：https://docs.openclaw.ai/security",
+        "在你的電腦上執行 agent 存在風險，請加固設定：https://docs.openclaw.ai/gateway/security",
       secretRefAuthFailed: "無法解析用於設定認證的 {field} SecretRef。",
       skipHealthNextTime: "下次也可略過此探測：{command}",
       skipControlUi: "略過 Control UI/TUI 提示。",

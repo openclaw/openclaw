@@ -84,9 +84,9 @@ export function createWebPushNotificationDestination(
     }
   >();
   return {
-    deliver(intent: NotificationIntent): void {
+    deliver(intent: NotificationIntent) {
       let stage = "subscriptions";
-      void (async () => {
+      return (async () => {
         const { agentId, sessionKeys, recipient } = intent;
         const viewedSessionKey =
           intent.category === "agent-finished" && sessionKeys.length === 1
@@ -115,7 +115,7 @@ export function createWebPushNotificationDestination(
           );
         });
         if (!eventBindings) {
-          return;
+          return false;
         }
         const publish = async (summary?: { value: string | undefined }) => {
           stage = "sender";
@@ -232,6 +232,9 @@ export function createWebPushNotificationDestination(
                 .slice(0, 32);
               return {
                 start: () => {
+                  if (intent.questionPending?.() === false) {
+                    return [];
+                  }
                   const groups = new Map<
                     string,
                     {
@@ -301,7 +304,7 @@ export function createWebPushNotificationDestination(
           groupedResults = await publish({ value: await intent.readSummary?.() });
         }
         if (!groupedResults || groupedResults === NEEDS_SUMMARY) {
-          return;
+          return false;
         }
         const results = groupedResults.flat();
         const failed = results.filter((result) => !result.ok).length;
@@ -312,6 +315,7 @@ export function createWebPushNotificationDestination(
             failed,
           });
         }
+        return results.some((result) => result.ok);
       })().catch((error: unknown) => {
         log.warn("event Web Push delivery could not complete", {
           category: intent.category,
@@ -322,6 +326,7 @@ export function createWebPushNotificationDestination(
           stack: error instanceof Error ? error.stack : undefined,
           retry: false,
         });
+        return false;
       });
     },
   };

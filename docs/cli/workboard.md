@@ -7,13 +7,12 @@ read_when:
 title: "Workboard CLI"
 ---
 
-`openclaw workboard` is the terminal surface for the bundled [Workboard plugin](/plugins/workboard). It lets an operator list cards, create a card, inspect one card, and ask the running Gateway to dispatch ready work into subagent worker runs.
+`openclaw workboard` lists, creates, and moves cards of the bundled [Workboard plugin](/plugins/workboard), and starts agent runs for ready cards.
 
-Enable the plugin before using the command:
+Enable the plugin first:
 
 ```bash
 openclaw plugins enable workboard
-openclaw gateway restart
 ```
 
 ## Usage
@@ -26,42 +25,39 @@ openclaw workboard move <id> --status <status> [--json]
 openclaw workboard dispatch [--board <id>] [--max-starts <count>] [--admin] [--url <url>] [--token <token>] [--timeout <ms>] [--json]
 ```
 
-The command uses the same plugin-owned SQLite database as the dashboard and Workboard agent tools. When a local Gateway owns the state directory, commands route through that Gateway before opening the store. With the Gateway stopped, commands acquire exclusive offline ownership and close the store before releasing it. An unavailable, older, or rejecting live Gateway never triggers a local write fallback; fix its connection or stop it through its service owner and retry. Card ids are UUIDs. Commands that accept a card id also accept an unambiguous id prefix. The compact text output shows the first 8 characters.
+- `status`: `triage`, `backlog`, `todo`, `scheduled`, `ready`, `running`, `review`, `blocked`, `done`.
+- `priority`: `low`, `normal`, `high`, `urgent`.
+- `<id>`: the full card ID, or any unique prefix. Lists show the first 8 characters.
 
-Valid `status` values: `triage`, `backlog`, `todo`, `scheduled`, `ready`, `running`, `review`, `blocked`, `done`. Valid `priority` values: `low`, `normal`, `high`, `urgent`.
+Commands work with the Gateway running or stopped, except that only a running
+Gateway can start agent runs. If a running Gateway rejects a command, fix the
+connection or stop the Gateway, then retry.
 
 ## `list`
 
 ```bash
 openclaw workboard list
 openclaw workboard list --board default --status ready
-openclaw workboard list --json
 ```
 
-Text output is compact:
+Columns are ID, status, priority, board, agent, and title:
 
 ```text
 7f4a2c10  ready     high    default agent-a  Fix stale worker heartbeat
 ```
 
-Columns are id prefix, status, priority, board id, optional agent id, and title.
-
-An invalid `--status` exits with an error listing the allowed values instead of returning an empty list.
-
-| Flag                 | Purpose                                       |
-| -------------------- | --------------------------------------------- |
-| `--board <id>`       | Limit results to one board namespace          |
-| `--status <status>`  | Limit results to one Workboard status         |
-| `--include-archived` | Include archived cards in compact text output |
-| `--json`             | Print the full card list as machine JSON      |
-
-Compact text output hides archived cards by default so the CLI matches `/workboard list`. Pass `--include-archived` to show them. JSON output always keeps the full card list, including archived cards, for existing automation.
+| Flag                 | Purpose                                                   |
+| -------------------- | --------------------------------------------------------- |
+| `--board <id>`       | Only this board                                           |
+| `--status <status>`  | Only this status                                          |
+| `--include-archived` | Show archived cards in text output                        |
+| `--json`             | Print full cards as JSON. Always includes archived cards. |
 
 ## `create`
 
 ```bash
 openclaw workboard create "Fix stale worker heartbeat" --priority high --labels bug,workboard
-openclaw workboard create "Write Workboard docs" --status ready --agent docs-agent --board docs --notes "Cover CLI, slash command, dispatch, and SQLite state."
+openclaw workboard create "Write Workboard docs" --status ready --agent docs-agent --board docs --notes "Cover the CLI and slash command."
 ```
 
 | Flag                    | Purpose                                 |
@@ -70,11 +66,9 @@ openclaw workboard create "Write Workboard docs" --status ready --agent docs-age
 | `--status <status>`     | Initial status, default `todo`          |
 | `--priority <priority>` | Priority, default `normal`              |
 | `--agent <id>`          | Assign the card to an agent or owner id |
-| `--board <id>`          | Store the card on a board namespace     |
+| `--board <id>`          | Board for the card                      |
 | `--labels <items>`      | Comma-separated labels                  |
-| `--json`                | Print the created card as machine JSON  |
-
-`create` writes through the selected state owner. The card is immediately visible in the Control UI Workboard tab and to Workboard tools.
+| `--json`                | Print the created card as JSON          |
 
 ## `show`
 
@@ -83,109 +77,58 @@ openclaw workboard show 7f4a2c10
 openclaw workboard show 7f4a2c10 --json
 ```
 
-Text output prints the compact card line and notes. JSON output returns the full card record, including execution metadata, attempts, comments, links, proof, artifacts, worker logs, protocol state, diagnostics, and automation metadata.
-
-Proof statuses in JSON are worker-reported outcomes. `passed` records the worker's
-self-assessment of the attached command or check. It is not an independent verification
-result.
+JSON includes attempts, comments, links, proof, artifacts, and worker logs. A proof
+status of `passed` is what the worker reported, not an independent check.
 
 ## `move`
 
 ```bash
 openclaw workboard move 7f4a2c10 --status review
-openclaw workboard move 7f4a2c10 --status done --json
 ```
 
-`move` changes the card's status using the same manual-operator path as dragging a card in the dashboard. It accepts a full card id or an unambiguous prefix. Active dependency and schedule holds still apply. Operators may move a claimed card without its agent claim token. Claim tokens remain scoped to agent-tool mutations, and JSON output redacts them.
-
-This command writes through the selected state owner, using Gateway RPC while
-the Gateway is running and exclusive offline ownership when it is stopped.
+`move` works like dragging a card in the dashboard. Unfinished dependencies and
+schedules can still hold a card back.
 
 ## `dispatch`
 
+Start agent runs for ready cards:
+
 ```bash
 openclaw workboard dispatch
-openclaw workboard dispatch --json
 openclaw workboard dispatch --max-starts 10
-openclaw workboard dispatch --admin
 openclaw workboard dispatch --url http://127.0.0.1:18789 --token "$OPENCLAW_GATEWAY_TOKEN"
 ```
 
-`dispatch` selects the active Gateway before opening local Workboard state. Implicit local requests use the owner-bound `workboard.cards.dispatch.owner` RPC. That method uses the same subagent runtime as the dashboard dispatch action. Ready cards therefore become task-tracked worker runs with linked session keys. `--max-starts` uses `workboard.cards.dispatchWithOptions.owner` for the implicit local Gateway. Older Gateways or Workboard plugins without owner routing refuse before starting workers; explicit remote targets retain the existing `workboard.cards.dispatch` and `workboard.cards.dispatchWithOptions` contracts. Restart the Gateway after upgrading, before you use the flag. Cards with an assigned agent use agent-scoped subagent session keys. Unassigned cards keep an unscoped subagent key, so the Gateway's configured default agent is preserved.
+| Flag                   | Purpose                                                        |
+| ---------------------- | -------------------------------------------------------------- |
+| `--board <id>`         | Only this board                                                |
+| `--max-starts <count>` | Maximum runs to start, default 3                               |
+| `--admin`              | Request `operator.admin`, for cards that need full host access |
+| `--url`, `--token`     | Gateway connection                                             |
+| `--timeout <ms>`       | Request timeout                                                |
+| `--json`               | Print the result as JSON                                       |
 
-The dispatch loop:
-
-1. Promotes dependency-ready children to `ready`.
-2. Blocks expired claims or timed-out worker runs.
-3. Selects a small batch of unclaimed ready cards.
-4. Checks workspace and target-worker policy before claiming the card for the dispatcher or assigned agent.
-5. Starts a subagent worker run with bounded card context and the card claim token.
-6. Stores the worker run id, session key, execution status, and worker log on the card.
-
-Idle scans leave ready-card history unchanged. Existing dispatch counters and
-timestamps remain as historical values; new launches use the card's launch,
-attempt, and execution history.
-
-Selection is conservative. One dispatch starts at most three workers by default. It skips archived or already-claimed cards. Each owner or agent may hold one active (running or claimed) card at a time, counted across boards; a board's `maxActivePerOwner` orchestration setting raises that limit for its cards (see [Worker selection](/plugins/workboard#worker-selection)). Cards over the limit are left for a later dispatch. Pass `--max-starts <count>` with a positive integer to change the per-pass cap. The per-owner limit still applies, so the effective number of starts can be lower.
-
-If workspace or target-worker policy checks refuse a ready card before claim,
-the card stays `ready` and unclaimed, with its retry budget unchanged and no
-worker-log entry for the refusal. Look for the reason in that pass's text output
-or the JSON `startFailures` array. The Control UI summary shows the failure count
-and the first failure reason. A later pass can try the card again if ordering
-and capacity allow it.
-
-An unarchived card with an assigned agent can show the generic `stranded_ready`
-diagnostic after more than an hour unchanged in `ready`. It does not include
-the refusal reason.
-
-Use the reported reason to fix the target agent's sandbox or select an
-authorized workspace. See [Worker selection](/plugins/workboard#worker-selection)
-for recovery steps. To pause scheduled dispatch for the card, archive it in the
-Control UI and restore it after the fix.
-
-If worker start fails after a card is claimed, Workboard blocks that card and clears the claim. It records the failure in card execution and worker-log metadata.
-
-If the card's fixed worker session is archived, dispatch refuses before claiming
-the card, leaves its retry budget unchanged, and records recovery guidance in the
-card's worker log and dispatch result. Run `openclaw sessions delete <worker key>`
-so the next dispatch starts a fresh worker, or restore the session to continue it.
-The diagnostic includes the exact worker key. Dispatch does not change the session.
-
-The CLI falls back to data-only dispatch against local Workboard state when both of these are true:
-
-- You give no explicit Gateway target.
-- The local Gateway is stopped and the CLI can acquire exclusive offline state ownership.
-
-Data-only dispatch can still promote dependencies, clean stale claims, and block timed-out runs, but it does not start workers. A live owner that cannot be reached, lacks the required method, or rejects the request never triggers local fallback. Auth, permission, validation, and explicit-target failures are reported directly. After an uncertain reply, inspect the board before retrying.
-
-Data-only dispatch requires the Gateway to be stopped. A connection error or
-missing RPC method alone does not establish that it stopped. A running Gateway
-does not poll for mutations made by another process.
-
-Text output reports worker starts:
+Dispatch first moves cards whose dependencies are done to `ready`, and blocks cards
+whose run timed out. It then starts runs for ready cards that nobody has claimed.
+Each agent runs one card at a time, unless the board's `maxActivePerOwner` allows
+more. See [Worker selection](/plugins/workboard#worker-selection).
 
 ```text
 dispatch complete: started=2 failures=0
 ```
 
-When a worker cannot start, text output also prints its card id prefix and the failure reason. JSON output includes the same reason in `startFailures`.
+A card that cannot start is listed with its reason, also in the JSON
+`startFailures` array.
 
-For a card already authorized for full-host workspace access, a refusal because the current caller is limited to configured workspaces includes a `--admin` hint. This requests `operator.admin`; the Gateway must approve that scope. The hint does not apply to cards with restricted, read-only, or unknown persisted workspace authority, and `--admin` does not override those limits.
+### Permissions
 
-Fallback output is explicit:
+Dispatch requests `operator.write` and `operator.read`. A card tied to a workspace
+runs only in that agent's configured workspace, in a writable Docker sandbox that
+is not shared. `--admin` requests `operator.admin`, which also allows other host
+directories and managed worktrees. The Gateway must approve that scope. It does not
+widen a card that is restricted or read-only.
 
-```text
-gateway unavailable; data dispatch only: promoted=1 blocked=0
-```
-
-JSON output includes the dispatch result. Gateway-backed dispatch can include `started` and `startFailures`. Data-only fallback includes `gatewayUnavailable: true` and empty `started` and `startFailures` arrays. Claim tokens are redacted from card JSON output.
-
-In the dashboard, the same dispatch result appears as a short summary. An operator can see how many cards started, promoted, blocked, reclaimed, or failed without opening card details.
-
-## Slash command parity
-
-Command-capable channels can use the matching slash command:
+## Slash commands
 
 ```text
 /workboard list
@@ -195,48 +138,58 @@ Command-capable channels can use the matching slash command:
 /workboard dispatch
 ```
 
-Slash command dispatch also uses the Gateway subagent runtime. It follows the same claim, worker-start, and failure behavior as the dashboard and CLI Gateway path.
-
-`/workboard list` and `/workboard show` are read commands for authorized command senders. `/workboard create`, `/workboard move`, and `/workboard dispatch` mutate board state and require owner status on chat surfaces or a Gateway client with `operator.write` or `operator.admin`.
-
-## Permissions
-
-The CLI dispatch path normally requests Gateway `operator.write` and `operator.read` scopes. Workspace-bound cards run directly in an exact configured agent workspace. A worktree request is narrowed to that directory, so the host does not materialize repository-controlled code. The selected worker must have writable, non-shared Docker sandbox access to that exact workspace, a live container hash matching the requested mounts and policy, and no host escape capability. Pass `--admin` to explicitly request `operator.admin`, allow another host checkout, and use normal managed-worktree setup. The connection fails if that scope is not approved for the client. A read-only Gateway token can inspect Workboard data through read methods, but it cannot create cards or dispatch workers. Workspace limits do not otherwise change manual card movement for callers with Workboard mutation permission.
-
-Local `list`, `create`, `show`, and `move` commands operate on the local OpenClaw state directory used by the current profile. Use `--dev` or `--profile <name>` on the top-level `openclaw` command when you need a different state root.
+`list` and `show` are open to authorized senders. `create`, `move`, and `dispatch`
+need owner status in chat, or a Gateway client with `operator.write` or
+`operator.admin`.
 
 ## Troubleshooting
 
 ### No cards appear
 
-Check that the plugin is enabled for the same profile and state root:
+Check that the plugin is enabled:
 
 ```bash
 openclaw plugins inspect workboard --runtime --json
 ```
 
-If the dashboard shows cards but the CLI does not, check that both commands use the same `--dev` or `--profile` setting.
+If the dashboard shows cards but the CLI does not, use the same `--dev` or
+`--profile <name>` option for both.
 
 ### Dispatch says data-only
 
-Start or restart the Gateway:
+```text
+gateway unavailable; data dispatch only: promoted=1 blocked=0
+```
+
+The Gateway is stopped, so cards were updated but no runs started. JSON shows
+`gatewayUnavailable: true`. Start the Gateway, then dispatch again:
 
 ```bash
 openclaw gateway restart
 openclaw gateway status --deep
 ```
 
-Then retry `openclaw workboard dispatch`. Data-only fallback is useful for local state cleanup, but worker runs need a live Gateway.
-
 ### Dispatch starts nothing
 
-Check for at least one `ready` card without an active claim:
+List the ready cards:
 
 ```bash
 openclaw workboard list --status ready
 ```
 
-Cards can also be skipped when the same owner already holds as many active cards as the board allows. Move completed work to `done`, release stale claims through the Workboard tools, raise the board's `maxActivePerOwner`, or run dispatch again after the active worker finishes.
+- **The agent is busy.** Wait for its card to finish, move finished cards to
+  `done`, or raise `maxActivePerOwner`.
+- **The sandbox or workspace is refused.** The card stays `ready`. Fix the agent's
+  sandbox or choose an allowed workspace, as described in
+  [Worker selection](/plugins/workboard#worker-selection). If the message suggests
+  `--admin`, the card needs full host access.
+- **The card's session is archived.** Run
+  `openclaw sessions delete <worker key>` with the key from the message to start
+  fresh, or restore the session to continue it.
+- **The run failed to start.** The card is blocked and the reason is in its
+  comments.
+
+If the connection drops during dispatch, check the board before you retry.
 
 ## Related
 

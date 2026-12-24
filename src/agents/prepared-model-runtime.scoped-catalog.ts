@@ -58,6 +58,16 @@ export async function prepareScopedReadOnlyModelCatalog(
     pluginGeneration,
     catalogMode,
     catalogSource,
+    catalogMode === "static" && providerDiscoveryProviderIds.length > 0
+      ? {
+          providerIds: [
+            ...new Set([
+              ...agentFactsForInput.providerIds,
+              ...Object.keys(agentFactsForInput.credentials),
+            ]),
+          ],
+        }
+      : undefined,
   );
   return materializePreparedModelCatalog(
     modelCatalog,
@@ -154,7 +164,7 @@ export async function prepareAgentCatalogSource(
       pluginRegistry
         ? withPluginRuntimeGenerationScope({ metadataSnapshot, pluginRegistry }, prepareSource)
         : prepareSource(),
-    { refresh: sourceOptions.refresh },
+    { refresh: sourceOptions.refresh, normalizeProvider },
   );
   return { ...value, ...observations };
 }

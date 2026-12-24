@@ -14,6 +14,10 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { t } from "./i18n/index.js";
+import {
+  runWizardStepWithBackFromFirstPrompt,
+  runWizardWithPromptNavigationScope,
+} from "./navigation-prompter.js";
 import { WizardCancelledError, type WizardPrompter } from "./prompts.js";
 import { readSetupConfigAuthority } from "./setup.shared.js";
 
@@ -22,6 +26,51 @@ export type SetupModelAuthCandidate = {
   authProfiles: PreparedAuthChoiceResult["authProfiles"];
   persistAuthProfiles: PreparedAuthChoiceResult["persistAuthProfiles"];
 };
+
+async function resolveExpiredSignInProviderIds(params: {
+  config: OpenClawConfig;
+  agentId?: string;
+  agentDir?: string;
+  workspaceDir?: string;
+}): Promise<ReadonlySet<string>> {
+  const [
+    { resolveDefaultModelAuthStatus },
+    { ensureAuthProfileStoreWithoutExternalProfilesAsync },
+    { prepareOAuthRefreshConfigured },
+    { buildAuthHealthSummary },
+  ] = await Promise.all([
+    import("../commands/auth-choice.model-check.js"),
+    import("../agents/auth-profiles/store-runtime.js"),
+    import("../agents/auth-profiles/oauth-provider-operations.js"),
+    import("../agents/auth-health.js"),
+  ]);
+  const modelAuth = await resolveDefaultModelAuthStatus(params.config, {
+    agentId: params.agentId,
+    agentDir: params.agentDir,
+  });
+  if (modelAuth.status !== "missing") {
+    return new Set();
+  }
+  const provider = normalizeProviderId(modelAuth.provider);
+  const store = await ensureAuthProfileStoreWithoutExternalProfilesAsync(params.agentDir, {
+    allowKeychainPrompt: false,
+  });
+  const health = buildAuthHealthSummary({
+    store,
+    cfg: params.config,
+    providers: [provider],
+    oauthRefreshConfigured: await prepareOAuthRefreshConfigured(
+      Object.entries(store.profiles).filter(
+        ([, credential]) => normalizeProviderId(credential.provider) === provider,
+      ),
+      params.config,
+      params.workspaceDir,
+    ),
+  });
+  return new Set(
+    health.providers.filter((entry) => entry.status === "expired").map((entry) => entry.provider),
+  );
+}
 
 async function resolveAuthChoiceModelSelectionPolicy(params: {
   authChoice: string;
@@ -132,6 +181,7 @@ export async function runSetupModelAuthStep(params: {
     | (typeof import("../commands/auth-choice-prompt.js"))["isKeepCurrentAuthChoice"]
     | undefined;
   let detectedProviderIds: ReadonlySet<string> | undefined;
+  let expiredSignInProviderIds: ReadonlySet<string> | undefined;
   let utilityStage: Omit<SetupModelAuthCandidate, "config"> | undefined;
   const target = resolveOnboardingSetupTarget(params.config, params.pendingAgent);
   if (authChoiceFromPrompt) {
@@ -144,11 +194,19 @@ export async function runSetupModelAuthStep(params: {
     ]);
     promptAuthChoiceGrouped = promptAuthChoice;
     isKeepCurrentAuthChoice = isKeepCurrentChoice;
-    detectedProviderIds = await detectAvailableSetupProviderIds({
-      config: nextConfig,
-      workspaceDir: target.workspaceDir,
-      env,
-    });
+    [detectedProviderIds, expiredSignInProviderIds] = await Promise.all([
+      detectAvailableSetupProviderIds({
+        config: nextConfig,
+        workspaceDir: target.workspaceDir,
+        env,
+      }),
+      resolveExpiredSignInProviderIds({
+        config: nextConfig,
+        agentId: target.agentId,
+        agentDir: params.agentDir ?? target.agentDir,
+        workspaceDir: target.workspaceDir,
+      }),
+    ]);
   }
   while (true) {
     if (authChoiceFromPrompt) {
@@ -159,6 +217,7 @@ export async function runSetupModelAuthStep(params: {
         workspaceDir: target.workspaceDir,
         allowKeepCurrentProvider: true,
         detectedProviderIds,
+        expiredSignInProviderIds,
       });
     }
     if (authChoice === undefined) {
@@ -167,10 +226,6 @@ export async function runSetupModelAuthStep(params: {
     if (isKeepCurrentAuthChoice?.(authChoice)) {
       break;
     }
-
-    nextConfig = replacementBaseConfig;
-    authProfiles = [];
-    persistAuthProfiles = async () => {};
 
     if (authChoice === "custom-api-key") {
       const [
@@ -182,16 +237,26 @@ export async function runSetupModelAuthStep(params: {
         import("../system-agent/setup-inference-custom.js"),
         import("../plugins/provider-auth-persistence.js"),
       ]);
-      const customResult = await promptCustomApiConfig({
-        prompter,
-        runtime,
-        config: nextConfig,
-        target,
-        secretInputMode: opts.secretInputMode,
-        setAsPrimary: !params.preserveExistingModelSelection,
-        verification: "deferred",
-      });
-      const custom = prepareCustomSetupCredentials(customResult);
+      const promptCustom = (customPrompter: WizardPrompter) =>
+        promptCustomApiConfig({
+          prompter: customPrompter,
+          runtime,
+          config: replacementBaseConfig,
+          target,
+          secretInputMode: opts.secretInputMode,
+          setAsPrimary: !params.preserveExistingModelSelection,
+          verification: "deferred",
+        });
+      const runCustom = params.stagedCandidate
+        ? runWizardStepWithBackFromFirstPrompt
+        : runWizardWithPromptNavigationScope;
+      const outcome = authChoiceFromPrompt
+        ? await runCustom(prompter, promptCustom)
+        : { status: "completed" as const, value: await promptCustom(prompter) };
+      if (outcome.status === "back") {
+        continue;
+      }
+      const custom = prepareCustomSetupCredentials(outcome.value);
       nextConfig = custom.config;
       authProfiles = custom.profiles;
       persistAuthProfiles = async (profiles = custom.profiles) => {
@@ -205,6 +270,12 @@ export async function runSetupModelAuthStep(params: {
       prompter.disableBackNavigation?.();
       break;
     }
+
+    const previous = { nextConfig, authProfiles, persistAuthProfiles };
+    nextConfig = replacementBaseConfig;
+    authProfiles = [];
+    persistAuthProfiles = async () => {};
+
     if (authChoice === "skip") {
       if (authChoiceFromPrompt) {
         const { promptDefaultModel } = await import("../flows/model-picker.js");
@@ -253,23 +324,42 @@ export async function runSetupModelAuthStep(params: {
     let authResult: PreparedAuthChoiceResult;
     try {
       assertCurrent?.();
-      authResult = await prepareAuthChoice({
-        authChoice,
-        config: agentScopedModels ? prepareAgentModelDefaults(nextConfig, target) : nextConfig,
-        prompter,
-        runtime,
-        agentId: target.agentId,
-        agentDir: params.agentDir ?? target.agentDir,
-        workspaceDir: target.workspaceDir,
-        setDefaultModel: true,
-        preserveExistingDefaultModel: true,
-        env,
-        assertCurrent,
-        opts: {
-          ...opts,
-          token: opts.authChoice === "apiKey" && opts.token ? opts.token : undefined,
-        },
-      });
+      const selectedAuthChoice = authChoice;
+      const prepare = async (
+        authPrompter: WizardPrompter,
+        beforePersistentEffect?: () => Promise<void>,
+      ) =>
+        await prepareAuthChoice({
+          authChoice: selectedAuthChoice,
+          config: agentScopedModels ? prepareAgentModelDefaults(nextConfig, target) : nextConfig,
+          prompter: authPrompter,
+          runtime,
+          agentId: target.agentId,
+          agentDir: params.agentDir ?? target.agentDir,
+          workspaceDir: target.workspaceDir,
+          setDefaultModel: true,
+          preserveExistingDefaultModel: true,
+          env,
+          assertCurrent,
+          ...(beforePersistentEffect ? { beforePersistentEffect } : {}),
+          opts: {
+            ...opts,
+            token: opts.authChoice === "apiKey" && opts.token ? opts.token : undefined,
+          },
+        });
+      if (authChoiceFromPrompt) {
+        const outcome = await runWizardStepWithBackFromFirstPrompt(
+          prompter,
+          async (authPrompter, lockBack) => await prepare(authPrompter, async () => lockBack()),
+        );
+        if (outcome.status === "back") {
+          ({ nextConfig, authProfiles, persistAuthProfiles } = previous);
+          continue;
+        }
+        authResult = outcome.value;
+      } else {
+        authResult = await prepare(prompter);
+      }
     } catch (error) {
       if (
         error instanceof WizardCancelledError ||

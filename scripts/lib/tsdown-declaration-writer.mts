@@ -22,8 +22,10 @@ import { hasUnjoinedWork } from "./managed-child-process.mts";
 import { resolveTsdownDeclarationGeneratorInputs } from "./tsdown-declaration-generator-inputs.mts";
 import {
   createDeclarationStage,
+  cleanupDeclarationNativeScratch,
   readDeclarationInputs,
   requestDeclarationInputs,
+  requestDeclarationNativeScratch,
 } from "./tsdown-declaration-inputs.mts";
 
 export async function writeTsdownDeclarations(
@@ -145,6 +147,7 @@ export async function writeTsdownDeclarations(
       const misses = prepared.filter((group) => !group.state?.fresh);
       let plan: ReturnType<typeof prepareTsdownBuildExecution> = null;
       for (const group of misses) {
+        requestDeclarationNativeScratch(group.output);
         const next = prepareTsdownBuildExecution(
           {
             args: [
@@ -208,6 +211,7 @@ export async function writeTsdownDeclarations(
   }
   for (const stage of failures.some(hasUnjoinedWork) ? [] : stages) {
     try {
+      cleanupDeclarationNativeScratch(root, stage);
       fs.rmSync(stage, { recursive: true, force: true });
     } catch (error) {
       failures.push(error);

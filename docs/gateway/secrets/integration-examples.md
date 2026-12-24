@@ -6,11 +6,15 @@ read_when:
 title: "Secrets integration examples"
 ---
 
-This page collects working integration examples: exec provider recipes for external secret managers, MCP server environment variables, and sandbox SSH auth material.
+Copy an example for your secret manager, or for secrets in MCP servers and SSH sandboxes. For all provider settings, see [SecretRef contract](/gateway/secrets/secretref-contract).
 
 ## Exec integration examples
 
-For a dedicated 1Password guide covering service accounts, the bundled agent skill, and troubleshooting, see [1Password](/gateway/1password).
+After you change the config, check that each secret resolves:
+
+```bash
+openclaw secrets audit --allow-exec
+```
 
 <AccordionGroup>
   <Accordion title="1Password">
@@ -50,12 +54,13 @@ For a dedicated 1Password guide covering service accounts, the bundled agent ski
     }
     ```
 
-    The bundled [1Password plugin](/plugins/onepassword) uses the official
-    `op` CLI and the plugin's service-account token file.
+    This uses the bundled [1Password plugin](/plugins/onepassword), the `op` CLI, and a
+    service-account token file. For setup and troubleshooting, see
+    [1Password](/gateway/1password).
 
   </Accordion>
   <Accordion title="Bitwarden Secrets Manager (`bws`)">
-    Use a resolver wrapper to map SecretRef ids to Bitwarden Secrets Manager item keys. The repository includes [`scripts/secrets/openclaw-bws-resolver.mjs`](https://github.com/openclaw/openclaw/blob/main/scripts/secrets/openclaw-bws-resolver.mjs); install or copy it to an absolute trusted path on the host that runs the Gateway.
+    Copy [`scripts/secrets/openclaw-bws-resolver.mjs`](https://github.com/openclaw/openclaw/blob/main/scripts/secrets/openclaw-bws-resolver.mjs) to an absolute, trusted path on the Gateway host.
 
     Requirements:
 
@@ -92,11 +97,9 @@ For a dedicated 1Password guide covering service accounts, the bundled agent ski
     }
     ```
 
-    The resolver batches requested ids, runs `bws secret list`, and returns values for matching secret `key` fields. Use keys that satisfy the exec SecretRef id contract, such as `openclaw/providers/openai/apiKey`; env-var-style keys with underscores are rejected before the resolver runs. If more than one visible Bitwarden secret shares the requested key, the resolver fails that id as ambiguous instead of guessing. After updating config, verify the resolver path:
-
-    ```bash
-    openclaw secrets audit --allow-exec
-    ```
+    The SecretRef `id` is the secret's `key` in Bitwarden. Use keys such as
+    `openclaw/providers/openai/apiKey`; keys with underscores are rejected. If two visible
+    secrets have the same key, the lookup fails.
 
   </Accordion>
   <Accordion title="HashiCorp Vault CLI">
@@ -127,7 +130,9 @@ For a dedicated 1Password guide covering service accounts, the bundled agent ski
     ```
   </Accordion>
   <Accordion title="password-store (`pass`)">
-    Use a small resolver wrapper to map SecretRef ids directly to `pass` entries. Save this as an executable at an absolute path that passes your exec-provider path checks, for example `/usr/local/bin/openclaw-pass-resolver`. The `#!/usr/bin/env node` shebang resolves `node` from the resolver process `PATH`, so include `PATH` in `passEnv`. If `pass` is not on that `PATH`, set `PASS_BIN` in the parent environment and include it in `passEnv` too:
+    Save this script as an executable file at an absolute path, for example
+    `/usr/local/bin/openclaw-pass-resolver`. If `pass` is not on the `PATH`, set `PASS_BIN`
+    in the Gateway's environment:
 
     ```js
     #!/usr/bin/env node
@@ -168,7 +173,7 @@ For a dedicated 1Password guide covering service accounts, the bundled agent ski
     });
     ```
 
-    Then configure the exec provider and point `apiKey` at the `pass` entry path:
+    Then configure the provider. The `id` is the path of the `pass` entry:
 
     ```json5
     {
@@ -198,12 +203,7 @@ For a dedicated 1Password guide covering service accounts, the bundled agent ski
     }
     ```
 
-    Keep the secret on the first line of the `pass` entry, or customize the wrapper to return the full `pass show` output instead. After updating config, verify both the static audit and the exec resolver path:
-
-    ```bash
-    openclaw secrets audit --check
-    openclaw secrets audit --allow-exec
-    ```
+    The script returns only the first line of the entry.
 
   </Accordion>
   <Accordion title="sops">
@@ -237,7 +237,7 @@ For a dedicated 1Password guide covering service accounts, the bundled agent ski
 
 ## MCP server environment variables
 
-MCP server env vars configured via `plugins.entries.acpx.config.mcpServers` accept SecretInput, keeping API keys and tokens out of plaintext config:
+Environment variables under `plugins.entries.acpx.config.mcpServers` can be SecretRefs:
 
 ```json5
 {
@@ -266,11 +266,11 @@ MCP server env vars configured via `plugins.entries.acpx.config.mcpServers` acce
 }
 ```
 
-Plaintext string values still work. Env-template refs like `${MCP_SERVER_API_KEY}` and SecretRef objects resolve during gateway activation, before the MCP server process spawns. As with other SecretRef surfaces, unresolved refs only block activation when the `acpx` plugin is effectively active.
+Plain text and references such as `${MCP_SERVER_API_KEY}` also work. If the `acpx` plugin is active and a secret cannot be resolved, activation fails.
 
 ## Sandbox SSH auth material
 
-The core `ssh` sandbox backend also supports SecretRefs for SSH auth material:
+The [SSH sandbox backend](/gateway/sandboxing/ssh-backend) accepts SecretRefs for its keys:
 
 ```json5
 {
@@ -291,8 +291,4 @@ The core `ssh` sandbox backend also supports SecretRefs for SSH auth material:
 }
 ```
 
-Runtime behavior:
-
-- OpenClaw resolves these refs during sandbox activation, not lazily on each SSH call.
-- Resolved values are written to a temp directory with restrictive file permissions (`0o600`) and used in the generated SSH config.
-- If the effective sandbox backend is not `ssh` (or sandbox mode is `off`), these refs stay inactive and do not block startup.
+If the backend is not `ssh`, or sandboxing is off, these refs are ignored and do not block startup.

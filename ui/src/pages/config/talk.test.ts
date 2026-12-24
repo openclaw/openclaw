@@ -766,7 +766,9 @@ describe("TalkSettingsPage realtime transport mutation", () => {
     });
     setTalkRealtimeConfig(page, { provider: "openai", speakerVoice: "custom-voice" });
     await waitForSolid(() => expectVoiceState(page, ACTIVE_VOICES, true));
-    expect(page.textContent).toContain("Provider default will be used.");
+    expect(page.textContent).toContain(
+      "The saved voice name doesn’t exactly match an available voice in this list.",
+    );
 
     setTalkRealtimeConfig(page, {
       provider: "openai",
@@ -951,6 +953,212 @@ describe("Talk settings page revamp", () => {
     expect(withoutRoute.page.textContent).not.toContain(t("talkPage.provider.routeApiKey"));
   });
 
+  it.each([
+    { ready: true, activeProvider: "openai" },
+    { ready: true, activeProvider: undefined },
+    { ready: false, activeProvider: undefined },
+  ])(
+    "reports the effective voice-note route in the writable picker ($ready, $activeProvider)",
+    async ({ ready, activeProvider }) => {
+      const { page } = await readyTalk({
+        schema: {
+          properties: { talk: { properties: { transcription: { properties: { provider: {} } } } } },
+        },
+        catalogRequest: (_, catalog) => ({
+          ...catalog,
+          transcription: {
+            source: "media-understanding",
+            ready,
+            activeProvider,
+            providers: [],
+          },
+        }),
+      });
+      for (const provider of ["", "media-understanding"]) {
+        page.configObject = {
+          talk: { realtime: { mode: "stt-tts" }, transcription: { provider } },
+          tools: { media: { audio: { preferredModel: "openrouter/whisper" } } },
+        };
+        flush();
+        await waitForSolid(() => {
+          const picker = [...page.querySelectorAll<SelectPicker>("openclaw-select-picker")].find(
+            (row) => row.params.options.some((item) => item.value === "media-understanding"),
+          );
+          expect(picker?.params.options[0]).toMatchObject({
+            value: provider,
+            description: ready
+              ? activeProvider
+                ? t("talkPage.transcription.talkUses", { provider: "OpenAI" })
+                : t("talkPage.transcription.readyWithoutProvider")
+              : t("talkPage.transcription.voiceNotesNotReady"),
+          });
+        });
+      }
+    },
+  );
+
+  it("keeps Default neutral after clearing a saved voice-note override and retries missing setup details", async () => {
+    const snapshot = {
+      hash: "media",
+      config: { talk: { transcription: { provider: "media-understanding" } } },
+    };
+    const options: TalkMutationHarnessOptions = {
+      configSnapshot: snapshot,
+      modelAuthStatus: { ts: 1, providers: [] },
+      schema: {
+        properties: { talk: { properties: { transcription: { properties: { provider: {} } } } } },
+      },
+      catalogRequest: (_, catalog) => ({
+        ...catalog,
+        transcription: {
+          source: "media-understanding",
+          ready: true,
+          activeProvider: "openai",
+          keyOwnerAgentId: "main",
+          providers: [],
+          streamingProviders: [
+            { id: "deepgram", label: "Deepgram", configured: false, authRoute: "api-key" },
+          ],
+        },
+      }),
+    };
+    const { page } = await readyTalk(options);
+    const select = (provider: string) => {
+      page.configObject = { talk: { realtime: { mode: "stt-tts" }, transcription: { provider } } };
+      flush();
+    };
+    const picker = () =>
+      [...page.querySelectorAll<SelectPicker>("openclaw-select-picker")].find((row) =>
+        row.params.options.some((item) => item.value === "media-understanding"),
+      );
+    select("");
+    expect(picker()?.params.options[0]?.description).toBe(
+      t("talkPage.transcription.automaticHint"),
+    );
+    select("deepgram");
+    await waitForSolid(() =>
+      expect(picker()?.params.options[0]?.description).toBe(
+        t("talkPage.transcription.setupFailed"),
+      ),
+    );
+    options.modelAuthStatus = {
+      ts: 2,
+      providers: [],
+      providerCapabilities: [
+        { provider: "deepgram", quickApiKeySetup: true, apiKeySupported: true },
+      ],
+    };
+    picker()?.closest(".settings-row")?.querySelector<HTMLButtonElement>("button.btn")?.click();
+    await waitForSolid(() =>
+      expect(picker()?.params.options[0]?.description).toBe(t("talkPage.transcription.checkKey")),
+    );
+  });
+
+  it.each(["deepgram", undefined])(
+    "explains unavailable automatic dictation (%s)",
+    async (activeProvider) => {
+      const navigate = vi.fn();
+      const { page } = await readyTalk({
+        navigate,
+        schema: {
+          properties: { talk: { properties: { transcription: { properties: { provider: {} } } } } },
+        },
+        modelAuthStatus: {
+          ts: 1,
+          providers: [],
+          providerCapabilities: [
+            { provider: "deepgram", apiKeySupported: true, quickApiKeySetup: true },
+          ],
+        },
+        catalogRequest: (_, catalog) => ({
+          ...catalog,
+          transcription: {
+            source: activeProvider ? "streaming" : "streaming-auto",
+            keyOwnerAgentId: "main",
+            ready: false,
+            activeProvider,
+            providers: [
+              { id: "deepgram", label: "Deepgram", configured: false, authRoute: "api-key" },
+            ],
+          },
+        }),
+      });
+      page.configObject = { talk: { realtime: { mode: "stt-tts" } } };
+      flush();
+      const picker = [...page.querySelectorAll<SelectPicker>("openclaw-select-picker")].find(
+        (row) => row.params.options.some((item) => item.value === "media-understanding"),
+      );
+      expect(picker?.params.options[0]).toMatchObject({
+        value: "",
+        description: activeProvider
+          ? t("talkPage.transcription.inheritedNotReady", {
+              provider: "Deepgram",
+              guidance: t("talkPage.transcription.checkKey"),
+            })
+          : t("talkPage.transcription.noneReady"),
+      });
+      if (activeProvider) {
+        picker?.closest(".settings-row")?.querySelector<HTMLButtonElement>("button.btn")?.click();
+        expect(navigate).toHaveBeenCalledWith("model-providers", {
+          search: "?provider=deepgram&connect=1",
+        });
+      }
+    },
+  );
+
+  it("shows the Gateway-resolved Talk provider when its alias is also a provider ID", async () => {
+    const config = {
+      talk: { realtime: { mode: "stt-tts" }, transcription: { provider: "shared-transcription" } },
+    };
+    const snapshot = { hash: "collision", config };
+    const { page, runtimeConfig } = await readyTalk({
+      configSnapshot: snapshot,
+      schema: {
+        properties: { talk: { properties: { transcription: { properties: { provider: {} } } } } },
+      },
+      catalogRequest: (_, catalog) => ({
+        ...catalog,
+        transcription: {
+          source: "talk",
+          activeProvider: "transcription-alias",
+          ready: true,
+          providers: [
+            { id: "shared-transcription", label: "Direct", configured: false, local: false },
+            {
+              id: "transcription-alias",
+              aliases: ["shared-transcription"],
+              label: "Alias",
+              configured: true,
+              local: true,
+            },
+          ],
+        },
+      }),
+    });
+    page.configObject = config;
+    flush();
+    const picker = () =>
+      [...page.querySelectorAll<SelectPicker>("openclaw-select-picker")].find((row) =>
+        row.params.options.some((item) => item.value === "media-understanding"),
+      );
+    await waitForSolid(() =>
+      expect(picker()?.params.options[0]).toMatchObject({
+        value: "transcription-alias",
+        badgeText: t("talkPage.revamp.groupLocal"),
+        description: t("talkPage.status.ready"),
+      }),
+    );
+    page.configObject = {
+      talk: { ...config.talk, transcription: { provider: "media-understanding" } },
+    };
+    flush();
+    picker()?.params.onChange("transcription-alias");
+    expect(runtimeConfig.patchForm).toHaveBeenCalledWith(
+      ["talk", "transcription", "provider"],
+      "shared-transcription",
+    );
+  });
+
   it("offers the Talk transcription provider only when the Gateway schema has the key", async () => {
     const stt = (page: HTMLElement) =>
       [...page.querySelectorAll<SelectPicker>("openclaw-select-picker")].find((picker) =>
@@ -959,9 +1167,128 @@ describe("Talk settings page revamp", () => {
     const schema = {
       properties: { talk: { properties: { transcription: { properties: { provider: {} } } } } },
     };
-    const { page } = await readyTalk({ schema });
-    page.configObject = { talk: { realtime: { mode: "stt-tts" } } };
+    const navigate = vi.fn();
+    const snapshot = {
+      hash: "alias",
+      config: { talk: { transcription: { provider: "KEY-ALIAS" } } },
+    };
+    const { page, runtimeConfig } = await readyTalk({
+      configSnapshot: snapshot,
+      schema,
+      navigate,
+      modelAuthStatus: {
+        ts: 1,
+        providers: [],
+        providerCapabilities: [
+          {
+            provider: "keyed",
+            apiKeySupported: true,
+            quickApiKeySetup: true,
+            loginOptions: [{ id: "oauth" }],
+          },
+          { provider: "no-editor", apiKeySupported: true, quickApiKeySetup: false },
+          { provider: "signin", apiKeySupported: false, loginOptions: [{ id: "oauth" }] },
+        ],
+      },
+      catalogRequest: (_, catalog) => ({
+        ...catalog,
+        transcription: {
+          ready: true,
+          activeProvider: "deepgram",
+          keyOwnerAgentId: "ops",
+          providers: [
+            { id: "acme", label: "Acme", local: true, configured: false },
+            { id: "other", label: "Other", configured: true },
+            {
+              id: "deepgram",
+              label: "Deepgram",
+              aliases: ["deepgram-realtime"],
+              selectionId: "deepgram-realtime",
+              local: false,
+              configured: true,
+            },
+            {
+              id: "keyed",
+              aliases: ["key-alias"],
+              label: "Keyed",
+              apiKeyRequired: true,
+              configured: false,
+            },
+            { id: "no-editor", label: "No Editor", authRoute: "api-key", configured: false },
+            { id: "signin", label: "Sign in", configured: false },
+          ],
+        },
+      }),
+    });
+    const select = (provider: string) => {
+      page.configObject = {
+        talk: { agentId: "writer", realtime: { mode: "stt-tts" }, transcription: { provider } },
+      };
+      flush();
+    };
+    select("acme");
     await waitForSolid(() => expect(stt(page)).toBeDefined());
+    expect(stt(page)?.params.groupBy).toBeUndefined();
+    expect(stt(page)?.params.options).toMatchObject([
+      {
+        value: "acme",
+        badgeText: t("talkPage.revamp.groupLocal"),
+        description: t("talkPage.transcription.localSetup"),
+      },
+      {
+        value: "deepgram",
+        badgeText: t("talkPage.revamp.groupCloud"),
+        description: t("talkPage.status.ready"),
+      },
+      { value: "" },
+      { value: "media-understanding", label: t("talkPage.transcription.useVoiceNotes") },
+      { value: "other", description: t("talkPage.transcription.untested") },
+      { value: "keyed", description: t("talkPage.transcription.checkKey") },
+      { value: "no-editor", description: t("talkPage.transcription.checkEnvironment") },
+      { value: "signin", description: t("talkPage.transcription.checkAuth") },
+    ]);
+    const setup = () =>
+      stt(page)?.closest(".settings-row")?.querySelector<HTMLButtonElement>("button.btn");
+    expect(navigate).not.toHaveBeenCalled();
+    setup()?.click();
+    expect(navigate).toHaveBeenCalledWith("plugin-settings");
+    select("no-editor");
+    expect(setup()).toBeNull();
+    select("signin");
+    setup()?.click();
+    expect(navigate).toHaveBeenCalledWith("model-providers", {
+      search: "?provider=signin&connect=1",
+    });
+    select("KEY-ALIAS");
+    expect(stt(page)?.params.value).toBe("keyed");
+    stt(page)?.params.onChange("keyed");
+    expect(runtimeConfig.patchForm).not.toHaveBeenCalled();
+    setup()?.click();
+    expect(navigate).toHaveBeenCalledWith("model-providers", {
+      search: "?provider=keyed&connect=1",
+    });
+    expect(page.context.settingsAgentSelection.set).toHaveBeenCalledWith("ops");
+    select("acme");
+    stt(page)?.params.onChange("keyed");
+    expect(runtimeConfig.patchForm).toHaveBeenCalledWith(
+      ["talk", "transcription", "provider"],
+      "KEY-ALIAS",
+    );
+    select("");
+    expect(stt(page)?.params.options[0]?.description).toBe(
+      t("talkPage.transcription.automaticHint"),
+    );
+    stt(page)?.params.onChange("deepgram");
+    expect(runtimeConfig.patchForm).toHaveBeenLastCalledWith(
+      ["talk", "transcription", "provider"],
+      "deepgram-realtime",
+    );
+    select("missing");
+    expect(stt(page)?.params.options[0]).toMatchObject({
+      value: "missing",
+      label: "missing",
+      description: t("talkPage.transcription.unavailableProvider"),
+    });
     cleanupSolid();
     document.body.replaceChildren();
     const old = await readyTalk();
@@ -1035,6 +1362,7 @@ describe("Talk settings page revamp", () => {
       properties: { talk: { properties: { transcription: { properties: { provider: {} } } } } },
     };
     const { page, runtimeConfig } = await readyTalk({
+      modelAuthStatus: { ts: 1, providers: [], providerCapabilities: [] },
       schema,
       catalogRequest: (_index, catalog) => ({
         ...catalog,
@@ -1055,7 +1383,7 @@ describe("Talk settings page revamp", () => {
     await waitForSolid(() => expect(picker()).toBeDefined());
     expect(picker()!.params.options.find((option) => option.value === "openai")).toMatchObject({
       label: "OpenAI streaming",
-      description: t("talkPage.status.notReady"),
+      description: t("talkPage.transcription.checkSetup"),
     });
     picker()!.params.onChange("media-understanding");
     expect(runtimeConfig.patchForm).toHaveBeenCalledWith(

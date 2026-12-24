@@ -76,8 +76,10 @@ it("budgets rendered user evidence while retaining tool receipts and the current
       timestamp: 4,
     });
     let prepared: DecisionBatch | undefined;
-    evaluate.mockImplementationOnce(async (batch, options, prepareState) => {
-      const result = await prepareState!(
+    evaluate.mockImplementationOnce(async (batch, options, preparation) => {
+      expect(preparation?.onProfileRejection).toBe("unavailable");
+      assert(preparation?.prepareState, "Expected group decision state preparation");
+      const result = await preparation.prepareState(
         { maxStateAndQuestionTokens: 32000, maxRequestTokens: 64000 },
         options.signal,
       );

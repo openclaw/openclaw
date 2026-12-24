@@ -109,6 +109,7 @@ export function inspectFirstHopSource(packageRoot, tarball, options = {}) {
     version: manifest.version,
     integrity,
     recorded: Boolean(release),
+    bridgeFreeFirstHop: release?.chunks?.length === 0,
     expectedMissingChunk,
     negativeControl: expectedMissingChunk
       ? { status: "required", missingChunk: expectedMissingChunk }
@@ -162,20 +163,6 @@ export function removeLegacyUpdateCompatChunks(packageRoot, expectedMissingChunk
     throw new Error("package fixture inventory is not a string array");
   }
 
-  const recordedChunks = readFirstHopReleases(paths.root).flatMap((release) =>
-    (release.chunks ?? []).map((chunk) => chunk.path),
-  );
-  if (
-    recordedChunks.some(
-      (name) =>
-        typeof name !== "string" ||
-        path.isAbsolute(name) ||
-        name.includes("\\") ||
-        name.split("/").includes(".."),
-    )
-  ) {
-    throw new Error("package fixture compatibility inventory has an invalid path");
-  }
   if (expectedMissingChunk) {
     if (
       path.isAbsolute(expectedMissingChunk) ||
@@ -186,14 +173,19 @@ export function removeLegacyUpdateCompatChunks(packageRoot, expectedMissingChunk
       throw new Error("package fixture expected missing chunk has an invalid path");
     }
   }
-  const bridges = recordedChunks.filter((name) => {
-    const filePath = path.join(paths.root, "dist", name);
-    return (
-      /-[A-Za-z0-9_-]{8}\.m?js$/.test(name) &&
-      fs.existsSync(filePath) &&
-      isUpdateCompatibilityChunk(fs.readFileSync(filePath, "utf8"))
-    );
-  });
+  const dist = path.join(paths.root, "dist");
+  const bridges = [];
+  if (!expectedMissingChunk) {
+    visitPackageFiles(dist, (file, entry) => {
+      if (
+        entry.isFile() &&
+        /\.m?js$/.test(file) &&
+        isUpdateCompatibilityChunk(fs.readFileSync(file, "utf8"))
+      ) {
+        bridges.push(path.relative(dist, file).split(path.sep).join("/"));
+      }
+    });
+  }
   const hasRecordedCompatibility =
     fs.existsSync(path.join(paths.root, PACKED_UPDATE_COMPAT_INVENTORY)) || bridges.length > 0;
   const chunks = new Set(
@@ -275,25 +267,26 @@ export function markFutureUpdateFixture(packageRoot, sequence = 0) {
   };
 }
 
+function visitPackageFiles(directory, visit) {
+  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+    const file = path.join(directory, entry.name);
+    if (entry.isDirectory()) {
+      visitPackageFiles(file, visit);
+    } else {
+      visit(file, entry);
+    }
+  }
+}
+
 function packageMembers(root) {
   const members = new Map();
-  const visit = (directory) => {
-    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-      const file = path.join(directory, entry.name);
-      if (entry.isDirectory()) {
-        visit(file);
-      } else {
-        const bytes = entry.isSymbolicLink()
-          ? `link:${fs.readlinkSync(file)}`
-          : fs.readFileSync(file);
-        members.set(
-          path.relative(root, file).split(path.sep).join("/"),
-          createHash("sha256").update(bytes).digest("hex"),
-        );
-      }
-    }
-  };
-  visit(root);
+  visitPackageFiles(root, (file, entry) => {
+    const bytes = entry.isSymbolicLink() ? `link:${fs.readlinkSync(file)}` : fs.readFileSync(file);
+    members.set(
+      path.relative(root, file).split(path.sep).join("/"),
+      createHash("sha256").update(bytes).digest("hex"),
+    );
+  });
   return new Map([...members].toSorted(([left], [right]) => left.localeCompare(right)));
 }
 
@@ -311,7 +304,8 @@ export function packTransformedFixture(candidateTarball, outputTarball, transfor
     const before = packageMembers(packageRoot);
     const details = transform(packageRoot, sourceVersion);
     const after = packageMembers(packageRoot);
-    execFileSync("tar", ["-czf", output, "-C", root, "package"], {
+    const compression = process.platform === "linux" ? ["-I", "gzip -1"] : ["-z"];
+    execFileSync("tar", [...compression, "-cf", output, "-C", root, "package"], {
       env: { ...process.env, COPYFILE_DISABLE: "1" },
     });
     return {

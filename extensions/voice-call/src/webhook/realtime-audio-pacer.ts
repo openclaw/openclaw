@@ -9,6 +9,8 @@ const QUEUE_COMPACT_HEAD_THRESHOLD = 256;
 const MAX_PLAYBACK_SEGMENTS = 128;
 const MAX_PENDING_MARK_BOUNDARIES = 64;
 
+type RealtimePlaybackMark = string | (() => string | undefined);
+
 type RealtimeAudioQueueItem =
   | {
       chunk: Buffer;
@@ -17,7 +19,7 @@ type RealtimeAudioQueueItem =
       type: "audio";
     }
   | {
-      name: string;
+      name: RealtimePlaybackMark;
       type: "mark";
     };
 
@@ -53,6 +55,7 @@ export class RealtimeAudioPacer {
 
   constructor(
     private readonly params: {
+      getOutputAudioTargetMs?: () => number | undefined;
       onBackpressure?: () => void;
       onPlaybackReset?: () => void;
       onAudioSent?: (audio: Buffer) => void;
@@ -65,13 +68,26 @@ export class RealtimeAudioPacer {
     if (this.closed || muLaw.length === 0) {
       return;
     }
+    const targetMs = this.params.getOutputAudioTargetMs?.();
+    const carrierLeadMs =
+      targetMs === undefined ? 0 : Math.max(0, (this.streamClockMs ?? 0) - performance.now());
     for (let offset = 0; offset < muLaw.length; offset += TELEPHONY_CHUNK_BYTES) {
-      const chunk = Buffer.from(muLaw.subarray(offset, offset + TELEPHONY_CHUNK_BYTES));
+      const frame = muLaw.subarray(offset, offset + TELEPHONY_CHUNK_BYTES);
+      const durationMs = frame.length / 8;
+      // Both mu-law zero encodings are digital silence. Leave quiet speech and its
+      // carrier marks intact even when a burst exceeds the provider's target.
+      if (
+        targetMs !== undefined &&
+        carrierLeadMs + this.queuedAudioBytes / 8 + durationMs > targetMs &&
+        frame.every((value) => value === 0xff || value === 0x7f)
+      ) {
+        continue;
+      }
+      const chunk = Buffer.from(frame);
       if (this.queuedAudioBytes + chunk.length > DEFAULT_MAX_QUEUED_AUDIO_BYTES) {
         this.failBackpressure();
         return;
       }
-      const durationMs = chunk.length / 8;
       const segment = this.extendPlaybackSegment(metadata?.itemId, durationMs);
       if (!segment) {
         this.failBackpressure();
@@ -106,7 +122,7 @@ export class RealtimeAudioPacer {
     }));
   }
 
-  sendMark(name: string): void {
+  sendMark(name: RealtimePlaybackMark): void {
     if (this.closed || !name) {
       return;
     }
@@ -162,7 +178,12 @@ export class RealtimeAudioPacer {
     return clearedAudioBytes;
   }
 
-  hasPendingAudio(): boolean {
+  hasPendingAudio(matches?: (chunk: Buffer) => boolean): boolean {
+    if (matches) {
+      return this.queue.some(
+        (item, index) => index >= this.queueHead && item.type === "audio" && matches(item.chunk),
+      );
+    }
     return !this.closed && (this.queuedAudioBytes > 0 || this.timer !== null);
   }
 
@@ -252,7 +273,14 @@ export class RealtimeAudioPacer {
       return;
     }
     const now = performance.now();
-    this.streamClockMs ??= now;
+    const continuous = this.params.getOutputAudioTargetMs?.() !== undefined;
+    if (continuous) {
+      // The carrier may still be playing after the local queue empties. Restarting
+      // every small packet at "now" sends the entire burst ahead of the caller.
+      this.streamClockMs = Math.max(this.streamClockMs ?? now, now);
+    } else {
+      this.streamClockMs ??= now;
+    }
 
     while (this.queueHead < this.queue.length && this.streamClockMs < now + LEAD_MS) {
       const item = this.takeNextItem();
@@ -270,7 +298,9 @@ export class RealtimeAudioPacer {
     }
 
     if (this.queueHead === this.queue.length) {
-      this.streamClockMs = null;
+      if (!continuous) {
+        this.streamClockMs = null;
+      }
       return;
     }
     const delayMs = Math.max(1, this.streamClockMs - LEAD_MS - performance.now());
@@ -302,7 +332,11 @@ export class RealtimeAudioPacer {
     return this.sendMarkItem(`${this.playbackMarkPrefix}-${this.playbackMarkSequence}`);
   }
 
-  private sendMarkItem(name: string): boolean {
+  private sendMarkItem(mark: RealtimePlaybackMark): boolean {
+    const name = typeof mark === "string" ? mark : mark();
+    if (!name) {
+      return true;
+    }
     const sent = this.params.send(this.params.serializer.serializeMark(name));
     if (sent) {
       this.markBoundaries.push({

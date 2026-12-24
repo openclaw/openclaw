@@ -340,6 +340,42 @@ export function splitExtensionTestJobTargets(config: string, targets: string[]) 
     : [uniqueSortedTargets(targets)];
 }
 
+export function groupScheduledExtensionRuntimeTargets(
+  chunks: string[][],
+  protectedPrefix: number,
+): string[][] {
+  const movable = chunks.slice(protectedPrefix);
+  const modes = new Map(
+    movable
+      .flat()
+      .map((file) => [file, resolveVitestPretestBuildMode([{ includePatterns: [file] }])]),
+  );
+  const runtimeChunks = new Set(
+    movable.filter(
+      (files) =>
+        files.some((file) => modes.get(file) === "runtime") &&
+        files.every((file) => modes.get(file) !== "private-qa"),
+    ),
+  );
+  if (runtimeChunks.size < 2) {
+    return chunks;
+  }
+  const files = [...runtimeChunks].flat();
+  const runtimeFirst = [
+    ...files.filter((file) => modes.get(file) === "runtime"),
+    ...files.filter((file) => modes.get(file) !== "runtime"),
+  ];
+  let offset = 0;
+  return chunks.map((chunk) => {
+    if (!runtimeChunks.has(chunk)) {
+      return chunk;
+    }
+    const next = uniqueSortedTargets(runtimeFirst.slice(offset, offset + chunk.length));
+    offset += chunk.length;
+    return next;
+  });
+}
+
 export function shouldSplitExtensionTestProcesses(config: string, vitestArgs: string[] = []) {
   if (config !== DATABASE_WORKER_CONFIG && !EXTENSION_TEST_PROCESS_FILE_LIMITS.has(config)) {
     return false;

@@ -2217,6 +2217,38 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(prompt.allowedDecisions == ["allow-once", "deny"])
     }
 
+    @Test @MainActor func `participant approvals carry their arguments verbatim with allow once`() throws {
+        let prompt = try #require(
+            try NodeAppModel._test_decodeUnifiedExecApprovalPrompt(
+                #"""
+                {
+                  "approval": {
+                    "id": "plugin:participant",
+                    "status": "pending",
+                    "urlPath": "/approve/plugin%3Aparticipant",
+                    "createdAtMs": 100,
+                    "expiresAtMs": 200,
+                    "presentation": {
+                      "kind": "plugin",
+                      "title": "Allow Carol to use write?",
+                      "description": "Carol is a participant in this session.",
+                      "detail": "{\n  \"content\": \"a  b\"\n}",
+                      "severity": "warning",
+                      "pluginId": null,
+                      "toolName": "write",
+                      "agentId": "main",
+                      "allowedDecisions": ["allow-once", "deny"]
+                    }
+                  },
+                  "canDecide": true
+                }
+                """#,
+                approvalID: "plugin:participant"))
+        #expect(prompt.detailText == "{\n  \"content\": \"a  b\"\n}")
+        #expect(prompt.allowedDecisions == ["allow-once", "deny"])
+        #expect(prompt.cardDecisions == [.deny, .allowOnce])
+    }
+
     @Test @MainActor func `unified approval get accepts matching exec and plugin presentations`() throws {
         let execJSON = #"""
         {
@@ -3394,6 +3426,60 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(response.error?.message.contains("Gateway not connected") == true)
         #expect(!appModel.voiceWake._test_isSuppressedByPushToTalk())
         appModel.voiceWake.stop()
+    }
+
+    @Test @MainActor func `Gateway PTT shows the Talk bar while it records`() async throws {
+        let (talkMode, appModel) = makeTalkModel()
+        talkMode.updateGatewayConnected(true)
+        defer { appModel.voiceWake.stop() }
+        #expect(!ChatProTab.talkControl(appModel: appModel).isEnabled)
+
+        #expect(await appModel.handleInvoke(talkRequest(id: "start-stop", command: .pttStart)).ok)
+        var control = ChatProTab.talkControl(appModel: appModel)
+        #expect(control.isEnabled)
+        #expect(control.phase == .listening)
+        #expect(control.toggleMicrophone == nil)
+        #expect(ChatProTab.voiceAccessibilityStatus(appModel: appModel) == String(localized: "Listening"))
+        #expect(control.endAccessibilityLabel == String(localized: "Cancel recording"))
+        #expect(control.cameraFacing == nil)
+        #expect(control.flipCamera == nil)
+        #expect(await appModel.handleInvoke(talkRequest(id: "stop", command: .pttStop)).ok)
+        let stopped = ChatProTab.talkControl(appModel: appModel)
+        #expect(!stopped.isEnabled)
+        #expect(ChatProTab.voiceAccessibilityStatus(appModel: appModel) == String(localized: "Voice off"))
+        #expect(stopped.endAccessibilityLabel == nil)
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            #expect(stopped.flipCamera != nil)
+        }
+
+        #expect(await appModel.handleInvoke(talkRequest(id: "start-cancel", command: .pttStart)).ok)
+        #expect(ChatProTab.talkControl(appModel: appModel).isEnabled)
+        #expect(await appModel.handleInvoke(talkRequest(id: "cancel", command: .pttCancel)).ok)
+        #expect(!ChatProTab.talkControl(appModel: appModel).isEnabled)
+
+        #expect(await appModel.handleInvoke(talkRequest(id: "start-end", command: .pttStart)).ok)
+        control = ChatProTab.talkControl(appModel: appModel)
+        control.toggle("main")
+        #expect(!talkMode.isEnabled)
+        #expect(!talkMode.isPushToTalkActive)
+        #expect(!ChatProTab.talkControl(appModel: appModel).isEnabled)
+        #expect(await appModel.handleInvoke(talkRequest(id: "stop-after-end", command: .pttStop)).ok)
+
+        talkMode.updateGatewayConnected(false)
+        #expect(await appModel.handleInvoke(talkRequest(id: "start-offline", command: .pttStart)).ok == false)
+        #expect(!ChatProTab.talkControl(appModel: appModel).isEnabled)
+        talkMode.updateGatewayConnected(true)
+        await talkMode.setMicrophoneMuted(true)
+        #expect(await appModel.handleInvoke(talkRequest(id: "start-after-mute", command: .pttStart)).ok)
+        control = ChatProTab.talkControl(appModel: appModel)
+        #expect(control.isEnabled)
+        #expect(!control.isMicrophoneMuted)
+        #expect(await appModel.handleInvoke(talkRequest(id: "cancel-after-mute", command: .pttCancel)).ok)
+        await talkMode.setMicrophoneMuted(false)
+        let dictation = try await talkMode.beginPushToTalk(transcriptionOnly: true)
+        #expect(talkMode.isPushToTalkActive)
+        #expect(!ChatProTab.talkControl(appModel: appModel).isEnabled)
+        _ = talkMode.cancelPushToTalk(captureId: dictation.captureId)
     }
 
     @Test @MainActor func `PTT start preserves an active voice note`() async {
@@ -8221,7 +8307,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         }
     }
 
-    @Test(arguments: ["history", "legacy", "removal", "side", "side-error"])
+    @Test(arguments: ["history", "legacy", "budget", "removal", "side", "side-error"])
     @MainActor func `Watch reconnect resumes accepted readback after the old observer exits`(
         scenario: String) async throws
     {
@@ -8297,12 +8383,28 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
                         if holdingHistory || side {
                             payload = ["sessionKey": command.context.deliverySessionKey, "messages": []]
                         } else {
-                            payload = ["sessionKey": command.context.deliverySessionKey, "messages": [[
+                            var messages: [[String: Any]] = [[
                                 "role": "assistant",
                                 "content": [["type": "text", "text": "Recovered after reconnect"]],
                                 "stopReason": "stop",
                                 "__openclaw": ["runId": command.commandId],
-                            ]]]
+                            ]]
+                            if scenario == "budget" {
+                                // The accepted reply fits the server's 512 KiB recovery window, but not a UI page.
+                                let newer: [[String: Any]] = (0..<40).map { index in
+                                    ["role": "user", "content": [[
+                                        "type": "text",
+                                        "text": "Newer \(index): " + String(repeating: "x", count: 8192),
+                                    ]]]
+                                }
+                                let maxBytes = (frame["params"] as? [String: Any])?["maxBytes"] as? Int ??
+                                    512 * 1024
+                                messages += newer
+                                while try JSONSerialization.data(withJSONObject: messages).count > maxBytes {
+                                    messages.removeFirst()
+                                }
+                            }
+                            payload = ["sessionKey": command.context.deliverySessionKey, "messages": messages]
                         }
                     default:
                         Issue.record("Accepted recovery unexpectedly requested \(method)")

@@ -61,6 +61,7 @@ export type ResolvedAssistantTranscriptScope = SessionTranscriptWriteScope & {
 export type SourceReplyContentState = {
   broadcastContent: AssistantDisplayContentBlock[];
   persistedContent: AssistantDisplayContentBlock[];
+  mediaBySource?: AssistantDisplayMediaBySource;
   hasManagedOutgoingContent: boolean;
   backedManagedOutgoingContent: boolean;
 };
@@ -197,21 +198,29 @@ export function buildAssistantDisplayRewrite(params: {
       : [],
   );
   const authoredText = extractAssistantPhaseText(params.message);
-  const joinedCaption = authoredText
-    ? sanitizeAssistantDisplayText(splitMediaFromOutput(authoredText).text)
-    : undefined;
   const nativeMirror = Boolean(
     readNonBlankString(transcriptEventRecord(params.message["__openclaw"])?.externalId),
   );
-  const captions =
-    params.mediaBySource?.size && joinedCaption
+  const matchCaption = (preserveTrailingWhitespace: boolean) => {
+    const caption =
+      authoredText &&
+      sanitizeAssistantDisplayText(
+        splitMediaFromOutput(authoredText, { preserveTrailingWhitespace }).text,
+      );
+    return caption
       ? findAssistantCaptionBlocks({
           content: prepared.content,
-          caption: joinedCaption,
+          caption,
           nativeMirror,
           usageLine: params.responseUsageLine,
         })
       : { blocks: [], usage: "" };
+  };
+  const preparedCaption = params.mediaBySource?.size ? matchCaption(false) : undefined;
+  const captions =
+    preparedCaption && !preparedCaption.blocks.length
+      ? matchCaption(true)
+      : (preparedCaption ?? { blocks: [], usage: "" });
   const matchingCaptions = captions.blocks;
   const retainOriginalText = params.retainOriginalText || matchingCaptions.length > 0;
   let inCommentary = false;

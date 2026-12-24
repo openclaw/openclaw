@@ -41,6 +41,7 @@ export function ModelProviderIcon(props: Parameters<typeof ProviderBrandIcon>[0]
     <ProviderBrandIcon
       provider={props.provider}
       presentation={props.presentation ?? presentation(props.provider)}
+      family={props.family}
       class={props.class}
     />
   );

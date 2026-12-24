@@ -79,7 +79,7 @@ describe("groupSidebarSessionRows", () => {
     expect(new Set(sections.map((section) => section.id)).size).toBe(3);
   });
 
-  it("orders pinned, categories, threads, groups, then coding while preserving row order", () => {
+  it("keeps worktree and ACP chats in Other in row order alongside ordinary chats", () => {
     const rows = [
       row({ key: "z-1", category: "Zulu" }),
       row({ key: "p-1", pinned: true, category: "Alpha" }),
@@ -87,6 +87,7 @@ describe("groupSidebarSessionRows", () => {
       row({ key: "u-1" }),
       row({ key: "g-1", kind: "group" }),
       row({ key: "wt-1", workSession: true }),
+      row({ key: "acp", acpSession: true }),
       row({ key: "a-2", category: "Alpha" }),
     ];
 
@@ -98,14 +99,11 @@ describe("groupSidebarSessionRows", () => {
       "category:Zulu",
       "ungrouped",
       "groups",
-      "work",
     ]);
     expect(sections[1]?.rows.map((item) => item.key)).toEqual(["a-1", "a-2"]);
-    expect(sections[3]?.rows.map((item) => item.key)).toEqual(["u-1"]);
+    expect(sections[3]?.rows.map((item) => item.key)).toEqual(["u-1", "wt-1", "acp"]);
     expect(sections[4]?.groups).toBe(true);
     expect(sections[4]?.rows.map((item) => item.key)).toEqual(["g-1"]);
-    expect(sections[5]?.work).toBe(true);
-    expect(sections[5]?.rows.map((item) => item.key)).toEqual(["wt-1"]);
   });
 
   it("flattens the kind-based zones into one list when grouping is none", () => {
@@ -118,9 +116,8 @@ describe("groupSidebarSessionRows", () => {
       ],
       { grouping: "none" },
     );
-    expect(sections.map((section) => section.id)).toEqual(["pinned", "ungrouped", "work"]);
+    expect(sections.map((section) => section.id)).toEqual(["pinned", "ungrouped"]);
     expect(sections[1]?.rows.map((item) => item.key)).toEqual(["tg", "wt", "grp"]);
-    expect(sections[2]?.rows).toEqual([]);
   });
 
   it("buckets rows by work checkout and leaves checkout-less rows in their smart zones", () => {
@@ -154,7 +151,6 @@ describe("groupSidebarSessionRows", () => {
       "project:/repos/zulu",
       "ungrouped",
       "groups",
-      "work",
     ]);
     expect(sections[2]?.project).toEqual(openclaw);
     expect(sections[2]?.rows.map((item) => item.key)).toEqual([
@@ -163,9 +159,8 @@ describe("groupSidebarSessionRows", () => {
       "oc-wt",
       "oc-slash",
     ]);
-    expect(sections[4]?.rows.map((item) => item.key)).toEqual(["thread"]);
+    expect(sections[4]?.rows.map((item) => item.key)).toEqual(["thread", "no-repo"]);
     expect(sections[5]?.rows.map((item) => item.key)).toEqual(["grp"]);
-    expect(sections[6]?.rows.map((item) => item.key)).toEqual(["no-repo"]);
   });
 
   it("orders owner sections before stored zones and leaves ownerless rows in their smart zones", () => {
@@ -257,7 +252,6 @@ describe("groupSidebarSessionRows", () => {
       "person:profile:profile-b",
       "person:agent:agent-a",
       "person:agent:agent-z",
-      "work",
       "groups",
       "ungrouped",
       "catalog:catalog",
@@ -270,9 +264,8 @@ describe("groupSidebarSessionRows", () => {
       avatarUrl: "/avatars/self",
     });
     expect(sections[3]?.rows.map((item) => item.key)).toEqual(["owned-group"]);
-    expect(sections[6]?.rows.map((item) => item.key)).toEqual(["work"]);
-    expect(sections[7]?.rows.map((item) => item.key)).toEqual(["group"]);
-    expect(sections[8]?.rows.map((item) => item.key)).toEqual(["thread", "blank-owner"]);
+    expect(sections[6]?.rows.map((item) => item.key)).toEqual(["group"]);
+    expect(sections[7]?.rows.map((item) => item.key)).toEqual(["thread", "work", "blank-owner"]);
   });
 
   it("keeps stored-but-empty known groups visible as sections", () => {
@@ -286,7 +279,6 @@ describe("groupSidebarSessionRows", () => {
       "category:Apps",
       "category:Zulu",
       "ungrouped",
-      "work",
     ]);
     expect(sections[0]?.rows).toEqual([]);
     expect(sections[1]?.rows.map((item) => item.key)).toEqual(["b"]);
@@ -304,7 +296,6 @@ describe("groupSidebarSessionRows", () => {
     );
     expect(sections.map((section) => section.id)).toEqual([
       "pinned",
-      "work",
       "groups",
       "ungrouped",
       "category:Alpha",
@@ -316,7 +307,7 @@ describe("groupSidebarSessionRows", () => {
       [row({ key: "a", category: "Alpha" }), row({ key: "thread" })],
       { sectionOrder: ["work"] },
     );
-    expect(sections.map((section) => section.id)).toEqual(["category:Alpha", "work", "ungrouped"]);
+    expect(sections.map((section) => section.id)).toEqual(["category:Alpha", "ungrouped"]);
   });
 });
 
@@ -329,6 +320,57 @@ describe("normalizeSessionSectionOrder", () => {
       "groups",
       "work",
     ]);
+  });
+
+  it("keeps reversed built-ins and saved interleaving while filling gaps in known order", () => {
+    expect(
+      normalizeSessionSectionOrder(
+        [
+          "catalog:old",
+          "category: Alpha ",
+          "category:stale",
+          "work",
+          "catalog:saved",
+          "groups",
+          "category:Alpha",
+          "category:Beta",
+          "catalog:stale",
+          "ungrouped",
+          "work",
+        ],
+        ["Delta", "Alpha", " Delta ", "Beta", "Gamma"],
+        ["new", "saved", "old", " new ", "extra"],
+      ),
+    ).toEqual([
+      "catalog:old",
+      "category:Alpha",
+      "category:Delta",
+      "category:Gamma",
+      "work",
+      "catalog:new",
+      "catalog:extra",
+      "catalog:saved",
+      "groups",
+      "category:Beta",
+      "ungrouped",
+    ]);
+  });
+
+  it("repairs missing built-ins next to their predecessor without moving saved sections", () => {
+    expect(
+      normalizeSessionSectionOrder(["groups", "catalog:saved"], ["A"], ["saved", "new"]),
+    ).toEqual(["category:A", "groups", "work", "catalog:new", "catalog:saved", "ungrouped"]);
+  });
+
+  it("appends missing categories after saved catalogs when no built-in was saved", () => {
+    expect(normalizeSessionSectionOrder(["catalog:saved"], ["A"], ["saved"])).toEqual([
+      "catalog:saved",
+      "category:A",
+      "ungrouped",
+      "groups",
+      "work",
+    ]);
+    expect(normalizeSessionSectionOrder([], [])).toEqual(["ungrouped", "groups", "work"]);
   });
 });
 

@@ -56,7 +56,7 @@ import {
   type AgentAttemptLifecycleState,
 } from "./attempt-callbacks.js";
 import { persistAgentSession } from "./attempt-execution.shared.js";
-import type { CommandMaintenanceProfiles } from "./attempt-execution.types.js";
+import type { AgentAttemptParams, CommandMaintenanceProfiles } from "./attempt-execution.types.js";
 import { createCommandCompactionAccounting } from "./compaction-accounting.js";
 import { createAgentCommandLifecycle, resolveAgentRunFailureNotice } from "./lifecycle.js";
 import {
@@ -64,7 +64,11 @@ import {
   shouldReportPreStartFailure,
 } from "./run-embedded-attempt-pre-start.js";
 import type { RunEmbeddedAgentAttemptParams } from "./run-embedded-attempt.types.js";
-import { loadAttemptExecutionRuntime, type AgentAttemptResult } from "./runtime-loaders.js";
+import {
+  loadAttemptExecutionRuntime,
+  loadAgentRunnerMemoryRuntime,
+  type AgentAttemptResult,
+} from "./runtime-loaders.js";
 import {
   prepareCommandUserTurnTranscript,
   resolveInternalSessionEffectsSource,
@@ -101,7 +105,6 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
     configuredDefaultAuthProfileId,
     hasExplicitRunOverride,
     storedProviderOverride,
-    hasStoredAutoFallbackProvenance,
     autoFallbackPrimaryProbe,
     immutableThinkLevel,
     sessionFile,
@@ -117,6 +120,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
     sessionEntryForAttempt,
     storedModelOverride,
     storedModelOverrideSource,
+    hasStoredAutoFallbackProvenance,
     effectiveTurnThinkLevel,
   } = params.modelSelection;
   const thinkingCatalog = params.modelSelection.thinkingCatalog;
@@ -149,6 +153,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
     lifecycleEnded: false,
   };
   let executionStarted = false;
+  const goalUsage = params.goalUsage ?? {};
   const attemptLifecycleCallbacks = createAgentAttemptLifecycleCallbacks(
     attemptLifecycleState,
     () => {
@@ -224,6 +229,62 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
     abortSignal: params.opts.abortSignal,
   });
   const logicalTurnOpts = { ...params.opts, abortSignal: deferredLifecycle.signal };
+  let boundaryMemoryFlushAttempted = false;
+  const beforeRecoveryCompaction: AgentAttemptParams["beforeRecoveryCompaction"] = async (
+    recovery,
+  ) => {
+    if (boundaryMemoryFlushAttempted) {
+      return "skipped: already attempted this turn";
+    }
+    boundaryMemoryFlushAttempted = true;
+    assertTrajectoryCurrent();
+    const [{ createCommandMaintenanceFollowup, readCommandMemoryCheckpointSessionEntry }, memory] =
+      await Promise.all([import("./maintenance.js"), loadAgentRunnerMemoryRuntime()]);
+    const entry = await readCommandMemoryCheckpointSessionEntry({
+      agentId: sessionAgentId,
+      sessionKey,
+      storePath,
+      sessionStore,
+      sessionEntry,
+      sessionId: recovery.sessionId,
+      assertCurrent: assertTrajectoryCurrent,
+    });
+    if (!entry) {
+      return "skipped: source session changed";
+    }
+    assertTrajectoryCurrent();
+    const flushed = await memory.runMemoryFlushIfNeeded({
+      cfg,
+      followupRun: createCommandMaintenanceFollowup({
+        prepared: params.prepared,
+        sessionEntry: entry,
+        embeddedSessionState: params.embeddedSessionState,
+        provider: recovery.provider,
+        model: recovery.model,
+        thinkLevel: effectiveTurnThinkLevel,
+        thinkingCatalog: effectiveTurnThinkingCatalog,
+        profiles: {
+          authProfileId: recovery.authProfileId,
+          authProfileIdSource: recovery.authProfileIdSource,
+          sessionUserProfileId: maintenanceProfiles?.sessionUserProfileId,
+        },
+        senderIsOwner: params.opts.senderIsOwner,
+        operatorAuthority: params.opts.operatorAuthority,
+      }),
+      recoveryContextTokenBudget: recovery.contextTokenBudget,
+      defaultModel: recovery.model,
+      resolvedVerboseLevel: resolvedVerboseLevel ?? "off",
+      sessionEntry: entry,
+      sessionStore: sessionKey ? { [sessionKey]: entry } : undefined,
+      sessionKey,
+      runtimePolicySessionKey: params.opts.runtimePolicySessionKey,
+      storePath,
+      abortSignal: logicalTurnOpts.abortSignal,
+      attemptSignal: recovery.signal,
+      opts: { runId },
+    });
+    return flushed.outcome;
+  };
   let liveSwitchMediaTaskIds: ReadonlySet<string> = new Set();
   let attemptMediaTaskIds = liveSwitchMediaTaskIds;
   const currentAttemptCommittedCronMedia = () =>
@@ -257,15 +318,18 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
               hasExplicitRunOverride || Boolean(storedProviderOverride || storedModelOverride),
             modelOverrideSource: hasExplicitRunOverride ? "user" : storedModelOverrideSource,
             subagentSpawnLineage: (sessionEntry?.spawnDepth ?? 0) > 0,
-            hasAutoFallbackProvenance: hasExplicitRunOverride
-              ? false
-              : hasStoredAutoFallbackProvenance,
+            hasAutoFallbackProvenance:
+              (!hasExplicitRunOverride ||
+                params.prepared.commandRuntimeContext?.nativeSubagentLaunch) &&
+              hasStoredAutoFallbackProvenance,
           }));
 
       const fallbackRuntimeState: { originRuntime?: "cli" | "embedded" } = {};
       attemptMediaTaskIds = liveSwitchMediaTaskIds;
       const fallbackResult = await runEmbeddedAgentEntry<AgentAttemptResult>({
         preparedRunAdmission: params.preparedRunAdmission,
+        goalUsage,
+        ...(params.opts.privateCompletion === true ? { privateCompletion: true as const } : {}),
         modelResolve: {
           prompt: body,
           images: params.opts.images,
@@ -457,6 +521,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
               configuredAuthProfileId:
                 runOptions.authProfileId ??
                 resolveConfiguredAuthProfileId(providerOverride, modelOverride),
+              beforeRecoveryCompaction,
               modelFallbacksOverride: runOptions.modelFallbacksOverride,
               originalProvider: provider,
               cfg,
@@ -611,6 +676,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
           await deferredLifecycle.complete();
           throw new Error(retryLimitMessage, { cause: caught });
         }
+        hasStoredAutoFallbackProvenance = false;
         if (storedModelOverride || err.model !== model || err.provider !== provider) {
           storedModelOverride = err.model;
           storedModelOverrideSource = "user";
@@ -657,6 +723,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
   }
 
   return {
+    ...goalUsage,
     startedAt,
     result,
     fallbackProvider,

@@ -12,6 +12,8 @@ type ChatAction = Parameters<Bot["api"]["sendChatAction"]>[1];
 
 type TelegramSendChatActionParams = Parameters<Bot["api"]["sendChatAction"]>[2];
 
+class TelegramChatActionCooldownError extends Error {}
+
 export type TelegramSendChatActionHandler = {
   sendChatAction: (
     chatId: number | string,
@@ -68,7 +70,9 @@ export function createTelegramSendChatActionHandler({
   const assertNotCoolingDown = () => {
     const remainingMs = transientCooldownUntilMs - Date.now();
     if (remainingMs > 0) {
-      throw new Error(`sendChatAction transient cooldown active for ${Math.ceil(remainingMs)}ms`);
+      throw new TelegramChatActionCooldownError(
+        `sendChatAction transient cooldown active for ${Math.ceil(remainingMs)}ms`,
+      );
     }
   };
   const assertCanSend = () => {
@@ -138,6 +142,9 @@ export function createTelegramSendChatActionHandler({
       clearTransientCooldown();
       return result;
     } catch (error) {
+      if (error instanceof TelegramChatActionCooldownError) {
+        throw error;
+      }
       if (retirementSignal?.aborted && error instanceof Error && error.name === "AbortError") {
         throw retiredError instanceof Error ? retiredError : error;
       }
@@ -225,7 +232,15 @@ export function createTelegramSendChatActionHandler({
 
   return {
     apiTransformer,
-    sendChatAction,
+    sendChatAction: async (...args: Parameters<typeof sendChatAction>): Promise<void> => {
+      try {
+        await sendChatAction(...args);
+      } catch (error) {
+        if (!(error instanceof TelegramChatActionCooldownError)) {
+          throw error;
+        }
+      }
+    },
     noteMessageDelivered: (chatId: number | string, threadId?: number) => {
       blockedUntilByScope.delete(resolveScopeKey(chatId, threadId));
     },

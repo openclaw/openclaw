@@ -447,7 +447,7 @@ export async function runSqliteSessionReclamation(
                   },
                   "session.reclamation.prepare",
                   { ...params.diagnostics, reclamationAdmission: diagnostics },
-                  "worker",
+                  reclamationWriteMode(plan),
                   signal,
                 ),
             });
@@ -497,6 +497,20 @@ function prepareReclamationWorkerTransferList(plan: SqliteArchiveReclamationPlan
     buffers.add(bytes.buffer);
   }
   return [...buffers];
+}
+
+const BACKGROUND_RECLAMATION_PLAN_KINDS = new Set<SqliteArchiveReclamationPlan["kind"]>([
+  "maintenance-pages",
+  "history-eviction",
+  "maintenance-finalize",
+  "lifecycle-projection-plan",
+  "lifecycle-projection-commit",
+  "archive-publish-prepare",
+  "archive-publish-record",
+]);
+
+function reclamationWriteMode(plan: SqliteArchiveReclamationPlan): "worker" | "background-worker" {
+  return BACKGROUND_RECLAMATION_PLAN_KINDS.has(plan.kind) ? "background-worker" : "worker";
 }
 
 async function runPreparedSqliteSessionReclamation(
@@ -595,6 +609,9 @@ async function runPreparedSqliteSessionReclamation(
                 storePath: owner.nativeLocation,
                 databaseIdentity: identity,
                 removedSessionKeys: new Set(removedSessionKeys),
+                transcriptInventoryUnchanged:
+                  completed.kind === "lifecycle-projection-commit" &&
+                  completed.value.transcriptInventoryUnchanged,
               },
               collectReclamationChangedSessionKeys(plan, completed),
               () => {
@@ -607,7 +624,7 @@ async function runPreparedSqliteSessionReclamation(
         },
         "session.reclamation.worker-commit",
         { ...params.diagnostics, reclamationAdmission },
-        "worker",
+        reclamationWriteMode(plan),
         owner.signal,
       ).catch((error: unknown) => {
         if (owner.signal.aborted) {

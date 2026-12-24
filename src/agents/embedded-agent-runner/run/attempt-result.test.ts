@@ -10,11 +10,14 @@ import {
   createAgentPluginRuntimeRefresh,
 } from "../../plugin-runtime-refresh.js";
 import { PreparedModelRuntimePublicationSupersededError } from "../../prepared-model-runtime.errors.js";
+import { buildSystemPromptReport } from "../../system-prompt-report.js";
 import { makeAssistantMessageFixture } from "../../test-helpers/assistant-message-fixtures.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { textToolResult } from "../../test-helpers/sparse-transcript.test-support.js";
 import { getCoreTtsAttemptResultMediaUrls } from "../../tools/tts-tool-result-provenance.js";
 import { recordEmbeddedToolReceipt } from "../tool-send-receipts.js";
+import { normalizeEmbeddedRunAttempt } from "./attempt-normalization.js";
+import { makeAttempt, makeNormalizationInput } from "./attempt-normalization.test-support.js";
 import { completeEmbeddedAttemptResult } from "./attempt-result.js";
 import { createSubscriptionMock } from "./attempt-spawn-workspace.subscription-mock.test-support.js";
 import { createSettledStreamResult } from "./attempt-stream.test-helpers.js";
@@ -164,6 +167,19 @@ describe("attempt result projection", () => {
     };
     expect(completeFixture(fixture).cyberAccessProgram).toBe("daybreak_blue");
   });
+
+  it.each(["fast", "standard", undefined] as const)(
+    "reports only the transport's Ultrafast fallback %s",
+    (ultrafastFallback) => {
+      const fixture = createResultFixture();
+      Object.assign(fixture.input.attempt, { fastMode: "ultrafast" });
+      Object.assign(fixture.input.prepared.sessionRuntime.transport, {
+        effectiveExtraParams: { fastMode: false },
+        ultrafastFallback,
+      });
+      expect(completeFixture(fixture).ultrafastFallback).toBe(ultrafastFallback);
+    },
+  );
 
   it.each<[string[], string, number?]>([
     [["First part.", "Second part."], "First part.\nSecond part."],
@@ -409,6 +425,28 @@ describe("attempt result projection", () => {
     expect(result.textToolCallAttempt).toBeUndefined();
     expect(result.preparedTerminalReply?.text).toBe(example);
   });
+
+  it.each([false, true])(
+    "keeps history out of llm_output (completion received: %s)",
+    (completed) => {
+      const previous = textAssistant("older reply", { stopReason: "aborted" });
+      const current = completed ? textAssistant("new reply") : undefined;
+      const fixture = createResultFixture({
+        messagesSnapshot: [previous],
+        currentAttemptCompletedAssistant: current,
+        terminal: completed
+          ? { kind: "ok" }
+          : { kind: "failed", source: "precheck", error: new Error("precheck") },
+      });
+      fixture.settled.lastAssistant = previous;
+      vi.spyOn(fixture.hookRunner, "hasHooks").mockReturnValue(true);
+      const output = vi.spyOn(fixture.hookRunner, "runLlmOutput").mockResolvedValue(undefined);
+
+      expect(completeFixture(fixture).lastAssistant).toBe(previous);
+      expect(output).toHaveBeenCalledOnce();
+      expect(output.mock.calls[0]?.[0].lastAssistant).toBe(current);
+    },
+  );
 
   it("keeps the settled result snapshot when an output hook replaces live state", () => {
     const assistant = makeAssistantMessageFixture({ content: [{ type: "text", text: "settled" }] });
@@ -661,6 +699,57 @@ describe("attempt result projection", () => {
     } else {
       expect(result.settledTurnFinalizationContext).toBeUndefined();
     }
+  });
+
+  it("adopts only public harness profile facts for the terminal response", async () => {
+    const report = buildSystemPromptReport({
+      source: "run",
+      generatedAt: 1,
+      systemPrompt: "system",
+      bootstrapMaxChars: 100,
+      injectedWorkspaceFiles: [],
+      skillsPrompt: "",
+      tools: [],
+    });
+    const modelProfile = {
+      status: "resolved" as const,
+      profileId: "openclaw/base",
+      selectionSource: "baseline",
+      ancestry: [{ profileId: "openclaw/base", packIdentity: "private" }],
+      origins: [],
+      diagnostics: [{ profileId: "private/profile", reason: "private reason" }],
+      truncated: false,
+    };
+    const text = "done";
+    const raw = makeAttempt({
+      lastAssistant: textAssistant(text),
+      assistantTexts: [text],
+      systemPromptReport: { ...report, modelProfile },
+    });
+    const normalized = await normalizeEmbeddedRunAttempt(makeNormalizationInput(raw));
+    if (normalized.action !== "proceed") {
+      throw new Error("expected a terminal attempt");
+    }
+    const terminal = await resolveEmbeddedRunTerminal(
+      makeTerminalInput({ attempt: normalized.attempt, payloadsWithToolMedia: [{ text }] }),
+    );
+    expectComplete(terminal);
+    expect(terminal.result.meta.systemPromptReport).toEqual({
+      ...report,
+      modelProfile: {
+        ...modelProfile,
+        ancestry: [{ profileId: "openclaw/base" }],
+        diagnostics: [{ profileId: "[redacted]", reason: "[redacted]" }],
+      },
+    });
+    expect(raw.systemPromptReport?.modelProfile).toBe(modelProfile);
+    expect(modelProfile.ancestry[0]?.packIdentity).toBe("private");
+
+    const adopt = (systemPromptReport: typeof report) =>
+      normalizeEmbeddedRunAttemptResult(makeAttempt({ systemPromptReport })).systemPromptReport;
+    expect(adopt(report)).toStrictEqual(report);
+    const estimate = { ...report, source: "estimate" as const };
+    expect(adopt({ ...estimate, modelProfile })).toStrictEqual(estimate);
   });
 
   it("defaults missing replay metadata to replay-unsafe", () => {

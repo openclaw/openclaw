@@ -62,6 +62,8 @@ export async function prepareReplyTurnExecution(params: AgentTurnParams, runId: 
   if (automation && !sessionKey) {
     throw new Error("A scheduled session turn requires its admitted session key");
   }
+  const { permissionMode, sessionRoot, permissionCeiling } = params.followupRun.run;
+  const executionGrant = { permissionMode, sessionRoot, permissionCeiling };
   const onAdmitted = (context: AdmittedRunContext) => {
     bindGatewayContextResolver(context, gatewayContextResolver);
     admittedRunContext.current = context;
@@ -89,6 +91,7 @@ export async function prepareReplyTurnExecution(params: AgentTurnParams, runId: 
           jobId: automation.job.id,
           deliveryAttemptFence: automation.deliveryAttemptFence ?? null,
           operatorAuthority: params.followupRun.operatorAuthority,
+          executionGrant,
           channelRequester: resolveCronAuthenticatedChannelRequester(automation.job),
           toolsAllow: resolveCronRunToolsAllow(automation.job),
           scheduledToolPolicy: resolveReplyScheduledToolPolicy(params.followupRun.run),
@@ -108,6 +111,7 @@ export async function prepareReplyTurnExecution(params: AgentTurnParams, runId: 
       ingressKind: "channel",
       boundary: "auto-reply.agent-runner",
       operatorAuthority: params.followupRun.operatorAuthority,
+      executionGrant,
       evidence: params.followupRun.channelAdmissionEvidence,
       gatewayLocalUserIngress: params.followupRun.gatewayLocalUserIngress,
       assertSourceCurrent,

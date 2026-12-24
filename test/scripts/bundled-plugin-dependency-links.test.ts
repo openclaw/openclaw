@@ -72,7 +72,6 @@ describe("linkSourcePluginDependencies", () => {
       } finally {
         warn.mockRestore();
       }
-      // The same missing payload is not optional without a manifest declaration.
       fs.rmSync(destination, { recursive: true, force: true });
       fs.writeFileSync(path.join(plugin, "package.json"), "{}");
       expect(() => linkSourcePluginDependencies(plugin, destination)).toThrow(/ENOENT/);

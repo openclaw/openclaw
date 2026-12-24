@@ -15,13 +15,14 @@ import {
   makeAgentAssistantMessage,
   withinTest,
 } from "openclaw/plugin-sdk/test-fixtures";
-import { expect, it, onTestFinished, vi } from "vitest";
+import { assert, expect, it, onTestFinished, vi } from "vitest";
 import { withConfiguredCatalogLoopback } from "../test-support/configured-catalog-loopback.test-support.js";
 import { createLiveValueTool } from "../test-support/live-value-tool.test-support.js";
 import { applyBasetenConfig, buildStaticBasetenModels } from "./api.js";
 import { registerModel, toolReplayMessages } from "./baseten.test-support.js";
 import basetenPlugin from "./index.js";
 import { buildStaticBasetenProvider } from "./provider-catalog.js";
+import { resolveModelProfileClasses } from "./provider-policy-api.js";
 
 const KEY = "resolved-marker";
 const BASE_URL = "https://inference.baseten.co/v1";
@@ -80,7 +81,7 @@ async function liveModel(modelId = FLASH) {
 
 function capture(
   { provider, model }: Awaited<ReturnType<typeof registerModel>>,
-  thinkingLevel?: "off" | "high" | "adaptive",
+  thinkingLevel?: "off" | "low" | "high" | "adaptive",
   simple = false,
 ) {
   let body: Record<string, unknown> = {};
@@ -170,23 +171,69 @@ it.each([undefined, "replace"] as const)(
   },
 );
 
-it.each([undefined, "off", "high", "adaptive"] as const)(
-  "preserves per-call thinking and the %s factory default",
-  async (thinkingLevel) => {
-    const send = capture(await registerModel("zai-org/GLM-5.2"), thinkingLevel, true);
-    const payloads = [];
-    for (const reasoning of ["off", "max", undefined] as const) {
-      payloads.push((await send({ ...preserveTemplate, reasoning }, { messages: [] })).body);
+const nemotron = "nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B";
+const glmIds = ["zai-org/GLM-5.2", "zai-org/GLM-5.2-Fast"];
+
+it.each(
+  glmIds.flatMap((modelId) =>
+    ([undefined, "off", "high", "adaptive"] as const).map((thinkingLevel) => ({
+      modelId,
+      thinkingLevel,
+    })),
+  ),
+)(
+  "preserves per-call thinking and the $thinkingLevel factory default for $modelId",
+  async ({ modelId, thinkingLevel }) => {
+    const registered = await registerModel(modelId);
+    for (const simple of [false, true]) {
+      const send = capture(registered, thinkingLevel, simple);
+      const payloads = [];
+      for (const reasoning of ["off", "max", undefined] as const) {
+        payloads.push((await send({ ...preserveTemplate, reasoning }, { messages: [] })).body);
+      }
+      const defaultEffort =
+        thinkingLevel === "adaptive" ? "max" : thinkingLevel === "high" ? "high" : "none";
+      expect(payloads.map((p) => [p.chat_template_args, p.reasoning_effort])).toEqual([
+        [{ preserve_me: true, enable_thinking: false }, "none"],
+        [{ preserve_me: true, enable_thinking: true }, "max"],
+        [{ preserve_me: true, enable_thinking: defaultEffort !== "none" }, defaultEffort],
+      ]);
     }
-    const defaultEffort =
-      thinkingLevel === "adaptive" ? "max" : thinkingLevel === "high" ? "high" : "none";
-    expect(payloads.map((p) => [p.chat_template_args, p.reasoning_effort])).toEqual([
-      [{ preserve_me: true, enable_thinking: false }, "none"],
-      [{ preserve_me: true, enable_thinking: true }, "max"],
-      [{ preserve_me: true, enable_thinking: defaultEffort !== "none" }, defaultEffort],
-    ]);
   },
 );
+
+it.each(["static", "sparse"])("uses a binary switch for %s Nemotron requests", async (kind) => {
+  const registered = kind === "static" ? await registerModel(nemotron) : await liveModel(nemotron);
+  for (const simple of [false, true]) {
+    for (const thinkingLevel of [undefined, "low"] as const) {
+      const send = capture(registered, thinkingLevel, simple);
+      for (const reasoning of [undefined, "low", "off", undefined] as const) {
+        const { body } = await send({ ...preserveTemplate, reasoning }, { messages: [] });
+        expect(body.chat_template_args).toEqual({
+          preserve_me: true,
+          enable_thinking: (reasoning ?? thinkingLevel) === "low",
+        });
+        expect(body).not.toHaveProperty("reasoning_effort");
+      }
+    }
+  }
+});
+
+it.each(glmIds)("omits unsupported effort on sparse %s listings", async (modelId) => {
+  const registered = await liveModel(modelId);
+  expect(registered.model.compat?.supportsReasoningEffort).toBe(false);
+  for (const simple of [false, true]) {
+    const send = capture(registered, undefined, simple);
+    for (const reasoning of [undefined, "off", "high"] as const) {
+      const { body } = await send({ ...preserveTemplate, reasoning });
+      expect(body.chat_template_args).toEqual({
+        preserve_me: true,
+        enable_thinking: reasoning === "high",
+      });
+      expect(body).not.toHaveProperty("reasoning_effort");
+    }
+  }
+});
 
 it.each([false, true])(
   "normalizes DeepSeek replay per call (authored legacy=%s)",
@@ -277,6 +324,134 @@ it("exposes opt-in thinking without duplicate reasoning levels", async () => {
   }
 });
 
+it("selects the Baseten Flash class only for the exact embedded chat route", async () => {
+  const provider = await registerSingleProviderPlugin(basetenPlugin);
+  expect(provider.resolveModelProfileClasses).toBe(resolveModelProfileClasses);
+  const route = {
+    provider: "baseten",
+    modelId: FLASH,
+    runtime: "embedded",
+    task: "chat",
+    classes: Object.freeze(["shared"]),
+  } as const;
+  const classes = ["shared", "openclaw:baseten-deepseek-v4-1-flash"];
+  expect(resolveModelProfileClasses(route)).toEqual(classes);
+  expect(resolveModelProfileClasses({ ...route, catalogCanonicalModelId: FLASH, classes })).toEqual(
+    classes,
+  );
+  for (const other of [
+    { provider: "deepseek" },
+    { modelId: PRO },
+    { modelId: FLASH.toLowerCase() },
+    { modelId: ` ${FLASH} ` },
+    { modelId: `${FLASH}-custom` },
+    { modelId: "alias", catalogCanonicalModelId: FLASH },
+    { catalogCanonicalModelId: PRO },
+    { catalogCanonicalModelId: "" },
+    { runtime: "other" },
+  ]) {
+    expect(resolveModelProfileClasses({ ...route, ...other })).toBeUndefined();
+  }
+});
+
+it.each(glmIds)("requires exact embedded ownership for %s", async (modelId) => {
+  const { resolveThinkingProfile } = await registerSingleProviderPlugin(basetenPlugin);
+  const route = {
+    provider: "baseten",
+    modelId,
+    runtime: "embedded",
+    task: "chat",
+    classes: ["shared"],
+  } as const;
+  const classes = ["shared", "openclaw:baseten-glm-5-2"];
+  expect(resolveModelProfileClasses(route)).toEqual(classes);
+  expect(resolveModelProfileClasses({ ...route, classes, catalogCanonicalModelId: modelId })).toBe(
+    classes,
+  );
+  const request = {
+    provider: route.provider,
+    modelId,
+    api: "openai-completions",
+    agentRuntime: "openclaw",
+    modelProfileDefaultThinkingLevel: "high",
+  } as const;
+  const native = { levels: ["off", "high", "max"].map((id) => ({ id })), defaultLevel: "off" };
+  expect(resolveThinkingProfile?.(request)).toStrictEqual({
+    ...native,
+    requestedDefaultLevel: "high",
+  });
+  expect(
+    resolveThinkingProfile?.({
+      ...request,
+      modelProfileDefaultThinkingLevel: "off",
+      thinkingLevelMap: { off: null },
+    }),
+  ).toStrictEqual(native);
+  const sibling = glmIds.find((id) => id !== modelId);
+  assert(sibling);
+  for (const other of [
+    { provider: "other" },
+    { modelId: modelId.toLowerCase() },
+    { modelId: ` ${modelId} ` },
+    { catalogCanonicalModelId: sibling },
+    { modelId: "alias", catalogCanonicalModelId: modelId },
+    { runtime: "other" },
+  ]) {
+    expect(resolveModelProfileClasses({ ...route, ...other })).toBeUndefined();
+  }
+  for (const other of [
+    { provider: "other" },
+    { modelId: modelId.toLowerCase() },
+    { api: "openai-responses" },
+    { agentRuntime: "other" },
+    { params: { canonicalModelId: sibling } },
+  ]) {
+    expect(resolveThinkingProfile?.({ ...request, ...other })).toStrictEqual(native);
+  }
+});
+
+it("keeps the native Flash ladder separate from the prepared default", async () => {
+  const { resolveThinkingProfile } = await registerSingleProviderPlugin(basetenPlugin);
+  const route = {
+    provider: "baseten",
+    modelId: FLASH,
+    agentRuntime: "openclaw",
+    api: "openai-completions",
+  };
+  const native = {
+    levels: ["off", "low", "high", "max"].map((id) => ({ id })),
+    defaultLevel: "high",
+  };
+  expect(resolveThinkingProfile?.(route)).toStrictEqual(native);
+  for (const level of ["off", "low", "high", "max"] as const) {
+    const request = { ...route, modelProfileDefaultThinkingLevel: level };
+    const expected = { ...native, requestedDefaultLevel: level };
+    expect(resolveThinkingProfile?.(request)).toStrictEqual(expected);
+    expect(
+      resolveThinkingProfile?.({ ...request, api: undefined, params: { canonicalModelId: FLASH } }),
+    ).toStrictEqual(expected);
+  }
+  for (const other of [
+    { provider: "deepseek" },
+    { api: "openai-responses" },
+    { agentRuntime: undefined },
+    { agentRuntime: "other" },
+    { modelId: FLASH.toLowerCase() },
+    { modelId: ` ${FLASH} ` },
+    { params: { canonicalModelId: PRO } },
+  ]) {
+    expect(
+      resolveThinkingProfile?.({ ...route, ...other, modelProfileDefaultThinkingLevel: "low" }),
+    ).toStrictEqual(native);
+  }
+  for (const modelId of [PRO, "moonshotai/Kimi-K2.6"]) {
+    const sibling = { ...route, modelId };
+    expect(
+      resolveThinkingProfile?.({ ...sibling, modelProfileDefaultThinkingLevel: "low" }),
+    ).toStrictEqual(resolveThinkingProfile?.(sibling));
+  }
+});
+
 it.each<[SimpleStreamOptions, string]>([
   [{ sessionId: "synthetic-session" }, "synthetic-session"],
   [
@@ -339,6 +514,17 @@ it.each(["off", "low", "high", "max"] as const)(
     }
   },
 );
+
+it("preserves omitted Flash effort and lets per-call off override a selected high", async () => {
+  const registered = await liveModel();
+  for (const simple of [false, true]) {
+    const raw = await capture(registered, undefined, simple)();
+    expect(raw.body.reasoning_effort).toBe(simple ? "high" : "none");
+    const send = capture(registered, "high", simple);
+    expect((await send()).body.reasoning_effort).toBe("high");
+    expect((await send({ reasoning: "off" })).body.reasoning_effort).toBe("none");
+  }
+});
 
 it("prepares image input from the authenticated catalog and preserves live limits and prices", async () => {
   const registered = await liveModel();

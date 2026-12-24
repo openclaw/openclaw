@@ -340,6 +340,37 @@ describe("config writer policy-close ordering", () => {
       }
     });
 
+    it.each(["config.patch", "config.apply"])(
+      "refuses %s binding to the LAN while Gateway auth is off",
+      async (method) => {
+        const initialConfig = makeConfig({
+          bind: "loopback",
+          auth: { mode: "none" },
+          controlUi: { enabled: false },
+          reload: { mode: "hybrid" },
+        });
+        const writer = await start(initialConfig, { scopes: ["operator.admin"] });
+        const before = await writer.request<{ hash: string }>("config.get", {});
+        const beforeBytes = await fs.readFile(state.configPath, "utf8");
+        const nextConfig = structuredClone(initialConfig);
+        nextConfig.gateway.bind = "lan";
+        await expect(
+          writer.request(method, {
+            baseHash: before.hash,
+            raw: JSON.stringify(
+              method === "config.patch" ? { gateway: { bind: "lan" } } : nextConfig,
+            ),
+          }),
+        ).rejects.toMatchObject({
+          code: "INVALID_REQUEST",
+          message: expect.stringContaining("gateway.bind=lan needs Gateway auth"),
+          details: { mutationAccepted: false },
+        });
+        expect(await fs.readFile(state.configPath, "utf8")).toBe(beforeBytes);
+        expect((await writer.request<{ hash: string }>("config.get", {})).hash).toBe(before.hash);
+      },
+    );
+
     it.each([
       { method: "config.patch", disableUi: false },
       { method: "config.apply", disableUi: true },

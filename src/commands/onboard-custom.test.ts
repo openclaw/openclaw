@@ -342,6 +342,35 @@ describe("promptCustomApiConfig", () => {
     );
   });
 
+  it("offers eligible chat models in endpoint order plus manual entry", async () => {
+    discoveryFetch.mockResolvedValue({
+      response: Response.json({
+        data: [
+          { id: "vectors", mode: "embedding" },
+          { id: "off", enabled: false },
+          { model_name: "team/z" },
+          { id: "mixed", task: "reranking" },
+          { id: "mixed", task: "chat" },
+          { id: "team/z" },
+        ],
+      }),
+      release: async () => {},
+    });
+    const prompter = createTestPrompter({
+      text: ["http://localhost:1234/v1", "", "custom", ""],
+      select: ["plaintext", "openai", "team/z"],
+    });
+
+    const result = await runPromptCustomApi(prompter, { verification: "deferred" });
+
+    expect(prompter.select).toHaveBeenCalledWith(
+      expect.objectContaining({
+        options: ["team/z", "mixed", ""].map((value) => expect.objectContaining({ value })),
+      }),
+    );
+    expect(result.modelId).toBe("team/z");
+  });
+
   it("keeps manual model entry available when discovery succeeds", async () => {
     mockDiscoveredModels(["advertised-model"]);
     const prompter = createTestPrompter({

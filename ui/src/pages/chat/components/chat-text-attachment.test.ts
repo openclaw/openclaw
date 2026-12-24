@@ -182,6 +182,7 @@ it.each([
   ],
   ["settings.json", "application/json", '{"ready":true}\n'],
   ["notes.txt", "application/octet-stream", "Text with generic metadata"],
+  ["report.pdf", "text/plain", "Text despite the PDF extension"],
   ["empty.txt", "", ""],
 ])("previews %s as literal text", async (title, mimeType, text) => {
   const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response(text));

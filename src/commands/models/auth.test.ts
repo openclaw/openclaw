@@ -323,6 +323,7 @@ beforeEach(() => {
 afterEach(() => {
   restoreStdin?.();
   restoreStdin = null;
+  vi.unstubAllEnvs();
 });
 
 function loginCommand(
@@ -571,6 +572,8 @@ it.each([
       throw new Error("refresh rejected");
     });
 
+    vi.stubEnv("OPENCLAW_PROFILE", undefined);
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
     await expect(loginFlow()).resolves.toMatchObject({ authRefresh: outcome });
 
     expect(mocks.persistProviderAuthProfilesAfterLogin).toHaveBeenCalledOnce();
@@ -1062,10 +1065,21 @@ it.each([
     command: modelsAuthPasteApiKeyCommand,
     error: "Piped auth input exceeds 1048576 bytes.",
   },
+  {
+    name: "provider picker without a TTY",
+    input: "",
+    command: modelsAuthAddCommand,
+    error: "models auth add requires an interactive TTY",
+  },
 ])("rejects piped $name before prompting or writing", async ({ input, command, error }) => {
   pipeInput(input);
   await expect(command({ provider: "openai" }, runtime)).rejects.toThrow(error);
-  expectNoCalls(mocks.clackPassword, mocks.upsertAuthProfileWithLock, mocks.updateConfig);
+  expectNoCalls(
+    mocks.clackSelect,
+    mocks.clackPassword,
+    mocks.upsertAuthProfileWithLock,
+    mocks.updateConfig,
+  );
 });
 
 it("writes pasted API keys to the requested agent store", async () => {

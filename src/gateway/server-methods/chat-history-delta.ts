@@ -1,9 +1,9 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { composeTranscriptDisplay } from "../../chat/transcript-display-position.js";
 import type { SessionTranscriptReadScope } from "../../config/sessions/session-accessor.js";
-import type { SessionTranscriptDisplayDeltaResult } from "../../config/sessions/session-accessor.sqlite-history-query.js";
 import { captureSessionActorTranscriptRead } from "../../config/sessions/session-actor-transcript-read.js";
 import { projectAgentHistoryActivity } from "../../infra/agent-activity-events.js";
+import type { ChatHistoryResetReason } from "../../infra/diagnostic-rpc-types.js";
 import { jsonUtf8BytesOrInfinity } from "../../infra/json-utf8-bytes.js";
 import { isIncognitoSessionKey } from "../../shared/incognito-session-key.js";
 import { isOpenClawDeliveryMirrorAssistantMessage } from "../../shared/transcript-only-openclaw-assistant.js";
@@ -17,6 +17,7 @@ import {
   createChatHistoryActivityProjection,
   createChatHistoryDeltaByteCounter,
 } from "../chat-history-budget.js";
+import { createChatHistoryReset } from "../chat-history-diagnostics.js";
 import { resolveCurrentUserProfileDisplay } from "../current-user-profile-display.js";
 import {
   createPreparedSessionHistorySubagentProjection,
@@ -28,7 +29,10 @@ import {
   projectSessionMessagePayload,
   type SessionMessageProjectionState,
 } from "../session-transcript-message.js";
-import type { SubagentCoordinationDisplayResolver } from "../session-transcript-read.types.js";
+import type {
+  SessionTranscriptDisplayDeltaResult,
+  SubagentCoordinationDisplayResolver,
+} from "../session-transcript-read.types.js";
 import type { ChatHistoryMessageProjector } from "./chat-history-pages.js";
 
 const CHAT_HISTORY_DELTA_MAX_EVENTS = 200;
@@ -41,6 +45,7 @@ type ChatHistoryDeltaParams = {
   maxChars?: number;
   toolResultMaxChars?: number;
   includePluginSteering?: boolean;
+  omitSessionSnapshot?: boolean;
   scope: SessionTranscriptReadScope;
   sessionKey: string;
   sessionSnapshot: Record<string, unknown>;
@@ -63,7 +68,7 @@ export async function readChatHistoryDelta(
   const memory = captureSessionActorTranscriptRead(params.scope, signal);
   if (memory) {
     if (memory.missing) {
-      return { kind: "reset" as const };
+      return createChatHistoryReset("missing-transcript");
     }
     const delta = await memory.read("session.history.delta", {
       options: chatHistoryDeltaLimits(params),
@@ -89,7 +94,7 @@ export async function readChatHistoryDelta(
     return result;
   }
   if (params.incognito || isIncognitoSessionKey(params.sessionKey)) {
-    return { kind: "reset" as const };
+    return createChatHistoryReset("missing-transcript");
   }
   const target: SessionTranscriptReadScope = {
     ...params.scope,
@@ -120,6 +125,16 @@ export async function readChatHistoryDelta(
   );
 }
 
+function rawResetReason(result: SessionTranscriptDisplayDeltaResult): ChatHistoryResetReason {
+  if (result.kind === "missing") {
+    return "missing-transcript";
+  }
+  if (result.kind === "reset") {
+    return result.reason === "generation_mismatch" ? "transcript-edit" : "invalid-cursor";
+  }
+  return result.hasMore ? "too-large" : "history-marker";
+}
+
 async function projectChatHistoryDelta(
   params: ChatHistoryDeltaParams,
   result: SessionTranscriptDisplayDeltaResult,
@@ -129,7 +144,7 @@ async function projectChatHistoryDelta(
   const maxBytes = Math.min(params.maxBytes ?? Infinity, CHAT_HISTORY_DELTA_MAX_BYTES);
   subagentCoordination.assertCurrent?.();
   if (!isAppendOnlySessionHistoryDelta(result)) {
-    return { kind: "reset" as const };
+    return createChatHistoryReset(rawResetReason(result));
   }
   const entryMessages = result.events.map((row) =>
     row.messageSeq === undefined
@@ -153,7 +168,7 @@ async function projectChatHistoryDelta(
   const activityMessages: Array<{ messageId: string; message: unknown }> = [];
   let messagesBytes = 2;
   const envelopeBytes =
-    result.events.length > 1
+    result.events.length > 1 && !params.omitSessionSnapshot
       ? createChatHistoryDeltaByteCounter(params.sessionSnapshot)
       : undefined;
   for (const [index, row] of result.events.entries()) {
@@ -169,15 +184,16 @@ async function projectChatHistoryDelta(
       asOptionalRecord(asOptionalRecord(entryMessage)?.openclawDeliveryMirror)?.kind ===
         "channel-final"
     ) {
-      return { kind: "reset" as const };
+      return createChatHistoryReset("display-refresh");
     }
     if (isAssistantTtsSupplementMessage(entryMessage)) {
-      return { kind: "reset" as const };
+      return createChatHistoryReset("display-refresh");
     }
     const messageId = asOptionalRecord(row.event)?.id;
     const projected = projectSessionMessagePayload({
       agentId: params.agentId,
       historyDelta: true,
+      omitSessionSnapshot: params.omitSessionSnapshot,
       includePluginSteering: params.includePluginSteering,
       maxChars: params.maxChars,
       toolResultMaxChars: params.toolResultMaxChars,
@@ -193,11 +209,11 @@ async function projectChatHistoryDelta(
       sessionSnapshot: params.sessionSnapshot,
     });
     if (projected.requiresHistoryReset) {
-      return { kind: "reset" as const };
+      return createChatHistoryReset("display-refresh");
     }
     projectionState = projected.projectionState;
     if (projectionState.assistantErrorPending) {
-      return { kind: "reset" as const };
+      return createChatHistoryReset("pending-error");
     }
     if (projected.payload) {
       messagesBytes +=
@@ -205,7 +221,7 @@ async function projectChatHistoryDelta(
           ? envelopeBytes(projected.payload)
           : jsonUtf8BytesOrInfinity(projected.payload)) + (messages.length > 0 ? 1 : 0);
       if (messagesBytes > maxBytes) {
-        return { kind: "reset" as const };
+        return createChatHistoryReset("too-large");
       }
       messages.push(projected.payload);
       if (typeof messageId === "string") {
@@ -222,7 +238,7 @@ async function projectChatHistoryDelta(
   ];
   const activityBytes = chatHistoryActivityBytes(activity);
   if (messagesBytes + activityBytes > maxBytes) {
-    return { kind: "reset" as const };
+    return createChatHistoryReset("too-large");
   }
   return {
     activeLeafEntryId: result.activeLeafEntryId,

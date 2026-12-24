@@ -65,6 +65,7 @@ export async function start(state: CronServiceState): Promise<void> {
     state.schedulerScope = state.deps.scheduler.scope();
   }
   state.stopped = false;
+  await state.deps.resumeOpenClawIdSuspension?.();
   const startupJobIds = new Set<string>();
   const skipJobIds = await locked(state, async () => {
     await ensureLoaded(state);
@@ -77,7 +78,7 @@ export async function start(state: CronServiceState): Promise<void> {
   if (state.stopped || state.lifecycleGeneration !== generation) {
     return;
   }
-  await startCronScheduler(state, skipJobIds);
+  await startCronScheduler(state, skipJobIds, false);
   if (state.stopped || state.lifecycleGeneration !== generation) {
     await stopCronScheduler(state);
     return;

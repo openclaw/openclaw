@@ -13,6 +13,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -22,6 +23,11 @@ import { isDeepStrictEqual } from "node:util";
 import { parse as parseYaml } from "yaml";
 import { isRecord as isJsonRecord } from "../packages/normalization-core/src/record-coerce.ts";
 import { checkCandidateNotesCoverage } from "./check-release-notes-range.mts";
+import {
+  buildFullReleaseCandidateRequest,
+  type FullReleaseCandidateRequest,
+  validateFullReleaseCandidateBinding,
+} from "./full-release-candidate-contract.mjs";
 import {
   decodePublicationDispatchEnvelope,
   dispatchEnvelopeFromInputs,
@@ -60,6 +66,8 @@ import {
   type QualificationAdmissionDispatch,
 } from "./lib/full-release-dispatch-request.mts";
 import { manifestContextFromEnvironment } from "./lib/full-release-manifest.mjs";
+import { npmPreparationJobName } from "./lib/full-release-publication-inputs.mjs";
+import { resolveNpmJsonString } from "./lib/npm-json-output.mts";
 import { execPlainGh, plainGhAuthenticatedEnv } from "./lib/plain-gh.mjs";
 import {
   validateCandidateChangelog,
@@ -605,6 +613,9 @@ export function parseArgs(argv: string[]) {
       "Explicit publication artifacts require candidate admission, rerun_group=all, and reuse_evidence=true",
     );
   }
+  if (args.inputs.publication_artifact_source_json === "") {
+    delete args.inputs.publication_artifact_source_json;
+  }
   if (Object.hasOwn(args.inputs, "trusted_workflow_json")) {
     throw new Error("SHA-pinned release validation reserves trusted_workflow_json");
   }
@@ -903,7 +914,12 @@ function validatePublishCandidateChangelog(
       const latest: unknown = JSON.parse(
         run("npm", ["view", "openclaw@latest", "version", "--json", "--silent", "--prefer-online"]),
       );
-      const parsed = typeof latest === "string" ? parseReleaseVersion(latest) : null;
+      const latestVersion = resolveNpmJsonString(latest);
+      requireDispatch(
+        latestVersion,
+        "npm latest must return a version string or a single-element string array",
+      );
+      const parsed = parseReleaseVersion(latestVersion);
       requireDispatch(
         parsed && classifyReleaseTrain(parsed) === "stable",
         "npm latest is not a regular stable release",
@@ -935,17 +951,18 @@ function validatePublishCandidateChangelog(
   console.log(`Release notes and contribution record pass the ${releaseTag} candidate gates`);
 }
 
-function targetVersionForTarget(targetSha: string): string {
-  let version: unknown;
+function targetManifest(targetSha: string) {
+  let manifest: { version?: unknown; scripts?: Record<string, unknown> };
   try {
-    version = JSON.parse(run("git", ["show", `${targetSha}:package.json`])).version;
+    manifest = JSON.parse(run("git", ["show", `${targetSha}:package.json`]));
   } catch {
     throw new Error(`Could not read package.json from target SHA ${targetSha}`);
   }
+  const { version, scripts } = manifest;
   if (typeof version !== "string" || !/^[0-9]{4}\.[0-9]+\.[0-9]+(?:-.+)?$/u.test(version)) {
     throw new Error(`Target SHA ${targetSha} has an invalid package version`);
   }
-  return version;
+  return { version, hasMockCheck: Boolean(scripts?.["check:test-mock-exports"]) };
 }
 
 export function releaseProfileForVersion(version: string): "beta" | "stable" {
@@ -1246,6 +1263,159 @@ function resolveDispatchSelection(workflowSha: string, overrides: Record<string,
       inputs.release_profile === "stable" ||
       inputs.release_profile === "full",
   };
+}
+
+function supportsPublicationArtifactSource(workflowSha: string) {
+  const result = runStatus(
+    "git",
+    ["show", `${workflowSha}:scripts/lib/full-release-publication-inputs.mjs`],
+    { stdio: ["ignore", "pipe", "pipe"] },
+  );
+  // The generic lane-input contract predates this key. Inspect the frozen Q
+  // normalizer's allowlist, not another reference to the key or local tooling.
+  const keys = stringValue(result.stdout).match(
+    /^export function normalizePublicationLaneInputs\(value\)\s*\{\s*object\(\s*value,\s*\[([^\]]*)\],\s*["']source-admission lane inputs["']/mu,
+  )?.[1];
+  return (
+    result.status === 0 &&
+    /(?:^|,)\s*["']publication_artifact_source_json["']\s*(?:,|$)/u.test(keys ?? "")
+  );
+}
+
+async function findPublicationArtifactSource(
+  request: FullReleaseCandidateRequest,
+  targetContextRef: string,
+  publicationSelection: PublicationSelection,
+) {
+  const { createReleaseEvidenceClient } = await import("./release-ci-summary.mjs");
+  const { witnessedRun } = await import("./lib/full-release-publication-artifacts.mjs");
+  const client = createReleaseEvidenceClient(REPOSITORY);
+  const route = `repos/${REPOSITORY}/actions/workflows/${WORKFLOW}/runs`;
+  const inventory: unknown = JSON.parse(
+    readGhApi(route, [
+      "-f",
+      "event=workflow_dispatch",
+      "-f",
+      "status=completed",
+      "-f",
+      `per_page=${RUN_PAGE_SIZE}`,
+    ]),
+  );
+  requireDispatch(
+    isJsonRecord(inventory) && Array.isArray(inventory.workflow_runs),
+    "Publication artifact source run inventory is invalid",
+  );
+  // The parent head SHA is Q, not necessarily C. Match the frozen source
+  // admission instead. The hosted selector still authenticates every receipt.
+  for (const parent of inventory.workflow_runs.slice(0, RUN_PAGE_SIZE)) {
+    if (
+      !isJsonRecord(parent) ||
+      parent.status !== "completed" ||
+      !Number.isSafeInteger(parent.id) ||
+      Number(parent.id) < 1 ||
+      !Number.isSafeInteger(parent.run_attempt) ||
+      Number(parent.run_attempt) < 1
+    ) {
+      continue;
+    }
+    const runId = String(parent.id);
+    const plan = client.loadExecutionPlan(runId, (args: string[], options?: CommandOptions) =>
+      execPlainGh(args, { ...GH_READ_OPTIONS, stdio: options?.stdio }),
+    );
+    const source = plan?.sourceAdmission;
+    // The hosted selector reads the original producer dispatches, not aliases.
+    if (
+      !plan?.candidate ||
+      plan.evidenceReuse?.requested ||
+      source?.coverage?.publication_artifact_source_json ||
+      plan.parentRunId !== runId ||
+      !source?.qualificationAdmission ||
+      source.runId !== runId ||
+      source.repository !== REPOSITORY ||
+      source.validationPurpose !== "publish" ||
+      source.candidateSha !== request.targetSha ||
+      source.targetContextRef !== targetContextRef ||
+      !isDeepStrictEqual(source.publicationSelection, publicationSelection)
+    ) {
+      continue;
+    }
+    // A candidate can be sealed even if a separate publication producer failed.
+    const artifactJobs = [
+      npmPreparationJobName(plan.qualificationInputs),
+      "Qualify release npm artifacts",
+      "Prepare exact plugin npm artifacts",
+      "Prepare release Docker artifacts",
+    ] as const;
+    if (
+      !artifactJobs.every((name) =>
+        plan.gates?.some(
+          (gate: unknown) => isJsonRecord(gate) && gate.name === name && gate.result === "success",
+        ),
+      )
+    ) {
+      continue;
+    }
+    const candidate = validateFullReleaseCandidateBinding(plan.candidate);
+    // Match the hosted selector's complete request; Q may differ.
+    if (!isDeepStrictEqual({ ...candidate.request, toolingSha: request.toolingSha }, request)) {
+      continue;
+    }
+    // Gate success can outlive the child receipts. Check the original dispatches
+    // before freezing a pin; hosted verification still authenticates the bytes.
+    try {
+      const jobs = await client.getRunAttemptJobs(runId, 1, { requireComplete: true });
+      const producers = [
+        [artifactJobs[0], "full-release-artifacts.yml"],
+        [artifactJobs[3], "full-release-artifacts.yml"],
+        [artifactJobs[2], "plugin-npm-release.yml"],
+      ] as const;
+      const available = await Promise.allSettled(
+        producers.map(async ([job, workflow]) => {
+          const { run: producer } = await witnessedRun(client, jobs, job, workflow);
+          const name =
+            workflow === "plugin-npm-release.yml"
+              ? "plugin-npm-prepared-" +
+                request.targetSha +
+                "-" +
+                producer.id +
+                "-" +
+                producer.run_attempt
+              : "full-release-artifact-receipt-" + producer.id + "-" + producer.run_attempt;
+          const artifacts = client.getRunArtifacts(String(producer.id));
+          const matches = artifacts.filter((artifact) => artifact.name === name);
+          if (
+            matches.length !== 1 ||
+            matches[0].expired !== false ||
+            !(Date.parse(matches[0].expires_at) > Date.now())
+          ) {
+            return undefined;
+          }
+          const digest = matches[0].digest;
+          return {
+            name,
+            digest:
+              typeof digest === "string" && /^sha256:[a-f0-9]{64}$/u.test(digest)
+                ? digest
+                : "unavailable",
+          };
+        }),
+      );
+      const archives = available.flatMap((result) =>
+        result.status === "fulfilled" && result.value ? [result.value] : [],
+      );
+      if (archives.length === producers.length) {
+        return { pin: { runId, runAttempt: Number(parent.run_attempt) }, archives };
+      }
+    } catch (error) {
+      console.warn(
+        "Skipping unavailable publication artifact source " +
+          runId +
+          ": " +
+          commandFailureMessage(error),
+      );
+    }
+  }
+  return undefined;
 }
 
 function parseGhHttpResponse(output: string) {
@@ -2181,6 +2351,7 @@ function previewEvidenceReuse({
   selection,
   verifierSha,
   verifierRef,
+  quiet = false,
 }: {
   targetSha: string;
   targetVersion: string;
@@ -2190,7 +2361,8 @@ function previewEvidenceReuse({
   selection: ReturnType<typeof resolveDispatchSelection>;
   verifierSha: string;
   verifierRef: string;
-}) {
+  quiet?: boolean;
+}): string | undefined {
   const root = mkdtempSync(join(tmpdir(), "openclaw-release-reuse-preview-"));
   try {
     const { laneInputs, ...intent } = dispatchEnvelopeFromInputs(selection.inputs);
@@ -2256,20 +2428,47 @@ function previewEvidenceReuse({
         "--repo-dir",
         root,
       ],
-      { env, stdio: ["ignore", "inherit", "inherit"], timeout: 120_000 },
+      {
+        env,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", quiet ? "pipe" : "inherit"],
+        timeout: 120_000,
+      },
     );
     if (lookup.status !== 0) {
       console.warn(
         `Evidence reuse preview unavailable: ${lookup.error?.message ?? `lookup exited ${lookup.status ?? lookup.signal}`}`,
       );
+      return undefined;
     }
+    return lookup.stdout.trim();
   } catch (error) {
     console.warn(
       `Evidence reuse preview unavailable: ${error instanceof Error ? error.message : String(error)}`,
     );
+    return undefined;
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+}
+
+// Retained artifact discovery parses the frozen workflow in a detached checkout without dependencies.
+function prepareReleaseVerifierYaml(worktree: string) {
+  const manifest = JSON.parse(readFileSync(join(worktree, "package.json"), "utf8")) as {
+    dependencies?: Record<string, string>;
+  };
+  const pinned = manifest.dependencies?.yaml;
+  if (!pinned) {
+    return;
+  }
+  const yamlManifest = fileURLToPath(import.meta.resolve("yaml/package.json"));
+  const { version } = JSON.parse(readFileSync(yamlManifest, "utf8")) as { version: string };
+  if (pinned !== version) {
+    throw new Error(`Release verifier requires yaml ${pinned}, but the controller has ${version}.`);
+  }
+  const modules = join(worktree, "node_modules");
+  mkdirSync(modules);
+  symlinkSync(dirname(yamlManifest), join(modules, "yaml"), "junction");
 }
 
 function verifyReleaseEvidence(
@@ -2283,6 +2482,7 @@ function verifyReleaseEvidence(
     run("git", ["worktree", "add", "--detach", verifierWorktree, workflowSha], {
       stdio: ["ignore", "ignore", "inherit"],
     });
+    prepareReleaseVerifierYaml(verifierWorktree);
     const verifier = releaseEvidenceVerifierPath(verifierWorktree);
     const evidence: unknown = JSON.parse(
       run(process.execPath, [
@@ -2422,7 +2622,7 @@ async function main() {
   );
   const targetSha = resolveTargetSha(args.sha, args.targetRef);
   preflightTargetShaFetch(targetSha);
-  const targetVersion = targetVersionForTarget(targetSha);
+  const { version: targetVersion, hasMockCheck } = targetManifest(targetSha);
   const targetProfile = releaseProfileForVersion(targetVersion);
   const publicationIntent = normalizePublicationIntent(
     args.inputs.validation_purpose,
@@ -2437,12 +2637,33 @@ async function main() {
     ? resolveSha(args.workflowSha || targetSha)
     : resolveTrustedWorkflowSha(args.workflowSha, args.trustedWorkflowRef);
   const trustedWorkflowHarness = assertTrustedWorkflowHarness(workflowSha);
+  let discoverPublicationArtifacts =
+    candidateOwned &&
+    publicationIntent.publicationSelection !== null &&
+    trustedWorkflowHarness.contract !== "1" &&
+    args.inputs.rerun_group === "all" &&
+    args.inputs.reuse_evidence === "true" &&
+    !args.specifiedInputs.includes("publication_artifact_source_json");
   if (candidateOwned) {
     const workflow = parseYaml(run("git", ["show", `${workflowSha}:${TRUSTED_WORKFLOW_PATH}`]));
     requireDispatch(
       workflow?.env?.FULL_RELEASE_QUALIFICATION_ADMISSION_CONTRACT === "1",
       "Candidate lacks the frozen qualification admission contract; deliberately backport it, never fall back to main",
     );
+    const explicitSource = Boolean(args.inputs.publication_artifact_source_json);
+    if (
+      (explicitSource || discoverPublicationArtifacts) &&
+      (workflow?.env?.FULL_RELEASE_LANE_INPUTS_CONTRACT !== "1" ||
+        !supportsPublicationArtifactSource(workflowSha))
+    ) {
+      const reason = `Tooling SHA ${workflowSha} does not support publication_artifact_source_json`;
+      requireDispatch(
+        !explicitSource,
+        reason + "; remove the explicit pin or select compatible frozen tooling.",
+      );
+      console.warn(reason + "; skipping automatic artifact pinning.");
+      discoverPublicationArtifacts = false;
+    }
   }
   const admissionWorkflowSha = candidateOwned
     ? resolveTrustedWorkflowSha(args.admissionWorkflowSha, args.admissionWorkflowRef)
@@ -2455,7 +2676,7 @@ async function main() {
       console.warn(
         `Skipping local mock-export preflight for ${targetSha} (--skip-local-mock-preflight)`,
       );
-    } else {
+    } else if (hasMockCheck) {
       const { checkFrozenMockExports } = await import("./check-test-mock-exports.mts");
       requireDispatch(
         checkFrozenMockExports(process.cwd(), targetSha) === 0,
@@ -2534,7 +2755,7 @@ async function main() {
   });
   const branch = `${branchPrefix}${Date.now()}`;
   const remoteBranchRef = `refs/heads/${branch}`;
-  const dispatchInputs = {
+  const dispatchInputs: Record<string, string> = {
     ref: targetSha,
     expected_sha: targetSha,
     ...(trustedWorkflowHarness.contract === RELEASE_ISOLATION_TOOLING_CONTRACT
@@ -2553,7 +2774,75 @@ async function main() {
     ...(targetContextRef !== targetSha ? { target_context_ref: targetContextRef } : {}),
     ...args.inputs,
   };
-  const selection = resolveDispatchSelection(workflowSha, dispatchInputs);
+  let selection = resolveDispatchSelection(workflowSha, dispatchInputs);
+  let aggregatePreview: string | null | undefined;
+  const preview = (quiet?: boolean) =>
+    admissionWorkflowSha &&
+    previewEvidenceReuse({
+      targetSha,
+      targetVersion,
+      targetContextRef,
+      workflowSha,
+      branch,
+      selection,
+      verifierSha: admissionWorkflowSha,
+      verifierRef: args.admissionWorkflowRef,
+      quiet,
+    });
+  const frozenBaselines = args.inputs.qualification_baselines_json;
+  if (discoverPublicationArtifacts && publicationIntent.publicationSelection && frozenBaselines) {
+    try {
+      const baselines: ReturnType<typeof validateQualificationBaselines> =
+        JSON.parse(frozenBaselines);
+      const source = await findPublicationArtifactSource(
+        buildFullReleaseCandidateRequest({
+          repository: REPOSITORY,
+          targetSha,
+          toolingSha: workflowSha,
+          releaseProfile: selection.inputs.release_profile,
+          releaseSoak: selection.effectiveSoak,
+          upgradeSurvivorBaseline: baselines.upgradeBaseline,
+          upgradeSurvivorBaselines: baselines.upgradeSurvivorBaselines.join(" "),
+          upgradeSurvivorScenarios: selection.effectiveSoak ? "reported-issues" : "",
+          allowFrozenTargetScenarioOmissions: false,
+          allowUnreleasedChangelog: selection.inputs.allow_unreleased_changelog === true,
+          packagePublished: Boolean(selection.inputs.release_package_spec),
+          sharedImagePolicy: "no-push-artifact",
+        }),
+        targetContextRef,
+        publicationIntent.publicationSelection,
+      );
+      if (source) {
+        aggregatePreview = preview(!args.dryRun) ?? null;
+      }
+      // Preserve the workflow's ordinary reuse route unless the existing
+      // read-only preview gave a definitive miss, not a transport failure.
+      if (
+        source &&
+        /^Evidence reuse preview: start fresh — (?:no prior successful validation runs|no prior validation run covers [a-f0-9]{40})$/u.test(
+          aggregatePreview ?? "",
+        )
+      ) {
+        const pinned = JSON.stringify(source.pin);
+        selection = resolveDispatchSelection(workflowSha, {
+          ...dispatchInputs,
+          publication_artifact_source_json: pinned,
+        });
+        dispatchInputs.publication_artifact_source_json = pinned;
+        console.log(
+          `Pinned publication artifacts: https://github.com/${REPOSITORY}/actions/runs/${source.pin.runId} (attempt ${source.pin.runAttempt})`,
+        );
+        console.log(`Pinned upgrade baselines: ${JSON.stringify(baselines)}`);
+        for (const { name, digest } of source.archives) {
+          console.log(`Producer metadata (pending hosted verification): ${name} archive=${digest}`);
+        }
+      }
+    } catch (error) {
+      console.warn(
+        `Publication artifact source lookup unavailable: ${commandFailureMessage(error)}`,
+      );
+    }
+  }
   const requestId = randomUUID();
   const requestPath = resolve(
     args.requestFile || join(".artifacts", "full-release-validation", `${requestId}.json`),
@@ -2640,7 +2929,7 @@ async function main() {
     candidateOwned &&
     publicationIntent.validationPurpose === "publish" &&
     selection.inputs.rerun_group === "all" &&
-    !args.inputs.publication_artifact_source_json
+    !dispatchInputs.publication_artifact_source_json
   ) {
     console.warn(
       "Pinned recovery unavailable: no publication_artifact_source_json selected. Ordinary reuse_evidence alone does not retain publication bytes for --prepare-recovery.",
@@ -2656,21 +2945,18 @@ async function main() {
       console.log(
         "Evidence reuse preview: start fresh — parent reuse is not enabled for this request",
       );
-    } else if (args.inputs.publication_artifact_source_json) {
+    } else if (dispatchInputs.publication_artifact_source_json) {
+      const pinMode = args.inputs.publication_artifact_source_json ? "explicitly" : "automatically";
       console.log(
-        "Evidence reuse preview: start fresh for product validation — publication artifacts were explicitly selected",
+        "Evidence reuse preview: start fresh for product validation — publication artifacts were " +
+          pinMode +
+          " selected",
       );
     } else {
-      previewEvidenceReuse({
-        targetSha,
-        targetVersion,
-        targetContextRef,
-        workflowSha,
-        branch,
-        selection,
-        verifierSha: admissionWorkflowSha,
-        verifierRef: args.admissionWorkflowRef,
-      });
+      const result = aggregatePreview === undefined ? preview() : aggregatePreview;
+      if (result) {
+        console.log(result);
+      }
     }
   }
 

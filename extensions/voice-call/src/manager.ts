@@ -164,6 +164,7 @@ export class CallManager {
   onCallUpdated: CallManagerContext["onCallUpdated"];
   beforeCallEnd: CallManagerContext["beforeCallEnd"];
   playRealtimeVoicemail: CallManagerContext["playRealtimeVoicemail"];
+  getRealtimeConversationUnavailableReason: CallManagerContext["getRealtimeConversationUnavailableReason"];
   beforeCarrierPlayback: CallManagerContext["beforeCarrierPlayback"];
 
   private publishCallUpdate = (call: CallRecord): void => {
@@ -512,6 +513,7 @@ export class CallManager {
       onCallUpdated: this.publishCallUpdate,
       beforeCallEnd: this.beforeCallEnd,
       playRealtimeVoicemail: this.playRealtimeVoicemail,
+      getRealtimeConversationUnavailableReason: this.getRealtimeConversationUnavailableReason,
       beforeCarrierPlayback: this.beforeCarrierPlayback,
       onCallerSpeech: (call) => this.invalidateAutoResponse(call),
       onCallAnswered: (call) => this.maybeSpeakInitialMessageOnAnswered(call),

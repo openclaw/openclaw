@@ -5,10 +5,24 @@ import { renderChatAbortActionSolid } from "./chat-composer-controls.tsx";
 import type { createChatComposerContext } from "./chat-composer-frame.ts";
 import type { ChatComposerProps } from "./chat-composer-types.ts";
 
+export function ChatComposerGuidance(props: { banner: ChatComposerProps["disabledBanner"] }) {
+  return (
+    <Show
+      when={
+        props.banner?.kind === "above-composer" &&
+        props.banner.presentation !== "hidden" &&
+        props.banner
+      }
+    >
+      {(banner) => <ChatComposerDisabledBanner banner={banner()} />}
+    </Show>
+  );
+}
+
 export function ChatComposerDisabledBanner(props: {
   banner: NonNullable<ChatComposerProps["disabledBanner"]>;
-  showAbortableUi: boolean;
-  runControls: ReturnType<typeof createChatComposerContext>["runControlsProps"];
+  showAbortableUi?: boolean;
+  runControls?: ReturnType<typeof createChatComposerContext>["runControlsProps"];
 }) {
   const banner = () => props.banner;
   return (
@@ -82,7 +96,8 @@ export function ChatComposerDisabledBanner(props: {
       </Show>
       {banner().kind === "composer-replacement" &&
       banner().presentation !== "compact" &&
-      props.showAbortableUi
+      props.showAbortableUi &&
+      props.runControls
         ? renderChatAbortActionSolid(props.runControls)
         : undefined}
     </div>

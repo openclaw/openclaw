@@ -265,6 +265,7 @@
 
 .usage-query-section {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
 }
 
@@ -709,6 +710,7 @@
 
 .usage-query-chip,
 .usage-query-suggestion {
+  min-width: 0;
   gap: 5px;
   border-radius: var(--radius-full);
 }
@@ -774,6 +776,7 @@
 
 .usage-query-chip button {
   display: grid;
+  flex: none;
   width: 14px;
   height: 14px;
   place-items: center;
@@ -1872,10 +1875,7 @@
     width: 100%;
   }
 
-  .usage-toolbar--phone .usage-presets > .settings-segmented__btn,
-  .usage-filter-sheet .oc-sheet__body > .settings-segmented > .settings-segmented__btn {
-    flex: 1 1 auto;
-    justify-content: center;
+  .usage-toolbar--phone .usage-presets > .settings-segmented__btn {
     min-width: 0;
     padding-inline: var(--space-1);
   }

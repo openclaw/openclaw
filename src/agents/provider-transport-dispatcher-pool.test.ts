@@ -7,7 +7,6 @@ import { afterEach, expect, it, vi } from "vitest";
 import { resolveSystemBin } from "../infra/resolve-system-bin.js";
 import { fetchWithProviderHttpGuard } from "../plugin-sdk/provider-http.js";
 import { withServer } from "../plugin-sdk/test-helpers/http-test-server.js";
-import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import { hasProviderTransportDispatcherPool } from "./provider-runtime-lifecycle.js";
 import { closeProviderTransportDispatcherPool } from "./provider-transport-dispatcher-pool.js";
 
@@ -19,12 +18,12 @@ afterEach(async () => {
 it.skipIf(!resolveSystemBin("openssl"))(
   "releases a settled request while its TLS connection remains reusable",
   async () => {
+    const nodeLoader = process.versions.bun ? [] : ["--import", "./scripts/tsx.mjs"];
     await promisify(execFile)(
-      resolveTestNodeExecPath(),
+      process.execPath,
       [
         "--expose-gc",
-        "--import",
-        "./scripts/tsx.mjs",
+        ...nodeLoader,
         fileURLToPath(
           new URL("./provider-transport-dispatcher-pool.test-support.ts", import.meta.url),
         ),

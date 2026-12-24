@@ -1,9 +1,13 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { projectChatErrorDetail } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
+import { DEGENERATE_OUTPUT_ERROR_CODE } from "../llm/types.js";
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import { recordSessionCompacted } from "../sessions/session-state-events.js";
-import { extractErrorHttpStatus } from "../shared/assistant-error-format.js";
+import {
+  extractErrorHttpStatus,
+  isPublicProviderFailureCode,
+} from "../shared/assistant-error-format.js";
 import {
   hasAcceptedSessionSpawn,
   hasCompletionMessageSessionSpawn,
@@ -14,10 +18,7 @@ import {
   buildApiErrorObservationFields,
   buildTextObservationFields,
 } from "./embedded-agent-error-observation.js";
-import {
-  buildAssistantFailoverSignal,
-  classifyAssistantFailoverReason,
-} from "./embedded-agent-helpers/assistant-message-failures.js";
+import { resolveAssistantFailoverFacts } from "./embedded-agent-helpers/assistant-message-failures.js";
 import {
   formatUserFacingAssistantErrorText,
   GENERIC_ASSISTANT_ERROR_TEXT,
@@ -39,6 +40,7 @@ import {
 import { finalizeToolActivity } from "./embedded-agent-subscribe.handlers.tools.start.js";
 import type { EmbeddedAgentSubscribeContext } from "./embedded-agent-subscribe.handlers.types.js";
 import { isAssistantMessage } from "./embedded-agent-utils.js";
+import { classifySpecificProviderAccessFailure } from "./failover/provider-access-failure.js";
 import type { AgentSessionEvent } from "./sessions/index.js";
 import { summarizeToolValidationError } from "./tool-error-summary.js";
 
@@ -60,6 +62,7 @@ function emitCompactionAgentEvent(
         reason?: string;
         qualityDegraded?: true;
         summaryRefused?: true;
+        historyDropped?: true;
       },
 ): void {
   const event = { stream: "compaction" as const, data };
@@ -109,7 +112,10 @@ export function handleCompactionStart(
 ) {
   const rawReason = evt.reason;
   const reason =
-    rawReason === "manual" || rawReason === "threshold" || rawReason === "overflow"
+    rawReason === "manual" ||
+    rawReason === "threshold" ||
+    rawReason === "overflow" ||
+    rawReason === "history_guard"
       ? rawReason
       : "threshold";
   const kind = reason === "manual" ? "manual compaction" : "auto-compaction";
@@ -225,6 +231,7 @@ export function handleCompactionEnd(
     outcome: outcome.status,
     ...(completed && outcome.qualityDegraded ? { qualityDegraded: true } : {}),
     ...(completed && outcome.summaryRefused ? { summaryRefused: true } : {}),
+    ...(completed && outcome.historyDropped ? { historyDropped: true } : {}),
     ...(outcomeReason ? { reason: outcomeReason } : {}),
   });
 
@@ -295,9 +302,7 @@ export function handleAgentEnd(
   const lastAssistant = ctx.state.lastAssistant;
   const isError = isAssistantMessage(lastAssistant) && lastAssistant.stopReason === "error";
   let lifecycleErrorText: string | undefined;
-  let errorObservation:
-    | (ReturnType<typeof projectChatErrorDetail> & { rateLimitResetAt?: number })
-    | undefined;
+  let errorObservation: ReturnType<typeof projectChatErrorDetail>;
   const hasStreamedAssistantVisibleText = ctx.state.assistantTexts.some((text) =>
     hasAssistantVisibleReply({ text }),
   );
@@ -358,9 +363,11 @@ export function handleAgentEnd(
 
   if (isError && lastAssistant && !isRequestBoundaryCompactedMessage(lastAssistant)) {
     const rawError = lastAssistant.errorMessage?.trim();
-    const failoverReason = classifyAssistantFailoverReason(lastAssistant, {
+    const failure = resolveAssistantFailoverFacts(lastAssistant, {
       providerOwner: ctx.params.providerOwner ?? null,
     });
+    const failoverReason = failure?.reason;
+    const httpStatus = failure?.status ?? extractErrorHttpStatus(rawError ?? "")?.code;
     const errorText = formatUserFacingAssistantErrorText(lastAssistant, {
       cfg: ctx.params.config,
       sessionKey: ctx.params.sessionKey,
@@ -379,20 +386,30 @@ export function handleAgentEnd(
         provider: lastAssistant.provider,
       }).textPreview ?? GENERIC_ASSISTANT_ERROR_TEXT;
     lifecycleErrorText = safeErrorText;
-    const retryAfterMs =
-      failoverReason === "rate_limit"
-        ? buildAssistantFailoverSignal(lastAssistant).retryAfterMs
-        : undefined;
-    errorObservation = {
-      ...projectChatErrorDetail({
-        provider: lastAssistant.provider,
-        model: lastAssistant.model,
-        failoverReason,
-        ...observedError,
-        httpStatus: extractErrorHttpStatus(rawError ?? "")?.code,
-      }),
-      ...(retryAfterMs !== undefined ? { rateLimitResetAt: Date.now() + retryAfterMs } : {}),
-    };
+    const observedCode = observedError.providerErrorCode;
+    errorObservation = projectChatErrorDetail({
+      provider: lastAssistant.provider,
+      model: lastAssistant.model,
+      failoverReason,
+      ...observedError,
+      // Preserve existing policy and usage-limit presentations, not opaque upstream codes.
+      providerErrorCode:
+        isPublicProviderFailureCode(observedCode) ||
+        observedCode === "MCP_AUTHORIZATION_UNAVAILABLE" ||
+        observedCode === DEGENERATE_OUTPUT_ERROR_CODE ||
+        observedCode === "subscription_sharing_workplace_individual_usage_limit_exceeded" ||
+        observedCode === "subscription_sharing_usage_limit_exceeded"
+          ? observedCode
+          : classifySpecificProviderAccessFailure({
+              message: rawError,
+              body: lastAssistant.errorBody,
+              code: lastAssistant.errorCode,
+              errorType: lastAssistant.errorType,
+              status: httpStatus,
+            }),
+      httpStatus,
+      rateLimitResetAt: failure?.rateLimitResetAt,
+    });
     const safeRunId = sanitizeForConsole(ctx.params.runId) ?? "-";
     const safeModel = sanitizeForConsole(lastAssistant.model) ?? "unknown";
     const safeProvider = sanitizeForConsole(lastAssistant.provider) ?? "unknown";

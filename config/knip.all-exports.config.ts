@@ -51,7 +51,10 @@ const ROOT_TEST_ENTRY_GLOBS = [
   "src/**/*.{test,spec}.{js,mjs,cjs,ts,tsx,mts,cts}!",
   "scripts/**/*.{test,spec}.{js,mjs,cjs,ts,tsx,mts,cts}!",
   "test/**/*.{test,spec}.{js,mjs,cjs,ts,tsx,mts,cts}!",
+  "test/e2e/bombadil/notifications.ts!",
+  "test/e2e/bombadil/no-internal-ids.js!",
   "test/e2e/qa-lab/plugins/whatsapp-contact-followups.proof.mjs!",
+  "test/e2e/qa-lab/plugins/zalouser-blockquote.gateway-proof.ts!",
   // The isolated live steering launcher is invoked directly by its documented command.
   "test/helpers/run-quiet-steering-live.mts!",
   // The PR artifact Vitest suite launches this standalone Node regression by path.
@@ -85,6 +88,8 @@ const ROOT_TEST_ENTRY_GLOBS = [
   "src/plugins/plugin-module-generation.bun.test-support.ts!",
   // The deprecated-import test launches this isolated SDK caller by path.
   "src/plugins/plugin-sdk-deprecated-member.test-support.ts!",
+  "src/infra/process-clock.bun.test-support.ts!",
+  "src/infra/sqlite-source-fence.bun.test-support.ts!",
   // The existing-store Bun regression launches this source fixture directly by path.
   "src/infra/sqlite-existing-database.bun.test-support.ts!",
   // The prepared-workspace test preloads this helper in its Node child and workers.
@@ -165,6 +170,8 @@ const ROOT_TEST_ENTRY_GLOBS = [
   // Invoked directly by the Docker image-auth scenario.
   "test/e2e/qa-lab/runtime/openai-image-auth-docker-client.ts!",
   "test/e2e/qa-lab/runtime/system-agent-first-run-docker-client.ts!",
+  // The Google Ultra live QA helper launches this isolated OAuth probe by path.
+  "scripts/qa/google-ultra-oauth-worker.ts!",
   // QA scenario YAML dispatches these scripts/tests by path rather than import.
   ...QA_SCENARIO_EXECUTION_ENTRIES,
   // The channel video transcript test loads this plugin by directory.
@@ -269,6 +276,8 @@ const workspaces = Object.fromEntries(
                     "test-fixtures/*/index.js!",
                     // The lifecycle test spawns this suite fixture as a separate Node process.
                     "src/suite-process-lifecycle.test-support.ts!",
+                    // The Google plan scenario passes this fixture through runtimePreloads.
+                    "src/test-support/google-ultra/google-plan-preload.mjs!",
                   ]
                 : []),
             ]),

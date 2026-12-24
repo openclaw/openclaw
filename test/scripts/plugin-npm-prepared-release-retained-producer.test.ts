@@ -23,7 +23,6 @@ vi.mock("../../scripts/validate-full-release-validation-evidence.mjs", async (im
 const { authenticatePreparedNpmArtifact, preparedNpmArtifactName } =
   await import("../../scripts/plugin-npm-prepared-release.mjs");
 
-// Q reused plugin npm bytes produced by an earlier qualification run.
 function retainedProducerAdoption() {
   const producer = {
     repository,

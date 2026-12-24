@@ -177,6 +177,7 @@ export class GatewayChatClient implements TuiBackend {
         : { fitScopesToApprovedGrant: narrowTuiScopesToGrant }),
       caps: [
         GATEWAY_CLIENT_CAPS.AGENT_KIND,
+        GATEWAY_CLIENT_CAPS.APPROVAL_REVIEW_EVIDENCE,
         GATEWAY_CLIENT_CAPS.CHAT_ONLY_ASSISTANT_TEXT,
         GATEWAY_CLIENT_CAPS.PLUGIN_APPROVALS,
         GATEWAY_CLIENT_CAPS.QUESTION_FORM_MESSAGE,
@@ -299,8 +300,10 @@ export class GatewayChatClient implements TuiBackend {
           ...(opts.agentId ? { agentId: opts.agentId } : {}),
           ...(opts.sessionId ? { sessionId: opts.sessionId } : {}),
           message: opts.message,
+          ...(opts.attachments?.length ? { attachments: [...opts.attachments] } : {}),
           thinking: opts.thinking,
           deliver: opts.deliver,
+          ...(opts.queueMode ? { queueMode: opts.queueMode } : {}),
           timeoutMs: opts.timeoutMs,
           idempotencyKey: runId,
         }),
@@ -320,6 +323,12 @@ export class GatewayChatClient implements TuiBackend {
 
   async loadHistory(opts: TuiHistoryRequest) {
     return await this.requests.loadHistory(opts);
+  }
+
+  async startFirstRunWelcome(sessionKey: string) {
+    return this.requests.write({ sessionKey }, (request) =>
+      request<{ started: boolean }>("openclaw.setup.welcome.start", { sessionKey }),
+    );
   }
 
   async loadImage(opts: TuiImageRequest): Promise<TuiImageData> {
@@ -665,8 +674,17 @@ async function resolveBoundGatewayConnection(
 async function resolveGatewayConnection(
   opts: TuiGatewayConnectionOptions,
 ): Promise<ResolvedGatewayConnection> {
-  const config = await captureRuntimeConfigAsyncReader()();
+  const config = opts.config ?? (await captureRuntimeConfigAsyncReader()());
   const env = process.env;
+  const storedOriginAuthByScope = new Map<string, ReturnType<typeof loadStoredOriginDeviceAuth>>();
+  const getStoredOriginAuth = (scope: string) => {
+    let pending = storedOriginAuthByScope.get(scope);
+    if (!pending) {
+      pending = loadStoredOriginDeviceAuth(scope);
+      storedOriginAuthByScope.set(scope, pending);
+    }
+    return pending;
+  };
   const gatewayAuthMode = config.gateway?.auth?.mode;
   const isRemoteMode = config.gateway?.mode === "remote";
 
@@ -706,15 +724,14 @@ async function resolveGatewayConnection(
     suppressEnvAuthFallback: opts.suppressEnvAuthFallback,
     ...(activeLocalGatewayPort ? { localPortOverride: activeLocalGatewayPort } : {}),
     explicitTlsFingerprint: opts.tlsFingerprint,
-    allowStoredOriginAuth: async (scope) =>
-      Boolean((await loadStoredOriginDeviceAuth(scope))?.token),
+    allowStoredOriginAuth: async (scope) => Boolean((await getStoredOriginAuth(scope))?.token),
     overrideAuthErrorHint:
       "Fix: pass --token or --password once to request pairing, approve it in that gateway's Control UI (Settings -> Devices), then retry with the same credential so OpenClaw can store the device token.",
     buildConnectionDetails: buildGatewayConnectionDetails,
   });
   const edgeAuthHeaders = await resolveTuiEdgeAuthHeaders(config, bootstrap.url, env);
   const storedOriginAuth = bootstrap.deviceAuthScope
-    ? await loadStoredOriginDeviceAuth(bootstrap.deviceAuthScope)
+    ? await getStoredOriginAuth(bootstrap.deviceAuthScope)
     : null;
   const canConnectWithoutSharedAuth = Boolean(edgeAuthHeaders || storedOriginAuth?.token);
   const missingSharedAuth =

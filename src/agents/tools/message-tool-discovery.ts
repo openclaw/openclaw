@@ -42,6 +42,7 @@ import {
   parseAgentSessionKey,
   parseSessionDeliveryRoute,
 } from "../../routing/session-key.js";
+import { isAccountEnabled } from "../../shared/account-enabled.js";
 import {
   INTERNAL_MESSAGE_CHANNEL,
   isDeliverableMessageChannel,
@@ -268,6 +269,7 @@ export function resolveMessageToolDefinitionContext(
 export function resolveMessageToolScheduledAccountScope(
   suppliedPolicy?: ScheduledToolPolicyContext,
   entry?: SessionEntry,
+  scheduledDiscordRead?: () => boolean | undefined,
 ) {
   const continuation = entry?.cronRunContinuation;
   const policy =
@@ -281,10 +283,7 @@ export function resolveMessageToolScheduledAccountScope(
     return undefined;
   }
   const origin = policy.ownerOrigin;
-  const dashboard = isDashboardDiscordRead(
-    policy,
-    parseAgentSessionKey(policy.ownerSessionKey)?.rest.startsWith("dashboard:") === true,
-  );
+  const dashboard = scheduledDiscordRead?.() ?? isDashboardDiscordRead(policy);
   const scope = {
     accountId: policy.ownerAccountId,
     ...(dashboard ? { discoverDiscordRead: true } : {}),
@@ -428,7 +427,9 @@ function resolveMessageToolDiscoveryChannels(params: MessageToolDiscoveryParams)
   }
   return listMessageActionDiscoveryChannels(params.preparedMessageToolCatalog)
     .filter(
-      (plugin) => params.isScheduledRun || boundChannels.size === 0 || boundChannels.has(plugin.id),
+      (plugin) =>
+        isAccountEnabled(params.cfg.channels?.[plugin.id]) &&
+        (params.isScheduledRun || boundChannels.size === 0 || boundChannels.has(plugin.id)),
     )
     .toSorted((left, right) => left.id.localeCompare(right.id));
 }
@@ -479,6 +480,9 @@ function* resolveMessageToolSchemaActionsSteps(
   }
   if (!available) {
     for (const channel of listMessageActionDiscoveryChannels(params.preparedMessageToolCatalog)) {
+      if (!isAccountEnabled(params.cfg.channels?.[channel.id])) {
+        continue;
+      }
       const outbound = resolveConfiguredOutboundMessageToolDiscoveryAdapter(
         channel.id,
         params.preparedMessageToolCatalog,
@@ -564,7 +568,7 @@ function* resolveIncludeCapabilitySteps(
 
 function resolveIncludeBestEffort(params: MessageToolDiscoveryParams): boolean {
   const currentChannel = normalizeMessageChannel(params.currentChannelProvider);
-  if (!currentChannel) {
+  if (!currentChannel || !isAccountEnabled(params.cfg.channels?.[currentChannel])) {
     return false;
   }
   const prepared = params.preparedMessageToolCatalog?.getChannel(currentChannel);

@@ -20,6 +20,10 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { assertLocalWorkspaceDirectory } from "./local-workspace-checkout.js";
 import {
+  inspectWorkspaceConflicts,
+  resolvedWorkspaceBaseline,
+} from "./local-workspace-conflict-resolution.js";
+import {
   withLocalWorkspaceReconciliation,
   withLocalWorkspaceStore,
   type LocalWorkspaceStore,
@@ -88,10 +92,8 @@ export async function prehashLocalWorkspaceCheckpoint(
     return "unchanged";
   }
   try {
-    const entries = snapshot.preparedEntries!.toSorted((a, b) =>
-      a.entry.path.localeCompare(b.entry.path),
-    );
-    const output = await workerWorkspaceResultStaging.stageWorkerWorkspaceResult({
+    const entries = snapshot.preparedEntries!;
+    const objects = await workerWorkspaceResultStaging.stageWorkerWorkspaceResult({
       ...snapshot,
       root: canonicalRoot,
       stagingRoot: row.projection_path,
@@ -100,12 +102,15 @@ export async function prehashLocalWorkspaceCheckpoint(
       assertCurrent: store.assertCurrent,
       workerAuthority: store.workerAuthority,
     });
-    const objects = output ? output.split("\n") : [];
-    if (objects.length !== entries.length) {
+    if (objects.size !== entries.length) {
       throw new Error("Workspace checkpoint blob preparation is incomplete");
     }
-    for (const [index, entry] of entries.entries()) {
-      entry.objectId = objects[index]!;
+    for (const entry of entries) {
+      const objectId = objects.get(entry.entry.path);
+      if (!objectId) {
+        throw new Error("Workspace checkpoint blob preparation is incomplete");
+      }
+      entry.objectId = objectId;
     }
     return entries;
   } catch {
@@ -326,7 +331,14 @@ export async function prepareLocalWorkspaceCheckpointCapture(
   };
 }
 
-class UnstagedWorkspacePathError extends Error {}
+export class UnstagedWorkspacePathError extends Error {
+  constructor(
+    readonly resultRef: string,
+    cause: Error,
+  ) {
+    super(cause.message, { cause });
+  }
+}
 
 export class RejectedLocalWorkspaceResultError extends Error {
   constructor(
@@ -483,7 +495,7 @@ export async function stageLocalWorkspaceCheckpoint(
       retained.pending_target === "canonical" &&
       !retained.journal_json
     ) {
-      throw new UnstagedWorkspacePathError(error.message, { cause: error });
+      throw new UnstagedWorkspacePathError(params.stagedResultRef, error);
     }
     throw error;
   }
@@ -600,9 +612,13 @@ export function applyLocalWorkspaceCheckpoint(params: {
   rawManifest: string;
   manifestRef: string;
   beforeCommit: () => void;
+  baselineDocument: () => Promise<{ rawManifest: string; manifestRef: string }>;
 }): ReturnType<typeof applyStagedWorkerWorkspace> {
   params.current();
   let conflictPaths: string[] | undefined;
+  const checkpoint =
+    params.target === "canonical" && !params.refreshBaseCommit ? params.checkpoint : undefined;
+  const resolutions = checkpoint?.fileResolutions;
   const acceptance = {
     journal: {
       load: async () => undefined,
@@ -627,7 +643,16 @@ export function applyLocalWorkspaceCheckpoint(params: {
           throw new Error("Local workspace acceptance is missing");
         }
         try {
-          if (conflictPaths.length) {
+          const inspected = resolutions?.length
+            ? await inspectWorkspaceConflicts(
+                conflictPaths,
+                resolutions,
+                params.application.root,
+                params.current().projection_path,
+                params.application.reconciliation.preflight,
+              )
+            : undefined;
+          if ((inspected?.paths ?? conflictPaths).length) {
             await params.update({ journal_json: null, journal_pack: null });
           } else if (params.refreshBaseCommit && params.target === "canonical") {
             await params.update({
@@ -642,7 +667,14 @@ export function applyLocalWorkspaceCheckpoint(params: {
               journal_json: null,
               journal_pack: null,
             };
-            if (params.checkpoint) {
+            if (checkpoint && inspected) {
+              const { raw, ref } = resolvedWorkspaceBaseline(
+                checkpoint,
+                await params.baselineDocument(),
+                inspected.verified,
+              );
+              await params.replaceBaseline(raw, ref, { ...patch, checkpoint_json: null });
+            } else if (params.checkpoint) {
               await params.update(patch, {
                 ...params.checkpoint,
                 fingerprintsFromCheckpoint: params.checkpoint.fingerprints ? true : undefined,
@@ -658,6 +690,7 @@ export function applyLocalWorkspaceCheckpoint(params: {
     },
     acceptance: {
       kind: "checkpoint",
+      verifyOnly: Boolean(resolutions?.length),
       publish: async (paths) => {
         params.current();
         conflictPaths = paths;

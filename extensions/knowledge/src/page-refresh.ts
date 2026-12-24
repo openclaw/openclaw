@@ -18,33 +18,29 @@ type Vocabulary = Awaited<ReturnType<typeof loadVocabulary>>;
 async function loadTabCounts(ui: Page, vocabularyRequest: Promise<Vocabulary | null | undefined>) {
   const { s } = ui;
   const agent = ui.viewedAgent();
-  const [vocabulary, scribesOn] = await Promise.all([
+  const [, scribesOn] = await Promise.all([
     vocabularyRequest,
     s.scribesCountAgent === agent || s.tab === "scribes"
       ? undefined
       : countScribesOn(s.context.host, agent).catch(() => null),
   ]);
-  return { agent, vocabulary, scribesOn };
+  return { agent, scribesOn };
 }
 
 function applyTabCounts(
   ui: Page,
   n: number,
-  { agent, vocabulary, scribesOn }: Awaited<ReturnType<typeof loadTabCounts>>,
+  { agent, scribesOn }: Awaited<ReturnType<typeof loadTabCounts>>,
   ready: boolean,
+  records: number,
 ) {
   const { s, browseTab, scribesTab } = ui;
   if (s.disposed || n !== s.statusGeneration) {
     return;
   }
-  if (vocabulary === null) {
-    dropPendingCounts(browseTab);
-  } else if (!ready || vocabulary) {
-    browseTab.replaceChildren(document.createTextNode(t("knowledge.page.tabs.browse")));
-  }
-  if (vocabulary) {
-    const pageCount = vocabulary.definitions.reduce((sum, d) => sum + d.recordCount, 0);
-    const countBadge = el("span", pageCount.toLocaleString(), "knowledge-tab-count");
+  browseTab.replaceChildren(document.createTextNode(t("knowledge.page.tabs.browse")));
+  if (ready) {
+    const countBadge = el("span", records.toLocaleString(), "knowledge-tab-count");
     countBadge.setAttribute("aria-hidden", "true");
     browseTab.append(countBadge);
   }
@@ -149,6 +145,7 @@ export async function refreshScope(ui: Page, replaceLocation = true) {
       s.snapshot = undefined;
       s.viewReady = false;
       s.vocabulary = undefined;
+      s.recordCount = 0;
       s.retainedViews.clear();
       content.replaceChildren();
       renderToolbar();
@@ -176,6 +173,7 @@ export async function refreshScope(ui: Page, replaceLocation = true) {
     s.identity = nextIdentity;
     s.agentId = report.agent;
     s.storeState = report.store;
+    s.recordCount = report.records;
     renderStoreContext();
     revealCopy(ui);
     writeLocation(replaceLocation);
@@ -196,12 +194,19 @@ export async function refreshScope(ui: Page, replaceLocation = true) {
     const ready = s.storeState === "ready" && !s.scopeMismatch;
     const readVocabulary = ready && (!unchanged || !s.vocabulary);
     const vocabularyRequest = readVocabulary
-      ? loadVocabulary(feature).then((vocabulary) => {
-          if (!s.disposed && n === s.statusGeneration) {
-            s.vocabulary = vocabulary;
-          }
-          return vocabulary;
-        })
+      ? loadVocabulary(feature)
+          .then((vocabulary) => {
+            if (!s.disposed && n === s.statusGeneration) {
+              s.vocabulary = vocabulary;
+            }
+            return vocabulary;
+          })
+          .catch((error: unknown) => {
+            if (n === s.statusGeneration) {
+              s.vocabulary = undefined;
+            }
+            throw error;
+          })
       : Promise.resolve(undefined);
     vocabularyRequest.catch(() => undefined);
     const counts =
@@ -209,7 +214,7 @@ export async function refreshScope(ui: Page, replaceLocation = true) {
         ? loadTabCounts(
             ui,
             vocabularyRequest.catch(() => null),
-          ).then((found) => applyTabCounts(ui, n, found, ready))
+          ).then((found) => applyTabCounts(ui, n, found, ready, report.records))
         : undefined;
     const reloadView = async () => {
       if (s.disposed || n !== s.statusGeneration) {
@@ -221,7 +226,7 @@ export async function refreshScope(ui: Page, replaceLocation = true) {
         !s.loadingGeneration &&
         s.displayView === viewKey()
       ) {
-        await load(true);
+        await load("background");
         return;
       }
       if (s.loadingGeneration || unchanged) {
@@ -261,13 +266,13 @@ export async function refreshScope(ui: Page, replaceLocation = true) {
         updates.hidden = false;
         return;
       }
-      if (await load(s.viewReady && s.displayView === viewKey())) {
+      if (await load(s.viewReady && s.displayView === viewKey() ? "background" : undefined)) {
         s.snapshot = report.snapshot;
       }
     };
     const view =
       readVocabulary && s.tab === "browse" && !s.selectedId
-        ? vocabularyRequest.then(reloadView)
+        ? vocabularyRequest.catch(() => undefined).then(reloadView)
         : reloadView();
     await Promise.all([counts, view]);
   } catch (error) {

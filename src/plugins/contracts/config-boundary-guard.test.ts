@@ -1,7 +1,8 @@
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   collectDeprecatedInternalConfigApiViolations,
   collectRuntimeActionLoadConfigViolations,
@@ -87,6 +88,92 @@ describe("config boundary guard", () => {
       "extensions/telegram/src/index.ts:1 use runtime.config.current(), getRuntimeConfig(), or passed config",
       "extensions/telegram/src/index.ts:1 use a passed cfg, context.getRuntimeConfig(), or getRuntimeConfig() at an explicit process boundary",
     ]);
+  });
+
+  it("skips import-specific regex work when both legacy names are absent", () => {
+    const repoRoot = makeRepoFixture();
+    const unrelated = "export const answer = 42;\n";
+    writeFixture(repoRoot, "src/unrelated.ts", unrelated);
+    writeFixture(
+      repoRoot,
+      "src/commands/legacy.ts",
+      'import { loadConfig, writeConfigFile } from "openclaw/plugin-sdk/config-runtime";\n',
+    );
+    writeFixture(
+      repoRoot,
+      "src/commands/query.ts",
+      'type Legacy = ReturnType<typeof import("openclaw/plugin-sdk/config-runtime").loadConfig>;\n',
+    );
+    let inactiveChecks: number;
+    const exec = vi.spyOn(RegExp.prototype, "exec");
+    let violations: string[];
+    try {
+      violations = collectDeprecatedInternalConfigApiViolations({ repoRoot });
+      inactiveChecks = exec.mock.calls.filter(([source], index) => {
+        const pattern = exec.mock.contexts[index];
+        return (
+          source === unrelated &&
+          pattern instanceof RegExp &&
+          pattern.source.includes("loadConfig|writeConfigFile")
+        );
+      }).length;
+    } finally {
+      exec.mockRestore();
+    }
+    expect(violations).toContain(
+      "src/commands/legacy.ts:1 use getRuntimeConfig(), runtime.config.current(), or mutation helpers with afterWrite",
+    );
+    expect(violations).toContain(
+      "src/commands/query.ts:1 use OpenClawConfig or the explicit mutation helper type",
+    );
+    expect(inactiveChecks).toBe(0);
+  });
+
+  it("reports rule-group order when files are shared by multiple groups", () => {
+    const repoRoot = makeRepoFixture();
+    const extension = "extensions/example/src/runtime.ts";
+    const core = "src/runtime.ts";
+    for (const file of [extension, core]) {
+      writeFixture(repoRoot, file, "runtime.config.loadConfig();\n");
+    }
+    const current = "use runtime.config.current() or pass the already loaded config";
+    const extensionLoad = "use runtime.config.current(), getRuntimeConfig(), or passed config";
+    const processLoad =
+      "use a passed cfg, context.getRuntimeConfig(), or getRuntimeConfig() at an explicit process boundary";
+    expect(collectDeprecatedInternalConfigApiViolations({ repoRoot })).toEqual([
+      `${extension}:1 ${current}`,
+      `${extension}:1 ${extensionLoad}`,
+      `${core}:1 ${current}`,
+      `${core}:1 ${processLoad}`,
+      `${extension}:1 ${processLoad}`,
+    ]);
+  });
+
+  it("returns large per-file diagnostic batches without an argument limit", () => {
+    const repoRoot = makeRepoFixture();
+    const count = 140_000;
+    writeFixture(repoRoot, "src/generated.ts", "if (true) {{loadConfig();}}\n".repeat(count));
+    const moduleUrl = new URL("../../../scripts/lib/config-boundary-guard.mts", import.meta.url);
+    const child = spawnSync(
+      process.versions.bun ? "node" : process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `import { collectDeprecatedInternalConfigApiViolations as collect } from ${JSON.stringify(moduleUrl.href)};
+const results = collect({ repoRoot: ${JSON.stringify(repoRoot)} });
+console.log(JSON.stringify({ length: results.length, first: results[0], last: results.at(-1) }));`,
+      ],
+      { encoding: "utf8", timeout: 10_000 },
+    );
+    expect(child.status, child.stderr).toBe(0);
+    const result: { length: number; first: string; last: string } = JSON.parse(child.stdout);
+    const message =
+      "use a passed cfg, context.getRuntimeConfig(), or getRuntimeConfig() at an explicit process boundary";
+    expect(result).toEqual({
+      length: count,
+      first: `src/generated.ts:1 ${message}`,
+      last: `src/generated.ts:${count} ${message}`,
+    });
   });
 
   it("flags loadConfig in runtime channel action helpers only", () => {
@@ -259,9 +346,20 @@ describe("config boundary guard", () => {
       "src/gateway/server-methods/agents-config-mutations.ts",
       'import { mutateConfigFileWithRetry } from "../../config/config.js";\n',
     );
+    writeFixture(
+      repoRoot,
+      "src/gateway/server-methods/plugins-install-chat.ts",
+      'import { mutateConfigFile } from "../../config/config.js";\n',
+    );
+    writeFixture(
+      repoRoot,
+      "src/gateway/server-methods/plugin-install-provider-setup.ts",
+      'import { mutateConfigFile } from "../../config/config.js";\n',
+    );
 
-    expect(collectDeprecatedInternalConfigApiViolations({ repoRoot })).toEqual([
+    expect(collectDeprecatedInternalConfigApiViolations({ repoRoot }).toSorted()).toEqual([
       "src/gateway/server-methods/agents.ts:1 use the local domain config mutation helper instead of direct config writes",
+      "src/gateway/server-methods/plugins-install-chat.ts:1 use the local domain config mutation helper instead of direct config writes",
     ]);
   });
 });

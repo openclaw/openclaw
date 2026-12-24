@@ -12,6 +12,10 @@ import { queuePluginSessionsChanged } from "../plugins/gateway-events.js";
 import { operatorScopeSatisfied } from "../shared/operator-scope-compat.js";
 import { isGatewayAuthPolicyCurrent } from "./auth-policy.js";
 import { GATEWAY_EVENT_UPDATE_RUN_CHANGED } from "./events.js";
+import {
+  approvalEventForReleasedClient,
+  supportsApprovalReviewEvidence,
+} from "./exec-approval-participation-detail.js";
 import { projectHealthSummary } from "./health/presentation.js";
 import type { HealthSummary } from "./health/types.js";
 import { ADMIN_SCOPE, READ_SCOPE, WRITE_SCOPE } from "./operator-scopes.js";
@@ -122,7 +126,8 @@ type PreparedFrames = {
   healthSummary?: Buffer;
   shutdownWithoutUpdate?: Buffer;
   inlineQuestion?: Buffer;
-  toolNarration?: Buffer;
+  withoutReviewEvidence?: Buffer;
+  narration?: Buffer;
   compactTool?: Buffer;
   delta?: Buffer;
   reservedBytes?: number;
@@ -136,6 +141,7 @@ function frameWithSequence(
   seq: number,
   payload: FramePayload,
   recipientProfileId?: string,
+  sharedPrefix = false,
 ): SerializedGatewayFrame {
   const recipient =
     recipientProfileId === undefined
@@ -143,10 +149,13 @@ function frameWithSequence(
       : `,"recipientProfileId":${JSON.stringify(recipientProfileId)}`;
   const suffix = Buffer.from(`,"seq":${seq}${base.stateVersionFragment}${recipient}}`);
   if (Buffer.isBuffer(payload)) {
-    return new SerializedGatewayFrame([base.prefix, payload, suffix]);
+    return new SerializedGatewayFrame([base.prefix, payload, suffix], sharedPrefix);
   }
   const chunks = typeof payload === "string" ? ([Buffer.from(payload)] as const) : payload;
-  return new SerializedGatewayFrame([base.prefix, ...chunks, suffix]);
+  return new SerializedGatewayFrame(
+    [base.prefix, ...chunks, suffix],
+    sharedPrefix && typeof payload !== "string",
+  );
 }
 
 export function createGatewayBroadcaster(params: {
@@ -253,8 +262,12 @@ export function createGatewayBroadcaster(params: {
     const sessionSubscriptionVerified = opts?.sessionSubscriptionVerified === true;
     const unscopedConnIds = params.clients.unscopedSessionRecipients(event, payload);
     const sessionMessageSubscribers = params.sessionMessageSubscribers;
-    const toolNarrationPayload = narration.prepareToolPayload(event, payload);
-    const tool = toolNarrationPayload && isPlainEventPayload(payload) ? payload : undefined;
+    const narrationPayload = narration.prepareNarrationPayload(event, payload);
+    const withoutReviewEvidence = approvalEventForReleasedClient(event, payload);
+    const tool =
+      narrationPayload && isPlainEventPayload(payload) && payload.stream === "tool"
+        ? payload
+        : undefined;
     const toolUpdate =
       tool && isPlainEventPayload(tool.data) && tool.data.phase === "update"
         ? tool.data
@@ -352,11 +365,13 @@ export function createGatewayBroadcaster(params: {
       : recipientConnIds
         ? params.clients.getByConnectionIds(recipientConnIds)
         : params.clients;
+    const singleRecipient = (Array.isArray(recipients) ? recipients.length : recipients.size) === 1;
     for (const c of recipients) {
       if (
         !params.clients.has(c) ||
         opts?.excludeConnIds?.has(c.connId) ||
         !isOpen(c) ||
+        (event === "presence" && c.presenceDeferred) ||
         (modelWaitStatus &&
           !hasGatewayClientCap(c.connect.caps, GATEWAY_CLIENT_CAPS.MODEL_WAIT_STATUS)) ||
         (opts?.excludeClientCapability &&
@@ -562,8 +577,14 @@ export function createGatewayBroadcaster(params: {
             return (frames.inlineQuestion ??= encodePayload(questionForClient(question)));
           }
         }
-        if (toolNarrationPayload && narration.isNarration(c.connId, sessionKeys)) {
-          return (frames.toolNarration ??= encodePayload(toolNarrationPayload()));
+        if (
+          withoutReviewEvidence !== undefined &&
+          !supportsApprovalReviewEvidence(c.connect.caps)
+        ) {
+          return (frames.withoutReviewEvidence ??= encodePayload(withoutReviewEvidence));
+        }
+        if (narrationPayload && narration.isNarration(c.connId, sessionKeys)) {
+          return (frames.narration ??= encodePayload(narrationPayload()));
         }
         if (
           toolUpdate &&
@@ -600,8 +621,7 @@ export function createGatewayBroadcaster(params: {
           projectSession = params.prepareSessionEventProjection?.(event, payload, {
             sessionKeys,
             agentId,
-            singleRecipient:
-              (Array.isArray(recipients) ? recipients.length : recipients.size) === 1,
+            singleRecipient,
             ...(opts?.prepareSessionProjection
               ? { prepareSessionProjection: opts.prepareSessionProjection }
               : {}),
@@ -654,7 +674,13 @@ export function createGatewayBroadcaster(params: {
         }
         frame = sequenceFrames.get(nextSeq);
         if (frame === undefined) {
-          frame = frameWithSequence(fields, nextSeq, payloadFragment, recipientProfileId);
+          frame = frameWithSequence(
+            fields,
+            nextSeq,
+            payloadFragment,
+            recipientProfileId,
+            !singleRecipient,
+          );
           sequenceFrames.set(nextSeq, frame);
         }
         if (sessionEventMetrics === null) {

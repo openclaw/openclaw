@@ -2,33 +2,15 @@ import type { IndexHtmlTransformContext, Plugin } from "vite";
 import { CONTROL_UI_ROUTE_PRELOAD_ATTRIBUTE } from "../../src/gateway/control-ui-route-preloads.ts";
 import { controlUiBootEntryRoute, controlUiBootManifestKey } from "./control-ui-chunking.ts";
 
-const sharedInteractionEntries = new Set([
-  "ui/src/pages/chat/components/chat-composer-mention-menu-engine.ts",
-  "ui/src/pages/chat/components/chat-composer-emoji-engine.ts",
-  "ui/src/pages/chat/components/chat-composer-slash-menu.tsx",
-  "ui/src/pages/chat/components/chat-composer-slash-menu-options.tsx",
-  "ui/src/pages/chat/components/chat-composer-skill-menu.tsx",
-  "ui/src/pages/chat/components/chat-composer-skill-menu-options.tsx",
-  "ui/src/pages/chat/components/chat-composer-mention-menu.tsx",
-  "ui/src/pages/chat/components/chat-composer-mention-menu-options.tsx",
-  "ui/src/pages/chat/components/chat-composer-emoji.tsx",
-  "ui/src/pages/chat/components/chat-composer-emoji-options.tsx",
-  "ui/src/components/app-sidebar-online.tsx",
-]);
 const chatInteractionEntries = new Set([
-  "ui/src/pages/chat/chat-composer-capability-host.tsx",
-  "ui/src/pages/chat/components/chat-context-breakdown.tsx",
   "ui/src/components/markdown-live.ts",
-  "ui/src/pages/chat/components/chat-details-environment-body.tsx",
-  "ui/src/pages/chat/chat-pane-session-operations.ts",
   "ui/src/pages/chat/chat-send-delivery.runtime.ts",
   "ui/src/pages/chat/chat-live-events.runtime.ts",
   "ui/src/pages/chat/tool-stream.ts",
-  "ui/src/pages/chat/chat-command-dispatch.runtime.ts",
-  "ui/src/pages/chat/chat-pane-session-operations.runtime.ts",
 ]);
 const offlineEntries = new Set([
   "ui/src/components/login-gate-solid.tsx",
+  "ui/src/lib/chat/composer-draft-store.runtime.ts",
   "ui/src/lib/protocol-validators.generated/history-state.js",
 ]);
 
@@ -113,7 +95,7 @@ export function collectControlUiBootAssets(
         entries.some((id) => {
           const key = controlUiBootManifestKey(id);
           return (
-            sharedInteractionEntries.has(key) ||
+            key === "ui/src/components/app-sidebar-online.tsx" ||
             (route === "chat" && chatInteractionEntries.has(key))
           );
         })

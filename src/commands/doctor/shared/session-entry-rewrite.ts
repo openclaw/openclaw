@@ -40,6 +40,7 @@ import {
   iterateSqliteQuerySync,
 } from "../../../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../../../infra/sql-connection.js";
+import { runSqliteReadOnlyOperation } from "../../../infra/sqlite-readonly-worker.js";
 import {
   prepareArtifactPreservingSqliteRead,
   startSqliteReadOnlyLocationAsync,
@@ -50,7 +51,10 @@ import {
   type DatabaseFileIdentity,
 } from "../../../infra/sqlite-worker-identity.js";
 import { hasUpdateDoctorMigrationCapture } from "../../../infra/update-doctor-migration-context.js";
-import { withArtifactPreservingStateReads } from "../../../state/artifact-preserving-state-reads.js";
+import {
+  isArtifactPreservingStateRead,
+  withArtifactPreservingStateReads,
+} from "../../../state/artifact-preserving-state-reads.js";
 import { agentEngineInput } from "../../../state/openclaw-agent-db-engine.js";
 import { assertOpenClawAgentDatabaseIdentity } from "../../../state/openclaw-agent-db-identity.js";
 import { withFreshOpenClawAgentDatabaseReadOnly } from "../../../state/openclaw-agent-db-readonly-open.js";
@@ -76,6 +80,7 @@ import {
   migrateLegacySessionRunOutcome,
   type SessionEntryStateRepair,
 } from "./session-entry-shape.js";
+import type { StartupSessionReadHandlers } from "./startup-session-read.worker-contract.js";
 
 const DOCTOR_SESSION_REWRITE_BATCH_SIZE = 64;
 
@@ -92,7 +97,12 @@ export async function scanDoctorSessionEntryRecords(
   scope: DoctorSessionScanScope,
   visit: (record: { sessionKey: string; entry: Record<string, unknown> }) => void,
   expectedIdentity: DatabaseFileIdentity,
-  visitStartupRow?: (row: StartupSessionRow, database: Pick<OpenClawAgentDatabase, "db">) => void,
+  visitStartupRow?: (
+    row: StartupSessionRow,
+    database: Pick<OpenClawAgentDatabase, "db">,
+    entry: ReturnType<typeof parseSqliteSessionEntryRecord>,
+  ) => void,
+  readDatabase = withOpenClawAgentDatabaseReadOnly,
 ): Promise<void> {
   const resolved = resolveSqliteScope({ ...scope, sessionKey: "" });
   const databaseOptions = toDatabaseOptions(resolved);
@@ -109,12 +119,10 @@ export async function scanDoctorSessionEntryRecords(
       expectedIdentity.birthtime,
     );
   };
-  const readDatabase = captured
-    ? withFreshOpenClawAgentDatabaseReadOnly
-    : withOpenClawAgentDatabaseReadOnly;
+  const openReadOnly = captured ? withFreshOpenClawAgentDatabaseReadOnly : readDatabase;
   const scan = (options: typeof databaseOptions, identity: DatabaseFileIdentity) =>
     withEngineStoreAdmission(() =>
-      readDatabase((database) => {
+      openReadOnly((database) => {
         assertOpenClawAgentDatabaseIdentity(database, identity);
         const legacyState = isPostgresSqlConnection(database.db)
           ? /* kysely-allow-raw: native JSON filtering bounds parsing; JSON.parse owns duplicate-key precedence. */ sql<boolean>`CASE WHEN entry_json IS JSON OBJECT THEN EXISTS (
@@ -140,8 +148,10 @@ export async function scanDoctorSessionEntryRecords(
         const query = getSessionKysely(database.db)
           .selectFrom("session_nodes")
           .select(["session_key", "entry_json"]);
-        const visitLegacyRow = (row: { session_key: string; entry_json: string }) => {
-          const entry = safeParseJsonRecord(row.entry_json);
+        const visitRow = (
+          row: { session_key: string; entry_json: string },
+          entry = safeParseJsonRecord(row.entry_json),
+        ) => {
           if (entry) {
             assertSupportedSessionStoreEntry(entry);
             visit({ sessionKey: row.session_key, entry });
@@ -152,7 +162,6 @@ export async function scanDoctorSessionEntryRecords(
             database.db,
             query
               .select(["current_session_id", "updated_at"])
-              .select(legacyState.as("legacy_state"))
               .select((eb) =>
                 eb
                   .exists(
@@ -165,14 +174,13 @@ export async function scanDoctorSessionEntryRecords(
                   .as("has_cut_leaf"),
               ),
           )) {
-            visitStartupRow(row, database);
-            if (row.legacy_state) {
-              visitLegacyRow(row);
-            }
+            const entry = parseSqliteSessionEntryRecord(row);
+            visitStartupRow(row, database, entry);
+            visitRow(row, entry ?? undefined);
           }
         } else {
           for (const row of iterateSqliteQuerySync(database.db, query.where(legacyState))) {
-            visitLegacyRow(row);
+            visitRow(row);
           }
         }
       }, options),
@@ -264,27 +272,17 @@ function readUncountedCutWindow(
   return undefined;
 }
 
-export async function repairLegacyStartupSessionEntries(
+async function readStartupSessionRepairs(
   scope: DoctorSessionScanScope,
-  assertCurrent: () => void,
-  visitStartupEntry: (
-    entry: ReturnType<typeof parseSqliteSessionEntryRecord>,
-    sessionKey: string,
-  ) => void,
-  warn: (message: string) => void,
-): Promise<{ repaired: number; terminalUnmatched: number }> {
-  assertCurrent();
-  const expectedIdentity = readDatabasePathIdentitySync(scope.storePath);
+  expectedIdentity: DatabaseFileIdentity,
+  readDatabase?: typeof withOpenClawAgentDatabaseReadOnly,
+) {
   const runKeys = new Set<string>();
   const cutKeys = new Set<string>();
   const tombstones = new Set<string>();
   const warnings = new Map<string, string>();
   let terminalUnmatched = 0;
-  const reportWarnings = () => {
-    for (const [sessionKey, warning] of warnings) {
-      warn(`${sessionKey}: ${warning}`);
-    }
-  };
+  let embeddedAcpSessionKey: string | undefined;
   await scanDoctorSessionEntryRecords(
     scope,
     ({ entry, sessionKey }) => {
@@ -312,18 +310,67 @@ export async function repairLegacyStartupSessionEntries(
       }
     },
     expectedIdentity,
-    (row, database) => {
-      const entry = parseSqliteSessionEntryRecord(row);
-      visitStartupEntry(entry, row.session_key);
+    (row, database, entry) => {
+      if (embeddedAcpSessionKey === undefined && entry?.acp != null) {
+        embeddedAcpSessionKey = row.session_key;
+      }
       if (row.has_cut_leaf && readUncountedCutWindow(database, entry) !== undefined) {
         cutKeys.add(row.session_key);
       }
     },
+    readDatabase,
   );
+  return { runKeys, cutKeys, tombstones, warnings, terminalUnmatched, embeddedAcpSessionKey };
+}
+
+export const startupSessionReadOperations: StartupSessionReadHandlers = {
+  "startupSessions.repairs": async (input, context) => {
+    context.assertCurrent();
+    const plan = await readStartupSessionRepairs(
+      { agentId: input.agentId, env: context.env, storePath: context.path },
+      input.expectedIdentity,
+      withFreshOpenClawAgentDatabaseReadOnly,
+    );
+    context.assertCurrent();
+    return plan;
+  },
+};
+
+export async function repairLegacyStartupSessionEntries(
+  scope: DoctorSessionScanScope,
+  assertCurrent: () => void,
+  warn: (message: string) => void,
+): Promise<{ repaired: number; terminalUnmatched: number; embeddedAcpSessionKey?: string }> {
   assertCurrent();
+  const expectedIdentity = readDatabasePathIdentitySync(scope.storePath);
+  const { runKeys, cutKeys, tombstones, warnings, terminalUnmatched, embeddedAcpSessionKey } =
+    agentEngineInput() ||
+    getOpenClawDatabaseMaintenanceScope()?.ownsSchemaMaintenance ||
+    hasUpdateDoctorMigrationCapture() ||
+    isArtifactPreservingStateRead("agent", scope.storePath)
+      ? await readStartupSessionRepairs(scope, expectedIdentity)
+      : await runSqliteReadOnlyOperation(
+          scope.storePath,
+          {
+            type: "startupSessions.repairs",
+            input: { agentId: scope.agentId, expectedIdentity },
+          },
+          {
+            source: "canonical",
+            expectedIdentity: expectedIdentity.key,
+            expectedBirthtime: expectedIdentity.birthtime,
+            env: scope.env ?? process.env,
+          },
+        );
+  assertCurrent();
+  const reportWarnings = () => {
+    for (const [sessionKey, warning] of warnings) {
+      warn(`${sessionKey}: ${warning}`);
+    }
+  };
   if (runKeys.size === 0 && cutKeys.size === 0) {
     reportWarnings();
-    return { repaired: 0, terminalUnmatched };
+    return { repaired: 0, terminalUnmatched, embeddedAcpSessionKey };
   }
   const assertRepairCurrent = () => {
     assertCurrent();
@@ -414,7 +461,7 @@ export async function repairLegacyStartupSessionEntries(
         assertRepairCurrent,
       ));
   reportWarnings();
-  return { repaired, terminalUnmatched };
+  return { repaired, terminalUnmatched, embeddedAcpSessionKey };
 }
 
 export function rewriteDoctorSessionEntries(

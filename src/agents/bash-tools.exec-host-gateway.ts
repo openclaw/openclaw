@@ -1,5 +1,6 @@
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { emitAgentEvent } from "../infra/agent-events.js";
+import { segmentsForInspection } from "../infra/command-analysis/risks.js";
 import { lookupCronRunExecSource } from "../infra/cron-run-exec-source.js";
 import { emitTrustedSecurityEvent } from "../infra/diagnostic-events.js";
 import {
@@ -34,6 +35,7 @@ import {
   resolveExecAutoReviewDecision,
 } from "../infra/exec-auto-review.js";
 import { hasPosixShellStartupBeforeInlineCommand } from "../infra/exec-wrapper-resolution.js";
+import { extractShellWrapperInlineCommand } from "../infra/shell-wrapper-resolution.js";
 import {
   prepareSystemRunMutableFileBinding,
   type SystemRunMutableFileBinding,
@@ -59,11 +61,6 @@ import {
   buildExecApprovalTurnSourceContext,
   registerExecApprovalRequestForHostOrThrow,
 } from "./bash-tools.exec-approval-request.js";
-import {
-  MAX_CONSECUTIVE_AUTO_REVIEW_DENIALS,
-  consecutiveAutoReviewDenials,
-  recordAutoReviewDenial,
-} from "./bash-tools.exec-auto-review-state.js";
 import { prepareCronStandingGrantConsumption } from "./bash-tools.exec-cron-grant.js";
 import {
   buildGatewayExecApprovalFollowupSummary,
@@ -91,6 +88,7 @@ import { createApprovalSlug, runExecProcess } from "./bash-tools.exec-runtime.js
 import { abortable } from "./embedded-agent-runner/run/abortable.js";
 import { resolveExecLifetime } from "./exec-tool-timeout.js";
 import { hasObservedExit, isShellCleanupCertain } from "./shell-call-receipt.js";
+import { getShellConfig } from "./shell-utils.js";
 
 const ONE_SHOT_ALLOW_ALWAYS: AllowAlwaysPersistenceDecision = {
   kind: "one-shot",
@@ -122,8 +120,13 @@ export async function processGatewayAllowlist(
     agentId: params.agentId,
   });
   const fallbackSecurity = minSecurity(hostSecurity, askFallback);
+  const shell = process.platform === "win32" ? undefined : await getShellConfig();
+  const shouldPrepareAllowlistExecution =
+    hostSecurity === "allowlist" || fallbackSecurity === "allowlist";
   const allowlistEval = await evaluateShellAllowlistWithAuthorization({
     command: params.command,
+    enforcePlannedArgv: shouldPrepareAllowlistExecution,
+    shellArgv: shell && [shell.shell, ...shell.args],
     allowlist: approvals.allowlist,
     safeBins: params.safeBins,
     safeBinProfiles: params.safeBinProfiles,
@@ -134,8 +137,8 @@ export async function processGatewayAllowlist(
   });
   const allowlistMatches = allowlistEval.allowlistMatches;
   const analysisOk = allowlistEval.analysisOk;
-  const allowlistSatisfied =
-    hostSecurity === "allowlist" && analysisOk ? allowlistEval.allowlistSatisfied : false;
+  const allowlistAuthorizationSatisfied = analysisOk && allowlistEval.allowlistSatisfied;
+  const allowlistSatisfied = hostSecurity === "allowlist" && allowlistAuthorizationSatisfied;
   const obsoleteGeneratedApprovalCount = countObsoleteGeneratedExecApprovals(approvals.file);
   if (hostSecurity === "allowlist" && !allowlistSatisfied && obsoleteGeneratedApprovalCount > 0) {
     params.warnings.push(
@@ -146,7 +149,7 @@ export async function processGatewayAllowlist(
     analysisOk,
     segmentAllowlistEntries: allowlistEval.segmentAllowlistEntries,
     allowlist: approvals.allowlist,
-    commandText: params.command,
+    commandText: allowlistEval.uncertainCwd ? undefined : params.command,
   });
   const hasAllowlistMiss =
     hostSecurity === "allowlist" &&
@@ -211,15 +214,13 @@ export async function processGatewayAllowlist(
     commandText: params.command,
     strictInlineEval: params.strictInlineEval === true,
     authorizationPlan: allowlistEval.authorizationPlan,
+    uncertainCwd: allowlistEval.uncertainCwd,
     runtimePayload: inlineEvalHit !== null,
   });
   const exactCommandDurableApprovalSatisfied = hasExactCommandDurableExecApproval({
     allowlist: approvals.allowlist,
-    commandText: params.command,
+    commandText: allowlistEval.uncertainCwd ? undefined : params.command,
   });
-  const allowlistAuthorizationSatisfied = analysisOk && allowlistEval.allowlistSatisfied;
-  const shouldPrepareAllowlistExecution =
-    hostSecurity === "allowlist" || fallbackSecurity === "allowlist";
   const gatewayEnforcedCommand =
     shouldPrepareAllowlistExecution && analysisOk
       ? process.platform === "win32"
@@ -234,27 +235,14 @@ export async function processGatewayAllowlist(
               mode: "enforced",
               segmentSatisfiedBy: allowlistEval.segmentSatisfiedBy,
             })
-          : { ok: false as const, reason: "authorization plan unavailable" }
+          : null
       : null;
-  let enforcedCommand: string | undefined;
-  let allowlistPlanUnavailableReason: string | null = null;
-  if (hostSecurity === "allowlist" && analysisOk && allowlistSatisfied) {
-    const enforced = gatewayEnforcedCommand ?? {
-      ok: false,
-      reason: "authorization plan unavailable",
-    };
-    if (!enforced.ok || !enforced.command) {
-      allowlistPlanUnavailableReason =
-        ("reason" in enforced ? enforced.reason : undefined) ?? "unsupported platform";
-    } else {
-      enforcedCommand = enforced.command;
-    }
-  }
+  const plannedCommand = gatewayEnforcedCommand?.ok ? gatewayEnforcedCommand.command : undefined;
+  const enforcedCommand = allowlistSatisfied ? plannedCommand : undefined;
+  const allowlistPlanUnavailable = allowlistSatisfied && !enforcedCommand;
   const fallbackEnforcedCommand =
-    fallbackSecurity === "allowlist" &&
-    allowlistAuthorizationSatisfied &&
-    gatewayEnforcedCommand?.ok === true
-      ? gatewayEnforcedCommand.command
+    fallbackSecurity === "allowlist" && allowlistAuthorizationSatisfied
+      ? plannedCommand
       : undefined;
   const fallbackAllowlistAuthorizationSatisfied =
     fallbackSecurity === "allowlist" &&
@@ -283,6 +271,10 @@ export async function processGatewayAllowlist(
     }
     assertCommittedAuthorization();
   };
+  const durableApprovalRequiresBinding =
+    hostSecurity === "allowlist" &&
+    durableApprovalSatisfied &&
+    (!allowlistSatisfied || (exactCommandDurableApprovalSatisfied && allowlistPlanUnavailable));
   const commitExecutionAuthorization = async (options: {
     source: ExecApprovalUsageAuthorization["source"];
     resolvedPath?: string;
@@ -292,11 +284,7 @@ export async function processGatewayAllowlist(
       options.source === "current-policy" || options.source === "ask-fallback";
     const durableApprovalRequired =
       options.source === "current-policy"
-        ? hostSecurity === "allowlist" &&
-          durableApprovalSatisfied &&
-          (!analysisOk ||
-            !allowlistSatisfied ||
-            (exactCommandDurableApprovalSatisfied && allowlistPlanUnavailableReason !== null))
+        ? durableApprovalRequiresBinding
         : options.source === "ask-fallback"
           ? fallbackSecurity === "allowlist" &&
             exactCommandDurableApprovalSatisfied &&
@@ -331,11 +319,16 @@ export async function processGatewayAllowlist(
       ...(options.allowAlwaysDecision ? { allowAlwaysDecision: options.allowAlwaysDecision } : {}),
     });
   };
-  const hasHeredocSegment = allowlistEval.segments.some((segment) =>
-    segment.argv.some((token) => token.startsWith("<<")),
-  );
-  const requiresHeredocApproval =
-    hasHeredocSegment && hostSecurity === "allowlist" && analysisOk && allowlistSatisfied;
+  const hasHeredocSegment =
+    allowlistEval.authorizationPlan?.groups.some((group) =>
+      group.candidates.some(
+        ({ reasons }) => reasons.includes("heredoc") || reasons.includes("here-string"),
+      ),
+    ) ??
+    allowlistEval.segments.some(({ argv, resolution }) =>
+      extractShellWrapperInlineCommand(resolution?.effectiveArgv ?? argv)?.startsWith("<<"),
+    );
+  const requiresHeredocApproval = hasHeredocSegment && allowlistSatisfied;
   const timedOutFallbackRequiresHeredocApproval =
     hasHeredocSegment && fallbackAllowlistAuthorizationSatisfied;
   const requiresInlineEvalApproval = inlineEvalHit !== null;
@@ -343,12 +336,7 @@ export async function processGatewayAllowlist(
     !durableApprovalSatisfied &&
     (await opaqueProgramAsk(params, allowlistEval, hostSecurity, hostAsk));
   const requiresAllowlistPlanApproval =
-    hostSecurity === "allowlist" &&
-    analysisOk &&
-    allowlistSatisfied &&
-    !exactCommandDurableApprovalSatisfied &&
-    !enforcedCommand &&
-    allowlistPlanUnavailableReason !== null;
+    allowlistPlanUnavailable && !exactCommandDurableApprovalSatisfied;
   const policyRequiresAsk =
     requiresExecApproval({
       ask: hostAsk,
@@ -382,13 +370,12 @@ export async function processGatewayAllowlist(
   if (policyRequiresAsk && params.nonInteractiveApproval && params.autoReview !== true) {
     return denyHeadlessApproval();
   }
-  const shouldDenyUnpromptedShellExpansion =
+  if (
     params.autoReview !== true &&
-    requiresAllowlistPlanApproval &&
-    allowlistPlanUnavailableReason === "shell expansion in enforced arguments" &&
+    (requiresAllowlistPlanApproval || requiresHeredocApproval) &&
     hostAsk === "off" &&
-    askFallback === "deny";
-  if (shouldDenyUnpromptedShellExpansion) {
+    askFallback === "deny"
+  ) {
     const deniedReason = "ask-fallback-deny: execution-plan-miss";
     emitApprovalEvent({
       action: "exec.approval.denied",
@@ -399,13 +386,13 @@ export async function processGatewayAllowlist(
     return deny(deniedReason);
   }
   let mutableFileBinding: SystemRunMutableFileBinding | undefined;
-  const durableApprovalRequiresBinding =
-    hostSecurity === "allowlist" &&
-    durableApprovalSatisfied &&
-    (!analysisOk ||
-      !allowlistSatisfied ||
-      (exactCommandDurableApprovalSatisfied && allowlistPlanUnavailableReason !== null));
-  if (policyRequiresAsk || durableApprovalRequiresBinding) {
+  const inspectionSegments = segmentsForInspection(allowlistEval.segments);
+  if (
+    policyRequiresAsk ||
+    durableApprovalRequiresBinding ||
+    (allowlistSatisfied &&
+      inspectionSegments.some((segment) => segment.shellBinding === "changed-path"))
+  ) {
     const prepared = await prepareSystemRunMutableFileBinding({
       command: analysisOk
         ? { kind: "segments", segments: allowlistEval.segments }
@@ -423,6 +410,12 @@ export async function processGatewayAllowlist(
   }
   const mutableFileApprovalRequiresOneShot =
     mutableFileBinding?.operands.some((operand) => operand.kind === "mutable") ?? false;
+  // Saved rules and standing grants for a login-shell script were granted before its payload
+  // was pinned; they keep running. Only new prompts become one-shot for that script.
+  const savedGrantRequiresOneShot =
+    mutableFileBinding?.operands.some(
+      (operand) => operand.kind === "mutable" && (operand.executable || !operand.loginShellPayload),
+    ) ?? false;
   const cronExecutionSource =
     params.runId && params.agentId ? lookupCronRunExecSource(params.runId) : undefined;
   const cronStandingGrantEligible =
@@ -431,7 +424,7 @@ export async function processGatewayAllowlist(
     hostSecurity !== "deny" &&
     cronExecutionSource !== undefined &&
     cronExecutionSource.agentId === params.agentId &&
-    !mutableFileApprovalRequiresOneShot &&
+    !savedGrantRequiresOneShot &&
     !requiresInlineEvalApproval &&
     !requiresHeredocApproval;
   if (cronStandingGrantEligible) {
@@ -487,10 +480,11 @@ export async function processGatewayAllowlist(
     }
   }
   const requiresAsk =
-    policyRequiresAsk || (durableApprovalRequiresBinding && mutableFileApprovalRequiresOneShot);
-  const autoReviewEnforcedCommand =
-    gatewayEnforcedCommand?.ok === true ? gatewayEnforcedCommand.command : undefined;
-  const autoReviewBlockedByShellStartup = allowlistEval.segments.some((segment) =>
+    policyRequiresAsk || (durableApprovalRequiresBinding && savedGrantRequiresOneShot);
+  const autoReviewEnforcedCommand = allowlistEval.segments.some((segment) => segment.inspection)
+    ? undefined
+    : plannedCommand;
+  const autoReviewBlockedByShellStartup = inspectionSegments.some((segment) =>
     hasPosixShellStartupBeforeInlineCommand(segment.argv),
   );
   const dispatchEligibility = resolveUnpinnedAutoApprovalEligibility({
@@ -524,10 +518,12 @@ export async function processGatewayAllowlist(
       : allowAlwaysPersistence;
   const approvalAllowedDecisions = resolveExecApprovalAllowedDecisions({
     ask: hostAsk,
+    allowAlways: evaluationPolicySnapshot.allowAlways,
     allowAlwaysPersistence: approvalAllowAlwaysPersistence,
   });
   const approvalUnavailableDecisions = resolveExecApprovalUnavailableDecisions({
     ask: hostAsk,
+    allowAlways: evaluationPolicySnapshot.allowAlways,
     allowAlwaysPersistence: approvalAllowAlwaysPersistence,
   });
   const unavailableDecisionRequestParams =
@@ -546,22 +542,17 @@ export async function processGatewayAllowlist(
     if (!mutableFileBinding) {
       return deny("SYSTEM_RUN_DENIED: mutable file approval binding is unavailable");
     }
-    const approvalMutableFileBinding = mutableFileBinding;
-    const resolveApprovalDrift = () =>
-      resolveGatewayExecApprovalDrift({
-        binding: approvalMutableFileBinding,
-        cwdSnapshot: approvedCwdSnapshot,
-        cwd: params.workdir,
-      });
+    const approvalContext = {
+      binding: mutableFileBinding,
+      cwdSnapshot: approvedCwdSnapshot,
+      command: params.command,
+      cwd: params.workdir,
+      env: params.env,
+    };
+    const resolveApprovalDrift = () => resolveGatewayExecApprovalDrift(approvalContext);
     const revalidateBeforeExecution =
-      approvedCwdSnapshot || approvalMutableFileBinding.operands.length > 0
-        ? () =>
-            revalidateGatewayExecApprovalBinding({
-              binding: approvalMutableFileBinding,
-              cwdSnapshot: approvedCwdSnapshot,
-              command: params.command,
-              cwd: params.workdir,
-            })
+      approvedCwdSnapshot || mutableFileBinding.operands.length > 0
+        ? () => revalidateGatewayExecApprovalBinding(approvalContext)
         : undefined;
     const authorizationCandidates = allowlistEval.authorizationPlan?.ok
       ? allowlistEval.authorizationPlan.groups.flatMap((group) => group.candidates)
@@ -587,7 +578,7 @@ export async function processGatewayAllowlist(
     const canAutoReviewApprovalMiss =
       params.autoReview === true &&
       hostAsk !== "always" &&
-      Math.max(authorizationCandidates.length, allowlistEval.segments.length) <=
+      Math.max(authorizationCandidates.length, inspectionSegments.length) <=
         MAX_GATEWAY_AUTO_REVIEW_CANDIDATES &&
       !autoReviewBlockedByShellStartup &&
       !autoReviewBlockedByDispatchIdentity;
@@ -642,9 +633,6 @@ export async function processGatewayAllowlist(
         publishGatewayGuardianReview(params, aborted);
         throw error;
       }
-      const denialEscalated =
-        decision.decision === "deny" &&
-        recordAutoReviewDenial(params.sessionKey) >= MAX_CONSECUTIVE_AUTO_REVIEW_DENIALS;
       const review = recordExecAutoReview(params, startedReview, reviewInput.reason, decision);
       publishGatewayGuardianReview(params, review);
       switch (decision.decision) {
@@ -652,15 +640,7 @@ export async function processGatewayAllowlist(
           if (decision.risk !== "low" && decision.risk !== "medium") {
             break;
           }
-          if (params.sessionKey) {
-            consecutiveAutoReviewDenials.delete(params.sessionKey);
-          }
-          const deniedResult = await revalidateGatewayExecApprovalBinding({
-            binding: approvalMutableFileBinding,
-            cwdSnapshot: approvedCwdSnapshot,
-            command: params.command,
-            cwd: params.workdir,
-          });
+          const deniedResult = await revalidateGatewayExecApprovalBinding(approvalContext);
           if (deniedResult) {
             return { deniedResult };
           }
@@ -684,12 +664,6 @@ export async function processGatewayAllowlist(
           };
         }
         case "deny": {
-          if (denialEscalated) {
-            params.warnings.push(
-              "Exec auto-review denied 3 consecutive commands for this session; escalating to human approval",
-            );
-            break;
-          }
           emitApprovalEvent({
             action: "exec.approval.denied",
             outcome: "denied",
@@ -722,7 +696,7 @@ export async function processGatewayAllowlist(
     }
 
     bindApprovalExecution(boundApprovedCommand ?? enforcedCommand);
-    const registerGatewayApproval = async (approvalId: string) =>
+    const registerGatewayApproval = async (approvalId: string, acceptsNote: boolean) =>
       await registerExecApprovalRequestForHostOrThrow({
         approvalTransport: params.approvalTransport,
         approvalId,
@@ -740,6 +714,7 @@ export async function processGatewayAllowlist(
         sessionId: params.sessionId,
         runId: params.runId,
         toolCallId: params.toolCallId,
+        approvalDetails: acceptsNote ? params.approvalDetails : undefined,
         trigger: params.trigger,
         approvalReviewerDeviceIds: params.approvalReviewerDeviceId
           ? [params.approvalReviewerDeviceId]
@@ -756,7 +731,7 @@ export async function processGatewayAllowlist(
       createApprovalSlug,
       turnSourceChannel: params.turnSourceChannel,
       turnSourceAccountId: params.turnSourceAccountId,
-      register: registerGatewayApproval,
+      register: (id, surface) => registerGatewayApproval(id, surface.kind !== "disabled"),
       askFallback,
       resolveTimedOut: applyTimedOutAllowlistFallback,
       requiresExplicitApproval: requiresInlineEvalApproval,
@@ -836,6 +811,7 @@ export async function processGatewayAllowlist(
     );
     const resolveApprovalForExecution = async (onFailure: () => void | Promise<void>) => {
       const approvalOutcome = await resolveExecApprovalWaitOutcome({
+        approvalDetails: params.approvalDetails,
         approvalTransport: params.approvalTransport,
         approvalId,
         expiresAtMs,
@@ -877,9 +853,6 @@ export async function processGatewayAllowlist(
       }
 
       const { decision, state: resolvedDecision } = approvalOutcome;
-      if (decision !== null && params.sessionKey) {
-        consecutiveAutoReviewDenials.delete(params.sessionKey);
-      }
       const { approvedByAsk } = resolvedDecision;
       let { deniedReason } = resolvedDecision;
 
@@ -928,7 +901,12 @@ export async function processGatewayAllowlist(
           : {}),
       });
 
-    if (unavailableReason === null && params.approvalFollowupMode === undefined) {
+    if (
+      params.approvalFollowupMode === undefined &&
+      (unavailableReason === null ||
+        (unavailableReason === "initiating-platform-unsupported" &&
+          (approvalRoute.hasAlternateDeliveryRoute || typeof preResolvedDecision === "string")))
+    ) {
       const emitApprovalLifecycle = (phase: "waiting-approval" | "approval-resolved") => {
         if (params.runId) {
           emitAgentEvent({
@@ -936,7 +914,12 @@ export async function processGatewayAllowlist(
             sessionKey: params.sessionKey,
             sessionId: params.sessionId,
             stream: "lifecycle",
-            data: { phase, approvalId, toolCallId: params.toolCallId },
+            data: {
+              phase,
+              approvalId,
+              toolCallId: params.toolCallId,
+              ...(phase === "waiting-approval" ? { command: params.command, host: "gateway" } : {}),
+            },
           });
         }
       };
@@ -1046,6 +1029,7 @@ export async function processGatewayAllowlist(
               execCommand: approvalDecision.execCommandOverride,
               workdir: params.workdir,
               env: params.env,
+              shellPathBaseline: params.shellPathBaseline,
               secretEgressBindings: params.secretEgressBindings,
               durable: params.durable,
               sessionId: params.sessionId,
@@ -1062,6 +1046,7 @@ export async function processGatewayAllowlist(
               notifyOnExitEmptySuccess: false,
               scopeKey: params.scopeKey,
               sessionKey: params.notifySessionKey ?? params.sessionKey,
+              startedByRunId: params.runId,
               agentId: params.agentId,
               timeoutSec: lifetime.killAfterSec,
               startupSignal: params.signal,
@@ -1186,6 +1171,7 @@ export async function processGatewayAllowlist(
               cwdSnapshot: approvedCwdSnapshot,
               command: params.command,
               cwd: params.workdir,
+              env: params.env,
             }),
         }
       : {}),

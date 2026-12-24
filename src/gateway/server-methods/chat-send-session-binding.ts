@@ -106,7 +106,9 @@ export function createChatSendSessionInitialization(params: {
             authorization.bindCreation?.(target, operation);
             return authorization.assertCurrent;
           },
-          onSessionCreated: authorization.recordCreatedSession,
+          onSessionCreated: (created) => {
+            authorization.recordCreatedSession?.(created);
+          },
         }
       : {}),
   });

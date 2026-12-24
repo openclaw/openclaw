@@ -25,6 +25,7 @@ import { getRegistryWorktree } from "./registry.test-support.js";
 import { acquireWorktreeRunLease } from "./run-lease.js";
 import { ManagedWorktreeService } from "./service.js";
 import {
+  finishRetiredCheckoutForExpiryFixture,
   materializeManagedWorktreeFixture,
   useManagedWorktreeTestRepository,
 } from "./service.test-support.js";
@@ -159,6 +160,7 @@ describe("managed removal custody", () => {
     vi.spyOn(commandRunner, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
       const target = argv.find((arg) => arg.includes(".openclaw-removing-")) ?? argv.at(-1)!;
       if (
+        argv.at(-1) === "preflight" ||
         !target.includes(".openclaw-removing-") ||
         path.dirname(target) !== path.dirname(created.path)
       ) {
@@ -450,6 +452,7 @@ describe("managed removal custody", () => {
     expect(registry(created.id)?.removedAt).toBeLessThanOrEqual(Date.now());
     expect(registry(created.id)?.snapshotRef).toBeUndefined();
     expect(await git(repo, "rev-parse", pendingRef)).toBe(head);
+    await finishRetiredCheckoutForExpiryFixture(created);
 
     await updateRegistryWorktree(env, created.id, {
       removedAt: Date.now() - 31 * 24 * 60 * 60 * 1000 - 1,
@@ -549,7 +552,7 @@ describe("managed exact-state retirement", () => {
     return { created, retired, head };
   }
 
-  it("retains the detached branch through recovery and deletes it at expiry", async () => {
+  it("retains the detached branch through recovery and retires it at expiry when branch cleanup fails", async () => {
     const { created, head } = await retiredFixture("expiry");
     expect(await exactGit(repo, "rev-parse", created.branch)).toBe(head);
     await service.gc();
@@ -560,20 +563,13 @@ describe("managed exact-state retirement", () => {
     const lock = path.join(repo, ".git", `refs/heads/${created.branch}.lock`);
     await fs.writeFile(lock, "", { flag: "wx" });
     try {
-      const failed = await service.gc();
-      expect(failed.snapshotsPruned).toBe(0);
-      expect(failed.issues).toContainEqual(
-        expect.objectContaining({
-          reason: expect.stringContaining("Managed branch cleanup failed"),
-        }),
-      );
-      expect(getRegistryWorktree(env, created.id)).toBeDefined();
+      const pruned = await service.gc();
+      expect(pruned).toMatchObject({ snapshotsPruned: 1, failedCount: 0 });
+      expect(getRegistryWorktree(env, created.id)).toBeUndefined();
     } finally {
       await fs.unlink(lock);
     }
-    expect((await service.gc()).snapshotsPruned).toBe(1);
-    expect(await exactGit(repo, "branch", "--list", created.branch)).toBe("");
-    expect(getRegistryWorktree(env, created.id)).toBeUndefined();
+    expect(await exactGit(repo, "rev-parse", created.branch)).toBe(head);
   });
 
   it("round-trips detached HEAD, separate branch, split index and work bytes from snapshot objects", async () => {

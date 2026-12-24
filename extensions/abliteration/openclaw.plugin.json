@@ -5,6 +5,9 @@
   ],
   "name": "Abliteration",
   "description": "OpenClaw Abliteration provider plugin.",
+  "homepage": "https://abliteration.ai/",
+  "privacyPolicyUrl": "https://abliteration.ai/privacy-policy",
+  "termsOfServiceUrl": "https://abliteration.ai/terms-of-service",
   "activation": {
     "onStartup": false
   },

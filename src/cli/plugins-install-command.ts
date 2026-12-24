@@ -205,6 +205,7 @@ export async function runPluginInstallCommand(params: RunPluginInstallCommandPar
             runWithLocalPluginState("install", (assertCurrent) =>
               installManagedPlugin({
                 ...installParams,
+                clawhubInstallSource: "openclaw-cli",
                 beforePersistentApply: () => {
                   assertCurrent();
                   installParams.beforePersistentApply?.();
@@ -589,6 +590,7 @@ async function installPluginWithHookFallback(params: InstallParams): Promise<Ins
   if (
     !hookSource ||
     [
+      PLUGIN_INSTALL_ERROR_CODE.INVALID_INSTALL_TARGET,
       PLUGIN_INSTALL_ERROR_CODE.SECURITY_SCAN_BLOCKED,
       PLUGIN_INSTALL_ERROR_CODE.SECURITY_SCAN_FAILED,
       PLUGIN_INSTALL_ERROR_CODE.RELEASE_COHORT_UNAVAILABLE,

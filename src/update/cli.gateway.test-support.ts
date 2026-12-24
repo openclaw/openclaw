@@ -8,6 +8,7 @@ import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-
 import { createDeferred, nextEventLoopTurn, withinTest } from "../../test/helpers/promise.js";
 import { waitForFast } from "../../test/helpers/vitest-wait.js";
 import { formatCliJsonFailure } from "../cli/failure-output.js";
+import { waitForSignalExitBarriers } from "../cli/signal-exit-barrier.js";
 import {
   buildMinimalGatewayHelloOkPayload,
   closeMinimalGatewayServer,
@@ -225,6 +226,36 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
     );
   });
 
+  it("stops following a Gateway-owned update when the CLI is interrupted", async ({ signal }) => {
+    await withWireGateway({}, async (peer) => {
+      peer.output.status = "running";
+      peer.output.phase = "validating";
+      const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+      const update = peer.update({ json: false });
+      try {
+        await waitForFast(() => expect(peer.requests).toContain("update.runs.get"));
+        await withinTest(waitForSignalExitBarriers(), signal);
+        const outcome = await Promise.race([
+          update.then(
+            () => "finished",
+            (error: unknown) => String(error),
+          ),
+          sleep(1_000).then(() => "still following"),
+        ]);
+        expect(outcome).toBe(
+          `Error: Update ${peer.runId} keeps running in the Gateway. Run openclaw update status to see the result.`,
+        );
+        const polls = peer.requests.length;
+        await sleep(100);
+        expect(peer.requests).toHaveLength(polls);
+        expect(log.mock.calls.flat().join("\n")).not.toContain("OpenClaw updated");
+      } finally {
+        peer.output.status = "succeeded";
+        await update.catch(() => undefined);
+      }
+    });
+  });
+
   it("does not start a local update when the dispatched Gateway request loses its connection", async () => {
     await withWireGateway(
       {
@@ -406,7 +437,7 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
           vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
           const deadline = Date.now() + 5_000;
           vi.spyOn(defaultRuntime, "log").mockImplementation((line) => {
-            if (scenario === "expired" && line === "finished: finished") {
+            if (scenario === "expired" && line === "finished") {
               vi.setSystemTime(deadline);
             }
           });

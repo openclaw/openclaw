@@ -17,6 +17,7 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import type { AgentDatabaseWriteTiming } from "../../state/openclaw-agent-write-admission-state.js";
 import {
+  type AgentBackgroundWriteBudget,
   runOpenClawAgentPathWriteAdmission,
   runOpenClawAgentWorkerWrite,
   runOpenClawAgentWriteAdmission,
@@ -51,7 +52,7 @@ import type { SqliteSessionWriteOperation } from "./session-accessor.sqlite-writ
 import type { SessionEntryReadSource } from "./session-entry-read-source.types.js";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "./session-sqlite-target-paths.js";
 import type { ResolvedSqliteStoreTarget } from "./session-sqlite-target.js";
-import type { InternalSessionEntry } from "./types.js";
+import { describeSessionWriteCaller } from "./session-write-caller.js";
 
 export {
   getSessionKysely,
@@ -84,25 +85,7 @@ const writeEnvironmentKeys = [
   "OPENCLAW_CONFIG_READONLY",
 ];
 
-export function transcriptWriteScopeIsCurrent(
-  entry:
-    | Pick<InternalSessionEntry, "sessionId" | "activeWriterRunId" | "lifecycleRevision">
-    | undefined,
-  sessionId: string,
-  scope: SessionTranscriptWriteScope,
-): boolean {
-  return (
-    entry !== undefined &&
-    entry.sessionId === sessionId &&
-    (scope.expectedOwner === undefined ||
-      (entry.lifecycleRevision === scope.expectedOwner.lifecycleRevision &&
-        entry.activeWriterRunId === scope.expectedOwner.activeWriterRunId)) &&
-    (scope.expectedLifecycleRevision === undefined ||
-      entry.lifecycleRevision === scope.expectedLifecycleRevision) &&
-    (scope.expectedWriterRunId === undefined ||
-      entry.activeWriterRunId === scope.expectedWriterRunId)
-  );
-}
+export { transcriptWriteScopeIsCurrent } from "./session-transcript-write-scope-match.js";
 
 export function withSqliteSessionDatabase<T>(
   options: OpenClawAgentDatabaseOptions,
@@ -169,9 +152,15 @@ export async function runExclusiveSqliteSessionWrite<T>(
   fn: () => Promise<T>,
   operation: SqliteSessionWriteOperation,
   diagnostics?: SqliteSessionWriteDiagnostics,
-  writer: "foreground" | "foreground-reentrant" | "worker" = "foreground",
+  mode:
+    | "foreground"
+    | "foreground-reentrant"
+    | "worker"
+    | "background-worker"
+    | AgentBackgroundWriteBudget = "foreground",
   signal?: AbortSignal,
 ): Promise<T> {
+  const writer = typeof mode === "object" || mode === "background-worker" ? "worker" : mode;
   const databaseOptions = toDatabaseOptions(scope);
   assertAgentSessionWriteAdmission(databaseOptions, scope.agentId);
   const timing: AgentDatabaseWriteTiming = { operationLabel: operation };
@@ -185,6 +174,7 @@ export async function runExclusiveSqliteSessionWrite<T>(
     ...(!timing.reentrant && timing.holderAtEnqueue
       ? { holderAtEnqueue: timing.holderAtEnqueue }
       : {}),
+    ...(diagnostics?.caller ? { caller: describeSessionWriteCaller(diagnostics.caller) } : {}),
     ...(diagnostics?.kind ? { reclamationKind: diagnostics.kind } : {}),
     ...(diagnostics?.workerThreadId !== undefined
       ? { workerThreadId: diagnostics.workerThreadId }
@@ -193,6 +183,9 @@ export async function runExclusiveSqliteSessionWrite<T>(
       ? { artifactPreparation: artifactPreparationLogFields(diagnostics.artifactPreparation) }
       : {}),
     elapsedMs: Math.round(completedAt - startedAt),
+    ...(timing.backgroundDeferralMs !== undefined
+      ? { backgroundDeferralMs: Math.round(timing.backgroundDeferralMs) }
+      : {}),
     ...(timing.startedAt !== undefined && timing.finishedAt !== undefined
       ? {
           queueWaitMs: Math.round(timing.startedAt - startedAt),
@@ -229,7 +222,11 @@ export async function runExclusiveSqliteSessionWrite<T>(
               admitted,
               timing,
               signal,
-              operation === "session.history.free-pages" ? "background" : undefined,
+              typeof mode === "object"
+                ? mode
+                : mode === "background-worker" || operation === "session.history.free-pages"
+                  ? "background"
+                  : undefined,
             )
           : runOpenClawAgentWriteAdmission(
               databaseOptions,
