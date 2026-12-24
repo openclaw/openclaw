@@ -108,8 +108,8 @@ export function createFollowedMcpTask(params: {
         const pace = Math.max(task.pollIntervalMs ?? 0, MIN_POLL_INTERVAL_MS);
         await sleepWithAbort(Math.min(pace, CANCEL_CONFIRMATION_MS - 1_000), signal);
       }
-    } catch (error) {
-      throw new Error("the server did not report in time that the job ended", { cause: error });
+    } catch {
+      throw new Error("the server did not report in time that the job ended");
     }
   };
   const cancel = () => runInDetachedAsyncContext(stop);

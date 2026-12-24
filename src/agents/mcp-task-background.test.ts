@@ -35,7 +35,7 @@ import {
 import { detectImageReferences } from "./embedded-agent-runner/run/images.js";
 import { projectMcpCallToolResult } from "./mcp-content.js";
 import { followMcpTask } from "./mcp-task-background.js";
-import { createFollowedMcpTask } from "./mcp-task.js";
+import { createFollowedMcpTask, describeUnconfirmedMcpStop } from "./mcp-task.js";
 import { createAgentRunRestartAbortError } from "./run-termination.js";
 
 afterEach(() => {
@@ -293,7 +293,9 @@ it.each(["reports the end", "limits the pace", "keeps working", "does not answer
     const settled =
       server === "reports the end" || server === "limits the pace"
         ? outcome.resolves.toBeUndefined()
-        : outcome.rejects.toThrow(/did not report in time/);
+        : outcome.rejects.toSatisfy((error) =>
+            describeUnconfirmedMcpStop(error).endsWith("in time that the job ended"),
+          );
     await vi.advanceTimersByTimeAsync(10_000);
     await settled;
   },
