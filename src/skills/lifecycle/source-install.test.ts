@@ -272,7 +272,11 @@ describe("installSkillFromSource", () => {
 
     expect(runnableSkill("release-notes")?.description).toBe("App");
     const sdk = runnableSkill("sdk-notes");
-    expect(sdk).toMatchObject({ skillName: "sdk-notes", description: "SDK" });
+    expect(sdk).toMatchObject({
+      skillName: "sdk-notes",
+      displayName: "sdk-notes",
+      description: "SDK",
+    });
     await expect(
       resolveExplicitSkillResource({ name: "sdk-notes", path: sdk!.skillFile! }),
     ).resolves.toMatchObject({ name: "sdk-notes" });

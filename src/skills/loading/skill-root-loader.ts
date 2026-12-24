@@ -126,7 +126,9 @@ function loadContainedSkillRecord(
   }
   const sourceInstall = readSkillSourceInstall(params.skillDir);
   const record: LoadedSkillRecord = {
-    skill: { ...loaded.skill, name: sourceInstall?.name ?? loaded.skill.name },
+    skill: sourceInstall?.name
+      ? { ...loaded.skill, name: sourceInstall.name, displayName: sourceInstall.name }
+      : loaded.skill,
     frontmatter: loaded.frontmatter,
     sourceInstall,
   };
