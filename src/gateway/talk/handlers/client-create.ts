@@ -222,7 +222,7 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
         wantsGatewayControl || providerCapabilities?.handlesAgentConsult === true;
       // Native WebRTC callers can persist transcripts without consuming browser delivery events.
       const tracksBrowserDelegation =
-        client?.connect.client.id === GATEWAY_CLIENT_IDS.CONTROL_UI &&
+        client?.connect.client?.id === GATEWAY_CLIENT_IDS.CONTROL_UI &&
         wantsVoiceTranscript &&
         !clientControl &&
         controlSource === "delegation";
