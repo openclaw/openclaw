@@ -226,12 +226,12 @@ describe("connecting your own Telegram account during setup", () => {
     );
   });
 
-  it.each([
+  it.each<{ name: string } & Omit<Parameters<typeof runSetup>[0], "messages">>([
     { name: "an account that was already set up", previousToken: "old-token" },
     { name: "an account with its own direct chat rules", direct: { "43": {} } },
     { name: "an account with its own group rules", groups: { "-1001": {} } },
     { name: "an account with a rule for every group", groups: { "*": { requireMention: false } } },
-    { name: "an account with its own group policy", groupPolicy: "allowlist" as const },
+    { name: "an account with its own group policy", groupPolicy: "allowlist" },
     { name: "an account with its own group senders", groupAllowFrom: ["43"] },
   ])("does not offer exclusive access on $name", async ({ name: _name, ...account }) => {
     const { offsets, questions } = await runSetup({ messages: () => [], ...account });
