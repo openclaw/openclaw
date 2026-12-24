@@ -12,7 +12,6 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
@@ -318,19 +317,21 @@ class ChatControllerCommandControlsTest {
   fun startNewChatRetriesWithoutFieldsOlderGatewayLacks() =
     runTest {
       for ((unsupported, dropped) in listOf(
-        listOf("succeedsParent", "sidebarRoot") to
+        setOf("succeedsParent", "sidebarRoot") to
           setOf("succeedsParent", "parentSessionKey", "emitCommandHooks", "sidebarRoot"),
-        listOf("sidebarRoot") to setOf("sidebarRoot"),
+        setOf("sidebarRoot") to setOf("sidebarRoot"),
       )) {
-        var createCalls = 0
         val (controller, requests) =
           chatControllerTestSetup {
-            respond("sessions.create") {
-              createCalls += 1
-              if (createCalls == 1) {
-                val details = unsupported.joinToString("; ") { "at root: unexpected property '$it'" }
+            respond("sessions.create") { paramsJson ->
+              val firstUnsupported =
+                json.parseToJsonElement(paramsJson.orEmpty()).jsonObject.keys.firstOrNull { it in unsupported }
+              if (firstUnsupported != null) {
                 throw GatewayRequestRejected(
-                  ErrorShape(code = "INVALID_REQUEST", message = "invalid sessions.create params: $details"),
+                  ErrorShape(
+                    code = "INVALID_REQUEST",
+                    message = "invalid sessions.create params: at root: unexpected property '$firstUnsupported'",
+                  ),
                 )
               }
               """{"ok":true,"key":"agent:main:dashboard:fresh"}"""
@@ -348,7 +349,7 @@ class ChatControllerCommandControlsTest {
         val creates =
           requests
             .filter { it.first == "sessions.create" }
-            .map { Json.parseToJsonElement(it.second.orEmpty()).jsonObject }
+            .map { json.parseToJsonElement(it.second.orEmpty()).jsonObject }
         assertEquals(2, creates.size)
         assertTrue(creates[0].keys.containsAll(dropped + "agentId"))
         assertFalse("label" in creates[0])
