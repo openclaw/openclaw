@@ -2,7 +2,6 @@ package ai.openclaw.app.gateway
 
 import ai.openclaw.app.asArrayOrNull
 import ai.openclaw.app.asJsonStringOrNull
-import ai.openclaw.app.asLongOrNull
 import ai.openclaw.app.asObjectOrNull
 import ai.openclaw.app.asStringOrNull
 import ai.openclaw.app.i18n.nativeString
@@ -241,7 +240,6 @@ data class GatewayHelloSummary(
   val methods: Set<String>? = null,
   val capabilities: Set<String>? = null,
   val profileActivityViewerId: String? = null,
-  val tickIntervalMs: Long? = null,
 )
 
 internal data class GatewaySessionRouting(
@@ -1133,12 +1131,6 @@ class GatewaySession(
     private var networkRestoreProbeOnForeground = false
 
     @Volatile
-    private var tickIntervalMs = 30_000L
-
-    @Volatile
-    private var lastInboundAtMs = SystemClock.elapsedRealtime()
-
-    @Volatile
     private var connectRequestId: String? = null
     val tlsConfig: GatewayTlsConfig? = buildGatewayTlsConfig(if (ingressAuthorization == null) target.tls else target.tls?.copy(requireSystemTrust = true))
     private val client: OkHttpClient = buildClient()
@@ -1605,22 +1597,17 @@ class GatewaySession(
     fun hasOpenTransport(): Boolean = state.get() != ConnectionState.CLOSED && connectHandshakeJob != null
 
     fun probeOnForeground() {
-      if ((socket?.queueSize() ?: 0) > 64 * 1024) return
-      val missedTwoTicks = target.options.role == "operator" && SystemClock.elapsedRealtime() - lastInboundAtMs > 2 * tickIntervalMs
-      probeAfterNetworkRestore(timeoutMs = if (missedTwoTicks) 2_000 else 15_000, onForeground = true)
+      if ((socket?.queueSize() ?: 0) <= 64 * 1024) probeAfterNetworkRestore(onForeground = true)
     }
 
-    fun probeAfterNetworkRestore(
-      timeoutMs: Long = 15_000,
-      onForeground: Boolean = false,
-    ) {
+    fun probeAfterNetworkRestore(onForeground: Boolean = false) {
       synchronized(lifecycleLock) {
         if (!isReady() || (networkRestoreProbe?.isActive == true && (onForeground || !networkRestoreProbeOnForeground))) return
         networkRestoreProbe?.cancel()
         val probe =
           connectionScope.launch(lifecycleDispatcher, start = CoroutineStart.LAZY) {
             try {
-              request("health", buildJsonObject { put("probe", JsonPrimitive(false)) }, timeoutMs = timeoutMs)
+              request("health", buildJsonObject { put("probe", JsonPrimitive(false)) }, timeoutMs = 15_000)
             } catch (err: CancellationException) {
               throw err
             } catch (_: Exception) {
@@ -1645,7 +1632,6 @@ class GatewaySession(
       if (!state.compareAndSet(ConnectionState.CONNECTING, ConnectionState.READY)) return false
       advertisedMethods = hello.methods.orEmpty()
       advertisedCapabilities = hello.capabilities.orEmpty()
-      hello.tickIntervalMs?.takeIf { it > 0 }?.let { tickIntervalMs = it }
       return true
     }
 
@@ -1847,7 +1833,6 @@ class GatewaySession(
         webSocket: WebSocket,
         text: String,
       ) {
-        lastInboundAtMs = SystemClock.elapsedRealtime()
         cancelNetworkRestoreProbe()
         if (!admitIncomingMessage(text)) {
           val reason = "Gateway inbound backlog exceeded; reconnecting"
@@ -2181,7 +2166,6 @@ class GatewaySession(
             methods = featureSet("methods"),
             capabilities = featureSet("capabilities"),
             profileActivityViewerId = authObj?.get("profileActivityViewerId").asJsonStringOrNull(),
-            tickIntervalMs = obj["policy"].asObjectOrNull()?.get("tickIntervalMs").asLongOrNull(),
           ),
       )
     }
