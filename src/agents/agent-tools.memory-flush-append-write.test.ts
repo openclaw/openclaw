@@ -70,6 +70,26 @@ describe.each(["host", "sandbox"] as const)("%s append", (backend) => {
   });
 });
 
+it("keeps flush notes and ordinary appends that overlap on the host", async () => {
+  await seed("morning\n");
+  const ordinary = createWriteTool(root);
+  const flush = wrap();
+  const notes = ["one", "two", "three", "four"];
+
+  await Promise.all(
+    notes.flatMap((note) => [
+      ordinary.execute("write", { path: RELATIVE_PATH, content: `cron ${note}\n`, append: true }),
+      write(flush, `flush ${note}\n`),
+    ]),
+  );
+
+  const lines = (await read()).split("\n").filter(Boolean);
+  expect(lines[0]).toBe("morning");
+  expect(lines.slice(1).toSorted()).toEqual(
+    notes.flatMap((note) => [`cron ${note}`, `flush ${note}`]).toSorted(),
+  );
+});
+
 it("returns the write schema only for the allowed file", async () => {
   await seed("seed");
   const wrapped = wrap();

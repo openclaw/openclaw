@@ -21,7 +21,10 @@ import { recordModelFallbackStop } from "./model-fallback-stop.js";
 import { resolveToolPathAgainstWorkspaceRoot } from "./path-policy.js";
 import { resolveSandboxFileMutationQueueKey } from "./sandbox/file-mutation-identity.js";
 import type { SandboxFsBridge } from "./sandbox/fs-bridge.js";
-import { withFileMutationQueueKeyResolution } from "./sessions/tools/file-mutation-queue.js";
+import {
+  resolveFileMutationQueueKey,
+  withFileMutationQueueKeyResolution,
+} from "./sessions/tools/file-mutation-queue.js";
 import { isToolResultError } from "./tool-result-error.js";
 
 type MemoryFlushToolProjection = MemoryFlushAppendOnlyWriteOptions | MemoryFlushToolRunContext;
@@ -195,13 +198,19 @@ async function appendMemoryFlushContent(params: {
 }) {
   const sandbox = params.sandbox;
   if (!sandbox) {
-    const root = await fsRoot(params.root);
-    params.signal?.throwIfAborted();
-    await root.append(params.relativePath, params.content, {
-      mkdir: true,
-      prependNewlineIfNeeded: true,
-      assertBeforeMutation: () => params.signal?.throwIfAborted(),
-    });
+    await withFileMutationQueueKeyResolution(
+      resolveFileMutationQueueKey(params.absolutePath, undefined, params.signal),
+      async () => {
+        const root = await fsRoot(params.root);
+        params.signal?.throwIfAborted();
+        await root.append(params.relativePath, params.content, {
+          mkdir: true,
+          prependNewlineIfNeeded: true,
+          assertBeforeMutation: () => params.signal?.throwIfAborted(),
+        });
+      },
+      params.signal,
+    );
     return;
   }
   const queueKey = resolveSandboxFileMutationQueueKey({

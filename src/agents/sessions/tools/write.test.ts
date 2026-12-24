@@ -18,6 +18,10 @@ describe("write tool", () => {
     return tool.execute("call-1", { path: filePath, content }, signal);
   }
 
+  function append(filePath: string, content: string) {
+    return tool.execute("call-1", { path: filePath, content, append: true });
+  }
+
   afterEach(async () => {
     if (tmpDir) {
       await fs.rm(tmpDir, { recursive: true, force: true });
@@ -280,6 +284,74 @@ describe("write tool", () => {
     const filePath = await createTempPath(undefined, original);
     const result = await write(filePath, content);
     expect(result.details).toEqual({ changed: true, created: original === undefined });
+  });
+
+  it.each([
+    { original: "first\n", added: "second\n", expected: "first\nsecond\n" },
+    { original: "first", added: "second\n", expected: "first\nsecond\n" },
+    { original: "first", added: "\nsecond", expected: "first\nsecond" },
+    { original: undefined, added: "second\n", expected: "second\n" },
+  ])("appends $added to $original", async ({ original, added, expected }) => {
+    const filePath = await createTempPath("notes.md", original);
+
+    const result = await append("notes.md", added);
+
+    expect(result.content[0]).toEqual({
+      type: "text",
+      text: `Successfully appended ${Buffer.byteLength(added, "utf8")} bytes to notes.md`,
+    });
+    expect(result.details).toMatchObject({ changed: true, created: original === undefined });
+    await expect(fs.readFile(filePath, "utf-8")).resolves.toBe(expected);
+  });
+
+  it("keeps every note when appends to one file overlap", async () => {
+    const filePath = await createTempPath("notes.md", "morning\n");
+    const notes = ["cron one\n", "cron two\n", "cron three\n", "cron four\n"];
+
+    await Promise.all(notes.map((note) => append("notes.md", note)));
+
+    const lines = (await fs.readFile(filePath, "utf-8")).split("\n").filter(Boolean);
+    expect(lines[0]).toBe("morning");
+    expect(lines.slice(1).toSorted()).toEqual(["cron four", "cron one", "cron three", "cron two"]);
+  });
+
+  it("leaves a large file untouched when asked to append nothing", async () => {
+    const original = "x".repeat(1024 * 1024 + 1);
+    const filePath = await createTempPath("large.txt", original);
+    const before = await fs.stat(filePath);
+
+    const result = await append("large.txt", "");
+
+    expect(result.details).toEqual({ changed: false });
+    expect((await fs.stat(filePath)).mtimeMs).toBe(before.mtimeMs);
+  });
+
+  it("refuses an append that would reach the size limit before reading or writing", async () => {
+    await createTempPath("journal.md", "seed\n");
+    const touched: string[] = [];
+    tool = createWriteTool(tmpDir, {
+      operations: {
+        writeFile: async () => {
+          touched.push("write");
+        },
+        readFile: async () => {
+          touched.push("read");
+          return "seed\n";
+        },
+        statFile: async () => ({ type: "file", size: 16 * 1024 * 1024 - 5 }),
+      },
+    });
+
+    await expect(append("journal.md", "note\n")).rejects.toThrow("16 MiB append limit");
+    expect(touched).toEqual([]);
+  });
+
+  it("refuses to append to bytes that are not UTF-8 text", async () => {
+    const original = Buffer.from([0xf0, 0x90, 0x80]);
+    const filePath = await createTempPath("binary.dat", original);
+
+    await expect(append("binary.dat", "note\n")).rejects.toThrow("not UTF-8 text");
+    await expect(fs.readFile(filePath)).resolves.toEqual(original);
   });
 
   it("reports an overwrite without a fabricated diff when the old file is too large", async () => {

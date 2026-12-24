@@ -18,7 +18,7 @@ import {
   readPersistedFileStat,
   verifyPersistedUtf8File,
 } from "./file-write-verification.js";
-import { WRITE_DIFF_MAX_BYTES } from "./limits.js";
+import { WRITE_APPEND_MAX_BYTES, WRITE_DIFF_MAX_BYTES } from "./limits.js";
 import { resolveLocalPathToCwd, resolveToCwd } from "./path-utils.js";
 import type { WriteToolDetails } from "./tool-contracts.js";
 import { wrapToolDefinition } from "./tool-definition-wrapper.js";
@@ -136,11 +136,50 @@ function isWriteRecoveryCandidate(error: unknown, signal: AbortSignal | undefine
   );
 }
 
-function successfulWriteResult(path: string, content: string, details: WriteToolDetails) {
-  return textResult(
-    `Successfully wrote ${Buffer.byteLength(content, "utf8")} bytes to ${path}`,
-    details,
-  );
+async function readAppendBase(
+  absolutePath: string,
+  path: string,
+  addition: string,
+  ops: WriteOperations,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  let stat: PersistedFileStat | null;
+  try {
+    stat = await ops.statFile(absolutePath, signal);
+  } catch (error) {
+    if (!isMissingFileError(error)) {
+      throw error;
+    }
+    stat = null;
+  }
+  if (!stat) {
+    return null;
+  }
+  if (stat.type !== "file") {
+    throw new Error(`Cannot append to ${path}: it is not a regular file. Nothing was written.`);
+  }
+  if (stat.size + Buffer.byteLength(addition, "utf8") >= WRITE_APPEND_MAX_BYTES) {
+    throw new Error(
+      `Cannot append to ${path}: the file would reach the ${WRITE_APPEND_MAX_BYTES / (1024 * 1024)} MiB append limit. Nothing was written. Start a new file.`,
+    );
+  }
+  const original = await ops.readFile(absolutePath, signal);
+  const text = Buffer.isBuffer(original) ? original.toString("utf8") : original;
+  if (Buffer.isBuffer(original) && !Buffer.from(text, "utf8").equals(original)) {
+    throw new Error(
+      `Cannot append to ${path}: the existing file is not UTF-8 text. Nothing was written.`,
+    );
+  }
+  return text;
+}
+
+function joinAppendedContent(existing: string, addition: string): string {
+  const needsNewline =
+    existing.length > 0 &&
+    addition.length > 0 &&
+    !existing.endsWith("\n") &&
+    !addition.startsWith("\n");
+  return `${existing}${needsNewline ? "\n" : ""}${addition}`;
 }
 
 export function createWriteTool(
@@ -152,25 +191,36 @@ export function createWriteTool(
   return wrapToolDefinition<typeof writeSchema, WriteToolDetails>({
     name: "write",
     label: "write",
-    description: "Write/overwrite file; creates parent directories.",
+    description: "Write/overwrite file, or append to it; creates parent directories.",
     parameters: writeSchema,
     outputSchema: WriteToolOutputSchema,
-    async execute(_toolCallId, { path, content }, signal, _onUpdate, _ctx) {
+    async execute(_toolCallId, { path, content: requested, append }, signal, _onUpdate, _ctx) {
       const absolutePath = resolvePath(path, cwd);
       const dir = dirname(absolutePath);
       const queueKey = resolveFileMutationQueueKey(absolutePath, ops.resolveQueueKey, signal);
       return withFileMutationQueueKeyResolution(
         queueKey,
         async () => {
+          const appendBase = append
+            ? await readAppendBase(absolutePath, path, requested, ops, signal)
+            : undefined;
+          const unchanged = () =>
+            textResult(`No changes made to ${path}. The file already has identical content.`, {
+              changed: false,
+            } satisfies WriteToolDetails);
+          if (typeof appendBase === "string" && requested === "") {
+            return unchanged();
+          }
+          const content = append ? joinAppendedContent(appendBase ?? "", requested) : requested;
+          const succeeded = (details: WriteToolDetails) =>
+            textResult(
+              `Successfully ${append ? "appended" : "wrote"} ${Buffer.byteLength(requested, "utf8")} bytes to ${path}`,
+              details,
+            );
           const precheck = await readOriginalWriteState(absolutePath, content, ops, signal);
           assertFileToolNotAborted(signal);
           if (precheck.state === "same") {
-            return textResult(
-              `No changes made to ${path}. The file already has identical content.`,
-              {
-                changed: false,
-              } satisfies WriteToolDetails,
-            );
+            return unchanged();
           }
           let details: WriteToolDetails;
           if (Buffer.byteLength(content, "utf8") > WRITE_DIFF_MAX_BYTES) {
@@ -182,7 +232,7 @@ export function createWriteTool(
                   : { changed: true };
           } else {
             const beforeStat = precheck.beforeStat;
-            let beforeText = precheck.beforeText;
+            let beforeText = precheck.beforeText ?? appendBase ?? undefined;
             if (
               beforeText === undefined &&
               !precheck.readAttempted &&
@@ -219,7 +269,7 @@ export function createWriteTool(
                 `Write verification failed for ${path}: the persisted regular file does not match the requested content. Inspect the target and retry.`,
               );
             }
-            return successfulWriteResult(path, content, details);
+            return succeeded(details);
           } catch (error: unknown) {
             if (isWriteRecoveryCandidate(error, signal)) {
               const verified = await verifyPersistedUtf8File(absolutePath, content, ops, signal);
@@ -228,7 +278,7 @@ export function createWriteTool(
                 (precheck.state === "unknown" &&
                   (await didWriteMetadataChange(absolutePath, precheck.beforeStat, ops, signal)));
               if (verified && changed) {
-                return successfulWriteResult(path, content, details);
+                return succeeded(details);
               }
             }
             throw error;

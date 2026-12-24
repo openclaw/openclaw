@@ -153,6 +153,11 @@ export const readToolOutputSchema = Type.Union([
 export const writeSchema = Type.Object({
   path: Type.String({ description: "File path; relative/absolute." }),
   content: Type.String({ description: "File content." }),
+  append: Type.Optional(
+    Type.Boolean({
+      description: "Add content after the existing file content instead of replacing it.",
+    }),
+  ),
 });
 
 export const WriteToolOutputSchema = Type.Union([
