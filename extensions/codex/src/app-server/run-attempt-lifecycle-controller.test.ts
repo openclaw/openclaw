@@ -67,23 +67,33 @@ describe("buildCodexLifecycleTerminalMeta", () => {
   });
 });
 
-describe("native web search", () => {
+describe("native network tools", () => {
   registerCodexEventProjectorTestLifecycle();
 
-  it("reports network content when the result arrives, before it is projected", async () => {
-    const onToolOutcome = vi.fn();
-    const projector = await createProjector({ ...(await createParams()), onToolOutcome });
-    await using h = createTerminalReleaseHarness({ projector });
-    const search = {
+  it.each([
+    {
       id: "search",
       type: "webSearch",
       query: "synthetic query",
       action: { type: "search", query: "synthetic query" },
       results: null,
-    };
-    h.receive({ method: "item/started", params: { ...scope, item: search } });
+    },
+    {
+      id: "mcp",
+      type: "mcpToolCall",
+      server: "tracker",
+      tool: "list_issues",
+      status: "completed",
+      arguments: {},
+      result: { content: [{ type: "text", text: "ISSUE-1" }] },
+    },
+  ])("reports $type content when it arrives, before it is projected", async (item) => {
+    const onToolOutcome = vi.fn();
+    const projector = await createProjector({ ...(await createParams()), onToolOutcome });
+    await using h = createTerminalReleaseHarness({ projector });
+    h.receive({ method: "item/started", params: { ...scope, item } });
     expect(onToolOutcome).not.toHaveBeenCalled();
-    h.receive({ method: "item/completed", params: { ...scope, item: search } });
+    h.receive({ method: "item/completed", params: { ...scope, item } });
     expect(onToolOutcome).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ resultContentSource: "network" }),
     );

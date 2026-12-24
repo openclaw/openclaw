@@ -698,6 +698,32 @@ it("distinguishes missing cache details on every turn from zero prompt calls", a
   expect(projection.tokenUsage?.cacheTelemetry).toBeUndefined();
 });
 
+it("reports hosted web search content once, when it completes", async () => {
+  const onToolOutcome = vi.fn();
+  const params = { ...createAttemptParams(), onToolOutcome };
+  const projection = new AgentsApiMessageProjection(
+    params,
+    "session-fixture",
+    () => {},
+    () => {},
+  );
+  const item: AgentsApiItem = {
+    id: "search",
+    type: "web_search_call",
+    turn_id: "turn-fixture",
+    status: "in_progress",
+    action: { type: "search", query: "synthetic query" },
+  };
+  await projection.observe({ type: "agent.session.turn.item.added", item });
+  expect(onToolOutcome).not.toHaveBeenCalled();
+  const done = { type: "agent.session.turn.item.done", item: { ...item, status: "completed" } };
+  await projection.observe(done);
+  await projection.observe(done);
+  expect(onToolOutcome).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ resultContentSource: "network" }),
+  );
+});
+
 it("keeps a reported zero when a repeated saved turn has no counters", () => {
   const { projection } = createProjection();
   const zero = createTurn({ id: "a", usage: makeUsage(0, 0, 0, 0) });
