@@ -163,15 +163,18 @@ describe("plugin wake reply policy", () => {
     expect(options).not.toHaveProperty("replyExpectation");
   });
 
+  const child = "agent:main:subagent:worker";
   it.each([
-    ["agent:main:subagent:worker", undefined],
-    ["agent:main:dashboard:worker", { spawnedBy: top }],
-  ] as const)("keeps a result obligation for %s", (sessionKey, sessionEntry) => {
+    [child, undefined, {}, "missing"],
+    [child, { spawnDepth: 0 }, { lane: "subagent" }, "missing"],
+    [child, { spawnDepth: 0 }, { inputProvenance: { kind: "external_user" } }, "silent"],
+    ["agent:main:dashboard:worker", { spawnedBy: top }, {}, "missing"],
+  ] as const)("settles %s with %j and %j", (sessionKey, sessionEntry, opts, silent) => {
     const expectation = resolveCommandReplyExpectation({
       cfg: config,
       sessionKey,
       sessionEntry,
-      opts: { replyExpectation: "allow-authored-silence" },
+      opts: { ...opts, replyExpectation: "allow-authored-silence" },
     });
     expect(
       ["NO_REPLY\n", "Updated.", ""].map((rawText) => {
@@ -181,7 +184,7 @@ describe("plugin wake reply policy", () => {
           disposition === "visible" ? "ready" : disposition,
         ).outcome;
       }),
-    ).toEqual(["missing", "ready", "missing"]);
+    ).toEqual([silent, "ready", "missing"]);
   });
 });
 

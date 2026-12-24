@@ -87,13 +87,16 @@ export function resolveCommandReplyExpectation(params: {
   };
 }): ReplyExpectation | undefined {
   const inputExpectation = params.opts.replyExpectation;
+  const provenance = params.opts.inputProvenance;
+  const isSubagentWork =
+    isSubagentSessionKey(params.sessionKey) && provenance?.kind !== "external_user";
   if (inputExpectation === "allow-authored-silence") {
     return params.opts.privateCompletion ||
+      isSubagentWork ||
       isSubagentSessionFromEntry(params.sessionKey ?? "", params.sessionEntry, params.acpMeta)
       ? "result-required"
       : "required";
   }
-  const provenance = params.opts.inputProvenance;
   if (
     provenance?.kind === "inter_session" &&
     (provenance.sourceTool === "subagent_announce" || provenance.sourceTool === "subagent_settle")
@@ -112,7 +115,7 @@ export function resolveCommandReplyExpectation(params: {
   ) {
     return "required";
   }
-  if (isSubagentSessionKey(params.sessionKey) && provenance?.kind !== "external_user") {
+  if (isSubagentWork) {
     return "result-required";
   }
   if (isExecCompletionInputProvenance(provenance)) {
