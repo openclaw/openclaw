@@ -13,7 +13,7 @@ title: "Slack message behavior"
 sidebarTitle: "Message behavior"
 ---
 
-How Slack messages reach OpenClaw sessions, and how replies, media, and interactive surfaces are delivered. Reply threading, history, chunking, streaming, reaction, and unfurl settings apply to the next message without reconnecting Slack.
+Reply threading, history, chunking, streaming, reaction, and unfurl settings apply to the next message without reconnecting Slack.
 
 ## Ack reactions
 
@@ -127,7 +127,6 @@ Cards show **Open in OpenClaw** when `gateway.publicOrigin` is set and `gateway.
 - If someone replies while a native card is visible, the next update or final answer appears in a new message below their reply.
 - With a custom username or icon, the preview stays app-authored and the customized final is sent separately.
 - Media, oversized text, and failed edits or streams use normal delivery. If OpenClaw cannot tell whether Slack accepted streamed text, it reports a failure instead of resending.
-- Slack HTTP 429 rejections are retried up to twice after `Retry-After`.
 
 ### Reasoning cards
 
@@ -209,7 +208,7 @@ With Slack Agent View (`features.agent_view`), each top-level message in the app
 - Replies stay on the visible root regardless of `replyToMode`.
 - Slack's active-view entities (`app_context`) reach the agent as untrusted context.
 
-OpenClaw detects Agent View from Slack events. Until it sees one, plain DMs follow ordinary routing. Detection survives restarts in Socket Mode, and in HTTP mode after the first signed event; relay mode must detect it again. Apps on `features.assistant_view` keep Assistant View threads; see [Additional manifest settings](/channels/slack/manifest-and-scopes#additional-manifest-settings).
+OpenClaw detects Agent View from Slack events. Until it sees one, plain DMs follow ordinary routing. Apps on `features.assistant_view` keep Assistant View threads; see [Additional manifest settings](/channels/slack/manifest-and-scopes#additional-manifest-settings).
 
 ### Recent room history
 
@@ -226,7 +225,6 @@ These keys also limit embedded session transcripts, where `0` means no trimming.
 - With `requireMention: true`, messages that fail the mention gate start no turn or history read.
 - Thread follow-ups always include the thread's root text, even with `historyLimit: 0`.
 - Recent-window recovery includes at most four images.
-- A failed read omits history but keeps the message.
 
 Use `message(action="read")` to page through older messages.
 
@@ -391,7 +389,6 @@ With `interactivity` enabled in the Slack app, approval prompts render as button
 - Exec approvers cannot approve plugin requests. Without `approvals.plugin.slack` reviewers, plugin approvals use `channels.slack.allowFrom`, the named account's `allowFrom`, or the account default route.
 - Disabling Slack exec approvals does not disable plugin approvals enabled through `approvals.plugin`.
 - Reviewer IDs are raw `U…`/`W…` IDs or `team:<workspace-id>:user:<user-id>`. See [Plugin permission requests](/plugins/plugin-permission-requests#route-approval-prompts).
-- Enterprise Grid org installs deliver prompts only when the originating event identifies its workspace.
 - If Slack may have received a card but its response is lost, OpenClaw does not send a second prompt.
 
 To route prompts to other chats, use the shared `approvals.exec` and `approvals.plugin` forwarding. See [Exec approvals](/tools/exec-approvals).
@@ -433,6 +430,6 @@ OpenClaw can poll [`users.getPresence`](https://docs.slack.dev/reference/methods
 | `auto`          | DMs, MPIMs, and Slack threads active in the last 24 hours with at most 8 observed human participants. No top-level channel sessions. |
 | `on`            | The same conversations without the participant cap, plus top-level channel sessions.                                                 |
 
-OpenClaw polls at most 45 workspace-user pairs per minute per account, with an 8-hour cooldown per account, workspace, and user. The event goes to that person's most recently active eligible conversation.
+After waking for someone, OpenClaw waits 8 hours before waking for that person again. The event goes to that person's most recently active eligible conversation.
 
-`presenceEvents.prompt` (up to 20,000 characters) replaces the default greeting guidance, and `channels.<channel-id>.presenceEvents.prompt` overrides it per channel. An empty string leaves the decision to workspace instructions such as `AGENTS.md`. The event includes `observed_away_at_ms`, `observed_active_at_ms`, and `observed_away_duration_ms`, which are sampled values, not exact times.
+`presenceEvents.prompt` (up to 20,000 characters) replaces the default greeting guidance, and `channels.<channel-id>.presenceEvents.prompt` overrides it per channel. An empty string leaves the decision to workspace instructions such as `AGENTS.md`.

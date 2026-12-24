@@ -1,5 +1,5 @@
 import type { AiTransportHost } from "./host.js";
-import { acceptsAudioBlocks } from "./provider-types.js";
+import { transportMedia } from "./provider-types.js";
 import type {
   Api,
   AudioContent,
@@ -48,10 +48,7 @@ export function supportsResponsesAudioInput(
   api: Api,
   input: ProviderModel["input"] | undefined,
 ): boolean {
-  return (
-    (api === "openai-responses" || api === "openclaw-openai-responses-transport") &&
-    input?.includes("audio") === true
-  );
+  return transportMedia(api)?.audio === "responses" && input?.includes("audio") === true;
 }
 
 export function invalidAudioReason(block: AudioContent): string | undefined {
@@ -67,11 +64,10 @@ export function projectProviderMessages(
   messages: ProviderMessage[],
   model: ProviderModel,
 ): Message[] {
-  const supportsAudio = acceptsAudioBlocks(model.api) && model.input.includes("audio");
+  const media = transportMedia(model.api);
+  const supportsAudio = media?.audio !== undefined && model.input.includes("audio");
   const supportsImages = model.input.includes("image");
-  const supportsVideo =
-    (model.api === "openai-completions" || model.api === "google-interactions") &&
-    model.input.includes("video");
+  const supportsVideo = media?.video !== undefined && model.input.includes("video");
   return messages.map((message): Message => {
     if (message.role !== "user" || !Array.isArray(message.content)) {
       return message as Message;

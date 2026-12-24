@@ -56,7 +56,7 @@ Set `messages.inbound.byChannel.mattermost` (milliseconds) to combine rapid text
 
 ### Editing a waiting DM
 
-In the built-in runtime, edits to a single-post DM reach the model if they arrive before OpenClaw submits the question. Edits to recent group posts can likewise correct the history used for a waiting question. An edit never starts or restarts a reply or runs as a command.
+With the built-in runtime, the agent sees an edit to a DM or recent group post if it arrives before your question is processed. An edit never starts a reply or runs as a command.
 
 ## Native slash commands
 
@@ -243,7 +243,7 @@ Mattermost streams activity and partial text into a **draft preview post** that 
 | `progress`          | Shows status (thinking and tool activity, no partial answer text), then the answer            |
 | `off`               | No preview. With `streaming.block.enabled: true`, completed blocks are sent as separate posts |
 
-If another post arrives after the preview, or the preview cannot be finalized, the answer is sent as a new post. An undeletable preview may remain. Thinking text is never in the final post. See [Streaming](/concepts/streaming#preview-streaming-modes).
+If another post arrives after the preview, the answer is sent as a new post. Thinking text is never in the final post. See [Streaming](/concepts/streaming#preview-streaming-modes).
 
 ## Read channel history (message tool)
 

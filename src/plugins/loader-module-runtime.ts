@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { isMainThread } from "node:worker_threads";
 import { getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
+import { isEmbeddedStandaloneModule } from "../../cli-invocation.mjs";
 import { formatErrorMessage } from "../infra/errors.js";
 import { toSafeImportPath } from "../shared/import-specifier.js";
 import { VERSION } from "../version.js";
@@ -332,7 +333,10 @@ export function createPluginModuleLoader(options: {
               ...binding(modulePath, owner, instance),
               preparedArtifact,
               preparedBundledIdentity,
-              stateOperations: sharedBundled && !capture ? false : undefined,
+              stateOperations:
+                sharedBundled && !capture && !isEmbeddedStandaloneModule(modulePath)
+                  ? false
+                  : undefined,
             }),
           );
         } catch (error) {

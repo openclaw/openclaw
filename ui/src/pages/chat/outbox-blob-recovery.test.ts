@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, expect, it, vi, type MockInstance } from "vitest";
+import { beforeEach, expect, it, vi, type MockInstance } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ChatQueueItem, ChatSelectionAnnotation } from "../../lib/chat/chat-types.ts";
@@ -19,6 +19,7 @@ import {
   storedChatOutboxScopeKey,
   writeStoredOutboxStore as writeStore,
 } from "../../lib/chat/outbox-store.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { getChatAttachmentDataUrl as attachmentDataUrl } from "./attachment-payload-store.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
@@ -153,10 +154,7 @@ beforeEach(() => {
   vi.stubGlobal("sessionStorage", createStorageMock());
   installOutboxBrowserStorage();
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+useMockCleanup({ unstubGlobals: true });
 
 it("stores attachment payloads without secure-context-only browser APIs", async () => {
   vi.stubGlobal("crypto", {

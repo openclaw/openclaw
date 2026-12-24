@@ -3,22 +3,17 @@ summary: "The @openclaw/ai npm package: reusable model transports, isolated runt
 title: "@openclaw/ai package"
 read_when:
   - You want to reuse OpenClaw's model transports in another application
-  - You are changing packages/ai or the AI transport host ports
-  - You are reviewing what the openclaw release publishes to npm besides the root package
+  - You want to know what the @openclaw/ai package exports
 ---
 
-`@openclaw/ai` is the publishable library form of OpenClaw's model execution
-layer: provider-neutral message/tool/stream contracts, validation, diagnostics,
-event streams, an isolated runtime registry, and lazy adapters for the eight
-built-in API families (Anthropic Messages, OpenAI Completions, OpenAI
-Responses, Azure OpenAI Responses, ChatGPT/Codex Responses, Google Generative
-AI, Google Vertex, Mistral Conversations).
+`@openclaw/ai` is OpenClaw's model layer as a library. It provides message, tool,
+and stream types, validation, event streams, and transports for eight API families:
+Anthropic Messages, OpenAI Completions, OpenAI Responses, Azure OpenAI Responses,
+ChatGPT/Codex Responses, Google Generative AI, Google Vertex, and Mistral
+Conversations.
 
-It publishes alongside the root `openclaw` package on every release, pinned to
-the same version. Its exact-pinned direct dependencies resolve at install time;
-the package ships no npm lockfile. Installing `openclaw` installs the matching
-`@openclaw/ai` automatically, and library consumers can depend on it directly
-without any OpenClaw application code.
+It is released with the root `openclaw` package at the same version. You can depend
+on it without installing OpenClaw.
 
 ## Quick start
 
@@ -42,23 +37,15 @@ A runnable version lives in the repository at `examples/ai-chat`.
 
 ## Design contract
 
-- **Instance-scoped by default.** Importing the package registers nothing
-  globally. `createApiRegistry()` / `createLlmRuntime()` return isolated
-  instances; `registerBuiltInApiProviders(registry)` opts one registry into the
-  built-in transports. Provider SDK modules load lazily on first use.
-- **Host policy is injected, not bundled.** Request fetch guarding (for
-  example SSRF policy), credential masking for diagnostics, OpenAI
-  strict-tool defaults, and diagnostics logging are `AiTransportHost` ports
-  configured with `configureAiTransportHost`. The library defaults are inert;
-  OpenClaw installs its real implementations in its stream facade.
-- **One event-stream identity.** `@openclaw/ai/event-stream` is the shared
-  `EventStream` constructor shared by OpenClaw core, agent-core, and external
-  consumers.
-- **`internal/*` subpaths are not API.** They exist for the OpenClaw
-  application itself and carry no semver guarantee.
-- Provider ids, credentials, model catalogs, retries, and failover remain
-  application concerns. OpenClaw layers those around this package; a library
-  consumer supplies a `Model` object and options directly.
+- **Nothing is global.** Importing the package registers nothing.
+  `createApiRegistry()` and `createLlmRuntime()` return separate instances.
+  `registerBuiltInApiProviders(registry)` adds the built-in transports to one of them.
+- **You supply the host policy.** Request guarding (for example against SSRF),
+  credential masking in diagnostics, OpenAI strict-tool defaults, and logging do
+  nothing until you configure them with `configureAiTransportHost`.
+- **You supply the model and credentials.** Pass a `Model` object and options. The
+  package does not handle model catalogs, retries, or failover.
+- **`internal/*` subpaths are not API** and carry no semver guarantee.
 
 ## Subpath exports
 
@@ -72,7 +59,6 @@ A runnable version lives in the repository at `examples/ai-chat`.
 | `./event-stream` | Shared `EventStream` implementation                                            |
 | `./internal/*`   | OpenClaw-internal, no semver guarantee                                         |
 
-Use `@openclaw/ai/diagnostics` for `emitModelTransportDebug`,
-`formatModelTransportDebugUrl`, and `formatModelTransportDebugBaseUrl` when
-you only need logging helpers. This entrypoint keeps provider transport
-implementations out of the import graph.
+For logging helpers only, import `emitModelTransportDebug`,
+`formatModelTransportDebugUrl`, and `formatModelTransportDebugBaseUrl` from
+`@openclaw/ai/diagnostics`. It does not load the provider transports.

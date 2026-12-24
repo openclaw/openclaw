@@ -469,7 +469,7 @@ describe("finalizeSetupWizard", () => {
     );
   });
 
-  it("advertises LAN Control UI links while probing the local gateway", async () => {
+  it("advertises LAN Control UI links but uses loopback for probes and terminal chat", async () => {
     probeGatewayReachable.mockResolvedValue({ ok: true });
     resolveAdvertisedControlUiLinks.mockResolvedValueOnce({
       httpUrl: "http://10.211.55.3:18789/",
@@ -483,7 +483,7 @@ describe("finalizeSetupWizard", () => {
     await finalize("advanced", {
       opts: { skipHealth: false, skipUi: false },
       nextConfig: { gateway: { bind: "lan" } },
-      settings: { bind: "lan" },
+      settings: { bind: "lan", gatewayToken: "test-token" },
       prompter,
     });
 
@@ -493,6 +493,7 @@ describe("finalizeSetupWizard", () => {
     expect(probeGatewayReachable).toHaveBeenCalledWith(
       expect.objectContaining({ url: "ws://127.0.0.1:18789" }),
     );
+    expect(runTui).toHaveBeenCalledWith(expect.objectContaining(sessionGatewayTuiTarget));
     expectNoteContains(prompter, "http://10.211.55.3:18789/", "Control UI");
     expectNoteContains(prompter, "ws://10.211.55.3:18789", "Control UI");
     expect(inspectWindowsGatewayFirewall).not.toHaveBeenCalled();
@@ -813,22 +814,22 @@ describe("finalizeSetupWizard", () => {
       buildGatewayInstallPlan.mockRejectedValueOnce(new Error("replacement plan failed"));
       probeGatewayReachable.mockResolvedValue({ ok: true });
       const prompter = buildWizardPrompter({
-        select: vi.fn().mockResolvedValueOnce("reinstall").mockResolvedValueOnce("tui"),
+        select: vi.fn().mockResolvedValueOnce("reinstall"),
       });
 
-      await finalizeSetupWizard(
+      const result = await finalizeSetupWizard(
         createFinalizeArgs("quickstart", {
-          opts: { installDaemon: true, skipHealth },
+          opts: { installDaemon: true, skipHealth, skipUi: false },
           prompter,
         }),
       );
 
+      expect(result).toEqual({ launchedTui: false, requestedServiceFailed: true });
+      expectNoCalls(resolveControlUiHandoffTarget, waitForControlUiDocument);
       expectNoCalls(gatewayServiceUninstall, gatewayServiceInstall, waitForGatewayReachable);
       expect(probeGatewayReachable).toHaveBeenCalledOnce();
       expect(healthCommand).toHaveBeenCalledTimes(skipHealth ? 0 : 1);
-      expect(runTui).toHaveBeenCalledWith(
-        expect.objectContaining({ boundGateway: { url: "ws://127.0.0.1:18789" } }),
-      );
+      expect(runTui).not.toHaveBeenCalled();
       expectNoteContains(prompter, "replacement plan failed", "Gateway");
       expectNoteNotContains(prompter, "Gateway: not detected");
       expect(prompter.outro).toHaveBeenCalledWith(expect.stringContaining("setup failed"));
@@ -851,12 +852,14 @@ describe("finalizeSetupWizard", () => {
         { defaultSelect: "restart" },
       );
       const runtime = createRuntime();
-      await finalize("advanced", {
-        opts: { installDaemon: true, skipHealth: false },
+      const result = await finalize("advanced", {
+        opts: { installDaemon: true, skipHealth: false, skipUi: false },
         prompter,
         runtime,
       });
 
+      expect(result).toEqual({ launchedTui: false, requestedServiceFailed: true });
+      expect(runTui).not.toHaveBeenCalled();
       expect(progressStop).not.toHaveBeenCalledWith("Gateway service restarted.");
       expect(progressStop).not.toHaveBeenCalledWith("Gateway service installed.");
       expect(waitForGatewayReachable).not.toHaveBeenCalled();
@@ -873,6 +876,41 @@ describe("finalizeSetupWizard", () => {
       expectNoteNotContains(prompter, "openclaw gateway restart");
     },
   );
+
+  it("keeps local chat when the default QuickStart service install fails", async () => {
+    gatewayServiceInstall.mockRejectedValueOnce(new Error("service install exploded"));
+    const prompter = createLaterPrompter();
+
+    const result = await finalize("quickstart", { opts: { installDaemon: undefined }, prompter });
+
+    expect(result).toEqual({ launchedTui: true });
+    expect(runTui).toHaveBeenCalledOnce();
+    expectNoteContains(prompter, "service install exploded", "Gateway");
+  });
+
+  it("skips Gateway checks when service startup, health and UI are skipped", async () => {
+    const prompter = createLaterPrompter();
+    const requestWelcome = vi.fn<typeof requestOnboardingWelcome>();
+
+    const result = await finalize("quickstart", {
+      opts: { installDaemon: false, skipHealth: true, skipUi: true },
+      prompter,
+      requestWelcome,
+    });
+
+    expect(result).toEqual({ launchedTui: false });
+    expectNoCalls(
+      probeGatewayReachable,
+      waitForGatewayReachable,
+      healthCommand,
+      startOnboardingGatewayProcess,
+      requestWelcome,
+      runTui,
+    );
+    expectNoteNotContains(prompter, "Gateway: not detected");
+    expectNoteNotContains(prompter, "Gateway: reachable");
+    expect(prompter.outro).not.toHaveBeenCalled();
+  });
 
   it("waits for the installed Gateway without a health check or a second probe", async () => {
     const prompter = createLaterPrompter();

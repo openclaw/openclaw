@@ -15,7 +15,11 @@ import {
   writeStdoutDiagnosticLogRecord,
 } from "./service-attributes.js";
 import { normalizeOtelLogString } from "./service-content-normalization.js";
-import { observeOtlpExporterHealth, type ExporterHealthUpdate } from "./service-exporter-health.js";
+import {
+  OTLP_HEALTH_LOG_PREFIX,
+  observeOtlpExporterHealth,
+  type ExporterHealthUpdate,
+} from "./service-exporter-health.js";
 import { errorCategory, formatError } from "./service-exporter.js";
 import { contextForTraceContext, normalizedTrustedTraceContext } from "./service-trace-context.js";
 import type { OtelHttpAgentFactory, OtelHttpAgentOptions, OtelLogger } from "./service-types.js";
@@ -75,7 +79,7 @@ export function createDiagnosticsLogExporter(params: {
         ...(headers ? { headers } : {}),
         ...(logHttpAgentOptions ? { httpAgentOptions: logHttpAgentOptions } : {}),
       }),
-      { emitExporterEvent, signal: "logs" },
+      { emitExporterEvent, signal: "logs", logger, url: logUrl },
     );
     const logProcessor = new BatchLogRecordProcessor({
       exporter: logExporter,
@@ -170,6 +174,13 @@ export function createDiagnosticsLogExporter(params: {
       for (const transport of activeTransports) {
         try {
           if (transport === "otlp-http-protobuf") {
+            if (
+              evt.type === "log.record" &&
+              evt.attributes?.subsystem === "plugins" &&
+              evt.message.startsWith(OTLP_HEALTH_LOG_PREFIX)
+            ) {
+              continue;
+            }
             otelLogger?.emit(logRecord);
           } else {
             writeStdoutDiagnosticLogRecord({

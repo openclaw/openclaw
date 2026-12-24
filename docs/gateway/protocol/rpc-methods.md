@@ -9,29 +9,28 @@ sidebarTitle: "RPC methods"
 doc-schema-version: 1
 ---
 
-The gateway method surface, grouped into families, plus the session list bootstrap, the common event families, and the node helper and exec lifecycle contracts.
+Find the page that describes a method or event.
 
 ## RPC method families
 
-`hello-ok.features.methods` is a conservative discovery list built from
-`src/gateway/server-methods-list.ts` plus loaded plugin/channel method
-exports — it is not a generated dump of every method, and some methods (for
-example `push.test`, `web.login.start`, `web.login.wait`, `sessions.usage`)
-are intentionally excluded from discovery even though they are real, callable
-methods. Treat this as feature discovery, not a full enumeration of
-`src/gateway/server-methods/*.ts`.
+`hello-ok.features.methods` lists the methods a Gateway offers, including those from loaded
+plugins. The list is not complete: some methods, such as `push.test`, `web.login.start`,
+`web.login.wait`, and `sessions.usage`, work but are not listed.
 
 ## What each page covers
 
-- [System and channel methods](/gateway/protocol/rpc-system-and-channels) — system and identity, models and usage, channels and login helpers, plugin management, messaging and logs, and the operator terminal.
-- [Talk, config, and agent methods](/gateway/protocol/rpc-talk-config-and-agents) — Talk and TTS, secrets, config, update, and wizard, and agent and workspace helpers.
-- [Session control](/gateway/protocol/rpc-session-control) — the session control family: listing, sending, streaming, run lifecycle, and session maintenance.
-- [Devices, nodes, and approvals](/gateway/protocol/rpc-devices-nodes-and-approvals) — device pairing and device tokens, node pairing and invoke, approval families, Control UI commands, and automation, skills, and tools.
-- [Session list bootstrap and events](/gateway/protocol/rpc-bootstrap-and-events) — the session list bootstrap, the common event families, and the node helper and exec lifecycle contracts.
+| Page                                                                               | Covers                                                                                                     |
+| ---------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| [System and channel methods](/gateway/protocol/rpc-system-and-channels)            | Status, models, usage, memory, channels, login, plugins, sending messages, logs, and the operator terminal |
+| [Talk, config, and agent methods](/gateway/protocol/rpc-talk-config-and-agents)    | Talk, TTS, secrets, config, updates, the wizard, agents, workspaces, artifacts, and environments           |
+| [Session control](/gateway/protocol/rpc-session-control)                           | Sending messages, sessions, history, and stopping runs                                                     |
+| [Devices, nodes, and approvals](/gateway/protocol/rpc-devices-nodes-and-approvals) | Pairing, node commands, approvals, Control UI commands, and automations                                    |
+| [Session list bootstrap and events](/gateway/protocol/rpc-bootstrap-and-events)    | Session lists, subscriptions, all events, and node exec events                                             |
+| [Operator methods](/gateway/protocol/operator-methods)                             | Commands, tools, skills, and `models.list`                                                                 |
 
 ## Where each section moved
 
-Every section heading from the previous single-page version keeps its anchor here, so an existing link to this page with a fragment still resolves. Each entry points at the page that now holds the content.
+Links to the old single-page version lead to these pages.
 
 - <a id="system-and-identity" />[System and identity](/gateway/protocol/rpc-system-and-channels#system-and-identity)
 - <a id="models-and-usage" />[Models and usage](/gateway/protocol/rpc-system-and-channels#models-and-usage)

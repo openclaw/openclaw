@@ -2,6 +2,7 @@ import {
   presentationToInteractiveControlsReply,
   renderPresentationForDelivery,
 } from "openclaw/plugin-sdk/interactive-runtime";
+import type { ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const sendMessageSlackMock = vi.hoisted(() => vi.fn());
@@ -277,12 +278,8 @@ describe("slackOutbound", () => {
     );
   });
 
-  it.each([
-    ["structured clone", (value: unknown) => structuredClone(value)],
-    ["JSON round trip", jsonRoundTrip],
-  ])("preserves rendered portable tables across a %s", async (_label, clonePayload) => {
-    sendMessageSlackMock.mockResolvedValueOnce({ messageId: "m-table" });
-    const presentation = {
+  function deploymentTable() {
+    return {
       blocks: [
         {
           type: "table" as const,
@@ -293,20 +290,48 @@ describe("slackOutbound", () => {
         },
       ],
     };
-    const rendered = await slackOutbound.renderPresentation!({
-      payload: { text: "Current state", presentation },
+  }
+
+  function renderForDelivery(
+    text: string,
+    presentation: NonNullable<ReplyPayload["presentation"]>,
+  ) {
+    return slackOutbound.renderPresentation!({
+      payload: { text, presentation },
       presentation,
       ctx: { cfg, accountId: "default" } as never,
     });
+  }
+
+  function deliveryContext(payload: ReplyPayload) {
+    return { cfg, to: "C123", text: "", payload, accountId: "default" };
+  }
+
+  function expectSafeFallback() {
+    expect(sendMessageSlackMock).toHaveBeenCalledOnce();
+    expect(sendMessageSlackMock).toHaveBeenCalledWith(
+      "C123",
+      "Safe fallback",
+      expect.objectContaining({
+        cfg,
+        threadTs: undefined,
+        accountId: "default",
+      }),
+    );
+    expect(sendMessageSlackMock.mock.calls[0]?.[2]).not.toHaveProperty("blocks");
+  }
+
+  it.each([
+    ["structured clone", (value: unknown) => structuredClone(value)],
+    ["JSON round trip", jsonRoundTrip],
+  ])("preserves rendered portable tables across a %s", async (_label, clonePayload) => {
+    sendMessageSlackMock.mockResolvedValueOnce({ messageId: "m-table" });
+    const rendered = await renderForDelivery("Current state", deploymentTable());
     const { presentation: _presentation, ...renderedForDelivery } = rendered!;
 
-    await slackOutbound.sendPayload!({
-      cfg,
-      to: "C123",
-      text: "",
-      payload: clonePayload(renderedForDelivery) as typeof renderedForDelivery,
-      accountId: "default",
-    });
+    await slackOutbound.sendPayload!(
+      deliveryContext(clonePayload(renderedForDelivery) as typeof renderedForDelivery),
+    );
 
     expect(sendMessageSlackMock).toHaveBeenCalledWith(
       "C123",
@@ -340,45 +365,14 @@ describe("slackOutbound", () => {
 
   it("falls back to text for rendered provenance minted before a runtime restart", async () => {
     sendMessageSlackMock.mockResolvedValueOnce({ messageId: "m-text" });
-    const presentation = {
-      blocks: [
-        {
-          type: "table" as const,
-          caption: "Deployments",
-          headers: ["Name", "Status"],
-          rows: [["Marvin", "Ready"]],
-          rowHeaderColumnIndex: 0,
-        },
-      ],
-    };
-    const rendered = await slackOutbound.renderPresentation!({
-      payload: { text: "Safe fallback", presentation },
-      presentation,
-      ctx: { cfg, accountId: "default" } as never,
-    });
+    const rendered = await renderForDelivery("Safe fallback", deploymentTable());
     const { presentation: _presentation, ...renderedForDelivery } = rendered!;
 
     vi.resetModules();
     const { slackOutbound: restartedSlackOutbound } = await import("./outbound-adapter.js");
-    await restartedSlackOutbound.sendPayload!({
-      cfg,
-      to: "C123",
-      text: "",
-      payload: renderedForDelivery,
-      accountId: "default",
-    });
+    await restartedSlackOutbound.sendPayload!(deliveryContext(renderedForDelivery));
 
-    expect(sendMessageSlackMock).toHaveBeenCalledOnce();
-    expect(sendMessageSlackMock).toHaveBeenCalledWith(
-      "C123",
-      "Safe fallback",
-      expect.objectContaining({
-        cfg,
-        threadTs: undefined,
-        accountId: "default",
-      }),
-    );
-    expect(sendMessageSlackMock.mock.calls[0]?.[2]).not.toHaveProperty("blocks");
+    expectSafeFallback();
   });
 
   it.each([
@@ -407,40 +401,19 @@ describe("slackOutbound", () => {
   ])("$name", async ({ slack }) => {
     sendMessageSlackMock.mockResolvedValueOnce({ messageId: "m-text" });
 
-    await slackOutbound.sendPayload!({
-      cfg,
-      to: "C123",
-      text: "",
-      payload: {
+    await slackOutbound.sendPayload!(
+      deliveryContext({
         text: "Safe fallback",
         channelData: { slack },
-      },
-      accountId: "default",
-    });
-
-    expect(sendMessageSlackMock).toHaveBeenCalledOnce();
-    expect(sendMessageSlackMock).toHaveBeenCalledWith(
-      "C123",
-      "Safe fallback",
-      expect.objectContaining({
-        cfg,
-        threadTs: undefined,
-        accountId: "default",
       }),
     );
-    expect(sendMessageSlackMock.mock.calls[0]?.[2]).not.toHaveProperty("blocks");
+
+    expectSafeFallback();
   });
 
   it("rejects rendered segments changed after provenance was signed", async () => {
     sendMessageSlackMock.mockResolvedValueOnce({ messageId: "m-text" });
-    const presentation = {
-      blocks: [{ type: "divider" as const }],
-    };
-    const rendered = await slackOutbound.renderPresentation!({
-      payload: { text: "Safe fallback", presentation },
-      presentation,
-      ctx: { cfg, accountId: "default" } as never,
-    });
+    const rendered = await renderForDelivery("Safe fallback", { blocks: [{ type: "divider" }] });
     const { presentation: _presentation, ...renderedForDelivery } = rendered!;
     const tampered = structuredClone(renderedForDelivery);
     const slackData = tampered.channelData?.slack as {
@@ -451,13 +424,7 @@ describe("slackOutbound", () => {
       blocks: [{ type: "divider" }],
     });
 
-    await slackOutbound.sendPayload!({
-      cfg,
-      to: "C123",
-      text: "",
-      payload: tampered,
-      accountId: "default",
-    });
+    await slackOutbound.sendPayload!(deliveryContext(tampered));
 
     expect(sendMessageSlackMock).toHaveBeenCalledOnce();
     expect(sendMessageSlackMock.mock.calls[0]?.[2]).not.toHaveProperty("blocks");
@@ -465,14 +432,7 @@ describe("slackOutbound", () => {
 
   it("rejects authored text placement changed after provenance was signed", async () => {
     sendMessageSlackMock.mockResolvedValueOnce({ messageId: "m-text" });
-    const presentation = {
-      blocks: [{ type: "divider" as const }],
-    };
-    const rendered = await slackOutbound.renderPresentation!({
-      payload: { text: "Safe fallback", presentation },
-      presentation,
-      ctx: { cfg, accountId: "default" } as never,
-    });
+    const rendered = await renderForDelivery("Safe fallback", { blocks: [{ type: "divider" }] });
     const { presentation: _presentation, ...renderedForDelivery } = rendered!;
     const tampered = structuredClone(renderedForDelivery);
     const slackData = tampered.channelData?.slack as {
@@ -480,27 +440,19 @@ describe("slackOutbound", () => {
     };
     slackData.authoredTextPlacement = "outside-blocks";
 
-    await slackOutbound.sendPayload!({
-      cfg,
-      to: "C123",
-      text: "",
-      payload: tampered,
-      accountId: "default",
-    });
+    await slackOutbound.sendPayload!(deliveryContext(tampered));
 
     expect(sendMessageSlackMock).toHaveBeenCalledOnce();
     expect(sendMessageSlackMock.mock.calls[0]?.[2]).not.toHaveProperty("blocks");
   });
 
-  it("falls back to threadId when payload replyToId is not a Slack thread timestamp", async () => {
-    sendMessageSlackMock.mockResolvedValueOnce({ messageId: "m-blocks" });
-
-    await slackOutbound.sendPayload!({
+  function sendThreadPayload(threadId: string) {
+    return slackOutbound.sendPayload!({
       cfg,
       to: "C123",
       text: "",
       replyToId: "msg-internal-1",
-      threadId: "1712345678.123456",
+      threadId,
       payload: {
         text: "fallback text",
         channelData: {
@@ -511,10 +463,12 @@ describe("slackOutbound", () => {
       },
       accountId: "default",
     });
+  }
 
+  function expectThreadPayload(threadTs: string | undefined) {
     expect(sendMessageSlackMock).toHaveBeenCalledWith("C123", "fallback text", {
       cfg,
-      threadTs: "1712345678.123456",
+      threadTs,
       accountId: "default",
       authoredTextPlacement: "blocks",
       blocks: [
@@ -522,37 +476,21 @@ describe("slackOutbound", () => {
         { type: "section", text: { type: "mrkdwn", text: "fallback text", verbatim: true } },
       ],
     });
+  }
+
+  it("falls back to threadId when payload replyToId is not a Slack thread timestamp", async () => {
+    sendMessageSlackMock.mockResolvedValueOnce({ messageId: "m-blocks" });
+
+    await sendThreadPayload("1712345678.123456");
+
+    expectThreadPayload("1712345678.123456");
   });
 
   it("does not thread payloads without a valid Slack thread timestamp", async () => {
     sendMessageSlackMock.mockResolvedValueOnce({ messageId: "m-blocks" });
 
-    await slackOutbound.sendPayload!({
-      cfg,
-      to: "C123",
-      text: "",
-      replyToId: "msg-internal-1",
-      threadId: "thread-root",
-      payload: {
-        text: "fallback text",
-        channelData: {
-          slack: {
-            blocks: [{ type: "divider" }],
-          },
-        },
-      },
-      accountId: "default",
-    });
+    await sendThreadPayload("thread-root");
 
-    expect(sendMessageSlackMock).toHaveBeenCalledWith("C123", "fallback text", {
-      cfg,
-      threadTs: undefined,
-      accountId: "default",
-      authoredTextPlacement: "blocks",
-      blocks: [
-        { type: "divider" },
-        { type: "section", text: { type: "mrkdwn", text: "fallback text", verbatim: true } },
-      ],
-    });
+    expectThreadPayload(undefined);
   });
 });

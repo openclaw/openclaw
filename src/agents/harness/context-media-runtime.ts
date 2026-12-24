@@ -3,11 +3,18 @@ import { buildInboundMediaNoteProjection } from "../../auto-reply/media-note.js"
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ImageContent } from "../../llm/types.js";
 import { prepareFileContextFromMedia } from "../../media-understanding/file-context.js";
-import { isImageMediaFact, readPersistedMediaFacts } from "../../media/media-facts.js";
+import {
+  isImageMediaFact,
+  readPersistedMediaFacts,
+  type MediaFact,
+} from "../../media/media-facts.js";
 import { sessionMediaLocalRoots } from "../../media/session-media-local-roots.js";
 import { readAssistantDisplayContent } from "../../shared/assistant-display-content.js";
 import { isTranscriptOnlyOpenClawAssistantMessage } from "../../shared/transcript-only-openclaw-assistant.js";
-import { detectAndLoadPromptImages } from "../embedded-agent-runner/run/images.js";
+import {
+  detectAndLoadPromptImages,
+  materializeCurrentInputAudio,
+} from "../embedded-agent-runner/run/images.js";
 import {
   readPersistedImageBlockFactIndexes,
   readPersistedMediaImageLayout,
@@ -19,6 +26,37 @@ import type { SandboxFsBridge } from "../sandbox/fs-bridge.js";
 import { resolveSessionPermissionCoreToolPolicy } from "../session-permission-exec-mode.js";
 import { sanitizeImageBlocks } from "../tool-images.js";
 import type { AgentHarnessContextMedia } from "./host-capability-types.js";
+
+type HarnessMediaScope = Omit<
+  Parameters<typeof prepareHarnessContextMedia>[0],
+  "maxChars" | "message" | "assertCurrent"
+>;
+
+function harnessMediaRoots(params: HarnessMediaScope) {
+  return params.workspaceOnly
+    ? undefined
+    : sessionMediaLocalRoots({
+        cfg: params.config,
+        agentId: params.agentId,
+        sessionWorkspaceDir: params.workspaceDir,
+        sessionOnly:
+          params.permissionMode !== undefined &&
+          resolveSessionPermissionCoreToolPolicy({ mode: params.permissionMode }).workspaceOnly,
+      });
+}
+
+export function prepareHarnessInputAudio(
+  params: HarnessMediaScope & { media: readonly MediaFact[] },
+) {
+  return materializeCurrentInputAudio(params.media, {
+    workspaceDir: params.workspaceDir,
+    agentWorkspaceDir: params.agentWorkspaceDir,
+    localRoots: harnessMediaRoots(params),
+    workspaceOnly: params.workspaceOnly,
+    sandbox: params.sandbox,
+    signal: params.signal,
+  });
+}
 
 export async function prepareHarnessContextMedia(params: {
   message: AgentMessage;
@@ -100,16 +138,7 @@ export async function prepareHarnessContextMedia(params: {
     existingImages: inlineImages,
     existingImageFactIndexes: inlineFactIndexes,
     workspaceOnly,
-    localRoots: workspaceOnly
-      ? undefined
-      : sessionMediaLocalRoots({
-          cfg: params.config,
-          agentId: params.agentId,
-          sessionWorkspaceDir: params.workspaceDir,
-          sessionOnly:
-            params.permissionMode !== undefined &&
-            resolveSessionPermissionCoreToolPolicy({ mode: params.permissionMode }).workspaceOnly,
-        }),
+    localRoots: harnessMediaRoots(params),
     sandbox: params.sandbox,
     ...limits,
   });

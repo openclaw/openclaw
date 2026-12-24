@@ -1,5 +1,5 @@
 import { parseProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
-import type { JSX } from "@solidjs/web";
+import { dynamic, type JSX } from "@solidjs/web";
 import { createMemo, Errored, For, lazy, Loading, Match, Show, Switch } from "solid-js";
 import type { ModelCatalogEntry } from "../../../api/types.ts";
 import {
@@ -8,7 +8,6 @@ import {
   providerDisplayLabel,
 } from "../../../components/provider-icon-data.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
-import { MarkdownHtml } from "../../../components/solid/markdown-html.tsx";
 import { ProviderBrandIcon } from "../../../components/solid/provider-icon.tsx";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import type { ChatItem } from "../../../lib/chat/chat-types.ts";
@@ -17,29 +16,21 @@ import {
   normalizeChatModelProviderId,
 } from "../../../lib/chat/model-ref.ts";
 import { formatTimeMs } from "../../../lib/format.ts";
-import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
-import { detectTextDirection } from "../../../lib/text-direction.ts";
+import { readNoticeContent } from "../system-notice-kinds.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { ChatPermissionCard } from "./chat-message-deferred.tsx";
-import { registerChatSearchTextBlock } from "./chat-search-highlight.ts";
 import type { ChatThreadProps } from "./chat-thread-interactions.ts";
 
 registerEnglishCatalog(registerChatMessageMetadataEnglish);
 
 export type ChatNoticeProps = {
   item: Extract<ChatItem, { kind: "notice" }>;
-  allowTextRecovery?: boolean;
   onOpenHelper?: (sessionKey: string) => void;
   onPermissionRetry?: (message: string) => void;
   modelCatalog?: ModelCatalogEntry[];
   presented?: boolean;
-  recovery?: Partial<
-    Pick<
-      ChatThreadProps,
-      "sessionKey" | "messages" | "connected" | "selectedSession" | "historyState" | "userId"
-    >
-  > &
+  recovery?: Partial<Pick<ChatThreadProps, "sessionKey">> &
     Pick<
       ChatThreadProps,
       | "currentAgentId"
@@ -55,6 +46,9 @@ export type ChatNoticeProps = {
       | "onStartNewSession"
       | "runFailureModelsAction"
       | "onRefreshRunFailure"
+      | "readUsageLimitDetails"
+      | "onRefresh"
+      | "connected"
       | "onDismissPendingInput"
     >;
 };
@@ -122,17 +116,7 @@ export function ChatDivider(props: { item: Extract<ChatItem, { kind: "divider" }
   );
 }
 
-function NoticeBody(props: { text: string }) {
-  return (
-    <MarkdownHtml
-      ref={elementRef(registerChatSearchTextBlock)}
-      class="chat-text chat-notice__body"
-      dir={detectTextDirection(props.text)}
-      markdown={props.text}
-      options={{ codeBlockChrome: "none" }}
-    />
-  );
-}
+const NoticeBody = dynamic(() => readNoticeContent().NoticeBody);
 
 function InlineNotice(props: ChatNoticeProps) {
   return (

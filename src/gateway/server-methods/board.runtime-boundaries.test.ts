@@ -34,11 +34,11 @@ import { makeClient } from "../server-broadcast.test-helpers.js";
 import { startExactAuthorizationRequest } from "../server-methods.authorization.test-support.js";
 import { GatewayClientRegistry } from "../server/client-registry.js";
 import { createBoardHarness as createHarness } from "./board.test-support.js";
+import { createPreparedReadHandler } from "./prepared-read.js";
 import { expectRpcError } from "./rpc-response.test-support.js";
 import type { GatewayRequestContext, RespondFn } from "./types.js";
 
 const reviewWidgetApproval = vi.hoisted(() => vi.fn());
-const sessionList = vi.hoisted(() => vi.fn());
 const cronRun = vi.hoisted(() => vi.fn());
 const sessionTarget = { sessionKey: "session", agentId: "main" };
 const htmlWidget = (name: string, tools?: string[]) => ({
@@ -61,9 +61,11 @@ function pause() {
   return { entered: enteredGate.entered, release: () => enteredGate.release(), hold };
 }
 
-vi.mock("./sessions-read.js", () => ({
-  sessionReadHandlers: { "sessions.list": sessionList },
-  sessionsListHandler: sessionList,
+vi.mock(import("./sessions-list.js"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  sessionsListHandler: createPreparedReadHandler(() => ({
+    run: (respond) => respond(true, { sessions: [] }),
+  })),
 }));
 vi.mock("./cron.js", () => ({ cronHandlers: { "cron.run": cronRun } }));
 
@@ -101,7 +103,6 @@ describe("board gateway runtime boundaries", () => {
     resetGatewayWorkAdmission();
     resetSystemEventsForTest();
     reviewWidgetApproval.mockReset();
-    sessionList.mockReset();
     cronRun.mockReset();
   });
 
@@ -136,7 +137,6 @@ describe("board gateway runtime boundaries", () => {
       ["sessions.list"],
       createHarness(undefined, undefined, store),
     );
-    sessionList.mockImplementation(({ respond }) => respond(true, { sessions: [] }));
     const entered = createDeferred();
     const release = createDeferred();
     const writer = runOpenClawAgentWorkerWrite(

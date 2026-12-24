@@ -2,6 +2,7 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { parseModelCatalogRef } from "./model-catalog-refs.js";
 import {
   normalizeGooglePreviewModelId,
+  normalizeHostedGoogleModelId,
   normalizeTogetherModelId,
 } from "./provider-model-id-normalize.js";
 
@@ -128,7 +129,7 @@ export function normalizeBuiltInProviderModelId(provider: string, model: string)
       "opus-5.5": "claude-opus-5-5",
       "opus-5-5": "claude-opus-5-5",
       "opus-5": "claude-opus-5",
-      opus: "claude-opus-5-5",
+      opus: "claude-opus-5-6",
       "opus-4.8": "claude-opus-4-8",
       "opus-4.7": "claude-opus-4-7",
       "opus-4.6": "claude-opus-4-6",
@@ -138,7 +139,7 @@ export function normalizeBuiltInProviderModelId(provider: string, model: string)
       "sonnet-5.5": "claude-sonnet-5-5",
       "sonnet-5-5": "claude-sonnet-5-5",
       "sonnet-5": "claude-sonnet-5",
-      sonnet: "claude-sonnet-5-5",
+      sonnet: "claude-sonnet-5-6",
       "sonnet-4.6": "claude-sonnet-4-6",
     };
     const providerModel = stripSelfProviderModelPrefix(normalizedProvider, model);
@@ -207,13 +208,13 @@ export function normalizeConfiguredProviderCatalogModelId(
 
 export function normalizeConfiguredProviderCatalogModelRef(providerModel: string): string {
   if (providerModel.startsWith("google/")) {
-    return normalizeGooglePreviewModelId(providerModel);
+    return normalizeHostedGoogleModelId(providerModel);
   }
   const parsed = parseModelCatalogRef(providerModel);
   if (!parsed?.modelId.startsWith("google/")) {
     return providerModel;
   }
-  const normalizedModelId = normalizeGooglePreviewModelId(parsed.modelId);
+  const normalizedModelId = normalizeHostedGoogleModelId(parsed.modelId);
   return normalizedModelId === parsed.modelId
     ? providerModel
     : `${parsed.provider}/${normalizedModelId}`;

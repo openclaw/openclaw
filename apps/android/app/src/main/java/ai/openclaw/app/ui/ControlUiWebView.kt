@@ -1,6 +1,6 @@
 package ai.openclaw.app.ui
 
-import ai.openclaw.app.NodeRuntime
+import ai.openclaw.app.GatewayControlPage
 import ai.openclaw.app.R
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawPlainIconButton
@@ -150,7 +150,7 @@ internal fun ControlUiUnavailable(
 @Suppress("DEPRECATION")
 @Composable
 internal fun ControlUiWebView(
-  page: NodeRuntime.GatewayControlPage,
+  page: GatewayControlPage,
   url: String,
   modifier: Modifier = Modifier,
   interactive: Boolean = true,
@@ -315,7 +315,7 @@ private fun sameControlUiOrigin(
 }
 
 /** Released UIs consume the accepted shared fields; current UI selects native signing. */
-internal fun controlUiStartupAuth(page: NodeRuntime.GatewayControlPage): JsonObject =
+internal fun controlUiStartupAuth(page: GatewayControlPage): JsonObject =
   buildJsonObject {
     put("gatewayUrl", page.baseUrl.replaceFirst("http", "ws"))
     put("nativeConnectAuth", true)
@@ -328,7 +328,7 @@ internal fun controlUiStartupAuth(page: NodeRuntime.GatewayControlPage): JsonObj
   }
 
 private class ControlUiWebViewClient(
-  private val page: NodeRuntime.GatewayControlPage,
+  private val page: GatewayControlPage,
   private val navigationUrl: String? = null,
   private val onExternalLink: (String) -> Unit = {},
   private val onNavigate: (String) -> Unit,

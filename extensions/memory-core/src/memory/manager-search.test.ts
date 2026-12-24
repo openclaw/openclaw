@@ -41,16 +41,128 @@ itWithTrigramFts("ranks short trigram hits before limiting candidates", async ()
   insertKeywordFixture(db, {
     id: "project",
     path: "MEMORY.md",
-    text: "İş: ✈️AI project for Ukraine users",
+    text: "İş: ✈️AI project for Ukraine users filing VAT",
   });
-  insertKeywordFixture(db, { id: "region", path: "MEMORY.md", text: "UK US email" });
+  insertKeywordFixture(db, { id: "region", path: "MEMORY.md", text: "UK US private email" });
 
   const options = { limit: 1, boostFallbackRanking: true };
+  expect((await search("VAT", options)).map((hit) => hit.id)).toEqual(["project"]);
   expect((await search("AI", options)).map((hit) => hit.id)).toEqual(["project"]);
   expect((await search("AI project", options)).map((hit) => hit.id)).toEqual(["project"]);
   expect((await search("İş", options)).map((hit) => hit.id)).toEqual(["project"]);
   expect((await search("AI ai Ai UK US", options)).map((hit) => hit.id)).toEqual(["region"]);
 });
+
+itWithTrigramFts("counts every query word before promoting mixed-script matches", async () => {
+  const { db, search } = createKeywordSearch("trigram");
+  for (const id of ["a", "b", "c"]) {
+    insertKeywordFixture(db, {
+      id,
+      path: `memory/${id}.md`,
+      text: "which would supplier refunded",
+    });
+  }
+  const text = `supplier refund ${"other ".repeat(100)}`;
+  insertKeywordFixture(db, { id: "fewer", path: "memory/fewer.md", text });
+  const options = { limit: 2, boostFallbackRanking: true, matchAny: true };
+  const hits = await search("which would supplier refund 有虫", options);
+  expect(hits.map((hit) => hit.id)).not.toContain("fewer");
+});
+
+itWithTrigramFts("keeps the mixed-script candidate limit when adding a found note", async () => {
+  const { db, search } = createKeywordSearch("trigram");
+  const notes = [
+    ["partial-a", "supplier refunded deliverystatus"],
+    ["partial-b", "supplier refunded deliverystatus"],
+    ["zh-a", "有虫 退款"],
+    ["zh-b", "有虫 退款"],
+    ["found", `supplier refund delivery ${"other ".repeat(100)}`],
+  ] as const;
+  for (const [id, text] of notes) {
+    insertKeywordFixture(db, { id, path: `memory/${id}.md`, text });
+  }
+  const options = { limit: 2, boostFallbackRanking: true, matchAny: true };
+  const hits = await search("有虫 退款 supplier refund delivery", options);
+  expect(hits.map((hit) => hit.id).toSorted()).toEqual(["found", "zh-a", "zh-b"]);
+});
+
+itWithTrigramFts("does not add a note for its short filler words", async () => {
+  const { db, search } = createKeywordSearch("trigram");
+  const notes = [
+    ["a", "restart gateway"],
+    ["b", "restart gateway"],
+    ["car", `I do my own car service every spring. ${"other ".repeat(40)}`],
+    ...Array.from({ length: 20 }, (_, index) => [`other-${index}`, "unrelated entry"] as const),
+  ] as const;
+  for (const [id, text] of notes) {
+    insertKeywordFixture(db, { id, path: `memory/${id}.md`, text });
+  }
+  const options = { limit: 2, boostFallbackRanking: true, matchAny: true };
+  const hits = await search("how do I restart the gateway service", options);
+  expect(hits.map((hit) => hit.id).toSorted()).toEqual(["a", "b"]);
+});
+
+itWithTrigramFts("requires every exact word when looking behind partial matches", async () => {
+  const { db, search } = createKeywordSearch("trigram");
+  const notes = [
+    ["a", "before support"],
+    ["b", "before support"],
+    ["c", "beforehand port reference"],
+    ["d", "beforehand port reference"],
+    ["exact", `before port ${"other ".repeat(100)}`],
+  ] as const;
+  for (const [id, text] of notes) {
+    insertKeywordFixture(db, { id, path: `memory/${id}.md`, text });
+  }
+  const hits = await search("before port", { limit: 2, boostFallbackRanking: true });
+  expect(hits.map((hit) => hit.id)).toContain("exact");
+});
+
+itWithTrigramFts(
+  "keeps notes with short CJK words when a longer word fills the candidates",
+  async () => {
+    const { db } = createMemorySearchDb({ ftsTokenizer: "trigram" });
+    try {
+      const fixtures: Array<[id: string, text: string]> = [
+        ["zh-worms", "客户话啲蛋有虫，已經安排退款。"],
+        ["en-worms", "Customer found worms in the eggs, refund arranged."],
+        ...Array.from({ length: 8 }, (_, index): [string, string] => [
+          `other-${index}`,
+          `The supplier confirmed delivery ${index} for the morning route.`,
+        ]),
+      ];
+      for (const [id, text] of fixtures) {
+        insertKeywordFixture(db, { id, path: `memory/${id}.md`, text });
+      }
+      const search = async (query: string, limit: number) => {
+        const options = {
+          query,
+          ftsTokenizer: "trigram" as const,
+          limit,
+          snippetMaxChars: 200,
+          sourceFilter: { sql: "", params: [] },
+        };
+        const { body } = await searchKeywordWithFallback({
+          db,
+          body: { ...options, ftsTable: "memory_index_chunks_fts", boostFallbackRanking: true },
+          path: { ...options, pathFtsTable: "memory_index_paths_fts" },
+        });
+        expect(body.error).toBeUndefined();
+        expect(body.rows.length).toBeLessThanOrEqual(limit);
+        return body.rows.toSorted((left, right) => right.score - left.score).map((hit) => hit.id);
+      };
+
+      for (const limit of [20, 4]) {
+        expect((await search("有虫 退款 supplier", limit))[0]).toBe("zh-worms");
+        expect((await search("worms refund supplier", limit))[0]).toBe("en-worms");
+      }
+      expect(await search("有虫 退款 eggs", 1)).toEqual(["zh-worms"]);
+      expect(await search("有虫 退款", 4)).toEqual(["zh-worms"]);
+    } finally {
+      db.close();
+    }
+  },
+);
 
 itWithTrigramFts("applies fallback lexical boosts without exceeding bounded scores", async () => {
   const { db, search } = createKeywordSearch("trigram");

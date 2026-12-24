@@ -762,7 +762,7 @@ it("retains a verified owner channel through HTTP, WS and live operator admissio
         const facts = { kind: "live" as const, authority: held.authority };
         const next = decideOperatorAdmission(facts, await prepareOperatorAdmission(facts, context));
         try {
-          expect(next.authority.openclawIdPrincipal).toBe(principal);
+          expect(next.authority.openclawIdPrincipal).toEqual(principal);
           expect(next.authority.scopes).toEqual(["operator.read", "operator.write"]);
         } finally {
           next.release();
