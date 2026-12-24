@@ -3,7 +3,6 @@ import {
   isRestartResumeEntryOutOfScope,
   restartResumeMarkerMatchesRun,
 } from "../../../config/sessions/session-restart-resume-scope.js";
-import type { InternalSessionEntry } from "../../../config/sessions/types.js";
 import {
   hasSessionControllerRestartTurn,
   isCompetingSessionControllerWorkActive,
@@ -30,15 +29,6 @@ export function needsRequesterSettleFindings(entry: SubagentRunRecord): boolean 
   return entry.delivery?.status !== "delivered";
 }
 
-function isRestartResumePending(entry: InternalSessionEntry): boolean {
-  const marker = entry.resumeAfterRestart;
-  return Boolean(
-    marker &&
-    !isRestartResumeEntryOutOfScope(entry) &&
-    restartResumeMarkerMatchesRun(marker, entry.lifecycleRunId ?? entry.lastRunId),
-  );
-}
-
 export function isRequesterStopped({
   agentId,
   canonicalKey,
@@ -48,7 +38,12 @@ export function isRequesterStopped({
   if (!entry?.abortedLastRun || entry.status === "interrupted") {
     return false;
   }
-  if (isRestartResumePending(entry)) {
+  const marker = entry.resumeAfterRestart;
+  if (
+    marker &&
+    !isRestartResumeEntryOutOfScope(entry) &&
+    restartResumeMarkerMatchesRun(marker, entry.lifecycleRunId ?? entry.lastRunId)
+  ) {
     return false;
   }
   return (
@@ -105,36 +100,18 @@ export function resolveDeliveredYieldWake(params: {
   if (!requesterEntry || !storePath) {
     return "wake";
   }
-  const { endedAt, goal, lastRunId, lifecycleRunId, sessionId, status } = requesterEntry;
+  const { lastRunId, lifecycleRunId, sessionId } = requesterEntry;
   const isRequestedBy = (runId: string) =>
     batch.some((entry) => hasRequesterWakeForRun(entry, runId));
   if (hasLaterWake && (!lifecycleRunId || !isRequestedBy(lifecycleRunId))) {
     return "covered";
   }
-  const identities = [canonicalKey, sessionId];
-  if (
-    isRestartResumePending(requesterEntry) ||
-    hasSessionControllerRestartTurn(storePath, identities, agentId)
-  ) {
-    return "wait";
-  }
   const turnRunId = lifecycleRunId ?? lastRunId;
-  if (
-    !turnRunId ||
-    !state.requesterRunId ||
-    isRequestedBy(turnRunId) ||
-    params.wakeRunIds.includes(turnRunId)
-  ) {
-    return "wake";
-  }
-  if (isCompetingSessionControllerWorkActive(storePath, identities, agentId)) {
-    return "wait";
-  }
-  return !lifecycleRunId &&
-    status === "done" &&
-    goal?.status !== "active" &&
-    (newest.delivery?.deliveredAt ?? Infinity) <= (endedAt ?? 0)
-    ? "covered"
+  return turnRunId &&
+    !isRequestedBy(turnRunId) &&
+    !params.wakeRunIds.includes(turnRunId) &&
+    isCompetingSessionControllerWorkActive(storePath, [canonicalKey, sessionId], agentId)
+    ? "wait"
     : "wake";
 }
 
