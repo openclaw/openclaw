@@ -213,8 +213,10 @@ export async function upgradeStateDirectory(params: {
           await import("../commands/doctor/shared/automatic-config-repair.js");
         return planAutomaticConfigRepair(snapshot, heartbeatMigration, env, {
           startupState: inventory,
-          onAdvisory: (message) => {
-            convergenceClean = false;
+          onAdvisory: (message, retry) => {
+            if (retry) {
+              convergenceClean = false;
+            }
             log.warn(`config migration: ${message}`);
           },
         });

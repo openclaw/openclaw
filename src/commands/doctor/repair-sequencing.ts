@@ -448,7 +448,7 @@ export async function runDoctorRepairSequence(params: {
 
   return {
     state,
-    lastTouchedVersionOverride: fetchRepair.lastTouchedVersionOverride,
+    ...fetchRepair.retry,
     changeNotes,
     configChangeNotes,
     warningNotes: [...warningNotes, ...advisoryNotes],

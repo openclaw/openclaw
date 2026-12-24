@@ -419,15 +419,26 @@ it.for([
     "connection refused at /private/fixture/hidden",
     /firecrawl credential could not be resolved.*check Gateway access/is,
   ],
+  [
+    "empty HTML",
+    "connection refused at /private/fixture/hidden",
+    /firecrawl credential could not be resolved.*check Gateway access/is,
+  ],
 ] as const)(
   "preserves a redacted Gateway remedy for %s when flagless fetch needs its credential",
-  async ([_kind, detail, remedy], { onTestFinished }) => {
+  async ([kind, detail, remedy], { onTestFinished }) => {
     const { createWebFetchTool } = await import("../agents/tools/web-fetch.js");
     setWebTargetDeps(firecrawlFetchPath, "firecrawl", "firecrawl");
     vi.stubEnv("FIRECRAWL_API_KEY", undefined);
     callGateway.mockRejectedValueOnce(new Error(detail));
     const cfg = { tools: { web: { fetch: { provider: "firecrawl", cacheTtlMinutes: 0 } } } };
-    const direct = vi.fn(async () => new Response(null, { status: 503 }));
+    const direct = vi.fn(async () =>
+      kind === "empty HTML"
+        ? new Response("<!doctype html><html><body></body></html>", {
+            headers: { "content-type": "text/html" },
+          })
+        : new Response(null, { status: 503 }),
+    );
     vi.stubGlobal("fetch", withFetchPreconnect(direct));
     onTestFinished(() => {
       vi.unstubAllGlobals();

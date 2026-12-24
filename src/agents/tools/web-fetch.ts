@@ -658,6 +658,7 @@ export function createWebFetchTool(options?: {
             : lookupFn;
           let finalUrl = url;
           let unavailableFallbackHint = "";
+          let deferredCredentialError: Error | undefined;
           let recovery: FetchRecovery = "direct";
           const nextStep = () => unreadablePageNextStep(config, recovery);
           async function fetchProviderPayload(
@@ -752,9 +753,10 @@ export function createWebFetchTool(options?: {
                       : error instanceof UnsupportedGatewaySecretResolutionError
                         ? "Update the Gateway or rerun this command where the credential can be resolved locally."
                         : "Repair the selected provider's credential and run openclaw secrets reload.";
-                  throw new Error(
+                  deferredCredentialError = new Error(
                     `Fetch provider ${explicitProvider} credential could not be resolved. ${action}`,
                   );
+                  throw deferredCredentialError;
                 },
               );
               throwIfFetchAborted(signal);
@@ -985,6 +987,9 @@ export function createWebFetchTool(options?: {
                   extractMode,
                 });
                 if (!basic?.text) {
+                  if (deferredCredentialError) {
+                    throw deferredCredentialError;
+                  }
                   throw new Error(
                     `Web fetch extraction failed: Readability and basic HTML cleanup returned no content.${unavailableFallbackHint} ${nextStep()}`,
                   );

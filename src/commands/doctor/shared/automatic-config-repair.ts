@@ -113,7 +113,7 @@ async function planConfigRepair(
     preserveImplicitPrimary?: boolean;
     stateAppVersion?: string | null;
     verifiedFreshFetchSource?: boolean;
-    onAdvisory?: (message: string) => void;
+    onAdvisory?: (message: string, retry?: boolean) => void;
   },
   additionalMigration?: { config: OpenClawConfig; changes: string[]; pendingStateMigration?: true },
 ): Promise<AutomaticConfigRepairPlan | null> {
@@ -182,7 +182,7 @@ async function planConfigRepair(
       )
     : { config: googleAdaptive.config, changes: [], warnings: [] };
   for (const message of fetch.warnings ?? []) {
-    onAdvisory?.(message);
+    onAdvisory?.(message, Boolean(fetch.retry));
   }
   const migrationWarnings = [
     ...(migration.warnings ?? []).map((message) => ({ path: "", message })),
@@ -253,9 +253,7 @@ async function planConfigRepair(
   return {
     config,
     writeConfig,
-    ...(fetch.lastTouchedVersionOverride
-      ? { lastTouchedVersionOverride: fetch.lastTouchedVersionOverride }
-      : {}),
+    ...fetch.retry,
     ...(googleAdaptive.changes.length > 0 ? { googleAdaptiveConfigMigrated: true } : {}),
     ...(env ? { env } : {}),
     changes: [
@@ -289,7 +287,7 @@ export async function planAutomaticConfigRepair(
       targets?: readonly unknown[];
       legacySources?: boolean;
     };
-    onAdvisory?: (message: string) => void;
+    onAdvisory?: (message: string, retry?: boolean) => void;
   },
 ): Promise<AutomaticConfigRepairPlan | null> {
   const startupState = options?.startupState;

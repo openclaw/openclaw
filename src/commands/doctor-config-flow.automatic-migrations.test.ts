@@ -171,7 +171,7 @@ function voiceCallMigrationEnv() {
 }
 
 it.each(["config", "shared state"])(
-  "preserves an environment-only legacy fetch provider across Doctor repairs (evidence: %s)",
+  "uses only surviving evidence for an environment-only fetch provider in Doctor (evidence: %s)",
   (evidence) =>
     withMigrationHome(
       async (home) => {
@@ -181,6 +181,19 @@ it.each(["config", "shared state"])(
           tools: { web: { fetch: { maxChars: 4321 } } },
         });
         await withDoctorConfigMaintenance(async () => {
+          if (evidence === "config") {
+            const ctx = await prepareDoctorContext(configPath, {
+              options: { nonInteractive: true, repair: true },
+            });
+            try {
+              expect(ctx.configResult.warnings?.join(" ")).toMatch(
+                /writer has advanced.*config set tools.web.fetch.provider firecrawl.*config unset/is,
+              );
+            } finally {
+              await ctx[Symbol.asyncDispose]();
+            }
+            return;
+          }
           if (evidence === "shared state") {
             const { db } = openOpenClawStateDatabase();
             expect(resolveCronStoreSelectionInDatabase(db, undefined).status).toBe("ready");
@@ -213,6 +226,12 @@ it.each(["config", "shared state"])(
           await runDoctor(configPath, true);
         });
         const repaired = await readConfigFileSnapshot();
+        if (evidence === "config") {
+          expect(repaired.sourceConfig.tools?.web?.fetch?.provider).toBeUndefined();
+          expect(repaired.sourceConfig.meta?.migrations?.webFetchProvider).toBeUndefined();
+          expect(repaired.sourceConfig.tools?.web?.fetch?.maxChars).toBe(4321);
+          return;
+        }
         expect(repaired.parsed).toMatchObject({
           tools: { web: { fetch: { provider: "firecrawl", maxChars: 4321 } } },
         });

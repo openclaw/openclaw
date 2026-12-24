@@ -506,6 +506,16 @@ describe("legacy credential-ordered fetch provider migration", () => {
     expect(result.changes.join(" ")).not.toContain("config-only");
   });
 
+  it("preserves the observed v2026.12.19 ranked winner on first upgrade", async () => {
+    const result = await preserveLegacyWebFetchProvider(
+      { meta: { lastTouchedVersion: "2026.12.19" } },
+      { FIRECRAWL: "release-fixture" },
+      "2026.12.19",
+    );
+    expect(result.config.tools?.web?.fetch?.provider).toBe("firecrawl");
+    expect(result.changes).toHaveLength(1);
+  });
+
   it("keeps an unavailable saved preference and identifies the verified legacy alternative", async () => {
     const config = { ...legacy, tools: { web: { fetch: { provider: "removed-plugin" } } } };
     const result = await preserveLegacyWebFetchProvider(config, env);
@@ -527,7 +537,7 @@ describe("legacy credential-ordered fetch provider migration", () => {
 
   it.each([
     {},
-    { meta: { lastTouchedVersion: "2026.12.19" } },
+    { meta: { lastTouchedVersion: "2026.12.20" } },
     { meta: { lastTouchedVersion: "2099.1.1" } },
     stampConfigWriteMetadata({}, VERSION, null),
     { ...legacy, tools: { web: { fetch: { enabled: false } } } },

@@ -19,9 +19,9 @@ import { normalizeOptionalSecretInput } from "../../../utils/normalize-secret-in
 import { VERSION } from "../../../version.js";
 import { readWebProviderEnvValue } from "../../../web/provider-runtime-shared.js";
 
-type Advisory = { warning: string; lastTouchedVersionOverride?: string };
+type Advisory = { warning: string; retry?: { lastTouchedVersionOverride?: string } };
 type Decision = { pin: string } | Advisory | "complete" | undefined;
-const LAST_CREDENTIAL_ORDERED_FETCH_RELEASE = "2026.12.18";
+const LAST_CREDENTIAL_ORDERED_FETCH_RELEASE = "2026.12.19";
 const isLegacy = (version: string | null | undefined) =>
   (compareOpenClawVersions(version, LAST_CREDENTIAL_ORDERED_FETCH_RELEASE) ?? 1) <= 0;
 
@@ -174,14 +174,14 @@ async function planFetchRepair(
         cache,
       });
       if (!normalizeOptionalSecretInput(resolved.get(secretRefKey(input)))) {
-        if (!pending?.lastTouchedVersionOverride) {
+        if (!pending?.retry) {
           pending = {
             ...advise(
               `The legacy fetch provider ${entry.id} has a configured credential that could not be verified. Restore its configured secret source and run openclaw doctor --fix to retry`,
               [entry.id],
             ),
-            ...(input.source === "file" && isLegacy(touched)
-              ? { lastTouchedVersionOverride: touched }
+            ...(input.source === "file"
+              ? { retry: { lastTouchedVersionOverride: isLegacy(touched) ? touched : undefined } }
               : {}),
           };
         }
@@ -247,7 +247,7 @@ export async function preserveLegacyWebFetchProvider(
   config: OpenClawConfig;
   changes: string[];
   warnings?: string[];
-  lastTouchedVersionOverride?: string;
+  retry?: Advisory["retry"];
 }> {
   const plan = await planFetchRepair(config, env, writer, fresh, authored);
   if (!plan) {

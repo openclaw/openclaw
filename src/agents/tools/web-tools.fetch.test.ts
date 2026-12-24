@@ -9,6 +9,7 @@ import type { LookupFn } from "../../infra/net/ssrf.js";
 import * as logger from "../../logger.js";
 import type { WebFetchProviderToolDefinition } from "../../plugin-sdk/provider-web-fetch.js";
 import { resolveRequestUrl } from "../../plugin-sdk/request-url.js";
+import { GatewayAccessSecretResolutionError } from "../../secrets/resolve-errors.js";
 import { withFetchPreconnect } from "../../test-utils/fetch-mock.js";
 import { filterToolsByPolicy } from "../tool-operation-policy.js";
 import * as webGuardedFetch from "./web-guarded-fetch.js";
@@ -588,6 +589,25 @@ describe("web_fetch extraction fallbacks", () => {
       expect(message.length).toBeLessThan(5_000);
     },
   );
+
+  it("keeps basic HTML text when a CLI fallback credential cannot be resolved", async () => {
+    installResponse("<html><body><p>Still readable locally.</p></body></html>", "text/html");
+    const resolveFallbackConfig = vi.fn(async () => {
+      throw new GatewayAccessSecretResolutionError("private fixture detail");
+    });
+    const tool = createWebFetchTool({
+      config: { tools: { web: { fetch: { provider: "reader", cacheTtlMinutes: 0 } } } },
+      resolveFallbackConfig,
+    });
+    const result = await tool?.execute("basic-after-credential-failure", {
+      url: "https://93.184.216.34/basic-after-credential-failure",
+    });
+    expect(resolveFallbackConfig).toHaveBeenCalledOnce();
+    expect(result?.details).toMatchObject({
+      extractor: "raw-html",
+      text: expect.stringContaining("Still readable locally."),
+    });
+  });
 
   it.each([
     {
