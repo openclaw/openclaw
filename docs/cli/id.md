@@ -167,6 +167,8 @@ You can't move a v2 claw to new keys, and its recovery kit can't replace them.
 
 - **Keys missing, wrong, or damaged:** restore only the affected files under
   `<state dir>/openclaw-id/`, then restart the Gateway. Keep key files that still work.
+  `gateway-v2.key` is directly in that folder. So is `endpoint.key` if the claw was set
+  up on v2; if it was upgraded from v1, use `v2/openclaw-id/endpoint.key` instead.
   A reset replaces `gateway-v2.key`, so restore that file from a backup made after your
   last reset. If that backup also has `gateway-v2.next.key`, restore both files under
   their own names. Other keys stay the same. Without a matching backup, remote access can't

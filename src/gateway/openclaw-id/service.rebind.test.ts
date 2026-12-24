@@ -218,6 +218,7 @@ describe("re-bind committed settlement", () => {
 it.each([
   [new Error("tunnel startup failed"), "Check the Gateway log"],
   [Object.assign(new Error("mkdir '/private/run'"), { code: "ENOSPC" }), "out of disk space"],
+  [Object.assign(new Error("chmod '/private/run'"), { code: "EROFS" }), "storage writable"],
 ])("reports a committed move when the tunnel can't start: %s", async (failure, guidance) => {
   const claw = await linkedClaw();
   await claw.authority.recordDiscovery({ owner_account_id: "owner", published_binding_seq: 1 });

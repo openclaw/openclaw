@@ -117,7 +117,9 @@ function authorityFailureStatus(error: unknown) {
           ? "The Gateway's user can't access an OpenClaw ID file or folder. The Gateway log says which one. Allow access, then restart the Gateway."
           : hasErrnoCode(error, "ENOSPC")
             ? "The Gateway computer is out of disk space. Free some up, then restart the Gateway."
-            : "OpenClaw ID couldn't start on the Gateway. Check the Gateway log for the cause, fix it, then restart the Gateway.";
+            : hasErrnoCode(error, "EROFS")
+              ? "OpenClaw ID needs storage it can write to. Make the Gateway's storage writable, then restart the Gateway."
+              : "OpenClaw ID couldn't start on the Gateway. Check the Gateway log for the cause, fix it, then restart the Gateway.";
   return { state: "failed" as const, reason };
 }
 
