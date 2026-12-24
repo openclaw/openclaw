@@ -4,7 +4,7 @@ import type { Locator } from "playwright";
 import { expect, it } from "vitest";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
-import { chatInputs, visibleChats } from "./chat-side-fork.test-support.ts";
+import { openSideFork, visibleChats } from "./chat-side-fork.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "side-chat message footer" });
@@ -62,13 +62,12 @@ suite.define(() => {
         const last = exchanges.at(-1)!.answer;
         const main = visibleChats(page).first().locator(".chat-thread");
         await main.getByText(last).waitFor();
-        await page.keyboard.press("ControlOrMeta+Shift+S");
-        expect((await gateway.waitForRequest("sessions.create")).params).toMatchObject({
-          fork: true,
-          surface: "side-chat",
+        await openSideFork(page, gateway, {
+          open: () => page.keyboard.press("ControlOrMeta+Shift+S"),
+        });
+        expect((await gateway.getRequests("sessions.create"))[0]?.params).toMatchObject({
           parentSessionKey: sessionKey,
         });
-        await expect.poll(() => chatInputs(page).count()).toBe(2);
         const side = visibleChats(page).last().locator(".chat-thread");
         await side.getByText(last).waitFor();
         await page.mouse.move(0, 0);

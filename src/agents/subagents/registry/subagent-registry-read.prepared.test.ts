@@ -17,6 +17,7 @@ import {
 } from "./subagent-registry-persistence.js";
 import { publishSubagentRunChanges } from "./subagent-registry-publication.js";
 import { getLatestSubagentRunByChildSessionKeyFromRuns } from "./subagent-registry-queries.js";
+import * as reads from "./subagent-registry-read-cache.js";
 import type { SubagentRunReadScope } from "./subagent-registry-read-snapshot.js";
 import {
   loadSubagentRegistryFromSqlite,
@@ -135,6 +136,26 @@ describe("prepared subagent publication ownership", () => {
     const result = await readLatest();
     expect(result).toMatchObject({ task: full.task, label: "current live label" });
     expect(hydrate).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns the remaining child result when cleanup removes a run during hydration", async () => {
+    const older = run("older");
+    const latest = run("latest", 200);
+    latest.execution = { status: "terminal", endedAt: 300 };
+    latest.cleanupCompletedAt = 301;
+    persistRegistryFixture(runMap(older, latest));
+    await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+    const read = reads.readFullSubagentRuns;
+    vi.spyOn(reads, "readFullSubagentRuns").mockImplementationOnce(async (...args) => {
+      await mutateSubagentRuns(
+        [latest.runId],
+        () => ({ value: undefined, postimages: new Map([[latest.runId, null]]) }),
+        { deleteOnly: true },
+      );
+      return read(...args);
+    });
+
+    expect((await readLatest())?.runId).toBe(older.runId);
   });
 
   it.each(["run", "session"] as const)(

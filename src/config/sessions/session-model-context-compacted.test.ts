@@ -4,6 +4,7 @@ import { Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
+import { buildSessionContext } from "../../../packages/agent-core/src/harness/session/session.js";
 import { SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import {
   executeSqliteQuerySync,
@@ -41,6 +42,7 @@ import type {
 } from "./session-model-context-compacted.test-support.js";
 import * as pages from "./session-model-context-pages.js";
 import { MODEL_CONTEXT_PAGE_SIZE } from "./session-model-context-pages.js";
+import { collectSessionPendingBackgroundResultRequests } from "./session-model-context-read.js";
 import { readActiveTranscriptEntryAnchorAsync } from "./session-transcript-anchor-read.js";
 import { reconcileSessionTranscriptIndexInTransaction } from "./session-transcript-index.js";
 import { runWithSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
@@ -683,6 +685,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
     if (
       [
         "compaction",
+        "prefix-model",
         "fence",
         "anchor",
         "branch",
@@ -905,7 +908,8 @@ it.each([
     });
     expect(actual.map((row) => row.json)).toEqual(expected.map((value) => JSON.stringify(value)));
     expect(actual[1]!.navigationRows).toBe(0);
-    if (kind === "checkpoint" || kind === "page") {
+    // A reset after the anchor does not apply to the anchored read.
+    if (["checkpoint", "page", "reset", "reuse"].includes(kind)) {
       expect(actual[0]!.navigationRows).toBe(3);
       expect(actual[0]!.dependencyChecks).toBe(0);
       if (kind === "page") {
@@ -1124,6 +1128,7 @@ it("skips compacted history for messages and admitted-key seed reads while prese
       unchanged,
       bounded,
       wider,
+      fork,
     ] = await readWorker(
       {
         scope,
@@ -1141,6 +1146,7 @@ it("skips compacted history for messages and admitted-key seed reads while prese
           { mode: "messages", scope: other },
           { scope: other, limits },
           { scope: other, limits: { ...limits, maxEvents: 128 } },
+          { scope: other, mode: "fork" },
         ],
       },
       async (index) => {
@@ -1189,6 +1195,9 @@ it("skips compacted history for messages and admitted-key seed reads while prese
     );
     expect(bounded!.json).toBe(expectedModel);
     expect(wider!.json).toBe(expectedModel);
+    const replayed = (json: string) => buildSessionContext(JSON.parse(json).events).messages;
+    expect(replayed(fork!.json)).toEqual(replayed(expectedModel));
+    expect(fork!.navigationRows).toBeLessThan(20);
     expect(bounded!.rows).toBeLessThan(30);
     expect(wider!.rows).toBeLessThan(30);
     expect(cold!.rows).toBeGreaterThan(80);
@@ -1202,6 +1211,173 @@ it("skips compacted history for messages and admitted-key seed reads while prese
     expect(seed!.rows).toBeLessThan(30);
     expect(seed!.admittedKeyQueries).toBeGreaterThan(0);
     expect(seed!.unboundedAdmittedKeyQueries).toBe(0);
+  }));
+
+it("skips compacted history before the first reply after a compaction", () =>
+  withOpenClawTestState({ label: "compacted-before-reply" }, async (state) => {
+    const scope = {
+      agentId: "main",
+      sessionId: "before-reply",
+      sessionKey: "agent:main:before-reply",
+      storePath: state.statePath("transcript.sqlite"),
+    };
+    await importSqliteSessionRowsBatch([
+      {
+        ...scope,
+        entry: { sessionId: scope.sessionId, updatedAt: 1 },
+        transcriptMtimeMs: 1,
+        readTranscriptEvents(append) {
+          append({ ...header, id: scope.sessionId });
+          let parentId: string | null = null;
+          const add = (id: string, event: Record<string, unknown>) => {
+            append({ id, parentId, timestamp, ...event });
+            parentId = id;
+          };
+          const message = (id: string, value: Record<string, unknown>) =>
+            add(id, { type: "message", message: { timestamp: 1, ...value } });
+          const compact = (id: string, firstKeptEntryId: string) =>
+            add(id, { type: "compaction", summary: id, firstKeptEntryId, tokensBefore: 1000 });
+          const source = { role: "assistant", provider: "openai" };
+          add("thinking", { type: "thinking_level_change", thinkingLevel: "high" });
+          for (let turn = 0; turn < 80; turn++) {
+            message(`user-${turn}`, { role: "user", content: `Question ${turn}` });
+            message(`assistant-${turn}`, { ...source, model: "earlier", content: "Answer" });
+          }
+          message("kept-user", { role: "user", content: "Read the file" });
+          message("kept-call", {
+            ...source,
+            model: "latest",
+            content: [{ type: "toolCall", id: "kept", name: "read", arguments: {} }],
+          });
+          message("kept-result", {
+            role: "toolResult",
+            toolCallId: "kept",
+            toolName: "read",
+            content: [{ type: "text", text: "Kept output" }],
+          });
+          compact("first-compaction", "kept-user");
+          message("parallel-calls", {
+            ...source,
+            model: "latest",
+            content: ["a", "b"].map((id) => ({
+              type: "toolCall",
+              id,
+              name: "read",
+              arguments: {},
+            })),
+          });
+          for (const toolCallId of ["a", "b"]) {
+            message(`result-${toolCallId}`, {
+              role: "toolResult",
+              toolCallId,
+              toolName: "read",
+              content: [{ type: "text", text: "Output" }],
+            });
+          }
+          message("mirror", {
+            role: "assistant",
+            provider: "openclaw",
+            model: "delivery-mirror",
+            content: "Done",
+          });
+          compact("second-compaction", "second-compaction");
+          add("wake", { type: "custom_message", customType: "wake", content: "Wake" });
+        },
+      },
+    ]);
+    const through = await readActiveTranscriptEntryAnchorAsync({ ...scope, entryId: "mirror" });
+    assert(through);
+    const limits = { maxBytes: 65_536, maxEvents: 64 };
+    const requests: CompactedContextWorkerInput["requests"] = [
+      { limits },
+      { mode: "fork" },
+      { mode: "fork", through },
+      { through, limits },
+      { mode: "messages" },
+    ];
+    const actual = await readWorker({ scope, requests });
+    const replay = (json: string) => {
+      const { events } = JSON.parse(json);
+      const messages = events.filter((event: { type: string }) => event.type === "message");
+      const reply = messages.findLastIndex(
+        (event: { message: { model?: string } }) => event.message.model === "latest",
+      );
+      return {
+        context: buildSessionContext(events),
+        tail: messages.slice(reply).map((event: { id: string }) => event.id),
+      };
+    };
+    const full = (request: (typeof requests)[number]) =>
+      JSON.stringify(readSessionTranscriptModelContext(scope, request.through, request.limits));
+    expect(actual[0]!.json).toBe(full(requests[0]!));
+    expect(replay(actual[1]!.json)).toEqual(replay(full(requests[1]!)));
+    expect(replay(actual[1]!.json)).toMatchObject({
+      context: { thinkingLevel: "high", model: { provider: "openai", modelId: "latest" } },
+      tail: ["parallel-calls", "result-a", "result-b", "mirror"],
+    });
+    expect(replay(actual[2]!.json)).toEqual(replay(full(requests[2]!)));
+    expect(actual[2]!.json).toContain("Kept output");
+    expect(actual[3]!.json).toBe(full(requests[3]!));
+    expect(actual[4]!.json).toBe(JSON.stringify(readMessages(scope)));
+    for (const result of actual) {
+      expect(result.navigationRows).toBeLessThan(20);
+    }
+  }));
+
+it("does not carry a used background result as pending into a fork", () =>
+  withOpenClawTestState({ label: "compacted-used-result" }, async (state) => {
+    const scope = {
+      agentId: "main",
+      sessionId: "used-result",
+      sessionKey: "agent:main:used-result",
+      storePath: state.statePath("transcript.sqlite"),
+    };
+    await importSqliteSessionRowsBatch([
+      {
+        ...scope,
+        entry: { sessionId: scope.sessionId, updatedAt: 1 },
+        transcriptMtimeMs: 1,
+        readTranscriptEvents(append) {
+          append({ ...header, id: scope.sessionId });
+          let parentId: string | null = null;
+          const add = (id: string, event: Record<string, unknown>) => {
+            append({ id, parentId, timestamp, ...event });
+            parentId = id;
+          };
+          const message = (id: string, value: Record<string, unknown>) =>
+            add(id, { type: "message", message: { role: "assistant", timestamp: 1, ...value } });
+          message("question", { role: "user", content: "Question" });
+          message("reply", { provider: "openai", model: "latest", content: "Answer" });
+          add("thinking", { type: "thinking_level_change", thinkingLevel: "high" });
+          message("result", {
+            provider: "openclaw",
+            model: "automation-result",
+            content: [{ type: "text", text: "Used result" }],
+            excludeFromContext: true,
+            openclawModelPlacement: "pending",
+          });
+          add("placement", {
+            type: "custom",
+            customType: BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
+            data: { afterEntryId: "reply", resultEntryIds: ["result"] },
+          });
+          add("compaction", {
+            type: "compaction",
+            summary: "Summary",
+            firstKeptEntryId: "compaction",
+            tokensBefore: 1000,
+          });
+        },
+      },
+    ]);
+    const [actual] = await readWorker({ scope, requests: [{ mode: "fork" }] });
+    const { events } = JSON.parse(actual!.json);
+    const ids = events.map((event: { id: string }) => event.id);
+    expect(ids).toEqual([...new Set(ids)]);
+    expect(ids).toContain("result");
+    expect(collectSessionPendingBackgroundResultRequests(events)).toEqual([]);
+    expect(actual!.json).not.toContain("Used result");
+    expect(buildSessionContext(events).thinkingLevel).toBe("high");
   }));
 
 it("keeps the inference source when a delivery mirror displaces the reply from the page", () =>

@@ -11,7 +11,12 @@ import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-run
 import { sanitizeAssistantVisibleText } from "openclaw/plugin-sdk/text-chunking";
 import { canonicalBytes, PipelineError, REEF_MAX_PLAINTEXT_BYTES } from "../protocol/index.js";
 import { normalizeReefTarget } from "./config-schema.js";
-import { isPermanentReefOutboundRejection, prepareReefMessageId } from "./flow.js";
+import {
+  isPermanentReefOutboundRejection,
+  prepareReefMessageId,
+  type ReefMessageFlow,
+  ReefReviewPendingError,
+} from "./flow.js";
 import { getActiveReef } from "./runtime.js";
 
 const MAX_REEF_BODY_ID = "0".repeat(26);
@@ -96,13 +101,14 @@ async function send({
   if (!peer) {
     throw new Error("Reef target must be a handle");
   }
+  let flow: ReefMessageFlow | undefined;
   let platformDispatchMarked = false;
   let id: string;
   try {
     if (preparedMessageId) {
       assertAtomicReefMessageFits({ text, threadId, replyToId });
     }
-    const flow = getActiveReef().flow;
+    flow = getActiveReef().flow;
     id = await flow.send(peer, text, {
       ...(threadId != null ? { thread: String(threadId) } : {}),
       ...(replyToId ? { replyTo: replyToId } : {}),
@@ -116,13 +122,20 @@ async function send({
     if (cause instanceof PlatformMessageNotDispatchedError) {
       throw cause;
     }
-    const permanent =
-      isPermanentReefOutboundRejection(cause) ||
-      (!preparedMessageId && cause instanceof PipelineError && cause.reviewOutcome === "pending");
+    if (
+      cause instanceof ReefReviewPendingError ||
+      (cause instanceof PipelineError && cause.reviewOutcome === "pending")
+    ) {
+      throw new PlatformMessageNotDispatchedError(cause.message, {
+        cause,
+        retryable: preparedMessageId ? "after_review" : false,
+      });
+    }
+    const permanent = isPermanentReefOutboundRejection(cause);
     if (permanent || !platformDispatchMarked) {
       throw new PlatformMessageNotDispatchedError(
         cause instanceof Error ? cause.message : String(cause),
-        { cause, ...(permanent ? { retryable: false } : {}) },
+        { cause, retryable: !flow && preparedMessageId ? "when_connected" : !permanent },
       );
     }
     throw cause;
