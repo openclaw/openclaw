@@ -105,16 +105,17 @@ export async function disarmLegacyTrial(root: string, trial: LegacyTrial) {
   if (current) {
     await fs.rm(path.join(prefix, "releases", ".trial"), { force: true });
   }
-  const env = {
-    ...process.env,
-    OPENCLAW_STATE_DIR: path.dirname(prefix),
-    OPENCLAW_CONFIG_PATH: trial.config,
-  };
-  const recover = () => recoverLegacyTrialRun(receipt, env);
   const local =
     prefix === resolvePrefix() &&
     (!trial.config || trial.config === resolveConfigPath(process.env));
-  return { prefix, recover: local ? recover : () => withUpdateDatabaseEngine(env, recover) };
+  const env = local
+    ? { ...process.env }
+    : { OPENCLAW_STATE_DIR: path.dirname(prefix), OPENCLAW_CONFIG_PATH: trial.config };
+  const recover = () => recoverLegacyTrialRun(receipt, env);
+  return {
+    prefix,
+    recover: local ? recover : () => withUpdateDatabaseEngine(env, recover, { profileOnly: true }),
+  };
 }
 
 async function recoverLegacyTrialRun(receipt: LegacyTrialReceipt, env: NodeJS.ProcessEnv) {

@@ -1,7 +1,7 @@
 import type { ConfigFileSnapshot } from "../../config/types.openclaw.js";
 import { createUpdateConfigFailure } from "./update-command-config-failure.js";
 
-async function readUpdateDatabaseEngineConfig(env: NodeJS.ProcessEnv) {
+async function readUpdateDatabaseEngineConfig(env: NodeJS.ProcessEnv, profileOnly = false) {
   const [
     { cloneEnvWithPlatformSemantics },
     { createConfigIO },
@@ -14,11 +14,12 @@ async function readUpdateDatabaseEngineConfig(env: NodeJS.ProcessEnv) {
     import("../../infra/dotenv.js"),
   ]);
   const configEnv = cloneEnvWithPlatformSemantics(env);
-  await loadDotEnvAsync({ env: configEnv });
+  await loadDotEnvAsync(profileOnly ? { env: configEnv, cwd: undefined } : { env: configEnv });
   const snapshot = await createConfigIO({
     env: configEnv,
     observe: false,
     pluginValidation: "core-only",
+    ...(profileOnly ? { shellEnvFallback: "defer" } : {}),
   }).readConfigFileSnapshot();
   return {
     configEnv,
@@ -31,10 +32,12 @@ async function readUpdateDatabaseEngineConfig(env: NodeJS.ProcessEnv) {
 export async function withUpdateDatabaseEngine<T>(
   env: NodeJS.ProcessEnv,
   run: (configReadable: boolean, malformedConfig?: ConfigFileSnapshot) => Promise<T>,
-  opts?: { dryRun?: boolean },
+  opts?: { dryRun?: boolean; profileOnly?: boolean },
 ): Promise<T> {
-  const { configEnv, snapshot, readFailed, sourceInvalid } =
-    await readUpdateDatabaseEngineConfig(env);
+  const { configEnv, snapshot, readFailed, sourceInvalid } = await readUpdateDatabaseEngineConfig(
+    env,
+    opts?.profileOnly,
+  );
   if (readFailed || sourceInvalid) {
     if (opts?.dryRun) {
       return await run(false, readFailed ? undefined : snapshot);

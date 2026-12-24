@@ -7,6 +7,7 @@ import { wakeUpdateRunWatcher } from "../gateway/update-run-watcher.js";
 import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
 import { deadDriverFixture } from "../infra/update-run-fixture.test-support.js";
+import * as interruptionWorker from "../infra/update-run-interruption-worker.js";
 import { persistInterruptedUpdateObservationAsync } from "../infra/update-run-interruption-worker.js";
 import { acknowledgeAbandonedUpdateRun } from "../infra/update-run-ledger.js";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
@@ -175,6 +176,37 @@ it.each(["matching config", "other config", "direct"])(
     expect(await getUpdateRunAsync(unrelated.runId)).toEqual(before);
   },
 );
+
+it("does not use a different profile's same-named database setting for legacy recovery", async () => {
+  const f = await fixture();
+  const prefix = resolvePrefix();
+  const state = path.dirname(prefix);
+  const config = path.join(state, "owner.json");
+  const id = "LEGACY_TEST_DATABASE";
+  const connection = { source: "env", provider: "default", id };
+  await fs.writeFile(
+    config,
+    JSON.stringify({ database: { engine: "postgres", postgres: { connection } } }),
+  );
+  await fs.writeFile(path.join(state, ".env"), id + "=owner_fixture\n");
+  await fs.writeFile(f.file, JSON.stringify({ ...f.trial, config }));
+  vi.stubGlobal(
+    Symbol.for("openclaw.gitReleaseLauncher"),
+    path.join(prefix, "openclaw-launcher.mjs"),
+  );
+  vi.stubEnv("OPENCLAW_STATE_DIR", path.join(state, "other"));
+  vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(state, "other.json"));
+  vi.stubEnv(id, "other_fixture");
+  const persist = vi
+    .spyOn(interruptionWorker, "persistInterruptedUpdateObservationAsync")
+    .mockResolvedValue({ accepted: false });
+  const recover = await observeLegacyTrialReadiness(f.trial.buildId, f.root);
+  await recover!();
+  expect(
+    persist.mock.calls[0]?.[0].databaseEngineSelection?.postgres?.connection === "owner_fixture",
+  ).toBe(true);
+  expect(process.env[id] === "other_fixture").toBe(true);
+});
 
 it("keeps the admitted activation ledger across asynchronous trial discovery", async () => {
   const f = await fixture();
