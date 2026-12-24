@@ -78,11 +78,12 @@ async function executeChannelUserStop(params: Parameters<CommandHandler>[0]) {
       throw new Error("The selected session changed before it could be stopped.");
     }
   };
+  const stopMessage = resolveAbortCutoffFromContext(params.ctx);
   const abortCutoff = shouldPersistAbortCutoff({
     commandSessionKey: params.sessionKey,
     targetSessionKey: abortTarget.key,
   })
-    ? resolveAbortCutoffFromContext(params.ctx)
+    ? stopMessage
     : undefined;
   const current = params.opts?.isCommandTargetCurrent?.();
   if ((typeof current === "boolean" || current === undefined ? current : await current) === false) {
@@ -101,7 +102,8 @@ async function executeChannelUserStop(params: Parameters<CommandHandler>[0]) {
       commandSource: params.command.surface,
       senderId: params.command.senderId,
     },
-    messageIdentity: abortCutoff,
+    messageIdentity: stopMessage,
+    accountId: params.ctx.AccountId,
     recordAbortTarget: async ({ recordCutoff }) => {
       assertCurrent();
       await persistAbortTargetEntry({

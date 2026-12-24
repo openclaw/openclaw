@@ -51,7 +51,12 @@ import {
 import { notifySessionRunStopped } from "../../sessions/session-run-stopped.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { resolveCommandAuthorizationAsync } from "../command-auth.js";
-import { resolveAbortCutoffFromContext, shouldPersistAbortCutoff } from "./abort-cutoff.js";
+import {
+  type AbortCutoff,
+  isMessageAtOrBeforeAbortCutoff,
+  resolveAbortCutoffFromContext,
+  shouldPersistAbortCutoff,
+} from "./abort-cutoff.js";
 import { setAbortMemory } from "./abort-primitives.js";
 import { completeAbortRetirements } from "./abort-retirements.js";
 import { resolveAbortReplyOutcome, type PreparedFastAbortRequest } from "./abort.js";
@@ -236,7 +241,8 @@ export function abortSessionRunTargetWithOutcome(params: {
   onTargetStopped?: () => void;
   assertCurrent?: () => void;
   hookContext: SessionStopHookContext;
-  messageIdentity?: unknown;
+  messageIdentity?: AbortCutoff;
+  accountId?: string;
   recordAbortTarget?: SessionStopRequest["recordAbortTarget"];
   stopChildren?: SessionStopRequest["stopChildren"];
   retirements: Promise<void>[];
@@ -275,6 +281,23 @@ export function abortSessionRunTargetWithOutcome(params: {
     assertCurrent: params.assertCurrent,
     hookContext: params.hookContext,
     messageIdentity: params.messageIdentity,
+    cancelInput: (input, cancel) => {
+      const message = input.sourceAdapter?.channelMessage;
+      const cutoff = params.messageIdentity;
+      if (!message || !cutoff) {
+        return cancel();
+      }
+      const sameChannel =
+        message.channel === params.hookContext.commandSource &&
+        message.accountId === params.accountId;
+      const eligible = isMessageAtOrBeforeAbortCutoff({
+        cutoffMessageSid: sameChannel ? cutoff.messageSid : undefined,
+        cutoffTimestamp: cutoff.timestamp,
+        messageSid: message.messageSid,
+        timestamp: message.timestamp,
+      });
+      return eligible !== false && cancel();
+    },
     recordAbortTarget: params.recordAbortTarget,
     stopChildren: params.stopChildren,
     externalParent: {
@@ -501,11 +524,12 @@ export async function executeFastAbortRequest(
     let selectedCapture = mainCapture;
     let authorized = false;
     const stopState: { execution?: ReturnType<typeof abortSessionRunTargetWithOutcome> } = {};
+    const stopMessage = resolveAbortCutoffFromContext(ctx);
     const abortCutoff = shouldPersistAbortCutoff({
       commandSessionKey,
       targetSessionKey: resolvedTargetKey,
     })
-      ? resolveAbortCutoffFromContext(ctx)
+      ? stopMessage
       : undefined;
     const childrenCompleted =
       createDeferredCore<Awaited<ReturnType<typeof stopSubagentsForRequester>>>();
@@ -555,6 +579,7 @@ export async function executeFastAbortRequest(
                     cfg,
                     ...bindingContext,
                     activeSessionKey: commandSessionKey,
+                    boundAtOrBeforeMs: stopMessage?.timestamp,
                     skipConfiguredFallbackWhenActiveSessionNonAcp: false,
                     fallbackToActiveAcpWhenUnbound: false,
                   })
@@ -625,7 +650,8 @@ export async function executeFastAbortRequest(
                 commandSource: ctx.Surface ?? ctx.Provider ?? ctx.OriginatingChannel,
                 senderId: ctx.SenderId,
               },
-              messageIdentity: abortCutoff,
+              messageIdentity: stopMessage,
+              accountId: ctx.AccountId,
               recordAbortTarget: async ({ recordCutoff }) => {
                 const writerRunId = selection.target?.entry.activeWriterRunId;
                 if (

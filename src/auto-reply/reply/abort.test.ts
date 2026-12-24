@@ -49,6 +49,7 @@ import { formatAbortReplyText, tryFastAbortFromMessage } from "./abort.js";
 import { enqueueFollowupRun, getFollowupQueueDepth } from "./queue.js";
 import { createQueueTestRun } from "./queue.test-helpers.js";
 import { clearSessionQueues } from "./queue/cleanup.js";
+import { prepareReplySourceInput, retireUnadoptedReplySource } from "./reply-source-binding.js";
 import { buildTestCtx } from "./test-ctx.js";
 
 const acpManagerMocks = vi.hoisted(() => ({
@@ -218,7 +219,7 @@ describe("abort handling", () => {
     });
   }
 
-  function bindAcpSessionForTest(targetSessionKey: string) {
+  function bindAcpSessionForTest(targetSessionKey: string, boundAt = 0) {
     vi.spyOn(getSessionBindingService(), "resolveByConversationAsync").mockImplementation(
       async (conversation) => ({
         bindingId: "test-acp-binding",
@@ -226,7 +227,7 @@ describe("abort handling", () => {
         targetSessionKey,
         conversation,
         status: "active",
-        boundAt: 0,
+        boundAt,
       }),
     );
   }
@@ -274,6 +275,55 @@ describe("abort handling", () => {
     bindAcpSessionForTest,
     readAbortSessionEntry: (storePath, sessionKey) => loadSessionEntry({ storePath, sessionKey }),
     acpManagerMocks,
+  });
+
+  it("keeps the next channel message when a delayed native stop reaches the queue", async () => {
+    const sessionKey = "agent:main:telegram:direct:123";
+    const { cfg, start, stop } = await storedSession(sessionKey);
+    const active = start();
+    const prepare = async (id: string) => {
+      const { input } = await prepareReplySourceInput(
+        { SessionKey: sessionKey, Provider: "telegram", MessageSid: id, Timestamp: 1000 },
+        cfg,
+        undefined,
+      );
+      onTestFinished(() => retireUnadoptedReplySource(input));
+      return input?.abortSignal;
+    };
+    const older = await prepare("41");
+    const newer = await prepare("43");
+
+    const result = await stop({
+      commandSource: "native",
+      sessionKey: "agent:main:telegram:slash:123",
+      targetSessionKey: sessionKey,
+      messageSid: "42",
+      timestamp: 1000,
+    });
+
+    expect(result).toMatchObject({ aborted: true, queuedCancelled: 1 });
+    expect(active.cancel).toHaveBeenCalledOnce();
+    expect(older?.aborted).toBe(true);
+    expect(newer?.aborted).toBe(false);
+  });
+
+  it("does not follow a conversation link created after a native stop", async () => {
+    const sessionKey = "agent:main:telegram:direct:123";
+    const linkedKey = "agent:main:acp:new-link";
+    const { cfg, start, stop } = await storedSession(sessionKey, { [linkedKey]: "linked" });
+    const original = start();
+    const linked = createActiveAbortOperation(cfg, linkedKey, "linked");
+    bindAcpSessionForTest(linkedKey, 2000);
+
+    await stop({
+      commandSource: "native",
+      sessionKey: "agent:main:telegram:slash:123",
+      targetSessionKey: sessionKey,
+      timestamp: 1000,
+    });
+
+    expect(original.cancel).toHaveBeenCalledOnce();
+    expect(linked.cancel).not.toHaveBeenCalled();
   });
 
   it("fast-aborts authorized slash stop before queuing even with text commands disabled", async () => {

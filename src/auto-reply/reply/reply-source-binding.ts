@@ -213,6 +213,12 @@ export async function prepareReplySourceInput(
       incarnation: options?.expectedExistingSessionId,
     }),
     adapter: {
+      channelMessage: {
+        channel: ctx.Surface ?? ctx.Provider ?? ctx.OriginatingChannel,
+        accountId: ctx.AccountId,
+        messageSid: ctx.MessageSidFull ?? ctx.MessageSid,
+        timestamp: ctx.Timestamp,
+      },
       signal,
       authority: options?.operatorAuthority,
       initiatingPersonalOperator: options?.operatorAuthority,

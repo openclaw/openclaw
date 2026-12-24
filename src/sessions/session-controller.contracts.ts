@@ -14,7 +14,10 @@ import type { FollowupRunPayload } from "../auto-reply/reply/queue/followup-run-
 import type { QueueSettings } from "../auto-reply/reply/queue/queue-settings.types.js";
 import type { ReplyFollowupAdmissionBarrierTimeoutPolicy } from "../auto-reply/reply/reply-dispatcher.types.js";
 import type { ReplyOperationStaleReason } from "../auto-reply/reply/reply-run-finalization-lease.js";
-import type { SessionEntryTargetPatchScope } from "../config/sessions/session-accessor.types.js";
+import type {
+  SessionAbortTargetCutoff,
+  SessionEntryTargetPatchScope,
+} from "../config/sessions/session-accessor.types.js";
 import type { SessionActor } from "../config/sessions/session-actor-contract.js";
 import type { SessionAdmissionDatabaseClaim } from "../config/sessions/session-admission-claim.types.js";
 import type { SessionAdmissionTransition } from "../config/sessions/session-admission-transition.types.js";
@@ -633,6 +636,7 @@ export type SessionControllerMailbox = {
 };
 
 export type SessionControllerSourceAdapter = {
+  readonly channelMessage?: SessionAbortTargetCutoff & { channel?: string; accountId?: string };
   admittedOperatorAuthority?: AdmittedRunOperatorAuthority;
   /** Sender ceiling of the admitted run, kept for restart recovery. */
   permissionCeiling?: SessionPermissionMode;

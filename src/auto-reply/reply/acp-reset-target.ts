@@ -70,6 +70,7 @@ export async function resolveEffectiveResetTargetSessionKey(params: {
   allowNonAcpBindingSessionKey?: boolean;
   skipConfiguredFallbackWhenActiveSessionNonAcp?: boolean;
   fallbackToActiveAcpWhenUnbound?: boolean;
+  boundAtOrBeforeMs?: number;
 }): Promise<string | undefined> {
   const allowedTarget = (sessionKey: string) =>
     params.allowNonAcpBindingSessionKey || isAcpSessionKey(sessionKey) ? sessionKey : undefined;
@@ -94,6 +95,13 @@ export async function resolveEffectiveResetTargetSessionKey(params: {
   const parentConversationId = normalizeOptionalString(params.parentConversationId);
   const conversation = { channel, accountId, conversationId, parentConversationId };
   const serviceBinding = await getSessionBindingService().resolveByConversationAsync(conversation);
+  if (
+    serviceBinding &&
+    params.boundAtOrBeforeMs !== undefined &&
+    serviceBinding.boundAt > params.boundAtOrBeforeMs
+  ) {
+    return undefined;
+  }
   const serviceSessionKey =
     serviceBinding?.targetKind === "session" ? serviceBinding.targetSessionKey.trim() : "";
   if (serviceSessionKey) {
