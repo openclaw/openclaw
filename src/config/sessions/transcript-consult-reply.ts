@@ -10,7 +10,7 @@ export function findSavedAssistantTranscriptReply(
     if (readSessionTranscriptRunId(message) !== runId) {
       continue;
     }
-    const id = asOptionalRecord(asOptionalRecord(message)?.__openclaw)?.id;
+    const id = asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.id;
     const reply = projectAssistantTranscriptText(message, id);
     if (reply?.id) {
       return { id: reply.id, text: reply.text };
