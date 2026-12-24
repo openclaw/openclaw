@@ -22,8 +22,9 @@ export function checkClaimReplacement(
     }
   }
   if ("userExcerpt" in change) {
-    missing.delete("source_page");
-    missing.delete("attribution_confidence");
+    for (const key of ["source_page", "source_event", "attribution_confidence", "continuity"]) {
+      missing.delete(key);
+    }
   } else if (recordOccurrence(before) && !recordOccurrence(after)) {
     missing.add("occurred_at");
   }
