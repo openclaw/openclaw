@@ -7,7 +7,7 @@ import {
 import { mergeTelegramAccountConfig } from "./account-config.js";
 import { resolveDefaultTelegramAccountId } from "./account-selection.js";
 import type { ResolvedTelegramAccount } from "./accounts.js";
-import { isNumericTelegramSenderUserId, resolveTelegramSenderGroup } from "./allow-from.js";
+import { resolveTelegramSenders } from "./allow-from.js";
 import { resolveTelegramSecurityDmRoute } from "./dm-session-key.js";
 import {
   resolveTelegramDirectToolPolicy,
@@ -63,19 +63,10 @@ export const telegramSecurityAdapter = {
   },
   resolveDmPolicy(params) {
     const dmPolicy = resolveTelegramDmPolicy(params);
+    const senders = resolveTelegramSenders(params.cfg.accessGroups, dmPolicy.allowFrom);
     return {
       ...dmPolicy,
-      allowFrom: (dmPolicy.allowFrom ?? []).flatMap((entry) => {
-        const group = resolveTelegramSenderGroup(params.cfg.accessGroups, entry);
-        if (!group) {
-          return [entry];
-        }
-        return group.limitsSenders
-          ? group.members
-              .map(({ value }) => value.replace(/^(telegram|tg):/i, ""))
-              .filter(isNumericTelegramSenderUserId)
-          : ["*"];
-      }),
+      allowFrom: senders.hasWildcard ? ["*", ...senders.entries] : senders.entries,
       ...(dmPolicy.policy === "allowlist"
         ? { approveHint: `Add numeric Telegram user IDs to ${dmPolicy.allowFromPath}allowFrom.` }
         : {}),

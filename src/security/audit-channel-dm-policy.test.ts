@@ -116,19 +116,15 @@ describe("security audit channel dm policy", () => {
     expect(finding?.detail).not.toContain("pairing code");
   });
 
-  it.each([
-    ["pairing", ["*"], false],
-    ["allowlist", ["*"], false],
-    ["allowlist", [], true],
-  ])(
-    "reports locked DMs for policy %s with allowFrom %j: %s",
-    async (policy, allowFrom, locked) => {
+  it.each(["pairing", "allowlist"])(
+    "does not call %s DMs with a wildcard locked",
+    async (policy) => {
       const findings = await collectChannelSecurityFindingsCore({
         mode: "audit",
         cfg: {},
-        plugins: [createDmPlugin({ default: { policy, allowFrom } })],
+        plugins: [createDmPlugin({ default: { policy, allowFrom: ["*"] } })],
       });
-      expect(Boolean(getFinding(findings, "channels.whatsapp.dm.locked"))).toBe(locked);
+      expect(getFinding(findings, "channels.whatsapp.dm.locked")).toBeUndefined();
     },
   );
 

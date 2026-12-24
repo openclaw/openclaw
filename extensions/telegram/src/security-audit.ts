@@ -1,14 +1,14 @@
 import { readChannelAllowFromStore } from "openclaw/plugin-sdk/conversation-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { OpenClawConfig } from "../runtime-api.js";
+import { resolveTelegramAccountConfig } from "./account-config.js";
 import type { ResolvedTelegramAccount } from "./accounts.js";
-import {
-  isNumericTelegramSenderUserId,
-  normalizeTelegramAllowFromEntry,
-  resolveTelegramSenderGroup,
-} from "./allow-from.js";
-import { resolveTelegramEffectiveGroupPolicy } from "./group-access.js";
-import { resolveTelegramTopicConfig } from "./group-config-helpers.js";
+import { resolveTelegramSenders } from "./allow-from.js";
+
+function isRuntimeIdKey(key: string, sign: 1 | -1): boolean {
+  const id = Number(key);
+  return key === "*" || (Number.isSafeInteger(id) && id * sign > 0 && String(id) === key);
+}
 
 export async function collectTelegramSecurityAuditFindings(params: {
   cfg: OpenClawConfig;
@@ -27,29 +27,15 @@ export async function collectTelegramSecurityAuditFindings(params: {
   const accountId =
     normalizeOptionalString(params.accountId) ?? params.account.accountId ?? "default";
   const invalidTelegramAllowFromEntries = new Set<string>();
-  const collectInvalidAllowFrom = (entries: unknown, resolveAccessGroups = true) => {
-    if (!Array.isArray(entries)) {
-      return;
+  const readSenders = (
+    allowFrom: Array<string | number> | undefined,
+    accessGroups = params.cfg.accessGroups,
+  ) => {
+    const senders = resolveTelegramSenders(accessGroups, allowFrom);
+    for (const entry of senders.invalidEntries) {
+      invalidTelegramAllowFromEntries.add(entry);
     }
-    for (const entry of entries) {
-      const group = resolveAccessGroups
-        ? resolveTelegramSenderGroup(params.cfg.accessGroups, entry)
-        : null;
-      if (group?.limitsSenders) {
-        for (const { key, value } of group.members) {
-          if (value && !isNumericTelegramSenderUserId(value.replace(/^(telegram|tg):/i, ""))) {
-            invalidTelegramAllowFromEntries.add(
-              `accessGroups.${group.name}.members.${key}: ${value}`,
-            );
-          }
-        }
-        continue;
-      }
-      const normalized = normalizeTelegramAllowFromEntry(entry);
-      if (normalized && normalized !== "*" && !isNumericTelegramSenderUserId(normalized)) {
-        invalidTelegramAllowFromEntries.add(normalized);
-      }
-    }
+    return senders;
   };
   const appendInvalidAllowFromFinding = () => {
     if (invalidTelegramAllowFromEntries.size === 0) {
@@ -71,12 +57,12 @@ export async function collectTelegramSecurityAuditFindings(params: {
         "Replace @username entries with numeric Telegram user IDs (use setup to resolve), then re-run the audit.",
     });
   };
-  collectInvalidAllowFrom(telegramCfg.allowFrom);
+  readSenders(telegramCfg.allowFrom);
 
   const defaultGroupPolicy = params.cfg.channels?.defaults?.groupPolicy;
   const groupPolicy = telegramCfg.groupPolicy ?? defaultGroupPolicy ?? "allowlist";
-  const configuredGroups = Object.entries(telegramCfg.groups ?? {});
-  if (groupPolicy === "disabled" || (groupPolicy !== "open" && configuredGroups.length === 0)) {
+  const groups = Object.entries(telegramCfg.groups ?? {});
+  if (groupPolicy === "disabled" || (groupPolicy !== "open" && groups.length === 0)) {
     appendInvalidAllowFromFinding();
     return findings;
   }
@@ -84,70 +70,58 @@ export async function collectTelegramSecurityAuditFindings(params: {
   const storeAllowFrom = await readChannelAllowFromStore("telegram", process.env, accountId).catch(
     () => [],
   );
-  collectInvalidAllowFrom(storeAllowFrom, false);
-  const matchesEverySender = (entry: unknown) =>
-    String(entry).trim() === "*" ||
-    resolveTelegramSenderGroup(params.cfg.accessGroups, entry)?.limitsSenders === false;
-  const readGroupAllowFrom = (entries: unknown): unknown[] | undefined => {
-    if (!Array.isArray(entries)) {
-      return undefined;
-    }
-    collectInvalidAllowFrom(entries.filter((entry) => !matchesEverySender(entry)));
-    return entries;
-  };
-  const groupAllowFrom = readGroupAllowFrom(telegramCfg.groupAllowFrom);
-  const fallbackAllowFrom = Array.isArray(telegramCfg.allowFrom) ? telegramCfg.allowFrom : [];
+  readSenders(storeAllowFrom, {});
+  readSenders(telegramCfg.groupAllowFrom);
 
-  const openGroupRemediation =
-    'When the effective groupPolicy is "open", account-level lists do not limit messages: give the group or topic its own allowFrom, or use groupPolicy "allowlist" together with a numeric sender list.';
-
+  if (groups.length === 0) {
+    groups.push(["*", {}]);
+  }
   let hasWildcard = false;
   let hasMissing = false;
-  const groups: typeof configuredGroups = configuredGroups.length ? configuredGroups : [["*", {}]];
   for (const [groupId, groupConfig] of groups) {
-    for (const topicId of [undefined, ...Object.keys(groupConfig?.topics ?? {})]) {
-      const topicConfig = resolveTelegramTopicConfig(groupConfig, topicId);
-      const ownAllowFrom = readGroupAllowFrom(topicConfig?.allowFrom ?? groupConfig?.allowFrom);
-      const policy = resolveTelegramEffectiveGroupPolicy({
-        cfg: params.cfg,
-        telegramCfg: { ...telegramCfg, groupPolicy },
-        groupConfig,
-        topicConfig,
-      });
-      if (
-        groupConfig?.enabled === false ||
-        topicConfig?.enabled === false ||
-        policy === "disabled"
-      ) {
+    if (!groupConfig || !isRuntimeIdKey(groupId, -1)) {
+      continue;
+    }
+    const topics = groupConfig.topics ?? {};
+    const topicIds = Object.keys(topics).filter((id) => isRuntimeIdKey(id, 1));
+    for (const topicId of [undefined, ...topicIds]) {
+      const topicConfig = topicId ? { ...topics["*"], ...topics[topicId] } : undefined;
+      const ownAllowFrom = topicConfig?.allowFrom ?? groupConfig.allowFrom;
+      const groupAllowFrom = ownAllowFrom ?? telegramCfg.groupAllowFrom;
+      const senders = readSenders(groupAllowFrom ?? telegramCfg.allowFrom);
+      const policy = topicConfig?.groupPolicy ?? groupConfig.groupPolicy ?? groupPolicy;
+      const enabled = groupConfig.enabled !== false && topicConfig?.enabled !== false;
+      if (!enabled || policy === "disabled") {
         continue;
       }
-      const allowFrom = ownAllowFrom ?? groupAllowFrom ?? fallbackAllowFrom;
-      if (allowFrom.some(matchesEverySender)) {
-        if (ownAllowFrom ?? groupAllowFrom) {
-          hasWildcard = true;
-        } else {
-          hasMissing = true;
-        }
-      } else if (!ownAllowFrom) {
-        const hasSenders = allowFrom.some((entry) => String(entry).trim() !== "");
-        hasMissing ||=
-          policy === "open"
-            ? !hasSenders || groupPolicy !== "open"
-            : !hasSenders && groupId !== "*";
+      const hasNoSenderLimit =
+        !ownAllowFrom &&
+        (policy === "open"
+          ? groupPolicy !== "open" || !senders.hasEntries
+          : groupId !== "*" && !senders.hasEntries);
+      if (senders.hasWildcard && groupAllowFrom) {
+        hasWildcard = true;
+      } else if (senders.hasWildcard || hasNoSenderLimit) {
+        hasMissing = true;
       }
     }
   }
 
   appendInvalidAllowFromFinding();
 
+  const groupAllowFromPath = resolveTelegramAccountConfig(params.cfg, accountId)?.groupAllowFrom
+    ? `channels.telegram.accounts.${accountId}.groupAllowFrom`
+    : "channels.telegram.groupAllowFrom";
+  const openGroupRemediation =
+    'When the effective groupPolicy is "open", account-level lists do not limit messages: give the group or topic its own allowFrom, or use groupPolicy "allowlist" together with a numeric sender list.';
+
   if (hasWildcard) {
     findings.push({
       checkId: "channels.telegram.groups.allowFrom.wildcard",
       severity: "critical",
       title: "Telegram group allowlist contains wildcard",
-      detail:
-        'At least one Telegram group or topic uses a sender allowlist with "*" or an access group that matches every sender; any member there can send messages to the agent.',
-      remediation: `Remove "*" and access groups that match every sender from channels.telegram.groupAllowFrom and per-group or per-topic allowFrom; prefer explicit numeric Telegram user IDs. ${openGroupRemediation}`,
+      detail: `At least one group or topic of Telegram account "${accountId}" uses a sender allowlist with "*" or an access group that matches every sender; any member there can send messages to the agent.`,
+      remediation: `Remove "*" and access groups that match every sender from ${groupAllowFromPath} and per-group or per-topic allowFrom; prefer explicit numeric Telegram user IDs. ${openGroupRemediation}`,
     });
   }
 
@@ -156,9 +130,8 @@ export async function collectTelegramSecurityAuditFindings(params: {
       checkId: "channels.telegram.groups.allowFrom.missing",
       severity: "critical",
       title: "Telegram group has no effective sender allowlist",
-      detail:
-        "At least one Telegram group or topic has no sender allowlist in effect; any member there can send messages to the agent.",
-      remediation: `Set channels.telegram.groupAllowFrom or per-group groups.<id>.allowFrom to explicit numeric Telegram user IDs. ${openGroupRemediation} Pairing authorizes DM senders only.`,
+      detail: `At least one group or topic of Telegram account "${accountId}" has no sender allowlist in effect; any member there can send messages to the agent.`,
+      remediation: `Set ${groupAllowFromPath} or per-group groups.<id>.allowFrom to explicit numeric Telegram user IDs. ${openGroupRemediation} Pairing authorizes DM senders only.`,
     });
   }
 
