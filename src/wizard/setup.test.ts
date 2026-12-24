@@ -661,6 +661,7 @@ describe("runSetupWizard", () => {
 
     expect(persistedWizardConfigs().at(-1)?.telemetry).toBeUndefined();
     expect(prompter.select).not.toHaveBeenCalled();
+    expect(detectSetupMigrationSources).not.toHaveBeenCalled();
   });
 
   it.each(["target change", "back"] as const)(
