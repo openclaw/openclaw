@@ -10,10 +10,12 @@ type MarkdownFileReference = {
   checkout?: true;
 };
 
-const NAMED_PATH = /^(?:[\w.@-]+\/)+[\w.@-]+\.[\w-]+(?:#[\w.-]+)?$/u;
-const EXPLICIT_PATH = /^(?:\{baseDir\}|\.\.?)\/(?:[\w.@-]+\/)*[\w.@-]+(?:#[\w.-]+)?$/u;
+const NAMED_PATH =
+  /^(?:[\p{L}\p{M}\p{N}_.@-]+\/)+[\p{L}\p{M}\p{N}_.@-]+\.[\p{L}\p{M}\p{N}_-]+(?:#[\p{L}\p{M}\p{N}_.-]+)?$/u;
+const EXPLICIT_PATH =
+  /^(?:\{baseDir\}|\.\.?)\/(?:[\p{L}\p{M}\p{N}_.@-]+\/)*[\p{L}\p{M}\p{N}_.@-]+(?:#[\p{L}\p{M}\p{N}_.-]+)?$/u;
 const OUTPUT_OR_DEFAULT_PREFIX =
-  /\b(?:(?:generate|write|save|create)\s+(?:the |an? )?(?:file|output)\s+(?:at|to|as)(?:\s+the requested path,?\s+or)?|(?:config(?:uration)?\s+)?default\s*:)\s*(?:\.\/[\w.@/-]+(?:\s+\/\s+|,?\s+or\s+))*$/iu;
+  /\b(?:(?:generate|write|save|create)\s+(?:the |an? )?(?:file|output)\s+(?:at|to|as)(?:\s+the requested path,?\s+or)?|(?:config(?:uration)?\s+)?default\s*:)\s*(?:\.\/[\p{L}\p{M}\p{N}_.@/-]+(?:\s+\/\s+|,?\s+or\s+))*$/iu;
 const OTHER_ROOT_QUALIFIER =
   /\b(?:that|another)\s+(?:directory|checkout|repository|skill)['’]s\s*$/iu;
 
