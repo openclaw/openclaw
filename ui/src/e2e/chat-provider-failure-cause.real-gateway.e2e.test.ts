@@ -182,13 +182,15 @@ suite.define(() => {
           await page.getByRole("button", { name: "Send message", exact: true }).click();
           await expect.poll(() => failures.count(), { timeout: 60_000 }).toBe(priorFailures + 1);
           const failure = failures.last();
+          await expect
+            .poll(() => terminalCodes, { timeout: 60_000 })
+            .toContain("degenerate_output");
           await openPrivateChatDocument(page, entryUrl);
           await failure.waitFor();
           const shot = process.env.OPENCLAW_E2E_SHOT;
           if (shot) {
             await page.screenshot({ path: `${shot}-collapsed.png`, animations: "disabled" });
           }
-          expect(terminalCodes).toContain("degenerate_output");
           await expect.poll(() => failure.textContent()).toContain("returned only blank output");
           expect(await failure.textContent()).not.toContain("Tool-call argument stream exceeded");
         },
