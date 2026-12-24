@@ -353,7 +353,7 @@ it("rebuilds a persisted v2026.11.5 CJK scope hash on normal search", async () =
   await closeManager(reopened);
 });
 
-it.each(["enable", "force", "change paths", "interrupt", "media folder"] as const)(
+it.each(["enable", "force", "change paths", "interrupt", "media folder", "append audio"] as const)(
   "reuses text only for additive media indexing: %s",
   async (mode) => {
     const media = path.join(fixture.paths.workspace, "media");
@@ -366,7 +366,7 @@ it.each(["enable", "force", "change paths", "interrupt", "media folder"] as cons
       mediaModalities: () => ["image", "audio"],
       create: async () => ({ provider: null }),
     });
-    const folder = mode === "media folder";
+    const folder = mode === "media folder" || mode === "append audio";
     if (folder) {
       await fixture.seedSessionTranscript({
         sessionId: "media-upgrade",
@@ -381,6 +381,8 @@ it.each(["enable", "force", "change paths", "interrupt", "media folder"] as cons
       });
     }
     const reports = { path: path.join(fixture.paths.workspace, "reports"), pattern: "*.md" };
+    const existing = mode === "append audio" ? [{ path: media, pattern: "**/*.png" }] : [];
+    const pattern = mode === "append audio" ? "**/*.wav" : "**/*.{png,wav}";
     const config = (enabled: boolean) =>
       fixture.createConfig({
         provider: "gemini",
@@ -389,7 +391,7 @@ it.each(["enable", "force", "change paths", "interrupt", "media folder"] as cons
         fallback: "none",
         ...(folder ? { sources: ["memory", "sessions"], sessionMemory: true } : {}),
         extraPaths: folder
-          ? [reports, ...(enabled ? [{ path: media, pattern: "**/*.{png,wav}" }] : [])]
+          ? [reports, ...existing, ...(enabled ? [{ path: media, pattern }] : [])]
           : !enabled && mode === "change paths"
             ? []
             : [media],

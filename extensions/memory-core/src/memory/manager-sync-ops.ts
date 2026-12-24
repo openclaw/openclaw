@@ -176,23 +176,32 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
     if (scopeHash === this.resolveConfiguredMemoryScopeHash(text)) {
       return true;
     }
-    // A user with only Markdown globs needs to add a media root at opt-in.
-    // Recognize simple positive extension lists, never guess about arbitrary globs.
-    const previous = extraPaths.filter((entry) => {
+    const isMediaOnly = (entry: (typeof extraPaths)[number]) => {
       if (typeof entry === "string" || !entry.pattern) {
-        return true;
+        return false;
       }
       const match = /^(?:\*\*\/)?\*\.(?:([a-z0-9]+)|\{([a-z0-9]+(?:,[a-z0-9]+)+)\})$/iu.exec(
         entry.pattern,
       );
       const suffixes = match?.[1] ?? match?.[2];
-      return !suffixes
+      return suffixes
         ?.split(",")
         .every((ext) => classifyMemoryMultimodalPath(`file.${ext}`, multimodal));
-    });
+    };
+    const previous = extraPaths.filter((entry) => !isMediaOnly(entry));
+    const removed = extraPaths.length - previous.length;
+    if (removed === 0) {
+      return false;
+    }
+    if (scopeHash === this.resolveConfiguredMemoryScopeHash(text, previous)) {
+      return true;
+    }
+    const last = extraPaths.at(-1);
     return (
-      previous.length !== extraPaths.length &&
-      scopeHash === this.resolveConfiguredMemoryScopeHash(text, previous)
+      removed > 1 &&
+      last !== undefined &&
+      isMediaOnly(last) === true &&
+      scopeHash === this.resolveConfiguredMemoryScopeHash(text, extraPaths.slice(0, -1))
     );
   }
 
