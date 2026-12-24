@@ -50,6 +50,185 @@ defineDiscordVoiceTests((harness) => {
     );
   });
 
+  it("writes the batch question before an assistant final received while transcription is pending", async () => {
+    const f = await fixture("bidi");
+    const batch = createDeferred<void>();
+    transcribeAudioFileMock.mockImplementationOnce(async () => {
+      await batch.promise;
+      return { text: "The question?" };
+    });
+    await startTranscripts(f.manager, f.sink);
+    const receiving = f.begin(OWNER);
+    await vi.waitFor(() => expect(f.streams.has(OWNER)).toBe(true));
+    f.streams.get(OWNER)!.end(Buffer.alloc(96_000, 1));
+    await receiving;
+    try {
+      await vi.waitFor(() => expect(transcribeAudioFileMock).toHaveBeenCalledOnce());
+      lastRealtimeBridgeParams().onTranscript?.("assistant", "The answer.", true);
+      expect(f.sink).not.toHaveBeenCalled();
+    } finally {
+      batch.resolve();
+      await f.entry.processingQueue;
+    }
+    await vi.waitFor(() =>
+      expect(f.sink.mock.calls.map(([u]) => u.text)).toEqual(["The question?", "The answer."]),
+    );
+  });
+
+  it("records an answer after an earlier chunk was transcribed during the same input", async () => {
+    const f = await fixture("bidi", false, {
+      tools: { media: { audio: { maxBytes: 192_044 } } },
+    });
+    await startTranscripts(f.manager, f.sink);
+    const receiving = f.begin(OWNER);
+    await vi.waitFor(() => expect(f.streams.has(OWNER)).toBe(true));
+    const stream = f.streams.get(OWNER)!;
+    try {
+      stream.write(Buffer.alloc(192_000, 1));
+      await vi.waitFor(() => expect(f.sink).toHaveBeenCalledOnce());
+      stream.end(Buffer.alloc(192_000, 2));
+      await receiving;
+      await f.entry.processingQueue;
+      lastRealtimeBridgeParams().onTranscript?.("assistant", "The answer.", true);
+      await vi.waitFor(() =>
+        expect(f.sink.mock.calls.map(([u]) => u.text)).toEqual([
+          "audio-1-192000",
+          "audio-2-192000",
+          "The answer.",
+        ]),
+      );
+    } finally {
+      stream.end();
+      await receiving;
+    }
+  });
+
+  it("records an assistant final flushed by the provider during leave", async () => {
+    const f = await fixture("bidi");
+    await startTranscripts(f.manager, f.sink);
+    await f.audio(OWNER, 1);
+    const provider = lastRealtimeBridgeParams();
+    realtimeSessionMock.close.mockImplementationOnce(() => {
+      provider.onTranscript?.("assistant", "Closing answer.", true);
+    });
+    await f.manager.leave({ guildId: "g1" });
+    expect(f.sink.mock.calls.map(([u]) => u.text)).toEqual([expect.any(String), "Closing answer."]);
+    expect(f.sink).toHaveBeenLastCalledWith(
+      expect.objectContaining({ speaker: { id: "assistant", label: "Assistant" } }),
+    );
+  });
+
+  it("waits for the realtime question write before saving the answer", async () => {
+    const f = await fixture("bidi");
+    transcribeAudioFileMock.mockResolvedValue(unavailable);
+    await startTranscripts(f.manager, f.sink);
+    await f.audio(OWNER, 1);
+    const stored = createDeferred<void>();
+    f.sink.mockImplementationOnce(() => stored.promise);
+    const provider = lastRealtimeBridgeParams();
+    try {
+      provider.onTranscript?.("user", "Realtime question?", true);
+      provider.onTranscript?.("assistant", "Realtime answer.", true);
+      expect(f.sink.mock.calls.map(([u]) => u.text)).toEqual(["Realtime question?"]);
+    } finally {
+      stored.resolve();
+    }
+    await vi.waitFor(() =>
+      expect(f.sink.mock.calls.map(([u]) => u.text)).toEqual([
+        "Realtime question?",
+        "Realtime answer.",
+      ]),
+    );
+  });
+
+  it("does not write a pending answer after the meeting capture is replaced", async () => {
+    const f = await fixture("bidi");
+    const batch = createDeferred<void>();
+    transcribeAudioFileMock.mockImplementationOnce(async () => {
+      await batch.promise;
+      return { text: "Old question?" };
+    });
+    await startTranscripts(f.manager, f.sink);
+    const receiving = f.begin(OWNER);
+    await vi.waitFor(() => expect(f.streams.has(OWNER)).toBe(true));
+    f.streams.get(OWNER)!.end(Buffer.alloc(96_000, 1));
+    await receiving;
+    const replacement = vi.fn();
+    try {
+      await vi.waitFor(() => expect(transcribeAudioFileMock).toHaveBeenCalledOnce());
+      lastRealtimeBridgeParams().onTranscript?.("assistant", "Old answer.", true);
+      await startTranscripts(f.manager, replacement, "notes-2");
+    } finally {
+      batch.resolve();
+      await f.entry.processingQueue;
+    }
+    await Promise.resolve();
+    expect(f.sink).not.toHaveBeenCalled();
+    expect(replacement).not.toHaveBeenCalled();
+  });
+
+  it("does not hold leave for an answer waiting on an unresolved batch", async () => {
+    const f = await fixture("bidi");
+    const batch = createDeferred<void>();
+    transcribeAudioFileMock.mockImplementationOnce(async () => {
+      await batch.promise;
+      return { text: "Question?" };
+    });
+    await startTranscripts(f.manager, f.sink);
+    const receiving = f.begin(OWNER);
+    await vi.waitFor(() => expect(f.streams.has(OWNER)).toBe(true));
+    f.streams.get(OWNER)!.end(Buffer.alloc(96_000, 1));
+    await receiving;
+    try {
+      await vi.waitFor(() => expect(transcribeAudioFileMock).toHaveBeenCalledOnce());
+      lastRealtimeBridgeParams().onTranscript?.("assistant", "Answer.", true);
+      await f.manager.leave({ guildId: "g1" });
+    } finally {
+      batch.resolve();
+      await f.entry.processingQueue;
+    }
+    expect(f.sink.mock.calls.map(([u]) => u.text)).not.toContain("Answer.");
+  });
+
+  it("settles an in-flight answer on leave without waiting for a later unresolved input", async () => {
+    const f = await fixture("bidi");
+    const stored = createDeferred<void>();
+    const batch = createDeferred<void>();
+    await startTranscripts(f.manager, f.sink);
+    await f.audio(OWNER, 1);
+    f.sink.mockImplementationOnce(() => stored.promise);
+    lastRealtimeBridgeParams().onTranscript?.("assistant", "First answer.", true);
+    transcribeAudioFileMock.mockImplementationOnce(async () => {
+      await batch.promise;
+      return { text: "Second question?" };
+    });
+    const previousStream = f.streams.get(OWNER);
+    const receiving = f.begin(OWNER);
+    await vi.waitFor(() => expect(f.streams.get(OWNER)).not.toBe(previousStream));
+    f.streams.get(OWNER)!.end(Buffer.alloc(96_000, 2));
+    await receiving;
+    let leave: Promise<unknown> | undefined;
+    try {
+      await vi.waitFor(() => expect(transcribeAudioFileMock).toHaveBeenCalledTimes(2));
+      lastRealtimeBridgeParams().onTranscript?.("assistant", "Second answer.", true);
+      leave = f.manager.leave({ guildId: "g1" });
+      const finished = vi.fn();
+      void leave.then(finished);
+      await Promise.resolve();
+      expect(finished).not.toHaveBeenCalled();
+      stored.resolve();
+      await leave;
+      expect(finished).toHaveBeenCalledOnce();
+    } finally {
+      stored.resolve();
+      batch.resolve();
+      await f.entry.processingQueue;
+      await leave;
+    }
+    expect(f.sink.mock.calls.map(([u]) => u.text)).toContain("First answer.");
+    expect(f.sink.mock.calls.map(([u]) => u.text)).not.toContain("Second answer.");
+  });
+
   it.each(["resolve", "reject", "synchronous"] as const)(
     "retains final recording through provider close (%s) before completing leave",
     async (completion) => {

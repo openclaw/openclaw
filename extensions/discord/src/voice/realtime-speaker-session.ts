@@ -1,5 +1,6 @@
 import type { DiscordAccountConfig, OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
   buildRealtimeVoiceSpeakExactMessage,
   createRealtimeVoiceSessionHarness,
@@ -64,7 +65,14 @@ export class DiscordRealtimeSpeakerSession {
   private readonly playback: DiscordRealtimePlayback<AgentProxyConsultState>;
   private readonly turns: DiscordRealtimeTurns;
   private readonly consults: DiscordRealtimeConsults;
-  private replyCapture: VoiceSessionEntry["transcripts"];
+  private replyInput: DiscordRealtimeRecordingInput | undefined;
+  private assistantTail: Promise<void> | undefined;
+  private assistantInFlight: Promise<void> | undefined;
+  private assistantPending = 0;
+  private assistantBytes = 0;
+  private assistantWaitingForInput = 0;
+  private assistantIsClosed = false;
+  private readonly assistantClosed = createDeferred<void>();
   private readonly recording: DiscordRealtimeRecording;
   private lifecycle: {
     status: "inactive" | "starting" | "active" | "closing" | "stopped";
@@ -156,6 +164,8 @@ export class DiscordRealtimeSpeakerSession {
       markProviderGenerationObserved: () => this.markProviderGenerationObserved(),
       stopTerminally: () => {
         this.lifecycle.status = "stopped";
+        this.assistantIsClosed = true;
+        this.assistantClosed.resolve();
         this.consults.close();
       },
       wakeNameRequired: () => this.isWakeNameRequired(),
@@ -272,6 +282,12 @@ export class DiscordRealtimeSpeakerSession {
         if (this.lifecycle.status === "stopped") {
           return;
         }
+        if (isFinal && role === "assistant") {
+          const suppressed = this.playback.suppressDuplicateControlSpeech(text);
+          if (!suppressed) {
+            this.recordAssistantFinal(text);
+          }
+        }
         if (this.lifecycle.status === "closing") {
           if (role === "user" && isFinal && text.trim()) {
             this.recording.transcript(text.trim());
@@ -279,20 +295,6 @@ export class DiscordRealtimeSpeakerSession {
           return;
         }
         this.markProviderGenerationObserved();
-        if (isFinal && role === "assistant") {
-          const suppressed = this.playback.suppressDuplicateControlSpeech(text);
-          const capture = this.replyCapture;
-          if (!suppressed && this.outputEnabled && text.trim() && capture?.isCurrent()) {
-            void this.trackOperation(async () => {
-              await publishRecordingUtterance(
-                capture,
-                this.params.entry,
-                { id: "assistant", label: "Assistant" },
-                { text: text.trim(), startedAt: Date.now() },
-              );
-            }).catch(() => logger.warn("discord voice: assistant transcript publication failed"));
-          }
-        }
         if (role !== "user") {
           return;
         }
@@ -345,6 +347,8 @@ export class DiscordRealtimeSpeakerSession {
       onClose: (reason) => {
         if (!this.isStopped()) {
           this.lifecycle.status = "stopped";
+          this.assistantIsClosed = true;
+          this.assistantClosed.resolve();
           this.params.onTerminalError(
             new Error(`Realtime provider closed unexpectedly: ${reason}`),
           );
@@ -384,6 +388,8 @@ export class DiscordRealtimeSpeakerSession {
     const finish = () => {
       const dispose = () => {
         this.lifecycle.status = "stopped";
+        this.assistantIsClosed = true;
+        this.assistantClosed.resolve();
         this.providerContinuityEpoch += 1;
         this.harness.close();
         this.turns.clear();
@@ -391,8 +397,14 @@ export class DiscordRealtimeSpeakerSession {
         this.realtimeProviderId = undefined;
       };
       const recordingCompletion = this.recording.finish();
-      if (recordingCompletion) {
-        return recordingCompletion.finally(dispose);
+      const assistantCompletion =
+        this.assistantWaitingForInput === 0
+          ? this.assistantTail
+          : this.assistantInFlight?.catch(() => undefined);
+      if (recordingCompletion || assistantCompletion) {
+        return Promise.all([recordingCompletion, assistantCompletion])
+          .then(() => {})
+          .finally(dispose);
       }
       dispose();
       return undefined;
@@ -426,7 +438,7 @@ export class DiscordRealtimeSpeakerSession {
       throw new Error("Discord realtime speaker input is closed");
     }
     const turn = this.turns.beginSpeakerTurn(context, userId);
-    this.replyCapture = undefined;
+    this.replyInput = undefined;
     if (recordingInput) {
       this.recording.attach(recordingInput, { id: userId, label: context.speakerLabel });
     }
@@ -435,7 +447,7 @@ export class DiscordRealtimeSpeakerSession {
       sendInputAudio: (audio, receipt) => {
         if (!closed) {
           recordingInput?.submit(receipt);
-          this.replyCapture = recordingInput?.eligible ? receipt?.capture : undefined;
+          this.replyInput = recordingInput?.captureEligible ? recordingInput : undefined;
           this.lastActivityAt = Date.now();
           turn.sendInputAudio(audio);
         }
@@ -572,6 +584,78 @@ export class DiscordRealtimeSpeakerSession {
     });
   }
 
+  private recordAssistantFinal(text: string): void {
+    const input = this.replyInput;
+    const capture = input?.capture;
+    const trimmed = text.trim();
+    if (
+      this.assistantIsClosed ||
+      !this.outputEnabled ||
+      !trimmed ||
+      !input?.captureEligible ||
+      !capture?.isCurrent()
+    ) {
+      return;
+    }
+    const bytes = Buffer.byteLength(trimmed);
+    if (this.assistantPending >= 1_000 || bytes > 1024 * 1024 - this.assistantBytes) {
+      logger.warn("discord voice: assistant transcript backlog exceeded");
+      return;
+    }
+    const startedAt = Date.now();
+    const providerEpoch = this.providerContinuityEpoch;
+    const waitingForInput = !input.complete;
+    this.assistantPending += 1;
+    this.assistantBytes += bytes;
+    this.assistantWaitingForInput += Number(waitingForInput);
+    const publish = async () => {
+      if (waitingForInput) {
+        await Promise.race([input.whenComplete(), this.assistantClosed.promise]);
+        this.assistantWaitingForInput -= 1;
+      }
+      const idle = this.recording.whenIdle();
+      if (idle) {
+        await Promise.race([idle, this.assistantClosed.promise]);
+      }
+      if (
+        this.assistantIsClosed ||
+        this.lifecycle.status === "stopped" ||
+        this.providerContinuityEpoch !== providerEpoch ||
+        !input.captureEligible ||
+        !capture.isCurrent()
+      ) {
+        return;
+      }
+      const publication = Promise.resolve(
+        publishRecordingUtterance(
+          capture,
+          this.params.entry,
+          { id: "assistant", label: "Assistant" },
+          { text: trimmed, startedAt },
+        ),
+      );
+      this.assistantInFlight = publication;
+      try {
+        await publication;
+      } finally {
+        if (this.assistantInFlight === publication) {
+          this.assistantInFlight = undefined;
+        }
+      }
+    };
+    const operation = () => this.trackOperation(publish);
+    const tail = (this.assistantTail ? this.assistantTail.then(operation) : operation())
+      .catch(() => logger.warn("discord voice: assistant transcript publication failed"))
+      .finally(() => {
+        this.assistantPending -= 1;
+        this.assistantBytes -= bytes;
+        if (this.assistantTail === tail) {
+          this.assistantTail = undefined;
+        }
+      });
+    this.assistantTail = tail;
+  }
+
   private async trackOperation<T>(operation: () => Promise<T>): Promise<T> {
     this.activeOperations += 1;
     try {
@@ -655,7 +739,7 @@ export class DiscordRealtimeSpeakerSession {
       this.lifecycle.status = "starting";
     }
     this.providerContinuityEpoch += 1;
-    this.replyCapture = undefined;
+    this.replyInput = undefined;
     this.recording.close();
     this.consults.resetProviderContinuity();
     this.turns.resetProviderContinuity();

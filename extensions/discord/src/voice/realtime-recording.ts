@@ -16,7 +16,9 @@ export class DiscordRealtimeRecordingInput {
   startedAt: number | undefined;
   hasAudio = false;
   eligible = true;
+  captureEligible = true;
   unavailable: boolean;
+  private readonly completion = createDeferred<void>();
   private readonly sealed = { audio: false, batch: false };
   private pending = 0;
   onChange: (() => void) | undefined;
@@ -37,8 +39,9 @@ export class DiscordRealtimeRecordingInput {
     }
     if (!receipt?.capture || receipt.capture !== this.capture) {
       this.eligible = false;
+      this.captureEligible = false;
     }
-    this.onChange?.();
+    this.changed();
   }
 
   observeBatch(result: Promise<DiscordVoiceSegmentOutcome>): void {
@@ -58,22 +61,34 @@ export class DiscordRealtimeRecordingInput {
       )
       .finally(() => {
         this.pending -= 1;
-        this.onChange?.();
+        this.changed();
       });
   }
 
   exclude(): void {
     this.eligible = false;
-    this.onChange?.();
+    this.captureEligible = false;
+    this.changed();
   }
 
   seal(input: "audio" | "batch"): void {
     this.sealed[input] = true;
-    this.onChange?.();
+    this.changed();
   }
 
   get complete(): boolean {
     return this.sealed.audio && this.sealed.batch && this.pending === 0;
+  }
+
+  whenComplete(): Promise<void> {
+    return this.completion.promise;
+  }
+
+  private changed(): void {
+    this.onChange?.();
+    if (this.complete) {
+      this.completion.resolve();
+    }
   }
 }
 
@@ -86,6 +101,7 @@ export class DiscordRealtimeRecording {
   private unavailable = false;
   private stopped = false;
   private publishing = false;
+  private idleCompletion: ReturnType<typeof createDeferred<void>> | undefined;
   private finishCompletion: ReturnType<typeof createDeferred<void>> | undefined;
   private bytes = 0;
   private finals: Array<{ text: string; bytes: number; startedAt?: number }> = [];
@@ -159,6 +175,10 @@ export class DiscordRealtimeRecording {
     void this.publish();
   }
 
+  whenIdle(): Promise<void> | undefined {
+    return this.idleCompletion?.promise;
+  }
+
   finish(): void | Promise<void> {
     if (this.finishCompletion) {
       return this.finishCompletion.promise;
@@ -189,6 +209,7 @@ export class DiscordRealtimeRecording {
       return;
     }
     this.publishing = true;
+    this.idleCompletion = createDeferred<void>();
     try {
       while (this.finals.length > 0 && !this.stopped && this.inputs.size === 0) {
         const capture = this.capture;
@@ -210,6 +231,8 @@ export class DiscordRealtimeRecording {
       }
     } finally {
       this.publishing = false;
+      this.idleCompletion?.resolve();
+      this.idleCompletion = undefined;
       if (this.finishCompletion) {
         this.close();
       }
