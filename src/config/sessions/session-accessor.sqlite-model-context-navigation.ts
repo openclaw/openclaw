@@ -426,10 +426,10 @@ export function readCompactedModelContextNavigation(
       // Before the first reply after a compaction, only earlier rows name the model or message.
       const earlier = new Map(pending);
       const isMessage = (entry: ContextEntry) => entry.type === "message";
-      for (const matches of [isModelContextSource, ...(kind === "fork" ? [isMessage] : [])]) {
-        if ([...rows.values()].some(({ entry }) => matches(entry))) {
-          continue;
-        }
+      const missing = [isModelContextSource, ...(kind === "fork" ? [isMessage] : [])].filter(
+        (matches) => ![...rows.values()].some(({ entry }) => matches(entry)),
+      );
+      for (const matches of missing) {
         const candidates = activeRows
           .where("active.active_position", "<", start)
           .where("identity.event_type", "in", ["message", "model_change"])
