@@ -19,6 +19,7 @@ import { resolveClientVoiceRunBinding } from "../../talk/client-voice-session.js
 import { projectPublicLifecycleChatError } from "../server-chat-error-kind.js";
 import {
   listTalkRealtimeRelayRunCalls,
+  reserveTalkRealtimeRelaySpeech,
   speakTalkRealtimeRelayLaterText,
   submitTalkRealtimeRelayRunResult,
 } from "../talk/relay/operations.js";
@@ -36,7 +37,9 @@ type SteeredConsultReply =
 type Waiter = {
   registeredAt: number;
   activeRunSpeaksFinal: boolean;
+  takesText: boolean;
   addText: (text: string) => void;
+  supersede: () => void;
   settle: (reply: Exclude<SteeredConsultReply, { kind: "text" }>) => void;
 };
 
@@ -65,6 +68,7 @@ function awaitSteeredConsultReply(
   activeRunId: string,
   options: {
     activeRunSpeaksFinal: boolean;
+    onReplyText: () => void;
     onLaterText: (text: string) => void;
     onActiveRunAborted: () => void;
   },
@@ -104,11 +108,20 @@ function awaitSteeredConsultReply(
   const waiter: Waiter = {
     registeredAt: ++tick,
     activeRunSpeaksFinal: options.activeRunSpeaksFinal,
+    takesText: true,
     addText: (text) => {
       if (replied) {
         options.onLaterText(text);
       } else {
+        options.onReplyText();
         settleReply({ kind: "text", text });
+      }
+    },
+    supersede: () => {
+      if (replied) {
+        waiter.takesText = false;
+      } else {
+        waiter.settle({ kind: "ended" });
       }
     },
     settle: (result) => {
@@ -257,11 +270,13 @@ function deliver(watch: ActiveRunWatch, rawText: string, openedAt: number, runEn
     return;
   }
   watch.lastCompleted = text;
-  const eligible = watch.waiters.filter((waiter) => waiter.registeredAt < openedAt);
+  const eligible = watch.waiters.filter(
+    (waiter) => waiter.takesText && waiter.registeredAt < openedAt,
+  );
   const newest = eligible.findLast((waiter) => !(runEnded && waiter.activeRunSpeaksFinal));
   for (const waiter of eligible) {
     if (waiter !== newest) {
-      waiter.settle({ kind: "ended" });
+      waiter.supersede();
     }
   }
   newest?.addText(text);
@@ -287,18 +302,20 @@ export function beginSteeredConsultReply(params: {
     return undefined;
   }
   const activeRunSpeaksFinal = resolveClientVoiceRunBinding(steeredRunId) !== undefined;
+  const spokenRunId = activeRunSpeaksFinal ? steeredRunId : undefined;
   const laterTextStop = new AbortController();
-  const replyDone = createDeferredCore();
-  let previousText: Promise<void> = replyDone.promise;
+  let turn: ReturnType<typeof reserveTalkRealtimeRelaySpeech> | undefined;
   const { reply, cancel: endWait } = awaitSteeredConsultReply(steeredRunId, {
     activeRunSpeaksFinal,
+    onReplyText: () => {
+      turn = reserveTalkRealtimeRelaySpeech(calls, spokenRunId);
+    },
     onLaterText: (text) => {
-      previousText = speakTalkRealtimeRelayLaterText({
+      void speakTalkRealtimeRelayLaterText({
         calls,
         text,
-        after: previousText,
         signal: laterTextStop.signal,
-        ...(activeRunSpeaksFinal ? { activeRunId: steeredRunId } : {}),
+        ...(spokenRunId ? { activeRunId: spokenRunId } : {}),
       });
     },
     onActiveRunAborted: () => laterTextStop.abort(),
@@ -306,7 +323,7 @@ export function beginSteeredConsultReply(params: {
   const cancel = () => {
     laterTextStop.abort();
     endWait();
-    replyDone.resolve();
+    turn?.release();
   };
   const submitReply = async (abortSignal: AbortSignal) => {
     const settled = await reply;
@@ -324,19 +341,25 @@ export function beginSteeredConsultReply(params: {
         calls,
         signal: AbortSignal.any([abortSignal, laterTextStop.signal]),
         result: { result: text },
-        ...(activeRunSpeaksFinal ? { spoken: { activeRunId: steeredRunId, text } } : {}),
+        turn,
+        ...(spokenRunId ? { spoken: { activeRunId: spokenRunId, text } } : {}),
       });
       return laterTextStop.signal.aborted && !abortSignal.aborted ? cancelCalls() : accepted;
+    };
+    const submitError = (errorMessage: string) => {
+      turn = reserveTalkRealtimeRelaySpeech(calls);
+      return submitTalkRealtimeRelayRunResult({
+        calls,
+        signal: abortSignal,
+        result: { error: errorMessage },
+        turn,
+      });
     };
     const submission =
       settled.kind === "text"
         ? submitText(settled.text)
         : settled.kind === "error"
-          ? submitTalkRealtimeRelayRunResult({
-              calls,
-              signal: abortSignal,
-              result: { error: settled.errorMessage },
-            })
+          ? submitError(settled.errorMessage)
           : cancelCalls();
     const accepted = await racePromiseWithAbortSignal(submission, abortSignal).catch(
       (error: unknown) => {
@@ -359,7 +382,7 @@ export function beginSteeredConsultReply(params: {
         return await submitReply(abortSignal);
       } finally {
         abortSignal.removeEventListener("abort", cancel);
-        replyDone.resolve();
+        turn?.release();
       }
     },
   };

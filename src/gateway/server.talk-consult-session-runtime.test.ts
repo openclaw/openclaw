@@ -49,7 +49,11 @@ import { createTalkClientAgentConsultRunner } from "./talk/client-agent-consult.
 import { retainTalkClientRunAuthority } from "./talk/client-run-authority.js";
 import { resolveTalkAgentConsultAuthority } from "./talk/client-tool-authority.js";
 import { createIdleRelayProvider } from "./talk/relay/index.test-support.js";
-import { closeRelaySession, submitTalkRealtimeRelayToolResult } from "./talk/relay/operations.js";
+import {
+  acknowledgeTalkRealtimeRelayMark,
+  closeRelaySession,
+  submitTalkRealtimeRelayToolResult,
+} from "./talk/relay/operations.js";
 import { createTalkRealtimeRelaySession } from "./talk/relay/session-create.js";
 import { relaySessions } from "./talk/relay/state.js";
 import { rememberUnifiedTalkSession } from "./talk/session-registry.js";
@@ -663,9 +667,12 @@ async function openRelay() {
   const sendUserMessage = vi.fn<(text: string) => void>();
   const provider = createIdleRelayProvider();
   const createBridge = provider.createBridge;
-  let endResponse = () => {};
+  let playResponse = () => {};
   provider.createBridge = (request) => {
-    endResponse = () => request.onResponseDone?.({ status: "completed" });
+    playResponse = () => {
+      request.onAudio(Buffer.alloc(48));
+      request.onResponseDone?.({ status: "completed" });
+    };
     return Object.assign(createBridge(request), {
       submitToolResult,
       sendUserMessage,
@@ -691,6 +698,14 @@ async function openRelay() {
   });
   const calls = new Map<string, string>();
   const submitClientResult = (event: string, payload: unknown) => {
+    const relayEvent = asOptionalRecord(payload);
+    if (relayEvent?.type === "mark") {
+      const markName = String(relayEvent.markName);
+      queueMicrotask(() =>
+        acknowledgeTalkRealtimeRelayMark({ relaySessionId, connId: connectionId, markName }),
+      );
+      return;
+    }
     const chat = event === "chat" ? asOptionalRecord(payload) : undefined;
     const callId = calls.get(String(chat?.runId));
     if (callId && chat?.state === "final") {
@@ -708,7 +723,7 @@ async function openRelay() {
     session: expectDefined(relaySessions.get(relaySessionId), "relay session"),
     submitToolResult,
     sendUserMessage,
-    endResponse: () => endResponse(),
+    playResponse: () => playResponse(),
     calls,
   };
 }
@@ -828,7 +843,7 @@ it.each([
     say("m1", lookup);
     lookUp();
     await vi.waitFor(() => expect(chatEvents(steered)).toEqual([EMPTY_FINAL]));
-    relay.endResponse();
+    relay.playResponse();
     say("m2", networkName);
     lookUp();
     const spokenPrompts = forced ? [lookup, networkName] : [networkName];
@@ -840,14 +855,16 @@ it.each([
     expect(providerResults(steered)).toEqual(forced ? [] : [{ result: lookup }]);
     expect(chatEvents(steered)).toHaveLength(1);
 
-    relay.endResponse();
+    relay.playResponse();
     await submitTalkRealtimeRelayToolResult({
       relaySessionId: relay.session.id,
       connId: connectionId,
       callId: expectDefined(relay.calls.get(active.consultRunId), "active consult call"),
       result: { result: `${lookup}\n\n${networkName}\n\nStorage is fine.` },
     });
-    expect(providerResults(active.consultRunId)).toEqual([{ result: "Storage is fine." }]);
+    await vi.waitFor(() =>
+      expect(providerResults(active.consultRunId)).toEqual([{ result: "Storage is fine." }]),
+    );
   } finally {
     await active.finish();
   }
@@ -1048,7 +1065,7 @@ it("gives commentary after a tool call to the newest of several steered voice co
     await vi.waitFor(() =>
       expect(providerResults(newer)).toEqual([{ result: "SHARED_COMMENTARY_REPLY" }]),
     );
-    relay.endResponse();
+    relay.playResponse();
     await vi.waitFor(() => expect(providerResults(older)).toEqual([CLIENT_PLACEHOLDER]));
   } finally {
     await active.finish();

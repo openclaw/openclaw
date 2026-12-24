@@ -302,6 +302,7 @@ export type RelaySession = {
   unspokenAnswers?: Map<string, (writer: ClientVoiceSessionWriter) => Promise<void>>;
   spokenSteeredReplies?: Map<string, Set<string>>;
   pendingSteeredReplies?: Map<string, Promise<unknown>>;
+  steeredSpeech?: Promise<unknown>;
   provider: string;
   activeAgentToolCalls: Map<string, RelayAgentRunRegistration>;
   toolCalls: RelayToolCallLedger;

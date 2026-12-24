@@ -64,6 +64,7 @@ import {
   registerTalkRealtimeRelayAgentRun,
   sendTalkRealtimeRelayAudio as sendRelayAudio,
   steerTalkRealtimeRelayAgentRun,
+  reserveTalkRealtimeRelaySpeech,
   speakTalkRealtimeRelayLaterText,
   submitTalkRealtimeRelayRunResult,
   submitTalkRealtimeRelayToolResult,
@@ -1656,6 +1657,25 @@ describe("talk realtime gateway relay", () => {
     });
   });
 
+  function playResponse(
+    session: { relaySessionId: string },
+    request: RealtimeVoiceBridgeCreateRequest | undefined,
+  ) {
+    const context = relaySessions.get(session.relaySessionId)?.context;
+    if (context) {
+      const { broadcastToConnIds } = context;
+      context.broadcastToConnIds = (...args) => {
+        broadcastToConnIds(...args);
+        for (const { markName } of eventPayloads([{ payload: args[1] }], "mark")) {
+          const target = { ...relayTarget(session), markName: String(markName) };
+          queueMicrotask(() => acknowledgeTalkRealtimeRelayMark(target));
+        }
+      };
+    }
+    request?.onAudio(Buffer.alloc(48));
+    request?.onResponseDone?.({ status: "completed" });
+  }
+
   async function speakSteeredReply(
     session: { relaySessionId: string },
     request: RealtimeVoiceBridgeCreateRequest | undefined,
@@ -1666,24 +1686,30 @@ describe("talk realtime gateway relay", () => {
     request?.onResponseDone?.({ status: "completed" });
     await registerRun(session, "steered-call", "run-steered");
     const accepted = await submitSteeredReply(text, activeRunId);
-    request?.onResponseDone?.({ status: "completed" });
+    playResponse(session, request);
     return accepted;
   }
 
   const steeredCalls = (connId = "conn-1") => listTalkRealtimeRelayRunCalls(connId, "run-steered");
 
-  function submitSteeredReply(
+  async function submitSteeredReply(
     text: string,
     activeRunId: string,
     signal = new AbortController().signal,
     calls = steeredCalls(),
+    turn = reserveTalkRealtimeRelaySpeech(calls, activeRunId),
   ) {
-    return submitTalkRealtimeRelayRunResult({
-      calls,
-      signal,
-      result: { result: text },
-      spoken: { activeRunId, text },
-    });
+    try {
+      return await submitTalkRealtimeRelayRunResult({
+        calls,
+        signal,
+        turn,
+        result: { result: text },
+        spoken: { activeRunId, text },
+      });
+    } finally {
+      turn.release();
+    }
   }
 
   it("settles a fully repeated forced final without another speech request", async () => {
@@ -1860,10 +1886,11 @@ describe("talk realtime gateway relay", () => {
       await registerRun(session, "steered", "run-steered");
       const reply = "a".repeat(length);
       await submitSteeredReply(reply, "run-1");
-      captured.request?.onResponseDone?.({ status: "completed" });
+      playResponse(session, captured.request);
       await nextEventLoopTurn();
 
       await submitResult(session, "call-1", { result: `${reply}\n\nStorage is fine.` });
+      await nextEventLoopTurn();
 
       expect(submitToolResult).toHaveBeenLastCalledWith(
         "call-1",
@@ -1898,10 +1925,26 @@ describe("talk realtime gateway relay", () => {
     ensureActiveRelayTurnId(session.relaySessionId);
     consultCall(captured.request, "call-1", "call-1", "Check the storage");
     consultCall(captured.request, "item-steered", "steered-call", "And the photos?");
-    // A provider ends its response after a tool call and does not wait for the result.
     captured.request?.onResponseDone?.({ status: "completed" });
     await registerRun(session, "call-1", "run-1");
     await registerRun(session, "steered-call", "run-steered");
+    const endResponse = async () => {
+      captured.request?.onResponseDone?.({ status: "completed" });
+      await vi.advanceTimersByTimeAsync(0);
+    };
+    const speak = () => captured.request?.onAudio(Buffer.alloc(48_000));
+    const acknowledged = new Set<string>();
+    const acknowledge = (markName: string) => {
+      acknowledged.add(markName);
+      acknowledgeTalkRealtimeRelayMark({ ...relayTarget(session), markName });
+    };
+    const acknowledgeAll = async () => {
+      const marks = eventPayloads(events, "mark").map(({ markName }) => String(markName));
+      for (const markName of marks.filter((name) => !acknowledged.has(name))) {
+        acknowledge(markName);
+      }
+      await vi.advanceTimersByTimeAsync(0);
+    };
     return {
       session,
       request: captured.request,
@@ -1913,13 +1956,15 @@ describe("talk realtime gateway relay", () => {
       setConnected: (value: boolean) => {
         connected = value;
       },
-      endResponse: async () => {
-        captured.request?.onResponseDone?.({ status: "completed" });
-        await vi.advanceTimersByTimeAsync(0);
+      endResponse,
+      speak,
+      acknowledge,
+      acknowledgeAll,
+      playResponse: async () => {
+        speak();
+        await endResponse();
+        await acknowledgeAll();
       },
-      speak: () => captured.request?.onAudio(Buffer.alloc(48_000)),
-      acknowledge: (markName: string) =>
-        acknowledgeTalkRealtimeRelayMark({ ...relayTarget(session), markName }),
       playbackMark: () => String(findEventPayload(events, "mark").markName),
     };
   }
@@ -1931,7 +1976,6 @@ describe("talk realtime gateway relay", () => {
     }
     await fixture.endResponse();
     const submission = submitSteeredReply("Photos are added.", "run-1");
-    // Nothing to wait for: Android gives up on this request after 15 seconds.
     const submitFinal = () =>
       submitResult(fixture.session, "call-1", {
         result: "Photos are added.\n\nStorage is fine.",
@@ -1948,7 +1992,7 @@ describe("talk realtime gateway relay", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(submitFinal()).toBeUndefined();
     expect(fixture.submitToolResult).toHaveBeenCalledOnce();
-    await fixture.endResponse();
+    await fixture.playResponse();
 
     expect(fixture.submitToolResult.mock.calls).toEqual([
       ["steered-call", { result: "Photos are added." }, undefined],
@@ -1961,9 +2005,18 @@ describe("talk realtime gateway relay", () => {
   const speakLaterText = (
     text: string,
     signal = new AbortController().signal,
-    activeRunId = "run-1",
-    after: Promise<unknown> = submitSteeredReply("I'll look that up.", "run-1", signal),
-  ) => speakTalkRealtimeRelayLaterText({ calls: laterCalls, text, after, signal, activeRunId });
+    replyFirst = true,
+  ) => {
+    if (replyFirst) {
+      void submitSteeredReply("I'll look that up.", "run-1", signal);
+    }
+    return speakTalkRealtimeRelayLaterText({
+      calls: laterCalls,
+      text,
+      signal,
+      activeRunId: "run-1",
+    });
+  };
   let laterCalls: ReturnType<typeof steeredCalls> = [];
 
   it("speaks later text after the reply and leaves both out of the final", async () => {
@@ -1985,7 +2038,7 @@ describe("talk realtime gateway relay", () => {
     expect(fixture.submitUserMessage).not.toHaveBeenCalled();
     fixture.acknowledge(String(eventPayloads(fixture.events, "mark").at(-1)?.markName));
     await later;
-    await fixture.endResponse();
+    await fixture.playResponse();
 
     expect(fixture.submitUserMessage.mock.calls).toEqual([
       [expect.stringContaining(LOOKUP_ANSWER), { signal: expect.any(AbortSignal) }],
@@ -2025,8 +2078,8 @@ describe("talk realtime gateway relay", () => {
     const fixture = await createSteeredPlaybackFixture();
     laterCalls = steeredCalls();
     const { signal } = new AbortController();
-    const first = speakLaterText("First.", signal);
-    const second = speakLaterText("Second.", signal, "run-1", first);
+    void speakLaterText("First.", signal);
+    const second = speakLaterText("Second.", signal, false);
     const texts = () => fixture.submitUserMessage.mock.calls.map(([text]) => text);
 
     await vi.advanceTimersByTimeAsync(5_000);
@@ -2090,7 +2143,7 @@ describe("talk realtime gateway relay", () => {
         ].filter((text) => text.includes("Storage is fine."));
       await vi.advanceTimersByTimeAsync(5_000);
       expect(sent()).toEqual([]);
-      await fixture.endResponse();
+      await fixture.playResponse();
 
       expect(sent()).toHaveLength(1);
       expect(sent()[0]).not.toContain(LOOKUP_ANSWER);
@@ -2104,10 +2157,10 @@ describe("talk realtime gateway relay", () => {
     const fixture = await createSteeredPlaybackFixture(undefined, { confirmsSpeech: false });
     laterCalls = steeredCalls();
     const { signal } = new AbortController();
+    void submitSteeredReply("I'll look that up.", "run-1", signal);
     const later = speakTalkRealtimeRelayLaterText({
       calls: laterCalls,
       text: LOOKUP_ANSWER,
-      after: submitSteeredReply("I'll look that up.", "run-1", signal),
       signal,
       activeRunId,
     });
@@ -2195,7 +2248,7 @@ describe("talk realtime gateway relay", () => {
       fixture.setConnected(true);
       await vi.advanceTimersByTimeAsync(250);
       await expect(submission).resolves.toBe(true);
-      await fixture.endResponse();
+      await fixture.playResponse();
       await submitResult(fixture.session, "call-1", {
         result: "Photos are added.\n\nStorage is fine.",
       });
@@ -2246,12 +2299,7 @@ describe("talk realtime gateway relay", () => {
     const fixture = await createSteeredPlaybackFixture();
     laterCalls = steeredCalls();
     const reply = "I'll look that up.";
-    const acknowledgeAll = async () => {
-      for (const { markName } of eventPayloads(fixture.events, "mark")) {
-        fixture.acknowledge(String(markName));
-      }
-      await vi.advanceTimersByTimeAsync(0);
-    };
+    const { acknowledgeAll } = fixture;
     if (interrupted === "before") {
       fixture.speak();
     }
@@ -2269,7 +2317,7 @@ describe("talk realtime gateway relay", () => {
     await fixture.endResponse();
     if (interrupted !== "reply") {
       await acknowledgeAll();
-      const later = speakLaterText(LOOKUP_ANSWER, undefined, "run-1", submission);
+      const later = speakLaterText(LOOKUP_ANSWER, undefined, false);
       await vi.advanceTimersByTimeAsync(0);
       await later;
       fixture.speak();
@@ -2293,6 +2341,82 @@ describe("talk realtime gateway relay", () => {
       undefined,
     );
   });
+
+  it.each([
+    { label: "a silent reply", silent: "reply", limit: false },
+    { label: "a silent later text", silent: "later", limit: false },
+    { label: "a silent reply whose response never ends", silent: "reply", limit: true },
+    { label: "a reply that only a cut off response spoke before", silent: "after", limit: false },
+  ])("keeps $label in the final", async ({ silent, limit }) => {
+    const fixture = await createSteeredPlaybackFixture();
+    laterCalls = steeredCalls();
+    const reply = "I'll look that up.";
+    if (silent === "after") {
+      fixture.speak();
+    }
+    const submission = submitSteeredReply(reply, "run-1");
+    await fixture.acknowledgeAll();
+    await submission;
+    if (silent === "after") {
+      fixture.speak();
+      fixture.request?.onClearAudio("barge-in");
+      await fixture.endResponse();
+    }
+    if (limit) {
+      void submitResult(fixture.session, "call-1", { result: `${reply}\n\nStorage is fine.` });
+      await vi.advanceTimersByTimeAsync(10_100);
+    } else if (silent === "later") {
+      await fixture.playResponse();
+      await speakLaterText(LOOKUP_ANSWER, undefined, false);
+    }
+    await fixture.endResponse();
+    const kept = silent === "later" ? LOOKUP_ANSWER : reply;
+    await submitResult(fixture.session, "call-1", { result: `${kept}\n\nStorage is fine.` });
+
+    expect(fixture.submitToolResult).toHaveBeenLastCalledWith(
+      "call-1",
+      { result: `${kept}\n\nStorage is fine.` },
+      undefined,
+    );
+  });
+
+  it.each([{ dropped: false }, { dropped: true }])(
+    "speaks replies to several consults one after another (one dropped: $dropped)",
+    async ({ dropped }) => {
+      const fixture = await createSteeredPlaybackFixture();
+      const consults = ["run-steered"];
+      for (const id of ["second", "third"]) {
+        consultCall(fixture.request, `item-${id}`, `${id}-call`, `And the ${id}?`);
+        await registerRun(fixture.session, `${id}-call`, `run-${id}`);
+        consults.push(`run-${id}`);
+      }
+      fixture.speak();
+      await fixture.endResponse();
+      const stop = new AbortController();
+      const turns = consults.map((runId) => {
+        const calls = listTalkRealtimeRelayRunCalls("conn-1", runId);
+        return { runId, calls, turn: reserveTalkRealtimeRelaySpeech(calls, "run-1") };
+      });
+      for (const { runId, calls, turn } of turns.toReversed()) {
+        const signal = runId === "run-second" ? stop.signal : new AbortController().signal;
+        void submitSteeredReply(`Reply to ${runId}.`, "run-1", signal, calls, turn);
+      }
+      if (dropped) {
+        stop.abort();
+      }
+      const sent = () => fixture.submitToolResult.mock.calls.map(([callId]) => callId);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent()).toEqual([]);
+
+      const expected = ["steered-call", ...(dropped ? [] : ["second-call"]), "third-call"];
+      await fixture.acknowledgeAll();
+      for (let count = 1; count <= expected.length; count += 1) {
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(sent()).toEqual(expected.slice(0, count));
+        await fixture.playResponse();
+      }
+    },
+  );
 
   it("answers a call with the cancellation after its held reply was stopped", async () => {
     const fixture = await createSteeredPlaybackFixture();

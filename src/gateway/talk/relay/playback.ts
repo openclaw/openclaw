@@ -7,6 +7,12 @@ import {
 
 const PLAYBACK_ACK_GRACE_MS = 10_000;
 
+type RequestedText = {
+  onUnspoken: () => void;
+  responsesLeft: number;
+  hasAudio: boolean;
+};
+
 type OpenResponse = {
   count: number;
   requestedAtMs: number;
@@ -15,21 +21,26 @@ type OpenResponse = {
 };
 
 export class RelayPlaybackBoundary {
+  queuedFrames = 0;
   private estimatedEndMs = 0;
   private response?: OpenResponse;
   private unheard = false;
-  private readonly unheardTexts = new Set<() => void>();
+  private readonly unheardTexts = new Set<RequestedText>();
   private readonly openCalls = new Set<string>();
   private readonly waiting = new Map<string, () => void>();
 
   constructor(private readonly sendMark: (markName: string) => void) {}
 
   queued(byteLength: number): void {
+    this.queuedFrames += 1;
     const durationMs = realtimeVoiceAudioDurationMs(
       REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ,
       byteLength,
     );
     this.estimatedEndMs = Math.max(Date.now(), this.estimatedEndMs) + durationMs;
+    for (const text of this.unheardTexts) {
+      text.hasAudio ||= text.responsesLeft === 1;
+    }
   }
 
   wait(signal?: AbortSignal): void | Promise<void> {
@@ -74,29 +85,50 @@ export class RelayPlaybackBoundary {
     return this.openCalls.has(callId);
   }
 
-  responseRequested(
-    alreadyResponding: boolean,
-    continuesResponse = false,
-    onInterrupted?: () => void,
-  ): void {
+  responseRequested(params: {
+    alreadyResponding: boolean;
+    continuesResponse?: boolean;
+    framesBefore: number;
+    onUnspoken?: () => void;
+  }): void {
+    const { alreadyResponding, continuesResponse = false, onUnspoken } = params;
     this.unheard = true;
-    if (onInterrupted) {
-      this.unheardTexts.add(onInterrupted);
-    }
     if (this.response) {
       this.response.count += continuesResponse ? 0 : 1;
       this.response.requestedAtMs = Date.now();
-    } else {
-      this.openResponse(alreadyResponding && !continuesResponse ? 2 : 1);
+    }
+    const { count } =
+      this.response ?? this.openResponse(alreadyResponding && !continuesResponse ? 2 : 1);
+    if (onUnspoken) {
+      const responsesLeft = continuesResponse ? 1 : count;
+      this.unheardTexts.add({
+        onUnspoken,
+        responsesLeft,
+        hasAudio: responsesLeft === 1 && this.queuedFrames > params.framesBefore,
+      });
     }
   }
 
   responseEnded(): void {
     this.openCalls.clear();
-    if (this.response && --this.response.count <= 0) {
+    if (!this.response) {
+      return;
+    }
+    this.endTexts(1);
+    if (--this.response.count <= 0) {
       this.closeResponse();
       if (this.unheardTexts.size > 0) {
         void this.wait();
+      }
+    }
+  }
+
+  private endTexts(responses: number): void {
+    for (const text of this.unheardTexts) {
+      text.responsesLeft = Math.max(0, text.responsesLeft - responses);
+      if (text.responsesLeft === 0 && !text.hasAudio) {
+        this.unheardTexts.delete(text);
+        text.onUnspoken();
       }
     }
   }
@@ -122,6 +154,7 @@ export class RelayPlaybackBoundary {
           return;
         }
         if (this.response === response) {
+          this.endTexts(response.count);
           this.closeResponse();
         }
         settle();
@@ -156,7 +189,6 @@ export class RelayPlaybackBoundary {
   }
 
   interrupted(): void {
-    // Gemini reports the response that a new prompt cut off as interrupted, then answers the prompt.
     if (this.response && this.response.count > 1) {
       this.clearAudio();
     } else {
@@ -165,8 +197,8 @@ export class RelayPlaybackBoundary {
   }
 
   release(): void {
-    for (const onInterrupted of this.unheardTexts) {
-      onInterrupted();
+    for (const { onUnspoken } of this.unheardTexts) {
+      onUnspoken();
     }
     this.unheardTexts.clear();
     this.unheard = false;

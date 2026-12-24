@@ -20,6 +20,7 @@ import { buildRealtimeVoiceAgentCancelProviderResult } from "../../talk/agent-ru
 import { resolveClientVoiceRunBinding } from "../../talk/client-voice-session.js";
 import {
   listTalkRealtimeRelayRunCalls,
+  reserveTalkRealtimeRelaySpeech,
   speakTalkRealtimeRelayLaterText,
   submitTalkRealtimeRelayRunResult,
 } from "../talk/relay/operations.js";
@@ -151,6 +152,7 @@ describe("steered realtime Talk consult reply", () => {
       {
         calls: relayCalls("talk-conn", "consult-1"),
         signal: expect.any(AbortSignal),
+        turn: expect.any(Object),
         result: { result: "I'll add the photos too." },
       },
     ]);
@@ -333,22 +335,26 @@ describe("steered realtime Talk consult reply", () => {
   it("speaks later text in order, once the reply is out, until the active run is stopped", async () => {
     const submission = createDeferredCore<boolean>();
     vi.mocked(submitTalkRealtimeRelayRunResult).mockReturnValueOnce(submission.promise);
-    const spoken = createDeferredCore();
-    vi.mocked(speakTalkRealtimeRelayLaterText).mockReturnValueOnce(spoken.promise);
+    const sharedCalls = relayCalls("talk-conn", "consult-1") as ReturnType<
+      typeof listTalkRealtimeRelayRunCalls
+    >;
+    vi.mocked(listTalkRealtimeRelayRunCalls).mockReturnValue(sharedCalls);
     steer("consult-1");
     preamble("p1", "end", LOOKUP);
     preamble("p2", "end", ANSWER);
     preamble("p3", "end", "Anything else?");
-    const [first, second] = laterTexts("consult-1");
+    const [, second] = laterTexts("consult-1");
+    const next = reserveTalkRealtimeRelaySpeech(sharedCalls);
     let replyOut = false;
-    void first?.after.then(() => (replyOut = true));
+    void next
+      .waitForEarlier(sharedCalls[0]!.session, new AbortController().signal)
+      ?.then(() => (replyOut = true));
     await vi.waitFor(() => expect(submissions("consult-1")).toHaveLength(1));
     expect(replyOut).toBe(false);
-    expect(second?.after).toBe(spoken.promise);
 
     submission.resolve(true);
     await settledResults("consult-1");
-    expect(replyOut).toBe(true);
+    await vi.waitFor(() => expect(replyOut).toBe(true));
     expect(second?.signal.aborted).toBe(false);
     emit("lifecycle", { phase: "end", aborted: true });
     expect(second?.signal.aborted).toBe(true);
@@ -580,6 +586,26 @@ describe("steered realtime Talk consult reply", () => {
     ]);
     expect(submissions("consult-waiting").at(-1)?.signal.aborted).toBe(false);
     expect(deliveryErrors.get("consult-waiting")).toBeUndefined();
+  });
+
+  it("drops a held reply on stop after a newer consult took over", async () => {
+    const submission = createDeferredCore<boolean>();
+    vi.mocked(submitTalkRealtimeRelayRunResult).mockReturnValueOnce(submission.promise);
+    const listenersBefore = runListeners.live;
+    steer("consult-old");
+    preamble("p1", "end", ANSWER);
+    await vi.waitFor(() => expect(submissions("consult-old")).toHaveLength(1));
+    steer("consult-new");
+    preamble("p2", "end", "Anything else?");
+    expect(await settledResults("consult-new")).toEqual([{ result: "Anything else?" }]);
+    expect(submissions("consult-old")[0]?.signal.aborted).toBe(false);
+
+    emit("lifecycle", { phase: "end", aborted: true });
+    expect(submissions("consult-old")[0]?.signal.aborted).toBe(true);
+    submission.resolve(true);
+    expect((await settledResults("consult-old")).at(-1)).toEqual(cancelled);
+    expect(laterTexts("consult-old")).toEqual([]);
+    expect(runListeners.live).toBe(listenersBefore);
   });
 
   it("drops its listener and timer once the active run ends", async () => {
