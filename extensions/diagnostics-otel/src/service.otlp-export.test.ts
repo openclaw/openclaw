@@ -21,6 +21,7 @@ import {
 import { expect, onTestFinished, test, vi } from "vitest";
 import { runModelCallAndCaptureTraceparent } from "../../../test/e2e/qa-lab/runtime/otel-model-call.test-support.js";
 import { startLocalOtlpReceiver } from "../../../test/e2e/qa-lab/runtime/otel-test-support.js";
+import { createControlUiTelemetryRelay } from "./service-control-ui-relay.js";
 import { createDiagnosticsOtelService } from "./service.js";
 import {
   captureOtelDiagnostics,
@@ -37,9 +38,13 @@ import {
   registeredOtelLogs,
   startOtelService,
   startOtlpReceiver,
+  SPAN_ID,
+  TRACE_ID,
 } from "./service.test-helpers.js";
 
-const sdk = installRealOtelSdkTestHarness();
+const sdk = installRealOtelSdkTestHarness({
+  env: ["OTEL_RESOURCE_ATTRIBUTES", "OTEL_NODE_RESOURCE_DETECTORS", "OTEL_SERVICE_NAME"],
+});
 const collector = "https://collector.example.com/otlp";
 
 const emit = (event: Parameters<typeof emitTrustedDiagnosticEventWithPrivateData>[0]) =>
@@ -49,6 +54,56 @@ function releasePreloadedOtelGlobals() {
   clearOtelGlobals();
   process.env[PRELOAD_ENV] = "0";
 }
+
+test.each([false, true])(
+  "shares Gateway identity with Control UI spans (operator overrides: %s)",
+  async (override) => {
+    releasePreloadedOtelGlobals();
+    if (override) {
+      process.env.OTEL_NODE_RESOURCE_DETECTORS = "env,process,serviceinstance";
+    }
+    process.env.OTEL_RESOURCE_ATTRIBUTES = override
+      ? "deployment.environment.name=test,service.instance.id=blue,service.version=custom"
+      : "deployment.environment.name=test";
+    const receiver = await startOtlpReceiver();
+    onTestFinished(() => receiver.close());
+    const exported = vi.spyOn(OTLPTraceExporter.prototype, "export");
+    onTestFinished(() => exported.mockRestore());
+    const relay = createControlUiTelemetryRelay();
+    const service = createDiagnosticsOtelService(relay, "1.2.3");
+    const ctx = createOtelContext(receiver.endpoint, { traces: true });
+    ctx.internalDiagnostics!.getRuntimeIdentity = () => ({ processInstanceId: "process-1" });
+    ctx.config.diagnostics!.otel!.controlUi = true;
+    ctx.config.diagnostics!.otel!.serviceName = "gateway";
+    await service.start(ctx);
+    try {
+      await emitRealSdkSignals();
+      const span = {
+        name: "ui.click",
+        traceId: TRACE_ID,
+        spanId: SPAN_ID,
+        startTimeUnixNano: "1000000",
+        endTimeUnixNano: "2000000",
+      };
+      relay.relay({ traces: { resourceSpans: [{ scopeSpans: [{ spans: [span] }] }] } });
+    } finally {
+      await service.stop?.(ctx);
+    }
+    const spans = exported.mock.calls.flatMap(([batch]) => batch);
+    for (const [name, serviceName] of [
+      ["openclaw.run", "gateway"],
+      ["ui.click", "gateway-control-ui"],
+    ]) {
+      expect(spans.find((span) => span.name === name)?.resource.attributes).toMatchObject({
+        "service.name": serviceName,
+        "service.instance.id": override ? "blue" : "process-1",
+        "service.version": override ? "custom" : "1.2.3",
+        "deployment.environment.name": "test",
+        "process.pid": process.pid,
+      });
+    }
+  },
+);
 
 async function collectSignals(
   configure: (ctx: ReturnType<typeof createOtelContext>, endpoint: string) => void,

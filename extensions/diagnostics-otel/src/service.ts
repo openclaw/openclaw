@@ -6,7 +6,11 @@ import * as resources from "@opentelemetry/resources";
 import type { LoggerProvider } from "@opentelemetry/sdk-logs";
 import { MeterProvider, PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
 import { BatchSpanProcessor, TracerProvider } from "@opentelemetry/sdk-trace";
-import { ATTR_SERVICE_NAME } from "@opentelemetry/semantic-conventions";
+import {
+  ATTR_SERVICE_INSTANCE_ID,
+  ATTR_SERVICE_NAME,
+  ATTR_SERVICE_VERSION,
+} from "@opentelemetry/semantic-conventions";
 import { asFiniteNumberInRange } from "openclaw/plugin-sdk/number-runtime";
 import type { OpenClawPluginService, PluginLogger } from "openclaw/plugin-sdk/plugin-entry";
 import { registerUnhandledRejectionHandler } from "openclaw/plugin-sdk/runtime-env";
@@ -151,6 +155,7 @@ type DiagnosticsOtelState = {
 
 export function createDiagnosticsOtelService(
   controlUiRelay?: ControlUiTelemetryRelay,
+  serviceVersion?: string,
 ): OpenClawPluginService {
   let state: DiagnosticsOtelState = {};
   let preserveExporterRoutesOnNextStop = false;
@@ -390,12 +395,19 @@ export function createDiagnosticsOtelService(
         metricsToOtlp,
       );
       let spanProcessor: BatchSpanProcessor | undefined;
+      let detectedResource = resource;
       if (tracesToOtlp || metricsToOtlp) {
         try {
-          const detectedResource = resources
-            .detectResources({
-              detectors: resolveResourceDetectors(),
+          const identity = internalDiagnostics?.getRuntimeIdentity?.();
+          const detectors = resolveResourceDetectors().filter(
+            (detector) => !identity || detector !== resources.serviceInstanceIdDetector,
+          );
+          detectedResource = resources
+            .resourceFromAttributes({
+              [ATTR_SERVICE_INSTANCE_ID]: identity?.processInstanceId,
+              [ATTR_SERVICE_VERSION]: serviceVersion,
             })
+            .merge(resources.detectResources({ detectors }))
             .merge(resource);
           const sdkMetricsEnabled = otelCore.getBooleanFromEnv(
             "OTEL_NODE_EXPERIMENTAL_SDK_METRICS",
@@ -534,9 +546,9 @@ export function createDiagnosticsOtelService(
         const processor = spanProcessor;
         const controlUiLogger = diagnosticsLogs.logProvider?.getLogger("openclaw-control-ui");
         controlUiRelay?.bind({
-          resource: resources.resourceFromAttributes({
-            [ATTR_SERVICE_NAME]: `${serviceName}-control-ui`,
-          }),
+          resource: detectedResource.merge(
+            resources.resourceFromAttributes({ [ATTR_SERVICE_NAME]: `${serviceName}-control-ui` }),
+          ),
           captureContent,
           exportSpan: (span) => processor.onEnd(span),
           ...(controlUiLogger ? { emitLog: (record) => controlUiLogger.emit(record) } : {}),

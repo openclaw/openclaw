@@ -89,6 +89,12 @@ Config keys win over environment variables. A signal-specific variable wins over
 | `OTEL_SEMCONV_STABILITY_OPT_IN`                                                                                                                                                                                                   | `gen_ai_latest_experimental` uses the latest GenAI span names, `CLIENT` span kind, and `gen_ai.provider.name` instead of `gen_ai.system`.                |
 | `OPENCLAW_OTEL_PRELOADED`                                                                                                                                                                                                         | `1` when another preload or host process already registered OpenTelemetry. The plugin then uses those trace and metric providers and never changes them. |
 
+When several Gateways share a collector, use `service.instance.id` to match Gateway and Control UI spans. By default it identifies the running Gateway process, and `service.version` is the OpenClaw version. To keep a label across restarts, set a unique ID for each Gateway. The `env` detector reads these overrides:
+
+```bash
+export OTEL_RESOURCE_ATTRIBUTES=service.instance.id=gateway-blue,deployment.environment.name=production
+```
+
 ### Migrate from Jaeger propagation
 
 Services that read only W3C headers cannot read Jaeger's `uber-trace-id` or `uberctx-*` headers. Switching some services but not others breaks traces.
