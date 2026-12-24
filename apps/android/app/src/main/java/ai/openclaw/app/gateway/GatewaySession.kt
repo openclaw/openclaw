@@ -1130,7 +1130,7 @@ class GatewaySession(
     private var connectHandshakeJob: Job? = null
 
     private var networkRestoreProbe: Job? = null
-    private var networkRestoreProbeTimeoutMs = 0L
+    private var networkRestoreProbeOnForeground = false
 
     @Volatile
     private var tickIntervalMs = 30_000L
@@ -1607,12 +1607,15 @@ class GatewaySession(
     fun probeOnForeground() {
       if ((socket?.queueSize() ?: 0) > 64 * 1024) return
       val missedTwoTicks = target.options.role == "operator" && SystemClock.elapsedRealtime() - lastInboundAtMs > 2 * tickIntervalMs
-      probeAfterNetworkRestore(timeoutMs = if (missedTwoTicks) 2_000 else 15_000)
+      probeAfterNetworkRestore(timeoutMs = if (missedTwoTicks) 2_000 else 15_000, onForeground = true)
     }
 
-    fun probeAfterNetworkRestore(timeoutMs: Long = 15_000) {
+    fun probeAfterNetworkRestore(
+      timeoutMs: Long = 15_000,
+      onForeground: Boolean = false,
+    ) {
       synchronized(lifecycleLock) {
-        if (!isReady() || (networkRestoreProbe?.isActive == true && timeoutMs <= networkRestoreProbeTimeoutMs)) return
+        if (!isReady() || (networkRestoreProbe?.isActive == true && (onForeground || !networkRestoreProbeOnForeground))) return
         networkRestoreProbe?.cancel()
         val probe =
           connectionScope.launch(lifecycleDispatcher, start = CoroutineStart.LAZY) {
@@ -1626,7 +1629,7 @@ class GatewaySession(
             }
           }
         networkRestoreProbe = probe
-        networkRestoreProbeTimeoutMs = timeoutMs
+        networkRestoreProbeOnForeground = onForeground
         probe.start()
       }
     }

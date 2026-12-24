@@ -367,13 +367,16 @@ class GatewaySessionReconnectTest {
           if (networkCheckRunning) assertSame(runningCheck, readField<Any?>(connection, "networkRestoreProbe"))
           val timeout = withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { dispatcher.awaitNextTimeoutRegistration() }
           assertEquals("$role silent for $silentMs ms", limitMs, timeout.delayMs)
-          if (limitMs == 2_000L) {
-            val shortCheck = readField<Job>(connection, "networkRestoreProbe")
+          if (!networkCheckRunning) {
+            val foregroundCheck = readField<Job>(connection, "networkRestoreProbe")
+            harness.session.checkConnectionOnForeground()
+            assertSame(foregroundCheck, readField<Job>(connection, "networkRestoreProbe"))
             harness.session.retryAfterNetworkRestore()
-            assertTrue(shortCheck.isCancelled)
+            assertTrue(foregroundCheck.isCancelled)
             assertEquals(15_000L, withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { dispatcher.awaitNextTimeoutRegistration() }.delayMs)
             val networkCheck = readField<Job>(connection, "networkRestoreProbe")
             harness.session.retryAfterNetworkRestore()
+            harness.session.checkConnectionOnForeground()
             assertSame(networkCheck, readField<Job>(connection, "networkRestoreProbe"))
             assertTrue(networkCheck.isActive)
           }
