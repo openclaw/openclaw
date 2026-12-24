@@ -481,17 +481,19 @@ describe("sessions_send communication boundary", () => {
       policy: { sessionReadAgentOnly: true },
       mayRead: false,
     },
+    { sender: "a parent limited to its children", agentId: "main", child: true, mayRead: true },
   ])("records whether $sender may read the target", async (row) => {
-    const { agentId, sendOnly, policy = {}, mayRead } = row;
+    const { agentId, sendOnly, child, policy = {}, mayRead } = row;
     const agentToAgent = sendOnly ? { send: ["main"] } : undefined;
     state.config = {
       agents: { entries: { main: {}, worker: { tools: { agentToAgent } } } },
       tools: {
-        sessions: { visibility: sendOnly ? "agent" : "all" },
+        sessions: { visibility: child ? "tree" : sendOnly ? "agent" : "all" },
         agentToAgent: { enabled: true, allow: ["main", "worker"] },
       },
     };
-    const input = operation(endpoint("source", {}, agentId), endpoint("target"));
+    const source = endpoint("source", {}, agentId);
+    const input = operation(source, child ? childOf(source) : endpoint("target"));
     const inputProvenance = {
       kind: "inter_session" as const,
       sourceTool: "sessions_send",
@@ -499,9 +501,15 @@ describe("sessions_send communication boundary", () => {
     };
     const target = { agentId: "main", sessionKey: input.target.sessionKey, sessionId: "target" };
     let recorded: boolean | undefined;
-    input.callGateway.mockImplementation(async () => {
+    input.callGateway.mockImplementation(async (request) => {
+      if (request.method === "sessions.describe") {
+        const owner = input.source.sessionKey;
+        const lineage = { parentSessionKey: owner, childOwnerSessionKeys: [owner] };
+        return { session: { ...target, key: target.sessionKey, ...lineage } };
+      }
       recorded = readSessionSendDeliveryAdmission({ ...target, runId: "peer" })?.delivery
         .mayReadTarget;
+      return undefined;
     });
     const send = wrapToolWithSessionReadInvocationPolicy(
       {

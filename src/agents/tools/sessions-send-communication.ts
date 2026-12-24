@@ -617,9 +617,15 @@ export async function prepareSessionsSendCommunication(params: {
           requesterSessionKey: params.source.sessionKey,
           sandboxed,
         });
-        const { sessionId } = readTarget.entry;
+        const { sessionId, archivedAt } = readTarget.entry;
         const { agentId, sessionKey: key } = readTarget;
-        mayReadTarget = (await checkRow({ key, agentId, sessionId })).allowed;
+        const access = await checkRow({
+          key,
+          agentId,
+          sessionId,
+          archived: archivedAt !== undefined,
+        });
+        mayReadTarget = access.allowed;
       }
       await refresh();
       if (
