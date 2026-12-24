@@ -267,7 +267,21 @@ openclaw-appearance-background {
   margin-top: calc(-1 * var(--space-2));
 }
 
+.settings-install-icon-feedback {
+  display: flex;
+  gap: var(--space-3);
+  min-block-size: 1lh;
+}
+
+.settings-install-icon-feedback > [role="status"] {
+  flex: 1;
+}
+
 @media (max-width: 640px) {
+  .settings-install-icon-feedback {
+    min-block-size: 2lh;
+  }
+
   .settings-background-note {
     min-height: calc(3 * 1.5em);
   }

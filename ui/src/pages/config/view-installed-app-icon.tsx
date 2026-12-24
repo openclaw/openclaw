@@ -133,24 +133,26 @@ export function InstalledAppIcon(props: { agentPicture?: string | null }) {
           }
         />
       </div>
-      <Show when={selection.read().installPage}>
-        {(page) => (
-          <a href={page()} rel="noreferrer">
-            {t("configView.appearance.installIcon.openInstallPage")}
-          </a>
-        )}
-      </Show>
-      <span role="status" class="settings-section__desc">
-        {!owner()
-          ? t("configView.appearance.installIcon.signIn")
-          : saving()
-            ? t("configView.appearance.installIcon.saving")
-            : selection.read().temporaryLink
-              ? t("configView.appearance.installIcon.temporaryLink")
-              : currentResult()?.revoked && !selection.read().installPage
-                ? t("configView.appearance.installIcon.revoked")
-                : ""}
-      </span>
+      <div class="settings-section__desc settings-install-icon-feedback">
+        <span role="status">
+          {!owner()
+            ? t("configView.appearance.installIcon.signIn")
+            : saving()
+              ? t("configView.appearance.installIcon.saving")
+              : selection.read().temporaryLink
+                ? t("configView.appearance.installIcon.temporaryLink")
+                : currentResult()?.revoked && !selection.read().installPage
+                  ? t("configView.appearance.installIcon.revoked")
+                  : ""}
+        </span>
+        <Show when={selection.read().installPage}>
+          {(page) => (
+            <a href={page()} rel="noreferrer">
+              {t("configView.appearance.installIcon.openInstallPage")}
+            </a>
+          )}
+        </Show>
+      </div>
       <Show when={!saving() && currentResult()?.error}>
         {(message) => <span role="alert">{message()}</span>}
       </Show>
