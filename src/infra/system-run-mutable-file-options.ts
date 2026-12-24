@@ -146,10 +146,7 @@ const NODE_VALUE_OPTIONS = new Set([
   "--test-skip-pattern",
   "--test-timeout",
 ]);
-const NODE_SCRIPT_FLAGS = new Set([
-  "--cpu-prof",
-  "--experimental-test-coverage",
-  "--heap-prof",
+const V8_TRACE_FLAGS = [
   "--trace-baseline",
   "--trace-baseline-batch-compilation",
   "--trace-deopt",
@@ -164,6 +161,12 @@ const NODE_SCRIPT_FLAGS = new Set([
   "--trace-opt-verbose",
   "--trace-osr",
   "--trace-turbo-inlining",
+];
+const NODE_SCRIPT_FLAGS = new Set([
+  "--cpu-prof",
+  "--experimental-test-coverage",
+  "--heap-prof",
+  ...V8_TRACE_FLAGS.flatMap((flag) => [flag, "--no-" + flag.slice(2), "--no" + flag.slice(2)]),
   "--enable-source-maps",
   "--pending-deprecation",
   "--no-deprecation",

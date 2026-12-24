@@ -414,7 +414,8 @@ function resolvePythonEntry(
         index++;
       }
     } else if (mode.startsWith("c") || (login && mode.startsWith("m"))) {
-      return mode.length > 1 || argv[index + 1] ? "command-text" : null;
+      const hasValue = mode === "c" ? index + 1 < argv.length : Boolean(argv[index + 1]);
+      return mode.length > 1 || hasValue ? "command-text" : null;
     } else if (mode) {
       return login && /^[hV?]/u.test(mode) ? "command-text" : null;
     }
@@ -506,10 +507,12 @@ async function resolveMutableFileOperand(
     if (!isMutableScriptRunner(target)) {
       const selected = plan.wrapperChain.length ? plan.argv[0] : operand.filePath;
       const physical = await resolveExecutableRealPath(selected);
+      const receiver = normalizeExecutableToken(physical ?? "");
       if (
         !physical ||
+        POSIX_SHELL_WRAPPERS.has(receiver) ||
         isDispatchWrapperExecutable(physical) ||
-        isMutableScriptRunner(normalizeExecutableToken(physical))
+        isMutableScriptRunner(receiver)
       ) {
         return "unsupported-forwarding";
       }

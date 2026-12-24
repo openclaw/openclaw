@@ -805,6 +805,8 @@ describe("mutable file operand binding", () => {
 
   it.runIf(process.platform !== "win32").each([
     ["node", "-e ' console.log(1) '"],
+    ["python3", "-c ''"],
+    ["python3", "-uc ''"],
     ["python3", "-c 'print(1)' ' data '"],
     ["node", "--no-warnings -e ' console.log(1) '"],
     ["python3", "-B -c 'print(1)' ' data '"],
@@ -815,6 +817,15 @@ describe("mutable file operand binding", () => {
       const binding = await bind({ kind: "shell", text }, cwd, { PATH: cwd });
       expect(scriptPaths(binding)).toEqual([]);
       await expectRevalidation(binding, cwd);
+    });
+  });
+
+  it.runIf(process.platform !== "win32")("refuses missing Python command text", async () => {
+    await withTempDir("approval-python-missing-", async (cwd) => {
+      for (const text of ["python3 -c", "python3 -uc", "python3 -m ''"]) {
+        const command = { kind: "shell" as const, text };
+        expect((await prepareSystemRunMutableFileBinding({ command, cwd })).ok, text).toBe(false);
+      }
     });
   });
 
@@ -1425,6 +1436,8 @@ describe("mutable file operand binding", () => {
     ["python3", "./job.py"],
     ["pypy3", "./job.py"],
     ["pypy3.10", "./job.py"],
+    ["mksh", "./job.sh"],
+    ["yash", "./job.sh"],
     ["env", "/usr/bin/python3", "./job.py"],
     ["nice", "/usr/bin/python3", "./job.py"],
   ])("refuses a mutable forwarded alias for %s", async (receiver, ...args) => {
@@ -1432,6 +1445,7 @@ describe("mutable file operand binding", () => {
       await fsp.writeFile(path.join(cwd, receiver), "", { mode: 0o755 });
       await fsp.symlink(receiver, path.join(cwd, "runner"));
       await fsp.writeFile(path.join(cwd, "job.py"), "first");
+      await fsp.writeFile(path.join(cwd, "job.sh"), "first");
       const shellCommand = '"$0" "$@"';
       for (const name of [receiver, "runner"]) {
         const argv = ["/bin/sh", "-c", shellCommand, "./" + name, ...args];
@@ -1537,6 +1551,8 @@ describe("mutable file operand binding", () => {
         ["--stack_size=8192"],
         ["--trace-opt", "--trace-deopt", "--trace-file-names"],
         ["--trace_opt_verbose", "--trace-deopt-verbose"],
+        ["--trace-opt", "--no-trace-opt", "--no-trace-deopt"],
+        ["--notrace-opt", "--no_trace_deopt"],
         ["--test", "--experimental-test-coverage", "--test-coverage-lines=80"],
         ["--test", "--experimental-test-coverage", "--test-coverage-include=src/app.mjs"],
         ["--test", "--test-coverage-exclude", "src/*.mjs", "--test-coverage-include", "*.mjs"],
@@ -1575,6 +1591,9 @@ describe("mutable file operand binding", () => {
         ["--trace-opt", "--import", "./other.mjs", "./one.test.mjs"],
         ["--trace-opt", "./one.test.mjs", "./other.mjs"],
         ["--trace-unknown-fixture", "./one.test.mjs"],
+        ["--no-trace-unknown-fixture", "./one.test.mjs"],
+        ["--no-trace-opt", "--import", "./other.mjs", "./one.test.mjs"],
+        ["--no-trace-deopt", "./one.test.mjs", "./other.mjs"],
         ["--stack-size=8192", "--import", "./other.mjs", "./one.test.mjs"],
         ["--test-coverage-lines", "./one.test.mjs"],
         ["--test-coverage-include", "./one.test.mjs"],

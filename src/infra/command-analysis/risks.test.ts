@@ -30,6 +30,25 @@ function expectShellCarrier(argv: string[], expected: string | null) {
 }
 
 describe("command-analysis risks", () => {
+  it("checks unquoted positional words when Zsh glob substitution is active", () => {
+    const forward = (slot: string, ...options: string[]) => [
+      "zsh",
+      "-f",
+      "-o",
+      "GLOB_SUBST",
+      ...options,
+      "-c",
+      slot,
+      "./python<1-9>",
+      "-c",
+      "pass",
+    ];
+    expectInlineEval(forward('$0 "$@"'), "$0");
+    expectNoInlineEval(forward('"$0" "$@"'));
+    expectNoInlineEval(forward('$0 "$@"', "+o", "GLOB_SUBST"));
+    expectInlineEval(["zsh", "-f", "-oglobsubst", "-c", '"$0" $1', "echo", "<1-9>"], "$1");
+  });
+
   it("checks unquoted positional arguments for enabled Bash extended patterns", () => {
     const forward = (slot: string, ...flags: string[]) => [
       "bash",
