@@ -7,13 +7,19 @@ export function learningEstimate() {
   return `Keep caught up runs in the background until the backlog clears, then responds to new messages. Each run uses your model. For example, at $0.04 per chat, 100 chats would cost about $4 and 40 new chats about $1.60 a day. Long chats and later messages can cost more. There is no daily cap. Pause at any time.`;
 }
 
-export function conversationProgress(job: ScribeJob, runs: ScribeRun[], latest?: ScribeRun) {
+export function conversationProgress(
+  job: ScribeJob,
+  runs: ScribeRun[],
+  latest: ScribeRun | undefined,
+  redact: (text: string) => string,
+) {
+  const error = job.state.lastError ? redact(job.state.lastError) : undefined;
   if (!job.enabled) {
-    return job.state.lastError || "Paused by owner";
+    return error || "Paused by owner";
   }
   const report = latest?.report?.summary ?? latest?.summary ?? "";
-  if (job.state.lastError) {
-    return `Retry pending: ${job.state.lastError}`;
+  if (error) {
+    return `Last error: ${error}`;
   }
   if (report.includes("remaining unknown")) {
     return "Inventory changed. Checking again before estimating the backlog.";

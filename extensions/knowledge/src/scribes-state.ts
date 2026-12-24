@@ -45,6 +45,7 @@ type ScribeSession = {
 
 export const supportsLearning = (job: ScribeJob) =>
   job.declarationKey === "knowledge:scribe:conversations" &&
+  (job.sessionTarget === "current" || job.sessionTarget === "isolated") &&
   job.schedule.kind === "cron" &&
   !job.trigger &&
   !job.pacing;

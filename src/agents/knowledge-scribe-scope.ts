@@ -1,9 +1,20 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { isDetachedCronSessionTarget } from "../cron/session-target.js";
 import type { CronStoredJob } from "../cron/types.js";
 import { AsyncContext } from "../shared/async-context.js";
 
 export const memoryImportResult = new AsyncContext<(complete: boolean, refusal?: string) => void>(
   Symbol.for("openclaw.memoryImportResult"),
+);
+
+export type LearningProgress = {
+  report?: string;
+  advanced?: boolean;
+  remaining?: number;
+  incomplete?: number;
+};
+export const learningProgress = new AsyncContext<LearningProgress>(
+  Symbol.for("openclaw.learningProgress"),
 );
 
 export const conversationReadActivity = new WeakMap<
@@ -28,6 +39,7 @@ export function transferConversationReadActivity(source: unknown, target: unknow
 
 export function keepsLearning(job: {
   declarationKey?: unknown;
+  sessionTarget?: unknown;
   payload?: unknown;
   schedule?: unknown;
   trigger?: unknown;
@@ -35,6 +47,8 @@ export function keepsLearning(job: {
 }) {
   if (
     job.declarationKey !== KNOWLEDGE_CONVERSATION_SCRIBE ||
+    typeof job.sessionTarget !== "string" ||
+    !isDetachedCronSessionTarget(job.sessionTarget) ||
     job.trigger ||
     job.pacing ||
     asOptionalRecord(job.schedule)?.kind !== "cron"

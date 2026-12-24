@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { keepsLearning, learningProgress } from "../agents/knowledge-scribe-scope.js";
 import {
   cronTestDeps,
   cronTestInput,
@@ -65,13 +66,80 @@ describe("CronService restart catch-up with dynamic cadence", () => {
         "Settings:\n- Conversations: active and archived, from any time.\n- Keep caught up: continue while work remains and wake on new chat activity.\n",
     },
   });
+  it("settles callback-only writes before webhook delivery and failure alerts", async () => {
+    const { storePath } = await makeStorePath();
+    const sendCronWebhook = vi.fn<NonNullable<CronServiceDeps["sendCronWebhook"]>>(async () => ({
+      status: "delivered",
+    }));
+    const sendCronFailureAlert = vi.fn().mockResolvedValue(undefined);
+    const cron = restartService(storePath, {
+      sendCronWebhook,
+      sendCronFailureAlert,
+      runIsolatedAgentJob: async ({ onPotentialSideEffects }) => {
+        onPotentialSideEffects?.();
+        return { status: "ok", summary: "Scribe status: failed — incomplete" };
+      },
+    });
+    try {
+      await cron.start();
+      const url = "https://example.com/test";
+      const job = await cron.add({
+        ...learning,
+        delivery: { mode: "webhook", to: url },
+        failureAlert: { mode: "webhook", to: url, after: 1 },
+      });
+      vi.setSystemTime(FIRST_RUN_AT);
+      await cron.run(job.id, "due");
+      const saved = await cron.readJob(job.id);
+      expect(saved?.state).toMatchObject({
+        lastRunStatus: "error",
+        nextRunAtMs: FIRST_RUN_AT + 24 * 60 * MINUTE,
+      });
+      expect(sendCronWebhook.mock.calls[0]?.[0].event).toMatchObject({
+        status: "error",
+        error: saved?.state.lastError,
+      });
+      expect(sendCronFailureAlert).not.toHaveBeenCalled();
+    } finally {
+      cron.stop();
+    }
+  });
+  it("does not continue on an unverified model status", async () => {
+    const { storePath } = await makeStorePath();
+    const cron = restartService(storePath, {
+      runIsolatedAgentJob: async () => ({
+        status: "ok",
+        summary: "Scribe status: on — 8 learned, 0 skipped, 0 incomplete, 12 remaining",
+      }),
+    });
+    try {
+      await cron.start();
+      const job = await cron.add(learning);
+      vi.setSystemTime(FIRST_RUN_AT);
+      await cron.run(job.id, "due");
+      expect((await cron.readJob(job.id))?.state.nextRunAtMs).toBe(FIRST_RUN_AT + 24 * 60 * MINUTE);
+    } finally {
+      cron.stop();
+    }
+  });
+  it("leaves shared and retargeted sessions on their fixed schedule", () => {
+    expect(keepsLearning({ ...learning, sessionTarget: "current" })).toBe(true);
+    expect(keepsLearning({ ...learning, sessionTarget: "main" })).toBe(false);
+    expect(keepsLearning({ ...learning, sessionTarget: "session:agent:main:review" })).toBe(false);
+  });
   it("does not retry an operator-stopped continuation", async () => {
     const { storePath } = await makeStorePath();
     const run = vi
       .fn<CronServiceDeps["runIsolatedAgentJob"]>()
-      .mockResolvedValueOnce({
-        status: "ok",
-        summary: "Scribe status: on — 8 learned, 0 skipped, 0 incomplete, 12 remaining",
+      .mockImplementationOnce(async () => {
+        const summary = "Scribe status: on — 8 learned, 0 skipped, 0 incomplete, 12 remaining";
+        Object.assign(learningProgress.getStore()!, {
+          report: summary,
+          advanced: true,
+          remaining: 12,
+          incomplete: 0,
+        });
+        return { status: "ok", summary };
       })
       .mockResolvedValue({
         status: "error",
@@ -96,8 +164,8 @@ describe("CronService restart catch-up with dynamic cadence", () => {
     const { storePath } = await makeStorePath();
     const cron = restartService(storePath, {
       runIsolatedAgentJob: async () => ({
-        status: "ok",
-        summary: "Scribe status: failed — incomplete",
+        status: "error",
+        error: "HTTP 503",
       }),
     });
     try {
@@ -146,10 +214,16 @@ describe("CronService restart catch-up with dynamic cadence", () => {
     const { storePath } = await makeStorePath();
     const run = vi
       .fn<CronServiceDeps["runIsolatedAgentJob"]>()
-      .mockResolvedValueOnce({ status: "ok", summary: "Scribe status: failed — incomplete" })
-      .mockResolvedValue({
-        status: "ok",
-        summary: "Scribe status: on — 1 learned, 0 skipped, 0 incomplete, 0 remaining",
+      .mockResolvedValueOnce({ status: "error", error: "HTTP 503" })
+      .mockImplementation(async () => {
+        const summary = "Scribe status: on — 1 learned, 0 skipped, 0 incomplete, 0 remaining";
+        Object.assign(learningProgress.getStore()!, {
+          report: summary,
+          advanced: true,
+          remaining: 0,
+          incomplete: 0,
+        });
+        return { status: "ok", summary };
       });
     const cron = restartService(storePath, { runIsolatedAgentJob: run });
     try {

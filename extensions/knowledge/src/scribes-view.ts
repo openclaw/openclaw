@@ -105,7 +105,7 @@ function scheduleText(schedule: ScribeJob["schedule"]) {
   return schedule.kind === "event" ? t("knowledge.scribes.schedule.event") : schedule.kind;
 }
 
-function activeMeta(snapshot: ScribeSnapshot) {
+function activeMeta(snapshot: ScribeSnapshot, redact: (text: string) => string) {
   const { status, job, result } = snapshot;
   const meta = el("span", undefined, "scribe-meta");
   const dot = el("span", undefined, "scribe-dot");
@@ -143,7 +143,7 @@ function activeMeta(snapshot: ScribeSnapshot) {
   if (status === "waiting") {
     parts.push(t("knowledge.scribes.slowReply"));
   } else if (status === "failing" && job?.state.lastError) {
-    parts.push(job.state.lastError);
+    parts.push(redact(job.state.lastError));
   } else if (
     result?.summary &&
     status !== "starting" &&
@@ -336,7 +336,7 @@ function activeRow(ui: Page, snapshot: ScribeSnapshot) {
   const row = el("div", undefined, "scribe-row");
   const link = button("", () => openScribe(ui, scribe.id), "scribe-row-link");
   const copy = el("span", undefined, "scribe-copy");
-  copy.append(el("span", scribeTitle(scribe), "scribe-title"), activeMeta(snapshot));
+  copy.append(el("span", scribeTitle(scribe), "scribe-title"), activeMeta(snapshot, ui.errorText));
   link.append(scribeTile(scribe), copy);
   const actions = el("span", undefined, "scribe-actions");
   const chevron = button(
@@ -603,7 +603,10 @@ function detail(ui: Page, snapshot: ScribeSnapshot, detection: ScribeDetection) 
       scheduleValue.append(change);
     }
     if (adaptiveLearning(job)) {
-      facts.push(["Keep caught up", conversationProgress(job, runs, snapshot.lastRun)]);
+      facts.push([
+        "Keep caught up",
+        conversationProgress(job, runs, snapshot.lastRun, ui.errorText),
+      ]);
     }
     facts.push([adaptiveLearning(job) ? "Recovery check" : "Schedule", scheduleValue]);
     if (EDITABLE_SETTINGS.has(scribe.id) && status !== "missing") {

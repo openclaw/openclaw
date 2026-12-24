@@ -1,4 +1,8 @@
-import { keepsLearning } from "../../agents/knowledge-scribe-scope.js";
+import {
+  keepsLearning,
+  learningProgress,
+  type LearningProgress,
+} from "../../agents/knowledge-scribe-scope.js";
 import {
   AGENT_RUN_RESTART_ABORT_ERROR_CODE,
   resolveAgentRunAbortLifecycleFields,
@@ -464,10 +468,18 @@ async function executeJobCoreWithTimeoutUnfinalized(
       },
     };
     watchdog?.start();
-    const corePromise = executeJobCore(state, job, runAbortController.signal, coreOptions);
+    const learning: LearningProgress | undefined = keepsLearning(job) ? {} : undefined;
+    const execute = () => executeJobCore(state, job, runAbortController.signal, coreOptions);
+    const corePromise = learning ? learningProgress.run(learning, execute) : execute();
     commandSettlement = job.payload.kind === "command" ? corePromise : undefined;
     const runPromise = trackAsyncWork(async () => {
       const result = await corePromise;
+      if (learning) {
+        if (hadPotentialSideEffects) {
+          result.hadPotentialSideEffects = true;
+        }
+        settleLearningReport(result, learning);
+      }
       progress.completedCoreResult = result;
       return await deliverPrimaryWebhook(
         state,
@@ -636,9 +648,6 @@ export async function executeJobCoreWithTimeout(
     } finally {
       clearTimeout(timeout);
     }
-  }
-  if (keepsLearning(job)) {
-    settleLearningReport(result);
   }
   return authorCronRunCompletion(job, result);
 }

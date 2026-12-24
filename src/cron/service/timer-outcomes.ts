@@ -412,16 +412,8 @@ export function applyJobResult(
         job.state.lastErrorReason === "rate_limit" || result.rateLimitResetAt !== undefined
           ? "Paused: provider limit reached. Resume when capacity is available."
           : "Paused after three unsuccessful batches. " + (result.error ?? "Check Recent runs.");
-    } else if (
-      learning &&
-      isJobEnabled(job) &&
-      result.nextCheck &&
-      (result.status === "ok" ||
-        (runFailed && !result.hadPotentialSideEffects && !permanentFailure))
-    ) {
-      job.state.pacedNextRunAtMs = scheduleNextRun(
-        result.endedAt + result.nextCheck.delayMs * (runFailed ? previousConsecutiveErrors + 1 : 1),
-      );
+    } else if (learning && isJobEnabled(job) && result.nextCheck && result.status === "ok") {
+      job.state.pacedNextRunAtMs = scheduleNextRun(result.endedAt + result.nextCheck.delayMs);
     } else if (oneShotNextCheck) {
       job.state.pacedNextRunAtMs = scheduleNextRun(
         result.endedAt + Math.max(MIN_REFIRE_GAP_MS, oneShotNextCheck.delayMs),

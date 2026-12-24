@@ -295,7 +295,7 @@ fresh session under **Recent runs**. Manage the job in **Automations**.
 
 ### Keep caught up
 
-New ongoing **All time** chat jobs continue in batches, then wake on activity.
+Choose **The beginning** for ongoing chat learning that continues in batches, then wakes on activity.
 The schedule checks for missed work. Existing jobs keep their instructions and
 schedule until you choose **Keep caught up**. Review the replacement first.
 
@@ -376,13 +376,13 @@ Each run ends its reply with a status line, such as
 
 Per-run targets:
 
-| Scribe                  | Scheduled run                                            | One-time run          |
-| ----------------------- | -------------------------------------------------------- | --------------------- |
-| Learn from chat history | All time with inventory support: up to 8 chats per batch | Every pending chat    |
-| Learn from Granola      | 4 meetings                                               | Every pending meeting |
-| Learn from Mail         | 10 threads, oldest change first; triages at most 80      | Every listed thread   |
-| Learn from Notion       | 8 pages, oldest edit first; fetches at most 40           | Every listed page     |
-| Learn from Slack        | 6 channels with new messages, oldest checkpoint first    | Every channel         |
+| Scribe                  | Scheduled run                                                 | One-time run          |
+| ----------------------- | ------------------------------------------------------------- | --------------------- |
+| Learn from chat history | The beginning with inventory support: up to 8 chats per batch | Every pending chat    |
+| Learn from Granola      | 4 meetings                                                    | Every pending meeting |
+| Learn from Mail         | 10 threads, oldest change first; triages at most 80           | Every listed thread   |
+| Learn from Notion       | 8 pages, oldest edit first; fetches at most 40                | Every listed page     |
+| Learn from Slack        | 6 channels with new messages, oldest checkpoint first         | Every channel         |
 
 A Granola run reports `needs attention` when it left meetings pending and ingested
 none. A meeting stays pending while it is being recorded or its transcript is not
