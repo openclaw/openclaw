@@ -459,6 +459,7 @@ export const workerTaskKinds: ReadonlySet<string> = new Set([
   "session-identity-evidence",
   "projection-status",
   "transcript-message-presence",
+  "transcript-inactive-identity",
   "transcript-anchors",
   "transcript-match",
   "branch-summaries",
