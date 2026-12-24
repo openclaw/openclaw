@@ -29,7 +29,7 @@ internal class RealtimePlayout(
 ) {
   class Session(
     val onState: (Boolean, Any?) -> Unit,
-    val onMark: (String) -> Unit,
+    val onMark: (String, Boolean) -> Unit,
     val onFailure: (String) -> Unit,
   ) {
     @Volatile var active = true
@@ -50,6 +50,7 @@ internal class RealtimePlayout(
       val session: Session,
       val epoch: Long,
       val name: String,
+      val discarded: Boolean,
     ) : Command
 
     data class RefreshState(
@@ -67,6 +68,7 @@ internal class RealtimePlayout(
   private data class Mark(
     val name: String,
     val frame: Long,
+    val discarded: Boolean,
   )
 
   // Epoch changes and admission share one lock: new audio can never overtake its clear.
@@ -142,11 +144,11 @@ internal class RealtimePlayout(
               is Command.Mark -> {
                 if (!command.session.active) continue
                 if (owner === command.session) {
-                  marks += Mark(command.name, writtenFrames)
+                  marks += Mark(command.name, writtenFrames, command.discarded)
                   // An interrupted mark acknowledges only after the queued clear has flushed audio.
                   if (command.epoch == command.session.epoch) poll()
                 } else {
-                  command.session.onMark(command.name)
+                  command.session.onMark(command.name, command.discarded || command.epoch != command.session.epoch)
                 }
               }
 
@@ -190,7 +192,8 @@ internal class RealtimePlayout(
   fun mark(
     session: Session,
     name: String,
-  ) = offer(session, 0) { Command.Mark(session, session.epoch, name) }
+    discarded: Boolean = false,
+  ) = offer(session, 0) { Command.Mark(session, session.epoch, name, discarded) }
 
   fun refreshState(
     session: Session,
@@ -332,7 +335,7 @@ internal class RealtimePlayout(
     val waitingForPresentation = if (hasTimestamp) futureNs > 0 else remainingMs > 0
     val ready = marks.filter { it.frame <= presented }
     marks.removeAll(ready.toSet())
-    if (session.active) ready.forEach { session.onMark(it.name) }
+    if (session.active) ready.forEach { session.onMark(it.name, it.discarded) }
     stalledMs = if (headPosition > lastHeadPosition || waitingForPresentation) 0 else stalledMs + if (periodic) 20 else 0
     lastHeadPosition = headPosition
     if (presented >= writtenFrames && !waitingForPresentation) {
@@ -377,9 +380,9 @@ internal class RealtimePlayout(
       isPlaying = false
       session?.onState(false, statusOwner)
       statusOwner = null
-      val discarded = marks.toList()
+      val retired = marks.toList()
       marks.clear()
-      if (acknowledge && session?.active == true) discarded.forEach { session.onMark(it.name) }
+      if (acknowledge && session?.active == true) retired.forEach { session.onMark(it.name, true) }
     }
   }
 }

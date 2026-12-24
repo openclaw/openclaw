@@ -505,13 +505,17 @@ func makeTestRelaySession(
         onTranscript: onTranscript)
 }
 
-func recordingRelayTransport(_ requests: RealtimeRelayStartupRequestLog) -> RealtimeTalkRelayTransport {
+func recordingRelayTransport(
+    _ requests: RealtimeRelayStartupRequestLog,
+    supportsDiscardedMarks: Bool = false) -> RealtimeTalkRelayTransport
+{
     RealtimeTalkRelayTransport(
         subscribeServerEvents: { _ in AsyncStream { $0.finish() } },
         request: { method, params, _ in
             await requests.record(method: method, params: params)
             return Data("{\"ok\":true}".utf8)
-        })
+        },
+        supportsDiscardedMarks: { supportsDiscardedMarks })
 }
 
 func unusedRealtimeRelayTransport() -> RealtimeTalkRelayTransport {

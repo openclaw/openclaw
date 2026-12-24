@@ -923,6 +923,46 @@ class TalkModeManagerTest {
     }
 
   @Test
+  fun realtimeMarkReportsAudioThatWasNeverPlayed() =
+    runTest {
+      for (supported in listOf(true, false)) {
+        for (dropped in listOf("setPlaybackEnabled", "realtimeOutputSuppressed")) {
+          val discarded = mutableListOf<Boolean?>()
+          val manager =
+            createManager(
+              scope = backgroundScope,
+              realtimePlaybackDispatcher = StandardTestDispatcher(testScheduler),
+            )
+          installRealtimeSession(
+            manager,
+            "relay-1",
+            advertisedCapabilities = if (supported) setOf("talk-mark-discarded") else emptySet(),
+          ) { method, paramsJson ->
+            assertEquals("talk.session.acknowledgeMark", method)
+            discarded +=
+              Json
+                .parseToJsonElement(checkNotNull(paramsJson))
+                .jsonObject["discarded"]
+                ?.jsonPrimitive
+                ?.boolean
+          }
+
+          val drop = { active: Boolean ->
+            if (dropped == "setPlaybackEnabled") manager.setPlaybackEnabled(!active) else setPrivateField(manager, dropped, active)
+          }
+          drop(true)
+          manager.realtimeEvent("""{"relaySessionId":"relay-1","type":"audio","talkEvent":{"turnId":"turn-1"},"audioBase64":"AAA="}""")
+          drop(false)
+          manager.realtimeEvent("""{"relaySessionId":"relay-1","type":"mark","markName":"dropped"}""")
+          manager.realtimeEvent("""{"relaySessionId":"relay-1","type":"mark","markName":"later"}""")
+          runCurrent()
+
+          assertEquals("$dropped (supported=$supported)", listOf(if (supported) true else null, null), discarded)
+        }
+      }
+    }
+
+  @Test
   fun realtimeTranscriptsPopulateVoiceConversation() {
     val manager = createRealtimeManager()
 
@@ -5052,6 +5092,7 @@ class TalkModeManagerTest {
   private fun installRealtimeSession(
     manager: TalkModeManager,
     id: String?,
+    advertisedCapabilities: Set<String> = emptySet(),
     onRequest: (String, String?) -> Unit = { _, _ -> },
   ) {
     setPrivateField(manager, "realtimeSessionId", id)
@@ -5060,7 +5101,7 @@ class TalkModeManagerTest {
         null
       } else {
         val lease =
-          GatewaySession.RequestLease("synthetic-gateway") { method, paramsJson, _, enqueue ->
+          GatewaySession.RequestLease("synthetic-gateway", advertisedCapabilities = advertisedCapabilities) { method, paramsJson, _, enqueue ->
             enqueue { onRequest(method, paramsJson) }
             "{}"
           }

@@ -112,6 +112,11 @@ extension GatewayConnection {
                 await self.supportsServerCapability(
                     .talkSessionCloseDisposition,
                     ifCurrentServerLease: lease) == true
+            },
+            supportsDiscardedMarks: {
+                await self.supportsServerCapability(
+                    .talkMarkDiscarded,
+                    ifCurrentServerLease: lease) == true
             })
     }
 

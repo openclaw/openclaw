@@ -311,9 +311,10 @@ export function acknowledgeTalkRealtimeRelayMark(params: {
   relaySessionId: string;
   connId: string;
   markName: string;
+  discarded?: boolean;
 }): void {
   const session = getRelaySession(params.relaySessionId, params.connId);
-  if (!session.playback.acknowledge(params.markName)) {
+  if (!session.playback.acknowledge(params.markName, params.discarded)) {
     session.bridge.acknowledgeMark(params.markName);
   }
 }

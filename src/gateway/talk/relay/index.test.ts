@@ -1657,7 +1657,7 @@ describe("talk realtime gateway relay", () => {
     });
   });
 
-  function playResponse(
+  async function playResponse(
     session: { relaySessionId: string },
     request: RealtimeVoiceBridgeCreateRequest | undefined,
   ) {
@@ -1674,6 +1674,11 @@ describe("talk realtime gateway relay", () => {
     }
     request?.onAudio(Buffer.alloc(48));
     request?.onResponseDone?.({ status: "completed" });
+    await (vi.isFakeTimers()
+      ? vi.advanceTimersByTimeAsync(5)
+      : new Promise((resolve) => {
+          setTimeout(resolve, 5);
+        }));
   }
 
   async function speakSteeredReply(
@@ -1686,7 +1691,7 @@ describe("talk realtime gateway relay", () => {
     request?.onResponseDone?.({ status: "completed" });
     await registerRun(session, "steered-call", "run-steered");
     const accepted = await submitSteeredReply(text, activeRunId);
-    playResponse(session, request);
+    await playResponse(session, request);
     return accepted;
   }
 
@@ -1886,8 +1891,7 @@ describe("talk realtime gateway relay", () => {
       await registerRun(session, "steered", "run-steered");
       const reply = "a".repeat(length);
       await submitSteeredReply(reply, "run-1");
-      playResponse(session, captured.request);
-      await nextEventLoopTurn();
+      await playResponse(session, captured.request);
 
       await submitResult(session, "call-1", { result: `${reply}\n\nStorage is fine.` });
       await nextEventLoopTurn();
@@ -1934,13 +1938,19 @@ describe("talk realtime gateway relay", () => {
       );
       await vi.advanceTimersByTimeAsync(0);
     };
-    const speak = () => captured.request?.onAudio(Buffer.alloc(48_000));
-    const acknowledged = new Set<string>();
-    const acknowledge = (markName: string) => {
-      acknowledged.add(markName);
-      acknowledgeTalkRealtimeRelayMark({ ...relayTarget(session), markName });
+    let playedAt = 0;
+    const speak = () => {
+      playedAt = Math.max(playedAt, Date.now()) + 1_000;
+      captured.request?.onAudio(Buffer.alloc(48_000));
     };
+    const acknowledged = new Set<string>();
+    const acknowledge = (markName: string, discarded?: boolean) => {
+      acknowledged.add(markName);
+      acknowledgeTalkRealtimeRelayMark({ ...relayTarget(session), markName, discarded });
+    };
+    const finishPlayback = () => vi.advanceTimersByTimeAsync(Math.max(0, playedAt - Date.now()));
     const acknowledgeAll = async () => {
+      await finishPlayback();
       const marks = eventPayloads(events, "mark").map(({ markName }) => String(markName));
       for (const markName of marks.filter((name) => !acknowledged.has(name))) {
         acknowledge(markName);
@@ -1961,6 +1971,7 @@ describe("talk realtime gateway relay", () => {
       endResponse,
       speak,
       acknowledge,
+      finishPlayback,
       acknowledgeAll,
       playResponse: async () => {
         speak();
@@ -2031,14 +2042,13 @@ describe("talk realtime gateway relay", () => {
       result: `I'll look that up.\n\n${LOOKUP_ANSWER}\n\nStorage is fine.`,
     });
     fixture.submitToolResult.mockImplementationOnce(fixture.speak);
-    fixture.acknowledge(fixture.playbackMark());
-    await vi.advanceTimersByTimeAsync(0);
+    await fixture.acknowledgeAll();
     expect(fixture.submitToolResult).toHaveBeenCalledOnce();
     expect(fixture.submitUserMessage).not.toHaveBeenCalled();
 
     await fixture.endResponse();
     expect(fixture.submitUserMessage).not.toHaveBeenCalled();
-    fixture.acknowledge(String(eventPayloads(fixture.events, "mark").at(-1)?.markName));
+    await fixture.acknowledgeAll();
     await later;
     await fixture.playResponse();
 
@@ -2466,6 +2476,52 @@ describe("talk realtime gateway relay", () => {
     },
   );
 
+  it.each([
+    { label: "dropped its audio", mark: "relay", discarded: true },
+    { label: "dropped audio before a provider mark", mark: "provider", discarded: true },
+    { label: "confirmed audio it then had to clear", mark: "relay", discarded: false },
+    { label: "played it", mark: "relay", discarded: undefined },
+  ])(
+    "leaves later text out of the final only once played (client $label)",
+    async ({ mark, discarded }) => {
+      const fixture = await createSteeredPlaybackFixture(undefined, { confirmsSpeech: false });
+      laterCalls = steeredCalls();
+      const later = speakLaterText(LOOKUP_ANSWER);
+      await vi.advanceTimersByTimeAsync(0);
+      await fixture.playResponse();
+      await later;
+      fixture.speak();
+      if (mark === "provider") {
+        fixture.acknowledge("provider-mark", discarded);
+      }
+      await fixture.endResponse();
+      void submitResult(fixture.session, "call-1", {
+        result: `I'll look that up.\n\n${LOOKUP_ANSWER}\n\nStorage is fine.`,
+      });
+      if (mark === "relay") {
+        fixture.acknowledge(
+          String(eventPayloads(fixture.events, "mark").at(-1)?.markName),
+          discarded,
+        );
+      }
+      if (discarded === false) {
+        await vi.advanceTimersByTimeAsync(500);
+        expect(fixture.submitToolResult).toHaveBeenCalledOnce();
+        fixture.request?.onClearAudio("barge-in");
+      }
+      await fixture.acknowledgeAll();
+
+      expect(fixture.submitToolResult).toHaveBeenLastCalledWith(
+        "call-1",
+        {
+          result:
+            discarded === undefined ? "Storage is fine." : `${LOOKUP_ANSWER}\n\nStorage is fine.`,
+        },
+        undefined,
+      );
+    },
+  );
+
   it("sends a final that the open response waits for ahead of queued speech, once", async () => {
     const fixture = await createSteeredPlaybackFixture();
     consultCall(fixture.request, "item-next", "next-call", "Check the storage again");
@@ -2604,9 +2660,7 @@ describe("talk realtime gateway relay", () => {
       result: CANCELLED_RESULT,
     });
     await vi.advanceTimersByTimeAsync(0);
-    for (const { markName } of eventPayloads(fixture.events, "mark")) {
-      fixture.acknowledge(String(markName));
-    }
+    await fixture.acknowledgeAll();
 
     await expect(cancellation).resolves.toBe(true);
     expect(fixture.submitToolResult.mock.calls).toEqual([
@@ -2618,7 +2672,7 @@ describe("talk realtime gateway relay", () => {
     const fixture = await createSteeredPlaybackFixture();
     fixture.speak();
     const submission = submitSteeredReply("Photos are added.", "run-1");
-    fixture.acknowledge(fixture.playbackMark());
+    await fixture.acknowledgeAll();
     await submission;
     fixture.request?.onClearAudio("barge-in");
     void submitResult(fixture.session, "call-1", { result: "Storage is fine." });
@@ -2709,8 +2763,7 @@ describe("talk realtime gateway relay", () => {
     const final = { result: "Storage is fine." };
     expect(submitResult(fixture.session, "call-1", final)).toBeUndefined();
 
-    fixture.acknowledge(fixture.playbackMark());
-    await vi.advanceTimersByTimeAsync(0);
+    await fixture.acknowledgeAll();
     await fixture.endResponse();
 
     expect(eventPayloads(fixture.events, "error")).toMatchObject([
@@ -2792,7 +2845,7 @@ describe("talk realtime gateway relay", () => {
       void stopRelay(relayTarget(fixture.session));
     } else if (end === "client") {
       await submitResult(fixture.session, "steered-call", { result: "" });
-      fixture.acknowledge(fixture.playbackMark());
+      await fixture.acknowledgeAll();
     } else if (end === "reset") {
       resetContinuity(fixture.request);
     } else {
@@ -2883,8 +2936,7 @@ describe("talk realtime gateway relay", () => {
     await expect(submission).resolves.toBe(expected);
     const signal = fixture.submitUserMessage.mock.lastCall?.[1]?.signal;
     expect(signal?.aborted).toBe(label.startsWith("withdrawn"));
-    playResponse(fixture.session, fixture.bridgeRequest);
-    await vi.advanceTimersByTimeAsync(0);
+    await playResponse(fixture.session, fixture.bridgeRequest);
     expect(fixture.relay.spokenSteeredReplies !== undefined).toBe(spoken);
     if (result) {
       expect(fixture.finals().at(-1)).toMatchObject({
@@ -3078,8 +3130,7 @@ describe("talk realtime gateway relay", () => {
     }
     acceptance.resolve();
     await nextEventLoopTurn();
-    playResponse(session, captured.request);
-    await nextEventLoopTurn();
+    await playResponse(session, captured.request);
 
     expect(relay.spokenSteeredReplies).toBeUndefined();
   });

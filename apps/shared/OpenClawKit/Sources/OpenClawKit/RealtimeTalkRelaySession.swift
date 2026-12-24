@@ -80,6 +80,7 @@ public struct RealtimeTalkRelayTransport: Sendable {
     public let request: @Sendable (String, [String: AnyCodable]?, Double) async throws -> Data
     public let isCurrent: @Sendable () async -> Bool
     public let supportsCloseDisposition: @Sendable () async -> Bool
+    public let supportsDiscardedMarks: @Sendable () async -> Bool
     let makeConsultCompletionSubscription: (@Sendable () async -> GatewayServerEventSubscription)?
 
     public init(
@@ -87,12 +88,14 @@ public struct RealtimeTalkRelayTransport: Sendable {
         request: @escaping @Sendable (String, [String: AnyCodable]?, Double) async throws -> Data,
         isCurrent: @escaping @Sendable () async -> Bool = { true },
         supportsCloseDisposition: @escaping @Sendable () async -> Bool = { false },
+        supportsDiscardedMarks: @escaping @Sendable () async -> Bool = { false },
         makeConsultCompletionSubscription: (@Sendable () async -> GatewayServerEventSubscription)? = nil)
     {
         self.subscribeServerEvents = subscribeServerEvents
         self.request = request
         self.isCurrent = isCurrent
         self.supportsCloseDisposition = supportsCloseDisposition
+        self.supportsDiscardedMarks = supportsDiscardedMarks
         self.makeConsultCompletionSubscription = makeConsultCompletionSubscription
     }
 }
@@ -467,6 +470,7 @@ public final class RealtimeTalkRelaySession {
             output.cancelledOutputTurnId = nil
             output.terminalOutputCancellationReason = nil
             output.isOutputPaused = false
+            output.outputDiscarded = false
             output.retireCancellation()
             if !wasClosed { output.stopOutputPlayback() }
             output.reportSpeaking(false)
@@ -1166,7 +1170,7 @@ extension RealtimeTalkRelaySession {
                 case "stale", "idle":
                     self.output.withLock { output in
                         output.terminalOutputCancellationReason = nil
-                        output.acknowledgePlaybackMarks(output.takePendingPlaybackMarks())
+                        output.acknowledgePlaybackMarks(output.takePendingPlaybackMarks(), discarded: true)
                         output.retireCancellation()
                     }
                     self.retireOutputCancellationTask()

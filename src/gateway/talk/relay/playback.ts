@@ -27,7 +27,7 @@ export class RelayPlaybackBoundary {
   private unheard = false;
   private readonly unheardTexts = new Set<RequestedText>();
   private readonly openCalls = new Set<string>();
-  private readonly waiting = new Map<string, () => void>();
+  private readonly waiting = new Map<string, (acknowledged: boolean) => void>();
 
   constructor(private readonly sendMark: (markName: string) => void) {}
 
@@ -65,10 +65,19 @@ export class RelayPlaybackBoundary {
         }
         resolve();
       };
-      const timer = setTimeout(release, timeoutMs);
+      let timer = setTimeout(release, timeoutMs);
       timer.unref?.();
       signal?.addEventListener("abort", release, { once: true });
-      this.waiting.set(markName, () => settle(true));
+      this.waiting.set(markName, (acknowledged) => {
+        const unplayedMs = this.estimatedEndMs === estimatedEndMs ? estimatedEndMs - Date.now() : 0;
+        if (!acknowledged || unplayedMs <= 0) {
+          settle(acknowledged);
+          return;
+        }
+        clearTimeout(timer);
+        timer = setTimeout(() => settle(true), unplayedMs);
+        timer.unref?.();
+      });
       this.sendMark(markName);
     });
   }
@@ -167,10 +176,8 @@ export class RelayPlaybackBoundary {
 
   private settleAudio(played: boolean): void {
     this.estimatedEndMs = 0;
-    for (const text of played ? [] : this.unheardTexts) {
-      if (text.hasAudio) {
-        this.unheardTexts.delete(text);
-      }
+    if (!played) {
+      this.keepTextsWithAudio();
     }
     if (!this.response) {
       this.unheard = false;
@@ -178,6 +185,14 @@ export class RelayPlaybackBoundary {
         onSpoken();
       }
       this.unheardTexts.clear();
+    }
+  }
+
+  private keepTextsWithAudio(): void {
+    for (const text of this.unheardTexts) {
+      if (text.hasAudio) {
+        this.unheardTexts.delete(text);
+      }
     }
   }
 
@@ -191,9 +206,12 @@ export class RelayPlaybackBoundary {
     this.response = undefined;
   }
 
-  acknowledge(markName: string): boolean {
+  acknowledge(markName: string, discarded = false): boolean {
+    if (discarded) {
+      this.keepTextsWithAudio();
+    }
     const settle = this.waiting.get(markName);
-    settle?.();
+    settle?.(!discarded);
     return settle !== undefined;
   }
 
@@ -221,7 +239,7 @@ export class RelayPlaybackBoundary {
   private clearAudio(): void {
     this.estimatedEndMs = 0;
     for (const settle of this.waiting.values()) {
-      settle();
+      settle(false);
     }
   }
 }

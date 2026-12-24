@@ -663,6 +663,7 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
         relaySessionId: session.relaySessionId,
         connId: requireUnifiedTalkSessionConn(session, client?.connId),
         markName: params.markName,
+        discarded: params.discarded,
       });
       respondOk(respond);
     },

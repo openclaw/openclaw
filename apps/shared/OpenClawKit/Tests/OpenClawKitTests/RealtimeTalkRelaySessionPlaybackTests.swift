@@ -152,10 +152,34 @@ struct RealtimeTalkRelaySessionPlaybackTests {
         #expect(await requests.snapshot().contains(where: { $0.method == "talk.session.close" }))
     }
 
+    @Test(arguments: [false, true])
+    func `mark for audio dropped while paused reports it as discarded`(supported: Bool) async throws {
+        let requests = RealtimeRelayStartupRequestLog()
+        let session = makeTestRelaySession(
+            transport: recordingRelayTransport(requests, supportsDiscardedMarks: supported),
+            pcmPlayer: DrainingPCMStreamingAudioPlayer())
+        defer { session.stop() }
+        session._test_setRelaySessionId("relay-1")
+
+        session.setOutputPaused(true)
+        await session._test_handleGatewayEvent(outputAudioEvent(turnId: "turn-1"))
+        session.setOutputPaused(false)
+        await session._test_handleGatewayEvent(playbackMarkEvent("dropped"))
+        try await requests.waitForRequestCount(1)
+        await session._test_handleGatewayEvent(playbackMarkEvent("later"))
+        try await requests.waitForRequestCount(2)
+
+        let marks = await requests.snapshot()
+        #expect(marks.map(\.method) == Array(repeating: "talk.session.acknowledgeMark", count: 2))
+        #expect(marks.map { $0.params?["markName"]?.stringValue } == ["dropped", "later"])
+        #expect(marks.map { $0.params?["discarded"]?.boolValue } == [supported ? true : nil, nil])
+    }
+
     @Test func `new turn supersedes a stalled prior playback drain`() async throws {
         let requests = RealtimeRelayStartupRequestLog()
         let player = StalledPCMStreamingAudioPlayer()
-        let session = makeTestRelaySession(transport: recordingRelayTransport(requests), pcmPlayer: player)
+        let session = makeTestRelaySession(
+            transport: recordingRelayTransport(requests, supportsDiscardedMarks: true), pcmPlayer: player)
         session._test_setRelaySessionId("relay-1")
 
         await session._test_handleGatewayEvent(outputAudioEvent(turnId: "turn-a"))
@@ -172,6 +196,7 @@ struct RealtimeTalkRelaySessionPlaybackTests {
         }
         #expect(acknowledgements.count == 1)
         #expect(acknowledgements.first?.params?["markName"]?.stringValue == "turn-a-mark")
+        #expect(acknowledgements.first?.params?["discarded"]?.boolValue == true)
         session.stop()
     }
 

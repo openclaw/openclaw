@@ -23,6 +23,7 @@ final class RealtimeTalkOutput: @unchecked Sendable {
     var outputSessionId = 0
     var pendingPlaybackMarks: [String] = []
     var isOutputPaused = false
+    var outputDiscarded = false
     var reportedSpeaking = false
     var isOutputPlaying = false
     var outputIdentity: OutputIdentity?
@@ -144,7 +145,8 @@ final class RealtimeTalkOutput: @unchecked Sendable {
         if self.isOutputPlaying || self.outputIdentity != nil {
             self.stopOutputPlayback()
         }
-        self.acknowledgePlaybackMarks(marks)
+        self.acknowledgePlaybackMarks(marks, discarded: true)
+        self.outputDiscarded = false
     }
 
     func markOutputAudioStarted(nowMs: Double) {
@@ -191,16 +193,21 @@ final class RealtimeTalkOutput: @unchecked Sendable {
         }
     }
 
-    func acknowledgePlaybackMarks(_ marks: [String]) {
+    func acknowledgePlaybackMarks(_ marks: [String], discarded: Bool = false) {
         guard !marks.isEmpty,
               let relaySessionId
         else { return }
+        let discarded = discarded || self.outputDiscarded
+        self.outputDiscarded = false
         for markName in marks {
             Task { [transport, logger] in
-                let payload: [String: AnyCodable] = [
+                var payload: [String: AnyCodable] = [
                     "sessionId": AnyCodable(relaySessionId),
                     "markName": AnyCodable(markName),
                 ]
+                if discarded, await transport.supportsDiscardedMarks() {
+                    payload["discarded"] = AnyCodable(true)
+                }
                 do {
                     _ = try await transport.request("talk.session.acknowledgeMark", payload, 8000)
                 } catch {
@@ -233,13 +240,19 @@ final class RealtimeTalkOutput: @unchecked Sendable {
     }
 
     func handleOutputAudio(_ payload: [String: AnyCodable]) {
-        guard !self.isOutputPaused else { return }
+        guard !self.isOutputPaused else {
+            self.outputDiscarded = true
+            return
+        }
         let incomingIdentity = OutputIdentity(payload)
         guard let incomingTurnId = incomingIdentity.turnId else {
             self.handleOutputPlaybackOverflow()
             return
         }
-        guard !self.awaitingOutputClear else { return }
+        guard !self.awaitingOutputClear else {
+            self.outputDiscarded = true
+            return
+        }
         guard incomingTurnId != self.cancelledOutputTurnId else { return }
         guard let base64 = payload["audioBase64"]?.stringValue else { return }
         guard let data = Data(base64Encoded: base64) else {
@@ -252,6 +265,7 @@ final class RealtimeTalkOutput: @unchecked Sendable {
         {
             let marks = self.takePendingPlaybackMarks()
             self.stopOutputPlayback()
+            self.outputDiscarded = true
             self.acknowledgePlaybackMarks(marks)
         } else if self.outputContinuation == nil, self.outputTask != nil {
             self.stopOutputPlayback()
