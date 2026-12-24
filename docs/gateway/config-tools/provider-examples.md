@@ -198,8 +198,8 @@ Configurations you can copy. For what each key means, see [Custom providers](/ga
       env: { vars: { SYNTHETIC_API_KEY: "sk-..." } },
       agents: {
         defaults: {
-          model: { primary: "synthetic/hf:MiniMaxAI/MiniMax-M3" },
-          models: { "synthetic/hf:MiniMaxAI/MiniMax-M3": { alias: "MiniMax M3" } },
+          model: { primary: "synthetic/syn:large:text" },
+          models: { "synthetic/syn:large:text": { alias: "Synthetic" } },
         },
       },
       models: {
@@ -211,12 +211,11 @@ Configurations you can copy. For what each key means, see [Custom providers](/ga
             api: "anthropic-messages",
             models: [
               {
-                id: "hf:MiniMaxAI/MiniMax-M3",
-                name: "MiniMax M3",
+                id: "syn:large:text",
+                name: "Synthetic Large Text",
                 reasoning: true,
                 input: ["text", "image"],
-                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-                contextWindow: 262144,
+                contextWindow: 524288,
                 maxTokens: 65536,
               },
             ],

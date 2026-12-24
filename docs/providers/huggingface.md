@@ -22,7 +22,7 @@ for auth and config; Hugging Face-specific values are below.
 | Onboarding flag | `--auth-choice huggingface-api-key`                                                                                         |
 | Direct CLI flag | `--huggingface-api-key <key>`                                                                                               |
 | API             | OpenAI-compatible (`https://router.huggingface.co/v1`)                                                                      |
-| Default model   | `huggingface/deepseek-ai/DeepSeek-R1`                                                                                       |
+| Default model   | `huggingface/deepseek-ai/DeepSeek-V4.1-Flash`                                                                               |
 | Billing         | Single HF token; [pricing](https://huggingface.co/docs/inference-providers/pricing) follows provider rates with a free tier |
 
 <Warning>
@@ -41,11 +41,21 @@ built-in catalog. The choice is saved as `agents.defaults.model.primary`.
 Model refs use the form `huggingface/<org>/<model>` (Hub-style ids). Built-in
 catalog:
 
-| Model         | Ref (prefix with `huggingface/`) |
-| ------------- | -------------------------------- |
-| DeepSeek R1   | `deepseek-ai/DeepSeek-R1`        |
-| DeepSeek V3.1 | `deepseek-ai/DeepSeek-V3.1`      |
-| GPT-OSS 120B  | `openai/gpt-oss-120b`            |
+| Model               | Ref (prefix with `huggingface/`)  |
+| ------------------- | --------------------------------- |
+| DeepSeek V4.1 Flash | `deepseek-ai/DeepSeek-V4.1-Flash` |
+| DeepSeek V3.1       | `deepseek-ai/DeepSeek-V3.1`       |
+| GPT-OSS 120B        | `openai/gpt-oss-120b`             |
+
+Earlier releases set up `huggingface/deepseek-ai/DeepSeek-R1`. As of December 2026,
+the Inference Providers model list no longer includes it. If your config still uses it,
+switch to the current default. If you use a model allowlist, first add the full ref to
+`agents.defaults.modelPolicy.allow`. With `models.mode: "replace"`, first add
+`deepseek-ai/DeepSeek-V4.1-Flash` to `models.providers.huggingface.models`.
+
+```bash
+openclaw models set huggingface/deepseek-ai/DeepSeek-V4.1-Flash
+```
 
 With a configured key, OpenClaw also discovers models from
 `https://router.huggingface.co/v1/models` at onboarding and Gateway startup.
@@ -72,13 +82,17 @@ each variant as its own entry to give it a distinct alias:
   agents: {
     defaults: {
       model: {
-        primary: "huggingface/deepseek-ai/DeepSeek-R1",
+        primary: "huggingface/deepseek-ai/DeepSeek-V4.1-Flash",
         fallbacks: ["huggingface/openai/gpt-oss-120b"],
       },
       models: {
-        "huggingface/deepseek-ai/DeepSeek-R1": { alias: "DeepSeek R1" },
-        "huggingface/deepseek-ai/DeepSeek-R1:cheapest": { alias: "DeepSeek R1 (cheapest)" },
-        "huggingface/deepseek-ai/DeepSeek-R1:fastest": { alias: "DeepSeek R1 (fastest)" },
+        "huggingface/deepseek-ai/DeepSeek-V4.1-Flash": { alias: "DeepSeek V4.1 Flash" },
+        "huggingface/deepseek-ai/DeepSeek-V4.1-Flash:cheapest": {
+          alias: "DeepSeek V4.1 Flash (cheapest)",
+        },
+        "huggingface/deepseek-ai/DeepSeek-V4.1-Flash:fastest": {
+          alias: "DeepSeek V4.1 Flash (fastest)",
+        },
         "huggingface/openai/gpt-oss-120b": { alias: "GPT-OSS 120B" },
       },
     },

@@ -11,6 +11,12 @@ const bundledProvider = {
     { id: "deepseek-ai/DeepSeek-R1", name: "DeepSeek R1", contextWindow: 131072 },
     { id: "deepseek-ai/DeepSeek-V3.1", name: "DeepSeek V3.1", reasoning: true },
     { id: "openai/gpt-oss-120b", name: "GPT-OSS 120B", reasoning: true },
+    {
+      id: "deepseek-ai/DeepSeek-V4.1-Flash",
+      name: "DeepSeek V4.1 Flash",
+      input: ["text", "image"],
+      contextWindow: 1040000,
+    },
   ],
 };
 
@@ -23,6 +29,16 @@ function registerProvider() {
 describe("huggingface plugin", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("starts new setups on a bundled model that is not deprecated", () => {
+    const starterModel = registerProvider()?.auth[0]?.starterModel;
+    const row = manifest.modelCatalog.providers.huggingface.models.find(
+      ({ id }) => `huggingface/${id}` === starterModel,
+    );
+    expect(starterModel).toBe("huggingface/deepseek-ai/DeepSeek-V4.1-Flash");
+    expect(row).toBeDefined();
+    expect(row).not.toHaveProperty("status");
   });
 
   it("limits policy metadata to the matching chat route", () => {

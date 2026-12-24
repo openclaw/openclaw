@@ -1,6 +1,7 @@
 import { buildOpenAICompatibleLiveModelProviderConfig } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { isLiveTestEnabled } from "openclaw/plugin-sdk/test-live";
 import { describe, expect, it } from "vitest";
+import { SYNTHETIC_DEFAULT_MODEL_ID } from "./models.js";
 import { buildSyntheticProvider, SYNTHETIC_MODEL_DISCOVERY } from "./provider-catalog.js";
 
 const describeLive = isLiveTestEnabled() ? describe : describe.skip;
@@ -21,6 +22,8 @@ describeLive("Synthetic public catalog live", () => {
       compat: { supportsTools: true },
       cost: { input: 0.45, output: 2.2, cacheRead: 0.09 },
     });
-    expect(provider.models.some((model) => model.id.startsWith("syn:"))).toBe(true);
+    expect(provider.models.find((model) => model.id === SYNTHETIC_DEFAULT_MODEL_ID)).toMatchObject({
+      compat: { supportsTools: true },
+    });
   });
 });

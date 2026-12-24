@@ -18,7 +18,7 @@ const syntheticPreset = {
     api: "anthropic-messages",
     baseUrl: SYNTHETIC_BASE_URL,
     catalogModels: () => SYNTHETIC_MODEL_CATALOG.map(buildSyntheticModelDefinition),
-    aliases: [{ modelRef: SYNTHETIC_DEFAULT_MODEL_REF, alias: "MiniMax M3" }],
+    aliases: [{ modelRef: SYNTHETIC_DEFAULT_MODEL_REF, alias: "Synthetic" }],
   }),
 } satisfies Parameters<typeof createProviderConnectionPresetAppliers<[]>>[0];
 
