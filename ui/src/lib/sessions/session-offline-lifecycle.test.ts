@@ -162,7 +162,7 @@ async function setup(archived = false, scopes = ["operator.admin"], metadata = f
     offline: () => client.testOptions.onClose?.({ code: 1006, reason: "lost", willRetry: true }),
     reconnect: () => store.current().testOptions.onHello?.(hello),
     replace: () => {
-      store.gateway.connect();
+      store.gateway.connect({ sessionKey: store.gateway.snapshot.sessionKey });
       Object.assign(store.current(), {
         recoveryScope,
         recoveryScopeReady: true,
