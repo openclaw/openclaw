@@ -58,7 +58,16 @@ it.each([
 ] as const)("does not repair an existing owner (active: %s)", (effective, blockedReasons) => {
   expect(channelHint("whatsapp", effective, [...blockedReasons])).toBeNull();
 });
-it.each<[string, string, string | undefined, string?, boolean?]>([
+it.each<
+  [
+    string,
+    string,
+    string | undefined,
+    string?,
+    boolean?,
+    { source: "npm" | "clawhub"; spec: string }?,
+  ]
+>([
   ["bundled", "discord", "openclaw plugins install npm:@openclaw/discord"],
   ["config", "cloudflare", "openclaw plugins install npm:@openclaw/cloudflare"],
   ["bundled", "discord", "reinstall or update the plugin package", "@example/discord-fork"],
@@ -66,14 +75,31 @@ it.each<[string, string, string | undefined, string?, boolean?]>([
   ["bundled", "cloudflare", undefined],
   ["config", "cua-computer", "reinstall", "@example/cua-computer", true],
   ["bundled", "cua-computer", undefined, "@openclaw/cua-computer", true],
+  [
+    "global",
+    "discord",
+    "openclaw plugins install npm:@openclaw/discord@2026.12.17 --force",
+    "@openclaw/discord",
+    false,
+    { source: "npm", spec: "@openclaw/discord@2026.12.17" },
+  ],
+  [
+    "global",
+    "agentmail",
+    "openclaw plugins install clawhub:@agentmail/agentmail@0.2.1 --force",
+    "@agentmail/agentmail",
+    false,
+    { source: "clawhub", spec: "clawhub:@agentmail/agentmail@0.2.1" },
+  ],
 ])(
   "resolves %s %s dependency repair",
-  (origin, pluginId, expected, foreignPackage, bundledDist) => {
+  (origin, pluginId, expected, foreignPackage, bundledDist, installRecord) => {
     const candidate = {
       origin,
       pluginId,
       packageName: foreignPackage ?? `@openclaw/${pluginId}`,
       ...(foreignPackage ? { packageBuild: { bundledDist: bundledDist ?? false } } : {}),
+      ...(installRecord ? { installRecord } : {}),
     };
     expect(tracksPluginDependencyStatus(candidate)).toBe(expected !== undefined);
     const hint = dependencyHint(candidate);

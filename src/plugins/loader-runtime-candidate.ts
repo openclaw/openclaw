@@ -180,11 +180,18 @@ export function* loadRuntimePluginCandidate(params: {
       error: message,
     });
   };
+  // A plain install stops at "plugin already exists" as soon as the recorded install target
+  // is occupied, and reinstalling from the catalog would overwrite a saved version selector.
+  // The owned install record supplies the selector to replace, so recovery advice is derived
+  // from it; plugins without a record still get the catalog install command.
+  const installOwner = resolvePluginCandidateInstallOwner(candidate);
+  const installRecord = installOwner ? context.installRecords[installOwner] : undefined;
   const missingDependencyHint = resolveExternalPluginRuntimeDependencyRepairHint({
     origin: candidate.origin,
     pluginId,
-    packageName: candidate.packageName,
+    packageName: manifestRecord.packageName ?? candidate.packageName,
     packageBuild: candidate.packageManifest?.build,
+    installRecord,
   });
   if (blockUntrustedLocalScopedChannelSetupImport) {
     yield;

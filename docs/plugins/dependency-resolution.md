@@ -96,13 +96,32 @@ plugin directory before you load it.
 
 ## Startup and reload
 
-If a dependency is missing, the plugin fails to load and the error names a fix:
+If a dependency is missing, the plugin fails to load. For an official external plugin,
+the error names the repair command; for other external plugins it asks you to reinstall
+or update the plugin package, then restart the Gateway.
 
 ```bash
-openclaw plugins update <id>
-openclaw plugins install <source>
+openclaw plugins install <source> --force
 openclaw doctor --fix
 ```
+
+A plain install stops at `plugin already exists` whenever the recorded install target is
+occupied: npm projects under `~/.openclaw/npm/projects/<encoded-package>`, archive and
+ClawHub directories under `~/.openclaw/extensions`, and git checkouts all stay in place
+after the first install. So the hint is built from the plugin's own install record: an
+npm, ClawHub, or `git:` record supplies the recorded target, and the hint names the
+replacement form with that target plus `--force`. Reusing the record keeps a saved
+version selector, so `--force` replaces the same package instead of moving to the
+catalog's current release. A record that cannot name a reinstallable target, such as a
+bare git checkout, gets the offline `openclaw plugins update <id>` form instead. Plugins
+with no install record, such as a plugin your config references but never installed,
+keep the plain catalog install command.
+
+`openclaw plugins update <id>` installs dependencies when it brings in a new package
+version, but it is offline-only: stop the Gateway, run the update, then start the Gateway
+again. `--dry-run` works while the Gateway runs. An unchanged version can skip the
+reinstall and leave a missing transitive dependency in place; to replace the package,
+[reinstall the plugin](/cli/plugins/install#force-confirmation-and-reinstall-vs-update).
 
 `doctor --fix` can recover downloadable plugins that your config references but that
 are not installed. It does not repair the dependencies of a local plugin.
@@ -118,7 +137,7 @@ package belongs to one of the plugin's nested dependencies, and the importing
 path is under the Gateway's `plugin-captures` directory:
 
 ```text
-[gateway] [plugins] plugin failed during register: runtime dependencies are missing for externally distributed plugin discord; reinstall or update the plugin package, then restart the Gateway. (Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'mdast-util-to-string' imported from ~/.openclaw/tmp/plugin-captures/<id>/captures/<build>/package-0/node_modules/@openclaw/discord/node_modules/mdast-util-from-markdown/lib/index.js)
+[gateway] [plugins] plugin failed during register: runtime dependencies are missing for externally distributed plugin Discord; Reinstall the official external plugin from its saved install record with: openclaw plugins install npm:@openclaw/discord@2026.12.17 --force, or run: openclaw doctor --fix. (Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'mdast-util-to-string' imported from ~/.openclaw/tmp/plugin-captures/<id>/captures/<build>/package-0/node_modules/@openclaw/discord/node_modules/mdast-util-from-markdown/lib/index.js)
 ```
 
 Reinstalling or updating the plugin does not help, because the installed package

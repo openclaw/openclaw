@@ -1,4 +1,5 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { resolveConfiguredChannelPresencePolicy } from "./channel-plugin-ids.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
 import {
@@ -11,6 +12,8 @@ import {
   resolveOfficialExternalPluginLabel,
   type OfficialExternalPluginCatalogEntry,
 } from "./official-external-plugin-catalog.js";
+import { formatOfflinePluginUpdateHint } from "./offline-plugin-update-hint.js";
+import { isPluginInstallRecordUpdateSource } from "./update-source.js";
 
 export type OfficialExternalPluginRepairHint = {
   pluginId: string;
@@ -40,6 +43,7 @@ export function resolveExternalPluginRuntimeDependencyRepairHint(candidate: {
   pluginId: string;
   packageName?: string;
   packageBuild?: { bundledDist?: boolean };
+  installRecord?: PluginInstallRecord;
 }): string | undefined {
   if (!tracksPluginDependencyStatus(candidate)) {
     return undefined;
@@ -47,7 +51,9 @@ export function resolveExternalPluginRuntimeDependencyRepairHint(candidate: {
   const entry = getOfficialExternalPluginCatalogEntryForPackage(candidate.packageName);
   const hint =
     entry && resolveOfficialExternalPluginId(entry) === candidate.pluginId
-      ? buildOfficialExternalPluginRepairHint(entry, candidate.pluginId)
+      ? buildOfficialExternalPluginRepairHint(entry, candidate.pluginId, {
+          installRecord: candidate.installRecord,
+        })
       : null;
   return hint
     ? `runtime dependencies are missing for externally distributed plugin ${hint.label}; ${hint.repairHint}`
@@ -61,9 +67,36 @@ export function resolveOfficialExternalPluginRepairHint(
   return entry ? buildOfficialExternalPluginRepairHint(entry, pluginIdOrChannelId) : null;
 }
 
+// Sources whose saved selector is itself an install target. Archive and local-path records
+// keep a directory instead, and marketplace records never store a spec, so those cannot be
+// replayed as `plugins install <target>`.
+function resolveRecordedReinstallTarget(
+  record: PluginInstallRecord | undefined,
+): string | undefined {
+  if (!record) {
+    return undefined;
+  }
+  const spec = record.spec ?? record.resolvedSpec;
+  switch (record.source) {
+    case "npm": {
+      // A bare package name resolves through the catalog, which drops a saved version
+      // selector; the `npm:` prefix keeps the record as the install target.
+      const selector = spec ?? record.resolvedName;
+      return selector ? `npm:${selector}` : undefined;
+    }
+    case "clawhub":
+      return spec ?? (record.clawhubPackage ? `clawhub:${record.clawhubPackage}` : undefined);
+    case "git":
+      return spec?.toLowerCase().startsWith("git:") ? spec : undefined;
+    default:
+      return undefined;
+  }
+}
+
 function buildOfficialExternalPluginRepairHint(
   entry: OfficialExternalPluginCatalogEntry,
   pluginIdOrChannelId: string,
+  options: { installRecord?: PluginInstallRecord } = {},
 ): OfficialExternalPluginRepairHint | null {
   const installSource = resolveOfficialExternalPluginInstallSources(entry)[0];
   if (!installSource) {
@@ -77,6 +110,17 @@ function buildOfficialExternalPluginRepairHint(
   const installTarget = installSource.source === "npm" ? `npm:${installSpec}` : installSpec;
   const installCommand = `openclaw plugins install ${installTarget}`;
   const doctorFixCommand = "openclaw doctor --fix";
+  // An occupied install target rejects a plain install, and reinstalling from the catalog
+  // would overwrite a saved version selector. Replacing the recorded target keeps that
+  // selector, so `--force` is only named when the record can supply the target.
+  const recordedTarget = resolveRecordedReinstallTarget(options.installRecord);
+  const repairHint = recordedTarget
+    ? `Reinstall the official external plugin from its saved install record with: openclaw plugins install ${recordedTarget} --force, or run: ${doctorFixCommand}.`
+    : isPluginInstallRecordUpdateSource(options.installRecord)
+      ? `Update the official external plugin from its saved install record: ${formatOfflinePluginUpdateHint([pluginId])} Or run: ${doctorFixCommand}.`
+      : options.installRecord
+        ? `Reinstall the official external plugin from its original source, or run: ${doctorFixCommand}.`
+        : `Install the official external plugin with: ${installCommand}, or run: ${doctorFixCommand}.`;
   return {
     pluginId,
     ...(channelId ? { channelId } : {}),
@@ -84,7 +128,7 @@ function buildOfficialExternalPluginRepairHint(
     installSpec,
     installCommand,
     doctorFixCommand,
-    repairHint: `Install the official external plugin with: ${installCommand}, or run: ${doctorFixCommand}.`,
+    repairHint,
   };
 }
 

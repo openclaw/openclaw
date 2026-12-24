@@ -28,6 +28,7 @@ import {
   writePlugin,
   writePluginMetadata,
 } from "./loader.test-fixtures.js";
+import { recordPluginManifestInstallOwner } from "./manifest-install-owner.js";
 import { createPluginManifestRecordFixture } from "./plugin-metadata.test-support.js";
 import { withPluginRegistryPreparationScope } from "./registry-lifecycle.js";
 import { createEmptyPluginRegistry } from "./registry.js";
@@ -84,6 +85,47 @@ module.exports = { id: "admission-contract", register() {} };`,
   expect(registry.cliRegistrars).toHaveLength(0);
   expect(fs.existsSync(imported)).toBe(false);
 });
+
+it.each([
+  ["missing", undefined, "openclaw plugins install npm:@openclaw/discord, or run"],
+  ["installed", "npm", "openclaw plugins install npm:@openclaw/discord@2026.12.17 --force, or run"],
+  ["git-installed", "git", "run `openclaw plugins update discord`, then start"],
+] as const)(
+  "routes a %s dependency to the catalog install hint for a registry-supplied plugin",
+  (label, installSource, installCommand) => {
+    useNoBundledPlugins();
+    const broken = (id: string) => {
+      const plugin = writePlugin({ id, body: `require("this-module-does-not-exist-xyz");` });
+      const record = createPluginManifestRecordFixture({
+        id,
+        origin: "global",
+        rootDir: plugin.dir,
+        source: plugin.file,
+        packageName: id === "discord" ? "@openclaw/discord" : "@example/custom-bot",
+        configSchema: EMPTY_PLUGIN_SCHEMA,
+      });
+      return installSource ? recordPluginManifestInstallOwner(record, id) : record;
+    };
+    const registry = loadOpenClawPlugins({
+      config: { plugins: { allow: ["discord", "custom-bot"], slots: { memory: "none" } } },
+      installRecords: installSource
+        ? {
+            discord: {
+              source: installSource,
+              spec: `@openclaw/discord${installSource === "npm" ? "@2026.12.17" : ""}`,
+              installPath: "/extensions/discord",
+            },
+          }
+        : {},
+      manifestRegistry: { plugins: [broken("discord"), broken("custom-bot")], diagnostics: [] },
+      activate: false,
+      cache: false,
+    });
+    const error = (id: string) => registry.plugins.find((plugin) => plugin.id === id)?.error ?? "";
+    expect(error("discord")).toContain(installCommand);
+    expect(error("custom-bot")).toContain("reinstall or update the plugin package");
+  },
+);
 
 it("keeps scoped forced setup selection with a setup entry", () => {
   useNoBundledPlugins();
