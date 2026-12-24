@@ -42,6 +42,10 @@ function browser(connId: string, options: Parameters<typeof createDispatchTestHa
 const key = "agent:main:main";
 const beta = "agent:research:beta";
 const twoAgentConfig = { agents: { entries: { main: {}, research: {} } } };
+const compatibilityOwner = (agentId: string) => ({
+  ownership: "explicit" as const,
+  defaults: { systemAgent: { agentId } },
+});
 const file = { sessionKey: beta, path: "notes.html" };
 const preview = { ...file, html: '<img src="chart.png">', allowScripts: true };
 const closePreview = { ...file, previewId: "viewer/preview" };
@@ -123,6 +127,7 @@ function bookRun(runId: string, sessionKey: string, gateway?: () => undefined) {
 it.each([
   ["sessions.abort", { runId: "queued" }, "applied"],
   ["sessions.abort", { key, runId: "queued" }, "applied"],
+  ["sessions.abort", { key: "main", runId: "queued" }, "applied"],
   ["chat.abort", { sessionKey: key, runId: "queued" }, "applied"],
   ["sessions.abort", { runId: "queued" }, "refused"],
   ["sessions.abort", { runId: "queued" }, "active"],
@@ -155,9 +160,13 @@ it.each([
     } else if (booking !== "absent") {
       registerRpcSource("queued", source);
     }
+    const cfg =
+      "key" in params && params.key === "main"
+        ? { agents: { ...twoAgentConfig.agents, ...compatibilityOwner("main") } }
+        : twoAgentConfig;
     const dispatch = browser("viewer", {
       buildRequestContext: () => ({
-        getRuntimeConfig: () => twoAgentConfig,
+        getRuntimeConfig: () => cfg,
         resolveGatewayContext: gateway,
       }),
     });
@@ -865,9 +874,19 @@ const globalConfig = {
   agents: { entries: { main: {}, work: {} } },
   session: { scope: "global" },
 };
+const soleWorkConfig = {
+  agents: { entries: { work: {} } },
+  session: { scope: "per-sender", mainKey: "home" },
+};
+const compatibleWorkConfig = {
+  ...globalConfig,
+  agents: { ...globalConfig.agents, ...compatibilityOwner("work") },
+};
 const bareGlobal = { key: "global", agentId: "work" };
 const qualifiedObserver = { key: "agent:work:global" };
 const workMain = { key: "agent:work:main" };
+const workOther = { key: "agent:work:other" };
+const bareMainRun = { key: "main", runId: "work-run" };
 
 it.each([
   [qualifiedObserver, bareGlobal],
@@ -924,50 +943,97 @@ it.each([
   ["captured physical owner", undefined, { key }, { runId: "main-store-run" }, true],
   ["same run owner", undefined, bareGlobal, { ...workMain, runId: "work-run" }, true],
   ["unknown run", undefined, { key }, { ...bareGlobal, runId: "missing" }, true],
-] as const)("orders global Stop by queue: %s", async (_, store, removing, stopping, waits) => {
-  const config = { ...globalConfig, session: { ...globalConfig.session, store } };
-  const dispatch = browser("viewer", {
-    buildRequestContext: () => ({ getRuntimeConfig: () => config }),
-  });
-  if ("runId" in stopping && stopping.runId !== "missing") {
-    registerRpcSource(
-      stopping.runId,
-      createRpcSourceForTest(
+  ["bare main exact run", undefined, workOther, bareMainRun, false, soleWorkConfig],
+  [
+    "overlapping bare main alias",
+    undefined,
+    workMain,
+    { key: "home", runId: "work-run" },
+    true,
+    soleWorkConfig,
+  ],
+  ["ambiguous bare key", undefined, workOther, bareMainRun, true],
+  [
+    "conflicting bare owner",
+    undefined,
+    workOther,
+    bareMainRun,
+    true,
+    {
+      ...globalConfig,
+      agents: { ...globalConfig.agents, ...compatibilityOwner("main") },
+    },
+  ],
+  [
+    "unresolved bare run",
+    undefined,
+    workOther,
+    { key: "main", runId: "missing" },
+    true,
+    soleWorkConfig,
+  ],
+  ["configured compatibility owner", undefined, { key }, bareMainRun, false, compatibleWorkConfig],
+  [
+    "changed global store",
+    undefined,
+    workOther,
+    { key: "main", runId: "main-store-run" },
+    true,
+    compatibleWorkConfig,
+  ],
+] as const)(
+  "orders Stop by queue: %s",
+  async (
+    _,
+    store,
+    removing,
+    stopping,
+    waits,
+    base: typeof globalConfig | typeof soleWorkConfig = globalConfig,
+  ) => {
+    const config = { ...base, session: { ...base.session, store } };
+    const dispatch = browser("viewer", {
+      buildRequestContext: () => ({ getRuntimeConfig: () => config }),
+    });
+    if ("runId" in stopping && stopping.runId !== "missing") {
+      const source = createRpcSourceForTest(
         {},
         {
           runId: stopping.runId,
-          sessionKey: "global",
+          sessionKey: config.session.scope === "global" ? "global" : "agent:work:home",
           agentId: "work",
           storeScope: resolveDefaultSessionStorePath(
             stopping.runId === "main-store-run" ? "main" : "work",
           ),
         },
-      ),
-    );
-  }
-  const apply = createEnteredGate();
-  const starts: string[] = [];
-  handle.mockImplementation(async ({ req, onSessionQueueClearApplied }) => {
-    starts.push(req.id);
-    if (req.id === "clear") {
-      await apply.hold();
-      onSessionQueueClearApplied?.();
+      );
+      registerRpcSource(stopping.runId, source);
+      await claimRpcSourceForTest(source);
     }
-  });
-  const clearing = dispatch("clear", "sessions.abort", { ...removing, clearQueued: true });
-  await apply.waitForEntry(clearing, "clear did not start");
-  const stop = dispatch("stop", "sessions.abort", stopping);
-  try {
-    await dispatch("marker", "health");
-    expect([...starts]).toEqual(waits ? ["clear", "marker"] : ["clear", "stop", "marker"]);
-  } finally {
-    apply.release();
-    await Promise.all([clearing, stop]);
-  }
-  if (waits) {
-    expect(starts.at(-1)).toBe("stop");
-  }
-});
+    const apply = createEnteredGate();
+    const starts: string[] = [];
+    handle.mockImplementation(async ({ req, onSessionQueueClearApplied }) => {
+      starts.push(req.id);
+      if (req.id === "clear") {
+        await apply.hold();
+        onSessionQueueClearApplied?.();
+      }
+    });
+    const clearing = dispatch("clear", "sessions.abort", { ...removing, clearQueued: true });
+    await apply.waitForEntry(clearing, "clear did not start");
+    const stop = dispatch("stop", "sessions.abort", stopping);
+    try {
+      await dispatch("marker", "health");
+      expect([...starts]).toEqual(waits ? ["clear", "marker"] : ["clear", "stop", "marker"]);
+    } finally {
+      apply.release();
+      await Promise.all([clearing, stop]);
+    }
+    if (waits) {
+      expect(starts.at(-1)).toBe("stop");
+    }
+  },
+);
 
 it.each([
   ["chat.abort", { sessionKey: "main", agentId: "main", runId: "running" }, true],

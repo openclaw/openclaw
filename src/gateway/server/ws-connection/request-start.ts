@@ -399,20 +399,24 @@ function browserQueueReceipt(
   try {
     const cfg = getConfig();
     const agentId = normalizeOptionalString(params?.agentId);
-    const requestedTarget =
-      sessionAbort && params?.runId !== undefined && !agentId && !parseAgentSessionKey(rawKey)
-        ? undefined
-        : browserQueueTarget(
-            cfg,
-            sessionAbort ? resolveScopedAbortKey({ cfg, key: rawKey, agentId }) : rawKey,
-            agentId,
-            resolveGatewayContext,
-            method === "chat.send",
-          );
+    const requestedTarget = browserQueueTarget(
+      cfg,
+      sessionAbort ? resolveScopedAbortKey({ cfg, key: rawKey, agentId }) : rawKey,
+      agentId,
+      resolveGatewayContext,
+      method === "chat.send",
+    );
+    const needsRunOwnerMatch =
+      sessionAbort &&
+      rawKey !== undefined &&
+      params?.runId !== undefined &&
+      !agentId &&
+      !parseAgentSessionKey(rawKey);
+    const scoped = requestedTarget !== undefined && !needsRunOwnerMatch;
     if (!exactRun) {
-      return requestedTarget ? { config: cfg, targets: [requestedTarget] } : {};
+      return scoped ? { config: cfg, targets: [requestedTarget] } : {};
     }
-    const receipt: BrowserReceipt = { config: cfg, scopedStop: requestedTarget !== undefined };
+    const receipt: BrowserReceipt = { config: cfg, scopedStop: scoped };
     receipt.refreshExact = () => {
       receipt.targets = undefined;
       receipt.executingExact = false;
@@ -447,6 +451,9 @@ function browserQueueReceipt(
             }
             const matches =
               requestedTarget !== undefined && sameBrowserTarget(requestedTarget, runTarget);
+            if (needsRunOwnerMatch && !matches) {
+              return enqueued;
+            }
             receipt.executingExact = (!rawKey || matches) && isRpcSourceExecuting(source);
             receipt.targets =
               sessionAbort && requestedTarget && !matches
