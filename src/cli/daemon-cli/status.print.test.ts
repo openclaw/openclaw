@@ -328,6 +328,27 @@ describe("printDaemonStatus", () => {
     },
   ];
 
+  it.each([
+    { platform: "linux", args: ["node", "Build Box", ""], expected: "node 'Build Box' ''" },
+    {
+      platform: "win32",
+      args: ["C:\\tools\\node.exe", "gateway"],
+      expected: "C:\\tools\\node.exe gateway",
+    },
+    ...[
+      ["C:\\Program Files\\node.exe", "O'Brien"],
+      ["node", "", "tail"],
+      ["node", "a,b"],
+      ["node", "a b\\"],
+      ["node", 'a"b'],
+    ].map((args) => ({ platform: "win32" as const, args, expected: JSON.stringify(args) })),
+  ] as const)("shows $args on $platform", ({ platform, args, expected }) => {
+    withMockedPlatform(platform, () =>
+      printDaemonStatus({ service: { command: { programArguments: [...args] } } }),
+    );
+    expect(output()).toContain(`Command: ${expected}`);
+  });
+
   it.each(snapshotCases)("keeps rendered bytes for $name", ({ platform, status, options }) => {
     const transcript: Array<[string, string]> = [];
     runtime.log.mockImplementation((text) => {
