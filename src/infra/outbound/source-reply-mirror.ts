@@ -93,10 +93,12 @@ function resolveDeliveredThreadPlacement(
   return currentThreadId ? "mismatch" : "match";
 }
 
-function resolveCurrentThreadId(params: SourceReplyTranscriptMirrorParams): string | undefined {
-  const { currentThreadTs, replyToMode, sameChannelThreadRequired } = params.toolContext ?? {};
+export function resolveCurrentThreadId(
+  { toolContext }: Pick<SourceReplyTranscriptMirrorParams, "toolContext">,
+  sentThreadId: unknown,
+): string | undefined {
+  const { currentThreadTs, replyToMode, sameChannelThreadRequired } = toolContext ?? {};
   const currentThreadId = normalizeOptionalString(currentThreadTs);
-  const sentThreadId = resolveDeliveryReceipt(params)?.threadId ?? params.actionParams.threadId;
   const unthreaded = sameChannelThreadRequired === false && replyToMode === "off";
   return unthreaded && sentThreadId !== currentThreadId ? undefined : currentThreadId;
 }
@@ -105,7 +107,8 @@ function resolveSourceReplyThreadPlacement(
   params: SourceReplyTranscriptMirrorParams,
   threadAddressing: ReturnType<typeof resolveChannelThreadAddressing>,
 ): SourceReplyThreadPlacement {
-  const currentThreadId = resolveCurrentThreadId(params);
+  const sentThreadId = resolveDeliveryReceipt(params)?.threadId ?? params.actionParams.threadId;
+  const currentThreadId = resolveCurrentThreadId(params, sentThreadId);
   const deliveredPlacement = resolveDeliveredThreadPlacement(params, currentThreadId);
   if (deliveredPlacement) {
     return deliveredPlacement;
@@ -244,7 +247,10 @@ function matchesDeliveredSourceTargets(
 ): boolean {
   const receipt = resolveDeliveryReceipt(params);
   const deliveredThreadId = normalizeOptionalString(receipt?.threadId);
-  const currentThreadId = resolveCurrentThreadId(params);
+  const currentThreadId = resolveCurrentThreadId(
+    params,
+    receipt?.threadId ?? params.actionParams.threadId,
+  );
   if (
     Array.isArray(receipt?.parts) &&
     receipt.parts.some((part) => {
