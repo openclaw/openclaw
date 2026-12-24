@@ -66,6 +66,33 @@ it.each([null, false, 42, "value", [1, 2]].map((value) => ({ value })))(
   },
 );
 
+it("drops non-object structured content that a text block mirrors as JSON", () => {
+  const rows = [
+    { sha: "a1", commit: { message: "x" } },
+    { sha: "b2", commit: null },
+  ];
+  const call = {
+    content: [{ type: "text" as const, text: JSON.stringify(rows) }],
+    structuredContent: rows,
+    _meta: { "io.modelcontextprotocol/serverInfo": { name: "github", version: "1" } },
+  };
+  const { structuredContent: _dropped, ...expected } = call;
+  expect(callResult(call)).toStrictEqual(expected);
+  for (const value of [42, null]) {
+    const content = [{ type: "text" as const, text: JSON.stringify(value) }];
+    expect(callResult({ content, structuredContent: value })).toStrictEqual({ content });
+  }
+});
+
+it.each([
+  { text: JSON.stringify([1, 3]), why: "different value" },
+  { text: "[1, 2", why: "not JSON" },
+])("still rejects non-object structured content without an exact mirror ($why)", ({ text }) => {
+  expect(() =>
+    callResult({ content: [{ type: "text", text }], structuredContent: [1, 2] }),
+  ).toThrow(McpSdkCompatibilityError);
+});
+
 it("rejects nested fields that a v1 schema would silently strip", () => {
   const content = {
     type: "text" as const,
