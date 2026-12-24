@@ -143,6 +143,16 @@ describe("Telegram security audit findings", () => {
       "the other group is disabled",
       { "-100123": { allowFrom: ["123456789"] }, "-100456": { enabled: false } },
     ],
+    ["the only group has a disabled policy", { "-100123": { groupPolicy: "disabled" } }],
+    [
+      "every topic that reopens a disabled group has its own allowFrom",
+      {
+        "-100123": {
+          groupPolicy: "disabled",
+          topics: { "*": { allowFrom: ["123456789"] }, "42": { groupPolicy: "allowlist" } },
+        },
+      },
+    ],
   ])("ignores a wildcard access group when %s", async (_, groups) => {
     const findings = await audit({ groups, groupAllowFrom: ["accessGroup:ops"] }, undefined, {
       ops: { type: "message.senders", members: { telegram: ["*"] } },
@@ -150,15 +160,19 @@ describe("Telegram security audit findings", () => {
     expect(findings).toEqual([]);
   });
 
-  it("reports a wildcard access group when another group inherits groupAllowFrom", async () => {
-    const findings = await audit(
-      {
-        groups: { "-100123": { allowFrom: ["123456789"] }, "-100456": {} },
-        groupAllowFrom: ["accessGroup:ops"],
-      },
-      undefined,
-      { ops: { type: "message.senders", members: { telegram: ["*"] } } },
-    );
+  it.each<[string, ResolvedTelegramAccount["config"]["groups"]]>([
+    [
+      "another group inherits groupAllowFrom",
+      { "-100123": { allowFrom: ["123456789"] }, "-100456": {} },
+    ],
+    [
+      "a topic reopens a disabled group",
+      { "-100123": { groupPolicy: "disabled", topics: { "42": { groupPolicy: "allowlist" } } } },
+    ],
+  ])("reports a wildcard access group when %s", async (_, groups) => {
+    const findings = await audit({ groups, groupAllowFrom: ["accessGroup:ops"] }, undefined, {
+      ops: { type: "message.senders", members: { telegram: ["*"] } },
+    });
     expect(findings).toMatchObject([
       { checkId: "channels.telegram.groups.allowFrom.wildcard", severity: "critical" },
     ]);

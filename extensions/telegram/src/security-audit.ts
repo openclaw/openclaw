@@ -118,16 +118,19 @@ export async function collectTelegramSecurityAuditFindings(params: {
   const groupAllowFrom = Array.isArray(telegramCfg.groupAllowFrom)
     ? telegramCfg.groupAllowFrom
     : [];
+  const usesParentAllowFrom = (scope?: { enabled?: boolean; allowFrom?: unknown }) =>
+    scope?.enabled !== false && !Array.isArray(scope?.allowFrom);
   const groupAllowFromInherited =
     !groupsConfigured ||
-    Object.values(groups ?? {}).some((value) => {
-      if (value !== null && typeof value === "object") {
-        return (
-          (!("enabled" in value) || value.enabled !== false) &&
-          (!("allowFrom" in value) || !Array.isArray(value.allowFrom))
-        );
+    Object.values(telegramCfg.groups ?? {}).some((group) => {
+      if (group?.groupPolicy !== "disabled" || !usesParentAllowFrom(group)) {
+        return usesParentAllowFrom(group);
       }
-      return true;
+      // Only a topic with its own policy can reopen a disabled group; merge topics as runtime does.
+      return Object.values(group.topics ?? {}).some((topic) => {
+        const merged = { ...group.topics?.["*"], ...topic };
+        return (merged.groupPolicy ?? "disabled") !== "disabled" && usesParentAllowFrom(merged);
+      });
     });
   const groupAllowFromHasWildcard = groupAllowFrom.some(
     (value) =>
