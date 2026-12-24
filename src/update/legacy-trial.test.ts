@@ -83,22 +83,34 @@ async function fixture(nestedSlot = false) {
 }
 
 it.skipIf(process.platform === "win32").each([false, true])(
-  "attaches the installer wrapper after legacy readiness without a resident run or outcome (nested slot: %s)",
+  "attaches only the owning installation’s wrapper at legacy readiness across profiles (nested slot: %s)",
   async (nestedSlot) => {
     const f = await fixture(nestedSlot);
     const prefix = resolvePrefix();
     const home = path.dirname(prefix);
     const checkout = path.join(home, "checkout");
-    const bin = path.join(home, ".local", "bin");
-    const wrapper = path.join(bin, "openclaw");
-    await fs.mkdir(bin, { recursive: true });
-    await fs.writeFile(
-      wrapper,
-      `#!/usr/bin/env bash\nset -euo pipefail\nexec /usr/bin/node ${JSON.stringify(path.join(checkout, "dist", "entry.js"))} "$@"\n`,
-      { mode: 0o755 },
+    const other = path.join(home, "other");
+    const otherBin = path.join(other, "bin");
+    const installWrapper = async (bin: string, entry: string) => {
+      await fs.mkdir(bin, { recursive: true });
+      const file = path.join(bin, "openclaw");
+      const contents = `#!/usr/bin/env bash\nset -euo pipefail\nexec /usr/bin/node ${JSON.stringify(entry)} "$@"\n`;
+      await fs.writeFile(file, contents, { mode: 0o755 });
+      return { file, contents };
+    };
+    const wrapper = await installWrapper(
+      path.join(home, ".local", "bin"),
+      path.join(checkout, "dist", "entry.js"),
     );
+    const launcher = path.join(prefix, "openclaw-launcher.mjs");
     vi.stubEnv("HOME", home);
-    vi.stubEnv("PATH", path.dirname(process.execPath));
+    vi.stubEnv("PATH", otherBin);
+    vi.stubEnv("OPENCLAW_STATE_DIR", other);
+    vi.stubGlobal(Symbol.for("openclaw.gitReleaseLauncher"), launcher);
+    const unrelated = await installWrapper(
+      otherBin,
+      path.join(other, "git-install", "openclaw-launcher.mjs"),
+    );
     const slotDirectory = nestedSlot ? path.join(prefix, "lib", "node_modules") : prefix;
     f.trial.previous = path.relative(slotDirectory, checkout);
     await fs.writeFile(f.file, JSON.stringify(f.trial));
@@ -106,9 +118,8 @@ it.skipIf(process.platform === "win32").each([false, true])(
 
     await observeLegacyTrialReadiness(f.trial.buildId, f.root, captured);
 
-    expect(await fs.readFile(wrapper, "utf8")).toContain(
-      path.join(prefix, "openclaw-launcher.mjs"),
-    );
+    expect(await fs.readFile(wrapper.file, "utf8")).toContain(launcher);
+    expect(await fs.readFile(unrelated.file, "utf8")).toBe(unrelated.contents);
   },
 );
 
