@@ -16,7 +16,7 @@ import { runWorkspaceFilesystemOperation } from "../workspace-filesystem.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
 import { ensureSandboxWorkspace } from "../workspace.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
-import { resolveSandboxHostPathViaExistingAncestor } from "./host-paths.js";
+import { resolveSandboxHostPathViaExistingAncestor, sameSandboxHostPath } from "./host-paths.js";
 import type { prepareLocalSandboxWorkspace } from "./local-workspace.js";
 import { acquireSandboxRuntimeUse } from "./registry-lifecycle.js";
 import {
@@ -127,7 +127,11 @@ async function protectSandboxWorkspaceRoots(
         ...params,
         ...repair,
         canonicalProtectedPaths,
-        protectRoot: privateRoots.has(rootDir),
+        protectRoot: (
+          await Promise.all(
+            [...privateRoots].map((privateRoot) => sameSandboxHostPath(rootDir, privateRoot)),
+          )
+        ).some(Boolean),
       });
       if (!protect) {
         continue;
@@ -339,6 +343,7 @@ export async function runSharedSandboxWorkspaceRepair(params: {
   cursor?: SharedWorkspaceRepairCursor;
   limit?: number;
   onPreparation?: () => void;
+  chooseUnsupportedAccess?: WorkspacePreparation["chooseUnsupportedAccess"];
 }): Promise<{
   pending: boolean;
   repaired: number;
@@ -461,6 +466,7 @@ export async function runSharedSandboxWorkspaceRepair(params: {
           entry.workspaceDir ? [entry.workspaceDir] : [],
         ),
         waitForLock: !params.cursor,
+        chooseUnsupportedAccess: params.chooseUnsupportedAccess,
         retainedWorkspaceRoots: inventory.retainedRoots(),
         guard,
         assertCurrent,

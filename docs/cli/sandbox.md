@@ -85,8 +85,11 @@ the new directory. Private workspace directories, setup metadata, conflicting
 destination paths, directories whose access permissions cannot be preserved, and
 links whose original file target cannot be preserved remain in the old root.
 Doctor lists retained paths and where to recover any files you need. If the old
-root's permissions cannot be preserved, OpenClaw keeps its files in place and
-starts with the new shared directory.
+root's permissions cannot be verified, preparation stays pending for that workspace.
+Run `openclaw doctor --fix` to retry or explicitly use the new shared directory
+with the files already there. Doctor names the location of any remaining files.
+Network filesystems such as NFS require this explicit choice. OpenClaw leaves
+the existing files in place.
 The migration does not inspect file contents for historical compromise, and a
 completed migration is not replayed.
 

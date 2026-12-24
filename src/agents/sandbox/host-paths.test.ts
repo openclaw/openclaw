@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { mockProcessPlatform, withRestoredMocks } from "../../test-utils/vitest-spies.js";
 import {
   getSandboxHostPathPolicyKey,
   isSandboxHostPathAbsolute,
@@ -31,6 +32,21 @@ describe("normalizeSandboxHostPath", () => {
       "C:/Users/Project",
     );
     expect(normalizeSandboxHostPath("d:/")).toBe("D:/");
+  });
+
+  it("preserves native UNC shares and compares their policy identity case-insensitively", async () => {
+    await withRestoredMocks([mockProcessPlatform("win32")], async () => {
+      const raw = String.raw`\\Server\Share\team\..\Files`;
+      expect(isSandboxHostPathAbsolute(raw)).toBe(false);
+      expect(normalizeSandboxHostPath(raw)).toBe("//Server/Share/Files");
+      expect(getSandboxHostPathPolicyKey(raw)).toBe("//server/share/files");
+      expect(normalizeSandboxHostPath(String.raw`\\?\UNC\Server\Share\Files`)).toBe(
+        "//Server/Share/Files",
+      );
+      expect(getSandboxHostPathPolicyKey("//other/share/files")).not.toBe(
+        getSandboxHostPathPolicyKey(raw),
+      );
+    });
   });
 
   it.runIf(process.platform !== "win32")(

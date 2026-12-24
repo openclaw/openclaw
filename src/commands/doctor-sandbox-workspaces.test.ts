@@ -80,3 +80,28 @@ it.each([false, true])(
     );
   },
 );
+
+it("requires an explicit choice to use the separate workspace", async () => {
+  mocks.ownsMaintenance = true;
+  await maybeRepairSharedSandboxWorkspaces({}, { shouldRepair: true });
+  const paths = { rootDir: "/shared", workspaceDir: "/shared/workspace" };
+  const pending = mocks.repair.mock.calls[0]![0].chooseUnsupportedAccess;
+  await expect(pending(paths)).resolves.toBeUndefined();
+  const selectRuntimeRepair = vi.fn().mockResolvedValue("fresh");
+  await maybeRepairSharedSandboxWorkspaces({}, { shouldRepair: true, selectRuntimeRepair });
+  const choose = mocks.repair.mock.calls[1]![0].chooseUnsupportedAccess;
+  await expect(choose(paths)).resolves.toBe("fresh");
+  expect(selectRuntimeRepair).toHaveBeenCalledWith(
+    expect.objectContaining({
+      initialValue: "pending",
+      options: [
+        expect.objectContaining({ value: "pending" }),
+        expect.objectContaining({
+          value: "fresh",
+          hint: expect.stringContaining("/shared"),
+        }),
+      ],
+    }),
+    "pending",
+  );
+});

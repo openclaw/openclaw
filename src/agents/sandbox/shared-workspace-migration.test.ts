@@ -2205,3 +2205,21 @@ it("replays interrupted Docker recovery through a validated current alias", asyn
   expect(await readSharedWorkspaceMigrations(root)).toEqual([]);
   expect((await readRegistry()).entries).toEqual([]);
 });
+
+it.runIf(Boolean(process.env.OPENCLAW_TEST_SANDBOX_CASEFOLD_ROOT))(
+  "retires a legacy bind whose source is a case alias even when its recorded workspace is disjoint",
+  async () => {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    root = await fs.mkdtemp(path.join(process.env.OPENCLAW_TEST_SANDBOX_CASEFOLD_ROOT!, "legacy-"));
+    try {
+      config.agents!.defaults!.sandbox!.workspaceRoot = root;
+      const alias = path.join(path.dirname(root), path.basename(root).toUpperCase());
+      mounts[0]!.Source = alias;
+      await registerLegacy("agent:other:main", "docker", false, { workspaceDir: agentWorkspace });
+      expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+      expect(legacyExists).toBe(false);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  },
+);

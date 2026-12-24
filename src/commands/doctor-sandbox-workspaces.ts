@@ -28,7 +28,8 @@ export async function checkSharedSandboxWorkspaceRepairPending(
 
 export async function maybeRepairSharedSandboxWorkspaces(
   config: OpenClawConfig,
-  prompter: Pick<DoctorPrompter, "shouldRepair">,
+  prompter: Pick<DoctorPrompter, "shouldRepair"> &
+    Partial<Pick<DoctorPrompter, "selectRuntimeRepair">>,
 ): Promise<string[]> {
   const maintenance = getOpenClawDatabaseMaintenanceScope();
   if (!prompter.shouldRepair || !maintenance?.ownsSchemaMaintenance) {
@@ -65,6 +66,24 @@ export async function maybeRepairSharedSandboxWorkspaces(
     assertCurrent: () => maintenance.assertOwnerCurrent(),
     signal: resolveCommandProcessSignal(),
     onPreparation: () => note(SANDBOX_WORKSPACE_PREPARATION_NOTICE, "Sandbox workspaces"),
+    chooseUnsupportedAccess: async ({ rootDir, workspaceDir }) => {
+      const choice = await prompter.selectRuntimeRepair?.(
+        {
+          message: `OpenClaw cannot verify directory access for ${rootDir}. How should it prepare this shared workspace?`,
+          options: [
+            { value: "pending", label: "Keep preparation pending" },
+            {
+              value: "fresh",
+              label: `Use ${workspaceDir} with the files already there`,
+              hint: `Existing files remain at ${rootDir} for manual recovery`,
+            },
+          ],
+          initialValue: "pending",
+        },
+        "pending",
+      );
+      return choice === "fresh" ? "fresh" : undefined;
+    },
   });
   const recovery = await inspectSharedSandboxWorkspaceFileRecovery(config);
   const warnings = [...result.warnings, ...recovery];

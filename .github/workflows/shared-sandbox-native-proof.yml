@@ -1,0 +1,152 @@
+name: Shared sandbox installed upgrade proof
+
+on:
+  push:
+    branches:
+      - ci/shared-sandbox-workspace-native-proof-20261224
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  DEPENDENCY_HEAD: 99290380b451dd975c95c3d73c00abff11fdddaa
+  DEPENDENCY_RUN: "51600484306"
+  STABLE_VERSION: "2026.12.20"
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  package:
+    name: Build installed candidate
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-env
+        with:
+          cache-mode: "off"
+          install-bun: "false"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: package-smoke-build-ubuntu-latest-${{ env.DEPENDENCY_HEAD }}
+          repository: openclaw/fs-safe
+          run-id: ${{ env.DEPENDENCY_RUN }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/fs-safe
+      - name: Install exact dependency and pack OpenClaw
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/ci/shared-sandbox-native-proof.mjs "$GITHUB_WORKSPACE" "$RUNNER_TEMP/fs-safe"
+          node scripts/package-openclaw-for-docker.mjs --source-dir "$GITHUB_WORKSPACE" \
+            --allow-unreleased-changelog --runtime-only --output-dir "$RUNNER_TEMP/package" \
+            --output-name openclaw-candidate.tgz
+          sha256sum "$RUNNER_TEMP/package/openclaw-candidate.tgz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: openclaw-candidate-${{ github.sha }}
+          path: ${{ runner.temp }}/package/openclaw-candidate.tgz
+          if-no-files-found: error
+          retention-days: 1
+
+  installed:
+    name: Installed upgrade on ${{ matrix.platform }}
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Windows NTFS
+            os: windows-2022
+            dependency: windows-latest
+          - platform: macOS APFS
+            os: macos-15
+            dependency: xcode-27
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: "24.24.0"
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: openclaw-candidate-${{ github.sha }}
+          path: ${{ runner.temp }}/product
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: package-smoke-build-${{ matrix.dependency }}-${{ env.DEPENDENCY_HEAD }}
+          repository: openclaw/fs-safe
+          run-id: ${{ env.DEPENDENCY_RUN }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/fs-safe
+      - name: Start Windows Docker
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Start-Service docker
+          docker --host npipe:////./pipe/docker_engine info --format '{{.ID}}'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "DOCKER_HOST=npipe:////./pipe/docker_engine" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Start isolated Docker on macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for package in colima docker qemu; do
+            if ! brew list --versions "$package" >/dev/null 2>&1; then brew install "$package"; fi
+          done
+          mkdir -p "$HOME/.colima/qualification"
+          cat > "$HOME/.colima/qualification/colima.yaml" <<'CONFIG'
+          cpu: 2
+          disk: 15
+          memory: 2
+          arch: x86_64
+          runtime: docker
+          vmType: qemu
+          mounts: null
+          autoActivate: false
+          CONFIG
+          colima start --profile qualification --activate=false
+          export DOCKER_HOST="unix://$HOME/.colima/qualification/docker.sock"
+          unset DOCKER_CONTEXT
+          docker info --format '{{.ID}}'
+          echo "DOCKER_HOST=$DOCKER_HOST" >> "$GITHUB_ENV"
+      - name: Install stable and candidate
+        shell: pwsh
+        run: |
+          $product = Join-Path $env:RUNNER_TEMP "product"
+          $stable = Join-Path $product "stable-prefix"
+          $candidate = Join-Path $product "candidate-prefix"
+          npm install --prefix $stable --no-save --no-package-lock --no-audit --no-fund "openclaw@$env:STABLE_VERSION"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm install --prefix $candidate --no-save --no-package-lock --no-audit --no-fund (Join-Path $product "openclaw-candidate.tgz")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/ci/shared-sandbox-native-proof.mjs (Join-Path $candidate "node_modules/openclaw") (Join-Path $env:RUNNER_TEMP "fs-safe")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Prove installed upgrade and restart
+        shell: pwsh
+        run: |
+          $python = if ($IsWindows) { "python" } else { "python3" }
+          & $python scripts/ci/shared-sandbox-native-upgrade.py (Join-Path $env:RUNNER_TEMP "product")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload synthetic proof results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-proof-${{ matrix.os }}-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/product/proof/facts.json
+            ${{ runner.temp }}/product/proof/*gateway.log
+          if-no-files-found: ignore
+          retention-days: 1
+      - name: Stop macOS proof engine
+        if: always() && runner.os == 'macOS'
+        shell: bash
+        run: |
+          if command -v colima >/dev/null; then colima stop --profile qualification --force || true; fi
