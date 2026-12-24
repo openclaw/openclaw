@@ -343,6 +343,7 @@ export async function agentsDeleteCommand(opts: AgentsDeleteOptions) {
                 sourceConfig: result.config,
                 writeOptions: {
                   ...writeSnapshot.writeOptions,
+                  allowConfigSizeDrop: true,
                   allowedAgentRosterRemovals: [agentId],
                   beforeCommit: async () => {
                     await writeSnapshot.writeOptions.beforeCommit?.();
