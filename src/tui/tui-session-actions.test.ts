@@ -158,10 +158,17 @@ it("retires requester-private text after the history renderer adopts it", async 
   expect(renderChat(h.chatLog)).toContain("[redacted]");
   expect(renderChat(h.chatLog)).not.toContain("synthetic-private-code");
 });
-it("drops a stale live message when an automatic reset rotates the lifecycle revision", async () => {
+it("drops a stale pre-reset toolUse message when an automatic reset rotates the lifecycle revision", async () => {
   const stale = {
     role: "assistant",
-    content: "Let me check the Christmas list to see what's still open for stocking stuffers.",
+    content: [
+      {
+        type: "text",
+        text: "Let me check the Christmas list to see what's still open for stocking stuffers.",
+      },
+      { type: "toolCall", id: "call_stale_read", name: "read", arguments: {} },
+    ],
+    stopReason: "toolUse",
     __openclaw: { id: "stale-msg", runId: "stale-run" },
   };
   const h = selectHistoryHarness(
@@ -182,6 +189,9 @@ it("drops a stale live message when an automatic reset rotates the lifecycle rev
   const rendered = renderChat(h.chatLog);
   expect(rendered).toContain("Preheat the oven");
   expect(rendered).not.toContain("Christmas list");
+  expect(rendered.indexOf("Preheat the oven")).toBeGreaterThan(
+    rendered.indexOf("Remind me of the brownie recipe"),
+  );
 });
 it("preserves the reset-triggering pending prompt when the lifecycle revision rotates", async () => {
   const h = selectHistoryHarness(
