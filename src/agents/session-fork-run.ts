@@ -991,7 +991,7 @@ async function runSessionForkInner(
           actorProfileId: params.operatorAuthority?.profileId,
           readParticipants: async () => entry?.participants,
         })
-      )?.shared;
+      )?.size === 0;
     await markRunningToolCalls(sessionManager, trailingToolBatch);
     registerAgentRunContext(runId, {
       agentId,

@@ -422,6 +422,16 @@ it.each([{ min: "1m" }, { min: "1m", max: "1h" }])(
   },
 );
 
+it("keeps an automation on when its final report could not be delivered", () => {
+  const { job, apply, deferredNotifications } = outcomeFixture(startedAt, {
+    delivery: { mode: "webhook", to: "https://example.com/hook" },
+  });
+  const result = { outcome: "done", summary: "Release 4.2 shipped." } as const;
+  apply({ status: "ok", result, nextCheck: { delayMs: Infinity }, completionStatus: "failed" });
+  expect(job.enabled).toBe(true);
+  expect(JSON.stringify(deferredNotifications)).not.toContain("now off");
+});
+
 it("keeps an automation on when the user changed it while its old task was finishing", () => {
   const { state, job, deferredNotifications } = outcomeFixture(startedAt);
   const finished: Parameters<typeof applyOutcomeToAuthoritativeJob>[2] = {
@@ -456,7 +466,10 @@ it("cancels the planned time when a reminder started early turns itself off", ()
   const result = { outcome: "done", summary: "Already handled." } as const;
   apply({ status: "ok", result }, { scheduleMode: "preserve" });
   expect(job).toMatchObject({ enabled: true, state: { nextRunAtMs: planned } });
-  apply({ status: "ok", result, nextCheck: { delayMs: Infinity } }, { scheduleMode: "preserve" });
+  apply(
+    { status: "ok", completionStatus: "succeeded", result, nextCheck: { delayMs: Infinity } },
+    { scheduleMode: "preserve" },
+  );
   expect(job.enabled).toBe(false);
   expect(job.state.nextRunAtMs).toBeUndefined();
 });

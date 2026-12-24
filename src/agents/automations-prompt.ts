@@ -1,6 +1,5 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/user-profile-constants.js";
-import { parseAccountQualifiedCommandOwner } from "../config/command-owner-selectors.js";
 import type { SessionParticipant } from "../config/sessions/session-entry-provenance.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { decideChannelOwnerPrincipal } from "../gateway/operator-admission.js";
@@ -23,25 +22,26 @@ const log = createSubsystemLogger("agents/automations-prompt");
 const promptLine = (text: string) => sanitizeForPromptLiteral(text.replace(/\s+/gu, " ")).trim();
 const canonicalProfileId = (id: string) => readUserProfileIdentity(id)?.profileId ?? id;
 
-type ChatAudience = { shared: boolean; profileIds: ReadonlySet<string> };
-
 export async function preparePrivateChatAudience(params: {
   chatType?: string;
   config: OpenClawConfig;
   account?: { channel?: string; accountId?: string | null };
   actorProfileId?: string;
   readParticipants: () => Promise<readonly SessionParticipant[] | undefined>;
-}): Promise<ChatAudience | undefined> {
+}): Promise<ReadonlySet<string> | undefined> {
   if (params.chatType !== "direct") {
     return undefined;
   }
   const identities = ((await params.readParticipants()) ?? []).map(({ identity }) => identity);
+  if (identities.length === 0) {
+    return undefined;
+  }
   const named = new Set(
     identities.flatMap((identity) =>
       identity.type === "profile" ? [canonicalProfileId(identity.id)] : [],
     ),
   );
-  if (params.actorProfileId && identities.length > 0) {
+  if (params.actorProfileId) {
     named.add(canonicalProfileId(params.actorProfileId));
   }
   let hasOwner = named.delete(GATEWAY_OWNER_PROFILE_ID);
@@ -64,12 +64,6 @@ export async function preparePrivateChatAudience(params: {
         )
       ).flat()
     : [];
-  const ownerAccountIds = [
-    DEFAULT_ACCOUNT_ID,
-    ...(params.config.commands?.ownerAllowFrom ?? []).flatMap(
-      (entry) => parseAccountQualifiedCommandOwner(String(entry))?.accountId ?? [],
-    ),
-  ];
   const ownerProfileIds = new Set<string>([GATEWAY_OWNER_PROFILE_ID]);
   const ownerSenders = new Map<string | null | undefined, string>();
   const strangers = new Set<string>();
@@ -83,18 +77,16 @@ export async function preparePrivateChatAudience(params: {
     if (
       channel === null ||
       (channel &&
-        ("accountId" in sender
-          ? [sender.accountId ?? DEFAULT_ACCOUNT_ID]
-          : params.account?.channel === channel
-            ? [params.account.accountId ?? DEFAULT_ACCOUNT_ID]
-            : ownerAccountIds
-        ).some((accountId) =>
-          decideChannelOwnerPrincipal(params.config, {
-            channelId: channel,
-            accountId,
-            senderId: sender.id,
-          }),
-        ))
+        decideChannelOwnerPrincipal(params.config, {
+          channelId: channel,
+          accountId:
+            "accountId" in sender
+              ? (sender.accountId ?? DEFAULT_ACCOUNT_ID)
+              : params.account?.channel === channel
+                ? (params.account.accountId ?? DEFAULT_ACCOUNT_ID)
+                : "",
+          senderId: sender.id,
+        }))
     ) {
       hasOwner = true;
       if ((ownerSenders.get(channel) ?? senderId) !== senderId) {
@@ -113,9 +105,9 @@ export async function preparePrivateChatAudience(params: {
   }
   const people = named.size + strangers.size + (hasOwner ? 1 : 0);
   if (people > 1) {
-    return { shared: true, profileIds: new Set() };
+    return new Set();
   }
-  return { shared: false, profileIds: hasOwner ? ownerProfileIds : named };
+  return hasOwner ? ownerProfileIds : named;
 }
 
 export async function prepareAutomationsPrompt(

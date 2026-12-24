@@ -219,7 +219,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     baseUrl: attempt.model.baseUrl,
     personalProfile: attempt.sessionUserProfileId,
     harness: attempt.agentHarnessRuntimeOverride ?? attempt.agentHarnessId ?? "openclaw",
-    surface: `${toolSurface}${offersProjectMove ? ":project-move" : ""}${ownerWorkerTools ? ":worker-owner" : ""}${chatAudience?.shared || attempt.sessionForkRequest?.sharedAudience ? ":shared" : ""}`,
+    surface: `${toolSurface}${offersProjectMove ? ":project-move" : ""}${ownerWorkerTools ? ":worker-owner" : ""}${chatAudience?.size === 0 || attempt.sessionForkRequest?.sharedAudience ? ":shared" : ""}`,
   });
   const rankingEnabled =
     usesSystemPromptSeries &&
@@ -316,7 +316,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     await settleCurrentReadPreparations([
       history,
       input.prepareSystemPrompt({
-        automationProfileIds: chatAudience?.profileIds,
+        automationProfileIds: chatAudience,
         getUsageRanking: () => usageRanking,
         supportsTurnInstructionReferences: transcriptPolicy.supportsTurnInstructionReferences,
         toolUsageRankingReady: usesSystemPromptSeries ? history : undefined,

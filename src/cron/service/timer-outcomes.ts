@@ -250,7 +250,7 @@ export function applyJobResult(
   const isOneShotSchedule = job.schedule.kind === "at" || job.schedule.kind === "on-exit";
   const stopRequested = result.nextCheck?.delayMs === Infinity;
   const nextCheck = stopRequested ? undefined : result.nextCheck;
-  const stopsAfterRun = stopRequested && result.status === "ok" && Boolean(result.result);
+  const stopsAfterRun = stopRequested && completionStatus === "succeeded" && Boolean(result.result);
   const oneShotNextCheck =
     ownsSchedule &&
     !stopsAfterRun &&

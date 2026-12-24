@@ -47,7 +47,7 @@ async function listed(
   });
   return await withPluginRuntimeGatewayContextResolver(
     () => ({ cron: { list: async () => jobs } }) as unknown as GatewayRequestContext,
-    () => prepareAutomationsPrompt(audience?.profileIds),
+    () => prepareAutomationsPrompt(audience),
   );
 }
 
@@ -69,6 +69,7 @@ it.each([
   {
     name: "the owner on several devices and with an agent and a bot",
     chat: {
+      account: { channel: "discord", accountId: "work" },
       participants: [
         profile("gateway-owner"),
         telegram("1"),
@@ -97,6 +98,11 @@ it.each([
   {
     name: "the owner of one bot account writing to another",
     chat: { account: { channel: "discord", accountId: "home" }, participants: [discord("1")] },
+    expected: undefined,
+  },
+  {
+    name: "the owner of one bot account asking from another app",
+    chat: { participants: [discord("1")] },
     expected: undefined,
   },
   {
