@@ -4,6 +4,7 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../../packages/gateway-protocol/src/startup-unavailable.js";
+import { normalizeSpeechText } from "../../../../../src/tts/speech-text.js";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import type { GatewayEventFrame } from "../../../api/gateway.ts";
 import { patchSettings } from "../../../app/settings.ts";
@@ -410,6 +411,27 @@ it("keeps a fenced code block in one speech request", async () => {
     { text: "That prints both lines." },
   ]);
   await h.nextCapture.promise;
+});
+
+it("keeps Talk running when a streamed reply contains lines with nothing to say", async () => {
+  const h = harness();
+  h.intercept("tts.speak", async (next, params) => {
+    if (!normalizeSpeechText(String(asOptionalRecord(params)?.text))) {
+      throw new Error("text is empty");
+    }
+    return next();
+  });
+  const table = "| What | Size |\n|---|---|\n| Drive | 44 GB |\n";
+  await startStream(h, `${table}\n---\n\nAll done.\n\n🎉\n\nBye`);
+  await speechStarted.promise;
+  h.answer(`${table}\n---\n\nAll finished.\n\n🎉`);
+  await finishPlayback();
+  expect(h.state.realtimeTalk.snapshot.realtimeTalkStatus).toBe("listening");
+  expect(h.spoken()).toEqual([
+    { text: "| What | Size |" },
+    { text: "| Drive | 44 GB |" },
+    { text: "All finished." },
+  ]);
 });
 
 it("starts speaking before the final chat event and prefetches one clip", async () => {

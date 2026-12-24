@@ -1,4 +1,5 @@
 import type { RealtimeVoiceCloseOptions } from "../../../../../src/talk/provider-types.js";
+import { normalizeSpeechText } from "../../../../../src/tts/speech-text.js";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import { t } from "../../../i18n/index.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
@@ -42,6 +43,10 @@ function* segmentReply(text: string): Generator<{ index: number; segment: string
     yield { index: open.index, segment: text.slice(open.index, stop) };
     pos = stop;
   }
+}
+
+function speakableText(segment: string): string {
+  return normalizeSpeechText(segment) ? segment.trim() : "";
 }
 
 export class SplitTalkTransport implements RealtimeTalkTransport {
@@ -160,10 +165,11 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
         let kept = 0;
         let unchanged = 0;
         for (const { index, segment } of segmentReply(text)) {
-          if (!segment.trim()) {
+          const speakable = speakableText(segment);
+          if (!speakable) {
             continue;
           }
-          if (queued[kept]?.text !== segment.trim()) {
+          if (queued[kept]?.text !== speakable) {
             break;
           }
           kept += 1;
@@ -180,10 +186,11 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
           break;
         }
         prefix += segment;
-        if (segment.trim()) {
+        const speakable = speakableText(segment);
+        if (speakable) {
           const withdraw = new AbortController();
-          queued.push({ text: segment.trim(), withdraw });
-          output.enqueue({ text: segment.trim(), signal: withdraw.signal });
+          queued.push({ text: speakable, withdraw });
+          output.enqueue({ text: speakable, signal: withdraw.signal });
         }
       }
     };
