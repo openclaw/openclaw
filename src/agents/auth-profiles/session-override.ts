@@ -355,7 +355,7 @@ async function resolveSessionAuthProfileOverride(
       cfg,
       store,
       provider: candidateProvider,
-      forModel: sessionEntry.model,
+      forModel: params.modelId,
     }),
   );
   const order = [...new Set(orderResolutions.flatMap((resolution) => resolution.profileIds))];

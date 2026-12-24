@@ -427,9 +427,24 @@ describe("session auth-profile rotation", () => {
       expect(sessionEntry.authProfileOverrideCompactionCount).toBe(1);
     }));
 
+  it("does not pin a newly listed key for recaps before the first model is recorded", () =>
+    withAuthState(async (state) => {
+      const agentDir = await prepareMixedAuth(state);
+      const sessionEntry: SessionEntry = { sessionId: "s1", updatedAt: 1 };
+      await resolveSession({
+        agentDir,
+        sessionEntry,
+        isNewSession: true,
+        modelId: MODEL,
+        cfg: { auth: { profiles: { [API_PRIMARY]: { provider: "openai", mode: "api_key" } } } },
+      });
+      expect(sessionEntry.authProfileOverride).toBe(OAUTH);
+    }));
+
   it("keeps a healthy automatic profile across compaction when auth order is implicit", () =>
     withAuthState(async (state) => {
       const agentDir = await prepareMixedAuth(state);
+      delete authStoreMocks.state.store.profiles[OAUTH];
       const sessionEntry = automaticSession({
         model: MODEL,
         authProfileOverride: API_PRIMARY,
