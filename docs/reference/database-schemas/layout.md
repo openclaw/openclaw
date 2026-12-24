@@ -29,34 +29,51 @@ If status reports `migrationPending`, run `openclaw doctor`. If the old and new 
 
 `control/services.sqlite` holds the runtime choices for Gateway and node services. On macOS it also records that you turned a Gateway off with `gateway stop --disable`. Without that record, Doctor can start the Gateway again.
 
-If OpenClaw reports that this file is damaged, follow these steps. Use the same `--profile` or `--container` option in every command. Without it, a command changes the default profile instead. If the Gateway is the main process of its container, use the [container commands](#gateway-in-its-own-container) for steps 1 and 5.
+If OpenClaw reports that this file is damaged, follow these steps. Use the same `--profile` or `--container` option in every command. Without it, a command changes the default profile instead. If the Gateway is the main process of its container, follow [Gateway in its own container](#gateway-in-its-own-container) instead of these steps.
 
 1. Stop the Gateway.
 2. Move `services.sqlite` and any `services.sqlite-wal`, `-shm`, or `-journal` files together to another folder. Do this before you restore a backup, and keep them until the repair is done.
-3. Put a [verified backup](/cli/backup#restore-a-full-archive) of the file in the same place. If you have no backup, continue without the file only if this profile has no Gateway or node service installed. Doctor then creates a new database.
+3. Put a [verified backup](/cli/backup#restore-a-full-archive) of the file in the same place. On macOS and Linux, the account that runs the Gateway must own the file, with mode `0600`. If you have no backup, continue without the file only if this profile has no Gateway or node service installed. Doctor then creates a new database.
 4. On macOS, if you had turned this Gateway off, turn it off again, because the backup can be older than that choice. For a named profile, run `openclaw --profile <name> gateway stop --disable`. For the default profile, leave out `--profile <name>`. Continue only after the command succeeds.
 5. Run `openclaw doctor --fix` for the same profile or container.
 6. Check that the Gateway is running. If Doctor says it was explicitly disabled but you want it to run, the backup restored an old choice. Run the `gateway start` command that Doctor prints.
 
 ##### Gateway in its own container
 
-Here, stopping the Gateway also stops its container, and `--container` works only with a running one. Run Doctor in a one-off container with the same mounts instead.
+Here, stopping the Gateway also stops its container, and `--container` works only with a running one. Use one-off containers with the same mounts instead.
 
-With Docker Compose, use the same `-f` files as your deployment. Stop the Gateway:
+With Docker Compose, run the commands in the folder of your deployment, with the same `-f` files. The commands take the state directory from `OPENCLAW_STATE_DIR` in the container, so they reach the volume or bind mount that your Gateway uses. If that variable is not set, or Doctor printed a path in another folder, put the folder from Doctor's message in place of `${OPENCLAW_STATE_DIR:?}/control`. Go to the next step only after a command succeeds.
 
-```bash
-docker compose stop openclaw-gateway
-```
+1. Stop the Gateway and move the damaged files to a new `damaged-<time>` folder next to them:
 
-Do steps 2 and 3 on the host, in the `control` folder of the directory mounted at `/home/node/.openclaw`. This is `OPENCLAW_CONFIG_DIR`, or `~/.openclaw` by default. Then run Doctor and start the Gateway after it succeeds:
+   ```bash
+   docker compose stop openclaw-gateway &&
+     docker compose run --rm --no-deps --entrypoint sh openclaw-gateway -c '
+       cd "${OPENCLAW_STATE_DIR:?}/control" &&
+       old="damaged-$(date +%s)" && mkdir "$old" && mv services.sqlite* "$old"/'
+   ```
 
-```bash
-docker compose run --rm --no-deps --entrypoint node openclaw-gateway \
-  dist/index.js doctor --fix
-docker compose up -d openclaw-gateway
-```
+2. Copy in a [verified backup](/cli/backup#restore-a-full-archive) of the file. Replace `/path/to/backup` with its folder on the host. The command does not overwrite an existing file:
 
-Without Compose, use the [one-off `docker run` or `podman run` command](/install/docker#upgrading-container-images).
+   ```bash
+   docker compose run -T --rm --no-deps --entrypoint sh openclaw-gateway -c '
+     umask 077 && set -C &&
+     cat > "${OPENCLAW_STATE_DIR:?}/control/services.sqlite"' < /path/to/backup/services.sqlite
+   ```
+
+   If you have no backup, skip this step only if no Gateway or node service is installed with this state directory.
+
+3. Run Doctor. The Gateway starts only if Doctor succeeds:
+
+   ```bash
+   docker compose run --rm --no-deps --entrypoint node openclaw-gateway \
+     dist/index.js doctor --fix &&
+     docker compose up -d openclaw-gateway
+   ```
+
+If Doctor says that the restored file is damaged too, repeat these steps with another backup.
+
+Without Compose, run the same commands in one-off containers with the image, user, mounts, and environment of your Gateway container. Add `-i` for the copy in step 2. See the [Docker](/install/docker#upgrading-container-images) and [Podman](/install/podman#upgrading-images) examples.
 
 ### Retired Tasks and TaskFlow rows
 
