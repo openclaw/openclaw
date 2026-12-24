@@ -1,6 +1,5 @@
 import fs from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
-import { formatCliCommand } from "../cli/command-format.js";
 import { resolveStateDir } from "../config/paths.js";
 import { resolveDaemonRuntimePinStorePath } from "../daemon/runtime-pin-paths.js";
 import {
@@ -12,6 +11,7 @@ import {
   withPreparedDaemonRuntimePinStore,
 } from "../daemon/runtime-pin-store.js";
 import { deleteConfigMachineState } from "../state/config-machine-state-write.js";
+import { OPENCLAW_DATABASE_SCHEMA_DOCS_URL } from "../state/openclaw-state-db-contract.js";
 import { isStatePostgres } from "../state/openclaw-state-db-engine.js";
 import { withExistingOpenClawStateDatabaseCurrentReadOnly } from "../state/openclaw-state-db-readonly.js";
 import type { DB } from "../state/openclaw-state-db.generated.js";
@@ -155,13 +155,12 @@ export function hasDaemonRuntimePinMigrationWork(env: NodeJS.ProcessEnv): boolea
 }
 
 function formatDamagedDaemonRuntimePinStore(error: unknown, env: NodeJS.ProcessEnv): string {
-  const retry = `"${formatCliCommand("openclaw doctor --fix", env)}"`;
   return [
-    `control/services.sqlite is damaged. Stop the Gateway, restore it from a verified backup, then run ${retry}.`,
-    'It holds the runtime choices for Gateway and node services, and the record that keeps a Gateway off after a macOS "gateway stop --disable".',
-    "Without a backup, continue only if this profile has no Gateway or node service installed: move the file and any -wal, -shm, or -journal files to another folder, then run the same command to create a new database.",
+    'control/services.sqlite is damaged. Stop the Gateway, follow "Damaged service database" in the database layout docs, then repeat this Doctor command.',
+    "Read those steps before you restore or replace the file: it also records that a Gateway was turned off on purpose.",
+    `Docs: ${OPENCLAW_DATABASE_SCHEMA_DOCS_URL}/layout#damaged-service-database`,
     `The damaged file was left unchanged (${formatErrorMessage(error)}): ${resolveDaemonRuntimePinStorePath(env)}`,
-  ].join(" ");
+  ].join("\n");
 }
 
 export async function migrateDaemonRuntimePins(env: NodeJS.ProcessEnv): Promise<MigrationMessages> {

@@ -25,14 +25,17 @@ OpenClaw creates many of the tables below only when you first use the feature. O
 
 If status reports `migrationPending`, run `openclaw doctor`. If the old and new records conflict, the migration stops and keeps both.
 
-If Doctor reports that `control/services.sqlite` is damaged:
+#### Damaged service database
+
+`control/services.sqlite` holds the runtime choices for Gateway and node services. On macOS it also records that you turned a Gateway off with `gateway stop --disable`. Without that record, Doctor can start the Gateway again.
+
+If Doctor reports that this file is damaged:
 
 1. Stop the Gateway.
-2. Move the file and any `services.sqlite-wal`, `-shm`, or `-journal` files to another folder. Keep them until the repair is done.
-3. Put a [verified backup](/cli/backup#restore-a-full-archive) of the file in the same place.
-4. Run `openclaw doctor --fix`.
-
-Skip step 3 only if this profile has no Gateway or node service installed. Doctor then creates a new database. The file holds the runtime choices for Gateway and node services, and the record that keeps a Gateway off after `gateway stop --disable` on macOS. Without that record, Doctor can start a Gateway that you turned off.
+2. Move `services.sqlite` and any `services.sqlite-wal`, `-shm`, or `-journal` files together to another folder. Do this before you restore a backup, and keep them until the repair is done.
+3. Put a [verified backup](/cli/backup#restore-a-full-archive) of the file in the same place. If you have no backup, continue without the file only if this profile has no Gateway or node service installed. Doctor then creates a new database.
+4. On macOS, if you had turned the Gateway off, run `openclaw gateway stop --disable` again. The backup can be older than that choice.
+5. Repeat the same Doctor command, with the same `--container` and `--profile` options.
 
 ### Retired Tasks and TaskFlow rows
 

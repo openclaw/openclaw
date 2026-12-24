@@ -140,8 +140,11 @@ describe("runtime pin migration before service resume", () => {
   ])("names a recovery that unblocks Doctor for $damage", async ({ corrupt }) => {
     await withOpenClawTestState({ label: "runtime-pin-corrupt" }, async (state) => {
       vi.spyOn(temporaryState, "resolvePreferredOpenClawTmpDir").mockReturnValue(state.stateDir);
-      const profile = "p".repeat(64);
-      const env = { ...state.env, OPENCLAW_PROFILE: profile };
+      const env = {
+        ...state.env,
+        OPENCLAW_CONTAINER_HINT: "demo",
+        OPENCLAW_PROFILE: "test-service",
+      };
       withDaemonRuntimePinStore(env, true, () => undefined);
       const storePath = resolveDaemonRuntimePinStorePath(env);
       const damaged = corrupt(fs.readFileSync(storePath));
@@ -162,12 +165,13 @@ describe("runtime pin migration before service resume", () => {
         [{ check: "config-machine-state", code: "step-refused", message: refused.warnings[0] }],
         env,
       );
-      expect(fact?.message).toContain("control/services.sqlite is damaged");
-      expect(fact?.message).toContain("restore it from a verified backup");
-      expect(fact?.message).toContain(`"openclaw --profile ${profile} doctor --fix"`);
-      expect(refused.warnings[0]).toContain(
-        "only if this profile has no Gateway or node service installed",
+      expect(fact?.message).toContain(
+        'control/services.sqlite is damaged. Stop the Gateway, follow "Damaged service database" in the database layout docs, then repeat this Doctor command.',
       );
+      expect(refused.warnings[0]).toContain(
+        "https://docs.openclaw.ai/reference/database-schemas/layout#damaged-service-database",
+      );
+      expect(refused.warnings[0]).not.toContain("openclaw --container");
       expect(fs.readFileSync(storePath)).toEqual(damaged);
 
       fs.renameSync(storePath, path.join(state.root, "services.sqlite"));
