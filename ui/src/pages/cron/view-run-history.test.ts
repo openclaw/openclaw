@@ -67,6 +67,7 @@ describe("cron view run history", () => {
             completionStatus: "failed",
             deliveryStatus: "not-delivered",
             deliveryError: "Destination unavailable",
+            summary: "Source access required\n\nKept local versions.",
             result: { outcome: "blocked", summary: "Source access required" },
           }),
         ],
@@ -81,6 +82,7 @@ describe("cron view run history", () => {
     expect(entryText(blocked, "status")).toBe("Not delivered");
     expect(blocked?.getAttribute("data-tone")).toBe("danger");
     expect(entryText(blocked, "facts")).toContain("Blocked");
+    expect(blocked?.textContent).toContain("Kept local versions.");
     expect(entryText(blocked, "delivery-error")).toContain("Destination unavailable");
   });
 

@@ -635,7 +635,7 @@ function Run(props: {
   const status = () =>
     conditionFailed() ? t("cron.runEntry.conditionCheckFailed") : runStatusLabel(props.entry);
   const summary = () =>
-    (props.entry.status === "ok" ? props.entry.result?.summary : undefined) ?? props.entry.summary;
+    props.entry.summary ?? (props.entry.status === "ok" ? props.entry.result?.summary : undefined);
   const delivery = () => {
     const deliveryStatus = props.entry.deliveryStatus ?? "not-requested";
     const label = RUN_DELIVERY_LABELS.get(deliveryStatus);

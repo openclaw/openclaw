@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { parseAutomationResult } from "../automation-result.js";
 import type { CronJob } from "../types.js";
 import { cronRunResultEvent, cronRunResultHistory } from "./run-result.js";
 import type { CronRunFinalizationOutcome } from "./runtime-worker.types.js";
@@ -33,6 +32,7 @@ describe("finished cron run identity", () => {
 
   it.each([
     ["Report sent.", "Report sent.\n\nKept local versions."],
+    ["x".repeat(2000), `${"x".repeat(2000)}\n\nKept local versions.`],
     [undefined, "Kept local versions."],
   ])("adds a conflict notice to the history of %s but not to its event", (summary, recorded) => {
     const job = { id: "scheduled-job", state: {} } as CronJob;
@@ -51,25 +51,6 @@ describe("finished cron run identity", () => {
     expect(cronRunResultEvent(job, result)).toMatchObject({ summary, result: result.result });
     const history = cronRunResultHistory("store", job, result);
     expect(history.summary).toBe(recorded);
-    expect(history.detail).toMatchObject(summary ? { result: { summary: recorded } } : {});
-  });
-
-  it("keeps a structured result valid when a conflict notice follows a long summary", () => {
-    const job = { id: "scheduled-job", state: {} } as CronJob;
-    const history = cronRunResultHistory("store", job, {
-      jobId: job.id,
-      job,
-      status: "ok",
-      completionStatus: "succeeded",
-      deliveryState: { status: "delivered", failureNotification: { status: "not-requested" } },
-      startedAt: 100,
-      endedAt: 120,
-      errorReason: undefined,
-      conflictNotice: "Kept local versions.",
-      result: { outcome: "blocked", summary: "x".repeat(2000) },
-    });
-    const recorded = parseAutomationResult((history.detail as { result?: unknown }).result);
-    expect(recorded?.outcome).toBe("blocked");
-    expect(recorded?.summary).toMatch(/x\n\nKept local versions\.$/);
+    expect(history.detail).toMatchObject(result.result ? { result: result.result } : {});
   });
 });

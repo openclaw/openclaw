@@ -225,16 +225,18 @@ export async function maybeApplyTtsToCronPayloads(params: {
   const { maybeApplyTtsToPayload } = await ttsRuntimeLoader.load();
   return await Promise.all(
     params.payloads.map((payload) =>
-      maybeApplyTtsToPayload({
-        payload,
-        preparedTtsPreferences,
-        cfg: params.cfg,
-        channel: params.delivery.channel,
-        kind: "final",
-        ttsAuto: params.ttsAuto,
-        agentId: params.agentId,
-        accountId: params.delivery.accountId,
-      }),
+      payload.isStatusNotice
+        ? payload
+        : maybeApplyTtsToPayload({
+            payload,
+            preparedTtsPreferences,
+            cfg: params.cfg,
+            channel: params.delivery.channel,
+            kind: "final",
+            ttsAuto: params.ttsAuto,
+            agentId: params.agentId,
+            accountId: params.delivery.accountId,
+          }),
     ),
   );
 }
