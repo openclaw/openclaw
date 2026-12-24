@@ -224,11 +224,12 @@ export async function processGatewayAllowlist(
     allowlist: approvals.allowlist,
     commandText: allowlistEval.uncertainCwd ? undefined : params.command,
   });
+  const { directShellArgv } = allowlistEval;
   const enforcedShellArgv =
     shouldPrepareAllowlistExecution &&
     allowlistEval.authorizationPlan?.ok &&
     allowlistEval.authorizationPlan.dialect === "argv"
-      ? shellArgv
+      ? directShellArgv
       : undefined;
   const gatewayEnforcedCommand =
     shouldPrepareAllowlistExecution && analysisOk
@@ -410,7 +411,7 @@ export async function processGatewayAllowlist(
   ) {
     const prepared = await prepareSystemRunMutableFileBinding({
       command: analysisOk
-        ? { kind: "segments", segments: allowlistEval.segments }
+        ? { kind: "segments", segments: allowlistEval.segments, shellCommand: !directShellArgv }
         : { kind: "shell", text: params.command, shellArgv },
       cwd: params.workdir,
       env: params.env,
@@ -896,11 +897,14 @@ export async function processGatewayAllowlist(
           decision === "allow-always" && !cronExecutionSource
             ? approvalAllowAlwaysPersistence
             : undefined,
-        execution: enforcement(
-          decision === null && fallbackSecurity === "allowlist"
-            ? fallbackEnforcedCommand
-            : (boundApprovedCommand ?? enforcedCommand),
-        ),
+        execution:
+          decision !== null && approvedByAsk && directShellArgv
+            ? { execCommandOverride: params.command, enforcedShellArgv: directShellArgv }
+            : enforcement(
+                decision === null && fallbackSecurity === "allowlist"
+                  ? fallbackEnforcedCommand
+                  : (boundApprovedCommand ?? enforcedCommand),
+              ),
       };
     };
 

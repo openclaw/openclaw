@@ -171,6 +171,15 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       "exec.approval.request",
     );
     expect(spawn).not.toHaveBeenCalled();
+    vi.mocked(callGatewayTool).mockImplementationOnce(async () => {
+      vi.stubEnv("SHELL", "/bin/bash");
+      return { decision: "allow-once" };
+    });
+    await expect(tool.execute("swapped", { command })).rejects.toThrow(
+      "approved shell invocation changed before execution",
+    );
+    expect(spawn).not.toHaveBeenCalled();
+    vi.stubEnv("SHELL", shell);
     vi.mocked(callGatewayTool).mockResolvedValue({ decision: "allow-once" });
     expect((await tool.execute("allow", { command })).details.status).toBe("completed");
     expect(spawn).toHaveBeenCalledOnce();

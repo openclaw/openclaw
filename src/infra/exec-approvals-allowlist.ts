@@ -1111,6 +1111,7 @@ export async function evaluateExecAllowlist(
 }
 
 export type ExecAllowlistAnalysis = ExecAllowlistEvaluation & {
+  directShellArgv?: string[];
   uncertainCwd?: boolean;
   analysisOk: boolean;
   segments: ExecCommandSegment[];
@@ -1670,6 +1671,7 @@ export async function evaluateShellAllowlistWithAuthorization(
       analysisOk: true,
       ...evaluation,
       segments: analysis.segments,
+      directShellArgv: authorizeArgv ? shell : undefined,
       authorizationPlan: exactShell
         ? await planExecAuthorization({ ...params, analysis })
         : undefined,
