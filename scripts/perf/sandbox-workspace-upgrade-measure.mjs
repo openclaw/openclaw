@@ -736,74 +736,75 @@ async function runSample(arm, sampleIndex, interrupt = false) {
       "No successful health request overlapped Files cutover",
     );
   }
-  const replacement = inspect((await admit("main")).containerName);
-  owned.add(replacement.Id);
   const workspaceLeaf = legacyBaseline ? "" : "shared-a4d26868";
   const workspacePath = path.join(data, "sandboxes", workspaceLeaf);
-  if (!legacyBaseline) {
-    assert.notEqual(replacement.Id, old.Id);
-  }
-  assert.equal(
-    replacement.Mounts.find((mount) => mount.Destination === "/workspace").Source,
-    workspacePath,
-  );
-  const readPrivateMarker = () =>
-    docker([
-      "exec",
-      replacement.Id,
-      "cat",
-      `/workspace/${path.basename(privatePath)}/private-marker`,
-    ]);
-  if (legacyBaseline) {
+  const assertWorkspace = async (stage) => {
+    const replacement = inspect((await admit("main")).containerName);
+    owned.add(replacement.Id);
+    if (!legacyBaseline) {
+      assert.notEqual(replacement.Id, old.Id);
+    }
     assert.equal(
-      readPrivateMarker(),
+      replacement.Mounts.find((mount) => mount.Destination === "/workspace").Source,
+      workspacePath,
+    );
+    const markerPath = `/workspace/${path.basename(privatePath)}/private-marker`;
+    assert.equal(docker(["exec", replacement.Id, "cat", "/workspace/notes.md"]), "shared-notes");
+    if (legacyBaseline) {
+      assert.equal(
+        docker(["exec", replacement.Id, "cat", markerPath]),
+        "private-data",
+        "Unpatched baseline no longer exposes private data",
+      );
+    } else {
+      docker(["exec", replacement.Id, "test", "!", "-e", markerPath]);
+    }
+    assert.equal(
+      await fs.readFile(path.join(privatePath, "private-marker"), "utf8"),
       "private-data",
-      "Unpatched baseline no longer exposes private data",
     );
-  } else {
-    assert.throws(readPrivateMarker);
-  }
-  assert.equal(await fs.readFile(path.join(privatePath, "private-marker"), "utf8"), "private-data");
-  await assertSandboxUpgradeProjectFiles(path.join(workspacePath, "project"), files);
-  assertPrivateRuntimes(privateRuntimes, "cutover");
-  const targetPath = path.join(workspacePath, "large.dat");
-  const target = await fs.stat(targetPath, { bigint: true });
-  assert.equal(target.size, BigInt(largeBytes));
-  const contents = JSON.parse(
-    dexec([
-      "node",
-      "-e",
-      "const fs=require('node:fs');const file=fs.openSync(process.argv[1],'r');try{const begin=Buffer.alloc(11);const end=Buffer.alloc(9);fs.readSync(file,begin,0,begin.length,0);fs.readSync(file,end,0,end.length,Number(process.argv[2])-end.length);process.stdout.write(JSON.stringify({begin:begin.toString(),end:end.toString()}));}finally{fs.closeSync(file)}",
-      path.posix.join("/data/sandboxes", workspaceLeaf, "large.dat"),
-      String(largeBytes),
-    ]),
-  );
-  assert.deepEqual(contents, { begin: "large-begin", end: "large-end" });
-  const fileIdentity = {
-    before: {
-      dev: String(sourceIdentity.dev),
-      ino: String(sourceIdentity.ino),
-      blocks: String(sourceIdentity.blocks),
-    },
-    after: { dev: String(target.dev), ino: String(target.ino), blocks: String(target.blocks) },
-    sourceRemains: existsSync(source),
+    await assertSandboxUpgradeProjectFiles(path.join(workspacePath, "project"), files);
+    assertPrivateRuntimes(privateRuntimes, stage);
+    const targetPath = path.join(workspacePath, "large.dat");
+    const target = await fs.stat(targetPath, { bigint: true });
+    assert.equal(target.size, BigInt(largeBytes));
+    const contents = JSON.parse(
+      dexec([
+        "node",
+        "-e",
+        "const fs=require('node:fs');const file=fs.openSync(process.argv[1],'r');try{const begin=Buffer.alloc(11);const end=Buffer.alloc(9);fs.readSync(file,begin,0,begin.length,0);fs.readSync(file,end,0,end.length,Number(process.argv[2])-end.length);process.stdout.write(JSON.stringify({begin:begin.toString(),end:end.toString()}));}finally{fs.closeSync(file)}",
+        path.posix.join("/data/sandboxes", workspaceLeaf, "large.dat"),
+        String(largeBytes),
+      ]),
+    );
+    assert.deepEqual(contents, { begin: "large-begin", end: "large-end" });
+    if (arm === "after") {
+      assert.equal(target.dev, sourceIdentity.dev, "Large file crossed filesystems");
+      assert.equal(target.ino, sourceIdentity.ino, "Large file was copied instead of moved");
+      assert.equal(existsSync(source), false, "Ordinary source was duplicated");
+      const retained = inspect(old.Id);
+      assert.equal(retained.State.Running, false, "Old broad-mount runtime restarted");
+      assert(
+        ["", "no"].includes(retained.HostConfig.RestartPolicy.Name),
+        "Old runtime retains automatic restart",
+      );
+      assert.notEqual(retained.Name, old.Name, "Retained runtime blocks the original name");
+    } else {
+      assert.equal(target.dev, sourceIdentity.dev, "Unpatched baseline moved the ordinary file");
+      assert.equal(target.ino, sourceIdentity.ino, "Unpatched baseline replaced the ordinary file");
+      assert(existsSync(source), "Unpatched baseline removed the original shared file");
+    }
+    return {
+      before: {
+        dev: String(sourceIdentity.dev),
+        ino: String(sourceIdentity.ino),
+        blocks: String(sourceIdentity.blocks),
+      },
+      after: { dev: String(target.dev), ino: String(target.ino), blocks: String(target.blocks) },
+      sourceRemains: existsSync(source),
+    };
   };
-  if (arm === "after") {
-    assert.equal(target.dev, sourceIdentity.dev, "Large file crossed filesystems");
-    assert.equal(target.ino, sourceIdentity.ino, "Large file was copied instead of moved");
-    assert.equal(existsSync(source), false, "Ordinary source was duplicated");
-    const retained = inspect(old.Id);
-    assert.equal(retained.State.Running, false, "Old broad-mount runtime restarted");
-    assert(
-      ["", "no"].includes(retained.HostConfig.RestartPolicy.Name),
-      "Old runtime retains automatic restart",
-    );
-    assert.notEqual(retained.Name, old.Name, "Retained runtime blocks the original name");
-  } else {
-    assert.equal(target.dev, sourceIdentity.dev, "Unpatched baseline moved the ordinary file");
-    assert.equal(target.ino, sourceIdentity.ino, "Unpatched baseline replaced the ordinary file");
-    assert(existsSync(source), "Unpatched baseline removed the original shared file");
-  }
+  const fileIdentity = await assertWorkspace("cutover");
   const coldRecords = commandRecords();
   const coldCommands = commandCounts(coldRecords);
   assert.equal(coldCommands.export ?? 0, 0, "Automatic cutover exported a whole container");
@@ -854,8 +855,7 @@ async function runSample(arm, sampleIndex, interrupt = false) {
     "shared-notes",
   );
   const restartFilesMs = performance.now() - restartFilesStarted;
-  await assertSandboxUpgradeProjectFiles(path.join(workspacePath, "project"), files);
-  assertPrivateRuntimes(privateRuntimes, "restart");
+  await assertWorkspace("restart");
   let workspacePreparation;
   if (arm === "after" && values["assert-preparation-status"]) {
     await until(async () => {

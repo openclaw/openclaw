@@ -86,11 +86,17 @@ for (const dir of [data, proof, runtime, engineHome, path.join(proof, "bin")]) {
 }
 const prefix = `ocna-${randomUUID().slice(0, 8)}-`;
 const token = randomUUID();
-const realEngine = execFileSync("which", [backend], { encoding: "utf8" }).trim();
+const realEngine = execFileSync("which", [backend], {
+  encoding: "utf8",
+  env: { PATH: process.env.PATH },
+}).trim();
 const engineArgs = backend === "podman" ? ["--remote=false"] : ["--host", dockerHost];
 const env = {
-  ...process.env,
   HOME: engineHome,
+  USER: os.userInfo().username,
+  TMPDIR: root,
+  LANG: "C.UTF-8",
+  CI: "1",
   XDG_RUNTIME_DIR: runtime,
   XDG_CONFIG_HOME: path.join(engineHome, ".config"),
   XDG_DATA_HOME: path.join(engineHome, ".local/share"),
@@ -108,22 +114,6 @@ const env = {
   OPENCLAW_PATH_BOOTSTRAPPED: "1",
   PATH: `${path.join(proof, "bin")}:${process.env.PATH}`,
 };
-for (const key of [
-  "DOCKER_HOST",
-  "DOCKER_CONTEXT",
-  "CONTAINER_HOST",
-  "CONTAINER_CONNECTION",
-  "PODMAN_CONNECTIONS_CONF",
-  "CONTAINERS_CONF",
-  "CONTAINERS_CONF_OVERRIDE",
-  "CONTAINERS_CONF_MODULES",
-  "CONTAINERS_STORAGE_CONF",
-  "CONTAINERS_REGISTRIES_CONF",
-  "STORAGE_DRIVER",
-  "STORAGE_OPTS",
-]) {
-  delete env[key];
-}
 if (backend === "docker") {
   env.DOCKER_HOST = dockerHost;
 }
@@ -204,9 +194,11 @@ const packages = {};
 for (const arm of ["before", "after"]) {
   const archive = path.resolve(values[arm]);
   assert.match(values[`${arm}-sha256`] ?? "", /^[a-f0-9]{64}$/u);
-  assert.equal(await digest(archive), values[`${arm}-sha256`]);
+  const sha256 = await digest(archive);
+  assert.equal(sha256, values[`${arm}-sha256`]);
   packages[arm] = {
     archive,
+    sha256,
     identity: JSON.parse(run("tar", ["-xOf", archive, "package/dist/build-info.json"])),
   };
 }
@@ -488,10 +480,10 @@ async function measured(name, sessionKey, expected) {
 }
 const runtimeIds = () =>
   engine(["ps", "-aq", "--no-trunc"]).trim().split("\n").filter(Boolean).toSorted();
-const assertInventory = (saved) =>
+const assertInventory = (saved, retainedIds = []) =>
   assert.deepEqual(
     runtimeIds(),
-    saved.map((row) => row.id).toSorted(),
+    [...saved.map((row) => row.id), ...retainedIds].toSorted(),
     "Run-owned container inventory changed",
   );
 async function reset(saved) {
@@ -516,8 +508,9 @@ async function reset(saved) {
   }
   assertInventory(saved);
 }
-async function assertPreserved(saved) {
-  assertInventory(saved);
+const workspaceMarker = (row) => path.join(row.workspaceDir, `.native-admission-${row.id}`);
+async function assertPreserved(saved, retainedIds = []) {
+  assertInventory(saved, retainedIds);
   const rows = await list();
   for (const old of saved) {
     assert.equal(inspect(old.name).Id, old.id, "Private runtime generation changed");
@@ -525,6 +518,15 @@ async function assertPreserved(saved) {
     assert(row, "Private runtime registration disappeared");
     assert.equal(row.sessionKey, old.sessionKey, "Private runtime session registration changed");
     assert.equal(row.workspaceDir, old.workspaceDir);
+    if (old.workspaceSource === "managed-worktree") {
+      const marker = workspaceMarker(old);
+      assert((await fs.lstat(marker)).isFile(), "Managed workspace marker changed type");
+      assert.equal(
+        await fs.readFile(marker, "utf8"),
+        old.sessionKey,
+        "Managed workspace file changed",
+      );
+    }
   }
   assert.equal(
     commands().filter((x) => x.operation === "export").length,
@@ -630,6 +632,7 @@ try {
     workloadSha256: await digest(fileURLToPath(import.meta.url)),
     before: packages.before.identity,
     after: packages.after.identity,
+    packageDigests: { before: packages.before.sha256, after: packages.after.sha256 },
     stable: values.stable,
     pairs,
     count,
@@ -688,7 +691,17 @@ try {
       running: false,
     });
   }
-  assert.equal(saved.filter((x) => x.workspaceSource === "managed-worktree").length, managed);
+  const managedRows = saved.filter((row) => row.workspaceSource === "managed-worktree");
+  assert.equal(managedRows.length, managed);
+  const dataRoot = await fs.realpath(data);
+  for (const row of managedRows) {
+    const workspace = await fs.realpath(row.workspaceDir);
+    assert(
+      workspace.startsWith(`${dataRoot}${path.sep}`),
+      "Managed workspace escaped the test state",
+    );
+    await fs.writeFile(workspaceMarker(row), row.sessionKey, { flag: "wx" });
+  }
   const runtimeFor = (sessionKey) => {
     const hash = createHash("sha256").update(sessionKey).digest("hex").slice(0, 32);
     const matches = saved.filter(
@@ -891,7 +904,7 @@ for line in sys.stdin:
         ),
       "Completed retained generation was re-inspected",
     );
-    assert.equal(commands().filter((command) => command.operation === "export").length, 0);
+    await assertPreserved(saved, [fixture.id]);
     await record({
       type: "overlap",
       sourceCommit: fixture.sourceCommit,

@@ -2,8 +2,7 @@
 
 This workload compares exact installable packages through an actual Gateway
 and Docker daemon. Every sample starts with a pinned published OpenClaw release
-(2026.12.14 by default),
-package, creates one shared runtime and 16 private runtimes through Gateway RPC,
+(2026.12.14 by default), creates one shared runtime and 16 private runtimes through Gateway RPC,
 and demonstrates the old shared-root exposure before installing the selected
 package. Before timing, it refreshes private runtimes through the published
 Gateway and verifies their original registry and physical generations. It then
@@ -19,6 +18,11 @@ and requires an empty container inventory before launching any fixtures. It
 creates task-specific containers and images and removes only those resources. Package tarballs must contain
 `dist/build-info.json`; their commits are recorded and compared. Supply each
 archive's SHA-256 digest so the measured artifacts cannot change unnoticed.
+
+The native Docker and rootless Podman admission workload uses task-owned homes
+and a restricted environment for package installation and Gateway processes.
+It records both verified package digests and checks a seeded file in every
+managed worktree after each measured sample.
 
 Before the first run, put this acceptance rule in the PR:
 
