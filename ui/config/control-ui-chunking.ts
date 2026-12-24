@@ -552,6 +552,7 @@ export function createControlUiCodeSplitting(options: { includeBootGroups?: bool
                 modules.add("ui/src/lib/clipboard.ts");
                 modules.add("ui/src/components/copy-button-state.ts");
                 modules.add("ui/src/components/solid/copy-button.tsx");
+                modules.add("ui/src/components/app-sidebar-online.tsx");
                 modules.add("ui/src/i18n/locales/en-chat-welcome.ts");
                 modules.add("ui/src/i18n/locales/en-session-people.ts");
                 modules.add("ui/src/i18n/locales/en-session-organization-shared.ts");

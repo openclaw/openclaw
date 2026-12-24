@@ -4,6 +4,7 @@ import {
   type GatewayProtocolSocket,
   type GatewayProtocolSocketHandlers,
 } from "@openclaw/gateway-client/browser";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { hasEmbedderTransport } from "../app/remote-ingress.ts";
 import { gatewayWebSocketTransportUrl, uiDevGatewayResourceUrl } from "../dev-gateway.ts";
 import { t } from "../i18n/index.ts";
@@ -47,13 +48,10 @@ export async function probeGatewayReachability(
   signal: AbortSignal,
 ): Promise<"live" | "access-denied" | "unavailable"> {
   try {
-    const gateway = new URL(url, window.location.href);
-    gateway.protocol = gateway.protocol.replace(/^ws/u, "http");
-    const probe = new URL(
-      uiDevGatewayResourceUrl(new URL("/healthz", gateway).href),
-      window.location.href,
-    );
-    if (probe.origin !== new URL(window.location.href).origin) {
+    const page = new URL(window.location.href);
+    const health = new URL("/healthz", new URL(url, page)).href.replace(/^ws/u, "http");
+    const probe = new URL(uiDevGatewayResourceUrl(health), page);
+    if (probe.origin !== page.origin) {
       return "unavailable";
     }
     const response = await fetch(probe, {
@@ -66,21 +64,27 @@ export async function probeGatewayReachability(
     if (response.status === 401 || response.status === 403) {
       return "access-denied";
     }
-    if (!response.ok) {
-      return "unavailable";
+    if (response.ok) {
+      const body: unknown = await response.json();
+      if (isRecord(body) && body.ok === true && body.status === "live") {
+        return "live";
+      }
     }
-    const body: unknown = await response.json();
-    return body !== null &&
-      typeof body === "object" &&
-      "ok" in body &&
-      body.ok === true &&
-      "status" in body &&
-      body.status === "live"
-      ? "live"
-      : "unavailable";
-  } catch {
-    return "unavailable";
-  }
+  } catch {}
+  return "unavailable";
+}
+
+export function startGatewayProbe(url: string, timeoutMs: number) {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  const timeout = setTimeout(abort, timeoutMs);
+  return {
+    abort,
+    result: probeGatewayReachability(url, controller.signal).then((result) => {
+      clearTimeout(timeout);
+      return controller.signal.aborted ? "unavailable" : result;
+    }),
+  };
 }
 
 export function createBrowserGatewaySocket(

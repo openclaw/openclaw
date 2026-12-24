@@ -28,6 +28,7 @@ function setup(phase: ApplicationGatewayPhase, stale = true, hidden = false) {
     client: {
       needsWakeReconnect: stale,
       needsReachabilityReconnect: false,
+      retryingLiveGateway: false,
       checkInboundSilence: () => {},
       gatewayUrl: "ws://localhost",
     },
@@ -281,6 +282,105 @@ it.each([false, true])(
     notify();
     await vi.advanceTimersByTimeAsync(20_000);
     expect(connect).toHaveBeenCalledOnce();
+  },
+);
+
+it("does not race the failed upgrade diagnostic with a page probe", async () => {
+  const { fetchProbe, connect } = setupRecovery();
+  const pending = Promise.withResolvers<Response>();
+  fetchProbe.mockReturnValueOnce(pending.promise);
+  wsInstances[0]!.emitClose(1006);
+  await vi.advanceTimersByTimeAsync(875);
+  expect(fetchProbe).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(5);
+  expect(fetchProbe.mock.calls[0]![1].signal?.aborted).toBe(true);
+  pending.resolve(Response.json({ ok: true, status: "live" }));
+  await vi.advanceTimersByTimeAsync(12_000);
+  expect(fetchProbe).toHaveBeenCalledOnce();
+  expect(connect).not.toHaveBeenCalled();
+  expect(wsInstances).toHaveLength(2);
+});
+
+it.each(["network lost", ""])(
+  "gives a reserved retry time to open and receive its challenge after close %j",
+  async (reason) => {
+    vi.stubGlobal("crypto", { randomUUID: () => "delayed-connect" });
+    const { fetchProbe, connect, snapshot } = setupRecovery();
+    fetchProbe.mockRejectedValue(new TypeError("offline"));
+    wsInstances[0]!.emitClose(1006, reason);
+    await vi.advanceTimersByTimeAsync(880);
+    fetchProbe.mockClear();
+    const retry = wsInstances[1]!;
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect(fetchProbe).not.toHaveBeenCalled();
+    retry.emitOpen();
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(retry.sent).toHaveLength(0);
+    expect(snapshot.client.hello).toBeNull();
+    retry.emitConnectChallenge({ nonce: "delayed", ts: Date.now() });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(retry.sent.map((frame) => JSON.parse(frame).method)).toEqual(["connect"]);
+    expect(connect).not.toHaveBeenCalled();
+  },
+);
+
+it.each([true, false])(
+  "checks a stalled retry once after a live upgrade diagnostic (still live: %s)",
+  async (live) => {
+    const { fetchProbe, connect, snapshot } = setupRecovery();
+    wsInstances[0]!.emitClose(1006);
+    await vi.advanceTimersByTimeAsync(880);
+    expect(snapshot.lastErrorCode).toBe("GATEWAY_BUSY");
+    expect(snapshot.client.hello).toBeNull();
+    if (!live) {
+      fetchProbe.mockRejectedValue(new TypeError("offline"));
+    }
+    await vi.advanceTimersByTimeAsync(7_999);
+    expect(fetchProbe).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(fetchProbe).toHaveBeenCalledTimes(2);
+    expect(connect).toHaveBeenCalledTimes(live ? 1 : 0);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(fetchProbe).toHaveBeenCalledTimes(2);
+    expect(wsInstances).toHaveLength(live ? 3 : 2);
+    expect(snapshot.client.hello).toBeNull();
+    const stalled = wsInstances.at(-1)!;
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(stalled.lastClose).not.toBeNull();
+    expect(wsInstances).toHaveLength(live ? 4 : 3);
+    expect(connect).toHaveBeenCalledTimes(live ? 1 : 0);
+  },
+);
+
+it("keeps the busy retry deadline when the window regains focus", async () => {
+  const { connect } = setupRecovery();
+  wsInstances[0]!.emitClose(1006);
+  await vi.advanceTimersByTimeAsync(0);
+  window.dispatchEvent(new FocusEvent("focus"));
+  await vi.advanceTimersByTimeAsync(879);
+  expect(connect).not.toHaveBeenCalled();
+  expect(wsInstances).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(wsInstances).toHaveLength(2);
+});
+
+it.each(["closed", "replaced"])(
+  "retires a pending page probe when its socket is %s without shortening the next backoff",
+  async (action) => {
+    const { connect, fetchProbe } = setupRecovery();
+    const pending = Promise.withResolvers<Response>();
+    fetchProbe.mockReturnValueOnce(pending.promise);
+    await vi.advanceTimersByTimeAsync(8_750);
+    const signal = fetchProbe.mock.calls[0]![1].signal;
+    if (action === "replaced") {
+      connect();
+    }
+    wsInstances.at(-1)!.emitClose(1006, "network lost");
+    expect(signal?.aborted).toBe(true);
+    pending.reject(new TypeError("offline"));
+    await vi.advanceTimersByTimeAsync(875);
+    expect(connect).toHaveBeenCalledTimes(action === "replaced" ? 1 : 0);
+    expect(wsInstances).toHaveLength(action === "replaced" ? 2 : 1);
   },
 );
 
