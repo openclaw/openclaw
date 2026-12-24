@@ -283,6 +283,14 @@ export function createYieldFollower(params: {
           event.sessionKey === input.sessionKey
         ) {
           followUp.add(runId);
+        } else if (
+          phase === "error" &&
+          followUp.size === 0 &&
+          event.sessionKey === input.sessionKey &&
+          Array.isArray(data?.subagentCompletionRunIds) &&
+          data.subagentCompletionRunIds.some((id) => children.has(id))
+        ) {
+          void settle(runId, phase);
         } else if (ended && followUp.delete(runId)) {
           if (data?.yielded === true) {
             yieldedRunId = runId;
