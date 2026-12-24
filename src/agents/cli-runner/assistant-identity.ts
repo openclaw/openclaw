@@ -5,12 +5,54 @@ export function cliAssistantItemId(runId: string): string {
   return `cli-assistant:${runId}`;
 }
 
+/** Runner and command fallback share the same accounting row on replay. */
+export function cliUsageItemId(runId: string): string {
+  return `cli-usage:${runId}`;
+}
+
 /** Completed native answers retain the same key for deduplication and transcript retries. */
 export function cliInterimAssistantItemId(
   runId: string,
   nativeIdentity: { cliSessionId: string; externalId: string },
 ): string {
   return `${cliAssistantItemId(runId)}:interim:${nativeIdentity.cliSessionId}:${nativeIdentity.externalId}`;
+}
+
+/** Silent accounting has its own retry key and must never carry visible text or a phase. */
+export function resolveCliTranscriptItem(
+  runId: string,
+  params: {
+    interim?: true;
+    nativeIdentity?: { cliSessionId: string; externalId: string };
+    text: string;
+    phase?: "commentary";
+    stopReason: string;
+  },
+  usageOnly: boolean,
+) {
+  const idempotencyKey = usageOnly
+    ? cliUsageItemId(runId)
+    : params.interim && params.nativeIdentity
+      ? cliInterimAssistantItemId(runId, params.nativeIdentity)
+      : cliAssistantItemId(runId);
+  const content = usageOnly
+    ? []
+    : [
+        {
+          type: "text" as const,
+          text: params.text,
+          ...(params.phase && params.stopReason === "stop"
+            ? {
+                textSignature: JSON.stringify({
+                  v: 1,
+                  id: idempotencyKey,
+                  phase: params.phase,
+                }),
+              }
+            : {}),
+        },
+      ];
+  return { idempotencyKey, content };
 }
 
 /**

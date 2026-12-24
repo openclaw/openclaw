@@ -358,6 +358,7 @@ describe("executeAgentTurn: CLI session routing", () => {
 
     const executeAgentTurn = await getExecuteAgentTurnForTest();
     followupRun.currentInboundEventKind = "room_event";
+    followupRun.run.suppressTranscriptOnlyAssistantPersistence = true;
     const sessionEntry = {
       cliSessionBindings: {
         "codex-cli": { sessionId: "existing-cli-session" },
@@ -374,7 +375,7 @@ describe("executeAgentTurn: CLI session routing", () => {
     expect(result.kind).toBe("success");
     expectMockCallArgFields(state.runCliAgentMock, 0, "CLI run params", {
       currentInboundEventKind: "room_event",
-      persistAssistantTranscript: false,
+      persistAssistantTranscript: true,
       cliSessionId: "existing-cli-session",
       cliSessionBinding: {
         sessionId: "existing-cli-session",

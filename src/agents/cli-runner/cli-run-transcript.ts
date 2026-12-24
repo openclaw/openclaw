@@ -42,6 +42,7 @@ import { resolveModelCostConfig } from "../../utils/usage-format.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import type { CliNativeReply, CliOutput, CliUsage } from "../cli-output-contracts.js";
 import { resolveCliTranscriptUsage, type CliTranscriptUsage } from "../cli-transcript-usage.js";
+import type { EmbeddedAgentMeta } from "../embedded-agent-runner/result.types.js";
 import {
   awaitAgentEndSideEffects,
   runAgentEndSideEffectsAsync,
@@ -57,7 +58,7 @@ import type { AgentMessage } from "../runtime/index.js";
 import { withSessionManagerWrite } from "../sessions/session-manager-write-admission.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { buildAssistantMessage, buildUsageWithNoCost } from "../stream-message-shared.js";
-import { cliAssistantItemId, cliInterimAssistantItemId } from "./assistant-identity.js";
+import { cliInterimAssistantItemId, resolveCliTranscriptItem } from "./assistant-identity.js";
 import { createCliNativeReplyCallbacks } from "./cli-native-reply-callbacks.js";
 import type { PreparedCliRunContext, RunCliAgentParams } from "./types.js";
 
@@ -224,6 +225,7 @@ export async function persistCliAssistantTranscript(params: {
   nativeReplies?: Iterable<CliNativeReply>;
 }): Promise<{
   owned: boolean;
+  cliUsageWrite?: EmbeddedAgentMeta["cliUsageWrite"];
   idempotencyKey?: string;
   committedCheckpointId?: string;
   terminalAnchor?: import("../../config/sessions/session-accessor.js").TranscriptEntryAnchor;
@@ -236,15 +238,14 @@ export async function persistCliAssistantTranscript(params: {
     expectedWriterRunId: runParams.expectedWriterRunId,
   };
   let committedCheckpointId: string | undefined;
-  const nativeMetadata = params.nativeIdentity && {
-    importedFrom: "claude-cli",
-    ...params.nativeIdentity,
-  };
-  if (
-    runParams.currentInboundEventKind !== "room_event" &&
-    runParams.persistAssistantTranscript &&
-    runParams.sessionKey
-  ) {
+  const roomEvent = runParams.currentInboundEventKind === "room_event";
+  const usageOnly = roomEvent || !params.text;
+  const nativeMetadata = !usageOnly &&
+    params.nativeIdentity && {
+      importedFrom: "claude-cli",
+      ...params.nativeIdentity,
+    };
+  if (!roomEvent && runParams.persistAssistantTranscript && runParams.sessionKey) {
     if (params.nativeIdentity && params.sourceReplyCheckpointKey) {
       try {
         const bound = await bindCliDeliveryMirrorCheckpoint(
@@ -280,21 +281,27 @@ export async function persistCliAssistantTranscript(params: {
       });
     }
   }
-  if (runParams.currentInboundEventKind === "room_event" || !params.text) {
-    const admission = runParams.userTurnTranscriptRecorder?.getAdmissionReceipt();
-    return {
-      owned: runParams.currentInboundEventKind === "room_event",
-      committedCheckpointId,
-      ...(admission ? { terminalAnchor: admission } : {}),
-    };
+  // Accounting is not a reply commit. Keep the native checkpoint and original turn anchor.
+  const admission = usageOnly
+    ? runParams.userTurnTranscriptRecorder?.getAdmissionReceipt()
+    : undefined;
+  const noReply = {
+    owned: roomEvent,
+    committedCheckpointId,
+    ...(admission ? { terminalAnchor: admission } : {}),
+  };
+  if (
+    !runParams.persistAssistantTranscript ||
+    !runParams.sessionKey ||
+    (usageOnly && !params.usage?.totalTokens)
+  ) {
+    return noReply;
   }
-  if (!runParams.persistAssistantTranscript || !runParams.sessionKey) {
-    return { owned: false };
-  }
-  const idempotencyKey =
-    params.interim && params.nativeIdentity
-      ? cliInterimAssistantItemId(runParams.runId, params.nativeIdentity)
-      : cliAssistantItemId(runParams.runId);
+  const { idempotencyKey, content } = resolveCliTranscriptItem(runParams.runId, params, usageOnly);
+  const receipt = usageOnly
+    ? { ...noReply, cliUsageWrite: "recorded" as const }
+    : { owned: true, idempotencyKey };
+  const hidden = usageOnly || runParams.privateCompletion === true;
   let committed = false;
   try {
     const result = await appendExactAssistantMessageToSessionTranscript({
@@ -312,7 +319,7 @@ export async function persistCliAssistantTranscript(params: {
           ...write,
           message: projectAgentHarnessTranscriptMessageForDisplay({
             runId: runParams.runId,
-            hidden: runParams.privateCompletion === true,
+            hidden,
             inputProvenance: runParams.inputProvenance,
             message: write.message,
           }),
@@ -321,7 +328,7 @@ export async function persistCliAssistantTranscript(params: {
         return message
           ? projectAgentHarnessTranscriptMessageForDisplay({
               runId: runParams.runId,
-              hidden: runParams.privateCompletion === true,
+              hidden,
               inputProvenance: runParams.inputProvenance,
               message,
             })
@@ -335,28 +342,14 @@ export async function persistCliAssistantTranscript(params: {
             provider: runParams.provider,
             id: params.modelId,
           },
-          content: [
-            {
-              type: "text",
-              text: params.text,
-              ...(params.phase && params.stopReason === "stop"
-                ? {
-                    textSignature: JSON.stringify({
-                      v: 1,
-                      id: idempotencyKey,
-                      phase: params.phase,
-                    }),
-                  }
-                : {}),
-            },
-          ],
+          content,
           stopReason: params.stopReason,
           usage: params.usage ?? buildUsageWithNoCost({}),
           timestamp: params.timestamp,
         }),
         // A paused turn owns visible progress, not a final answer. Keep the
         // existing keyed-segment contract without hiding narration or media.
-        ...(params.yielded && params.stopReason === "stop"
+        ...(!usageOnly && params.yielded && params.stopReason === "stop"
           ? {
               openclawStreamFallback: {
                 replacementText: params.text,
@@ -369,16 +362,20 @@ export async function persistCliAssistantTranscript(params: {
     });
     if (!result.ok) {
       log.warn(`CLI assistant transcript persistence skipped: ${result.reason}`);
-      return { owned: result.code === "blocked" || result.code === "session-rebound" };
+      if (usageOnly && result.code === "blocked") {
+        return { ...noReply, cliUsageWrite: "blocked" };
+      }
+      return usageOnly
+        ? noReply
+        : { owned: result.code === "blocked" || result.code === "session-rebound" };
     }
     return {
-      owned: true,
-      idempotencyKey,
-      ...(result.anchor ? { terminalAnchor: result.anchor } : {}),
+      ...receipt,
+      ...(!usageOnly && result.anchor ? { terminalAnchor: result.anchor } : {}),
     };
   } catch (error) {
     log.warn(`CLI assistant transcript persistence failed: ${formatErrorMessage(error)}`);
-    return committed ? { owned: true, idempotencyKey } : { owned: false };
+    return committed ? receipt : noReply;
   }
 }
 

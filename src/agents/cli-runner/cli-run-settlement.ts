@@ -19,7 +19,7 @@ import {
   shouldClearFailedCliSessionBinding,
   shouldClearInterruptedCliSessionBinding,
 } from "../cli-session.js";
-import type { EmbeddedAgentRunResult } from "../embedded-agent-runner.js";
+import type { EmbeddedAgentMeta, EmbeddedAgentRunResult } from "../embedded-agent-runner.js";
 import {
   hasCompletedSourceReplyDeliveryEvidence,
   resolveExplicitFinalSourceReplyDeliveryEvidence,
@@ -503,7 +503,7 @@ export function buildCliRunResult(params: {
   userTurnHandled: boolean;
   sessionBindingDisabled: boolean;
   /** Turn facts settled before the result: context size and the transcript-priced cost. */
-  preparedContextAgentMeta: { contextTokens?: number; costUsd?: number };
+  preparedContextAgentMeta: Pick<EmbeddedAgentMeta, "contextTokens" | "costUsd" | "cliUsageWrite">;
 }): EmbeddedAgentRunResult {
   const {
     assistantTranscriptOwned,
@@ -521,8 +521,7 @@ export function buildCliRunResult(params: {
   const runParams = context.params;
   const rawText = output.rawText ?? output.text;
   const rawFinalText = output.rawFinalText;
-  const { sourceReplyMirror } = preparedReply;
-  const text = preparedReply.text;
+  const { sourceReplyMirror, text } = preparedReply;
   const finalAssistantVisibleText = preparedReply.finalMessageText ?? text;
   const payloads =
     sourceReplyMirror.payloads.length > 0
