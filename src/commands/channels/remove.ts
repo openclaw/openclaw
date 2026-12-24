@@ -1,4 +1,5 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { tryResolveAgentOperationAgentId } from "../../agents/agent-scope-config.js";
 import { applyChannelAccountRemoval } from "../../channels/plugins/account-config-mutation.js";
 import { getChannelPlugin, normalizeChannelId } from "../../channels/plugins/index.js";
 import { listReadOnlyChannelPluginsForConfigAsync } from "../../channels/plugins/read-only.js";
@@ -69,12 +70,27 @@ export async function channelsRemoveCommand(
       let channel: ChatChannel | null = normalizeChannelId(rawChannel);
       let accountId = selectedAccountId;
       const deleteConfig = Boolean(opts.delete);
+      // Several explicit agents without a system agent: these retries fail during
+      // channel discovery until the caller names an owner, and `channels list`
+      // skips that agent's workspace-only plugins.
+      const ownerRequired =
+        opts.agent === undefined && tryResolveAgentOperationAgentId(cfg) === undefined;
+      const agentFlag = opts.agent
+        ? ` --agent ${opts.agent}`
+        : ownerRequired
+          ? " --agent <id>"
+          : "";
+      const ownerHint = ownerRequired
+        ? ` This profile has several explicit agents and no system agent, so replace <id> with one from ${formatRecoveryCommand("openclaw agents list")}.`
+        : "";
+      const listScopeHint = ownerRequired
+        ? ` (it omits channels installed only in an agent workspace until a system agent is set)`
+        : "";
 
       if (useWizard && prompter) {
         if (!isTerminalInteractive()) {
-          const agentFlag = opts.agent ? ` --agent ${opts.agent}` : "";
           runtime.error(
-            `Removing a channel account interactively requires a TTY. Run ${formatRecoveryCommand("openclaw channels list")} to find the channel and account, then re-run ${formatRecoveryCommand(`openclaw channels remove${agentFlag} --channel <id> --account <id>`)} from an interactive terminal to disable it, or add ${formatCliCommand("--delete")} to remove its config instead.`,
+            `Removing a channel account interactively requires a TTY. Run ${formatRecoveryCommand("openclaw channels list")}${listScopeHint} to find the channel and account, then re-run ${formatRecoveryCommand(`openclaw channels remove${agentFlag} --channel <id> --account <id>`)} from an interactive terminal to disable it, or add ${formatCliCommand("--delete")} to remove its config instead.${ownerHint}`,
           );
           runtime.exit(1);
           return;
@@ -156,9 +172,8 @@ export async function channelsRemoveCommand(
       }
       if (useWizard || !deleteConfig) {
         if (!useWizard && !isTerminalInteractive()) {
-          const agentFlag = opts.agent ? ` --agent ${opts.agent}` : "";
           runtime.error(
-            `Disabling ${channelLabel(resolvedChannel)} account "${accountId}" needs a TTY to confirm. Re-run ${formatRecoveryCommand(`openclaw channels remove${agentFlag} --channel ${resolvedChannel} --account ${accountId}`)} from an interactive terminal to disable it, or add ${formatCliCommand("--delete")} to remove its config non-interactively.`,
+            `Disabling ${channelLabel(resolvedChannel)} account "${accountId}" needs a TTY to confirm. Re-run ${formatRecoveryCommand(`openclaw channels remove${agentFlag} --channel ${resolvedChannel} --account ${accountId}`)} from an interactive terminal to disable it, or add ${formatCliCommand("--delete")} to remove its config non-interactively.${ownerHint}`,
           );
           runtime.exit(1);
           return;

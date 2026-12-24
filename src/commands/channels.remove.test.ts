@@ -423,6 +423,34 @@ describe("channelsRemoveCommand", () => {
     expect(runtime.error).not.toHaveBeenCalled();
   });
 
+  it("points a no-agent non-TTY retry at an explicit agent when the profile requires one", async () => {
+    configMocks.readConfigFileSnapshot.mockResolvedValue(
+      createTestConfigSnapshot({
+        agents: {
+          ownership: "explicit",
+          entries: { ops: {}, research: {} },
+        },
+        channels: { telegram: { botToken: "123:abc", enabled: true } },
+      }),
+    );
+
+    vi.stubEnv("OPENCLAW_PROFILE", "default");
+    terminalMocks.isTerminalInteractive.mockReturnValue(false);
+    prompterMocks.intro.mockClear();
+    await channelsRemoveCommand({}, runtime, { hasFlags: false });
+
+    expect(prompterMocks.intro).not.toHaveBeenCalled();
+    expect(runtime.exit).toHaveBeenCalledWith(1);
+    const wizardRefusal = runtime.error.mock.calls[0]?.[0];
+    expect(wizardRefusal).toContain("requires a TTY");
+    expect(wizardRefusal).toContain(
+      "openclaw --profile default channels remove --agent <id> --channel <id> --account <id>",
+    );
+    expect(wizardRefusal).toContain("openclaw --profile default agents list");
+    expect(wizardRefusal).toContain("several explicit agents and no system agent");
+    expect(wizardRefusal).toContain("omits channels installed only in an agent workspace");
+  });
+
   it("refuses a fresh no-op deletion result before runtime, lifecycle, or config effects", async () => {
     const plugin = installWorkAccountChannel();
     plugin.config.listAccountIds = () => ["default"];
