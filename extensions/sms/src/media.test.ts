@@ -24,7 +24,11 @@ import {
 } from "./media.js";
 import { setSmsRuntime } from "./runtime.js";
 import type { ResolvedSmsAccount, SmsInboundMessage } from "./types.js";
-import { createSmsTestAccount } from "./webhook.test-support.js";
+import {
+  createSignalWireTestAccount,
+  createSmsTestAccount,
+  SIGNALWIRE_TEST_PROJECT,
+} from "./webhook.test-support.js";
 
 const assertSmsCredentialOwnerAvailable = vi.hoisted(() => vi.fn());
 const loadWebMediaMock = vi.hoisted(() => vi.fn<typeof loadWebMediaType>());
@@ -637,6 +641,306 @@ describe("SMS outbound hosted media", () => {
       "https://example.com/attachment.png",
       expect.objectContaining({ maxBytes: 4_999_996 }),
     );
+    expect(loadWebMediaMock.mock.lastCall?.[1]).not.toHaveProperty("optimizeImages");
+  });
+});
+
+describe("SignalWire outbound hosted media policy", () => {
+  beforeEach(() => {
+    installRuntime();
+    loadWebMediaMock.mockReset();
+  });
+
+  function prepareSignalWireMedia(params: {
+    contentType: string;
+    byteLength: number;
+    captionByteLength?: number;
+    mediaMaxBytes?: number;
+  }) {
+    loadWebMediaMock.mockResolvedValueOnce({
+      buffer: Buffer.alloc(params.byteLength),
+      kind: "image",
+      contentType: params.contentType,
+      fileName: "attachment.bin",
+    });
+    return prepareHostedSmsMediaUrl({
+      account: createSignalWireTestAccount(
+        params.mediaMaxBytes ? { mediaMaxBytes: params.mediaMaxBytes } : {},
+      ),
+      mediaUrl: "https://example.com/attachment.bin",
+      ...(params.captionByteLength ? { captionByteLength: params.captionByteLength } : {}),
+    });
+  }
+
+  it.each(["image/jpeg", "image/png", "image/gif"])(
+    "accepts %s within 500,000 bytes including the caption, without re-encoding",
+    async (contentType) => {
+      await expect(
+        prepareSignalWireMedia({ contentType, byteLength: 499_995, captionByteLength: 5 }),
+      ).resolves.toMatch(/^https:\/\/gateway\.example\.com\/webhooks\/sms\/signalwire\?/u);
+      expect(loadWebMediaMock).toHaveBeenLastCalledWith(
+        "https://example.com/attachment.bin",
+        expect.objectContaining({ maxBytes: 499_995, optimizeImages: false }),
+      );
+    },
+  );
+
+  it("rejects an attachment that pushes the message past 500,000 bytes", async () => {
+    await expect(
+      prepareSignalWireMedia({
+        contentType: "image/png",
+        byteLength: 499_996,
+        captionByteLength: 5,
+      }),
+    ).rejects.toThrow("SignalWire MMS attachment and caption must total 500,000 bytes or less.");
+  });
+
+  it("keeps a smaller mediaMaxMb bound", async () => {
+    await prepareSignalWireMedia({
+      contentType: "image/jpeg",
+      byteLength: 1,
+      mediaMaxBytes: 100_000,
+    });
+    expect(loadWebMediaMock).toHaveBeenLastCalledWith(
+      "https://example.com/attachment.bin",
+      expect.objectContaining({ maxBytes: 100_000 }),
+    );
+  });
+
+  it.each(["image/heic", "application/pdf", "video/mp4"])(
+    "rejects %s, which Twilio accepts",
+    async (contentType) => {
+      await expect(prepareSignalWireMedia({ contentType, byteLength: 1 })).rejects.toThrow(
+        `SignalWire MMS supports JPEG, PNG, and GIF images only, not ${contentType}.`,
+      );
+    },
+  );
+});
+
+describe("SignalWire inbound MMS materialization", () => {
+  const SW_MESSAGE_SID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+  const SW_MEDIA_ID = "66666666-7777-4888-8999-000000000000";
+  const SW_OTHER_PROJECT = "99999999-8888-4777-8666-555555555555";
+  const SW_SIGNED_QUERY = "X-Amz-Credential=AKIAEXAMPLE&X-Amz-Signature=signed-media-secret";
+
+  function signalWireMediaUrl(
+    params: { host?: string; projectId?: string; messageSid?: string; suffix?: string } = {},
+  ) {
+    return `https://${params.host ?? "sample.signalwire.com"}/api/laml/2010-04-01/Accounts/${
+      params.projectId ?? SIGNALWIRE_TEST_PROJECT
+    }/Messages/${params.messageSid ?? SW_MESSAGE_SID}/Media/${SW_MEDIA_ID}${params.suffix ?? ""}`;
+  }
+
+  function signedObjectUrl(
+    params: { host?: string; bucket?: string; projectId?: string; query?: string } = {},
+  ) {
+    return `https://${params.host ?? "s3.us-east-2.amazonaws.com"}/${
+      params.bucket ?? "files.signalwire.com"
+    }/${SW_MEDIA_ID}/${params.projectId ?? SIGNALWIRE_TEST_PROJECT}/message-media/${SW_MEDIA_ID}.jpg?${
+      params.query ?? SW_SIGNED_QUERY
+    }`;
+  }
+
+  function signalWireMessage(media: SmsInboundMessage["media"], body = "photo") {
+    return createInboundMessage({
+      accountSid: SIGNALWIRE_TEST_PROJECT,
+      messageSid: SW_MESSAGE_SID,
+      body,
+      media,
+    });
+  }
+
+  async function materializeWithNetwork(params: {
+    media: SmsInboundMessage["media"];
+    respond: (url: string, call: number) => Response;
+  }) {
+    const state = await createOpenClawTestState({ label: "sms-signalwire-inbound-media" });
+    const hops: Array<{ url: string; authorization: string | null }> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : String(input);
+      hops.push({ url, authorization: new Headers(init?.headers).get("authorization") });
+      return params.respond(url, hops.length);
+    });
+    const saveRemoteMedia = vi.fn(
+      async (options: Parameters<typeof saveRemoteMediaForTest>[0]) =>
+        await saveRemoteMediaForTest({
+          ...options,
+          lookupFn: async () => [{ address: "93.184.216.34", family: 4 }],
+          retry: { attempts: 1 },
+        }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const result = await materializeSmsInboundMedia({
+        account: createSignalWireTestAccount(),
+        msg: signalWireMessage(params.media),
+        mediaRuntime: { media: { saveRemoteMedia } } as never,
+      });
+      return { result, hops, saveRemoteMedia };
+    } finally {
+      vi.unstubAllGlobals();
+      await state.cleanup();
+    }
+  }
+
+  const redirectTo = (location: string) =>
+    new Response(null, { status: 302, headers: { location } });
+
+  beforeEach(() => {
+    assertSmsCredentialOwnerAvailable.mockReset();
+    unlinkIfExistsMock.mockClear();
+  });
+
+  it("downloads through one signed redirect without credentials", async () => {
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xdb, 0x00, 0x43, 0x00, 0x01]);
+    const { result, hops, saveRemoteMedia } = await materializeWithNetwork({
+      media: [
+        { url: signalWireMediaUrl(), contentType: "image/jpeg" },
+        { url: signalWireMediaUrl(), contentType: "text/plain" },
+      ],
+      respond: (url, call) => {
+        if (url.startsWith("https://sample.signalwire.com/")) {
+          return redirectTo(signedObjectUrl());
+        }
+        return call === 2
+          ? new Response(jpeg, { headers: { "content-type": "image/jpeg" } })
+          : new Response("caption", { headers: { "content-type": "text/plain" } });
+      },
+    });
+
+    expect(result.body).toBe("photo");
+    expect(result.media.map((media) => media.contentType)).toEqual(["image/jpeg", "text/plain"]);
+    expect(hops).toEqual([
+      { url: signalWireMediaUrl(), authorization: null },
+      { url: signedObjectUrl(), authorization: null },
+      { url: signalWireMediaUrl(), authorization: null },
+      { url: signedObjectUrl(), authorization: null },
+    ]);
+    expect(saveRemoteMedia).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        maxBytes: 5 * 1024 * 1024,
+        maxRedirects: 1,
+        requestInit: { signal: expect.any(AbortSignal) },
+        ssrfPolicy: {
+          hostnameAllowlist: ["sample.signalwire.com", "s3.us-east-2.amazonaws.com"],
+        },
+        timeoutMs: 60_000,
+        responseHeaderTimeoutMs: 30_000,
+        readIdleTimeoutMs: 30_000,
+      }),
+    );
+    await result.cleanup();
+  });
+
+  it.each([
+    { name: "another bucket", location: signedObjectUrl({ bucket: "other-bucket" }) },
+    { name: "another project", location: signedObjectUrl({ projectId: SW_OTHER_PROJECT }) },
+    { name: "an unsigned object", location: signedObjectUrl({ query: "download=1" }) },
+    { name: "another S3 host", location: signedObjectUrl({ host: "s3.amazonaws.com" }) },
+    { name: "an internal host", location: "https://169.254.169.254/latest/meta-data" },
+  ])("refuses a redirect to $name without connecting to it", async ({ location }) => {
+    const { result, hops } = await materializeWithNetwork({
+      media: [{ url: signalWireMediaUrl(), contentType: "image/jpeg" }],
+      respond: () => redirectTo(location),
+    });
+
+    expect(hops.map((hop) => hop.url)).toEqual([signalWireMediaUrl()]);
+    expect(result).toMatchObject({
+      body: "photo\n\n[1 SignalWire MMS attachment unavailable]",
+      media: [],
+    });
+  });
+
+  it("refuses a second redirect", async () => {
+    const { result, hops } = await materializeWithNetwork({
+      media: [{ url: signalWireMediaUrl(), contentType: "image/jpeg" }],
+      respond: (url) =>
+        redirectTo(
+          url.includes("amazonaws")
+            ? signedObjectUrl({ query: `${SW_SIGNED_QUERY}&part=2` })
+            : signedObjectUrl(),
+        ),
+    });
+
+    expect(hops.map((hop) => hop.url)).toEqual([signalWireMediaUrl(), signedObjectUrl()]);
+    expect(result.media).toEqual([]);
+    expect(result.body).toContain("[1 SignalWire MMS attachment unavailable]");
+  });
+
+  it("discards a download whose content isn't a supported type", async () => {
+    const { result } = await materializeWithNetwork({
+      media: [{ url: signalWireMediaUrl(), contentType: "image/jpeg" }],
+      respond: (url) =>
+        url.includes("amazonaws")
+          ? new Response("<html>denied</html>", { headers: { "content-type": "text/html" } })
+          : redirectTo(signedObjectUrl()),
+    });
+
+    expect(result.media).toEqual([]);
+    expect(result.body).toContain("[1 SignalWire MMS attachment unavailable]");
+    expect(unlinkIfExistsMock).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { name: "another Space", url: signalWireMediaUrl({ host: "other.signalwire.com" }) },
+    { name: "another project", url: signalWireMediaUrl({ projectId: SW_OTHER_PROJECT }) },
+    { name: "another message", url: signalWireMediaUrl({ messageSid: "other-message" }) },
+    { name: "a query string", url: signalWireMediaUrl({ suffix: "?redirect=1" }) },
+    { name: "plain HTTP", url: signalWireMediaUrl().replace("https:", "http:") },
+    { name: "URL credentials", url: signalWireMediaUrl().replace("https://", "https://u:p@") },
+    { name: "an unsupported type", url: signalWireMediaUrl(), contentType: "video/mp4" },
+    { name: "no declared type", url: signalWireMediaUrl(), contentType: "" },
+  ])("rejects $name before fetching", async ({ url, contentType = "image/jpeg" }) => {
+    const saveRemoteMedia = vi.fn();
+
+    const result = await materializeSmsInboundMedia({
+      account: createSignalWireTestAccount(),
+      msg: signalWireMessage([{ url, ...(contentType ? { contentType } : {}) }]),
+      mediaRuntime: { media: { saveRemoteMedia } } as never,
+    });
+
+    expect(saveRemoteMedia).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      body: "photo\n\n[1 SignalWire MMS attachment unavailable]",
+      media: [],
+    });
+  });
+
+  it("refuses downloads for a message from another project", async () => {
+    const saveRemoteMedia = vi.fn();
+
+    const result = await materializeSmsInboundMedia({
+      account: createSignalWireTestAccount(),
+      msg: {
+        ...signalWireMessage([{ url: signalWireMediaUrl(), contentType: "image/jpeg" }]),
+        accountSid: SW_OTHER_PROJECT,
+      },
+      mediaRuntime: { media: { saveRemoteMedia } } as never,
+    });
+
+    expect(saveRemoteMedia).not.toHaveBeenCalled();
+    expect(result.body).toContain("[1 SignalWire MMS attachment unavailable]");
+  });
+
+  it("retries temporary failures without exposing the signed URL", async () => {
+    const saveRemoteMedia = vi.fn(async () => {
+      throw new MediaFetchError("http_error", `Failed to fetch ${signedObjectUrl()}`, {
+        status: 503,
+      });
+    });
+
+    const pending = materializeSmsInboundMedia({
+      account: createSignalWireTestAccount(),
+      msg: signalWireMessage([{ url: signalWireMediaUrl(), contentType: "image/jpeg" }]),
+      mediaRuntime: { media: { saveRemoteMedia } } as never,
+    });
+
+    const error = await pending.catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(MediaFetchError);
+    expect(error).toMatchObject({ code: "http_error", status: 503 });
+    expect((error as Error).cause).toBeUndefined();
+    expect((error as Error).message).not.toMatch(/amazonaws|X-Amz|signed-media-secret/u);
   });
 });
 

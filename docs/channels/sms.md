@@ -1,8 +1,8 @@
 ---
-summary: "Twilio SMS/MMS setup, SignalWire SMS, and webhook and delivery settings"
+summary: "Twilio and SignalWire SMS/MMS setup, and webhook and delivery settings"
 read_when:
   - You want to connect OpenClaw to SMS or MMS through Twilio
-  - You want to send or receive SMS through SignalWire
+  - You want to send or receive SMS or MMS through SignalWire
   - You need SMS/MMS webhook or allowlist setup
 title: "SMS"
 ---
@@ -10,9 +10,8 @@ title: "SMS"
 The official SMS plugin receives and sends SMS text and MMS attachments through a Twilio phone number or Messaging Service. It supports direct messages only.
 
 Twilio remains the default. Set `provider: "signalwire"` on an SMS account to
-send and receive text messages through SignalWire. SignalWire MMS and
-delivery-status history aren't available yet: an incoming attachment reaches the
-agent as an "attachment unavailable" notice. An outbound message ID means
+send and receive SMS and MMS through SignalWire. SignalWire delivery-status
+history isn't available yet. An outbound message ID means
 SignalWire accepted the request, not that the recipient received the message.
 
 For Twilio's service policies, see its [privacy notice](https://www.twilio.com/en-us/legal/privacy)
@@ -253,6 +252,18 @@ Anyone with a media URL can open it for 10 minutes. Configure reverse-proxy and 
 | Inbound                      | 10 attachments, 5 MiB total. Others produce an unavailable notice |
 
 `mediaMaxMb` applies on top of these. Carriers may enforce smaller limits. Inbound media is downloaded only after the sender is authorized, and only from Twilio hosts.
+
+SignalWire accounts send one JPEG, PNG, or GIF of up to 500,000 bytes,
+including the caption, and never resize or re-encode it. Other types and larger
+images are rejected before anything is sent, so resize the image first.
+`mediaMaxMb` can lower this limit.
+
+SignalWire inbound MMS accepts up to 10 JPEG, PNG, GIF, or plain-text
+attachments, 5 MiB in total. iPhones often send the caption as an extra text
+attachment. OpenClaw downloads each attachment only from your configured Space
+without sending your API token, and accepts only SignalWire's single redirect to
+its own signed storage for your project. Other types, other hosts, and other
+redirects produce an unavailable notice.
 
 ### Delivery status
 

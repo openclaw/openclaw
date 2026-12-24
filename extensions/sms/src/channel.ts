@@ -387,7 +387,7 @@ export const smsPlugin: ChannelPlugin<ResolvedSmsAccount, SmsProbe> = createChat
       detailLabel: "SMS/MMS",
       docsPath: "/channels/sms",
       docsLabel: "sms",
-      blurb: "Send and receive SMS and MMS through Twilio, or SMS through SignalWire.",
+      blurb: "Send and receive SMS and MMS through Twilio or SignalWire.",
       order: 88,
     },
     capabilities: {

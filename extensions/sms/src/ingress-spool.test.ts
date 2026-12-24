@@ -490,11 +490,17 @@ describe("createSmsIngressSpool", () => {
     expect(deliver).not.toHaveBeenCalled();
   });
 
-  it("delivers SignalWire media-only messages as unavailable attachments", async () => {
+  it("delivers SignalWire media URLs and counts attachments without one", async () => {
     const stateDir = await createStateDir();
     const deliver = adoptingDelivery();
     const spool = createTestSpool(stateDir, { account: signalWireAccount, deliver });
-    const rawForm = signalWireForm({ Body: "", NumMedia: "2" });
+    const mediaUrl = `https://sample.signalwire.com/api/laml/2010-04-01/Accounts/${SIGNALWIRE_TEST_PROJECT}/Messages/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee/Media/66666666-7777-4888-8999-000000000000`;
+    const rawForm = signalWireForm({
+      Body: "",
+      NumMedia: "2",
+      MediaUrl0: mediaUrl,
+      MediaContentType0: "image/jpeg",
+    });
 
     await spool.enqueue(rawForm);
     await drainSpool(spool);
@@ -506,8 +512,8 @@ describe("createSmsIngressSpool", () => {
         from: rawForm.From,
         to: signalWireAccount.fromNumber,
         body: "",
-        media: [],
-        unavailableMediaCount: 2,
+        media: [{ url: mediaUrl, contentType: "image/jpeg" }],
+        unavailableMediaCount: 1,
       },
       expect.any(Object),
       expect.any(Number),

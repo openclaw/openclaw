@@ -76,7 +76,7 @@ export const SmsChannelConfigSchema = buildChannelConfigSchema(SmsConfigSchema, 
     },
     provider: {
       label: "SMS provider",
-      help: "Choose Twilio (default) or SignalWire. SignalWire sends and receives text messages; attachments and delivery-status history aren't available yet.",
+      help: "Choose Twilio (default) or SignalWire. SignalWire sends and receives SMS and MMS; delivery-status history isn't available yet.",
     },
     accountSid: {
       label: "SMS account ID",

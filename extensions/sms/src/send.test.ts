@@ -7,9 +7,10 @@ import {
   sendSmsTextChunks,
   toSmsPlainText,
 } from "./send.js";
+import type { sendSmsViaSignalWire as sendSmsViaSignalWireType } from "./signalwire.js";
 import type { sendSmsViaTwilio as sendSmsViaTwilioType } from "./twilio.js";
 import type { ResolvedSmsAccount } from "./types.js";
-import { createSmsTestAccount } from "./webhook.test-support.js";
+import { createSignalWireTestAccount, createSmsTestAccount } from "./webhook.test-support.js";
 
 type SendModule = typeof import("./send.js");
 type SendSmsMediaParams = Parameters<SendModule["prepareSmsMediaAttempt"]>[0] &
@@ -18,6 +19,7 @@ type SendSmsMediaParams = Parameters<SendModule["prepareSmsMediaAttempt"]>[0] &
 const TO = "+15551234567";
 
 const sendSmsViaTwilio = vi.hoisted(() => vi.fn<typeof sendSmsViaTwilioType>());
+const sendSmsViaSignalWire = vi.hoisted(() => vi.fn<typeof sendSmsViaSignalWireType>());
 const assertSmsCredentialOwnerAvailable = vi.hoisted(() => vi.fn());
 const hostedMediaMocks = vi.hoisted(() => {
   const cleanup = vi.fn(async () => undefined);
@@ -35,6 +37,10 @@ const deliveryWarn = vi.hoisted(() => vi.fn());
 vi.mock("./twilio.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./twilio.js")>()),
   sendSmsViaTwilio,
+}));
+vi.mock("./signalwire.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./signalwire.js")>()),
+  sendSmsViaSignalWire,
 }));
 vi.mock("./credential-availability.js", () => ({ assertSmsCredentialOwnerAvailable }));
 vi.mock("./media.js", async (importOriginal) => ({
@@ -60,6 +66,11 @@ beforeEach(() => {
   sendSmsViaTwilio.mockImplementation(async ({ to, onPlatformSendDispatch }) => {
     await onPlatformSendDispatch?.();
     return { sid: `SM-${to}`, to };
+  });
+  sendSmsViaSignalWire.mockReset();
+  sendSmsViaSignalWire.mockImplementation(async ({ to, onPlatformSendDispatch }) => {
+    await onPlatformSendDispatch?.();
+    return { sid: "3f2b1c9a-8d4e-4b7a-9c1d-2e3f4a5b6c7d", to };
   });
   hostedMediaMocks.cleanup.mockReset().mockResolvedValue(undefined);
   hostedMediaMocks.prepare.mockReset().mockResolvedValue({
@@ -133,21 +144,39 @@ describe("sendSmsTextChunks", () => {
 });
 
 describe("sendSmsMedia", () => {
-  it("blocks SignalWire hosted MMS before preparation, dispatch, or delivery writes", async () => {
-    const account = createSmsTestAccount({ provider: "signalwire" });
-    const onPlatformSendDispatch = vi.fn();
+  it("sends SignalWire MMS through the hosted URL with the caption budget", async () => {
+    const account = createSignalWireTestAccount();
+    const caption = "café photo";
+
+    await sendSmsMedia(mediaParams({ account, text: caption }));
+
+    expect(hostedMediaMocks.prepare).toHaveBeenCalledWith(
+      expect.objectContaining({ account, captionByteLength: Buffer.byteLength(caption, "utf8") }),
+    );
+    expect(sendSmsViaSignalWire).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        account,
+        to: TO,
+        text: caption,
+        mediaUrls: ["https://gateway.example.com/webhooks/sms/media/abc?token=token"],
+        statusCallbackUrl:
+          "https://gateway.example.com/webhooks/sms/signalwire?openclaw_sms_event=status",
+      }),
+    );
+    expect(sendSmsViaTwilio).not.toHaveBeenCalled();
+    expect(recordInitialSmsDeliveryResult).not.toHaveBeenCalled();
+  });
+
+  it("names SignalWire when hosted-media staging fails before dispatch", async () => {
+    hostedMediaMocks.prepare.mockRejectedValueOnce(new Error("unsupported content type"));
+
     await expect(
-      sendSmsMedia(mediaParams({ account, onPlatformSendDispatch })),
+      sendSmsMedia(mediaParams({ account: createSignalWireTestAccount() })),
     ).rejects.toMatchObject({
       name: "PlatformMessageNotDispatchedError",
-      message: "SignalWire MMS is not available in this build.",
-      retryable: false,
+      message: "SMS media preparation failed before SignalWire dispatch: unsupported content type",
     });
-
-    expect(onPlatformSendDispatch).not.toHaveBeenCalled();
-    expect(sendSmsViaTwilio).not.toHaveBeenCalled();
-    expect(hostedMediaMocks.prepare).not.toHaveBeenCalled();
-    expect(recordInitialSmsDeliveryResult).not.toHaveBeenCalled();
+    expect(sendSmsViaSignalWire).not.toHaveBeenCalled();
   });
 
   it("rejects a cold owner before hosted-media staging", async () => {

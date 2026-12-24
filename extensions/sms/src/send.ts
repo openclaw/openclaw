@@ -130,6 +130,10 @@ function prepareSmsTextChunks(params: { text: string; account: ResolvedSmsAccoun
     .filter(Boolean);
 }
 
+function providerDisplayName(account: ResolvedSmsAccount): string {
+  return account.provider === "signalwire" ? "SignalWire" : "Twilio";
+}
+
 type SmsSendContext = {
   account: ResolvedSmsAccount;
   to: string;
@@ -138,15 +142,6 @@ type SmsSendContext = {
   assertDirectAdapterHandoff?: () => void;
   onDeliveryResult?: SmsDeliveryProgress;
 };
-
-function requireTwilioHostedMms(account: ResolvedSmsAccount): void {
-  if (account.provider !== "twilio") {
-    throw new PlatformMessageNotDispatchedError("SignalWire MMS is not available in this build.", {
-      cause: undefined,
-      retryable: false,
-    });
-  }
-}
 
 export async function sendSmsTextChunks(
   params: SmsSendContext & { text: string },
@@ -261,7 +256,6 @@ export async function prepareSmsMediaAttempt(params: {
   mediaLocalRoots?: readonly string[];
   mediaReadFile?: (filePath: string) => Promise<Buffer>;
 }): Promise<PreparedSmsMediaAttempt> {
-  requireTwilioHostedMms(params.account);
   if (!params.mediaUrl) {
     throw new Error("MMS send requires mediaUrl.");
   }
@@ -288,7 +282,7 @@ export async function prepareSmsMediaAttempt(params: {
       throw error;
     }
     throw new PlatformMessageNotDispatchedError(
-      `SMS media preparation failed before Twilio dispatch: ${formatErrorMessage(error)}`,
+      `SMS media preparation failed before ${providerDisplayName(params.account)} dispatch: ${formatErrorMessage(error)}`,
       { cause: error },
     );
   }
@@ -302,7 +296,6 @@ export async function prepareSmsMediaAttempt(params: {
 export async function sendPreparedSmsMediaAttempt(
   params: SmsSendContext & { attempt: PreparedSmsMediaAttempt },
 ): Promise<SmsSendResult[]> {
-  requireTwilioHostedMms(params.account);
   return await sendSmsMessages(
     params,
     [

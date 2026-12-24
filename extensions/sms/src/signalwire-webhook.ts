@@ -11,6 +11,7 @@ const WEBHOOK_BODY_LIMIT_BYTES = 32 * 1024;
 const WEBHOOK_BODY_TIMEOUT_MS = 5_000;
 const FORM_CONTENT_TYPE = "application/x-www-form-urlencoded";
 const NUM_MEDIA_PATTERN = /^\d{1,3}$/;
+const SIGNALWIRE_MAX_INBOUND_MEDIA_DOWNLOADS = 10;
 export const SIGNALWIRE_SIGNATURE_HEADER = "x-signalwire-signature";
 const SIGNALWIRE_CALLBACK_STATUSES = new Set([
   "queued",
@@ -150,6 +151,21 @@ export function parseSignalWireInboundForm(
   if (!body && mediaCount === 0) {
     return { ok: false, reason: "empty message" };
   }
+  let unavailableMediaCount = Math.max(0, mediaCount - SIGNALWIRE_MAX_INBOUND_MEDIA_DOWNLOADS);
+  const media: SmsInboundMessage["media"] = [];
+  for (
+    let index = 0;
+    index < Math.min(mediaCount, SIGNALWIRE_MAX_INBOUND_MEDIA_DOWNLOADS);
+    index += 1
+  ) {
+    const url = form[`MediaUrl${index}`]?.trim();
+    const contentType = form[`MediaContentType${index}`]?.trim();
+    if (!url) {
+      unavailableMediaCount += 1;
+      continue;
+    }
+    media.push({ url, ...(contentType ? { contentType } : {}) });
+  }
   return {
     ok: true,
     message: {
@@ -158,9 +174,8 @@ export function parseSignalWireInboundForm(
       from,
       to: account.fromNumber,
       body,
-      // SignalWire attachments are not downloaded until their media hosts are verified.
-      media: [],
-      ...(mediaCount > 0 ? { unavailableMediaCount: mediaCount } : {}),
+      media,
+      ...(unavailableMediaCount > 0 ? { unavailableMediaCount } : {}),
     },
   };
 }
