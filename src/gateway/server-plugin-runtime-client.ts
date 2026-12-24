@@ -1,7 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import {
-  GATEWAY_CLIENT_CAPS,
   GATEWAY_CLIENT_IDS,
   GATEWAY_CLIENT_MODES,
 } from "../../packages/gateway-protocol/src/client-info.js";
@@ -95,7 +94,6 @@ export function createSyntheticPluginRuntimeClient(
         mode: GATEWAY_CLIENT_MODES.BACKEND,
       },
       role: "operator",
-      caps: [GATEWAY_CLIENT_CAPS.CHAT_HISTORY_QUEUE_OBSERVATION],
       scopes: params?.scopes ?? [WRITE_SCOPE],
     },
     internal: {
