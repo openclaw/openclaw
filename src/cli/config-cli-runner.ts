@@ -1,10 +1,13 @@
+import nodePath from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { sanitizeTerminalText, terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { resolveManagedUnsetPathsForWrite } from "../config/config-path-mutation.js";
 import { assertConfigWriteAllowedInCurrentMode } from "../config/config-write-guard.js";
 import { replaceConfigFile } from "../config/config.js";
 import { getDeferredPluginMigrationConfigFacts } from "../config/deferred-plugin-migration-config.js";
+import { resolveIncludeWriteBoundary } from "../config/include-write-boundary.js";
+import { isInternalIncludeWriteTarget } from "../config/includes.js";
 import { AUTO_MANAGED_CONFIG_META_PATHS } from "../config/io.meta.js";
 import { coerceConfig } from "../config/io.read-helpers.js";
 import {
@@ -18,7 +21,7 @@ import { resolveConfigPath, resolveGatewayPort } from "../config/paths.js";
 import { REDACTED_SENTINEL, restoreRedactedValues } from "../config/redact-snapshot.js";
 import type { ConfigSchemaResponse } from "../config/schema.js";
 import { findSkillWorkshopPolicyWriteRefusal } from "../config/skill-workshop-plugin-migration.js";
-import type { OpenClawConfig } from "../config/types.js";
+import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.js";
 import { visitConfigValueTree } from "../config/value-tree.js";
 import { diffConfigPaths } from "../gateway/config-diff.js";
 import { buildGatewayReloadPlan } from "../gateway/config-reload-plan.js";
@@ -74,6 +77,42 @@ function pathStartsWith(path: readonly PathSegment[], prefix: readonly PathSegme
 function pathEquals(path: readonly PathSegment[], expected: readonly PathSegment[]): boolean {
   return (
     path.length === expected.length && path.every((segment, index) => segment === expected[index])
+  );
+}
+
+function assertFetchOptOutSource(snapshot: ConfigFileSnapshot, fieldPath: PathSegment[]) {
+  const provenance = snapshot.includeProvenance;
+  if (
+    !provenance?.some(({ path }) => pathStartsWith(fieldPath, path)) ||
+    getAtPath(snapshot.parsed, fieldPath).found
+  ) {
+    return;
+  }
+  assertConfigWriteAllowedInCurrentMode({ configPath: snapshot.path });
+  const owner = resolveIncludeWriteBoundary({
+    provenance,
+    changed: { paths: [fieldPath], rootChanged: false },
+  });
+  if (
+    owner &&
+    owner.boundaryPath.length < fieldPath.length &&
+    isInternalIncludeWriteTarget({ configPath: snapshot.path, includePath: owner.includePath }) &&
+    !provenance.some(({ path }) => pathStartsWith(["meta", "migrations", "webFetchProvider"], path))
+  ) {
+    const file = nodePath.relative(nodePath.dirname(snapshot.path), owner.includePath);
+    if (
+      !nodePath.isAbsolute(file) &&
+      !file.startsWith(".." + nodePath.sep) &&
+      sanitizeTerminalText(file) === file
+    ) {
+      const field = fieldPath.slice(owner.boundaryPath.length).join(".");
+      throw new Error(
+        `No settings were changed: the fetch provider and its opt-out record belong to different files. Remove only ${JSON.stringify(field)} from ${JSON.stringify(file)} in the config directory, then immediately rerun openclaw config unset tools.web.fetch.provider to record your choice.`,
+      );
+    }
+  }
+  throw new Error(
+    "No settings were changed. OpenClaw cannot identify a single safe include to edit. Ask the config owner to locate and remove tools.web.fetch.provider at its source, then immediately rerun openclaw config unset tools.web.fetch.provider. Keep the $include in place.",
   );
 }
 
@@ -268,6 +307,9 @@ export async function runConfigOperations(params: {
         operation.inputMode === "unset" &&
         pathEquals(writePath, ["tools", "web", "fetch", "provider"]);
       if (explicitFetchOptOut) {
+        if (unsetResult.removed && !snapshot.sourceConfig.meta?.migrations?.webFetchProvider) {
+          assertFetchOptOutSource(snapshot, writePath);
+        }
         setAtPath(next, ["meta", "migrations", "webFetchProvider"], true);
       } else if (!unsetResult.removed && operation.inputMode === "unset") {
         const requestedPath = formatConfigSetPath(operation.requestedPath, operation.pathTokens);

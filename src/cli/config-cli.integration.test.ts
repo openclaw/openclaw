@@ -75,6 +75,73 @@ async function getError(field: string, json: boolean): Promise<string> {
 }
 
 describe("config cli integration", () => {
+  it.each([false, true])(
+    "clears an included fetch provider only with single-source writes (completion already recorded: %s)",
+    async (recorded) => {
+      const raw = JSON.stringify({
+        gateway: { mode: "local" },
+        ...(recorded ? { meta: { migrations: { webFetchProvider: true } } } : {}),
+        tools: { web: { $include: "web.json" } },
+      });
+      await withConfig(raw, async ({ configPath, tempDir }) => {
+        const leaf = path.join(tempDir, "web.json");
+        const source = JSON.stringify({ fetch: { provider: "firecrawl", maxChars: 7654 } });
+        fs.writeFileSync(leaf, source);
+        if (!recorded) {
+          await reject(run("unset", "tools.web.fetch.provider"));
+          expect(read(configPath)).toBe(raw);
+          expect(read(leaf)).toBe(source);
+          const message = errors.join(" ");
+          expect(message).toContain('Remove only "fetch.provider" from "web.json"');
+          expect(message).toContain(
+            "immediately rerun openclaw config unset tools.web.fetch.provider",
+          );
+          expect(message).not.toContain("firecrawl");
+          fs.writeFileSync(leaf, JSON.stringify({ fetch: { maxChars: 7654 } }));
+        }
+        await run("unset", "tools.web.fetch.provider");
+        expect(load(configPath)).toMatchObject({
+          tools: { web: { $include: "web.json" } },
+          meta: { migrations: { webFetchProvider: true } },
+        });
+        expect(load(leaf)).toEqual({ fetch: { maxChars: 7654 } });
+      });
+    },
+  );
+  it("records a root-authored fetch opt-out without changing an included sibling", async () => {
+    const raw = JSON.stringify({
+      tools: { web: { fetch: { $include: "limits.json", provider: "firecrawl" } } },
+    });
+    await withConfig(raw, async ({ configPath, tempDir }) => {
+      const leaf = path.join(tempDir, "limits.json"),
+        limits = '{"maxChars":7654}';
+      fs.writeFileSync(leaf, limits);
+      await run("unset", "tools.web.fetch.provider");
+      const saved = load(configPath);
+      expect(saved.tools.web.fetch).toEqual({ $include: "limits.json" });
+      expect(saved.meta.migrations.webFetchProvider).toBe(true);
+      expect(read(leaf)).toBe(limits);
+    });
+  });
+
+  it("does not guess which file to edit for a merged fetch include", async () => {
+    const raw = JSON.stringify({
+      tools: { web: { fetch: { $include: ["limits.json", "reader.json"] } } },
+    });
+    await withConfig(raw, async ({ configPath, tempDir }) => {
+      const limits = path.join(tempDir, "limits.json"),
+        reader = path.join(tempDir, "reader.json");
+      const left = '{"maxChars":7654}',
+        right = '{"provider":"firecrawl"}';
+      fs.writeFileSync(limits, left);
+      fs.writeFileSync(reader, right);
+      await reject(run("unset", "tools.web.fetch.provider"));
+      expect(errors.join(" ")).toContain("cannot identify a single safe include");
+      expect(errors.join(" ")).not.toMatch(/limits.json|reader.json|firecrawl/);
+      expect([read(configPath), read(limits), read(reader)]).toEqual([raw, left, right]);
+    });
+  });
+
   it.each(["restore", "empty external replacement"])(
     "openclaw config set reports owned root removal with %s",
     async (recovery) => {
