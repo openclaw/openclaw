@@ -349,14 +349,20 @@ function assertLosslessTextCopy(
   if (casts.size === 0) {
     return;
   }
-  // A SQL-only cast can retain malformed bytes that become a different key when
-  // read and bound as a JS string. Stream only rows whose text projection changes.
-  const names = [...casts.keys()].join(", ");
-  const values = [...casts.values()].join(", ");
-  const rows = db.prepare(
-    `SELECT ${names} FROM ${source} WHERE (${names}) IS DISTINCT FROM (${values})`,
+  // A malformed TEXT key and a BLOB can be distinct in SQLite but decode to
+  // the same JS string. Inspect both in columns being converted, leaving native
+  // text alone in unrelated columns (including historical transcript payloads).
+  const flags = [...casts].map(
+    ([name, value], i) => `MAX(${name} IS DISTINCT FROM ${value}) AS c${i}`,
   );
-  rows.setReadBigInts(true);
+  const changed = db.prepare(`SELECT ${flags.join(", ")} FROM ${source}`).get();
+  const columns = [...casts.keys()]
+    .filter((_, i) => Number(changed?.[`c${i}`]) === 1)
+    .map((name) => `CAST(${name} AS BLOB) AS ${name}`);
+  if (columns.length === 0) {
+    return;
+  }
+  const rows = db.prepare(`SELECT ${columns.join(", ")} FROM ${source}`);
   const decode = db.prepare("SELECT CAST(? AS TEXT) AS value");
   const matches = db.prepare("SELECT 1 WHERE CAST(? AS BLOB) = ?");
   for (const row of rows.iterate()) {
@@ -372,6 +378,14 @@ function assertLosslessTextCopy(
       }
     }
   }
+}
+
+function strictMigrationFailure(operation: string, cause: unknown) {
+  return new Error(
+    `Failed ${operation}. Stopped to preserve the original rows. ` +
+      "Check a copy of the database for invalid text, type mismatches or conflicting keys before retrying.",
+    { cause },
+  );
 }
 
 /**
@@ -509,27 +523,27 @@ export function migrateSqliteSchemaToStrictInTransaction(
         throw new Error("SQLite STRICT copy skipped or replaced a row");
       }
     } catch (error) {
-      throw new Error(
-        `Failed migrating SQLite table ${table.name} to STRICT. Stopped to preserve the original rows. ` +
-          "Check a copy of the database for invalid text, type mismatches or conflicting keys before retrying.",
-        { cause: error },
-      );
+      throw strictMigrationFailure(`migrating SQLite table ${table.name} to STRICT`, error);
     }
     db.exec(`DROP TABLE ${source};`);
     db.exec(`ALTER TABLE ${target} RENAME TO ${source};`);
     restoreAutoincrementHighWater(db, table.name, previousHighWater);
   }
 
-  // Recreate canonical objects first, then retain any database-local indexes or
-  // triggers that are not part of the checked-in schema.
-  db.exec(schemaSql);
-  const findObject = db.prepare(
-    "SELECT 1 AS found FROM sqlite_schema WHERE type = ? AND name = ? LIMIT 1",
-  );
-  for (const object of preservedObjects) {
-    if (!findObject.get(object.type, object.name)) {
-      db.exec(object.sql);
+  // A unique index may be the first constraint to see a collision. Rebuild
+  // canonical objects first, then restore database-local indexes and triggers.
+  try {
+    db.exec(schemaSql);
+    const findObject = db.prepare(
+      "SELECT 1 AS found FROM sqlite_schema WHERE type = ? AND name = ? LIMIT 1",
+    );
+    for (const object of preservedObjects) {
+      if (!findObject.get(object.type, object.name)) {
+        db.exec(object.sql);
+      }
     }
+  } catch (error) {
+    throw strictMigrationFailure("restoring schema objects during SQLite STRICT migration", error);
   }
   assertSqliteIntegrity(db, options.databaseLabel ?? "SQLite STRICT schema migration", {
     check: options.integrityCheck ?? "quick",

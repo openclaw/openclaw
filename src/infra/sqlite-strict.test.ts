@@ -483,26 +483,50 @@ describe("migrateSqliteSchemaToStrict", () => {
     },
   );
 
-  it("restores both legacy rows if a local index rejects the converted keys", () => {
-    const schema = "CREATE TABLE entries (key TEXT, active INTEGER);";
+  it("preserves native TEXT bytes outside the converted column", () => {
+    const schema = "CREATE TABLE entries (id TEXT, payload TEXT);";
     using database = createDatabase(schema);
-    database.exec(`
-      CREATE UNIQUE INDEX live_key ON entries(key COLLATE NOCASE) WHERE active = 1;
-      INSERT INTO entries VALUES ('KEY', 1), (CAST('key' AS BLOB), 1);
-    `);
-    expect(() => migrate(database, strictSchema(schema))).toThrow(/UNIQUE constraint failed/iu);
-    expect(strictFlags(database, "entries")).toEqual([0]);
-    expect(rows(database, "SELECT typeof(key) AS storage FROM entries ORDER BY rowid")).toEqual([
-      { storage: "text" },
-      { storage: "blob" },
-    ]);
+    database.exec("INSERT INTO entries VALUES (CAST('key' AS BLOB), CAST(X'80' AS TEXT))");
+    migrate(database, strictSchema(schema));
     expect(
-      query(
-        database,
-        "SELECT tbl_name FROM sqlite_schema WHERE type = 'index' AND name = 'live_key'",
-      ),
-    ).toEqual({ tbl_name: "entries" });
+      query(database, "SELECT id, typeof(payload) AS storage, hex(payload) AS bytes FROM entries"),
+    ).toEqual({
+      id: "key",
+      storage: "text",
+      bytes: "80",
+    });
   });
+
+  it.each(["local", "canonical"])(
+    "restores both legacy rows if a %s index rejects the converted keys",
+    (owner) => {
+      const schema = "CREATE TABLE entries (key TEXT, active INTEGER);";
+      const index =
+        "CREATE UNIQUE INDEX IF NOT EXISTS live_key ON entries(key COLLATE NOCASE) WHERE active = 1;";
+      using database = createDatabase(schema + index);
+      database.exec("INSERT INTO entries VALUES ('KEY', 1), (CAST('key' AS BLOB), 1)");
+      const target = strictSchema(schema) + (owner === "canonical" ? index : "");
+      expect(() => migrate(database, target)).toThrow(
+        expect.objectContaining({
+          message: expect.stringMatching(/Check a copy.*conflicting keys/u),
+          cause: expect.objectContaining({
+            message: expect.stringMatching(/UNIQUE constraint failed/iu),
+          }),
+        }),
+      );
+      expect(strictFlags(database, "entries")).toEqual([0]);
+      expect(rows(database, "SELECT typeof(key) AS storage FROM entries ORDER BY rowid")).toEqual([
+        { storage: "text" },
+        { storage: "blob" },
+      ]);
+      expect(
+        query(
+          database,
+          "SELECT tbl_name FROM sqlite_schema WHERE type = 'index' AND name = 'live_key'",
+        ),
+      ).toEqual({ tbl_name: "entries" });
+    },
+  );
 
   it("leaves TEXT in a BLOB destination for SQLite to reject", () => {
     const schema = "CREATE TABLE entries (data BLOB);";

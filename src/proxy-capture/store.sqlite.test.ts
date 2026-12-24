@@ -425,33 +425,55 @@ describe("DebugProxyCaptureStore", () => {
     ).toEqual({ strict: 1 });
   });
 
-  it("rejects an unreadable SDK ID without aliasing a literal replacement character", () => {
-    const { dbPath, blobDir } = createLegacyCapture([Buffer.from([0x80]), "\uFFFD"]);
-    expect(() => getDebugProxyCaptureStore(dbPath, blobDir)).toThrow(/Check a copy.*invalid text/u);
+  it.each(["blob", "text"])(
+    "rejects a malformed %s SDK ID without aliasing a literal replacement character",
+    (storage) => {
+      const { dbPath, blobDir } = createLegacyCapture([Buffer.from([0x80]), "\uFFFD"]);
+      if (storage === "text") {
+        // The JS driver cannot bind invalid strings. Reverse both storage classes
+        // in SQLite so the ID and its event key still match in the legacy file.
+        using legacy = openNodeSqliteDatabase(dbPath);
+        legacy.exec(`
+          UPDATE capture_sessions SET id =
+            CASE started_at WHEN 7 THEN CAST(id AS TEXT) ELSE CAST(id AS BLOB) END;
+          UPDATE capture_events SET session_id =
+            CASE flow_id WHEN 'flow-0' THEN CAST(session_id AS TEXT) ELSE CAST(session_id AS BLOB) END;
+        `);
+      }
+      expect(() => getDebugProxyCaptureStore(dbPath, blobDir)).toThrow(
+        /Check a copy.*invalid text/u,
+      );
 
-    using db = openNodeSqliteDatabase(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 0 });
-    expect(
-      db
-        .prepare(
-          "SELECT strict FROM pragma_table_list WHERE name IN ('capture_sessions', 'capture_events')",
-        )
-        .all(),
-    ).toEqual([{ strict: 0 }, { strict: 0 }]);
-    expect(
-      db
-        .prepare(`
-        SELECT typeof(s.id) AS type, hex(s.id) AS bytes, s.started_at, s.ended_at, e.flow_id
-        FROM capture_sessions AS s JOIN capture_events AS e ON e.session_id = s.id
-        ORDER BY s.started_at
-      `)
-        .all(),
-    ).toEqual([
-      { type: "blob", bytes: "80", started_at: 7, ended_at: null, flow_id: "flow-0" },
-      { type: "text", bytes: "EFBFBD", started_at: 8, ended_at: null, flow_id: "flow-1" },
-    ]);
-    expect(db.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
-  });
+      using db = openNodeSqliteDatabase(dbPath);
+      expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 0 });
+      expect(
+        db
+          .prepare(
+            "SELECT strict FROM pragma_table_list WHERE name IN ('capture_sessions', 'capture_events')",
+          )
+          .all(),
+      ).toEqual([{ strict: 0 }, { strict: 0 }]);
+      expect(
+        db
+          .prepare(`
+            SELECT typeof(s.id) AS type, hex(s.id) AS bytes, s.started_at, s.ended_at, e.flow_id
+            FROM capture_sessions AS s JOIN capture_events AS e ON e.session_id = s.id
+            ORDER BY s.started_at
+          `)
+          .all(),
+      ).toEqual([
+        { type: storage, bytes: "80", started_at: 7, ended_at: null, flow_id: "flow-0" },
+        {
+          type: storage === "text" ? "blob" : "text",
+          bytes: "EFBFBD",
+          started_at: 8,
+          ended_at: null,
+          flow_id: "flow-1",
+        },
+      ]);
+      expect(db.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
+    },
+  );
 
   it.each([
     ["path", "deleteSessions", "capture_sessions"],
