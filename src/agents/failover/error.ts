@@ -18,11 +18,16 @@ export const MODEL_CHAT_REJECTED_TEXT =
   "The provider lists this model but rejected a chat request. It may not be a chat model, or it isn't enabled for this account. Choose another model.";
 export const AUTH_PROFILE_COOLDOWN_ERROR_CODE = "auth_profile_cooldown";
 export const CLI_LIVE_SESSION_HOST_MEMORY_ERROR_CODE = "cli_live_session_host_memory";
+export const CLI_LIVE_SESSION_CLEANUP_TIMEOUT_ERROR_CODE = "cli_live_session_cleanup_timeout";
 export const CLI_LIVE_SESSION_LIMIT_ERROR_CODE = "cli_live_session_limit";
 export const CLI_LIVE_SESSION_REFUSAL_TEXT = new Map<unknown, string>([
   [
     CLI_LIVE_SESSION_HOST_MEMORY_ERROR_CODE,
     "⚠️ This host is low on memory, so it could not start another session. Try again after active conversations finish.",
+  ],
+  [
+    CLI_LIVE_SESSION_CLEANUP_TIMEOUT_ERROR_CODE,
+    "⚠️ The previous session for this chat did not finish closing in time. The model did not receive your message. Please resend it in a moment.",
   ],
   [
     CLI_LIVE_SESSION_LIMIT_ERROR_CODE,

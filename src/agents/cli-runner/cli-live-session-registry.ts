@@ -11,6 +11,7 @@ import { getOwnedStdioStartupCleanup, OwnedStdioCleanupError } from "../../proce
 import { GRACEFUL_CANCEL_TIMEOUT_MS } from "../../process/supervisor/cancellation-policy.js";
 import { createDeferredCore, type Deferred } from "../../shared/deferred.js";
 import {
+  CLI_LIVE_SESSION_CLEANUP_TIMEOUT_ERROR_CODE,
   CLI_LIVE_SESSION_HOST_MEMORY_ERROR_CODE,
   CLI_LIVE_SESSION_LIMIT_ERROR_CODE,
   FailoverError,
@@ -285,7 +286,9 @@ export async function prepareCliLiveSessionStart(
     if (
       !signal.aborted &&
       isRecordedModelFallbackStop(error) &&
-      !(error instanceof FailoverError && error.code === CLI_LIVE_SESSION_LIMIT_ERROR_CODE)
+      !(
+        error instanceof FailoverError && error.code === CLI_LIVE_SESSION_CLEANUP_TIMEOUT_ERROR_CODE
+      )
     ) {
       slotDeadlines.delete(context.params.admittedRunContext.operationalRunInstance);
     }
@@ -511,17 +514,22 @@ function createCapacityError(context: PreparedCliRunContext, message: string, co
 }
 
 export function createSessionLimitError(context: PreparedCliRunContext, signal?: AbortSignal) {
-  const failure = createCapacityError(
+  const cleanupScope = signal && requiredCleanupWaits.get(signal);
+  if (cleanupScope) {
+    const failure = createCapacityError(
+      context,
+      "The previous CLI live session did not finish closing in time.",
+      CLI_LIVE_SESSION_CLEANUP_TIMEOUT_ERROR_CODE,
+    );
+    cleanupScope(recordAgentCleanupFailure);
+    preserveCliRequiredCleanupStop(failure);
+    return failure;
+  }
+  return createCapacityError(
     context,
     "Too many CLI live sessions are active.",
     CLI_LIVE_SESSION_LIMIT_ERROR_CODE,
   );
-  const cleanupScope = signal && requiredCleanupWaits.get(signal);
-  if (cleanupScope) {
-    cleanupScope(recordAgentCleanupFailure);
-    preserveCliRequiredCleanupStop(failure);
-  }
-  return failure;
 }
 
 function availableCliMemoryBytes(): number {
@@ -584,9 +592,15 @@ export async function ensureCliLiveSessionMemory(
             cliBackendLog.warn(
               `cli live session memory pressure: closing idle session activeSessions=${liveSessions.size}`,
             );
-            const retirement = closeRecord(record, "idle").finally(() => {
-              pending.delete(retirement);
-            });
+            const retirement = closeRecord(record, "idle")
+              .catch((error: unknown) => {
+                if (!record.cleanupPromise) {
+                  throw error;
+                }
+              })
+              .finally(() => {
+                pending.delete(retirement);
+              });
             pending.add(retirement);
           }
           if (!isForegroundStart(context)) {

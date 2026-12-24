@@ -12,7 +12,10 @@ import type {
 } from "../../plugins/cli-backend.types.js";
 import { createSessionControllerWatchdog } from "../../sessions/session-controller.watchdog.js";
 import { hasModelFallbackStop } from "../failover-error.js";
-import { CLI_LIVE_SESSION_LIMIT_ERROR_CODE } from "../failover/error.js";
+import {
+  CLI_LIVE_SESSION_CLEANUP_TIMEOUT_ERROR_CODE,
+  CLI_LIVE_SESSION_LIMIT_ERROR_CODE,
+} from "../failover/error.js";
 import { resolveReplyFailoverFacts } from "../failover/request-error-facts.js";
 import { callGatewayTool } from "../tools/gateway.js";
 import {
@@ -472,7 +475,7 @@ describe("plugin-owned CLI execution host boundary", () => {
       const failure = await pending;
       expect(owner.close).toHaveBeenCalledWith("restart");
       expect(stop).toHaveBeenCalledExactlyOnceWith(true);
-      expect(failure).toMatchObject({ code: CLI_LIVE_SESSION_LIMIT_ERROR_CODE });
+      expect(failure).toMatchObject({ code: CLI_LIVE_SESSION_CLEANUP_TIMEOUT_ERROR_CODE });
       expect(hasModelFallbackStop(failure)).toBe(true);
       expect(sent).not.toHaveBeenCalled();
     } finally {
@@ -497,8 +500,15 @@ describe("plugin-owned CLI execution host boundary", () => {
       );
       await vi.advanceTimersByTimeAsync(250);
       const failure = await pending;
-      expect(failure).toMatchObject({ code: CLI_LIVE_SESSION_LIMIT_ERROR_CODE });
+      expect(failure).toMatchObject({ code: CLI_LIVE_SESSION_CLEANUP_TIMEOUT_ERROR_CODE });
       expect(hasModelFallbackStop(failure)).toBe(true);
+      expect(
+        resolveReplyFailureSummary({
+          error: failure,
+          message: String(failure),
+          facts: resolveReplyFailoverFacts(failure, String(failure)),
+        })?.text,
+      ).toContain("previous session for this chat did not finish closing");
       expect(execute).not.toHaveBeenCalled();
     } finally {
       exit.resolve();
@@ -778,7 +788,7 @@ describe("plugin-owned CLI execution host boundary", () => {
     },
   );
 
-  it.each(["recovered", "second idle", "first exits last", "still low"] as const)(
+  it.each(["recovered", "second idle", "first exits last", "second fails", "still low"] as const)(
     "rechecks foreground memory during a stalled eviction: %s",
     async (outcome) => {
       vi.useFakeTimers();
@@ -794,6 +804,9 @@ describe("plugin-owned CLI execution host boundary", () => {
         vi.spyOn(second.handle, "waitForExit").mockImplementation(async () => {
           hostMemory.freeBytes.mockReturnValue(8 * 1024 ** 3);
         });
+      }
+      if (outcome === "second fails") {
+        vi.spyOn(second.handle, "waitForExit").mockRejectedValueOnce(new Error("exit unconfirmed"));
       }
       const { context } = await createExecution({ timeoutMs: 0 });
       context.params.trigger = "user";
@@ -814,11 +827,15 @@ describe("plugin-owned CLI execution host boundary", () => {
         }
         await vi.advanceTimersByTimeAsync(1);
         expect(second.close).toHaveBeenCalledTimes(outcome === "recovered" ? 0 : 1);
-        if (outcome === "first exits last" || outcome === "still low") {
+        if (
+          outcome === "first exits last" ||
+          outcome === "second fails" ||
+          outcome === "still low"
+        ) {
           await vi.advanceTimersByTimeAsync(500);
           expect(started).not.toHaveBeenCalled();
           expect(settled).not.toHaveBeenCalled();
-          if (outcome === "first exits last") {
+          if (outcome === "first exits last" || outcome === "second fails") {
             hostMemory.freeBytes.mockReturnValue(8 * 1024 ** 3);
           }
           exit.resolve();
@@ -835,6 +852,9 @@ describe("plugin-owned CLI execution host boundary", () => {
         exit.resolve();
         await pending;
         await closeCliLiveSession(owner, "restart");
+        if (outcome === "second fails") {
+          await restartCliLiveSession(other);
+        }
       }
     },
   );

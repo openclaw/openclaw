@@ -3,6 +3,7 @@ import { handleAgentExecutionError } from "../../auto-reply/reply/agent-runner-e
 import type { AgentTurnParams } from "../../auto-reply/reply/agent-runner-execution.types.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
+import { FailoverError } from "../failover/error.js";
 import {
   createSessionLimitError,
   ensureCliLiveSessionMemory,
@@ -117,6 +118,20 @@ describe("a local CLI live-session refusal versus a provider rate limit", () => 
         message: LIVE_SESSION_LIMIT_COPY,
         notice: LIVE_SESSION_LIMIT_COPY,
       });
+    }
+  });
+
+  it("explains a previous process cleanup timeout without blaming another chat or the saved login", async () => {
+    const failure = new FailoverError("Previous process cleanup timed out", {
+      reason: "overloaded",
+      code: "cli_live_session_cleanup_timeout",
+      provider: "claude-cli",
+    });
+    const copy =
+      "⚠️ The previous session for this chat did not finish closing in time. The model did not receive your message. Please resend it in a moment.";
+    expect(await settleWithSavedLogin(failure)).toEqual([]);
+    for (const controlUi of [true, false]) {
+      expect(await presentFailure(failure, controlUi)).toEqual({ message: copy, notice: copy });
     }
   });
 

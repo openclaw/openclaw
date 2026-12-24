@@ -394,7 +394,7 @@ describe("generic plugin-owned live session registry", () => {
         expect(settled).not.toHaveBeenCalled();
         await vi.advanceTimersByTimeAsync(1);
         expect(settled).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({ code: "cli_live_session_limit" }),
+          expect.objectContaining({ code: "cli_live_session_cleanup_timeout" }),
         );
         expect(hasModelFallbackStop(settled.mock.calls[0]?.[0])).toBe(true);
         expect(scope.outcome).toBe("uncertain");
@@ -660,18 +660,23 @@ describe("generic plugin-owned live session registry", () => {
   it.each([false, true])(
     "rejects the same process handle under a different owner (retired=%s)",
     async (retired) => {
-      const original = await registeredOwner({ sessionId: "original-owner" });
+      const original = await registeredOwner({ sessionId: "original-owner", deferExit: true });
       const other = await createOwner({ sessionId: "different-owner" });
+      await other.reserve();
       if (retired) {
         original.capability.remove(original.session);
       }
       try {
         expect(other.capability.fingerprint).toBe(original.capability.fingerprint);
-        expect(() => other.capability.register(original.session)).toThrow();
+        expect(() => other.capability.register(original.session)).toThrow(
+          "CLI live session registration does not match its admitted owner.",
+        );
         expect(other.capability.current()).toBeUndefined();
         expect(original.capability.current()).toBe(retired ? undefined : original.session);
       } finally {
-        other.capability.remove(original.session);
+        original.exited.resolve();
+        await closeCliLiveSession(original.context, "restart");
+        finishCliLiveSessionTurn(other.controller.signal);
       }
     },
   );
