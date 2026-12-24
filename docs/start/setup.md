@@ -174,12 +174,12 @@ Use this when debugging auth or deciding what to back up:
 
 Linux installs use a systemd **user** service. By default, systemd stops user
 services on logout/idle, which kills the Gateway. Once the Gateway service is
-chosen, onboarding attempts to enable lingering for you (may prompt for sudo). If
-a service is already installed, this happens before you choose to restart,
-reinstall or skip it, so it happens even if you then skip. Onboarding skips this
-step when you decline the service or it can't check for an existing one. A Gateway
-you run in the foreground doesn't need lingering. If the service is installed and
-lingering is still off, run:
+chosen, onboarding attempts to enable lingering for you (may prompt for sudo). In
+classic onboarding, if a service is already installed, this attempt comes before
+you choose to restart, reinstall or skip it, so skipping doesn't prevent it.
+Onboarding skips this step when you decline the service or it can't check for an
+existing one. A Gateway you run in the foreground doesn't need lingering. If the
+service is installed and lingering is still off, run:
 
 ```bash
 sudo loginctl enable-linger $USER
