@@ -828,6 +828,7 @@ describe("initSessionState RawBody", () => {
       cfg,
     });
     expect(mixedAudio.resetTriggered).toBe(false);
+    expect(mixedAudio.triggerBodyNormalized).toBe("");
 
     const explicitEmptyRaw = await initSessionState({
       ctx: {

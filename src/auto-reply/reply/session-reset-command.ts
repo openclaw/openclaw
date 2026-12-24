@@ -203,6 +203,9 @@ export function resolveSessionResetCommand(
     resetAuthorized: boolean;
   },
 ): ResolvedSessionResetCommand {
+  if (params.ctx.CommandBodyFromTranscript) {
+    return { softResetMatched: false, triggerBodyNormalized: "" };
+  }
   const triggerBodyNormalized = resolveCommandTextForSession(params);
   const normalizedResetBody = normalizeCommandBody(triggerBodyNormalized, {
     botUsername: params.ctx.BotUsername,
@@ -215,7 +218,6 @@ export function resolveSessionResetCommand(
 
   if (
     !params.resetAuthorized ||
-    params.ctx.CommandBodyFromTranscript ||
     softResetMatched ||
     (params.ctx.Transcript !== undefined &&
       params.commandText === params.ctx.Transcript.replace(/\\n/g, " ").trim())

@@ -39,6 +39,9 @@ async function isResetAuthorized(params: ResetCommandParams): Promise<boolean> {
 export async function maybeHandleResetCommand(
   params: ResetCommandParams,
 ): Promise<CommandHandlerResult | null> {
+  if (params.ctx.CommandBodyFromTranscript) {
+    return null;
+  }
   const resetMatch = params.command.commandBodyNormalized.match(/^\/(new|reset)(?:\s|$)/i);
   if (!resetMatch) {
     return null;

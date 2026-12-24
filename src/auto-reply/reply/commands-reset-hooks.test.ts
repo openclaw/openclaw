@@ -194,6 +194,12 @@ describe("handleCommands reset hooks", () => {
     }
   });
 
+  it.each(["/new", "/reset soft"])("ignores spoken %s during inline dispatch", async (text) => {
+    const params = buildResetParams(text);
+    params.ctx.CommandBodyFromTranscript = true;
+    expect(await maybeHandleResetCommand(params)).toBeNull();
+  });
+
   it.each(["/reset", "/reset soft"])(
     "stops %s before reset effects when canceled during binding lookup",
     async (command) => {
