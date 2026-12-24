@@ -27,19 +27,31 @@ export type {
   ShellChainOperator,
 } from "./exec-command-analysis-types.js";
 
-function renderWindowsQuotedArgv(argv: readonly string[]):
+function renderWindowsQuotedArgv(
+  argv: readonly string[],
+  nativeShell: boolean,
+):
   | { ok: true; rendered: string }
   | {
       ok: false;
       reason: string;
     } {
   const parts: string[] = [];
-  for (const token of argv) {
+  for (const [index, token] of argv.entries()) {
     const result = windowsEscapeArg(token);
     if (!result.ok) {
       return { ok: false, reason: `unsafe windows token: ${token}` };
     }
-    parts.push(result.escaped);
+    parts.push(
+      nativeShell && index > 0
+        ? `"${token
+            .replace(/(\\*)"/g, (_match, slashes: string) => slashes + slashes + '\\"')
+            .replace(/\\+$/g, (slashes) => slashes + slashes)}"`
+        : result.escaped,
+    );
+  }
+  if (nativeShell) {
+    parts.splice(1, 0, "--%");
   }
   return { ok: true, rendered: parts.join(" ") };
 }
@@ -99,7 +111,13 @@ export function buildEnforcedShellCommand(params: {
       if (!argv) {
         return { ok: false, reason: "segment execution plan unavailable" };
       }
-      return renderWindowsQuotedArgv(argv);
+      return renderWindowsQuotedArgv(
+        argv,
+        Boolean(
+          segment.resolution?.execution.resolvedRealPath &&
+          /^(?:bash|sh)\.exe$/i.test(path.win32.basename(argv[0] ?? "")),
+        ),
+      );
     },
   });
   if (!rebuilt.ok) {
