@@ -4,7 +4,7 @@ import type { ApplicationContext } from "../../app/context-types.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { modelCatalogRef } from "./data.ts";
-import { buildLoginProviders, type LoginProvider } from "./login-providers.ts";
+import { buildLoginProviders } from "./login-providers.ts";
 import { ModelProviderAccountRecovery, ModelProviderLoginView } from "./login-view.tsx";
 import { createModelProviders, type ModelProvidersOwner } from "./model-providers-controller.ts";
 import type { ModelProvidersRouteData } from "./route.ts";
@@ -100,26 +100,16 @@ export function ModelProvidersContent(props: {
     }),
   );
   const freeStart = createMemo(() => {
-    for (const group of catalogProviders()) {
-      const choice = group.choices.find((entry) => entry.free);
+    for (const { label, choices } of catalogProviders()) {
+      const choice = choices.find((entry) => entry.free);
       if (choice) {
-        return { ...group, choices: [choice], apiKeyProviders: [] };
+        return { label, choice };
       }
     }
     return undefined;
   });
-  const connect = (group: LoginProvider | undefined) => {
-    const { login } = props.controller;
-    if (
-      group &&
-      current().props.canMutate &&
-      !login.busy &&
-      !firstRunState().unresolved &&
-      !login.enter(group)
-    ) {
-      void login.open(group.authProviders, { select: group.id });
-    }
-  };
+  const canConnect = () =>
+    current().props.canMutate && !props.controller.login.busy && !firstRunState().unresolved;
   const connectableProviders = createMemo(
     () => new Set(catalogProviders().flatMap((group) => group.authProviders)),
   );
@@ -160,12 +150,22 @@ export function ModelProvidersContent(props: {
               providers.has(card.id) || card.credentialProviderIds.some((id) => providers.has(id))
             );
           }}
-          onCatalogConnect={(providerId) =>
-            connect(catalogProviders().find((entry) => entry.id === providerId))
-          }
+          onCatalogConnect={(providerId) => {
+            const { login } = props.controller;
+            const group = catalogProviders().find((entry) => entry.id === providerId);
+            if (group && canConnect() && !login.enter(group)) {
+              void login.open(group.authProviders, { select: group.id });
+            }
+          }}
           freeProvider={freeStart()?.label}
           aiAlreadyFound={resultsBelow() === false && firstRunState().found}
-          onStartFree={() => connect(freeStart())}
+          onStartFree={() => {
+            // Straight to the sign-in, also when an earlier attempt already saved an account.
+            const free = freeStart();
+            if (free && canConnect()) {
+              props.controller.login.startChoice(free.choice, true);
+            }
+          }}
           onDiscover={() =>
             props.firstRun ? setFirstRunDiscovery(true) : current().props.onDiscover()
           }

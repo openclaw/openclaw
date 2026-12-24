@@ -10,7 +10,7 @@ export function HowToStart(props: {
   onDiscover: () => void;
 }) {
   return (
-    <div data-models-how-to-start>
+    <div class="model-providers__start" data-models-how-to-start>
       <SettingsSection title={t("modelProviders.start.title")}>
         <SettingsNavRow
           title={t("modelProviders.start.subscription")}

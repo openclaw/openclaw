@@ -707,6 +707,7 @@ export function createModelProviderLogin(options: {
     },
     open,
     enter,
+    startChoice,
     invalidateInventory,
     reset: () => (signIn.active ? signIn.synchronize() : reset()),
   };

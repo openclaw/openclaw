@@ -328,7 +328,9 @@ export function ModelProviders(props: ModelProvidersViewProps) {
             {t("modelProviders.readiness.signedInNoModels")}
           </InlineAlert>
         </Show>
-        <Show when={hasDefaults() && (first() === false || savedDefaults())}>{defaults()}</Show>
+        <Show when={hasDefaults() && (savedDefaults() || (first() === false && !asksHowToStart()))}>
+          {defaults()}
+        </Show>
         <Show
           when={first() !== undefined}
           fallback={

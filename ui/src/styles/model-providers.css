@@ -782,3 +782,10 @@ button.provider-row__summary:hover {
     grid-column: 1 / -1;
   }
 }
+
+/* A question reads as a sentence, not as a section label. */
+.model-providers__start .settings-section__heading.oc-settings-section-title {
+  font-size: var(--control-ui-text-lg);
+  letter-spacing: normal;
+  text-transform: none;
+}
