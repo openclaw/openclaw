@@ -255,6 +255,7 @@ export async function resolveFollowupDeliveryDecision(params: {
           successfulTerminal,
           pendingContinuation,
           sourceReplyDeliveryMode: sourcePolicy.sourceReplyDeliveryMode,
+          steeredInputUnanswered: hasUnansweredSteeredUserInput(turn.operation),
         })
       ) {
         completion = resolveReplyCompletion(terminalReplyExpectation, "delivered");

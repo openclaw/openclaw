@@ -4,6 +4,7 @@ import { createRunEntryCandidatePlanner } from "../../agents/embedded-agent-runn
 import { createChatSendLateFollowupDisposition } from "../../gateway/server-methods/chat-send-late-followup.js";
 import type * as ProviderRuntime from "../../plugins/provider-runtime.js";
 import { markReplyOperationUserReplyAccepted } from "../../sessions/reply-operation-accepted-reply.js";
+import { noteReplyOperationSteeredUserInput } from "../../sessions/reply-operation-steered-input.js";
 import { retireSessionControllerInput } from "../../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { getSessionControllerEntryForOperation } from "../../sessions/session-controller.state.js";
@@ -230,6 +231,73 @@ describe("resolveFollowupDeliveryDecision", () => {
           ? silent
           : outcome === "reply"
             ? { kind: "deliver", payloads: [{ text }] }
+            : { kind: "deliver", payloads: [{ isError: true, text: expect.any(String) }] },
+      );
+    },
+  );
+
+  it.each([
+    {
+      name: "a file with text",
+      media: ["https://example.com/a.pdf"],
+      text: "Report",
+      outcome: "deduped",
+    },
+    {
+      name: "a partly sent album",
+      media: ["https://example.com/a.jpg"],
+      text: "Album",
+      partial: true,
+      outcome: "missing",
+    },
+    { name: "partly sent text", text: "Long answer.", partial: true, outcome: "missing" },
+    { name: "the answer to an earlier message", text: "Done.", steer: true, outcome: "missing" },
+    {
+      name: "an earlier answer without a delivery state",
+      text: "Done.",
+      steer: true,
+      stateless: true,
+      outcome: "missing",
+    },
+    {
+      name: "a file whose send failed",
+      media: ["https://example.com/a.pdf"],
+      failed: true,
+      outcome: "reply",
+    },
+    { name: "an empty reply after a failed send", failed: true, outcome: "missing" },
+  ] as {
+    name: string;
+    media?: string[];
+    text?: string;
+    partial?: true;
+    failed?: true;
+    steer?: true;
+    stateless?: true;
+    outcome: string;
+  }[])(
+    "settles a queued reply that repeats $name as $outcome",
+    async ({ media, text, partial, failed, steer, stateless, outcome }) => {
+      const execution = createSettledExecution(text ?? "");
+      Object.assign(execution.outcome.result, {
+        sourceReplyDeliveryState: stateless ? undefined : "missing",
+        messagingToolSentTexts: failed || !text ? [] : [text],
+        messagingToolSentMediaUrls: failed ? [] : (media ?? []),
+        messagingToolSentTargets: failed
+          ? []
+          : [{ ...sourceReplyTarget, text, mediaUrls: media, partialDelivery: partial }],
+      });
+      const payloads = text || media ? [{ text, mediaUrls: media }] : [];
+      const turn = createTurn();
+      if (steer) {
+        noteReplyOperationSteeredUserInput(turn.operation);
+      }
+      const decision = await decide(turn, execution, createAccounting(payloads));
+      expect(decision).toMatchObject(
+        outcome === "deduped"
+          ? silent
+          : outcome === "reply"
+            ? { kind: "deliver", payloads: [{ mediaUrls: media }] }
             : { kind: "deliver", payloads: [{ isError: true, text: expect.any(String) }] },
       );
     },

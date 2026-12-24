@@ -39,11 +39,13 @@ import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
+import { noteReplyOperationSteeredUserInput } from "../../sessions/reply-operation-steered-input.js";
 import {
   createReplyOperation,
   getSessionControllerOperation,
   type ReplyOperation,
 } from "../../sessions/session-controller.js";
+import { findSessionControllerOperationByRunId } from "../../sessions/session-controller.queries.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import type { VisibleWorkSession } from "../get-reply-options.types.js";
 import { getReplyPayloadMetadata, type ReplyPayload } from "../reply-payload.js";
@@ -740,6 +742,85 @@ describe("runReplyAgent messaging tool dedupe", () => {
       } else if (outcome === "reply") {
         expect(result).toMatchObject({ text });
         expect(result).not.toHaveProperty("isError", true);
+      } else {
+        expect(result).toMatchObject({ isError: true, text: expect.any(String) });
+      }
+    },
+  );
+
+  it.each([
+    {
+      name: "a file with text",
+      media: ["https://example.com/a.pdf"],
+      text: "Report",
+      outcome: "deduped",
+    },
+    {
+      name: "a partly sent album",
+      media: ["https://example.com/a.jpg"],
+      text: "Album",
+      partial: true,
+      outcome: "missing",
+    },
+    { name: "partly sent text", text: "Long answer.", partial: true, outcome: "missing" },
+    { name: "the answer to an earlier message", text: "Done.", steer: true, outcome: "missing" },
+    {
+      name: "an earlier answer without a delivery state",
+      text: "Done.",
+      steer: true,
+      stateless: true,
+      outcome: "missing",
+    },
+    {
+      name: "a file whose send failed",
+      media: ["https://example.com/a.pdf"],
+      failed: true,
+      outcome: "reply",
+    },
+    { name: "an empty reply after a failed send", failed: true, outcome: "missing" },
+  ] as {
+    name: string;
+    media?: string[];
+    text?: string;
+    partial?: true;
+    failed?: true;
+    steer?: true;
+    stateless?: true;
+    outcome: string;
+  }[])(
+    "settles a reply that repeats $name as $outcome",
+    async ({ media, text, partial, failed, steer, stateless, outcome }) => {
+      runEmbeddedAgentMock.mockImplementationOnce(async (params) => {
+        if (steer) {
+          noteReplyOperationSteeredUserInput(
+            expectDefined(findSessionControllerOperationByRunId(params.runId), "reply operation"),
+          );
+        }
+        return {
+          payloads: text || media ? [{ text, mediaUrls: media }] : [],
+          sourceReplyDeliveryState: stateless ? undefined : "missing",
+          messagingToolSentTexts: failed || !text ? [] : [text],
+          messagingToolSentMediaUrls: failed ? [] : (media ?? []),
+          messagingToolSentTargets: failed
+            ? []
+            : [
+                {
+                  tool: "slack",
+                  provider: "slack",
+                  to: "channel:C1",
+                  text,
+                  mediaUrls: media,
+                  partialDelivery: partial,
+                },
+              ],
+          meta: {},
+        };
+      });
+      const result = await channelRun("slack", "channel:C1").run();
+      if (outcome === "deduped") {
+        expect(result).toBeUndefined();
+      } else if (outcome === "reply") {
+        expect(result).toMatchObject({ mediaUrls: media });
       } else {
         expect(result).toMatchObject({ isError: true, text: expect.any(String) });
       }

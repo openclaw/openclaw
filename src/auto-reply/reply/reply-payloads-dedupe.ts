@@ -25,6 +25,7 @@ import {
   formatBtwTextForExternalDelivery,
   getReplyPayloadMetadata,
   hasExplicitReplyTarget,
+  hasReplyPayloadSpeechContent,
   isReplyPayloadTerminalContent,
   type ReplyDeliveryContext,
 } from "../reply-payload.js";
@@ -290,13 +291,16 @@ export function filterMessagingToolReplyPayload(
   },
 ): ReplyPayload[] | Promise<ReplyPayload[]> {
   const metadata = getReplyPayloadMetadata(params.payload);
-  const decision = resolveMessagingToolPayloadDedupe({
+  const route = {
     ...params,
     replyToId: params.payload.replyToId,
     replyToIsExplicit: hasExplicitReplyTarget(params.payload),
     replyToCurrent: params.payload.replyToCurrent,
     replyDelivery: metadata?.replyDelivery,
-  });
+  };
+  const matchingTargets = getMatchingMessagingToolReplyTargets(route);
+  const completeTargets = matchingTargets.filter((target) => !target.partialDelivery);
+  const decision = resolveMessagingToolPayloadDedupe(route, matchingTargets);
   if (!decision.shouldDedupePayloads) {
     const payloads = [params.payload];
     return params.normalizeSentMediaUrls ? Promise.resolve(payloads) : payloads;
@@ -329,6 +333,15 @@ export function filterMessagingToolReplyPayload(
       params.onDeliveredTerminalDuplicate &&
       decision.matchingRoute &&
       remaining.length === 0 &&
+      !metadata?.precedingInputAnswer &&
+      !hasReplyPayloadSpeechContent(params.payload) &&
+      (completeTargets.length === matchingTargets.length ||
+        (payloads[0] === params.payload &&
+          isMessagingToolReplyDuplicate(
+            params.payload,
+            completeTargets.flatMap((target) => currentMessagingToolText(target) ?? []),
+            true,
+          ))) &&
       isReplyPayloadTerminalContent(params.payload) &&
       normalizeReplyPayload(params.payload, { applyChannelTransforms: false }) !== null
     ) {

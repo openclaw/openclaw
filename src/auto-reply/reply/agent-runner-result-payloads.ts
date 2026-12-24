@@ -222,6 +222,7 @@ export async function prepareReplyAgentPayloads(state: {
         successfulTerminal,
         pendingContinuation,
         sourceReplyDeliveryMode: followupRun.run.sourceReplyDeliveryMode,
+        steeredInputUnanswered: hasUnansweredSteeredUserInput(replyOperation),
       })
     ) {
       completion = resolveReplyCompletion(terminalReplyExpectation, "delivered");

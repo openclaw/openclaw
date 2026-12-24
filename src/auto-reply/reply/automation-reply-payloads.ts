@@ -92,10 +92,14 @@ export function canCompleteMessagingToolDuplicate(params: {
   successfulTerminal: boolean;
   pendingContinuation: boolean;
   sourceReplyDeliveryMode: InternalGetReplyOptions["sourceReplyDeliveryMode"];
+  steeredInputUnanswered: boolean;
 }): boolean {
   const { result, completion, successfulTerminal, pendingContinuation, sourceReplyDeliveryMode } =
     params;
-  if (["blocked", "pending", "silent"].includes(completion.outcome)) {
+  if (
+    params.steeredInputUnanswered ||
+    ["blocked", "pending", "silent"].includes(completion.outcome)
+  ) {
     return false;
   }
   // A successful automatic final can confirm an earlier send. "missing" means

@@ -382,6 +382,7 @@ export async function prepareToolExecutionEnd(
   if (didDeliverMessagingResult && confirmedMessageTarget) {
     ctx.state.messagingToolSentTargets.push({
       ...confirmedMessageTarget,
+      ...(messageDelivery?.partialDelivery ? { partialDelivery: true as const } : {}),
       ...(post ? { [progressPostKey]: post } : {}),
       ...sentText,
       ...(committedMediaUrls.length > 0 ? { mediaUrls: committedMediaUrls.slice() } : {}),
