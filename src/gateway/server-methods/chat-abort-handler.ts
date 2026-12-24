@@ -621,6 +621,8 @@ export async function handleChatAbortRequestWithLifecycle(
       {
         sessionKeys: [canonicalAbortSessionKey],
         agentId: abortAgentId,
+        sessionId: abortSessionEntry?.sessionId,
+        runId,
       },
       resolveGatewayContext,
     );
