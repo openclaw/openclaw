@@ -91,6 +91,8 @@ async function prepareAutomaticConfigRepairWrite(
     applyUnsetPathsForWrite(topology.nextConfig, unsetPaths),
     undefined,
     snapshot.parsed,
+    env,
+    topology,
   );
 }
 

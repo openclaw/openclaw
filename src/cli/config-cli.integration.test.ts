@@ -75,6 +75,40 @@ async function getError(field: string, json: boolean): Promise<string> {
 }
 
 describe("config cli integration", () => {
+  it.each(["root", "include"] as const)(
+    "does not complete an unchanged %s fetch selection backed by an environment variable",
+    async (source) => {
+      vi.stubEnv("FETCH_READER", "removed-reader");
+      const fetch = { provider: "${FETCH_READER}", maxChars: 7654 };
+      await withConfig(
+        JSON.stringify({
+          gateway: { mode: "local" },
+          tools: { web: { fetch: source === "root" ? fetch : { $include: "fetch.json" } } },
+        }),
+        async ({ configPath, tempDir }) => {
+          const leaf = path.join(tempDir, "fetch.json");
+          if (source === "include") {
+            fs.writeFileSync(leaf, JSON.stringify(fetch));
+          }
+          await set("logging.level", "debug");
+          const saved = load(configPath);
+          expect(saved.meta?.migrations?.webFetchProvider).toBeUndefined();
+          expect(saved.logging.level).toBe("debug");
+          expect(source === "root" ? saved.tools.web.fetch : load(leaf)).toEqual(fetch);
+          expect(
+            (await configRuntime.readConfigFileSnapshot()).sourceConfig.tools?.web?.fetch?.provider,
+          ).toBe("removed-reader");
+          if (source === "root") {
+            await set("tools.web.fetch.provider", "firecrawl");
+            expect(load(configPath)).toMatchObject({
+              tools: { web: { fetch: { provider: "firecrawl" } } },
+              meta: { migrations: { webFetchProvider: true } },
+            });
+          }
+        },
+      );
+    },
+  );
   it.each([false, true])(
     "clears an included fetch provider only with single-source writes (completion already recorded: %s)",
     async (recorded) => {

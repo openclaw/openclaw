@@ -71,14 +71,25 @@ export function projectWebhookMigrationIncludeWrite(
   return { config, paths };
 }
 
-function stampWebFetchProviderMigration(cfg: OpenClawConfig, previous: unknown): OpenClawConfig {
+type AuthoredWrite = { authoredSourceConfig: OpenClawConfig; authoredConfig: OpenClawConfig };
+
+function stampWebFetchProviderMigration(
+  cfg: OpenClawConfig,
+  previous: unknown,
+  authored?: AuthoredWrite,
+): OpenClawConfig {
   const prev = asNullableRecord(previous) ?? {};
+  const before = getConfigValueAtPath(authored?.authoredSourceConfig ?? prev, [
+    "tools",
+    "web",
+    "fetch",
+    "provider",
+  ]);
+  const after = (authored?.authoredConfig ?? cfg).tools?.web?.fetch?.provider;
   if (
     previous !== null &&
     getConfigValueAtPath(prev, ["meta", "migrations", "webFetchProvider"]) !== true &&
-    normalizeLowercaseStringOrEmpty(
-      getConfigValueAtPath(prev, ["tools", "web", "fetch", "provider"]),
-    ) === normalizeLowercaseStringOrEmpty(cfg.tools?.web?.fetch?.provider)
+    normalizeLowercaseStringOrEmpty(before) === normalizeLowercaseStringOrEmpty(after)
   ) {
     return cfg;
   }
@@ -90,6 +101,7 @@ export function stampConfigWriteMetadata(
   version?: string,
   previousConfig?: unknown,
   env: NodeJS.ProcessEnv = process.env,
+  authored?: AuthoredWrite,
 ): OpenClawConfig {
   const migrationStamped =
     previousConfig === undefined
@@ -103,6 +115,7 @@ export function stampConfigWriteMetadata(
             previousConfig,
           ).config,
           previousConfig,
+          authored,
         );
   if (resolveUpdateRehearsalRoot(env)) {
     const { meta: beforeMeta, ...before } = cfg;
