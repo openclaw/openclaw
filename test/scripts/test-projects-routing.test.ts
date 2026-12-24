@@ -149,6 +149,7 @@ describe("test-projects args", () => {
   it.each([
     ["src/gateway/setup-inference.first-signin.integration.test.ts", "runtime"],
     ["test/plugins/deep-research-recovery.gateway.test.ts", undefined],
+    ["test/plugins/reef-shutdown.gateway.test.ts", undefined],
   ] as const)(
     "keeps %s native provider graph isolated with its runtime prerequisite",
     (file, mode) => {
