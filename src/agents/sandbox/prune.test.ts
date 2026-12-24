@@ -34,6 +34,7 @@ const { configMocks, backendMocks, registryMocks, runtimeMocks, bridgeMocks, per
       readBrowserRegistry: vi.fn(),
       readRegistry: vi.fn(),
       readRegistryEntry: vi.fn(),
+      readSharedWorkspaceFilesMigration: vi.fn(),
       readSharedWorkspaceMigrations: vi.fn(),
       updateRegistry: vi.fn(),
       removeBrowserRegistryEntry: vi.fn(),
@@ -160,6 +161,7 @@ beforeEach(async () => {
 
   configMocks.getRuntimeConfig.mockReturnValue({});
   registryMocks.readBrowserRegistry.mockResolvedValue({ entries: [] });
+  registryMocks.readSharedWorkspaceFilesMigration.mockResolvedValue(undefined);
   registryMocks.readSharedWorkspaceMigrations.mockResolvedValue([]);
   registryMocks.readRegistry.mockResolvedValue({ entries: [entry("sandbox-1")] });
   ({ BROWSER_BRIDGES } = await import("./browser-bridges.js"));
