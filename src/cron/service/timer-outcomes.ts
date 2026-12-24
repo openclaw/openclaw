@@ -467,6 +467,7 @@ export function applyJobResult(
       const naturalNext =
         nextRunAtMs !== undefined &&
         nextRunAtMs > result.startedAt &&
+        result.status === "ok" &&
         (previousConsecutiveErrors > 0 ||
           lastDeliveryStatus === "not-delivered" ||
           lastDeliveryStatus === "unknown") &&
@@ -484,7 +485,6 @@ export function applyJobResult(
         (job.schedule.kind !== "every" ||
           (lastRunAtMs !== undefined && nextRunAtMs < lastRunAtMs + job.schedule.everyMs));
       if (
-        result.status === "ok" &&
         naturalNext !== undefined &&
         nextRunAtMs !== undefined &&
         ((previousConsecutiveErrors > 0 && naturalNext < nextRunAtMs) ||
@@ -494,7 +494,7 @@ export function applyJobResult(
       } else {
         job.state.nextRunAtMs = nextRunAtMs;
         job.state.pacedNextRunAtMs = previousScheduleState.pacedNextRunAtMs;
-        job.state.forcePreservedNextRunAtMs = earlyRetry ? undefined : nextRunAtMs;
+        job.state.forcePreservedNextRunAtMs = nextRunAtMs;
       }
     } else if (result.status === "error" && isJobEnabled(job)) {
       const retryDecision = resolveTransientCronRetryDecision({
