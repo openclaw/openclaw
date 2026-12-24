@@ -47,6 +47,7 @@ import {
   deriveMemoryFlushRequestId,
   publicationRequestId,
   rememberRequest,
+  toolRequestId,
 } from "./publication-request-id.js";
 import { queryFreshness } from "./query-freshness.js";
 import { registerRecallGateHook } from "./recall-gate-hook.js";
@@ -744,7 +745,11 @@ export function createKnowledgeService(
           ? Promise.reject(chatOnly())
           : use(context, "write", (runtime, access) =>
               runtime.client.call("correct", access, {
-                value: correctionRequest(value),
+                value: correctionRequest({
+                  ...value,
+                  requestId:
+                    value.requestId ?? toolRequestId("correct", context.tool, context.toolCallId),
+                }),
                 authoredExcerpt:
                   value.replacement?.userExcerpt && !context.tool.memoryFlush
                     ? context.tool.resolveUserMessageExcerpt?.(value.replacement.userExcerpt)
