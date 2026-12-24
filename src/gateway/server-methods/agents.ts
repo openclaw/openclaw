@@ -29,6 +29,7 @@ import {
   createRuntimeConfigWriteApplication,
 } from "../../config/runtime-write-application.js";
 import { resolveAgentMainSessionKey } from "../../config/sessions/main-session.js";
+import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { redactToolDetail } from "../../logging/redact.js";
 import {
@@ -37,6 +38,7 @@ import {
 } from "../../process/gateway-work-admission.js";
 import { normalizeAgentIdSelectorStrict } from "../../routing/session-key.js";
 import { resolveUserPath } from "../../utils.js";
+import { readGatewayDeviceSourceAuthority } from "../device-revocation.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { reviveAgentDatabasesAfterConfigCommit } from "../server-reload-agent-databases.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
@@ -70,12 +72,12 @@ import {
   localStateOwnerChangedError,
 } from "./local-state-owner.js";
 import { respondError } from "./response.js";
-import {
-  inheritMainRefusal,
-  readGatewayRequestMutationAuthority,
-} from "./session-mutation-guards.js";
+import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlers, RespondFn } from "./types.js";
 import { assertValidParams } from "./validation.js";
+
+const inheritMainRefusal =
+  "inherit-main requires a current direct operator with admin access. Ask an admin to create this agent, or choose Default access or Restricted.";
 
 function respondAgentNotFound(respond: RespondFn, agentId: string): void {
   respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, `agent "${agentId}" not found`));
@@ -172,11 +174,26 @@ export const agentsHandlers: GatewayRequestHandlers = {
       if (inherit && !operator?.scopes.includes("operator.admin")) {
         throw new AgentCreationAccessError(inheritMainRefusal);
       }
-      const assertPreset = params.accessPreset
-        ? readGatewayRequestMutationAuthority(options).assertCurrent
-        : undefined;
-      if (inherit) {
-        assertPreset?.();
+      let assertPreset: (() => void) | undefined;
+      if (params.accessPreset) {
+        const authority = readGatewayRequestMutationAuthority(options);
+        if (inherit) {
+          const source = readGatewayDeviceSourceAuthority(hasCurrentClientAuthority);
+          const signal = operator?.signal;
+          // Onboarding and the writer share this request authority, including in-process calls.
+          authority.assertCurrent = composeSessionSourceAssertion([
+            authority.assertCurrent,
+            () => {
+              if (!source?.() || signal?.aborted) {
+                throw new SessionMutationAuthorizationChangedError(
+                  errorShape(ErrorCodes.INVALID_REQUEST, inheritMainRefusal),
+                );
+              }
+            },
+          ]);
+          authority.assertCurrent();
+        }
+        assertPreset = authority.assertCurrent;
       }
       let preparation: PreparedAgentOnboarding | undefined;
       if (params.onboarding) {

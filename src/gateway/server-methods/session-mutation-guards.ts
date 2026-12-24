@@ -1,4 +1,3 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { PreparedQuestionCallerRead } from "../../agents/harness/host-private-capabilities.js";
 import { withSessionPendingInputAuthorityGuard } from "../../config/sessions/session-pending-input-authority.js";
 import {
@@ -15,7 +14,6 @@ import {
 } from "../device-revocation.js";
 import type { ExpectedProfileBinding } from "../expected-profile.js";
 import { isInternalApprovalCommitGuard } from "../internal-approval-authority.js";
-import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import type {
   GatewayRequestHandlerOptions,
   GatewayRequestOptions,
@@ -42,35 +40,10 @@ type GatewayRequestMutationAuthority = RequestMutationAuthorityBase &
 
 const requestMutationAuthorities = new WeakMap<object, GatewayRequestMutationAuthority>();
 
-export const inheritMainRefusal =
-  "inherit-main requires a current direct operator with admin access. Ask an admin to create this agent, or choose Default access or Restricted.";
-
 function bindRequestMutationAuthority(
-  options: RequestMutationOptions & { params?: Record<string, unknown> },
+  options: object,
   authority: GatewayRequestMutationAuthority,
 ): void {
-  const { req, client, hasCurrentClientAuthority } = options;
-  const params = options.params ?? req.params;
-  if (
-    req.method === "agents.create" &&
-    isRecord(params) &&
-    params.accessPreset === "inherit-main"
-  ) {
-    const source = readGatewayDeviceSourceAuthority(hasCurrentClientAuthority);
-    const signal = client?.internal?.operatorRunAuthority?.signal;
-    const assertSource = () => {
-      if (!source?.() || signal?.aborted) {
-        throw new SessionMutationAuthorizationChangedError({
-          code: "INVALID_REQUEST",
-          message: inheritMainRefusal,
-        });
-      }
-    };
-    authority.assertCurrent = composeSessionSourceAssertion([
-      authority.assertCurrent,
-      assertSource,
-    ]);
-  }
   requestMutationAuthorities.set(options, authority);
 }
 
@@ -180,7 +153,7 @@ export function bindInProcessRequestMutationAuthority<T extends GatewayRequestOp
     return options;
   }
   const source = readGatewayRequestMutationAuthority(options);
-  requestMutationAuthorities.set(options, {
+  bindRequestMutationAuthority(options, {
     ...source,
     questionCallerRead,
     assertPreparationCurrent: () => {

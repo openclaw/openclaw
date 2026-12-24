@@ -14,7 +14,11 @@ import {
   expectRespondOk,
   getAgentList,
 } from "./agents-mutate.test-support.js";
-import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
+import {
+  bindGatewayRequestHandlerMutationAuthority,
+  bindInProcessRequestMutationAuthority,
+  readGatewayRequestMutationAuthority,
+} from "./session-mutation-guards.js";
 import type { GatewayRequestHandlers } from "./types.js";
 
 type AgentCreateMocks = {
@@ -81,31 +85,53 @@ export function registerAgentCreateTests({
         expect(mocks.writeConfigFile).not.toHaveBeenCalled();
       },
     );
-    it("invalidates inherit-main mutation authority when its device source is revoked", () => {
+    it("checks the bound in-process inheritance authority again after onboarding awaits", async () => {
       let current = true;
-      const guard = captureGatewayDeviceRevocation({}, {}, () => current);
+      const context = createContext() as never;
+      const guard = captureGatewayDeviceRevocation(context, {}, () => current);
       try {
-        const req = {
-          type: "req",
-          id: "inherit",
-          method: "agents.create",
-          params: { accessPreset: "inherit-main" },
-        } as const;
-        const missing = readGatewayRequestMutationAuthority({ req, client: null });
-        expect(missing.assertCurrent).toThrow("inherit-main");
-        const authority = readGatewayRequestMutationAuthority({
-          req,
-          client: null,
-          hasCurrentClientAuthority: guard.isCurrent,
+        const params = { name: "Scout", accessPreset: "inherit-main", onboarding: true };
+        const request = bindInProcessRequestMutationAuthority(
+          {
+            req: { type: "req", id: "inherit", method: "agents.create", params },
+            client: { connect: { role: "operator", scopes: ["operator.admin"] } } as never,
+            context,
+            respond: vi.fn(),
+            isWebchatConnect: () => false,
+            hasCurrentClientAuthority: guard.isCurrent,
+          },
+          vi.fn(),
+          undefined,
+        );
+        const handler = bindGatewayRequestHandlerMutationAuthority(
+          request,
+          { ...request, params },
+          undefined,
+        );
+        mocks.prepareGatewayOperatorRunAuthority.mockResolvedValueOnce({
+          authority: { scopes: ["operator.admin"] },
+          release: vi.fn(),
         });
-        authority.assertCurrent();
-        current = false;
-        expect(authority.assertCurrent).toThrow("inherit-main");
+        mocks.prepareAgentOnboarding.mockImplementationOnce(async () => {
+          const { assertCurrent } = readGatewayRequestMutationAuthority(handler);
+          assertCurrent();
+          await Promise.resolve();
+          current = false;
+          return {
+            expectedConfigHash: "test-hash",
+            assertCurrent,
+            assertAuthorityCurrent: assertCurrent,
+          };
+        });
+        await agentsHandlers["agents.create"]!(handler);
+        expect(mocks.prepareAgentOnboarding).toHaveBeenCalledOnce();
+        expectRespondErrorContaining(request.respond, "inherit-main");
+        expect(mocks.writeConfigFile).not.toHaveBeenCalled();
       } finally {
         guard.release();
       }
     });
-    it.each(["admit", "deferred", "missing", "non-admin", "revoked", "stale"] as const)(
+    it.each(["admit", "deferred", "missing", "bare", "non-admin", "revoked", "stale"] as const)(
       "checks direct operator inheritance: %s",
       async (scenario) => {
         let current = true;
@@ -115,6 +141,7 @@ export function registerAgentCreateTests({
           internal: { authenticatedOperator: true },
         };
         const deferred = scenario === "deferred";
+        const hasSource = scenario !== "missing" && scenario !== "bare";
         const context = createContext() as never;
         if (deferred) {
           Object.assign(context, { getRuntimeConfig: () => agentConfig({ other: {} }) });
@@ -167,7 +194,7 @@ export function registerAgentCreateTests({
                   },
                 }
               : {}),
-            ...(scenario !== "missing" ? { hasCurrentClientAuthority: guard.isCurrent } : {}),
+            ...(hasSource ? { hasCurrentClientAuthority: guard.isCurrent } : {}),
           });
           if (scenario === "admit" || deferred) {
             if (deferred) {
@@ -187,7 +214,7 @@ export function registerAgentCreateTests({
               scenario === "stale" ? "FORBIDDEN" : "INVALID_REQUEST",
             );
             expect(mocks.writeConfigFile).not.toHaveBeenCalled();
-            if (scenario === "missing" || scenario === "non-admin" || scenario === "stale") {
+            if (!hasSource || scenario === "non-admin" || scenario === "stale") {
               expect(mocks.prepareAgentOnboarding).not.toHaveBeenCalled();
             }
           }
