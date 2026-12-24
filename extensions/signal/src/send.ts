@@ -286,8 +286,8 @@ export async function sendMessageSignal(
                 messageId: receiptMessageId,
                 ...(timestamp != null ? { timestamp } : {}),
                 ...(target.type === "group"
-                  ? { chatId: target.groupId }
-                  : { toJid: target.type === "recipient" ? target.recipient : target.username }),
+                  ? { chatId: normalizeSignalMessagingTarget(to) }
+                  : { toJid: normalizeSignalMessagingTarget(to) }),
                 meta: {
                   targetType: target.type,
                   ...(quote
