@@ -49,12 +49,20 @@ const SEEDANCE_2_VIDEO_MODELS = [
   ...SEEDANCE_2_TEXT_IMAGE_VIDEO_MODELS,
   ...SEEDANCE_2_REFERENCE_VIDEO_MODELS,
 ] as const;
+const SEEDANCE_2_5_TEXT_IMAGE_VIDEO_MODELS = [
+  "bytedance/seedance-2.5/flash/text-to-video",
+  "bytedance/seedance-2.5/flash/image-to-video",
+  "bytedance/seedance-2.5/text-to-video",
+  "bytedance/seedance-2.5/image-to-video",
+] as const;
 type FalVideoControls = Pick<
   VideoGenerationModeCapabilities,
   "aspectRatios" | "resolutions" | "supportedDurationSeconds" | "supportsAudio"
 > & { framesPerSecond?: number };
 
 const SEEDANCE_2_DURATION_SECONDS = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] as const;
+const SEEDANCE_2_5_DURATION_SECONDS = Array.from({ length: 27 }, (_, index) => index + 4);
+const SEEDANCE_ASPECT_RATIOS = ["auto", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16"] as const;
 const WAN_VIDEO_CONTROLS = {
   aspectRatios: ["16:9", "9:16", "1:1"],
   resolutions: ["480p", "580p", "720p"],
@@ -67,9 +75,20 @@ const FAL_VIDEO_CONTROLS: Readonly<Record<string, FalVideoControls>> = {
     SEEDANCE_2_VIDEO_MODELS.map((model) => [
       model,
       {
-        aspectRatios: ["auto", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
+        aspectRatios: SEEDANCE_ASPECT_RATIOS,
         resolutions: model.includes("/fast/") ? ["480p", "720p"] : ["480p", "720p", "1080p", "4k"],
         supportedDurationSeconds: SEEDANCE_2_DURATION_SECONDS,
+        supportsAudio: true,
+      } satisfies FalVideoControls,
+    ]),
+  ),
+  ...Object.fromEntries(
+    SEEDANCE_2_5_TEXT_IMAGE_VIDEO_MODELS.map((model) => [
+      model,
+      {
+        ...(model.endsWith("/text-to-video") ? { aspectRatios: SEEDANCE_ASPECT_RATIOS } : {}),
+        resolutions: model.includes("/flash/") ? ["480p", "720p"] : ["480p", "720p", "1080p", "4k"],
+        supportedDurationSeconds: SEEDANCE_2_5_DURATION_SECONDS,
         supportsAudio: true,
       } satisfies FalVideoControls,
     ]),
