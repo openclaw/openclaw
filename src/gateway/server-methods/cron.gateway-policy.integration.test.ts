@@ -4261,18 +4261,20 @@ it("renews a chat-made automation turned on directly by the same person after th
           sharedGeneration: "new-generation",
           sourceIngress: "internal",
         });
-        const { operationalRunInstance } = createTestAdmittedRunContext("renew-chat-automation");
-        const authority = claimAgentRunDelegatedAuthority(operationalRunInstance);
-        const scope = createCronCreatorAuthorityRunScope(
-          operationalRunInstance.runId,
-          { kind: "local" },
-          { source: "operator" },
-        );
         const toolClient = createSyntheticPluginRuntimeClient({ scopes: ["operator.admin"] });
         toolClient.internal = { ...toolClient.internal, operatorRunAuthority: sourceAuthority };
-        try {
-          const enableFrom = (id: string, callerSessionKey: string) =>
-            runWithCronCreatorAuthorityCapability(scope, async () => {
+        const enableFrom = async (id: string, callerSessionKey: string) => {
+          const { operationalRunInstance } = createTestAdmittedRunContext(
+            `renew-${id}-${callerSessionKey}`,
+          );
+          const authority = claimAgentRunDelegatedAuthority(operationalRunInstance);
+          const scope = createCronCreatorAuthorityRunScope(
+            operationalRunInstance.runId,
+            { kind: "local" },
+            { source: "operator" },
+          );
+          try {
+            return await runWithCronCreatorAuthorityCapability(scope, async () => {
               const identity: AgentRuntimeIdentity = {
                 kind: "agentRuntime",
                 agentId: "main",
@@ -4303,39 +4305,40 @@ it("renews a chat-made automation turned on directly by the same person after th
                   ),
               );
             });
-          const otherSession = "agent:main:another-owner-conversation";
-          const unrelated = await enableFrom(agentSaved.id, otherSession);
-          expect(unrelated[0], unrelated[2]?.message).toBe(true);
-          await expect(admit(agentSaved.id)).rejects.toThrow(
-            "OpenClaw's sign-in token or password changed",
-          );
-          const independent = await enableFrom(agentDirect.id, otherSession);
-          expect(independent[0], independent[2]?.message).toBe(true);
-          const renewedIndependent = expectDefined(
-            await admit(agentDirect.id),
-            "independent renewal",
-          );
-          expect(renewedIndependent.authority.scopes).toEqual(["operator.write"]);
-          renewedIndependent.release();
-          expect(stored(agentDirect.id).operatorSource?.source).toMatchObject({
-            kind: "gateway",
-            sourceRunId: "direct-creation",
-            snapshot: { profileId: ownerId, sharedGeneration: "new-generation" },
-          });
-          const response = await enableFrom(agentSaved.id, sessionKey);
-          expect(response[0], response[2]?.message).toBe(true);
-          const renewedAgentJob = expectDefined(await admit(agentSaved.id), "agent renewal");
-          expect(renewedAgentJob.authority.scopes).toEqual(["operator.write"]);
-          renewedAgentJob.release();
-          expect(stored(agentSaved.id).operatorSource?.source).toMatchObject({
-            sessionKey,
-            sourceRunId: "creation",
-            snapshot: { profileId: ownerId, sharedGeneration: "new-generation" },
-          });
-        } finally {
-          revokeCronCreatorAuthorityRunScope(scope);
-          releaseAgentRunDelegatedAuthority(authority);
-        }
+          } finally {
+            revokeCronCreatorAuthorityRunScope(scope);
+            releaseAgentRunDelegatedAuthority(authority);
+          }
+        };
+        const otherSession = "agent:main:another-owner-conversation";
+        const unrelated = await enableFrom(agentSaved.id, otherSession);
+        expect(unrelated[0], unrelated[2]?.message).toBe(true);
+        await expect(admit(agentSaved.id)).rejects.toThrow(
+          "OpenClaw's sign-in token or password changed",
+        );
+        const independent = await enableFrom(agentDirect.id, otherSession);
+        expect(independent[0], independent[2]?.message).toBe(true);
+        const renewedIndependent = expectDefined(
+          await admit(agentDirect.id),
+          "independent renewal",
+        );
+        expect(renewedIndependent.authority.scopes).toEqual(["operator.write"]);
+        renewedIndependent.release();
+        expect(stored(agentDirect.id).operatorSource?.source).toMatchObject({
+          kind: "gateway",
+          sourceRunId: "direct-creation",
+          snapshot: { profileId: ownerId, sharedGeneration: "new-generation" },
+        });
+        const response = await enableFrom(agentSaved.id, sessionKey);
+        expect(response[0], response[2]?.message).toBe(true);
+        const renewedAgentJob = expectDefined(await admit(agentSaved.id), "agent renewal");
+        expect(renewedAgentJob.authority.scopes).toEqual(["operator.write"]);
+        renewedAgentJob.release();
+        expect(stored(agentSaved.id).operatorSource?.source).toMatchObject({
+          sessionKey,
+          sourceRunId: "creation",
+          snapshot: { profileId: ownerId, sharedGeneration: "new-generation" },
+        });
 
         expectDefined(await admit(removedDevice.id), "paired device admission").release();
         await expect(admit(removedDeviceAndSecret.id)).rejects.toThrow(

@@ -316,7 +316,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       );
     let needsOwnerConsent = false;
     let keepExecutionSource = passiveHost;
-    let renewSignIn = false;
+    let renewSignIn: boolean;
     let editorProfileId =
       callerScope?.personalProfileId ??
       client?.internal?.operatorRunAuthority?.recoverySnapshot?.profileId ??
