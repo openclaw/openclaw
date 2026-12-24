@@ -577,7 +577,7 @@ describe("Gateway update run watcher", () => {
         status: "failed",
         reason: "abandoned",
         updatedAtMs: 2,
-        finishedAtMs: 2,
+        finishedAtMs: Date.now(),
       };
       ledger.run = terminal;
       await clock.advanceBy(2_000);
@@ -588,7 +588,7 @@ describe("Gateway update run watcher", () => {
         status: "succeeded",
         reason: null,
         updatedAtMs: 3,
-        finishedAtMs: 3,
+        finishedAtMs: Date.now(),
       };
       ledger.run = settled;
       verification.resolve([settled]);
@@ -738,7 +738,13 @@ describe("Gateway update run watcher", () => {
     await catchUp;
     await rearmed;
     const idle = nextLedgerRead("status");
-    ledger.run = { ...ledger.run!, phase: "finished", status: "failed", updatedAtMs: 2 };
+    ledger.run = {
+      ...ledger.run!,
+      phase: "finished",
+      status: "failed",
+      updatedAtMs: 2,
+      finishedAtMs: Date.now(),
+    };
     await clock.advanceBy(2_000);
     await delivered.promise;
     await idle;
