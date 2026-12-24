@@ -17,6 +17,7 @@ import { reduceSessionEntryPatch } from "../config/sessions/session-entry-patch-
 import { withInstallationTarget } from "../infra/installation-target-context.js";
 import { useBundledProviderPolicyArtifactsForTest } from "../plugin-sdk/test-helpers/provider-policy-artifacts.test-support.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import { defaultRuntime } from "../runtime.js";
 import { startSessionControllerInterruption } from "../sessions/session-controller.lifecycle.js";
 import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
 import { createSqliteTranscriptTarget } from "../sessions/user-turn-transcript.test-support.js";
@@ -42,6 +43,7 @@ import {
   withStoredAgentCommandRecoverySession,
 } from "./agent-command.restart-recovery.test-harness.js";
 import { createApiKeyCredential } from "./auth-profiles/credential-fixtures.test-support.js";
+import { createCompletionHandoff } from "./command/attempt-execution.announce.test-support.js";
 import { createAcpVisibleTextAccumulator } from "./command/attempt-execution.helpers.js";
 import type { AgentAttemptParams } from "./command/attempt-execution.types.js";
 import { FailoverError } from "./failover/error.js";
@@ -461,7 +463,8 @@ vi.mock("../routing/session-key.js", async () => {
   };
 });
 
-vi.mock("../runtime.js", () => ({
+vi.mock("../runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../runtime.js")>()),
   defaultRuntime: {
     error: vi.fn(),
     log: vi.fn(),
@@ -504,7 +507,8 @@ vi.mock("../trajectory/runtime.js", () => ({
   },
 }));
 
-vi.mock("../utils/message-channel.js", () => ({
+vi.mock("../utils/message-channel.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../utils/message-channel.js")>()),
   INTERNAL_MESSAGE_CHANNEL: "internal",
   isDeliverableMessageChannel: (value: string) => value !== "internal",
   normalizeMessageChannel: (value?: string | null) => value?.trim().toLowerCase() || undefined,
@@ -1495,6 +1499,139 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       } else {
         expect(state.runAgentAttemptMock).toHaveBeenCalledTimes(1);
       }
+    },
+  );
+
+  it.each([
+    "announce",
+    "settle",
+    "private",
+    "untrusted",
+    "worker",
+    "cron",
+    "locked",
+    "cli",
+    "explicit",
+    "disabled",
+  ] as const)(
+    "resolves the parent chat's configured backups for a child result (%s)",
+    async (kind) => {
+      const sessionKey =
+        kind === "worker"
+          ? "agent:main:subagent:worker"
+          : kind === "cron"
+            ? "agent:main:cron:job"
+            : "agent:main:group:room";
+      state.resolvePluginMetadataSnapshotMock.mockReturnValue(
+        createPluginMetadataSnapshotFixture({
+          plugins: [{ id: "anthropic", providers: ["anthropic"], cliBackends: ["claude-cli"] }],
+        }),
+      );
+      const selected =
+        kind === "cli"
+          ? { provider: "claude-cli", model: "claude" }
+          : { provider: "openai", model: "gpt-5.4" };
+      const fallbacks = ["anthropic/claude"];
+      state.runtimeConfigMock = {
+        agents: {
+          defaults: {
+            models: {
+              ...state.defaultRuntimeConfig.agents.defaults.models,
+              "claude-cli/claude": {},
+            },
+            model: { primary: "anthropic/claude", fallbacks },
+          },
+        },
+      };
+      state.resolvedSessionKeyMock = sessionKey;
+      const selection = {
+        providerOverride: selected.provider,
+        modelOverride: selected.model,
+        modelOverrideSource: "user" as const,
+      };
+      const { entry, store } = setupStoredSession(
+        {
+          ...selection,
+          modelSelectionLocked: kind === "locked",
+        },
+        commandPaths.sessions,
+        sessionKey,
+      );
+      const sourceSessionKey = "agent:main:subagent:child";
+      const handoff = createCompletionHandoff({
+        ...selected,
+        sourceSessionKey,
+        sourceSessionId: "child",
+        targetSessionKey: sessionKey,
+        targetSessionId: entry.sessionId,
+        ...(kind === "settle"
+          ? { settleBatch: { sourceSessionKeys: [sourceSessionKey], isCurrent: () => true } }
+          : {}),
+      });
+      if (kind === "settle") {
+        handoff.inputProvenance = {
+          kind: "inter_session",
+          sourceSessionKey,
+          sourceTool: "subagent_settle",
+        };
+        handoff.internalEvents = undefined;
+      }
+      const eligible = kind === "announce" || kind === "settle";
+      const { runWithModelFallback } = await vi.importActual<
+        typeof import("./model-fallback-runner.js")
+      >("./model-fallback-runner.js");
+      state.runWithModelFallbackMock.mockImplementation(runWithModelFallback);
+      state.runAgentAttemptMock.mockImplementation(
+        async ({ providerOverride, modelOverride }: AgentAttemptParams) => {
+          if ((eligible || kind === "disabled") && providerOverride === selected.provider) {
+            throw new FailoverError("Sign in again.", { ...selected, reason: "auth", status: 401 });
+          }
+          return makeSuccessResult(providerOverride, modelOverride);
+        },
+      );
+      const { agentCommandFromGatewayIngress } = await import("./agent-command.js");
+      const result = await agentCommandFromGatewayIngress(
+        {
+          ...handoff,
+          trustedInternalHandoff: kind === "untrusted" ? undefined : handoff.trustedInternalHandoff,
+          sessionKey,
+          sessionId: entry.sessionId,
+          runId: `completion-${kind}`,
+          message: "Continue the task.",
+          channel: "discord",
+          to: "channel:room",
+          accountId: "main",
+          allowModelOverride: kind === "explicit",
+          ...(kind === "explicit" ? selected : {}),
+          ...(kind === "disabled" ? { modelFallbacksOverride: [] } : {}),
+          preserveUserFacingSessionModelState: true,
+          privateCompletion: kind === "private" ? true : undefined,
+          deliver: kind !== "private",
+        },
+        defaultRuntime,
+        undefined,
+      );
+      expect(state.runWithModelFallbackMock.mock.calls[0]?.[0]).toMatchObject({
+        ...selected,
+        fallbacksOverride: eligible ? fallbacks : [],
+      });
+      if (kind === "disabled") {
+        expect(result?.meta).toMatchObject({ stopReason: "error", providerStarted: false });
+        expect(result?.payloads).toEqual([
+          expect.objectContaining({ text: "OpenClaw couldn’t finish this reply.", isError: true }),
+        ]);
+      } else {
+        expect(result?.payloads).toEqual([{ text: "ok" }]);
+      }
+      expect(state.runAgentAttemptMock).toHaveBeenCalledTimes(eligible ? 2 : 1);
+      if (eligible) {
+        expect(state.deliverAgentCommandResultMock).toHaveBeenCalledOnce();
+        expectRecordFields(mockCallArg(state.runAgentAttemptMock, 1), {
+          providerOverride: "anthropic",
+          modelOverride: "claude",
+        });
+      }
+      expect(store[sessionKey]).toMatchObject(selection);
     },
   );
 
