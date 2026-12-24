@@ -532,16 +532,15 @@ function hasProviderRenameSessionRoutes(
   return found;
 }
 
-function describeFormerStoreScanError(scope: DoctorSessionScanScope): string {
-  const store = `${scope.storePath}, a database under a former agent directory`;
+function readInvalidSessionRowMessage(scope: DoctorSessionScanScope): string | undefined {
   try {
     assertDoctorSessionRowsValid(scope);
-    return `${store} with outdated session keys.`;
+    return undefined;
   } catch (error) {
     if (!(error instanceof SessionCanonicalKeyMigrationRequiredError)) {
       throw error;
     }
-    return `${store}: ${error.message}`;
+    return error.message;
   }
 }
 
@@ -564,11 +563,10 @@ export async function listDeferredProviderRenameStores(params: {
       if (!(error instanceof SessionCanonicalKeyMigrationRequiredError)) {
         throw error;
       }
-      if (!hasProviderRenameSessionRoutes(scope, params.providerRenames)) {
-        return [];
-      }
       assertDoctorSessionRowsValid(scope);
-      return [target.storePath];
+      return hasProviderRenameSessionRoutes(scope, params.providerRenames)
+        ? [target.storePath]
+        : [];
     }
   });
 }
@@ -732,12 +730,14 @@ export async function maybeRepairCodexSessionRoutes(params: {
       ) {
         throw error;
       }
+      const invalidRow = readInvalidSessionRowMessage(sessionScope);
       if (
+        invalidRow ||
         !params.providerRenameOnly ||
         hasProviderRenameSessionRoutes(sessionScope, providerRenames ?? [])
       ) {
         warnings.push(
-          `- Left model routes unchanged in ${describeFormerStoreScanError(sessionScope)}`,
+          `- Left model routes unchanged in ${target.storePath}, a database under a former agent directory${invalidRow ? `: ${invalidRow}` : " with outdated session keys."}`,
         );
       }
       return [];

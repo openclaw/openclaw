@@ -311,13 +311,18 @@ describe("persisted provider rename", () => {
       await expect(
         listDeferredProviderRenameStores({ cfg, env: state.env, providerRenames: renames }),
       ).rejects.toThrow(invalid);
-      await expect(
-        listDeferredProviderRenameStores({
-          cfg,
-          env: state.env,
-          providerRenames: [{ ...renames[0]!, from: "custom" }],
-        }),
-      ).resolves.toEqual([]);
+      const unusedRename = {
+        cfg,
+        env: state.env,
+        providerRenames: [{ ...renames[0]!, from: "custom" }],
+      };
+      await expect(listDeferredProviderRenameStores(unusedRename)).rejects.toThrow(invalid);
+      const renameOnly = await maybeRepairCodexSessionRoutes({
+        ...unusedRename,
+        providerRenameOnly: true,
+        shouldRepair: true,
+      });
+      expect(renameOnly.warnings).toEqual([expect.stringContaining(invalid)]);
       const { warnings } = await maybeRepairCodexSessionRoutes({
         cfg,
         env: state.env,
@@ -341,6 +346,45 @@ describe("persisted provider rename", () => {
       });
       expect(mixed.warnings.join("\n")).toContain(invalid);
       expect(mixed.warnings.join("\n")).not.toContain("outdated session keys");
+    });
+  });
+
+  it("keeps the provider name everywhere when a former directory has an invalid row on another provider", async () => {
+    await withOpenClawTestState({ label: "provider-rename-invalid-other" }, async (state) => {
+      const cfg = sourceConfig();
+      const { context, cron, readConfig, readSession, writeSession } = await fixture(state, cfg);
+      await writeSession("current", selection("ollama", "previous"));
+      await cron.write(
+        makeCronJob({
+          id: "rename",
+          payload: { kind: "agentTurn", message: "run", model: "ollama/previous" },
+        }),
+      );
+      const former = {
+        databaseAgentId: "main",
+        databasePath: path.join(state.agentDir("former"), "openclaw-agent.sqlite"),
+      };
+      for (const key of ["agent:main:retained", "agent:main:mismatched"]) {
+        seedClaim({
+          ...former,
+          key,
+          entry: { sessionId: key, updatedAt: 1, ...selection("custom", "previous") },
+        });
+      }
+      openOpenClawAgentDatabase({ agentId: "main", path: former.databasePath })
+        .db.prepare("UPDATE session_nodes SET parent_session_key = ? WHERE session_key = ?")
+        .run("agent:main:retained", "agent:main:mismatched");
+      const configBefore = await readConfig();
+      const sessionBefore = readSession("current");
+
+      await expect(runInitialConfigWriteHealth(context())).rejects.toThrow(
+        "invalid persisted session row requires repair for agent:main:mismatched",
+      );
+      expect(await readConfig()).toEqual(configBefore);
+      expect(readSession("current")).toEqual(sessionBefore);
+      expect((await loadCronJobsStore(cron.path())).jobs[0]?.payload).toMatchObject({
+        model: "ollama/previous",
+      });
     });
   });
 
