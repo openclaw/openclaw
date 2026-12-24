@@ -4,9 +4,11 @@ import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { isLocalProviderBaseUrl } from "../agents/model-provider-local.js";
 import {
   buildAllowedModelSet,
+  resolveModelRefWithConfiguredAliases,
   LEGACY_MODEL_POLICY_ALLOW_CONFIG_PATH,
   resolveConfiguredModelPolicyAllow,
 } from "../agents/model-selection-shared.js";
+import { createModelPolicyRefValidator } from "../config/model-policy-ref.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SecretInput } from "../config/types.secrets.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -415,21 +417,43 @@ export async function promptCustomApiConfig(params: {
     policy.configPath &&
     policy.configPath !== LEGACY_MODEL_POLICY_ALLOW_CONFIG_PATH
   ) {
-    const allowed = buildAllowedModelSet({
+    const selection = {
       cfg: result.config,
-      catalog: [],
       defaultProvider: DEFAULT_PROVIDER,
-      agentId,
       manifestPlugins,
       allowManifestNormalization: true,
-    });
-    if (!allowed.allows({ provider: result.providerId, model: result.modelId })) {
-      const entryId = agentId ? resolveAgentEntry(result.config, agentId)?.id : undefined;
+    };
+    const model = `${result.providerId}/${result.modelId}`;
+    const candidate = resolveModelRefWithConfiguredAliases({ ...selection, raw: model, agentId });
+    const allowed = buildAllowedModelSet({ ...selection, catalog: [], agentId });
+    if (candidate && !allowed.allows(candidate.ref)) {
+      const agent = agentId ? resolveAgentEntry(result.config, agentId) : undefined;
+      const agentPolicy = policy.configPath.includes("*");
+      const path = policy.configPath.replace("*", agent?.id ?? "*");
+      const valid = createModelPolicyRefValidator(
+        result.config.agents?.defaults?.models,
+        agentPolicy ? agent?.models : undefined,
+      );
+      const alias = aliasInput?.trim();
+      const aliasRef = alias
+        ? resolveModelRefWithConfiguredAliases({
+            ...selection,
+            agentId: agentPolicy ? agentId : undefined,
+            raw: alias,
+          })?.ref
+        : undefined;
+      const suggestion = valid(model)
+        ? model
+        : alias &&
+            valid(alias) &&
+            aliasRef?.provider === candidate.ref.provider &&
+            aliasRef.model === candidate.ref.model
+          ? alias
+          : undefined;
       await prompter.note(
-        t("wizard.customProvider.modelPolicyBlocked", {
-          model: `${result.providerId}/${result.modelId}`,
-          path: policy.configPath.replace("*", entryId ?? "*"),
-        }),
+        suggestion
+          ? t("wizard.customProvider.modelPolicyBlocked", { model: suggestion, path })
+          : t("wizard.customProvider.modelPolicyBlockedAlias", { model, path }),
         t("wizard.customProvider.modelPolicyTitle"),
       );
     }

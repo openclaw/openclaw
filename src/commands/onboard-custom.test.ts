@@ -319,14 +319,34 @@ describe("promptCustomApiConfig", () => {
     },
     { allow: ["custom/fixture-model"], defaultAllow: ["openai/existing"] },
     { allow: ["custom/*"], defaultAllow: ["openai/existing"] },
+    {
+      allow: ["anthropic/claude-sonnet-4-6"],
+      defaultAllow: ["openai/existing"],
+      providerId: "anthropic",
+      modelId: "sonnet-4.6",
+    },
+    {
+      allow: ["openai/existing"],
+      defaultAllow: ["custom/*"],
+      modelId: "Local Chat",
+      suggestion: "Fixture",
+      blockedBy: "agents.entries.Main.modelPolicy.allow",
+    },
     { allow: [], defaultAllow: ["openai/existing"] },
     { defaultAllow: ["openai/existing"], blockedBy: "agents.defaults.modelPolicy.allow" },
   ])(
     "reports the effective custom model restriction: $allow / $defaultAllow",
-    async ({ allow, defaultAllow, blockedBy }) => {
+    async ({
+      allow,
+      defaultAllow,
+      blockedBy,
+      providerId = "custom",
+      modelId = "fixture-model",
+      suggestion,
+    }) => {
       vi.stubEnv("OPENCLAW_LOCALE", "en");
       const prompter = createTestPrompter({
-        text: ["https://provider.example/v1", "fixture-key", "fixture-model", "custom", "Fixture"],
+        text: ["https://provider.example/v1", "fixture-key", modelId, providerId, "Fixture"],
       });
       const entry = { model: "openai/existing", ...(allow ? { modelPolicy: { allow } } : {}) };
       const result = await runPromptCustomApi(prompter, {
@@ -347,12 +367,14 @@ describe("promptCustomApiConfig", () => {
 
       expect(result.config.agents?.entries?.Main).toEqual(entry);
       expect(result.config.agents?.defaults?.modelPolicy).toEqual({ allow: defaultAllow });
-      expect(result.config.agents?.defaults?.models?.["custom/fixture-model"]).toEqual({
+      expect(Object.values(result.config.agents?.defaults?.models ?? {})).toContainEqual({
         alias: "Fixture",
       });
       if (blockedBy) {
         expect(prompter.note).toHaveBeenCalledWith(
-          expect.stringContaining(`Add "custom/fixture-model" to ${blockedBy}`),
+          expect.stringContaining(
+            `Add "${suggestion ?? `${providerId}/${modelId}`}" to ${blockedBy}`,
+          ),
           "Model allowlist",
         );
       } else {

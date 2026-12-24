@@ -49,6 +49,8 @@ export const zh_TW = {
       modelAlias: "模型別名（選填）",
       modelAliasPlaceholder: "例如 local、ollama",
       modelPolicyBlocked: '模型允許清單未允許此新模型。如需選擇它，請將 "{model}" 新增至 {path}。',
+      modelPolicyBlockedAlias:
+        '模型允許清單未允許 "{model}"。如需選擇它，請設定模型別名並將該別名新增至 {path}。',
       modelPolicyTitle: "模型允許清單",
       modelId: "模型 ID",
       modelIdManual: "手動輸入模型 ID",
