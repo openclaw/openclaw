@@ -128,7 +128,7 @@ Merge order (later wins):
 
 ### `contextPruning.mode: "cache-ttl"`
 
-Removes old tool results from context after the cache expires, so the next request does not cache them again.
+Client-side pruning removes old tool results after the cache expires. Cached direct Anthropic API-key requests instead keep results unless you [enable server-side clearing](/concepts/session-pruning#direct-anthropic-api-key-requests).
 
 ```yaml
 agents:

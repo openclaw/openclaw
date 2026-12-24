@@ -4,7 +4,7 @@ import {
   anthropicEvents,
   anthropicModel,
   assistantMessage,
-  captureAnthropicRequest,
+  captureAnthropicExchange,
   context,
   registerParityHostLifecycle,
   textBlock,
@@ -37,7 +37,7 @@ it.each<[string, CaptureOptions, boolean, number?, ("proxy" | "transport")?]>([
     vi.stubEnv("ANTHROPIC_BASE_URL", "https://proxy.example/v1");
   }
   for await (const { payload, headers } of capturePaths(
-    { ...options, cacheTtlPruning: {} },
+    { ...options, cacheTtlPruning: { anthropicToolClearing: { enabled: true } } },
     mode === "transport",
   )) {
     expect(payload.context_management).toEqual(
@@ -54,7 +54,7 @@ it.each(["claude-opus-5-6", "claude-sonnet-5-6"])(
       model: { id },
       reasoning: "off",
       toolChoice: { type: "tool", name: "lookup" },
-      cacheTtlPruning: {},
+      cacheTtlPruning: { anthropicToolClearing: { enabled: true } },
       temperature: 0.2,
     })) {
       expect(payload).toMatchObject({
@@ -91,7 +91,7 @@ it.each([
     context: { ...context, tools },
     reasoning: "off",
     toolChoice: { type: "tool", name: "read" },
-    cacheTtlPruning: {},
+    cacheTtlPruning: { anthropicToolClearing: { enabled: true } },
   })) {
     expect(payload.tools).toMatchObject([{ name }]);
     expect(payload.tool_choice).toStrictEqual({ type: "tool", name });
@@ -103,7 +103,7 @@ it.each([
 
 it("derives the beta header after the payload hook removes clearing", async () => {
   for await (const { payload, headers } of capturePaths({
-    cacheTtlPruning: {},
+    cacheTtlPruning: { anthropicToolClearing: { enabled: true } },
     headers: { "anthropic-beta": "synthetic-beta" },
     onPayloadPatch: (request) => {
       expect(request.context_management).toEqual({ edits: [clearingEdit()] });
@@ -118,29 +118,54 @@ it("derives the beta header after the payload hook removes clearing", async () =
   }
 });
 
-it.each(["none", "long"] as const)(
-  "keeps server tool clearing independent of %s profile retention",
-  async (cacheRetentionDefault) => {
-    vi.stubEnv("OPENCLAW_CACHE_RETENTION", undefined);
-    for await (const { payload, headers } of capturePaths({
-      cacheRetentionDefault,
-      cacheTtlPruning: { tools: { deny: ["lookup"] } },
-    })) {
-      expect(payload.context_management).toEqual({
-        edits: [clearingEdit(60_000, 12_500, ["lookup"])],
-      });
-      expect(headers.get("anthropic-beta")).toContain(contextBeta);
-      if (cacheRetentionDefault === "none") {
-        expect(payload).not.toHaveProperty("system.0.cache_control");
-      } else {
-        expect(payload).toHaveProperty("system.0.cache_control", {
-          type: "ephemeral",
-          ttl: "1h",
-        });
-      }
-    }
-  },
-);
+it.each<[string, CaptureOptions, boolean]>([
+  ["implicit short", {}, false],
+  ["explicit short", { cacheRetention: "short" }, false],
+  ["profile long", { cacheRetentionDefault: "long" }, false],
+  ["profile none", { cacheRetentionDefault: "none" }, true],
+  ["explicit none", { cacheRetention: "none", cacheRetentionDefault: "long" }, true],
+  [
+    "explicit off",
+    { cacheRetention: "none", cacheTtlPruning: { anthropicToolClearing: { enabled: false } } },
+    false,
+  ],
+  [
+    "thresholds alone",
+    { cacheRetention: "long", cacheTtlPruning: { anthropicToolClearing: { keepToolUses: 8 } } },
+    false,
+  ],
+])("gates clearing by effective retention: %s", async (_name, options, enabled) => {
+  vi.stubEnv("OPENCLAW_CACHE_RETENTION", undefined);
+  for await (const { payload, headers } of capturePaths({ cacheTtlPruning: {}, ...options })) {
+    expect(payload.context_management).toEqual(enabled ? { edits: [clearingEdit()] } : undefined);
+    expect(headers.get("anthropic-beta")?.includes(contextBeta) ?? false).toBe(enabled);
+    expect(Boolean((payload.system as { cache_control?: unknown }[])[0]?.cache_control)).toBe(
+      (options.cacheRetention ?? options.cacheRetentionDefault) !== "none",
+    );
+  }
+});
+
+it("honors configured clearing thresholds on cached requests", async () => {
+  for await (const { payload, headers } of capturePaths({
+    cacheRetention: "long",
+    cacheTtlPruning: {
+      anthropicToolClearing: {
+        enabled: true,
+        triggerInputTokens: 150_000,
+        keepToolUses: 18,
+        clearAtLeastInputTokens: 40_000,
+      },
+      tools: { deny: ["lookup"] },
+    },
+  })) {
+    expect(payload.context_management).toEqual({
+      edits: [
+        { ...clearingEdit(150_000, 40_000, ["lookup"]), keep: { type: "tool_uses", value: 18 } },
+      ],
+    });
+    expect(headers.get("anthropic-beta")).toContain(contextBeta);
+  }
+});
 
 it("derives thresholds and tool exclusions", async () => {
   const tools = context.tools.flatMap((tool) =>
@@ -152,6 +177,7 @@ it("derives thresholds and tool exclusions", async () => {
     model: { contextWindow: 1_000_000 },
     context: { ...context, tools },
     cacheTtlPruning: {
+      anthropicToolClearing: { enabled: true },
       tools: {
         allow: ["READ", "look*", "write", "special+*"],
         deny: ["write", "ex*", "retired_tool"],
@@ -167,7 +193,7 @@ it("derives thresholds and tool exclusions", async () => {
   }
 });
 
-it("logs bounded aggregate clearing counts from the final message delta", async () => {
+it("reports bounded aggregate clearing counts from the final message delta", async () => {
   const cleared = (cleared_tool_uses: number, cleared_input_tokens: number) => ({
     type: "clear_tool_uses_20250919",
     cleared_tool_uses,
@@ -176,6 +202,8 @@ it("logs bounded aggregate clearing counts from the final message delta", async 
   const applied_edits = [
     cleared(8, 50_000),
     cleared(2, 5_000),
+    cleared(-1, 900),
+    cleared(1, 1.5),
     { type: "future", content: "must not log" },
   ];
   const events = anthropicEvents.map((event) =>
@@ -183,11 +211,19 @@ it("logs bounded aggregate clearing counts from the final message delta", async 
       ? Object.assign({}, event, { context_management: { applied_edits } })
       : event,
   );
-  for await (const { info, implementation } of capturePaths({ events })) {
+  for (const implementation of ["provider", "transport"] as const) {
+    const { terminal, info } = await captureAnthropicExchange(implementation, { events });
+    expect(terminal.stopReason).toBe("stop");
+    expect(terminal.usage.toolResultClearing).toEqual({
+      clearedToolUses: 10,
+      clearedInputTokens: 55_000,
+    });
     expect(info).toEqual([
-      "server-side context edit: cleared 10 tool results (55000 input tokens)",
+      "server-side context edit: cumulative cleared 10 tool results (55000 input tokens)",
     ]);
-    expect((await captureAnthropicRequest(implementation)).info).toEqual([]);
+    const withoutEdits = await captureAnthropicExchange(implementation);
+    expect(withoutEdits.info).toEqual([]);
+    expect(withoutEdits.terminal.usage).not.toHaveProperty("toolResultClearing");
   }
 });
 

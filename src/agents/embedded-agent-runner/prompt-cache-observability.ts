@@ -67,6 +67,7 @@ type PromptCacheTracker = {
   lastCacheRead: number | null;
   lastCacheWrite: number;
   lastReusable: number | null;
+  lastClearing?: NormalizedUsage["toolResultClearing"];
   lastCacheReadSnapshot?: PromptCacheSnapshot;
   lastProviderPrompt?: ProviderPromptState["lastAttempt"];
   requestCacheKeyPresent?: boolean;
@@ -380,6 +381,8 @@ export function beginPromptCacheObservation(
     lastCacheRead: previous?.lastCacheRead ?? null,
     lastCacheWrite: previous?.lastCacheWrite ?? 0,
     lastReusable: previous?.lastReusable ?? null,
+    lastClearing:
+      restarted || declaredRewrite || divergence >= 0 ? undefined : previous?.lastClearing,
     lastCacheReadSnapshot: previous?.lastCacheReadSnapshot,
     lastProviderPrompt: previous?.lastProviderPrompt,
     requestedAt,
@@ -430,6 +433,8 @@ export function beginPromptCacheObservation(
     changes: tracker.pendingChanges,
     previousCacheRead: previous?.lastCacheRead ?? null,
     previousCacheWrite: previous?.lastCacheWrite,
+    previousClearing: tracker.lastClearing,
+    reusableBeforeEdit: prefixUnchanged ? previous.lastReusable : null,
     requestGapMs: previous ? Math.max(0, requestedAt - previous.requestedAt) : undefined,
   };
 }
@@ -550,6 +555,9 @@ export function completePromptCacheObservation(
   const changes = tracker.pendingChanges;
   tracker.pendingChanges = null;
 
+  if (params.usage) {
+    tracker.lastClearing = params.usage.toolResultClearing;
+  }
   const cacheRead = params.usage?.cacheRead;
   if (
     params.usage?.cacheTelemetry?.state === "unavailable" ||

@@ -86,7 +86,7 @@ model prompts.
 
 ## `agents.defaults.contextPruning`
 
-Removes **old tool results** from what is sent to the model. Saved session history does not change. Set `mode: "cache-ttl"` to turn it on.
+Removes **old tool results** from what is sent to the model. Saved session history does not change. Set `mode: "cache-ttl"` to turn it on. Cached direct Anthropic API-key requests also require [`anthropicToolClearing.enabled: true`](/concepts/session-pruning#direct-anthropic-api-key-requests).
 
 ```json5
 {

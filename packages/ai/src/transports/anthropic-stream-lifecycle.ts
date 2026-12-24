@@ -164,6 +164,7 @@ export async function runAnthropicStreamLifecycle(params: {
         model,
         prepared.options,
         prepared.directApiKeyBetaHeader,
+        profile,
       );
       const prewarm = prepared.options?.cachePrewarm === true;
       if (prewarm) {
@@ -392,6 +393,7 @@ export async function runAnthropicStreamLifecycle(params: {
           if (event.type === "message_start") {
             sawMessageStart = true;
             const message = asOptionalObjectRecord(event.message);
+            logAnthropicContextEdits(message, output.usage);
             const usage = asRecord(message?.usage);
             observeSearchUsage(usage);
             output.responseId = typeof message?.id === "string" ? message.id : undefined;
@@ -667,7 +669,7 @@ export async function runAnthropicStreamLifecycle(params: {
             continue;
           }
           if (event.type === "message_delta") {
-            logAnthropicContextEdits(event);
+            logAnthropicContextEdits(event, output.usage);
             const delta = asOptionalObjectRecord(event.delta);
             const usage = asOptionalObjectRecord(event.usage);
             const stopReason = delta?.stop_reason;

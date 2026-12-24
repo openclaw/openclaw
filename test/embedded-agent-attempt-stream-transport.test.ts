@@ -67,6 +67,7 @@ function transportEnvironment() {
 function createTransportFixture(
   testCase: {
     pruning?: boolean;
+    enabled?: boolean;
     apiKey?: string;
     baseUrl?: string;
   } = {},
@@ -86,7 +87,15 @@ function createTransportFixture(
     attempt: {
       config: {
         agents: {
-          defaults: { contextPruning: { mode: testCase.pruning ? "cache-ttl" : "off" } },
+          defaults: {
+            contextPruning: {
+              mode: testCase.pruning ? "cache-ttl" : "off",
+              anthropicToolClearing:
+                testCase.enabled === undefined
+                  ? undefined
+                  : { enabled: testCase.enabled, keepToolUses: 9 },
+            },
+          },
         },
       },
       model: {
@@ -488,25 +497,35 @@ describe("prepareEmbeddedAttemptTransport", () => {
   });
 
   it.each([
+    { pruning: true, serverManaged: true },
+    { pruning: true, enabled: true, serverManaged: true },
+    { pruning: true, enabled: false, serverManaged: true },
+    { pruning: false, enabled: true, serverManaged: false },
+    { pruning: true, enabled: true, serverManaged: false, apiKey: "sk-ant-oat01-synthetic" },
     {
-      apiKey: "test-api-key",
       pruning: true,
-      clearing: true,
-    },
-    {
-      apiKey: "test-api-key",
-      pruning: true,
-      clearing: false,
+      enabled: true,
+      serverManaged: false,
       baseUrl: "https://proxy.example.test/anthropic",
     },
   ])("prepares transport and replay from resolved auth/config: %j", async (testCase) => {
-    const { input, session } = createTransportFixture(testCase);
-
+    const { input, session, streamFn } = createTransportFixture(testCase);
+    const anthropicToolClearing =
+      testCase.enabled === undefined ? undefined : { enabled: testCase.enabled, keepToolUses: 9 };
+    streamFn.mockReturnValue(createAssistantMessageEventStream());
+    registerProviderStreamForModel.mockReturnValue(streamFn);
     const result = await prepareEmbeddedAttemptTransport(input);
-
     expect(result.effectiveAgentTransport).toBe("sse");
     expect(session.agent.transport).toBe("sse");
-    expect(result.serverToolClearingEnabled).toBe(testCase.clearing);
+    expect(result.serverManagedPruning).toBe(testCase.serverManaged);
+    await session.agent.streamFn(input.attempt.model, { messages: [] }, {});
+    if (testCase.serverManaged) {
+      expect(streamFn.mock.calls[0]?.[2]).toHaveProperty("cacheTtlPruning", {
+        anthropicToolClearing,
+      });
+    } else {
+      expect(streamFn.mock.calls[0]?.[2]).not.toHaveProperty("cacheTtlPruning");
+    }
   });
 
   it.each([{ source: "resolved run", resolvedApiKey: "sk-ant-oat01-synthetic-run" }])(

@@ -11,8 +11,8 @@ from what the model sees. It leaves normal conversation text alone, and your ful
 history stays in the transcript.
 
 Tool output fills the context window, raises cost, and forces
-[compaction](/concepts/compaction) sooner. Pruning also lowers the cost of Anthropic
-prompt caching.
+[compaction](/concepts/compaction) sooner. Pruning can reduce future input costs, but changing a cached
+prefix can cost more than reading it again.
 
 ## Enable or disable
 
@@ -48,10 +48,36 @@ For a custom OpenAI-compatible provider, also set the model's
 
 ### Direct Anthropic API-key requests
 
-When you use provider `anthropic` with an API key and the default endpoint or
-`api.anthropic.com`, Anthropic clears old results on its side with
-[tool-result clearing](https://platform.claude.com/docs/en/build-with-claude/context-editing).
-`ttl` and `hardClear` do not apply. OpenClaw sends these values:
+For direct `anthropic` API-key requests to the default endpoint or
+`api.anthropic.com`, **cached requests keep tool results by default**. Clearing
+an early result can force a new cache write for everything after it. Keeping
+results can fill the context window sooner and trigger compaction earlier.
+
+To opt in to [server-side clearing](https://platform.claude.com/docs/en/build-with-claude/context-editing),
+set `enabled: true`. The three thresholds are optional. Setting thresholds alone
+does not enable clearing on cached requests.
+
+```json5
+{
+  agents: {
+    defaults: {
+      contextPruning: {
+        mode: "cache-ttl",
+        anthropicToolClearing: {
+          enabled: true,
+          triggerInputTokens: 150000,
+          keepToolUses: 8,
+          clearAtLeastInputTokens: 40000,
+        },
+      },
+    },
+  },
+}
+```
+
+With `cacheRetention: "none"`, `cache-ttl` still enables clearing unless you set
+`anthropicToolClearing.enabled: false`. The client-side `ttl` and `hardClear`
+settings do not control server edits. When enabled, the defaults are:
 
 | Parameter           | Value                                                        |
 | ------------------- | ------------------------------------------------------------ |
@@ -63,11 +89,17 @@ When you use provider `anthropic` with an API key and the default endpoint or
 
 The request uses the `clear_tool_uses_20250919` edit and the
 `context-management-2025-06-27` beta header. If you set `context_management`
-yourself, OpenClaw does not change it. Each clearing logs:
+yourself, OpenClaw does not change it. The prompt-cache observer logs
+`server-tool-result-clearing` when Anthropic reports more cleared tool uses.
+It shows newly cleared results and input tokens, total cache writes, and the
+estimated USD cost of **all writes on that call**, including new content.
+This is not a measure of wasted spend.
 
-```text
-[anthropic] server-side context edit: cleared N tool results (M input tokens)
-```
+`estimatedResavedTokens` subtracts cache reads and newly cleared tokens from the
+previous reusable prefix, bounded between zero and the current write count.
+`estimatedResavedCostUsd` uses the call’s average write price for that subset.
+Do not add it to the total. Without a comparable baseline or
+pricing, the corresponding estimate is `unknown`.
 
 ### Client-side pruning
 

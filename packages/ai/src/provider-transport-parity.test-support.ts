@@ -141,7 +141,7 @@ export async function captureAnthropicExchange(
     context?: Context;
     thinkingOverride?: { type: "disabled" } | { type: "enabled"; budget_tokens: number };
     headers?: Record<string, string>;
-    cacheTtlPruning?: { tools?: { allow?: string[]; deny?: string[] } };
+    cacheTtlPruning?: AnthropicOptions["cacheTtlPruning"];
     contextManagement?: unknown;
     leadingResponses?: readonly (() => Response)[];
     onClaudeCodeVersionRequired?: (version: string) => void;

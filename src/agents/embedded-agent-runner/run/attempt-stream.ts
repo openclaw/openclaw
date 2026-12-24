@@ -159,6 +159,16 @@ export function installEmbeddedAttemptStreamGuards(
       getSystemPromptSeries: () => input.prepared.sessionRuntime.state.systemPromptSeries,
     },
     (observation, snapshot) => {
+      const clear = observation.toolResultClearing;
+      if (clear) {
+        log.info(
+          `[prompt-cache] server-tool-result-clearing for ${snapshot.provider}/${snapshot.modelId} request=${observation.requestIndex} ` +
+            `clearedToolUses=${clear.clearedToolUses} clearedInputTokens=${clear.clearedInputTokens} ` +
+            `cacheWriteTokens=${observation.cacheWrite ?? "unknown"} estimatedResavedTokens=${clear.estimatedResavedTokens ?? "unknown"} ` +
+            `estimatedCacheWriteCostUsd=${clear.cacheWriteCostUsd ?? "unknown"} ` +
+            `estimatedResavedCostUsd=${clear.estimatedResavedCostUsd ?? "unknown"}`,
+        );
+      }
       if (observation.broke) {
         const changes =
           observation.changes?.map((change) => `${change.code}(${change.detail})`).join(", ") ??
