@@ -324,6 +324,19 @@ export function confirmsRelaySpeech(session: RelaySession): boolean {
   return bridge.submitUserMessage !== undefined;
 }
 
+/**
+ * Checked right after the result was submitted. False if the provider may still hold it for a
+ * reconnect without telling, so that it can get lost unnoticed.
+ */
+export function confirmsRelayToolResult(session: RelaySession, callId: string): boolean {
+  const bridge: InternalRealtimeVoiceBridge = session.bridge.bridge;
+  const forced = session.harness.forcedConsults.handles().some(({ id }) => id === callId);
+  return (
+    bridge.isConnected() ||
+    (forced ? confirmsRelaySpeech(session) : bridge.heldToolResultDelivery !== undefined)
+  );
+}
+
 /** Settles once the provider sent the text; aborting takes back a text it still holds. */
 function submitRelaySpeech(
   session: RelaySession,

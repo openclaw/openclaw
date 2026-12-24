@@ -34,6 +34,7 @@ import {
   FORCED_CONSULT_RESULT_MAX_CHARS,
   buildAlreadyDeliveredToolResult,
   confirmsRelaySpeech,
+  confirmsRelayToolResult,
   speakRelayLaterText,
   submitForcedTalkRealtimeRelayToolResult,
   submitRelayAgentControlProviderResults,
@@ -340,10 +341,9 @@ export function submitTalkRealtimeRelayToolResult(
   if (session.acceptedToolResults?.has(callId)) {
     return;
   }
-  const waits =
-    pendingRepliesBefore(session, callId, params.signal) !== undefined ||
-    !session.bridge.bridge.isConnected();
-  const submission = submitRelayRunToolResult(params);
+  const pendingReplies = pendingRepliesBefore(session, callId, params.signal);
+  const waits = pendingReplies !== undefined || !session.bridge.bridge.isConnected();
+  const submission = submitRelayRunToolResult(params, pendingReplies);
   if (!submission || !waits) {
     return submission;
   }
@@ -360,7 +360,7 @@ export function submitTalkRealtimeRelayToolResult(
     .finally(() => accepted.delete(callId));
 }
 
-/** The steered replies that have to be sent and answered before the final of this call goes out. */
+/** The steered replies that have to be sent, answered and played before this call's final goes out. */
 function pendingRepliesBefore(
   session: RelaySession,
   callId: string,
@@ -370,14 +370,30 @@ function pendingRepliesBefore(
   if (!runId || session.toolCalls.hasCancelled(callId)) {
     return undefined;
   }
+  const replies = session.pendingSteeredReplies?.get(runId);
+  if (replies || isResultAwaited(session, callId)) {
+    return replies;
+  }
   // Sent right after a prompt, a final can go unanswered, or cut the prompt off if it is one itself.
-  return session.pendingSteeredReplies?.get(runId) ?? session.playback.waitForResponse(signal);
+  return session.playback.waitForRequestedSpeech(signal);
+}
+
+/** Some models end a response only after they got the results of its calls, so these can't wait. */
+function isResultAwaited(session: RelaySession, callId: string): boolean {
+  const { forcedConsults } = session.harness;
+  const forced = forcedConsults.handles().find(({ id }) => id === callId);
+  return [callId, ...(forced ? forcedConsults.nativeCallIds(forced) : [])].some((id) =>
+    session.playback.isResultAwaited(id),
+  );
 }
 
 /** Settles with the provider, so internal callers can rely on the order. */
-function submitRelayRunToolResult(params: RelayToolResultParams): void | Promise<void> {
+function submitRelayRunToolResult(
+  params: RelayToolResultParams,
+  waitFor?: Promise<unknown>,
+): void | Promise<void> {
   const session = getAgentRelaySession(params.relaySessionId, params.connId);
-  const pendingReplies = pendingRepliesBefore(session, params.callId, params.signal);
+  const pendingReplies = waitFor ?? pendingRepliesBefore(session, params.callId, params.signal);
   if (pendingReplies) {
     return pendingReplies.then(() =>
       relaySessions.get(session.id) === session ? submitRelayRunToolResult(params) : undefined,
@@ -475,7 +491,8 @@ export async function submitTalkRealtimeRelayRunResult(params: {
       (spoken?.text.length ?? 0) > FORCED_CONSULT_RESULT_MAX_CHARS;
     // Awaits only what is open, so that a reply with nothing before it goes out at once.
     for (const wait of [
-      () => session.playback.waitForResponse(signal),
+      () =>
+        isResultAwaited(session, callId) ? undefined : session.playback.waitForResponse(signal),
       () => waitForRelayOutput(session, signal),
     ]) {
       const pending = settled() === undefined && !isSuperseded() ? wait() : undefined;
@@ -488,6 +505,7 @@ export async function submitTalkRealtimeRelayRunResult(params: {
       return early;
     }
     const superseded = isSuperseded();
+    const awaited = isResultAwaited(session, callId);
     const responding = session.outputOwnership.phase === "owned";
     try {
       await submitRelayRunToolResult({
@@ -503,6 +521,7 @@ export async function submitTalkRealtimeRelayRunResult(params: {
       );
       return settled() ?? false;
     }
+    const sent = confirmsRelayToolResult(session, callId);
     if (registration.lost) {
       return signal.aborted;
     }
@@ -512,8 +531,9 @@ export async function submitTalkRealtimeRelayRunResult(params: {
       session.toolResultEpoch === epoch &&
       session.toolCalls.isAgentCompleted(callId)
     ) {
-      session.playback.responseRequested(responding);
-      if (spoken && !cut) {
+      // An awaited result continues the open response, which still ends only once.
+      session.playback.responseRequested(responding, awaited);
+      if (spoken && !cut && sent) {
         rememberSpokenSteeredReply(session, spoken.activeRunId, spoken.text);
       }
     }

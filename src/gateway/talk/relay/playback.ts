@@ -19,6 +19,10 @@ type OpenResponse = {
 export class RelayPlaybackBoundary {
   private estimatedEndMs = 0;
   private response?: OpenResponse;
+  /** The client may still be playing what the relay last asked the provider to say. */
+  private unheard = false;
+  /** Calls made since a response last ended. A provider may need their results to end this one. */
+  private readonly openCalls = new Set<string>();
   private readonly waiting = new Map<string, () => void>();
 
   constructor(private readonly sendMark: (markName: string) => void) {}
@@ -34,15 +38,25 @@ export class RelayPlaybackBoundary {
   /** Resolves on the client's mark; the estimate only bounds a client that never answers. */
   wait(signal?: AbortSignal): void | Promise<void> {
     const timeoutMs = this.estimatedEndMs + PLAYBACK_ACK_GRACE_MS - Date.now();
-    if (timeoutMs <= 0 || signal?.aborted) {
+    if (signal?.aborted) {
       return;
     }
+    if (timeoutMs <= 0) {
+      this.heard();
+      return;
+    }
+    const { estimatedEndMs } = this;
     const markName = `relay-playback-${randomUUID()}`;
     return new Promise<void>((resolve) => {
       const settle = () => {
         clearTimeout(timer);
         signal?.removeEventListener("abort", settle);
         this.waiting.delete(markName);
+        // Audio that came in after the mark still has to be played.
+        if (!signal?.aborted && this.estimatedEndMs === estimatedEndMs) {
+          this.estimatedEndMs = 0;
+          this.heard();
+        }
         resolve();
       };
       const timer = setTimeout(settle, timeoutMs);
@@ -53,17 +67,33 @@ export class RelayPlaybackBoundary {
     });
   }
 
+  /** Undefined if everything the relay asked the provider to say was answered and played. */
+  waitForRequestedSpeech(signal?: AbortSignal): Promise<void> | undefined {
+    return this.waitForResponse(signal) ?? ((this.unheard && this.wait(signal)) || undefined);
+  }
+
+  toolCalled(callId: string): void {
+    this.openCalls.add(callId);
+  }
+
+  /** True if the response that made this call has not ended, so it may be waiting for the result. */
+  isResultAwaited(callId: string): boolean {
+    return this.openCalls.has(callId);
+  }
+
   /** A new prompt interrupts a response, even one that has no audio yet. */
-  responseRequested(alreadyResponding: boolean): void {
+  responseRequested(alreadyResponding: boolean, continuesResponse = false): void {
+    this.unheard = true;
     if (this.response) {
-      this.response.count += 1;
+      this.response.count += continuesResponse ? 0 : 1;
       this.response.requestedAtMs = Date.now();
     } else {
-      this.openResponse(alreadyResponding ? 2 : 1);
+      this.openResponse(alreadyResponding && !continuesResponse ? 2 : 1);
     }
   }
 
   responseEnded(): void {
+    this.openCalls.clear();
     if (this.response && --this.response.count <= 0) {
       this.closeResponse();
     }
@@ -101,6 +131,12 @@ export class RelayPlaybackBoundary {
     });
   }
 
+  private heard(): void {
+    if (!this.response) {
+      this.unheard = false;
+    }
+  }
+
   private openResponse(count: number): OpenResponse {
     const { promise: ended, resolve: end } = createDeferredCore();
     return (this.response = { count, requestedAtMs: Date.now(), ended, end });
@@ -120,7 +156,9 @@ export class RelayPlaybackBoundary {
   /** Playback was cleared or the session ended. */
   release(): void {
     this.estimatedEndMs = 0;
+    this.openCalls.clear();
     this.closeResponse();
+    this.unheard = false;
     for (const settle of this.waiting.values()) {
       settle();
     }
