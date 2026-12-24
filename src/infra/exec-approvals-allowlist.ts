@@ -3,6 +3,7 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalLowercaseString,
 } from "@openclaw/normalization-core/string-coerce";
+import { splitShellArgs } from "../utils/shell-argv.js";
 import {
   isInterpreterLikeAllowlistPattern,
   resolveProgramFile,
@@ -818,6 +819,7 @@ async function resolveSegmentSatisfaction(params: {
 
 async function evaluateShellWrapperInlineCommand(params: {
   inlineCommand: string;
+  posix: boolean;
   context: ExecAllowlistContext;
   inlineDepth: number;
 }): Promise<ExecAllowlistEntry[] | null> {
@@ -827,12 +829,20 @@ async function evaluateShellWrapperInlineCommand(params: {
   if (hasShellLineContinuation(params.inlineCommand)) {
     return null;
   }
-  const analysis = await analyzeWindowsShellCommand({
-    command: params.inlineCommand,
-    cwd: params.context.cwd,
-    env: params.context.env,
-    platform: params.context.platform,
-  });
+  const argv = params.posix
+    ? splitShellArgs(params.inlineCommand, { rejectShellSyntax: true })
+    : undefined;
+  if (argv === null) {
+    return null;
+  }
+  const analysis = argv
+    ? await analyzeArgvCommand({ argv, cwd: params.context.cwd, env: params.context.env })
+    : await analyzeWindowsShellCommand({
+        command: params.inlineCommand,
+        cwd: params.context.cwd,
+        env: params.context.env,
+        platform: params.context.platform,
+      });
   if (!analysis.ok || analysis.segments.length === 0) {
     return null;
   }
@@ -903,6 +913,7 @@ async function evaluateSegments(
       by === null && inlineCommand && isWindowsPlatform(params.platform)
         ? await evaluateShellWrapperInlineCommand({
             inlineCommand,
+            posix: isPosixScriptShell(effectiveArgv[0] ?? ""),
             context: params,
             inlineDepth: inlineDepth + 1,
           })

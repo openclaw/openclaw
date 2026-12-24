@@ -24,6 +24,79 @@ import {
 import { buildCwdBoundHashedArgPattern, matchAllowlist } from "./exec-command-resolution.js";
 import * as windowsInstallRoots from "./windows-install-roots.js";
 
+it("uses POSIX literal words when installed Git Bash delegates an inline grant", async () => {
+  const root = makeExecApprovalsTempDir();
+  const bin = path.join(root, "Git", "bin");
+  const cmd = path.join(root, "Git", "cmd");
+  const runtime = path.join(root, "Git", "usr", "bin");
+  fs.mkdirSync(bin, { recursive: true });
+  fs.mkdirSync(cmd, { recursive: true });
+  fs.mkdirSync(runtime, { recursive: true });
+  const shell = path.join(bin, "bash.exe");
+  const tool = path.join(root, "tool.exe");
+  for (const file of [shell, tool, path.join(runtime, "bash.exe"), path.join(cmd, "git.exe")]) {
+    fs.writeFileSync(file, "", { mode: 0o755 });
+  }
+  using roots = vi.spyOn(windowsInstallRoots, "getWindowsProgramFilesRoots");
+  roots.mockReturnValue([root]);
+  await withMockedPlatform("win32", async () => {
+    const execution = makeMockExecutableResolution({
+      rawExecutable: shell,
+      resolvedPath: shell,
+      resolvedRealPath: fs.realpathSync(shell),
+      executableName: "bash.exe",
+    });
+    for (const [word, expected, literal] of [
+      ["*.txt", false, "*.txt"],
+      ["'*.txt'", true, "*.txt"],
+      ["dest=~/out", false, "dest=~/out"],
+      ["'dest=~/out'", true, "dest=~/out"],
+      ["blue\\ grey", true, "blue grey"],
+      ["''", true, ""],
+    ] as const) {
+      const argv = [shell, "-c", `"${tool.replaceAll("\\", "/")}" ${word}`];
+      const rule = {
+        pattern: tool,
+        argPattern: buildCwdBoundHashedArgPattern([tool, literal], root, "win32"),
+        source: "allow-always" as const,
+      };
+      const direct = await analyzeArgvCommand({ argv: [tool, literal], cwd: root });
+      expect(
+        (
+          await evaluateExecAllowlist({
+            cwd: root,
+            platform: "win32",
+            safeBins: new Set<string>(),
+            analysis: direct,
+            allowlist: [rule],
+          })
+        ).allowlistSatisfied,
+        JSON.stringify(direct),
+      ).toBe(true);
+      const analysis = {
+        ok: true,
+        segments: [
+          { raw: argv.join(" "), argv, resolution: makeMockCommandResolution({ execution }) },
+        ],
+      };
+      const context = { cwd: root, platform: "win32", safeBins: new Set<string>(), analysis };
+      expect(
+        (await evaluateExecAllowlist({ ...context, allowlist: [rule] })).allowlistSatisfied,
+        word,
+      ).toBe(expected);
+      const outer = {
+        pattern: shell,
+        argPattern: buildCwdBoundHashedArgPattern(argv, root, "win32"),
+        source: "allow-always" as const,
+      };
+      expect(
+        (await evaluateExecAllowlist({ ...context, allowlist: [outer] })).allowlistSatisfied,
+        word,
+      ).toBe(true);
+    }
+  });
+});
+
 it("preserves script grants for physical installed Git for Windows shells", async () => {
   const root = makeExecApprovalsTempDir();
   const git = path.join(root, "Git");
