@@ -1113,7 +1113,9 @@ const configs: UserConfig[] = [
         deps: {
           ...unifiedDeps,
           neverBundle: [...rootDependencyOptions.neverBundle, /^openclaw(?:\/|$)/u],
-          alwaysBundle: (id) => !/^openclaw(?:\/|$)/u.test(id) && shouldAlwaysBundleDependency(id),
+          // zod is a root dependency, so inventory chunks import it instead of inlining a copy.
+          alwaysBundle: (id) =>
+            !/^(?:openclaw|zod)(?:\/|$)/u.test(id) && shouldAlwaysBundleDependency(id),
         },
         outputOptions: {
           entryFileNames: (chunk) =>
