@@ -165,6 +165,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
     !readToolAllowlistIntersection(toolsAllowWithForcedRuntimeTools)?.every(
       (allow) => allow.length > 0,
     );
+  const runSessionKey = attempt.sessionKey?.trim() || attempt.sessionId;
   const toolSurfaceRuntime = createAgentHarnessToolSurfaceRuntimeCore(
     {
       runtimePlan: attempt.runtimePlan,
@@ -173,6 +174,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       memoryFlushDispatcher: attempt.memoryFlushPin?.dispatcher,
       agentId: params.setup.sessionAgentId,
       sessionKey: params.setup.sandboxSessionKey,
+      subagentResultSource: { sessionKey: runSessionKey },
       forceMessageTool: forceDirectMessageTool,
       model: attempt.model,
       modelProvider: attempt.provider,
@@ -282,7 +284,6 @@ export async function prepareEmbeddedAttemptToolBase(params: {
           resolvedWorkspace: params.setup.resolvedWorkspace,
         });
   const toolConfig = toolSearchRuntimeConfig && captureRuntimeConfig(toolSearchRuntimeConfig);
-  const runSessionKey = attempt.sessionKey?.trim() || attempt.sessionId;
   const buildConversationContext = () => ({
     ...toolRunContext,
     requireExplicitMessageTarget,

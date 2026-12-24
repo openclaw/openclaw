@@ -105,6 +105,8 @@ it("alerts a polling parent to results awaiting delivery outside the recent wind
       recent: [],
       pendingResultCount: 4,
       queuedResultCount: 1,
+      stalledResultCount: 2,
+      earlierResultCount: 1,
       text: expect.stringMatching(
         /1 queued.*2 failed or suspended.*1 from earlier runs.*sessions_yield/,
       ),

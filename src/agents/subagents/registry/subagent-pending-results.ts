@@ -7,6 +7,7 @@ import {
   resolveMainSessionAlias,
 } from "../../tools/sessions-resolution.js";
 import { getPendingSubagentResultState } from "./subagent-delivery-state.js";
+import { formatPendingSubagentNotice } from "./subagent-pending-notice.js";
 import { getSubagentRunsForRequesterSession } from "./subagent-registry-memory.js";
 import type { SubagentRunReadRecord } from "./subagent-registry-read.types.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
@@ -72,23 +73,12 @@ export function readPendingSubagentResults(params: {
       queuedResultCount++;
     }
   }
-  const counts = [`${queuedResultCount} queued`];
-  if (stalled) {
-    counts.push(`${stalled} failed or suspended`);
-  }
   const earlier = queued.length - queuedResultCount;
-  if (earlier) {
-    counts.push(`${earlier} from earlier runs`);
-  }
-  const unconfirmed = pendingResultCount - queued.length - stalled;
-  if (unconfirmed) {
-    counts.push(`${unconfirmed} with unknown delivery status`);
-  }
-  const guidance = queuedResultCount
-    ? "When ready, use sessions_yield or end this turn instead of polling to receive queued results."
-    : "Check delivery status instead of polling.";
-  return {
-    counts: { pendingResultCount, queuedResultCount },
-    note: `Subagent results: ${counts.join(", ")}. ${guidance}`,
+  const counts = {
+    pendingResultCount,
+    queuedResultCount,
+    ...(stalled ? { stalledResultCount: stalled } : {}),
+    ...(earlier ? { earlierResultCount: earlier } : {}),
   };
+  return { counts, note: formatPendingSubagentNotice(counts) };
 }

@@ -420,6 +420,7 @@ describe("subagent registry state", () => {
       expect(context.pendingResults?.counts).toEqual({
         pendingResultCount: 1,
         queuedResultCount: 0,
+        earlierResultCount: 1,
       });
     });
 

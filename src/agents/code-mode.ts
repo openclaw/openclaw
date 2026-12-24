@@ -430,7 +430,14 @@ export function createCodeModeTools(
     if (completed?.retryWarnings) {
       controlResult.content.push({ type: "text", text: RETRY_WARNING });
     }
-    const notice = readPendingSubagentResults(ctx)?.note;
+    const notice =
+      ctx.subagentResultSource === "gateway"
+        ? runtime?.gatewaySubagentNotice
+        : readPendingSubagentResults({
+            sessionKey: ctx.subagentResultSource?.sessionKey ?? ctx.sessionKey,
+            agentId: ctx.agentId,
+            config: ctx.config,
+          })?.note;
     if (
       notice &&
       !controlResult.content.some((part) => part.type === "text" && part.text.includes(notice))

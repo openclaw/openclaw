@@ -36,6 +36,7 @@ import {
   type ToolOutputSelection,
   selectToolOutputSchema,
 } from "./schema/tool-output-schema.js";
+import { readGatewaySubagentNotice } from "./subagents/registry/subagent-pending-notice.js";
 import { bindJoinedCollectorInvocation } from "./subagents/swarm/swarm-collector-capability.js";
 import { markToolContractFailure } from "./tool-contract-error.js";
 import { readToolExecutionRefusal } from "./tool-effect-receipt.js";
@@ -206,6 +207,7 @@ export class ToolSearchRuntime {
   completedReadCalls = 0;
   codeModeToolCallStarted = false;
   hasCodeModeOutput = false;
+  gatewaySubagentNotice?: string;
   private callSequence = 0;
   private readonly terminalTargetBatchByParent = new Map<string, boolean>();
   private readonly recalledMemory = new Set<string>();
@@ -732,6 +734,14 @@ export class ToolSearchRuntime {
           )
         : await runExecution();
       acceptedResult = await acceptResultBeforeProjection(result);
+      if (
+        this.ctx.subagentResultSource === "gateway" &&
+        isRecord(acceptedResult.details) &&
+        (entry.id === "openclaw:core:sessions_spawn" ||
+          (entry.id === "openclaw:core:subagents" && acceptedResult.details.action === "list"))
+      ) {
+        this.gatewaySubagentNotice = readGatewaySubagentNotice(acceptedResult.details);
+      }
       if (
         result === acceptedResult &&
         completedCatalogReadResults.get(invocation) === acceptedResult &&

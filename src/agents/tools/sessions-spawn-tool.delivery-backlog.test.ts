@@ -76,6 +76,7 @@ describe("sessions_spawn with retained completion deliveries", () => {
         runId: "run-visible",
         pendingResultCount: 1,
         queuedResultCount: 0,
+        stalledResultCount: 1,
         note: expect.stringContaining("1 failed or suspended"),
       });
       expect(callGateway).toHaveBeenCalledExactlyOnceWith(
