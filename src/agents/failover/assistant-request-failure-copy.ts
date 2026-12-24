@@ -543,10 +543,31 @@ export function renderThinkingFailureCopy(
   const body = typeof message.errorBody === "string" ? message.errorBody.trim() : "";
   const raw = (typeof message.errorMessage === "string" && message.errorMessage.trim()) || body;
   const failure = captureApiRejection(raw, message);
-  // JSON history drops the in-memory selection. A clipped body or a
-  // redaction marker cannot tell us which control the proxy rejected.
-  if (!failure.rejection && /^[{[]/u.test(body) && !safeParseJsonRecord(body)) {
-    return undefined;
+  if (!failure.rejection && /^[{[]/u.test(body)) {
+    // JSON history drops the in-memory selection. A clipped body or a
+    // redaction marker cannot tell us which control the proxy rejected.
+    const detail = parseApiErrorInfo(body, "rejection");
+    if (!detail) {
+      return undefined;
+    }
+    // A bare validation status leaves the body as the only diagnostic.
+    // Never replace a specific headline with an unrelated response body.
+    const status = extractErrorHttpStatus(raw);
+    if (
+      (status?.code === 400 || status?.code === 422) &&
+      /^(?:bad request|unprocessable (?:entity|content))?$/iu.test(status.rest)
+    ) {
+      // The transport may have a separate access or throttling label.
+      failure.rejection = {
+        ...detail,
+        message: detail.message ?? "",
+        additionalLabels: [
+          ...(detail.additionalLabels ?? []),
+          failure.errorCode ?? "",
+          failure.errorType ?? "",
+        ],
+      };
+    }
   }
   const rejection = readThinkingRejection(failure);
   if (rejection?.kind === "summary") {
@@ -557,7 +578,7 @@ export function renderThinkingFailureCopy(
       rejection.explanation &&
       rejection.explanation === readProviderErrorMessage(raw)
     ) {
-      return undefined;
+      return renderFormatErrorCopy(raw, options);
     }
     return "The AI service rejected the reasoning summary setting. Use /model list to find another model, then try again.";
   }

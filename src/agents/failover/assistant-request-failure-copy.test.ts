@@ -406,7 +406,7 @@ describe("renderAssistantRequestFailureCopy", () => {
       const msg = makeAssistant(projection);
       expect(msg.errorBody).toContain(length === 600 ? "[truncated]" : "diagnostic JSON redacted");
       expect(formatUserFacingAssistantErrorText(msg)).toContain("reasoning summary setting");
-      const saved = JSON.parse(JSON.stringify(msg));
+      const saved = structuredClone(msg);
       for (const text of copies(saved)) {
         expect(text).toBeTruthy();
         expect(text).not.toMatch(/\/think|supportsReasoningEffort|reasoning summary setting/);
@@ -414,14 +414,46 @@ describe("renderAssistantRequestFailureCopy", () => {
     },
   );
 
-  it("keeps useful direct guidance that names the summary", () => {
-    const error = { param: "reasoning.summary", message: "Invalid summary value. Try concise." };
+  it.each(["direct", "proxy"])("keeps the selected summary guidance from a %s error", (source) => {
+    const details = { param: "reasoning.summary", message: "Invalid summary value. Try concise." };
+    const error =
+      source === "direct"
+        ? details
+        : {
+            message: "Unsupported parameter: 'reasoning_effort'.",
+            attempts: [{ status: 400, details }],
+          };
     const raw = JSON.stringify({ error });
-    for (const text of copies(makeAssistant({ errorMessage: "400 " + raw, errorBody: raw }))) {
+    const errorMessage = "400 " + (source === "direct" ? raw : details.message);
+    for (const text of copies(makeAssistant({ errorMessage, errorBody: raw }))) {
       expect(text).toContain("Invalid summary value");
       expect(text).toContain("Try concise");
     }
   });
+
+  it.each([
+    [400, "Bad Request", true, undefined],
+    [422, "Unprocessable Entity", true, undefined],
+    [400, "Invalid service tier.", false, undefined],
+    [429, "Bad Request", false, undefined],
+    [400, "Bad Request", false, "503"],
+    [400, "Bad Request", false, "invalid_api_key"],
+  ] as const)(
+    "uses a validation body only with a bare status and no conflicting label (%i, %s, %s, %s)",
+    (status, message, advise, errorCode) => {
+      const error = {
+        type: "invalid_request_error",
+        message: "Unsupported parameter: 'reasoning_effort'.",
+      };
+      const msg = makeAssistant(
+        projectProviderError({ status, message, errorCode, body: { error } }),
+      );
+      for (const text of [...copies(msg), ...copies(structuredClone(msg))]) {
+        expect(text).toBeTruthy();
+        expect(text?.includes("supportsReasoningEffort")).toBe(advise);
+      }
+    },
+  );
 
   it("gives the custom-model opt-out for rejected reasoning controls", () => {
     const detail = "'reasoning_effort' is not supported for this model";
