@@ -417,7 +417,21 @@ export async function isChromeReachable(
     const discoveryUrl = isWebSocketUrl(cdpUrl)
       ? normalizeCdpHttpBaseForJsonEndpoints(cdpUrl)
       : cdpUrl;
-    const version = await fetchChromeVersion(discoveryUrl, timeoutMs, ssrfPolicy, signal);
+    let version: ChromeVersion | null;
+    try {
+      version = await readChromeVersionWithCredentialFallback(
+        discoveryUrl,
+        timeoutMs,
+        ssrfPolicy,
+        signal,
+      );
+    } catch (error) {
+      // Discovery failures are reachability failures in the discovery phase;
+      // report them instead of collapsing into a bare false result.
+      options?.onDiagnostic?.(chromeReachabilityFailureDiagnostic(cdpUrl, startedAt, error));
+      signal?.throwIfAborted();
+      return false;
+    }
     if (version) {
       return true;
     }

@@ -431,7 +431,16 @@ export async function diagnoseChromeCdp(
       return await diagnoseEndpoint(cdpUrl, configuredPin?.lookup);
     }
     const classified = classifyChromeVersionError(err);
-    return failure(classified.code, classified.message, undefined, err);
+    const discoveryClassification = classifyCdpFailure(err);
+    return {
+      ...failure(classified.code, classified.message, undefined, err),
+      ...(discoveryClassification.kind === "policy-blocked"
+        ? { policyReason: discoveryClassification.reason }
+        : {}),
+      ...(discoveryClassification.kind === "dns"
+        ? { dnsTerminal: discoveryClassification.terminal }
+        : {}),
+    };
   }
 
   signal?.throwIfAborted();

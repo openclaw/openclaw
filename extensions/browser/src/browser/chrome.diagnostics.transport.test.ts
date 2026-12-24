@@ -21,6 +21,7 @@ async function startCdpFixture(
     hold?: ProbePhase;
     holdCommand?: boolean;
     advertisedUrl?: string;
+    denyWith?: "redirect" | "blocked";
   } = {},
 ) {
   const reached = {
@@ -44,6 +45,16 @@ async function startCdpFixture(
     if (options.hold === "http") {
       response.writeHead(200, { "content-type": "application/json" });
       response.write('{"Browser":');
+      return;
+    }
+    if (options.denyWith === "redirect") {
+      response.writeHead(302, { location: "http://127.0.0.1:59999/json/version" });
+      response.end();
+      return;
+    }
+    if (options.denyWith === "blocked") {
+      response.writeHead(403, { "content-type": "text/plain" });
+      response.end("forbidden");
       return;
     }
     const port = (server.address() as AddressInfo).port;
@@ -216,6 +227,40 @@ describe("Chrome CDP diagnostic transport", () => {
       await expect(diagnoseChromeCdp(fixture.url)).resolves.toMatchObject({
         ok: false,
         code: "websocket_handshake_failed",
+      });
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it("reports a denied discovery response through the reachability diagnostic", async () => {
+    const fixture = await startCdpFixture({ denyWith: "redirect" });
+    try {
+      const onDiagnostic = vi.fn();
+      await expect(
+        chrome.isChromeReachable(fixture.url, 1_000, undefined, undefined, { onDiagnostic }),
+      ).resolves.toBe(false);
+      expect(onDiagnostic).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          ok: false,
+          cdpUrl: fixture.url,
+        }),
+      );
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it("carries the typed policy reason through a denied discovery response", async () => {
+    const fixture = await startCdpFixture({});
+    try {
+      const blocked = await diagnoseChromeCdp(fixture.url, 1_000, 1_000, {
+        hostnameAllowlist: ["cdp.example"],
+      });
+      expect(blocked).toMatchObject({
+        ok: false,
+        code: "ssrf_blocked",
+        policyReason: "allowlist",
       });
     } finally {
       await fixture.close();
