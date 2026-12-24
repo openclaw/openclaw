@@ -676,6 +676,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
         emitCommandHooks: p.emitCommandHooks,
       }),
       succeedsParent: p.succeedsParent,
+      sidebarRoot: p.sidebarRoot,
       emitCommandHooks: p.emitCommandHooks,
       resetMainWhenUnspecified: !hasInitialTurn,
       commandSource: "webchat",

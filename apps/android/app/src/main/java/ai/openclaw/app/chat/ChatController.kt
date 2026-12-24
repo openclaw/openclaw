@@ -2573,6 +2573,7 @@ class ChatController internal constructor(
               put("parentSessionKey", JsonPrimitive(parentKey))
               put("emitCommandHooks", JsonPrimitive(true))
               put("succeedsParent", JsonPrimitive(false))
+              if (!worktree) put("sidebarRoot", JsonPrimitive(true))
             }
             if (worktree) put("worktree", JsonPrimitive(true))
           }
@@ -9388,20 +9389,25 @@ class ChatController internal constructor(
     } catch (err: GatewayRequestRejected) {
       val message = err.gatewayError.message
       val isOlderGateway =
-        err.gatewayError.code == "INVALID_REQUEST" &&
-          message.contains("invalid sessions.create params") &&
-          message.contains("succeedsParent")
-      if (!isOlderGateway || "succeedsParent" !in params) throw err
+        err.gatewayError.code == "INVALID_REQUEST" && message.contains("invalid sessions.create params")
+      val unsupported =
+        when {
+          // Older Gateways cannot express a linked parallel child. Keep New Chat parallel by
+          // dropping the parent lifecycle fields instead of falling back to legacy rollover.
+          isOlderGateway && "succeedsParent" in params && message.contains("succeedsParent") -> {
+            setOf("succeedsParent", "parentSessionKey", "emitCommandHooks", "sidebarRoot")
+          }
 
-      // Older Gateways cannot express a linked parallel child. Keep New Chat parallel by
-      // dropping the parent lifecycle fields instead of falling back to legacy rollover.
-      val legacyParams =
-        JsonObject(
-          params.filterKeys { key ->
-            key != "succeedsParent" && key != "parentSessionKey" && key != "emitCommandHooks"
-          },
-        )
-      request(legacyParams)
+          // Without placement support the chat still inherits settings, but stays nested.
+          isOlderGateway && "sidebarRoot" in params && message.contains("sidebarRoot") -> {
+            setOf("sidebarRoot")
+          }
+
+          else -> {
+            throw err
+          }
+        }
+      request(JsonObject(params.filterKeys { it !in unsupported }))
     }
   }
 

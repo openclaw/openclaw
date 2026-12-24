@@ -203,6 +203,7 @@ class ChatControllerCommandControlsTest {
       assertTrue(create.second.orEmpty().contains("\"parentSessionKey\":\"main\""))
       assertTrue(create.second.orEmpty().contains("\"emitCommandHooks\":true"))
       assertTrue(create.second.orEmpty().contains("\"succeedsParent\":false"))
+      assertTrue(create.second.orEmpty().contains("\"sidebarRoot\":true"))
       assertFalse(create.second.orEmpty().contains("\"label\""))
       assertEquals("agent:main:dashboard:fresh", controller.sessionKey.value)
       assertEquals("fresh-session", controller.sessionId.value)
@@ -325,7 +326,7 @@ class ChatControllerCommandControlsTest {
                 ErrorShape(
                   code = "INVALID_REQUEST",
                   message =
-                    "invalid sessions.create params: at root: unexpected property 'succeedsParent'",
+                    "invalid sessions.create params: at root: unexpected property 'succeedsParent'; at root: unexpected property 'sidebarRoot'",
                 ),
               )
             }
@@ -347,8 +348,41 @@ class ChatControllerCommandControlsTest {
       assertEquals(false, creates[1].second.orEmpty().contains("\"succeedsParent\""))
       assertEquals(false, creates[1].second.orEmpty().contains("\"parentSessionKey\""))
       assertEquals(false, creates[1].second.orEmpty().contains("\"emitCommandHooks\""))
+      assertFalse(creates[1].second.orEmpty().contains("sidebarRoot"))
       assertTrue(creates[1].second.orEmpty().contains("\"agentId\":\"main\""))
       assertFalse(creates.any { it.second.orEmpty().contains("\"label\"") })
+      assertEquals("agent:main:dashboard:fresh", controller.sessionKey.value)
+    }
+
+  @Test
+  fun startNewChatKeepsParentWhenGatewayOnlyLacksPlacement() =
+    runTest {
+      val (controller, requests) =
+        chatControllerTestSetup {
+          respond("sessions.create") { paramsJson ->
+            if (paramsJson.orEmpty().contains("sidebarRoot")) {
+              throw GatewayRequestRejected(
+                ErrorShape(
+                  code = "INVALID_REQUEST",
+                  message = "invalid sessions.create params: at root: unexpected property 'sidebarRoot'",
+                ),
+              )
+            }
+            """{"ok":true,"key":"agent:main:dashboard:fresh"}"""
+          }
+          respond("chat.history", """{"sessionId":"fresh-session","messages":[]}""")
+          respond("health", "{}")
+          respond("sessions.list", """{"sessions":[]}""")
+        }
+      controller.handleGatewayEvent("health", null)
+      controller.load("main")
+      advanceUntilIdle()
+
+      assertTrue(controller.startNewChatAwait())
+
+      val retry = requests.last { it.first == "sessions.create" }.second.orEmpty()
+      assertTrue(retry.contains("\"parentSessionKey\":\"main\""))
+      assertTrue(retry.contains("\"succeedsParent\":false"))
       assertEquals("agent:main:dashboard:fresh", controller.sessionKey.value)
     }
 
@@ -399,6 +433,7 @@ class ChatControllerCommandControlsTest {
 
       val create = requests.first { it.first == "sessions.create" }
       assertTrue(create.second.orEmpty().contains("\"worktree\":true"))
+      assertFalse(create.second.orEmpty().contains("sidebarRoot"))
     }
 
   @Test

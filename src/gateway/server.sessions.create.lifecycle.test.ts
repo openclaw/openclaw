@@ -207,6 +207,14 @@ test("sessions.create registers a category only after the session commit succeed
   expect(readSessionGroupCatalog().groups.map((group) => group.name)).not.toContain(category);
 });
 
+test("sessions.create refuses top-level placement for a hidden subagent run", async () => {
+  const key = "agent:main:subagent:hidden-run";
+  const created = await createSession({ key, sidebarRoot: true });
+  expect(created.ok).toBe(false);
+  expect(created.error?.message).toContain("hidden subagent run");
+  expect(loadSessionEntry({ sessionKey: key, storePath })).toBeUndefined();
+});
+
 test("concurrent sessions.create requests adopt one canonical keyed session", async () => {
   const key = "agent:main:dashboard:concurrent-keyed-session";
   const created = await Promise.all(Array.from({ length: 4 }, () => createSession({ key })));
@@ -746,6 +754,7 @@ test.each([
           parentSessionKey: parentKey,
           emitCommandHooks: true,
           succeedsParent: false,
+          sidebarRoot: true,
           ...(worktree ? { worktree: true, worktreeSource: "empty" } : {}),
         },
         adminClient(),
@@ -766,6 +775,7 @@ test.each([
           modelOverride: "parent-model",
           thinkingLevel: "high",
           fastMode: true,
+          sidebarRoot: true,
         });
       }
       expect(readEntry(parentKey)?.sessionId).toBe(parentSessionId);

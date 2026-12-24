@@ -175,6 +175,7 @@ export type CreateGatewaySessionParams = {
     assertCurrent?: () => void;
   };
   succeedsParent?: boolean;
+  sidebarRoot?: boolean;
   emitCommandHooks?: boolean;
   resetMainWhenUnspecified?: boolean;
   commandSource: string;
