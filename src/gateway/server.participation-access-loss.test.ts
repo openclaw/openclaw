@@ -7,6 +7,7 @@ import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { createAgentRunDirectAbortError } from "../agents/run-termination.js";
 import * as descendants from "../agents/subagents/cancel-descendants.js";
 import * as agentExecution from "../auto-reply/reply/agent-runner-execution.js";
+import { getFollowupQueueDepth } from "../auto-reply/reply/queue/enqueue.js";
 import { enqueueSessionEventForHost } from "../auto-reply/reply/session-event-handoff.js";
 import { loadTranscriptEvents } from "../config/sessions/session-accessor.js";
 import * as withdrawal from "../config/sessions/session-pending-input-withdrawal.js";
@@ -873,6 +874,26 @@ it("stops a worker, a woken turn and an automation running with a lowered person
         const commandRunning = (name: string) =>
           listRunningSessions().some((session) => session.command.includes(`echo ${name}`));
         await until(() => [...held("carol"), ...held("alice")].every(Boolean), "running work");
+        await startHeld(fixture, signal, "sender", "agent:main:main", "hold-main-chat");
+        await until(() => replies.held("hold-main-chat"), "Alice's reply in the main chat");
+        const { id: waitingId } = await fixture.invited.request<{ id: string }>(
+          "cron.add",
+          {
+            name: "carol waiting",
+            agentId: "main",
+            schedule: { kind: "every", everyMs: 86_400_000 },
+            sessionTarget: "main",
+            wakeMode: "now",
+            payload: { kind: "systemEvent", text: "Reply to hold-carol-waiting" },
+          },
+          { signal },
+        );
+        automations.set("waiting", waitingId);
+        await fixture.invited.request("cron.run", { id: waitingId, mode: "force" }, { signal });
+        await until(
+          () => getFollowupQueueDepth("agent:main:main") === 1,
+          "Carol's automation waiting for the main chat",
+        );
         expect(["carol", "alice"].map(commandRunning)).toEqual([true, true]);
 
         await fixture.sender.request(
@@ -892,14 +913,26 @@ it("stops a worker, a woken turn and an automation running with a lowered person
               { signal },
             )
           ).entries[0];
-        await vi.waitFor(
-          async () =>
-            expect((await lastRun("carol"))?.error).toBe(
-              "Stopped because the role of the person this automation runs as was lowered.",
-            ),
-          { timeout: 10_000 },
-        );
+        const expectStopReason = (name: string) =>
+          vi.waitFor(
+            async () =>
+              expect((await lastRun(name))?.error).toBe(
+                "Stopped because the role of the person this automation runs as was lowered.",
+              ),
+            { timeout: 10_000 },
+          );
+        await expectStopReason("carol");
         expect(await lastRun("alice")).toBeUndefined();
+        expect(await lastRun("waiting")).toBeUndefined();
+
+        replies.release("hold-main-chat");
+        await until(() => replies.held("hold-carol-waiting"), "the waiting automation to run");
+        await fixture.sender.request(
+          "users.setRole",
+          { profileId: fixture.carol.id, role: "guest" },
+          { signal },
+        );
+        await expectStopReason("waiting");
 
         const { profile } = await fixture.sender.request<{ profile: { id: string } }>(
           "users.self",
@@ -913,6 +946,8 @@ it("stops a worker, a woken turn and an automation running with a lowered person
         expect(held("alice")).toEqual([false, false, true]);
         expect(commandRunning("alice")).toBe(true);
       } finally {
+        replies.release("hold-main-chat");
+        replies.release("hold-carol-waiting");
         for (const name of ["alice", "carol"]) {
           replies.release(`hold-${name}-automation`);
           replies.release(`hold-${name}-worker`);
