@@ -32,7 +32,10 @@ import { resolveSandboxRuntimeStatus } from "./runtime-status.js";
 import { resolveSandboxSession } from "./session-selection.js";
 import { captureSharedWorkspaceEngineStore } from "./shared-workspace-engine.js";
 import { assertLegacySharedWorkspaceRetired } from "./shared-workspace-migration.js";
-import { prepareLegacySharedWorkspaceRecreation } from "./shared-workspace-recreate.js";
+import {
+  createDisjointLegacySandboxRecreation,
+  prepareLegacySharedWorkspaceRecreation,
+} from "./shared-workspace-recreate.js";
 import { retainSharedWorkspaceRuntime } from "./shared-workspace-retained.js";
 import { createSharedWorkspaceMigration } from "./shared-workspace-retirement.js";
 import { buildSandboxContainerName, resolveSandboxWorkspaceLayoutPaths } from "./shared.js";
@@ -960,6 +963,68 @@ it("refreshes the physical runtime for each prune admission", async () => {
     "Select its original engine",
   );
   expect(admittedId).toBe(legacyId);
+  expect(vi.mocked(retainSharedWorkspaceRuntime)).not.toHaveBeenCalled();
+});
+
+it.each([
+  { backend: "docker", overlap: false },
+  { backend: "podman", overlap: false },
+  { backend: "docker", overlap: false, historicalRoot: true },
+  { backend: "docker", overlap: true },
+  { backend: "podman", overlap: true },
+] as const)("recreates only the verified disjoint legacy generation: %j", async (scenario) => {
+  const { backend, overlap } = scenario;
+  const historicalRoot = "historicalRoot" in scenario;
+  using owner = acquireSandboxGatewayOwner(state.root);
+  const privateWorkspace = path.join(root, "custom-private");
+  await fs.mkdir(privateWorkspace);
+  await fs.writeFile(path.join(privateWorkspace, "secret.txt"), "private work");
+  await registerLegacy("agent:private:main", backend, false, { workspaceDir: privateWorkspace });
+  if (historicalRoot) {
+    config.agents!.defaults!.sandbox!.workspaceRoot = path.join(state.root, "current-root");
+    await fs.mkdir(config.agents!.defaults!.sandbox!.workspaceRoot);
+    await updateRegistry({
+      containerName: "historical-shared",
+      backendId: "docker",
+      backendTarget: dockerTarget,
+      sessionKey: "shared",
+      workspaceDir: root,
+      image: "test-image",
+      createdAtMs: 2,
+      lastUsedAtMs: 2,
+    });
+  }
+  mounts[0]!.Source = overlap ? root : privateWorkspace;
+  const remove = createDisjointLegacySandboxRecreation({ assertCurrent: owner.assertCurrent });
+  if (overlap) {
+    await expect(remove("legacy-shared")).rejects.toThrow("Select its original engine");
+    expect(legacyExists).toBe(true);
+    expect((await readRegistry()).entries).toHaveLength(1);
+  } else {
+    await remove("legacy-shared");
+    expect(legacyExists).toBe(false);
+    expect((await readRegistry()).entries.map((row) => row.containerName)).toEqual(
+      historicalRoot ? ["historical-shared"] : [],
+    );
+    expect(vi.mocked(execContainer).mock.calls.filter(([, args]) => args[0] === "rm")).toEqual([
+      [expect.objectContaining({ id: backend }), ["rm", "-f", legacyId], expect.anything()],
+    ]);
+    config.agents!.defaults!.sandbox!.scope = "shared";
+    config.agents!.defaults!.sandbox!.workspaceRoot = root;
+    await fs.writeFile(path.join(root, "notes.txt"), "shared work");
+    const prepared = await prepare();
+    expect(await fs.readFile(path.join(prepared!.workspaceDir, "notes.txt"), "utf8")).toBe(
+      "shared work",
+    );
+    expect(await fs.readFile(path.join(privateWorkspace, "secret.txt"), "utf8")).toBe(
+      "private work",
+    );
+    await expect(
+      fs.lstat(path.join(prepared!.workspaceDir, "custom-private")),
+    ).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  }
   expect(vi.mocked(retainSharedWorkspaceRuntime)).not.toHaveBeenCalled();
 });
 

@@ -207,15 +207,31 @@ jobs:
           grep -F 'expected false to be true' "$RUNNER_TEMP/mounts-before.log"
           link_sources=(src/agents/sandbox/registry.kernel.ts src/agents/sandbox/shared-workspace-files.ts src/agents/sandbox/shared-workspace-migration.types.ts)
           git cat-file -e "3599b986daeac51c4af2ccefe51fb649c5927bf3^{commit}" || git fetch --no-tags --depth=1 origin 3599b986daeac51c4af2ccefe51fb649c5927bf3
+          git cat-file -e "cc3b0e22102310bc28d463df2a25908ffae4a0d3^{commit}" || git fetch --no-tags --depth=1 origin cc3b0e22102310bc28d463df2a25908ffae4a0d3
           git restore --source=3599b986daeac51c4af2ccefe51fb649c5927bf3 --worktree -- "${link_sources[@]}"
+          git restore --source=cc3b0e22102310bc28d463df2a25908ffae4a0d3 --worktree -- src/agents/sandbox/shared-workspace-files.test.ts
           set +e
           NO_COLOR=1 FORCE_COLOR=0 node scripts/run-vitest.mjs src/agents/sandbox/shared-workspace-files.test.ts --maxWorkers=1 -t 'moves files without exposing private workspaces' > "$RUNNER_TEMP/links-before.log" 2>&1
           status=$?
           set -e
-          git restore --source=HEAD --worktree -- "${link_sources[@]}"
+          git restore --source=HEAD --worktree -- "${link_sources[@]}" src/agents/sandbox/shared-workspace-files.test.ts
           cat "$RUNNER_TEMP/links-before.log"
           test "$status" = 1
           grep -F 'dangling-shortcut' "$RUNNER_TEMP/links-before.log"
+          gate_sources=(src/commands/sandbox.ts src/agents/sandbox/shared-workspace-files.ts)
+          git restore --source=cc3b0e22102310bc28d463df2a25908ffae4a0d3 --worktree -- "${gate_sources[@]}"
+          set +e
+          NO_COLOR=1 FORCE_COLOR=0 node scripts/run-vitest.mjs src/commands/sandbox.test.ts --maxWorkers=1 -t 'recreates verified legacy runtimes and reports unresolved ones' > "$RUNNER_TEMP/recreate-before.log" 2>&1
+          recreate_status=$?
+          NO_COLOR=1 FORCE_COLOR=0 node scripts/run-vitest.mjs src/agents/sandbox/shared-workspace-files.test.ts --maxWorkers=1 -t 'settles an interrupted published link while preserving conflicts: same' > "$RUNNER_TEMP/resume-link-before.log" 2>&1
+          resume_status=$?
+          set -e
+          git restore --source=HEAD --worktree -- "${gate_sources[@]}"
+          cat "$RUNNER_TEMP/recreate-before.log" "$RUNNER_TEMP/resume-link-before.log"
+          test "$recreate_status" = 1
+          test "$resume_status" = 1
+          grep -F '2 removed, 1 failed' "$RUNNER_TEMP/recreate-before.log"
+          grep -F 'settles an interrupted published link' "$RUNNER_TEMP/resume-link-before.log"
       - name: Check the focused source and dependency contracts
         shell: bash
         run: |
@@ -231,7 +247,8 @@ jobs:
           node scripts/run-tsgo.mjs -p test/tsconfig/tsconfig.core.test.agents-tools.json --incremental
           node scripts/run-tsgo.mjs -p test/tsconfig/tsconfig.core.test.commands-doctor.json --incremental
           node scripts/run-tsgo.mjs -p test/tsconfig/tsconfig.test.root.tooling.json --incremental
-          node scripts/run-vitest.mjs src/agents/sandbox/shared-workspace-files.test.ts src/agents/sandbox/shared-workspace-migration.test.ts src/agents/sandbox/workspace-layout.repair.test.ts src/agents/sandbox/host-paths.test.ts src/agents/sandbox/prune.test.ts src/agents/sandbox/validate-sandbox-security.test.ts src/commands/doctor-sandbox-workspaces.test.ts src/gateway/server-methods/sessions-files.shared-upgrade.test.ts src/infra/fs-safe-pinned-write-errno.test.ts src/plugin-sdk/fs-safe-compat.test.ts src/plugins/contracts/extension-runtime-dependencies.contract.test.ts src/plugins/contracts/package-manifest.contract.test.ts test/scripts/worker-deploy-build-plugin.test.ts test/scripts/runtime-script-assets.test.ts --maxWorkers=2
+          node scripts/run-vitest.mjs src/agents/sandbox/shared-workspace-files.test.ts src/agents/sandbox/shared-workspace-migration.test.ts src/agents/sandbox/workspace-layout.repair.test.ts src/agents/sandbox/host-paths.test.ts src/agents/sandbox/prune.test.ts src/agents/sandbox/validate-sandbox-security.test.ts src/commands/sandbox.test.ts src/commands/sandbox-recreate-targets.test.ts src/commands/doctor-sandbox-workspaces.test.ts src/gateway/server-methods/sessions-files.shared-upgrade.test.ts src/infra/fs-safe-pinned-write-errno.test.ts src/plugin-sdk/fs-safe-compat.test.ts src/plugins/contracts/extension-runtime-dependencies.contract.test.ts src/plugins/contracts/package-manifest.contract.test.ts test/scripts/worker-deploy-build-plugin.test.ts test/scripts/runtime-script-assets.test.ts --maxWorkers=2
+          node scripts/run-vitest.mjs src/agents/worktrees/service.gc-performance.test.ts --maxWorkers=1 -t 'defers an oversized fold independently until explicitly retried'
           main=4c83574fef79d7cc472e20962caf8a30545f11cd
           git cat-file -e "$main^{commit}" || git fetch --no-tags --depth=1 origin "$main"
           pnpm check:updater-size --base "$main" --no-merge-base

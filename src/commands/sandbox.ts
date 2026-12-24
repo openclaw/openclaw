@@ -6,7 +6,10 @@ import {
   removeSandboxContainer,
   type SandboxContainerInfo,
 } from "../agents/sandbox/manage.js";
-import { prepareLegacySharedWorkspaceRecreation } from "../agents/sandbox/shared-workspace-recreate.js";
+import {
+  createDisjointLegacySandboxRecreation,
+  prepareLegacySharedWorkspaceRecreation,
+} from "../agents/sandbox/shared-workspace-recreate.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { runWithLocalStateOwner } from "../cli/local-state-owner.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -186,23 +189,6 @@ export async function sandboxRecreateCommand(
         return;
       }
 
-      if (!selected.runtime) {
-        const legacy = containers.filter((container) => {
-          const backend = "backendId" in container ? container.backendId : "docker";
-          return (
-            container.workspaceLayoutVersion !== 1 &&
-            (backend === undefined || backend === "docker" || backend === "podman")
-          );
-        });
-        if (legacy.length) {
-          runtime.error(
-            `Legacy runtimes require individual ownership confirmation and recovery before recreation:\n${legacy.map((container) => formatCliCommand(`openclaw sandbox recreate --runtime ${container.containerName}${selected.browser ? " --browser" : ""}`)).join("\n")}`,
-          );
-          runtime.exit(1);
-          return;
-        }
-      }
-
       runtime.log("\nSandbox runtimes to be recreated:\n");
       runtime.log(selected.browser ? "\n🌐 Browser Containers:" : "📦 Sandbox Runtimes:");
       for (const container of containers) {
@@ -229,14 +215,40 @@ export async function sandboxRecreateCommand(
 
       let successCount = 0;
       const remove = selected.browser ? removeSandboxBrowserContainer : removeSandboxContainer;
-      for (const { containerName } of containers) {
+      let removeLegacy: ReturnType<typeof createDisjointLegacySandboxRecreation> | undefined;
+      for (const container of containers) {
+        const { containerName } = container;
+        const backend = "backendId" in container ? container.backendId : "docker";
+        const legacy =
+          !selected.runtime &&
+          container.workspaceLayoutVersion !== 1 &&
+          (backend === undefined || backend === "docker" || backend === "podman");
         try {
           assertCurrent();
-          await remove(containerName);
+          if (legacy) {
+            if (selected.browser) {
+              throw new Error("The original browser engine is unverified");
+            }
+            removeLegacy ??= createDisjointLegacySandboxRecreation({ assertCurrent, signal });
+            await removeLegacy(containerName);
+          } else {
+            await remove(containerName);
+          }
           runtime.log(`✓ Removed ${containerName}`);
           successCount++;
         } catch (err) {
-          runtime.error(`Failed to remove ${containerName}: ${formatErrorMessage(err)}.`);
+          const message = formatErrorMessage(err);
+          runtime.error(`Failed to remove ${containerName}: ${message}.`);
+          if (legacy) {
+            const command = formatCliCommand(
+              `openclaw sandbox recreate --runtime ${containerName}${selected.browser ? " --browser" : ""}`,
+            );
+            if (!message.includes(command)) {
+              runtime.error(
+                `Select its original engine and use ${command} to preserve and recreate it.`,
+              );
+            }
+          }
         }
       }
 

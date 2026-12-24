@@ -313,6 +313,8 @@ it.skipIf(!posixDirectoryAccess)("moves files without exposing private workspace
   await fs.writeFile(path.join(rootDir, "blocked", "file"), "old");
   await fs.writeFile(path.join(workspaceDir, "blocked"), "new");
   await fs.symlink("notes/work.txt", path.join(rootDir, "shortcut"));
+  await fs.symlink("notes/work.txt", path.join(rootDir, "existing-shortcut"));
+  await fs.symlink("notes/work.txt", path.join(workspaceDir, "existing-shortcut"));
   await fs.symlink("conflict", path.join(rootDir, "conflicting-shortcut"));
   await fs.symlink("destination-only", path.join(rootDir, "dangling-shortcut"));
   await fs.symlink("../outside", path.join(rootDir, "escape"));
@@ -334,6 +336,7 @@ it.skipIf(!posixDirectoryAccess)("moves files without exposing private workspace
     "conflict",
     "destination-only",
     "directory-link",
+    "existing-shortcut",
     "large.dat",
     "nested",
     "notes",
@@ -355,6 +358,7 @@ it.skipIf(!posixDirectoryAccess)("moves files without exposing private workspace
   await expect(fs.lstat(path.join(rootDir, "shortcut"))).rejects.toMatchObject({
     code: "ENOENT",
   });
+  expect(await fs.readlink(path.join(rootDir, "existing-shortcut"))).toBe("notes/work.txt");
   expect(await fs.readFile(path.join(rootDir, "conflict"), "utf8")).toBe("old");
   expect(await fs.readFile(path.join(rootDir, "conflicting-shortcut"), "utf8")).toBe("old");
   await expect(fs.lstat(path.join(workspaceDir, "conflicting-shortcut"))).rejects.toMatchObject({
@@ -379,6 +383,7 @@ it.skipIf(!posixDirectoryAccess)("moves files without exposing private workspace
       "linked-private",
       "conflicting-shortcut",
       "dangling-shortcut",
+      "existing-shortcut",
     ]),
   });
   expect(await fs.readFile(path.join(ambiguousDir, "quarter.txt"), "utf8")).toBe("ordinary report");
@@ -422,6 +427,57 @@ it.skipIf(!posixDirectoryAccess)("resumes interrupted moves without replacement"
   expect(await fs.readFile(path.join(workspaceDir, "shortcut"), "utf8")).toBe("newer");
   await expect(fs.lstat(path.join(rootDir, "b.txt"))).rejects.toMatchObject({ code: "ENOENT" });
 });
+
+it.skipIf(!posixDirectoryAccess).each(["same", "different", "file"] as const)(
+  "settles an interrupted published link while preserving conflicts: %s",
+  async (destination) => {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    const rootDir = path.join(state.root, "sandboxes");
+    const workspaceDir = path.join(rootDir, "shared-a4d26868");
+    await fs.mkdir(workspaceDir, { recursive: true });
+    await fs.writeFile(path.join(rootDir, "notes.txt"), "shared work");
+    const sourceLink = path.join(await fs.realpath(rootDir), "shortcut");
+    const publishedLink = path.join(workspaceDir, "shortcut");
+    await fs.symlink("notes.txt", sourceLink);
+    const stopped = new Error("Gateway stopped before removing the source link");
+    __setFsSafeTestHooksForTest({
+      beforeRootFallbackMutation(operation, targetPath) {
+        if (operation === "remove" && targetPath === sourceLink) {
+          throw stopped;
+        }
+      },
+    });
+    const params = { rootDir, workspaceDir, assertCurrent: owner.assertCurrent };
+    await expect(migrateSharedWorkspaceFiles(params)).rejects.toThrow(stopped.message);
+    expect(await fs.readlink(sourceLink)).toBe("notes.txt");
+    expect(await fs.readlink(publishedLink)).toBe("notes.txt");
+    expect(await sharedWorkspaceFilesReady(params)).toBe(false);
+    __setFsSafeTestHooksForTest(undefined);
+    if (destination !== "same") {
+      await fs.unlink(publishedLink);
+      if (destination === "different") {
+        await fs.symlink("other.txt", publishedLink);
+      } else {
+        await fs.writeFile(publishedLink, "existing content");
+      }
+    }
+    await migrateSharedWorkspaceFiles(params);
+    expect(await sharedWorkspaceFilesReady(params)).toBe(true);
+    if (destination === "same") {
+      await expect(fs.lstat(sourceLink)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await fs.readFile(publishedLink, "utf8")).toBe("shared work");
+      expect(await sharedWorkspaceFilesRecoveryWarning(params)).toBeUndefined();
+    } else {
+      expect(await fs.readlink(sourceLink)).toBe("notes.txt");
+      expect(await sharedWorkspaceFilesRecoveryWarning(params)).toContain("shortcut");
+      if (destination === "different") {
+        expect(await fs.readlink(publishedLink)).toBe("other.txt");
+      } else {
+        expect(await fs.readFile(publishedLink, "utf8")).toBe("existing content");
+      }
+    }
+  },
+);
 
 it.skipIf(!posixDirectoryAccess).each(["EXDEV", "EBUSY"] as const)(
   "retains and records %s files without a copy fallback",

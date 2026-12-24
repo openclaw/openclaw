@@ -9,12 +9,19 @@ const mocks = vi.hoisted(() => ({
   removeSandboxBrowserContainer: vi.fn(),
 }));
 const { clackConfirm } = vi.hoisted(() => ({ clackConfirm: vi.fn() }));
-const { prepareLegacySharedWorkspaceRecreation } = vi.hoisted(() => ({
+const {
+  prepareLegacySharedWorkspaceRecreation,
+  createDisjointLegacySandboxRecreation,
+  removeLegacy,
+} = vi.hoisted(() => ({
   prepareLegacySharedWorkspaceRecreation: vi.fn(),
+  createDisjointLegacySandboxRecreation: vi.fn(),
+  removeLegacy: vi.fn(),
 }));
 // mock-isolation: CLI confirmation must not inspect or mutate real legacy containers.
 vi.mock("../agents/sandbox/shared-workspace-recreate.js", () => ({
   prepareLegacySharedWorkspaceRecreation,
+  createDisjointLegacySandboxRecreation,
 }));
 // mock-isolation: CLI decisions must not inspect or mutate real sandbox containers.
 vi.mock("../agents/sandbox/manage.js", () => mocks);
@@ -71,6 +78,8 @@ const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
 beforeEach(() => {
   vi.clearAllMocks();
   prepareLegacySharedWorkspaceRecreation.mockResolvedValue(null);
+  createDisjointLegacySandboxRecreation.mockReturnValue(removeLegacy);
+  removeLegacy.mockReset().mockResolvedValue(undefined);
   mocks.listSandboxContainers.mockResolvedValue([]);
   mocks.listSandboxBrowsers.mockResolvedValue([]);
   clackConfirm.mockResolvedValue(true);
@@ -189,15 +198,21 @@ describe("sandboxRecreateCommand", () => {
   });
 
   it.each([{ all: true }, { agent: "work" }, { session: "agent:work:main" }])(
-    "requires exact legacy recovery before a broader recreation: %j",
+    "recreates verified legacy runtimes and reports unresolved ones for broader selectors: %j",
     async (selector) => {
       mocks.listSandboxContainers.mockResolvedValue([
+        createContainer({ containerName: "unverified", workspaceLayoutVersion: undefined }),
         createContainer({ containerName: "legacy", workspaceLayoutVersion: undefined }),
+        createContainer({ containerName: "current" }),
       ]);
+      removeLegacy.mockRejectedValueOnce(new Error("Original engine is unverified"));
       await recreate({ ...selector, force: true });
-      expectOutput("error", "sandbox recreate --runtime legacy");
+      expectOutput("error", "sandbox recreate --runtime unverified");
+      expectOutput("log", "2 removed, 1 failed");
       expect(runtime.exit).toHaveBeenCalledWith(1);
-      expect(mocks.removeSandboxContainer).not.toHaveBeenCalled();
+      expect(createDisjointLegacySandboxRecreation).toHaveBeenCalledOnce();
+      expect(removeLegacy.mock.calls).toEqual([["unverified"], ["legacy"]]);
+      expect(mocks.removeSandboxContainer.mock.calls).toEqual([["current"]]);
       expect(clackConfirm).not.toHaveBeenCalled();
     },
   );
@@ -205,10 +220,12 @@ describe("sandboxRecreateCommand", () => {
   it("requires exact legacy browser recovery before bulk recreation", async () => {
     mocks.listSandboxBrowsers.mockResolvedValue([
       createBrowser({ containerName: "legacy-browser", workspaceLayoutVersion: undefined }),
+      createBrowser({ containerName: "current-browser" }),
     ]);
     await recreate({ all: true, browser: true, force: true });
     expectOutput("error", "sandbox recreate --runtime legacy-browser --browser");
-    expect(mocks.removeSandboxBrowserContainer).not.toHaveBeenCalled();
+    expect(mocks.removeSandboxBrowserContainer.mock.calls).toEqual([["current-browser"]]);
+    expect(createDisjointLegacySandboxRecreation).not.toHaveBeenCalled();
   });
 
   it("should cancel on clack cancel symbol", async () => {

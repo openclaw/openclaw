@@ -137,7 +137,9 @@ exact runtime authorizes its retirement;
 `--force` supplies the same confirmation without a prompt. If it is already
 absent on the confirmed original engine, the command removes only its stale
 registry entry. A changed recorded identity still refuses cleanup. Bulk, agent,
-and session selectors show the individual recovery commands for legacy runtimes.
+and session selectors can recreate verified legacy runtimes whose mounts are
+separate from shared workspaces. They show individual recovery commands for
+unresolved runtimes and continue with the others.
 
 Automatic discovery checks the configured sandbox backend and recorded legacy
 runtime targets, including browser runtimes. An unrelated unavailable engine or

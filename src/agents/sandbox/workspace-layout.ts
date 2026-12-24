@@ -506,13 +506,22 @@ export async function runSharedSandboxWorkspaceRepair(params: {
 export async function protectSandboxWorkspaceBeforePrune(params: {
   config: OpenClawConfig;
   entry: Pick<SandboxRegistryEntry, "sessionKey" | "workspaceDir">;
+  roots?: string[];
   guard?: WorkspaceStateGuard;
   assertCurrent?: () => void;
 }): Promise<void> {
   await protectSandboxWorkspaceRoots({
-    configurations: listAgentIds(params.config).map((agentId) =>
-      resolveSandboxConfigForAgent(params.config, agentId),
-    ),
+    configurations: params.roots
+      ? params.roots.map((workspaceRoot) => ({
+          ...resolveSandboxConfigForAgent(
+            params.config,
+            resolveSandboxAgentId(params.entry.sessionKey),
+          ),
+          workspaceRoot,
+        }))
+      : listAgentIds(params.config).map((agentId) =>
+          resolveSandboxConfigForAgent(params.config, agentId),
+        ),
     workspaces: [params.entry],
     guard: params.guard,
     assertCurrent: params.assertCurrent,
@@ -524,6 +533,7 @@ export function createSharedSandboxWorkspacePruneAdmission(params: {
   roots: string[];
   guard?: WorkspaceStateGuard;
   assertCurrent: () => void;
+  signal?: AbortSignal;
 }) {
   return async (runtime: SharedWorkspaceRuntime) => {
     const inventory = createSharedWorkspaceMigrationInventory();
@@ -541,6 +551,7 @@ export function createSharedSandboxWorkspacePruneAdmission(params: {
           pruneRuntime: runtime,
           guard: params.guard,
           assertCurrent: params.assertCurrent,
+          signal: params.signal,
         },
         inventory,
       );

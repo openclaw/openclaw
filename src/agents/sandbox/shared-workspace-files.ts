@@ -205,6 +205,7 @@ async function migrateSharedWorkspaceLink(params: {
   relative: string;
   target: string;
   relativeTarget: string;
+  resumePublished: boolean;
   temporaryDirectory: () => Promise<string>;
   assertCurrent: () => void;
   signal?: AbortSignal;
@@ -224,6 +225,24 @@ async function migrateSharedWorkspaceLink(params: {
   const originalTarget = await existing(path.join(source.rootReal, relativeTarget));
   if (originalTarget || !(await existing(targetPath))?.isFile()) {
     return false;
+  }
+  const destinationPath = path.join(workspaceDir, relative);
+  const published = await existing(destinationPath);
+  if (published) {
+    const parent = path.dirname(destinationPath);
+    if (
+      !params.resumePublished ||
+      !published.isSymbolicLink() ||
+      published.nlink !== 1 ||
+      getSandboxHostPathPolicyKey(resolveSandboxHostPathViaExistingAncestor(parent)) !==
+        getSandboxHostPathPolicyKey(parent) ||
+      (await fs.readlink(destinationPath)) !== target ||
+      (await fs.readlink(path.join(source.rootReal, relative))) !== target
+    ) {
+      return false;
+    }
+    await source.remove(`./${relative}`, { signal: params.signal });
+    return true;
   }
   const destination = await root(workspaceDir, {
     mutationSymlinks: "reject",
@@ -588,6 +607,7 @@ export async function migrateSharedWorkspaceFiles(params: {
               relative,
               target,
               relativeTarget,
+              resumePublished: destinationWasEmpty,
               assertCurrent,
               signal: params.signal,
               temporaryDirectory: async () =>
