@@ -174,6 +174,11 @@ Set `AZURE_OPENAI_RESOURCE_NAME` to a single DNS label, such as `my-resource`. F
 
 See [Workspace `.env` files](/gateway/security/secrets-and-storage#workspace-env-files) for the security rationale.
 
+Set `DOCKER_CONFIG` in the Gateway launcher environment, the global `.env`, or
+`env.vars` to choose a Docker client configuration directory. OpenClaw keeps
+existing service settings across reinstalls. Workspace `.env` files and
+per-command host exec overrides cannot set `DOCKER_CONFIG`.
+
 ## Config `env` block
 
 Set variables under `env.vars`. They apply only when not already set:

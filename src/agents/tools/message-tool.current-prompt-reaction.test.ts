@@ -34,8 +34,10 @@ import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-trans
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { prepareSystemAgentRunAdmission as prepareRun } from "../admitted-run-context.js";
 import { isDeliveredMessageToolOnlySourceReplyResult } from "../embedded-agent-message-tool-source-reply.js";
+import { repairRejectedThinkingReplayInSessionManager } from "../embedded-agent-runner/thinking-replay-repair.js";
 import { guardSessionManager } from "../session-tool-result-guard-wrapper.js";
 import { SessionManager } from "../sessions/session-manager.js";
+import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
@@ -481,6 +483,47 @@ it("moves a retained tool to a steered prompt only after native transcript consu
   await expect(execute({ remove: true }, selected)).rejects.toThrow(
     "Original prompt authority revoked",
   );
+});
+
+it("moves a retained tool to a prompt steered while the transcript index is rebuilding", async () => {
+  const originalId = await persist();
+  const selected = tool();
+  const original = required(recorder.getAdmissionReceipt());
+  const target = { ...scope, storePath: original.storePath };
+  const manager = guardSessionManager(await SessionManager.openAsync(target, state.workspaceDir), {
+    ...scope,
+    runId,
+    config,
+  });
+  await manager.appendMessageAsync(
+    makeAgentAssistantMessage({
+      content: [
+        { type: "thinking", thinking: "Earlier thought", thinkingSignature: "rejected" },
+        { type: "text", text: "Earlier answer" },
+      ],
+    }),
+  );
+  const steered = prompt("Steered prompt");
+  bindSource(steered);
+  const prepared = required(await steered.resolveMessage());
+  await expect(
+    repairRejectedThinkingReplayInSessionManager({ sessionManager: manager }),
+  ).resolves.toMatchObject({ repaired: true });
+  await manager.appendMessageAsync(
+    attachRuntimeUserTurnTranscriptContext(makeUserMessage("Steered prompt", Date.now()), {
+      message: prepared,
+      recorder: steered,
+    }),
+  );
+  expect(steered.getAdmissionReceipt()).toBeUndefined();
+  await expect(execute({}, selected)).rejects.toThrow(
+    "Current WebChat prompt has not been committed.",
+  );
+  await steered.waitForRuntimePersistence();
+  const steeredId = required(steered.getAdmissionReceipt()).entryId;
+  const result = await execute({}, selected);
+  expect(result.details).toMatchObject({ messageId: steeredId, changed: true });
+  expect(reactions()[originalId]).toBeUndefined();
 });
 
 it("rejects reactions after session reset instead of adopting the successor prompt", async () => {

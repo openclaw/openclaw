@@ -1737,11 +1737,7 @@ final class NodeAppModel {
             self.gatewayHealthMonitor.stop()
             self.backgroundedAt = Date()
             self.beginBackgroundConnectionGracePeriod()
-            if self.voiceNoteRecorder.isRecording || self.voiceNoteRecorder.isRequestingPermission {
-                // Cancel first: releasing the voice-note suppression reason can
-                // schedule Voice Wake, which the background suspension must catch.
-                self.voiceNoteRecorder.cancel()
-            }
+            self.voiceNoteRecorder.interrupt()
             // Backgrounding invalidates both remote PTT and local dictation preparation.
             // Route and PTT events only advance the remote epoch so they cannot cancel
             // transcription-only permission prompts.
@@ -1977,9 +1973,7 @@ final class NodeAppModel {
             return
         }
         if enabled {
-            if self.voiceNoteRecorder.isRecording || self.voiceNoteRecorder.isRequestingPermission {
-                self.voiceNoteRecorder.cancel()
-            }
+            self.voiceNoteRecorder.interrupt()
             // Voice wake holds the microphone continuously; talk mode needs exclusive access for STT.
             // When talk is enabled from the UI, prioritize talk and pause voice wake.
             self.voiceWake.setSuppressed(true, reason: .talk)

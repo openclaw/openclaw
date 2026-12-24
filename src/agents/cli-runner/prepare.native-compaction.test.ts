@@ -411,6 +411,7 @@ it("compacts on a paired node through stdin without replaying a local prefix", a
   });
   try {
     expect(context.extraSystemPromptHash).toBe(previousHash);
+    expect(context.systemPromptReport.modelProfile).toBeUndefined();
     await expect(executePreparedCliRun(context, nativeSessionId)).resolves.toMatchObject({
       resumeCheckpointId: "summary-checkpoint",
     });

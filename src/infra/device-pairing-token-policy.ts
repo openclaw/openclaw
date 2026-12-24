@@ -125,6 +125,10 @@ export function verifyPairedDeviceToken(
   };
 }
 
+function comparablePerson(person: DeviceAuthToken["person"]) {
+  return person && { ...person, deviceScopes: normalizeDeviceAuthScopes(person.deviceScopes) };
+}
+
 export function reusablePairedDeviceToken(
   device: PairedDevice | null,
   params: {
@@ -155,7 +159,7 @@ export function reusablePairedDeviceToken(
       scopes: existing.person?.deviceScopes ?? existing.scopes,
       approvedScopes,
     }) &&
-    isDeepStrictEqual(existing.person, params.person) &&
+    isDeepStrictEqual(comparablePerson(existing.person), comparablePerson(params.person)) &&
     (params.authenticatedToken !== undefined
       ? verifyPairingToken(params.authenticatedToken, deviceAuthTokenForWire(existing))
       : !params.person ||

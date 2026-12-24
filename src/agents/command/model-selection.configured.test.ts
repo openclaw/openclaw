@@ -178,6 +178,7 @@ function createFixture(options: { manifestOwner?: boolean; sessionKey?: string }
   };
   return {
     cfg,
+    workspaceDir,
     defaults,
     custom,
     store,
@@ -535,6 +536,10 @@ describe("command selection with configured model facts", () => {
     expect(selected).toMatchObject(expectedRoute("manual"));
     expect(
       resolveCommandAuthProfileSelection({
+        cfg: fixture.cfg,
+        workspaceDir: fixture.workspaceDir,
+        providerOverride: selected.provider,
+        authProfileProvider: selected.providerForAuthProfileValidation,
         sessionEntry: selected.sessionEntryForAttempt,
         configuredAuthProfileId: "custom:default",
       }),

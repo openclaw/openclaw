@@ -467,7 +467,7 @@ src/agents/subagents/registry/subagent-registry-sweep-settle.ts	2
 src/agents/subagents/registry/subagent-registry-sweeper-retire.ts	7
 src/agents/subagents/registry/subagent-registry.mocks.shared.ts	1
 src/agents/subagents/registry/subagent-registry.ts	1
-src/agents/subagents/registry/subagent-requester-settle-identity.ts	5
+src/agents/subagents/registry/subagent-requester-settle-identity.ts	4
 src/agents/subagents/registry/subagent-requester-turn-custody.ts	2
 src/agents/subagents/registry/subagent-run-generation.ts	7
 src/agents/subagents/registry/subagent-session-cleanup.ts	8
@@ -896,7 +896,7 @@ src/gateway/server-methods/session-change-event.ts	2
 src/gateway/server-methods/session-create-durable.ts	6
 src/gateway/server-methods/session-create-project.ts	5
 src/gateway/server-methods/session-discovery-access.ts	4
-src/gateway/server-methods/session-processes.ts	8
+src/gateway/server-methods/session-processes.ts	6
 src/gateway/server-methods/session-repository-workspace-access.ts	6
 src/gateway/server-methods/session-rewind-repository-entries.ts	4
 src/gateway/server-methods/session-unread-ack.ts	4
@@ -1133,7 +1133,7 @@ src/gateway/worker-environments/session-attachment-service.ts	22
 src/gateway/worker-environments/session-attachment-session.ts	4
 src/gateway/worker-environments/session-attachment-store.ts	5
 src/gateway/worker-environments/session-placement-lifecycle.ts	6
-src/gateway/worker-environments/store-transitions.ts	3
+src/gateway/worker-environments/store-transitions.ts	2
 src/gateway/worker-environments/store-validation.ts	1
 src/gateway/worker-environments/store.kernel.ts	3
 src/gateway/worker-environments/transcript-commit-policy.ts	7
