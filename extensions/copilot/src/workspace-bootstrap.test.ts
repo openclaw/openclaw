@@ -50,6 +50,7 @@ it("includes a shared AGENTS.md that the SDK cannot discover", async () => {
       effectiveWorkspaceDir: workspaceDir,
     });
     expect(result).toContain("Shared rules.");
+    expect(result).toContain("workspace AGENTS.md overrides them");
     expect(result).not.toContain("Workspace rules.");
   } finally {
     await rm(sharedAgentsDir, { force: true, recursive: true });

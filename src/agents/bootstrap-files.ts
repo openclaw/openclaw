@@ -157,6 +157,10 @@ type BootstrapFileResolutionParams = {
   readOnlyState?: boolean;
 };
 
+// Every runtime renders the file content, so the precedence travels with it.
+const SHARED_AGENTS_NOTICE =
+  "These instructions are shared by several agents. The agent workspace AGENTS.md overrides them where they conflict.";
+
 async function loadSharedAgentsFile(
   sharedAgentsDir: string,
   warn?: (message: string) => void,
@@ -177,6 +181,9 @@ async function loadSharedAgentsFile(
   }
   file.origin = { kind: "other", rootPath };
   file.sharedAgents = true;
+  if (file.content?.trim()) {
+    file.content = `${SHARED_AGENTS_NOTICE}\n\n${file.content}`;
+  }
   return file;
 }
 

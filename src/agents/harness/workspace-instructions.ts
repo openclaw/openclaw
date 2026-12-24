@@ -1,6 +1,5 @@
 import path from "node:path";
 import type { EmbeddedContextFile } from "../embedded-agent-helpers/context-file.js";
-import { SHARED_AGENTS_CONTEXT_INSTRUCTIONS } from "../system-prompt-context-files.js";
 
 export function buildAgentWorkspaceInstructionSnapshot(
   contextFiles: readonly EmbeddedContextFile[],
@@ -26,7 +25,6 @@ export function renderAgentWorkspaceInstructionSnapshot(
     "## OpenClaw Agent Workspace Instructions",
     "",
     "OpenClaw loaded this bounded snapshot from the configured agent workspace.",
-    ...(files.some((file) => file.sharedAgents) ? [SHARED_AGENTS_CONTEXT_INSTRUCTIONS] : []),
     "",
   ];
   for (const file of files) {

@@ -159,11 +159,11 @@ it("loads a symlinked shared AGENTS.md before the workspace file only for agents
         .filter(({ basename }) => basename === "agents.md")
         .map(({ file }) => file.content);
     };
-    expect(await load("alpha")).toEqual(["Shared rules", "alpha rules"]);
-    expect(await load("alpha", "agent:alpha:subagent:task")).toEqual([
-      "Shared rules",
-      "alpha rules",
-    ]);
+    const sharedRules = expect.stringMatching(
+      /workspace AGENTS\.md overrides them.*\n\nShared rules$/u,
+    );
+    expect(await load("alpha")).toEqual([sharedRules, "alpha rules"]);
+    expect(await load("alpha", "agent:alpha:subagent:task")).toEqual([sharedRules, "alpha rules"]);
     expect(await load("beta")).toEqual(["beta rules"]);
     expect(warnings).toEqual([]);
     await fs.rm(source);

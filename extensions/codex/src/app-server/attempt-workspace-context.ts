@@ -19,6 +19,9 @@ import { flattenCodexDynamicToolFunctions, type CodexDynamicToolSpec } from "./p
 export const CODEX_NATIVE_PROJECT_DOC_BASENAMES = new Set(["agents.md"]);
 export const CODEX_MEMORY_CONTEXT_BASENAME = "memory.md";
 const CODEX_MEMORY_TOOL_NAMES = new Set(["memory_search", "memory_get"]);
+// Matches the notice core puts at the top of a shared AGENTS.md.
+const SHARED_AGENTS_NOTICE = "These instructions are shared by several agents.";
+
 const CODEX_BOOTSTRAP_CONTEXT_ORDER = new Map<string, number>([
   ["soul.md", 10],
   ["identity.md", 20],
@@ -99,6 +102,9 @@ export async function buildCodexWorkspaceBootstrapContext(params: {
   const carryInstructions = injectOpenClawContext && !params.ringZeroActive;
   const includeAgentWorkspaceInstructions =
     carryInstructions && (inheritsAgentWorkspace || restrictedProjectDocNeedsOpenClawCarrier);
+  const savedInstructions = params.agentWorkspaceDeveloperInstructions;
+  const savedSharedAgents =
+    carryInstructions && savedInstructions?.includes(SHARED_AGENTS_NOTICE) === true;
   try {
     const promptWorkspace = inheritsAgentWorkspace
       ? params.resolvedWorkspace
@@ -170,12 +176,13 @@ export async function buildCodexWorkspaceBootstrapContext(params: {
       memoryToolNames,
       memoryToolRouted,
       promptContext: renderCodexWorkspaceBootstrapPromptContext(promptContextFiles),
-      threadDeveloperInstructions: includeAgentWorkspaceInstructions
-        ? threadInstructions.instructions || params.agentWorkspaceDeveloperInstructions || ""
-        : // An empty string clears a shared file this thread received earlier.
-          threadInstructions.instructions ||
-          (carryInstructions && params.agentWorkspaceDeveloperInstructions !== undefined
-            ? ""
+      // An empty workspace file keeps the saved text; a removed shared file must not come back.
+      threadDeveloperInstructions:
+        threadInstructions.instructions ||
+        (savedSharedAgents
+          ? ""
+          : includeAgentWorkspaceInstructions
+            ? (savedInstructions ?? "")
             : undefined),
       sessionProjectGuidance:
         injectOpenClawContext && availableToolNames.has("session_project")
@@ -202,9 +209,8 @@ export async function buildCodexWorkspaceBootstrapContext(params: {
     return {
       bootstrapFiles: [],
       contextFiles: [],
-      threadDeveloperInstructions: includeAgentWorkspaceInstructions
-        ? params.agentWorkspaceDeveloperInstructions
-        : undefined,
+      threadDeveloperInstructions:
+        includeAgentWorkspaceInstructions || savedSharedAgents ? savedInstructions : undefined,
     };
   }
 }

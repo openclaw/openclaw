@@ -107,6 +107,25 @@ describe("Codex app-server attempt context", () => {
     expect(optedOut.threadDeveloperInstructions).toBe("");
   });
 
+  it("does not restore removed shared rules when the agent workspace has no AGENTS.md", async () => {
+    const workspaceDir = tempDirs.make("codex-shared-agents-workspace-");
+    const sharedAgentsDir = tempDirs.make("codex-shared-agents-");
+    await fs.writeFile(path.join(sharedAgentsDir, "AGENTS.md"), "Shared rules.");
+    const executionWorkspace = tempDirs.make("codex-shared-agents-execution-");
+    const shared = await workspaceContext(
+      workspaceDir,
+      { executionWorkspace },
+      { config: { agents: { entries: { main: { workspace: workspaceDir, sharedAgentsDir } } } } },
+    );
+    expect(shared.threadDeveloperInstructions).toContain("Shared rules.");
+    const resume = (agentWorkspaceDeveloperInstructions?: string) =>
+      workspaceContext(workspaceDir, { executionWorkspace, agentWorkspaceDeveloperInstructions });
+    expect((await resume(shared.threadDeveloperInstructions)).threadDeveloperInstructions).toBe("");
+    expect((await resume("Saved workspace rules.")).threadDeveloperInstructions).toBe(
+      "Saved workspace rules.",
+    );
+  });
+
   it("reports native AGENTS.md status without reading deferred Codex tool schemas", () => {
     let deferredSchemaReads = 0;
     const tools = [
