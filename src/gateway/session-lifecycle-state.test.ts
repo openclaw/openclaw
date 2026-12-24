@@ -208,6 +208,31 @@ describe("session lifecycle state", () => {
     });
   });
 
+  it.each([
+    ["agent:main:dashboard:wake", true],
+    ["agent:main:task:wake", true],
+    ["agent:main:notes", false],
+    ["agent:main:subagent:wake", false],
+  ])("saves a woken run's requester only for a recoverable chat (%s)", (canonicalKey, saves) => {
+    const admittedSource = {
+      kind: "gateway",
+      snapshot: { profileId: "requester" },
+    } as SessionLifecyclePatchInput["wakeOperatorSource"];
+    const { patch } = projectSessionLifecyclePatch(
+      { ...runningEntry, resumeAfterRestart: { sourceRunId: "previous", admittedSource } },
+      {
+        canonicalKey,
+        currentLifecycleGeneration: getAgentEventLifecycleGeneration(),
+        exactCronRun: false,
+        event: startEvent(1_500, "wake"),
+        wakeOperatorSource: admittedSource,
+      },
+    );
+    expect(patch?.resumeAfterRestart).toEqual(
+      saves ? { sourceRunId: "wake", admittedSource } : undefined,
+    );
+  });
+
   it("preserves an already paused goal on run failure", async () => {
     const entry = { ...goalEntry, goal: { ...goalEntry.goal!, status: "paused" as const } };
     expect((await persistLifecycle(entry, goalFailure)).goal).toEqual(entry.goal);

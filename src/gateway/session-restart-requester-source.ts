@@ -4,6 +4,22 @@ import { readReplyOperationPermissionCeiling } from "../sessions/session-control
 import type { QueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import { captureOrdinaryOperatorRecoverySource } from "./operator-run-recovery-source.js";
 
+export function captureSessionWakeOperatorSource(
+  operation: ReplyOperation | undefined,
+): QueuedOperatorRecoverySource | undefined {
+  const claim = operation && getSessionControllerEntryForOperation(operation).mailbox?.claim;
+  if (claim?.operation !== operation) {
+    return undefined;
+  }
+  const run = claim?.sources[0]?.run;
+  const provenance = run?.inputProvenance;
+  return !run?.scheduledAutomation &&
+    provenance?.kind === "internal_system" &&
+    (provenance.sourceTool === "exec" || provenance.sourceTool === "tool_handoff")
+    ? captureSessionRestartOperatorSource(operation)
+    : undefined;
+}
+
 export function captureSessionRestartOperatorSource(
   operation: ReplyOperation | undefined,
 ): QueuedOperatorRecoverySource | undefined {

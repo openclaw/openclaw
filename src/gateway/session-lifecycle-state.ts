@@ -32,7 +32,10 @@ import { runOutsideAsyncWorkScope, trackAsyncWork } from "../shared/async-work-s
 import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
 import { isProviderErrorDetailsEnabled } from "../shared/provider-run-failure-presentation.js";
 import { resolveLifecycleFailureSummary } from "./session-lifecycle-projection.js";
-import { captureSessionRestartOperatorSource } from "./session-restart-requester-source.js";
+import {
+  captureSessionRestartOperatorSource,
+  captureSessionWakeOperatorSource,
+} from "./session-restart-requester-source.js";
 import { readVisibleSessionActivityAt } from "./session-row-transcript-backfill.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
 
@@ -76,12 +79,18 @@ export function captureSessionLifecycleContext(
       ? true
       : undefined;
   const clientRunId = params.clientRunId ?? params.event.clientRunId;
-  const operation = resumeOnShutdown
-    ? ((runId ? findSessionControllerOperationByRunId(runId) : undefined) ??
-      (clientRunId ? findSessionControllerOperationByRunId(clientRunId) : undefined))
-    : undefined;
-  const restartOperatorSource = captureSessionRestartOperatorSource(operation);
-  return { config, resumeOnShutdown, restartOperatorSource } as const;
+  const started = resolveLifecyclePhase(params.event) === "start";
+  const operation =
+    resumeOnShutdown || started
+      ? ((runId ? findSessionControllerOperationByRunId(runId) : undefined) ??
+        (clientRunId ? findSessionControllerOperationByRunId(clientRunId) : undefined))
+      : undefined;
+  return {
+    config,
+    resumeOnShutdown,
+    restartOperatorSource: resumeOnShutdown && captureSessionRestartOperatorSource(operation),
+    wakeOperatorSource: started ? captureSessionWakeOperatorSource(operation) : undefined,
+  } as const;
 }
 
 export function prepareGatewaySessionLifecycleEvent(
@@ -92,7 +101,7 @@ export function prepareGatewaySessionLifecycleEvent(
   if (!phase) {
     return async () => {};
   }
-  const { config, resumeOnShutdown, restartOperatorSource } = context;
+  const { config, resumeOnShutdown, restartOperatorSource, wakeOperatorSource } = context;
   const runId = params.event.runId;
   const load = () =>
     loadGatewaySessionEntryReadOnlyInWorker({
@@ -120,6 +129,7 @@ export function prepareGatewaySessionLifecycleEvent(
         config,
         resumeOnShutdown,
         restartOperatorSource,
+        wakeOperatorSource,
       );
     } catch (error) {
       if (
@@ -140,6 +150,7 @@ export function prepareGatewaySessionLifecycleEvent(
                 config,
                 resumeOnShutdown,
                 restartOperatorSource,
+                wakeOperatorSource,
               ),
           },
         )
@@ -157,6 +168,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
   config: OpenClawConfig,
   resumeOnShutdown?: true,
   restartOperatorSource?: ReturnType<typeof captureSessionRestartOperatorSource>,
+  wakeOperatorSource?: ReturnType<typeof captureSessionWakeOperatorSource>,
 ): Promise<void> {
   const { entry: previousEntry } = sessionEntry;
   if (!previousEntry) {
@@ -249,6 +261,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
           exactCronRun: parseCronRunScopeSuffix(sessionEntry.canonicalKey).runId !== undefined,
           gatewayShutdown: resumeOnShutdown,
           restartOperatorSource,
+          wakeOperatorSource,
           visibleActivityAt,
           expectedWriter: params.expectedWriter,
           providerReview: providerReview

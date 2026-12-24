@@ -8,11 +8,10 @@ import { isMemoryScribeSelection } from "../agents/knowledge-scribe-scope.js";
 import { captureOperatorModelPolicySnapshot } from "../agents/operator-model-policy.js";
 import type { PreparedOperatorModelPolicy } from "../agents/operator-model-policy.types.js";
 import { createRestartResumeMarker } from "../config/sessions/session-restart-resume-scope.js";
-import { restartResumeSkipReason } from "../config/sessions/session-run-lifecycle-projection.js";
+import { savesRunRequester } from "../config/sessions/session-run-lifecycle-projection.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadPairedDevicePairingStoreRecordReadOnly } from "../infra/device-pairing-store-readonly.js";
-import { parseAgentSessionKey } from "../routing/session-key.js";
 import { intersectOperatorScopes } from "../shared/operator-scope-compat.js";
 import type { prepareUserProfileIdentity } from "../state/user-profile-list.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
@@ -43,12 +42,7 @@ export function captureChatRunRecoveryStart(params: {
   const memoryImport = isMemoryScribeSelection(params.memoryImport)
     ? params.memoryImport
     : undefined;
-  const sessionKind = parseAgentSessionKey(params.sessionKey)?.rest.split(":", 1)[0];
-  if (
-    !memoryImport &&
-    ((sessionKind !== "task" && sessionKind !== "dashboard") ||
-      restartResumeSkipReason(params.sessionKey, params.entry, false))
-  ) {
+  if (!memoryImport && !savesRunRequester(params.sessionKey, params.entry)) {
     return undefined;
   }
   const admittedSource = captureOrdinaryOperatorRecoverySource(params.authority);

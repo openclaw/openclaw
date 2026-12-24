@@ -10,6 +10,7 @@ import {
   isAcpSessionKey,
   isCronSessionKey,
   isSubagentSessionKey,
+  parseAgentSessionKey,
 } from "../../routing/session-key.js";
 import type { ProviderReviewTerminalFact } from "../../sessions/provider-review-terminal.js";
 import {
@@ -34,6 +35,7 @@ export type SessionLifecyclePatchInput = {
   exactCronRun: boolean;
   gatewayShutdown?: true;
   restartOperatorSource?: NonNullable<SessionEntry["resumeAfterRestart"]>["operatorSource"];
+  wakeOperatorSource?: NonNullable<SessionEntry["resumeAfterRestart"]>["admittedSource"];
   providerReview?: SessionLifecycleProviderReview;
   visibleActivityAt?: number;
   expectedWriter?: {
@@ -129,6 +131,13 @@ export function restartResumeSkipReason(
     return "archived";
   }
   return entry?.incognito ? "incognito" : undefined;
+}
+
+export function savesRunRequester(sessionKey: string, entry?: SessionEntry): boolean {
+  const kind = parseAgentSessionKey(sessionKey)?.rest.split(":", 1)[0];
+  return (
+    (kind === "task" || kind === "dashboard") && !restartResumeSkipReason(sessionKey, entry, false)
+  );
 }
 
 function isFiniteTimestamp(value: unknown): value is number {
@@ -442,6 +451,16 @@ export function projectSessionLifecyclePatch(
     patch.resumeAfterRestart = createRestartResumeMarker({
       sourceRunId: patch.lifecycleRunId,
       operatorSource: params.restartOperatorSource ?? { kind: "unavailable", reason: "no-source" },
+    });
+  } else if (
+    phase === "start" &&
+    patch.lifecycleRunId &&
+    params.wakeOperatorSource?.kind === "gateway" &&
+    savesRunRequester(params.canonicalKey, entry)
+  ) {
+    patch.resumeAfterRestart = createRestartResumeMarker({
+      sourceRunId: patch.lifecycleRunId,
+      admittedSource: params.wakeOperatorSource,
     });
   } else if (
     eventRunId &&

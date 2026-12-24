@@ -82,6 +82,8 @@ const fresh = (cycle: number) => `FRESH_AFTER_RESTART_${cycle}`;
 const CRASH_QUEUED = "QUEUED_BEFORE_RESTART_2_0";
 const AFTER_CRASH = "FRESH_AFTER_CRASH_WORKS";
 const WARMUP = "COMPACTION_HISTORY_TO_SUMMARIZE";
+const COMMAND_WAKE = "WAKE_AFTER_COMMAND";
+const COMMAND_RESULT = "COMMAND_FINISHED";
 const MEMORY_IMPORT_NOTE = "The restart fixture project is called Copper Wren.";
 const SETTLE_RESTART_ROOT = "SETTLE_RESTART_ROOT";
 const SETTLE_RESTART_LEAF = "SETTLE_RESTART_LEAF";
@@ -386,6 +388,19 @@ async function providerFixture(signal: AbortSignal, childTimer = false) {
             return;
           }
           const id = `${cycle}:${name}`;
+          if (input.includes(COMMAND_WAKE) && !current.includes(COMMAND_RESULT)) {
+            if (issued.has(id)) {
+              text("Waiting for the command.");
+              return;
+            }
+            issued.add(id);
+            const script = `setTimeout(()=>console.log(${JSON.stringify(COMMAND_RESULT.toLowerCase())}.toUpperCase()),1000)`;
+            tool("exec", {
+              command: `${JSON.stringify(process.execPath)} -e ${JSON.stringify(script)}`,
+              background: true,
+            });
+            return;
+          }
           if (!issued.has(id) && (name === "tool" || name === "background")) {
             issued.add(id);
             const callback = `${origin}/tool/${cycle}/${name}`;
@@ -1350,11 +1365,15 @@ it
           return;
         }
         const crash = scenario === "crashed task and dashboard runs";
-        const cycles = crash ? [0, 1, 2] : [0, 1];
+        const crashKeys = [
+          "task:restart-0",
+          "task:restart-1",
+          "dashboard:restart-2",
+          "dashboard:wake",
+        ];
+        const cycles = crash ? [0, 1, 2, 3] : [0, 1];
         const sessionKeyFor = (cycle: number) =>
-          crash
-            ? `agent:other:${cycle === 2 ? "dashboard" : "task"}:restart-${cycle}`
-            : key(cycle, "stream");
+          crash ? `agent:other:${crashKeys[cycle]}` : key(cycle, "stream");
         for (const cycle of cycles) {
           client = await connectAs(cycle === 0 ? deniedUser : healthyUser);
           if (cycle === 0) {
@@ -1382,7 +1401,9 @@ it
                 })
               : await client.call<{ runId: string }>("chat.send", {
                   sessionKey,
-                  message: queuedFollowup ?? marker(cycle, "stream"),
+                  message:
+                    queuedFollowup ??
+                    `${marker(cycle, "stream")}${cycle === 3 ? ` ${COMMAND_WAKE}` : ""}`,
                   idempotencyKey: randomUUID(),
                   ...(queuedFollowup ? { queueMode: "followup" } : {}),
                 });
@@ -1442,8 +1463,10 @@ it
         for (const cycle of cycles) {
           if (crash) {
             const savedMarker = asRecord(saved(cycle)?.resumeAfterRestart);
+            const interruptedRunId = saved(cycle)?.lifecycleRunId;
+            expect(interruptedRunId === runIds.get(cycle)).toBe(cycle !== 3);
             expect(savedMarker).toMatchObject({
-              sourceRunId: runIds.get(cycle),
+              sourceRunId: interruptedRunId,
               admittedSource: { kind: "gateway" },
             });
             expect(savedMarker?.operatorSource).toBeUndefined();
