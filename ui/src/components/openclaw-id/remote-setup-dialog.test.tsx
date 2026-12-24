@@ -1365,6 +1365,23 @@ it.each([
   }
 });
 
+it("doesn't claim another admin's upgrade by watching it", async () => {
+  vi.stubGlobal("sessionStorage", createStorageMock());
+  const { h } = mountUpgrade("available", {
+    ...upgrade("switching"),
+    channel: null,
+    owner: false,
+    accountSignIn: "device",
+    remoteAccessSetup: "personal_admin",
+  });
+  await waitForSolid(() => expect(remoteSetupAction(h.gateway)).toBeTruthy());
+  const opened = remoteSetupAction(h.gateway)!.open();
+  await shows("Switching remote access…");
+  expect(sessionStorage.getItem(`openclaw.remoteUpgrade.${hostname}`)).toBeNull();
+  await click("Close");
+  await opened;
+});
+
 it("cancels an interrupted remote upgrade with the new sign-in", async () => {
   const remote = {
     ...upgrade("preparing"),

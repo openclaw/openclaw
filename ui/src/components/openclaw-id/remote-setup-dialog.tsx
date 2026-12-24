@@ -312,7 +312,9 @@ export function showRemoteSetupDialog(options: Options) {
       const resetAttempt = (inProgress = false) => {
         attempt = false;
         switching = false;
-        options.attempt(inProgress);
+        if (!inProgress || local()) {
+          options.attempt(inProgress);
+        }
         setPrepared(undefined);
         setApproval(undefined);
         setSaved(false);
