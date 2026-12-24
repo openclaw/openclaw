@@ -42,7 +42,6 @@ export function setMdOcPath(ast: MdAst, path: OcPath, newValue: string): MdAst {
     if (invalidValue || wouldDropComment) {
       throw new OcPathEditError("unresolved");
     }
-    // A block header comment falls inside the value range being replaced.
     const props = value.srcToken?.type === "block-scalar" ? value.srcToken.props : undefined;
     const header = props?.[0];
     const comment = props?.find((token) => token.type === "comment");
