@@ -356,7 +356,8 @@ describe("SessionLinkTitler", () => {
       oldPreview.resolve(previewResponse({ title: "Previous Gateway" }));
       await decorating;
     }
-    request.mockResolvedValue(previewResponse({ title: "Current Gateway" }));
+    const replacementPreview = Promise.withResolvers<ReturnType<typeof previewResponse>>();
+    request.mockImplementation(() => replacementPreview.promise);
     if (change === "replacement") {
       const replacement = createTitler([], request);
       titler.client = replacement.titler.client;
@@ -374,7 +375,10 @@ describe("SessionLinkTitler", () => {
     await decorating;
     expect(previous.textContent).toBe(state === "cached" ? "Previous Gateway" : SESSION_KEY);
     const current = state === "cached" ? previous : sessionAnchor();
-    await decorate(titler, current);
+    const refreshing = decorate(titler, current);
+    expect(current.textContent).toBe(SESSION_KEY);
+    replacementPreview.resolve(previewResponse({ title: "Current Gateway" }));
+    await refreshing;
 
     expect(current.textContent).toBe("Current Gateway");
     expect(request).toHaveBeenCalledTimes(2);

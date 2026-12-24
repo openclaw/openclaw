@@ -28,6 +28,7 @@ import {
   registerHeadlessToolSearchCatalog,
 } from "../../tool-search-catalog.js";
 import { createToolSearchTools } from "../../tool-search.js";
+import { prepareEmbeddedAttemptBundleTools } from "./attempt-bundle-tools.js";
 import { createAttemptSetupFixture } from "./attempt-setup.test-support.js";
 import { getHoisted, resetEmbeddedAttemptHarness } from "./attempt-spawn-workspace.test-support.js";
 import { prepareEmbeddedAttemptToolCatalog } from "./attempt-tool-catalog.js";
@@ -304,6 +305,20 @@ it.each([
   { name: "native execution denied", provider: "openai", executionDenied: true, expected: false },
   { name: "native tools disabled", provider: "openai", toolsDisabled: true, expected: false },
   { name: "native raw run", provider: "openai", raw: true, expected: false },
+  {
+    name: "native withheld from children by deployment policy",
+    provider: "openai",
+    gatewayPolicy: { allow: ["sessions_spawn"] },
+    expected: false,
+    callable: true,
+  },
+  {
+    name: "native withheld from children by a deployment action rule",
+    provider: "openai",
+    gatewayPolicy: { allow: ["web_search"], actions: { web_search: ["query"] } },
+    expected: false,
+    callable: true,
+  },
 ])("keeps search guidance and admission truthful for $name on rebuild", async (scenario) => {
   const config: OpenClawConfig = {
     session: { store: storePath },
@@ -313,10 +328,12 @@ it.each([
       toolSearch: { enabled: false },
       ...(scenario.deny ? { deny: ["web_search"] } : {}),
       ...(scenario.disabled ? { web: { search: { enabled: false } } } : {}),
+      gatewayPolicy: scenario.gatewayPolicy,
     },
   };
   codingTools.mockImplementation((options) => {
     options?.onWebSearchConfiguration?.(scenario.configured === true);
+    options?.inheritedToolAllowlistRef?.push("sessions_spawn");
     return [];
   });
   await using fixture = await createFixture({
@@ -343,9 +360,20 @@ it.each([
     expect(codingTools.mock.calls[0]?.[0]?.modelAuthProfileId).toBe("selected-search-profile");
   }
   expect(result.webSearchUnconfigured).toBe(scenario.expected);
+  const setup = createAttemptSetupFixture({ sandboxSessionKey: attempt.sessionKey! });
+  await prepareEmbeddedAttemptBundleTools({
+    agentDir: state.agentDir(),
+    attempt,
+    setup,
+    isRawModelRun: scenario.raw === true,
+    preparedToolBase: result,
+  });
+  expect(result.inheritedToolAllowlist).toEqual(
+    scenario.callable && !scenario.gatewayPolicy ? ["web_search"] : [],
+  );
   const catalog = await prepareEmbeddedAttemptToolCatalog({
     attempt,
-    setup: createAttemptSetupFixture({ sandboxSessionKey: attempt.sessionKey! }),
+    setup,
     preparedToolBase: result,
     bundleTools: { clientTools: undefined, uncompactedEffectiveTools: result.toolsRaw },
     abortSignal: result.toolAbortSignal,
