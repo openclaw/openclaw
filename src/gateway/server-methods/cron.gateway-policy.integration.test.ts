@@ -4194,6 +4194,18 @@ it("renews a chat-made automation turned on directly by the same person after th
         expect(stored().operatorSource?.source).toEqual(source);
         await expect.soft(admit()).rejects.toThrow("OpenClaw's sign-in token or password changed");
 
+        await update(ownerId, "new-generation", direct.id, "control-ui", {
+          enabled: true,
+          description: "Updated description",
+        });
+        expect(stored(direct.id)).toMatchObject({
+          description: "Updated description",
+          enabled: true,
+          operatorSource: { source: directSource },
+        });
+        await expect(admit(direct.id)).rejects.toThrow(
+          "OpenClaw's sign-in token or password changed",
+        );
         await update(ownerId, "new-generation", direct.id, "internal", {
           schedule: { kind: "every", everyMs: 7200000 },
         });
@@ -4211,7 +4223,15 @@ it("renews a chat-made automation turned on directly by the same person after th
         await expect(admit(direct.id)).rejects.toThrow(
           "OpenClaw's sign-in token or password changed",
         );
-        await update(ownerId, "new-generation", direct.id);
+        await cron.update(direct.id, { enabled: false });
+        await update(ownerId, "new-generation", direct.id, "control-ui", {
+          enabled: true,
+          schedule: { kind: "every", everyMs: 10800000 },
+        });
+        expect(stored(direct.id)).toMatchObject({
+          enabled: true,
+          schedule: { kind: "every", everyMs: 10800000 },
+        });
         const renewedDirect = expectDefined(await admit(direct.id), "renewed direct admission");
         expect(renewedDirect.authority.scopes).toEqual(["operator.write"]);
         renewedDirect.release();

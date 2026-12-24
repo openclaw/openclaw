@@ -781,8 +781,8 @@ export const cronHandlers: GatewayRequestHandlers = {
         !currentJob.requiresOperatorSource &&
         !executionChanged &&
         patch.enabled === true &&
+        (!currentJob.enabled || singleField) &&
         sealed !== undefined &&
-        sealed.executionRevision === operatorSourceExecutionRevision &&
         (!currentJob.streamOperatorSource || sealed.source.kind === "gateway") &&
         sealed.source.snapshot.sharedGeneration !== undefined &&
         sealed.source.snapshot.sharedGeneration !== sharedGeneration &&
@@ -791,6 +791,9 @@ export const cronHandlers: GatewayRequestHandlers = {
           context,
           assertCurrent: sessionMutationCommitGuard,
         }));
+      if (renewSignIn) {
+        expectedRevision ??= resolveCronJobConfigRevision(currentJob);
+      }
       const ownerSaving =
         !sealed &&
         !changingOwner &&
