@@ -26,6 +26,7 @@ import {
 } from "../../failover/user-copy.js";
 import { OAUTH_ACCESS_HASH } from "../../model-auth-runtime-shared.js";
 import { isConfigBackedInlineProviderApiKey } from "../../model-auth.js";
+import { getModelProviderRequestTransport } from "../../provider-request-config.js";
 import { log } from "../logger.js";
 import type { TraceAttempt } from "../types.js";
 import { resolveAuthProfileFailureReason } from "./auth-profile-failure-policy.js";
@@ -262,11 +263,14 @@ export function createEmbeddedRunFailoverRetryController(input: {
 
   const isOffline = async () => {
     const { effectiveModel, pluginHarnessOwnsTransport } = preparedRuntime.snapshot();
+    const request = effectiveModel && getModelProviderRequestTransport(effectiveModel);
     return (
       params.retryConnectionErrors !== false &&
       transientRetryBudget !== 0 &&
       !pluginHarnessOwnsTransport &&
       effectiveModel?.baseUrl !== undefined &&
+      !request?.proxy &&
+      !request?.tls &&
       (await isNetworkOffline(effectiveModel.baseUrl, params.abortSignal))
     );
   };
@@ -452,10 +456,13 @@ export function createEmbeddedRunFailoverRetryController(input: {
         recordDecision("rejected", "connection_retry_disabled");
         return false;
       }
-      const noFallbackAvailable =
-        !hasFallback || retry.failoverEligible === false || modelWorkState.network === "wait";
+      const noFallbackAvailable = !hasFallback || retry.failoverEligible === false;
       const connectionFailed = retry.reason === "timeout" || retry.reason === "tls_certificate";
-      if (noFallbackAvailable && connectionFailed && (await isOffline())) {
+      if (
+        (noFallbackAvailable || modelWorkState.network === "wait") &&
+        connectionFailed &&
+        (await isOffline())
+      ) {
         await waitForNetwork(retry.onNetworkWait);
         recordDecision("accepted", "network_returned");
         return true;

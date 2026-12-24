@@ -500,19 +500,22 @@ describe("runEmbeddedAgentEntry", () => {
   });
 
   it.each([false, true])(
-    "starts over once when the network was gone, unless work was done: %s",
-    async (hasModelWork) => {
+    "starts over once when the network was gone, unless a fallback did work: %s",
+    async (fallbackWorked) => {
       const answers: (boolean | undefined)[] = [];
       usePrimaryFallback((params) => {
         answers.push(params.startsOver?.(), params.startsOver?.());
       });
       await runEntry({
-        runCandidate: async (provider, model, { modelWorkState }) => {
-          Object.assign(modelWorkState ?? {}, { network: "offline", hasModelWork });
+        runCandidate: async (provider, model, { modelWorkState, observeMeteredPhase }) => {
+          Object.assign(modelWorkState ?? {}, { network: "offline", hasModelWork: true });
+          if (fallbackWorked) {
+            observeMeteredPhase?.("tool_execution_started");
+          }
           return makeResult({ provider, model });
         },
       });
-      expect(answers).toEqual([!hasModelWork, false]);
+      expect(answers).toEqual([!fallbackWorked, false]);
     },
   );
 

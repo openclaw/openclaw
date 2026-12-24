@@ -101,9 +101,13 @@ time limit of a scheduled job. With `retry.provider.maxRetries` set to `0`, the 
 To tell this apart from a provider that is down, OpenClaw checks after a failed model
 request whether the provider, `docs.openclaw.ai` or `github.com` answers. It sends them
 no data from your chat. If any of them answers, the limits above apply. On a network that
-allows only the provider and uses no proxy, a provider outage also looks like being
-offline. Runtimes that make their own model requests, such as Codex and CLI backends, keep
-their own behavior.
+allows only the provider, a provider outage also looks like being offline.
+
+These keep the limits above and do not wait:
+
+- Models on this computer or your local network.
+- Providers with their own `request.proxy` or `request.tls` settings.
+- Runtimes that make their own model requests, such as Codex and CLI backends.
 
 ### What happens to finished work
 

@@ -1,14 +1,9 @@
-import { EventEmitter } from "node:events";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const network = vi.hoisted(() => ({
-  /** What the name servers of the network answer. */
   dns: {} as Record<string, string>,
-  /** Names only this computer knows, such as those in its hosts file. */
   hostsFile: {} as Record<string, string>,
-  /** The certificate name each reachable address presents. */
-  answering: {} as Record<string, string>,
-  connections: 0,
+  answering: [] as string[],
 }));
 
 function resolveFrom(...tables: Record<string, string>[]) {
@@ -19,24 +14,6 @@ function resolveFrom(...tables: Record<string, string>[]) {
     }
     return address;
   };
-}
-
-function connect({ host }: { host: string }) {
-  network.connections += 1;
-  const name = network.answering[host];
-  const socket = Object.assign(new EventEmitter(), {
-    destroy: () => {},
-    getPeerCertificate: () => ({ subject: {}, subjectaltname: `DNS:${name}` }),
-  });
-  queueMicrotask(() => {
-    if (name) {
-      socket.emit("connect");
-      socket.emit("secureConnect");
-    } else {
-      socket.emit("error", new Error("unreachable"));
-    }
-  });
-  return socket;
 }
 
 // mock-isolation: the machine running the tests cannot be taken offline.
@@ -51,14 +28,6 @@ vi.mock("node:dns/promises", async (importOriginal) => ({
     resolve6 = async () => [];
   },
 }));
-vi.mock("node:net", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:net")>()),
-  connect,
-}));
-vi.mock("node:tls", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:tls")>()),
-  connect,
-}));
 
 const { isNetworkOffline } = await import("./network-offline.js");
 
@@ -66,34 +35,52 @@ const MODEL = "models.example.test";
 const online = {
   dns: { [MODEL]: "44.0.0.10", "docs.openclaw.ai": "44.0.0.20", "github.com": "44.0.0.30" },
   hostsFile: {},
-  answering: { "44.0.0.10": MODEL, "44.0.0.20": "docs.openclaw.ai", "44.0.0.30": "github.com" },
+  answering: [MODEL, "docs.openclaw.ai", "github.com"],
 };
+const request = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+  const { hostname } = new URL(input instanceof Request ? input.url : input);
+  if (!network.answering.includes(hostname) && !network.answering.includes("*")) {
+    throw new TypeError("fetch failed");
+  }
+  return new Response(null, { status: 404 });
+});
 
 beforeEach(() => {
-  vi.unstubAllEnvs();
   for (const name of ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"]) {
     vi.stubEnv(name, "");
   }
-  Object.assign(network, structuredClone(online), { connections: 0 });
+  vi.stubGlobal("fetch", request);
+  request.mockClear();
+  Object.assign(network, structuredClone(online));
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
 });
 
 it.each([
-  ["the internet is gone but the router still answers names", { answering: {} }, true],
+  ["the internet is gone but the router still answers names", { answering: [] }, true],
   [
     "the router answers every name with its own page",
-    { dns: { "*": "192.168.7.1" }, answering: { "192.168.7.1": "router.lan" } },
+    { dns: { "*": "192.168.7.1" }, answering: ["*"] },
     true,
   ],
-  ["only the provider is down", { answering: { "44.0.0.30": "github.com" } }, false],
-  ["only the provider can be reached", { answering: { "44.0.0.10": MODEL } }, false],
+  ["only the provider is down", { answering: ["github.com"] }, false],
+  ["only the provider can be reached", { answering: [MODEL] }, false],
+  [
+    "a VPN gives every name an address of its own",
+    { dns: { "*": "198.18.0.5" }, answering: ["github.com"] },
+    false,
+  ],
   [
     "the model is on the local network",
-    { dns: { ...online.dns, [MODEL]: "192.168.7.5" }, answering: {} },
+    { dns: { ...online.dns, [MODEL]: "192.168.7.5" }, answering: [] },
     false,
   ],
   [
     "only this computer knows the local model's name",
-    { dns: {}, hostsFile: { [MODEL]: "192.168.7.5" }, answering: {} },
+    { dns: {}, hostsFile: { [MODEL]: "192.168.7.5" }, answering: [] },
     false,
   ],
 ])("judges the network when %s", async (_name, state, offline) => {
@@ -101,9 +88,19 @@ it.each([
   await expect(isNetworkOffline(`https://${MODEL}/v1`)).resolves.toBe(offline);
 });
 
-it("never contacts another host for a model on this computer", async () => {
-  Object.assign(network, { dns: {}, answering: {} });
-  await expect(isNetworkOffline("http://127.0.0.1:11434")).resolves.toBe(false);
-  await expect(isNetworkOffline("http://localhost:11434")).resolves.toBe(false);
-  expect(network.connections).toBe(0);
+it("asks only for headers and sends nothing about the model request", async () => {
+  await isNetworkOffline(`https://${MODEL}/v1?key=secret`);
+  for (const [url, init] of request.mock.calls) {
+    expect(init).toMatchObject({ method: "HEAD" });
+    expect(String(url)).not.toMatch(/v1|secret/);
+  }
 });
+
+it.each(["http://127.0.0.1:11434", "http://localhost:11434", "http://192.168.7.5:8080"])(
+  "never contacts another host for a model at %s",
+  async (url) => {
+    Object.assign(network, { dns: {}, answering: [] });
+    await expect(isNetworkOffline(url)).resolves.toBe(false);
+    expect(request).not.toHaveBeenCalled();
+  },
+);

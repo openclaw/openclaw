@@ -440,11 +440,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
         },
         prepareAgentHarnessRuntime: prepareHarnessRuntime,
         startsOver: () => {
-          if (
-            modelWorkState.network !== "offline" ||
-            modelWorkState.hasModelWork ||
-            params.abortSignal?.aborted
-          ) {
+          if (modelWorkState.network !== "offline" || params.abortSignal?.aborted) {
             return false;
           }
           modelWorkState.network = "wait";
@@ -631,6 +627,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                 observeMeteredPhase: (phase) => {
                   if (phase === "assistant_output_started" || phase === "tool_execution_started") {
                     modelWorkState.hasModelWork = true;
+                    modelWorkState.network = undefined;
                   }
                   if (
                     phase === "model_call_started" ||

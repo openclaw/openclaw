@@ -25,6 +25,7 @@ vi.mock("../../../infra/backoff.js", async () => {
 });
 
 import type { CommandQueueEnqueueFn } from "../../../process/command-queue.types.js";
+import { attachModelProviderRequestTransport } from "../../provider-request-config.js";
 import { log } from "../logger.js";
 import { withReleasableExecutionCapacity } from "./execution-capacity.js";
 import {
@@ -783,4 +784,19 @@ it("tries the fallback before waiting, and waits once the fallback has failed", 
   const onNetworkWait = vi.fn();
   await checkRetry({ ...failure, onNetworkWait });
   expect(onNetworkWait).toHaveBeenCalledOnce();
+
+  controller = createRetryController({ ...run, runParams: { modelWorkState, timeoutMs: 2 } });
+  await checkRetry({ reason: "overloaded", failoverEligible: true }, false);
+});
+
+it("leaves a provider with its own proxy on the usual retries", async () => {
+  const effectiveModel = attachModelProviderRequestTransport(
+    { baseUrl: "https://models.example.test/v1" },
+    { proxy: { mode: "explicit-proxy", url: "http://proxy.example.test:3128" } },
+  );
+  const snapshot = () => ({ ...remoteRuntime.snapshot(), effectiveModel });
+  controller = createRetryController({ runtime: { snapshot } });
+  await checkRetry({ reason: "timeout", onRetry });
+  expect(onRetry).toHaveBeenCalledOnce();
+  expect(mocks.isNetworkOffline).not.toHaveBeenCalled();
 });
