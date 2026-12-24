@@ -107,8 +107,17 @@ export function hasGatewayOwnerToolAuthority(
   return operatorAuthority ? operatorAuthority.grant.owner : senderIsOwner === true;
 }
 
-function retainsOwnerTool(toolName: string, scheduledOwner: boolean): boolean {
-  return scheduledOwner ? toolName !== "intent" : retainedOperatorToolNames.has(toolName);
+function retainsOwnerTool(
+  toolName: string,
+  senderIsOwner: boolean | undefined,
+  scheduledOwner: boolean,
+): boolean {
+  if (senderIsOwner === true) {
+    return true;
+  }
+  return scheduledOwner && senderIsOwner === undefined
+    ? toolName !== "intent"
+    : retainedOperatorToolNames.has(toolName);
 }
 
 export function assertGatewayOwnerToolAuthority(
@@ -123,7 +132,7 @@ export function assertGatewayOwnerToolAuthority(
   }
   if (
     !hasGatewayOwnerToolAuthority(senderIsOwner, operatorAuthority, turnTainted) ||
-    (senderIsOwner !== true && !retainsOwnerTool(toolName, scheduledOwner))
+    !retainsOwnerTool(toolName, senderIsOwner, scheduledOwner)
   ) {
     throw new Error(
       turnTainted && senderIsOwner !== true
@@ -142,7 +151,7 @@ export function resolveGatewayOwnerOnlyToolDenylist(
   if (operatorAuthority) {
     const eligible = hasGatewayOwnerToolAuthority(senderIsOwner, operatorAuthority, turnTainted);
     return GATEWAY_OWNER_ONLY_CORE_TOOLS.filter(
-      (name) => !eligible || (senderIsOwner !== true && !retainsOwnerTool(name, scheduledOwner)),
+      (name) => !eligible || !retainsOwnerTool(name, senderIsOwner, scheduledOwner),
     );
   }
   return GATEWAY_OWNER_ONLY_CORE_TOOLS.filter(

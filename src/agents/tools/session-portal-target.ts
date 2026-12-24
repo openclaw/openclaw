@@ -48,8 +48,7 @@ export function prepareSessionPortalToolAccess(input: {
       ? prepareSessionPortalToolTarget(input)
       : undefined;
   const operatorAuthority = input.pluginExecutionAuthority;
-  const scheduledOwner =
-    input.senderIsOwner === undefined && readScheduledToolTargets(input)?.jobOwnerSource === true;
+  const scheduledOwner = readScheduledToolTargets(input)?.jobOwnerSource === true;
   const hasIndependentAuthority = (name: string) =>
     (operatorAuthority?.participationCeiling &&
       participationAllowsTool(operatorAuthority.participationCeiling, name)) ||
