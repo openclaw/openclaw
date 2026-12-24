@@ -55,6 +55,8 @@ export type ChromeCdpDiagnostic =
       dnsTerminal?: boolean;
       /** The policy denial was observed during discovery, not on the configured endpoint itself. */
       discoveryPhase?: true;
+      /** Hostname the denial names, when the policy message includes it (redirect destination). */
+      redirectDestination?: string;
     };
 
 export type ChromeVersion = {
@@ -275,36 +277,7 @@ export function chromeReachabilityFailureDiagnostic(
     ...(classification.kind === "policy-blocked" ? { policyReason: classification.reason } : {}),
     ...(classification.kind === "dns" ? { dnsTerminal: classification.terminal } : {}),
     ...(options?.discoveryPhase ? { discoveryPhase: true as const } : {}),
-  };
-}
-
-/**
- * Builds a failure diagnostic from a passive inventory probe's own error
- * without any additional network I/O, so status can report the outcome it
- * actually observed instead of a profile-wide slot.
- */
-export function passiveInventoryFailureDiagnostic(
-  cdpUrl: string,
-  startedAt: number,
-  error: unknown,
-): ChromeCdpDiagnostic {
-  const classification = classifyCdpFailure(error);
-  const code =
-    classification.kind === "dns"
-      ? ("dns_resolution_failed" as const)
-      : classifyChromeVersionError(error).code;
-  const message =
-    classification.kind === "dns"
-      ? renderCdpResolverCause(error)
-      : safeChromeCdpErrorMessage(error);
-  return {
-    ok: false,
-    code,
-    cdpUrl,
-    message,
-    elapsedMs: elapsedSince(startedAt),
-    ...(classification.kind === "policy-blocked" ? { policyReason: classification.reason } : {}),
-    ...(classification.kind === "dns" ? { dnsTerminal: classification.terminal } : {}),
+    ...(options?.discoveryPhase ? { redirectDestination: renderCdpPolicyTarget(error) } : {}),
   };
 }
 
@@ -355,6 +328,29 @@ export function renderCdpResolverCause(error: unknown): string {
     return redactSensitiveText(causeNode.message);
   }
   return safeChromeCdpErrorMessage(error);
+}
+
+/**
+ * Extracts the hostname a policy denial names, when its message includes one
+ * (blocklist and allowlist denials embed the rejected hostname).
+ */
+export function renderCdpPolicyTarget(error: unknown): string | undefined {
+  const candidates = collectErrorGraphCandidates(error, ({ cause, errors }) => [
+    cause,
+    ...(Array.isArray(errors) ? errors : []),
+  ]);
+  for (const candidate of candidates) {
+    if (!(candidate instanceof Error)) {
+      continue;
+    }
+    const blocklistMatch = candidate.message.match(
+      /(?:configured blocklist|not in allowlist): ([^\s.]+(?:\.[^\s.]+)*)/,
+    );
+    if (blocklistMatch?.[1]) {
+      return blocklistMatch[1];
+    }
+  }
+  return undefined;
 }
 
 export function formatChromeCdpDiagnostic(diagnostic: ChromeCdpDiagnostic): string {

@@ -430,18 +430,28 @@ export async function isChromeReachable(
       // report them instead of collapsing into a bare false result. A bare
       // WebSocket endpoint still falls back to its validated direct socket
       // (hosted CDP services can answer the socket while discovery fails).
+      // When that fallback also fails, keep the discovery diagnostic when it
+      // carries the observed denial (a refused handshake must not erase a
+      // policy denial); cancellation still propagates.
       const discoveryDiagnostic = chromeReachabilityFailureDiagnostic(cdpUrl, startedAt, error, {
         discoveryPhase: true,
       });
       if (isWebSocketUrl(cdpUrl)) {
-        const socketReady = await canOpenWebSocket(
-          cdpUrl,
-          timeoutMs,
-          configuredPin?.lookup,
-          signal,
-        );
-        if (socketReady) {
-          return true;
+        try {
+          const socketReady = await canOpenWebSocket(
+            cdpUrl,
+            timeoutMs,
+            configuredPin?.lookup,
+            signal,
+          );
+          if (socketReady) {
+            return true;
+          }
+        } catch (fallbackError) {
+          // The fallback handshake failed; the discovery denial (with its
+          // policy reason) is still the more actionable diagnostic.
+          signal?.throwIfAborted();
+          void fallbackError;
         }
         options?.onDiagnostic?.(discoveryDiagnostic);
         signal?.throwIfAborted();

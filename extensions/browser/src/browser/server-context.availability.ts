@@ -26,7 +26,7 @@ import {
   diagnoseChromeCdp,
   formatChromeCdpDiagnostic,
   isTerminalDnsResolutionMessage,
-  passiveInventoryFailureDiagnostic,
+  chromeReachabilityFailureDiagnostic,
 } from "./chrome.diagnostics.js";
 import {
   inspectLocalChromeHeadlessMode,
@@ -193,19 +193,38 @@ export function createProfileAvailability({
       signal,
     );
   };
-  const formatPolicyRemedy = (reason: CdpBlockReason): string =>
-    formatCdpBlockRemedy(reason, profile.name);
   const policyPhaseText = (diagnostic: ChromeCdpDiagnostic): string => {
     if (!diagnostic.ok && diagnostic.discoveryPhase === true) {
+      const destination = diagnostic.redirectDestination
+        ? ` (${diagnostic.redirectDestination})`
+        : "";
       return (
         "The endpoint answered, but its discovery response redirected to an endpoint that " +
-        "the browser SSRF policy denies. "
+        `the browser SSRF policy denies${destination}. `
       );
     }
     return !diagnostic.ok && diagnostic.code === "websocket_ssrf_blocked"
       ? "Chrome advertised a debugger endpoint that the browser SSRF policy rejected " +
           "before any debugger connection. "
       : "The endpoint was not contacted. ";
+  };
+  const policyRemedyText = (diagnostic: ChromeCdpDiagnostic, reason: CdpBlockReason): string => {
+    if (!diagnostic.ok && diagnostic.discoveryPhase === true) {
+      const destination = diagnostic.redirectDestination
+        ? ` at ${diagnostic.redirectDestination}`
+        : "";
+      return (
+        `The discovery redirect targets a denied endpoint${destination}. ` +
+        "Review the redirect destination (the Location of the discovery response) and " +
+        (reason === "blocklist"
+          ? "remove it from browser.ssrfPolicy.blockedHostnames if it is trusted."
+          : reason === "allowlist"
+            ? "allow it for this endpoint or review the hostname allowlist policy."
+            : "grant it via browser.ssrfPolicy.allowedHostnames, or set " +
+              "browser.ssrfPolicy.dangerouslyAllowPrivateNetwork=true if this network is trusted.")
+      );
+    }
+    return formatCdpBlockRemedy(reason, profile.name);
   };
   const throwRemoteCdpHttpUnavailable = (
     recorded?: ChromeCdpDiagnostic,
@@ -216,7 +235,7 @@ export function createProfileAvailability({
       return new BrowserProfileUnavailableError(
         `Remote CDP for profile "${profile.name}" is blocked by the browser SSRF policy at ${redactedProfileCdpUrl}. ` +
           policyPhaseText(diagnostic) +
-          formatPolicyRemedy(reason),
+          policyRemedyText(diagnostic, reason),
       );
     }
     if (diagnostic && !diagnostic.ok && diagnostic.code === "dns_resolution_failed") {
@@ -244,7 +263,7 @@ export function createProfileAvailability({
         getCdpReachabilityPolicy(),
       );
     } catch (err) {
-      onDiagnostic?.(passiveInventoryFailureDiagnostic(profile.cdpUrl, Date.now(), err));
+      onDiagnostic?.(chromeReachabilityFailureDiagnostic(profile.cdpUrl, Date.now(), err));
       throw err;
     }
     return targets.filter((target) => target.type === "page");
@@ -709,7 +728,7 @@ export function createProfileAvailability({
           ? isCdpBlockedByPolicyDiagnostic(diagnostic)
             ? `Remote CDP websocket for profile "${profile.name}" is blocked by the browser SSRF policy. ` +
               policyPhaseText(diagnostic) +
-              formatPolicyRemedy(policyReason)
+              policyRemedyText(diagnostic, policyReason)
             : dnsFailed
               ? `Remote CDP websocket for profile "${profile.name}" could not resolve its CDP hostname. ` +
                 `Check DNS for the CDP host. ${formatChromeCdpDiagnostic(diagnostic)}`

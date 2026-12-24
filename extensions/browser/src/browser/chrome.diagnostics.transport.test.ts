@@ -23,6 +23,7 @@ async function startCdpFixture(
     advertisedUrl?: string;
     denyWith?: "redirect" | "blocked" | "not-found" | "redirect-to";
     redirectTo?: string;
+    refuseUpgrade?: boolean;
   } = {},
 ) {
   const reached = {
@@ -89,6 +90,11 @@ async function startCdpFixture(
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
   server.on("upgrade", (request, socket, head) => {
     socket.once("close", () => disconnected.handshake.resolve());
+    if (options.refuseUpgrade) {
+      socket.write("HTTP/1.1 403 Forbidden\r\nconnection: close\r\n\r\n");
+      socket.destroy();
+      return;
+    }
     releaseUpgrade = () =>
       wss.handleUpgrade(request, socket, head, (ws) => {
         ws.once("close", () => disconnected.command.resolve());
@@ -283,12 +289,63 @@ describe("Chrome CDP diagnostic transport", () => {
   it("falls back to a working bare WebSocket after discovery fails", async () => {
     const fixture = await startCdpFixture({ denyWith: "not-found" });
     try {
-      const wsUrl = `${fixture.url.replace("http:", "ws:")}/devtools/browser/test`;
+      const wsUrl = `${fixture.url.replace("http:", "ws:")}`;
       const onDiagnostic = vi.fn();
       await expect(
         chrome.isChromeReachable(wsUrl, 1_000, undefined, undefined, { onDiagnostic }),
       ).resolves.toBe(true);
       expect(onDiagnostic).not.toHaveBeenCalled();
+      // Discovery ran first (404 on the HTTP path) before the socket fallback.
+      expect(fixture.requests).toContain("/json/version");
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it("reports the discovery denial when the bare WebSocket fallback also fails", async () => {
+    const fixture = await startCdpFixture({ denyWith: "not-found", refuseUpgrade: true });
+    try {
+      const wsUrl = `${fixture.url.replace("http:", "ws:")}`;
+      const onDiagnostic = vi.fn();
+      await expect(
+        chrome.isChromeReachable(wsUrl, 1_000, undefined, undefined, { onDiagnostic }),
+      ).resolves.toBe(false);
+      expect(onDiagnostic).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          ok: false,
+          discoveryPhase: true,
+        }),
+      );
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it("keeps the policy reason when the bare WebSocket fallback also fails", async () => {
+    const fixture = await startCdpFixture({
+      denyWith: "redirect-to",
+      redirectTo: "http://blocked-destination.example/json/version",
+      refuseUpgrade: true,
+    });
+    try {
+      const wsUrl = `${fixture.url.replace("http:", "ws:")}`;
+      const onDiagnostic = vi.fn();
+      await expect(
+        chrome.isChromeReachable(
+          wsUrl,
+          4_000,
+          { blockedHostnames: ["blocked-destination.example"] },
+          undefined,
+          { onDiagnostic },
+        ),
+      ).resolves.toBe(false);
+      expect(onDiagnostic).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          ok: false,
+          discoveryPhase: true,
+          policyReason: "blocklist",
+        }),
+      );
     } finally {
       await fixture.close();
     }
