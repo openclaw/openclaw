@@ -101,13 +101,13 @@ async function expectRefresh(
   });
 }
 
-it("leaves an export line in piped sign-in input to the provider", async () => {
+it.each(['"', ""])("leaves an export line ending in %j to the provider", async (end) => {
   vi.spyOn(process, "stdin", "get").mockReturnValue(
-    Readable.from(['export SAMPLE_API_KEY="tenant=\r\nsynthetic"\r\n']) as never,
+    Readable.from([`export SAMPLE_API_KEY="tenant=\r\nsynthetic${end}\r\n`]) as never,
   );
   const h = gateway([step({ id: "key", type: "text", sensitive: true }), done]);
   await h.run();
-  expect(h.calls).toContainEqual(next("key", 'export SAMPLE_API_KEY="tenant=synthetic"'));
+  expect(h.calls).toContainEqual(next("key", `export SAMPLE_API_KEY="tenant=synthetic${end}`));
 });
 
 it("maps normalized API-key method and agent to the exact plugin choice", async () => {

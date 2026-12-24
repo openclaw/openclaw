@@ -33,7 +33,7 @@ export async function readGatewayApiKeyParams(
     );
   }
   registerSecretValueForRedaction(apiKey);
-  registerSecretValueForRedaction(normalizePastedApiKey(apiKey));
+  registerSecretValueForRedaction(normalizePastedApiKey(apiKey) ?? apiKey);
   if (!opts.provider) {
     throw new Error("Missing --provider.");
   }

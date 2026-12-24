@@ -60,6 +60,9 @@ export async function saveModelProviderApiKey(params: {
 }> {
   const provider = normalizeManualAuthProvider(params.provider);
   const key = normalizePastedApiKey(params.apiKey);
+  if (key === undefined) {
+    throw new Error("This export line has no complete API key. Paste only the key.");
+  }
   registerSecretValueForRedaction(key);
   const validationError = !key
     ? "API key is required"

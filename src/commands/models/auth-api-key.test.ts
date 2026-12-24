@@ -789,18 +789,9 @@ it.each([
   ['export SAMPLE_API_KEY="synthetic #1"; # pragma: allowlist secret', "synthetic #1"],
   ['\u200bexport\tSAMPLE_API_KEY="synthetic-\r\n1"\t# note\r\nexport OTHER=2\r\n', "synthetic-1"],
   ["export SAMPLE_API_KEY=synthetic#1 # it's mine", "synthetic#1"],
-  ["export SAMPLE_API_KEY=synthetic#it's", "export SAMPLE_API_KEY=synthetic#it's"],
-  ["export SAMPLE_API_KEY='synthetic\\';# note", "synthetic\\"],
-  ["export SAMPLE_API_KEY=`synthetic #1` # note", "synthetic #1"],
-  ["export SAMPLE_API_KEY=synthetic\\$key # note", "synthetic\\$key"],
-  ["export SAMPLE_API_KEY=synthetic\\ #1 # note", "synthetic\\ #1"],
-  ['export SAMPLE_API_KEY="synthetic\\" # inside"', 'synthetic\\" # inside'],
-  ...Array.from("&|<>()", (end) => [
-    `export SAMPLE_API_KEY="synthetic${end}1"${end} note`,
-    `synthetic${end}1`,
-  ]),
-  ["export SAMPLE_API_KEY=", ""],
-  ["export SAMPLE_API_KEY= OTHER=synthetic-key", ""],
+  ["export SAMPLE_API_KEY='$synthetic\\';# note", "$synthetic\\"],
+  ['export SAMPLE_API_KEY="synthetic&1"&& note', "synthetic&1"],
+  ["export SAMPLE_API_KEY=synthetic| note", "synthetic"],
   ["tenant=synthetic # export A=1;", "tenant=synthetic # export A=1;"],
   ["export synthetic-literal;", "export synthetic-literal;"],
   ["\u00e9export SAMPLE_API_KEY=synthetic", "\u00e9export SAMPLE_API_KEY=synthetic"],
@@ -808,10 +799,36 @@ it.each([
   expect(normalizePastedApiKey(pasted)).toBe(key);
 });
 
-it("keeps the saved key when a pasted export line has none", async () => {
+it.each([
+  "=",
+  "= OTHER=synthetic-key",
+  " = synthetic",
+  '="<your-sample-api-key>" # pragma: allowlist secret',
+  "=<sample-api-key>",
+  "=sk-<key>",
+  "='...'",
+  "=sk-...",
+  "=sk-\u2026",
+  '="your-sample-key"',
+  "=YOUR_KEY",
+  '="example-sample-key-not-real"',
+  '="synthetic',
+  "='synthetic-'key",
+  '="synthetic-"key',
+  "=synthetic#it's",
+  '="synthetic\\" # inside"',
+  "=synthetic\\ #1",
+  '="$OTHER_KEY"',
+  "=$(cat key.txt)",
+  "=`cat key.txt`",
+])("reads no key from export SAMPLE_API_KEY%s", (assignment) => {
+  expect(normalizePastedApiKey(`export SAMPLE_API_KEY${assignment}`)).toBeUndefined();
+});
+
+it("keeps the saved key when a pasted export line has only a placeholder", async () => {
   await save("synthetic-saved");
-  await expect(save("export SAMPLE_API_KEY= OTHER=synthetic-key")).rejects.toThrow(
-    "API key is required",
+  await expect(save('export SAMPLE_API_KEY="<your-sample-api-key>"')).rejects.toThrow(
+    "Paste only the key",
   );
   expect(savedProfile()).toEqual(keyCredential("synthetic-saved"));
 });
