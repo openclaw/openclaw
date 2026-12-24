@@ -352,6 +352,8 @@ function PluginOverview(props: DetailProps): JSX.Element {
   // Keep the initial content first: neither late examples nor a longer summary
   // should push existing controls down during release recovery.
   const initialExamples = () => inventoryPlugin().recommendedPrompts?.length ?? 0;
+  // With no installed version there is no metadata column until the first inspection.
+  const earlySummary = () => !inventoryPlugin().version && inventoryPlugin().description;
   const catalog = createMemo(() => props.catalog ?? props.inspection?.catalog);
   const components = createMemo(() => props.inspection?.components);
   const installedCatalogFallback = () =>
@@ -510,21 +512,26 @@ function PluginOverview(props: DetailProps): JSX.Element {
         }
         identity={renderPluginPublisher(catalog(), props.inspection?.overview?.publisherName)}
         recommendations={
-          <Show when={initialExamples()}>
-            {/* Size from inventory, never from a later replacement list. */}
-            <div
-              style={{
-                "block-size": `${2 + 6 * Math.min(3, initialExamples())}rem`,
-                "overflow-y": "auto",
-              }}
-            >
-              {renderExamples()}
-            </div>
-          </Show>
+          <>
+            <Show when={initialExamples()}>
+              {/* Size from inventory, never from a later replacement list. */}
+              <div
+                style={{
+                  "block-size": `${2 + 6 * Math.min(3, initialExamples())}rem`,
+                  "overflow-y": "auto",
+                }}
+              >
+                {renderExamples()}
+              </div>
+            </Show>
+            <Show when={earlySummary()}>
+              <div style={{ "block-size": "4.5rem", "overflow-y": "auto" }}>{renderSummary()}</div>
+            </Show>
+          </>
         }
         footer={
           <>
-            {renderSummary()}
+            {earlySummary() ? undefined : renderSummary()}
             {initialExamples() ? undefined : renderExamples()}
           </>
         }

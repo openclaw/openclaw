@@ -960,6 +960,7 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
         const summary = page.locator(".plugin-catalog-detail__summary");
         const initialSummary = await summary.boundingBox();
         let loading = before;
+        let loadingSummary = initialSummary;
         if (sidebar) {
           expect(await page.locator(".plugin-catalog-detail__sidebar").count()).toBe(0);
           await gateway.resolveDeferred("plugins.inspect");
@@ -967,6 +968,7 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
           await page.locator(".plugin-catalog-detail__sidebar").waitFor();
           await settleLaunch(page);
           loading = await example.boundingBox();
+          loadingSummary = await summary.boundingBox();
           await frame("loading");
         }
         const tool = page.getByText("calendar_create", { exact: true });
@@ -997,6 +999,9 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
               before,
               loading,
               after,
+              initialSummary,
+              loadingSummary,
+              finalSummary: await summary.boundingBox(),
               initialTool,
               finalTool: await tool.boundingBox(),
             }),
@@ -1013,6 +1018,8 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
           expect(after).toEqual(before);
         }
         const finalSummary = await summary.boundingBox();
+        expect(loadingSummary).toEqual(initialSummary);
+        expect(finalSummary?.y).toBe(initialSummary?.y);
         expect(initialSummary?.x).toBe(finalSummary?.x);
         expect(initialSummary?.width).toBe(finalSummary?.width);
         expect(initialSummary?.y).toBeGreaterThan(before!.y + before!.height);
