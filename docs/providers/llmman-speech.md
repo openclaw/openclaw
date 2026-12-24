@@ -6,7 +6,7 @@ read_when:
 title: "llmman speech to text"
 ---
 
-[llmman](/providers/llmman) can transcribe voice notes, Talk dictation and `openclaw infer audio transcribe` with your own speech model while a hosted model writes the replies. The recording goes to your llmman server and only the transcript goes to the hosted model. A messaging channel, a proxy on the route and a fallback provider can still handle the recording.
+[llmman](/providers/llmman) can transcribe voice notes, Talk dictation and `openclaw infer audio transcribe` with your own speech model while a hosted model writes the replies. The recording goes to your llmman server and the hosted model gets the transcript. One exception: in chat, a model marked **Audio input** [gets the sound itself](/web/control-ui/chat#send-a-recording) for WAV and MP3 files and recorded clips. For transcript only, use dictation or a model without audio input. A messaging channel, a proxy on the route and a fallback provider can still handle the recording.
 
 You need llmman 0.1.756 or newer and `ffmpeg` on the Gateway host.
 

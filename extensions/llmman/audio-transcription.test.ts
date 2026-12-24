@@ -1567,6 +1567,16 @@ describe("llmman speech to text provider", () => {
         );
       });
 
+      it("keeps the key remedy when a 401 message is withheld", async () => {
+        const { error, origin } = await run(
+          () => ({ status: 401, body: JSON.stringify({ error: "requires an API key" }) }),
+          "/a/v1",
+        );
+        expect(error.message).toBe(
+          `Audio transcription failed (HTTP 401): ${origin} refused the request; set models.providers.llmman.apiKey or LLMMAN_API_KEY to one of the daemon's LLMMAN_API_KEYS`,
+        );
+      });
+
       it("shows one line of bounded length", async () => {
         const { error } = await run(() => ({
           status: 400,
@@ -1703,17 +1713,18 @@ describe("llmman speech to text provider", () => {
         return false;
       }
     })();
-    it.skipIf(!hasFfmpeg)(
-      "converts an 8 kHz stereo WAV to 16 kHz mono WAV before upload",
-      async () => {
-        await withDaemon(wav(8000, 2, 0.5), async ({ cfg, filePath, requests }) => {
-          await transcribeAudioFile({ cfg: cfg(), filePath, mime: "audio/wav" });
-          const file = requests[0]!.form.get("file") as File;
-          expect(file.name).toBe("speech.wav");
-          expect(isSpeechReadyWav(Buffer.from(await file.arrayBuffer()))).toBe(true);
-        });
-      },
-    );
+    it.skipIf(!hasFfmpeg).each([
+      ["a short 8 kHz stereo WAV", 2, 0.5],
+      ["a WAV that converts to more than 16 MiB", 1, 540],
+    ])("converts %s to 16 kHz mono WAV before upload", async (_name, channels, seconds) => {
+      await withDaemon(wav(8000, channels, seconds), async ({ cfg, filePath, requests }) => {
+        await transcribeAudioFile({ cfg: cfg(), filePath, mime: "audio/wav" });
+        const file = requests[0]!.form.get("file") as File;
+        expect(file.name).toBe("speech.wav");
+        expect(file.size).toBeGreaterThan(seconds * 32_000);
+        expect(isSpeechReadyWav(Buffer.from(await file.arrayBuffer()))).toBe(true);
+      });
+    });
   });
 
   describe("auto-detection", () => {

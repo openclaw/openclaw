@@ -42,6 +42,7 @@ export const LLMMAN_DEFAULT_BASE_URL = "http://127.0.0.1:17434/v1";
 const LOCAL_PLACEHOLDER_KEY = "llmman-local";
 
 const MAX_UPLOAD_BYTES = 112 * 1024 * 1024;
+const FFMPEG_OVERSHOOT_BYTES = 1024 * 1024;
 const FFMPEG_TIMEOUT_MS = 45_000;
 
 function isLoopbackBaseUrl(baseUrl: string): boolean {
@@ -129,7 +130,9 @@ async function convertToSpeechWav(
       { cause: result.error },
     );
   }
-  const wav = await workspace.read("speech.wav");
+  const wav = await workspace.store.readBytes("speech.wav", {
+    maxBytes: MAX_UPLOAD_BYTES + FFMPEG_OVERSHOOT_BYTES,
+  });
   if (wav.length >= MAX_UPLOAD_BYTES) {
     throw new Error("llmman speech to text accepts at most about 58 minutes of audio");
   }
@@ -301,14 +304,17 @@ async function createLlmmanHttpError(
   });
   const { detail, code } = readLlmmanErrorDetail(body, request);
   const retryAfterSeconds = parseRetryAfterHeaderSeconds(response.headers.get("retry-after"));
+  const origin = describeDestination(request.baseUrl);
+  const withheld =
+    response.status === 401
+      ? `${origin} refused the request; set models.providers.llmman.apiKey or LLMMAN_API_KEY to one of the daemon's LLMMAN_API_KEYS`
+      : `${origin} sent no llmman error message; check that baseUrl reaches \`llmman serve\``;
   return new ProviderHttpError(
     formatProviderHttpErrorMessage({
       label: "Audio transcription failed",
       status: response.status,
       statusPrefix: "HTTP ",
-      detail:
-        detail ??
-        `${describeDestination(request.baseUrl)} sent no llmman error message; check that baseUrl reaches \`llmman serve\``,
+      detail: detail ?? withheld,
     }),
     {
       status: response.status,
