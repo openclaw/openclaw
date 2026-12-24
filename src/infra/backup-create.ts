@@ -656,10 +656,21 @@ async function createBackupArchiveAttempt(
                   }),
                 onEntry: (sourcePath, header) => {
                   skippedEntries.delete(sourcePath);
-                  const archiveEntryPath = buildBackupArchivePath(
-                    archiveRoot,
-                    sourcePathRemaps.get(sourcePath) ?? sourcePath,
-                  );
+                  const archiveSource = sourcePathRemaps.get(sourcePath) ?? sourcePath;
+                  if (
+                    path.sep === "/" &&
+                    archiveSource.includes("\\") &&
+                    result.assets.some(
+                      ({ sourcePath: root }) =>
+                        isPathInside(root, archiveSource) &&
+                        path.relative(root, archiveSource).includes("\\"),
+                    )
+                  ) {
+                    throw new Error(
+                      `Backup cannot preserve a literal backslash in a name: ${archiveSource}. Rename it and retry.`,
+                    );
+                  }
+                  const archiveEntryPath = buildBackupArchivePath(archiveRoot, archiveSource);
                   if (header.type === "SymbolicLink") {
                     const { external, ...link } = recordArchiveSymbolicLink({
                       archiveRoot,
