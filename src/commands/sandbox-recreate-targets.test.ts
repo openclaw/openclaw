@@ -19,6 +19,7 @@ afterEach(async () => {
 it.each([
   { browser: false, scope: "session", mismatchedTarget: false },
   { browser: false, scope: "agent", mismatchedTarget: false },
+  { browser: false, scope: "all", mismatchedTarget: false },
   { browser: true, scope: "session", mismatchedTarget: false },
   { browser: true, scope: "agent", mismatchedTarget: false },
   { browser: false, scope: "runtime", mismatchedTarget: false },
@@ -137,12 +138,14 @@ it.each([
         const recreate = () =>
           sandboxRecreateCommand(
             {
-              all: false,
-              ...(scope === "runtime"
-                ? { runtime: browser ? "old-browser" : oldEntry.containerName }
-                : scope === "session"
-                  ? { session: oldEntry.sessionKey }
-                  : { agent: "old" }),
+              all: scope === "all",
+              ...(scope === "all"
+                ? {}
+                : scope === "runtime"
+                  ? { runtime: browser ? "old-browser" : oldEntry.containerName }
+                  : scope === "session"
+                    ? { session: oldEntry.sessionKey }
+                    : { agent: "old" }),
               browser,
               force: true,
             },
@@ -160,7 +163,15 @@ it.each([
         }
         expect(calls.some((call) => call.includes("rm"))).toBe(false);
         calls.length = 0;
-        await recreate();
+        if (scope === "all") {
+          await expect(recreate()).rejects.toThrow("exit");
+          expect(runtime.error).toHaveBeenCalledWith(
+            expect.stringContaining("active Podman connection changed"),
+          );
+          expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining("1 removed, 1 failed"));
+        } else {
+          await recreate();
+        }
 
         const removedName = browser ? "old-browser" : oldEntry.containerName;
         expect(calls.filter((call) => call.includes("rm"))).toEqual([
