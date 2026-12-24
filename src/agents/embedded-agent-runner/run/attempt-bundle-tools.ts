@@ -11,6 +11,7 @@ import {
 import { isAgentToolExecutionAvailable } from "../../agent-tool-availability.js";
 import { wrapToolWithAbortSignal } from "../../agent-tools.abort.js";
 import { wrapToolWithBeforeToolCallHook } from "../../agent-tools.before-tool-call.wrapper.js";
+import { isGatewayToolAllowedWithoutAction } from "../../gateway-tool-policy.js";
 import { filterLocalModelLeanTools } from "../../local-model-lean.js";
 import { recordAgentCleanupFailure } from "../../run-cleanup-timeout.js";
 import { normalizeAgentRuntimeTools } from "../../runtime-plan/tools.js";
@@ -251,7 +252,15 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
         replaceWithEffectiveToolAllowlist(inheritedToolAllowlist, [
           ...executable,
           ...applyEmbeddedAttemptToolsAllow(
-            toolsEnabled ? additionalInheritedToolNamesRef.map((name) => ({ name })) : [],
+            toolsEnabled
+              ? [
+                  ...additionalInheritedToolNamesRef.map((name) => ({ name })),
+                  ...(params.preparedToolBase.hasNativeWebSearch &&
+                  isGatewayToolAllowedWithoutAction("web_search", params.attempt.config)
+                    ? [{ name: "web_search" }]
+                    : []),
+                ]
+              : [],
             effectiveToolsAllow,
           ),
         ]);
