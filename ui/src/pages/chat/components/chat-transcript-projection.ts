@@ -100,11 +100,6 @@ export function projectChatTranscript(
       : undefined,
   });
   const asyncQuestionGeneration = state.asyncQuestionGeneration;
-  const realtimeConversation = projectRealtimeTalkConversation(props, () => ({
-    assistant: assistantIdentity,
-    mediaReadAllowed: props.mediaReadAllowed,
-    show: avatarPlacement === "gutter",
-  }));
   const { asyncQuestions, selectedSession: activeSession } = props;
   const activeRunIds = activeSession?.hasActiveRun ? activeSession.activeRunIds : undefined;
   const { showOwnSenderName, replyPeople } = resolveTranscriptParticipants(props);
@@ -183,9 +178,16 @@ export function projectChatTranscript(
         }
       : undefined,
   } satisfies Parameters<typeof buildCachedChatItems>[0];
-  const { snapshot, live, resolveLiveStream, liveReplyMissesSearch } = createTranscriptStreamSource(
-    chatItemsInput,
-    searchFiltering,
+  const { snapshot, live, liveAnswerRunId, resolveLiveStream, liveReplyMissesSearch } =
+    createTranscriptStreamSource(chatItemsInput, searchFiltering);
+  const realtimeConversation = projectRealtimeTalkConversation(
+    props,
+    () => ({
+      assistant: assistantIdentity,
+      mediaReadAllowed: props.mediaReadAllowed,
+      show: avatarPlacement === "gutter",
+    }),
+    liveAnswerRunId,
   );
   const chatItems = snapshot.items;
   const activeInputRunId =
@@ -239,6 +241,7 @@ export function projectChatTranscript(
     searchActive: searchFiltering,
     showToolCalls: props.showToolCalls,
     bubbleMode: props.chatBubbleMode === true,
+    consultRunId: firstConsultStatus ? statusRunId : state.talkStatusPlacement?.runId,
     standaloneStatusRunId: separateStatus ? statusRunId : undefined,
     session: props.transcriptMetadata ?? activeSession,
   };
