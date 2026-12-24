@@ -225,12 +225,12 @@ export async function applyMediaUnderstanding(params: {
           }
           ctx.media = facts;
         }
-        // Quoted audio is someone else's speech: context for the agent, never the sender's command.
         const senderOutputs = audioOutputs.filter(
           (output) => media[output.attachmentIndex]?.source !== "quote",
         );
         const senderTranscript =
           senderOutputs.length > 0 ? formatAudioTranscripts(senderOutputs) : "";
+        ctx.CommandBodyFromTranscript = originalUserText == null && senderTranscript.length > 0;
         ctx.CommandBody = originalUserText ?? senderTranscript;
         ctx.RawBody = originalUserText ?? senderTranscript;
         const audioCfg = cfg.tools?.media?.audio;

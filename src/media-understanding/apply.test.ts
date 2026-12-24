@@ -526,7 +526,6 @@ describe("applyMediaUnderstanding", () => {
     ).toEqual([]);
   });
 
-  // A quoted voice note is someone else's speech. It is context, never the sender's command.
   it.each([
     { name: "only quoted speech", own: false, command: "" },
     { name: "own and quoted speech", own: true, command: "heard own.ogg" },
@@ -556,6 +555,7 @@ describe("applyMediaUnderstanding", () => {
       });
 
       expect(ctx.BodyForAgent).toContain("heard quoted.ogg");
+      expect(ctx.CommandBodyFromTranscript).toBe(own);
       expect(ctx).toMatchObject({
         CommandBody: command,
         RawBody: command,

@@ -215,6 +215,7 @@ export function resolveSessionResetCommand(
 
   if (
     !params.resetAuthorized ||
+    params.ctx.CommandBodyFromTranscript ||
     softResetMatched ||
     (params.ctx.Transcript !== undefined &&
       params.commandText === params.ctx.Transcript.replace(/\\n/g, " ").trim())

@@ -814,6 +814,21 @@ describe("initSessionState RawBody", () => {
     });
     expect(transcriptOnly.resetTriggered).toBe(false);
 
+    const mixedAudio = await initSessionState({
+      ctx: {
+        Body: "/new spoken payload",
+        CommandBody: "/new spoken payload",
+        RawBody: "/new spoken payload",
+        BodyForCommands: "/new spoken payload",
+        CommandBodyFromTranscript: true,
+        Transcript: "Audio 1: /new spoken payload\n\nAudio 2: quoted speech",
+        ChatType: "direct",
+        SessionKey: "agent:main:whatsapp:dm:audio-mixed",
+      },
+      cfg,
+    });
+    expect(mixedAudio.resetTriggered).toBe(false);
+
     const explicitEmptyRaw = await initSessionState({
       ctx: {
         Body: "/new spoken payload",
