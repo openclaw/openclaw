@@ -452,7 +452,9 @@ describe("Solid menu branch lifetime", () => {
     mountMenu();
     await openMenu();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    await userEvent.hover(trigger("people-assign"));
+    trigger("people-assign").dispatchEvent(
+      new PointerEvent("pointermove", { bubbles: true, pointerType: "mouse" }),
+    );
     await vi.advanceTimersByTimeAsync(0);
     expect(surface("people-assign").matches(":popover-open")).toBe(false);
     trigger("people-assign").click();
