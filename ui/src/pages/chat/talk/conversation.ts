@@ -13,21 +13,20 @@ import type {
 } from "./conversation-state.ts";
 import type { RealtimeTalkTranscript, RealtimeTalkTranscriptOrder } from "./shared.ts";
 
-type SavedCaption = { id: string; index: number };
-const savedConsultReplies = createTranscriptMemo<Map<string, SavedCaption>>();
+const savedConsultReplies = createTranscriptMemo<Map<string, string>>();
 
 // Keep consult matching in the lazy Talk runtime, off the chat startup path.
 function findConsultReply(messages: readonly unknown[], consultRunId: string) {
   const replies = savedConsultReplies(messages, [], () => {
-    const byRun = new Map<string, SavedCaption>();
-    for (const [index, message] of messages.entries()) {
+    const byRun = new Map<string, string>();
+    for (const message of messages) {
       const runId = readSessionTranscriptRunId(message);
       if (!runId || resolveMessageRole(message) !== "assistant") {
         continue;
       }
       const id = persistedMessageEntryId(message);
       if (id && isVisibleChatHistoryMessage(message) && extractTextCached(message)?.trim()) {
-        byRun.set(runId, { id, index });
+        byRun.set(runId, id);
       }
     }
     return byRun;

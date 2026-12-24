@@ -6,7 +6,8 @@ import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import type { ChatThreadProps } from "./chat-thread-interactions.ts";
 import { createTranscriptMemo, transcriptArraysEqual } from "./chat-transcript-memo.ts";
 
-const persistedMessageIndexes = createTranscriptMemo<Map<string | null, number>>();
+const persistedMessageIds = createTranscriptMemo<Set<string | null>>();
+const visibleSuccessors = createTranscriptMemo<Map<string | null, string>>();
 
 export function projectRealtimeTalkConversation(
   props: Pick<
@@ -21,24 +22,21 @@ export function projectRealtimeTalkConversation(
 ) {
   const presentation = createMemo(() => projectPresentation(props.transcriptVisible ?? true));
   const presented = () => presentation().read();
-  const indexes = () =>
-    persistedMessageIndexes(
+  const savedIds = () =>
+    persistedMessageIds(
       props.messages,
       [],
-      () => new Map(props.messages.map(persistedMessageEntryId).map((id, index) => [id, index])),
+      () => new Set(props.messages.map(persistedMessageEntryId)),
     );
   const captions = createParkedProjection(() => {
     const replaced = new Set<string>();
     const turns = (props.readRealtimeTalkConversation?.() ?? []).map((entry) => {
       const id = entry.transcriptId;
-      const index = id ? indexes().get(id) : undefined;
-      const replacement =
-        id && index !== undefined ? { id, index } : entry.findConsultReply?.(props.messages);
-      if (id && index !== undefined) {
-        replaced.add(id);
+      const replacement = id && savedIds().has(id) ? id : undefined;
+      if (replacement) {
+        replaced.add(replacement);
       }
-      const anchor = entry.afterMessageId ? indexes().get(entry.afterMessageId) : undefined;
-      return { entry, replacement, anchor };
+      return { entry, replacement: replacement ?? entry.findConsultReply?.(props.messages) };
     });
     return { turns, replaced };
   }, presented);
@@ -57,22 +55,35 @@ export function projectRealtimeTalkConversation(
       equals: (left, right) => left.size === right.size && [...left].every((id) => right.has(id)),
     }),
     blocks(messageRowKeysById: ReadonlyMap<string, string>) {
+      const successors = () =>
+        visibleSuccessors(messageRowKeysById, [], () => {
+          const next = new Map<string | null, string>();
+          let previous: string | null = null;
+          for (const id of messageRowKeysById.keys()) {
+            next.set(previous, id);
+            previous = id;
+          }
+          return next;
+        });
       const entries = createMemo(() => {
-        // Raw history retires a caption, but only rendered rows can anchor later speech.
-        let saved: { id: string; index: number } | undefined;
-        return captions().turns.flatMap(({ entry, replacement, anchor }) => {
+        const saved = new Set<string>();
+        return captions().turns.flatMap(({ entry, replacement }) => {
           if (replacement) {
-            if (
-              (!saved || replacement.index > saved.index) &&
-              messageRowKeysById.has(replacement.id)
-            ) {
-              saved = replacement;
-            }
+            saved.add(replacement);
             return [];
           }
-          return entry.afterMessageId !== undefined && saved && saved.index > (anchor ?? -1)
-            ? [{ ...entry, afterMessageId: saved.id }]
-            : [entry];
+          // Advance only across earlier captions. A late save must never pull
+          // pending speech past an intervening typed message.
+          let anchor = entry.afterMessageId;
+          if (anchor !== undefined && saved.size) {
+            const next = successors();
+            let id = next.get(anchor);
+            while (id && saved.has(id)) {
+              anchor = id;
+              id = next.get(id);
+            }
+          }
+          return [anchor === entry.afterMessageId ? entry : { ...entry, afterMessageId: anchor }];
         });
       });
       const anchors = createMemo(
