@@ -108,7 +108,7 @@ beforeEach(() => {
       installedSkillRoots: { autoreview: "/protected/autoreview" },
       async run({ argv, input, signal }) {
         if (argv[0] === "/bin/sh") {
-          return {code: guestKind === "invalid" ? 1 : 0, stdout: guestKind, stderr: ""};
+          return { code: guestKind === "invalid" ? 1 : 0, stdout: guestKind, stderr: "" };
         }
         guestCommands.push([...argv]);
         if (argv.includes("--native-handoff") || (argv[1] === "guest" && argv[2] === "run")) {
@@ -142,7 +142,11 @@ beforeEach(() => {
           return rejectOnAbort(signal);
         }
         return json(
-          (argv[1] === "guest" ? argv[2] === "request" && argv[4] === "1" : argv.some((arg) => arg.endsWith("/1.request.json")))
+          (
+            argv[1] === "guest"
+              ? argv[2] === "request" && argv[4] === "1"
+              : argv.some((arg) => arg.endsWith("/1.request.json"))
+          )
             ? request
             : { ...request, pass: 2, ...next },
         );
@@ -153,14 +157,25 @@ beforeEach(() => {
 
 it("uses the selected native guest for capture, reads and response delivery", async () => {
   guestKind = "native";
-  await execute({mode:"commit", commit:"HEAD", sourceContextFiles:["policy.md"]});
-  expect(guestCommands.map(argv => argv.slice(0,3))).toEqual(
-    ["run","request","respond"].map(command => ["/protected/autoreview/scripts/autoreview","guest",command]),
+  await execute({ mode: "commit", commit: "HEAD", sourceContextFiles: ["policy.md"] });
+  expect(guestCommands.map((argv) => argv.slice(0, 3))).toEqual(
+    ["run", "request", "respond"].map((command) => [
+      "/protected/autoreview/scripts/autoreview",
+      "guest",
+      command,
+    ]),
   );
   const directory = guestCommands[0]![3]!;
-  expect(guestCommands[0]!.slice(4)).toEqual(["--mode","commit","--commit","HEAD","--source-context-file","policy.md"]);
-  expect(guestCommands[1]!.slice(3)).toEqual([directory,"1"]);
-  expect(guestCommands[2]!.slice(3)).toEqual([directory,"1"]);
+  expect(guestCommands[0]!.slice(4)).toEqual([
+    "--mode",
+    "commit",
+    "--commit",
+    "HEAD",
+    "--source-context-file",
+    "policy.md",
+  ]);
+  expect(guestCommands[1]!.slice(3)).toEqual([directory, "1"]);
+  expect(guestCommands[2]!.slice(3)).toEqual([directory, "1"]);
   expect(response?.model).toBe("fixture/preferred");
 });
 

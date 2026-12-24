@@ -323,8 +323,18 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
         ) => {
           const signal = AbortSignal.any([activeSignal, helperSettled.signal]);
           const reading = nativeGuest
-            ? sandbox.run({ argv: [helper, "guest", "request", directory, String(pass)], signal, maxOutputBytes: 4_000_000 })
-            : python(waitForRequest, [`${directory}/handoff/${pass}.request.json`], signal, undefined, 4_000_000);
+            ? sandbox.run({
+                argv: [helper, "guest", "request", directory, String(pass)],
+                signal,
+                maxOutputBytes: 4_000_000,
+              })
+            : python(
+                waitForRequest,
+                [`${directory}/handoff/${pass}.request.json`],
+                signal,
+                undefined,
+                4_000_000,
+              );
           const read = await reading.catch((error: unknown) => {
             if (!activeSignal.aborted && isAbort(error, helperSettled.signal)) {
               return undefined;
@@ -347,22 +357,40 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
             maxOutputBytes: 4_096,
           });
           if (selected.code !== 0 || !["native", "python"].includes(selected.stdout)) {
-            throw new Error("Auto Review could not verify its installed guest helper. Install the skill for the sandbox OS and architecture.");
+            throw new Error(
+              "Auto Review could not verify its installed guest helper. Install the skill for the sandbox OS and architecture.",
+            );
           }
           nativeGuest = selected.stdout === "native";
           context.assertInvocationCurrent();
           stalledPhase = "capturing review changes in the sandbox helper";
           const settings = helperArgs(params);
           helperRun = nativeGuest
-            ? sandbox.run({ argv: [helper, "guest", "run", directory, ...settings], signal: callerSignal, maxOutputBytes: MAX_REPORT_BYTES })
+            ? sandbox.run({
+                argv: [helper, "guest", "run", directory, ...settings],
+                signal: callerSignal,
+                maxOutputBytes: MAX_REPORT_BYTES,
+              })
             : python(
-            runReview,
-            [skillRoot, helper, directory, "--engine", "openclaw", "--native-handoff", `${directory}/handoff`,
-              "--json-output", `${directory}/report.json`, "--status-output", `${directory}/status.json`, ...settings],
-            callerSignal,
-            undefined,
-            MAX_REPORT_BYTES,
-          );
+                runReview,
+                [
+                  skillRoot,
+                  helper,
+                  directory,
+                  "--engine",
+                  "openclaw",
+                  "--native-handoff",
+                  `${directory}/handoff`,
+                  "--json-output",
+                  `${directory}/report.json`,
+                  "--status-output",
+                  `${directory}/status.json`,
+                  ...settings,
+                ],
+                callerSignal,
+                undefined,
+                MAX_REPORT_BYTES,
+              );
           void helperRun.then(
             () => {
               helperSettled.abort();
@@ -521,13 +549,17 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
                   stalledPhase = `delivering the response for reviewer pass ${pass}`;
                   try {
                     const submitted = nativeGuest
-                      ? await sandbox.run({ argv: [helper, "guest", "respond", directory, String(pass)], signal: scope.signal, input: response })
+                      ? await sandbox.run({
+                          argv: [helper, "guest", "respond", directory, String(pass)],
+                          signal: scope.signal,
+                          input: response,
+                        })
                       : await python(
-                      submitResponse,
-                      [skillRoot, helper, "--native-submit", `${directory}/handoff`, spool],
-                      scope.signal,
-                      response,
-                    );
+                          submitResponse,
+                          [skillRoot, helper, "--native-submit", `${directory}/handoff`, spool],
+                          scope.signal,
+                          response,
+                        );
                     if (submitted.code !== 0) {
                       throw new Error(
                         submitted.stderr || "Auto Review rejected the response submission.",
