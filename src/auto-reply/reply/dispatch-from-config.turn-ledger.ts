@@ -24,6 +24,9 @@ import type {
   ReplyDispatcher,
 } from "./reply-dispatcher.types.js";
 
+const isCurrentInputTerminalContent = (payload: ReplyPayload) =>
+  isReplyPayloadTerminalContent(payload) && !getReplyPayloadMetadata(payload)?.precedingInputAnswer;
+
 const SETTLE_QUEUED_TIMEOUT_MS = 30_000;
 
 const RAW_REPLY_SEND_METHODS = {
@@ -90,7 +93,7 @@ export function createReplyTurnLedger(
     observedPartial ||= partial;
     const terminalFailureNotice =
       kind === "final" && payload.isError === true && payload.isStatusNotice === true;
-    if (kind === "tool" || (!isReplyPayloadTerminalContent(payload) && !terminalFailureNotice)) {
+    if (kind === "tool" || (!isCurrentInputTerminalContent(payload) && !terminalFailureNotice)) {
       return;
     }
     const delivery =
@@ -138,7 +141,7 @@ export function createReplyTurnLedger(
     const terminal =
       hasOutboundReplyContent(payload, { trimText: true }) &&
       kind !== "tool" &&
-      (isReplyPayloadTerminalContent(payload) ||
+      (isCurrentInputTerminalContent(payload) ||
         (kind === "final" && payload.isError === true && payload.isStatusNotice === true));
     queuedTerminalDeliveries += Number(terminal);
     const outcome = capture.promise.then((settled) => {

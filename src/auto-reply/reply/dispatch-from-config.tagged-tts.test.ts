@@ -2,7 +2,9 @@
 import { mocks, ttsMocks } from "./dispatch-from-config.shared.test-harness.js";
 import path from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createMissingReplyNotice } from "../../agents/reply-completion.js";
 import {
   OutboundDeliveryError,
   PlatformMessageNotDispatchedError,
@@ -229,6 +231,29 @@ it.each([true, false])(
   },
 );
 
+const steeredSpeechReplies = async (
+  _ctx: unknown,
+  opts?: { onBlockReply?: (payload: ReplyPayload) => unknown },
+) => {
+  await opts?.onBlockReply?.(
+    setReplyPayloadMetadata(
+      { text: `[[tts:text]]${speech}[[/tts:text]]` },
+      { assistantMessageIndex: 0 },
+    ),
+  );
+  return [
+    setReplyPayloadMetadata(
+      {},
+      {
+        assistantMessageIndex: 0,
+        precedingInputAnswer: true,
+        tts: { tagged: true, text: speech },
+      },
+    ),
+    setReplyPayloadMetadata({ text: "See you tomorrow." }, { assistantMessageIndex: 1 }),
+  ];
+};
+
 const notSent = new PlatformMessageNotDispatchedError("offline", { cause: undefined });
 const queueOwned = Object.assign(new OutboundDeliveryError("queued", { cause: notSent }), {
   queueCustody: "held" as const,
@@ -274,25 +299,7 @@ describe.each([false, true])("earlier answer audio (routed: %s)", (routed) => {
       }),
       cfg: { tts: { auto: "tagged", provider: "openai" } },
       dispatcher,
-      replyResolver: async (_ctx, opts) => {
-        await opts?.onBlockReply?.(
-          setReplyPayloadMetadata(
-            { text: `[[tts:text]]${speech}[[/tts:text]]` },
-            { assistantMessageIndex: 0 },
-          ),
-        );
-        return [
-          setReplyPayloadMetadata(
-            {},
-            {
-              assistantMessageIndex: 0,
-              precedingInputAnswer: true,
-              tts: { tagged: true, text: speech },
-            },
-          ),
-          setReplyPayloadMetadata({ text: "See you tomorrow." }, { assistantMessageIndex: 1 }),
-        ];
-      },
+      replyResolver: steeredSpeechReplies,
     });
     dispatcher.markComplete();
     await dispatcher.waitForIdle();
@@ -305,3 +312,81 @@ describe.each([false, true])("earlier answer audio (routed: %s)", (routed) => {
     ]);
   });
 });
+
+it("retries an earlier answer's speech while the follow-up is still sending", async () => {
+  const followUp = createDeferred();
+  dispatcher = createReplyDispatcher({
+    deliver: async (payload) => {
+      if (payload.text === "See you tomorrow.") {
+        await followUp.promise;
+      }
+      delivered.push(payload);
+    },
+  });
+  const synthesize = vi.mocked(ttsSynthesis.textToSpeechCore);
+  synthesize.mockResolvedValueOnce({ success: false, error: "speech service failed" });
+  const dispatch = dispatchReplyFromConfig({
+    ctx: buildTestCtx({ Provider: "telegram", Surface: "telegram" }),
+    cfg: { tts: { auto: "tagged", provider: "openai" } },
+    dispatcher,
+    replyResolver: steeredSpeechReplies,
+  });
+  try {
+    await vi.waitFor(() => expect(synthesize).toHaveBeenCalledTimes(2), { timeout: 10_000 });
+    expect(delivered.map(({ mediaUrl, text }) => mediaUrl ?? text)).toEqual([speech]);
+  } finally {
+    followUp.resolve();
+    await dispatch;
+    dispatcher.markComplete();
+    await dispatcher.waitForIdle();
+  }
+
+  expect(delivered.map(({ mediaUrl, text }) => mediaUrl ?? text)).toEqual([
+    speech,
+    "See you tomorrow.",
+    audioPath,
+  ]);
+});
+
+it.each([
+  { name: "is delivered", failed: [2], speechAvailable: true, arrived: audioPath },
+  { name: "is recovered as audio", failed: [1, 2], speechAvailable: true, arrived: audioPath },
+  { name: "is recovered as text", failed: [1, 2], speechAvailable: false, arrived: speech },
+])(
+  "still reports a missing follow-up after an earlier answer $name",
+  async ({ failed, speechAvailable, arrived }) => {
+    const attempts: Array<string | undefined> = [];
+    dispatcher = createReplyDispatcher({
+      deliver: async (payload) => {
+        attempts.push(payload.mediaUrl ?? payload.text);
+        if (failed.includes(attempts.length)) {
+          throw notSent;
+        }
+        delivered.push(payload);
+      },
+    });
+    const synthesize = vi.mocked(ttsSynthesis.textToSpeechCore);
+    if (!speechAvailable) {
+      synthesize.mockResolvedValue({ success: false, error: "speech service failed" });
+    }
+    const result = await dispatchReplyFromConfig({
+      ctx: buildTestCtx({ Provider: "telegram", Surface: "telegram", ChatType: "direct" }),
+      cfg: { tts: { auto: "tagged", provider: "openai" } },
+      dispatcher,
+      replyResolver: steeredSpeechReplies,
+    });
+    dispatcher.markComplete();
+    await dispatcher.waitForIdle();
+
+    const notice = createMissingReplyNotice().text;
+    const original = speechAvailable ? audioPath : speech;
+    expect(attempts).toEqual([
+      original,
+      "See you tomorrow.",
+      ...(failed.length > 1 ? [arrived] : []),
+      notice,
+    ]);
+    expect(delivered.map(({ mediaUrl, text }) => mediaUrl ?? text)).toEqual([arrived, notice]);
+    expect(result.noVisibleReplyFallbackDelivered).toBe(true);
+  },
+);

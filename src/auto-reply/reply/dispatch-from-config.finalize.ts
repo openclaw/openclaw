@@ -21,7 +21,10 @@ import {
   setReplyPayloadMetadata,
   type ReplyPayload,
 } from "../reply-payload.js";
-import { isDispatchReplyOperationAbortedError } from "./dispatch-from-config.abort.js";
+import {
+  isDispatchReplyOperationAbortedError,
+  runWithDispatchAbortSignal,
+} from "./dispatch-from-config.abort.js";
 import type { executeDispatch } from "./dispatch-from-config.execute.js";
 import {
   COLLABORATIVE_STEERING_DISABLED_TEXT,
@@ -122,6 +125,7 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
   const sentMessageIndexes = new Set<number | undefined>();
   const earlierBlockSpeech: Array<{
     text: string;
+    assistantMessageIndex: number;
     spoken?: boolean;
     outcome?: ReplyDispatchDeliveryOutcome | Promise<ReplyDispatchDeliveryOutcome>;
   }> = [];
@@ -215,6 +219,7 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
         if (text.trim()) {
           earlierBlockSpeech.push({
             text,
+            assistantMessageIndex: sentIndex,
             spoken: finalReply.spoken,
             outcome: finalReply.dispatcherOutcome ?? finalReply.routedOutcome,
           });
@@ -329,19 +334,21 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     }
     throwIfDispatchOperationAborted();
   }
-  const pendingSpeech: Array<{ text: string; answerSent: boolean }> = [];
-  if (earlierBlockSpeech.length > 0) {
-    const settled = await turnLedger.settleQueued(getDispatchAbortSignal());
+  const pendingSpeech: Array<{
+    text: string;
+    answerSent: boolean;
+    assistantMessageIndex?: number;
+  }> = [];
+  for (const { text, assistantMessageIndex, spoken, outcome } of earlierBlockSpeech) {
+    const delivery =
+      (await runWithDispatchAbortSignal(getDispatchAbortSignal(), () => outcome)) ?? "delivered";
     throwIfDispatchOperationAborted();
-    for (const { text, spoken, outcome } of settled === "settled" ? earlierBlockSpeech : []) {
-      const delivery = (await outcome) ?? "delivered";
-      if (delivery === "failed-before-deliver" || (delivery === "delivered" && !spoken)) {
-        pendingSpeech.push({ text, answerSent: delivery === "delivered" });
-      }
+    if (delivery === "failed-before-deliver" || (delivery === "delivered" && !spoken)) {
+      pendingSpeech.push({ text, assistantMessageIndex, answerSent: delivery === "delivered" });
     }
   }
   pendingSpeech.push({ text: deferredTtsTextPending, answerSent: false });
-  for (const { text: pendingText, answerSent } of pendingSpeech) {
+  for (const { text: pendingText, answerSent, assistantMessageIndex } of pendingSpeech) {
     if (suppressDelivery || channelTransformSuppressed || !pendingText.trim()) {
       continue;
     }
@@ -362,10 +369,19 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
       (!answerSent && ttsConfig.mode === "final" && (replies.length === 0 || deferFinalTtsText))
     ) {
       const sendTtsFinal = async (payload: ReplyPayload) => {
+        if (assistantMessageIndex !== undefined) {
+          setReplyPayloadMetadata(payload, {
+            assistantMessageIndex,
+            precedingInputAnswer: true,
+          });
+        }
         const finalReply = await state.sendFinalPayload(payload, {
           abortSignal: getDispatchAbortSignal(),
           skipTts: true,
         });
+        if (assistantMessageIndex !== undefined) {
+          return;
+        }
         queuedFinal ||= finalReply.queuedFinal;
         routedFinalCount += finalReply.routedFinalCount;
       };
@@ -386,7 +402,7 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
             trustedLocalMedia: true,
           };
           await sendTtsFinal(
-            turnLedger.resolveTerminalDelivery() === "delivered"
+            answerSent || turnLedger.resolveTerminalDelivery() === "delivered"
               ? markReplyPayloadAsTtsSupplement(audio, spokenText, {
                   visibleTextAlreadyDelivered: true,
                 })
