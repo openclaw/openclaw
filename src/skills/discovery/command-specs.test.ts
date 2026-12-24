@@ -177,4 +177,36 @@ describe("prepareWorkspaceSkillCommandSpecs", () => {
     expect(pathCalls.async.length).toBeGreaterThan(0);
     expect(local?.skillFile).toBe(await fs.realpath(skillFile));
   });
+
+  it("does not resolve paths for skills that do not emit commands", async () => {
+    const workspaceDir = tempDirs.make("openclaw-command-specs-prepare-hidden-");
+    const localDir = path.join(workspaceDir, "skills", "local");
+    const hiddenDir = path.join(workspaceDir, "skills", "hidden");
+    await fs.mkdir(localDir, { recursive: true });
+    await fs.mkdir(hiddenDir, { recursive: true });
+    await fs.writeFile(
+      path.join(localDir, "SKILL.md"),
+      "---\nname: local\ndescription: Local procedure\n---\nDo the local procedure.\n",
+    );
+    const hiddenSkillFile = path.join(hiddenDir, "SKILL.md");
+    await fs.writeFile(
+      hiddenSkillFile,
+      "---\nname: hidden\ndescription: Hidden procedure\nuser-invocable: false\n---\nDo the hidden procedure.\n",
+    );
+
+    const specs = await prepareWorkspaceSkillCommandSpecs(workspaceDir, { eligibility: {} });
+
+    expect(specs.map((spec) => spec.skillName)).toContain("local");
+    expect(specs.map((spec) => spec.skillName)).not.toContain("hidden");
+    expect(pathCalls.async).not.toContain(hiddenSkillFile);
+  });
+
+  it("keeps the sync canonical spelling for a case-variant path", async () => {
+    const dir = tempDirs.make("openclaw-command-specs-case-");
+    await fs.writeFile(path.join(dir, "skill.md"), "content");
+    const variant = path.join(dir, "SKILL.md");
+    const { canonicalizePath, canonicalizePathAsync } = await import("../../agents/utils/paths.js");
+
+    expect(await canonicalizePathAsync(variant)).toBe(canonicalizePath(variant));
+  });
 });

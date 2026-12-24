@@ -161,7 +161,11 @@ export async function prepareWorkspaceSkillCommandSpecs(
   const loadOptions = resolveCommandSkillLoadOptions(opts);
   const eligible = await prepareWorkspaceSkills(workspaceDir, loadOptions, assertCurrent);
   assertCurrent?.();
-  const canonicalSkillFiles = await canonicalizeSkillFilePaths(eligible, assertCurrent);
+  const canonicalSkillFiles = await canonicalizeSkillFilePaths(
+    eligible,
+    opts?.skillOverrides,
+    assertCurrent,
+  );
   assertCurrent?.();
   return assembleWorkspaceSkillCommandSpecs(
     workspaceDir,
@@ -174,9 +178,21 @@ export async function prepareWorkspaceSkillCommandSpecs(
 
 async function canonicalizeSkillFilePaths(
   eligible: SkillEntry[],
+  skillOverrides: SkillSnapshot["skillOverrides"],
   assertCurrent?: () => void,
 ): Promise<ReadonlyMap<string, string>> {
-  const filePaths = [...new Set(eligible.map((entry) => entry.skill.filePath))];
+  // Mirror the assembly predicate so lookups only run for skills that emit a
+  // command; the deduped set bounds the work to the emitted specs.
+  const filePaths = [
+    ...new Set(
+      eligible
+        .filter(
+          (entry) =>
+            isSkillUserInvocable(entry) && isSkillEntrySelected(entry, undefined, skillOverrides),
+        )
+        .map((entry) => entry.skill.filePath),
+    ),
+  ];
   const canonical = await Promise.all(
     filePaths.map(async (filePath) => {
       assertCurrent?.();
