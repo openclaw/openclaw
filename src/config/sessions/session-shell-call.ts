@@ -108,6 +108,7 @@ export async function admitSessionShellCall(params: {
                 role: "custom",
                 customType: "openclaw:shell-approval-outcome",
                 display: false,
+                ...(options?.requireAdmittingWriter ? { excludeFromContext: true } : {}),
                 content:
                   outcome.kind === "exited"
                     ? `The shell command exited with code ${outcome.exitCode}.`
