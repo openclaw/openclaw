@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   createMessageReceiptFromOutboundResults,
   listMessageReceiptPlatformIds,
+  listMessageReceiptSourceTargets,
   resolveMessageReceiptPrimaryId,
   resolveReceiptSourceId,
 } from "./receipt.js";
@@ -183,5 +184,17 @@ describe("createMessageReceiptFromOutboundResults", () => {
     };
     expect(listMessageReceiptPlatformIds(receipt)).toEqual(["m1", "m2"]);
     expect(resolveMessageReceiptPrimaryId(receipt)).toBe("m1");
+  });
+
+  it("prefers an explicit target over a bare provider id", () => {
+    const send = { messageId: "m1", chatId: "abc" };
+    const targeted = { ...send, target: { kind: "chat" as const, id: "group:abc" } };
+
+    const targetsOf = (result: typeof send) =>
+      listMessageReceiptSourceTargets({
+        receipt: createMessageReceiptFromOutboundResults({ results: [result] }),
+      });
+    expect(targetsOf(send)).toEqual(["abc"]);
+    expect(targetsOf(targeted)).toEqual(["group:abc"]);
   });
 });
