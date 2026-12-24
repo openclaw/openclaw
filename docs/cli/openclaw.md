@@ -136,7 +136,7 @@ the entry: reuse it instead of pasting the key again.
 
 Your regular agents can ask the setup agent to change settings, install plugins, or create agents.
 
-For a new agent, state the [working access](/cli/agents#agents-add-name) in the request. The setup assistant passes it on without asking a separate question. A typed command can end in `access restricted` or `access inherit-main`. Omit it for **Default access**. Copying Main's automatic approval grant requires exact approval unless the session has explicit Full access consent.
+For a new agent, state the [working access](/cli/agents#agents-add-name) in the request. The setup assistant passes it on without asking a separate question. A typed command can end in `access restricted` or `access inherit-main`. Omit it for **Default access**. Choosing **Same as Main** through an agent requires exact approval unless the session has explicit Full access consent.
 
 Whether this needs your approval depends on the session's [permission mode](/gateway/permission-modes)
 and [`tools.openclaw.autoApproveChanges`](/gateway/config-tools/built-in-tools#tools.openclaw):
@@ -148,6 +148,9 @@ and [`tools.openclaw.autoApproveChanges`](/gateway/config-tools/built-in-tools#t
 | `true`               | Apply changes automatically.                                                          |
 
 <Warning>
+Changes to a channel bot's own settings, such as Telegram privacy mode, always ask a person, whatever
+this setting or the session's access.
+
 `true`, or an explicit Full Access selection, can authorize changes that enable code execution on the
 host, even when the agent's own exec and edit tools are denied.
 </Warning>

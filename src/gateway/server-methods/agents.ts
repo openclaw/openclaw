@@ -138,7 +138,8 @@ export const agentsHandlers: GatewayRequestHandlers = {
     }
 
     const inherit = params.accessPreset === "inherit-main";
-    const directRequired = "inherit-main requires a current direct operator with admin access.";
+    const directRequired =
+      "inherit-main requires a current direct operator with admin access. Ask an admin to create this agent, or choose Default access or Restricted.";
     if (inherit && isSyntheticGatewayCaller(client)) {
       return respondError(respond, ErrorCodes.INVALID_REQUEST, directRequired);
     }
@@ -242,7 +243,17 @@ export const agentsHandlers: GatewayRequestHandlers = {
         application.attach({}),
       );
       if (result.status === "error") {
-        respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, result.message));
+        respond(
+          false,
+          undefined,
+          errorShape(
+            ErrorCodes.INVALID_REQUEST,
+            result.message,
+            result.reason === "invalid-workspace"
+              ? { details: { mutationAccepted: false } }
+              : undefined,
+          ),
+        );
         return;
       }
       diagnostics?.mark("reviveDatabases");

@@ -15,7 +15,7 @@ export function creationAccess(
   }
   if (preset === "restricted") {
     return {
-      tools: { profile: "minimal", alsoAllow: [], deny: ["read"], exec: { mode: "deny" } },
+      tools: { profile: "minimal", alsoAllow: [], deny: ["read", "exec"] },
       newSessionPermissionMode: "read-only",
     };
   }

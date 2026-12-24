@@ -30,7 +30,7 @@ import {
 import { resolveAuthProfileDatabasePath } from "../agents/auth-profiles/sqlite.js";
 import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "../agents/auth-profiles/store-runtime.js";
 import { formatCliCommand } from "../cli/command-format.js";
-import { throwExpectedCliError } from "../cli/expected-cli-error.js";
+import { ExpectedCliError, throwExpectedCliError } from "../cli/expected-cli-error.js";
 import { runWithLocalStateOwner } from "../cli/local-state-owner.js";
 import { isTerminalInteractive } from "../cli/terminal-interactivity.js";
 import { logConfigUpdated } from "../config/logging.js";
@@ -90,6 +90,14 @@ async function loadReadablePersistedAuthProfileStore(
   } finally {
     await reader.dispose();
   }
+}
+
+function throwInvalidWorkspace(message: string): never {
+  throw new ExpectedCliError({
+    message,
+    humanOutput: terminalText`${message}`,
+    machineOutput: message,
+  });
 }
 
 function formatSkippedOAuthProfilesMessage(
@@ -180,6 +188,9 @@ export async function agentsAddCommand(
             beforePersistentApply: assertCurrent,
           });
           if (result.status === "error") {
+            if (result.reason === "invalid-workspace") {
+              throwInvalidWorkspace(result.message);
+            }
             throwExpectedCliError(
               result.reason === "reserved-id"
                 ? `"${result.agentId}" is reserved. Choose another name, or run ${formatCliCommand("openclaw agents list")} to inspect configured agents.`
@@ -612,6 +623,9 @@ async function runInteractiveAgentsAdd(opts: AgentsAddOptions, wizardOutput: Nod
         });
       });
       if (created.status === "error") {
+        if (created.reason === "invalid-workspace") {
+          throwInvalidWorkspace(created.message);
+        }
         await prompter.outro(terminalText`${created.message}`);
         return;
       }

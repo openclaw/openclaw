@@ -297,8 +297,11 @@ export type WorkerPlacementMoveRequest = WorkerSessionPlacementIdentity & {
 
 export type { WorkerPlacementAuthorization } from "./placement-authorization.js";
 
+export type WorkerPlacementReclaimSource = WorkerPlacementCancellationTarget &
+  Pick<WorkerSessionPlacementRecord, "executionMode">;
+
 export type WorkerPlacementReclaimSourceCheck = ((
-  predecessor?: WorkerPlacementCancellationTarget,
+  predecessor?: WorkerPlacementReclaimSource,
 ) => void) & {
   assertCurrent?: WorkerPlacementAuthorization;
 };

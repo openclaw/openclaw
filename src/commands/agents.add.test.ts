@@ -304,6 +304,24 @@ describe("agents add command", () => {
     expectUnused(runtime.error, runtime.exit, writeConfig);
   }
 
+  it("passes a relative workspace unchanged to the Gateway request and offline creation", async () => {
+    const owner = vi.spyOn(localStateOwner, "runWithLocalStateOwner");
+    try {
+      await add({ name: "work", workspace: "relative-workspace", nonInteractive: true });
+      expect(owner).toHaveBeenCalledWith(
+        expect.objectContaining({
+          method: "agents.create",
+          params: expect.objectContaining({ workspace: "relative-workspace" }),
+        }),
+      );
+      expect(createAgent).toHaveBeenCalledWith(
+        expect.objectContaining({ workspace: "relative-workspace" }),
+      );
+    } finally {
+      owner.mockRestore();
+    }
+  });
+
   it("preserves the recovery owner's refusal for an existing held agent", async () => {
     const message =
       "Agent main has held databases. Restore its original agentDir and session.store configuration, then rerun agents add to restore the preserved store.";
@@ -572,8 +590,14 @@ describe("agents add command", () => {
   it.for(["config publication", "later output"])(
     "settles existing-agent auth when %s fails",
     async (failurePoint, { state: { workspaceDir, agentDir } }) => {
+      const access = { tools: { profile: "messaging" }, newSessionPermissionMode: "guarded" };
       setConfigSnapshot({
-        agents: { entries: { work: { workspace: workspaceDir, agentDir } } },
+        agents: {
+          entries: {
+            main: { sandbox: { mode: "all" } },
+            work: { workspace: workspaceDir, agentDir, ...access },
+          },
+        },
       });
       const wizard = useWizard([workspaceDir], [true, true]);
       stageGuidedAuth();
@@ -583,6 +607,9 @@ describe("agents add command", () => {
       const persisted = loadPersistedAuthProfileStore(agentDir);
       if (published) {
         expect(persisted?.profiles["openai:primary"]).toMatchObject({ key: "sk-primary" });
+        expect(writeConfig.mock.lastCall?.[0]).toMatchObject({
+          agents: { entries: { work: access } },
+        });
         expect(commitConfig).toHaveBeenCalledWith(
           expect.objectContaining({
             sourceConfig: expect.objectContaining({ auth: expect.any(Object) }),
@@ -617,18 +644,25 @@ describe("agents add command", () => {
             }
           : {
               status: "error",
-              reason: "write-failed",
+              reason: "invalid-workspace",
               agentId: "work",
-              message: "controlled create failure",
+              message: "Invalid --workspace: file\nname",
             },
       );
-      await add();
+      const creation = add({ json: true });
       if (created) {
+        await creation;
         expect(hook).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cfg: config }));
         expect(createAgent.mock.invocationCallOrder[0]!).toBeLessThan(
           hook.mock.invocationCallOrder[0]!,
         );
       } else {
+        await expect(creation).rejects.toMatchObject({
+          name: "ExpectedCliError",
+          humanOutput: "Invalid --workspace: file\\nname",
+          machineOutput: "Invalid --workspace: file\nname",
+        });
+        expectUnused(writeConfig);
         expect(hook).not.toHaveBeenCalled();
       }
     },
@@ -642,17 +676,6 @@ describe("agents add command", () => {
       "Cannot inherit agents.entries.main; create restricted and configure explicitly.",
     );
     expectUnused(wizard.text, createAgent);
-  });
-
-  it("leaves an existing agent's working access alone when main has a sandbox", async () => {
-    const access = { tools: { profile: "messaging" }, newSessionPermissionMode: "guarded" };
-    setConfigSnapshot({
-      agents: { entries: { main: { sandbox: { mode: "all" } }, work: access } },
-    });
-    useWizard(["/tmp/workspace-work"], [true, false]);
-    await add({ name: "work" });
-    expect(writeConfig.mock.lastCall?.[0]).toMatchObject({ agents: { entries: { work: access } } });
-    expect(createAgent).not.toHaveBeenCalled();
   });
 
   it("does not commit an existing-agent update when workspace provisioning fails", async () => {

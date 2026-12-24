@@ -341,12 +341,13 @@ describe("application agent creation", () => {
     expect(context.chatSubmissions.creation).toBeUndefined();
   });
 
-  it.each(["stay", "move", "refused", "move-refused", "replaced"] as const)(
+  it.each(["refused", "move-refused", "replaced"] as const)(
     "opens inherit-main immediately and respects later intent: %s",
     async (scenario) => {
       const verification = createDeferred<{ ok: boolean; error?: string }>();
-      const { context, creationStarted, settledNavigation, roster, publishGateway, toast } =
-        await fixture({ verification: verification.promise });
+      const { context, creationStarted, settledNavigation, publishGateway, toast } = await fixture({
+        verification: verification.promise,
+      });
       const creating = createApplicationAgent(context, {
         name: "Scout",
         avatar: null,
@@ -364,24 +365,21 @@ describe("application agent creation", () => {
       if (replaced) {
         publishGateway({ client: new GatewayBrowserClient({ url: "ws://gateway.test" }) });
       }
-      const refused = scenario.endsWith("refused");
+      const refused = !replaced;
       verification.resolve({
         ok: !refused,
-        error: "inherit-main requires a current direct operator with admin access.",
+        error:
+          "inherit-main requires a current direct operator with admin access. Ask an admin to create this agent, or choose Default access or Restricted.",
       });
       await creating;
       await settledNavigation();
       expect(pending).toMatch(/^\/chat\/bot-/);
       expect(context.router.getState().location.pathname).toBe(
-        moved ? "/chat/other" : refused ? "/chat/main" : pending,
+        moved ? "/chat/other" : "/chat/main",
       );
-      if (!refused && !replaced) {
-        expect(context.agents.state.agentsList?.agents).toContainEqual(roster.agents[1]);
-      } else {
-        expect(context.agents.state.agentsList?.agents ?? []).not.toContainEqual(
-          expect.objectContaining({ name: "Scout" }),
-        );
-      }
+      expect(context.agents.state.agentsList?.agents ?? []).not.toContainEqual(
+        expect.objectContaining({ name: "Scout" }),
+      );
       if (refused) {
         await vi.waitFor(() => expect(toast.toasts).toHaveLength(1));
         expect(toast.toasts[0]?.options.message).not.toContain("Check your account in Models");

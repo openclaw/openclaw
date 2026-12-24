@@ -1,61 +1,15 @@
-import fs from "node:fs";
-import path from "node:path";
 import {
   resolveOnboardingWorkspaceConflict,
   type OnboardingWorkspaceConflict,
 } from "../commands/onboard-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { isMissingPathError } from "../infra/errno.js";
-import { extractErrorCode, formatErrorMessageWithCode } from "../infra/errors.js";
+import { inspectWorkspacePath } from "../infra/workspace-path.js";
 import { displayPath, resolveUserPath } from "../utils.js";
 import { t } from "./i18n/index.js";
 import type { WizardPrompter } from "./prompts.js";
 
 export function validateSetupWorkspacePath(workspaceDir: string): string | undefined {
-  return inspectSetupWorkspacePath(workspaceDir)?.message;
-}
-
-export function inspectSetupWorkspacePath(
-  workspaceDir: string,
-): { message: string; missingLinkTarget?: boolean } | undefined {
-  let candidate = resolveUserPath(workspaceDir);
-  while (true) {
-    try {
-      let stats = fs.lstatSync(candidate);
-      if (stats.isSymbolicLink()) {
-        try {
-          stats = fs.statSync(candidate);
-        } catch (error) {
-          if (isMissingPathError(error)) {
-            return {
-              message: t("wizard.setup.workspaceSymlinkNotDirectory", { path: candidate }),
-              missingLinkTarget: extractErrorCode(error) === "ENOENT",
-            };
-          }
-          throw error;
-        }
-      }
-      return stats.isDirectory()
-        ? undefined
-        : { message: t("wizard.setup.workspaceNotDirectory", { path: candidate }) };
-    } catch (error) {
-      if (!isMissingPathError(error)) {
-        const message =
-          extractErrorCode(error) === "ELOOP"
-            ? t("wizard.setup.workspaceSymlinkLoop", { path: candidate })
-            : t("wizard.setup.workspacePathError", {
-                path: candidate,
-                error: formatErrorMessageWithCode(error),
-              });
-        return { message };
-      }
-    }
-    const parent = path.dirname(candidate);
-    if (parent === candidate) {
-      return { message: t("wizard.setup.workspaceNotDirectory", { path: candidate }) };
-    }
-    candidate = parent;
-  }
+  return inspectWorkspacePath(workspaceDir)?.message;
 }
 
 export async function resolveSetupWorkspaceSelection(params: {

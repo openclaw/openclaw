@@ -35,8 +35,12 @@ export function isRequiredReplyExpectation(expectation: ReplyExpectation | undef
 export type ReplyDeliveryState = "delivered" | "pending" | "missing";
 export type ReplyDeliveryObserver = (
   minimumAssistantMessageIndex?: number,
+  refusedAssistantMessageIndex?: number,
 ) => Promise<ReplyDeliveryState>;
-export type ReplyDeliveryFactsObserver = (minimumAssistantMessageIndex?: number) => Promise<{
+export type ReplyDeliveryFactsObserver = (
+  minimumAssistantMessageIndex?: number,
+  refusedAssistantMessageIndex?: number,
+) => Promise<{
   source: ReplyDeliveryState;
   terminal: ReplyDeliveryState;
 }>;
@@ -249,9 +253,12 @@ export async function observeReplyDelivery(
   observer: ReplyDeliveryObserver | undefined,
   minimumAssistantMessageIndex: number,
   onError: (error: unknown) => void,
+  refusedAssistantMessageIndex?: number,
 ): Promise<ReplyDeliveryState> {
   try {
-    return (await observer?.(minimumAssistantMessageIndex)) ?? "missing";
+    return (
+      (await observer?.(minimumAssistantMessageIndex, refusedAssistantMessageIndex)) ?? "missing"
+    );
   } catch (error) {
     onError(error);
     return "pending";

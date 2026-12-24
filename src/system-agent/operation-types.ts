@@ -48,6 +48,14 @@ export type SystemAgentOperation =
   | SystemAgentNavigationOperation
   | { kind: "channel-list" }
   | { kind: "channel-info"; channel: string }
+  | {
+      kind: "channel-bot-setting";
+      channel: string;
+      accountId?: string;
+      setting: string;
+      enabled: boolean;
+      reviewed?: { botId: string; description: string };
+    }
   | { kind: "gateway-status" }
   | { kind: "gateway-start" }
   | { kind: "gateway-stop" }

@@ -8,18 +8,24 @@ import type {
   OutboundPayloadPlan,
 } from "openclaw/plugin-sdk/channel-outbound";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { normalizeMessagePresentation } from "openclaw/plugin-sdk/interactive-runtime";
+import {
+  isMessagePresentationInteractiveBlock,
+  normalizeMessagePresentation,
+} from "openclaw/plugin-sdk/interactive-runtime";
 import type { dispatchReplyWithBufferedBlockDispatcher } from "openclaw/plugin-sdk/reply-dispatch-runtime";
 import {
+  hasOutboundReplyContent,
   isFastModeAutoProgressPayload,
   isReplyPayloadNonTerminalToolErrorWarning,
   isReplyPayloadTerminalContent,
+  copyReplyPayloadMetadata,
   resolveAskUserQuestionOptionIndices,
   resolveSendableOutboundReplyParts,
   stripReplyPayloadResponsePrefix,
   type ReplyPayload,
 } from "openclaw/plugin-sdk/reply-payload";
 import { danger } from "openclaw/plugin-sdk/runtime-env";
+import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   deliverFinalAnswerText,
   handlePreviewFinalizedResult,
@@ -299,6 +305,30 @@ async function deliverReplyWithNormalization(
       formatTelegramGroupThreadReply(payload.text ?? "", info.participant),
     );
   }
+  if (
+    info.kind === "final" &&
+    !turn.previewLifecycle.finalDelivered &&
+    !turn.answerLane.finalized &&
+    !turn.activeAnswerDraftIsToolProgressOnly &&
+    (!payload.text?.trim() || payload.presentationTextMode === "fallback") &&
+    !(payload.interactive || payload.presentation?.title) &&
+    (payload.presentation?.blocks ?? []).every(isMessagePresentationInteractiveBlock) &&
+    !resolveSendableOutboundReplyParts(payload).hasMedia &&
+    resolvePayloadTelegramControls(turn, payload).buttons
+  ) {
+    await turn.answerLane.stream?.flush();
+    const text =
+      turn.streamMode === "progress" || turn.answerLane.stream?.messageId() === undefined
+        ? turn.activeAnswerBlockDelivery?.text
+        : turn.answerLane.lastPartialText;
+    if (text) {
+      payload = copyReplyPayloadMetadata(payload, {
+        ...payload,
+        text,
+        presentationTextMode: undefined,
+      });
+    }
+  }
   const normalizedPayload = normalizePayload(turn, payload);
   if (!normalizedPayload) {
     return await settleTerminalNoVisibleDelivery(turn, info);
@@ -333,6 +363,15 @@ async function deliverReplyWithNormalization(
   const reply = resolveSendableOutboundReplyParts(effectivePayload);
   const hasExecApproval = effectivePayload.channelData?.execApproval !== undefined;
   const hasMediaOrControls = reply.hasMedia || telegramButtons !== undefined || hasExecApproval;
+  const telegramData = asOptionalRecord(effectivePayload.channelData?.telegram);
+  const hasContent =
+    reply.text.length > 0 ||
+    reply.hasMedia ||
+    hasOutboundReplyContent({
+      presentation: effectivePayload.presentation,
+      interactive: effectivePayload.interactive,
+    }) ||
+    Boolean(telegramButtons || asOptionalRecord(telegramData?.reaction)?.emoji);
   if (
     !hasMediaOrControls &&
     effectivePayload.interactive === undefined &&
@@ -354,7 +393,7 @@ async function deliverReplyWithNormalization(
       : effectivePayload;
   const split = splitTextIntoLaneSegments(turn, lanePayload.text, payload.isReasoning);
   const { segment } = split;
-  if (info.kind === "final" && (reply.text.length > 0 || reply.hasMedia)) {
+  if (info.kind === "final" && hasContent) {
     turn.previewLifecycle.beginFinalDelivery();
   }
   if (info.kind === "final" && effectivePayload.isStatusNotice === true) {
@@ -592,7 +631,7 @@ async function deliverReplyWithNormalization(
   if (split.suppressedReasoningOnly && !reply.hasMedia) {
     return toTelegramReplyDeliveryResult(turn, false, undefined, { visibleReplySent: false });
   }
-  if (!reply.hasMedia && reply.text.length === 0) {
+  if (!hasContent) {
     if (info.kind === "final") {
       await flushBufferedFinalAnswer(turn);
     }

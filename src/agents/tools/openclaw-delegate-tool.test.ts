@@ -1,5 +1,6 @@
 import { setImmediate as yieldToScheduler } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { AGENT_ACCESS_HELP } from "../../../packages/gateway-protocol/src/agent-access.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { readConfigFileSnapshot } from "../../config/config.js";
 import { createConfigFileSnapshot } from "../../config/io.snapshot-shared.js";
@@ -81,17 +82,6 @@ function delegate(options: Options = {}) {
   const [tool] = createTools({ sessionAgentId: "main", runSessionKey, ...options }).tools;
   return tool ?? expect.fail("expected OpenClaw delegation tool");
 }
-
-it("explains all working access choices before delegating agent creation", () => {
-  const { description } = delegate();
-  for (const label of [
-    "Default access",
-    "Restricted: can't run commands or use files",
-    "Same as Main: may include saved credentials",
-  ]) {
-    expect(description).toContain(label);
-  }
-});
 
 it("returns the sign-in link only after the Gateway applies the committed server", async () => {
   const cfg = {};
@@ -389,6 +379,7 @@ it.each<[string, Options, boolean]>([
         toolController.signal,
       ),
   );
+  expect(tool.description).toContain(AGENT_ACCESS_HELP);
   expect(tool.description).toContain("Changes wait for the user to approve");
   if (options.agentChannel === "telegram") {
     expect(tool.description).toBe(delegate({ ...options, agentChannel: "webchat" }).description);

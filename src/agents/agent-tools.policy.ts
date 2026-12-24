@@ -207,10 +207,6 @@ function detectImplicitProfileGrants(params: {
   agentTools?: AgentToolsConfig;
   includeGlobalSections: boolean;
 }): Array<{ section: string; grants: string[] }> {
-  const agentExec = params.agentTools?.exec;
-  const globalExec = params.globalTools?.exec;
-  const execDenied =
-    (agentExec?.mode ?? agentExec?.security ?? globalExec?.mode ?? globalExec?.security) === "deny";
   return [
     { section: "exec" as const, grants: ["exec", "process"] },
     { section: "fs" as const, grants: ["read", "write", "edit"] },
@@ -220,7 +216,6 @@ function detectImplicitProfileGrants(params: {
         params.agentTools?.[section] != null ||
         (params.includeGlobalSections && params.globalTools?.[section] != null),
     )
-    .filter(({ section }) => section !== "exec" || !execDenied)
     .map(({ section, grants }) => ({ section: `tools.${section}`, grants }));
 }
 

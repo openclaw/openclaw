@@ -63,10 +63,12 @@ If your config already has an agent with a reserved ID, move it to another ID an
 
 `--workspace`, `--model`, `--agent-dir`, and `--bind` also turn prompts off.
 
+When the local Gateway creates the agent, a relative `--workspace` resolves from the Gateway’s working directory. For offline creation, it resolves from the directory where you run the command. Use an absolute path to select the same workspace in either case.
+
 **Working access** applies only to new agents, not updates, bootstrap, or retained database restores.
 
 - **Default access** (omit `--access-preset`) follows the Gateway defaults.
-- **Restricted: can't run commands or use files** (`--access-preset restricted`) disables OpenClaw command and file tools. New operator chats default to **Read only**. A CLI backend's own tools, such as Gemini CLI file tools, follow the [backend's settings](/gateway/cli-backends), not this preset.
+- **Restricted: can't run commands or use files** (`--access-preset restricted`) disables OpenClaw command and file tools. New operator chats default to **Read only**. Native tools in Gemini CLI or Claude CLI running on a node follow the [CLI backend's settings](/gateway/cli-backends), not this preset.
 - **Same as Main: may include saved credentials** (`--access-preset inherit-main`) copies Main's saved tool, sandbox and new-chat permission settings once. It does not copy command approvals or later changes to Main. Unset fields stay unset. Check identities, mounts and credential references before copying: they are not remapped. The `agents.create` RPC requires a current direct admin for this choice.
 
 Stop the local Gateway before interactive setup, or when you use `--role`, `--agent-dir`, or `--bind`. Basic non-interactive creation works while the Gateway runs. If the result is unclear, check `agents list` before you retry.

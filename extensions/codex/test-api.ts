@@ -270,6 +270,12 @@ export {
   CODEX_NATIVE_TOOL_REQUIREMENTS,
   CODEX_TOOL_POLICY_SAFE_DENY_NAMES,
 } from "./native-tool-policy.js";
+export {
+  resolveCodexAppServerRuntimeOptions,
+  resolveOpenClawExecPolicyForCodexAppServer,
+} from "./src/app-server/config.js";
+export { prepareCodexNativeExecutionPolicy } from "./src/app-server/native-execution-policy.js";
+export { shouldEnableCodexAppServerNativeToolSurface } from "./src/app-server/dynamic-tool-build.js";
 export { buildCodexRuntimeThreadConfigForRun } from "./src/app-server/thread-requests.js";
 
 export const loadCodexDynamicToolBuildTestFixture = () =>

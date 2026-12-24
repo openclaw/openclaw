@@ -80,7 +80,7 @@ describe("custodian role creation through persisted configuration", () => {
     newSessionPermissionMode: "guarded",
   };
   const restricted = {
-    tools: { profile: "minimal", alsoAllow: [], deny: ["read"], exec: { mode: "deny" } },
+    tools: { profile: "minimal", alsoAllow: [], deny: ["read", "exec"] },
     newSessionPermissionMode: "read-only",
   };
   it.each([
@@ -156,17 +156,13 @@ describe("custodian role creation through persisted configuration", () => {
       }),
   );
 
-  it("requires exact approval only for copying automatic approval without Full access consent", () => {
+  it("requires exact approval to copy Main's access without Full access consent", () => {
     const op = { kind: "create-agent", agentId: "writer", accessPreset: "inherit-main" } as const;
-    const cfg = {
-      agents: { entries: { main: { tools: { openclaw: { autoApproveChanges: true } } } } },
-    };
-    expect(describeDelegatedChangePolicyApproval(op, cfg, true)).toBeUndefined();
-    expect(describeDelegatedChangePolicyApproval(op, {})).toBeUndefined();
+    expect(describeDelegatedChangePolicyApproval(op, undefined, true)).toBeUndefined();
+    expect(describeDelegatedChangePolicyApproval(op)).toContain("Exact approval");
     expect(
-      describeDelegatedChangePolicyApproval({ ...op, accessPreset: "restricted" }, cfg),
+      describeDelegatedChangePolicyApproval({ ...op, accessPreset: "restricted" }),
     ).toBeUndefined();
-    expect(describeDelegatedChangePolicyApproval(op, cfg)).toContain("autoApproveChanges");
   });
 
   it("rejects an unknown creation preset", async () => {

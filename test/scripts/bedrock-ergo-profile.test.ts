@@ -1,7 +1,10 @@
 import { assert, beforeAll, expect, it } from "vitest";
-import { resolveInitialThinkLevel } from "../../src/agents/embedded-agent-runner/run/runtime-resolution.js";
+import { resolveAttemptThinkLevel } from "../../src/agents/embedded-agent-runner/run/runtime-resolution.js";
 import { prepareCandidateModelProfile } from "../../src/agents/model-profile-selection.js";
-import { prepareThinkingProfileFixture } from "../../src/agents/model-profile-thinking.test-support.js";
+import {
+  prepareThinkingAttemptFixture,
+  prepareThinkingProfileFixture,
+} from "../../src/agents/model-profile-thinking.test-support.js";
 import { resolveThinkingSelection } from "../../src/agents/model-thinking-default.js";
 import { resolveProviderModelProfilePolicy } from "../../src/plugins/provider-model-profiles.js";
 import { registerSingleProviderPlugin } from "../../src/test-utils/plugin-registration.js";
@@ -141,9 +144,9 @@ it("waits for reasoning support before promoting an opaque backing's effort at s
   for (const reasoning of [undefined, false, true]) {
     const row = { ...model, id, reasoning };
     const input = { provider, modelId: id, agentRuntime: route.runtime, model: row };
-    expect(resolveInitialThinkLevel({ ...input, preparedModelProfile })).toBe(
-      resolveInitialThinkLevel(input),
-    );
+    expect(
+      resolveAttemptThinkLevel(prepareThinkingAttemptFixture({ ...input, preparedModelProfile })),
+    ).toBe(resolveAttemptThinkLevel(prepareThinkingAttemptFixture(input)));
     const selected = resolveThinkingSelection({
       ...query,
       model: id,

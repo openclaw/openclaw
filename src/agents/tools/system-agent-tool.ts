@@ -134,6 +134,7 @@ const SYSTEM_AGENT_TOOL_ACTIONS = [
   "template_review",
   "template_install",
   "connect_channel",
+  "channel_bot_setting",
   "configure_skills",
   "configure_search",
   "configure_gateway",
@@ -171,7 +172,20 @@ const SystemAgentToolSchema = Type.Object({
       description: "Exact SHA256 from openclaw plugins pack for plugin_activate_artifact",
     }),
   ),
-  value: Type.Optional(Type.String({ description: "Value for config_set (JSON5 or string)" })),
+  value: Type.Optional(
+    Type.String({
+      description: "Value for config_set (JSON5 or string); on or off for channel_bot_setting",
+    }),
+  ),
+  setting: Type.Optional(
+    Type.String({
+      description:
+        "Bot setting for channel_bot_setting. telegram: read_all_group_messages (on = privacy mode off)",
+    }),
+  ),
+  accountId: Type.Optional(
+    Type.String({ description: "Channel account for channel_bot_setting; omit for the default" }),
+  ),
   envVar: Type.Optional(
     Type.String({ description: "Env var name for config_set_ref (instead of secret)" }),
   ),
@@ -346,6 +360,19 @@ function operationForAction(params: Record<string, unknown>): SystemAgentOperati
       return { kind: "config-schema", ...optionalStrings("path") };
     case "connect_channel":
       return { kind: "channel-setup", channel: requireParam(params, "channel").toLowerCase() };
+    case "channel_bot_setting": {
+      const value = requireParam(params, "value").toLowerCase();
+      if (value !== "on" && value !== "off") {
+        throw new ToolInputError('openclaw: channel_bot_setting requires value "on" or "off"');
+      }
+      return {
+        kind: "channel-bot-setting",
+        channel: requireParam(params, "channel").toLowerCase(),
+        setting: requireParam(params, "setting"),
+        enabled: value === "on",
+        ...optionalStrings("accountId"),
+      };
+    }
     case "configure_model_provider":
       return { kind: "model-setup", ...optionalStrings("workspace") };
     case "open_agent":
