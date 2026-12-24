@@ -543,7 +543,9 @@ export class OpenAIQuicksilverDelegationController {
     }
     if (!this.sendAppend(text, "speakable", delegationId)) {
       this.revokeRequesterFinal();
-    } else if (binding && delegationId === delegation.id) {
+    } else if (binding) {
+      // A successful steer keeps the run but changes the item that receives
+      // its answer. Bind the readback to the same item as the accepted append.
       this.options.onDelegationConsultDelivery?.({ delegationItemId: delegationId, ...binding });
     }
   }
