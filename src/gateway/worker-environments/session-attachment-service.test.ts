@@ -248,7 +248,7 @@ it("keeps attached workspace files between commands until the environment is des
   });
   const creating = create();
   try {
-    await provisioning.waitForEntry(creating, "attachment provisioning did not begin");
+    await awaitBlocked(provisioning.entered, creating, "attachment provisioning did not begin");
     const currentEnvironment = () => {
       const record = state.store.getSessionAttachmentRecord(identity.sessionId);
       const environment = record && state.store.get(record.environmentId);

@@ -239,12 +239,14 @@ describe("models.authLogin ownership", () => {
     expect(step).toMatchObject({ type: "text", sensitive: true });
     await h.session().answer(step!.id, "test-key");
     expect(await h.next()).toMatchObject({ done: true, status: "done" });
-    expectPartialCall(hooks.activate, {
-      kind: "api-key",
-      authChoice: choice.choiceId,
-      apiKey: "test-key",
-      requireUnconfiguredPrimary: true,
-    });
+    expect(hooks.activate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "api-key",
+        authChoice: choice.choiceId,
+        apiKey: "test-key",
+        requireUnconfiguredPrimary: true,
+      }),
+    );
   });
 
   it("rejects a wrong local owner before starting a credential wizard", async () => {
