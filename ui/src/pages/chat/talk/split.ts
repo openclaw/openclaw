@@ -1,5 +1,4 @@
 import type { RealtimeVoiceCloseOptions } from "../../../../../src/talk/provider-types.js";
-import { isCodeHeavySpeechText, normalizeSpeechText } from "../../../../../src/tts/speech-text.js";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import { t } from "../../../i18n/index.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
@@ -141,12 +140,6 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
     }
   }
 
-  private speakableText(segment: string): string {
-    const text = segment.trim();
-    const spokenAsCue = this.options.speechMethod === "talk.speak" && isCodeHeavySpeechText(text);
-    return spokenAsCue || normalizeSpeechText(text) ? text : "";
-  }
-
   private async speakReply(message: string): Promise<boolean> {
     let output!: ReadableStreamDefaultController<SpeechSegment>;
     const sentences = new ReadableStream<SpeechSegment>({
@@ -167,11 +160,10 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
         let kept = 0;
         let unchanged = 0;
         for (const { index, segment } of segmentReply(text)) {
-          const speakable = this.speakableText(segment);
-          if (!speakable) {
+          if (!segment.trim()) {
             continue;
           }
-          if (queued[kept]?.text !== speakable) {
+          if (queued[kept]?.text !== segment.trim()) {
             break;
           }
           kept += 1;
@@ -188,11 +180,10 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
           break;
         }
         prefix += segment;
-        const speakable = this.speakableText(segment);
-        if (speakable) {
+        if (segment.trim()) {
           const withdraw = new AbortController();
-          queued.push({ text: speakable, withdraw });
-          output.enqueue({ text: speakable, signal: withdraw.signal });
+          queued.push({ text: segment.trim(), withdraw });
+          output.enqueue({ text: segment.trim(), signal: withdraw.signal });
         }
       }
     };
