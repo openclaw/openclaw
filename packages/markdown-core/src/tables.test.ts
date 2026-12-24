@@ -42,6 +42,14 @@ describe("convertMarkdownTables", () => {
     expect(rendered.endsWith(references)).toBe(true);
   });
 
+  it("keeps images without alt text in bullets and skips blank cells", () => {
+    const chart = "![](https://example.com/chart.png)";
+    const source = `| Chart | Notes |\n| --- | --- |\n| Q1 | ${chart} |\n| ${chart} | &nbsp; |`;
+    expect(convertMarkdownTables(source, "bullets")).toBe(
+      `**Q1**\n• Notes: ${chart}\n\n**${chart}**`,
+    );
+  });
+
   it.each([
     ["| A |\n| --- |\n| x |\n| y |", "• A: x\n\n• A: y"],
     ["| A | B |\n| --- | --- |\n| x | 1 |\n| | |\n| y | 2 |", "**x**\n• B: 1\n\n\n**y**\n• B: 2"],

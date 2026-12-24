@@ -141,6 +141,7 @@ type MarkdownTableSource = {
   prefix: string;
   headers: string[];
   rows: string[][];
+  imageCells?: ReadonlySet<string>;
 };
 type MarkdownTableWithSource = MarkdownTableMeta & { source?: MarkdownTableSource };
 
@@ -167,6 +168,7 @@ type TableState = {
   sourceHeaders: string[];
   sourceRows: string[][];
   currentSourceRow: string[];
+  imageCells?: Set<string>;
   headers: MarkdownTableCell[];
   rows: MarkdownTableCell[][];
   aligns: (MarkdownTableAlignment | undefined)[];
@@ -843,6 +845,7 @@ function collectTableBlock(
       prefix: (lines[first] ?? "").slice(0, column).replace(/[^\t >]/gu, " "),
       headers: tableState.sourceHeaders,
       rows: tableState.sourceRows,
+      imageCells: tableState.imageCells,
     });
   }
 }
@@ -946,6 +949,12 @@ function renderTokens(tokens: MarkdownToken[], state: RenderState): void {
         handleLinkClose(state);
         break;
       case "image": {
+        if (state.table?.currentCell && state.tableMode === "block") {
+          const source = state.table.currentSourceRow.at(-1);
+          if (source) {
+            (state.table.imageCells ??= new Set()).add(source);
+          }
+        }
         const meta = (token.meta as AssistantTranscriptRoleImageMeta | undefined)
           ?.assistantTranscriptRoleImage;
         appendImageAlternative(resolveRenderTarget(state), meta, token);

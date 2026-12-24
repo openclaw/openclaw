@@ -270,12 +270,12 @@ export function convertMarkdownTables(markdown: string, mode: MarkdownTableMode)
       const fence = "`".repeat(fenceLength);
       rendered = `${fence}\n${text}${fence}`;
     } else {
-      const headers = table.headers.map((text, column) => ({
-        text,
-        markdown: source.headers[column],
-      }));
+      const bulletCell = (text: string, value = text) => ({
+        text: text || source.imageCells?.has(value) ? value : "",
+      });
+      const headers = table.headers.map((text, column) => bulletCell(text, source.headers[column]));
       const rows = table.rows.map((row, index) =>
-        row.map((text, column) => ({ text, markdown: source.rows[index]?.[column] })),
+        row.map((text, column) => bulletCell(text, source.rows[index]?.[column])),
       );
       renderMarkdownTableBullets(
         headers,
@@ -284,7 +284,7 @@ export function convertMarkdownTables(markdown: string, mode: MarkdownTableMode)
           rendered += text;
         },
         (cell, rowLabel) => {
-          let value = cell.markdown ?? cell.text;
+          let value = cell.text;
           if (rowLabel) {
             if (value.includes("**")) {
               const parser = (rowLabelParser ??= makeRowLabelParser());
