@@ -459,9 +459,9 @@ After a PostgreSQL major-version upgrade, run `REINDEX` on the `idx_memory_index
 
 ### Server recovery captures
 
-An ordinary restart does not clone unchanged stores. An upgrade that raises the minimum reader version can copy a store into a `restore_<uuid>` schema for rollback. The row copy and index builds generate WAL. Schema checks can create temporary `openclaw_check_<uuid>` or `port_verify_<uuid>` schemas without copying your rows.
+Ordinary restarts do not clone unchanged stores. When an upgrade raises the minimum reader version, the Gateway copies each affected PostgreSQL store into a `restore_<uuid>` schema on the same server for rollback, even with `database.postgres.recoveryCaptures: "portable"`. Budget disk space and WAL for rows and indexes. Temporary `openclaw_check_<uuid>` and `port_verify_<uuid>` schemas check definitions without copying rows.
 
-Doctor and update snapshots default to portable local copies. With `database.postgres.recoveryCaptures: "server"`, they use the same server instead. Shared-state update snapshots stay local. Keep a separate [backup](#capture-both-server-data-and-local-state).
+Separately, Doctor and pre-migration update snapshots default to local exports. `recoveryCaptures: "server"` keeps those copies in PostgreSQL except for shared-state update snapshots. Keep a separate [backup](#capture-both-server-data-and-local-state).
 
 - Successful updates retire their snapshots. To remove a Doctor copy, delete its local directory. Never drop schemas by prefix: a restored store can be live.
 - Remove the setting before downgrading to an unsupported version.
