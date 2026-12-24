@@ -470,6 +470,7 @@ export function applyJobResult(
       const naturalNext =
         nextRunAtMs !== undefined &&
         nextRunAtMs > result.startedAt &&
+        nextRunAtMs !== job.state.startupCatchupAtMs &&
         result.status === "ok" &&
         (previousConsecutiveErrors > 0 || lastRunIncomplete) &&
         isJobEnabled(job) &&

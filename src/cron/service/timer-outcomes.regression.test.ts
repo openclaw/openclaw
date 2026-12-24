@@ -791,6 +791,16 @@ it.each([true, false])("schedules a skipped one-shot with a saved provider reset
   expect(job.state.consecutiveErrors).toBe(1);
 });
 
+it("keeps a deferred startup catch-up when Run Now succeeds after a skip", () => {
+  const catchup = startedAt + 3 * 60_000;
+  const { job, apply } = outcomeFixture(startedAt, {
+    schedule: { kind: "cron", expr: "0 0 * * *", tz: "UTC" },
+    state: { lastRunStatus: "skipped", nextRunAtMs: catchup, startupCatchupAtMs: catchup },
+  });
+  apply({ status: "ok", delivered: true }, { scheduleMode: "preserve" });
+  expect(job.state.nextRunAtMs).toBe(catchup);
+});
+
 it.each([
   [{ kind: "every", everyMs: 24 * 60 * 60_000, anchorMs: startedAt }, -5_000, 24],
   [{ kind: "cron", expr: "0 6 * * *", tz: "UTC" }, 1_000, 6],
