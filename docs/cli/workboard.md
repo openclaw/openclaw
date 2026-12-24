@@ -29,9 +29,9 @@ openclaw workboard dispatch [--board <id>] [--max-starts <count>] [--admin] [--u
 - `priority`: `low`, `normal`, `high`, `urgent`.
 - `<id>`: the full card ID, or any unique prefix. Lists show the first 8 characters.
 
-Commands work with the Gateway running or stopped, except that only a running
-Gateway can start agent runs. If a running Gateway rejects a command, fix the
-connection or stop the Gateway, then retry.
+Only a running Gateway can start agent runs. After an update, let the Gateway
+finish activation or rollback before stopping it for the first local command.
+See [local database precautions](/plugins/workboard#cli-and-slash-command).
 
 ## `list`
 

@@ -8,7 +8,10 @@ import {
   listSessionChildEntriesReadOnly,
   loadSessionEntry,
 } from "../../config/sessions/session-accessor.js";
-import { requestActiveCronJobCancellation } from "../../cron/active-jobs.js";
+import {
+  requestActiveCronJobCancellation,
+  requestActiveCronJobCancellationsFor,
+} from "../../cron/active-jobs.js";
 import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
@@ -546,9 +549,10 @@ describe("native scheduled command execution", () => {
       });
     },
   );
-  it.each(["stop", "cancel", "reset", "restricted tools"] as const)(
+  it.each(["stop", "cancel", "lowered role", "reset", "restricted tools"] as const)(
     "refuses late effects after %s while a command is pending",
     async (change) => {
+      const cancelled = change === "cancel" || change === "lowered role";
       await withCommandPlugin(async (fixture) => {
         const id = await createContinuation(fixture);
         const entered = createDeferredCore();
@@ -569,6 +573,11 @@ describe("native scheduled command execution", () => {
             fixture.cron.stop();
           } else if (change === "cancel") {
             requestActiveCronJobCancellation(id, "Requester stopped command");
+          } else if (change === "lowered role") {
+            requestActiveCronJobCancellationsFor(
+              fixture.ownerProfileId,
+              "Requester stopped command",
+            );
           } else if (change === "reset") {
             await fixture.resetParent();
           } else {
@@ -584,14 +593,14 @@ describe("native scheduled command execution", () => {
           executionStarted: true,
           delivered: false,
           deliveryAttempted: false,
-          ...(change === "cancel" ? { errorClassification: { kind: "aborted" } } : {}),
+          ...(cancelled ? { errorClassification: { kind: "aborted" } } : {}),
         });
         expect(await fixture.assistantOutputs()).toEqual([]);
         expect((await fixture.readJobs())[0]?.state.pluginCommandRuns).toBe(1);
         await expect(
           expectDefined(retained?.subagents, "invocation runtime").collect({ ids: [] }),
         ).rejects.toThrow(
-          change === "cancel"
+          cancelled
             ? /Requester stopped command/
             : /closed|active|ended|abort|current|changed|reset/i,
         );
