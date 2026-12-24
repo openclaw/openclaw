@@ -588,6 +588,23 @@ export const cronHandlers: GatewayRequestHandlers = {
         sealed?.source.snapshot.participationCeiling ||
         currentJob.streamOperatorSource,
       );
+      const renewSignIn =
+        !sourceBound &&
+        !callerScope &&
+        !changingOwner &&
+        !currentJob.requiresOperatorSource &&
+        patch.enabled === true &&
+        sealed !== undefined &&
+        sealed.executionRevision === operatorSourceExecutionRevision &&
+        isDirectGatewayUserClient(client) &&
+        human.profileId === sealed.source.snapshot.profileId &&
+        (sealed.source.snapshot.sharedGeneration === undefined ||
+          client?.usesSharedGatewayAuth === true) &&
+        (await cronDeviceSignInEnded({
+          snapshot: sealed.source.snapshot,
+          context,
+          assertCurrent: sessionMutationCommitGuard,
+        }));
       const ownerSaving =
         !sealed &&
         !changingOwner &&
@@ -599,6 +616,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         human.owns(currentJob);
       const captureSource =
         ownerSaving ||
+        renewSignIn ||
         ownerDeviceAction === "replace" ||
         requiresStreamExec ||
         takingOwnership ||
@@ -664,12 +682,14 @@ export const cronHandlers: GatewayRequestHandlers = {
             job: currentJob,
             patch,
             ownerDeviceAction,
+            renewSignIn,
             capture: operatorCapture,
             context,
           });
         }
         if (
           !ownerDeviceAction &&
+          !renewSignIn &&
           (operatorCapture.operatorSource || creatorScope) &&
           operatorCapture.sourceConversation
         ) {

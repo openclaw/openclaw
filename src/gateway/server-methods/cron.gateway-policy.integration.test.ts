@@ -72,6 +72,7 @@ import { dispatchGatewayRequestInProcess } from "../server-in-process-dispatch.j
 import { handleGatewayRequest } from "../server-methods.js";
 import { createOperatorClient } from "../server-plugin-in-process-dispatch.test-support.js";
 import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-client.js";
+import { SharedGatewaySessionGenerationState } from "../server-shared-auth-generation.js";
 import { roleClient, rolePolicyConfig } from "../session-sharing.test-utils.js";
 import { dispatchSharedRead } from "../shared-read-responses.js";
 import { cronHandlers } from "./cron.js";
@@ -2662,6 +2663,113 @@ it("rechecks the requester's sandbox requirement at a scheduled host start", asy
         await setCanonicalUserProfileRole(profileId, "write");
         await expect(admit()).rejects.toThrow(/sandbox/);
         expect(commandRunner).not.toHaveBeenCalled();
+      } finally {
+        cron.stop();
+        await scheduler.stop();
+      }
+    },
+  );
+});
+
+it("turns a chat-made automation back on only for its owner after the Gateway secret changes", async () => {
+  await withOpenClawTestState(
+    { scenario: "minimal", prepareProfileCatalog: true },
+    async (state) => {
+      const config: OpenClawConfig = {
+        gateway: { auth: { mode: "token", token: "fixture-new-token" } },
+      };
+      setRuntimeConfigSnapshot(config);
+      using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+      const profile = (name: string) =>
+        expectDefined(roleClient("view", name).authenticatedUserProfile, name).profileId;
+      const ownerId = profile("chat-owner");
+      const { context, cron, scheduler } = createPolicyFixture(state.path("cron", "jobs.json"));
+      const setSecret = (current: string) => {
+        context.sharedGatewaySessionGenerationState = new SharedGatewaySessionGenerationState({
+          current,
+          required: null,
+        });
+      };
+      setSecret("old-generation");
+      const signIn = (profileId: string, sharedGeneration: string | undefined, scopes: string[]) =>
+        recoveryFixture(state.stateDir, profileId, { config, context, sharedGeneration, scopes });
+      try {
+        const sessionKey = "agent:main:recovery-authority";
+        const original = await signIn(ownerId, "old-generation", ["operator.write"]);
+        const saved = await cron.add(
+          {
+            ...jobInput,
+            enabled: true,
+            owner: { sessionKey, agentId: "main", accountId: "default" },
+          },
+          {
+            createdActor: profileActor(ownerId),
+            sourceConversation: {
+              sessionKey,
+              sessionId: original.target.sessionId,
+              lifecycleRevision: original.entry.lifecycleRevision,
+            },
+            scheduledToolPolicy: createAccountCronScheduledToolPolicy({
+              ownerSessionKey: sessionKey,
+              ownerAccountId: "default",
+            }),
+            operatorSource: {
+              version: 1,
+              agentId: "main",
+              sessionKey,
+              sourceRunId: "creation",
+              snapshot: original.snapshot,
+            },
+          },
+        );
+        const stored = () => expectDefined(cron.getJob(saved.id), "stored automation");
+        const admit = () =>
+          restoreCronOperatorSource({
+            job: stored(),
+            context,
+            deliveryAttemptFence: null,
+            sourceGuard: () => {},
+          });
+        expectDefined(await admit(), "original admission").release();
+        const source = expectDefined(stored().operatorSource, "chat source").source;
+
+        setSecret("new-generation");
+        await expect
+          .soft(admit())
+          .rejects.toThrow(
+            "OpenClaw did not run this automation. OpenClaw's sign-in token or password changed",
+          );
+        await cron.update(saved.id, { enabled: false });
+
+        const enable = async (profileId: string, generation?: string) => {
+          const { client } = await signIn(profileId, generation, ["operator.admin"]);
+          client.internal = { ...client.internal, operatorAccessAuthority: null };
+          const device = captureGatewayDeviceRevocation(context, { role: "operator" }, () => true);
+          try {
+            await dispatchGatewayRequestInProcess(
+              "cron.update",
+              { id: saved.id, patch: { enabled: true } },
+              { client, context, hasCurrentClientAuthority: device.isCurrent },
+            );
+          } finally {
+            device.release();
+          }
+        };
+        await enable(profile("other-admin"), "new-generation");
+        expect(stored().operatorSource?.source).toEqual(source);
+        await enable(ownerId);
+        expect(stored().operatorSource?.source).toEqual(source);
+        await expect.soft(admit()).rejects.toThrow("OpenClaw's sign-in token or password changed");
+
+        await enable(ownerId, "new-generation");
+        const renewed = expectDefined(await admit(), "renewed admission");
+        expect(renewed.authority.scopes).toEqual(["operator.write"]);
+        renewed.release();
+        expect(stored()).toMatchObject({
+          enabled: true,
+          sourceConversation: saved.sourceConversation,
+          operatorSource: { source: { sessionKey, snapshot: { profileId: ownerId } } },
+        });
       } finally {
         cron.stop();
         await scheduler.stop();

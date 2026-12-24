@@ -86,7 +86,7 @@ import {
   resolvePreparedGatewayOperatorAccessAuthority,
 } from "./operator-access-policy.js";
 import { matchesVerifiedIdentity } from "./operator-identity-scopes.js";
-import { OperatorRefusalError } from "./operator-refusal.js";
+import { GatewaySecretChangedRefusal, OperatorRefusalError } from "./operator-refusal.js";
 import { isOperatorRoleEnforcedFor, operatorRoleSubject } from "./operator-role-enforcement.js";
 import { resolveOperatorRolePolicyForAssignment } from "./operator-role-policy.js";
 import type { QueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
@@ -692,6 +692,9 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
         throw new GatewayOperatorAccessUnavailableError();
       }
       if (context.sharedGatewaySessionGenerationState.requiredGeneration !== sharedGeneration) {
+        if (prepared.ingressAuth.mode === "token" || prepared.ingressAuth.mode === "password") {
+          throw new GatewaySecretChangedRefusal();
+        }
         refuse();
       }
     }

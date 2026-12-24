@@ -79,8 +79,8 @@ Jobs created from a Discord account can use `channel-edit` only after an authent
 
 A signed-in operator can ask the agent to schedule an `agentTurn` back into the same conversation with `sessionTarget: "session:<same session key>"`, or link a new `isolated` or `current` job to it. The job can then finish authorized work, such as merging that conversation's PR, without another message from you. It never exceeds your original scopes, tool limits, or sandbox.
 
-- Your access is checked again on each run. If it was revoked, the job is disabled and asks you to recreate it from a signed-in turn.
-- Rotating a shared Gateway token or password disables jobs created through it. Jobs created through [trusted-proxy authentication](/gateway/trusted-proxy-auth) are refused if you remove the user from `allowUsers`, change its identity scopes, or leave trusted-proxy mode.
+- Your access is checked on each run. If revoked, the job is disabled.
+- Changing a shared Gateway token or password disables jobs created through it. Sign in with the new one and re-enable them, checking them first if the old one leaked. Jobs created through [trusted-proxy authentication](/gateway/trusted-proxy-auth) are refused if you remove the user from `allowUsers`, change its identity scopes, or leave trusted-proxy mode.
 - Changing what the job runs from an unauthenticated context removes this access. Renaming, pausing, and enabling keep it.
 - Jobs created by guests, scripts, or `cron.add` from the CLI, and jobs for another conversation, do not get this access. To bind an older job, see [Binding older jobs](/cli/cron#binding-older-jobs-to-their-conversation).
 - Resets keep the conversation link. Removing or archiving the conversation pauses the job.

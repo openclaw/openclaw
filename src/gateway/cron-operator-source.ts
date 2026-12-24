@@ -234,6 +234,7 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
   job: CronStoredJob;
   patch: CronJobPatch;
   ownerDeviceAction?: "control" | "replace";
+  renewSignIn?: boolean;
   capture: T;
   context: GatewayRequestContext;
 }): T & Pick<CronSourceCapture, "assertOperatorSourceCurrent" | "usesStandingAuthority"> {
@@ -280,7 +281,9 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
   if (
     !participantControl &&
     (!fresh ||
-      (previous.source.kind !== "gateway" && !previous.source.snapshot.openclawIdPrincipal))
+      (previous.source.kind !== "gateway" &&
+        !previous.source.snapshot.openclawIdPrincipal &&
+        !params.renewSignIn))
   ) {
     return params.capture;
   }
@@ -290,7 +293,7 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
     previous.source.snapshot.openclawIdPrincipal,
     fresh?.snapshot.openclawIdPrincipal,
   );
-  if (sameRequester && !controlOnly && !replaceRemovedDevice) {
+  if (sameRequester && !controlOnly && !replaceRemovedDevice && !params.renewSignIn) {
     return params.capture;
   }
   if (fresh && sameRequester && (sameDevice || replaceRemovedDevice)) {
@@ -299,7 +302,7 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
       ...params.capture,
       usesStandingAuthority: true,
       operatorSource: freezeJsonSnapshot({
-        ...fresh,
+        ...(params.renewSignIn ? previous.source : fresh),
         snapshot: {
           ...fresh.snapshot,
           scopes,
