@@ -356,6 +356,29 @@ describe("plugin-owned CLI execution host boundary", () => {
     expect(execute).toHaveBeenCalledOnce();
   });
 
+  it("keeps a user queued for ordinary capacity below the extra process floor", async () => {
+    vi.useFakeTimers();
+    setCapacity(64, 16, "host");
+    hostMemory.freeBytes.mockReturnValue(10 * 1024 ** 3);
+    hostMemory.availableBytes.mockReturnValue(LOW_MEMORY);
+    const { context: owner } = await createExecution();
+    const [first] = await fillLiveSessions(owner);
+    assert(first);
+    const { context } = await createExecution();
+    context.params.trigger = "user";
+    const launched = vi.fn();
+    const settled = vi.fn();
+    const result = runTurn(context, launched, { liveSession: true })
+      .catch((error: unknown) => error)
+      .finally(settled);
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(settled).not.toHaveBeenCalled();
+    expect(launched).not.toHaveBeenCalled();
+    first.handle.close("abort");
+    await expect(result).resolves.toBeUndefined();
+    expect(launched).toHaveBeenCalledOnce();
+  });
+
   it("checks process headroom for extra launches even when sizing comes from host RAM", async () => {
     vi.useFakeTimers();
     setCapacity(64, 16, "host");

@@ -130,7 +130,8 @@ function tryReserveSlot(
   const floor = minimumFreeBytes(context);
   if (floor > 0) {
     const extra = occupied >= BASE_LIVE_SESSIONS;
-    const free = availableCliMemoryBytes(extra);
+    const hostFree = readHostFreeMemoryBytes();
+    const free = extra ? Math.min(hostFree, readProcessMemory().availableBytes ?? 0) : hostFree;
     const required = floor + (extra ? BYTES_PER_LIVE_SESSION : 0);
     if (free < required) {
       if (canWait) {
@@ -141,7 +142,8 @@ function tryReserveSlot(
             }
           }
         }
-        if (exitingProcesses.size || (extra && free >= floor)) {
+        const ordinarySlotPossible = extra && (foreground ? hostFree : free) >= floor;
+        if (exitingProcesses.size || ordinarySlotPossible) {
           return "memory";
         }
       }
@@ -644,11 +646,6 @@ export function createSessionLimitError(context: PreparedCliRunContext, signal?:
   );
 }
 
-function availableCliMemoryBytes(extra: boolean): number {
-  const free = readHostFreeMemoryBytes();
-  return extra ? Math.min(free, readProcessMemory().availableBytes ?? 0) : free;
-}
-
 function minimumFreeBytes(context: PreparedCliRunContext): number {
   const minFreeMiB =
     context.params.config?.agents?.defaults?.cliLiveSessionMinFreeMiB ??
@@ -656,7 +653,10 @@ function minimumFreeBytes(context: PreparedCliRunContext): number {
   return minFreeMiB * 1024 ** 2;
 }
 
-export function acceptsCliLiveSession(context: PreparedCliRunContext): boolean {
+export function acceptsCliLiveSession(context: {
+  executionTarget: PreparedCliRunContext["executionTarget"];
+  preparedBackend: Pick<PreparedCliRunContext["preparedBackend"], "backend">;
+}): boolean {
   return (
     context.executionTarget.kind === "plugin" &&
     context.preparedBackend.backend.liveSession !== undefined &&

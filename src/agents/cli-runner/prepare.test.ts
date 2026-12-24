@@ -729,6 +729,35 @@ describe("prepareCliRunContext", () => {
     ).rejects.toThrow("This agent run is no longer active");
   });
 
+  it.each([false, true])(
+    "decides command start after selecting the actual live transport (plugin=%s)",
+    async (plugin) => {
+      const order: string[] = [];
+      const executeV2: CliBackendExecuteV2 = async function* () {
+        yield { type: "result", result: "done" };
+      };
+      setCliBackendForPrepareTest({
+        liveSession: true,
+        prepareExecution: async () => {
+          order.push("selected");
+          return plugin ? { executeV2 } : undefined;
+        },
+      });
+      const onCommandStart = async () => {
+        await Promise.resolve();
+        order.push("started");
+      };
+      const context = await fixture.prepare({ provider: "claude-cli", onCommandStart });
+      try {
+        expect(context.executionTarget.kind).toBe(plugin ? "plugin" : "process");
+        expect(order).toEqual(plugin ? ["selected"] : ["selected", "started"]);
+        expect(context.params.onCommandStart).toBe(plugin ? onCommandStart : undefined);
+      } finally {
+        await context.preparedBackend.cleanup?.();
+      }
+    },
+  );
+
   it.each([true, false])(
     "selects the prepared plugin transport (executeV2 present: %s)",
     async (withV2) => {

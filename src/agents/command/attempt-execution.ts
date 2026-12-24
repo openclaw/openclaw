@@ -465,12 +465,13 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
           const publishStart = publishCliStartOnExecution(params, assertSettlementCurrent);
           const backend = resolveCliBackendConfig(cliExecutionProvider, params.cfg, {
             agentId: params.sessionAgentId,
-          })?.config;
-          const waitsForLiveSlot =
+          });
+          const mayWaitForLiveSlot =
             sessionEntry?.execHost !== "node" &&
-            backend?.liveSession &&
-            backend.input === "stdin" &&
-            backend.output === "jsonl";
+            backend?.prepareExecution &&
+            backend.config.liveSession &&
+            backend.config.input === "stdin" &&
+            backend.config.output === "jsonl";
           result = await runCliAgent({
             ...buildCommonCommandRunParams(params, {
               disableTools,
@@ -492,8 +493,8 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
               ? params.opts.trustedInternalHandoff
               : undefined,
             abortSignal: params.deferredLifecycle?.signal ?? params.opts.abortSignal,
-            onExecutionStarted: waitsForLiveSlot ? assertSettlementCurrent : publishStart,
-            onCommandStart: waitsForLiveSlot ? publishStart : undefined,
+            onExecutionStarted: mayWaitForLiveSlot ? assertSettlementCurrent : publishStart,
+            onCommandStart: mayWaitForLiveSlot ? publishStart : undefined,
             cronCreatorCallerOrigin: params.opts.cronCreatorAuthorityCapability?.callerOrigin,
             requireExplicitMessageTarget:
               params.opts.requireExplicitMessageTarget ?? isSubagentSessionKey(params.sessionKey),
