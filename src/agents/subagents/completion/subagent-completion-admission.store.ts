@@ -224,30 +224,44 @@ function parseMutationReceipt(
   value: unknown,
   writeId: string,
   runIds: readonly string[],
+  transferred?: readonly SubagentRunRecord[],
 ): MutationReceipt {
+  const remaining = transferred ? new Set(runIds) : undefined;
+  const owners = transferred && new Map(transferred.map((entry) => [entry.runId, entry]));
+  const acceptRun = (id: string) => (remaining ? remaining.delete(id) : runIds.includes(id));
   if (
     !isRecord(value) ||
     value.writeId !== writeId ||
     (typeof value.applied !== "boolean" && value.applied !== null) ||
     !Array.isArray(value.records) ||
     !Array.isArray(value.retiredRunIds) ||
-    !value.retiredRunIds.every((id): id is string => typeof id === "string" && runIds.includes(id))
+    !value.retiredRunIds.every((id): id is string => typeof id === "string" && acceptRun(id))
   ) {
     throw new Error("Subagent completion mutation acknowledgment does not identify its write");
   }
   const records = value.records.map((record) => {
     const acknowledged = parseAcknowledgedRecord(record);
-    if (!runIds.includes(acknowledged.subagent.runId)) {
+    const expected = owners?.get(acknowledged.subagent.runId);
+    if (
+      !acceptRun(acknowledged.subagent.runId) ||
+      (owners &&
+        (!expected ||
+          !sameRequesterSettleRunIdentity(acknowledged.subagent, expected) ||
+          !sameCompletionCancellationOwner(acknowledged.subagent, expected)))
+    ) {
       throw new Error("Subagent completion acknowledged another native owner");
     }
     return acknowledged;
   });
-  return {
-    writeId,
-    applied: value.applied,
-    records,
-    retiredRunIds: value.retiredRunIds,
-  };
+  if (
+    remaining &&
+    (value.applied !== true ||
+      remaining.size ||
+      records.length + value.retiredRunIds.length !== runIds.length)
+  ) {
+    throw new Error("Requester completion transfer omitted an admitted run");
+  }
+  return { writeId, applied: value.applied, records, retiredRunIds: value.retiredRunIds };
 }
 
 function hasNewerGeneration(current: SubagentRunRecord): boolean {
@@ -345,10 +359,7 @@ type CompletionMutationOptions = {
   assertCurrent?: () => void;
 };
 
-type CompletionMutationPublication = {
-  applied: boolean | null;
-  publication: "published" | "unchanged";
-};
+type MutationPublication = { applied: boolean | null; publication: "published" | "unchanged" };
 
 function sameCompletionCancellationOwner(
   current: SubagentRunRecord,
@@ -398,7 +409,7 @@ async function mutateCompletion(
     ) => void;
     onPublished?: (applied: boolean | null) => void;
   } = {},
-): Promise<CompletionMutationPublication> {
+): Promise<MutationPublication> {
   const runIds = entries.map((entry) => entry.runId);
   const context =
     options.context ??
@@ -440,12 +451,16 @@ async function mutateCompletion(
           mutation: planned.mutation,
         };
         const receipt = await runSubagentRegistryWorkerWrite<MutationReceipt>(context, () => ({
-          kind: "completion",
+          kind:
+            input.mutation.kind === "requesterWake" || input.mutation.kind === "requesterBatch"
+              ? "requester"
+              : "completion",
           writeId: input.writeId,
           assertCurrent: authority.assertCurrent,
           execute: (scope) =>
             scope.execute({ type: "sessionDelivery.mutateSubagentCompletion", input }),
-          decodeCommitted: (value) => parseMutationReceipt(value, input.writeId, runIds),
+          decodeCommitted: (value, transferred) =>
+            parseMutationReceipt(value, input.writeId, runIds, transferred ? entries : undefined),
         }));
         const postimages = new Map<string, SubagentRunRecord | null>();
         for (const runId of receipt.retiredRunIds) {
@@ -672,7 +687,7 @@ export async function mutateRequesterCompletionBatch(
     assertCurrent: () => void;
     operation: RequesterWakeMutation | { kind: "settle"; outcome: SubagentAnnounceDeliveryResult };
   },
-): Promise<CompletionMutationPublication> {
+): Promise<MutationPublication> {
   if (params.operation.kind === "settle" && !params.operation.outcome.delivered) {
     params.assertCurrent();
     // Delete cleanup may retire the last result row. Its visible outcome must commit first.

@@ -20,6 +20,7 @@ import { writeSubagentRunValuesInDatabase } from "../registry/subagent-registry.
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 import { useCompletionDatabase } from "./completion-database.test-support.js";
 import { registerRequesterWakeOwnershipTests } from "./subagent-completion-admission.requester-wake-ownership.test-support.js";
+import { registerRequesterWakeTransferTests } from "./subagent-completion-admission.requester-wake-transfer.test-support.js";
 import {
   blockSubagentCompletionDelivery,
   mutateRequesterCompletionBatch,
@@ -135,6 +136,9 @@ describe("persisted subagent requester wakes", () => {
     });
     expect(notices[0]).toMatchObject({ content: expect.stringContaining("Gateway restart") });
   });
+
+  registerRequesterWakeTransferTests({ db, persistOwner, wakeBatch });
+
   it("reconciles an acknowledged retirement without even a no-op data write", async () => {
     const input = armRequesterWake(records());
     input.subagent.expectsCompletionMessage = false;
