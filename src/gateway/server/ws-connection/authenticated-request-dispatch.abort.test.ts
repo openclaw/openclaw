@@ -6,6 +6,7 @@ import {
   GATEWAY_CLIENT_MODES,
 } from "../../../../packages/gateway-protocol/src/client-info.js";
 import { gatewayOperatorAccessError } from "../../../../packages/gateway-protocol/src/connect-error-details.js";
+import { PROTECTED_COMMAND_SUBMIT_METHOD } from "../../../../packages/gateway-protocol/src/protected-command-input.js";
 import { WorkerTaskError } from "../../../infra/worker-task-pool.js";
 import { createEmptyPluginRegistry } from "../../../plugins/registry-empty.js";
 import {
@@ -236,10 +237,14 @@ describe("authenticated WebSocket request cancellation", () => {
     ["plugins.reload", { plugins: [{ pluginId: "demo" }] }, false],
     ["plugins.reload", { plugins: [{ pluginId: "demo" }], waitForDrain: true }, true],
     ["sessions.usage", { range: "all" }, true],
+    [PROTECTED_COMMAND_SUBMIT_METHOD, {}, true],
   ] as const)(
     "binds request-owned %s work to disconnect (%j, cancelled=%s)",
     async (method, params, cancelled) => {
       const { socket, client, dispatcher } = createDispatcher(controlUi);
+      if (method === PROTECTED_COMMAND_SUBMIT_METHOD) {
+        client.connect.scopes = ["operator.questions"];
+      }
       const gate = createRequestGate();
       let signal: AbortSignal | undefined;
       handleGatewayRequest.mockImplementation(async (options: GatewayRequestOptions) => {

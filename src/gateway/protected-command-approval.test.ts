@@ -169,7 +169,7 @@ describe("protected stdin with the Gateway approval manager", () => {
           expect(openApprovedStdin).not.toHaveBeenCalled();
         }
         const inputs = [Buffer.from("fixture"), Buffer.from("fixture")];
-        const throughForm = async (profile: string, value: string) => {
+        const throughForm = async (profile: string, value: string, signal = test.signal) => {
           const respond = vi.fn();
           const handler = createProtectedCommandInputHandler(submissions);
           const client = {
@@ -186,7 +186,7 @@ describe("protected stdin with the Gateway approval manager", () => {
             params: { id: prompt.id, value },
             context: createDirectChatContext(),
             client,
-            hasCurrentClientAuthority: () => true,
+            signal,
             respond,
             isWebchatConnect: () => true,
           });
@@ -200,6 +200,8 @@ describe("protected stdin with the Gateway approval manager", () => {
             `Enter the one-time command value in OpenClaw: <https://gateway.example/ask/${prompt.id}>. Do not reply with the value.`,
           );
           expect(await throughForm("other", "fixture")).toBe("denied");
+          expect(await throughForm(profileId, "fixture", AbortSignal.abort())).toBe("denied");
+          expect(spawnProtected).not.toHaveBeenCalled();
           results = await Promise.all([
             throughForm(profileId, "fixture"),
             throughForm(profileId, "fixture"),

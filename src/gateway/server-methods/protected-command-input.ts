@@ -10,9 +10,9 @@ export function createProtectedCommandInputHandler(
   submissions: ReturnType<typeof createProtectedCommandSubmissions>,
 ): GatewayRequestHandler {
   return async (options) => {
-    const { client, hasCurrentClientAuthority, params, respond } = options;
+    const { client, params, respond } = options;
     const profileId = client?.authenticatedUserProfile?.profileId;
-    if (!profileId || !hasCurrentClientAuthority) {
+    if (!profileId || !options.signal) {
       respond(true, { status: "denied" });
       return;
     }
@@ -34,12 +34,7 @@ export function createProtectedCommandInputHandler(
       id,
       {
         profileId,
-        assertCurrent: () => {
-          authority.assertCurrent();
-          if (!hasCurrentClientAuthority()) {
-            throw new Error("Protected input submitter is no longer current");
-          }
-        },
+        assertCurrent: authority.assertCurrent,
       },
       Buffer.from(value, "utf8"),
     );

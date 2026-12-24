@@ -36,7 +36,10 @@ import {
   isGatewayAuthGrantCurrent,
   isGatewayAuthPolicyCurrent,
 } from "../../auth-policy.js";
-import { captureGatewayDeviceRevocation } from "../../device-revocation.js";
+import {
+  captureGatewayDeviceRevocation,
+  readGatewayDeviceRevocationSignal,
+} from "../../device-revocation.js";
 import { errorShapeFromError } from "../../error-shape.js";
 import { createExpectedProfileBinding } from "../../expected-profile.js";
 import { hasCurrentRemoteControlUiIngress } from "../../ingress-attribution.js";
@@ -499,7 +502,12 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
         diagnostics?.bindTrace();
         const settled = createDeferredCore();
         let entry: GatewayRequestEntry | undefined;
+        const protectedInput = req.method === PROTECTED_COMMAND_SUBMIT_METHOD;
+        const protectedInputRevocation = protectedInput
+          ? readGatewayDeviceRevocationSignal(hasCurrentClientAuthority)
+          : undefined;
         const cancelOnDisconnect =
+          protectedInput ||
           req.method === "gateway.suspend.prepare" ||
           req.method === "sessions.companion.ask" ||
           req.method === "sessions.usage" ||
@@ -521,6 +529,7 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
           ? AbortSignal.any([
               requestController.signal,
               ...(accessSignal ? [accessSignal] : []),
+              ...(protectedInputRevocation ? [protectedInputRevocation] : []),
               ...(client.connectionSignal ? [client.connectionSignal] : []),
             ])
           : accessSignal;
