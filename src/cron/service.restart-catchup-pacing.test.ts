@@ -114,6 +114,34 @@ describe("CronService restart catch-up with dynamic cadence", () => {
       cron.stop();
     }
   });
+  it("makes an idle-only chat wake due after the busy deferral", async () => {
+    const { storePath } = await makeStorePath();
+    let idle = false;
+    const run = vi.fn(async () => ({
+      status: "ok" as const,
+      summary: "Scribe status: on — 1 learned, 0 skipped, 0 incomplete, 0 remaining",
+    }));
+    const cron = restartService(storePath, {
+      isExecutionIdle: () => idle,
+      runIsolatedAgentJob: run,
+    });
+    try {
+      await cron.start();
+      const job = await cron.add({
+        ...learning,
+        idleOnly: true,
+        schedule: { kind: "cron", expr: "0 4 * * *", tz: "UTC" },
+      });
+      await cron.run(job.id, "if-enabled");
+      expect(run).not.toHaveBeenCalled();
+      idle = true;
+      vi.setSystemTime(Date.now() + 35000);
+      await cron.run(job.id, "due");
+      expect(run).toHaveBeenCalledOnce();
+    } finally {
+      cron.stop();
+    }
+  });
   it("clears an earlier retry when a forced run catches up", async () => {
     const { storePath } = await makeStorePath();
     const run = vi

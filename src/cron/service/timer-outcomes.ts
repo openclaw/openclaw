@@ -833,7 +833,9 @@ export function applyOutcomeToAuthoritativeJob(
     eventPlan: opts.eventPlan,
     primaryDelivery: opts.primaryDelivery,
     scheduleMode:
-      opts.request?.preserveCadence && scheduleOwnership === "current" ? "preserve" : "advance",
+      opts.request?.preserveCadence && scheduleOwnership === "current" && !keepsLearning(job)
+        ? "preserve"
+        : "advance",
     scheduleOwnership,
     scheduleOwnershipAtMs: opts.request?.scheduleOwnershipAtMs,
     onExitWatcherCompletion: opts.request?.onExitWatcherCompletion,

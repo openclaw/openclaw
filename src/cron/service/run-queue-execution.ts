@@ -1,4 +1,3 @@
-import { keepsLearning } from "../../agents/knowledge-scribe-scope.js";
 import { resolveAgentRunErrorLifecycleFields } from "../../agents/run-termination.js";
 import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import { waitForSessionRunIdle } from "../../sessions/session-controller.wait.js";
@@ -376,8 +375,7 @@ export async function launchCronRun(
           ? {
               request: {
                 executionJob,
-                preserveCadence:
-                  isImmediateCronRunMode(options.mode) && !keepsLearning(admittedJob),
+                preserveCadence: isImmediateCronRunMode(options.mode),
                 onExitWatcherCompletion: options.onExit !== undefined,
                 scheduleOwnershipAtMs:
                   options.scheduleOwnershipAtMs ?? entry.runReceipt.startedAtMs,
