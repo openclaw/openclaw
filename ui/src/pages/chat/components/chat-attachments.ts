@@ -228,6 +228,7 @@ export function handleChatAttachmentPaste(
       options.imagesOnly ||
       !text ||
       text.length <= LARGE_PASTE_TEXT_THRESHOLD ||
+      (field && selected > 0 && field.selectionEnd < field.value.length) ||
       (props.getDraft?.() ?? props.draft ?? "").length <= selected
     ) {
       recoverDroppedTextPaste(e, text ?? "");
