@@ -3,6 +3,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { inspectServiceRuntimeIntent } from "../cli/daemon-cli/status.runtime-intent.js";
+import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
+import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
 import { createConfigMachineStateStep } from "../infra/state-migrations.config-machine-state-step.js";
 import * as temporaryState from "../infra/tmp-openclaw-dir.js";
 import {
@@ -24,9 +26,14 @@ const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(va
 afterEach(() => vi.restoreAllMocks());
 
 describe("runtime pin migration before service resume", () => {
-  it.each(["non-SQLite", "truncated"])(
-    "refuses a %s service database with offline recovery guidance and leaves it intact",
-    async (damage) => {
+  it.each([
+    { engine: "sqlite", damage: "non-SQLite" },
+    { engine: "sqlite", damage: "truncated" },
+    { engine: "postgres", damage: "non-SQLite" },
+    { engine: "postgres", damage: "truncated" },
+  ] as const)(
+    "refuses a $damage service database with $engine shared state and leaves it intact",
+    async ({ engine, damage }) => {
       await withOpenClawTestState({ label: "runtime-pin-corruption" }, async (state) => {
         withDaemonRuntimePinStore(state.env, true, () => undefined);
         const file = resolveDaemonRuntimePinStorePath(state.env);
@@ -36,13 +43,23 @@ describe("runtime pin migration before service resume", () => {
           await fs.writeFile(file, "not a service database");
         }
         const before = await fs.readFile(file);
-        const result = await createConfigMachineStateStep({
+        const step = createConfigMachineStateStep({
           config: {},
           configPath: state.configPath,
           configIncludedPaths: [],
           stateDir: state.stateDir,
           env: { ...state.env, OPENCLAW_PROFILE: "test-service" },
-        }).run();
+        });
+        const result = await withDatabaseEngineSelection(
+          {
+            effectiveEngines: resolveDatabaseFamilyEngines({ database: { engine } }),
+            postgres:
+              engine === "postgres"
+                ? { connection: "postgres://unused", schemaPrefix: "pin_corruption" }
+                : undefined,
+          },
+          () => step.run(),
+        );
         expect(result.changes).toEqual([]);
         expect(result.warnings).toHaveLength(1);
         const [warning] = result.warnings;

@@ -153,9 +153,28 @@ export function hasDaemonRuntimePinMigrationWork(env: NodeJS.ProcessEnv): boolea
   return !daemonRuntimePinMigrationComplete(env, resolveOpenClawStateSqlitePath(env));
 }
 
+function damagedServiceStore(env: NodeJS.ProcessEnv, error: unknown): MigrationMessages {
+  const warning = [
+    `Failed migrating daemon runtime pins: ${String(error)}. The service database at ${resolveDaemonRuntimePinStorePath(env)} is damaged.`,
+    "`--session-sqlite recover` does not repair it. Stop the Gateway and other processes using this profile.",
+    "Prefer restoring a verified backup. Only rebuild if no service is registered and losing runtime pins and intentional launchd stop state is acceptable.",
+    "Before either action, move the database and any -wal, -shm and -journal files together to a safe location.",
+    `After restoring the backup or setting the files aside for a rebuild, run \`${formatRecoveryCommand("openclaw doctor --fix", env)}\`.`,
+  ].join(" ");
+  return { changes: [], warnings: [warning] };
+}
+
 export async function migrateDaemonRuntimePins(env: NodeJS.ProcessEnv): Promise<MigrationMessages> {
-  if (await completeUnshippedDaemonRuntimePinMigrationAsync(env)) {
-    return { changes: [], warnings: [] };
+  // PostgreSQL profiles also keep their runtime pin receipt in the local service store.
+  try {
+    if (await completeUnshippedDaemonRuntimePinMigrationAsync(env)) {
+      return { changes: [], warnings: [] };
+    }
+  } catch (error) {
+    if (!isSqliteCorruptionError(error)) {
+      throw error;
+    }
+    return damagedServiceStore(env, error);
   }
   const sourceState = resolveOpenClawStateSqlitePath(env);
   const migrationComplete = (stateEnv: NodeJS.ProcessEnv) =>
@@ -165,18 +184,9 @@ export async function migrateDaemonRuntimePins(env: NodeJS.ProcessEnv): Promise<
       return { changes: [], warnings: [] };
     }
   } catch (error) {
-    const failure = `Failed migrating daemon runtime pins: ${String(error)}`;
-    if (!isSqliteCorruptionError(error)) {
-      return { changes: [], warnings: [failure] };
-    }
-    const warning = [
-      `${failure}. The service database at ${resolveDaemonRuntimePinStorePath(env)} is damaged.`,
-      "`--session-sqlite recover` does not repair it. Stop the Gateway and other processes using this profile.",
-      "Prefer restoring a verified backup. Only rebuild if no service is registered and losing runtime pins and intentional launchd stop state is acceptable.",
-      "Before either action, move the database and any -wal, -shm and -journal files together to a safe location.",
-      `After restoring the backup or setting the files aside for a rebuild, run \`${formatRecoveryCommand("openclaw doctor --fix", env)}\`.`,
-    ].join(" ");
-    return { changes: [], warnings: [warning] };
+    return isSqliteCorruptionError(error)
+      ? damagedServiceStore(env, error)
+      : { changes: [], warnings: [`Failed migrating daemon runtime pins: ${String(error)}`] };
   }
   return await withLegacyMigrationStateLock({
     env,
