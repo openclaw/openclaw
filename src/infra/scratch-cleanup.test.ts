@@ -182,7 +182,7 @@ it.each(["file", "subtree"] as const)(
         remaining: 100,
         remove: true,
         removedBefore: 0,
-        denyMutations: JSON.parse(JSON.stringify(policy)),
+        denyMutations: structuredClone(policy),
       },
       () => {},
       async () => {},
