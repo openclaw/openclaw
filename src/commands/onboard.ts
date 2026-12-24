@@ -433,14 +433,15 @@ const GUIDED_SAFE_ONBOARD_KEYS = new Set([
 ]);
 
 /** Guided setup owns the free start: it keeps the free model and saves the account separately. */
-function isFreeStart(opts: OnboardOptions): boolean {
-  return (
-    opts.authChoice !== undefined &&
-    resolveManifestProviderAuthChoice(opts.authChoice, {
-      env: process.env,
-      includeUntrustedWorkspacePlugins: false,
-    })?.onboardingFree === true
-  );
+function resolveFreeStart(opts: OnboardOptions): string | undefined {
+  const choice =
+    opts.authChoice === undefined
+      ? undefined
+      : resolveManifestProviderAuthChoice(opts.authChoice, {
+          env: process.env,
+          includeUntrustedWorkspacePlugins: false,
+        });
+  return choice?.onboardingFree ? choice.choiceId : undefined;
 }
 
 function wantsClassicInteractiveSetup(opts: OnboardOptions): boolean {
@@ -455,7 +456,7 @@ function wantsClassicInteractiveSetup(opts: OnboardOptions): boolean {
       !GUIDED_SAFE_ONBOARD_KEYS.has(key) &&
       value !== undefined &&
       value !== false &&
-      !(key === "authChoice" && isFreeStart(opts)),
+      !(key === "authChoice" && resolveFreeStart(opts)),
   );
 }
 
@@ -513,11 +514,8 @@ export async function setupWizardCommand(
     );
     return;
   }
-  if (
-    !normalizedOpts.nonInteractive &&
-    isFreeStart(normalizedOpts) &&
-    wantsClassicInteractiveSetup(normalizedOpts)
-  ) {
+  const freeStart = normalizedOpts.nonInteractive ? undefined : resolveFreeStart(normalizedOpts);
+  if (freeStart && wantsClassicInteractiveSetup(normalizedOpts)) {
     reject(
       `--auth-choice ${normalizedOpts.authChoice} uses guided setup. Remove options that need classic setup, such as --classic, --mode, or --skip-channels.`,
     );
@@ -614,7 +612,8 @@ export async function setupWizardCommand(
       : async (setupOpts: OnboardOptions, setupRuntime: RuntimeEnv) => {
           const { runGuidedOnboarding } = await import("./onboard-guided.js");
           const ready = createDeferredCore();
-          const guided = runGuidedOnboarding(setupOpts, setupRuntime, {
+          const guidedOpts = freeStart ? { ...setupOpts, authChoice: freeStart } : setupOpts;
+          const guided = runGuidedOnboarding(guidedOpts, setupRuntime, {
             onForegroundGatewayReady: () => {
               foregroundGateway = guided;
               ready.resolve();

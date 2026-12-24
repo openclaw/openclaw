@@ -274,9 +274,10 @@ it("keeps the first-run page in place when its data arrives", async () => {
 });
 
 it.each([
-  ["asks once nothing is found", false],
+  ["asks once nothing is found", undefined],
+  ["asks when an installed tool has no sign-in", false],
   ["skips the question when AI is found", true],
-])("waits for the search for AI before asking: %s", async (_case, found) => {
+])("waits for the search for AI before asking: %s", async (_case, credentials) => {
   const { context, request } = startHarness();
   context.gateway.snapshot.hello!.features!.methods!.push("openclaw.setup.detect");
   const originalRequest = request.getMockImplementation()!;
@@ -287,17 +288,17 @@ it.each([
       return response;
     }
     await search.promise;
-    return found
+    return credentials !== undefined
       ? {
           ...(response as object),
           candidates: [
             {
-              kind: "claude-cli",
-              label: "Claude Code",
-              detail: "Signed in",
-              modelRef: "anthropic/fixture",
-              recommended: true,
-              credentials: true,
+              kind: "codex-cli",
+              label: "Codex",
+              detail: "installed; login status unverified",
+              modelRef: "openai/fixture",
+              recommended: false,
+              credentials,
             },
           ],
         }
@@ -319,9 +320,11 @@ it.each([
 
     search.resolve();
     await waitForSolid(() =>
-      expect(container.querySelector(found ? catalogProvider("example") : question)).not.toBeNull(),
+      expect(
+        container.querySelector(credentials ? catalogProvider("example") : question),
+      ).not.toBeNull(),
     );
-    expect(container.querySelector(question) === null).toBe(found);
+    expect(container.querySelector(question) === null).toBe(credentials === true);
   } finally {
     unmount();
   }

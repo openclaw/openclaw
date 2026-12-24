@@ -105,10 +105,10 @@ export function ModelProvidersContent(props: {
     const choice = findFreeStart(props.controller.mutations.authStatus());
     return choice && { id: choice.authProvider, label: choice.groupLabel ?? choice.label, choice };
   });
-  // A saved sign-in the provider refused cannot answer, so the start question stays.
+  // An installed tool without a sign-in, a refused sign-in or a utility model cannot answer.
   const aiFound = () =>
     firstRunState().candidates.some(
-      ({ kind, credentials }) => credentials !== false || !kind.startsWith("saved-auth:"),
+      ({ credentials, modelTarget }) => credentials !== false && modelTarget !== "utility",
     );
   const canConnect = () =>
     current().props.canMutate && !props.controller.login.busy && !firstRunState().unresolved;

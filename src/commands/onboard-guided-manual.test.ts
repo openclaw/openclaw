@@ -295,7 +295,7 @@ describe("guided provider catalog", () => {
     function start(
       selectValues: string[],
       candidates: Parameters<typeof runManualStage>[0]["detection"]["candidates"] = [],
-      startFree?: boolean,
+      freeStart?: string,
     ) {
       const prompter = createWizardPrompter({}, { selectValues });
       const activate = vi.fn<Parameters<typeof runManualStage>[0]["activate"]>();
@@ -317,6 +317,17 @@ describe("guided provider catalog", () => {
             unavailableCandidates: [],
             manualProviders: [{ id: "fixture-api-key", label: "Fixture API key" }],
             authOptions: [
+              ...(freeStart
+                ? [
+                    {
+                      id: "other-free",
+                      label: "Other free models",
+                      kind: "oauth" as const,
+                      featured: true,
+                      free: true as const,
+                    },
+                  ]
+                : []),
               {
                 id: "fixture-free",
                 label: "Fixture free models",
@@ -343,7 +354,7 @@ describe("guided provider catalog", () => {
             workspace: "/tmp/fixture-workspace",
             setupComplete: false,
           },
-          startFree,
+          freeStart,
           refreshSavedCandidates,
           config: {},
           workspace: "/tmp/fixture-workspace",
@@ -429,10 +440,10 @@ describe("guided provider catalog", () => {
       expect(h.activate).toHaveBeenLastCalledWith(expect.objectContaining(saved));
     });
 
-    it("starts free at once when chosen on the command line, then asks", async () => {
+    it("starts free with the provider named on the command line, then asks", async () => {
       // A detected paid connection must not replace the choice the person already made.
       const paid = { ...savedCandidate, kind: "existing-model" as const, modelRef: "fixture/paid" };
-      const h = start(["free"], [{ ...paid, free: undefined }], true);
+      const h = start(["free"], [{ ...paid, free: undefined }], "fixture-free");
       h.activate
         .mockResolvedValueOnce({ ok: false, status: "rate_limit", error: "Daily limit reached." })
         .mockResolvedValueOnce(connected);
@@ -443,19 +454,18 @@ describe("guided provider catalog", () => {
       expect(h.activate).toHaveBeenNthCalledWith(2, expect.objectContaining(signIn));
     });
 
-    it("still asks when the only saved sign-in was refused", async () => {
-      const h = start(
-        ["free"],
-        [
-          {
-            ...saved,
-            label: "Saved fixture sign-in",
-            detail: "Verify this saved sign-in to use it.",
-            recommended: false,
-            credentials: false,
-          },
-        ],
-      );
+    it.each([
+      ["only saved sign-in was refused", { ...savedCandidate, credentials: false }],
+      [
+        "installed tool has no sign-in",
+        { ...savedCandidate, kind: "codex-cli", free: undefined, credentials: false },
+      ],
+      [
+        "only connection found is a utility model",
+        { ...savedCandidate, free: undefined, modelTarget: "utility" },
+      ],
+    ] as const)("still asks when the %s", async (_case, candidate) => {
+      const h = start(["free"], [candidate]);
       h.activate.mockResolvedValueOnce(connected);
       await expect(h.run()).resolves.toContain("Connected");
       expect(h.questions()).toEqual([question]);

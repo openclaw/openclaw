@@ -77,8 +77,8 @@ async function promptHowToStart(
 
 export async function runManualStage(params: {
   detection: SetupInferenceDetection;
-  /** The person already chose the free start on the command line, so the first question is answered. */
-  startFree?: boolean;
+  /** The free choice named on the command line. It answers the first question. */
+  freeStart?: string;
   refreshSavedCandidates?: () => Promise<SetupInferenceCandidate[]>;
   config: OpenClawConfig;
   workspace: string;
@@ -91,16 +91,18 @@ export async function runManualStage(params: {
   // Saved sign-ins that can be retried with another model. A free one keeps its free model.
   const savedRetryKinds = new Set<SetupInferenceCandidate["kind"]>();
   const { promptAuthChoiceGrouped } = await import("./auth-choice-prompt.js");
-  const freeOption = detection.authOptions.find((option) => option.free);
+  const freeOption = detection.authOptions.find(
+    (option) => option.free && (!params.freeStart || option.id === params.freeStart),
+  );
   const freeProvider = freeOption?.groupLabel ?? freeOption?.label ?? "";
-  let startFree = params.startFree === true;
+  let startNow = params.freeStart !== undefined;
   let freeStartFailed = false;
   let savedFreeSignIn: Pick<SetupInferenceCandidate, "kind" | "modelRef"> | undefined;
-  // A saved sign-in the provider refused cannot answer, so the question stays.
+  // An installed tool without a sign-in, a refused sign-in or a utility model cannot answer.
   let askHowToStart =
     freeOption !== undefined &&
     detection.candidates.every(
-      ({ kind, credentials }) => credentials === false && kind.startsWith("saved-auth:"),
+      ({ credentials, modelTarget }) => credentials === false || modelTarget === "utility",
     );
   while (true) {
     const candidates = Array.from(candidatesByKind.values());
@@ -134,8 +136,8 @@ export async function runManualStage(params: {
         ...(allowedChoices ? { allowedChoices } : {}),
       });
     let choice: string;
-    if (startFree && freeOption) {
-      startFree = false;
+    if (startNow && freeOption) {
+      startNow = false;
       choice = freeOption.id;
     } else if (askHowToStart && freeOption) {
       const start = await promptHowToStart(
