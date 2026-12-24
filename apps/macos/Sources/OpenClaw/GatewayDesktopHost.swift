@@ -131,8 +131,14 @@ final class GatewayDesktopDriver: CuaDriverProcessControlling {
         return self
     }
 
-    var isRunning: Bool { self.child?.isRunning == true }
-    var processIdentifier: pid_t { self.child?.processIdentifier ?? -1 }
+    var isRunning: Bool {
+        self.child?.isRunning == true
+    }
+
+    var processIdentifier: pid_t {
+        self.child?.processIdentifier ?? -1
+    }
+
     var stoppedCleanly: Bool {
         guard self.requestedStop, !self.escalated, let process = self.child?.process,
               !process.isRunning else { return false }
