@@ -72,13 +72,11 @@ PACKAGE_TGZ="$(
 
 
 FIRST_HOP_TGZ="$FIXTURE_ROOT/first-hop.tgz"
-node "$FIXTURE_HELPER" first-hop-tarball "$PACKAGE_TGZ" "$FIRST_HOP_TGZ" 0 \
+original_package="$FIXTURE_ROOT/original"
+node "$FIXTURE_HELPER" first-hop-tarball "$PACKAGE_TGZ" "$FIRST_HOP_TGZ" 0 "$original_package" \
   >"$ARTIFACT_DIR/first-hop-fixture.json"
-node "$FIXTURE_HELPER" future-tarball "$FIRST_HOP_TGZ" "$FIXTURE_ROOT/future.tgz" 1 \
+node "$FIXTURE_HELPER" future-tarball "$FIRST_HOP_TGZ" "$FIXTURE_ROOT/future.tgz" 1 "$FIXTURE_ROOT" \
   >"$ARTIFACT_DIR/second-hop-fixture.json"
-mkdir -p "$FIXTURE_ROOT/packages/original"
-tar -xzf "$PACKAGE_TGZ" -C "$FIXTURE_ROOT/packages/original"
-original_package="$FIXTURE_ROOT/packages/original/package"
 ADMISSION_PROTOCOL="$(node -pe 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).openclaw?.updateAdmissionProtocol ?? ""' <"$original_package/package.json")"
 if [ "$ADMISSION_PROTOCOL" = "1" ] && [ "$SCENARIO" != "missing-load-path" ]; then
   node "$FIXTURE_HELPER" unsupported-admission-tarball "$FIXTURE_ROOT/future.tgz" \
@@ -112,6 +110,7 @@ if [ "$SCENARIO" != "missing-load-path" ] && [ -z "$SOURCE_PACKAGE" ]; then
   done <"$FIXTURE_ROOT/source-versions.txt"
 fi
 
+original_version="$(node -pe 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).sourceVersion' <"$ARTIFACT_DIR/first-hop-fixture.json")"
 for version in "${SOURCE_VERSIONS[@]}"; do
   lane_artifact_dir="$ARTIFACT_DIR"
   source_package="${SOURCE_PACKAGE:-$FIRST_HOP_TGZ}"
@@ -128,8 +127,9 @@ for version in "${SOURCE_VERSIONS[@]}"; do
         node "$FIXTURE_HELPER" pack-filename "$lane_artifact_dir/source-pack.json"
       )"
     fi
+    source_metadata="$FIXTURE_ROOT/source-metadata-$version"
     node "$FIXTURE_HELPER" source "$original_package" \
-      "$source_package" "$version" >"$lane_artifact_dir/source.json"
+      "$source_package" "$version" "$source_metadata" >"$lane_artifact_dir/source.json"
     source_plan="$(node -e '
       const source = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
       process.stdout.write(`${source.bridgeFreeFirstHop}:${source.expectedMissingChunk ?? ""}`);
@@ -149,10 +149,15 @@ for version in "${SOURCE_VERSIONS[@]}"; do
       if [ "$ADMISSION_PROTOCOL" = "1" ]; then
         "${checksum[@]}" "$FIXTURE_ROOT/unsupported-admission.tgz"
       fi
-      printf '\nsource_build_info=' && tar -xOf "$source_package" package/dist/build-info.json
+      printf '\nsource_build_info='
+      if [ -n "$version" ]; then
+        cat "$source_metadata/package/dist/build-info.json"
+      else
+        tar -xOf "$source_package" package/dist/build-info.json
+      fi
       printf '\noriginal_candidate_build_info=' && cat "$original_package/dist/build-info.json"
-      printf '\ncandidate_build_info=' && tar -xOf "$FIRST_HOP_TGZ" package/dist/build-info.json
-      printf '\nfuture_build_info=' && tar -xOf "$FIXTURE_ROOT/future.tgz" package/dist/build-info.json
+      printf '\ncandidate_build_info=' && cat "$FIXTURE_ROOT/candidate-build-info.json"
+      printf '\nfuture_build_info=' && cat "$FIXTURE_ROOT/future-build-info.json"
     } >"$lane_artifact_dir/inputs.txt"
   fi
   chmod a+rwx "$lane_artifact_dir"
@@ -166,6 +171,7 @@ for version in "${SOURCE_VERSIONS[@]}"; do
     -e OPENCLAW_UPDATE_FIRST_HOP_ARTIFACT_DIR=/tmp/openclaw-update-first-hop-artifacts \
     -e OPENCLAW_UPDATE_FIRST_HOP_EXPECTED_MISSING_CHUNK="$expected_missing_chunk" \
     -e OPENCLAW_UPDATE_FIRST_HOP_ADMISSION_PROTOCOL="$ADMISSION_PROTOCOL" \
+    -e OPENCLAW_UPDATE_FIRST_HOP_ORIGINAL_VERSION="$original_version" \
     -e OPENCLAW_UPDATE_FIRST_HOP_SCENARIO="$SCENARIO" \
     -v "$lane_artifact_dir:/tmp/openclaw-update-first-hop-artifacts" \
     -v "$(docker_e2e_abs_path "$source_package"):/tmp/openclaw-update-first-hop-source.tgz:ro" \

@@ -208,7 +208,7 @@ Adding presets rewrites the config file as JSON and removes JSON5 comments. The 
 
 **Choose a role.** On **Access**, pick the invite's role from the defined roles. **Operator** is preselected when defined; otherwise the first role alphabetically. Roles with `operator.admin` are marked **Administrator access** and need confirmation. With no roles defined, add one in config first. Role names use 1–64 lowercase letters, digits, `-`, or `_`, and start with a letter.
 
-**Change a role.** An owner or `operator.admin` administrator uses **Settings → Team → Roles** (`users.setRole`). The member's connections and active work stop, and they reconnect with the new permissions without another device approval. Editing a role definition also reconnects affected members.
+**Change a role.** An owner or `operator.admin` administrator uses **Settings → Team → Roles** (`users.setRole`). The member's connections close, and they reconnect with the new permissions without another device approval. Lowering the role also [stops their running work](/concepts/multi-user#lowering-someones-role). Editing a role definition also reconnects affected members.
 
 **Missing role.** A member whose role has no definition cannot connect and shows as **Blocked** with the missing role's name. Assign another role to restore access.
 

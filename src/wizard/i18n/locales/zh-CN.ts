@@ -699,6 +699,8 @@ export const zh_CN = {
         "OpenClaw 尚未收到你的“开始”消息。请打开链接并再次点按“开始”，或跳过并稍后使用配对码。",
       linkOffer: "现在将你自己的 Telegram 账号连接到 @{bot} 吗？",
       linkOpen: "用手机扫描二维码，或打开此链接，然后点按“开始”：\n{url}",
+      linkPairedUnknown:
+        "OpenClaw 无法检查已配对的用户：{reason}\n设置将继续，但不会连接你的账号。完成后请运行 `openclaw doctor`，然后私信机器人获取配对码。",
       linkPrompt: "在 Telegram 中打开 @{bot} 并点按“开始”，然后在此继续。",
       linkQueueFull: "此机器人已有太多待处理消息，因此暂时看不到你的消息。",
       linkTapped: "我已点按“开始”",
