@@ -108,9 +108,14 @@ function shouldSuppressAutoLink(
 
 md.renderer.rules.image = (tokens, idx, options, env, self) => {
   const token = tokens[idx];
-  return token?.children?.length
+  const label = token?.children?.length
     ? self.renderInline(token.children, options, env)
     : escapeHtml(token?.content ?? "");
+  if (label.trim()) {
+    return label;
+  }
+  const src = String(token?.attrGet("src") ?? "");
+  return /^https?:\/\//iu.test(src) ? escapeHtml(src) : "[Image]";
 };
 
 md.renderer.rules.html_block = (tokens, idx) => escapeHtml(tokens[idx]?.content ?? "");

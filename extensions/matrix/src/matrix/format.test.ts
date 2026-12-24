@@ -72,6 +72,25 @@ describe("Matrix formatting migration goldens", () => {
     expect(markdownToMatrixHtml(MATRIX_TABLE, { tableMode: "off" })).not.toContain("<table>");
   });
 
+  it("shows a web image address when a table bullet has no image label", async () => {
+    const table = [
+      "| Quarter | Chart |",
+      "|---|---|",
+      "| Q1 | ![](https://example.test/q1.png?a=1&b=2) |",
+      "| Q2 | ![Plot](https://example.test/q2.png) |",
+    ].join("\n");
+    const bullets = renderMatrixMarkdownTables(table, "bullets");
+    expect(await renderMentions(bullets)).toEqual({
+      html: [
+        "<p><strong>Q1</strong><br>",
+        "• Chart: https://example.test/q1.png?a=1&amp;b=2</p>",
+        "<p><strong>Q2</strong><br>",
+        "• Chart: Plot</p>",
+      ].join("\n"),
+      mentions: {},
+    });
+  });
+
   it("pairs spoilers across a soft line break within one paragraph", () => {
     const markdown = "before ||first\nsecond|| after";
     expect(markdownToMatrixHtml(markdown)).toContain(
@@ -188,6 +207,7 @@ describe("markdownToMatrixHtml", () => {
       "<p>read matrix-progress-@room-@alice:matrix-qa.test-!room:matrix-qa.test.txt</p>",
     ],
     ["![&#xE000;](https://example.com/image.png)", "<p>\uE000</p>"],
+    ["![ ](images/q1.png)", "<p>[Image]</p>"],
     ["`literal then \\@alice:example.org", "<p>`literal then @alice:example.org</p>"],
     [
       "[\\@alice:example.org](https://example.com)",
