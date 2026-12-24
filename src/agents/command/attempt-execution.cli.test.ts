@@ -28,6 +28,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveMcpLoopbackScopedTools } from "../../gateway/mcp-http.runtime.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
+import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { isSubagentSessionKey } from "../../routing/session-key.js";
@@ -562,6 +563,7 @@ describe("CLI attempt execution", () => {
     sessionEntry: SessionEntry;
     sessionStore: Record<string, SessionEntry>;
     runId: string;
+    childTimeoutMs?: number;
     privateCompletion?: true;
     configuredSelection?: {
       cfg: OpenClawConfig;
@@ -607,8 +609,8 @@ describe("CLI attempt execution", () => {
       thinkOverride: undefined,
       thinkOnce: undefined,
       verboseOverride: undefined,
-      timeoutMs: 10_000,
-      runTimeoutOverrideMs: undefined,
+      timeoutMs: params.childTimeoutMs ?? 10_000,
+      runTimeoutOverrideMs: params.childTimeoutMs,
       sessionId: params.sessionEntry.sessionId,
       storePath,
       isNewSession: false,
@@ -1032,6 +1034,48 @@ describe("CLI attempt execution", () => {
       uninstallOriginal();
     }
   });
+
+  it.each(["overall timeout", "late fallback", "early fallback"])(
+    "bounds a spawned CLI child across %s",
+    async (scenario) => {
+      const session = await createCliSession("agent:main:subagent:deadline");
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      const budgets: number[] = [];
+      let aborted = false;
+      runCliAgentMock
+        .mockImplementationOnce(async (run: RunCliAgentParams) => {
+          await run.onExecutionStarted?.();
+          budgets.push(run.timeoutMs);
+          const overall = scenario === "overall timeout";
+          await vi.advanceTimersByTimeAsync(overall ? 60_000 : 45_000);
+          aborted = run.abortSignal?.aborted === true;
+          throw new FailoverError("primary failed", {
+            reason: overall ? "timeout" : "rate_limit",
+            code: overall ? "cli_overall_timeout" : undefined,
+            provider: "claude-cli",
+            model: "sonnet",
+          });
+        })
+        .mockImplementationOnce(async (run: RunCliAgentParams) => {
+          budgets.push(run.timeoutMs);
+          await vi.advanceTimersByTimeAsync(scenario === "early fallback" ? 10_000 : 15_000);
+          aborted = run.abortSignal?.aborted === true;
+          return makeCliResult("fallback result");
+        });
+      const result = await runOuterCliFallback({
+        ...session,
+        runId: "deadline-run",
+        childTimeoutMs: 60_000,
+      }).catch((error: unknown) => error);
+      expect.soft(budgets).toEqual(scenario === "overall timeout" ? [60_000] : [60_000, 15_000]);
+      expect.soft(aborted).toBe(scenario !== "early fallback");
+      if (scenario === "early fallback") {
+        expect(result).toMatchObject({ result: { payloads: [{ text: "fallback result" }] } });
+      } else {
+        expect(result).toMatchObject({ name: "TimeoutError" });
+      }
+    },
+  );
 
   it("forwards private completion from command options to the embedded entry", async () => {
     const { sessionKey, sessionEntry, sessionStore } = await createCliSession(
@@ -2178,6 +2222,44 @@ describe("CLI attempt execution", () => {
     });
     expect(retryArg.images).toBeUndefined();
   });
+
+  it.each([
+    { provider: "openai", account: "backup", source: "user", expected: "anthropic:backup" },
+    { provider: "openai", account: "removed", source: "user", expected: "anthropic:removed" },
+    { provider: "openai", account: undefined, source: "user", expected: undefined },
+    { provider: "anthropic", account: "backup", source: "user", expected: "anthropic:work" },
+    { provider: "anthropic", account: "backup", source: "auto", expected: "anthropic:backup" },
+    { provider: "alternate", account: "backup", source: "user", expected: "anthropic:work" },
+  ] as const)(
+    "selects the backup account with a $source pin on $provider (account=$account)",
+    async ({ provider, account, source, expected }) => {
+      const pin = provider === "openai" ? "openai:work" : "anthropic:work";
+      saveTestAuthProfiles(agentDir, {
+        "openai:work": createApiKeyCredential("openai", "synthetic-primary"),
+        "anthropic:work": createApiKeyCredential("anthropic", "synthetic-work"),
+        "anthropic:default": createApiKeyCredential("anthropic", "synthetic-default"),
+        "anthropic:backup": createApiKeyCredential("anthropic", "synthetic-backup"),
+      });
+      const run = await runOpenClawEmbeddedAttemptForTest({
+        providerOverride: "anthropic",
+        modelOverride: "claude",
+        originalProvider: provider,
+        authProfileProvider: provider,
+        metadataSnapshot: createPluginMetadataSnapshotFixture({
+          plugins: [{ id: "anthropic", providerAuthAliases: { alternate: "anthropic" } }],
+        }),
+        isFallbackRetry: true,
+        configuredAuthProfileId: account ? `anthropic:${account}` : undefined,
+        sessionEntry: { authProfileOverride: pin, authProfileOverrideSource: source },
+      });
+
+      expect(run).toMatchObject({
+        authProfileId: expected,
+        authProfileIdSource: expected ? "user" : undefined,
+        execSession: { authProfileOverride: pin, authProfileOverrideSource: source },
+      });
+    },
+  );
 
   it.each([
     { reportedId: "openai:configured", source: "user" },

@@ -435,6 +435,7 @@ describe("mcp-grant-store", () => {
         token: next.token,
         runtimeOwnerToken: "runtime-one",
         admittedRunContext: await admitted("run-minted-owner"),
+        skillEnv: { SKILL_FIXTURE_KEY: "own" },
       }),
     ).toBe(true);
     const sourceCapture = activateCapture(grantParams(next.token, "source-capture"));
@@ -454,6 +455,7 @@ describe("mcp-grant-store", () => {
     expect(processCapture && processCapture.captureNativeToolAuthority([])).toBe(true);
     const retained = resolveClient(params);
     expect(retained?.isCurrent()).toBe(true);
+    expect(retained?.skillEnv).toEqual({ SKILL_FIXTURE_KEY: "own" });
     expect(deactivateCapture(params)).toBe(true);
     expect(revokeMinted(next)).toBe(true);
     expect(revokeMinted(next)).toBe(false);

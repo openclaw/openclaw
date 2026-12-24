@@ -622,26 +622,29 @@ export class CodexToolTranscriptProjection {
     const released = params.locallyReleasedYieldCallId
       ? this.callsById.get(params.locallyReleasedYieldCallId)
       : undefined;
-    const cellId = released?.parentToolCallId;
-    if (
-      released?.name === "sessions_yield" &&
-      cellId &&
-      this.resultIds.has(released.id) &&
-      this.pendingRawOutputIds.has(cellId) &&
-      !this.resultIds.has(cellId)
-    ) {
-      this.recordToolResult({
-        id: cellId,
-        name: "exec",
-        text: "Code Mode interrupted after sessions_yield paused the turn. The script's final outcome is unknown.",
-        isError: false,
-        outcomeUnknown: true,
-        details: { status: "interrupted", reason: "sessions_yield" },
-      });
-    }
+    // Codex interrupts active cells together. A nested tool has no unambiguous
+    // parent when another cell is still running, even after a wait receipt.
+    const interruptedForYield =
+      released?.name === "sessions_yield" && this.resultIds.has(released.id);
     const missingTranscript: Array<[string, string]> = [];
     for (const call of this.callsById.values()) {
-      if (!this.resultIds.has(call.id)) {
+      if (this.resultIds.has(call.id)) {
+        continue;
+      }
+      if (
+        interruptedForYield &&
+        this.runningCodeModeCellIds.has(call.id) &&
+        this.pendingRawOutputIds.has(call.id)
+      ) {
+        this.recordToolResult({
+          id: call.id,
+          name: call.name,
+          text: "Code Mode interrupted after sessions_yield paused the turn. The script's final outcome is unknown.",
+          isError: false,
+          outcomeUnknown: true,
+          details: { status: "interrupted", reason: "sessions_yield" },
+        });
+      } else {
         missingTranscript.push([call.id, call.name]);
       }
     }

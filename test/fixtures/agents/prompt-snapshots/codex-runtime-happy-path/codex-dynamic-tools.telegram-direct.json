@@ -156,7 +156,7 @@
           "type": "string"
         },
         "final": {
-          "description": "Source send: false=progress, true=complete. Defaults: solo=final; direct embedded with a non-message tool=progress. React: true=whole reply, else false/omit. Confirmed final ends turn.",
+          "description": "Source send: false=progress, true=complete. Defaults: solo=final; direct embedded with a non-message tool=progress. React: true=whole reply (if only asked to react, even to an older message, add no text), else false/omit. Confirmed final ends turn.",
           "type": "boolean"
         },
         "forceDocument": {
@@ -211,7 +211,6 @@
           "type": "string"
         },
         "message_id": {
-          "description": "snake_case alias of messageId; same defaults.",
           "type": "string"
         },
         "messageId": {
@@ -608,7 +607,6 @@
           "type": "integer"
         },
         "track_tool_calls": {
-          "description": "snake_case alias of trackToolCalls.",
           "type": "boolean"
         },
         "trackToolCalls": {

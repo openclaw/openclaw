@@ -1,5 +1,5 @@
 {
-  "commit": "db01929db97d6f868691ec17d4c3dd99125ca9da",
+  "commit": "52db31dfe20cd9f0021df2f2d87cd6956f94a407",
   "entrypoints": {
     "account-core": [
       "DEFAULT_ACCOUNT_ID",
@@ -478,19 +478,25 @@
     ],
     "agent-workspace-runtime": [
       "AgentWorkspaceAccess",
+      "AgentWorkspaceMemoryCopyV1",
+      "AgentWorkspaceMemoryResourceV1",
       "WorkspaceAccessUnavailableError",
+      "admitAgentWorkspaceMemoryResource",
       "createWorkspaceAttachmentPreparer",
       "createWorkspaceBootstrapFilePolicy",
       "createWorkspaceMemoryFileClient",
       "declareAgentWorkspaceAccess",
       "getAgentWorkspaceAccess",
       "isWorkspaceAccessUnavailableError",
+      "listAgentWorkspaceMemoryResourceIds",
+      "normalizeMemoryArtifactRelativePath",
       "prepareAgentWorkspaceAttachments",
       "readWorkspaceSkillResources",
       "registerAgentWorkspaceAccess",
       "resolveWorkspaceWorkerArgv",
       "resolveWorkspaceWorkerExecArgv",
-      "resolveWorkspaceWorkerUrl"
+      "resolveWorkspaceWorkerUrl",
+      "withAgentWorkspaceMemoryCopy"
     ],
     "allow-from": [
       "AllowlistMatch",
@@ -4242,6 +4248,6 @@
       "isCompleteHtmlDocument"
     ]
   },
-  "release": "v2026.12.17",
+  "release": "v2026.12.19",
   "schema": "openclaw.plugin-sdk-shipped-surface/v1"
 }

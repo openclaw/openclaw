@@ -118,7 +118,7 @@ function statesCalendarDate(text: string, day: string) {
     value
       .toLowerCase()
       .replace(/(\d)(?:st|nd|rd|th)\b/gu, "$1")
-      .replace(/(\d), (?=\d{4}\b)/gu, "$1 ")
+      .replace(/(\d),\s+(?=\d{4}\b)/gu, "$1 ")
       .replace(/[.\s-]+/gu, " ")
       .trim();
   const statement = normalize(text);
@@ -285,6 +285,9 @@ const extractedItem = Type.Object(
 );
 
 const PUNCTUATION = ".,;:!?'\"“”‘’";
+const WORD_GAP = `(?:[^\\S\\r\\n\\u2028\\u2029]|[${PUNCTUATION}])`;
+const LINE_WRAP =
+  "(?<!^[^\\S\\r\\n]*#{1,6}\\s[^\\r\\n]*)\\r?\\n(?![^\\S\\r\\n]*(?:#{1,6}|[-*+>|]|\\d{1,3}[.)])\\s)";
 
 function sourcePassage(source: string, quotation: string) {
   if (source.includes(quotation)) {
@@ -295,8 +298,8 @@ function sourcePassage(source: string, quotation: string) {
     return undefined;
   }
   const passage = new RegExp(
-    `(?<=(?:^|\\s)[${PUNCTUATION}]*)${words.map(escapeRegExp).join(`(?:[^\\S\\r\\n\\u2028\\u2029]|[${PUNCTUATION}])+`)}[.!?]?(?=[${PUNCTUATION}]*(?:\\s|$))`,
-    "giu",
+    `(?<=(?:^|\\s)[${PUNCTUATION}]*)${words.map(escapeRegExp).join(`(?:${WORD_GAP}+(?:${LINE_WRAP}${WORD_GAP}*)?|${LINE_WRAP}${WORD_GAP}*)`)}[.!?]?(?=[${PUNCTUATION}]*(?:\\s|$))`,
+    "gimu",
   );
   const found = new Set(Array.from(source.matchAll(passage), ([text]) => text));
   return found.size === 1 ? [...found][0] : undefined;
@@ -381,7 +384,12 @@ export const memoryNoteExtraction = {
               occurred_at: { quote: excerpt, expression: today },
             };
           } else if (Check(relativeDate, evidence)) {
-            candidate.sourceRelativeDates = { ...claim.sourceRelativeDates, [field]: evidence };
+            const quote = sourcePassage(excerpt, evidence.quote) ?? evidence.quote;
+            const expression = sourcePassage(quote, evidence.expression) ?? evidence.expression;
+            candidate.sourceRelativeDates = {
+              ...claim.sourceRelativeDates,
+              [field]: { quote, expression },
+            };
           } else {
             continue;
           }
