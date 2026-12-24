@@ -426,7 +426,7 @@ describe("guided provider catalog", () => {
     });
 
     it("stays on the free model after another provider failed in between", async () => {
-      const h = start(["free", "api-key", "fixture", "listed", "free", "saved"]);
+      const h = start(["free", "api-key", "fixture", "listed", "saved"]);
       h.refreshSavedCandidates.mockResolvedValue([savedCandidate]);
       h.activate
         .mockImplementationOnce(async ({ onCredentialSaved }) => {

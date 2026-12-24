@@ -106,13 +106,17 @@ function startHarness() {
   };
 }
 
-async function answerQuestion(page: ModelProvidersPageTestElement, answer: string) {
+async function clickAnswer(root: HTMLElement, answer: string) {
   const row = () =>
-    [...page.querySelectorAll<HTMLElement>(`${question} button`)].find((button) =>
+    [...root.querySelectorAll<HTMLElement>(`${question} button`)].find((button) =>
       button.textContent?.includes(answer),
     );
   await waitForSolid(() => expect(row()?.matches(":enabled")).toBe(true));
   row()!.click();
+}
+
+async function answerQuestion(page: ModelProvidersPageTestElement, answer: string) {
+  await clickAnswer(page, answer);
   await page.updateComplete;
 }
 
@@ -356,9 +360,7 @@ it("does not repeat the free sign-in among the local models", async () => {
   try {
     load();
     await waitForSolid(() => expect(container.querySelector(question)).not.toBeNull());
-    [...container.querySelectorAll<HTMLElement>(`${question} button`)]
-      .find((button) => button.textContent?.includes("Run a model on this computer"))!
-      .click();
+    await clickAnswer(container, "Run a model on this computer");
     await waitForSolid(() => {
       expect(container.querySelector(question)).toBeNull();
       expect(container.textContent).toContain("Example other setup");
@@ -397,9 +399,7 @@ it("asks again after a reload when the saved free sign-in was refused", async ()
   try {
     load();
     await waitForSolid(() => expect(container.querySelector(question)).not.toBeNull());
-    [...container.querySelectorAll<HTMLElement>(`${question} button`)]
-      .find((button) => button.textContent?.includes("No, start free"))!
-      .click();
+    await clickAnswer(container, "No, start free");
     await waitForSolid(() =>
       expect(logins()).toEqual([expect.objectContaining({ authChoice: "example/free" })]),
     );

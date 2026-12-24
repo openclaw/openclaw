@@ -214,7 +214,10 @@ async function stagePreparedCandidate(
       params.choice?.providerId ??
       parseInferenceRef(params.result.defaultModel ?? "").provider,
     defaultModel: params.result.defaultModel,
-    modelRef: params.modelRef ?? ctx.params.modelRef,
+    // A free sign-in only ever selects the model its provider returned, whatever the caller asked.
+    modelRef: params.choice?.onboardingFree
+      ? params.result.defaultModel
+      : (params.modelRef ?? ctx.params.modelRef),
   });
   if (typeof resolvedModel !== "string") {
     return resolvedModel;
@@ -555,7 +558,7 @@ export async function stageProviderAuthCandidate(
           (!choice.appGuidedAuth && choice.appGuidedDiscovery !== true))
       ? { pluginId: choice.pluginId, label: choice.groupLabel ?? choice.choiceLabel }
       : undefined;
-  if (choice?.onboardingFree && (params.selectModel === false || params.modelRef?.trim())) {
+  if (choice?.onboardingFree && params.selectModel === false) {
     return {
       error:
         "This free sign-in must select its free model. Open Models in the Control UI, or run openclaw onboard, and start free there.",
