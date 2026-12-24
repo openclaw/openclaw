@@ -1,5 +1,5 @@
 import { parseProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
-import type { JSX } from "@solidjs/web";
+import { dynamic, type JSX } from "@solidjs/web";
 import { createMemo, Errored, For, lazy, Loading, Match, Show, Switch } from "solid-js";
 import type { ModelCatalogEntry } from "../../../api/types.ts";
 import {
@@ -17,6 +17,7 @@ import {
 } from "../../../lib/chat/model-ref.ts";
 import { formatTimeMs } from "../../../lib/format.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import { readNoticeContent } from "../system-notice-kinds.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { ChatPermissionCard } from "./chat-message-deferred.tsx";
 import type { ChatThreadProps } from "./chat-thread-interactions.ts";
@@ -112,7 +113,7 @@ export function ChatDivider(props: { item: Extract<ChatItem, { kind: "divider" }
   );
 }
 
-const NoticeBody = lazy(() => import("../chat-notice-content.tsx"), { export: "NoticeBody" });
+const NoticeBody = dynamic(() => readNoticeContent().NoticeBody);
 
 function InlineNotice(props: ChatNoticeProps) {
   return (
