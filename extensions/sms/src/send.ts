@@ -16,6 +16,7 @@ import {
 } from "openclaw/plugin-sdk/text-chunking";
 import { assertSmsCredentialOwnerAvailable } from "./credential-availability.js";
 import { recordInitialSmsDeliveryResult } from "./delivery-observations.js";
+import { resolveSignalWireStatusCallbackUrl } from "./public-webhook-url.js";
 import { getSmsRuntime } from "./runtime.js";
 import { sendSmsViaSignalWire, SIGNALWIRE_MESSAGE_BODY_MAX_LENGTH } from "./signalwire.js";
 import { sendSmsViaTwilio, TWILIO_MESSAGE_BODY_MAX_LENGTH } from "./twilio.js";
@@ -175,15 +176,18 @@ async function dispatchSmsMessage(
 ): Promise<SmsSendResult> {
   const { account, to } = params;
   switch (account.provider) {
-    case "signalwire":
+    case "signalwire": {
+      const statusCallbackUrl = resolveSignalWireStatusCallbackUrl(account.publicWebhookUrl);
       return await sendSmsViaSignalWire({
         account,
         to,
         ...message,
+        ...(statusCallbackUrl ? { statusCallbackUrl } : {}),
         signal: params.signal,
         onPlatformSendDispatch: params.onPlatformSendDispatch,
         assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
       });
+    }
     case "twilio": {
       let platformDispatchStarted = false;
       try {

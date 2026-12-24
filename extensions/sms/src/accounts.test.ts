@@ -155,6 +155,7 @@ describe("SignalWire SMS account config", () => {
     ["publicWebhookUrl", "http://gateway.example.com/webhooks/sms"],
     ["publicWebhookUrl", "https://user@gateway.example.com/webhooks/sms"],
     ["publicWebhookUrl", "https://gateway.example.com/webhooks/sms#"],
+    ["publicWebhookUrl", "https://gateway.example.com/webhooks/sms?openclaw_sms_event=status"],
     ["webhookSigningKey", " "],
     ["webhookSigningKey", { source: "unknown", provider: "default", id: "SIGNING_KEY" }],
     ["messagingServiceSid", "MG-other"],

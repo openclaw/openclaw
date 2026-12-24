@@ -7,6 +7,7 @@ import type { fetchWithSsrFGuard, LookupFn } from "openclaw/plugin-sdk/ssrf-runt
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createStreamingResponse } from "../../test-support/streaming-error-response.js";
 import { resolveSmsAccount } from "./accounts.js";
+import { resolveSignalWireStatusCallbackUrl } from "./public-webhook-url.js";
 import { listSignalWireMessages, sendSmsViaSignalWire } from "./signalwire.js";
 import type { SmsChannelConfig } from "./types.js";
 
@@ -90,6 +91,25 @@ async function expectRedactedSendError(message: string) {
   await expect(pending).rejects.not.toHaveProperty("code");
   expect(providerFetch).toHaveBeenCalledOnce();
 }
+
+describe("resolveSignalWireStatusCallbackUrl", () => {
+  it.each([
+    [
+      "https://gateway.example.com/webhooks/sms",
+      "https://gateway.example.com/webhooks/sms?openclaw_sms_event=status",
+    ],
+    [CALLBACK, `${CALLBACK}&openclaw_sms_event=status`],
+    [
+      "https://gateway.example.com/webhooks/sms?",
+      "https://gateway.example.com/webhooks/sms?openclaw_sms_event=status",
+    ],
+    ["http://gateway.example.com/webhooks/sms", ""],
+    ["https://gateway.example.com/webhooks/sms?openclaw_sms_event=other", ""],
+    [`https://gateway.example.com/webhooks/sms?x=${"a".repeat(4000)}`, ""],
+  ])("derives the callback for %s", (publicWebhookUrl, expected) => {
+    expect(resolveSignalWireStatusCallbackUrl(publicWebhookUrl)).toBe(expected);
+  });
+});
 
 describe("SignalWire Compatibility API", () => {
   it.each([

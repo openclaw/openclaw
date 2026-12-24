@@ -349,7 +349,9 @@ describe("smsPlugin outbound", () => {
           throw new Error("Expected a form-encoded SignalWire request.");
         }
         expect(body.get("To")).toBe(TO);
-        expect(body.has("StatusCallback")).toBe(false);
+        expect(body.get("StatusCallback")).toBe(
+          "https://gateway.example.com/webhooks/sms/wire?openclaw_sms_event=status",
+        );
         return body.get("Body");
       });
       expect(bodies).toEqual([firstChunk, " hello + café 😀"]);

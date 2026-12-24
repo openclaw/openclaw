@@ -8,7 +8,10 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { hasConfiguredSecretInput } from "openclaw/plugin-sdk/secret-input";
 import { canonicalizeWebhookRouteKey } from "openclaw/plugin-sdk/webhook-targets";
 import { isSmsE164Number, normalizeSmsPhoneNumber } from "./phone.js";
-import { isSmsPublicHttpsUrl } from "./public-webhook-url.js";
+import {
+  resolveSignalWireStatusCallbackUrl,
+  SIGNALWIRE_STATUS_CALLBACK_PARAM,
+} from "./public-webhook-url.js";
 import type { SmsAccountConfig, SmsChannelConfig } from "./types.js";
 
 export const SMS_PROVIDERS = ["twilio", "signalwire"] as const;
@@ -177,8 +180,8 @@ export function getSmsProviderConfigIssues(
   );
   check(
     "publicWebhookUrl",
-    isSmsPublicHttpsUrl(account.publicWebhookUrl ?? ""),
-    "Set publicWebhookUrl to an HTTPS URL without credentials or a fragment.",
+    Boolean(resolveSignalWireStatusCallbackUrl(account.publicWebhookUrl ?? "")),
+    `Set publicWebhookUrl to an HTTPS URL without credentials, a fragment, or the ${SIGNALWIRE_STATUS_CALLBACK_PARAM} query parameter.`,
   );
   if (account.messagingServiceSid !== undefined) {
     issues.push({

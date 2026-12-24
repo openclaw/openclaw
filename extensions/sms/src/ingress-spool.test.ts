@@ -14,8 +14,10 @@ import { createSmsIngressSpool } from "./ingress-spool.js";
 import type { ResolvedSmsAccount } from "./types.js";
 import { createSmsWebhookHandler } from "./webhook.js";
 import {
+  createSignalWireTestAccount,
   createSmsTestAccount,
   createSmsTestForm,
+  SIGNALWIRE_TEST_PROJECT,
   signSmsTestForm,
 } from "./webhook.test-support.js";
 
@@ -25,6 +27,17 @@ type SmsIngressPayload = {
 };
 
 const account = createSmsTestAccount({ accountId: "default" });
+const signalWireAccount = createSignalWireTestAccount({ accountId: "default" });
+const signalWireForm = (fields: Record<string, string> = {}) => ({
+  MessageSid: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+  AccountSid: SIGNALWIRE_TEST_PROJECT,
+  From: "+12505550124",
+  To: signalWireAccount.fromNumber,
+  Body: "hello",
+  NumMedia: "0",
+  MessageStatus: "received",
+  ...fields,
+});
 
 const stateDirs: string[] = [];
 const disposers: Array<() => void | Promise<void>> = [];
@@ -474,6 +487,63 @@ describe("createSmsIngressSpool", () => {
     await drainSpool(spool);
 
     expect(await spool.enqueue(rawForm)).toMatchObject({ kind: "failed", duplicate: true });
+    expect(deliver).not.toHaveBeenCalled();
+  });
+
+  it("delivers SignalWire media-only messages as unavailable attachments", async () => {
+    const stateDir = await createStateDir();
+    const deliver = adoptingDelivery();
+    const spool = createTestSpool(stateDir, { account: signalWireAccount, deliver });
+    const rawForm = signalWireForm({ Body: "", NumMedia: "2" });
+
+    await spool.enqueue(rawForm);
+    await drainSpool(spool);
+
+    expect(deliver).toHaveBeenCalledWith(
+      {
+        messageSid: rawForm.MessageSid,
+        accountSid: SIGNALWIRE_TEST_PROJECT,
+        from: rawForm.From,
+        to: signalWireAccount.fromNumber,
+        body: "",
+        media: [],
+        unavailableMediaCount: 2,
+      },
+      expect.any(Object),
+      expect.any(Number),
+    );
+    expect(
+      await spool.enqueue({ ...rawForm, AccountSid: SIGNALWIRE_TEST_PROJECT.toUpperCase() }),
+    ).toMatchObject({ duplicate: true });
+  });
+
+  it.each([
+    {
+      from: "Twilio",
+      admittedBy: account,
+      drainedBy: signalWireAccount,
+      rawForm: form("SM-switch"),
+    },
+    {
+      from: "SignalWire",
+      admittedBy: signalWireAccount,
+      drainedBy: account,
+      rawForm: signalWireForm(),
+    },
+  ])("does not deliver $from records after a provider switch", async (params) => {
+    const stateDir = await createStateDir();
+    const queue = createQueue(stateDir);
+    const admitting = createTestSpool(stateDir, {
+      account: params.admittedBy,
+      queue,
+      deliver: adoptingDelivery(),
+    });
+    await admitting.enqueue(params.rawForm);
+    await admitting.stop();
+
+    const deliver = adoptingDelivery();
+    await drainSpool(createTestSpool(stateDir, { account: params.drainedBy, queue, deliver }));
+
     expect(deliver).not.toHaveBeenCalled();
   });
 });

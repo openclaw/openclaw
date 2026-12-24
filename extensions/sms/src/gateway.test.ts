@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { collectSmsStartupWarnings, startSmsGatewayAccount } from "./gateway.js";
 import type { SmsChannelRuntime } from "./inbound.js";
 import type { ResolvedSmsAccount } from "./types.js";
-import { createSmsTestAccount } from "./webhook.test-support.js";
+import { createSignalWireTestAccount, createSmsTestAccount } from "./webhook.test-support.js";
 
 const smsWebhookHandler = vi.hoisted(() => vi.fn(async (_req: unknown, _res: unknown) => true));
 const createSmsWebhookHandler = vi.hoisted(() => vi.fn((_params: unknown) => smsWebhookHandler));
@@ -133,13 +133,25 @@ describe("startSmsGatewayAccount", () => {
     );
   }
 
-  it("does not start a webhook route or ingress spool for SignalWire", async () => {
+  it("starts a SignalWire webhook route and blocks one without a Signing Key", async () => {
     const statusSink = vi.fn();
+    await startRoute({ account: createSignalWireTestAccount(), statusSink });
+    expect(statusSink).toHaveBeenCalledWith(
+      expect.objectContaining({ lifecycle: "ready", connected: true }),
+    );
+    expect(registerPluginHttpRoute).toHaveBeenCalledWith(
+      expect.objectContaining({ path: "/webhooks/sms/signalwire" }),
+    );
+
+    vi.clearAllMocks();
     await startRoute({
-      account: createSmsTestAccount({ provider: "signalwire" }),
+      account: createSignalWireTestAccount({
+        accountId: "unsigned",
+        webhookPath: "/webhooks/sms/unsigned",
+        webhookSigningKey: undefined,
+      }),
       statusSink,
     });
-
     expect(statusSink).toHaveBeenLastCalledWith(
       expect.objectContaining({ lifecycle: "blocked", connected: false }),
     );

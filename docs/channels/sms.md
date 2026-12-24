@@ -1,8 +1,8 @@
 ---
-summary: "Twilio SMS/MMS setup, SignalWire outbound SMS, and webhook and delivery settings"
+summary: "Twilio SMS/MMS setup, SignalWire SMS, and webhook and delivery settings"
 read_when:
   - You want to connect OpenClaw to SMS or MMS through Twilio
-  - You want to send SMS through SignalWire
+  - You want to send or receive SMS through SignalWire
   - You need SMS/MMS webhook or allowlist setup
 title: "SMS"
 ---
@@ -10,27 +10,37 @@ title: "SMS"
 The official SMS plugin receives and sends SMS text and MMS attachments through a Twilio phone number or Messaging Service. It supports direct messages only.
 
 Twilio remains the default. Set `provider: "signalwire"` on an SMS account to
-send text messages through SignalWire. This build does not receive SignalWire
-messages or support SignalWire MMS, pairing, or delivery callbacks. An outbound
-message ID means SignalWire accepted the request, not that the recipient received
-the message.
+send and receive text messages through SignalWire. SignalWire MMS and
+delivery-status history aren't available yet: an incoming attachment reaches the
+agent as an "attachment unavailable" notice. An outbound message ID means
+SignalWire accepted the request, not that the recipient received the message.
 
 For Twilio's service policies, see its [privacy notice](https://www.twilio.com/en-us/legal/privacy)
 and [terms of service](https://www.twilio.com/en-us/legal/tos).
 
-## Send SMS through SignalWire
+## Use SignalWire
 
 Set `accountSid` to your Project ID, `authToken` to an API token with the
-Messaging scope, `signalwireSpaceUrl` to the Space hostname (for example
-`my-space.signalwire.com`), and `fromNumber` to your E.164 sender. Use an E.164
-recipient or set `defaultTo`. If you also use Twilio, configure separate named
-accounts and use a distinct `webhookPath` for each one.
+Messaging scope, `webhookSigningKey` to the project's Signing Key,
+`signalwireSpaceUrl` to the Space hostname (for example
+`my-space.signalwire.com`), and `fromNumber` to your E.164 sender. Use
+[SecretRefs](/gateway/secrets) for the API token and Signing Key. If you also
+use Twilio, configure separate named accounts and use a distinct `webhookPath`
+for each one.
 
-The account still requires a separate `webhookSigningKey` and an HTTPS
-`publicWebhookUrl` without credentials or a fragment. Do not point SignalWire's
-messaging webhooks at this build. Use [SecretRefs](/gateway/secrets) for the API
-token and Signing Key. If a send times out after dispatch, check SignalWire
-before resending to avoid duplicates.
+Set `publicWebhookUrl` to the public HTTPS URL that reaches `webhookPath` on your
+Gateway, without credentials or a fragment. In SignalWire, set the phone
+number's incoming-message cXML (LaML) webhook to exactly that URL with method
+`POST`. OpenClaw asks
+SignalWire to send delivery updates for each outbound message to the same URL
+with `openclaw_sms_event=status` added to the query, so don't use that query
+parameter yourself.
+
+OpenClaw accepts a SignalWire request only when its `X-SignalWire-Signature`
+matches the Signing Key and the exact URL. Messages for another project or
+number, or from a sender that isn't an E.164 number, are acknowledged but never
+reach the agent. Pairing codes are sent through SignalWire. If a send times out
+after dispatch, check SignalWire before resending to avoid duplicates.
 
 To send from a named account such as `wire`, select it with `--account`:
 
@@ -289,6 +299,11 @@ OpenClaw validates `X-Twilio-Signature` using `publicWebhookUrl` and `authToken`
 - Repeated `MessageSid` values are ignored for 24 hours (up to 20,000 per account).
 
 Twilio retries `5xx` responses but not 429 by default, within 15 seconds overall, so callbacks can be lost. If final delivery state matters, save Message SIDs and poll Twilio's Message resource for messages that have not reached `delivered` or `undelivered` within 12 hours. See Twilio's [delivery logging guidance](https://www.twilio.com/docs/messaging/guides/outbound-message-logging).
+
+SignalWire accounts use the same limits. OpenClaw validates
+`X-SignalWire-Signature` with `webhookSigningKey` and ignores
+`X-Twilio-Signature`. SignalWire webhooks must be form encoded without repeated
+fields. Delivery updates are acknowledged but not yet stored.
 
 <Warning>
 Set `channels.sms.dangerouslyDisableSignatureValidation: true` only for local tunnel testing. Never use it on a public Gateway.

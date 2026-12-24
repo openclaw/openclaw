@@ -32,6 +32,19 @@ const SIGNALWIRE_DIRECTIONS = new Set([
 
 class SignalWireApiError extends Error {}
 
+export function isSignalWireMessageId(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= SIGNALWIRE_MESSAGE_ID_MAX_LENGTH &&
+    !/[\s\p{C}]/u.test(value)
+  );
+}
+
+export function isSameSignalWireProject(value: unknown, projectId: string): boolean {
+  return isSignalWireProjectId(value) && value.toLowerCase() === projectId.toLowerCase();
+}
+
 function noSignalWireDispatch(message: string, retryable = false) {
   return new PlatformMessageNotDispatchedError(message, { cause: undefined, retryable });
 }
@@ -183,15 +196,14 @@ function readSignalWireMessage(payload: unknown, projectId: string, sending = fa
   }
   if (
     payload.account_sid !== undefined &&
-    (!isSignalWireProjectId(payload.account_sid) ||
-      payload.account_sid.toLowerCase() !== projectId.toLowerCase())
+    !isSameSignalWireProject(payload.account_sid, projectId)
   ) {
     throw new SignalWireApiError(
       `SignalWire returned a message for a different project.${unknownDelivery}`,
     );
   }
   const sid = typeof payload.sid === "string" ? payload.sid : "";
-  if (!sid || sid.length > SIGNALWIRE_MESSAGE_ID_MAX_LENGTH || /[\s\p{C}]/u.test(sid)) {
+  if (!isSignalWireMessageId(sid)) {
     throw new SignalWireApiError(
       `SignalWire returned an invalid SMS message ID.${unknownDelivery}`,
     );

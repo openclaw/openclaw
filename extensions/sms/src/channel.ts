@@ -387,7 +387,7 @@ export const smsPlugin: ChannelPlugin<ResolvedSmsAccount, SmsProbe> = createChat
       detailLabel: "SMS/MMS",
       docsPath: "/channels/sms",
       docsLabel: "sms",
-      blurb: "Send and receive SMS and MMS through Twilio, or send SMS through SignalWire.",
+      blurb: "Send and receive SMS and MMS through Twilio, or SMS through SignalWire.",
       order: 88,
     },
     capabilities: {
@@ -520,15 +520,6 @@ export const smsPlugin: ChannelPlugin<ResolvedSmsAccount, SmsProbe> = createChat
       normalizeAllowEntry: normalizeSmsAllowFrom,
       notify: async ({ cfg, id, message, accountId }) => {
         const account = resolveSmsAccount(cfg, accountId);
-        if (account.provider === "signalwire") {
-          throw new PlatformMessageNotDispatchedError(
-            "SignalWire SMS pairing is not available in this build.",
-            {
-              cause: undefined,
-              retryable: false,
-            },
-          );
-        }
         await sendSmsTextChunks({
           account,
           to: normalizeSmsPhoneNumber(id),
