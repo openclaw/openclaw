@@ -217,6 +217,7 @@ export function loadOpenClawPlugins(options: PluginLoadOptions = {}): PluginRegi
 }
 
 type SuspendedToolLoad = {
+  stopJoining: () => void;
   finish?: () => PluginRegistry;
   result?: PromiseSettledResult<PluginRegistry>;
   release?: () => void;
@@ -278,16 +279,20 @@ export async function loadOpenClawPluginsAsync(
     retainCachedRegistry?.(first.value);
     return first.value;
   }
-  const toolLoad: SuspendedToolLoad | undefined = options.toolDiscovery && !strict ? {} : undefined;
+  const stopJoining = () => {
+    if (pending.get(cacheKey) === entry) {
+      pending.delete(cacheKey);
+    }
+  };
+  const toolLoad: SuspendedToolLoad | undefined =
+    options.toolDiscovery && !strict ? { stopJoining } : undefined;
   const entry = { promise: runPluginLoadStepsAsync(steps, first, toolLoad), strict, toolLoad };
   pending.set(cacheKey, entry);
   try {
     return await entry.promise;
   } finally {
     toolLoad?.release?.();
-    if (pending.get(cacheKey) === entry) {
-      pending.delete(cacheKey);
-    }
+    stopJoining();
   }
 }
 
@@ -313,6 +318,10 @@ async function runPluginLoadStepsAsync(
       } catch (reason) {
         toolLoad.result = { status: "rejected", reason };
         throw reason;
+      } finally {
+        // Later callers must check the cache again. Only the original load
+        // still owns the worker and any error from disposing its unused result.
+        toolLoad.stopJoining();
       }
     });
   let step = first;

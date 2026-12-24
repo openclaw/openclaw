@@ -479,12 +479,18 @@ it.each(["preparing", "registering", "acquisition fails", "disposal fails"])(
         const sync = scope.run("second", () => loadOpenClawPlugins(input));
         expect(sync.tools.flatMap((tool) => tool.names)).toEqual(["first_tool", "second_tool"]);
         expect(getPluginCacheRetention(getPluginCache())).toBeDefined();
+        // Cache hits retain the registry synchronously, before the original worker can settle.
+        const retain = vi.fn();
+        const later = loadOpenClawPluginsAsync(input, retain);
+        const retainedBeforeRelease = retain.mock.calls.length;
         release.resolve();
         if (phase === "disposal fails") {
           await expect(loading).rejects.toBe(failure);
         } else {
           expect(await loading).toBe(sync);
         }
+        await expect(later).resolves.toBe(sync);
+        expect(retainedBeforeRelease).toBe(1);
         expect(getPluginCacheRetention(getPluginCache())).toBeUndefined();
         expect(registrations).toEqual([
           [first.id, "first"],
