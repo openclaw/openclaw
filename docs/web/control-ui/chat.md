@@ -373,9 +373,9 @@ For files that cannot be previewed, use **Source** and **Download**.
 
 ## ClawHub recommendation cards
 
-Ask to find or install a plugin or skill, such as “Find the WhatsApp plugin”, and the agent can show up to three ClawHub cards in the conversation using the `message` tool. With the `coding` tool profile, include `"message"` in `tools.alsoAllow` (for example, `tools: { profile: "coding", alsoAllow: ["message"] }`). See [Tool access configuration](/gateway/config-tools).
+For plugin or skill requests, the agent should offer up to three ClawHub cards or send Control UI links on other channels. The `plugins` tool cannot install plugins. Shell permissions are separate. With the `coding` profile, add `"message"` to `tools.alsoAllow`. See [Tool access configuration](/gateway/config-tools).
 
-Official plugins install in chat. Community plugins and skills install from the card's overview page. Read any [install-policy warnings](/web/control-ui/settings#manage-plugins). **Installed** does not always mean enabled or configured. A ready plugin becomes the default for the tools it serves; the agent says what it replaced and can switch back.
+Community matches appear only without an official one, or by name. Official plugins install in chat. Community plugins and skills install from the card's overview page. Read any [install-policy warnings](/web/control-ui/settings#manage-plugins). **Installed** does not always mean enabled or configured. A ready plugin becomes the default for the tools it serves; the agent says what it replaced and can switch back.
 
 The agent requests cards through `message`:
 
@@ -386,11 +386,12 @@ The agent requests cards through `message`:
 }
 ```
 
-| Field    | Description                                                                                                                                                                      |
-| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `query`  | Required search text, unless `plugin` is set.                                                                                                                                    |
-| `kind`   | `app`, `plugin`, or `skill`. Omit to check plugins, then skills. `app` matches only official plugins whose title names the app (for example **Gmail for OpenClaw**).             |
-| `plugin` | Exact ClawHub package name, such as `@expediagroup/expedia-openclaw`. Cannot be combined with `query` or `kind`. Community plugins show **View details** instead of **Install**. |
+| Field    | Description                                                                                |
+| -------- | ------------------------------------------------------------------------------------------ |
+| `query`  | Search text. Give one of `query`, `plugin` or `skill`.                                     |
+| `kind`   | `app`, `plugin`, or `skill`. Omit to check plugins, then skills. `app` matches app titles. |
+| `plugin` | Exact ClawHub package name, such as `@expediagroup/expedia-openclaw`.                      |
+| `skill`  | Exact skill reference, such as `@owner/slug`.                                              |
 
 Omit `channel` and `target` to reply to the current conversation.
 

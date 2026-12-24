@@ -82,7 +82,7 @@ message ran. Work from before you first set a token also ends.
 - Stop, archive, and reset work as usual during a resumed turn.
 - If a session cannot resume, it shows a notice. Fix the reported error, then send a new message. Archived and deleted sessions are skipped.
 - Queued messages that cannot run end with `restart-unrecoverable` (sign-in not saved) or `revoked` (access removed).
-- A restart can drop a message one chat sent another with `sessions_send` that was still waiting to run, even after the sender was told `accepted`. The sending chat gets one note naming the chat the message was for; its agent sees the note on its next turn and can send the message again. The note does not start a turn. If the sending chat no longer exists, the drop is only in the Gateway log.
+- A restart can drop a message one chat sent another with `sessions_send` that was still waiting to run, even after the sender was told `accepted`. The sending chat gets one note naming the chat the message was for; its agent sees the note on its next turn and can send the message again. The note does not start a turn. This includes an unread steer withdrawn during a clean restart in the built-in runtime, but not messages already read. A hard crash or uncertain delivery can leave no steering notice. If the sending chat no longer exists, the drop is only in the Gateway log.
 
 ### Subagents
 

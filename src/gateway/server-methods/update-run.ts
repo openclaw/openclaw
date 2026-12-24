@@ -3,6 +3,7 @@ import { prepareCommandOwnerAuthority } from "../../auto-reply/command-owner-fac
 import { formatCommandOwnerHint } from "../../commands/doctor-command-owner.js";
 import { isRestartEnabled } from "../../config/commands.flags.js";
 import { resolveGatewayUpdateRefusal } from "../../infra/process-respawn.js";
+import { beginGatewayUpdatePreparation } from "../../infra/restart-pending.js";
 import { normalizeGatewayRestartDelayMs, scheduleGatewayRestart } from "../../infra/restart.js";
 import {
   normalizeUpdateChannel,
@@ -37,6 +38,7 @@ import { updateStatusHandlers } from "./update-status.js";
 
 export const updateRunHandler: GatewayRequestHandler = async (request) => {
   const { respond, client, context } = request;
+  using _ = beginGatewayUpdatePreparation(currentUpdateCheckLifecycle().signal);
   const installed = await readInstallStatus();
   const params = await admitGatewayUpdateRequest(request, installed.root ?? installed.status.root);
   if (!params) {
@@ -208,6 +210,8 @@ async function runUpdateInBackground(
     sessionKey?: string;
   },
 ) {
+  const { signal } = currentUpdateCheckLifecycle();
+  using _ = beginGatewayUpdatePreparation(signal);
   const channel = resolveEffectiveUpdateChannel({
     configChannel: options.channel,
     currentVersion: VERSION,
@@ -223,7 +227,7 @@ async function runUpdateInBackground(
     tag: options.tag,
     timeoutMs: options.timeoutMs,
     acceptCapabilities: options.acceptCapabilities,
-    signal: currentUpdateCheckLifecycle().signal,
+    signal,
   });
   const restart = {
     reason: "update.run",

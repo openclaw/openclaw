@@ -62,6 +62,7 @@ import { canOfferLogs, prepareProviderFailurePayload } from "./provider-failure-
 import { enqueueFollowupRun, resolveQueueSettings, type FollowupRun } from "./queue.js";
 import { resolveFollowupSourceMessageId } from "./queue/delivery-context.js";
 import type { ReplyDispatchKind } from "./reply-dispatcher.types.js";
+import { omitRewrittenSentMedia } from "./reply-payloads-dedupe.js";
 import type { AdmittedFollowupTurn, FollowupRunnerParams } from "./reply-turn-admission.types.js";
 import { isRoutableChannel, routeReply } from "./route-reply.js";
 import {
@@ -241,11 +242,12 @@ export async function resolveFollowupDeliveryDecision(params: {
   const assistantFinalText = normalizeAssistantFinalDeliveryText(
     result.meta?.finalAssistantVisibleText ?? "",
   );
+  const unchangedSent = await omitRewrittenSentMedia(result);
   let payloads = preparePayloads(sourcePayloads, {
     reasoningPayloadsEnabled,
     commentaryPayloadsEnabled: opts?.commentaryPayloadsEnabled === true,
-    sentMediaUrls: result.messagingToolSentMediaUrls,
-    sentTargets: result.messagingToolSentTargets,
+    sentMediaUrls: unchangedSent.sentMediaUrls,
+    sentTargets: unchangedSent.messagingToolSentTargets,
     sentTexts: result.messagingToolSentTexts,
     onDeliveredTerminalDuplicate: () => {
       if (

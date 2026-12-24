@@ -38,6 +38,7 @@ import {
   setCodexTestModelSupportsTools,
   setupRunAttemptTestHooks,
   tempDir,
+  threadStartResult,
 } from "./run-attempt-test-harness.js";
 
 function callTool(
@@ -485,7 +486,16 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
       .fn<NonNullable<Awaited<ReturnType<typeof waitInput.openNativeWaitInputWindow>>>>()
       .mockResolvedValue(["wait-1"]);
     using open = vi.spyOn(waitInput, "openNativeWaitInputWindow").mockResolvedValue(read);
-    const harness = createResumeHarness("thread-1");
+    const harness = createResumeHarness("thread-1", async (method) => {
+      if (method === "thread/resume") {
+        const result = threadStartResult("thread-1");
+        return {
+          ...result,
+          thread: { ...result.thread, path: "/workspace/codex/sessions/rollout-thread-1.jsonl" },
+        };
+      }
+      return undefined;
+    });
     const run = runCodexAppServerAttempt(params);
     try {
       await run.waitForTurnAccepted();
