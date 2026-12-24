@@ -730,6 +730,38 @@ it.each([
   expect(mocks.listVersions).toHaveBeenCalledTimes(requested ? 0 : 2);
 });
 
+it.each(["package.json", ".cursor-plugin/plugin.json"])(
+  "keeps a newer installed version from %s when a replacement install would fall back below it",
+  async (manifest) => {
+    const { archivePath } = await createClawHubArchive({});
+    const extensionsDir = path.dirname(archivePath);
+    const manifestPath = path.join(extensionsDir, "demo", manifest);
+    await fs.mkdir(path.dirname(manifestPath), { recursive: true });
+    await fs.writeFile(manifestPath, JSON.stringify({ name: "demo", version: "2026.3.22-beta.1" }));
+    mocks.latestVersion.mockReturnValue("2026.3.23");
+    mockPackage({ runtimeId: "demo" });
+    mocks.fetchVersion.mockImplementation(async ({ version }: { version: string }) =>
+      clawHubVersionMetadata({
+        version,
+        sha256hash: DEMO_ARCHIVE_SHA256,
+        compatibility: { pluginApiRange: `>=${version}` },
+      }),
+    );
+    mocks.listVersions.mockResolvedValue({
+      items: [{ version: "2026.3.23" }, { version: "2026.3.21" }],
+      nextCursor: null,
+    });
+    const result = await installDemo({ mode: "update", extensionsDir });
+    expectInstallFailureFields(
+      result,
+      errors.INCOMPATIBLE_PLUGIN_API,
+      'Plugin "demo" requires plugin API >=2026.3.23, but this OpenClaw runtime exposes 2026.3.22. Upgrade OpenClaw or choose an explicit compatible plugin version.',
+    );
+    expect(mocks.listVersions).toHaveBeenCalledOnce();
+    expectUnused(mocks.download);
+  },
+);
+
 it.each([
   ["beta API floor", "2026.5.27-beta.1", "2026.5.27", ">=2026.5.27", "2026.3.0"],
   ["prerelease minimum", "2026.8.1", "1.0.0-beta.3", ">=2026.7.2-beta.2", "2026.7.2-beta.2"],

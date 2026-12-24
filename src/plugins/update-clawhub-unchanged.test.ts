@@ -18,7 +18,10 @@ import {
 import { updateNpmInstalledPlugins } from "./update-installed.js";
 
 const createArchive = createClawHubArchiveFactory(afterEach);
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
 
 const bundleManifest = ".cursor-plugin/plugin.json";
 
@@ -250,3 +253,73 @@ it.each([
     }
   });
 });
+
+it.each([
+  ["bare spec", "clawhub:demo", "2026.12.14-beta.1", "error"],
+  ["@latest", "clawhub:demo@latest", "2026.12.14-beta.1", "error"],
+  ["older install", "clawhub:demo", "2026.12.12", "updated"],
+] as const)(
+  "never falls back below the installed ClawHub version: %s",
+  async (_name, spec, installed, status) => {
+    await withPluginState("clawhub-fallback-floor", async (state) => {
+      vi.stubEnv("OPENCLAW_COMPATIBILITY_HOST_VERSION", "2026.12.14");
+      const entriesFor = (version: string) => ({
+        ...DEMO_PLUGIN_ARCHIVE_ENTRIES,
+        "package.json": JSON.stringify({
+          name: "demo",
+          version,
+          openclaw: { extensions: ["./index.js"] },
+        }),
+      });
+      const installPath = await writeInstalledFiles(state, entriesFor(installed));
+      const { integrity } = await mockRelease(entriesFor("2026.12.13"), "2026.12.15");
+      vi.spyOn(packages, "fetchClawHubPackageArtifact").mockImplementation(async (request) => {
+        const version = request.version === "latest" ? "2026.12.15" : request.version;
+        return clawHubVersionMetadata({
+          version,
+          sha256hash: integrity,
+          compatibility: { pluginApiRange: `>=${version}` },
+        });
+      });
+      vi.spyOn(packages, "fetchClawHubPackageSecurity").mockImplementation(
+        async ({ name, version }) => clawHubSecurityResponse(name, version),
+      );
+      vi.spyOn(packages, "listClawHubPackageVersions").mockResolvedValue({
+        items: ["2026.12.15", "2026.12.14-beta.1", "2026.12.13", "2026.12.12"].map((version) => ({
+          version,
+        })),
+        nextCursor: null,
+      });
+      const config = singleInstallConfig("demo", {
+        source: "clawhub",
+        spec,
+        version: installed,
+        installPath,
+        clawhubUrl: "https://clawhub.ai",
+        clawhubPackage: "demo",
+        clawhubFamily: "code-plugin",
+        artifactKind: "legacy-zip",
+      });
+      const result = await updateNpmInstalledPlugins({
+        config,
+        updateChannel: "beta",
+        onCapabilityConsent: acceptCapabilities,
+      });
+      const expected = status === "updated" ? "2026.12.13" : installed;
+      const manifest = await fs.readFile(path.join(installPath, "package.json"), "utf8");
+      expect(JSON.parse(manifest).version).toBe(expected);
+      expect(result.config.plugins?.installs?.demo).toMatchObject({ spec, version: expected });
+      expect(result.outcomes).toMatchObject([
+        status === "updated"
+          ? { status, currentVersion: installed, nextVersion: expected }
+          : {
+              status,
+              message: expect.stringContaining(
+                "requires plugin API >=2026.12.15, but this OpenClaw runtime exposes 2026.12.14",
+              ),
+            },
+      ]);
+      expect(result.changed).toBe(status === "updated");
+    });
+  },
+);

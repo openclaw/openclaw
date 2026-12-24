@@ -454,3 +454,9 @@ export function detectBundleManifestFormat(rootDir: string): PluginBundleFormat 
   }
   return null;
 }
+
+export function readInstalledBundleVersion(rootDir: string, pluginId: string): string | undefined {
+  const bundleFormat = detectBundleManifestFormat(rootDir);
+  const bundle = bundleFormat && loadBundleManifest({ rootDir, bundleFormat });
+  return bundle?.ok && bundle.manifest.id === pluginId ? bundle.manifest.version : undefined;
+}
