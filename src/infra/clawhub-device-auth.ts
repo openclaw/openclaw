@@ -54,7 +54,6 @@ export async function startClawHubDeviceSignIn(options: ClawHubFetchOptions) {
   registerSecretValueForRedaction(deviceCode);
   return {
     deviceCode,
-    // Open the bare verification page. Only the short human-facing code belongs on the card.
     verificationUrl: new URL(verificationUrl.pathname, verificationUrl.origin).href,
     userCode,
     intervalMs: interval * 1_000,

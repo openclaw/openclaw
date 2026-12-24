@@ -23,8 +23,6 @@ describe("classic onboarding process", () => {
   it("exits through wizard cancellation when Ctrl-D ends stdin at the first prompt", async () => {
     const home = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-onboard-eof-"));
     homes.add(home);
-    // oxlint-disable-next-line no-warning-comments -- remove after the upstream Bun fix ships.
-    // TODO(bun): Run node-pty from Bun after https://github.com/oven-sh/bun/issues/25822.
     const result = await runNodeScript(
       [
         fileURLToPath(new URL("./clack-prompter.process-driver.mjs", import.meta.url)),

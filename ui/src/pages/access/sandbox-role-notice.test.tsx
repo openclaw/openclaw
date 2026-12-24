@@ -61,7 +61,6 @@ it("blocks inviting to a role whose sandbox cannot start and offers to ask OpenC
   expect(notice()?.textContent).toContain(
     "The guest role needs a sandbox. The image this role needs to start its sandbox is missing.",
   );
-  // The page names no commands or docs detour; setup goes to the owner's agent.
   expect(notice()?.textContent).not.toMatch(/openclaw (doctor|config)|--fix|docker build/);
   expect(notice()?.querySelector("a")).toBeNull();
   const button = (name: string) =>
@@ -98,8 +97,6 @@ it("blocks inviting to a role whose sandbox cannot start and offers to ask OpenC
   flush();
   expect(picker().value).toBe("guest");
 
-  // A chosen role that stops being grantable stays chosen and blocks submission, never
-  // silently becoming another role.
   const submit = () => container.querySelector<HTMLButtonElement>("button[type=submit]")!;
   const email = container.querySelector<HTMLInputElement>('input[type="email"]')!;
   email.value = "guest@example.test";
@@ -113,7 +110,6 @@ it("blocks inviting to a role whose sandbox cannot start and offers to ask OpenC
   setReadiness({ ready: true });
   flush();
 
-  // An unverifiable backend, or People data without readiness, does not block the role.
   setReadiness({ ready: null, backend: "ssh" });
   flush();
   expect(notice()).toBeNull();
@@ -146,6 +142,5 @@ it("disables invite creation when every member role is waiting on its sandbox", 
   expect(container.textContent).toContain(
     "The image this role needs to start its sandbox is missing.",
   );
-  // Without an owner's setup handoff (read-only), the notice offers no action.
   expect(container.querySelector(".ocid-access__sandbox-notice button")).toBeNull();
 });

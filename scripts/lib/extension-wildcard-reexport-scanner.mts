@@ -1,4 +1,3 @@
-// Shared scanner for the extension wildcard re-export guards.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -53,8 +52,6 @@ async function listGuardedFiles(policy: ExtensionWildcardReexportPolicy) {
       if (!guardedFileNames.has(entry.name) || (!recursive && depth !== 1)) {
         continue;
       }
-      // The root-only SDK guard historically follows API barrel symlinks; the
-      // recursive local-barrel guard intentionally retains Dirent semantics.
       if (recursive ? entry.isFile() : await isFileFollowingLinks(filePath)) {
         files.push(filePath);
       }

@@ -61,7 +61,6 @@ function captureServicePid(healthUrl: string): number {
 }
 
 const serviceClosures = new Map<ChildProcess, Promise<void>>();
-// Retain the channel before the first spawn; Bun's channel registry holds it weakly.
 const serviceSpawnChannel = channel("child_process");
 const observeServiceSpawn = (message: unknown) => {
   if (
@@ -71,7 +70,6 @@ const observeServiceSpawn = (message: unknown) => {
     message.process instanceof ChildProcess
   ) {
     const child = message.process;
-    // Node publishes child_process from the constructor, before spawn assigns its PID.
     serviceClosures.set(
       child,
       new Promise<void>((resolve) => {
@@ -139,7 +137,6 @@ describe("provider local service shutdown", () => {
     }
   });
 
-  // Windows terminates SIGTERM targets directly, so it cannot exercise a gated signal handler.
   it.runIf(process.platform !== "win32")(
     "joins an idle stop before shutdown or same-key acquisition can finish",
     async () => {
@@ -195,6 +192,8 @@ describe("provider local service shutdown", () => {
           lease.release();
           await withTestTimeout(stopping.promise, 5_000, "Provider did not enter SIGTERM handler");
           expect(hasManagedProviderLocalServices()).toBe(true);
+          expect(hasManagedProviderLocalServices(new URL(healthUrl).origin)).toBe(true);
+          expect(hasManagedProviderLocalServices("http://unrelated.invalid")).toBe(false);
 
           const stopped = track(stopManagedProviderLocalServices(), "stop");
           const replacement = track(
@@ -256,7 +255,6 @@ describe("provider local service shutdown", () => {
     overlapping.release();
     replacement.release();
 
-    // The unreleased request belonged to the dead child, not this idle replacement.
     const recovered = await acquireService(target);
     expect(captureServicePid(healthUrl)).not.toBe(replacementPid);
     expect((await fetch(healthUrl, { signal })).status).toBe(200);
@@ -299,7 +297,6 @@ describe("provider local service shutdown", () => {
     if (!child) {
       throw new Error("Expected the owned child process");
     }
-    // Hold the platform's authoritative completion fact while the child really exits.
     let restoreObservation: () => void;
     if (process.platform === "win32") {
       const realEmit = child.emit.bind(child);
@@ -340,7 +337,6 @@ describe("provider local service shutdown", () => {
       void stopped.catch(() => {});
       if (closed) {
         try {
-          // Native close must finish before advancing the withheld observation's deadlines.
           await closed;
         } finally {
           await vi.runAllTimersAsync();
@@ -380,7 +376,6 @@ describe("provider local service shutdown", () => {
     });
   }
 
-  // Some sandboxes refuse group signals (kill(-pgid)) with EPERM and deliver only single-pid signals.
   it.runIf(process.platform === "linux")(
     "stops a detached service and its SIGTERM-resistant group member when group signals are denied",
     async () => {
@@ -434,7 +429,6 @@ describe("provider local service shutdown", () => {
         );
         expect(isPidAlive(originalPid)).toBe(true);
 
-        // Signals are still denied: the next acquisition must not re-run the failed stop.
         const reused = await acquireService(target);
         expect(captureServicePid(healthUrl)).toBe(originalPid);
         expect((await fetch(healthUrl)).ok).toBe(true);

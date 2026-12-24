@@ -16,7 +16,6 @@ import {
 } from "./protection-fast-path.js";
 import { consumeRemovedLineEnd, MAX_PAYLOAD_BYTES } from "./stream-normalizer-suppression.js";
 
-// Bounded per stream: event snapshots and scrubbed snapshots are separate anchor families.
 const MAX_SCRUB_REUSES = 2;
 
 export type TextRange = { end: number; start: number };
@@ -209,7 +208,6 @@ export function findCandidateCallSequences(
   return sequences;
 }
 
-/** Finds an unfinished marker at a candidate boundary; its suffix stays private. */
 export function findTrailingCallPrefix(
   view: ReturnType<typeof createCandidateScanView>,
   matcher: PlainTextToolCallNameMatcher,
@@ -255,7 +253,6 @@ export function createCandidateScanView(
     boundaries,
     text: candidate.text,
     structuralLineBreaks,
-    // Grammar rejects ordinary prose first; all scans of this view share one ownership result.
     scan: (offset: number, matcher: PlainTextToolCallNameMatcher) => {
       if (protectedRanges && isOffsetInProtectedRanges(offset, protectedRanges)) {
         return undefined;
@@ -265,7 +262,6 @@ export function createCandidateScanView(
         maxPayloadBytes: MAX_PAYLOAD_BYTES,
         structuralLineBreaks,
       });
-      // Invalid payloads can skip later lines too; protected text must retain line traversal.
       if (!protectedRanges && (scan.next > offset + 1 || scan.kind === "prefix")) {
         protectedRanges = resolveProtectedRanges?.(candidate.text) ?? [];
         if (isOffsetInProtectedRanges(offset, protectedRanges)) {
@@ -342,12 +338,10 @@ function projectRangesOntoMessage(
   return { message: { ...record, content }, sourceToProjectedContentIndex };
 }
 
-/** Projection plus the removal ranges it applied, including any open tail (scrub-reuse input). */
 type ScrubProjection = PlainTextToolCallMessageProjection & {
   ranges: ScannedCallSequence[];
 };
 
-/** Scrubs unsafe or mixed calls and maps each retained source content block. */
 export function projectScrubbedPlainTextToolCallMessage(params: {
   forceIncompleteCandidates?: boolean;
   forceKnownCandidates?: boolean;
@@ -358,7 +352,6 @@ export function projectScrubbedPlainTextToolCallMessage(params: {
   requireAssistantRole?: boolean;
 }):
   | (ScrubProjection & {
-      /** The removed call that ended the reply and will never run, as written. */
       endingCall?: string;
     })
   | undefined {
@@ -391,8 +384,6 @@ export function projectScrubbedPlainTextToolCallMessage(params: {
           ranges,
           params.preserveEmptyTextBlocks === true,
         ),
-        // An unfinished call runs to the end. After a complete one only an orphaned wrapper
-        // closer may follow; later prose makes the call an example.
         ...(last.activeStart !== undefined ||
         !candidate.text
           .slice(last.end)
@@ -420,8 +411,6 @@ export function findPotentialCallStart(
     }
     const start = skipLineIndentation(text, index);
     const first = text[start];
-    // Brackets, XML and Harmony channels are the only openings. An empty tail
-    // still needs the scanner: indentation may precede a split marker.
     if (first !== undefined && !"[<caf".includes(first)) {
       index = start + 1;
       continue;
@@ -461,14 +450,11 @@ export function nextAtLineStart(previous: boolean, text: string): boolean {
   return text.endsWith("\n") || text.endsWith("\r");
 }
 
-/** Owns per-stream snapshot reuse; ambiguous grammar and Markdown retain canonical scrubbing. */
 export function createForcedScrubSnapshot(options: {
   matcher: PlainTextToolCallNameMatcher;
   resolveProtectedRanges?: PlainTextToolCallProtectedRangeResolver;
   protectedRangesFenceCompatible?: boolean;
 }) {
-  // Settled prefix ranges cannot change ownership. Only newly appended candidates need a
-  // verdict; carry fence state so literal examples do not reparse the growing snapshot.
   const scrubReuses: {
     parts: StandalonePlainTextToolCallCandidate["parts"];
     protectionScan: ProtectionScanState | undefined;
@@ -476,20 +462,16 @@ export function createForcedScrubSnapshot(options: {
     text: string;
   }[] = [];
 
-  // Check the same line, content-block, and post-call boundaries as the canonical scan.
   const scrubScanIsSettled = (
     candidate: StandalonePlainTextToolCallCandidate,
     ranges: readonly ScannedCallSequence[],
   ): boolean => {
     if (
-      // A trailing empty block can acquire a call independently of the preceding line.
       candidate.parts.at(-1)?.start === candidate.text.length ||
       ranges.some((range) => range.activeStart !== undefined || range.end === candidate.text.length)
     ) {
       return false;
     }
-    // Only proven fences have immutable protection. Inline code inside an unresolved image
-    // reference can lose ownership when a later definition arrives; custom resolvers can too.
     const protectedAt =
       options.resolveProtectedRanges && options.protectedRangesFenceCompatible
         ? resolveProtectionFastPath(createProtectionScanState(), candidate.text)
@@ -508,8 +490,6 @@ export function createForcedScrubSnapshot(options: {
         maxPayloadBytes: MAX_PAYLOAD_BYTES,
         structuralLineBreaks: view.structuralLineBreaks,
       });
-      // A prefix can still complete, and an unsettled complete still reads the text end for its
-      // trailing line end; both verdicts can change when bytes follow.
       return scan.kind === "complete" ? scan.settled : scan.kind === "invalid";
     };
     for (let index = 0; index < view.text.length; index += 1) {
@@ -568,8 +548,6 @@ export function createForcedScrubSnapshot(options: {
           ? resolveProtectionFastPath(reuse.protectionScan, suffix)
           : undefined;
         if (!protectedAt && reuse.protectionScan) {
-          // An unfinished final line must not discard proven fences on earlier lines.
-          // Candidates in that tail still fall through to canonical scrubbing.
           const tailStart = suffix.lastIndexOf("\n") + 1;
           const completed = resolveProtectionFastPath(
             reuse.protectionScan,

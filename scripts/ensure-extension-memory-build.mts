@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-// Ensures memory extension runtime entries are built before checks.
 import { readdirSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -42,11 +41,8 @@ function collectExpectedExtensionMemoryEntryIds(rootDir: string, env: NodeJS.Pro
   }
 }
 
-/** Discovers built index entries for readiness checks and RSS profiling. */
 export function findBuiltExtensionMemoryEntries(rootDir: string = repoRoot) {
   const entries = new Map<string, string>();
-  // Prefer canonical root output over package-local builds; source-only entries
-  // returned by the public-surface resolver must never enter a built-RSS run.
   for (const extensionsDir of [
     path.join(rootDir, "dist", "extensions"),
     path.join(rootDir, "extensions"),

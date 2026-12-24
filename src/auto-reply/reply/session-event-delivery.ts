@@ -2,7 +2,13 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { ReplyPayload } from "../../shared/reply-payload.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
-import { copyReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
+import {
+  copyReplyPayloadMetadata,
+  getReplyPayloadMetadata,
+  isHostNoticePayload,
+  isReplyPayloadTerminalContent,
+  setReplyPayloadMetadata,
+} from "../reply-payload.js";
 import type { SessionEventOptions, SessionEventTarget } from "./session-event-contract.js";
 import { getSessionEventRuntimeConfig } from "./session-event-target.js";
 
@@ -39,8 +45,6 @@ async function prepareSessionEventDelivery(
     if (params.replyKind !== "final") {
       return routeReply({ ...params, ...destination });
     }
-    // Dispatch already applied final lane policy and normalized this payload.
-    // Preserve admitted reasoning without enabling raw tool or block reasoning.
     const { createStructuredOutboundPayloadPlan } =
       await import("../../infra/outbound/payloads.js");
     const [plan] = createStructuredOutboundPayloadPlan([payload]);
@@ -51,7 +55,6 @@ async function prepareSessionEventDelivery(
   };
 }
 
-/** One delivery projection survives every callback of an admitted event attempt. */
 export function createSessionEventReplyDelivery(params: {
   options: SessionEventOptions;
   agentId: string;
@@ -63,9 +66,11 @@ export function createSessionEventReplyDelivery(params: {
   assertCurrent: () => void;
   assertEffectCurrent: () => void;
   sourceReplyDelivered: () => boolean;
+  onDelivered?: () => void;
 }) {
   const job = params.options.scheduledAutomation?.job;
   const runStartedAt = job?.state.runningAtMs ?? Date.now();
+  let labeled = false;
   const state: {
     delivered: boolean;
     deliveryAttempted: boolean;
@@ -94,8 +99,29 @@ export function createSessionEventReplyDelivery(params: {
         state.summary ??= truncateUtf16Safe(payload.text, 2000);
       }
       const route = state.channelRoute;
+      const metadata = getReplyPayloadMetadata(payload);
+      const terminalAnswer =
+        kind === "final" &&
+        isReplyPayloadTerminalContent(payload) &&
+        payload.isError !== true &&
+        (!isHostNoticePayload(payload) || metadata?.commandReply === true) &&
+        !metadata?.runFailureReply &&
+        !metadata?.terminalProviderError;
+      if (!route) {
+        if (
+          terminalAnswer &&
+          params.options.deliver !== false &&
+          params.target()?.deliver !== false &&
+          metadata?.localTranscriptDeliveryConfirmed === true &&
+          !metadata.pendingFinalDeliveryCompletion
+        ) {
+          params.assertEffectCurrent();
+          params.onDelivered?.();
+        }
+        return;
+      }
       if (
-        !route ||
+        (params.options.source === "cron_failure_repair" && payload.isCompactionNotice === true) ||
         (params.options.suppressErrorDelivery && payload.isError === true) ||
         (kind === "final" && params.sourceReplyDelivered())
       ) {
@@ -109,7 +135,6 @@ export function createSessionEventReplyDelivery(params: {
         const stale = resolveStaleCronDeliveryError({
           job,
           runStartedAt,
-          cfgWithAgentDefaults: getSessionEventRuntimeConfig(),
         });
         if (stale) {
           state.deliveryError = stale;
@@ -122,13 +147,23 @@ export function createSessionEventReplyDelivery(params: {
       };
       const replyToId =
         params.options.source === "restart" ? params.options.restartReplyToId : undefined;
-      // This anchor belongs to the original request, not the synthetic event or a model directive.
-      const deliveryPayload = replyToId
+      const routedPayload = replyToId
         ? setReplyPayloadMetadata(
             copyReplyPayloadMetadata(payload, { ...payload, replyToId, replyToCurrent: undefined }),
             { replyToIdExplicit: true },
           )
         : payload;
+      let deliveryPayload = routedPayload;
+      if (job && !labeled) {
+        const { labelCronDeliveryPayloads } =
+          await import("../../cron/isolated-agent/delivery-payload-normalization.js");
+        [deliveryPayload = routedPayload] = labelCronDeliveryPayloads(
+          [routedPayload],
+          job,
+          getSessionEventRuntimeConfig(),
+        );
+        labeled = deliveryPayload !== routedPayload;
+      }
       const result = await deliverReply({
         cfg: getSessionEventRuntimeConfig(),
         agentId: params.agentId,
@@ -143,12 +178,14 @@ export function createSessionEventReplyDelivery(params: {
         assertCurrent: assertDeliveryCurrent,
       });
       state.delivered ||= result.delivered;
+      if (terminalAnswer && result.ok && result.delivered && !result.ambiguous) {
+        params.onDelivered?.();
+      }
       state.deliveryAmbiguous ||= result.ambiguous === true;
       if (!result.ok) {
         if (!params.options.scheduledAutomation) {
           throw new Error(result.error ?? "Session event delivery failed");
         }
-        // Cron records transport failure separately from completed agent work.
         state.deliveryError = result.error ?? "Session event delivery failed";
       }
     },

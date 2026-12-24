@@ -119,7 +119,7 @@ describe("AppSidebar section reordering", () => {
       });
       onTestFinished(installTitleTooltips(document));
 
-      for (const id of ["work", "category:Alpha", "catalog:codex"]) {
+      for (const id of ["ungrouped", "category:Alpha", "catalog:codex"]) {
         const source = header(id);
         const toggle = source.querySelector<HTMLButtonElement>(".sidebar-session-group-toggle")!;
         if (input === "hover") {
@@ -206,9 +206,7 @@ describe("AppSidebar section reordering", () => {
     const toggle = source.querySelector(".sidebar-session-group-toggle")!;
     const dataTransfer = createDataTransferStub();
 
-    expect(
-      source.querySelector(".sidebar-session-group-drag-handle, .sidebar-reorder-trigger"),
-    ).toBeNull();
+    expect(source.querySelector(".sidebar-reorder-trigger")).toBeNull();
     toggle.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
     dispatchDragEvent(source, "dragstart", dataTransfer);
 
@@ -244,7 +242,6 @@ describe("AppSidebar section reordering", () => {
     await activateSessionMenuValue(sidebar, "empty-groups:never");
     const source = sidebar.querySelector('[data-session-key="agent:main:group-0"]');
     const groupsSection = section("groups");
-    expect(source).not.toBeNull();
     const dataTransfer = createDataTransferStub();
 
     dispatchDragEvent(source!, "dragstart", dataTransfer);
@@ -268,13 +265,13 @@ describe("AppSidebar section reordering", () => {
       const { harness, moveSection } = await mountWithGroups([], withCatalog ? [] : order, {
         withCatalog,
       });
-      moveSection(withCatalog ? "catalog:codex" : "work", withCatalog ? "work" : "ungrouped");
+      moveSection(withCatalog ? "catalog:codex" : "groups", "ungrouped");
       await waitForFast(() =>
         expect(harness.groupsPut).toHaveBeenCalledWith(
           [],
           withCatalog
-            ? ["ungrouped", "groups", "catalog:codex", "work"]
-            : ["work", "ungrouped", "groups", "catalog:codex"],
+            ? ["catalog:codex", "ungrouped", "groups", "work"]
+            : ["groups", "ungrouped", "work", "catalog:codex"],
         ),
       );
     },

@@ -108,7 +108,6 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
             }),
           });
         }
-        // Accepted payload parts keep their receipt and must not wait for quota diagnosis.
         const refusal = isChannelPartialDeliveryError(error)
           ? undefined
           : await explainLineRefusal({ error, cfg, accountId });
@@ -123,7 +122,6 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
       try {
         await onDeliveryResult?.(createEmptyChannelResult("line", { ...result }));
       } catch (error) {
-        // Observers run after provider acceptance; losing this receipt invites duplicate delivery.
         throw createChannelPartialDeliveryError(
           error,
           createAcceptedChannelDeliveryResult({ results: acceptedResults }),
@@ -150,8 +148,6 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
       }
     };
 
-    // LINE renders a quote on one bubble, so a reply spends its token on the first
-    // text it sends and every later part of the same reply goes out unquoted.
     let replyQuoteToken = resolveLineQuoteToken({
       cfg,
       accountId,
@@ -335,16 +331,11 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
   },
   ...createAttachedChannelResultAdapter({
     channel: "line",
-    // The payload owner records each physical send before the next fallible step;
-    // bypassing it fabricates Flex-only ids and loses partial-delivery evidence.
     sendText: async (ctx) =>
       await lineOutboundAdapter.sendPayload!({
         ...ctx,
         payload: { text: ctx.text },
       }),
-    // Core sends a single media reply through here rather than through the payload
-    // owner, so the quote has to be resolved again; pushMessageLine puts it on the
-    // caption, the one part of a media send LINE accepts a quote on.
     sendMedia: async ({
       cfg,
       to,
@@ -385,7 +376,6 @@ export const lineMessageAdapter = createChannelMessageAdapterFromOutbound<OpenCl
     messageSendingHooks: true,
   },
   outbound: {
-    // Keep caption/quote ordering and per-part receipts in the payload owner.
     sendText: (ctx) =>
       lineOutboundAdapter.sendPayload!({
         ...ctx,

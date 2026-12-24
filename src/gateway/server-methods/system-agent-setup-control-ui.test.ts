@@ -97,7 +97,6 @@ it("uses server-owned inference providers without requesting a history choice", 
   });
   const provider = createApplicationContextProvider(context);
   document.body.append(provider);
-  // First-run Models opens this setup's local discovery dialog from "Find local models".
   const { container: page } = mountSolid(() => FirstRunModelSetup({ discoveryOpen: true }), {
     container: provider,
     wrapper: createSolidApplicationContextProvider(context).wrapper,

@@ -31,6 +31,7 @@ vi.mock("../../commands/models/list.probe.js", async () => {
 });
 
 import { modelsProbeHandlers } from "./models-probe.js";
+import { expectRpcResult } from "./rpc-response.test-support.js";
 
 const handler = expectDefined(modelsProbeHandlers["models.probe"], "models.probe handler");
 
@@ -116,7 +117,6 @@ it("normalizes providers, trims profiles, and clamps the timeout", async () => {
       timeoutMs: 5_000,
     }),
   });
-  // Test access sends no output cap, so reasoning models can answer.
   expect(mocks.runAuthProbes.mock.calls[0]?.[0].options).not.toHaveProperty("maxTokens");
 });
 
@@ -190,11 +190,7 @@ it("probes the requested provider so overrides and model selection resolve", asy
     modelCandidates: ["byteplus-plan/ark-code-latest"],
     options: expect.objectContaining({ provider: "byteplus-plan" }),
   });
-  expect(respond).toHaveBeenCalledWith(
-    true,
-    expect.objectContaining({ provider: "byteplus-plan" }),
-    undefined,
-  );
+  expectRpcResult(respond, expect.objectContaining({ provider: "byteplus-plan" }));
 });
 
 it("does not invent a native default for a harness-runtime agent", async () => {
@@ -206,6 +202,18 @@ it("does not invent a native default for a harness-runtime agent", async () => {
     cfg,
     providers: ["openai"],
     modelCandidates: [],
+  });
+});
+
+it("returns a neutral skipped check without an error", async () => {
+  mocks.runAuthProbes.mockResolvedValue(
+    summary([target({ profileId: "audio", status: "skipped" })]),
+  );
+  const { respond } = await probe({ provider: "openai", profileId: "audio" });
+  expectSuccess(respond, {
+    provider: "openai",
+    status: "skipped",
+    results: [{ profileId: "audio", label: "Profile env", status: "skipped" }],
   });
 });
 

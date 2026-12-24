@@ -51,10 +51,7 @@ it("includes only the viewer's presentation data and redacts MCP credentials", a
   };
   const bootstrap = await prepareControlUiBootstrapPreferences(config, {
     operatorScopes: ["operator.admin"],
-    authenticatedUserProfile: dispatchProfile("synthetic-viewer", {
-      avatarRevision: "",
-      updatedAt: 0,
-    }),
+    authenticatedUserProfile: dispatchProfile("synthetic-viewer"),
   });
   expect(bootstrap).toMatchObject({
     profileId: "synthetic-viewer",

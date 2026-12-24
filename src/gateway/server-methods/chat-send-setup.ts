@@ -18,7 +18,6 @@ import {
 } from "./chat-send-session.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
-/** Normalize, prepare, and exclusively admit one new chat.send request. */
 export async function prepareAndAdmitChatSend(
   handler: GatewayRequestHandlerOptions,
   onAdmissionOwned?: () => Promise<boolean>,
@@ -90,6 +89,7 @@ export async function prepareAndAdmitChatSend(
     context,
     client,
     assertCurrent,
+    diagnostics,
   });
   if (!loadedSession.ok) {
     respond(

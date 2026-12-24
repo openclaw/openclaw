@@ -15,7 +15,6 @@ function databasePath() {
   return path.join(fixture.root, "managed-update-handoffs.sqlite");
 }
 
-/** Seed a foreign row the way an older build left one behind in the shared tmp store. */
 function seedRow(installRoot: string, owner: string, payload: string) {
   const db = new DatabaseSync(databasePath());
   try {
@@ -33,7 +32,6 @@ beforeEach(() => {
   unrelatedConfig = path.join(fixture.root, "openclaw.json");
   fs.writeFileSync(unrelatedConfig, "{}");
   store = createManagedHandoffLeaseStore();
-  // Acquiring one lease creates the shared table every install root writes into.
   const acquired = store.acquire(path.join(fixture.root, "install"), "owner", { kind: "update" });
   expect(acquired.kind).toBe("acquired");
 });

@@ -37,11 +37,30 @@ struct ServeCommand: CLICommand {
 
         let logger = Logger(level: LogLevel(configValue: cfg.logging.level) ?? .info)
         logger.info("swabble serve starting (wake: \(cfg.wake.enabled ? cfg.wake.word : "disabled"))")
+        let inputDeviceUID = Self.inputDeviceUID(
+            index: cfg.audio.deviceIndex,
+            devices: AudioInputDevices.list(),
+            logger: logger)
         let pipeline = SpeechPipeline()
         let stream = try await pipeline.start(
             localeIdentifier: cfg.speech.localeIdentifier,
-            etiquette: cfg.speech.etiquetteReplacements)
+            etiquette: cfg.speech.etiquetteReplacements,
+            inputDeviceUID: inputDeviceUID)
         try await Self.consumeTranscripts(stream, config: cfg)
+    }
+
+    /// The device to capture from, or `nil` for the system default.
+    static func inputDeviceUID(index: Int, devices: [AudioInputDevice], logger: Logger) -> String? {
+        switch AudioInputDevices.selection(index: index, in: devices) {
+        case .systemDefault:
+            return nil
+        case let .device(device):
+            logger.info("microphone: [\(index)] \(device.name)")
+            return device.uid
+        case let .unavailable(index):
+            logger.log(.warn, "microphone index \(index) is not available; using the system default")
+            return nil
+        }
     }
 
     static func consumeTranscripts(

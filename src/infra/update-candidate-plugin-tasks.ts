@@ -1,6 +1,5 @@
 import { runTasksWithConcurrency } from "../utils/run-with-concurrency.js";
 
-/** Stop admissions on failure, but settle every admitted filesystem operation before cleanup. */
 export async function runUpdateCandidatePluginTasks<T>(
   tasks: Array<() => Promise<T>>,
 ): Promise<T[]> {

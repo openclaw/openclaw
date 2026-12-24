@@ -180,7 +180,6 @@ it.each([false, true])("routes a CLI runtime with observed ownership %s", async 
     ...(observed
       ? {
           modelSelectionLocked: true,
-          // Modality preparation uses the canonical model, not the CLI backend alias.
           thinkingCatalog: [{ provider: "anthropic", id: model, input: ["text", "image"] }],
         }
       : {
@@ -221,3 +220,27 @@ it.each([false, true])("routes a CLI runtime with observed ownership %s", async 
     expect(selected.mock.calls[0]?.[0]).not.toHaveProperty("agentHarnessId", "claude-cli");
   }
 });
+
+it.each([
+  { permissionCeiling: undefined, toolsAllow: undefined, expected: undefined },
+  { permissionCeiling: "read-only", toolsAllow: undefined, expected: ["read"] },
+  { permissionCeiling: "read-only", toolsAllow: ["read", "write"], expected: ["read"] },
+] as const)(
+  "passes the turn settings to a CLI: $permissionCeiling, $toolsAllow",
+  async ({ permissionCeiling, toolsAllow, expected }) => {
+    state.isCliProviderMock.mockReturnValue(true);
+    selectFallback("codex-cli", "gpt-5.4");
+    state.runCliAgentMock.mockResolvedValueOnce(createRunResult("final"));
+    const followupRun = createFollowupRun({ provider: "codex-cli", model: "gpt-5.4" });
+    Object.assign(followupRun.run, { permissionMode: "full", permissionCeiling });
+    await runTurn({ followupRun, opts: toolsAllow && { toolsAllow: [...toolsAllow] } });
+    const received = state.runCliAgentMock.mock.calls[0]?.[0].toolsAllow;
+    if (expected) {
+      expect(received).toEqual(expect.arrayContaining([...expected]));
+      expect(received).not.toContain("write");
+      expect(received).not.toContain("exec");
+    } else {
+      expect(received).toBeUndefined();
+    }
+  },
+);

@@ -32,7 +32,6 @@ type DiagnosticModelCallTerminalFields = {
   responseStreamBytes?: number;
   timeToFirstByteMs?: number;
   usage?: DiagnosticModelCallUsage;
-  /** Provider-reported model from the terminal message; `model` stays the requested id, never synthesized. */
   responseModel?: string;
 };
 type DiagnosticModelCallBaseEvent = DiagnosticBaseEvent &
@@ -44,7 +43,6 @@ type DiagnosticModelCallBaseEvent = DiagnosticBaseEvent &
     model: string;
     api?: string;
     transport?: string;
-    /** Defaults to request for emitters created before turn-level CLI diagnostics. */
     observationUnit?: "request" | "turn";
     contextTokenBudget?: number;
     contextWindowSource?: "model" | "modelsConfig" | "agentContextTokens" | "default";
@@ -77,7 +75,6 @@ export type DiagnosticModelResponseObservedEvent = Omit<
 > & {
   type: "model.response.observed";
   upstreamRequestIdHash: string;
-  /** The event timestamp is receipt time, not a provider completion boundary. */
   timestampSource: "receipt";
   usageSource: "native-normalized";
   usageScope: "response";

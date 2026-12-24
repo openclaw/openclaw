@@ -1,5 +1,8 @@
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { resolveCollapsedSessionAuthPinSource } from "../config/sessions/auth-profile-override-provenance.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { isAbortError } from "../infra/abort-signal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
 import { createLazyPromise } from "../shared/lazy-promise.js";
@@ -9,21 +12,26 @@ import {
 } from "../shared/model-runtime-route.js";
 import { isUserModelAuthProfileId } from "../state/user-model-account-id.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
-import { resolveNativeOwnedRuntimeModel, DEFAULT_PROVIDER } from "./defaults.js";
-import { FailoverError } from "./failover/error.js";
+import { DEFAULT_PROVIDER } from "./defaults.js";
+import { FailoverError, isTimeoutError, MODEL_CHAT_UNSUPPORTED_TEXT } from "./failover/error.js";
+import {
+  isNativeModelProviderOwner,
+  resolveAgentHarnessAutoSelectionHint,
+} from "./harness/auto-selection.js";
 import { resolveAgentHarnessPolicy } from "./harness/policy.js";
 import type { AgentHarnessImplementation } from "./harness/types.js";
 import type { ModelAuthAvailabilityEvaluation } from "./model-auth-availability.js";
 import { findModelInCatalog } from "./model-catalog-lookup.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.types.js";
+import type { ModelFallbackCandidate } from "./model-fallback.types.js";
 import { modelKey, type ModelRef } from "./model-ref-shared.js";
 import { resolveConfiguredModelPolicyAllow } from "./model-selection-shared.js";
+import { resolveNativeOwnedRuntimeModel } from "./native-owned-model.js";
 import { createModelCatalogIdentityKeyResolver } from "./openai-model-routes.js";
 import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
 import { hasCurrentPreparedModelCatalogReplacement } from "./prepared-model-runtime.lifecycle.js";
 import { resolveProviderModelMaterializationAuthMode } from "./provider-model-route-auth.js";
 
-// Cache process-stable modules, not the catalog/auth facts read from each request's owner.
 const loadPreparedModelCatalog = createLazyPromise(() => import("./prepared-model-catalog.js"));
 const loadModelResolver = createLazyPromise(() => import("./embedded-agent-runner/model.js"));
 const loadModelSelection = createLazyPromise(() => import("./model-selection.js"));
@@ -46,13 +54,13 @@ const loadCatalogDecisionRuntime = createLazyPromise(
   () => import("./model-catalog-decision-runtime.js"),
 );
 
+type ChoiceCandidate = ModelRef & Pick<ModelFallbackCandidate, "configuredFallbackProfileId">;
+
 type PreparedModelChoice =
-  | { kind: "resolved"; ref: ModelRef; model: ProviderRuntimeModel }
-  | { kind: "pending"; ref: ModelRef }
-  | { kind: "automatic"; ref: ModelRef }
+  | { kind: "resolved"; ref: ModelRef; model: ProviderRuntimeModel; fallbackProfileId?: string }
+  | { kind: "pending" | "automatic"; ref: ModelRef; fallbackProfileId?: string }
   | { kind: "unavailable"; error: string };
 
-/** Resolve support independently of whether this request needs manual-override permission. */
 export async function prepareModelChoice(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -125,6 +133,8 @@ export async function prepareModelChoice(params: {
           };
         }
         const requested = selected.ref;
+        const isRequestedModel = (ref: ModelRef) =>
+          ref.provider === requested.provider && ref.model === requested.model;
         const authOwner = (provider: string) =>
           resolveProviderIdForAuth(provider, {
             config: owner.config,
@@ -132,7 +142,7 @@ export async function prepareModelChoice(params: {
             metadataSnapshot: owner.metadataSnapshot,
           });
         const requestedAuthOwner = authOwner(requested.provider);
-        const prepare = async (ref: ModelRef): Promise<PreparedModelChoice> => {
+        const resolveChoice = async (ref: ChoiceCandidate): Promise<PreparedModelChoice> => {
           const authStore = getPreparedModelRuntimeAuthStore(owner);
           if (!authStore) {
             return {
@@ -142,10 +152,13 @@ export async function prepareModelChoice(params: {
             };
           }
           const profileId =
-            authOwner(ref.provider) === requestedAuthOwner
+            (isRequestedModel(ref) ? ref.configuredFallbackProfileId : undefined) ??
+            (authOwner(ref.provider) === requestedAuthOwner
               ? splitTrailingAuthProfile(params.raw).profile
-              : undefined;
-          const key = modelKey(ref.provider, ref.model);
+              : undefined);
+          const key = `${ref.provider}/${ref.model}`;
+          const matches = (row: ModelCatalogEntry) =>
+            row.provider === ref.provider && row.id === ref.model;
           const decide = async (snapshot: typeof owner.modelCatalog) => {
             const decisions = await prepareModelCatalogDecisions({
               cfg: owner.config,
@@ -163,16 +176,12 @@ export async function prepareModelChoice(params: {
               pinnedProfileId: profileId,
               profileProvider: ref.provider,
             });
-            const entry = decisions.snapshot.entries.find(
-              (row) => modelKey(row.provider, row.id) === key,
-            ) ?? {
+            const entry = decisions.snapshot.entries.find(matches) ?? {
               provider: ref.provider,
               id: ref.model,
               name: ref.model,
             };
-            const variants = decisions.snapshot.routeVariants.filter(
-              (row) => modelKey(row.provider, row.id) === key,
-            );
+            const variants = decisions.snapshot.routeVariants.filter(matches);
             const host = decisions.evaluateEntry(entry, variants);
             return { decisions, entry, auth: decisions.evaluateNative(entry, host) };
           };
@@ -183,8 +192,6 @@ export async function prepareModelChoice(params: {
             owner = materializePreparedModelCatalogOwner(owner);
             ({ decisions, entry, auth } = await decide(owner.modelCatalog));
           }
-          // Native readiness can be unknown before discovery or after its client retires.
-          // Acquire it once through the owner's native load before admitting the choice.
           if (
             auth.availability !== true &&
             auth.runtimeAuth?.source === "native" &&
@@ -201,7 +208,7 @@ export async function prepareModelChoice(params: {
                 return undefined;
               });
             if (renewed) {
-              if (!renewed.entries.some((row) => modelKey(row.provider, row.id) === key)) {
+              if (!renewed.entries.some(matches)) {
                 return {
                   kind: "unavailable",
                   error: `The native runtime no longer offers ${key}. Refresh the model catalog and choose again.`,
@@ -217,7 +224,6 @@ export async function prepareModelChoice(params: {
             (auth.runtimeAuth?.source === "native" && auth.availability !== true) ||
             ((profileId || auth.availabilityAuthoritative) && auth.availability === false)
           ) {
-            // A failed renewal left the old observation in place; it says nothing about the account.
             return {
               kind: "unavailable",
               error:
@@ -234,7 +240,6 @@ export async function prepareModelChoice(params: {
             pluginRegistry: owner.pluginRegistry,
             resolveOpenAIProviderRoutes: decisions.resolveOpenAIProviderRoutes,
           })?.id;
-          // Same ownership rule as the turn path: a harness-listed model has no host transport.
           const nativeModel = resolveNativeOwnedRuntimeModel({
             catalog: decisions.snapshot,
             provider: ref.provider,
@@ -300,20 +305,23 @@ export async function prepareModelChoice(params: {
               });
               return { kind: "resolved", ref: resolution.logicalRef, model };
             } catch (error) {
-              // A retired final route rejects this candidate, not its remaining fallbacks.
               if (error instanceof FailoverError && error.reason === "model_not_found") {
                 return { kind: "unavailable", error: error.message };
               }
               throw error;
             }
           }
-          // Automatic choices defer unobserved dynamic model preparation instead of probing here.
-          // A native rejection above still renews once through loadNativeModelCatalog for every
-          // source, including each automatic fallback, like the turn path does.
           return resolution.deferred === "provider-dynamic-model"
             ? { kind: "pending", ref }
             : { kind: "unavailable", error: resolution.error };
         };
+        const prepare = (ref: ChoiceCandidate) =>
+          resolveChoice(ref).catch((error: unknown): PreparedModelChoice => {
+            if (error instanceof FailoverError && error.code === "model_chat_unsupported") {
+              return { kind: "unavailable", error: error.message };
+            }
+            throw error;
+          });
         const choice = await prepare(requested);
         if (params.source !== "automatic" || choice.kind !== "unavailable") {
           return choice;
@@ -335,15 +343,26 @@ export async function prepareModelChoice(params: {
             error: "Model configuration changed during selection. Retry the request.",
           };
         }
-        return choices.some((fallback) => fallback.kind !== "unavailable")
-          ? { kind: "automatic", ref: requested }
-          : choice;
+        for (const [index, prepared] of choices.entries()) {
+          if (prepared.kind === "unavailable") {
+            continue;
+          }
+          const fallback = fallbacks[index];
+          if (fallback && isRequestedModel(fallback)) {
+            return {
+              ...prepared,
+              ref: requested,
+              fallbackProfileId: fallback.configuredFallbackProfileId,
+            };
+          }
+          return { kind: "automatic", ref: requested };
+        }
+        return choice;
       });
     },
   );
 }
 
-/** Bind runtime selection and its commit check to the current published model owner. */
 export async function preparePublishedModelRuntimeChoice(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -352,13 +371,15 @@ export async function preparePublishedModelRuntimeChoice(params: {
   model: string;
   runtimeId?: string;
   preferredRuntimeId?: string;
-  /** Preflight the turn's own runtime, not an available alternative offered by the picker. */
   useConfiguredRuntime?: true;
-  /** Session creation supplies its bounded wait; config mutations remain passive. */
   prepareNativeCatalog?: <T>(operation: () => Promise<T>) => Promise<T>;
   sessionEntry?: Pick<
     SessionEntry,
-    "authProfileOverride" | "authProfileOverrideSource" | "providerOverride" | "modelProvider"
+    | "authProfileOverride"
+    | "authProfileOverrideSource"
+    | "authProfileOverrideCompactionCount"
+    | "providerOverride"
+    | "modelProvider"
   >;
 }): Promise<
   | { kind: "unavailable"; message: string }
@@ -380,61 +401,96 @@ export async function preparePublishedModelRuntimeChoice(params: {
     agentId: params.agentId,
     workspaceDir: params.workspaceDir,
   };
-  const published = params.prepareNativeCatalog
-    ? await params.prepareNativeCatalog(() =>
-        catalog.loadPublishedPreparedModelCatalogOwnerSnapshot(catalogParams),
-      )
-    : getPublishedPreparedModelCatalogOwnerSnapshot(catalogParams);
-  const unavailableSubject = `${params.runtimeId ? `Runtime "${params.runtimeId}"` : "A runtime"} is not available for ${params.provider}/${params.model}`;
-  const unavailable = `${unavailableSubject}. Refresh the model catalog and choose again.`;
-  if (!published) {
-    return { kind: "unavailable", message: unavailable };
-  }
-  // A sign-in after Gateway start must reach selection without a model-list read first.
-  await published.recheckNativeLogin?.();
-  let nativeCatalog: ModelCatalogSnapshot | undefined;
-  if (params.prepareNativeCatalog) {
-    const configuredEntry = findModelInCatalog(
-      published.modelCatalog.entries,
-      params.provider,
-      params.model,
-    );
-    let selectedRuntimeId =
-      params.runtimeId ??
-      params.preferredRuntimeId ??
-      resolveAgentHarnessPolicy({
-        config: published.config,
-        agentId: params.agentId,
-        provider: params.provider,
-        modelId: params.model,
-        modelApi: configuredEntry?.api,
-        modelBaseUrl: configuredEntry?.baseUrl,
-      }).runtime;
-    if (params.useConfiguredRuntime && selectedRuntimeId === "auto" && configuredEntry) {
-      const { createModelCatalogSnapshotView } = await import("./model-catalog-view.js");
-      selectedRuntimeId =
-        createModelCatalogSnapshotView(
-          published.config,
-          published.modelCatalog,
-        ).implicitNativeRuntime(configuredEntry) ?? selectedRuntimeId;
+  const acquireOwner = async (allowReplacementRetry = true) => {
+    const published = params.prepareNativeCatalog
+      ? await params.prepareNativeCatalog(() =>
+          catalog.loadPublishedPreparedModelCatalogOwnerSnapshot(catalogParams),
+        )
+      : getPublishedPreparedModelCatalogOwnerSnapshot(catalogParams);
+    if (!published) {
+      return undefined;
     }
-    const nativeRuntime = published.pluginRegistry?.agentHarnesses.some(
-      (registration) =>
-        registration.harness.id === selectedRuntimeId &&
-        typeof registration.harness.loadModelCatalog === "function",
-    );
-    // The native owner caches current observations and reacquires retired ones.
-    // Creation cannot depend on a prior model-picker request to populate its catalog.
-    if (nativeRuntime) {
-      nativeCatalog = await params.prepareNativeCatalog(async () =>
-        published.loadNativeModelCatalog?.({
+    await published.recheckNativeLogin?.();
+    let nativeCatalog: ModelCatalogSnapshot | undefined;
+    const nativeOwner = published.pluginRegistry?.agentHarnesses.find(({ harness }) =>
+      isNativeModelProviderOwner(harness, params.provider),
+    )?.harness;
+    let nativeLoadAttempted = false;
+    if (params.prepareNativeCatalog) {
+      const configuredEntry = findModelInCatalog(
+        published.modelCatalog.entries,
+        params.provider,
+        params.model,
+      );
+      let selectedRuntimeId =
+        params.runtimeId ??
+        params.preferredRuntimeId ??
+        resolveAgentHarnessPolicy({
+          config: published.config,
+          agentId: params.agentId,
           provider: params.provider,
           modelId: params.model,
-          runtime: selectedRuntimeId,
-        }),
+          modelApi: configuredEntry?.api,
+          modelBaseUrl: configuredEntry?.baseUrl,
+        }).runtime;
+      if (params.useConfiguredRuntime && selectedRuntimeId === "auto" && configuredEntry) {
+        const { createModelCatalogSnapshotView } = await import("./model-catalog-view.js");
+        selectedRuntimeId =
+          createModelCatalogSnapshotView(
+            published.config,
+            published.modelCatalog,
+            published.pluginRegistry ?? undefined,
+          ).implicitNativeRuntime(configuredEntry) ?? selectedRuntimeId;
+      }
+      if (selectedRuntimeId === "auto" && !configuredEntry && nativeOwner) {
+        selectedRuntimeId = nativeOwner.id;
+      }
+      const nativeRuntime = published.pluginRegistry?.agentHarnesses.some(
+        (registration) =>
+          registration.harness.id === selectedRuntimeId &&
+          typeof registration.harness.loadModelCatalog === "function",
       );
+      if (nativeRuntime) {
+        nativeLoadAttempted = true;
+        nativeCatalog = await params.prepareNativeCatalog(async () =>
+          published
+            .loadNativeModelCatalog?.({
+              provider: params.provider,
+              modelId: params.model,
+              runtime: selectedRuntimeId,
+            })
+            .catch((error: unknown) => {
+              if (error instanceof PreparedModelRuntimePublicationSupersededError) {
+                const replacement = allowReplacementRetry
+                  ? getPublishedPreparedModelCatalogOwnerSnapshot(catalogParams)
+                  : undefined;
+                if (
+                  !replacement ||
+                  !hasCurrentPreparedModelCatalogReplacement(published, replacement)
+                ) {
+                  throw error;
+                }
+              }
+              if (isAbortError(error) && !isTimeoutError(error)) {
+                throw error;
+              }
+              return undefined;
+            }),
+        );
+      }
     }
+    return { published, nativeCatalog, nativeOwner, nativeLoadAttempted };
+  };
+  const unavailableSubject = `${params.runtimeId ? `Runtime "${params.runtimeId}"` : "A runtime"} is not available for ${params.provider}/${params.model}`;
+  const unavailable = `${unavailableSubject}. Refresh the model catalog and choose again.`;
+  let acquired = await acquireOwner();
+  if (acquired?.nativeLoadAttempted && !acquired.published.isCurrent()) {
+    acquired = await acquireOwner(false);
   }
+  if (!acquired) {
+    return { kind: "unavailable", message: unavailable };
+  }
+  const { published, nativeCatalog, nativeOwner } = acquired;
   const owner = materializePreparedModelCatalogOwner(published, nativeCatalog);
   const authStore = getPreparedModelRuntimeAuthStore(owner);
   if (!authStore) {
@@ -454,8 +510,8 @@ export async function preparePublishedModelRuntimeChoice(params: {
     isCurrent: candidate.isCurrent,
     preferredProfileId: params.sessionEntry?.authProfileOverride,
     pinnedProfileId:
-      params.sessionEntry?.authProfileOverrideSource === "user"
-        ? params.sessionEntry.authProfileOverride
+      resolveCollapsedSessionAuthPinSource(params.sessionEntry) === "user"
+        ? params.sessionEntry?.authProfileOverride
         : undefined,
     profileProvider: params.sessionEntry?.providerOverride ?? params.sessionEntry?.modelProvider,
   });
@@ -470,7 +526,6 @@ export async function preparePublishedModelRuntimeChoice(params: {
       pluginRegistry: owner.pluginRegistry,
       resolveOpenAIProviderRoutes: decisions.resolveOpenAIProviderRoutes,
     })?.id ?? "openclaw";
-  // Recovery belongs to the failed account, which may differ from the runtime's native login.
   const describeUnavailable = async (
     row: ModelCatalogEntry,
     evaluation: ModelAuthAvailabilityEvaluation,
@@ -485,7 +540,6 @@ export async function preparePublishedModelRuntimeChoice(params: {
       evaluation.selectedProfileId &&
       !evaluation.runtimeAuth
     ) {
-      // Shared replies must not expose the owner/account locator of a personal credential.
       const account = isUserModelAuthProfileId(evaluation.selectedProfileId)
         ? "personal account"
         : `account "${evaluation.selectedProfileId}"`;
@@ -520,8 +574,6 @@ export async function preparePublishedModelRuntimeChoice(params: {
     );
   let entry = selectedEntry(decisions.snapshot);
   if (!entry) {
-    // Explicit selections may be outside finite browse inventory. The normal
-    // resolver still owns the requested model's provider and physical route.
     const { resolveModelAsync } = await loadModelResolver();
     const { modelCatalogRowToEntry } = await loadModelCatalogEntry();
     const requestedEntry = { provider: params.provider, id: params.model, name: params.model };
@@ -539,6 +591,17 @@ export async function preparePublishedModelRuntimeChoice(params: {
       selectedAuth.selectedAuthMode,
     );
     if (selectedAuth.availability !== true || !authProfileMode) {
+      if (
+        nativeOwner &&
+        (params.runtimeId ?? nativeOwner.id) === nativeOwner.id &&
+        !owner.modelCatalog.nativeProviderOutcomes?.[nativeOwner.id]?.some(
+          ({ provider, status }) =>
+            status === "auth-rejected" &&
+            normalizeProviderId(provider) === normalizeProviderId(params.provider),
+        )
+      ) {
+        return { kind: "unavailable", message: unavailable };
+      }
       return {
         kind: "unavailable",
         message: await describeUnavailable(requestedEntry, selectedAuth, materializationRuntime),
@@ -556,7 +619,6 @@ export async function preparePublishedModelRuntimeChoice(params: {
         agentRuntimeId: materializationRuntime,
         allowBundledStaticCatalogFallback: true,
         assertCurrent: decisions.assertCurrent,
-        // Discovery must retain the prepared account instead of rereading live auth stores.
         authProfileMode,
         ...(selectedAuth.selectedProfileId
           ? { authProfileId: selectedAuth.selectedProfileId }
@@ -581,7 +643,35 @@ export async function preparePublishedModelRuntimeChoice(params: {
     (params.useConfiguredRuntime ? configuredRuntime(entry, entryVariants) : undefined) ??
     (params.preferredRuntimeId && choices?.includes(params.preferredRuntimeId)
       ? params.preferredRuntimeId
-      : choices?.[0]);
+      : choices?.find((candidate) => {
+          if (candidate === configuredRuntime(entry, entryVariants)) {
+            return true;
+          }
+          const harness = decisions.pluginRegistry?.agentHarnesses.find(
+            (registration) => registration.harness.id === candidate,
+          )?.harness;
+          return (
+            !harness ||
+            resolveAgentHarnessAutoSelectionHint({ harness, provider: entry.provider }) ===
+              undefined
+          );
+        }));
+  // The logical row may belong to a different runtime. Select the
+  // capability donor on both the original and replacement catalogs.
+  const { selectModelCatalogRuntimeEntry } = await import("./model-catalog-view.js");
+  const supportsChat = (snapshot: ModelCatalogSnapshot, row: ModelCatalogEntry) => {
+    const selected = runtimeId
+      ? selectModelCatalogRuntimeEntry({
+          entry: row,
+          routeVariants: snapshot.routeVariants,
+          runtimeId,
+        }).entry
+      : row;
+    return selected.inference?.chat !== false;
+  };
+  if (!supportsChat(decisions.snapshot, entry)) {
+    return { kind: "unavailable", message: MODEL_CHAT_UNSUPPORTED_TEXT };
+  }
   if (!runtimeId || !choices?.includes(runtimeId)) {
     const requestedRuntimeId = params.runtimeId ?? params.preferredRuntimeId;
     const evaluation = decisions.evaluateNative(
@@ -608,8 +698,6 @@ export async function preparePublishedModelRuntimeChoice(params: {
     if (!successor || !hasCurrentPreparedModelCatalogReplacement(owner, successor)) {
       return unavailable;
     }
-    // Hosted publication can retire the owner without changing the admitted selection.
-    // Use only committed rows and paired auth; never run discovery from a commit callback.
     const replacement = materializePreparedModelCatalogOwner(successor);
     const replacementAuth = getPreparedModelRuntimeAuthStore(replacement);
     if (!replacementAuth) {
@@ -621,6 +709,7 @@ export async function preparePublishedModelRuntimeChoice(params: {
     });
     const row = selectedEntry(current.snapshot);
     return row &&
+      supportsChat(current.snapshot, row) &&
       current.runtimeChoices(row, variantsOf(current.snapshot, row))?.includes(runtimeId) &&
       current.isCurrent()
       ? undefined

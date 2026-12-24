@@ -8,7 +8,6 @@ import { getDeterministicFreePortBlock } from "./ports.js";
 
 export type { TestPortClaim } from "./port-claim-lock.js";
 
-/** Retain exclusive test ownership while a socket is handed to its eventual listener. */
 export async function acquireTestPortBlock(params: {
   offsets: number[];
   port?: number;
@@ -44,7 +43,7 @@ export async function acquireTestPortBlock(params: {
   const seen = new Set<number>();
   while (true) {
     signal?.throwIfAborted();
-    const port = await getDeterministicFreePortBlock({ offsets });
+    const port = await getDeterministicFreePortBlock({ offsets, signal });
     signal?.throwIfAborted();
     if (seen.has(port)) {
       throw new Error("no unclaimed test Gateway port block available");
@@ -60,7 +59,6 @@ export async function acquireTestPortBlock(params: {
   }
 }
 
-/** Hold the real loopback listener as well as the cooperative port claim. */
 export async function reserveTestPortListener<T extends Server>(params: {
   offsets: number[];
   port?: number | TestPortClaim;
@@ -120,8 +118,6 @@ export async function reserveTestPortListener<T extends Server>(params: {
           () => verifyCleanup(claim.release),
         );
       } catch (rollbackError) {
-        // Windows can deny a candidate after its probe too. Only initial automatic
-        // selection may move, after both provisional owners drain.
         if (
           rollbackError !== error ||
           params.port !== undefined ||

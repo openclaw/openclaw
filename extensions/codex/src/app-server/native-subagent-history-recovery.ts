@@ -19,61 +19,249 @@ import type {
   RecoveredCompletion,
   ThreadRecovery,
 } from "./native-subagent-monitor-types.js";
-import type { CodexTurn, JsonObject } from "./protocol.js";
+import { isNoFinalCompletion } from "./native-subagent-notification.js";
+import {
+  sameRunId,
+  type CodexNativeSubagentPendingAssignment,
+} from "./native-subagent-pending-assignments.js";
+import { logRecoveryFailure } from "./native-subagent-recovery-coordinator.js";
+import type { CodexServerNotification, CodexThread, CodexTurn, JsonObject } from "./protocol.js";
 import { isJsonObject } from "./protocol.js";
+import { CodexThreadHistory } from "./thread-history.js";
 
 const THREAD_READ_TIMEOUT_MS = 30_000;
+
+type HistoryReadOptions = {
+  isCurrent?: () => boolean;
+  savedAssignments?: readonly Pick<
+    CodexNativeSubagentPendingAssignment,
+    "runId" | "nativeTurnId" | "submission" | "recordedCompletion"
+  >[];
+  resumeInterrupted: boolean;
+  predecessorNativeTurnId?: string;
+  initialAssignment?: boolean;
+  pendingInitialReceipt?: boolean;
+  recordedCompletion?: RecoveredCompletion;
+  restoreParentThreadId?: string;
+};
 
 export class CodexNativeSubagentHistoryRecovery {
   constructor(
     private readonly client: Pick<NativeSubagentMonitorClient, "request">,
     private readonly knownChildren: ReadonlyMap<string, KnownChild>,
     private readonly children: ReadonlyMap<string, ChildState>,
+    private readonly hasSubmission: (
+      childThreadId: string,
+      turnId: string | undefined,
+      interrupted: ReadonlySet<string> | undefined,
+    ) => boolean,
   ) {}
 
-  private requestThreadRead(childThreadId: string, includeTurns: boolean) {
-    return this.client.request(
-      "thread/read",
-      {
-        threadId: childThreadId,
-        includeTurns,
-      },
-      {
-        timeoutMs: THREAD_READ_TIMEOUT_MS,
-      },
-    );
+  private async firstTurn(childThreadId: string, itemsView: "notLoaded" | "full") {
+    const page = await this.client
+      .request(
+        "thread/turns/list",
+        {
+          threadId: childThreadId,
+          sortDirection: "asc",
+          limit: 1,
+          itemsView,
+        },
+        { timeoutMs: THREAD_READ_TIMEOUT_MS },
+      )
+      .catch(() => undefined);
+    const [first] = Array.isArray(page?.data) && page.data.length === 1 ? page.data : [];
+    return isJsonObject(first) ? first : undefined;
   }
 
   async isNativeChildThread(threadId: string): Promise<boolean> {
     if (this.knownChildren.has(threadId)) {
       return true;
     }
-    // A completed middle child may already be absent from the saved inventory.
-    const response = await this.requestThreadRead(threadId, false);
+    const response = await this.client.request(
+      "thread/read",
+      { threadId, includeTurns: false },
+      { timeoutMs: THREAD_READ_TIMEOUT_MS },
+    );
     return response.thread.id === threadId && Boolean(readThreadParentThreadId(response.thread));
   }
 
   async read(
-    assignment: NativeSubagentAssignment,
-    options: {
-      resumeInterrupted: boolean;
-      predecessorNativeTurnId?: string;
-      initialAssignment?: boolean;
-      recordedCompletion?: RecoveredCompletion;
-    },
+    assignment: NativeSubagentAssignment & Pick<ChildState, "nativeParentThreadId">,
+    options: HistoryReadOptions,
   ): Promise<ThreadRecovery> {
     const { childThreadId } = assignment;
-    const { recordedCompletion } = options;
-    // Fresh threads can expose lineage before includeTurns history is materialized.
-    // Register that lineage now so the normal child backoff owns later full reads.
-    const response = await this.requestThreadRead(childThreadId, true).catch(() =>
-      this.requestThreadRead(childThreadId, false),
+    const { recordedCompletion, predecessorNativeTurnId, restoreParentThreadId } = options;
+    const history = new CodexThreadHistory(this.client, childThreadId, options.isCurrent);
+    const pendingTurnIds = new Set(
+      this.knownChildren.get(childThreadId)?.pendingTurns.map((turn) => turn.turnId) ?? [],
     );
-    const thread = isJsonObject(response.thread) ? response.thread : undefined;
-    if (!thread || readString(thread, "id")?.trim() !== childThreadId) {
-      return { resumable: false, threadState: "unavailable", observedPendingTurns: [] };
+    const recordedOnly = recordedCompletion && !assignment.nativeTurnId && !predecessorNativeTurnId;
+    const needFirst = options.initialAssignment && !assignment.nativeTurnId && !recordedCompletion;
+    const needsIdentity = predecessorNativeTurnId || needFirst;
+    const unboundFork = (thread: CodexThread) =>
+      Boolean(needFirst && readString(thread, "forkedFromId"));
+    const thread = await history.readThread({
+      metadataOnly: (metadata) =>
+        Boolean(recordedOnly && !pendingTurnIds.size) || unboundFork(metadata),
+      onLegacyReadFailure(error, metadata) {
+        const saved =
+          recordedCompletion &&
+          restoreParentThreadId &&
+          readThreadParentThreadId(metadata) === restoreParentThreadId;
+        if (
+          (predecessorNativeTurnId && !saved) ||
+          (!restoreParentThreadId && metadata.status?.type !== "systemError")
+        ) {
+          throw error;
+        }
+        logRecoveryFailure(childThreadId, error);
+      },
+    });
+    const parentThreadId = readThreadParentThreadId(thread);
+    if (unboundFork(thread)) {
+      return {
+        parentThreadId,
+        awaitingTurn: "fork",
+        resumable: false,
+        threadState: "unavailable",
+        observedPendingTurns: [],
+      };
     }
-    const rawTurns = Array.isArray(thread.turns) ? thread.turns : [];
+    if (recordedOnly && !pendingTurnIds.size) {
+      return withoutTurn(thread, recordedCompletion);
+    }
+    try {
+      return await this.recoverTurns(assignment, options, history, thread, pendingTurnIds);
+    } catch (error) {
+      if (!restoreParentThreadId || parentThreadId !== restoreParentThreadId || needsIdentity) {
+        throw error;
+      }
+      logRecoveryFailure(childThreadId, error);
+      return withoutTurn(thread, recordedCompletion);
+    }
+  }
+
+  private async recoverTurns(
+    assignment: NativeSubagentAssignment & Pick<ChildState, "nativeParentThreadId">,
+    options: HistoryReadOptions,
+    history: CodexThreadHistory,
+    thread: CodexThread,
+    pendingTurnIds: Set<string>,
+  ): Promise<ThreadRecovery> {
+    const { childThreadId } = assignment;
+    const { recordedCompletion, predecessorNativeTurnId } = options;
+    const needFirst = options.initialAssignment && !assignment.nativeTurnId && !recordedCompletion;
+    const known = this.knownChildren.get(childThreadId)?.assignment;
+    const currentId =
+      known?.terminal && options.restoreParentThreadId ? known.nativeTurnId : undefined;
+    const saved = options.savedAssignments ?? [];
+    const needsOrder = saved.length > 1;
+    const paginated = thread.historyMode === "paginated";
+    const forkedFromId = readString(thread, "forkedFromId");
+    const lookup = [predecessorNativeTurnId, currentId, ...pendingTurnIds];
+    if (!predecessorNativeTurnId || recordedCompletion) {
+      lookup.push(assignment.nativeTurnId);
+    }
+    const savedTurnIds = new Set<string>();
+    let replacesRecorded = false;
+    let hasUnbound = false;
+    for (const row of saved) {
+      if (currentId && known && row.recordedCompletion && sameRunId(row, known)) {
+        replacesRecorded = true;
+      }
+      const prior = row.submission?.predecessorNativeTurnId;
+      if (prior) {
+        savedTurnIds.add(prior);
+        lookup.push(prior);
+      }
+      if (row.nativeTurnId) {
+        savedTurnIds.add(row.nativeTurnId);
+        if (!prior || row.recordedCompletion) {
+          lookup.push(row.nativeTurnId);
+        }
+      } else if (!row.recordedCompletion) {
+        hasUnbound = true;
+      }
+    }
+    const {
+      turns: historyTurns,
+      reachedStart,
+      older,
+    } = await history.turns(thread, lookup, {
+      needFirst: needFirst || (!forkedFromId && (options.pendingInitialReceipt || hasUnbound)),
+      activeTurnId:
+        options.restoreParentThreadId &&
+        !predecessorNativeTurnId &&
+        (!currentId || replacesRecorded) &&
+        !pendingTurnIds.size &&
+        !recordedCompletion
+          ? assignment.nativeTurnId
+          : undefined,
+      allowMissingLatest:
+        !needsOrder &&
+        !needFirst &&
+        !predecessorNativeTurnId &&
+        !pendingTurnIds.size &&
+        thread.status?.type === "systemError",
+    });
+    let rawTurns = historyTurns;
+    const identity = {
+      parentThreadId: readThreadParentThreadId(thread),
+      agentPath: normalizeOptionalString(readString(readThreadSpawnSource(thread), "agent_path")),
+    };
+    let initialTurnId =
+      !reachedStart || forkedFromId
+        ? undefined
+        : readString(
+            rawTurns.find((turn) => readString(turn, "id")),
+            "id",
+          );
+    // A notification can be for a later request on this worker. Require
+    // independent oldest-turn evidence before binding the initial row.
+    const initialPage =
+      !paginated &&
+      needFirst &&
+      !initialTurnId &&
+      !forkedFromId &&
+      identity.parentThreadId === assignment.nativeParentThreadId
+        ? await this.firstTurn(childThreadId, "full")
+        : undefined;
+    if (initialPage) {
+      const status = readNativeTurnState(initialPage);
+      const terminal = status === "completed" || status === "failed";
+      if (
+        status === "active" ||
+        (terminal && initialPage.itemsView === "full" && Array.isArray(initialPage.items))
+      ) {
+        initialTurnId = readString(initialPage, "id");
+        rawTurns = [initialPage];
+      }
+    }
+    if (needFirst && !initialTurnId) {
+      return {
+        parentThreadId: identity.parentThreadId,
+        awaitingTurn: forkedFromId ? "fork" : "history",
+        resumable: false,
+        threadState: "unavailable",
+        observedPendingTurns: [],
+      };
+    }
+    const turnId = assignment.nativeTurnId ?? (needFirst ? initialTurnId : undefined);
+    const unresolvedAssignment = options.resumeInterrupted && !turnId && pendingTurnIds.size > 0;
+    for (const id of savedTurnIds) {
+      pendingTurnIds.add(id);
+    }
+    const observedPendingTurns: ThreadRecovery["observedPendingTurns"] = [];
+    for (const turn of rawTurns) {
+      const pendingTurnId = readString(turn, "id");
+      if (pendingTurnId && pendingTurnIds.has(pendingTurnId)) {
+        observedPendingTurns.push({ turnId: pendingTurnId, state: readNativeTurnState(turn) });
+      }
+    }
+    if (recordedCompletion && !turnId && !predecessorNativeTurnId) {
+      return { ...withoutTurn(thread, recordedCompletion), observedPendingTurns };
+    }
     if (options.predecessorNativeTurnId) {
       const turns = rawTurns.filter(isJsonObject);
       if (
@@ -83,46 +271,47 @@ export class CodexNativeSubagentHistoryRecovery {
           assignment.nativeTurnId,
         )
       ) {
-        return { resumable: false, threadState: "unavailable", observedPendingTurns: [] };
-      }
-    }
-    let initialTurnId: string | undefined;
-    if (options.initialAssignment && !assignment.nativeTurnId && !recordedCompletion) {
-      const forkedFromId = readString(thread, "forkedFromId");
-      // Fork history contains a parent's immutable prefix, not child results.
-      // Only an observed turn or native completion receipt can anchor that child.
-      initialTurnId = forkedFromId
-        ? undefined
-        : readString(
-            rawTurns.find((turn) => readString(turn, "id")),
-            "id",
-          );
-      if (!initialTurnId) {
+        const missing = !turns.some((turn) => readString(turn, "id") === assignment.nativeTurnId);
+        const predecessor = turns.find(
+          (turn) => readString(turn, "id") === options.predecessorNativeTurnId,
+        );
+        const prior = readNativeTurnEnd(predecessor);
+        const canSubmit = prior === "completed" || prior === "failed";
+        // The recorded answer already belongs to this request. Missing history
+        // can hide the pair, but cannot authorize raw output or override a conflict.
+        if (recordedCompletion && (!predecessor || (missing && canSubmit))) {
+          return {
+            ...identity,
+            nativeTurnId: assignment.nativeTurnId,
+            completion: recordedCompletion,
+            resumable: false,
+            threadState: "other",
+            observedPendingTurns,
+          };
+        }
         return {
-          parentThreadId: readThreadParentThreadId(thread),
+          ...(missing || prior === undefined
+            ? {
+                parentThreadId: identity.parentThreadId,
+                awaitingTurn: canSubmit ? "submission" : "history",
+              }
+            : {}),
           resumable: false,
           threadState: "unavailable",
           observedPendingTurns: [],
         };
       }
     }
-    const turnId = assignment.nativeTurnId ?? initialTurnId;
-    const pendingTurnIds = new Set(
-      this.knownChildren.get(childThreadId)?.pendingTurns.map((turn) => turn.turnId) ?? [],
-    );
-    const unresolvedAssignment = options.resumeInterrupted && !turnId && pendingTurnIds.size > 0;
-    const observedPendingTurns: ThreadRecovery["observedPendingTurns"] = [];
-    for (const turn of rawTurns) {
-      const pendingTurnId = readString(turn, "id");
-      if (pendingTurnId && pendingTurnIds.has(pendingTurnId)) {
-        observedPendingTurns.push({ turnId: pendingTurnId, state: readNativeTurnState(turn) });
-      }
-    }
     const threadStatus = isJsonObject(thread.status)
       ? normalizeIdentifier(readString(thread.status, "type"))
       : undefined;
-    let recovery = readTurnRecovery(undefined, childThreadId);
+    let selected: CodexTurn | undefined;
+    let precedingTurnIds: Set<string> | undefined;
+    let interruptedTurnIds: Set<string> | undefined;
+    let priorInterruptions: string[] | undefined;
+    let interruptedToPageEdge = false;
     let fallbackCompletion: RecoveredCompletion | undefined;
+    let interruptedSuccessorId: string | undefined;
     let threadState: ThreadRecovery["threadState"] =
       threadStatus === "active"
         ? "active"
@@ -136,117 +325,247 @@ export class CodexNativeSubagentHistoryRecovery {
     } else if (turnId) {
       const turns = rawTurns.filter(isJsonObject);
       let index = turns.findIndex((turn) => readString(turn, "id") === turnId);
-      // A missed resume notification can leave an unfinished assignment on an
-      // interrupted turn. Stop at its first terminal turn, before any later assignment.
+      let before = index;
+      while (before > 0 && readNativeTurnEnd(turns[before - 1]) === "interrupted") {
+        before -= 1;
+        const id = readString(turns[before], "id");
+        if (id) {
+          (priorInterruptions ??= []).push(id);
+        }
+      }
+      interruptedToPageEdge = before === 0;
       while (
         options.resumeInterrupted &&
         index >= 0 &&
         index + 1 < turns.length &&
         normalizeIdentifier(readString(turns[index], "status")) === "interrupted"
       ) {
+        const interrupted = readString(turns[index], "id");
+        if (interrupted) {
+          (interruptedTurnIds ??= new Set()).add(interrupted);
+        }
+        if (
+          this.hasSubmission(childThreadId, readString(turns[index + 1], "id"), interruptedTurnIds)
+        ) {
+          break;
+        }
         index += 1;
+      }
+      const observedCurrentId = this.knownChildren.get(childThreadId)?.assignment.nativeTurnId;
+      for (let i = 0; i < index; i++) {
+        const id = readString(turns[i], "id");
+        if (id && (id === observedCurrentId || id === initialTurnId || pendingTurnIds.has(id))) {
+          (precedingTurnIds ??= new Set()).add(id);
+        }
       }
       const turn = turns[index];
       const turnStatus = normalizeIdentifier(readString(turn, "status"));
-      recovery = readTurnRecovery(turn, childThreadId);
+      selected = turn;
+      if (turnStatus === "interrupted") {
+        interruptedSuccessorId = readString(turns[index + 1], "id");
+      }
       threadState = turnStatus === "inprogress" ? "active" : turnStatus ? "other" : "unavailable";
     } else if (threadStatus === "active") {
       const turn = rawTurns.at(-1);
       if (normalizeIdentifier(readString(turn, "status")) === "inprogress") {
-        recovery.nativeTurnId = readString(turn, "id");
-        recovery.nativeTurnState = "active";
+        selected = turn;
       }
     } else if (threadStatus !== "systemerror") {
-      recovery = readTurnRecovery(rawTurns.findLast(isJsonObject), childThreadId);
+      selected = rawTurns.findLast(isJsonObject);
     }
     if (
       !unresolvedAssignment &&
       threadStatus === "systemerror" &&
-      (!turnId || (threadState === "unavailable" && !recovery.completion))
+      (!turnId || threadState === "unavailable")
     ) {
-      // The pinned protocol's paged history distinguishes the failed current
-      // turn from earlier persisted results.
-      const turnsResponse = await this.client
-        .request(
-          "thread/turns/list",
-          { threadId: childThreadId, limit: 1, sortDirection: "desc", itemsView: "full" },
-          { timeoutMs: THREAD_READ_TIMEOUT_MS },
-        )
-        .catch(() => undefined);
-      const data =
-        isJsonObject(turnsResponse) && Array.isArray(turnsResponse.data) ? turnsResponse.data : [];
-      const latestTurn = isJsonObject(data[0]) ? data[0] : undefined;
+      const latest = paginated
+        ? rawTurns.at(-1)
+        : (
+            await this.client
+              .request(
+                "thread/turns/list",
+                { threadId: childThreadId, limit: 1, sortDirection: "desc", itemsView: "full" },
+                { timeoutMs: THREAD_READ_TIMEOUT_MS },
+              )
+              .catch(() => undefined)
+          )?.data?.[0];
+      const latestTurn = isJsonObject(latest) ? latest : undefined;
       const latestTurnId = readString(latestTurn, "id");
-      if (latestTurnId && pendingTurnIds.has(latestTurnId)) {
+      if (!paginated && latestTurnId && pendingTurnIds.has(latestTurnId)) {
         observedPendingTurns.push({ turnId: latestTurnId, state: readNativeTurnState(latestTurn) });
       }
       const latestTurnStatus = normalizeIdentifier(readString(latestTurn, "status"));
-      const matchesAssignment = !turnId || readString(latestTurn, "id") === turnId;
-      if (latestTurn && matchesAssignment) {
-        if (turnId) {
-          recovery = readTurnRecovery(latestTurn, childThreadId);
-        } else if (latestTurnStatus === "failed") {
-          recovery.completion = readTurnCompletion(latestTurn, childThreadId);
-        }
+      const matchesAssignment = !turnId || latestTurnId === turnId;
+      if (latestTurn && matchesAssignment && (turnId || latestTurnStatus === "failed")) {
+        selected = latestTurn;
       }
       const current = !latestTurn ? this.knownChildren.get(childThreadId)?.assignment : undefined;
       const unresolvedCurrentAssignment =
-        current?.runId === assignment.runId &&
-        this.children.get(current.runId)?.nativeTurnState !== "completed";
+        current &&
+        sameRunId(current, assignment) &&
+        !awaitsTurnDetails(this.children.get(current.runId));
       if (latestTurnStatus === "inprogress" && matchesAssignment) {
-        recovery.nativeTurnId = readString(latestTurn, "id");
-        recovery.nativeTurnState = "active";
+        selected = latestTurn;
         threadState = "active";
       } else if (
-        !recovery.completion &&
-        !recovery.resumable &&
+        !selected &&
         latestTurnStatus !== "inprogress" &&
         (!turnId || (!latestTurn && unresolvedCurrentAssignment))
       ) {
-        // A missing live snapshot must still settle: retry briefly, then report
-        // the current assignment's error without failing an older pending result.
         fallbackCompletion = systemErrorFallbackCompletion(childThreadId);
       }
     }
-    if (
-      recordedCompletion &&
-      (!turnId || !recovery.completion || recovery.completion.status !== recordedCompletion.status)
-    ) {
-      recovery.completion = recordedCompletion;
-      if (!turnId) {
-        recovery.nativeTurnId = undefined;
-        recovery.nativeTurnState = undefined;
-      }
+    const nativeTurnState = readNativeTurnState(selected);
+    let completion: RecoveredCompletion | undefined;
+    if (isJsonObject(selected)) {
+      const recovered = await readHistoryCompletion(history, thread, selected, {
+        recordedCompletion,
+        retryMissingItems: options.restoreParentThreadId
+          ? options.restoreParentThreadId === readThreadParentThreadId(thread)
+          : Boolean(
+              (!predecessorNativeTurnId && (turnId || selected.status === "completed")) ||
+              (recordedCompletion && selected.id === assignment.nativeTurnId) ||
+              selected.status === "failed",
+            ),
+      });
+      completion = recovered.completion;
+      fallbackCompletion = recovered.fallbackCompletion;
+    }
+    if (recordedCompletion && completion?.status !== recordedCompletion.status) {
+      completion = recordedCompletion;
       fallbackCompletion = undefined;
-      recovery.resumable = false;
       threadState = "other";
     }
+    const activeAfterDelivery = nativeTurnState === "active" && replacesRecorded;
+    if (
+      older &&
+      interruptedToPageEdge &&
+      (!activeAfterDelivery || priorInterruptions) &&
+      options.restoreParentThreadId &&
+      identity.parentThreadId === options.restoreParentThreadId
+    ) {
+      try {
+        for await (const { data } of older) {
+          const end = data.findIndex((turn) => turn.status !== "interrupted");
+          for (const turn of end < 0 ? data : data.slice(0, end)) {
+            (priorInterruptions ??= []).push(turn.id);
+          }
+          if (end >= 0) {
+            break;
+          }
+        }
+      } catch (error) {
+        logRecoveryFailure(childThreadId, error);
+      }
+    }
+    // A partial read can start at a follow-up. Do not transfer a wait
+    // or retire the unbound row using the first visible turn alone.
+    let confirmedInitialTurnId: string | undefined;
+    const resumedInitial = needFirst && initialTurnId && interruptedTurnIds?.has(initialTurnId);
+    const pendingWait = options.pendingInitialReceipt && assignment.nativeTurnId === initialTurnId;
+    if (
+      initialTurnId &&
+      (pendingWait ||
+        resumedInitial ||
+        (needFirst &&
+          savedTurnIds.has(initialTurnId) &&
+          readString(selected, "id") === initialTurnId &&
+          nativeTurnState))
+    ) {
+      const oldest = paginated
+        ? rawTurns[0]
+        : (initialPage ?? (await this.firstTurn(childThreadId, "notLoaded")));
+      const expected = interruptedTurnIds?.has(initialTurnId) ? "interrupted" : nativeTurnState;
+      if (oldest?.id === initialTurnId && expected && readNativeTurnState(oldest) === expected) {
+        confirmedInitialTurnId = initialTurnId;
+      } else if (resumedInitial || (pendingWait && (!oldest?.id || oldest.id === initialTurnId))) {
+        return {
+          parentThreadId: readThreadParentThreadId(thread),
+          awaitingTurn: "history",
+          resumable: false,
+          threadState: "unavailable",
+          observedPendingTurns: [],
+        };
+      }
+    }
     return {
-      parentThreadId: readThreadParentThreadId(thread),
-      agentPath: normalizeOptionalString(readString(readThreadSpawnSource(thread), "agent_path")),
-      nativeTurnId: recovery.nativeTurnId,
-      nativeTurnState: recovery.nativeTurnState,
+      confirmedInitialTurnId,
+      ...identity,
+      nativeTurnId: readString(selected, "id"),
+      nativeTurnState,
+      interruptedSuccessorId,
       observedPendingTurns,
-      completion: recovery.completion,
+      precedingTurnIds,
+      initialTurnId,
+      forkedFromId,
+      interruptedTurnIds,
+      priorInterruptions,
+      completion,
       fallbackCompletion,
-      resumable: recovery.resumable,
+      resumable: !completion && nativeTurnState === "interrupted",
       threadState,
     };
   }
 }
 
-function readTurnRecovery(
-  turn: CodexTurn | JsonObject | undefined,
-  childThreadId: string,
-): Pick<ThreadRecovery, "completion" | "resumable" | "nativeTurnId" | "nativeTurnState"> {
-  return turn
-    ? {
-        nativeTurnId: readString(turn, "id"),
-        nativeTurnState: readNativeTurnState(turn),
-        completion: isJsonObject(turn) ? readTurnCompletion(turn, childThreadId) : undefined,
-        resumable: normalizeIdentifier(readString(turn, "status")) === "interrupted",
+export type HistoryCompletion = Pick<ThreadRecovery, "completion" | "fallbackCompletion">;
+
+export async function readHistoryCompletion(
+  history: CodexThreadHistory,
+  thread: CodexThread,
+  turn: CodexTurn,
+  options: { retryMissingItems: boolean; recordedCompletion?: RecoveredCompletion },
+): Promise<HistoryCompletion & { turn: CodexTurn }> {
+  const { recordedCompletion } = options;
+  let detailed = turn;
+  if (
+    thread.historyMode === "paginated" &&
+    (turn.status === "completed" || (turn.status === "failed" && !readTurnErrorMessage(turn.error)))
+  ) {
+    try {
+      let candidate: CodexTurn["items"][number] | undefined;
+      for await (const page of history.itemPages(turn.id)) {
+        const final = page.find((item) => readAgentReply(item)?.final);
+        if (final) {
+          candidate = final;
+          break;
+        }
+        candidate ??= page.find(readAgentReply);
       }
-    : { resumable: false };
+      detailed = { ...turn, items: candidate ? [candidate] : [] };
+    } catch (error) {
+      if (!options.retryMissingItems) {
+        throw error;
+      }
+      logRecoveryFailure(thread.id, error);
+      return turn.status === "failed"
+        ? {
+            turn,
+            fallbackCompletion: readTurnCompletion(
+              { ...turn, items: [] },
+              thread.id,
+              "history",
+              recordedCompletion,
+            ),
+          }
+        : { turn };
+    }
+  }
+  return {
+    turn: detailed,
+    completion: readTurnCompletion(detailed, thread.id, "history", recordedCompletion),
+  };
+}
+
+function withoutTurn(thread: CodexThread, completion?: RecoveredCompletion): ThreadRecovery {
+  return {
+    parentThreadId: readThreadParentThreadId(thread),
+    agentPath: normalizeOptionalString(readString(readThreadSpawnSource(thread), "agent_path")),
+    completion,
+    resumable: false,
+    threadState: completion ? "other" : "unavailable",
+    observedPendingTurns: [],
+  };
 }
 
 export function readNativeTurnEnd(
@@ -275,16 +594,87 @@ export function systemErrorFallbackCompletion(childThreadId: string): RecoveredC
   };
 }
 
+export function hasTurnFallback(child: ChildState): boolean {
+  const pending = child.fallbackCompletion;
+  return Boolean(
+    child.nativeTurnId &&
+    pending &&
+    (pending.statusLabel === "task_failed" || isNoFinalCompletion(pending)),
+  );
+}
+
+export function awaitsTurnDetails(child: ChildState | undefined): boolean {
+  if (!child) {
+    return false;
+  }
+  return (
+    child.nativeTurnState === "completed" ||
+    child.nativeTurnState === "failed" ||
+    hasTurnFallback(child)
+  );
+}
+
+export function readEmptyCompletedTurn(notification: CodexServerNotification) {
+  const params = notification.params;
+  const turn = isJsonObject(params) && isJsonObject(params.turn) ? params.turn : undefined;
+  return turn && readNativeTurnEnd(turn) === "completed" && !readLastAgentMessage(turn)
+    ? turn
+    : undefined;
+}
+
+export function retainTurnCompletion(
+  target: { completion?: CodexServerNotification; completionSource?: "history" },
+  notification: CodexServerNotification,
+  source?: "history",
+): boolean {
+  if (target.completion) {
+    const previous = readEmptyCompletedTurn(target.completion);
+    if (!previous) {
+      return false;
+    }
+    const params = notification.params;
+    const turn = isJsonObject(params) && isJsonObject(params.turn) ? params.turn : undefined;
+    const end = readNativeTurnEnd(turn);
+    if (
+      !turn ||
+      turn.id !== previous.id ||
+      (end !== "failed" && (end !== "completed" || !readLastAgentMessage(turn)))
+    ) {
+      return false;
+    }
+  }
+  target.completion = notification;
+  target.completionSource = source;
+  return true;
+}
+
+function readTurnErrorMessage(value: unknown): string | undefined {
+  const error = isJsonObject(value) ? value : undefined;
+  return (
+    normalizeOptionalString(readString(error, "message")) ??
+    normalizeOptionalString(
+      isJsonObject(error?.codexErrorInfo) ? readString(error.codexErrorInfo, "message") : undefined,
+    )
+  );
+}
+
+export function readTurnFailure(turn: CodexTurn | JsonObject, source: "history" | "notification") {
+  return (
+    readTurnErrorMessage(turn.error) ??
+    (source === "history" ? readLastAgentMessage(turn) : undefined)
+  );
+}
+
 export function readTurnCompletion(
-  turn: JsonObject,
+  turn: CodexTurn | JsonObject,
   childThreadId: string,
   source: "history" | "notification" = "history",
+  recordedCompletion?: RecoveredCompletion,
 ): RecoveredCompletion | undefined {
   const status = normalizeIdentifier(readString(turn, "status"));
   if (status === "inprogress" || !status) {
     return undefined;
   }
-  const result = readLastAgentMessage(turn);
   const completedAtSeconds = asFiniteNumber(turn.completedAt);
   const timestamp =
     source === "history"
@@ -294,6 +684,10 @@ export function readTurnCompletion(
         }
       : {};
   if (status === "completed") {
+    const result = readLastAgentMessage(turn);
+    if (!result && recordedCompletion) {
+      return recordedCompletion;
+    }
     return {
       childThreadId,
       status: "succeeded",
@@ -307,49 +701,43 @@ export function readTurnCompletion(
     };
   }
   if (status === "failed") {
-    const error = isJsonObject(turn.error) ? turn.error : undefined;
+    const result = readTurnFailure(turn, source);
+    if (!result && recordedCompletion) {
+      return recordedCompletion;
+    }
     return {
       childThreadId,
       status: "failed",
       statusLabel: source === "history" ? "task_failed" : "turn_failed",
-      result:
-        normalizeOptionalString(readString(error, "message")) ??
-        normalizeOptionalString(
-          isJsonObject(error?.codexErrorInfo)
-            ? readString(error.codexErrorInfo, "message")
-            : undefined,
-        ) ??
-        (source === "history" ? result : undefined) ??
-        "Subagent failed.",
+      result: result ?? "Subagent failed.",
       ...timestamp,
     };
   }
-  // Interrupted subagents remain resumable until a later authoritative terminal turn.
   return undefined;
 }
 
-function readLastAgentMessage(turn: JsonObject): string | undefined {
+function readAgentReply(item: unknown) {
+  if (!isJsonObject(item) || normalizeIdentifier(readString(item, "type")) !== "agentmessage") {
+    return undefined;
+  }
+  const text = readString(item, "text")?.trim();
+  const phase = normalizeIdentifier(readString(item, "phase"));
+  const final = phase === "finalanswer";
+  if (!text || (phase && !final)) {
+    return undefined;
+  }
+  return { text, final };
+}
+
+function readLastAgentMessage(turn: CodexTurn | JsonObject): string | undefined {
   const items = Array.isArray(turn.items) ? turn.items : [];
   let legacyResult: string | undefined;
   for (let index = items.length - 1; index >= 0; index -= 1) {
-    const item = items[index];
-    if (!isJsonObject(item)) {
-      continue;
+    const reply = readAgentReply(items[index]);
+    if (reply?.final) {
+      return reply.text;
     }
-    if (normalizeIdentifier(readString(item, "type")) !== "agentmessage") {
-      continue;
-    }
-    const text = readString(item, "text")?.trim();
-    if (!text) {
-      continue;
-    }
-    const phase = normalizeIdentifier(readString(item, "phase"));
-    if (phase === "finalanswer") {
-      return text;
-    }
-    if (!phase) {
-      legacyResult ??= text;
-    }
+    legacyResult ??= reply?.text;
   }
   return legacyResult;
 }

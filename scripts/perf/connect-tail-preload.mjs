@@ -1,6 +1,3 @@
-// Native diagnostics for connect-tail-measure.ts --gateway-preload <this-file>.
-// Captures bounded RPC/worker timings and one-second process samples, never message contents.
-// Loop p99 values are per interval; they are not a pooled run percentile.
 import { channel } from "node:diagnostics_channel";
 import { writeFileSync, readdirSync } from "node:fs";
 import path from "node:path";

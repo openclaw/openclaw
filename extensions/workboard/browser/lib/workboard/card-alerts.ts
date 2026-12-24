@@ -70,7 +70,6 @@ export function getCardAlerts(
     count: diagnostic.count,
   }));
   const runId = card.runId ?? card.execution?.runId;
-  // Only the current run can explain its blocker. Match the store's notification ordering.
   const notification = runId
     ? metadata?.notifications
         ?.filter((entry) => entry.runId === runId)

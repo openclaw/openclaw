@@ -1,5 +1,8 @@
 import { setImmediate } from "node:timers/promises";
-import { AgentHarnessPreflightError } from "openclaw/plugin-sdk/agent-harness-runtime";
+import {
+  AgentHarnessPreflightError,
+  embeddedAgentLog,
+} from "openclaw/plugin-sdk/agent-harness-runtime";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   closeCodexStartupClientBestEffort,
@@ -309,6 +312,68 @@ it("keeps the interrupt deadline bounded when the wall clock rewinds", async () 
   await expect(completion).resolves.toBe(false);
   expect(rpcRejected).toHaveBeenCalledOnce();
 });
+
+it.each([
+  {
+    fault: "missing completion",
+    stage: "terminal-notification",
+    reason: "not-observed",
+    request: "acknowledged",
+  },
+  {
+    fault: "process loss",
+    stage: "interrupt-request",
+    reason: "client-closed",
+    request: "unconfirmed",
+  },
+  {
+    fault: "already closed",
+    stage: "interrupt-request",
+    reason: "client-closed",
+    request: "not-sent",
+  },
+  {
+    fault: "stale authority",
+    stage: "interrupt-request",
+    reason: "request-failed",
+    request: "not-sent",
+  },
+] as const)(
+  "reports $fault without disclosing request or error contents",
+  async ({ fault, stage, reason, request }) => {
+    vi.useFakeTimers();
+    const debug = vi.spyOn(embeddedAgentLog, "debug").mockImplementation(() => {});
+    const harness = trackedHarness();
+    if (fault === "already closed") {
+      harness.client.close();
+    }
+    const completion = interrupt(harness, 100, {
+      ...(fault === "already closed" ? { turnId: "" } : {}),
+      assertCurrent: () => {
+        if (fault === "stale authority") {
+          throw new Error("private authority detail");
+        }
+      },
+    });
+    if (fault === "missing completion") {
+      harness.send({ id: lastRequest(harness).id, result: {} });
+      sendTurn(harness, "completed", "sibling-turn", "sibling-thread");
+      await vi.advanceTimersByTimeAsync(100);
+    } else if (fault === "process loss") {
+      harness.process.emit("exit", 1, null);
+    }
+    await expect(completion).resolves.toBe(false);
+    expect(harness.writes).toHaveLength(request === "not-sent" ? 0 : 1);
+    expect(debug).toHaveBeenCalledExactlyOnceWith(
+      "codex app-server turn interruption unconfirmed",
+      {
+        stage,
+        reason,
+        request,
+      },
+    );
+  },
+);
 
 it("does not act on queued activation after its physical client closes", async () => {
   const harness = trackedHarness();

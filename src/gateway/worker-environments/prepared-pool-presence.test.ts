@@ -25,6 +25,15 @@ import { readWorkerProjectSnapshot } from "./project-preparation.js";
 import type { RepositoryWorkerProjectSnapshot } from "./repository-project-source.schema.js";
 import type { WorkerEnvironmentRecord } from "./store.js";
 
+const switches = vi.hoisted(() => ({ portals: true, nodes: true }));
+vi.mock(import("../../infra/gateway-subsystems.js"), async (original) => ({
+  ...(await original()),
+  gatewaySubsystems: switches,
+}));
+afterEach(() => {
+  switches.nodes = true;
+});
+
 const fixture = usePreparedPoolFixture();
 afterEach(clearRuntimeConfigSnapshot);
 
@@ -38,8 +47,8 @@ const environmentIds = (records: WorkerEnvironmentRecord[]) =>
   records.map((record) => record.environmentId);
 
 function presencePool(
-  initial?: PreparedPoolPresenceDemand,
-  executionMode: "worker-turn" | "remote-exec" = "remote-exec",
+  initial: PreparedPoolPresenceDemand | undefined,
+  executionMode: "worker-turn" | "remote-exec",
   overrides: Partial<PoolOptions> = {},
 ) {
   let persisted = initial;
@@ -197,7 +206,6 @@ it.each(["admission", "effect"] as const)(
     });
     const ready = await fixture.readyReserves();
     const active = await fixture.attach(ready[0]!);
-    // Keep activation authority separate from this presence-only generation.
     fixture.nowMs = 3_000;
     hold = boundary === "effect";
     if (boundary === "admission") {
@@ -365,6 +373,97 @@ it.each(["changed", "removed"])(
   },
 );
 
+it("pauses node refills without refreshing or discarding an existing idle reserve", async () => {
+  fixture.provider.requiresNodeEnrollment = true;
+  const refreshIdle = vi.fn<NonNullable<PoolOptions["refreshIdle"]>>(async () => {});
+  const prepareRetention = vi.fn(async () => ({ isCurrent: () => true }));
+  const presence = presencePool(undefined, "worker-turn", { refreshIdle, prepareRetention });
+  fixture.developmentProfile.readyWorkers = 1;
+  await presence.owner.setHumanPresence(true);
+  const ready = await fixture.readyReserves();
+  expect(ready).toHaveLength(1);
+  presence.setRepository({ ...repository, baseCommit: "f".repeat(40) });
+  fixture.developmentProfile.readyWorkers = 2;
+  presence.prepareIntent.mockClear();
+  prepareRetention.mockClear();
+  presence.write.mockClear();
+  const reserve = vi.spyOn(fixture.store, "ensurePreparedIntent");
+  switches.nodes = false;
+  for (let i = 0; i < 2; i++) {
+    fixture.nowMs += 61_000;
+    await fixture.schedule(presence.owner);
+  }
+  expect(presence.prepareIntent).not.toHaveBeenCalled();
+  expect(prepareRetention).not.toHaveBeenCalled();
+  expect(presence.write).not.toHaveBeenCalled();
+  expect(reserve).not.toHaveBeenCalled();
+  expect(refreshIdle).not.toHaveBeenCalled();
+  expect(fixture.reserves()).toEqual(ready);
+  switches.nodes = true;
+  await fixture.schedule(presence.owner);
+  expect(refreshIdle).toHaveBeenCalledTimes(1);
+  expect(fixture.reserves()).toHaveLength(2);
+});
+
+it("retires a paused node reserve at the persisted presence grace boundary after restart", async () => {
+  fixture.provider.requiresNodeEnrollment = true;
+  const active = presencePool(undefined, "worker-turn");
+  fixture.developmentProfile.readyWorkers = 1;
+  await active.owner.setHumanPresence(true);
+  const [idle] = await fixture.readyReserves();
+  expect(idle!.preparation?.expiresAtMs).toBe(Number.MAX_SAFE_INTEGER);
+  const persisted = active.read()!;
+  await fixture.reopenStore();
+  switches.nodes = false;
+  const reconcile = vi.fn<PoolOptions["reconcile"]>(async () => {});
+  const prepareRetention = vi.fn(async () => ({ isCurrent: () => true }));
+  const refreshIdle = vi.fn<NonNullable<PoolOptions["refreshIdle"]>>(async () => {});
+  const restarted = presencePool(persisted, "worker-turn", {
+    reconcile,
+    prepareRetention,
+    refreshIdle,
+  });
+  fixture.nowMs = persisted.lastPresentAtMs + 15 * 60_000 - 1;
+  await fixture.schedule(restarted.owner);
+  expect(fixture.store.get(idle!.environmentId)).toEqual(idle);
+  fixture.nowMs++;
+  await fixture.schedule(restarted.owner);
+  expect(reconcile).toHaveBeenCalledTimes(1);
+  expect(reconcile.mock.calls[0]?.[0]).toMatchObject({
+    environmentId: idle!.environmentId,
+    destroyRequestedAtMs: fixture.nowMs,
+  });
+  expect(restarted.prepareIntent).not.toHaveBeenCalled();
+  expect(prepareRetention).not.toHaveBeenCalled();
+  expect(refreshIdle).not.toHaveBeenCalled();
+});
+
+it("still reconciles expired node reserves without planning replacements", async () => {
+  fixture.provider.requiresNodeEnrollment = true;
+  switches.nodes = false;
+  const expired = await fixture.readySeed("expired", {
+    reserve: true,
+    expiresAtMs: fixture.nowMs + 1,
+  });
+  fixture.nowMs += 2;
+  const reconcile = vi.fn<PoolOptions["reconcile"]>(async () => {});
+  const presence = presencePool(undefined, "worker-turn", { reconcile });
+  await presence.owner.setHumanPresence(true);
+  expect(reconcile).toHaveBeenCalledTimes(1);
+  expect(reconcile.mock.calls[0]?.[0]).toMatchObject({
+    environmentId: expired.environmentId,
+    destroyRequestedAtMs: fixture.nowMs,
+  });
+  expect(presence.prepareIntent).not.toHaveBeenCalled();
+});
+
+it("keeps independent provider demand active with nodes disabled", async () => {
+  switches.nodes = false;
+  const presence = presencePool(undefined, "remote-exec");
+  await presence.owner.setHumanPresence(true);
+  expect(fixture.reserves()).toHaveLength(3);
+});
+
 it("refreshes unclaimed reserves when presence resolves a newer compatible commit", async () => {
   const refreshIdle = vi.fn<NonNullable<PoolOptions["refreshIdle"]>>(async () => {});
   const presence = presencePool(undefined, "worker-turn", { refreshIdle });
@@ -450,7 +549,6 @@ it("keeps advancing presence heads exact and coalesces refresh while the reserve
       commit.repeat(40);
     outcomes.push(exact ? "exact" : "refresh");
     if (!exact) {
-      // Replay the recorded refresh cost without real timers or provider calls.
       foregroundMs += 53_000;
     }
     await fixture.attach(candidate);
@@ -483,7 +581,6 @@ it("keeps advancing presence heads exact and coalesces refresh while the reserve
 });
 
 it("retires unused incompatible reserves after a recipe change and claims the new generation", async () => {
-  // Old activation demand cannot retain reserves after preparation compatibility changes.
   fixture.provider.resolvePreparedIdleTimeoutMs = () => 300_000;
   const presence = presencePool(undefined, "worker-turn");
   await presence.owner.setHumanPresence(true);
@@ -508,8 +605,6 @@ it("retires unused incompatible reserves after a recipe change and claims the ne
     state: "attached",
     destroyRequestedAtMs: null,
   });
-  // Refill may have admitted another A reserve after the first claim. Every
-  // unused A obligation must settle before all three B slots are available.
   const obsolete = fixture.reserves().filter((record) => record.preparation?.consumedAtMs === null);
   for (const record of obsolete) {
     expect(record.destroyRequestedAtMs).toBe(61_000);

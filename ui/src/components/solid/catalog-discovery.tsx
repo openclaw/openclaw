@@ -2,7 +2,6 @@ import type { JSX } from "@solidjs/web";
 import { Icon } from "./icon.tsx";
 import { useScrollState } from "./scroll-state.ts";
 
-/** Shared discovery controls for the Plugins and Templates catalogs. */
 export function CatalogDiscoverySearch(props: { children: JSX.Element }): JSX.Element {
   return (
     <label class="plugin-catalog-search">
@@ -30,6 +29,7 @@ export function CatalogDiscoveryChips(props: {
 export function CatalogDiscoveryChip(props: {
   ref?: (button: HTMLButtonElement) => void;
   active: boolean;
+  label?: string;
   icon?: JSX.Element;
   onClick: () => void;
   children: JSX.Element;
@@ -39,6 +39,7 @@ export function CatalogDiscoveryChip(props: {
       type="button"
       ref={(button) => props.ref?.(button)}
       class={["plugin-catalog-chip", { "is-active": props.active }]}
+      aria-label={props.label}
       aria-pressed={props.active ? "true" : "false"}
       onClick={() => props.onClick()}
     >
@@ -53,7 +54,6 @@ export function CatalogDiscoverySection(props: {
   title: string;
   viewAllLabel?: string;
   onViewAll?: () => void;
-  /** Lays the section out immediately rather than behind the remembered shelf height. */
   eager?: boolean;
   children: JSX.Element;
 }): JSX.Element {

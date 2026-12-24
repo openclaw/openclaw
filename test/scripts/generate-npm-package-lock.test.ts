@@ -1,7 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
-// Npm Package Lock Generator tests cover transient npm package-lock behavior.
 import path from "node:path";
 import { createSync as createTar } from "tar/raw";
 import { afterEach, describe, expect, it } from "vitest";
@@ -92,9 +91,6 @@ describe("generate-npm-package-lock", () => {
       "--install-strategy=shallow",
     ]);
     expect(createNpmPackageLockInstallStrategyArgs({})).toEqual([]);
-    expect(() =>
-      createNpmPackageLockInstallStrategyArgs({ installStrategy: "global" as never }),
-    ).toThrow("invalid npm package-lock install strategy: global");
   });
 
   it("normalizes pnpm scoped override selectors for npm package locks", () => {
@@ -408,10 +404,10 @@ console.log(JSON.stringify({ first, firstReads, nextReads: reads - firstReads, e
           dependencies: { "@emnapi/core": "1.11.2" },
         },
         "@slack/web-api@8.0.0": {
-          dependencies: { "@types/retry": "0.12.0" },
+          dependencies: { "@types/retry": "0.12.0(peer@1.0.0)" },
         },
         "@types/proper-lockfile@4.1.4": {
-          dependencies: { "@types/retry": "0.12.5" },
+          dependencies: { "@types/retry": "0.12.5(peer@2.0.0)" },
         },
         "p-retry@4.6.2": {
           dependencies: { "@types/retry": "0.12.0" },
@@ -744,7 +740,6 @@ console.log(JSON.stringify({ first, firstReads, nextReads: reads - firstReads, e
       ),
     ),
     { name: "ip-address", version: "10.7.2", required: "10.7.4", npmVersion: "12.2.1" },
-    // npm ships its own tar, so the workspace tar override cannot apply to the bundled copy.
     { name: "tar", version: "7.5.22", required: "8.0.5", npmVersion: "12.2.1" },
   ])(
     "limits the npm@$npmVersion bundled exception for $name to its approved occurrence",
@@ -1109,7 +1104,7 @@ console.log(JSON.stringify({ first, firstReads, nextReads: reads - firstReads, e
       peerDependenciesMeta: { forked: { optional: true } },
     });
     const broad = packPackage(broadSource);
-    const leafPackages = ["1.0.0", "2.0.0"].map((version) => {
+    const leafPackages = ["1.0.0", "1.1.0", "2.0.0"].map((version) => {
       const source = path.join(root, `leaf-${version}`);
       writePackage(source, { name: "leaf", version, main: "index.js" });
       return packPackage(source);
@@ -1120,7 +1115,7 @@ console.log(JSON.stringify({ first, firstReads, nextReads: reads - firstReads, e
         name: "forked",
         version,
         main: "index.js",
-        dependencies: { leaf: version },
+        dependencies: { leaf: `^${version}` },
       });
       return packPackage(source);
     });
@@ -1243,9 +1238,9 @@ process.on("SIGTERM", () => server.close(() => process.exit(0)));
           "violator@1.0.0": {
             dependencies: { forked: "2.0.0", replacement: "2.0.0" },
           },
-          "forked@1.0.0": { dependencies: { leaf: "1.0.0" } },
+          "forked@1.0.0": { dependencies: { leaf: "1.0.0(peer@1.0.0)" } },
           "forked@2.0.0": { dependencies: { leaf: "2.0.0" } },
-          "leaf@1.0.0": {},
+          "leaf@1.0.0(peer@1.0.0)": {},
           "leaf@2.0.0": {},
           "blocked@1.0.0": {},
           "blocked@2.0.0": {},

@@ -54,7 +54,6 @@ export function resolveFeishuGroupSession(params: {
 
   return {
     peerId,
-    // Scoped sessions inherit the group binding; an exact scoped binding still wins.
     parentPeer: peerId === chatId ? null : { kind: "group" as const, id: chatId },
     groupSessionScope,
     replyInThread,
@@ -108,7 +107,6 @@ export async function resolveFeishuMediaList(params: {
   accountId?: string;
 }): Promise<FeishuMediaInfo[]> {
   const { cfg, messageId, messageType, content, maxBytes, log, accountId } = params;
-  // Sticker keys are reusable, but Feishu does not expose their resource bytes.
   const mediaTypes = ["image", "file", "audio", "video", "media", "post"];
   if (!mediaTypes.includes(messageType)) {
     return [];

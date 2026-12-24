@@ -44,17 +44,9 @@ function resolveAgentDeliveryPlan(params: {
   explicitThreadId?: string | number;
   accountId?: string;
   wantsDelivery: boolean;
-  /**
-   * The channel that originated the current agent turn.  When provided,
-   * overrides session-level `lastChannel` to prevent cross-channel reply
-   * routing in shared sessions (dmScope="main").
-   */
   turnSourceChannel?: string;
-  /** Turn-source `to` — paired with `turnSourceChannel`. */
   turnSourceTo?: string;
-  /** Turn-source `accountId` — paired with `turnSourceChannel`. */
   turnSourceAccountId?: string;
-  /** Turn-source `threadId` — paired with `turnSourceChannel`. */
   turnSourceThreadId?: string | number;
 }): AgentDeliveryPlan {
   const requestedRaw = normalizeOptionalString(params.requestedChannel) ?? "";
@@ -63,7 +55,6 @@ function resolveAgentDeliveryPlan(params: {
 
   const explicitTo = normalizeOptionalString(params.explicitTo);
 
-  // Resolve turn-source channel for cross-channel safety.
   const normalizedTurnSource = params.turnSourceChannel
     ? normalizeMessageChannel(params.turnSourceChannel)
     : undefined;
@@ -131,7 +122,6 @@ export async function resolveAgentDeliveryPlanWithSessionRoute(
     agentId: string;
     currentSessionKey?: string;
     sessionRouteMode?: "plugin-only" | "allow-fallback";
-    /** Channel plugin already selected and bootstrapped by the caller. */
     preparedPlugin?: ChannelPlugin;
   },
 ): Promise<AgentDeliveryPlan> {
@@ -156,8 +146,6 @@ export async function resolveAgentDeliveryPlanWithSessionRoute(
   plan.plugin = plugin;
   const hasPluginSessionRoute = Boolean(plugin.messaging?.resolveOutboundSessionRoute);
   const hasPluginTargetResolver = Boolean(plugin.messaging?.targetResolver);
-  // Only concrete plugin resolution makes a directory miss authoritative.
-  // Heuristic-only resolvers preserve the shipped normalized fallback.
   const hasPluginConcreteTargetResolver = Boolean(plugin.messaging?.targetResolver?.resolveTarget);
   if (
     !hasPluginSessionRoute &&
@@ -193,7 +181,6 @@ export async function resolveAgentDeliveryPlanWithSessionRoute(
   if (!resolvedTarget.ok) {
     return { ...plan, targetResolutionError: resolvedTarget.error };
   }
-  // An async normalized fallback cannot erase an earlier synchronous validation error.
   if (!normalizedTarget.ok && resolvedTarget.target.resolutionSource === "normalized") {
     return { ...plan, targetResolutionError: normalizedTarget.error };
   }
@@ -228,8 +215,6 @@ export async function resolveAgentDeliveryPlanWithSessionRoute(
   const knownNonExactRoute =
     params.sessionRouteMode === "allow-fallback" &&
     (route?.recipientSessionExact === false || route?.recipientSessionExact === "direct-alias");
-  // Stable outbound-only identities may resume each other, but never the shared
-  // agent main session. Omitted markers retain the external plugin contract.
   const usesIsolatedDeliveryIdentity =
     route?.recipientSessionExact === "delivery-identity" &&
     route.baseSessionKey !==
@@ -260,8 +245,6 @@ export async function resolveAgentDeliveryPlanWithSessionRoute(
   return {
     ...plan,
     resolvedSessionKey: selectedRoute.sessionKey,
-    // Generic routes use portable user/channel prefixes. Delivery still needs the
-    // plugin-normalized target; only provider-owned route hooks may replace it.
     resolvedTo: hasPluginSessionRoute
       ? selectedRoute.to
       : (resolvedSessionRouteTarget?.to ?? sessionRouteTarget),
@@ -269,7 +252,6 @@ export async function resolveAgentDeliveryPlanWithSessionRoute(
   };
 }
 
-/** Resolves an explicit recipient into its canonical or stable provider-owned session. */
 export async function resolveAgentExplicitRecipientSession(params: {
   cfg: OpenClawConfig;
   agentId: string;

@@ -1109,7 +1109,6 @@ async function createSlowWidgetHarness() {
 for (const kind of ["geometry", "structure"] as const) {
   test(`widget sync coalesces six ${kind} frames into initial and latest state`, async () => {
     const harness = await createSlowWidgetHarness();
-    // Six distinct RAF batches including the initial in-flight state.
     for (let frame = 1; frame <= 5; frame += 1) {
       if (kind === "structure") {
         updateWidgetKeys(harness, frame === 2 ? [] : [`widget-${frame}`]);

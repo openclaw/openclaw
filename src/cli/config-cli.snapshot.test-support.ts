@@ -19,7 +19,6 @@ export type ConfigCliWriter = (
   options?: Pick<ConfigWriteOptions, "unsetPaths" | "explicitSetPaths"> & { auditOrigin?: "cli" },
 ) => Promise<void>;
 
-/** Preserve replacement results while leaving persistence with the fixture's write spy. */
 export async function replaceConfigCliSnapshot(
   write: ConfigCliWriter,
   params: {
@@ -33,7 +32,6 @@ export async function replaceConfigCliSnapshot(
   return { nextConfig };
 }
 
-/** Preserve the IO producer's prepared validation facts in registered CLI unit fixtures. */
 export async function readConfigCliSnapshotWithMetadata(
   read: ConfigCliSnapshotReader,
   ...args: Parameters<ConfigCliSnapshotReader>

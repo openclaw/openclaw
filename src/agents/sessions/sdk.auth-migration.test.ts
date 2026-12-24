@@ -318,7 +318,6 @@ describe("SDK credential migration", () => {
         const legacyFile = await stageLegacy(state, legacy, ownerDir);
         const { storage, fallback } = authWithFallback(agentDir);
         expectMigrationRequired(ownerDir);
-        // Another process's Doctor cannot clear this process's fence.
         writeStore(legacy, ownerDir);
         await rename(legacyFile, `${legacyFile}.migrated`);
         await refreshAuthProfileFileState();

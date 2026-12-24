@@ -6,24 +6,22 @@ read_when:
 title: "Rich output protocol"
 ---
 
-Assistant output carries delivery/render directives through a few dedicated channels:
+Assistant output can carry these directives:
 
-- Structured `mediaUrl` / `mediaUrls` fields for attachment delivery.
-- `[[audio_as_voice]]` for audio presentation hints.
-- `[[reply_to_current]]` / `[[reply_to:<id>]]` for reply metadata.
-- `[embed ...]` for Control UI rich rendering.
-
-Structured media fields and `[[...]]` tags are delivery metadata. `[embed ...]` is the separate web-only rich-render path; it is not a media alias.
+- `mediaUrl` / `mediaUrls` fields for attachments.
+- `[[audio_as_voice]]` to send audio as a voice note.
+- `[[reply_to_current]]` / `[[reply_to:<id>]]` to reply to a message.
+- `[embed ...]` for rich content in the Control UI only.
 
 ## Media attachments
 
-Remote attachments must be public `https:` URLs. `http:`, loopback, link-local, private, and internal hostnames are rejected as attachment directives; server-side media fetchers apply their own network guards on top.
+| Attachment     | Rule                                                                                                  |
+| -------------- | ----------------------------------------------------------------------------------------------------- |
+| Remote         | Public `https:` URLs only. `http:`, loopback, private, and internal hosts are rejected                |
+| Local          | Absolute, workspace-relative, or `~/` paths. The agent's file-read policy and media type checks apply |
+| Stored inbound | `media://inbound/<id>` from conversation history. The same checks apply                               |
 
-Local attachments accept absolute paths, workspace-relative paths, or home-relative `~/` paths. They still pass the agent file-read policy and media type checks before delivery.
-
-Stored inbound attachments also accept `media://inbound/<id>` references from conversation history. Use the reference in a structured attachment field or a standalone `MEDIA:` line. The Gateway resolves it to the stored file and applies the same file-read and sandbox checks as an explicit local path.
-
-In Control UI chat, relative local references resolve against the session's working directory, including a selected project or worktree. They use the same authenticated media route as absolute paths; a missing file shows an attachment error instead of a literal `MEDIA:` line. Files on another execution host must first be delivered as managed attachments.
+In Control UI chat, relative paths start at the session's working directory. A missing file shows an attachment error. Files on another execution host must first be delivered as managed attachments.
 
 <Warning>
 Tools, plugins, browser output, message actions, and streaming block payloads must use structured attachment fields, not text commands. Reply payloads use `mediaUrl` / `mediaUrls`:
@@ -32,17 +30,14 @@ Tools, plugins, browser output, message actions, and streaming block payloads mu
 { "text": "Here is your image.", "mediaUrl": "/workspace/image.png" }
 ```
 
-For `message(action=send)`, use `media` for one attachment or `attachments: [{media: ...}]` for several. The automatic-mode model-authored text compatibility below is not a general tool, plugin, or block-streaming protocol.
+For `message(action=send)`, use `media` for one attachment or `attachments: [{media: ...}]` for several.
 </Warning>
 
 ## Legacy `MEDIA:` lines
 
-In automatic visible-reply mode, final assistant replies can still attach media
-with a plain standalone `MEDIA:` line. WebChat also supports the committed
-commentary compatibility path described below. The parser only recognizes lines
-whose trimmed text starts with `MEDIA:` outside Markdown wrappers and fenced or
-indented code blocks. Up to three leading spaces are accepted; four-space or tab
-indentation follows CommonMark code-block rules.
+In automatic visible-reply mode, the model can put `MEDIA:` and the file reference on
+their own line. The line can be plain, bold, italic, or in backticks. To show a
+literal example, use a fenced or indented code block.
 
 Valid automatic-mode assistant output:
 
@@ -50,57 +45,41 @@ Valid automatic-mode assistant output:
 Here is the generated image.
 
 MEDIA:/workspace/image.png
+**MEDIA:/workspace/report.pdf**
+`MEDIA:/workspace/clip.mp4`
 ```
 
 These remain ordinary text and do not attach media:
 
 ```text
-**MEDIA:/workspace/image.png**
-`MEDIA:/workspace/image.png`
+Example: **MEDIA:/workspace/image.png**
 Here is your image: MEDIA:/workspace/image.png
 ```
 
-Double-quote a legacy reference when punctuation belongs to its path or URL,
-such as `MEDIA:"https://example.com/video.mp4?token=ends,"`. The punctuation
-stays part of the reference; attachment validation still applies.
+Double-quote a reference when punctuation belongs to its path or URL, such as
+`MEDIA:"https://example.com/video.mp4?token=ends,"`.
 
 ### WebChat commentary compatibility
 
-In automatic mode, WebChat can also attach media from model-authored commentary
-(progress messages) once the assistant message is committed to the transcript,
-while the task continues. This is not parsing of arbitrary streaming deltas or
-streamed block payloads.
+In automatic mode, WebChat can also attach `MEDIA:` lines from the model's progress
+messages while the task continues. A `before_message_write` hook can remove these
+references but cannot add new ones. File-read policy and media checks still apply.
 
-The runtime captures the model-authored references before `before_message_write`
-hooks run. Only references from that captured set that remain in the committed
-commentary are eligible for attachment preparation; references newly inserted by
-a hook remain ordinary text. Preparation is bound to the exact committed message
-and current admitted run. Captured references establish delivery intent, not file
-access authority: file-read policy, media validation, authenticated serving, and
-live run/session ownership checks still apply.
-
-This compatibility does not replace message-tool-only delivery. When the resolved
-source reply mode is `message_tool_only` (configured with
-`messages.visibleReplies: "message_tool"`), visible output must use
-`message(action=send)` and its structured attachment fields, not legacy `MEDIA:`
-lines in commentary or final text. See [visible reply configuration](/gateway/config-agents/messages-and-talk#other-message-keys).
+With `messages.visibleReplies: "message_tool"`, `MEDIA:` lines do not work. Use
+`message(action=send)` with its attachment fields. See
+[visible reply configuration](/gateway/config-agents/messages-and-talk#other-message-keys).
 
 ### Structured payloads and block streaming
 
-Tools, plugins, browser output, message actions, and streamed block payloads still
-require structured attachment fields as described above. Committed WebChat
-commentary is a separate compatibility path, not an exception for text returned
-by those producers.
+With block streaming, send media in `mediaUrl` / `mediaUrls` fields. If the same URL
+appears in a streamed block and in the final reply, OpenClaw delivers it once.
 
-Plain Markdown image syntax stays text by default. Channels that intentionally
-map Markdown image replies to media attachments opt in at their outbound
-adapter; Telegram does this so `![alt](url)` can still become a media reply.
-
-When block streaming is enabled, media in streamed blocks must ride on structured `mediaUrl` / `mediaUrls` fields. If the same media URL appears in a streamed block and again in the final assistant payload, OpenClaw delivers it once and strips the duplicate from the final payload.
+Markdown images stay text by default. A channel can choose to send them as media;
+Telegram does.
 
 ## `[embed ...]`
 
-`[embed ...]` is the only agent-facing rich-render syntax for the Control UI. Self-closing example:
+Use `[embed ...]` to show rich content in the Control UI:
 
 ```text
 [embed ref="cv_123" title="Status" /]
@@ -108,30 +87,24 @@ When block streaming is enabled, media in streamed blocks must ride on structure
 
 Rules:
 
-- `[view ...]` is not valid for new output. `[embed ...]` replaced it in 2026.4.11.
-- Embed shortcodes render only in the assistant message surface.
-- Only URL-backed embeds render; use `ref="..."` or `url="..."`.
-- Block-form inline HTML embed shortcodes do not render.
-- The web UI strips the shortcode from visible text and renders the embed inline.
+- Only URL-backed embeds render: use `ref="..."` or `url="..."`. Inline HTML does not.
+- Embeds render only in assistant messages.
+- `[view ...]` is not valid.
 
-For a YouTube video, supply its URL directly; no HTML widget, download, or
-rehosting is needed:
+For a YouTube video, supply its URL directly:
 
 ```text
 [embed url="https://www.youtube.com/watch?v=VIDEO_ID" title="Trailer" /]
 ```
 
-The Control UI renders a thumbnail card and loads the YouTube player when the user
-presses **Play**. This dedicated card does not require
-`gateway.controlUi.allowExternalEmbedUrls`; it does not allow arbitrary external
-pages or YouTube iframes inside `show_widget`. In strict embed mode it offers a
-watch link instead. Use regular YouTube links on other surfaces. See
-[YouTube videos](/web/control-ui/chat#youtube-videos) for supported URLs and the
-privacy behavior.
+The Control UI and iOS show a thumbnail card and load the player when the user presses
+**Play**. This works without `gateway.controlUi.allowExternalEmbedUrls`. In strict embed
+mode the card shows a watch link instead. On other surfaces, use a normal YouTube link.
+See [YouTube videos](/web/control-ui/chat#youtube-videos) for supported URLs and privacy.
 
 ## Stored rendering shape
 
-The normalized/stored assistant content block is a structured `canvas` item:
+An embed is stored in the assistant message as a `canvas` block:
 
 ```json
 {
@@ -147,8 +120,6 @@ The normalized/stored assistant content block is a structured `canvas` item:
   }
 }
 ```
-
-`present_view` is not recognized; stored/rendered rich blocks always use this `canvas` shape.
 
 ## Related
 

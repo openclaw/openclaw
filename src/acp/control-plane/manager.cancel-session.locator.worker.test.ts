@@ -29,7 +29,6 @@ it.each([
     await withAcpCancellationFixture(
       async (f) => {
         const assertMemoryCurrent = memoryGuard(f, sourceKind);
-        // Prime the real cache so ensure cannot publish a new handle over the replacement.
         await f.manager.getSessionStatus(f.target);
         expect(f.ensureSession).toHaveBeenCalledOnce();
         const runtimeGate = createGate("runtimeGate settled before its controlled boundary");
@@ -94,7 +93,6 @@ it.each([
           runtimeGate.open();
           await result;
           writer?.mockRestore();
-          // Fixture disposal owns its ordinary close after the cancellation assertions.
           close.mockRestore();
         }
       },
@@ -163,7 +161,6 @@ it.each([
         let signal: AbortSignal | undefined;
         f.runTurn.mockImplementationOnce(async function* (input) {
           signal = input.signal;
-          // The producer reports its own outcome independently of cancellation RPC settlement.
           await turnGate.wait();
           yield { type: "done", status: terminalStatus };
         });

@@ -76,6 +76,36 @@ describe("media-generation catalog", () => {
     ]);
   });
 
+  it("derives each row's modes from its own capabilities unless explicitly restricted", () => {
+    const rows = synthesizeMediaGenerationCatalogEntries({
+      kind: "image_generation",
+      provider: {
+        id: "example",
+        models: ["base", "editable", "restricted", "disabled"],
+        capabilities: { edit: false },
+        capabilitiesByModel: {
+          editable: { edit: true },
+          restricted: { edit: true },
+          disabled: { edit: true },
+        },
+        catalogByModel: {
+          restricted: { capabilities: { edit: false } },
+          disabled: { modes: [] },
+        },
+      },
+      modes: ["generate", "edit"],
+      modesFromCapabilities: (capabilities) =>
+        capabilities.edit ? ["generate", "edit"] : ["generate"],
+    });
+
+    expect(rows.map((entry) => entry.modes)).toEqual([
+      ["generate"],
+      ["generate", "edit"],
+      ["generate"],
+      [],
+    ]);
+  });
+
   it("synthesizes per-model capabilities from capabilitiesByModel with catalogByModel precedence", () => {
     type ImageCapabilities = {
       generate: { maxCount: number; supportsSize?: boolean };

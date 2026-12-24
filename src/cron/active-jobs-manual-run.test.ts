@@ -1,13 +1,9 @@
-// Exercise the manual producer's native mark/clear pair.
-
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
-import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { isCronJobActive, resetCronActiveJobs } from "./active-jobs.js";
-import { cronTestJob } from "./service.fixture-builders.test-support.js";
+import { cronTestDeps, cronTestJob } from "./service.fixture-builders.test-support.js";
 import { CronService } from "./service.js";
 import { setupCronServiceSuite, writeCronStoreSnapshot } from "./service.test-harness.js";
-import type { CronServiceDeps } from "./service/state.js";
+import { createHeldCronRunner } from "./service/ops.test-support.js";
 import type { CronJob } from "./types.js";
 
 const { logger, makeStorePath } = setupCronServiceSuite({
@@ -16,8 +12,6 @@ const { logger, makeStorePath } = setupCronServiceSuite({
 });
 let activeCron: CronService;
 afterEach(() => activeCron?.stop());
-
-type IsolatedRunResult = Awaited<ReturnType<CronServiceDeps["runIsolatedAgentJob"]>>;
 
 function createManualIsolatedJob(id: string, timeoutSeconds?: number): CronJob {
   const now = Date.parse("2025-12-13T17:00:00.000Z");
@@ -30,41 +24,29 @@ function createManualIsolatedJob(id: string, timeoutSeconds?: number): CronJob {
   });
 }
 
-async function createManualRunHarness(
-  jobs: CronJob[],
-  overrides: Partial<
-    Pick<CronServiceDeps, "onIsolatedAgentSetupTimeout" | "runIsolatedAgentJob">
-  > = {},
-) {
-  const store = await makeStorePath();
-  await writeCronStoreSnapshot({ storePath: store.storePath, jobs });
-
-  const entered = createDeferred();
-  const release = createDeferred<IsolatedRunResult>();
-  activeCron = new CronService({
-    scheduler: createTestGatewayScheduler(),
-    nowMs: () => Date.now(),
-    storePath: store.storePath,
-    cronEnabled: true,
-    log: logger,
-    enqueueSystemEvent: () => {},
-    runIsolatedAgentJob: async () => {
-      entered.resolve();
-      return await release.promise;
-    },
-    ...overrides,
-  });
-  return { cron: activeCron, entered, release };
+async function startManualRuns(jobs: CronJob[], onIsolatedAgentSetupTimeout?: () => void) {
+  const { storePath } = await makeStorePath();
+  await writeCronStoreSnapshot({ storePath, jobs });
+  const held = createHeldCronRunner(jobs.length);
+  activeCron = new CronService(
+    cronTestDeps({
+      storePath,
+      log: logger,
+      runIsolatedAgentJob: held.runner,
+      onIsolatedAgentSetupTimeout,
+    }),
+  );
+  await activeCron.start();
+  return { cron: activeCron, started: held.started, release: held.release };
 }
 
 beforeEach(resetCronActiveJobs);
 
 it.each([false, true])("clears a manual run's active marker (throws=%s)", async (fails) => {
   const jobId = "manual-isolated";
-  const { cron, entered, release } = await createManualRunHarness([createManualIsolatedJob(jobId)]);
-  await cron.start();
+  const { cron, started, release } = await startManualRuns([createManualIsolatedJob(jobId)]);
   const run = cron.run(jobId, "force");
-  await entered.promise;
+  await started;
   expect(isCronJobActive(jobId)).toBe(true);
   if (fails) {
     release.reject(new Error("synthetic inner failure"));
@@ -77,36 +59,31 @@ it.each([false, true])("clears a manual run's active marker (throws=%s)", async 
 
 it("sends one setup-timeout notification when concurrent manual runs both stall before runner start", async () => {
   const jobIds = ["manual-setup-timeout-first", "manual-setup-timeout-second"] as const;
-  const bothStarted = createDeferred();
   const onIsolatedAgentSetupTimeout = vi.fn();
-  let startedCount = 0;
-  const { cron } = await createManualRunHarness(
+  const { cron, started, release } = await startManualRuns(
     jobIds.map((id) => createManualIsolatedJob(id, 120)),
-    {
-      onIsolatedAgentSetupTimeout,
-      runIsolatedAgentJob: async () => {
-        startedCount += 1;
-        if (startedCount === 2) {
-          bothStarted.resolve();
-        }
-        return await new Promise<never>(() => {});
-      },
-    },
+    onIsolatedAgentSetupTimeout,
   );
-
-  await cron.start();
 
   const firstRun = cron.run(jobIds[0], "force");
   const secondRun = cron.run(jobIds[1], "force");
-  await bothStarted.promise;
-
-  await vi.advanceTimersByTimeAsync(60_100);
-  await Promise.all([firstRun, secondRun]);
-
-  expect(onIsolatedAgentSetupTimeout).toHaveBeenCalledExactlyOnceWith({
-    job: expect.objectContaining({ id: expect.stringMatching(/^manual-setup-timeout-/) }),
-    error: expect.stringContaining("setup timed out before runner start"),
-    timeoutMs: 60_000,
-  });
-  expect(jobIds.map(isCronJobActive)).toEqual([false, false]);
+  try {
+    await started;
+    await vi.advanceTimersByTimeAsync(60_100);
+    await Promise.all([firstRun, secondRun]);
+    expect(onIsolatedAgentSetupTimeout).toHaveBeenCalledExactlyOnceWith({
+      job: expect.objectContaining({ id: expect.stringMatching(/^manual-setup-timeout-/) }),
+      error: expect.stringContaining("setup timed out before runner start"),
+      timeoutMs: 60_000,
+    });
+    expect(jobIds.map(isCronJobActive)).toEqual([true, true]);
+    release.resolve({ status: "ok", summary: "settled" });
+    await cron.waitForIdle();
+    await vi.waitFor(() => expect(jobIds.map(isCronJobActive)).toEqual([false, false]));
+    expect(onIsolatedAgentSetupTimeout).toHaveBeenCalledOnce();
+  } finally {
+    release.resolve({ status: "ok", summary: "settled" });
+    await Promise.all([firstRun, secondRun]);
+    await cron.waitForIdle();
+  }
 });

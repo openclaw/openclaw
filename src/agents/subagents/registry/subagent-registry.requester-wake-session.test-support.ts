@@ -44,7 +44,6 @@ export function holdRequesterWakeResponses(
         ? gates.get(sourceSessionKey)
         : undefined;
     if (gate) {
-      // Delay the transport response only after the actual controller turn has completed.
       await gate;
       if (emptyReply()) {
         return { result: { payloads: [] } };
@@ -66,6 +65,10 @@ export function createGatewayContext() {
         timeoutMs: options?.timeoutMs,
         signal: options?.signal,
         assertDispatchCurrent: options?.assertCurrent,
+        onDispatch: options?.onDispatch,
+        ...(options?.expectedSessionMutationTarget
+          ? { expectedSessionMutationTarget: options.expectedSessionMutationTarget }
+          : {}),
       }),
     sendNotice: async () => {
       throw new Error("Unexpected lifecycle notice");

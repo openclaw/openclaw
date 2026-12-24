@@ -1,4 +1,3 @@
-// Applies semantic validators for safe-bin command arguments.
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 
 const UNSAFE_SAFE_BIN_WARNINGS = {
@@ -17,7 +16,6 @@ const DENIED_SAFE_BIN_WARNINGS: ReadonlyMap<string, string> = new Map([
   ["gsed", UNSAFE_SAFE_BIN_WARNINGS.sed],
 ]);
 
-/** Normalizes a configured safe-bin entry to its executable basename without Windows suffixes. */
 export function normalizeSafeBinName(raw: string): string {
   const trimmed = normalizeLowercaseStringOrEmpty(raw);
   if (!trimmed) {
@@ -33,12 +31,10 @@ function getDeniedSafeBinWarning(binName?: string): string | undefined {
   return DENIED_SAFE_BIN_WARNINGS.get(normalized);
 }
 
-/** Applies command-specific semantic gates for executables that are risky as broad safeBins. */
 export function validateSafeBinSemantics(binName?: string): boolean {
   return getDeniedSafeBinWarning(binName) === undefined;
 }
 
-/** Lists configured safeBins that need operator warnings because their semantics are broad. */
 export function listRiskyConfiguredSafeBins(entries: Iterable<string>): Array<{
   bin: string;
   warning: string;

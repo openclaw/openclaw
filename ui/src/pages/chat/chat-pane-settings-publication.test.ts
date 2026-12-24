@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
@@ -10,13 +10,9 @@ import { createMountedPanes, refreshPane } from "./chat-pane-mounted.test-suppor
 import { mountSettings, settingsAck, settingsRow } from "./chat-pane-settings.test-support.ts";
 import { switchChatSetting } from "./chat-session.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
-import {
-  installTranscriptDomMocks,
-  resetTranscriptTestDom,
-} from "./components/chat-transcript.test-support.ts";
+import { useTranscriptDom } from "./components/chat-transcript.test-support.ts";
 
-beforeEach(installTranscriptDomMocks);
-afterEach(resetTranscriptTestDom);
+useTranscriptDom();
 
 it.each([
   "unrelated confirmed",
@@ -158,8 +154,6 @@ it.each(["qualified", "global"] as const)(
       const panes = [mount(target.key, "research"), mount(target.key, "research")];
       await Promise.all([main, ...panes].map(refreshPane));
       if (scope === "qualified") {
-        // Finish history's primary projection before a shared publication projects
-        // the independently observed qualified descriptor back into each pane.
         await sessions.refresh({ agentId: "main", force: true });
       }
       expect(sessions.state.agentId).toBe("main");

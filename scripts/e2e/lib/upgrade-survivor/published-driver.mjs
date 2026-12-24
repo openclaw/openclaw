@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// One managed update across the published-driver/candidate boundary, with synthetic state only.
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -14,6 +13,7 @@ import {
 import { runCancelableCommand } from "../../../lib/cancelable-command.mts";
 import { toErrorObject } from "../../../lib/error-format.mts";
 import { hasUnjoinedWork, runManagedCommand } from "../../../lib/managed-child-process.mts";
+import { resolveNpmJsonString } from "../../../lib/npm-json-output.mts";
 import { createPackageDistContentInventoryEntry } from "../../../lib/package-dist-inventory-contract.mts";
 import {
   classifyReleaseTrain,
@@ -50,15 +50,12 @@ import { readSqliteStoreFacts } from "./schema-store-facts.mjs";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 const [candidateArg, artifactsArg, driverTag = "latest", observation] = process.argv.slice(2);
 const differential = observation === "differential";
+const stockCron = observation === "stock-cron";
 const legacySqlite = process.env.OPENCLAW_PUBLISHED_DRIVER_LEGACY_SQLITE === "1";
 const scopedRestore = process.env.OPENCLAW_PUBLISHED_DRIVER_SCOPED_RESTORE === "1";
 const crashGateway = process.env.OPENCLAW_PUBLISHED_DRIVER_CRASH_GATEWAY === "1";
 const linkedRoot = process.env.OPENCLAW_PUBLISHED_DRIVER_LINKED_ROOT === "1";
-// An install-cli.sh-shaped prefix (`tools/node-v<version>` beside a `tools/node` link) is one
-// OpenClaw owns, so an updater with release directories converts it on its first update.
 const ownedPrefix = process.env.OPENCLAW_PUBLISHED_DRIVER_OWNED_PREFIX === "1";
-// After the published updater's update: the candidate updates itself once more ("switch"),
-// or fails its Gateway trial and rolls back ("rollback").
 const followUp = process.env.OPENCLAW_PUBLISHED_DRIVER_FOLLOW_UP ?? "";
 assert(["", "switch", "rollback"].includes(followUp), "Unknown follow-up mode");
 assert.equal(process.platform, "linux", "The managed-service fixture requires Linux");
@@ -76,8 +73,6 @@ assert(
 const candidate = fs.realpathSync(candidateArg);
 const artifacts = path.resolve(artifactsArg);
 fs.mkdirSync(artifacts, { recursive: true });
-// The caller's absolute deadline includes image preparation. Keep diagnostics
-// inside it so the outer Docker owner cannot remove the fixture during capture.
 const cellDeadline = Number(process.env.CELL_DEADLINE_EPOCH_SECONDS) * 1000;
 assert(
   Number.isSafeInteger(cellDeadline) && cellDeadline > 0,
@@ -130,7 +125,6 @@ function writeJson(name, value) {
   fs.writeFileSync(path.join(artifacts, `${name}.json`), `${JSON.stringify(value, null, 2)}\n`);
 }
 
-/** Record the fixture's package link without inferring the updater's release layout. */
 function describeLinkedRoot() {
   const stat = fs.lstatSync(packageRoot);
   return {
@@ -146,8 +140,8 @@ async function run(name, command, args, allowFailure = false, commandEnv = env, 
   const diagnostic = name === "recorded-run" || name === "stop-service";
   const deadline = diagnostic ? cellDeadline - 5_000 : workDeadline;
   const cap = name === "recorded-run" ? 20_000 : name === "stop-service" ? 5_000 : Infinity;
-  // Each managed command can spend another 5s terminating and 5s draining.
   const timeoutMs = Math.min(cap, deadline - started - (diagnostic ? 10_000 : 0));
+  const elapsedStart = performance.now();
   fs.writeFileSync(path.join(artifacts, "phase.txt"), `${name}\n`);
   const out = fs.openSync(path.join(artifacts, `${name}.stdout`), "w");
   const err = fs.openSync(path.join(artifacts, `${name}.stderr`), "w");
@@ -186,10 +180,11 @@ async function run(name, command, args, allowFailure = false, commandEnv = env, 
     fs.closeSync(err);
   }
   const exitCode = failure?.code === "ETIMEDOUT" ? 124 : result.exitCode || 1;
-  console.log(`${name}: exit=${result.status} durationMs=${Date.now() - started}`);
+  const durationMs = Math.round(performance.now() - elapsedStart);
+  console.log(`${name}: exit=${result.status} durationMs=${durationMs}`);
   writeJson(`${name}-exit`, {
     ...result,
-    durationMs: Date.now() - started,
+    durationMs,
     error: failure ? String(failure) : undefined,
     code: failure?.code,
     processTreeState: hasUnjoinedWork(failure) ? "unjoined" : "terminated",
@@ -307,8 +302,12 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     let driverVersion = driverTag;
     if (driverTag === "latest") {
       await run("resolve-driver", "npm", ["view", "openclaw@latest", "version", "--json"]);
-      driverVersion = JSON.parse(
-        fs.readFileSync(path.join(artifacts, "resolve-driver.stdout"), "utf8"),
+      driverVersion = resolveNpmJsonString(
+        JSON.parse(fs.readFileSync(path.join(artifacts, "resolve-driver.stdout"), "utf8")),
+      );
+      assert(
+        driverVersion,
+        "npm latest must return a version string or a single-element string array",
       );
     }
     const driverRelease = parseReleaseVersion(driverVersion);
@@ -331,9 +330,6 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     }
     assert.equal(readJson(path.join(packageRoot, "package.json")).version, driverVersion);
     if (linkedRoot) {
-      // Proposed layout, not shipped: each release in its own directory behind a linked
-      // package path. A downgrade from such a release would leave a published updater on that
-      // layout, and it must still update.
       const releaseRoot = path.join(prefix, "releases", driverVersion, "lib/node_modules/openclaw");
       fs.mkdirSync(path.dirname(releaseRoot), { recursive: true });
       fs.renameSync(packageRoot, releaseRoot);
@@ -344,8 +340,6 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     await run("candidate-build", "tar", ["-xOf", candidate, "package/dist/build-info.json"]);
     let build = output("candidate-build");
     let candidatePackage = candidate;
-    // Main can lag its published driver between a release and its forward-port.
-    // Relabel only this synthetic fixture, preserving an actual selector upgrade.
     const fixtureVersion = publishedDriverFixtureVersion(build.version, driverVersion);
     if (fixtureVersion !== build.version) {
       candidatePackage = await relabelCandidate(build.version, fixtureVersion);
@@ -389,11 +383,7 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       });
     };
 
-    // The 9.9 incident has no service: it is the updater itself that holds the shared WAL open.
-    // Starting a Gateway first, or probing one afterwards, would test a different journey.
     if (differential && driverVersion === "2026.9.9") {
-      // A config command would initialize old SQLite state before the updater; the report starts
-      // with only the raw config file. Leave the first shared database open to the updater itself.
       const offlineEnv = {
         HOME: accountHome,
         PATH: env.PATH,
@@ -486,7 +476,7 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       }
       return target;
     };
-    const config = {
+    let config = {
       gateway: {
         mode: "local",
         port,
@@ -504,6 +494,16 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         },
       },
     };
+    if (stockCron) {
+      await run("stock-setup", "openclaw", [
+        "setup",
+        "--baseline",
+        "--workspace",
+        path.join(runtime, "workspaces", "main"),
+        "--json",
+      ]);
+      config = { ...readJson(env.OPENCLAW_CONFIG_PATH), gateway: config.gateway };
+    }
     for (const agent of Object.values(config.agents.entries)) {
       fs.mkdirSync(agent.workspace, { recursive: true });
     }
@@ -518,8 +518,6 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     if (legacySqlite) {
       seedPublishedDriverSessionSources(state);
     }
-    // PRs start from the serving Gateway's state; main/release proofs also seed
-    // Doctor's broader repair state before exercising the same managed update.
     if (legacySqlite || process.env.GITHUB_EVENT_NAME !== "pull_request") {
       await run("seed-state", "openclaw", ["doctor", "--fix", "--non-interactive"]);
     }
@@ -573,6 +571,25 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       return gatewayListenerPid(Number(supervisorPid.trim()), port, pid, previousPid);
     };
     const beforePid = await servicePid("gateway-before");
+    let stockReminder;
+    if (stockCron) {
+      stockReminder = await gateway("stock-reminder", "cron.add", {
+        name: "Annual review",
+        schedule: { kind: "cron", expr: "0 12 1 1 *", tz: "UTC" },
+        sessionTarget: "main",
+        wakeMode: "now",
+        payload: { kind: "systemEvent", text: "Review the annual project plan." },
+      });
+      const { jobs } = await gateway("stock-cron-before", "cron.list", { includeDisabled: true });
+      assert(
+        jobs.some((job) => job.declarationKey === "memory-core:memory-dreaming-promotion"),
+        "Stock baseline did not create managed Dreaming",
+      );
+      assert(
+        jobs.some((job) => job.payload.kind === "heartbeat"),
+        "Stock baseline did not create its heartbeat",
+      );
+    }
     const sessions = [];
     for (const incognito of [false, true]) {
       const kind = incognito ? "incognito" : "durable";
@@ -601,8 +618,6 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       sessions.push({ kind, marker, params, sessionId: created.sessionId });
     }
     const inspectIncognito = (name) => {
-      // Published updaters swap inside the directory behind a linked package path, so their
-      // backups land beside the link's target.
       const packageParents = [
         path.dirname(packageRoot),
         ...(linkedRoot ? [path.dirname(fs.realpathSync(packageRoot))] : []),
@@ -616,8 +631,6 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       writeJson(name, assertNoIncognitoArtifacts([state, ...backups], sessions[1].marker));
     };
     inspectIncognito("incognito-artifacts-before");
-    // Seed retained 2026.9.7 state after baseline setup: newer published Doctors
-    // reject these sidecars, while candidate repair must carry them unchanged.
     const orphanSidecar = path.join(state, "credentials/auth-profiles", `${"e".repeat(32)}.json`);
     const orphanSidecarBytes = `${JSON.stringify({
       version: 1,
@@ -633,7 +646,6 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     fs.mkdirSync(path.dirname(orphanSidecar), { recursive: true });
     fs.writeFileSync(orphanSidecar, orphanSidecarBytes, { mode: 0o600 });
     if (crashGateway) {
-      // The service pid file names its supervisor, not the Gateway holding state.
       const lockPath = path.join(
         state,
         "tmp",
@@ -648,7 +660,6 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         "import fs from 'node:fs'; const until = Date.now() + 5000; while (fs.existsSync('/proc/' + process.argv[1])) { if (Date.now() >= until) process.exit(1); await new Promise(r => setTimeout(r, 10)); }",
         String(holder.pid),
       ]);
-      // Settle the supervisor before its restart timer, without a clean Gateway shutdown.
       await run("stop-crashed-service", "systemctl", [
         "--user",
         "stop",
@@ -668,12 +679,9 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       render: { ...retainedWikiConfig.render, preserveHumanBlocks: false },
       obsidian: { ...retainedWikiConfig.obsidian, openAfterWrites: true },
     };
-    // Ollama setup in 2026.11.6 saved the full window as the output cap. A user
-    // can author the same value; the published updater's --yes is not consent to remove it.
     const cloudModel = "deepseek-v4.1-flash:cloud";
     if (scopedRestore) {
       const beforeUpdate = readJson(env.OPENCLAW_CONFIG_PATH);
-      // Admission must not open the populated session store as current while inventorying a fresh agent.
       beforeUpdate.agents.entries.main.sandbox = { mode: "all", scope: "session" };
       beforeUpdate.agents.entries.fresh = {};
       beforeUpdate.plugins.entries ??= {};
@@ -706,13 +714,9 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     } catch (error) {
       updateFailure = toErrorObject(error, "Published updater failed");
     }
-    // Record the layout the updater left whether or not it succeeded: a published updater that
-    // cannot handle a linked package path is the failure this mode exists to explain.
     if (linkedRoot) {
       writeJson("linked-root-after", describeLinkedRoot());
     }
-    // Public status belongs after updater settlement and before fixture teardown.
-    // A failed query is secondary to the original update outcome.
     if (updateFailure) {
       failures.push(updateFailure);
       if (hasUnjoinedWork(updateFailure)) {
@@ -770,7 +774,6 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       throw updateFailure;
     }
     const result = output("update");
-    // Since 2026.12.1 the driver's JSON output is the durable run, not its legacy wrapper.
     const resultRun = reportsRun ? result : result.run;
     const recorded = output("recorded-run").lastRun;
     assert(recorded, "Update omitted its durable run");
@@ -780,7 +783,6 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     assert.equal(recorded.phase, "finished");
     assert.equal(recorded.status, "succeeded");
     assert.equal(result.after?.version, build.version);
-    // Public status identifies the serving release independently of the installed npm frontend.
     const selectedPackageRelease = output("recorded-run").packageReleases?.find(
       (release) => release.selected,
     );
@@ -798,7 +800,6 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         "Update status selected a different serving package root",
       );
     }
-    // Candidate compatibility for 2026.9.3-9.8 updaters, not this driver's cap.
     const installedTree = await measureInstalledPackageTree(fs.realpathSync(servingPackageRoot));
     writeJson("installed-tree", {
       entries: installedTree.entries,
@@ -833,6 +834,19 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       }
     }
     inspectIncognito("incognito-artifacts-after");
+    if (stockReminder) {
+      const { jobs } = await gateway("stock-cron-after", "cron.list", { includeDisabled: true });
+      const reminder = jobs.find((job) => job.id === stockReminder.id);
+      assert(reminder, "Update lost the authored reminder");
+      assert.deepEqual(reminder.payload, stockReminder.payload);
+      assert.deepEqual(reminder.schedule, stockReminder.schedule);
+      assert.equal(reminder.enabled, stockReminder.enabled);
+      assert.equal(reminder.agentId, stockReminder.agentId);
+      assert(
+        jobs.every((job) => job.declarationKey !== "memory-core:memory-dreaming-promotion"),
+        "Update left managed Dreaming pending",
+      );
+    }
     if (sqliteBefore) {
       const converted =
         publishedDriverActivationPath({
@@ -898,7 +912,7 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     assert.deepEqual(
       evaluateInstalledPackageBudget(installedTree),
       [],
-      `Candidate package exceeds the 2026.9.3-9.8 updater compatibility budget (${installedTree.entries} entries, ${installedTree.bytes} bytes); see docs/ci/release-validation/package-acceptance.md#installed-package-tree-budget`,
+      `Candidate package exceeds the 2026.9.3-9.8 updater compatibility budget (${installedTree.entries} entries, ${installedTree.bytes} bytes); see contributing/ci/release-validation/package-acceptance.md#installed-package-tree-budget`,
     );
     if (scopedRestore) {
       const afterUpdate = readJson(env.OPENCLAW_CONFIG_PATH);
@@ -937,7 +951,6 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     }
 
     if (followUp) {
-      // Each follow-up runs the installed candidate's own updater.
       const firstReleaseRoot = fs.realpathSync(servingPackageRoot);
       const firstBytes = () =>
         ["package.json", "dist/build-info.json"].map((file) =>

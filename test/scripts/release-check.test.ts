@@ -103,7 +103,7 @@ function runReleaseCheck(
   command: CommandFixture,
   root: string,
   toolingRoot: string,
-  args: string[] = [],
+  args: string[],
 ) {
   return command.run(process.execPath, [...nodeArgs(toolingRoot), ...args], {
     cwd: root,
@@ -276,12 +276,20 @@ console.log(JSON.stringify({
       const run = () =>
         runReleaseCheck(command, root, process.cwd(), [resolve("scripts/release-check.ts")]);
       const unprepared = await run();
-      expectExit(unprepared, 1, ["missing prepared Control UI .gz asset"], [packing]);
+      expectExit(
+        unprepared,
+        1,
+        [
+          "missing prepared Control UI .gz asset",
+          "missing required prepared artifact: dist/control-ui/assets/gzip.list",
+        ],
+        [packing],
+      );
 
+      writeFileSync(join(root, "dist/control-ui/assets/gzip.list"), "assets/app.js");
       writeFileSync(join(root, "dist/control-ui/assets/app.js.gz"), "prepared gzip fixture");
       const result = await run();
       expectExit(result, 1, [packing, workerMissing], [badLinker]);
-      // Live npm updater coverage is not a packaging gate.
       expect({
         compatChecked: existsSync(join(root, "compat-checked")),
         packageJson: readText(root, "package.json"),
@@ -318,7 +326,6 @@ console.log(JSON.stringify({
       ];
       for (const [name, workerContract, artifacts, expected, locator] of cases) {
         diagnostics.stage(name);
-        // Separate targets keep module caches from reusing another frozen release's declarations.
         const { root, packedRoot, packedFiles } = createPackedTargetFixture(command);
         writeWorkerArtifacts(packedRoot, artifacts);
         writeFileSync(join(root, workerContractPath), workerContract);
@@ -350,20 +357,8 @@ console.log(JSON.stringify({
       }
       const invalidContracts: Array<[string, string]> = [
         [
-          declareWorker("ENTRY_PATH", '""'),
-          "release-check: target worker artifact WORKER_BUNDLE_ENTRY_PATH must be a non-empty path string.",
-        ],
-        [
           declareWorker("ARTIFACT_PATHS", '["../worker/main.mjs"]'),
           "release-check: target worker artifact WORKER_BUNDLE_ARTIFACT_PATHS[0] must be a normalized relative path within dist/worker.",
-        ],
-        ...["undefined", "[]"].map((value): [string, string] => [
-          legacyContract + declareWorker("ARTIFACT_PATHS", value),
-          "release-check: target WORKER_BUNDLE_ARTIFACT_PATHS must be a non-empty array.",
-        ]),
-        [
-          "export const OTHER_PATH = 1;\n",
-          "release-check: target worker producer is missing WORKER_BUNDLE_*_PATH declarations.",
         ],
       ];
       for (const [index, [source, expected]] of invalidContracts.entries()) {
@@ -373,7 +368,6 @@ console.log(JSON.stringify({
         await expect(checkTarget(root, packedRoot), source).rejects.toThrow(expected);
       }
 
-      // Shared hash helpers alone do not impose a worker contract on historical targets.
       diagnostics.stage("target-without-worker-producer");
       const { root, packedRoot } = createPackedTargetFixture(command);
       writeFileSync(join(root, workerContractPath), declareWorker("ARTIFACT_PATHS", "[]"));

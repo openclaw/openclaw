@@ -1,7 +1,6 @@
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { withCommandProcessScope } from "../../process/exec-spawn.js";
 
-/** Restore service custody only after update and Doctor commands have settled. */
 export async function settleUpdateDoctorMaintenance<T extends object>(
   outcome: T | { error: unknown },
   restore: () => Promise<void>,

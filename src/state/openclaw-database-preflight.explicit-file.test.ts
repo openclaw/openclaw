@@ -192,7 +192,6 @@ it("repairs fractional trace timestamps while captured doctor migration advances
   ).sql;
   const flexibleCreateSql = strictCreateSql.replace(/\s+STRICT$/u, "");
   expect(flexibleCreateSql).not.toBe(strictCreateSql);
-  // The synthetic pre-STRICT database predates this placement index.
   legacy.exec(`
     ALTER TABLE worker_session_placements DROP COLUMN confirmed_loss_recovery_json;
     DROP INDEX idx_worker_session_placements_environment;
@@ -359,7 +358,6 @@ it.each([false, true])(
       if (!absent) {
         expect(projection(database.db)).toEqual(migratedProjection);
         expectRows(database.db, "SELECT * FROM local_workspace_manifest_nodes", []);
-        // Converted baselines may retain their root without the old full document.
         database.db.exec(`SAVEPOINT converted_baseline;
           UPDATE local_workspace_projections SET baseline_json = NULL;
           ROLLBACK TO converted_baseline;
@@ -412,7 +410,6 @@ function createStateDatabase(filename = "candidate.sqlite") {
   const databasePath = path.join(stateDir, filename);
   fs.mkdirSync(path.dirname(databasePath), { recursive: true });
   using database = openRawDatabase(databasePath);
-  // Match production bootstrap: one durable commit, not one per schema object.
   runSqliteImmediateTransactionSync(database, () => {
     database.exec(
       `${OPENCLAW_STATE_SCHEMA_SQL};

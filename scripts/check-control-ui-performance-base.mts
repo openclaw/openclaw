@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Compare fully prepared source revisions with their own locked dependencies.
 import childProcess from "node:child_process";
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -30,8 +29,6 @@ function run(
   acceptFailure = false,
 ): boolean {
   const result = childProcess.spawnSync(command, args, { cwd, env, stdio: "inherit" });
-  // A historical source mismatch may exit nonzero; a signal means no trustworthy
-  // build outcome exists and must never enter the absolute-only fallback.
   if (result.error || result.signal !== null || result.status === null) {
     throw new Error(
       `${path.basename(command)} failed (${result.signal ?? result.status ?? "launch"})`,
@@ -69,9 +66,33 @@ function viteBuildArgs(uiRoot: string): string[] {
 }
 
 async function main(): Promise<void> {
-  const [baseRef, ...extra] = process.argv.slice(2);
-  if (!baseRef || extra.length > 0 || !/^[0-9a-f]{40}$/u.test(baseRef)) {
-    throw new Error("Usage: pnpm ui:check-performance:base <full-base-commit-sha>");
+  const args = process.argv.slice(2);
+  let baseRef: string | undefined;
+  let exportBaseDistDir: string | undefined;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (arg === "--export-base-dist") {
+      const next = args[i + 1];
+      if (!next || exportBaseDistDir !== undefined) {
+        throw new Error(
+          "Usage: pnpm ui:check-performance:base <full-base-commit-sha> [--export-base-dist <dir>]",
+        );
+      }
+      exportBaseDistDir = path.resolve(repoRoot, next);
+      i += 1;
+      continue;
+    }
+    if (baseRef !== undefined || !/^[0-9a-f]{40}$/u.test(arg)) {
+      throw new Error(
+        "Usage: pnpm ui:check-performance:base <full-base-commit-sha> [--export-base-dist <dir>]",
+      );
+    }
+    baseRef = arg;
+  }
+  if (!baseRef) {
+    throw new Error(
+      "Usage: pnpm ui:check-performance:base <full-base-commit-sha> [--export-base-dist <dir>]",
+    );
   }
   const base = resolveCommit(baseRef);
   const head = resolveCommit("HEAD");
@@ -88,7 +109,6 @@ async function main(): Promise<void> {
     `Control UI comparison: working-tree head ${head}; base ${base}; Node ${process.version}; Vite ${viteVersion}; Pako ${pakoVersion}`,
   );
 
-  // Native direct-run guards compare canonical module paths with argv paths.
   const temporaryRoot = fs.mkdtempSync(
     path.join(fs.realpathSync(os.tmpdir()), "openclaw-ui-performance-base-"),
   );
@@ -108,27 +128,21 @@ async function main(): Promise<void> {
     const baseEnv = {
       ...buildEnv,
       OPENCLAW_DEV_SOURCE_ROOT: baseRoot,
-      // A runner may redirect modules to its candidate cache. Share only the package store.
       PNPM_CONFIG_MODULES_DIR: "node_modules",
       PNPM_CONFIG_VIRTUAL_STORE_DIR: path.join(baseRoot, "node_modules/.pnpm"),
     };
-    // Install failures are not historical build failures: never fall back to absolute budgets.
     run(
       "pnpm",
       ["install", "--frozen-lockfile", "--ignore-scripts", "--prefer-offline"],
       baseRoot,
       baseEnv,
     );
-    // Ignored plugin distributions are source inputs too. Each revision must
-    // produce its own assets before Vite or input equality can compare them.
     let basePreparationPassed = true;
     for (const [sourceRoot, env] of [
       [repoRoot, candidateEnv],
       [baseRoot, baseEnv],
     ] as const) {
       if (sourceRoot === baseRoot) {
-        // Candidate preparation produces the pinned archives excluded by git archive.
-        // Missing historical cache inputs still leave qualification to the real build.
         await copyWorkerNativeArchiveCache(
           repoRoot,
           baseRoot,
@@ -155,7 +169,6 @@ async function main(): Promise<void> {
       }
     }
 
-    // Run each locked Vite directly, leaving budget policy with the candidate.
     const candidateUiRoot = path.join(repoRoot, "ui");
     const baseUiRoot = path.join(baseRoot, "ui");
     run(process.execPath, viteBuildArgs(candidateUiRoot), candidateUiRoot, candidateEnv);
@@ -171,10 +184,7 @@ async function main(): Promise<void> {
         identicalInputs =
           candidateInputs.inputSignature(consumedInputs) ===
           baseInputs.inputSignature(consumedInputs);
-      } catch {
-        // Historical input capture may be unavailable. The existing base build
-        // owns that outcome and its absolute-budget fallback below.
-      }
+      } catch {}
     }
     if (identicalInputs) {
       console.log("Control UI comparison: identical build inputs; reusing candidate as base.");
@@ -189,16 +199,44 @@ async function main(): Promise<void> {
       loader,
       "scripts/check-control-ui-precompressed-assets.mts",
     ]);
+    const writeExportStatus = (
+      payload: { status: "exported" | "identical" } | { status: "unavailable"; reason: string },
+    ) => {
+      if (!exportBaseDistDir) {
+        return;
+      }
+      try {
+        fs.mkdirSync(exportBaseDistDir, { recursive: true });
+        fs.writeFileSync(
+          path.join(exportBaseDistDir, ".export-status.json"),
+          JSON.stringify(payload),
+          { encoding: "utf8", flag: "wx" },
+        );
+      } catch {
+        // Best-effort status marker; workflow treats a missing PR status marker as unavailable.
+      }
+    };
+    if (exportBaseDistDir) {
+      assertRealOutputRoot(exportBaseDistDir);
+      if (fs.existsSync(exportBaseDistDir)) {
+        throw new Error(
+          `Refusing to overwrite existing --export-base-dist directory: ${exportBaseDistDir}`,
+        );
+      }
+    }
     if (!baseBuildPassed) {
       console.warn(
         "Base Control UI source does not build; enforcing candidate absolute budgets without a differential comparison.",
       );
+      writeExportStatus({
+        status: "unavailable",
+        reason: "Base Control UI source does not build",
+      });
       run(process.execPath, ["--import", loader, "scripts/check-control-ui-performance.mts"]);
       return;
     }
     const baseDist = identicalInputs ? candidateDist : path.join(baseRoot, "dist/control-ui");
     const baseAssets = path.join(baseDist, "assets");
-    // Measure both CSS outputs with the candidate's canonical compressor.
     for (const entry of identicalInputs
       ? []
       : fs.readdirSync(baseAssets, { withFileTypes: true })) {
@@ -216,6 +254,27 @@ async function main(): Promise<void> {
     if (!identicalInputs) {
       console.log("Base CSS sidecars normalized with the candidate's canonical compressor.");
     }
+    if (exportBaseDistDir) {
+      if (identicalInputs) {
+        writeExportStatus({ status: "identical" });
+      } else {
+        try {
+          fs.mkdirSync(path.dirname(exportBaseDistDir), { recursive: true });
+          fs.cpSync(baseDist, exportBaseDistDir, { recursive: true, dereference: true });
+          writeExportStatus({ status: "exported" });
+        } catch (exportError: unknown) {
+          fs.rmSync(exportBaseDistDir, { recursive: true, force: true });
+          const detail = exportError instanceof Error ? exportError.message : String(exportError);
+          writeExportStatus({
+            status: "unavailable",
+            reason: `failed to export baseline UI dist (${detail})`,
+          });
+          console.warn(
+            `WARN [export-base-dist]: failed to export baseline UI dist (${detail}); continuing without exported baseline.`,
+          );
+        }
+      }
+    }
     try {
       run(process.execPath, [
         "--import",
@@ -225,8 +284,6 @@ async function main(): Promise<void> {
         baseDist,
       ]);
     } catch (comparisonError) {
-      // Attribute a completed failure before its paired archive is retired. An
-      // interrupted or unlaunchable child must not dispatch more diagnostic work.
       if (comparisonError instanceof CommandExitError) {
         for (const [label, dist] of [
           ["candidate", candidateDist],

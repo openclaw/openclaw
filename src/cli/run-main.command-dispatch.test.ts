@@ -1,5 +1,4 @@
 import "../test-utils/prepare-compiled-subprocesses.js";
-// Register fixture mocks before modules that consume them.
 // oxfmt-ignore
 import {
   installRunMainTestHooks,
@@ -26,6 +25,7 @@ import {
   hasEnvHttpProxyAgentConfiguredMock,
   ensureGlobalUndiciEnvProxyDispatcherMock,
   runTuiCliActionMock,
+  inspectCliGatewayServiceInstallationMock,
   commanderParseAsyncMock,
   progressDoneMock,
   createCliProgressMock,
@@ -39,6 +39,10 @@ import {
 import { AsyncLocalStorage } from "node:async_hooks";
 import process from "node:process";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+  ensureGatewayServiceInstallationReady,
+  getGatewayServiceInstallation,
+} from "../infra/gateway-service-installation-context.js";
 import { setLoggerOverride } from "../logging/logger.js";
 import { loggingState } from "../logging/state.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -741,4 +745,53 @@ describe("runCli exit behavior", () => {
     expect(createCliProgressMock).not.toHaveBeenCalled();
     expect(parseAsync).toHaveBeenCalledWith(cliArgs(...args));
   });
+
+  it("defers gateway service inspection for gateway-mode tui and populates it lazily on demand", async () => {
+    const fakeInstallation = {
+      root: "/opt/openclaw",
+      version: "2026.12.1",
+      cliVersion: "2026.12.2",
+      databasePath: "/var/lib/openclaw/state/openclaw.sqlite",
+    };
+    inspectCliGatewayServiceInstallationMock.mockResolvedValue(fakeInstallation);
+    let beforeDemand: ReturnType<typeof getGatewayServiceInstallation>;
+    let afterDemand: ReturnType<typeof getGatewayServiceInstallation>;
+    tryRouteCliMock.mockImplementationOnce(async () => {
+      beforeDemand = getGatewayServiceInstallation();
+      expect(inspectCliGatewayServiceInstallationMock).not.toHaveBeenCalled();
+      await ensureGatewayServiceInstallationReady();
+      await ensureGatewayServiceInstallationReady();
+      afterDemand = getGatewayServiceInstallation();
+      return true;
+    });
+
+    await runCli(cliArgs("tui"));
+
+    expect(beforeDemand).toBeUndefined();
+    expect(afterDemand).toEqual(fakeInstallation);
+    expect(inspectCliGatewayServiceInstallationMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([["tui", "--local"], ["chat"], ["terminal"]])(
+    "keeps eager gateway service inspection for %j",
+    async (...args) => {
+      const fakeInstallation = {
+        root: "/opt/openclaw",
+        version: "2026.12.1",
+        cliVersion: "2026.12.2",
+        databasePath: "/var/lib/openclaw/state/openclaw.sqlite",
+      };
+      inspectCliGatewayServiceInstallationMock.mockResolvedValue(fakeInstallation);
+      let observed: ReturnType<typeof getGatewayServiceInstallation>;
+      tryRouteCliMock.mockImplementationOnce(async () => {
+        observed = getGatewayServiceInstallation();
+        return true;
+      });
+
+      await runCli(cliArgs(...args));
+
+      expect(inspectCliGatewayServiceInstallationMock).toHaveBeenCalledTimes(1);
+      expect(observed).toEqual(fakeInstallation);
+    },
+  );
 });

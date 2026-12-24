@@ -24,6 +24,12 @@ export function formatUnknownChannelMessage(params: { channel: string }): string
   )} to see configured and installable channels.`;
 }
 
+export function formatChannelPluginNotInstalledMessage(params: { id: string }): string {
+  return `Channel plugin "${params.id}" is not installed. Run ${formatCliCommand(
+    `openclaw channels add --channel ${params.id}`,
+  )} first.`;
+}
+
 export function formatUnsupportedChannelActionMessage(params: {
   channel: string;
   action: string;

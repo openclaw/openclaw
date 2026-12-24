@@ -227,9 +227,7 @@ it("avoids text copies of omitted message objects when SQLite supports binary JS
   try {
     nativeJson.prepare("SELECT jsonb_extract('{}', '$')").get();
     supportsBinaryJson = true;
-  } catch {
-    // The supported SQLite 3.44 line exercises the text fallback below.
-  }
+  } catch {}
   try {
     await withHistory("context-navigation-copies", async ({ scope, source, verifyRead }) => {
       const marker = "omitted-message-object:";
@@ -238,7 +236,6 @@ it("avoids text copies of omitted message objects when SQLite supports binary JS
       const expected = source.buildSessionContext().messages.slice(-1);
       const database = openOpenClawAgentDatabase({ agentId: "main", path: scope.storePath });
       const payload = transcriptEventJsonSql(database.db).compile(getNodeSqliteKysely(database.db));
-      // Exercise native identity projection on both JSONB and SQLite 3.44.
       expect(
         database.db
           .prepare(`UPDATE transcript_events SET event_json = ${payload.sql},
@@ -249,7 +246,6 @@ it("avoids text copies of omitted message objects when SQLite supports binary JS
           .run(scope.sessionId, scope.sessionId, omittedId).changes,
       ).toBe(1);
       let messageObjectCopies = 0;
-      // Preserve SQLite extraction while observing whole-message text intermediates.
       requireNativeSqliteDatabase(database.db).function(
         "json_extract",
         { deterministic: true },
@@ -613,7 +609,6 @@ it.each(["sync", "async"])(
               ? await SessionManager.openModelContextAsync(scope, options)
               : SessionManager.openModelContext(scope, options);
           if (mode === "sync") {
-            // One decode to size the omission, then one to hydrate the selected result.
             expect(decompress).toHaveBeenCalledTimes(2);
           }
         } finally {
@@ -794,7 +789,6 @@ it.each([false, true])(
 it("shows a fork a still-running tool call as pending without writing the source", async () => {
   await withHistory("fork-running-tool", async ({ source, workspaceDir, verifyRead }) => {
     await source.appendMessageAsync(makeUserMessage("Run the probe", 1));
-    // One call of the batch finished; the other is still running.
     await source.appendMessageAsync(
       makeAgentAssistantMessage({
         content: [toolCall("done"), toolCall("running")],
@@ -841,46 +835,137 @@ it("shows a fork a still-running tool call as pending without writing the source
   });
 });
 
-it("gives a fork the session's tool-result projection checkpoint", async () => {
-  await withHistory("fork-cache-ttl-checkpoint", async ({ source, workspaceDir }) => {
-    await source.appendMessageAsync(makeUserMessage("Read the file", 1));
-    appendCalls(source, "sent");
-    appendResult(source, "sent");
-    const frozen = { key: "tool:sent", sourceHash: "synthetic-hash" };
-    await source.appendCustomEntryAsync("openclaw.cache-ttl", {
-      prunedToolResults: [],
-      ambiguousToolResultBaseKeys: [],
-      frozenToolResults: [frozen],
+it.each([false, true])(
+  "gives a fork the tool-result projection checkpoint (compacted: %s)",
+  async (compact) => {
+    await withHistory(`fork-cache-ttl-checkpoint-${compact}`, async ({ source, workspaceDir }) => {
+      await source.appendMessageAsync(makeUserMessage("Read the file", 1));
+      appendCalls(source, "sent");
+      appendResult(source, "sent");
+      const frozen = { key: "tool:sent", sourceHash: "synthetic-hash" };
+      await source.appendCustomEntryAsync("openclaw.cache-ttl", {
+        prunedToolResults: [],
+        ambiguousToolResultBaseKeys: [],
+        frozenToolResults: [frozen],
+      });
+      const added = { key: "tool:later", sourceHash: "later-hash" };
+      if (compact) {
+        const kept = await source.appendMessageAsync(makeUserMessage("Kept question", 2));
+        const unchanged = { set: [], remove: [] };
+        await source.appendCustomEntryAsync("openclaw.cache-ttl", {
+          cacheTtlDelta: {
+            prunedToolResults: unchanged,
+            ambiguousToolResultBaseKeys: unchanged,
+            frozenToolResults: { set: [added], remove: [] },
+          },
+        });
+        await source.appendCompactionAsync("Earlier conversation summarized", kept!, 100);
+      }
+      const { anchor } = await source.appendMessageWithTranscriptAnchorAsync(
+        makeAgentAssistantMessage({ content: [{ type: "text", text: "done" }] }),
+      );
+      assert(anchor);
+      let checkpoint: CacheTtlCheckpoint | undefined;
+      runEmbeddedAgent.mockImplementationOnce(async ({ sessionManager }) => {
+        assert(sessionManager);
+        checkpoint = readCacheTtlCheckpoint(
+          sessionManager[sessionManagerReadToolResultProjectionEntries](),
+        );
+        return { meta: { durationMs: 1 } };
+      });
+      const outcome = await runSessionFork(
+        {
+          config: {},
+          source: anchor,
+          prompt: "Review",
+          tools: [],
+          runId: "checkpoint-fork",
+          owner: "core:test",
+          model: { provider: "openai", model: "gpt-test" },
+          workspaceDir,
+          timeoutMs: 1_000,
+        },
+        async (result) => result,
+      );
+      expect(outcome).toMatchObject({ ok: true });
+      expect(checkpoint?.snapshot.frozenToolResults).toEqual(compact ? [frozen, added] : [frozen]);
     });
+  },
+);
+
+it("gives a fork the same messages as a turn before and after compaction", async () => {
+  await withHistory("fork-compacted-context", async ({ scope, source, workspaceDir }) => {
+    const reply = async (text: string) => {
+      const { anchor } = await source.appendMessageWithTranscriptAnchorAsync(
+        makeAgentAssistantMessage({ content: [{ type: "text", text }] }),
+      );
+      assert(anchor);
+      return anchor;
+    };
+    const readTurn = async () =>
+      (
+        await SessionManager.openModelContextAsync(scope, {
+          limits: { maxBytes: 65_536, maxEvents: 64 },
+        })
+      ).buildSessionContext().messages;
+    const readFork = async (anchor: Awaited<ReturnType<typeof reply>>) => {
+      let messages: Awaited<ReturnType<typeof readTurn>> | undefined;
+      runEmbeddedAgent.mockImplementationOnce(async ({ sessionManager }) => {
+        messages = sessionManager?.buildSessionContext().messages;
+        return { meta: { durationMs: 1 } };
+      });
+      const outcome = await runSessionFork(
+        {
+          config: {},
+          source: anchor,
+          prompt: "Review",
+          tools: [],
+          runId: `fork-${anchor.entryId}`,
+          owner: "core:test",
+          model: { provider: "openai", model: "gpt-test" },
+          workspaceDir,
+          timeoutMs: 1_000,
+        },
+        async (result) => result,
+      );
+      expect(outcome).toMatchObject({ ok: true });
+      return messages;
+    };
+
+    await source.appendMessageAsync(makeUserMessage("Early question", 1));
+    const early = await reply("Early answer");
+    const kept = await source.appendMessageAsync(makeUserMessage("Kept question", 2));
+    appendCalls(source, "kept");
+    appendResult(source, "kept");
+    const beforeCompaction = await reply("Kept answer");
+    const uncompacted = await readTurn();
+    expect(uncompacted).toHaveLength(6);
+    expect(await readFork(beforeCompaction)).toEqual(uncompacted);
+
+    await source.appendCompactionAsync("Earlier conversation summarized", kept!, 100);
+    await source.appendMessageAsync(makeUserMessage("Latest question", 3));
+    const latest = await reply("Latest answer");
+    const compacted = await readTurn();
+    expect(compacted[0]).toMatchObject({ role: "compactionSummary" });
+    expect(await readFork(latest)).toEqual(compacted);
+
+    expect(await readFork(beforeCompaction)).toEqual(uncompacted);
+    expect(await readFork(early)).toEqual(uncompacted.slice(0, 2));
+  });
+});
+
+it("finds the latest message for a fork when compaction kept no messages", async () => {
+  await withHistory("fork-latest-message", async ({ scope, source }) => {
+    await source.appendMessageAsync(makeUserMessage("Early question", 1));
     const { anchor } = await source.appendMessageWithTranscriptAnchorAsync(
-      makeAgentAssistantMessage({ content: [{ type: "text", text: "done" }] }),
+      makeAgentAssistantMessage({ content: [{ type: "text", text: "Early answer" }] }),
     );
     assert(anchor);
-    let checkpoint: CacheTtlCheckpoint | undefined;
-    runEmbeddedAgent.mockImplementationOnce(async ({ sessionManager }) => {
-      assert(sessionManager);
-      // The fork's prompt build restores already-sent results from this checkpoint; without
-      // it the fork trims results the session's own turns keep, so its prefix diverges.
-      checkpoint = readCacheTtlCheckpoint(
-        sessionManager[sessionManagerReadToolResultProjectionEntries](),
-      );
-      return { meta: { durationMs: 1 } };
-    });
-    const outcome = await runSessionFork(
-      {
-        config: {},
-        source: anchor,
-        prompt: "Review",
-        tools: [],
-        runId: "checkpoint-fork",
-        owner: "core:test",
-        model: { provider: "openai", model: "gpt-test" },
-        workspaceDir,
-        timeoutMs: 1_000,
-      },
-      async (result) => result,
-    );
-    expect(outcome).toMatchObject({ ok: true });
-    expect(checkpoint?.snapshot.frozenToolResults).toEqual([frozen]);
+    const kept = await source.appendCustomEntryAsync("test.kept", {});
+    await source.appendCompactionAsync("Earlier conversation summarized", kept, 100);
+    await source.appendModelChange("openai", "gpt-test");
+    expect(
+      await SessionManager.readModelContextForkFactsAsync(scope, { forkRead: "latest-message" }),
+    ).toMatchObject({ latestMessageId: anchor.entryId });
   });
 });
