@@ -43,9 +43,9 @@ These features have left Labs:
 
 ## Local embeddings
 
-When word search finds nothing, **Related chats** compares titles and openings across languages, excluding incognito chats.
+When word search finds nothing, **Related chats** can suggest one chat based on its title and opening messages. It works across languages and skips incognito chats. Leave search open to see the suggestion update as OpenClaw checks more chats.
 
-First use downloads [Blink](https://huggingface.co/minishlab/blink-multilingual-64M-int8/tree/6221f95907a4522e78e9e7663ec65bf86edcffa7) (76 MB, checked 2026-12-23). Search and [plugin comparisons](/plugins/sdk-runtime/models#local-embeddings) run locally. Deleting a chat, restarting or disabling clears vectors but keeps Blink.
+First use downloads [Blink](https://huggingface.co/minishlab/blink-multilingual-64M-int8/tree/6221f95907a4522e78e9e7663ec65bf86edcffa7) (76 MB, checked 2026-12-23). Search and [plugin comparisons](/plugins/sdk-runtime/models#local-embeddings) run locally. Deleting a chat removes it from the search cache. Restarting OpenClaw or turning off the feature clears all comparisons and keeps Blink.
 
 ## Usage-ranked tool index
 

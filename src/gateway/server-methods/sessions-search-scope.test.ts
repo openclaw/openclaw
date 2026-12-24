@@ -719,9 +719,11 @@ test("only ranks accessible chats while the local embeddings lab is enabled", as
     const lookup = vi.spyOn(transcriptSearch, "searchSessionTranscripts");
     const result = await search(enabled, client, request);
     expect(result.ok, result.error?.message).toBe(true);
-    expect(batches[0]).toEqual([{ title: "Leaking faucet", text: "How do I fix a slow leak?" }]);
+    expect(batches[0]).toEqual([
+      { sessionKey: key, title: "Leaking faucet", text: "How do I fix a slow leak?" },
+    ]);
     expect(rank.mock.calls[0]?.[0]).toMatchObject({
-      limit: 5,
+      limit: 1,
       minScore: 0.3244,
     });
     expect(result.payload?.sessions?.map((row) => row.key)).toEqual([key]);

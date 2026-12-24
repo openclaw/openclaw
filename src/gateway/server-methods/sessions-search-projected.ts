@@ -143,7 +143,7 @@ export async function searchProjectedSessionTranscripts(params: {
   const signal = params.relatedSignal;
   for (let attempt = 0; attempt < 2; attempt++) {
     let prior: ReturnType<typeof select> | undefined;
-    let related: SelectionRow[] | undefined;
+    let related: Awaited<ReturnType<typeof findRelatedChats>> | undefined;
     if (signal) {
       signal.throwIfAborted();
       const selected = await projection.withSelectionPreparation(prepare, scope.environmentId);
@@ -159,7 +159,6 @@ export async function searchProjectedSessionTranscripts(params: {
       related = await findRelatedChats(
         params.query,
         Array.from(selected.stores.values()).flatMap((store) => Array.from(store.rows.values())),
-        limit,
         signal,
         async (rows, active) => {
           if (
@@ -216,7 +215,7 @@ export async function searchProjectedSessionTranscripts(params: {
       }
       const hits = matchingHits(current, pages);
       const matches = hits.slice(0, limit);
-      const matchedRows = new Set(related ?? matches.map(({ row }) => row));
+      const matchedRows = new Set(related?.rows ?? matches.map(({ row }) => row));
       const untitled: SelectionRow[] = [];
       const rowsWithCurrentHits = new Set(
         matches
@@ -296,7 +295,9 @@ export async function searchProjectedSessionTranscripts(params: {
             localEmbeddingsEnabled(params.context.getRuntimeConfig())
               ? { relatedChatsAvailable: true as const }
               : {}),
-            ...(pages.some(({ page }) => page.indexing) ? { indexing: true } : {}),
+            ...(related?.indexing || pages.some(({ page }) => page.indexing)
+              ? { indexing: true }
+              : {}),
             ...(archivedTranscriptsExcluded ? { archivedTranscriptsExcluded } : {}),
             ...(hits.length > limit || pages.some(({ page }) => page.truncated)
               ? { truncated: true }

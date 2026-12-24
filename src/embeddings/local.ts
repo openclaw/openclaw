@@ -25,12 +25,16 @@ type Search = {
 };
 type Vector = { model: string; vector: number[] };
 type Ranking = { hits: { index: number; score: number }[] };
+type SearchResult = Ranking & { indexing?: true };
+type Document = Search["documents"][number] & { sessionKey?: string };
 export type LocalEmbeddings = {
   search: (input: Search) => Promise<Ranking | null>;
   embed: (text: string, options?: { signal?: AbortSignal }) => Promise<Vector | null>;
 };
 type Batch = { model: string; vectors: Float32Array[] };
-type EmbeddingRequest = Omit<Search, "signal"> | { text: string };
+type EmbeddingRequest =
+  | (Omit<Search, "signal" | "documents"> & { documents: readonly Document[]; sessions: boolean })
+  | { text: string };
 
 export type EmbeddingFailure = "busy" | "model" | "storage" | "documents" | "unavailable";
 type Admission = {
@@ -40,7 +44,7 @@ type Admission = {
 };
 type SearchInput = Omit<Search, "documents" | "signal"> &
   Admission & {
-    documents: Search["documents"] | ((signal: AbortSignal) => Promise<Search["documents"]>);
+    documents: Search["documents"] | ((signal: AbortSignal) => Promise<readonly Document[]>);
   };
 type Prepare = (signal: AbortSignal) => EmbeddingRequest | Promise<EmbeddingRequest>;
 
@@ -48,10 +52,14 @@ export function localEmbeddingsEnabled(config: OpenClawConfig | null = getRuntim
   return config?.agents?.defaults?.experimental?.localEmbeddings === true;
 }
 
+function sessionCacheKey(key: string) {
+  return "session:" + hash("sha256", key);
+}
+
 function createHost() {
   let worker: ChildProcess | undefined;
   let idle: NodeJS.Timeout | undefined;
-  const vectors = new LruCache<Float32Array>(10_000);
+  const vectors = new LruCache<{ digest: string; vector: Float32Array }>(10_000);
   let unsubscribe: (() => void) | undefined;
   const queue = createPermitPool(1);
   let lifetime = new AbortController();
@@ -61,10 +69,16 @@ function createHost() {
     worker?.kill();
     worker = undefined;
   }
-  function stop() {
-    unsubscribe?.();
-    unsubscribe = undefined;
-    vectors.clear();
+  function stop(removed?: readonly string[]) {
+    if (removed?.length) {
+      for (const key of removed) {
+        vectors.delete(sessionCacheKey(key));
+      }
+    } else {
+      unsubscribe?.();
+      unsubscribe = undefined;
+      vectors.clear();
+    }
     lifetime.abort();
     lifetime = new AbortController();
     retire();
@@ -134,7 +148,7 @@ function createHost() {
     request: EmbeddingRequest,
     epoch: AbortSignal,
     signal: AbortSignal,
-  ): Promise<Vector | Ranking | null> {
+  ): Promise<Vector | SearchResult | null> {
     if (signal.aborted) {
       return null;
     }
@@ -146,38 +160,64 @@ function createHost() {
     if (!documents.length) {
       return { hits: [] };
     }
-    const texts = [query];
-    const entries = documents.map(({ title, text }) => {
-      const input = title ? title + "\n" + text : text;
-      const key = hash("sha256", input);
-      const vector = vectors.get(key);
-      return vector ?? { key, offset: texts.push(input) - 1 };
-    });
-    const batch = await encode(texts, epoch, signal);
-    if (!batch || signal.aborted) {
-      return null;
-    }
-    const q = batch.vectors[0]!;
     const hits: Ranking["hits"] = [];
-    if (q.some(Boolean)) {
+    const previewSize = 256;
+    const preview =
+      request.sessions &&
+      documents.length > previewSize &&
+      documents
+        .slice(0, previewSize)
+        .some((doc) => doc.sessionKey && !vectors.peek(sessionCacheKey(doc.sessionKey)));
+    const batchSize = preview ? previewSize : documents.length;
+    let queryVector: Float32Array | undefined;
+    for (let offset = 0; offset < documents.length; offset += batchSize) {
+      const texts = queryVector ? [] : [query];
+      const entries = documents
+        .slice(offset, offset + batchSize)
+        .map(({ title, text, sessionKey }) => {
+          const input = title ? title + "\n" + text : text;
+          const digest = hash("sha256", input);
+          const key = request.sessions && sessionKey ? sessionCacheKey(sessionKey) : digest;
+          const entry = vectors.get(key);
+          return entry?.digest === digest
+            ? entry.vector
+            : { key, digest, offset: texts.push(input) - 1 };
+        });
+      const batch = await encode(texts, epoch, signal);
+      if (!batch || signal.aborted) {
+        return null;
+      }
+      const q: Float32Array = queryVector ?? batch.vectors[0]!;
+      queryVector = q;
+      const valid = q.some(Boolean);
       for (const [index, entry] of entries.entries()) {
         let vector: Float32Array;
         if ("key" in entry) {
           vector = batch.vectors[entry.offset]!.slice();
-          vectors.set(entry.key, vector);
+          vectors.set(entry.key, { digest: entry.digest, vector });
         } else {
           vector = entry;
+        }
+        if (!valid) {
+          continue;
         }
         let score = 0;
         for (let i = 0; i < q.length; i++) {
           score += q[i]! * vector[i]!;
         }
         if (score >= minScore && (score !== 0 || vector.some(Boolean))) {
-          hits.push({ index, score });
+          hits.push({ index: offset + index, score });
         }
       }
+      const more = offset + batchSize < documents.length;
+      if (!more || (hits.length && offset + batchSize <= vectors.size)) {
+        return {
+          hits: hits.toSorted((a, b) => b.score - a.score).slice(0, limit),
+          ...(more ? { indexing: true } : {}),
+        };
+      }
     }
-    return { hits: hits.toSorted((a, b) => b.score - a.score).slice(0, limit) };
+    return { hits: [] };
   }
   async function run(
     prepare: Prepare,
@@ -191,9 +231,9 @@ function createHost() {
       onUnavailable?.(cooldown.reason);
       return null;
     }
-    unsubscribe ??= onSessionIdentityMutation(({ kind }) => {
-      if (kind === "delete" || kind === "reset" || kind === "replace") {
-        stop();
+    unsubscribe ??= onSessionIdentityMutation(({ kind, previous }) => {
+      if (kind !== "create") {
+        stop(previous.sessionKeys);
       }
     });
     const epoch = lifetime.signal;
@@ -234,7 +274,13 @@ function requestEmbeddings(prepare: Prepare, admission: Admission = {}) {
 }
 
 export const localEmbeddings = {
-  async search({ query, documents, limit, minScore, ...admission }: SearchInput) {
+  async search({
+    query,
+    documents,
+    limit,
+    minScore,
+    ...admission
+  }: SearchInput): Promise<SearchResult | null> {
     if (
       (typeof documents !== "function" && !documents.length) ||
       !query.trim() ||
@@ -246,6 +292,7 @@ export const localEmbeddings = {
     const result = await requestEmbeddings(
       async (signal) => ({
         query,
+        sessions: typeof documents === "function",
         documents: typeof documents === "function" ? await documents(signal) : documents,
         limit,
         minScore,

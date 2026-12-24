@@ -628,6 +628,7 @@ export class CommandPaletteState {
   private async searchSessions(
     search: string,
     searchTiming: ControlUiInteractionHandle | null = null,
+    retryMs = 500,
   ) {
     let activeSearchTiming = searchTiming;
     const { sessions, gateway } = this.context;
@@ -760,12 +761,16 @@ export class CommandPaletteState {
         listed && !transcriptResult?.results.length && !transcriptResult?.sessions?.length
           ? listed
           : buildItems();
-      if (
-        canFindRelatedChats &&
-        !this.sessionItems.length &&
-        !this.sessionSearchPartial &&
-        !this.sessionSearchIndexing
-      ) {
+      if (canFindRelatedChats && !this.sessionItems.length && !this.sessionSearchPartial) {
+        if (this.sessionSearchIndexing) {
+          this.sessionSearchTimer = globalThis.setTimeout(() => {
+            this.sessionSearchTimer = null;
+            if (isCurrent() && !this.sessionItems.length) {
+              void this.searchSessions(search, null, Math.min(5000, retryMs * 2));
+            }
+          }, retryMs);
+          return;
+        }
         this.sessionSearchRead = undefined;
         this.sessionSearchStatus = "finding";
         this.changed();
@@ -779,14 +784,21 @@ export class CommandPaletteState {
         } else if (this.sessionItems.length) {
           this.sessionSearchStatus = null;
         } else {
-          const related = await readLatest("related", () =>
-            searchVisibleSessionTranscripts({
-              client,
-              query: search,
-              listOptions: SESSION_SEARCH_SCOPE,
-              relatedChats: true,
-            }),
-          );
+          const readRelated = () =>
+            readLatest("related", () =>
+              searchVisibleSessionTranscripts({
+                client,
+                query: search,
+                listOptions: SESSION_SEARCH_SCOPE,
+                relatedChats: true,
+              }),
+            );
+          let related = await readRelated();
+          while (related?.indexing && isCurrent()) {
+            this.sessionItems = relatedChatItems(related.sessions);
+            this.changed();
+            related = await readRelated();
+          }
           if (related && isCurrent()) {
             this.sessionSearchStatus = null;
             this.sessionItems = relatedChatItems(related.sessions);
@@ -796,6 +808,7 @@ export class CommandPaletteState {
     } catch (error) {
       if (isCurrent()) {
         if (this.sessionSearchStatus === "finding") {
+          this.sessionItems = [];
           const reason = asNullableRecord(asNullableRecord(error)?.details)?.relatedChats;
           this.sessionSearchStatus =
             reason === "model" ||

@@ -17,7 +17,6 @@ export class RelatedSearchError extends Error {
 export async function findRelatedChats(
   query: string,
   rows: SelectionRow[],
-  limit: number,
   signal: AbortSignal,
   readOpenings: (rows: SelectionRow[], signal: AbortSignal) => Promise<Map<SelectionRow, string>>,
 ) {
@@ -36,18 +35,17 @@ export async function findRelatedChats(
       active.throwIfAborted();
       eligible = candidates.filter((row) => openings.has(row));
       return eligible.map((row) => ({
+        sessionKey: row.key,
         title: sessionSearchTitle(row)?.slice(0, 256),
         text: openings.get(row)!,
       }));
     },
-    limit: Math.min(limit, 5),
+    limit: 1,
     minScore: 0.3244,
     signal,
   });
   if (!result) {
     throw new RelatedSearchError(reason);
   }
-  return result.hits
-    .filter((hit) => hit.score >= result.hits[0]!.score - 0.12)
-    .map((hit) => eligible[hit.index]!);
+  return { rows: result.hits.map((hit) => eligible[hit.index]!), indexing: result.indexing };
 }

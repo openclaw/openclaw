@@ -31,8 +31,8 @@ disabled, busy, unavailable or cancelled through `signal`. Cancelling a call
 can leave a shared download running. A retired plugin can no longer use the
 capability. Its calls can reject, so discard the handle on shutdown.
 
-OpenClaw keeps document digests and vectors in memory only. Deleting or resetting a chat,
-turning off Local embeddings or restarting OpenClaw clears the cache.
+OpenClaw keeps document digests and vectors in memory only. Deleting or resetting a chat removes its vector.
+Turning off Local embeddings or restarting OpenClaw clears the cache.
 Only documents supplied in the current call can appear in the results.
 
 For a single vector use `api.runtime.embeddings?.embed(text, { signal })`.

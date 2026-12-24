@@ -88,14 +88,23 @@ test("reuses vectors after idle exit and drops them on deletion and switch-off",
       kill: vi.fn(),
       send(texts: string[]) {
         batches.push(texts);
-        return child.emit("message", { vectors: texts.map(() => Float32Array.of(1)) });
+        return child.emit("message", {
+          vectors: texts.map((text) => Float32Array.of(text === "weak" ? 0.5 : 1)),
+        });
       },
     });
   });
   const enable = () =>
     setRuntimeConfigSnapshot({ agents: { defaults: { experimental: { localEmbeddings: true } } } });
   const search = () =>
-    localEmbeddings.search({ query: "taps", documents: [{ text: "faucet" }], limit: 1 });
+    localEmbeddings.search({
+      query: "taps",
+      documents: async () => [
+        { sessionKey: "agent:main:tap", text: "faucet" },
+        { sessionKey: "agent:main:other", text: "garden" },
+      ],
+      limit: 1,
+    });
   try {
     enable();
     await search();
@@ -123,8 +132,25 @@ test("reuses vectors after idle exit and drops them on deletion and switch-off",
     setRuntimeConfigSnapshot({});
     enable();
     await search();
-    const cold = ["taps", "faucet"];
-    expect(batches).toEqual([cold, ["taps"], cold, cold]);
+    const cold = ["taps", "faucet", "garden"];
+    expect(batches).toEqual([cold, ["taps"], ["taps", "faucet"], cold]);
+    const history = Array.from({ length: 1000 }, (_, i) => ({
+      sessionKey: "agent:main:history-" + i,
+      text: i === 999 ? "best" : "weak",
+    }));
+    expect(
+      (await localEmbeddings.search({ query: "best", documents: history, limit: 1 }))?.hits[0]
+        ?.index,
+    ).toBe(999);
+    await localEmbeddings.search({
+      query: "best",
+      documents: async () => history.slice(0, 1),
+      limit: 1,
+    });
+    const find = () =>
+      localEmbeddings.search({ query: "best", documents: async () => history, limit: 1 });
+    expect(await find()).toEqual({ hits: [{ index: 0, score: 0.5 }], indexing: true });
+    expect(await find()).toEqual({ hits: [{ index: 999, score: 1 }] });
   } finally {
     setRuntimeConfigSnapshot({});
     clearRuntimeConfigSnapshot();
