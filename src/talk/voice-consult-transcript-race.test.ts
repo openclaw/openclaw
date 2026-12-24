@@ -33,6 +33,8 @@ const agentId = "main";
 const CONSULT_REPLY = "Two meetings.";
 const QUESTION = "Calendar tomorrow?";
 
+type ConsultReply = string | { type: "text"; text: string; openclawFallback?: boolean }[];
+
 function readMessageTexts(scope: Parameters<typeof loadEvents>[0]): string[] {
   return loadEvents(scope).flatMap((event) => {
     const content = (event as { message?: { content?: unknown } } | null)?.message?.content;
@@ -56,11 +58,14 @@ async function prepareConsultTurn(label: string, agentStore = false) {
   if (!anchor) {
     throw new Error("missing current-turn anchor");
   }
-  const appendConsultReply = (text = CONSULT_REPLY, runId?: string) =>
+  const appendConsultReply = (reply: ConsultReply = CONSULT_REPLY, runId?: string) =>
     runWithSessionTranscriptReadFence({ ...anchor, logicalTurnId: label, role: "user" }, () =>
       SessionManager.openBounded(scope, { cwd: dir, maxBytes: 8192, maxEvents: 16 }).appendMessage(
         Object.assign(
-          makeAgentAssistantMessage({ content: [{ type: "text", text }], timestamp: 5 }),
+          makeAgentAssistantMessage({
+            content: typeof reply === "string" ? [{ type: "text", text: reply }] : reply,
+            timestamp: 5,
+          }),
           runId ? { __openclaw: { runId } } : {},
         ),
       ),
@@ -131,7 +136,7 @@ describe("spoken copy of a consult reply", () => {
     label: string,
     line: { role: "user" | "assistant"; text: string; consultDelivery?: { runId?: string } },
     agentStore = false,
-    consultReply: string | null = reply,
+    consultReply: ConsultReply | null = reply,
     findConsultReply: typeof findTalkConsultReply = findTalkConsultReply,
     retryLookup?: typeof findTalkConsultReply,
   ) {
@@ -213,6 +218,52 @@ describe("spoken copy of a consult reply", () => {
 
     expect(result).toBeUndefined();
     expect(messages).toEqual(["earlier question", QUESTION, reply, line.text]);
+  });
+
+  it.each([false, true])(
+    "keeps speech when only hidden fallback text was saved (agent store %s)",
+    async (agentStore) => {
+      const { result, messages } = await speakAfterConsultReply(
+        "voice-consult-hidden",
+        { role: "assistant", text: spoken, consultDelivery: { runId } },
+        agentStore,
+        [{ type: "text", text: "Hidden fallback.", openclawFallback: true }],
+      );
+      expect(result).toBeUndefined();
+      expect(messages).toEqual(["earlier question", QUESTION, "Hidden fallback.", spoken]);
+    },
+  );
+
+  it.each([
+    [
+      "runtime context",
+      "OpenClaw runtime context:\nprivate current-turn facts\nEnd OpenClaw runtime context.",
+    ],
+    ["thinking", "<think>plan</think>"],
+    ["heartbeat", "HEARTBEAT_OK"],
+  ])("keeps speech when Chat hides a %s response", async (_, hidden) => {
+    const { result, messages } = await speakAfterConsultReply(
+      "voice-consult-nonanswer",
+      { role: "assistant", text: spoken, consultDelivery: { runId } },
+      false,
+      hidden,
+    );
+    expect(result).toBeUndefined();
+    expect(messages.at(-1)).toBe(spoken);
+  });
+
+  it("still matches the visible reply beside a hidden fallback block", async () => {
+    const { result, replyId, messages } = await speakAfterConsultReply(
+      "voice-consult-mixed",
+      { role: "assistant", text: spoken, consultDelivery: { runId } },
+      false,
+      [
+        { type: "text", text: "Hidden fallback.", openclawFallback: true },
+        { type: "text", text: reply },
+      ],
+    );
+    expect(result).toEqual({ duplicateOf: replyId });
+    expect(messages).not.toContain(spoken);
   });
 
   it("saves the spoken delivery of a consult run that has no reply", async () => {
