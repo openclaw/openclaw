@@ -27,7 +27,7 @@ openclaw logs --follow
 
 What a healthy result looks like:
 
-- `openclaw triage --non-interactive` writes a sanitized diagnosis that you can give to an agent. If the Gateway is reachable, it also writes a support archive. Without `--non-interactive`, it starts a coding agent that uses your own account and is told to repair the installation. See [Triage](/cli/triage).
+- [Triage](/cli/triage) saves sanitized diagnostics. In an interactive terminal, omitting the flag can start a repair agent using your account.
 - `openclaw status` shows configured channels, no auth errors.
 - `openclaw status --all` produces a full, shareable report.
 - `openclaw gateway probe` shows `Reachable: yes`. A missing `operator.read` scope limits diagnostics; it does not mean the connection failed.

@@ -190,9 +190,9 @@ Run:
 openclaw triage --non-interactive
 ```
 
-It runs read-only health checks, saves a sanitized summary on your machine, and prints the commands to hand that summary to a coding agent. It does not start an agent. The summary leaves out secrets, tokens, raw chats, and raw logs.
+It saves a sanitized summary of read-only checks and shows the next step without starting an agent. It omits secrets, tokens, raw chats, and raw logs.
 
-Without `--non-interactive`, `openclaw triage` starts the first coding agent it finds in your terminal, without asking. That agent uses your own account and is told to repair the installation. Read [Triage](/cli/triage) before you run it that way.
+In an interactive terminal, [`openclaw triage`](/cli/triage) can start a coding agent without asking. The agent uses your account to attempt repairs.
 
 To read the findings yourself instead, run [`openclaw doctor`](/cli/doctor). For symptom-first routes, see [Troubleshooting](/help/troubleshooting).
 
