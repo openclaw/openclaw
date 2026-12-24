@@ -313,11 +313,15 @@ export function isLegacyCronSlot(job: CronJob): boolean {
     state.startupCatchupAtMs === slot ||
     state.pacedNextRunAtMs === slot ||
     state.forcePreservedNextRunAtMs === slot ||
-    (resolveJobLastRunStatus(job) === "error" &&
-      state.lastErrorReason === "rate_limit" &&
-      (state.consecutiveErrors ?? 0) <= DEFAULT_MAX_TRANSIENT_RETRIES) ||
-    hasPendingCronTriggerInterval(job, slot - 1) ||
-    slot <= (resolveJobErrorBackoffUntilMs(job, DEFAULT_ERROR_BACKOFF_SCHEDULE_MS) ?? 0)
+    hasPendingCronTriggerInterval(job, slot - 1)
+  ) {
+    return false;
+  }
+  const backoffUntilMs = resolveJobErrorBackoffUntilMs(job);
+  if (
+    backoffUntilMs !== undefined &&
+    normalizeConsecutiveErrors(state.consecutiveErrors) <= DEFAULT_MAX_TRANSIENT_RETRIES &&
+    (slot === backoffUntilMs || (state.lastErrorReason === "rate_limit" && slot > backoffUntilMs))
   ) {
     return false;
   }

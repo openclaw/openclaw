@@ -388,26 +388,37 @@ describe("CronService restart catch-up", () => {
   );
 
   it.each([
-    [3, "2026-12-24T23:58Z", "2026-12-25T00:00Z"],
-    [4, "2026-12-24T23:58Z", "2027-01-01T00:00Z"],
-    [4, "2026-12-25T00:00Z", "2027-01-01T00:00Z"],
-  ] as const)(
-    "distinguishes a rate-limit retry from a legacy slot after %i errors at %s",
-    async (consecutiveErrors, restart, expected) => {
-      vi.setSystemTime(time(restart));
+    { scenario: "provider reset", errors: 3, keep: true },
+    { scenario: "edited after a 429", errors: 1, edited: true },
+    { scenario: "exhausted retries", errors: 4 },
+    { scenario: "exhausted at admission", errors: 4, due: true },
+    { scenario: "exhausted at the backoff floor", errors: 4, minutesBefore: 15 },
+    { scenario: "third retry at the backoff floor", errors: 3, minutesBefore: 5, keep: true },
+  ])(
+    "recovers a monthly rate-limited job on restart: $scenario",
+    async ({ errors, edited, minutesBefore, due, keep }) => {
+      const slot = time("2026-12-25T00:00Z");
+      vi.setSystemTime(due ? slot : slot - 120_000);
+      const lastRunAtMs = minutesBefore ? slot - minutesBefore * 60_000 : time("2026-12-24T00:00Z");
       await using h = await restartFixture({
         schedule: { kind: "cron", expr: "0 9 1 * ?", tz: "Asia/Tokyo" },
         sessionTarget: "isolated",
         payload: { kind: "agentTurn", message: "retry" },
         state: {
-          lastRunAtMs: time("2026-12-24T03:00Z"),
+          lastRunAtMs,
           lastRunStatus: "error",
           lastErrorReason: "rate_limit",
-          consecutiveErrors,
-          nextRunAtMs: time("2026-12-25T00:00Z"),
+          consecutiveErrors: errors,
+          scheduleActivatedAtMs: edited ? time("2026-12-24T03:00Z") : undefined,
+          nextRunAtMs: slot,
         },
       });
-      expect(h.cron.getJob("restart-job")?.state.nextRunAtMs).toBe(time(expected));
+      expect(h.cron.getJob("restart-job")?.state).toMatchObject({
+        lastRunAtMs,
+        lastErrorReason: "rate_limit",
+        consecutiveErrors: errors,
+        nextRunAtMs: keep ? slot : time("2027-01-01T00:00Z"),
+      });
       expect(h.deps.runIsolatedAgentJob).not.toHaveBeenCalled();
     },
   );
