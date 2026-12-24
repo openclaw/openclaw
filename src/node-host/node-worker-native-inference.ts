@@ -68,6 +68,7 @@ export async function snapshotNodeWorkerNativeInference(
           output: configured.cost.output,
           cacheRead: configured.cost.cacheRead,
           cacheWrite: configured.cost.cacheWrite,
+          ...(configured.cost.unpriced?.length ? { unpriced: configured.cost.unpriced } : {}),
         },
         input: configured.input,
         headers: Object.keys(headers).length > 0 ? headers : undefined,
