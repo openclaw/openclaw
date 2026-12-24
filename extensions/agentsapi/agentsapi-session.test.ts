@@ -698,7 +698,16 @@ it("distinguishes missing cache details on every turn from zero prompt calls", a
   expect(projection.tokenUsage?.cacheTelemetry).toBeUndefined();
 });
 
-it("reports hosted web search content once, when it completes", async () => {
+it.each<Pick<AgentsApiItem, "type"> & Partial<AgentsApiItem>>([
+  { type: "web_search_call", action: { type: "search", query: "synthetic query" } },
+  {
+    type: "mcp_call",
+    server_label: "tracker",
+    name: "list_issues",
+    arguments: "{}",
+    output: "ISSUE-1",
+  },
+])("reports hosted $type content once, when it completes", async (call) => {
   const onToolOutcome = vi.fn();
   const params = { ...createAttemptParams(), onToolOutcome };
   const projection = new AgentsApiMessageProjection(
@@ -708,11 +717,10 @@ it("reports hosted web search content once, when it completes", async () => {
     () => {},
   );
   const item: AgentsApiItem = {
-    id: "search",
-    type: "web_search_call",
+    ...call,
+    id: "native-call",
     turn_id: "turn-fixture",
     status: "in_progress",
-    action: { type: "search", query: "synthetic query" },
   };
   await projection.observe({ type: "agent.session.turn.item.added", item });
   expect(onToolOutcome).not.toHaveBeenCalled();
