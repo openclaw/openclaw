@@ -64,7 +64,12 @@ export function createComposerMobileInteraction(
   };
   const mobileEditing = createMemo(() => mobileComposer() && editing());
   const mobileResting = createMemo(
-    () => mobileComposer() && phoneLayout() && !editing() && !context().visibleDraft.trim(),
+    () =>
+      mobileComposer() &&
+      phoneLayout() &&
+      !editing() &&
+      !props.composerControls?.model.modelPickerOpen &&
+      !context().visibleDraft.trim(),
   );
   const editingTransition = createMemo(
     () => ({

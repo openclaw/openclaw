@@ -30,6 +30,7 @@ import { emitSessionTitleChanged } from "./session-change-event.js";
 import type { GatewayRequestContext } from "./types.js";
 
 type DashboardSessionTitleRequest = {
+  confirmedRecording?: boolean;
   trackTitle?: (work: Promise<unknown>) => void;
   admittedSessionId: string;
   agentId: string;
@@ -137,16 +138,21 @@ export function scheduleChatDashboardSessionTitle(
     message: params.request.rawMessage,
     attachments: params.request.normalizedAttachments,
   });
+  const openingReply =
+    inputAnchor?.activeMessagePosition === 0 &&
+    ((params.confirmedRecording && !titleSource) ||
+      isThinTitleOpening(stripInboundMetadata(params.request.rawMessage)))
+      ? retryAfter?.then(openingReplyText)
+      : undefined;
   if (
-    !isDashboardSessionTitleCandidate({ sessionKey: params.sessionKey, userMessage: titleSource })
+    !isDashboardSessionTitleCandidate({
+      sessionKey: params.sessionKey,
+      userMessage: titleSource,
+      openingReply,
+    })
   ) {
     return;
   }
-  const openingReply =
-    inputAnchor?.activeMessagePosition === 0 &&
-    isThinTitleOpening(stripInboundMetadata(params.request.rawMessage))
-      ? retryAfter?.then(openingReplyText)
-      : undefined;
   const work = runWithGatewayIndependentRootWorkContinuation(async () => {
     await maybeGenerateDashboardSessionTitle({
       cfg: params.cfg,

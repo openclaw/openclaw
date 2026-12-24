@@ -92,6 +92,7 @@ export function startWorktreeMaintenance(params: {
   scheduler: GatewayScheduler;
   getRuntimeConfig: () => OpenClawConfig;
   onComplete: (result: ManagedWorktreeGcResult) => void;
+  onBacklogGrowth?: (message: string) => void;
   onPressureWait?: (message: string) => void;
   onError: (message: string) => void;
   deferBackground?: boolean;
@@ -99,8 +100,9 @@ export function startWorktreeMaintenance(params: {
   const previousDrain = owners.get(params.getRuntimeConfig)?.stop();
   const scheduler = params.scheduler.scope();
   const inOwnerContext = AsyncLocalStorage.snapshot();
-  const sweepStall = createWorktreeGcStallMonitor();
-  const artifactStall = createWorktreeGcStallMonitor();
+  const onBacklogGrowth = params.onBacklogGrowth ?? params.onError;
+  const sweepStall = createWorktreeGcStallMonitor(onBacklogGrowth);
+  const artifactStall = createWorktreeGcStallMonitor(onBacklogGrowth);
   const reportStall = (message: string | undefined) => message && params.onError(message);
   let receipt: ManagedWorktreeGcReceipt | undefined;
   let retriesDeferred = false;

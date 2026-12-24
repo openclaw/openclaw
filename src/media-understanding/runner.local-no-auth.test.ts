@@ -198,3 +198,88 @@ it.each([
     });
   },
 );
+
+it("forwards media entry baseUrl to resolveAuth and honors autoSelect.audio: false", async () => {
+  authControl.forceMissingProvider = true;
+  authControl.store = { version: 1, profiles: {} };
+  const observedBaseUrls: Array<string | undefined> = [];
+  const vertexTranscribe = vi.fn(async ({ model }: AudioTranscriptionRequest) => ({
+    text: "vertex",
+    model,
+  }));
+  const openaiTranscribe = vi.fn(async () => ({ text: "openai-transcript" }));
+  await withEnvAsync({ OPENAI_API_KEY: "test-openai-key" }, async () => {
+    await withTestDir({ prefix: "openclaw-media-vertex-core-" }, async (agentDir) => {
+      const explicit = await runMediaFixture("audio", "openclaw-media-effective-baseurl", {
+        agentDir,
+        cfg: {
+          tools: {
+            media: {
+              models: [
+                {
+                  provider: "google-vertex",
+                  model: "gemini-2.5-flash",
+                  baseUrl: "https://us-central1-aiplatform.googleapis.com",
+                },
+              ],
+            },
+          },
+        },
+        providerRegistry: buildProviderRegistry({
+          "google-vertex": {
+            id: "google-vertex",
+            autoSelect: { audio: false },
+            capabilities: ["audio"],
+            resolveAuth: (ctx) => {
+              observedBaseUrls.push(ctx.providerConfig?.baseUrl);
+              return ctx.providerConfig?.baseUrl
+                ? { kind: "none", source: "google-vertex-adc" }
+                : null;
+            },
+            transcribeAudio: vertexTranscribe,
+          },
+        }),
+      });
+      expect(explicit.decision.outcome).toBe("success");
+      expect(observedBaseUrls).toEqual(["https://us-central1-aiplatform.googleapis.com"]);
+
+      authControl.forceMissingProvider = false;
+      authControl.store = {
+        version: 1,
+        profiles: {
+          "google-vertex:default": {
+            type: "api_key",
+            provider: "google-vertex",
+            key: "gcp-vertex-credentials",
+          },
+          "openai:default": { type: "api_key", provider: "openai", key: "openai-key" },
+        },
+      };
+      vertexTranscribe.mockClear();
+      const autoAudio = await runMediaFixture("audio", "openclaw-media-autoselect-audio", {
+        agentDir,
+        activeModel: { provider: "google-vertex", model: "gemini-2.5-flash" },
+        cfg: {},
+        providerRegistry: buildProviderRegistry({
+          "google-vertex": {
+            id: "google-vertex",
+            autoSelect: { audio: false },
+            capabilities: ["audio"],
+            defaultModels: { audio: "gemini-2.5-flash" },
+            transcribeAudio: vertexTranscribe,
+          },
+          openai: {
+            id: "openai",
+            capabilities: ["audio"],
+            autoPriority: { audio: 10 },
+            defaultModels: { audio: "gpt-4o-mini-transcribe" },
+            transcribeAudio: openaiTranscribe,
+          },
+        }),
+      });
+      expect(autoAudio.decision.outcome).toBe("success");
+      expect(vertexTranscribe).not.toHaveBeenCalled();
+      expect(openaiTranscribe).toHaveBeenCalledOnce();
+    });
+  });
+});

@@ -114,7 +114,7 @@ Some providers retry a rate-limited request with another configured key. Keys ar
 3. `<PROVIDER>_API_KEY`
 4. `<PROVIDER>_API_KEY_*` (any variable with this prefix)
 
-`google` and `google-vertex` also fall back to `GOOGLE_API_KEY`.
+`google` also falls back to `GOOGLE_API_KEY`. `google-vertex` does not use Gemini keys; its own environment key is `GOOGLE_CLOUD_API_KEY`.
 
 Rotation happens only when the error mentions a rate limit, `429`, an exceeded quota, exhausted resources, or too many requests. Other errors are not retried with another key. If every key fails, you see the last error. Switching models or providers after failures is separate; see [Model failover](/concepts/model-failover).
 

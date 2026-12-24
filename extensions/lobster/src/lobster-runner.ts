@@ -185,8 +185,8 @@ async function detectWorkflowFile(candidate: string, cwd: string) {
 async function loadEmbeddedToolRuntimeFromPackage(): Promise<EmbeddedToolRuntime> {
   const { getRuntimeExecutionProfile } = await import("openclaw/plugin-sdk/runtime-profile");
   const profile = getRuntimeExecutionProfile();
-  const coreSpecifier = ["@clawdbot", "lobster", "core"].join("/");
-  const runtime = (await import(coreSpecifier)) as EmbeddedToolPackage;
+  // @ts-expect-error @clawdbot/lobster publishes no types.
+  const runtime: EmbeddedToolPackage = await import("@clawdbot/lobster/core");
   if (profile !== "embedded-aot") {
     return runtime;
   }

@@ -32,6 +32,7 @@ import { resolveNodeDesktopHostConfig } from "./desktop-stream-command.js";
 import type { NodeHostInvokeRuntime } from "./invoke-agent-cli-claude-handler.js";
 import { requestsClaudeNodeSkillRuntime } from "./invoke-agent-cli-claude-params.js";
 import { handleInvoke, type NodeInvokeRequestPayload } from "./invoke.js";
+import { isNodeHostLauncherChild } from "./launcher-client.js";
 import { listEnabledNodeHostMcpServers } from "./mcp-server-config.js";
 import { startNodeHostMcpManager, type NodeHostMcpManager } from "./mcp.js";
 import { buildNodeEventParams } from "./node-event-params.js";
@@ -294,6 +295,7 @@ export async function prepareNodeHostRuntime(params?: {
       installedAppsSharingEnabled,
       desktopStreamingEnabled: desktopHostConfig.enabled,
       ephemeral: params?.ephemeral === true,
+      selfUpdate: isNodeHostLauncherChild() && params?.ephemeral !== true,
       pathEnv,
     });
   const manifest = requireRequestedCommands(buildManifest(pluginNodeHost), commandAllowlist);
@@ -633,7 +635,14 @@ export async function prepareNodeHostRuntime(params?: {
                 signal: controller.signal,
                 pluginCommandIo,
                 localMcp,
-                flushPluginCommandIo: framedIo?.drain,
+                ...(framedIo && progress
+                  ? {
+                      flushPluginCommandIo: async () => {
+                        await framedIo.drain();
+                        await progress.flush();
+                      },
+                    }
+                  : {}),
                 canReportAbortedFailure: (error) =>
                   controller.signal.aborted &&
                   error === active.framedFailure &&
@@ -717,6 +726,8 @@ export async function prepareNodeHostRuntime(params?: {
           return cleanup;
         },
         tryPauseForUpdate: updatePause.tryPauseForUpdate,
+        localAgentSessionConfig: () =>
+          resolvePluginNodeHost().readsLocalAgentSessions ? config : undefined,
         resumeAfterUpdate: updatePause.resumeAfterUpdate,
         updateGatewayConnection(connection?: typeof gatewayConnection) {
           gatewayConnection = connection;

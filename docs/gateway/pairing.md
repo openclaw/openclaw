@@ -192,6 +192,7 @@ The registration response has `discoveryUrl` (or null) and `version`. Include th
 | `node.pair.reject`  | Reject a request.                                                                                                                                                                   |
 | `node.pair.remove`  | Remove the node role and disconnect it. A device that is also an operator keeps that role. Needs `operator.pairing`, plus `operator.admin` when a device removes its own node role. |
 | `node.rename`       | Change the display name.                                                                                                                                                            |
+| `node.update`       | Ask a connected node to update itself. Needs `operator.pairing`.                                                                                                                    |
 
 Events: `node.pair.requested` when a request is created, and `node.pair.resolved` when it is approved, rejected or cleared.
 

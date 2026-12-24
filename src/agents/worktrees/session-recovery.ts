@@ -185,6 +185,14 @@ export async function recoverSessionWorktreeRecord(
   return plan.record;
 }
 
+export async function assertSessionWorktreeRecoverable(
+  target: SessionWorktreeRecoveryTarget,
+  env: NodeJS.ProcessEnv,
+  assertCurrent: () => void,
+): Promise<void> {
+  await inspectBinding(target, env, { beforeRun: assertCurrent });
+}
+
 export async function observeMissingSessionWorktree(
   target: SessionWorktreeRecoveryTarget,
   env: NodeJS.ProcessEnv,

@@ -13206,6 +13206,11 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
     expect(qaTransports.job("run_mock_parity").if).toBe(
       `(inputs.expected_sha == '' || inputs.run_mock_parity) && ${manualScenarioGuard}`,
     );
+    expect(
+      workflowStep(qaTransports.job("run_live_matrix"), "Build private QA runtime").env,
+    ).toMatchObject({
+      OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: "1",
+    });
     expect(qaTransports.job("run_live_matrix").if).toBe(
       "(inputs.expected_sha == '' || inputs.run_matrix) && (github.event_name != 'workflow_dispatch' || inputs.scenario == '')",
     );
@@ -13321,6 +13326,9 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
     expect(workflowStep(buzzJob, "Validate required Buzz QA credential env").if).toBe(
       "steps.resolve_buzz.outputs.available == 'true'",
     );
+    expect(workflowStep(buzzJob, "Build private QA runtime").env).toMatchObject({
+      OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: "1",
+    });
     expect(workflowStep(buzzJob, "Build private QA runtime").if).toBe(
       "steps.resolve_buzz.outputs.available == 'true'",
     );

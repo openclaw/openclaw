@@ -36,6 +36,8 @@ public struct OpenClawIDNodeClose: Sendable, Equatable {
 }
 
 public protocol OpenClawIDNodeConnection: Sendable {
+    /// Rises with every packet from the peer, including acknowledgements of QUIC keep-alives.
+    func receivedDatagrams() async -> UInt64
     func openBi() async throws -> any OpenClawIDNodeStream
     func closed() async throws -> OpenClawIDNodeClose
     func close(code: Int64) async

@@ -13,6 +13,9 @@
   },
   "name": "WhatsApp",
   "description": "OpenClaw WhatsApp channel plugin for WhatsApp Web chats.",
+  "homepage": "https://www.whatsapp.com/",
+  "privacyPolicyUrl": "https://www.whatsapp.com/legal/privacy-policy",
+  "termsOfServiceUrl": "https://www.whatsapp.com/legal/terms-of-service",
   "skills": [
     "./skills"
   ],

@@ -173,8 +173,8 @@ it("forwards corrections when owner attribution is disabled", async ({ signal })
     });
     await steering.waitForAdmission(run, signal);
   });
-  script.on(message, ({ sessionCreateParameters }) => {
-    expect(sessionCreateParameters).not.toHaveProperty("properties.asUser");
+  script.on(message, ({ toolParameters }) => {
+    expect(toolParameters.sessions_create).not.toHaveProperty("properties.asUser");
     return proofSend(worker, `${marker}_WORKER`, "followup");
   });
   const received = script.on(`${marker}_WORKER`);

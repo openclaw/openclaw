@@ -147,6 +147,29 @@ actor MacNodeRuntime {
         var action: String?
     }
 
+    private static func desktopCapabilities(
+        provider: ComputerControlProvider,
+        action: OpenClawComputerActParams?,
+        viewer: Bool) -> [Capability]
+    {
+        if provider == .peekaboo, action == nil {
+            return viewer ? [.screenRecording, .computerControl] : [.screenRecording]
+        }
+        if let action, provider.supportsPerAppControl {
+            let scoped = switch action.action {
+            case .listWindows: true
+            case .getWindowState: action.windowRef != nil
+            case .leftClick, .rightClick:
+                action.deliveryMode != .foreground && action.windowRef != nil &&
+                    action.observationId != nil && (action.elementRef != nil ||
+                        (action.action == .leftClick && action.x != nil && action.y != nil))
+            default: false
+            }
+            if scoped { return [.accessibility, .screenRecording, .computerControl] }
+        }
+        return [.accessibility, .eventPosting, .screenRecording, .computerControl]
+    }
+
     func handleDesktopConsumerInvoke(
         _ req: BridgeInvokeRequest,
         parent: MacNodeDesktopParent) async -> BridgeInvokeResponse
@@ -185,18 +208,23 @@ actor MacNodeRuntime {
                 return await self.closeDesktopExecution(
                     req, executionId: envelope.executionId, desktop: desktop, desktopParent: desktopParent)
             }
+            let provider = self.computerControlProvider()
+            let action: OpenClawComputerActParams?
+            do {
+                action = provider == .peekaboo && req.command == OpenClawComputerCommand.act.rawValue
+                    ? try Self.decodeParams(OpenClawComputerActParams.self, from: req.paramsJSON) : nil
+            } catch {
+                return Self.invalidDesktopParamsResponse(req)
+            }
             let permit = try await desktop.admit(executionId: envelope.executionId)
             self.activeDesktopInvokes[req.id] = permit
             defer { self.activeDesktopInvokes.removeValue(forKey: req.id) }
             let services = await self.mainActorServices()
-            let controlsComputer = req.command == OpenClawComputerCommand.act.rawValue ||
-                self.computerControlProvider() == .cua
-            // A viewer uses Computer Control even for a view-only Peekaboo frame.
-            // Standalone Peekaboo snapshots still need only Screen Recording.
-            let requiresControl = controlsComputer || desktopParent != nil
-            var capabilities: [Capability] = controlsComputer ? [.accessibility, .eventPosting, .screenRecording] :
-                [.screenRecording]
-            if requiresControl { capabilities.append(.computerControl) }
+            let capabilities = Self.desktopCapabilities(
+                provider: provider,
+                action: action,
+                viewer: desktopParent != nil)
+            let requiresControl = capabilities.contains(.computerControl)
             if let error = await services.missingPermissions(
                 capabilities,
                 disabled: requiresControl && !self.computerControlEnabled() ? [.computerControl] : [])
@@ -204,7 +232,7 @@ actor MacNodeRuntime {
                 await desktop.finishInvocation(permit)
                 throw error
             }
-            guard generation == self.computerInputReleaseGeneration else {
+            guard generation == self.computerInputReleaseGeneration, provider == self.computerControlProvider() else {
                 await desktop.invalidate(permit, reason: "admission-retired")
                 await desktop.finishInvocation(permit)
                 return Self.errorResponse(
@@ -219,7 +247,7 @@ actor MacNodeRuntime {
             do {
                 try checkControl()
                 try Task.checkCancellation()
-                if self.computerControlProvider() == .cua {
+                if provider == .cua {
                     guard let nodeHostWorker, await nodeHostWorker.supports(req.command) else {
                         await desktop.finishInvocation(permit)
                         return Self.errorResponse(
@@ -244,14 +272,14 @@ actor MacNodeRuntime {
                         throw MacDesktopAvailabilityCoordinator.AvailabilityError.executionClosed
                     }
                     try Task.checkCancellation()
-                    if req.command == OpenClawScreenCommand.snapshot.rawValue {
+                    if let action {
+                        response = try await self.handleComputerActInvoke(req, params: action, desktopPermit: permit)
+                    } else {
                         response = try await self.handleScreenSnapshotInvoke(req, services: services) {
                             try desktop.validate(permit)
                             try checkControl()
                             try Task.checkCancellation()
                         }
-                    } else {
-                        response = try await self.handleComputerActInvoke(req, desktopPermit: permit)
                     }
                 }
                 try await desktop.validate(permit)
@@ -640,16 +668,11 @@ extension MacNodeRuntime {
 
     private func handleComputerActInvoke(
         _ req: BridgeInvokeRequest,
+        params: OpenClawComputerActParams,
         desktopPermit: MacDesktopAvailabilityCoordinator.Permit) async throws -> BridgeInvokeResponse
     {
         guard self.computerControlEnabled() else {
             throw PermissionManager.missingPermission([(.computerControl, .disabledInOpenClaw)])!
-        }
-        let params: OpenClawComputerActParams
-        do {
-            params = try Self.decodeParams(OpenClawComputerActParams.self, from: req.paramsJSON)
-        } catch {
-            return Self.invalidDesktopParamsResponse(req)
         }
         let releaseGenerationAtStart = self.computerInputReleaseGeneration
         let services = await mainActorServices()
