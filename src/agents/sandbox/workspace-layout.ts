@@ -40,7 +40,11 @@ import {
 import type { SharedWorkspaceRuntime } from "./shared-workspace-migration.types.js";
 import { captureSharedWorkspaceProgress } from "./shared-workspace-progress.js";
 import { markRetainedSharedWorkspaceReplaced } from "./shared-workspace-retirement.js";
-import { resolveSandboxAgentId, resolveSandboxWorkspaceLayoutPaths } from "./shared.js";
+import {
+  resolveSandboxAgentId,
+  resolveSandboxWorkspaceDir,
+  resolveSandboxWorkspaceLayoutPaths,
+} from "./shared.js";
 import { captureSandboxStateOwner } from "./state-owner.js";
 import type { SandboxConfig } from "./types.js";
 
@@ -178,7 +182,11 @@ async function settleSandboxWorkspaceReplacement(
       params.config,
     );
     if (ready) {
-      await captureSharedWorkspaceProgress().complete(root);
+      const recovery = await sharedWorkspaceFilesRecoveryWarning({
+        rootDir: root,
+        workspaceDir: resolveSandboxWorkspaceDir(root, "shared"),
+      });
+      await captureSharedWorkspaceProgress().complete(root, recovery);
     }
   }
 }
@@ -290,10 +298,13 @@ async function prepareSharedWorkspaceRepairs(
         (workspaceDir) =>
           isPathInside(canonicalRoot, workspaceDir) || isPathInside(workspaceDir, canonicalRoot),
       );
-      if (legacy || !(await sharedWorkspaceFilesReady(repair))) {
+      const filesReady = await sharedWorkspaceFilesReady(repair);
+      if (legacy || !filesReady) {
         repairs.push(repair);
       } else {
         completedRoots.push(canonicalRoot);
+      }
+      if (filesReady) {
         const warning = await sharedWorkspaceFilesRecoveryWarning(repair);
         if (warning) {
           recoveryWarnings.set(canonicalRoot, warning);

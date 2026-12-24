@@ -17,10 +17,12 @@ import {
 import { acquireSandboxGatewayOwner, useSandboxRegistryState } from "./registry.test-support.js";
 import { resolveSandboxRuntimeStatus } from "./runtime-status.js";
 import { resolveSandboxSession } from "./session-selection.js";
+import { migrateSharedWorkspaceFiles } from "./shared-workspace-files.js";
 import type { SharedWorkspaceRuntime } from "./shared-workspace-migration.types.js";
 import {
   attachSharedWorkspaceProgressReporter,
   captureSharedWorkspaceProgress,
+  type SharedWorkspaceProgressReporter,
 } from "./shared-workspace-progress.js";
 import { createSharedWorkspaceMigration } from "./shared-workspace-retirement.js";
 import {
@@ -28,6 +30,7 @@ import {
   ensureSandboxWorkspaceLayout,
   inspectSharedSandboxWorkspaceFileRecovery,
   inspectSharedSandboxWorkspaceRepair,
+  prepareSharedSandboxWorkspaceFileAccess,
   runSharedSandboxWorkspaceRepair,
 } from "./workspace-layout.js";
 
@@ -448,6 +451,61 @@ it("propagates cancellation during the final progress report", async () => {
     detach();
   }
 });
+
+it.each(["first Files access", "resumed repair"] as const)(
+  "includes retained files in the first completed report during %s",
+  async (entrypoint) => {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    const rootDir = path.join(state.root, "sandboxes");
+    const workspaceDir = path.join(rootDir, "shared-a4d26868");
+    await fs.mkdir(workspaceDir, { recursive: true });
+    await fs.writeFile(path.join(rootDir, "notes.md"), "old");
+    await fs.writeFile(path.join(workspaceDir, "notes.md"), "new");
+    const config: OpenClawConfig = { agents: { defaults: { sandbox: shared(rootDir) } } };
+    setRuntimeConfigSnapshot(config);
+    const params = { config, assertCurrent: owner.assertCurrent };
+    if (entrypoint === "resumed repair") {
+      await migrateSharedWorkspaceFiles({ ...params, rootDir, workspaceDir });
+      await updateRegistry({
+        containerName: "old-shared",
+        sessionKey: "shared",
+        workspaceDir: rootDir,
+        createdAtMs: 1,
+        lastUsedAtMs: 1,
+        image: "test",
+      });
+      mocks.retire.mockImplementationOnce(() => removeRegistryEntry("old-shared"));
+    } else {
+      mocks.markReady.mockResolvedValue(true);
+    }
+    const report = vi.fn<SharedWorkspaceProgressReporter>().mockResolvedValue(undefined);
+    const detach = attachSharedWorkspaceProgressReporter(
+      captureOpenClawStateWorkerContext(),
+      async () => report,
+    );
+    try {
+      if (entrypoint === "first Files access") {
+        await captureSharedWorkspaceProgress().plan(
+          [(await fs.realpath(rootDir)).replaceAll("\\", "/")],
+          [],
+        );
+        await prepareSharedSandboxWorkspaceFileAccess(params, await selectSandbox(config));
+      } else {
+        await runSharedSandboxWorkspaceRepair(params);
+      }
+      const firstCompletion = report.mock.calls.find(([state]) => state.state === "completed")?.[0];
+      expect(firstCompletion).toMatchObject({
+        completed: 1,
+        remaining: 0,
+        warnings: [expect.stringContaining("notes.md")],
+      });
+      expect(await fs.readFile(path.join(rootDir, "notes.md"), "utf8")).toBe("old");
+      expect(await fs.readFile(path.join(workspaceDir, "notes.md"), "utf8")).toBe("new");
+    } finally {
+      detach();
+    }
+  },
+);
 
 it("revisits a completed shared root when an overlapping retirement is pending", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);

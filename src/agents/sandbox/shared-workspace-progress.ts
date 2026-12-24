@@ -105,7 +105,9 @@ function createSharedWorkspaceProgress(publish: SharedWorkspaceProgressReporter)
         entry.recovery = recovery.get(key);
       }
       for (const key of pending) {
-        root(key).ready = false;
+        const entry = root(key);
+        entry.ready = false;
+        entry.recovery = recovery.get(key) ?? entry.recovery;
       }
       discovered = true;
       await emit();

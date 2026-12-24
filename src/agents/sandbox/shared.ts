@@ -44,7 +44,7 @@ export function buildSandboxContainerName(prefix: string, slug: string): string 
   return `${fullName.slice(0, maxLength - identitySuffix.length)}${identitySuffix}`;
 }
 
-function resolveSandboxWorkspaceDir(root: string, sessionKey: string) {
+export function resolveSandboxWorkspaceDir(root: string, sessionKey: string) {
   const resolvedRoot = resolveUserPath(root);
   const slug = slugifySessionKey(sessionKey);
   return path.join(resolvedRoot, slug);
