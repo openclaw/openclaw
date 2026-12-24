@@ -76,7 +76,7 @@ export function resolveCodexPluginThreadConfigStartupPolicy(params: {
 }) {
   const hostedAppsAllowed = params.hostedAppsSupported !== false;
   const pluginThreadConfigPluginConfig =
-    params.nativeToolSurfaceEnabled || (hostedAppsAllowed && params.scheduledRuntimeAuthority)
+    hostedAppsAllowed && (params.nativeToolSurfaceEnabled || params.scheduledRuntimeAuthority)
       ? params.pluginConfig
       : disableCodexPluginThreadConfig(params.pluginConfig);
   const policy = resolveCodexPluginsPolicy(pluginThreadConfigPluginConfig);
@@ -89,7 +89,6 @@ export function resolveCodexPluginThreadConfigStartupPolicy(params: {
   return {
     pluginThreadConfigPluginConfig,
     resolvedPluginPolicy,
-    hostedAppsSupported: hostedAppsAllowed,
     enabledPluginConfigKeys: resolvedPluginPolicy
       ? resolvedPluginPolicy.pluginPolicies
           .filter((plugin) => plugin.enabled)
@@ -171,8 +170,6 @@ export function prepareCodexPluginThreadConfigStartupProvider(prepared: {
   hostedAppsEnabled?: boolean;
 }) {
   const { startupPolicy, appCacheKey } = prepared;
-  const hostedAppsEnabled =
-    startupPolicy.hostedAppsSupported && prepared.hostedAppsEnabled !== false;
   const policy = startupPolicy.resolvedPluginPolicy;
   if (!policy) {
     return undefined;
@@ -182,7 +179,7 @@ export function prepareCodexPluginThreadConfigStartupProvider(prepared: {
     buildCodexPluginThreadConfigInputFingerprint({
       policy,
       appCacheKey,
-      hostedAppsEnabled,
+      hostedAppsEnabled: prepared.hostedAppsEnabled,
     }),
     prepared.scheduledRuntimeAuthority,
   );
@@ -202,7 +199,7 @@ export function prepareCodexPluginThreadConfigStartupProvider(prepared: {
       requiresCurrentPolicyCheck: Boolean(policy.enabled || params.scheduledRuntimeAuthority),
       inputFingerprint,
       enabledPluginConfigKeys,
-      accountAppRecoveryEnabled: hostedAppsEnabled && policy.allowAllPlugins,
+      accountAppRecoveryEnabled: prepared.hostedAppsEnabled !== false && policy.allowAllPlugins,
       recoverablePluginConfigKeys: resolveRecoverableCodexPluginConfigKeys({
         policy,
         metadataCache,
@@ -215,9 +212,8 @@ export function prepareCodexPluginThreadConfigStartupProvider(prepared: {
           pluginConfig,
           policy,
           appCacheKey,
-          hostedAppsEnabled,
-          allowPluginActivation: startupPolicy.hostedAppsSupported,
-          threadId: hostedAppsEnabled ? buildOptions?.threadId : undefined,
+          hostedAppsEnabled: prepared.hostedAppsEnabled,
+          threadId: prepared.hostedAppsEnabled === false ? undefined : buildOptions?.threadId,
           appCache: appCache ?? defaultCodexAppInventoryCache,
           metadataCache,
           failClosedOnTimeout: Boolean(params.scheduledRuntimeAuthority),

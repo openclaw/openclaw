@@ -75,7 +75,6 @@ type BuildCodexPluginThreadConfigParams = {
   pluginConfig?: unknown;
   policy?: ResolvedCodexPluginsPolicy;
   hostedAppsEnabled?: boolean;
-  allowPluginActivation?: boolean;
   request: CodexPluginRuntimeRequest;
   configCwd?: string;
   threadId?: string;
@@ -207,7 +206,7 @@ export async function buildCodexPluginThreadConfig(
   const activationResults = new Map<string, CodexPluginActivationResult>();
   let postInstallRefreshRequired = false;
   for (const record of inventory.records) {
-    if (!record.activationRequired || params.allowPluginActivation === false) {
+    if (!record.activationRequired) {
       continue;
     }
     const activation = await ensureCodexPluginActivation({

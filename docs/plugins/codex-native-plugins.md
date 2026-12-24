@@ -237,9 +237,9 @@ settings and log an error; other plugins continue.
 Inventory or authentication failures disable hosted apps. Scheduled runs with saved
 app access stop. Native MCP approvals use the active call's plugin identity. A
 same-named configured server keeps its own policy. Incomplete plugin ownership blocks
-approvals unless the call identifies an ordinary server. Responses OAuth checks
-installed plugins without activating them, keeps hosted apps disabled, and declines
-approvals for configured plugins Codex reports inactive.
+native approvals unless the call identifies an ordinary server. Approvals for
+configured plugins Codex reports inactive are declined. Subscription sharing keeps
+hosted apps and native plugins disabled.
 
 ## Connected account apps
 

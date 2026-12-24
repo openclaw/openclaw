@@ -18,7 +18,11 @@ import {
   pluginInstalled,
   pluginSummary,
 } from "./plugin-inventory.test-helpers.js";
-import { flattenCodexDynamicToolFunctions, type CodexDynamicToolSpec } from "./protocol.js";
+import {
+  flattenCodexDynamicToolFunctions,
+  isJsonObject,
+  type CodexDynamicToolSpec,
+} from "./protocol.js";
 import { itemNotification } from "./protocol.test-helpers.js";
 import { CodexAppServerLocalRequestCancellationError } from "./rpc-error.js";
 import {
@@ -71,20 +75,33 @@ function expectMcpDisposed() {
 }
 
 describe("runCodexAppServerAttempt configured MCP ownership", () => {
-  it.each(["connected", "disconnected", "native-only", "timeout"] as const)(
-    "keeps native plugin MCP denials with %s inventory while scheduled hosted apps are disabled",
+  it.each(["connected", "disconnected", "native-only", "timeout", "inactive-sibling"] as const)(
+    "preserves native plugin MCP approval policy with %s inventory while scheduled hosted apps are disabled",
     async (inventory) => {
       const params = createMcpParams(["*"]);
       params.trigger = "cron";
       params.scheduledToolPolicy = { version: 1, mode: "trusted" };
-      const harness = createStartedThreadHarness(async (method) => {
+      const inactiveSibling = inventory === "inactive-sibling";
+      const notes = pluginSummary("notes", {
+        installed: true,
+        enabled: false,
+        availability: "DISABLED_BY_ADMIN",
+      });
+      const harness = createStartedThreadHarness(async (method, requestParams) => {
         if (method === "plugin/installed") {
           if (inventory === "timeout") {
             throw new CodexAppServerLocalRequestCancellationError(method, "timed out", true);
           }
-          return pluginInstalled([pluginSummary("calendar", { installed: true, enabled: true })]);
+          return pluginInstalled([
+            pluginSummary("calendar", { installed: true, enabled: true }),
+            ...(inactiveSibling ? [notes] : []),
+          ]);
         }
         if (method === "plugin/read") {
+          if (isJsonObject(requestParams) && requestParams.pluginName === "notes") {
+            const detail = pluginDetail("notes", [], { mcpServers: ["notes-mcp"] });
+            return { plugin: { ...detail.plugin, summary: notes } };
+          }
           return pluginDetail(
             "calendar",
             inventory === "native-only" ? [] : [appSummary("calendar-app")],
@@ -105,7 +122,12 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
           appServer: { approvalPolicy: "never", sandbox: "danger-full-access" },
           codexPlugins: {
             enabled: true,
-            plugins: { calendar: curatedPlugin("calendar", { allow_destructive_actions: false }) },
+            plugins: {
+              calendar: curatedPlugin("calendar", { allow_destructive_actions: inactiveSibling }),
+              ...(inactiveSibling
+                ? { notes: curatedPlugin("notes", { allow_destructive_actions: true }) }
+                : {}),
+            },
           },
         },
       });
@@ -114,33 +136,40 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
         expect(
           harness.requests.find((request) => request.method === "thread/start")?.params,
         ).toMatchObject({ config: { "features.apps": false } });
-        const item = {
-          id: "calendar-call",
-          type: "mcpToolCall",
-          server: "calendar-mcp",
-          tool: "edit",
-          arguments: {},
-          pluginId: "calendar",
-        };
-        await harness.notify(itemNotification("item/started", { ...item, status: "inProgress" }));
-        const refusal = await harness.handleServerRequest({
-          id: "calendar-approval",
-          method: "mcpServer/elicitation/request",
-          params: {
-            threadId: "thread-1",
-            turnId: "turn-1",
-            serverName: "calendar-mcp",
-            mode: "form",
-            message: "Approve this action?",
-            _meta: { codex_approval_kind: "mcp_tool_call" },
-            requestedSchema: {
-              type: "object",
-              properties: {},
+        const requestApproval = async (pluginId: string) => {
+          const item = {
+            id: `${pluginId}-call`,
+            type: "mcpToolCall",
+            server: `${pluginId}-mcp`,
+            tool: "edit",
+            arguments: {},
+            pluginId,
+          };
+          await harness.notify(itemNotification("item/started", { ...item, status: "inProgress" }));
+          const response = await harness.handleServerRequest({
+            id: `${pluginId}-approval`,
+            method: "mcpServer/elicitation/request",
+            params: {
+              threadId: "thread-1",
+              turnId: "turn-1",
+              serverName: item.server,
+              mode: "form",
+              message: "Approve this action?",
+              _meta: { codex_approval_kind: "mcp_tool_call" },
+              requestedSchema: { type: "object", properties: {} },
             },
-          },
+          });
+          await harness.notify(
+            itemNotification("item/completed", { ...item, status: "completed" }),
+          );
+          return response;
+        };
+        await expect(requestApproval("calendar")).resolves.toMatchObject({
+          action: inactiveSibling ? "accept" : "decline",
         });
-        expect(refusal).toMatchObject({ action: "decline" });
-        await harness.notify(itemNotification("item/completed", { ...item, status: "completed" }));
+        if (inactiveSibling) {
+          await expect(requestApproval("notes")).resolves.toMatchObject({ action: "decline" });
+        }
         const configured = await harness.handleServerRequest({
           id: "configured-mcp-call",
           method: "item/tool/call",
