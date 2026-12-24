@@ -51,7 +51,7 @@ import {
 } from "./timer-job-runner.interruption.js";
 import { resolveDeliveryState } from "./timer-trigger.js";
 
-type CronRunStop = "cancelled" | "replacement-failed" | "replacement-timeout";
+type CronRunStop = "cancelled" | "replacement-timeout";
 type CronRunTimeout = { timeoutMs: number; reason: string };
 type CronCoreRunOptions = {
   manualRun?: boolean;
@@ -293,18 +293,13 @@ async function executeJobCoreWithTimeoutUnfinalized(
       typeof interruption === "string"
         ? abortErrorMessage(runAbortController.signal)
         : interruption.reason;
-    const deliveryStatus =
-      interruption === "cancelled"
-        ? "cancelled"
-        : interruption === "replacement-failed"
-          ? "failed"
-          : "timed out";
+    const deliveryStatus = interruption === "cancelled" ? "cancelled" : "timed out";
     const deliveryError = `cron webhook delivery ${deliveryStatus}: ${error}`;
     const errorClassification: CronRunErrorClassification =
       interruption === "cancelled"
         ? { kind: "aborted" }
         : typeof interruption === "string"
-          ? { kind: "runtime-replacement", timedOut: interruption === "replacement-timeout" }
+          ? { kind: "runtime-replacement", timedOut: true }
           : { kind: "reason", reason: "timeout" };
     const settled = resolveInterruptedRunProgress({
       progress,
@@ -453,15 +448,17 @@ async function executeJobCoreWithTimeoutUnfinalized(
     const trackExecution = !watchdog || deferTimeoutUntilExecutionStart;
     const executionIdentity = opts?.executionIdentity;
     const providerRunSlot = opts?.providerRunSlot;
+    let replacementRejected = false;
     const waitForReplacement = createCronReplacementWait((timedOut) => {
-      if (!runAbortController.signal.aborted) {
-        interrupted.resolve(timedOut ? "replacement-timeout" : "replacement-failed");
-        runAbortController.abort(
-          new Error(
-            timedOut ? CRON_REPLACEMENT_TIMEOUT : "cron: Gateway runtime replacement failed",
-          ),
-        );
+      if (runAbortController.signal.aborted) {
+        return;
       }
+      if (!timedOut) {
+        replacementRejected = true;
+        return;
+      }
+      interrupted.resolve("replacement-timeout");
+      runAbortController.abort(new Error(CRON_REPLACEMENT_TIMEOUT));
     });
     const coreOptions: ExecuteJobCoreOptions = {
       manualRun: opts?.manualRun,
@@ -480,18 +477,25 @@ async function executeJobCoreWithTimeoutUnfinalized(
       },
       onExecutionPhase: trackExecution ? (watchdog?.notePhase ?? accumulateExecution) : undefined,
       onLaneWait: watchdog && deferTimeoutUntilExecutionStart ? noteLaneState : undefined,
-      waitForReplacement: async (pending, signal) => {
+      waitForReplacement: async (pending, signal, publicationLost) => {
         const onAbort = () => cancelRun(signal?.reason);
         signal?.addEventListener("abort", onAbort, { once: true });
         if (signal?.aborted) {
           onAbort();
         }
-        watchdog?.noteReplacementWait(true);
+        if (!opts?.idleAdmission) {
+          watchdog?.noteReplacementWait(true);
+        }
         try {
           const waiting = waitForReplacement(pending);
           await (opts?.withReleasedSlot
             ? opts.withReleasedSlot(waiting, runAbortController.signal)
             : waiting);
+          if (publicationLost?.()) {
+            runAbortController.signal.throwIfAborted();
+            replacementRejected = true;
+            throw new Error("cron: Gateway runtime replacement failed");
+          }
         } finally {
           watchdog?.noteReplacementWait(false);
           signal?.removeEventListener("abort", onAbort);
@@ -531,7 +535,23 @@ async function executeJobCoreWithTimeoutUnfinalized(
     const corePromise = executeJobCore(state, job, runAbortController.signal, coreOptions);
     commandSettlement = job.payload.kind === "command" ? corePromise : undefined;
     const runPromise = trackAsyncWork(async () => {
-      const result = await corePromise;
+      const completed = await corePromise.catch((error: unknown) => {
+        if (!replacementRejected) {
+          throw error;
+        }
+        return cronRunFailureOutcome(error);
+      });
+      const result =
+        replacementRejected && !runAbortController.signal.aborted
+          ? {
+              ...completed,
+              status: "error" as const,
+              error: "cron: Gateway runtime replacement failed",
+              executionStarted: false,
+              errorClassification: { kind: "runtime-replacement" as const, timedOut: false },
+              failureNotificationDetail: { kind: "runtime-replacement" as const, timedOut: false },
+            }
+          : completed;
       progress.completedCoreResult = result;
       return await deliverPrimaryWebhook(
         state,

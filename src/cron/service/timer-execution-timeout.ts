@@ -96,7 +96,11 @@ export type ExecuteJobCoreOptions = {
   onPotentialSideEffects?: () => void;
   onSessionAbort?: (reason: Error) => void;
   onLaneWait?: (info?: { waiting?: boolean }) => void;
-  waitForReplacement?: (pending: Promise<void>, signal?: AbortSignal) => Promise<void>;
+  waitForReplacement?: (
+    pending: Promise<void>,
+    signal?: AbortSignal,
+    publicationLost?: () => boolean,
+  ) => Promise<void>;
   onReplyCommitted?: (result: CronJobExecutionResult) => void;
   onTriggerEvaluated?: (outcome: CronTriggerEvalOutcome) => void;
   onConditionFired?: (wait: ConditionFiredWait) => Promise<ConditionFiredRunSlot>;

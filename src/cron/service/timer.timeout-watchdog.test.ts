@@ -694,6 +694,60 @@ it("returns cancellation attribution before the core finishes its owned cleanup 
   }
 });
 
+it("delivers one primary webhook and keeps the safe retry after publication rejection", async () => {
+  const job = agentJob("publication-error", 120);
+  job.sessionTarget = "main";
+  const to = "https://example.invalid/cron";
+  job.delivery = { mode: "webhook", to };
+  job.failureAlert = { mode: "webhook", to, after: 1 };
+  const sendCronWebhook = vi.fn<NonNullable<CronServiceDeps["sendCronWebhook"]>>(async () => ({
+    status: "delivered",
+  }));
+  const sendCronFailureAlert = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>();
+  const { state, jobState } = await fixture(job, {
+    sendCronWebhook,
+    sendCronFailureAlert,
+    runSessionEvent: async ({ waitForReplacement }) => {
+      await waitForReplacement?.(Promise.reject(new Error("publication rejected")));
+      return done;
+    },
+  });
+  await onTimer(state);
+  expect(sendCronWebhook).toHaveBeenCalledOnce();
+  expect(sendCronWebhook.mock.calls[0]?.[0].event).toMatchObject({
+    status: "error",
+    error: "cron: Gateway runtime replacement failed",
+  });
+  expect(sendCronFailureAlert).not.toHaveBeenCalled();
+  expect(jobState().nextRunAtMs).toBe(SCHEDULED_AT + 30_000);
+});
+
+it("keeps the setup deadline for a reserved exit waiting for runtime publication", async () => {
+  const job = agentJob("reserved-exit", 75);
+  job.schedule = { kind: "on-exit", command: "true" };
+  const started = createDeferred<AbortSignal | undefined>();
+  const release = createDeferred();
+  const { state, advance } = await fixture(job, {
+    runIsolatedAgentJob: async ({ abortSignal, waitForReplacement }) => {
+      started.resolve(abortSignal);
+      await waitForReplacement?.(release.promise);
+      return done;
+    },
+  });
+  const run = executeJobCoreWithTimeout(state, job, {
+    idleAdmission: { signal: new AbortController().signal, assertCurrent: () => {} },
+  });
+  try {
+    const signal = await started.promise;
+    await advance(60_100);
+    expect(signal?.aborted).toBe(true);
+    expect((await run).error).toContain("setup timed out");
+  } finally {
+    release.resolve();
+    await run;
+  }
+});
+
 it.each(["setup", "replacement"] as const)(
   "preserves the remaining %s budget across runtime replacement waits",
   async (budget) => {
