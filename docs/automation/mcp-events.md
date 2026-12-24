@@ -60,6 +60,15 @@ The remote server must be able to reach this origin and verify its TLS certifica
 Do not put a sign-in page or a required bearer header in front of the callback path;
 callbacks carry only their own HMAC signature.
 
+An MCP server on the same machine or private network can call back to a private
+HTTPS name, such as a Tailscale `*.ts.net` name with a valid certificate. Set
+`allowPrivateCallbackOrigin: true` in the plugin config to trust the `callbackOrigin`
+hostname when it resolves to a private address, such as a LAN or tailnet address.
+Link-local and cloud metadata addresses are always refused. A loopback address is
+refused unless the hostname itself is a loopback name, such as `localhost`.
+The server must also allow private callback addresses. The setting is off by
+default, and the other origin rules still apply.
+
 Use the existing MCP credential configuration or sign-in flow. Do not place MCP
 bearer tokens or webhook signing secrets in the automation's instructions.
 

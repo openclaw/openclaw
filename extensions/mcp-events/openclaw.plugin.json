@@ -18,7 +18,7 @@
     "properties": {
       "callbackOrigin": {
         "type": "string",
-        "description": "Public HTTPS origin forwarding only /plugins/mcp-events/callback/* to the Gateway. No automatic tunnel or admin exposure."
+        "description": "HTTPS origin forwarding only /plugins/mcp-events/callback/* to the Gateway. It must resolve to a public address unless allowPrivateCallbackOrigin is true. No automatic tunnel or admin exposure."
       },
       "maxPendingEvents": {
         "type": "integer",
@@ -26,15 +26,24 @@
         "maximum": 100000,
         "default": 10000,
         "description": "Pending ingress budget; rejects new deliveries instead of evicting unfinished events."
+      },
+      "allowPrivateCallbackOrigin": {
+        "type": "boolean",
+        "default": false,
+        "description": "Trust the callbackOrigin hostname when it resolves to a private address, such as a LAN or tailnet address, for MCP servers on the same host or private network. Link-local and cloud metadata addresses are always refused. A loopback address is refused unless the hostname itself is a loopback name such as localhost."
       }
     }
   },
   "uiHints": {
     "callbackOrigin": {
-      "label": "Public HTTPS callback origin"
+      "label": "HTTPS callback origin"
     },
     "maxPendingEvents": {
       "label": "Pending event limit",
+      "advanced": true
+    },
+    "allowPrivateCallbackOrigin": {
+      "label": "Allow private callback origin",
       "advanced": true
     }
   },
