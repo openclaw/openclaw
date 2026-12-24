@@ -823,6 +823,7 @@ export class StorageIngestion extends StorageLifecycle {
         );
       }
     }
+    this.assertReadable();
     const { plan, fingerprint, documentEvidence, attribution } = await this.run(
       access,
       async (vault) => {
@@ -1025,6 +1026,9 @@ export class StorageIngestion extends StorageLifecycle {
       throw new Error("Knowledge writes are disabled.");
     }
     await this.initialize(access);
+    if (!dryRun) {
+      this.assertReadable();
+    }
     const { plans, nextCursor } = await this.run(access, async (vault) => {
       const data = await vault.scan(),
         withdrawn = this.store.withDatabase((db) =>
