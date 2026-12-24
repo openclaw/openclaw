@@ -134,8 +134,11 @@ it("selects recorded baselines and verifies their bytes before choosing restart 
     "first-hop sources are not recorded in the candidate: 2026.9.9",
   );
   const inspect = ({ version, tarball }: ReturnType<typeof makeSource>) =>
-    inspectSource(root, tarball, { version });
+    inspectSource(root, tarball, { version, metadataDir: path.join(root, version) });
   const contracts = [restart, cleanup, empty].map(inspect);
+  expect(readJson(path.join(root, restart.version, "package/dist/build-info.json"))).toEqual({
+    version: restart.version,
+  });
   expect(contracts.map((row) => row.bridgeFreeFirstHop)).toEqual([false, false, true]);
   const missingChunks = contracts.map((row) => row.expectedMissingChunk);
   expect(missingChunks).toEqual(["shared-DFJEouXv.js", null, null]);
@@ -434,6 +437,9 @@ process.stdout.write(JSON.stringify(version === "2026.9.2" ? { openclaw: packed 
   const summary = readJson(path.join(root, "artifacts/summary.json"));
   for (const artifact of summary.sources) {
     const fixtureDirectory = path.join(root, "artifacts", artifact.source.version);
+    expect(fs.readFileSync(path.join(fixtureDirectory, "inputs.txt"), "utf8")).toContain(
+      `source_build_info=${JSON.stringify({ version: artifact.source.version }, null, 2)}`,
+    );
     if (artifact.source.version === "2026.9.4") {
       expect(artifact.negative.sha256).toBe(firstFixture.targetSha256);
       expect(fs.existsSync(path.join(fixtureDirectory, "negative-fixture.json"))).toBe(false);
