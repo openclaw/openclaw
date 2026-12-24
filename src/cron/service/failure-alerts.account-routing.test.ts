@@ -642,6 +642,37 @@ it.each([
   },
 );
 
+it.each([
+  ["does not use a configured address it has discarded", undefined, `${b}:topic:42`, tg, 77],
+  [
+    "uses the topic in a configured address with spaces",
+    tg,
+    ` ${b}:topic:88 `,
+    undefined,
+    undefined,
+  ],
+] as const)("a returning alert %s", async (_name, channel, to, nextChannel, threadId) => {
+  await withCronGatewayState(async (fixture) => {
+    fixture.state.deps.cronConfig = { failureAlert: { enabled: true, channel, to } };
+    const reportTo = nextChannel ? `${b}:topic:42` : b;
+    const report = { mode: "announce" as const, channel: tg, to: reportTo, threadId: 77 };
+    const alertTo = (route: { channel: string; to?: string }) => ({
+      ...report,
+      failureDestination: { mode: "announce" as const, ...route },
+    });
+    const input = makeCronJob({
+      id: crypto.randomUUID(),
+      declarationKey: crypto.randomUUID(),
+      delivery: alertTo({ channel: tg, to: c }),
+      failureAlert: { after: 1, threadId: 41 },
+    });
+    const job = await fixture.cron.add(input);
+    const delivery = nextChannel ? alertTo({ channel: nextChannel }) : report;
+    await fixture.cron.add({ ...input, delivery, failureAlert: undefined });
+    expect((await readJob(fixture, job.id))?.failureAlert).toEqual({ after: 1, threadId });
+  });
+});
+
 it("uses the configured alert topic when the report has the same default", async () => {
   await withCronGatewayState(async (fixture) => {
     const route = { channel: tg, to: b, threadId: 88 };
