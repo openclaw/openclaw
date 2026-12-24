@@ -48,7 +48,8 @@ if (isMainThread && process.send && process.report.directory) {
   };
   process.prependListener("SIGQUIT", () => {
     try {
-      const handles = process._getActiveHandles();
+      const { _getActiveHandles: getActiveHandles } = process;
+      const handles = getActiveHandles();
       writeFileSync(
         path.join(process.report.directory, "active-resources.json"),
         JSON.stringify({

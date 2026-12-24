@@ -58,6 +58,7 @@ import {
   writeCachedTelegramBotInfo,
 } from "./bot-info-cache.js";
 import type { TelegramBotInfo } from "./bot-info.js";
+import { telegramBotSettings } from "./bot-settings-adapter.js";
 import { buildTelegramRoutingTarget } from "./bot/helpers.js";
 import { telegramMessageActions } from "./channel-actions.js";
 import {
@@ -111,6 +112,7 @@ import {
   telegramDirectMessaging,
 } from "./targets.js";
 import { telegramThreadBindingSupport } from "./thread-bindings-channel.js";
+import { resolveTelegramSendThreadSpec } from "./thread-spec.js";
 import {
   buildTelegramThreadingToolContext,
   matchesTelegramToolContextTarget,
@@ -122,7 +124,6 @@ import {
   formatTelegramDeliveryTarget,
   resolveTelegramConversationRef,
   resolveTelegramDeliveryTarget,
-  resolveTelegramTargetThread,
 } from "./topic-conversation.js";
 
 const loadTelegramUpdateOffsetRuntime = createLazyRuntimeModule(
@@ -419,7 +420,12 @@ export const telegramPlugin = createChatChannelPlugin({
         if (!chatId) {
           return null;
         }
-        const thread = resolveTelegramTargetThread(parsed, parseTelegramThreadId(params.threadId));
+        const thread = resolveTelegramSendThreadSpec({
+          targetMessageThreadId: parsed.messageThreadId,
+          targetDirectMessagesTopicId: parsed.directMessagesTopicId,
+          messageThreadId: parseTelegramThreadId(params.threadId),
+          chatType: parsed.chatType,
+        }) ?? { scope: "none" as const };
         const resolvedThreadId = thread.id;
         const topicScope = thread.scope === "none" ? "forum" : thread.scope;
         const conversationId = buildTelegramConversationId({ chatId, thread });
@@ -595,6 +601,7 @@ export const telegramPlugin = createChatChannelPlugin({
       listGroups: async (params) => listTelegramDirectoryGroupsFromConfig(params),
     }),
     actions: telegramMessageActions,
+    botSettings: telegramBotSettings,
     message: telegramMessageAdapter,
     status: createComputedAccountStatusAdapter<ResolvedTelegramAccount, TelegramProbe>({
       defaultRuntime: createDefaultChannelRuntimeState(DEFAULT_ACCOUNT_ID),
@@ -725,8 +732,9 @@ export const telegramPlugin = createChatChannelPlugin({
               (await readCachedTelegramBotInfo({ accountId: account.accountId, botToken: token }))
                 ?.botInfo,
           );
-          if (botInfo) {
-            telegramBotLabel = ` (@${botInfo.username})`;
+          const username = botInfo?.username?.trim();
+          if (username) {
+            telegramBotLabel = ` (@${username})`;
           }
         };
         try {

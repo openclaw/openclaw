@@ -3,6 +3,7 @@ import type {
   SessionsPatchParams,
   SessionsPatchResult,
 } from "../../packages/gateway-protocol/src/index.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { materializeErrorStack } from "../infra/error-graph-internal.js";
 import {
   agentSessionKeysMatchByRequestKey,
@@ -376,7 +377,9 @@ async function runSetupHandoff(
         : hostedSetup.runHostedSearchSetup;
     await runHosted(createClackPrompter(), beforePersistentEffect, runtime);
     if (handoff.target === "gateway") {
-      runtime.log("Done — gateway settings saved. Run `openclaw gateway restart` to apply them.");
+      runtime.log(
+        `Done — gateway settings saved. Run \`${formatRecoveryCommand("openclaw gateway restart")}\` to apply them.`,
+      );
     }
     return;
   }
@@ -403,7 +406,8 @@ export async function runSystemAgentTui(
     const initialMessage = nextInput;
     const engine = createChatEngine(boundOpts);
     let welcome: string;
-    if (welcomeVariant === "onboarding") {
+    const onboarding = welcomeVariant === "onboarding";
+    if (onboarding) {
       welcome = (
         await buildOnboardingWelcome({
           engine,
@@ -450,6 +454,7 @@ export async function runSystemAgentTui(
     const result = await executeSystemAgentOperation(handoff, runtime, {
       approved: true,
       deps: boundOpts.deps,
+      onboarding,
     });
     nextInput = result.nextInput;
     if (!nextInput?.trim() && !result.returnToShell) {

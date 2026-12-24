@@ -12,6 +12,7 @@ export type ServiceChildStart = {
   command: string;
   args: string[];
   argv0?: string;
+  sandboxTransport?: true;
   cwd?: string;
   env?: Record<string, string>;
   stdinMode: "inherit" | "pipe-open" | "pipe-closed";
@@ -51,6 +52,7 @@ export type ServiceChildControlMessage = ServiceChildControlPayload & {
 export type ServiceChildAnchorPayload =
   | { type: "prepared" }
   | { type: "stdin-closed" }
+  | { type: "cancel-received" }
   | { type: "worker-message"; message: unknown }
   | {
       type: "ready";

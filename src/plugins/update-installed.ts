@@ -1,5 +1,4 @@
 import { PLUGIN_CAPABILITY_CONSENT_REQUIRED } from "../../packages/gateway-protocol/src/capability-consent-error-details.js";
-import { formatCliCommand } from "../cli/command-format.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { resolveNpmSpecMetadata } from "../infra/install-source-utils.js";
 import { parseRegistryNpmSpec } from "../infra/npm-registry-spec.js";
@@ -10,6 +9,7 @@ import {
 } from "../infra/package-update-utils.js";
 import { resolveUserPath } from "../utils.js";
 import { resolveCompatibilityHostVersion } from "../version.js";
+import { detectBundleManifestFormat, loadBundleManifest } from "./bundle-manifest.js";
 import {
   resolveBundledPluginSources,
   resolveSourceCheckoutBundledPluginIds,
@@ -23,17 +23,14 @@ import {
   NpmChannelResolutionError,
   resolveNpmInstallSpecsForUpdateChannel,
 } from "./install-channel-specs.js";
-import { resolveDefaultPluginExtensionsDir } from "./install-paths.js";
+import { resolveDefaultPluginExtensionsDir, resolvePluginInstallDir } from "./install-paths.js";
 import {
   copyPluginInstallTransactionRequest,
   retainPluginInstallTransaction,
   withPluginInstallTransactions,
 } from "./install-transaction.js";
-import {
-  installPluginFromNpmSpec,
-  PLUGIN_INSTALL_ERROR_CODE,
-  resolvePluginInstallDir,
-} from "./install.js";
+import { PLUGIN_INSTALL_ERROR_CODE } from "./install-types.js";
+import type { installPluginFromNpmSpec } from "./install.js";
 import { buildNpmResolutionInstallFields, artifactKey, recordPluginInstall } from "./installs.js";
 import { resolveRetainedManagedNpmInstallPackageInfo } from "./managed-npm-retention.js";
 import { ManagedPluginLifecycleError } from "./management-lifecycle-error.js";
@@ -42,6 +39,7 @@ import {
   resolveTrustedSourceLinkedOfficialClawHubInstall as resolveOfficialClawHubInstall,
   resolveTrustedSourceLinkedOfficialNpmInstall as resolveOfficialNpmInstall,
 } from "./official-external-install-records.js";
+import { formatOfflinePluginUpdateHint } from "./offline-plugin-update-hint.js";
 import { withPluginLifecycleLeaseAsync } from "./plugin-lifecycle-lease.js";
 import {
   auditDeclaredOpenClawHostDependency,
@@ -347,6 +345,17 @@ async function runInstalledPluginUpdate(
       installedManifest = readInstalledPackageManifest(installPath) as PackageManifest | undefined;
       currentVersion =
         typeof installedManifest?.version === "string" ? installedManifest.version : undefined;
+      if (
+        !currentVersion &&
+        record.source === "clawhub" &&
+        record.clawhubFamily === "bundle-plugin"
+      ) {
+        const bundleFormat = detectBundleManifestFormat(installPath);
+        const bundle = bundleFormat && loadBundleManifest({ rootDir: installPath, bundleFormat });
+        if (bundle?.ok && bundle.manifest.id === pluginId) {
+          currentVersion = bundle.manifest.version;
+        }
+      }
     } catch (err) {
       recordFailure(
         pluginId,
@@ -394,7 +403,7 @@ async function runInstalledPluginUpdate(
         const retainedMessage =
           `Retained "${pluginId}" at ${currentVersion}: target ${effectiveSpec}` +
           `${params.coreVersion ? ` for OpenClaw ${params.coreVersion}` : ""} is unavailable. ${message} ` +
-          `Retry "${formatCliCommand(`openclaw plugins update ${pluginId}`)}" after the target is published or registry access recovers.`;
+          `After the target is published or registry access recovers: ${formatOfflinePluginUpdateHint([pluginId])}`;
         logger.warn?.(retainedMessage);
         outcomes.push({
           pluginId,
@@ -528,7 +537,7 @@ async function runInstalledPluginUpdate(
             capabilityConsent.onBeforePluginArtifactCommit,
           ),
           expectedIntegrity,
-          clawhubSpecs,
+          clawhubFallbackSpec: clawhubSpecs?.fallbackSpec,
           retainInstalled: canRetainInstalled ? { record, installPath } : undefined,
           officialNpmFallback,
           trustedSourceLinkedOfficialInstall,
@@ -566,7 +575,7 @@ async function runInstalledPluginUpdate(
       continue;
     }
 
-    const { result, activeClawHubInstallSpec, channelFallbackSuffix, npmFallbackSpec } = attempt;
+    const { result, activeClawHubInstallSpec, sourceFallbackSuffix, npmFallbackSpec } = attempt;
     if (!result.ok) {
       const trustSkipCode =
         record.source === "clawhub" && resolveClawHubTrustSkipCode({ result, currentVersion });
@@ -604,7 +613,7 @@ async function runInstalledPluginUpdate(
               ? `Failed to ${phase} ${pluginId}: ${result.error} (git ${effectiveSpec}).`
               : `Failed to ${phase} ${pluginId}: ${result.error} (marketplace plugin ${record.marketplacePlugin} from ${record.marketplaceSource}).`;
       await recordSourceFailure(
-        message + channelFallbackSuffix,
+        message + sourceFallbackSuffix,
         code,
         record.source === "clawhub" && !npmFallbackSpec ? "clawhub" : "npm",
       );
@@ -627,7 +636,7 @@ async function runInstalledPluginUpdate(
           hasSpecOverride: Boolean(npmSpecOverride),
           updateChannel,
           timeoutMs: params.timeoutMs,
-          channelFallbackSuffix,
+          sourceFallbackSuffix,
           checkNewerExactPinnedClawHubDefaultLine:
             Boolean(trustedOfficialClawHubInstall) && recordSpec === record.spec,
         }),
@@ -703,7 +712,7 @@ async function runInstalledPluginUpdate(
         result,
         currentVersion,
         nextVersion,
-        channelFallbackSuffix,
+        sourceFallbackSuffix,
         checkNewerExactPinnedClawHubDefaultLine:
           Boolean(trustedOfficialClawHubInstall) && recordSpec === record.spec,
         updateChannel,

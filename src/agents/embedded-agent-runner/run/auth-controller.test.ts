@@ -114,8 +114,6 @@ function createController(params: Partial<ControllerParams> = {}) {
     authStore: { version: 1, profiles: {} },
     authStorage: { setRuntimeApiKey },
     profileCandidates: ["default"],
-    initialThinkLevel: "medium",
-    attemptedThinking: new Set(),
     fallbackConfigured: false,
     allowTransientCooldownProbe: false,
     provider: harness.models.runtime.provider,
@@ -142,7 +140,6 @@ beforeEach(() => {
     runtimeAuthState: null,
     runtimeAuthRefreshCancelled: false,
     profileIndex: 0,
-    thinkLevel: "medium",
   };
   setRuntimeApiKey = vi.fn();
   mocks.prepareProviderRuntimeAuth.mockReset();
@@ -856,6 +853,33 @@ it("preserves selected-profile identity through auth exhaustion bookkeeping", as
     "second",
   ]);
   expect(harness.profileIndex).toBe(2);
+});
+
+it("uses the candidate cooldown reason for an embedded probe", () => {
+  const now = Date.now();
+  const authStore: AuthProfileStore = {
+    version: 1,
+    profiles: { first: keyProfile("first-key") },
+    usageStats: {
+      first: {
+        cooldownUntil: now + 60_000,
+        cooldownReason: "model_not_found",
+        cooldownModel: "missing",
+        otherModelCooldowns: [{ model: "limited", at: now + 10_000, reason: "rate_limit" }],
+      },
+    },
+  };
+  const probe = (modelId: string) =>
+    resolveEmbeddedAuthCooldownProbePolicy({
+      authStore,
+      profileCandidates: ["first"],
+      modelId,
+      allowTransientCooldownProbe: true,
+    });
+  expect(probe("limited").unavailableReason).toBe("rate_limit");
+  expect([...probe("limited").probeProfileIds]).toEqual(["first"]);
+  expect([...probe("missing").probeProfileIds]).toEqual([]);
+  expect(probe("healthy").unavailableReason).toBeNull();
 });
 
 it("only enables transient cooldown probing when every automatic profile is transiently cooled", () => {

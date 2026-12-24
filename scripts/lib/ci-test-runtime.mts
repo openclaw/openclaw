@@ -96,6 +96,7 @@ const nodeRequiredFiles = new Set([
   "test/scripts/upgrade-survivor-migration-chain.test.ts",
   "src/cli/cli-process-diagnostics.test.ts",
   "test/scripts/bench-session-history.test.ts",
+  "src/infra/gc-observer.test.ts",
   "src/infra/worker-heap-flag.test.ts",
   "src/logging/diagnostic-heap-profile.test.ts",
   "src/gateway/server-methods/diagnostics.heap-snapshot.test.ts",

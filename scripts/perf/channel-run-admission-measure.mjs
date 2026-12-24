@@ -12,10 +12,9 @@ const [file, mode] = process.argv.slice(2);
 assert(file && ["timing", "allocation"].includes(mode));
 assert(global.gc, "Use --expose-gc");
 const source = fs.readFileSync(file, "utf8");
-const start = source.indexOf("function consumeChannelRunAdmission(");
-const end = source.indexOf("/** Defer evidence consumption", start);
-assert(start >= 0 && end > start, "Locate the actual private adapter");
-const adapter = stripTypeScriptTypes(source.slice(start, end));
+const adapterSource = source.match(/^function consumeChannelRunAdmission\([\s\S]*?^\}$/mu)?.[0];
+assert(adapterSource, "Locate the actual private adapter");
+const adapter = stripTypeScriptTypes(adapterSource);
 const invoker = Object.freeze({ state: "present", kind: "person" });
 const gatewayFacts = Object.freeze({ ingress: { state: "present" }, invoker });
 const channelFacts = Object.freeze({

@@ -1,3 +1,4 @@
+import type { ChatEvent } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { OperationalRunInstanceRef } from "../agents/admitted-run-context.js";
 import type { ChatAbortDiagnosticReason } from "../agents/run-termination.js";
 import type { AgentEventRuntimePayload } from "../infra/agent-events.js";
@@ -32,6 +33,9 @@ export type RpcSourceAdapter = SessionControllerSourceAdapter & {
   toolErrorSummary?: string;
   projectSessionTerminalPersisted?: boolean;
   terminalOutcomeObserved?: boolean;
+  /** Bounded facts for the reply dispatcher that owns publication of this source's terminal. */
+  terminalErrorDetail?: Extract<ChatEvent, { state: "error" }>["errorDetail"];
+  suppressErrorNotice?: true;
   chatErrorDispatchOwned?: true;
   chatFailurePresentation?: Deferred<string | null | undefined> & {
     event?: AgentEventRuntimePayload;

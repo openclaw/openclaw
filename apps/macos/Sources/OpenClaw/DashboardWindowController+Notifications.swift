@@ -34,8 +34,15 @@ struct DashboardBackgroundSessionCompletion {
 }
 
 struct DashboardNotificationsSnapshot: Encodable, Equatable {
-    let permission: String
-    let test: TestNotificationOutcome?
+    var permission: String
+    var test: TestNotificationOutcome?
+
+    mutating func finishTest(_ outcome: TestNotificationOutcome) {
+        self.test = outcome
+        if outcome == .error(.permissionDenied) {
+            self.permission = "denied"
+        }
+    }
 }
 
 extension DashboardWindowController {
@@ -84,10 +91,11 @@ extension DashboardWindowController {
             }
         case .sendTest:
             Task {
-                guard self.notificationTestOutcome != .pending else { return }
-                self.notificationTestOutcome = .pending
+                guard self.notificationStatus.test != .pending else { return }
+                self.notificationStatus.test = .pending
                 await self.publishNotificationsStatus()
-                self.notificationTestOutcome = await TestNotificationAction.send()
+                let outcome = await TestNotificationAction.send()
+                self.notificationStatus.finishTest(outcome)
                 await self.publishNotificationsStatus()
             }
         case .backgroundSessionCompleted:
@@ -114,17 +122,14 @@ extension DashboardWindowController {
     private func refreshNotificationsPermission() async {
         guard PermissionManager.notificationCenterAvailable else { return }
         let settings = await UNUserNotificationCenter.current().notificationSettings()
-        self.notificationPermission = Self.notificationsPermissionLabel(for: settings.authorizationStatus)
+        self.notificationStatus.permission = Self.notificationsPermissionLabel(for: settings.authorizationStatus)
         await self.publishNotificationsStatus()
     }
 
     private func publishNotificationsStatus() async {
         // Honest absence beats a fabricated status when the process is unbundled.
         guard PermissionManager.notificationCenterAvailable else { return }
-        let snapshot = DashboardNotificationsSnapshot(
-            permission: self.notificationPermission,
-            test: self.notificationTestOutcome)
-        guard let data = try? JSONEncoder().encode(snapshot) else { return }
+        guard let data = try? JSONEncoder().encode(self.notificationStatus) else { return }
         let json = String(bytes: data, encoding: .utf8)!
         // Keep a global snapshot so late subscribers can read status without a bridge round-trip.
         _ = try? await self.webView.evaluateJavaScript(ControlUIDocumentHost.scopedDashboardScript(

@@ -7,6 +7,7 @@ import type {
   SourceDeliveryVisibleDelivery,
 } from "../../infra/outbound/source-delivery-plan.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
+import { type ToolGrant, toolGrantNames } from "../../shared/tool-grant.js";
 import { resolveCronDeliveryDefaultsScope } from "../delivery-defaults.js";
 import { resolveCronDeliveryPlan, type CronDeliveryPlan } from "../delivery-plan.js";
 import { hasExplicitCronDeliveryTarget } from "../delivery-target-validation.js";
@@ -20,7 +21,6 @@ import type {
   CronDeliveryTrace,
   CronDeliveryTraceMessageTarget,
   CronDeliveryTraceTarget,
-  CronJob,
   CronRunDiagnostics,
   CronStoredJob,
 } from "../types.js";
@@ -177,12 +177,13 @@ export async function createCronToolsAllowPreflightDiagnostics(params: {
   provider: string;
   model: string;
   modelApi?: string;
+  modelSupportsTools?: boolean;
   modelBaseUrl?: string;
   modelParams?: Record<string, unknown>;
   agentId?: string;
   agentDir?: string;
   sessionKey?: string;
-  agentPayload: Extract<CronJob["payload"], { kind: "agentTurn" }> | null;
+  agentPayload: { toolsAllow?: ToolGrant; toolsAllowIsDefault?: boolean } | null;
 }): Promise<CronRunDiagnostics | undefined> {
   const toolsAllow = params.agentPayload?.toolsAllow;
   if (
@@ -193,20 +194,20 @@ export async function createCronToolsAllowPreflightDiagnostics(params: {
   }
   try {
     const { resolveNativeWebSearchRoute } = await nativeWebSearchLoader.load();
-    if (
-      resolveNativeWebSearchRoute({
-        config: params.cfg,
-        modelProvider: params.provider,
-        modelApi: params.modelApi,
-        modelBaseUrl: params.modelBaseUrl,
-        modelParams: params.modelParams,
-        modelId: params.model,
-        agentId: params.agentId,
-        sessionKey: params.sessionKey,
-        agentDir: params.agentDir,
-        runtimeToolAllowlist: toolsAllow,
-      }).kind === "native"
-    ) {
+    const route = resolveNativeWebSearchRoute({
+      config: params.cfg,
+      modelProvider: params.provider,
+      modelApi: params.modelApi,
+      modelSupportsTools: params.modelSupportsTools,
+      modelBaseUrl: params.modelBaseUrl,
+      modelParams: params.modelParams,
+      modelId: params.model,
+      agentId: params.agentId,
+      sessionKey: params.sessionKey,
+      agentDir: params.agentDir,
+      runtimeToolAllowlist: toolGrantNames(toolsAllow),
+    });
+    if (route.kind === "native" || route.kind === "unavailable") {
       return undefined;
     }
     const { resolveWebToolRuntimeContext } = await webToolRuntimeContextLoader.load();

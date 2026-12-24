@@ -141,7 +141,10 @@ export async function resolveTelegramInboundBody(params: {
       (options?.preparedCommandSource ?? messageTextParts.commandSource)?.ranges,
     ),
   );
-  if (botUsername && hasLeadingBotCommandAddressedToOtherBot(msg, botUsername)) {
+  // Forwarded text was written by someone else: it reaches the agent, never the sender's commands.
+  // A forward burst is joined without forward_origin, so its originals are checked too.
+  const isForwarded = [msg, ...(options?.bufferedMessages ?? [])].some((m) => m.forward_origin);
+  if (!isForwarded && botUsername && hasLeadingBotCommandAddressedToOtherBot(msg, botUsername)) {
     logInboundDrop({
       log: logVerbose,
       channel: "telegram",
@@ -151,13 +154,11 @@ export async function resolveTelegramInboundBody(params: {
     return null;
   }
   const allowForCommands = isGroup ? effectiveGroupAllow : effectiveDmAllow;
-  const hasControlCommandInMessage = hasControlCommand(
-    projectChannelCommandText(executableSource),
-    cfg,
-    {
+  const hasControlCommandInMessage =
+    !isForwarded &&
+    hasControlCommand(projectChannelCommandText(executableSource), cfg, {
       botUsername,
-    },
-  );
+    });
   const commandGate = await resolveTelegramCommandIngressAuthorization({
     accountId: accountId ?? "default",
     cfg,
@@ -175,11 +176,14 @@ export async function resolveTelegramInboundBody(params: {
     includeDmAllowForGroupCommands: false,
   });
   const commandAuthorized = commandGate.authorized;
-  const nativeCommandBody = resolveTelegramNativeCommandBody({
-    msg,
-    nativeCommandNames: params.nativeCommandNames,
-    botUsername,
-  });
+  // A joined forward burst drops forward_origin, so the burst check applies here too.
+  const nativeCommandBody = isForwarded
+    ? undefined
+    : resolveTelegramNativeCommandBody({
+        msg,
+        nativeCommandNames: params.nativeCommandNames,
+        botUsername,
+      });
   const commandSource =
     options?.commandSource ??
     (nativeCommandBody !== undefined
@@ -373,7 +377,7 @@ export async function resolveTelegramInboundBody(params: {
     }),
     wasMentioned: effectiveWasMentioned,
     hasControlCommand: hasControlCommandInMessage,
-    hasAbortRequest: isAbortRequestText(rawBody, { botUsername }),
+    hasAbortRequest: !isForwarded && isAbortRequestText(rawBody, { botUsername }),
     commandSource,
   });
   if (isGroup && requireMention && canDetectMention && mentionDecision.shouldSkip) {
@@ -448,9 +452,11 @@ export async function resolveTelegramInboundBody(params: {
     canDetectMention,
     shouldBypassMention: mentionDecision.shouldBypassMention,
     commandSource,
+    commandInterpretationSuppressed: isForwarded,
     nativeCommandBody,
     executableSource,
     ...(audioTranscribedMediaIndex !== undefined ? { audioTranscribedMediaIndex } : {}),
+    Transcript: preflightTranscript,
     stickerCacheHit,
     locationData: nonTextBody?.kind === "location" ? nonTextBody.location : undefined,
   };

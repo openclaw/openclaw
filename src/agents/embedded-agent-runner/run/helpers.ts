@@ -81,6 +81,10 @@ export function resolveReportedModelRef(params: {
   };
 }
 
+function hasCallUsage(usage: NormalizedUsage | undefined): boolean {
+  return usage?.usageReport !== undefined || hasNonzeroUsage(usage);
+}
+
 export function resolveLatestCallUsage(params: {
   currentAttemptCandidates: readonly (NormalizedUsage | undefined)[];
   carriedUsage: NormalizedUsage | undefined;
@@ -89,10 +93,10 @@ export function resolveLatestCallUsage(params: {
   currentAttempt: NormalizedUsage | undefined;
   latest: NormalizedUsage | undefined;
 } {
-  const currentAttempt = params.currentAttemptCandidates.find(hasNonzeroUsage);
+  const currentAttempt = params.currentAttemptCandidates.find(hasCallUsage);
   return {
     currentAttempt,
-    latest: [currentAttempt, params.carriedUsage, params.transcriptFallback].find(hasNonzeroUsage),
+    latest: [currentAttempt, params.carriedUsage, params.transcriptFallback].find(hasCallUsage),
   };
 }
 
@@ -118,7 +122,7 @@ export function buildUsageAgentMetaFields(params: {
 }): Pick<EmbeddedAgentMeta, "usage" | "lastCallUsage" | "promptTokens" | "costUsd"> {
   const usage = toNormalizedUsage(params.usageAccumulator);
   const latestUsage = normalizeUsage(params.latestUsage);
-  const lastCallUsage = [latestUsage, params.lastRunPromptUsage].find(hasNonzeroUsage);
+  const lastCallUsage = [latestUsage, params.lastRunPromptUsage].find(hasCallUsage);
   const promptTokens = deriveContextPromptTokens({
     lastCallUsage,
   });
@@ -126,7 +130,7 @@ export function buildUsageAgentMetaFields(params: {
     usage,
     lastCallUsage,
     promptTokens,
-    ...(usage?.cost ? { costUsd: usage.cost.total } : {}),
+    ...(usage?.cost && usage.costStatus !== "partial" ? { costUsd: usage.cost.total } : {}),
   };
 }
 
@@ -159,7 +163,7 @@ export function buildErrorAgentMeta(params: {
       : {}),
     ...(usageMeta.usage ? { usage: usageMeta.usage } : {}),
     ...(usageMeta.lastCallUsage ? { lastCallUsage: usageMeta.lastCallUsage } : {}),
-    ...(usageMeta.promptTokens ? { promptTokens: usageMeta.promptTokens } : {}),
+    ...(usageMeta.promptTokens !== undefined ? { promptTokens: usageMeta.promptTokens } : {}),
     ...(usageMeta.costUsd !== undefined ? { costUsd: usageMeta.costUsd } : {}),
   };
 }

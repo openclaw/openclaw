@@ -4,6 +4,7 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
+import type { SessionsSearchResult } from "../../../packages/gateway-protocol/src/index.js";
 import { waitForControlUiDocument } from "../../../src/commands/control-ui-handoff.ts";
 import {
   clearRuntimeConfigSnapshot,
@@ -456,12 +457,29 @@ suite.define(() => {
           const results = palette.locator(".cmd-palette__results");
           const emptyState = palette.locator(".cmd-palette__no-results");
           await input.waitFor();
+          await expect
+            .poll(
+              async () => {
+                const { indexing, results: hits } = await client.request<SessionsSearchResult>(
+                  "sessions.search",
+                  {
+                    query: "recorded",
+                    limit: 1,
+                    scope,
+                  },
+                );
+                return !indexing && hits.length === 1;
+              },
+              { message: "seeded transcript index is ready for palette search" },
+            )
+            .toBe(true);
           const metadataReceipts = new Map<string, { revision: string; keys: string[] }>();
           const search = async (
             query: string,
             expectedHits: number,
             filename: string,
             metadataKeys: string[] = [],
+            extraSearches = 0,
           ) => {
             const noMatches = expectedHits === 0 && metadataKeys.length === 0;
             const start = rpc.length;
@@ -486,9 +504,9 @@ suite.define(() => {
             const metadata = queryLists.filter((entry) => entry.params.archived === undefined);
             const archived = queryLists.filter((entry) => entry.params.archived === true);
             const visibleResults = await results.getByRole("option").count();
-            queryCount++;
+            queryCount += 1 + extraSearches;
             await capture(filename, palette, [input, visibleResults === 0 ? emptyState : results]);
-            expect(searches).toHaveLength(1);
+            expect(searches).toHaveLength(1 + extraSearches);
             const response = searches[0]!;
             expect(response.params).toEqual({ query, limit: 25, scope });
             expect(response.ok).toBe(true);
@@ -515,7 +533,7 @@ suite.define(() => {
             expect(metadataParams).toEqual({
               ...scope,
               search: query,
-              limit: 10,
+              limit: 25,
               rowMode: "compact",
               source: "command-palette",
             });
@@ -547,9 +565,16 @@ suite.define(() => {
               revision,
               keys: metadataKeys,
             });
-            expect(notices).toEqual(
-              noMatches ? [expect.stringContaining("No results match your search.")] : [],
-            );
+            expect(notices).toEqual([
+              ...(response.truncated
+                ? [
+                    expectedHits > 0
+                      ? "More matches may exist. Refine your search."
+                      : "No matching messages in recent history. Add a distinctive word to search older messages.",
+                  ]
+                : []),
+              ...(noMatches ? [expect.stringContaining("No results match your search.")] : []),
+            ]);
             expect(
               await palette
                 .getByText(/Search notices|incomplete|unavailable|indexing older/i)
@@ -575,6 +600,14 @@ suite.define(() => {
           expect(untitled.resultKeys).toEqual([untitledKey]);
           await results.getByRole("option").filter({ hasText: untitledFirstMessage }).waitFor();
           expect(await results.textContent()).toContain(untitledMatch);
+
+          await input.fill("communicatoin");
+          await results.getByRole("option").filter({ hasText: targetLabel }).waitFor();
+          queryCount += 2;
+          await input.fill("starlmap observatory");
+          const split = results.getByRole("option").filter({ hasText: untitledMatch });
+          await expect.poll(() => split.getAttribute("href")).toContain("message=");
+          queryCount += 3;
 
           const common = await search(commonQuery, 25, "01-common-limited-search.png");
           expect(common.truncated).toBe(true);
@@ -624,7 +657,13 @@ suite.define(() => {
           expect(upper.resultKeys).toEqual([targetKey]);
           const phrase = await search("copperfinch violet lantern", 1, "04-multiword-match.png");
           expect(phrase.resultKeys).toEqual([targetKey]);
-          const absent = await search("copperfinch absentconstellation", 0, "05-no-match.png");
+          const absent = await search(
+            "copperfinch absentconstellation",
+            0,
+            "05-no-match.png",
+            [],
+            2,
+          );
           expect(absent.truncated).toBe(false);
           expect(await results.getByRole("option").count()).toBe(0);
           await emptyState.getByText("No results match your search.", { exact: true }).waitFor();
@@ -693,7 +732,13 @@ suite.define(() => {
               `category-${stage}-metadata.png`,
               category ? [targetKey] : [],
             );
-            await search(uniqueQuery, category ? 1 : 0, `category-${stage}-transcript.png`);
+            await search(
+              uniqueQuery,
+              category ? 1 : 0,
+              `category-${stage}-transcript.png`,
+              [],
+              category ? 0 : 1,
+            );
             await page.keyboard.press("Escape");
             await input.waitFor({ state: "hidden" });
           }

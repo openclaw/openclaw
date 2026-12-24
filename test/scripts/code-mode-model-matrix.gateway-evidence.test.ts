@@ -110,7 +110,6 @@ it("runs the actual Gateway matrix CLI without a provider or import cycle", asyn
     TMPDIR: path.join(root, "tmp"),
     TEMP: path.join(root, "tmp"),
     TMP: path.join(root, "tmp"),
-    // The synthetic cwd must retain the source checkout's SDK path mapping.
     TSX_TSCONFIG_PATH: fileURLToPath(new URL("../../tsconfig.json", import.meta.url)),
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_TERMINAL_PROMPT: "0",
@@ -257,8 +256,6 @@ it.each([
         buildCliArtifacts: async () => {
           throw new Error("must not rebuild a frozen runtime");
         },
-        // Synthetic cell responses exercise the real matrix publication boundary,
-        // not a live Gateway, model, or target-runtime attestation.
         runCell: async (params): Promise<CodeModeMatrixCellResult> => {
           calls += 1;
           expect(params).toMatchObject({
@@ -276,8 +273,6 @@ it.each([
           );
           if (calls === 2) {
             if (interrupted) {
-              // Invoke only the matrix's registered once-wrapper; broadcasting
-              // SIGINT also shuts down the surrounding Vitest worker.
               const handlers = process
                 .rawListeners("SIGINT")
                 .filter((handler) => !previousSigintListeners.includes(handler));

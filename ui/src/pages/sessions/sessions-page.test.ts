@@ -17,6 +17,7 @@ import type {
 } from "../../lib/sessions/session-capability.ts";
 import { registerSessionPluginAction } from "../../test-helpers/control-ui-plugin-action.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import {
   gatewayHelloForMethods,
   sessionMutationGatewayHello,
@@ -234,7 +235,15 @@ describe("sessions page lifecycle", () => {
     expect(readIdentity).toHaveBeenCalledTimes(3);
   });
 
-  it("keeps a failed rename editable until a confirmed retry succeeds", async () => {
+  it.each([
+    [new Error("Rename unavailable. Try again."), "Rename unavailable. Try again."],
+    [
+      gatewayRequestError("INVALID_REQUEST", "label already in use: Retryable rename", {
+        details: { code: "ARCHIVED_SESSION_LABEL_IN_USE" },
+      }),
+      "An archived session uses this name. Look in Sessions → Archived.",
+    ],
+  ])("keeps a failed rename editable after %s", async (error, message) => {
     const actual = await vi.importActual<typeof import("../../components/input-dialog.tsx")>(
       "../../components/input-dialog.tsx",
     );
@@ -263,11 +272,9 @@ describe("sessions page lifecycle", () => {
       form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
       await waitForFast(() => expect(patch).toHaveBeenCalledOnce());
       await waitForFast(() => expect(input.disabled).toBe(true));
-      pending.reject(new Error("Rename unavailable. Try again."));
+      pending.reject(error);
       await waitForFast(() =>
-        expect(modal.querySelector('[role="alert"]')?.textContent).toContain(
-          "Rename unavailable. Try again.",
-        ),
+        expect(modal.querySelector('[role="alert"]')?.textContent).toContain(message),
       );
       expect(input.value).toBe("Retryable rename");
       expect(input.disabled).toBe(false);

@@ -5,33 +5,29 @@ import SwiftUI
 /// the speed when the model has speed options. Only levels show; the name on the right follows the drag.
 struct ChatEffortBar: View {
     let viewModel: OpenClawChatViewModel
-    /// In the model sheet's Effort page the bar sits in a list row, which draws its own card.
-    var isSheetPage = false
-    @State private var previewIndex: Int?
+    @State private var preview = ChatEffortPreview()
 
     var body: some View {
         let options = self.viewModel.showsThinkingPicker ? self.viewModel.thinkingLevelOptions : []
         let current = OpenClawChatViewModel.normalizedThinkingLevel(self.viewModel.thinkingLevel)
         let selectedIndex = options.firstIndex { OpenClawChatViewModel.normalizedThinkingLevel($0.id) == current }
-        let shownIndex = self.previewIndex ?? selectedIndex
+        let shownIndex = self.preview.index(in: options) ?? selectedIndex
         let level = shownIndex.map { options[$0].displayLabel }
             ?? OpenClawChatThinkingLevelOption.displayLabel(for: self.viewModel.thinkingLevel)
         let lockReason = self.viewModel.composerPhoneEffortLockReason
-        let showsInlineSpeed = !self.isSheetPage && self.viewModel.selectedModelSupportsFastMode
+        let showsInlineSpeed = self.viewModel.selectedModelSupportsFastMode
         // Saves happen in the background; only a missing permission locks the controls.
         let isEnabled = lockReason == nil
         VStack(alignment: .leading, spacing: 10) {
             if !options.isEmpty {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text("Effort")
-                        .font(self.isSheetPage ? OpenClawChatTypography.settingsBody :
-                            OpenClawChatTypography.body(size: 15, weight: .regular, relativeTo: .subheadline))
-                        .foregroundStyle(self.isSheetPage ? Color.primary : OpenClawChatTheme.muted)
+                        .font(OpenClawChatTypography.body(size: 15, weight: .regular, relativeTo: .subheadline))
+                        .foregroundStyle(OpenClawChatTheme.muted)
                     Spacer(minLength: 8)
                     Text(verbatim: level)
-                        .font(self.isSheetPage ? OpenClawChatTypography.settingsBody :
-                            OpenClawChatTypography.body(size: 15, weight: .semibold, relativeTo: .subheadline))
-                        .foregroundStyle(self.isSheetPage ? Color(uiColor: .secondaryLabel) : Color.primary)
+                        .font(OpenClawChatTypography.body(size: 15, weight: .semibold, relativeTo: .subheadline))
+                        .foregroundStyle(Color.primary)
                         .accessibilityIdentifier("chat-effort-bar-level")
                 }
                 .accessibilityHidden(true)
@@ -40,9 +36,9 @@ struct ChatEffortBar: View {
                         count: options.count,
                         index: shownIndex,
                         valueLabel: level,
-                        onPreview: { self.previewIndex = $0 },
-                        onCommit: { index in
-                            self.previewIndex = nil
+                        onPreview: { index in self.preview.levelID = index.map { options[$0].id } },
+                        onCommit: { selection in
+                            guard let index = self.preview.finish(selection, in: options) else { return }
                             guard index != selectedIndex || self.viewModel.thinkingOverrideIsInherited else { return }
                             self.viewModel.selectThinkingLevel(options[index].id)
                         })
@@ -77,12 +73,12 @@ struct ChatEffortBar: View {
                     .accessibilityIdentifier("chat-effort-bar-locked")
             }
         }
-        .padding(.horizontal, self.isSheetPage ? 0 : 16)
-        .padding(.top, self.isSheetPage ? 6 : 14)
+        .padding(.horizontal, 16)
+        .padding(.top, 14)
         .padding(.bottom, showsInlineSpeed && lockReason == nil ? 8 : 14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .modifier(ChatEffortBarSurface(isSheetPage: self.isSheetPage))
-        .onChange(of: self.viewModel.thinkingLevelOptions) { _, _ in self.previewIndex = nil }
+        .modifier(CleanChatComposerSurface(cornerRadius: ChatEffortBarMetrics.radius))
+        .onChange(of: options) { _, levels in self.preview.reconcile(with: levels) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-effort-bar")
     }
@@ -96,7 +92,32 @@ struct ChatEffortBar: View {
     }
 }
 
-/// The composer presents these choices inline; the model sheet presents them in a Settings-style row.
+struct ChatEffortPreview {
+    enum Selection {
+        case release
+        case adjustment(Int)
+    }
+
+    var levelID: String?
+
+    func index(in levels: [OpenClawChatThinkingLevelOption]) -> Int? {
+        guard levels.count > 1, let levelID else { return nil }
+        return levels.firstIndex { $0.id == levelID }
+    }
+
+    mutating func reconcile(with levels: [OpenClawChatThinkingLevelOption]) {
+        if self.index(in: levels) == nil { self.levelID = nil }
+    }
+
+    mutating func finish(_ selection: Selection, in levels: [OpenClawChatThinkingLevelOption]) -> Int? {
+        defer { self.levelID = nil }
+        switch selection {
+        case .release: return self.index(in: levels)
+        case let .adjustment(index): return levels.indices.contains(index) ? index : nil
+        }
+    }
+}
+
 struct ChatEffortSpeedPicker: View {
     let viewModel: OpenClawChatViewModel
     var showsMenuIcons = false
@@ -149,13 +170,14 @@ private struct ChatEffortTrack: View {
     /// Nil when the current level is not one the model lists: the thumb waits at the first stop, dimmed.
     let index: Int?
     let valueLabel: String
-    let onPreview: (Int) -> Void
-    let onCommit: (Int) -> Void
+    let onPreview: (Int?) -> Void
+    let onCommit: (ChatEffortPreview.Selection) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isEnabled) private var isEnabled
     @ScaledMetric(relativeTo: .body) private var height: CGFloat = 32
     @State private var width: CGFloat = 0
+    @GestureState private var isDragging = false
 
     var body: some View {
         GeometryReader { geometry in
@@ -195,19 +217,21 @@ private struct ChatEffortTrack: View {
         .padding(.vertical, max(0, (ChatEffortBarMetrics.touch - self.height) / 2))
         .contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance: 0)
+            .updating(self.$isDragging) { _, dragging, _ in dragging = true }
             .onChanged { value in
                 self.onPreview(self.stop(at: value.location.x))
             }
-            .onEnded { value in
-                self.onCommit(self.stop(at: value.location.x))
-            })
+            .onEnded { _ in self.onCommit(.release) })
+        .onChange(of: self.isDragging) { _, dragging in
+            if !dragging { self.onPreview(nil) }
+        }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { self.width = $0 }
         .sensoryFeedback(.selection, trigger: self.index)
         .accessibilityRepresentation {
             Slider(
                 value: Binding(
                     get: { Double(self.index ?? 0) },
-                    set: { self.onCommit(Int($0.rounded())) }),
+                    set: { self.onCommit(.adjustment(Int($0.rounded()))) }),
                 in: 0...Double(self.count - 1),
                 step: 1)
             {
@@ -225,19 +249,6 @@ private struct ChatEffortTrack: View {
     }
 }
 
-/// The floating bar's surface over the composer; none in a sheet list row.
-private struct ChatEffortBarSurface: ViewModifier {
-    let isSheetPage: Bool
-
-    func body(content: Content) -> some View {
-        if self.isSheetPage {
-            content
-        } else {
-            content.modifier(CleanChatComposerSurface(cornerRadius: ChatEffortBarMetrics.radius))
-        }
-    }
-}
-
 enum ChatEffortBarMetrics {
     static let radius: CGFloat = 26
     static let thumbWidth: CGFloat = 38
@@ -245,11 +256,14 @@ enum ChatEffortBarMetrics {
 }
 
 extension OpenClawChatViewModel {
-    /// The effort chip's VoiceOver value: the level, and the speed when it is not Standard.
+    var phoneEffortLevel: String {
+        self.thinkingLevelOptions.first { $0.id == self.thinkingLevel }?.displayLabel
+            ?? OpenClawChatThinkingLevelOption.displayLabel(for: self.thinkingLevel)
+    }
+
     var composerPhoneEffortLabel: String {
         guard self.showsThinkingPicker else { return ChatEffortBar.speedLabel(self.composerSpeedSelection) }
-        let level = self.thinkingLevelOptions.first { $0.id == self.thinkingLevel }?.displayLabel
-            ?? OpenClawChatThinkingLevelOption.displayLabel(for: self.thinkingLevel)
+        let level = self.phoneEffortLevel
         switch self.composerSpeedSelection {
         case "on": return String(format: String(localized: "%@, Fast"), level)
         case "ultrafast": return String(format: String(localized: "%@, Ultrafast"), level)

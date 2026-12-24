@@ -7,8 +7,7 @@ import { pathToFileURL } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   fixtureReceiptClientSource,
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
+  useFixtureReceipts,
 } from "../../test/helpers/fixture-receipts.js";
 import { withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -25,7 +24,7 @@ vi.mock("node:child_process", async (importOriginal) => {
     ...actual,
     spawn: (...args: Parameters<typeof spawn>) => {
       const [command, argv, options] = args;
-      if (fixture.preload && argv?.some((arg) => arg.includes("service-child-relay"))) {
+      if (fixture.preload && argv?.some((arg) => /service-child-(relay|group-anchor)/.test(arg))) {
         const child = actual.spawn(command, ["--import", fixture.preload, ...argv], options);
         fixture.relay = child;
         return child;
@@ -37,13 +36,7 @@ vi.mock("node:child_process", async (importOriginal) => {
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const clients: McpStdioClient[] = [];
-let receipts: FixtureReceiptChannel;
-beforeAll(async () => {
-  receipts = await openFixtureReceiptChannel();
-});
-afterAll(async () => {
-  await receipts.close();
-});
+const getReceipts = useFixtureReceipts(beforeAll, afterAll, "required");
 afterEach(async () => {
   vi.restoreAllMocks();
   const relay = fixture.relay;
@@ -62,6 +55,9 @@ async function createFixture(
 ) {
   vi.spyOn(processLineage, "getInheritedNativeProcessOwner").mockReturnValue(undefined);
   mockProcessPlatform("darwin");
+  if (hold !== "anchor") {
+    vi.spyOn(processLineage, "getInheritedProcessLineageFds").mockReturnValue([2]);
+  }
   const root = tempDirs.make("mcp-relay-retirement-");
   const preload = path.join(root, "retain-relay.mjs");
   const heldPath = path.join(root, "held-anchor");
@@ -74,7 +70,7 @@ async function createFixture(
         : "process.disconnect = () => { setInterval(() => {}, 1000); };"
       : `import cp from "node:child_process";
 import fs from "node:fs";
-${fixtureReceiptClientSource(receipts.endpoint)}
+${fixtureReceiptClientSource(getReceipts().endpoint)}
 if (process.argv.some(arg => arg.includes("service-child-group-anchor"))) {
   const exit = process.exit;
   process.on("SIGTERM", () => {});
@@ -126,7 +122,7 @@ if (process.argv.some(arg => arg.includes("service-child-group-anchor"))) {
   };
   const client = createClient();
   await expect(client.request("ping", {}, { timeoutMs: 10_000 })).resolves.toEqual({ ok: true });
-  assert(fixture.relay, "expected the real relay");
+  assert(fixture.relay, "expected a service child owner");
   return { client, relay: fixture.relay, createClient, heldPath, releasePath };
 }
 
@@ -195,7 +191,7 @@ describe.skipIf(process.platform === "win32")("MCP retained relay cleanup", () =
     try {
       await withinTest(
         Promise.race([
-          receipts.waitFor(heldPath, "held-exit"),
+          getReceipts().waitFor(heldPath, "held-exit"),
           stopping.then(
             async () => {
               expect(Number(await fs.readFile(heldPath, "utf8"))).toBeGreaterThan(0);
@@ -216,7 +212,7 @@ describe.skipIf(process.platform === "win32")("MCP retained relay cleanup", () =
         signal,
       );
       const anchorPid = Number(await fs.readFile(heldPath, "utf8"));
-      expect(anchorPid).toBeGreaterThan(0);
+      expect(anchorPid).toBe(relay.pid);
       expect(() => process.kill(-anchorPid, 0)).not.toThrow();
       await withinTest(stopping, signal);
       await withinTest(exited, signal);

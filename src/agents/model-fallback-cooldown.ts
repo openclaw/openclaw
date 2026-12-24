@@ -11,7 +11,7 @@ import type { FailoverReason } from "./failover/signal.js";
 import { isAgentHarnessPreflightError } from "./harness/errors.js";
 import type {
   ModelFallbackAuthRuntime,
-  ModelFallbackRunOptions,
+  ModelFallbackProbeOptions,
 } from "./model-fallback-attempt.js";
 import type { ModelFallbackDecisionParams } from "./model-fallback-observation.js";
 import type { ModelFallbackCandidate, ModelCandidate } from "./model-fallback.types.js";
@@ -29,17 +29,12 @@ const PROBE_MARGIN_MS = 2 * 60 * 1000;
 const PROBE_SCOPE_DELIMITER = "::";
 const MAX_PROBE_KEYS = 256;
 
-export function resolveProbeThrottleKey(provider: string, agentDir?: string): string {
+function resolveProbeThrottleKey(provider: string, agentDir?: string): string {
   const scope = normalizeOptionalString(agentDir) ?? "";
   return scope ? `${scope}${PROBE_SCOPE_DELIMITER}${provider}` : provider;
 }
 
-function isProbeThrottleOpen(now: number, throttleKey: string): boolean {
-  const lastProbe = lastProbeAttempt.get(throttleKey)?.at ?? 0;
-  return now - lastProbe >= MIN_PROBE_INTERVAL_MS;
-}
-
-export function markProbeAttempt(now: number, throttleKey: string): ProbeAttemptReservation {
+function markProbeAttempt(now: number, throttleKey: string): ProbeAttemptReservation {
   const token = Symbol("probe-attempt");
   lastProbeAttempt.delete(throttleKey);
   lastProbeAttempt.set(throttleKey, { at: now, token });
@@ -67,64 +62,88 @@ export function isKnownPreDispatchProbeFailure(error: unknown): boolean {
 
 export type CooldownProbeAttempt = {
   skipCandidate?: true;
-  runOptions?: Pick<ModelFallbackRunOptions, "allowTransientCooldownProbe">;
+  runOptions?: ModelFallbackProbeOptions;
   attemptedDuringCooldown: boolean;
   transientProbeProviderForAttempt: string | null;
   probeReservation?: ProbeAttemptReservation;
 };
 
-export async function prepareCooldownProbeAttempt(params: {
+type CooldownProbeInput = {
   candidate: ModelFallbackCandidate;
   isPrimary: boolean;
   requestedModel: boolean;
   hasFallbackCandidates: boolean;
-  hasRemainingCandidate: boolean;
-  isAgentHarnessPreflightFailure: boolean;
-  authRuntime: ModelFallbackAuthRuntime;
+  authRuntime: Pick<
+    ModelFallbackAuthRuntime,
+    "isProfileInCooldown" | "getSoonestCooldownExpiry" | "resolveProfilesUnavailableReason"
+  >;
   authStore: AuthProfileStore;
   candidateAuthProfileIds: string[];
-  transientProbeAlreadyUsed: boolean;
   agentDir?: string;
-  sessionId?: string;
-  lane?: string;
-  pushSkippedAttempt: (error: string, reason: FailoverReason, authMode?: string) => void;
-  observeCandidateDecision: (
-    decision: ModelFallbackDecisionParams["decision"],
-    extra?: Partial<ModelFallbackDecisionParams>,
-  ) => Promise<void>;
-  onTerminalSessionSuspension: (reason: FailoverReason) => void;
-}): Promise<CooldownProbeAttempt> {
-  const state: CooldownProbeAttempt = {
-    attemptedDuringCooldown: false,
-    transientProbeProviderForAttempt: null,
-  };
+};
+
+export function readCooldownProbe(params: CooldownProbeInput) {
+  const now = Date.now();
   const profileIds = params.candidateAuthProfileIds;
   const isAnyProfileAvailable = profileIds.some(
     (id) =>
-      !params.authRuntime.isProfileInCooldown(
-        params.authStore,
-        id,
-        undefined,
-        params.candidate.model,
-      ),
+      !params.authRuntime.isProfileInCooldown(params.authStore, id, now, params.candidate.model),
   );
   if (profileIds.length === 0 || isAnyProfileAvailable) {
-    return state;
+    return undefined;
   }
 
-  const now = Date.now();
   const probeThrottleKey = resolveProbeThrottleKey(params.candidate.provider, params.agentDir);
+  const soonest = params.authRuntime.getSoonestCooldownExpiry(params.authStore, profileIds, {
+    now,
+    forModel: params.candidate.model,
+  });
+  const probeAt = Math.max(
+    (lastProbeAttempt.get(probeThrottleKey)?.at ?? 0) + MIN_PROBE_INTERVAL_MS,
+    params.hasFallbackCandidates && soonest !== null ? soonest - PROBE_MARGIN_MS : 0,
+  );
   const decision = resolveCooldownDecision({
     candidate: params.candidate,
     isPrimary: params.isPrimary,
     requestedModel: params.requestedModel,
-    hasFallbackCandidates: params.hasFallbackCandidates,
+    shouldProbe: params.isPrimary && now >= probeAt,
     now,
-    probeThrottleKey,
     authRuntime: params.authRuntime,
     authStore: params.authStore,
     profileIds,
   });
+  const nextChangeAt =
+    params.isPrimary && decision.type === "suspend_session"
+      ? Math.min(soonest ?? Infinity, probeAt)
+      : soonest;
+  return { decision, now, probeThrottleKey, nextChangeAt };
+}
+
+export async function prepareCooldownProbeAttempt(
+  params: CooldownProbeInput & {
+    hasRemainingCandidate: boolean;
+    isAgentHarnessPreflightFailure: boolean;
+    transientProbeAlreadyUsed: boolean;
+    sessionId?: string;
+    lane?: string;
+    pushSkippedAttempt: (error: string, reason: FailoverReason, authMode?: string) => void;
+    observeCandidateDecision: (
+      decision: ModelFallbackDecisionParams["decision"],
+      extra?: Partial<ModelFallbackDecisionParams>,
+    ) => Promise<void>;
+    onTerminalSessionSuspension: (reason: FailoverReason) => void;
+  },
+): Promise<CooldownProbeAttempt> {
+  const state: CooldownProbeAttempt = {
+    attemptedDuringCooldown: false,
+    transientProbeProviderForAttempt: null,
+  };
+  const probe = readCooldownProbe(params);
+  if (!probe) {
+    return state;
+  }
+  const { decision, now, probeThrottleKey } = probe;
+  const profileIds = params.candidateAuthProfileIds;
   const authMode =
     decision.reason === "billing" ||
     decision.reason === "auth" ||
@@ -181,8 +200,12 @@ export async function prepareCooldownProbeAttempt(params: {
   }
 
   if (decision.markProbe) {
-    // Reserve with the cooldown decision before observers can yield to another turn.
-    state.probeReservation = markProbeAttempt(now, probeThrottleKey);
+    const reservation = markProbeAttempt(now, probeThrottleKey);
+    state.probeReservation = reservation;
+    state.runOptions = {
+      ...state.runOptions,
+      releaseUnstartedProbe: () => releaseProbeAttempt(reservation),
+    };
   }
   state.attemptedDuringCooldown = true;
   try {
@@ -205,17 +228,13 @@ type CooldownDecision =
   | { type: "attempt"; reason: FailoverReason; markProbe: boolean }
   | { type: "suspend_session"; reason: FailoverReason };
 
-export function resolveCooldownDecision(params: {
+function resolveCooldownDecision(params: {
   candidate: ModelCandidate;
   isPrimary: boolean;
   requestedModel: boolean;
-  hasFallbackCandidates: boolean;
+  shouldProbe: boolean;
   now: number;
-  probeThrottleKey: string;
-  authRuntime: Pick<
-    ModelFallbackAuthRuntime,
-    "getSoonestCooldownExpiry" | "resolveProfilesUnavailableReason"
-  >;
+  authRuntime: Pick<ModelFallbackAuthRuntime, "resolveProfilesUnavailableReason">;
   authStore: AuthProfileStore;
   profileIds: string[];
 }): CooldownDecision {
@@ -224,17 +243,9 @@ export function resolveCooldownDecision(params: {
       store: params.authStore,
       profileIds: params.profileIds,
       now: params.now,
+      forModel: params.candidate.model,
     }) ?? "unknown";
-  let shouldProbe = params.isPrimary && isProbeThrottleOpen(params.now, params.probeThrottleKey);
-  if (shouldProbe && params.hasFallbackCandidates) {
-    const soonest = params.authRuntime.getSoonestCooldownExpiry(
-      params.authStore,
-      params.profileIds,
-      { now: params.now, forModel: params.candidate.model },
-    );
-    shouldProbe = soonest === null || params.now >= soonest - PROBE_MARGIN_MS;
-  }
-
+  const { shouldProbe } = params;
   const isPersistentAuthIssue = inferredReason === "auth" || inferredReason === "auth_permanent";
   if (isPersistentAuthIssue) {
     return {

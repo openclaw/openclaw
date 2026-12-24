@@ -131,11 +131,12 @@ async function measureAfterGatewayReady() {
   }
 }
 
-if (!isMainThread) {
-} else if (process.env.OPENCLAW_RETENTION_READY_URL) {
-  globalThis.setImmediate(() => {
-    void measureAfterGatewayReady();
-  });
-} else {
-  await measure();
+if (isMainThread) {
+  if (process.env.OPENCLAW_RETENTION_READY_URL) {
+    globalThis.setImmediate(() => {
+      void measureAfterGatewayReady();
+    });
+  } else {
+    await measure();
+  }
 }

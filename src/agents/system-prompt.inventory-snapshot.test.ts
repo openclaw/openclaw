@@ -133,6 +133,22 @@ const configuredParams: AgentSystemPromptParams = {
 };
 
 describe("system prompt inventory snapshots", () => {
+  it.each([
+    { toolNames: ["web_fetch"], capabilityToolNames: [], shown: true },
+    { toolNames: ["exec"], capabilityToolNames: ["web_fetch"], shown: true },
+    { toolNames: ["exec"], capabilityToolNames: [], shown: false },
+  ])(
+    "only recommends internal fetch when available (%j)",
+    ({ toolNames, capabilityToolNames, shown }) => {
+      const prompt = buildAgentSystemPrompt({
+        workspaceDir: "/workspace",
+        toolNames,
+        capabilityToolNames,
+      });
+      expect(prompt.includes("Use OpenClaw's `web_fetch` for localhost")).toBe(shown);
+    },
+  );
+
   it("renders the fresh-install prompt", async () => {
     await expect(buildAgentSystemPrompt(freshParams)).toMatchFileSnapshot(
       `${SNAPSHOT_DIR}/fresh.txt`,
@@ -143,6 +159,15 @@ describe("system prompt inventory snapshots", () => {
     await expect(buildAgentSystemPrompt(configuredParams)).toMatchFileSnapshot(
       `${SNAPSHOT_DIR}/configured.txt`,
     );
+  });
+
+  it("preserves the full provider interaction-style byte budget", () => {
+    const providerStyle = "x".repeat(4_096);
+    const bytes = measureAgentSystemPromptSections({
+      workspaceDir: "/workspace",
+      promptContribution: { sectionOverrides: { interaction_style: providerStyle } },
+    });
+    expect(bytes.get("interaction_style")).toBe(4_096);
   });
 
   it("keeps the fresh-install prompt and every section within budget", () => {

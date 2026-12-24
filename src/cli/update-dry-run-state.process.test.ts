@@ -2,20 +2,25 @@ import { createHash } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { bundledModuleRegions } from "../../scripts/lib/bundled-module-regions.mjs";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { listDirectoryTreeStrict } from "../infra/directory-walk.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import type { LegacyStateMigrationPlan } from "../infra/state-migrations.types.js";
 import { CONTROL_PLANE_UPDATE_SENTINEL_META_ENV } from "../infra/update-control-plane-sentinel.js";
 import { getUpdateRun } from "../infra/update-run-ledger.js";
+import { writePersistedInstalledPluginIndex } from "../plugins/installed-plugin-index-store-write.js";
+import { createIndex } from "../plugins/manifest-registry-installed.test-helpers.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
 import { claimOpenClawStateOwnership } from "../state/openclaw-state-ownership-operations.js";
+import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import { writeFixtureJson } from "./cli-fixtures.test-support.js";
 import { formatCliProcessFailure, runCliProcessChild } from "./cli-process-child.test-helpers.js";
 import { updateExecutorNativeEntrypoints } from "./update-cli/update-command-executor-native-runtime.test-support.js";
@@ -112,8 +117,10 @@ function runUpdateProcess(
   args: string[],
   env: NodeJS.ProcessEnv = {},
   preload?: string,
+  nodeExecutable?: string,
 ) {
   return runCliProcessChild({
+    nodeExecutable,
     nodeArgs: [...(preload ? ["--import", preload] : []), path.resolve("openclaw.mjs"), ...args],
     env: {
       ...process.env,
@@ -160,6 +167,22 @@ async function expectImmutableRefusal(
 }
 
 describe("update process state", () => {
+  it("completes startup plugin maintenance on a fresh default configuration", async () => {
+    const { root } = await createStateFixture("openclaw-startup-plugin-maintenance-");
+    const result = await runUpdateProcess(root, [
+      "update",
+      "plugins",
+      "--json",
+      "--channel",
+      "stable",
+      "--timeout",
+      "5",
+    ]);
+    const failure = formatCliProcessFailure({ reason: "startup plugin maintenance", ...result });
+    expect(result, failure).toMatchObject({ code: 0, signal: null });
+    expect(JSON.parse(result.stdout)).toMatchObject({ status: "ok", changed: false });
+  });
+
   it("keeps registry timeout status byte-identical, including file logs", async () => {
     const { root } = await createStateFixture("openclaw-status-timeout-");
     const preload = path.join(root, "registry.mjs");
@@ -270,11 +293,110 @@ setLoggerOverride({ file: ${JSON.stringify(path.join(logs, "openclaw.log"))} });
     },
   );
 
+  it("resolves bridge manifests only for installable bundled plugins during startup maintenance", async () => {
+    const { root, stateDir } = await createStateFixture(
+      "openclaw-plugin-maintenance-bridges-",
+      JSON.stringify({ plugins: { enabled: false } }),
+    );
+    const index = createIndex(path.join(root, "previous-install"));
+    await writePersistedInstalledPluginIndex(
+      {
+        ...index,
+        plugins: index.plugins.flatMap((record) => [
+          record,
+          { ...record, origin: "bundled", pluginId: "qqbot" },
+        ]),
+      },
+      { stateDir },
+    );
+
+    const result = await runUpdateProcess(
+      root,
+      ["update", "plugins", "--channel", "stable", "--timeout", "5", "--json"],
+      { OPENCLAW_PLUGIN_LIFECYCLE_TRACE: "1" },
+    );
+    expect(result.code, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      status: "ok",
+      changed: false,
+      npm: { outcomes: [] },
+    });
+    expect(result.stderr, result.stderr).toMatch(
+      /phase="manifest registry"[^\n]* includeDisabled=true pluginIdCount=1 indexPluginCount=2/u,
+    );
+  });
+
+  it("keeps installer implementations out of fresh startup plugin maintenance", async () => {
+    const { root } = await createStateFixture("openclaw-plugin-maintenance-imports-");
+    const maintenance = "src/update/plugins.ts";
+    const owners = [
+      maintenance,
+      "src/plugins/install-npm.ts",
+      "src/plugins/clawhub.ts",
+      "src/plugins/git-install.ts",
+      "src/plugins/marketplace.ts",
+    ];
+    const dist = await fs.realpath(path.resolve("dist"));
+    const chunks: Record<string, string[]> = {};
+    for (const entry of await fs.readdir(dist, { withFileTypes: true })) {
+      if (!entry.isFile() || !/\.m?js$/u.test(entry.name)) {
+        continue;
+      }
+      const filename = path.join(dist, entry.name);
+      const source = await fs.readFile(filename, "utf8");
+      const regions = new Set(Array.from(bundledModuleRegions(source), ([, owner]) => owner));
+      const present = owners.filter((owner) => regions.has(owner));
+      if (present.length) {
+        chunks[pathToFileURL(filename).href] = present;
+      }
+    }
+    expect(new Set(Object.values(chunks).flat())).toEqual(new Set(owners));
+    const observations = path.join(root, "loads.jsonl");
+    const preload = path.join(root, "observe.mjs");
+    await fs.writeFile(
+      preload,
+      [
+        'import { registerHooks } from "node:module";',
+        'import { appendFileSync } from "node:fs";',
+        "const chunks = " + JSON.stringify(chunks) + ";",
+        "registerHooks({ load(url, context, nextLoad) {",
+        "  const result = nextLoad(url, context);",
+        "  if (chunks[url]) appendFileSync(" +
+          JSON.stringify(observations) +
+          ', JSON.stringify(chunks[url]) + "\\n");',
+        "  return result;",
+        "} });",
+      ].join("\n"),
+    );
+    const result = await runUpdateProcess(
+      root,
+      ["update", "plugins", "--channel", "stable", "--timeout", "5", "--json"],
+      { NODE_OPTIONS: "--import=" + pathToFileURL(preload).href },
+      undefined,
+      resolveTestNodeExecPath(),
+    );
+    expect(
+      result,
+      formatCliProcessFailure({ reason: "plugin maintenance imports", ...result }),
+    ).toMatchObject({ code: 0, signal: null });
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      status: "ok",
+      changed: false,
+      npm: { outcomes: [] },
+    });
+    const loaded = (await fs.readFile(observations, "utf8"))
+      .trim()
+      .split("\n")
+      .flatMap((line) => JSON.parse(line) as string[]);
+    expect(new Set(loaded)).toEqual(new Set([maintenance]));
+  });
+
   it.each([
     { initialized: false, json: false },
     { initialized: false, json: true },
     { initialized: true, json: false },
     { initialized: true, json: true },
+    { initialized: true, json: false, channel: "stable" },
     { initialized: true, json: true, channel: "stable" },
   ])(
     "keeps malformed previews artifact-free (DB=$initialized, JSON=$json, channel=$channel)",
@@ -340,6 +462,59 @@ channel("sqlite.db.query").subscribe(({ database }) => {
       }
     },
   );
+
+  it("previews the refusal the real update would hit for a malformed agent store", async () => {
+    const { root, stateDir } = await createStateFixture("openclaw-update-malformed-agent-");
+    await fs.mkdir(path.join(root, "cache"));
+    await fs.mkdir(path.join(root, "tmp"));
+    const beta = path.join(stateDir, "agents", "beta", "agent", "openclaw-agent.sqlite");
+    await fs.mkdir(path.dirname(beta), { recursive: true });
+    {
+      using db = new DatabaseSync(beta);
+      db.exec("CREATE TABLE rows (v)");
+    }
+    const file = await fs.open(beta, "r+");
+    await file.write(Buffer.alloc(400, 0xff), 0, 400, 100);
+    await file.close();
+    const before = await snapshotTree(root, true);
+    const result = await runPreview(root, "--update");
+    expect(result.code, result.stderr).toBe(0);
+    const notes: string[] = JSON.parse(result.stdout).notes;
+    expect(notes).toContainEqual(
+      expect.stringContaining(`Would refuse update: Cannot inspect database ${beta}.`),
+    );
+    expect(notes.join("\n")).toContain("--session-sqlite-agent beta");
+    const ownState = (entries: string[]) => entries.filter((entry) => !/^. \.npm\b/u.test(entry));
+    expect(ownState(await snapshotTree(root, true))).toEqual(ownState(before));
+  });
+
+  it.each([
+    ["update", ["update", "--yes", "--no-restart", "--timeout", "1", "--json"]],
+    ["dry-run", ["update", "--dry-run", "--no-restart", "--timeout", "1", "--json"]],
+  ])("names a malformed shared state database on %s", async (_name, args) => {
+    const { root, stateDir } = await createStateFixture("openclaw-update-malformed-state-");
+    await fs.mkdir(path.join(root, "cache"));
+    await fs.mkdir(path.join(root, "tmp"));
+    const state = path.join(stateDir, "state", "openclaw.sqlite");
+    await fs.mkdir(path.dirname(state), { recursive: true });
+    {
+      using db = new DatabaseSync(state);
+      db.exec("CREATE TABLE rows (v)");
+    }
+    const file = await fs.open(state, "r+");
+    await file.write(Buffer.alloc(400, 0xff), 0, 400, 100);
+    await file.close();
+    const before = await snapshotTree(path.dirname(state), true);
+    const result = await runUpdateProcess(root, args, {
+      XDG_CACHE_HOME: path.join(root, "cache"),
+      TMPDIR: path.join(root, "tmp"),
+    });
+    const output = `${result.stdout}\n${result.stderr}`;
+    expect(output, output).toContain(state);
+    expect(output).toMatch(/openclaw doctor/u);
+    expect(output).toContain("malformed");
+    expect(await snapshotTree(path.dirname(state), true)).toEqual(before);
+  });
 
   it("keeps migration-pending config and state immutable during preview", async () => {
     const { root, stateDir } = await createStateFixture(

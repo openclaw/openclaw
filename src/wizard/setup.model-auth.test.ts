@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
+import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import {
   applyLocalSetupWorkspaceConfig,
   applySkipBootstrapConfig,
@@ -14,7 +15,8 @@ import { ConfigMutationConflictError } from "../config/mutation-conflict.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import { createCanonicalAgentConfigFixture } from "../test-utils/config-roster.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { WizardCancelledError } from "./prompts.js";
+import { runWizardWithPromptNavigation } from "./navigation-prompter.js";
+import { WizardCancelledError, WizardNavigationError, type WizardPrompter } from "./prompts.js";
 import { agentConfig, authCandidate as candidate } from "./setup.credentials.test-support.js";
 import { runSetupModelAuthStep } from "./setup.model-auth.js";
 import {
@@ -31,12 +33,23 @@ type ResolvePluginSetupProvider =
 
 const applyAuthChoice = vi.hoisted(() => vi.fn());
 const warnIfModelConfigLooksOff = vi.hoisted(() => vi.fn());
+const resolveDefaultModelAuthStatus = vi.hoisted(() =>
+  vi.fn(async (): Promise<{ status: string; provider?: string; model?: string }> => ({
+    status: "unconfigured",
+  })),
+);
 const resolvePreferredProviderForAuthChoice = vi.hoisted(() => vi.fn());
 const promptDefaultModel = vi.hoisted(() => vi.fn());
 const promptAuthChoiceGrouped = vi.hoisted(() => vi.fn());
 const promptCustomApiConfig = vi.hoisted(() => vi.fn());
 const ensureAuthProfileStore = vi.hoisted(() => vi.fn(() => ({ profiles: {} })));
 const detectAvailableSetupProviderIds = vi.hoisted(() => vi.fn());
+const ensureAuthProfileStoreWithoutExternalProfilesAsync = vi.hoisted(() =>
+  vi.fn(async (): Promise<AuthProfileStore> => ({ version: 1, profiles: {} })),
+);
+const prepareOAuthRefreshConfigured = vi.hoisted(() =>
+  vi.fn(async () => new Map<string, boolean>()),
+);
 const resolveManifestProviderAuthChoice = vi.hoisted(() =>
   vi.fn<ResolveManifestProviderAuthChoice>(() => ({
     pluginId: "anthropic",
@@ -54,7 +67,11 @@ vi.mock("../commands/auth-choice.apply.js", () => ({
   applyAuthChoice,
   prepareAuthChoice: applyAuthChoice,
 }));
-vi.mock("../commands/auth-choice.model-check.js", () => ({ warnIfModelConfigLooksOff }));
+vi.mock("../commands/auth-choice.model-check.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../commands/auth-choice.model-check.js")>()),
+  resolveDefaultModelAuthStatus,
+  warnIfModelConfigLooksOff,
+}));
 vi.mock("../plugins/provider-auth-choice-preference.js", () => ({
   resolvePreferredProviderForAuthChoice,
 }));
@@ -66,6 +83,16 @@ vi.mock("../commands/auth-choice-prompt.js", () => ({
 }));
 vi.mock("../agents/auth-profiles.runtime.js", () => ({ ensureAuthProfileStore }));
 vi.mock("../plugins/provider-setup-availability.js", () => ({ detectAvailableSetupProviderIds }));
+vi.mock("../agents/auth-profiles/store-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/auth-profiles/store-runtime.js")>()),
+  ensureAuthProfileStoreWithoutExternalProfilesAsync,
+}));
+vi.mock("../agents/auth-profiles/oauth-provider-operations.js", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("../agents/auth-profiles/oauth-provider-operations.js")
+  >()),
+  prepareOAuthRefreshConfigured,
+}));
 vi.mock("../plugins/provider-auth-choices.js", () => ({ resolveManifestProviderAuthChoice }));
 vi.mock("../plugins/setup-registry.js", () => ({ resolvePluginSetupProviderCore }));
 
@@ -244,6 +271,45 @@ describe("runSetupModelAuthStep", () => {
     expect(applyAuthChoice).not.toHaveBeenCalled();
   });
 
+  const expiredAt = Date.now() - 60_000;
+  const healthyUntil = Date.now() + 30 * 24 * 60 * 60_000;
+  it.each([
+    ["an expired sign-in with no other usable auth", [expiredAt], "missing", ["google"]],
+    ["an expired sign-in beside usable auth", [expiredAt, healthyUntil], "ready", []],
+    ["a healthy sign-in", [healthyUntil], "ready", []],
+    ["unusable auth without an expired sign-in", [healthyUntil], "missing", []],
+  ])("tells the provider picker about %s", async (_case, untils, authStatus, expired) => {
+    resolveDefaultModelAuthStatus.mockResolvedValueOnce({
+      provider: "google",
+      model: "gemini-4-hydrogen",
+      status: authStatus,
+    });
+    ensureAuthProfileStoreWithoutExternalProfilesAsync.mockResolvedValue({
+      version: 1,
+      profiles: Object.fromEntries(
+        untils.map((until, index) => [
+          `google:profile-${index}`,
+          {
+            type: "oauth" as const,
+            provider: "google",
+            access: "synthetic-access",
+            refresh: "synthetic-refresh",
+            expires: until,
+            refreshExpiresAt: until,
+          },
+        ]),
+      ),
+    });
+    promptAuthChoiceGrouped.mockResolvedValueOnce("__keep-current");
+    await runStep({
+      config: { agents: { defaults: { model: "google/gemini-4-hydrogen" } } },
+    });
+    expectCall(promptAuthChoiceGrouped, {
+      allowKeepCurrentProvider: true,
+      expiredSignInProviderIds: new Set(expired),
+    });
+  });
+
   it("still fails loudly when the auth choice came from a flag", async () => {
     applyAuthChoice.mockRejectedValueOnce(
       new Error("Claude CLI is not authenticated on this host."),
@@ -257,6 +323,111 @@ describe("runSetupModelAuthStep", () => {
     promptAuthChoiceGrouped.mockResolvedValueOnce("anthropic-cli");
     applyAuthChoice.mockRejectedValueOnce(new WizardCancelledError());
     await expect(runStep()).rejects.toThrow(WizardCancelledError);
+  });
+
+  it("returns to the provider picker when back is pressed on a provider's first question", async () => {
+    const text = vi.fn(async (params: { navigation?: { canGoBack: boolean } }) => {
+      if (params.navigation?.canGoBack) {
+        throw new WizardNavigationError("back");
+      }
+      return "pasted";
+    });
+    const prompter = createWizardPrompter({
+      disableBackNavigation: vi.fn(),
+      text: text as unknown as WizardPrompter["text"],
+    });
+    const config: OpenClawConfig = {};
+    promptAuthChoiceGrouped
+      .mockResolvedValueOnce("google-plan")
+      .mockResolvedValueOnce("anthropic-cli");
+    applyAuthChoice
+      .mockImplementationOnce(async (args) => {
+        await args.prompter.text({ message: "Paste the sign-in page address" });
+        throw new Error("unreachable");
+      })
+      .mockResolvedValueOnce(candidate(config));
+    await runStep({ config, prompter });
+    expect(promptAuthChoiceGrouped).toHaveBeenCalledTimes(2);
+    expect(applyAuthChoice).toHaveBeenLastCalledWith(
+      expect.objectContaining({ authChoice: "anthropic-cli" }),
+    );
+    expect(prompter.note).not.toHaveBeenCalledWith(expect.anything(), "Provider setup failed");
+  });
+
+  it("keeps custom setup navigable after leaving another provider", async () => {
+    const questions: string[] = [];
+    const base = createWizardPrompter({
+      text: async ({ message, navigation }) => {
+        questions.push(message);
+        expect(navigation?.canGoBack).toBe(true);
+        if (questions.length === 2) {
+          return "https://example.test/v1";
+        }
+        throw new WizardNavigationError("back");
+      },
+    });
+    promptAuthChoiceGrouped
+      .mockResolvedValueOnce("google-plan")
+      .mockResolvedValueOnce("custom-api-key")
+      .mockResolvedValueOnce("__keep-current");
+    applyAuthChoice.mockImplementationOnce(async ({ prompter }) => {
+      await prompter.text({ message: "Sign in" });
+    });
+    const askEndpoint = async ({ prompter }: { prompter: WizardPrompter }) => {
+      await prompter.text({ message: "API Base URL" });
+      await prompter.text({ message: "API Key", sensitive: true });
+    };
+    promptCustomApiConfig.mockImplementationOnce(askEndpoint).mockImplementationOnce(askEndpoint);
+    await runWizardWithPromptNavigation(base, async (prompter) => {
+      await runStep({ prompter });
+    });
+    expect(questions).toEqual(["Sign in", "API Base URL", "API Key", "API Base URL"]);
+    expect(applyAuthChoice).toHaveBeenCalledOnce();
+    expect(promptAuthChoiceGrouped).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps the staged sign-in after Back from a custom provider retry", async () => {
+    const config = agentConfig({ defaults: { model: "openai/original" } });
+    const stagedCandidate = candidate(
+      agentConfig({ defaults: { model: "google/retry@google:saved" } }),
+    );
+    promptAuthChoiceGrouped
+      .mockResolvedValueOnce("custom-api-key")
+      .mockResolvedValueOnce("__keep-current");
+    promptCustomApiConfig.mockImplementationOnce(async (args) => {
+      expect(args.config).toBe(config);
+      await args.prompter.text({ message: "API Base URL" });
+      throw new Error("Unexpected custom provider answer");
+    });
+    const prompter = createWizardPrompter({
+      text: async ({ navigation }) => {
+        expect(navigation?.canGoBack).toBe(true);
+        throw new WizardNavigationError("back");
+      },
+    });
+    const kept = await runStep({ config, stagedCandidate, prompter });
+    expect(promptAuthChoiceGrouped).toHaveBeenLastCalledWith(
+      expect.objectContaining({ config: stagedCandidate.config }),
+    );
+    expect(kept).toEqual(stagedCandidate);
+    expect(stagedCandidate.persistAuthProfiles).not.toHaveBeenCalled();
+  });
+
+  it("keeps provider questions without back when the auth choice came from a flag", async () => {
+    const navigation: Array<boolean | undefined> = [];
+    const prompter = createWizardPrompter({
+      disableBackNavigation: vi.fn(),
+      text: vi.fn(async (params: { navigation?: { canGoBack: boolean } }) => {
+        navigation.push(params.navigation?.canGoBack);
+        return "answer";
+      }) as unknown as WizardPrompter["text"],
+    });
+    applyAuthChoice.mockImplementationOnce(async (args) => {
+      await args.prompter.text({ message: "Paste the sign-in page address" });
+      return candidate({});
+    });
+    await runStep({ opts: { authChoice: "google-plan" }, prompter });
+    expect(navigation).toEqual([undefined]);
   });
 
   it.each([

@@ -12,8 +12,10 @@ import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { Value } from "typebox/value";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerBrowserPlugin } from "../plugin-registration.js";
+import { finishBrowserLogin } from "./browser-login.js";
 import type { BrowserProxyRequest } from "./browser-node-proxy.js";
 import type { BrowserProxyRoute } from "./browser-proxy-envelope.js";
+import { browserLoginForTab, getBrowserStateRuntime } from "./browser-runtime-state.js";
 import { createBrowserTool } from "./browser-tool.js";
 import { resolveBrowserToolCapabilities } from "./browser-tool.schema.js";
 import type { BrowserActionPathResult } from "./browser/client-actions-types.js";
@@ -281,7 +283,7 @@ it.each<{
     gatewayTimeout: 195_000,
     nodeTimeout: 190_000,
     params: { path: "/tabs/open", timeoutMs: 65_000 },
-    exactBody: { url: "https://example.com/slow", timeoutMs: 60_000 },
+    exactBody: { url: "https://example.com/slow", muted: true, timeoutMs: 60_000 },
   },
   {
     name: "default open navigation",
@@ -290,7 +292,7 @@ it.each<{
     gatewayTimeout: 190_000,
     nodeTimeout: 185_000,
     params: { path: "/tabs/open", timeoutMs: 60_000 },
-    exactBody: { url: "https://example.com/slow" },
+    exactBody: { url: "https://example.com/slow", muted: true },
   },
   {
     name: "requested download wait",
@@ -619,7 +621,7 @@ it.each(["host fallback", "failed rollback"] as const)(
         });
         expect(runtime.fetchBrowserJson).toHaveBeenLastCalledWith("/tabs/open?profile=work", {
           method: "POST",
-          body: JSON.stringify({ url: opened.url }),
+          body: JSON.stringify({ url: opened.url, muted: true }),
           timeoutMs: 60_000,
           signal: controller.signal,
         });
@@ -2166,13 +2168,25 @@ it.each([{ scopes: ["operator.write"] }, { scopes: ["operator.sessions.write"] }
   },
 );
 
+const loginEvents = {
+  captureSessionEventTarget: vi.fn(async () => Object.freeze({})),
+  enqueueSessionEvent: vi.fn<OpenClawPluginApi["runtime"]["system"]["enqueueSessionEvent"]>(),
+};
+
 function registeredTool(context: OpenClawPluginToolContext) {
   const registerTool = vi.fn<OpenClawPluginApi["registerTool"]>();
   registerBrowserPlugin(
     createTestPluginApi({
       registerTool,
       runtime: {
-        state: { openKeyedStore: () => ({ register: vi.fn(), entries: vi.fn() }) },
+        system: loginEvents,
+        state: {
+          openKeyedStore: () => ({
+            register: vi.fn(),
+            entries: vi.fn(),
+            withCurrent: () => ({ entries: async () => [] }),
+          }),
+        },
       } as unknown as OpenClawPluginApi["runtime"],
     }),
   );
@@ -2186,6 +2200,100 @@ function registeredTool(context: OpenClawPluginToolContext) {
   }
   return tool;
 }
+
+it("rejects a login outside an addressable panel session", async () => {
+  setResolvedBrowserProfiles({ openclaw: { driver: "openclaw" } });
+  const tool = registeredTool({ agentId: "main", sessionKey: "global" });
+  await client.browserTabs.withImplementation(
+    async () => ({
+      running: true as const,
+      tabs: [{ targetId: "live", url: "https://example.test/" }],
+    }),
+    async () => {
+      await expect(
+        tool.execute("login", { action: "requestLogin", target: "host", targetId: "live" }),
+      ).rejects.toThrow("Browser panel");
+    },
+  );
+  expect(client.browserTabs).not.toHaveBeenCalled();
+});
+
+it("does not reserve or notify if stopped before the sign-in request opens", async () => {
+  setResolvedBrowserProfiles({ openclaw: { driver: "openclaw" } });
+  const tool = registeredTool({ agentId: "main", sessionKey: "agent:main:chat" });
+  const browserState = getBrowserStateRuntime();
+  browserState.gatewayEvents = { emit: vi.fn(), onSessionsChanged: () => () => {} };
+  const controller = new AbortController();
+  const targetId = "interrupted";
+  loginEvents.captureSessionEventTarget.mockImplementationOnce(async () => {
+    controller.abort();
+    return Object.freeze({});
+  });
+  client.browserTabs.mockResolvedValueOnce({
+    running: true,
+    tabs: [{ targetId, url: "https://example.test/" }],
+  });
+  await expect(
+    tool.execute(
+      "reserve",
+      { action: "requestLogin", target: "host", targetId },
+      controller.signal,
+    ),
+  ).rejects.toMatchObject({ name: "AbortError" });
+  expect(controller.signal.aborted).toBe(true);
+  expect(browserLoginForTab(targetId)).toBeUndefined();
+  expect(browserState.gatewayEvents.emit).not.toHaveBeenCalled();
+});
+
+it("hides only the sign-in tab and wakes only the requesting conversation", async () => {
+  const sessionKey = "agent:main:chat";
+  setResolvedBrowserProfiles({ openclaw: { driver: "openclaw" } });
+  const tool = registeredTool({ agentId: "main", sessionKey });
+  const { captureSessionEventTarget: capture, enqueueSessionEvent: enqueue } = loginEvents;
+  const account = { targetId: "raw", tabId: "t1", url: "https://example.test/" };
+  const tabs = [account, { targetId: "other", url: "https://other.test/" }];
+  const call = (action: string, targetId?: string) =>
+    tool.execute(action, { action, target: "host", targetId });
+  const request = async () => {
+    client.browserTabs.mockResolvedValueOnce({ running: true, tabs });
+    await expect(call("requestLogin", "t1")).resolves.toMatchObject({
+      details: { status: "login_requested", targetId: "raw" },
+    });
+    return expectDefined(browserLoginForTab("raw"), "sign-in request");
+  };
+  const login = await request();
+  client.browserTabs.mockResolvedValueOnce({ running: true, tabs });
+  const listed = await call("tabs");
+  expect(listed.details).toMatchObject({ tabs: [tabs[1]] });
+  client.browserTabs.mockResolvedValueOnce({ running: true, tabs });
+  await expect(call("requestLogin", "other")).rejects.toThrow("already");
+  await expect(finishBrowserLogin("agent:main:other", login.id, false)).rejects.toThrow("ended");
+  expect(enqueue).not.toHaveBeenCalled();
+  const accepted = createDeferred<{ ok: true }>();
+  enqueue.mockReturnValue({
+    id: "event",
+    cancel: () => false,
+    accepted: accepted.promise,
+    settled: Promise.resolve({ status: "completed", executionStarted: true, delivered: true }),
+  });
+  const finishing = finishBrowserLogin(sessionKey, login.id, false);
+  await expect(finishBrowserLogin(sessionKey, login.id, false)).rejects.toThrow("already");
+  expect(browserLoginForTab("raw")).toBe(login);
+  accepted.resolve({ ok: true });
+  await finishing;
+  expect(enqueue).toHaveBeenCalledExactlyOnceWith(
+    expect.stringMatching(/Browser sign-in returned tab .*raw.*Check whether sign-in succeeded/),
+    expect.objectContaining({
+      sessionKey,
+      idempotencyKey: login.id,
+      expectedTarget: await capture.mock.results[0]?.value,
+    }),
+  );
+  expect(browserLoginForTab("raw")).toBeUndefined();
+  const next = await request();
+  await finishBrowserLogin(sessionKey, next.id, true);
+  expect(browserLoginForTab("raw")).toBeUndefined();
+});
 
 type Policy = NonNullable<NonNullable<OpenClawConfig["gateway"]>["nodes"]>["browser"];
 const pin = { mode: "manual", node: "node-1" } as const;
@@ -2262,6 +2370,10 @@ it.each<{
     }
   }
   expect(tool.description).toContain(scenario.guidance);
+  if (scenario.browser?.allowHostControl === false) {
+    expect(tool.description).not.toContain("requestLogin");
+    expect(tool.description).toContain("Never ask for an email, password or code in chat");
+  }
   if (scenario.route === "host") {
     expect(tool.description).toContain("action=profiles");
     expect(tool.description).toContain("Do not assume a profile name");

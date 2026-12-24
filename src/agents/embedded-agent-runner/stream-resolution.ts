@@ -1,7 +1,7 @@
 import type { LlmRuntime } from "@openclaw/ai";
 import { notifyLlmRequestActivity, onLlmRequestActivity } from "@openclaw/ai/internal/runtime";
 import { createSystemPromptCacheBoundaryStripper } from "@openclaw/ai/internal/shared";
-import { createBoundaryAwareStreamFnForModel } from "@openclaw/ai/transports";
+import { createBoundaryAwareStreamFnForModel, type TransportStream } from "@openclaw/ai/transports";
 import { hasNonEmptyString as hasResolvedRuntimeApiKey } from "@openclaw/normalization-core/string-coerce";
 import { getStreamLlmRuntime } from "../../llm/model-runtime-binding.js";
 import { admitProviderRateLimitStream } from "../../llm/provider-rate-limit-stream.js";
@@ -71,7 +71,8 @@ export async function resolveEmbeddedAgentApiKey(params: {
 }
 
 type EmbeddedAgentStreamParams = EmbeddedStreamRuntimeOwner & {
-  providerStreamFn?: StreamFn;
+  providerStreamFn?: TransportStream;
+  providerOutputTokens?: TransportStream["resolveOutputTokens"];
   sessionId: string;
   promptCacheKey?: string;
   signal?: AbortSignal;
@@ -94,6 +95,7 @@ export function resolveEmbeddedAgentStream(params: EmbeddedAgentStreamParams): {
 export function selectEmbeddedAgentStream(params: EmbeddedAgentStreamParams): {
   streamFn: StreamFn;
   strategy: string;
+  resolveOutputTokens?: TransportStream["resolveOutputTokens"];
   wrapApiKey: (streamFn: StreamFn) => StreamFn;
 } {
   configureAiTransportRuntimeHost();
@@ -103,7 +105,6 @@ export function selectEmbeddedAgentStream(params: EmbeddedAgentStreamParams): {
   }
   const wrapOptions = {
     runSignal: params.signal,
-    authProfileId: params.authProfileId,
     promptCacheKey: params.promptCacheKey,
     assertCurrent: params.assertCurrent,
   };
@@ -111,16 +112,18 @@ export function selectEmbeddedAgentStream(params: EmbeddedAgentStreamParams): {
   const wrapRunApiKey = (streamFn: StreamFn) =>
     wrapEmbeddedAgentStreamApiKey(streamFn, {
       providerId: params.model.provider,
+      authProfileId: params.authProfileId,
       resolvedApiKey: params.resolvedApiKey,
       authStorage: params.authStorage,
       requestAuth,
       assertCurrent: params.assertCurrent,
     });
   const wrapCredentialedStream = (
-    streamFn: StreamFn,
+    streamFn: TransportStream,
     options: Parameters<typeof wrapEmbeddedAgentStreamFn>[1],
     strategy: string,
   ) => ({
+    resolveOutputTokens: streamFn.resolveOutputTokens,
     streamFn: wrapEmbeddedAgentStreamFn(streamFn, options),
     strategy,
     wrapApiKey: wrapRunApiKey,
@@ -142,6 +145,7 @@ export function selectEmbeddedAgentStream(params: EmbeddedAgentStreamParams): {
             })
           : vertexStreamFn,
       strategy: "anthropic-vertex",
+      resolveOutputTokens: params.providerOutputTokens,
       wrapApiKey: keepStreamAuth,
     };
   }
@@ -213,7 +217,6 @@ function wrapEmbeddedAgentStreamFn(
   inner: StreamFn,
   params: {
     runSignal: AbortSignal | undefined;
-    authProfileId?: string;
     sessionId?: string;
     promptCacheKey?: string;
     transformContext?: (context: Parameters<StreamFn>[1]) => Parameters<StreamFn>[1];
@@ -237,9 +240,6 @@ function wrapEmbeddedAgentStreamFn(
     if (promptCacheKey && !merged?.promptCacheKey) {
       merged = { ...merged, promptCacheKey };
     }
-    if (params.authProfileId && !merged?.authProfileId) {
-      merged = { ...merged, authProfileId: params.authProfileId };
-    }
     return signal ? { ...merged, signal } : merged;
   };
   return (m, context, options) => {
@@ -258,17 +258,23 @@ function wrapEmbeddedAgentStreamApiKey(
   inner: StreamFn,
   params: {
     providerId: string;
+    authProfileId?: string;
     resolvedApiKey?: string;
     authStorage?: { getApiKey(provider: string): Promise<string | undefined> };
     requestAuth?: ProviderCreateStreamFnContext["requestAuth"];
     assertCurrent?: () => void;
   },
 ): StreamFn {
-  if (!params.authStorage && !params.resolvedApiKey && !params.requestAuth) {
+  if (
+    !params.authStorage &&
+    !params.resolvedApiKey &&
+    !params.requestAuth &&
+    !params.authProfileId
+  ) {
     return inner;
   }
   const { authStorage, providerId, resolvedApiKey, requestAuth } = params;
-  return async (m, context, options) => {
+  return async (m, context, options?: EmbeddedStreamOptions) => {
     params.assertCurrent?.();
     let apiKey: string | undefined;
     if (requestAuth) {
@@ -284,6 +290,13 @@ function wrapEmbeddedAgentStreamApiKey(
       });
       params.assertCurrent?.();
     }
-    return inner(m, context, { ...options, apiKey: apiKey ?? options?.apiKey });
+    const credentialed = {
+      ...options,
+      apiKey: apiKey ?? options?.apiKey,
+      ...(params.authProfileId && !options?.authProfileId
+        ? { authProfileId: params.authProfileId }
+        : {}),
+    };
+    return inner(m, context, credentialed);
   };
 }

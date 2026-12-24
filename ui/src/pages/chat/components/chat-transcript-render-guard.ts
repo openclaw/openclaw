@@ -111,10 +111,16 @@ export function transcriptContextDependencies(
   loadedSources: ReadonlyMap<string, LoadedReplySource>,
   props: Pick<
     ChatThreadProps,
+    | "runActive"
     | "onRetryRun"
     | "retryTimer"
+    | "onChooseRunFailureModel"
+    | "providerFailureContinue"
     | "onStartNewSession"
+    | "runFailureModelsAction"
+    | "onRefreshRunFailure"
     | "failureActionsRunId"
+    | "failureRetirement"
     | "modelCatalog"
     | "displayFacts"
     | "replyMessageAccess"
@@ -130,9 +136,17 @@ export function transcriptContextDependencies(
         ? [presented, props.sessionKey, props.currentAgentId, props.fullMessageAgentId]
         : []),
       props.onRetryRun,
-      props.retryTimer,
+      item.runError?.cause?.rateLimitResetAt !== undefined ? props.retryTimer : undefined,
+      item.runError ? props.onChooseRunFailureModel : undefined,
+      item.runError ? props.providerFailureContinue : undefined,
       props.onStartNewSession,
+      item.runError ? props.runFailureModelsAction : undefined,
+      item.runError ? props.onRefreshRunFailure : undefined,
+      ...(item.runError && item.runError.runId === props.failureActionsRunId
+        ? [props.runActive, props.sessionKey]
+        : []),
       props.failureActionsRunId,
+      item.runError && props.failureRetirement?.(item.runError.runId),
       item.modelChange || item.runError?.cause ? props.modelCatalog : undefined,
     ];
   }

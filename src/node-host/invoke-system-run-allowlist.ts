@@ -59,6 +59,8 @@ export async function evaluateSystemRunAllowlist(params: {
     evaluation = await evaluateShellAllowlistWithAuthorization({
       ...context,
       command: params.shellCommand,
+      shellArgv: resolveShellWrapperTransportArgv(params.argv) ?? params.argv,
+      transportArgv: params.argv,
       env: params.env,
       platform: process.platform,
     });
@@ -69,7 +71,12 @@ export async function evaluateSystemRunAllowlist(params: {
       env: params.env,
     });
     evaluation = {
-      ...(await evaluateExecAllowlist({ ...context, analysis })),
+      ...(await evaluateExecAllowlist({
+        ...context,
+        env: params.env,
+        analysis,
+        enforcePlannedArgv: params.security === "allowlist",
+      })),
       analysisOk: analysis.ok,
       segments: analysis.segments,
     };
@@ -91,6 +98,7 @@ export function resolvePlannedAllowlistArgv(params: {
     allowlistSatisfied: boolean;
   };
   segments: ExecCommandSegment[];
+  segmentSatisfiedBy: ExecSegmentSatisfiedBy[];
 }): string[] | undefined | null {
   if (
     params.security !== "allowlist" ||
@@ -104,6 +112,7 @@ export function resolvePlannedAllowlistArgv(params: {
   }
   const plannedAllowlistArgv = resolvePlannedSegmentArgv(
     expectDefined(params.segments[0], "segments entry at 0"),
+    { safeBin: params.segmentSatisfiedBy[0] === "safeBins" },
   );
   return plannedAllowlistArgv && plannedAllowlistArgv.length > 0 ? plannedAllowlistArgv : null;
 }

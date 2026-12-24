@@ -7,10 +7,7 @@ import minimaxPlugin from "./index.js";
 import { buildMinimaxModelDiscovery } from "./live-model-discovery.js";
 import { buildMinimaxApiModelDefinition } from "./model-definitions.js";
 import { buildMinimaxDiscoveryProvider, buildMinimaxProvider } from "./provider-catalog.js";
-import {
-  DEEPSEEK_FLASH_THINKING_LEVELS,
-  MINIMAX_TEXT_MODEL_ORDER,
-} from "./provider-models.js";
+import { DEEPSEEK_FLASH_THINKING_LEVELS, MINIMAX_TEXT_MODEL_ORDER } from "./provider-models.js";
 
 describe("DeepSeek-Flash MiniMax catalog", () => {
   it("keeps route-independent metadata without a thinking ladder", () => {
@@ -33,10 +30,12 @@ describe("DeepSeek-Flash MiniMax catalog", () => {
       api: "openai-completions",
     }).projectRows?.(rows, fallback);
 
-    expect(anthropic?.find((model) => model.id === "DeepSeek-Flash")?.compat?.thinkingLevels).toEqual(
-      [...DEEPSEEK_FLASH_THINKING_LEVELS],
-    );
-    expect(openai?.find((model) => model.id === "DeepSeek-Flash")?.compat?.thinkingLevels).toBeUndefined();
+    expect(
+      anthropic?.find((model) => model.id === "DeepSeek-Flash")?.compat?.thinkingLevels,
+    ).toEqual([...DEEPSEEK_FLASH_THINKING_LEVELS]);
+    expect(
+      openai?.find((model) => model.id === "DeepSeek-Flash")?.compat?.thinkingLevels,
+    ).toBeUndefined();
   });
 
   it("keeps DeepSeek-Flash metadata for live discovery but out of stock static catalogs", async () => {
@@ -54,8 +53,7 @@ describe("DeepSeek-Flash MiniMax catalog", () => {
     for (const id of ["minimax", "minimax-portal"]) {
       const provider = requireRegisteredProvider(providers, id);
       const catalog = await provider.staticCatalog?.run({ env: {}, config: {} } as never);
-      const models =
-        catalog && "providers" in catalog ? (catalog.providers[id]?.models ?? []) : [];
+      const models = catalog && "providers" in catalog ? (catalog.providers[id]?.models ?? []) : [];
       expect(models.map((model) => model.id)).not.toContain("DeepSeek-Flash");
       expect(models.map((model) => model.id)).toContain("MiniMax-M3.1-Flash");
     }

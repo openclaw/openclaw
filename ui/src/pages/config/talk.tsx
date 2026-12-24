@@ -34,9 +34,9 @@ import { talkProviderStatus, talkProviderStatusLabel } from "./talk-status.ts";
 
 registerEnglishCatalog(registerSettingsEnglish);
 
-export type TalkRealtimeProviderOption = TalkCatalogResult["realtime"]["providers"][number];
+type TalkRealtimeProviderOption = TalkCatalogResult["realtime"]["providers"][number];
 
-export type TalkTranscriptionParts = { talk: boolean; voiceNotes: boolean };
+type TalkTranscriptionParts = { talk: boolean; voiceNotes: boolean };
 
 export type TalkCatalogState =
   | { kind: "loading" }

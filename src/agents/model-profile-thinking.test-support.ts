@@ -1,30 +1,50 @@
-import { prepareProviderManifestModelDefaults } from "../plugins/provider-manifest-defaults.js";
+import { prepareThinkingPolicy } from "../auto-reply/thinking.js";
+import { restoreProfileDefaultBindings } from "../plugins/provider-manifest-defaults.js";
 import type { ProviderDefaultThinkingPolicyContext } from "../plugins/provider-thinking.types.js";
+import type { resolveAttemptThinkLevel } from "./embedded-agent-runner/run/runtime-resolution.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { prepareOpenClawModelProfiles } from "./model-profile.js";
 import type { PreparedCandidateModelProfile } from "./model-profile.types.js";
 
+type ThinkingAttemptParams = Parameters<typeof resolveAttemptThinkLevel>[0];
+
+export function prepareThinkingAttemptFixture(
+  params: Omit<ThinkingAttemptParams, "policy" | "rotated" | "modelSelectionChangedByHook">,
+): ThinkingAttemptParams {
+  const { provider, modelId, model, agentRuntime, preparedModelProfile } = params;
+  return {
+    ...params,
+    rotated: false,
+    modelSelectionChangedByHook: false,
+    policy: prepareThinkingPolicy({
+      provider,
+      model: modelId,
+      agentRuntime,
+      preparedModelProfile,
+      catalogResolver: () => ({ ...model, id: model.id ?? modelId, provider }),
+    }),
+  };
+}
+
 export function prepareProfileOwnedThinkingRow(
   overrides: Partial<ModelCatalogEntry> = {},
 ): ModelCatalogEntry {
-  const prepared = prepareProviderManifestModelDefaults({
+  const source = {
+    profileId: "fixture/catalog-default",
     pluginId: "fixture",
-    origin: "bundled",
     providerCatalogEntry: "catalog.ts",
-    providerDiscoverySource: "/plugins/fixture/catalog.ts",
-    modelCatalog: {
-      providers: {
-        fixture: {
-          api: "openai-completions",
-          baseUrl: "https://fixture.example/v1",
-          models: [{ id: "model", reasoning: true }],
-        },
-      },
-    },
-  });
-  return {
-    ...prepared.modelCatalog!.providers!.fixture!.models[0]!,
     provider: "fixture",
+    model: "model",
+    defaultThinkingLevel: "medium",
+  } as const;
+  const compat = { defaultThinkingLevel: source.defaultThinkingLevel };
+  // Use the worker handoff so unrelated providers keep their real generated defaults.
+  restoreProfileDefaultBindings([source], [{ target: compat, sourceIndex: 0 }]);
+  return {
+    id: source.model,
+    reasoning: true,
+    compat,
+    provider: source.provider,
     name: "Fixture model",
     ...overrides,
   };

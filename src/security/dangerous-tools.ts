@@ -55,6 +55,7 @@ const participantAuthorityMethods = new Set([
   "session.visibility.set",
   "session.members.add",
   "session.members.setAccess",
+  "session.members.revokeToolGrant",
   "session.members.remove",
   "session.publicShare.set",
   "gateway.restart.request",

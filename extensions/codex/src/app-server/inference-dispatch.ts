@@ -5,6 +5,11 @@ import { zstdCompress, zstdDecompress } from "node:zlib";
 import type { CodexAppServerClient } from "./client.js";
 import type { createCodexInferenceContext } from "./inference-context.js";
 import { readCodexInferenceMetadata, type CodexInferenceMetadata } from "./inference-metadata.js";
+import {
+  projectCodexInferenceRequest,
+  readCodexInferenceRawField,
+  rewriteCodexInferenceRequest,
+} from "./inference-request-wire.js";
 import { CODEX_INFERENCE_TRANSPORT_FAILURE as FAILURE } from "./inference-transport.js";
 import {
   CODEX_INFERENCE_REQUEST_TOO_LARGE,
@@ -29,7 +34,7 @@ export type CodexInferenceModelExecution = Readonly<{
 
 export type CodexInferenceModelRequest = Readonly<{
   path: string;
-  body: JsonObject;
+  body: Partial<Pick<JsonObject, "model" | "type" | "generate" | "access_programs">>;
   headers: IncomingHttpHeaders;
   metadata: CodexInferenceMetadata;
   transport: "http" | "websocket";
@@ -322,13 +327,20 @@ export function createCodexInferenceDispatch(params: {
       }
     };
     try {
-      const value: unknown =
-        sampling || params.bindModelExecution ? JSON.parse(bytes.toString("utf8")) : undefined;
-      if ((sampling || params.bindModelExecution) && !isJsonObject(value)) {
-        throw new Error(FAILURE);
-      }
+      const needsEnvelope = sampling || params.bindModelExecution !== undefined;
+      const validUtf8 = !needsEnvelope || isUtf8(bytes);
+      const projected =
+        needsEnvelope && validUtf8 ? projectCodexInferenceRequest(bytes) : undefined;
+      const readBody = () => {
+        const value: unknown = JSON.parse(bytes.toString("utf8"));
+        if (!isJsonObject(value)) {
+          throw new Error(FAILURE);
+        }
+        return value;
+      };
+      const value = projected?.body ?? (needsEnvelope ? readBody() : undefined);
       let metadata: CodexInferenceMetadata | undefined;
-      if (isJsonObject(value)) {
+      if (value) {
         try {
           metadata = readCodexInferenceMetadata(value, headers, transport, path);
         } catch (error) {
@@ -337,9 +349,10 @@ export function createCodexInferenceDispatch(params: {
           }
           throw error;
         }
+        const { model, type, generate, access_programs } = value;
         execution = await params.bindModelExecution?.({
           path,
-          body: value,
+          body: { model, type, generate, access_programs },
           headers,
           metadata,
           transport,
@@ -347,25 +360,43 @@ export function createCodexInferenceDispatch(params: {
         });
       }
       signal.throwIfAborted();
+      let materialized = false;
       const prepared =
-        sampling && isJsonObject(value)
-          ? context.prepare(value, metadata, params.requireAdmission)
+        sampling && value
+          ? context.prepare(
+              value,
+              metadata,
+              params.requireAdmission,
+              projected && {
+                readField: (key) => readCodexInferenceRawField(bytes, projected.wire, key),
+                materialize: () => {
+                  materialized = true;
+                  return readBody();
+                },
+              },
+            )
           : undefined;
+      const assertContext = prepared?.assertCurrent;
       const assertPrepared = () => {
         if (released) {
           throw new Error(FAILURE);
         }
         assertCurrent();
         signal.throwIfAborted();
-        prepared?.assertCurrent();
+        assertContext?.();
         execution?.assertCurrent();
       };
       assertPrepared();
-      const rewritten =
-        prepared && (prepared.body !== value || !isUtf8(bytes))
-          ? Buffer.from(JSON.stringify(prepared.body))
-          : bytes;
-      prepared?.retain?.(rewritten.length);
+      let rewritten =
+        prepared && projected && !materialized
+          ? rewriteCodexInferenceRequest(bytes, projected.wire, projected.body, prepared.body)
+          : prepared && (prepared.body !== value || !validUtf8)
+            ? Buffer.from(JSON.stringify(prepared.body))
+            : bytes;
+      if (prepared && projected && !materialized && rewritten.length > MAX_BODY_BYTES) {
+        rewritten = Buffer.from(JSON.stringify({ ...readBody(), ...prepared.body }));
+      }
+      prepared?.retain?.(projected ? Math.max(bytes.length, rewritten.length) : rewritten.length);
       if (rewritten.length > MAX_BODY_BYTES) {
         throw new CodexInferenceRequestTooLargeError();
       }
@@ -458,27 +489,39 @@ export async function readProxyBody(
   return Buffer.concat(chunks);
 }
 
-const RESPONSE_PREFIX = Buffer.from("response.");
+const RESPONSE_PREFIX = Buffer.from('"response.');
+const DOT = ".".charCodeAt(0);
 const UNICODE_ESCAPE = Buffer.from("\\u");
-const TERMINAL_SUFFIXES = new Map(
+const TERMINAL_TYPES_BY_SECOND_BYTE = new Map(
   ["completed", "failed", "incomplete"].map((suffix) => [
-    suffix.charCodeAt(0),
-    Buffer.from(suffix),
+    suffix.charCodeAt(1),
+    Buffer.from(`"response.${suffix}"`),
   ]),
 );
 
 export function isTerminalResponse(bytes: Buffer): boolean {
   if (!bytes.includes(UNICODE_ESCAPE)) {
-    let offset = 0;
-    let suffix: Buffer | undefined;
-    do {
-      const index = bytes.indexOf(RESPONSE_PREFIX, offset);
+    let dot = bytes.indexOf(DOT);
+    if (dot === -1) {
+      return false;
+    }
+    for (;;) {
+      const type = TERMINAL_TYPES_BY_SECOND_BYTE.get(bytes[dot + 2] ?? -1);
+      const start = dot + 1 - RESPONSE_PREFIX.length;
+      if (
+        type &&
+        start >= 0 &&
+        start + type.length <= bytes.length &&
+        type.compare(bytes, start, start + type.length) === 0
+      ) {
+        break;
+      }
+      const index = bytes.indexOf(RESPONSE_PREFIX, dot + 1);
       if (index === -1) {
         return false;
       }
-      offset = index + RESPONSE_PREFIX.length;
-      suffix = TERMINAL_SUFFIXES.get(bytes[offset] ?? -1);
-    } while (!suffix || !bytes.subarray(offset, offset + suffix.length).equals(suffix));
+      dot = index + RESPONSE_PREFIX.length - 1;
+    }
   }
   try {
     const event: unknown = JSON.parse(bytes.toString("utf8"));

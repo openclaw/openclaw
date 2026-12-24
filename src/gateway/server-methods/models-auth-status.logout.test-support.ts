@@ -1,6 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
-import type { AuthProfileStore, RuntimeAuthProfileStore } from "../../agents/auth-profiles.js";
+import type { AuthProfileStore } from "../../agents/auth-profiles.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import * as rpcSources from "../../sessions/session-controller.rpc-sources.js";
@@ -53,9 +53,7 @@ export function registerModelAuthLogoutTests({
   readAuthStatus: (params?: Record<string, unknown>) => Promise<ModelAuthStatusResult>;
   useRealHealth: () => Promise<void>;
   setPreparedProfiles: (profiles: AuthProfileStore["profiles"]) => void;
-  setPreparedAuthStore: (store: RuntimeAuthProfileStore) => void;
   createLogoutOptions: (params?: Record<string, unknown>) => RespondOptions;
-  expectSuccess: (opts: RespondOptions, payload: unknown) => void;
   expectInvalid: (opts: RespondOptions, details: object) => void;
   expectUnknownAgentId: (opts: RespondOptions, agentId: string) => void;
   oauthCredential: (provider: string, overrides?: Partial<OAuthCredential>) => OAuthCredential;
@@ -145,6 +143,8 @@ export function registerModelAuthLogoutTests({
           throw new Error("refresh failed");
         });
 
+        vi.stubEnv("OPENCLAW_PROFILE", undefined);
+        vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
         await logoutHandler(opts);
 
         expect(revokedAtRefresh).toBe(true);

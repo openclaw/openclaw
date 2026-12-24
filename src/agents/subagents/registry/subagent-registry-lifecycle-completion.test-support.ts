@@ -31,6 +31,7 @@ import {
   countPendingDescendantRuns,
   getLatestLiveSubagentRunByChildSessionKey,
 } from "./subagent-registry-read.js";
+import { observeRootWork } from "./subagent-registry.browser-cleanup.test-support.js";
 import { bindSubagentRunRecord, rowToSubagentRunRecord } from "./subagent-registry.store.codec.js";
 import type { SubagentCompletionRequest, SubagentRunRecord } from "./subagent-registry.types.js";
 import { holdLiveRequesterTurns } from "./subagent-requester-turn-liveness.test-support.js";
@@ -221,9 +222,8 @@ export function mockHistoryCompletionSettlementOwner(completionDeliveryMocks: {
 export function registerPrivateCompletionSettlementTests({
   createRunEntry,
   createLifecycleController,
-  waitForLifecycleState,
   completionDeliveryMocks,
-}: LifecycleTestDrivers & {
+}: Omit<LifecycleTestDrivers, "waitForLifecycleState"> & {
   completionDeliveryMocks: {
     settleSubagentCompletionInHistory: Mock<typeof settleSubagentCompletionInHistory>;
   };
@@ -284,6 +284,7 @@ export function registerPrivateCompletionSettlementTests({
         if (requesterYielded) {
           await controller.markRequesterTurnYielded(requester);
         }
+        const join = observeRootWork();
         requesterTurn.end("run-requester");
         expect(
           await controller.settleRequesterTurnAfterSessionSpawns({
@@ -296,9 +297,8 @@ export function registerPrivateCompletionSettlementTests({
             })),
           }),
         ).toBe(true);
-        await waitForLifecycleState(() =>
-          expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number"),
-        );
+        await join();
+        expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number");
         const settled = readLifecycleRun(entry);
         expectUndefinedFields(settled, ["requesterTurnRunId"]);
         expect(settled.delivery?.status).toBe(requesterYielded ? "pending" : "delivered");

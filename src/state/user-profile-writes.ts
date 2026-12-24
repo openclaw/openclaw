@@ -326,9 +326,26 @@ export async function setCanonicalUserProfileRolesWithCoreState(
 export async function setCanonicalUserProfileDisplayName(
   profileId: string,
   name: string | null,
-  options: ProfileWriteOptions = {},
+  options: ProfileWriteOptions & { onDisplayNameChanged?: (profileId: string) => void } = {},
 ) {
-  return unwrap(await write("userProfiles.setDisplayName", { profileId, name }, options));
+  const onChanged = options.onDisplayNameChanged;
+  return unwrap(
+    await write(
+      "userProfiles.setDisplayName",
+      { profileId, name },
+      options,
+      onChanged &&
+        ((publication) => {
+          const before = new Map(publication.before);
+          for (const [id, row] of publication.after) {
+            const previous = before.get(id);
+            if (row && previous && row.display_name !== previous.display_name) {
+              onChanged(id);
+            }
+          }
+        }),
+    ),
+  );
 }
 export async function setCanonicalUserProfileAvatar(
   profileId: string,
@@ -503,6 +520,13 @@ export async function syncCanonicalGitHubIdentity(
 ) {
   return unwrap(await write("userProfiles.syncGitHub", input, options));
 }
+export async function createCanonicalUserProfile(
+  displayName: string,
+  options: ProfileWriteOptions,
+) {
+  return unwrap(await write("userProfiles.create", { displayName }, options));
+}
+
 export async function ensureCanonicalGatewayOwnerProfile(
   displayName: string | null | (() => Promise<string | null>),
   options: ProfileWriteOptions = {},

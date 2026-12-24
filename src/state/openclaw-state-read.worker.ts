@@ -11,6 +11,8 @@ import { withStateDatabaseColdAdmission } from "../infra/gateway-state-owner.js"
 import { bunSqliteNativeCleanupPending } from "../infra/node-sqlite.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import { withSqliteReaderOwner } from "../infra/sqlite-reader-lifecycle.js";
+import { readSourceJournalMode } from "../infra/sqlite-readonly-location.js";
+import { resolvePathJournalPolicy } from "../infra/sqlite-wal-filesystem.js";
 import { runWithSqliteWorkerStateContext } from "../infra/sqlite-worker-state-context.js";
 import { serveOwnedWorkerTasks } from "../infra/worker-task-server.js";
 import { ownedWorkerBytes } from "../infra/worker-transfer-bytes.js";
@@ -46,12 +48,25 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
   message,
   channel,
   control,
+  snapshotChecked = false,
 ): Promise<OpenClawStateReadReply> {
   // SAFETY: Only the typed state-read pool sends requests on this private worker port.
   const input = message as OpenClawStateReadRequest;
   let sourceAdmitted: true | undefined;
   let nativeCleanupFailure: OpenClawStateReadReply["nativeCleanupFailure"];
   try {
+    if (
+      !snapshotChecked &&
+      input.checkSnapshotRequirement &&
+      resolvePathJournalPolicy(input.databasePath) === "rollback" &&
+      readSourceJournalMode(
+        input.databasePath,
+        input.expectedIdentity ? { key: input.expectedIdentity } : undefined,
+      ) === "wal"
+    ) {
+      return { ok: true, type: "source.snapshotRequired" };
+    }
+    const snapshotInspected = snapshotChecked || input.checkSnapshotRequirement === true;
     const leaseReader =
       input.command.type === "gatewayOwnerLease.read"
         ? await import("../infra/gateway-owner-lease.worker.js")
@@ -97,7 +112,7 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
       input.command.type === "subagents.sessionList";
     const prepared = dedicatedRead ? undefined : stateReadRegistry.prepare(input.command.type);
     if (prepared) {
-      return prepared.then(() => read(input, channel, control));
+      return prepared.then(() => read(input, channel, control, snapshotInspected));
     }
     const handlers =
       dedicatedRead || stateReadRegistry.has(input.command)

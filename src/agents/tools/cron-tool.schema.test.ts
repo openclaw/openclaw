@@ -26,6 +26,22 @@ const schemaTool = createCronTool();
 const schema = schemaTool.parameters;
 
 describe("cron model schema regressions", () => {
+  it("shows a working script reminder and warns about a bare string", () => {
+    expect(schemaTool.description).toContain('return {notify:"Time to stretch"}');
+    expect(schemaTool.description).toContain("A bare string fails");
+    expect(schemaTool.description).toContain("json()");
+    expect(schemaTool.description).toContain("nextCheck?, checks?");
+  });
+
+  it("distinguishes the legacy job field from direct wake timing", () => {
+    expect(propertyAt(schema, "job.wakeMode")).toMatchObject({
+      deprecated: true,
+      description: expect.stringContaining("schedule"),
+    });
+    const direct = propertyAt(schema, "mode");
+    expect(direct?.description).toContain('action="wake"');
+    expect(direct?.deprecated).toBeUndefined();
+  });
   it("omits command edits when management is retained but command jobs are prohibited", () => {
     const restricted = createCronToolSchema({ management: true, allowCommandJobs: false });
     expect(propertyAt(restricted, "job.payload.kind")?.enum).not.toContain("command");
@@ -134,6 +150,13 @@ describe("cron model schema regressions", () => {
     const projected = normalizeToolParameterSchema(schema, {
       modelCompat: { toolSchemaProfile: "llamacpp" },
     });
+    // llama.cpp emits optional keys in order. Explicit additionalProperties: true allows malformed keys.
+    const job = propertyAt(projected, "job");
+    expect(job).not.toHaveProperty("additionalProperties");
+    expect(propertyAt(projected, "job.payload")).not.toHaveProperty("additionalProperties");
+    const jobKeys = Object.keys(job?.properties ?? {});
+    const fields = ["enabled", "schedule", "trigger", "payload", "sessionTarget"];
+    expect(jobKeys.filter((key) => fields.includes(key))).toEqual(fields);
     expect(propertyAt(schema, "job.trigger.script")).toMatchObject({
       type: "string",
       minLength: 1,

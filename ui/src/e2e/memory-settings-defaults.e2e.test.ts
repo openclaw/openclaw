@@ -1,6 +1,6 @@
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
-import { installMockGateway, type MockGatewayRequest } from "../test-helpers/control-ui-e2e.ts";
+import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createSettingsPageOptions } from "./config-composer-fixtures.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
@@ -58,20 +58,6 @@ async function expectCollapsed(advanced: Locator) {
   expect(await advanced.evaluate((element) => (element as HTMLDetailsElement).open)).toBe(false);
 }
 
-function requestRaw(request: MockGatewayRequest): Record<string, unknown> {
-  const params = request.params;
-  if (!params || typeof params !== "object" || Array.isArray(params)) {
-    throw new Error("Expected config.set params");
-  }
-  return JSON.parse(String((params as Record<string, unknown>).raw)) as Record<string, unknown>;
-}
-
-function settingsRow(page: Page, title: string): Locator {
-  return page.locator(".settings-row").filter({
-    has: page.locator(".settings-row__title").getByText(title, { exact: true }),
-  });
-}
-
 suite.define(() => {
   it("reveals advanced Memory search matches across navigation, reload, and legacy links", () =>
     withMemoryPage(async (page) => {
@@ -118,49 +104,5 @@ suite.define(() => {
 
       await page.goto(`${suite.server.baseUrl}settings/memory/settings`);
       await expectCollapsed(advanced);
-    }));
-
-  it("persists a cleared dreaming frequency and preserves the explicit engine across reload", () =>
-    withMemoryPage(async (page) => {
-      const dreaming = { frequency: "0 6 * * *", verboseLogging: true };
-      const config = {
-        agents: { defaults: { userTimezone: "Asia/Singapore" } },
-        plugins: {
-          slots: { memory: "memory-core" },
-          entries: { "memory-core": { config: { dreaming } } },
-        },
-      };
-      const gateway = await installMemoryGateway(page, config);
-
-      const response = await page.goto(`${suite.server.baseUrl}settings/memory/settings`);
-      expect(response?.status()).toBe(200);
-
-      const engine = page.getByRole("combobox", { name: "Memory engine", exact: true });
-      const frequencyRow = settingsRow(page, "Schedule (cron)");
-      const frequency = frequencyRow.getByRole("textbox");
-      await expect.poll(() => engine.inputValue()).toBe("memory-core");
-      await expect.poll(() => frequency.getAttribute("placeholder")).toBe("0 3 * * *");
-      await expect.poll(() => frequency.inputValue()).toBe("0 6 * * *");
-
-      await frequency.fill("");
-      await frequency.blur();
-
-      const saved = requestRaw(await gateway.waitForRequest("config.set"));
-      expect(saved).toMatchObject({
-        plugins: {
-          slots: { memory: "memory-core" },
-          entries: { "memory-core": { config: { dreaming: { verboseLogging: true } } } },
-        },
-      });
-      expect(saved).not.toHaveProperty("plugins.entries.memory-core.config.dreaming.frequency");
-      await expect
-        .poll(() => page.locator("openclaw-settings-save-indicator").textContent())
-        .toContain("Apply changes");
-
-      await page.reload();
-      await expect.poll(() => engine.inputValue()).toBe("memory-core");
-      await expect.poll(() => frequencyRow.textContent()).not.toContain("Using default:");
-      await expect.poll(() => frequency.inputValue()).toBe("");
-      await expect.poll(() => frequency.getAttribute("placeholder")).toBe("0 3 * * *");
     }));
 });

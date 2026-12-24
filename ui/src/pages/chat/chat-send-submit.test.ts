@@ -3,7 +3,6 @@ import { GatewayProtocolRequestTimeoutError } from "@openclaw/gateway-client/bro
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { i18n } from "../../i18n/index.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { normalizeStoredQueueItem } from "../../lib/chat/outbox-store-codec.ts";
@@ -11,6 +10,7 @@ import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.t
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
 import { publishMcpAppContext } from "../../lib/mcp-app-context.ts";
 import * as toast from "../../lib/toast.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
 import { getChatAttachmentDataUrl } from "./attachment-payload-store.ts";
 import {
@@ -28,7 +28,7 @@ import {
   findChatSendPayload,
   makeChatHost,
 } from "./chat-host.test-support.ts";
-import { createChatPaneRunRecoveryActions } from "./chat-pane-state.ts";
+import { createChatPaneRunRecoveryActions } from "./chat-pane-run-recovery.ts";
 import { retryQueuedChatMessage, resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import type { ChatHost, ChatSendSubmitOptions } from "./chat-send-contract.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
@@ -129,7 +129,7 @@ describe("attachment frame admission", () => {
     expect(listStoredChatOutboxes(restored)[0]?.queue[0]).toMatchObject(expectedRow);
     expect(restored.chatError).toBe(sizeLimitError);
 
-    await retryQueuedChatMessage(restored, original.id);
+    await retryQueuedChatMessage(restored, original.id, { source: "user" });
 
     expectRequestCounts(source.request, { "chat.send": 0 });
     const failed = queuedAttachmentBatch(restored);
@@ -174,7 +174,7 @@ describe("structured Goal admission", () => {
       reloadChatDocumentStorage([attachment]);
       const restored = makeChatHost({ client: source.client, currentSessionId: "incarnation-a" });
       await resumeStoredChatOutboxes(restored);
-      await retryQueuedChatMessage(restored, stored.id);
+      await retryQueuedChatMessage(restored, stored.id, { source: "user" });
       expect(send).toHaveBeenCalledTimes(2);
       expect(send.mock.calls[1]?.[0]).toMatchObject({
         intent: captured,
@@ -310,10 +310,7 @@ describe("structured Goal admission", () => {
       requestHandlers: {
         "chat.send": () => {
           if (reject) {
-            throw new GatewayRequestError({
-              code: "INVALID_REQUEST",
-              message: "Goal admission rejected",
-            });
+            throw gatewayRequestError("INVALID_REQUEST", "Goal admission rejected");
           }
           return { status: "started" };
         },
@@ -345,7 +342,7 @@ describe("structured Goal admission", () => {
     ).toBe(true);
     host.currentSessionId = "incarnation-b";
     host.chatDisplayedLeafEntryId = "leaf-b";
-    await retryQueuedChatMessage(host, queued.id);
+    await retryQueuedChatMessage(host, queued.id, { source: "user" });
     const requests = host.request.mock.calls.filter(([method]) => method === "chat.send");
     expect(requests).toHaveLength(2);
     expect(requests[1]?.[1]).toEqual(original);
@@ -501,7 +498,7 @@ describe("failure recovery submission", () => {
           canSend: true,
           isCurrent: () => true,
           latestFailedRunId: () => "failed-run",
-          model: () => ["fixture", "model"],
+          readConfirmedModel: () => ({ modelProvider: "fixture", model: "model" }),
         },
       );
 
@@ -977,6 +974,7 @@ describe("handleSendChat session ownership", () => {
           "chat.send": { status: "started" },
         },
         hasPendingInitialTurn: () => pending,
+        hasPendingStoredInitialTurn: () => pending,
       });
       const readiness = vi.spyOn(host.client!, "recoveryScopeReady", "get").mockReturnValue(false);
       await handleSendChat(host);

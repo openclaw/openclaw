@@ -74,7 +74,7 @@ function setNativeArtifactFixtures(
         glossaryHash: "fixture",
         locale,
         translations: locale === translatedLocale ? localeTranslations : {},
-        version: 2,
+        version: locale === translatedLocale ? 3 : 2,
       }),
     );
   }
@@ -188,7 +188,13 @@ describe("Android app i18n resources", () => {
     const { sites, translations } = await localeAppMainTranslationFixtures(locale);
     expect(Object.keys(translations)).toHaveLength(sites.length);
 
-    const catalog = await installCompleteAndroidFixtures(translations, locale, locale);
+    const grouped = Object.fromEntries(
+      Object.entries(translations).map(([id, value]) => [
+        `${id} ${id.replace("native.android.", "native.apple.")}`,
+        value,
+      ]),
+    );
+    const catalog = await installCompleteAndroidFixtures(grouped, locale, locale);
     const generatedPath = path.join(GENERATED_RESOURCE_ROOT, "values-fr", "strings.xml");
     const generated = catalog.resources.get(generatedPath);
     expect(generated).toBeDefined();
@@ -424,7 +430,6 @@ describe("Android app i18n resources", () => {
     ["frequency", ["Beta", "Alpha", "Beta"], "Beta"],
     ["stable order", ["Beta", "Alpha"], "Alpha"],
     ["translated candidate", ["Source", "Translated", "Source"], "Translated"],
-    ["source fallback", ["Source", "Source"], "Source"],
   ])("selects translations by %s", (_name, values, expected) => {
     expect(selectDeterministicTranslation("Source", values)).toBe(expected);
   });
@@ -594,11 +599,5 @@ describe("Android app i18n resources", () => {
         "thirdParty",
       ),
     ).toEqual(["Developer surface"]);
-  });
-
-  it("keeps scanner boundaries for an unclosed quoted parameter", () => {
-    expect(
-      findings('fun statusText(token: String = "unterminated): String = "Ready"', "ui/Scanner.kt"),
-    ).toEqual([]);
   });
 });

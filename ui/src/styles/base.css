@@ -59,7 +59,6 @@
   --chrome: rgba(14, 16, 21, 0.96);
   --chrome-strong: rgba(14, 16, 21, 0.98);
 
-
   --text: #bcbcc0;
   --text-strong: #f4f4f5;
   --chat-text: #bcbcc0;
@@ -158,8 +157,6 @@
   --media-control-bg: rgba(255, 255, 255, 0.16);
   --media-control-bg-hover: rgba(255, 255, 255, 0.22);
   --exec-highlight: #f97316;
-  --moon-highlight: #fef3c7;
-  --moon-base: #fbbf24;
 
   --brand-codex: #10a37f;
   --brand-claude: #d97757;
@@ -472,16 +469,16 @@
   }
 
   :where(:root:not([data-theme="crt"], [data-theme="crt-light"]))
-    :is(.chat-thread, .chat-session-rail__thread)
+    .chat-thread
     .chat-group.user
     .chat-bubble,
   :where(:root:not([data-theme="crt"], [data-theme="crt-light"]))
-    :is(.chat-thread, .chat-session-rail__thread)
+    .chat-thread
     .chat-group.user
     :is(.chat-bubble--with-images, .chat-bubble--with-images > .chat-message-avatar-anchor)
     > .chat-text,
   :where(:root:not([data-theme="crt"], [data-theme="crt-light"]))
-    :is(.chat-thread, .chat-session-rail__thread)
+    .chat-thread
     .chat-group.user
     :is(.chat-bubble--with-images, .chat-bubble--with-images > .chat-message-avatar-anchor)
     > .chat-message-disclosure {
@@ -946,8 +943,7 @@ a:where(
     .chat-thinking a,
     .sidebar-markdown a,
     .markdown a,
-    .markdown-body a,
-    .dreams-diary__para a
+    .markdown-body a
   ):not(:where(.btn, [role="button"], .chat-assistant-attachment-card__action)) {
   text-decoration: underline;
 }
@@ -1106,24 +1102,22 @@ textarea,
   }
 }
 
-@supports (background-clip: text) or (-webkit-background-clip: text) {
-  @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
-    .text-shimmer.text-shimmer {
-      background-image: linear-gradient(
-        90deg,
-        var(--muted) 0%,
-        var(--muted) calc(50% - var(--text-shimmer-sweep-width) / 2),
-        color-mix(in srgb, var(--text) var(--text-shimmer-highlight-strength), var(--muted)) 50%,
-        var(--muted) calc(50% + var(--text-shimmer-sweep-width) / 2),
-        var(--muted) 100%
-      );
-      background-size: 200% 100%;
-      background-repeat: repeat-x;
-      -webkit-background-clip: text;
-      background-clip: text;
-      -webkit-text-fill-color: transparent;
-      animation: text-shimmer var(--text-shimmer-duration) var(--text-shimmer-easing) infinite;
-    }
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .text-shimmer.text-shimmer {
+    background-image: linear-gradient(
+      90deg,
+      var(--muted) 0%,
+      var(--muted) calc(50% - var(--text-shimmer-sweep-width) / 2),
+      color-mix(in srgb, var(--text) var(--text-shimmer-highlight-strength), var(--muted)) 50%,
+      var(--muted) calc(50% + var(--text-shimmer-sweep-width) / 2),
+      var(--muted) 100%
+    );
+    background-size: 200% 100%;
+    background-repeat: repeat-x;
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    animation: text-shimmer var(--text-shimmer-duration) var(--text-shimmer-easing) infinite;
   }
 }
 
@@ -1161,16 +1155,6 @@ textarea,
 
 .skeleton-line--long {
   width: 85%;
-}
-
-@keyframes pulse-subtle {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.7;
-  }
 }
 
 @media (prefers-reduced-motion: reduce), (forced-colors: active) {

@@ -199,12 +199,8 @@ export type WorkspaceManifestComputationOperations = {
     output: WorkspaceManifestValueOutputs[Type];
   };
 } & WorkspaceReconciliationOperations & {
-    "workspace.reconcile.diff": {
-      input: { root: string; baseTree: string; currentTree: string };
-      output: Uint8Array<ArrayBuffer>;
-    };
     "workspace.manifest.local": {
-      input: { owner: string };
+      input: { owner: string; pairProbes?: boolean };
       output: LocalWorkspaceManifestValue;
     };
     "workspace.manifest.base-refresh": {
@@ -277,7 +273,7 @@ export type WorkspaceManifestComputationOperations = {
     };
     "workspace.manifest.stage-input": {
       input: WorkspaceStageInput;
-      output: null;
+      output: string[] | null;
     };
   };
 

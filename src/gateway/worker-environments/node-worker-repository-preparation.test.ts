@@ -9,6 +9,7 @@ import * as gitExec from "../../infra/git-exec.js";
 import { NodeWorkerWorkspaceRuntime } from "../../node-host/node-worker-workspace.js";
 import { CommandProcessCleanupError } from "../../process/exec-result.js";
 import { runCommandWithTimeout, type SpawnResult } from "../../process/exec.js";
+import { shellEscape } from "../../shared/shell-quote.js";
 import { NODE_WORKSPACE_DRAIN_COMMAND } from "../../worker/node-workspace-protocol.js";
 import { BIND_PREPARED_REPOSITORY_JS } from "../../worker/prepared-repository-binding.js";
 import {
@@ -296,9 +297,15 @@ it("prepares and reuses an exact repository commit without a Gateway workspace",
   if (process.platform !== "win32") {
     const gitOnly = path.join(root, "git-only");
     await fs.mkdir(gitOnly);
-    const gitPath = resolveExecutableFromPathEnv("git", process.env.PATH ?? "");
+    const originalPath = process.env.PATH ?? "";
+    const gitPath = resolveExecutableFromPathEnv("git", originalPath);
     assert(gitPath);
-    await fs.symlink(gitPath, path.join(gitOnly, "git"));
+    // Git launchers need their original location and PATH; the worker still has no Node command.
+    await fs.writeFile(
+      path.join(gitOnly, "git"),
+      `#!/bin/sh\nexport PATH=${shellEscape(originalPath)}\nexec ${shellEscape(gitPath)} "$@"\n`,
+      { mode: 0o755 },
+    );
     const resident = new NodeWorkerWorkspaceRuntime({
       root: path.join(home, "state", "node-host"),
       env: { PATH: gitOnly, HOME: home },
@@ -307,8 +314,8 @@ it("prepares and reuses an exact repository commit without a Gateway workspace",
       resident.exec({ ...identity, ...command, argv: [...command.argv] }),
     );
   }
-  const bind = (sourceIdentity = binding, workspace = preparedWorkspace) =>
-    bindingRepository.bindPreparedRepository(sourceIdentity, workspace);
+  const bind = (sourceIdentity = binding) =>
+    bindingRepository.bindPreparedRepository(sourceIdentity, preparedWorkspace);
   for (const [sourceIdentity, workspace] of [
     [binding, { ...preparedWorkspace, workspaceDir: origin }],
     [{ ...binding, origin: `${source.origin}-different` }, preparedWorkspace],

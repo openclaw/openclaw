@@ -104,6 +104,7 @@ it("registers as the Home dock selection target only while active as Home and wr
   dock.attach({
     openSession: () => {},
     closeSession: () => {},
+    openHomePage: () => {},
     get openSessionKey() {
       return null;
     },

@@ -18,7 +18,7 @@ import { resolveMockProviderVariant } from "../shared/mock-provider-variant.js";
 import { registerQaSessionObserver } from "../shared/session-observer-registry.js";
 import { buildMessagesPayload } from "./mock-anthropic-messages.js";
 import { adaptAnthropicToolCallIds } from "./mock-anthropic-wire.js";
-import { resolveAfterToolHttpFailure } from "./mock-openai-after-tool-failures.js";
+import { resolveQaHttpFailure } from "./mock-openai-after-tool-failures.js";
 import {
   buildAssistantText,
   buildImageGenerationCompletionReply,
@@ -69,6 +69,7 @@ import {
   QA_STRANDED_FINAL_RECOVERY_PROMPT_RE,
   QA_STRANDED_FINAL_RETRY_PROMPT_RE,
   QA_TELEGRAM_CURRENT_SESSION_STATUS_PROMPT_RE,
+  QA_CHANNEL_COMPLETION_CHECK,
   QA_TELEGRAM_STREAM_SINGLE_MARKER,
   QA_SLACK_CHART_PRESENTATION_PROMPT_RE,
   QA_MESSAGE_DECISION_SUPPRESSION_PROMPT_RE,
@@ -1342,6 +1343,20 @@ async function buildResponsesPayload(
       return buildAssistantEvents(String(missing.length));
     }
   }
+  if (prompt === QA_CHANNEL_COMPLETION_CHECK) {
+    const checked = input.slice(0, -1);
+    const final = checked.at(-1);
+    if (
+      final?.role === "assistant" &&
+      final.phase !== "commentary" &&
+      hasToolOutput(checked) &&
+      QA_TELEGRAM_CURRENT_SESSION_STATUS_PROMPT_RE.test(
+        splitMockConversationContext(extractLastUserText(checked)).current,
+      )
+    ) {
+      return buildAssistantEvents("NO_REPLY");
+    }
+  }
   const isTelegramCurrentSessionStatusTurn =
     QA_TELEGRAM_CURRENT_SESSION_STATUS_PROMPT_RE.test(prompt) ||
     (hasCompletedToolOutput && QA_TELEGRAM_CURRENT_SESSION_STATUS_PROMPT_RE.test(allInputText));
@@ -1647,7 +1662,11 @@ async function buildResponsesPayload(
       if (completedToolName === "message") {
         return buildAssistantEvents("NO_REPLY");
       }
-      return canCallMessage
+      // Internal child-settlement turns return final text through the requester route.
+      const internalDelivery = splitMockConversationContext(prompt).current.includes(
+        "[Subagent Context] Child completion delivery is internal;",
+      );
+      return canCallMessage && !internalDelivery
         ? buildToolCallEventsWithArgs("message", {
             action: "send",
             message: forkCompletion,
@@ -1847,7 +1866,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       repeatedRequestRecoveryAttempts: 0,
       stalledTurnRecoveryAttempts: 0,
       toolLoopReadAttempts: 0,
-      rateLimitAfterToolInjected: false,
+      rateLimitInjected: false,
     };
     scenarioStates.set(sessionId ?? "", scenarioState);
     const compactionSummaryFaultMode = resolveCompactionSummaryFaultMode({
@@ -1946,6 +1965,8 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
             : shouldFail
               ? buildAssistantEvents("")
               : buildAssistantEvents("ANTHROPIC-THINKING-ERROR-RECOVERED-OK");
+      } else if (requestKind === "fixture-completion-check") {
+        events = buildAssistantEvents("NO_REPLY");
       } else if (uxStream) {
         events = uxStream.events;
       } else {
@@ -1986,8 +2007,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
           }
         : undefined;
     const failure =
-      injectedFailure ??
-      resolveAfterToolHttpFailure(fixtureText, hasToolOutput(input), scenarioState);
+      injectedFailure ?? resolveQaHttpFailure(fixtureText, hasToolOutput(input), scenarioState);
     const recorded = requestLog.record({
       ...requestSnapshotBase,
       outcome:
@@ -2006,7 +2026,10 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         ? { plannedWireToolName: plannedTool.wireName }
         : {}),
       plannedToolArgs: plannedTool.args,
-      toolOutputCallId: extractToolOutputCallId(input) || undefined,
+      toolOutputCallId:
+        extractToolOutputCallId(
+          requestKind === "fixture-completion-check" ? input.slice(0, -1) : input,
+        ) || undefined,
       ...(extractToolOutputStructuredError(input) ? { toolOutputStructuredError: true } : {}),
     });
     const repeatedRequestRecovery =
@@ -2084,6 +2107,17 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     return dispatched;
   };
   const server = createServer((req, res) => {
+    if (params?.onRequestTiming && req.method === "POST") {
+      const startedAt = performance.now();
+      res.once("finish", () =>
+        params.onRequestTiming?.({
+          startedAt,
+          finishedAt: performance.now(),
+          statusCode: res.statusCode,
+          route: new URL(req.url ?? "/", "http://127.0.0.1").pathname,
+        }),
+      );
+    }
     dispatchQaHttpRequest(res, async () => {
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
       if (req.method === "GET" && (url.pathname === "/healthz" || url.pathname === "/readyz")) {

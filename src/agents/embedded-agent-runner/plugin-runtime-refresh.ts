@@ -28,6 +28,7 @@ import {
 } from "./run/attempt-delivery-state.js";
 import type { normalizeEmbeddedRunAttempt } from "./run/attempt-normalization.js";
 import type { RunEmbeddedAgentParamsWithSessionFile } from "./run/internal-params.js";
+import { createProviderRetryState } from "./run/retry-budget.js";
 import {
   normalizeEmbeddedRunAttemptResult,
   resolveSuccessfulToolNames,
@@ -160,10 +161,11 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
     options: {
       continueFromTranscript: boolean;
       includeToolFailureInstruction?: boolean;
+      prompt?: string;
     },
   ): EmbeddedAgentRunResult {
     supersededRuntimeRetries += 1;
-    const basePrompt = continuationPrompt("reload");
+    const basePrompt = options.prompt ?? continuationPrompt("reload");
     return buildContinuation(input, assertActive, isTurnTainted, {
       continueFromTranscript: options.continueFromTranscript,
       prompt: options.includeToolFailureInstruction
@@ -177,6 +179,7 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
       closeGeneration();
       return refresh.run(run);
     },
+    providerRetries: createProviderRetryState(),
     get supersededRuntimeRetries() {
       return supersededRuntimeRetries;
     },

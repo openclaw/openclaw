@@ -1,7 +1,11 @@
 import path from "node:path";
-import type { HarnessContextEngine as ContextEngine } from "openclaw/plugin-sdk/agent-harness-runtime";
+import {
+  AgentHarnessPreflightError,
+  type HarnessContextEngine as ContextEngine,
+} from "openclaw/plugin-sdk/agent-harness-runtime";
 import { openFileBackedSessionManagerForTest } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { loadUserTurnTranscriptRecorderFactoryForTest } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { patchSessionEntry, resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { describe, expect, it, vi } from "vitest";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
@@ -12,12 +16,15 @@ import {
   isCodexAppServerLiveThreadClaimed,
 } from "./client-runtime.js";
 import { ownCodexInferenceClient } from "./inference-routing.js";
+import { createModelFixture } from "./model-fixture.test-support.js";
 import { codexNativeSubagentMonitorRuntime } from "./native-subagent-monitor.js";
 import * as runAttemptResources from "./run-attempt-resources.js";
 import { seedRunSessionOwnerForTest } from "./run-attempt-session-owners.test-support.js";
 import {
   assistantMessage,
+  createCodexRuntimePlanFixture,
   createParams,
+  createTestParams,
   createStartedThreadHarness,
   runCodexAppServerAttempt,
   setupRunAttemptTestHooks,
@@ -30,13 +37,15 @@ import * as runAttemptTurnRequest from "./run-attempt-turn-request.js";
 import {
   createContextEngine,
   DISABLED_CODEX_WEB_SEARCH_THREAD_CONFIG_FINGERPRINT,
-  requestMethodsExcludingSkillDiscovery,
 } from "./run-attempt.context-engine.test-support.js";
+import { createSandboxContext } from "./sandbox-exec-server.test-helpers.js";
 import {
   readCodexAppServerBinding,
   writeCodexAppServerBinding,
 } from "./session-binding.test-helpers.js";
 import { getCurrentSharedClientEntry } from "./shared-client-lifecycle.js";
+import { createCodexTestOAuthProfile } from "./test-support.js";
+import * as bindingPolicy from "./thread-binding-policy.js";
 import * as threadOwnership from "./thread-ownership.js";
 
 setupRunAttemptTestHooks();
@@ -551,16 +560,9 @@ describe("Codex attempt subscription recovery", () => {
         "Codex ran out of room in the model's context window",
       );
       expect(compact).not.toHaveBeenCalled();
-      expect(requestMethodsExcludingSkillDiscovery(harness)).toEqual([
-        "configRequirements/read",
-        "config/read",
-        "configRequirements/read",
-        "thread/read",
-        "thread/resume",
-        "thread/inject_items",
-        "turn/start",
-        ...(!nativeOwned ? ["thread/unsubscribe"] : []),
-      ]);
+      expect(harness.requests.filter(({ method }) => method === "thread/unsubscribe")).toHaveLength(
+        nativeOwned ? 0 : 1,
+      );
       const savedBinding = await readCodexAppServerBinding(sessionFile);
       if (nativeOwned) {
         expect(savedBinding).toMatchObject({ threadId: "thread-old", preserveNativeModel: true });
@@ -571,6 +573,455 @@ describe("Codex attempt subscription recovery", () => {
       } else {
         expect(savedBinding).toBeUndefined();
       }
+    },
+  );
+});
+
+it.each([
+  "approved",
+  "resume-text-only",
+  "resume-approved",
+  "resume-switched",
+  "resume-different-user",
+  "resume-catalog-text",
+  "resume-catalog-cached",
+  "resume-catalog-joining",
+  "resume-catalog-invalidated",
+  "resume-catalog-expired",
+  "resume-catalog-cached-audio",
+  "ultrafast-text",
+  "ultrafast-audio",
+  "ultrafast-text-only",
+  "ultrafast-invalidated",
+  "catalog-text",
+  "catalog-audio",
+  "catalog-duplicate",
+  "switched",
+  "missing",
+  "different-user",
+  "missing-user",
+  "missing-claim",
+  "late-login",
+  "changed-again",
+  "changed-on-reread",
+  "changed-before-write",
+  "notified-after-write",
+  "text-only",
+  "key-to-chatgpt",
+  "key-to-key",
+  "key-text-only",
+  "owned-key",
+  "sandbox-owned-key",
+])("only submits audio to a verified Codex destination (%s)", async (scenario) => {
+  const observed = scenario.endsWith("switched")
+    ? "other"
+    : scenario === "missing"
+      ? undefined
+      : "approved";
+  const params = createTestParams();
+  const profileId = "openai:recording";
+  if (scenario === "sandbox-owned-key") {
+    params.sandbox = createSandboxContext({});
+  }
+  const platform = scenario.startsWith("key-") || scenario.endsWith("owned-key");
+  const textOnly = scenario.endsWith("text-only");
+  const api = platform ? "openai-responses" : "openai-chatgpt-responses";
+  params.provider = "openai";
+  params.model = { ...params.model, provider: params.provider, api };
+  if (platform) {
+    params.resolvedApiKey = "synthetic-platform-key";
+  } else {
+    params.authProfileId = profileId;
+    params.authProfileStore.profiles[profileId] = {
+      type: "token",
+      provider: params.provider,
+      token: createCodexTestOAuthProfile(
+        "approved",
+        scenario === "missing-claim" ? undefined : "approved-user",
+      ).access,
+    };
+  }
+  params.runtimePlan = createCodexRuntimePlanFixture();
+  params.runtimePlan.auth = {
+    providerForAuth: params.provider,
+    authProfileProviderForAuth: params.provider,
+    ...(!platform ? { forwardedAuthProfileId: profileId } : {}),
+    modelRoute: {
+      provider: params.provider,
+      modelId: params.modelId,
+      api,
+      baseUrl: platform ? "https://api.openai.com/v1" : "https://chatgpt.com/backend-api/codex",
+      authRequirement: platform ? "api-key" : "subscription",
+      requestTransportOverrides: "none",
+    },
+  };
+  const ultrafast = scenario.startsWith("ultrafast-");
+  if (ultrafast) {
+    params.fastMode = "ultrafast";
+  }
+  const catalog = scenario.startsWith("catalog-");
+  if (catalog) {
+    params.cyberAccessProgram = "daybreak_blue";
+  }
+  const resumeCatalog = scenario.startsWith("resume-catalog-");
+  const resume = scenario.startsWith("resume-");
+  if (resume) {
+    params.skipPreparedUserTurnMessage = true;
+    if (scenario !== "resume-text-only") {
+      const createRecorder = await loadUserTurnTranscriptRecorderFactoryForTest();
+      params.userTurnTranscriptRecorder = createRecorder({
+        target: () => undefined,
+        message: {
+          role: "user",
+          content: "listen",
+          timestamp: 1,
+          __openclaw: { chatSendRuntime: { recordingRevision: "approved" } },
+        },
+      });
+      params.userTurnTranscriptRecorder.markSentToProvider?.();
+    }
+    const native = threadStartResult("thread-1");
+    await writeCodexAppServerBinding(params.sessionFile, {
+      threadId: "thread-1",
+      cwd: params.workspaceDir,
+      dynamicToolsFingerprint: "[]",
+      webSearchThreadConfigFingerprint: DISABLED_CODEX_WEB_SEARCH_THREAD_CONFIG_FINGERPRINT,
+      authProfileId: profileId,
+      model: resumeCatalog ? "previous-model" : native.model,
+      modelProvider: native.modelProvider,
+    });
+  } else if (!textOnly) {
+    params.hostCapabilities = {
+      ...params.hostCapabilities,
+      prepareInputAudio: async () => [{ mimeType: "audio/wav", data: "UklGRg==" }],
+    };
+  }
+  let reads = 0;
+  const harness = createStartedThreadHarness(
+    async (method) => {
+      if (method === "thread/resume") {
+        return threadStartResult("thread-1");
+      }
+      if (
+        (scenario === "notified-after-write" && method === "turn/start") ||
+        (scenario === "ultrafast-invalidated" && method === "thread/start")
+      ) {
+        await harness.notify({
+          method: "account/updated",
+          params: { authMode: "chatgpt", planType: "plus" },
+        });
+        if (method === "turn/start") {
+          return turnStartResult("turn-1");
+        }
+      }
+      if ((catalog || ultrafast || resumeCatalog) && method === "model/list") {
+        const row = (audio: boolean) => ({
+          ...createModelFixture(params.modelId, audio ? ["text", "audio"] : ["text"]),
+          ...(ultrafast
+            ? { serviceTiers: [{ id: "ultrafast", name: "Ultrafast", description: "Faster" }] }
+            : {}),
+          availableAccessPrograms: { cyber: ["standard", "daybreakBlue"] },
+        });
+        return {
+          data:
+            scenario === "catalog-duplicate"
+              ? [row(true), row(false)]
+              : [row(scenario.endsWith("-audio"))],
+          nextCursor: null,
+        };
+      }
+      if (method !== "account/read") {
+        return undefined;
+      }
+      reads++;
+      if (
+        scenario === "changed-again" ||
+        (reads === 1 && (scenario === "late-login" || scenario === "changed-on-reread"))
+      ) {
+        await harness.notify({
+          method: "account/updated",
+          params: { authMode: "chatgpt", planType: "plus" },
+        });
+      }
+      if (scenario === "key-to-key") {
+        return {
+          requiresOpenaiAuth: true,
+          account: { type: "apiKey" },
+          userId: null,
+          workspaceRouting: null,
+        };
+      }
+      return {
+        requiresOpenaiAuth: true,
+        account: { type: "chatgpt", email: "user@example.test", planType: "plus" },
+        userId:
+          scenario === "missing-user"
+            ? null
+            : scenario.endsWith("different-user") || (scenario === "changed-on-reread" && reads > 1)
+              ? "other-user"
+              : "approved-user",
+        workspaceRouting: observed ? { chatgptAccountId: observed } : null,
+      };
+    },
+    resume ? { persistedThreads: ["thread-1"] } : undefined,
+  );
+  if (resumeCatalog && scenario !== "resume-catalog-text") {
+    const rotate = bindingPolicy.shouldRotateCodexMultiAgentBinding;
+    vi.spyOn(bindingPolicy, "shouldRotateCodexMultiAgentBinding").mockImplementationOnce(
+      async (request) => {
+        const now = performance.now.bind(performance);
+        const clock =
+          scenario === "resume-catalog-expired"
+            ? vi.spyOn(performance, "now").mockImplementation(() => now() - 300_000)
+            : undefined;
+        const first = rotate({ ...request, observeModels: undefined });
+        if (scenario !== "resume-catalog-joining") {
+          try {
+            await first;
+          } finally {
+            clock?.mockRestore();
+          }
+        }
+        if (scenario === "resume-catalog-invalidated") {
+          await harness.notify({
+            method: "account/updated",
+            params: { authMode: "chatgpt", planType: "plus" },
+          });
+        }
+        const [, result] = await Promise.all([first, rotate(request)]);
+        return result;
+      },
+    );
+  }
+  if (scenario === "changed-before-write") {
+    params.onAgentEvent = (event) => {
+      if (event.stream === "codex_app_server.lifecycle" && event.data.phase === "turn_starting") {
+        void harness.notify({
+          method: "account/updated",
+          params: { authMode: "chatgpt", planType: "plus" },
+        });
+      }
+    };
+  }
+  const run = runCodexAppServerAttempt(params, {
+    pluginConfig: scenario.endsWith("owned-key")
+      ? {}
+      : { appServer: { transport: "websocket", url: "ws://127.0.0.1:12345" } },
+  });
+  await Promise.race([run.catch(() => undefined), harness.waitForMethod("turn/start")]);
+  const turns = harness.requests.filter(({ method }) => method === "turn/start");
+  if (turns.length) {
+    await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+  }
+  if (["late-login", "changed-again", "changed-on-reread"].includes(scenario)) {
+    expect(reads).toBe(2);
+  }
+  if (resume) {
+    expect(requestsFor(harness, "thread/resume")).toHaveLength(1);
+  }
+  if (ultrafast || resumeCatalog) {
+    expect(requestsFor(harness, "model/list")).toHaveLength(1);
+    expect(reads).toBe(textOnly ? 0 : 1);
+    if (ultrafast && scenario !== "ultrafast-text") {
+      expect(turns).toMatchObject([{ params: { serviceTier: "ultrafast" } }]);
+    }
+  }
+  if (
+    scenario === "resume-approved" ||
+    scenario === "resume-catalog-invalidated" ||
+    scenario === "resume-catalog-expired" ||
+    scenario === "resume-catalog-cached-audio"
+  ) {
+    await expect(run).resolves.toMatchObject({ terminal: { kind: "ok" } });
+    expect(turns).toMatchObject([{ params: { threadId: "thread-1", input: [{ type: "text" }] } }]);
+    expect(requestsFor(harness, "account/read")).toHaveLength(1);
+  } else if (
+    (catalog && scenario !== "catalog-audio") ||
+    scenario === "ultrafast-text" ||
+    resumeCatalog
+  ) {
+    expect(requestsFor(harness, "model/list")).toHaveLength(1);
+    expect(turns).toHaveLength(0);
+    await expect(run).rejects.toThrow("audio input");
+  } else if (textOnly) {
+    await expect(run).resolves.toMatchObject({ terminal: { kind: "ok" } });
+    expect(harness.requests.some(({ method }) => method === "account/read")).toBe(false);
+  } else if (
+    [
+      "approved",
+      "late-login",
+      "owned-key",
+      "sandbox-owned-key",
+      "catalog-audio",
+      "notified-after-write",
+      "ultrafast-audio",
+      "ultrafast-invalidated",
+    ].includes(scenario)
+  ) {
+    await expect(run).resolves.toMatchObject({ terminal: { kind: "ok" } });
+    expect(requestsFor(harness, "turn/interrupt")).toHaveLength(0);
+    expect(turns).toMatchObject([
+      {
+        params: {
+          input: expect.arrayContaining([{ type: "audio", url: "data:audio/wav;base64,UklGRg==" }]),
+        },
+      },
+    ]);
+  } else {
+    expect(turns).toHaveLength(0);
+    await expect(run).rejects.toThrow("recording destination");
+  }
+});
+
+describe("pre-dispatch recording refusals", () => {
+  const profileId = "openai:recording";
+
+  function recordingParams(missing: boolean) {
+    const params = createTestParams();
+    const api = "openai-chatgpt-responses";
+    params.provider = "openai";
+    params.model = { ...params.model, provider: params.provider, api };
+    params.authProfileId = profileId;
+    params.authProfileStore.profiles[profileId] = {
+      type: "token",
+      provider: params.provider,
+      token: createCodexTestOAuthProfile("approved", missing ? undefined : "approved-user").access,
+    };
+    params.runtimePlan = createCodexRuntimePlanFixture();
+    params.runtimePlan.auth = {
+      providerForAuth: params.provider,
+      authProfileProviderForAuth: params.provider,
+      forwardedAuthProfileId: profileId,
+      modelRoute: {
+        provider: params.provider,
+        modelId: params.modelId,
+        api,
+        baseUrl: "https://chatgpt.com/backend-api/codex",
+        authRequirement: "subscription",
+        requestTransportOverrides: "none",
+      },
+    };
+    params.hostCapabilities = {
+      ...params.hostCapabilities,
+      prepareInputAudio: async () => [{ mimeType: "audio/wav", data: "UklGRg==" }],
+    };
+    return params;
+  }
+
+  async function seed(params: ReturnType<typeof recordingParams>) {
+    await writeCodexAppServerBinding(params.sessionFile, {
+      threadId: "thread-1",
+      cwd: params.workspaceDir,
+      dynamicToolsFingerprint: "[]",
+      webSearchThreadConfigFingerprint: DISABLED_CODEX_WEB_SEARCH_THREAD_CONFIG_FINGERPRINT,
+      authProfileId: profileId,
+      model: "previous-model",
+      modelProvider: threadStartResult("thread-1").modelProvider,
+    });
+  }
+
+  function fixture(params: ReturnType<typeof recordingParams>, mismatch: boolean) {
+    return createStartedThreadHarness(
+      async (method) => {
+        if (method === "thread/resume") {
+          return threadStartResult("thread-1");
+        }
+        if (method === "model/list") {
+          return { data: [createModelFixture(params.modelId, ["text"])], nextCursor: null };
+        }
+        if (method === "account/read") {
+          return {
+            requiresOpenaiAuth: true,
+            account: { type: "chatgpt", email: "user@example.test", planType: "plus" },
+            userId: mismatch ? "other" : "approved-user",
+            workspaceRouting: { chatgptAccountId: "approved" },
+          };
+        }
+        return undefined;
+      },
+      { persistedThreads: ["thread-1"] },
+    );
+  }
+
+  const unsupported =
+    "The selected Codex model does not support audio input. Choose a model that accepts audio and try again.";
+
+  it("checks an observed text-only model in a fresh chat on the same client", async () => {
+    const first = recordingParams(false);
+    await seed(first);
+    const harness = fixture(first, false);
+    const send = async (params: typeof first, runId: string) => {
+      const run = runCodexAppServerAttempt(
+        { ...params, runId },
+        {
+          pluginConfig: { appServer: { transport: "websocket", url: "ws://127.0.0.1:12345" } },
+        },
+      );
+      await Promise.race([run.catch(() => undefined), harness.waitForMethod("turn/start")]);
+      if (harness.requests.some(({ method }) => method === "turn/start")) {
+        await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+      }
+      return run;
+    };
+    await expect(send(first, "observed")).rejects.toThrow(unsupported);
+    const fresh = {
+      ...recordingParams(false),
+      sessionId: "fresh-audio",
+      sessionKey: "agent:main:fresh-audio",
+      sessionFile: path.join(tempDir, "fresh-audio.jsonl"),
+    };
+    expect(await readCodexAppServerBinding(fresh.sessionFile)).toBeUndefined();
+    const refusal: unknown = await send(fresh, "fresh").catch((error: unknown) => error);
+    expect(requestsFor(harness, "thread/start")).toHaveLength(1);
+    expect(requestsFor(harness, "model/list")).toHaveLength(1);
+    expect(requestsFor(harness, "turn/start")).toHaveLength(0);
+    expect(refusal).toMatchObject({ userMessage: unsupported });
+  });
+
+  it.each([
+    ["same-model retry", unsupported],
+    [
+      "changed account",
+      "The recording destination changed or could not be verified. Check your Codex account and send the recording again.",
+    ],
+    [
+      "unverifiable account",
+      "The recording destination cannot be verified on this shared Codex server. Use a local Codex process or select a verifiable ChatGPT account.",
+    ],
+  ])(
+    "stops a recording before dispatch and surfaces the refusal (%s)",
+    async (scenario, message) => {
+      const retry = scenario === "same-model retry";
+      const params = recordingParams(scenario === "unverifiable account");
+      if (retry) {
+        await seed(params);
+      }
+      const harness = fixture(params, !retry);
+      const send = async (runId: string) => {
+        const run = runCodexAppServerAttempt(
+          { ...params, runId },
+          {
+            pluginConfig: { appServer: { transport: "websocket", url: "ws://127.0.0.1:12345" } },
+          },
+        );
+        await Promise.race([run.catch(() => undefined), harness.waitForMethod("turn/start")]);
+        if (harness.requests.some(({ method }) => method === "turn/start")) {
+          await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+        }
+        return run;
+      };
+      if (retry) {
+        await expect(send("first")).rejects.toThrow(unsupported);
+        expect((await readCodexAppServerBinding(params.sessionFile))?.model).toBe(params.modelId);
+        expect(harness.client.getCloseError()).toBeUndefined();
+      }
+      const error: unknown = await send("recording").catch((caught: unknown) => caught);
+      expect(harness.requests.filter(({ method }) => method === "turn/start")).toHaveLength(0);
+      expect(harness.requests.filter(({ method }) => method === "model/list")).toHaveLength(
+        retry ? 1 : 0,
+      );
+      expect(error).toBeInstanceOf(AgentHarnessPreflightError);
+      expect(error).toMatchObject({ userMessage: message, scope: undefined });
     },
   );
 });

@@ -325,11 +325,9 @@ openclaw-modal-dialog.drawer--floating > .oc-modal-dialog {
   }
 }
 
-@supports (corner-shape: superellipse(1.5)) {
-  .oc-modal-dialog,
-  .oc-modal-dialog__body {
-    corner-shape: superellipse(1.5);
-  }
+.oc-modal-dialog,
+.oc-modal-dialog__body {
+  corner-shape: superellipse(1.5);
 }
 
 @media (forced-colors: active) {

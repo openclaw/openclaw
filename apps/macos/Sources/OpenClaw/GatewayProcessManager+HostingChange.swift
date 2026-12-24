@@ -295,7 +295,7 @@ extension GatewayProcessManager {
         let current = try await Self.hostingServiceCustody()
         // An uninstall that failed before changing the original service retains that claim;
         // any other installed definition is external to this transition and remains untouched.
-        guard current == change.expectedService.afterUninstall || current == change.expectedService else {
+        guard current.matchesUninstall(of: change.expectedService) || current == change.expectedService else {
             throw GatewayHostingError(
                 message: "Gateway service changed while stopping; the newer service was preserved.")
         }

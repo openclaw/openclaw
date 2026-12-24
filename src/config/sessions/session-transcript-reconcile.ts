@@ -11,7 +11,7 @@ import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
 import { recordWorkerMessage } from "../../infra/worker-message-metrics.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
-import { createDeferredCore, type Deferred } from "../../shared/deferred.js";
+import { createDeferredCore } from "../../shared/deferred.js";
 import { AgentDatabaseExecutionAdmissionClosedError } from "../../state/agent-database-admission-error.js";
 import { TRANSCRIPT_PLANNER_LEASE_PREFIX } from "../../state/openclaw-agent-db-contract.js";
 import {
@@ -80,13 +80,24 @@ const RECONCILE_RETRY_BACKOFF_MS: readonly number[] = [0, 50, 200, 500, 1_000];
 type RunningReconcile = {
   assertCurrent?: () => void;
   pending: boolean;
-  projections: Map<string, Deferred>;
+  projectionWaiters: Map<string, Set<() => void>>;
   signal?: AbortSignal;
   preferredSessionId?: string;
   promise?: Promise<SessionTranscriptReconcileResult>;
 };
 
 const runningReconciles = new Map<string, RunningReconcile>();
+
+function publishProjectionReady(running: RunningReconcile | undefined, sessionId: string): void {
+  const waiters = running?.projectionWaiters.get(sessionId);
+  if (!waiters) {
+    return;
+  }
+  running?.projectionWaiters.delete(sessionId);
+  for (const resolve of waiters) {
+    resolve();
+  }
+}
 
 export type SessionTranscriptReconcileResult = {
   reconciledSessions: number;
@@ -353,9 +364,7 @@ async function reconcilePreparedTranscriptIndexesPass(
               active = undefined;
               if (finalized) {
                 reconciledSessions += 1;
-                const projections = runningReconciles.get(databasePath)?.projections;
-                projections?.get(message.sessionId)?.resolve();
-                projections?.delete(message.sessionId);
+                publishProjectionReady(runningReconciles.get(databasePath), message.sessionId);
               }
               worker.postMessage(
                 {
@@ -452,7 +461,7 @@ function startPreparedSessionTranscriptIndexReconcile(params: PreparedReconcileP
   }
   const state: RunningReconcile = {
     pending: false,
-    projections: new Map(),
+    projectionWaiters: new Map(),
     ...(params.preferredSessionId ? { preferredSessionId: params.preferredSessionId } : {}),
   };
   state.assertCurrent = () => {
@@ -497,8 +506,7 @@ function startPreparedSessionTranscriptIndexReconcile(params: PreparedReconcileP
     }
     const projection = readFinalSessionTranscriptProjection(change);
     if (projection) {
-      state.projections.get(projection.sessionId)?.resolve();
-      state.projections.delete(projection.sessionId);
+      publishProjectionReady(state, projection.sessionId);
     }
   });
   const pending = accepted
@@ -510,10 +518,9 @@ function startPreparedSessionTranscriptIndexReconcile(params: PreparedReconcileP
     })
     .finally(() => {
       stopProjection();
-      for (const projection of state.projections.values()) {
-        projection.resolve();
+      for (const sessionId of state.projectionWaiters.keys()) {
+        publishProjectionReady(state, sessionId);
       }
-      state.projections.clear();
       if (runningReconciles.get(key) === state) {
         runningReconciles.delete(key);
       }
@@ -573,6 +580,9 @@ export async function waitForSessionTranscriptProjection(
     return;
   }
   const resolved = resolveSqliteTranscriptReadScope(scope);
+  if (runningReconciles.size === 0) {
+    return;
+  }
   const databaseOptions = prepareReconcileParams(toDatabaseOptions(resolved));
   return waitForPreparedSessionTranscriptProjection(
     resolved.sessionId,
@@ -591,11 +601,13 @@ export async function waitForPreparedSessionTranscriptProjection(
   if (!running) {
     return;
   }
-  let projection = running.projections.get(sessionId);
-  if (!projection) {
-    projection = createDeferredCore();
-    running.projections.set(sessionId, projection);
+  let waiters = running.projectionWaiters.get(sessionId);
+  if (!waiters) {
+    waiters = new Set();
+    running.projectionWaiters.set(sessionId, waiters);
   }
+  const { promise, resolve } = createDeferredCore();
+  waiters.add(resolve);
   try {
     abortSignal?.throwIfAborted();
     if (!running.signal?.aborted) {
@@ -604,11 +616,16 @@ export async function waitForPreparedSessionTranscriptProjection(
         return;
       }
     }
-    await racePromiseWithAbortSignal(projection.promise, abortSignal);
+    await racePromiseWithAbortSignal(promise, abortSignal);
   } catch (error) {
     if (abortSignal?.aborted && error === abortSignal.reason) {
       throw createAbortError("Operation aborted", { cause: error });
     }
     throw error;
+  } finally {
+    waiters.delete(resolve);
+    if (waiters.size === 0 && running.projectionWaiters.get(sessionId) === waiters) {
+      running.projectionWaiters.delete(sessionId);
+    }
   }
 }

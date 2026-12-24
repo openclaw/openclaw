@@ -5,6 +5,7 @@ import { invokeNodeClaudeCliRun } from "../../gateway/node-agent-cli-runtime.js"
 import { prepareNodeClaudeSkillRuntime } from "../../gateway/node-claude-skill-runtime.js";
 import { createAbortError } from "../../infra/abort-signal.js";
 import type { ExecAsk, ExecSecurity, SystemRunApprovalPlan } from "../../infra/exec-approvals.js";
+import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import type { RunExit } from "../../process/supervisor/types.js";
 import {
   registerExecApprovalRequestForHostOrThrow,
@@ -122,6 +123,9 @@ export function createCliAbortError(signal: AbortSignal | undefined): Error {
 
 export async function executeNodeClaudeRun(params: {
   context: PreparedCliRunContext;
+  onDispatch?: () => void;
+  /** Called once the node has accepted the request. */
+  onDispatched?: () => void;
   nodePlacement: NodeClaudePlacement;
   executionArgs: string[];
   stdinPayload: string;
@@ -137,6 +141,7 @@ export async function executeNodeClaudeRun(params: {
   nodeRunTruncated: boolean;
 }> {
   const contextParams = params.context.params;
+  const beforePrompt = scheduledNoticePrompt(contextParams.runId);
   const startedAt = Date.now();
   const hardTimeoutMs = Math.min(contextParams.timeoutMs, NODE_CLI_MAX_TIMEOUT_MS);
   const hardDeadlineAt = startedAt + hardTimeoutMs;
@@ -180,6 +185,15 @@ export async function executeNodeClaudeRun(params: {
         return hardTimeoutResult();
       }
       return await invokeNodeClaudeCliRun({
+        assertCurrent: params.onDispatch ? contextParams.assertCurrent : undefined,
+        beforeDispatch: !approval && beforePrompt ? () => beforePrompt("transport") : undefined,
+        onDispatchReady:
+          approval || !params.onDispatch
+            ? params.onDispatched
+            : () => {
+                params.onDispatch?.();
+                params.onDispatched?.();
+              },
         nodeId: params.nodePlacement.nodeId,
         argv: params.executionArgs,
         stdin: params.stdinPayload,

@@ -10,7 +10,10 @@ import type { NodePermissionDetails } from "../../packages/gateway-protocol/src/
 import { validateSystemRunExecutionContext } from "../../packages/gateway-protocol/src/system-run-execution-context.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { describeInterpreterInlineEval } from "../infra/command-analysis/inline-eval.js";
-import { detectInlineEvalInSegments } from "../infra/command-analysis/risks.js";
+import {
+  detectInlineEvalInSegments,
+  segmentsForInspection,
+} from "../infra/command-analysis/risks.js";
 import { createDedupeCache } from "../infra/dedupe.js";
 import {
   analyzeArgvCommand,
@@ -385,7 +388,13 @@ async function evaluateSystemRunPolicyPhase(
   let { analysisOk, allowlistSatisfied } = allowlistEvaluation;
   const strictInlineEval =
     agentExec?.strictInlineEval === true || cfg.tools?.exec?.strictInlineEval === true;
-  const inlineEvalHit = strictInlineEval ? detectInlineEvalInSegments(segments) : null;
+  const inspectionSegments = segmentsForInspection(segments);
+  const plan = allowlistEvaluation.authorizationPlan;
+  const inlineEvalHit = !strictInlineEval
+    ? null
+    : plan && !plan.ok && plan.inspection === "incomplete"
+      ? "a shell command that could not be fully inspected"
+      : detectInlineEvalInSegments(segments);
   const isWindows = process.platform === "win32";
   const cmdDetectionArgv = resolveShellWrapperTransportArgv(parsed.argv) ?? parsed.argv;
   const cmdBase = normalizeLowercaseStringOrEmpty(
@@ -396,7 +405,7 @@ async function evaluateSystemRunPolicyPhase(
     analysisOk,
     segmentAllowlistEntries,
     allowlist: approvals.allowlist,
-    commandText: parsed.commandText,
+    commandText: allowlistEvaluation.uncertainCwd ? undefined : parsed.commandText,
   });
   const inlineEvalExecutableTrusted =
     inlineEvalHit !== null &&
@@ -432,7 +441,7 @@ async function evaluateSystemRunPolicyPhase(
   if (strictInlineEvalRequiresApproval) {
     return parsed.deny(
       `SYSTEM_RUN_DENIED: approval required (` +
-        `${describeInterpreterInlineEval(inlineEvalHit)} requires explicit approval in strictInlineEval mode)`,
+        `${typeof inlineEvalHit === "string" ? inlineEvalHit : describeInterpreterInlineEval(inlineEvalHit)} requires explicit approval in strictInlineEval mode)`,
     );
   }
 
@@ -445,7 +454,7 @@ async function evaluateSystemRunPolicyPhase(
       effectivePolicy.autoReview)
   ) {
     const prepared = await prepareSystemRunExecutableIdentityBinding({
-      segments,
+      segments: inspectionSegments,
       cwd: parsed.cwd,
       env: parsed.env,
       shellCommand: parsed.shellPayload !== null,
@@ -457,7 +466,7 @@ async function evaluateSystemRunPolicyPhase(
   }
 
   if (!policy.allowed) {
-    const autoReviewBlockedByShellStartup = segments.some((segment) =>
+    const autoReviewBlockedByShellStartup = inspectionSegments.some((segment) =>
       hasPosixShellStartupBeforeInlineCommand(segment.argv),
     );
     const autoReviewEligibility = resolveUnpinnedAutoApprovalEligibility({
@@ -557,7 +566,17 @@ async function evaluateSystemRunPolicyPhase(
   }
 
   if (!policy.allowed) {
-    return parsed.deny(autoReviewDeferredMessage ?? policy.errorMessage, policy.eventReason);
+    const message = autoReviewDeferredMessage ?? policy.errorMessage;
+    if (
+      policy.eventReason === "allowlist-miss" &&
+      segments.some((segment) => segment.resolution?.shellLaunch?.loginTransport)
+    ) {
+      return parsed.deny(
+        `${message}. Login startup can change directories. Verify absolute paths for the launcher and script or run directly with an explicit working directory.`,
+        policy.eventReason,
+      );
+    }
+    return parsed.deny(message, policy.eventReason);
   }
 
   if (policy.shellWrapperBlocked && !policy.approvedByAsk && !durableApprovalSatisfied) {
@@ -603,6 +622,7 @@ async function evaluateSystemRunPolicyPhase(
     shellCommand: parsed.shellPayload,
     policy,
     segments,
+    segmentSatisfiedBy,
   });
   if (plannedAllowlistArgv === null) {
     return parsed.deny("SYSTEM_RUN_DENIED: execution plan mismatch", "execution-plan-miss");
@@ -641,6 +661,7 @@ async function revalidateSystemRunApprovedPathBindings(
     argv: phase.argv,
     cwd: phase.cwd,
     approvedCwdSnapshot: phase.approvedCwdSnapshot,
+    env: phase.env,
     executableBinding: phase.executableBinding,
     mutableFileOperand: phase.approvalPlan?.mutableFileOperand,
   });
@@ -661,6 +682,7 @@ async function executeSystemRunPhase(
   }
   const expectedMutableFileOperand =
     phase.approvalPlan &&
+    !phase.approvalPlan.mutableFileOperand &&
     (phase.policy.approvedByAsk ||
       phase.approvalSource !== undefined ||
       phase.security === "allowlist")
@@ -668,6 +690,7 @@ async function executeSystemRunPhase(
           argv: phase.argv,
           cwd: phase.cwd,
           shellCommand: phase.shellPayload,
+          env: phase.env,
         })
       : null;
   if (expectedMutableFileOperand && !expectedMutableFileOperand.ok) {
@@ -675,7 +698,7 @@ async function executeSystemRunPhase(
     await phase.deny(expectedMutableFileOperand.message);
     return;
   }
-  if (expectedMutableFileOperand?.snapshot && !phase.approvalPlan?.mutableFileOperand) {
+  if (expectedMutableFileOperand?.snapshot) {
     logWarn(`security: system.run approval script binding missing (runId=${phase.runId})`);
     await phase.deny(APPROVAL_SCRIPT_OPERAND_BINDING_DENIED_MESSAGE);
     return;
@@ -729,7 +752,8 @@ async function executeSystemRunPhase(
     }
     if (!response) {
       await phase.deny(
-        "COMPANION_APP_UNAVAILABLE: macOS app exec host unreachable",
+        "COMPANION_APP_UNAVAILABLE: macOS app exec host unreachable. " +
+          "On the Mac, start OpenClaw with the node's profile using openclaw-mac --profile <name> status --json.",
         "companion-unavailable",
       );
       return;
@@ -752,6 +776,17 @@ async function executeSystemRunPhase(
       capabilities: ["screenRecording"],
       state: "not-determined",
     });
+    return;
+  }
+
+  if (
+    phase.policy.approvalDecision === "allow-always" &&
+    phase.evaluationPolicySnapshot.allowAlways === false
+  ) {
+    await phase.deny(
+      "SYSTEM_RUN_DENIED: allow-always is disabled by host policy",
+      "approval-required",
+    );
     return;
   }
 

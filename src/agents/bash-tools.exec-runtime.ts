@@ -20,6 +20,9 @@ import {
 import { findPathKey, mergePathPrepend } from "../infra/path-prepend.js";
 import { logWarn } from "../logger.js";
 import { redactToolPayloadText } from "../logging/redact.js";
+import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
+import { captureGatewayRootWorkAdmissionContinuationScope } from "../process/gateway-work-admission.js";
+import { getSpawnBroker, runWithSpawnBroker } from "../process/spawn-broker/context-state.js";
 import { withChildProcessOperation } from "../process/spawn-diagnostics.js";
 import type { SpawnInitiation } from "../process/spawn-initiation.js";
 import { getProcessSupervisor, type ManagedRun } from "../process/supervisor/index.js";
@@ -29,7 +32,9 @@ import type {
   SecretEgressSentinelBinding,
 } from "../secrets/egress-proxy/proxy-server.js";
 import { registerSecretEgressProxyProcess } from "../secrets/egress-proxy/registry.js";
+import { isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { formatFencedCodeBlock } from "../shared/markdown-code.js";
 import {
   normalizeDeliveryContext,
@@ -47,7 +52,7 @@ import {
   waitForExecSession,
 } from "./bash-process-registry.js";
 import { settleHostExecDescendants } from "./bash-tools.exec-descendants.js";
-import { emitExecProcessCompleted } from "./bash-tools.exec-diagnostics.js";
+import { emitExecProcessCompleted, readExecAwaiting } from "./bash-tools.exec-diagnostics.js";
 import { prepareHostExecSpawn, resolveExecLaunchEnv } from "./bash-tools.exec-host-spawn.js";
 import { createExecLaunchLifecycle } from "./bash-tools.exec-launch.js";
 import {
@@ -70,7 +75,7 @@ import type { DurableExecOptions } from "./bash-tools.exec-types.js";
 import type { BashSandboxConfig } from "./bash-tools.shared.js";
 import { chunkString, clampWithDefault, readEnvInt } from "./bash-tools.shared.js";
 import type { ExecApprovalTransport } from "./exec-approval-transport.js";
-import { recordAgentCleanupFailure } from "./run-cleanup-timeout.js";
+import { captureAgentCleanupScope, recordAgentCleanupFailure } from "./run-cleanup-timeout.js";
 import { isAgentRunRestartAbortReason } from "./run-termination.js";
 import type { AgentToolResult } from "./runtime/index.js";
 import { openPrivateTempFileStream, type SpillOwner } from "./sessions/tools/private-temp-file.js";
@@ -190,6 +195,7 @@ export async function runExecProcess({
   startupSignal: initialStartupSignal,
   onUpdate: initialOnUpdate,
   beforeSpawn,
+  approvalTransport,
   assertCurrent: initialAssertCurrent,
   initiateSpawn: initialInitiateSpawn,
   releaseSpawn: initialReleaseSpawn,
@@ -205,6 +211,7 @@ export async function runExecProcess({
   approvalTransport?: ExecApprovalTransport;
   workdir: string;
   env: Record<string, string>;
+  shellPathBaseline?: string;
   secretEgressBindings?: readonly SecretEgressSentinelBinding[];
   githubProfileDir?: string;
   pathPrepend?: string[];
@@ -221,6 +228,7 @@ export async function runExecProcess({
   sessionsYieldAvailable?: boolean;
   notifyOnExitEmptySuccess?: boolean;
   requestOwners?: readonly ExecRequestOwner[];
+  wakeOwners?: readonly ExecRequestOwner[];
   scopeKey?: string;
   sessionKey?: string;
   startedByRunId?: string;
@@ -232,6 +240,7 @@ export async function runExecProcess({
   deadlineSource?: "default" | "explicit";
   processContinuationAvailable?: boolean;
   independentService?: boolean;
+  runWaitsForExit?: boolean;
   accessLossOwners?: readonly ExecRequestOwner[];
   startupSignal?: AbortSignal;
   onUpdate?: (partialResult: AgentToolResult<ExecToolDetails>) => void;
@@ -256,18 +265,32 @@ export async function runExecProcess({
   if (timeoutMs !== undefined) {
     recordDiagnosticToolExecutionDeadline(startedAt + timeoutMs);
   }
-  let phase: "preparing" | "running" = "preparing";
-  const deadlineSource = timeoutMs === undefined ? "none" : (opts.deadlineSource ?? "explicit");
-  captureDiagnosticToolExecutionAwaiting()(() => [{ kind: "exec", phase, deadlineSource }]);
+  let cancelReason: TerminationReason | undefined;
   const sessionId = createProcessSessionId();
   const execCommand = opts.execCommand ?? opts.command;
-  const diagnosticTarget = opts.sandbox ? "sandbox" : "host";
   const supervisor = getProcessSupervisor();
+  const broker = getSpawnBroker();
+  const withCleanupScope = captureAgentCleanupScope();
+  const runInProcessContext = <T>(run: () => T): T =>
+    runInDetachedAsyncContext(() => runWithSpawnBroker(broker, () => withCleanupScope(run)));
+  const launchAdmission = captureGatewayRootWorkAdmissionContinuationScope();
+  const { context: gatewayContext, resolveGatewayContext } =
+    getPluginRuntimeGatewayRequestScope() ?? {};
+  const resolveNotificationContext = resolveGatewayContext ?? (() => gatewayContext);
   const shellRuntimeEnv: Record<string, string> = {
     ...opts.env,
     OPENCLAW_SHELL: "exec",
   };
 
+  const taskCleanup =
+    opts.startedByRunId && opts.sessionKey && isSubagentSessionKey(opts.sessionKey)
+      ? await import("./subagents/registry/subagent-registry-execution-cleanup.js")
+      : undefined;
+  const task =
+    taskCleanup && opts.startedByRunId
+      ? await taskCleanup.captureSubagentProcessTask(opts.startedByRunId, opts, startupSignal)
+      : undefined;
+  startupSignal?.throwIfAborted();
   const session: ProcessSession = createProcessSession(
     withExecRequestOwners(
       {
@@ -277,6 +300,9 @@ export async function runExecProcess({
         scopeKey: opts.scopeKey,
         sessionKey: opts.sessionKey,
         startedByRunId: opts.startedByRunId,
+        startedByTaskRunId: task?.taskRunId,
+        taskOwnershipChecked: Boolean(taskCleanup),
+        pendingSubagentTask: task?.pendingTask,
         sandboxContainerName: opts.sandbox?.containerName,
         cleanupMs: resolveProcessCleanupMs(opts.cleanupMs),
         agentId: opts.agentId,
@@ -297,16 +323,29 @@ export async function runExecProcess({
         truncated: false,
         backgrounded: false,
         ...(opts.independentService ? { independentService: true as const } : {}),
+        ...(opts.runWaitsForExit ? { runWaitsForExit: true as const } : {}),
         accessLossOwners: opts.accessLossOwners,
+        wakeOwners: opts.notifyOnExit ? opts.wakeOwners : undefined,
         cursorKeyMode: opts.usePty ? "unknown" : "normal",
         bracketedPasteEnabled: opts.usePty ? false : undefined,
       },
       opts.requestOwners,
     ),
   );
+  captureDiagnosticToolExecutionAwaiting()(() =>
+    readExecAwaiting(
+      session,
+      timeoutMs === undefined ? "none" : (opts.deadlineSource ?? "explicit"),
+      cancelReason !== undefined,
+      opts.processContinuationAvailable !== false,
+    ),
+  );
   withoutGatewayToolCallerIdentity(() => addSession(session));
-  const settled = waitForExecSession(session);
-  const restartSettled = opts.durable && processOwners?.length ? createDeferredCore() : undefined;
+  const settled = runInDetachedAsyncContext(() => waitForExecSession(session));
+  const restartSettled =
+    opts.durable && processOwners?.length
+      ? runInDetachedAsyncContext(() => createDeferredCore())
+      : undefined;
   if (processOwners?.length) {
     retainExecRequestProcess(processOwners, settled, restartSettled?.promise);
   }
@@ -322,18 +361,21 @@ export async function runExecProcess({
   }
 
   let onUpdate = initialOnUpdate && AsyncLocalStorage.bind(initialOnUpdate);
-  let assertPolicyCurrent: (() => void) | undefined = opts.approvalTransport
-    ? () => {
-        initialAssertCurrent?.();
-        opts.approvalTransport?.assertExecution({
-          command: opts.command,
-          execCommand,
-          cwd: opts.workdir,
-          env: opts.env,
-          pty: opts.usePty,
-        });
-      }
-    : initialAssertCurrent;
+  let assertPolicyCurrent = initialAssertCurrent;
+  if (approvalTransport) {
+    const assertBefore = initialAssertCurrent;
+    const transport = approvalTransport;
+    assertPolicyCurrent = () => {
+      assertBefore?.();
+      transport.assertExecution({
+        command: opts.command,
+        execCommand,
+        cwd: opts.workdir,
+        env: opts.env,
+        pty: opts.usePty,
+      });
+    };
+  }
   let onSettledBeforeNotify = initialOnSettledBeforeNotify;
 
   const emitUpdate = () => {
@@ -401,7 +443,7 @@ export async function runExecProcess({
     if (!terminate || sandboxTermination || session.exited) {
       return;
     }
-    sandboxTermination = withoutGatewayToolCallerIdentity(async () => {
+    sandboxTermination = runInProcessContext(async () => {
       try {
         await terminate();
         return undefined;
@@ -432,6 +474,7 @@ export async function runExecProcess({
   const finalizeAndSettleSession = async (
     outcome: ExecProcessOutcome,
     stopFailure?: unknown,
+    observedExitCode?: number,
   ): Promise<ExecProcessOutcome> => {
     secretEgressGrant?.revoke();
     let finalOutcome = outcome;
@@ -486,9 +529,15 @@ export async function runExecProcess({
       finalOutcome = await settleExecProcessExit({
         session,
         outcome: finalOutcome,
+        observedExitCode,
         onSettledBeforeNotify,
         notifyOnExit: (settledSession, status) =>
-          maybeNotifyOnExit(settledSession, status, opts.subagentSession === true),
+          maybeNotifyOnExit(
+            settledSession,
+            status,
+            opts.subagentSession === true,
+            resolveNotificationContext,
+          ),
         failureOutcome: runtimeErrorOutcome,
       });
     }
@@ -512,6 +561,14 @@ export async function runExecProcess({
       assertSandboxCurrent = backendExecSpec.assertCurrent;
       prepareSandboxCurrent = backendExecSpec.prepareCurrent;
       sandboxPrepared = true;
+      if (backendExecSpec.launch) {
+        return {
+          mode: "adapter" as const,
+          launch: backendExecSpec.launch,
+          env: backendExecSpec.env,
+          cwd: backendExecSpec.cwd,
+        };
+      }
       return {
         mode: "child" as const,
         argv: backendExecSpec.argv,
@@ -525,7 +582,6 @@ export async function runExecProcess({
 
   let durable: DurableExecOptions | undefined;
   let managedRun: ManagedRun | null = null;
-  let cancelReason: TerminationReason | undefined;
   const onRequestCancelled = () => {
     if (durable && isAgentRunRestartAbortReason(requestSignal?.reason)) {
       return;
@@ -560,23 +616,22 @@ export async function runExecProcess({
       mode: usingPty ? "pty" : "child",
       outcome,
       sessionKey: opts.sessionKey,
-      target: diagnosticTarget,
+      target: opts.sandbox ? "sandbox" : "host",
     });
   const spawn = async (input: SpawnInput) => {
-    const assertRuntimeCurrent = assertSandboxCurrent;
-    const assertHostPolicyCurrent = assertPolicyCurrent;
+    const assertHostPolicyCurrent = () => assertPolicyCurrent?.();
     const assertCurrent = () => {
       startupSignal?.throwIfAborted();
       operatorSignal?.throwIfAborted();
-      assertRuntimeCurrent?.();
+      assertSandboxCurrent?.();
     };
     assertCurrent();
-    assertHostPolicyCurrent?.();
+    assertHostPolicyCurrent();
     const grant = opts.secretEgressBindings
       ? await registerSecretEgressProxyProcess(opts.secretEgressBindings)
       : undefined;
     secretEgressGrant = grant;
-    try {
+    const run = async () => {
       if (durable) {
         const { startDurableExecProcess } = await import("./bash-process-durable.js");
         return await startDurableExecProcess(
@@ -593,22 +648,25 @@ export async function runExecProcess({
         );
       }
       return await withChildProcessOperation("agent.exec", () =>
-        withoutGatewayToolCallerIdentity(() =>
-          supervisor.spawn({
-            ...input,
-            env: resolveExecLaunchEnv(input.env, Boolean(opts.sandbox), grant?.env),
-            onCancel: (reason) => {
-              cancelReason ??= reason;
-              beginSandboxTermination();
-              grant?.revoke();
-            },
-            assertCurrent,
-            ...(input.mode === "child" ? { prepareTargetSpawn: prepareSandboxCurrent } : {}),
-            beforeSpawn: assertHostPolicyCurrent,
-            initiateSpawn: launchLifecycle.wrap(assertCurrent, assertHostPolicyCurrent),
-          }),
-        ),
+        supervisor.spawn({
+          ...input,
+          env: resolveExecLaunchEnv(input.env, Boolean(opts.sandbox), grant?.env),
+          onCancel: (reason) => {
+            cancelReason ??= reason;
+            beginSandboxTermination();
+            grant?.revoke();
+          },
+          assertCurrent,
+          ...(input.mode === "child" && prepareSandboxCurrent
+            ? { prepareTargetSpawn: async () => prepareSandboxCurrent?.() }
+            : {}),
+          beforeSpawn: assertHostPolicyCurrent,
+          initiateSpawn: launchLifecycle.wrap(assertCurrent, assertHostPolicyCurrent),
+        }),
       );
+    };
+    try {
+      return await runInProcessContext(() => (launchAdmission ? launchAdmission.run(run) : run()));
     } catch (error) {
       grant?.revoke();
       throw error;
@@ -624,12 +682,10 @@ export async function runExecProcess({
         : undefined;
     }
     if (!opts.sandbox && !durable) {
-      session.outputFile = await openPrivateTempFileStream(
-        "openclaw-exec",
-        EXEC_OUTPUT_FILE_MAX_BYTES,
-        {
+      session.outputFile = await runInDetachedAsyncContext(() =>
+        openPrivateTempFileStream("openclaw-exec", EXEC_OUTPUT_FILE_MAX_BYTES, {
           owner: opts.spillOwner,
-        },
+        }),
       );
     }
     const spawnSpec = await prepareSpawnSpec();
@@ -675,13 +731,17 @@ export async function runExecProcess({
       }
     }
     if (!managedRun) {
-      managedRun = await spawn({
-        ...spawnBase,
-        mode: "child",
-        argv: spawnSpec.argv,
-        stdinMode: spawnSpec.stdinMode,
-        ...(opts.sandbox ? {} : { releaseOnRootExit: true as const }),
-      });
+      managedRun = await spawn(
+        spawnSpec.mode === "adapter"
+          ? { ...spawnBase, mode: "adapter", start: spawnSpec.launch }
+          : {
+              ...spawnBase,
+              mode: "child",
+              argv: spawnSpec.argv,
+              stdinMode: spawnSpec.stdinMode,
+              ...(opts.sandbox ? {} : { releaseOnRootExit: true as const }),
+            },
+      );
     }
     if (durable && requestSignal?.aborted) {
       onRequestCancelled();
@@ -699,26 +759,34 @@ export async function runExecProcess({
     emitCompleted(outcome);
     throw error;
   } finally {
-    void (durable ? Promise.resolve() : settled).then(restartSettled?.resolve);
+    if (restartSettled) {
+      if (durable) {
+        restartSettled.resolve();
+      } else {
+        runInDetachedAsyncContext(() => void settled.then(restartSettled.resolve));
+      }
+    }
+    launchAdmission?.release();
     launchLifecycle.dispose();
     assertPolicyCurrent = undefined;
     assertSandboxCurrent = undefined;
     prepareSandboxCurrent = undefined;
   }
+  taskCleanup?.settlePendingSubagentProcessTask(session);
   session.processActivity = managedRun.activity;
   if (session.notifySessionTarget) {
-    armExecStallNotice(session, opts.subagentSession === true);
+    runInProcessContext(() => armExecStallNotice(session, opts.subagentSession === true));
   }
-  phase = "running";
   recordDiagnosticToolExecutionDeadline(managedRun.activity.deadlineAtMs);
   session.stdin = managedRun.stdin;
   session.pid = managedRun.pid;
 
   const startedRun = managedRun;
-  const promise = withoutGatewayToolCallerIdentity(async (): Promise<ExecProcessOutcome> => {
+  const promise = runInProcessContext(async (): Promise<ExecProcessOutcome> => {
     try {
       let outcome: ExecProcessOutcome;
       let stopFailure: unknown;
+      let observedExitCode: number | undefined;
       try {
         const exit = await startedRun.wait().catch((error: unknown) => {
           if (!cancelReason || cancelReason === "manual-cancel") {
@@ -727,6 +795,20 @@ export async function runExecProcess({
           stopFailure = error;
           return buildStoppedRunExit(cancelReason, Date.now() - startedAt);
         });
+        if (
+          !opts.sandbox &&
+          !opts.usePty &&
+          !usingPty &&
+          !cancelReason &&
+          exit.reason === "exit" &&
+          typeof exit.exitCode === "number" &&
+          Number.isFinite(exit.exitCode) &&
+          !exit.exitSignal &&
+          !exit.timedOut &&
+          !exit.noOutputTimedOut
+        ) {
+          observedExitCode = exit.exitCode;
+        }
         outcome = buildExecExitOutcome({
           exit,
           aggregated: session.aggregated.trim(),
@@ -739,7 +821,7 @@ export async function runExecProcess({
       } finally {
         onUpdate = undefined;
       }
-      const finalOutcome = await finalizeAndSettleSession(outcome, stopFailure);
+      const finalOutcome = await finalizeAndSettleSession(outcome, stopFailure, observedExitCode);
       emitCompleted(finalOutcome);
       return finalOutcome;
     } finally {

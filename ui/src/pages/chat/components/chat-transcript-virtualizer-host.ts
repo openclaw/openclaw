@@ -1,7 +1,7 @@
 import { Virtualizer } from "@tanstack/virtual-core";
 import type { ApplicationContext } from "../../../app/context.ts";
 import { createMcpAppUnmountGate } from "../../../components/mcp-app-unmount.ts";
-import { cancelLayout } from "../../../lib/layout-frame.ts";
+import { cancelLayout, scheduleLayout } from "../../../lib/layout-frame.ts";
 import type { PresentationValue } from "../../../lib/presentation.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import type { AssistantMessageExpansionState } from "../chat-message-recovery.ts";
@@ -18,6 +18,7 @@ import {
   initialTranscriptRect,
   isTranscriptRangeCommitted,
   createPositionRailGutter,
+  transcriptRowLayoutHeight,
 } from "./chat-transcript-geometry.ts";
 import { commitTranscriptRows, reconcileTranscriptHeaderMargin } from "./chat-transcript-header.ts";
 import { TranscriptInitialRange } from "./chat-transcript-initial-range.ts";
@@ -248,6 +249,8 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
             hasPrepend: () => this.searchReturn.hasPrepend,
             readerMoved: () => this.searchReturn.readerMoved(),
             releaseAnchor: () => this.#position.release(),
+            pinMessage: ({ messageKey, rowKey, top }) =>
+              this.#position.pinMessage(messageKey, rowKey, top),
             motionSettled: () => this.#position.settle(),
             endAnchor: this.#endAnchor,
             canFollowEnd: () => this.canFollowEnd,
@@ -318,8 +321,8 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     }
   }
 
-  get liveAnnouncementText() {
-    return this.#announcement.text;
+  get liveAnnouncement() {
+    return this.#announcement.current;
   }
 
   #stopGeometry?: () => void;
@@ -379,6 +382,9 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     this.#rowRefs.observeConnected();
     this.searchReturn.commitSearchReturn(this.callbacks.onRequestEnd ?? this.#followEnd);
     this.#position.queueReconcile();
+    if (this.virtualizer.isScrolling && this.#position.ownsReader) {
+      this.renderer.queueAfterCommit(this.#measureVisibleRows);
+    }
     if (!this.initialRange.pending || (this.layout.ready && this.#rowKeys.length === 0)) {
       applyPendingScrollOffset(this.#scrollRestoreHost);
       if (this.initialRange.pending) {
@@ -389,6 +395,42 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     this.#queueLayout();
     this.initialRange.didCommit();
     this.layout.persistRows(this.virtualizer, this.initialRange.pending);
+  };
+
+  readonly #measureVisibleRows = () => {
+    const { virtualizer, layout } = this;
+    const range = virtualizer.calculateRange();
+    if (!range || !this.#position.ownsReader) {
+      return;
+    }
+    const measurements = [];
+    let refresh = false;
+    for (const { index, key, size } of virtualizer.getVirtualItems()) {
+      const row = virtualizer.elementsCache.get(key);
+      const visible = index >= range.startIndex && index <= range.endIndex;
+      if (!row?.isConnected || (row.dataset.preparedRow && !row.dataset.preparingRow)) {
+        refresh ||= visible;
+        continue;
+      }
+      if (
+        layout.rowHeights.get(row) === size ||
+        (row.dataset.preparedRow ? !visible : row.offsetHeight === size)
+      ) {
+        continue;
+      }
+      const height = transcriptRowLayoutHeight(row);
+      layout.rowHeights.set(row, height);
+      if (height !== size) {
+        measurements.push({ index, height });
+      }
+      refresh ||= Boolean(row.dataset.preparedRow);
+    }
+    for (const { index, height } of measurements) {
+      virtualizer.resizeItem(index, height);
+    }
+    if (refresh || measurements.length) {
+      this.#renderPreviousRows?.();
+    }
   };
 
   disconnect(): void {
@@ -407,6 +449,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     this.#renderPreviousRows = null;
     this.#messageReveal.clear();
     cancelLayout(this.#scrollRestoreHost);
+    cancelLayout(this.#completeLayout);
     this.#threadInnerElement = null;
     this.connected = false;
     this.#stopGeometry?.();
@@ -608,6 +651,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
   }
 
   cancelScroll(preserveEnd = false): void {
+    this.#position.release(preserveEnd);
     if (preserveEnd) {
       this.initialRange.finishEndWhenSettled();
       this.#endAnchor.capture(this.scrollElement);
@@ -681,6 +725,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     onSettled?: (position: ChatSessionScrollPosition) => void,
   ): void {
     this.cancelScroll();
+    this.#position.reset();
     this.initialRange.finish();
     this.offsetState.pendingScrollOffset = { offset, stableFrames: 0, zeroMaxFrames: 0, onSettled };
     if (this.connected) {
@@ -700,8 +745,15 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     }
   }
 
-  readonly #completeLayout = () => {
+  readonly #completeLayout = (afterHistoryFrame = false): void => {
     if (!this.connected || this.virtualizer.scrollElement !== this.scrollElement) {
+      return;
+    }
+    if (
+      this.offsetState.scrollCommand?.target === "message" &&
+      this.#presentation.measureRowsWithoutScrollAdjustment()
+    ) {
+      this.invalidate();
       return;
     }
     this.#messageReveal.complete(
@@ -728,10 +780,18 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     }
     if (isTranscriptRangeCommitted(this.#threadInnerElement, this.virtualizer)) {
       if (
+        !afterHistoryFrame &&
         this.canFollowEnd &&
         !this.offsetState.touchActive &&
         this.callbacks.deferInitialReveal?.()
       ) {
+        scheduleLayout(this.#completeLayout, () => () => {
+          this.renderer.queueAfterCommit(() => {
+            if (this.initialRange.pending) {
+              this.#completeLayout(true);
+            }
+          });
+        });
         return;
       }
       applyRail?.();

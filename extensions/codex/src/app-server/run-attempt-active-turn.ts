@@ -95,7 +95,6 @@ export function activateCodexAttemptTurn(
   } = turnRuntime;
   const { emitExecutionPhaseOnce, emitLifecycleStart, maybeAnnounceFastModeAutoOff } = lifecycle;
   const activeTurnId = turn.turn.id;
-  let stepInputs: typeof attemptTools.toolState.consumedUserMessages;
   const { thread } = resourceState;
   const runtimeModelSelection =
     thread.preserveNativeModel && thread.model && thread.modelProvider
@@ -170,10 +169,7 @@ export function activateCodexAttemptTurn(
     {
       agentHookContext: hookContext,
       codexRuntime: readCodexRuntimeUpdateFacts(resourceState.client),
-      onResponseObserved: (response) => {
-        stepInputs = undefined;
-        onResponseObserved?.(response);
-      },
+      onResponseObserved,
       hasDeliveredFinalSourceReply: () => toolBridge.telemetry.finalSourceReplyDelivered === true,
       initialContextTokens: connection.mutable.startupContextTokens,
       nativePostToolUseRelayEnabled:
@@ -204,6 +200,7 @@ export function activateCodexAttemptTurn(
           cwd: effectiveCwd,
           threadId: resourceState.thread.threadId,
           turnId: activeTurnId,
+          omittedMirrorIdentities: activeProjector.transcriptCheckpoint.omittedMirrorIdentities,
           ...delivery,
         });
       },
@@ -351,9 +348,9 @@ export function activateCodexAttemptTurn(
     withCurrent: connection.withCurrent,
     withPreparedCurrent: connection.authority.withPreparedCurrent,
     prepareMessage: async (text, options, assertMessageCurrent) => {
-      const inputText = prependCurrentInboundContext(text, options.currentInboundContext);
+      const maxNoteUtf16Units = 2 * CODEX_TURN_START_TEXT_INPUT_MAX_CHARS;
       const attachment = await connection.prepareInputAttachments({
-        maxChars: Math.max(0, CODEX_TURN_START_TEXT_INPUT_MAX_CHARS - inputText.length - 2),
+        maxChars: maxNoteUtf16Units,
         turn: {
           media: options.media,
           userTurnTranscriptRecorder: options.userTurnTranscriptRecorder,
@@ -383,7 +380,11 @@ export function activateCodexAttemptTurn(
       return {
         attachmentNote: attachment?.required ? undefined : attachment?.text,
         buildInput: () => {
-          const currentText = prependCurrentInboundContext(text, options.currentInboundContext);
+          const inboundContext = options.currentInboundContext;
+          const currentText = prependCurrentInboundContext(
+            text,
+            inboundContext?.consumeForSubmission?.() ?? inboundContext,
+          );
           return buildCodexUserInput(
             attachment?.required ? `${currentText}\n\n${attachment.text}` : currentText,
             result.images,
@@ -405,14 +406,12 @@ export function activateCodexAttemptTurn(
       };
     },
     onConsumed: (items) => {
-      stepInputs ??= [];
       for (const item of items) {
         const message = item.userTurnTranscriptRecorder?.getPersistedMessage?.();
         if (message && (item.isInboundUserReply ?? item.isInboundUserMessage) !== false) {
-          stepInputs.push(message);
+          attemptTools.toolState.consumedUserMessages.push(message);
         }
       }
-      attemptTools.toolState.consumedUserMessages = stepInputs;
     },
     beforeSubmit: async (items) => {
       const transcriptItems = items.filter(
@@ -541,6 +540,7 @@ export function activateCodexAttemptTurn(
   };
   const messageInjection = {
     version: 2 as const,
+    supportsDeferredContext: true,
     isAvailable: isSteeringAvailable,
     queueMessage,
     claimPendingUserInputAnswer,

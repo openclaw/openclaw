@@ -4,9 +4,12 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { resolveMutableFileOperandSnapshot } from "../infra/system-run-approval-binding.js";
+import { buildCwdBoundHashedArgPattern } from "../infra/exec-command-resolution.js";
+import {
+  resolveMutableFileOperandSnapshot,
+  revalidateApprovedMutableFileOperand,
+} from "../infra/system-run-approval-binding.js";
 import { formatExecCommand } from "../infra/system-run-command.js";
-import { revalidateApprovedMutableFileOperand } from "../infra/system-run-file-snapshot.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import {
   buildSystemRunApprovalPlan,
@@ -433,6 +436,66 @@ describe("hardenApprovedExecutionPaths", () => {
     });
   });
 
+  it.runIf(process.platform !== "win32").each([
+    ["x=local", "python3"],
+    ["x=local", "command python3"],
+    ["HOME=alternate", "command python3"],
+  ])(
+    "refuses a node approval that loses a script after a newline with %s and %s",
+    async (assignment, interpreter) => {
+      const cwd = createFixtureDir("approval-newline-");
+      writeFiles(cwd, [["task.py", "print(1)"]]);
+      const command = ["/bin/sh", "-c", `${assignment}\n${interpreter} task.py`];
+      expect(await buildSystemRunApprovalPlan({ command, cwd })).toEqual(DENIED_RUNTIME_APPROVAL);
+      expect((await buildSystemRunApprovalPlan({ command, cwd }, false)).ok).toBe(true);
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "uses the request AWKPATH when preparing a node approval",
+    async () => {
+      const cwd = createFixtureDir("approval-awk-");
+      writeFiles(cwd, [
+        ["rules.awk", "1"],
+        ["search/rules.awk", "2"],
+        ["input", "data"],
+      ]);
+      const env = { AWKPATH: "search" };
+      await withFakeRuntimeBins(["gawk"], async () => {
+        const prepare = (file: string) =>
+          buildSystemRunApprovalPlan({ command: ["gawk", "-f", file, "input"], cwd, env });
+        expect(await prepare("rules.awk")).toMatchObject({
+          ok: false,
+          message: expect.stringContaining("AWKPATH"),
+        });
+        const argv = ["gawk", "-f", "rules.awk", "input"];
+        const initial = await resolveMutableFileOperandSnapshot({
+          argv,
+          cwd,
+          env: {},
+          shellCommand: null,
+        });
+        requireSuccess(initial);
+        if (!initial.snapshot) {
+          throw new Error("missing initial working-directory snapshot");
+        }
+        expect(
+          await revalidateApprovedMutableFileOperand({
+            snapshot: initial.snapshot,
+            argv,
+            cwd,
+            env,
+          }),
+        ).toBe(false);
+        const explicit = await prepare("./search/rules.awk");
+        requireSuccess(explicit);
+        expect(explicit.plan.mutableFileOperand?.path).toBe(
+          fs.realpathSync(path.join(cwd, "search/rules.awk")),
+        );
+      });
+    },
+  );
+
   it("captures mutable shell script operands in approval plans", async () => {
     const { fixture, tmp } = makeScriptFixture("openclaw-approval-script-plan-");
     await expectMutableFileOperandApprovalPlan(fixture, tmp);
@@ -454,13 +517,15 @@ describe("hardenApprovedExecutionPaths", () => {
       return;
     }
     const binaryPath = resolveNativeBinaryFixturePath();
-    const prepared = await shellPlan(binaryPath, process.cwd());
-    if (canMutateNativeBinaryFixturePath(binaryPath)) {
-      expect(prepared).toEqual(DENIED_RUNTIME_APPROVAL);
-      return;
+    for (const command of [binaryPath, `! ${binaryPath}`]) {
+      const prepared = await shellPlan(command, process.cwd());
+      if (canMutateNativeBinaryFixturePath(binaryPath)) {
+        expect(prepared).toEqual(DENIED_RUNTIME_APPROVAL);
+        continue;
+      }
+      requireSuccess(prepared);
+      expect(prepared.plan.mutableFileOperand).toBeUndefined();
     }
-    requireSuccess(prepared);
-    expect(prepared.plan.mutableFileOperand).toBeUndefined();
   });
 
   it("recognizes native binary headers across short positional reads", async () => {
@@ -551,6 +616,163 @@ describe("hardenApprovedExecutionPaths", () => {
       fs.chmodSync(stableDir, 0o755);
     }
   });
+
+  it.skipIf(process.platform === "win32").each(["--help", "--version"])(
+    "preserves a standalone env %s request",
+    async (option) => {
+      const command = ["/usr/bin/env", option];
+      const prepared = await buildSystemRunApprovalPlan({ command });
+      requireSuccess(prepared);
+      expect(prepared.plan.argv).toEqual([fs.realpathSync("/usr/bin/env"), option]);
+    },
+  );
+
+  it
+    .skipIf(process.platform === "win32")
+    .each([
+      "! node ./job.js",
+      "! ./link/../job.sh",
+      "! node --trace-warnings ./job.js ./data.json",
+      "! . ./sub/job.sh",
+      "! ./sub/jo?.sh",
+    ])("refuses a hidden mutable file in %s", async (command) => {
+    const cwd = createFixtureDir("openclaw-hidden-file-");
+    fs.mkdirSync(path.join(cwd, "sub", "dir"), { recursive: true });
+    fs.symlinkSync("sub/dir", path.join(cwd, "link"));
+    fs.writeFileSync(path.join(cwd, "sub", "job.sh"), "# inert", { mode: 0o755 });
+    fs.writeFileSync(path.join(cwd, "job.js"), "");
+    fs.writeFileSync(path.join(cwd, "data.json"), "{}");
+    expect(await shellPlan(command, cwd)).toEqual(DENIED_RUNTIME_APPROVAL);
+    requireSuccess(await shellPlan(`echo '${command}'`, cwd));
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "allows command lookups without binding the named program as a script",
+    async () => {
+      const cwd = createFixtureDir("openclaw-command-lookup-");
+      for (const flag of ["-v", "-V", "-p -v", "-pv", "-Vp"]) {
+        const prepared = await shellPlan(`command ${flag} git`, cwd);
+        requireSuccess(prepared);
+        expect(prepared.plan.mutableFileOperand).toBeUndefined();
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "rejects an unbound shell script behind a builtin or nested command",
+    async () => {
+      const cwd = createFixtureDir("openclaw-carried-script-");
+      fs.writeFileSync(path.join(cwd, "-x"), "# inert");
+      fs.writeFileSync(path.join(cwd, "job.sh"), "# inert", { mode: 0o755 });
+      for (const command of [
+        "command /bin/sh - -x report",
+        "command -p /bin/sh - -x report",
+        "command -p -- /bin/sh - -x -v",
+        "! /bin/sh - -x report",
+        "! ./job.sh",
+        "exec /bin/sh - -x report",
+        "echo ok\n/bin/sh - -x report",
+        "LANG=C /bin/sh - -x report",
+        "LANG=C exec /bin/sh - -x report",
+        "LANG=C sh -c 'sh - -x report'",
+        "env LANG=C /bin/sh -c 'sh - -x report'",
+        "command env LANG=C /bin/sh - -x report",
+        "bash -c 'sh - -x report'",
+        "bash -c '/bin/sh - -x report'",
+        "bash -c '/bin/sh - -x \"$HOME\"'",
+      ]) {
+        expect(await shellPlan(command, cwd), command).toEqual(DENIED_RUNTIME_APPROVAL);
+      }
+      expect((await shellPlan("command echo okay", cwd)).ok).toBe(true);
+      expect((await shellPlan("! false", cwd)).ok).toBe(true);
+      expect((await shellPlan("echo '! ./job.sh'", cwd)).ok).toBe(true);
+      expect((await shellPlan("! /bin/sh -c 'exit 1'", cwd)).ok).toBe(true);
+      expect((await shellPlan('echo "$HOME"', cwd)).ok).toBe(true);
+      expect((await shellPlan("echo 'ok\n/bin/sh - -x report'", cwd)).ok).toBe(true);
+      expect((await shellPlan("LANG=C echo okay", cwd)).ok).toBe(true);
+      expect((await shellPlan("LANG=C sh -c 'echo okay'", cwd)).ok).toBe(true);
+      expect((await shellPlan("env LANG=C /bin/sh -c 'echo okay'", cwd)).ok).toBe(true);
+      expect((await shellPlan("command env LANG=C echo okay", cwd)).ok).toBe(true);
+      expect((await shellPlan("bash -c 'echo okay'", cwd)).ok).toBe(true);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "declines direct approval before an unbound launcher can change the script or directory",
+    async () => {
+      const cwd = createFixtureDir("openclaw-dispatch-");
+      fs.mkdirSync(path.join(cwd, "sub", "dir"), { recursive: true });
+      fs.symlinkSync("sub/dir", path.join(cwd, "link"));
+      for (const file of ["sh", "sub/sh", "job.sh", "sub/job.sh", "nice", "-i"]) {
+        fs.writeFileSync(path.join(cwd, file), "# " + file, { mode: 0o755 });
+      }
+      fs.symlinkSync("/bin/sh", path.join(cwd, "sh "));
+      const stopped = ["/bin/sh", "-", "-i", "report"];
+      expect(await buildSystemRunApprovalPlan({ command: stopped, cwd })).toMatchObject({
+        ok: true,
+        plan: { mutableFileOperand: { argvIndex: 2 } },
+      });
+      expect(
+        await buildSystemRunApprovalPlan({ command: ["./nice", ...stopped], cwd }, false),
+      ).toMatchObject({ ok: true });
+      for (const command of [
+        ["./nice", ...stopped],
+        ["/usr/bin/env", "./nice", ...stopped],
+        ["/usr/bin/nice", "./sh ", "./job.sh"],
+        ["/usr/bin/nice", "-n", "1", "./sh ", "./job.sh"],
+        ["/usr/bin/nice", "--", "./sh ", "./job.sh"],
+        ["/bin/sh", "-c", "/usr/bin/nice './sh ' ./job.sh"],
+        ["env", "-v", "-C", "sub", "/bin/sh", "./job.sh"],
+        ["env", "--ignore-signal", "-C", "sub", "/bin/sh", "./job.sh"],
+        ["env", "--block-signal=INT", "-C", "sub", "/bin/sh", "./job.sh"],
+        ["env", "--", "PATH=.", "/bin/sh", "./job.sh"],
+        ["env", "env", "-C", "sub", "/bin/sh", "./job.sh"],
+      ]) {
+        expect((await buildSystemRunApprovalPlan({ command, cwd })).ok, command.join(" ")).toBe(
+          false,
+        );
+      }
+      expect(
+        await buildSystemRunApprovalPlan({ command: ["./link/../sh", "./job.sh"], cwd }),
+      ).toMatchObject({
+        ok: false,
+        message: expect.stringMatching(/ambiguous.*absolute executable path.*working directory/i),
+      });
+      const pattern = fs.realpathSync(path.join(cwd, "sub/sh"));
+      for (const args of [["./job.sh"], ["-", "-i", "report"], ["-", "-i", "", "report"]]) {
+        const command = [pattern, ...args];
+        const exact = [{ pattern, argPattern: buildCwdBoundHashedArgPattern(command, cwd) }];
+        expect(await buildSystemRunApprovalPlan({ command, cwd })).toMatchObject({
+          ok: false,
+          message: expect.stringMatching(/launcher/i),
+        });
+        expect(await buildSystemRunApprovalPlan({ command, cwd }, true, exact)).toMatchObject({
+          ok: true,
+          plan: { mutableFileOperand: { argvIndex: args.length === 1 ? 1 : 2 } },
+        });
+        expect(
+          (await buildSystemRunApprovalPlan({ command: [...command, "other"], cwd }, true, exact))
+            .ok,
+        ).toBe(false);
+      }
+      for (const options of [[], ["--"]]) {
+        const command = ["env", ...options, "LANG=C", "/bin/sh", "./job.sh"];
+        expect(await buildSystemRunApprovalPlan({ command, cwd })).toMatchObject({
+          ok: true,
+          plan: { mutableFileOperand: { argvIndex: 3 + options.length } },
+        });
+      }
+      expect(
+        await buildSystemRunApprovalPlan({
+          command: ["env", "-i", "/bin/sh", "./job.sh"],
+          cwd,
+        }),
+      ).toMatchObject({
+        ok: false,
+        message: expect.stringMatching(/launcher.*direct/i),
+      });
+    },
+  );
 
   it("keeps fail-closed behavior for mutable or ambiguous shell payload files", async () => {
     for (const [fileName, body] of [

@@ -14,7 +14,7 @@ import { createModelDefaultsConfig } from "./session-utils.test-support.js";
 
 afterEach(clearRuntimeConfigSnapshot);
 
-function row(transcriptUsage: SessionTranscriptUsageSnapshot | null) {
+function row(transcriptUsage: SessionTranscriptUsageSnapshot | null, lightweightListRow = true) {
   return buildSessionRowFixture({
     cfg: createModelDefaultsConfig({ primary: "ollama/llama3.2" }),
     key: "agent:main:usage",
@@ -22,8 +22,14 @@ function row(transcriptUsage: SessionTranscriptUsageSnapshot | null) {
     storePath: "/unused/sessions.json",
     entry: { sessionId: "usage", updatedAt: 1, totalTokens: 1_124_767, totalTokensFresh: false },
     transcriptUsage,
-    rowContext: buildSessionListRowMetadataContext({ now: 1 }),
-    lightweightListRow: true,
+    rowContext: buildSessionListRowMetadataContext({
+      now: 1,
+      modelCostPricing: {
+        fingerprint: () => "fixture",
+        resolve: () => ({ input: 1, output: 1, cacheRead: 1, cacheWrite: 1 }),
+      },
+    }),
+    lightweightListRow,
   });
 }
 
@@ -49,6 +55,12 @@ test.each([
     });
   },
 );
+
+test("does not estimate a session cost from a transcript with unpriced turns", () => {
+  const usage = { inputTokens: 10, outputTokens: 2, totalTokens: 12, totalTokensFresh: true };
+  expect(row({ ...usage, costUsd: 0.25 }, false).estimatedCostUsd).toBe(0.25);
+  expect(row({ ...usage, costPartial: true }, false).estimatedCostUsd).toBeUndefined();
+});
 
 test("reads selected-agent usage when global session IDs coincide", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {

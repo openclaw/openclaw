@@ -11,6 +11,7 @@ import {
   normalizeUsage,
   type ContextUsage,
   type UsageLike,
+  unmeasuredCacheInput,
 } from "../agents/usage.js";
 
 export type SessionTranscriptUsageSnapshot = {
@@ -20,11 +21,14 @@ export type SessionTranscriptUsageSnapshot = {
   outputTokens?: number;
   cacheRead?: number;
   cacheWrite?: number;
+  cacheUnmeasuredInput?: number;
   contextUsage?: ContextUsage;
   usageReport?: UsageLike["usageReport"];
   totalTokens?: number;
   totalTokensFresh?: boolean;
   costUsd?: number;
+  /** Some usage has no known price, so no total is reported. */
+  costPartial?: true;
 };
 
 type TranscriptUsageSource = "sqlite" | "artifact";
@@ -41,10 +45,14 @@ function extractTranscriptUsageSnapshot(
     return null;
   }
   const usageRaw = isRecord(record.usage)
-    ? (record.usage as UsageLike & { cost?: { total?: unknown }; costUsd?: unknown })
+    ? (record.usage as UsageLike & {
+        cost?: { total?: unknown; status?: unknown };
+        costUsd?: unknown;
+      })
     : undefined;
   const usage = normalizeUsage(usageRaw);
   const normalizedUsage = usage ?? {};
+  const gap = unmeasuredCacheInput(normalizedUsage);
   const api =
     source === "artifact" && typeof record.api === "string" ? record.api.trim() : record.api;
   const legacyCliUsage = api === "cli" && usageRaw && usageRaw.contextUsage === undefined;
@@ -61,6 +69,8 @@ function extractTranscriptUsageSnapshot(
         : typeof usageRaw?.cost?.total === "number" && Number.isFinite(usageRaw.cost.total)
           ? usageRaw.cost.total
           : usageRaw?.costUsd;
+  const costPartial =
+    usageRaw?.cost?.status === "partial" || usageRaw?.cost?.status === "unavailable";
   const hasMeaningfulUsage =
     hasNonzeroUsage(usage) ||
     typeof totalTokens === "number" ||
@@ -86,13 +96,18 @@ function extractTranscriptUsageSnapshot(
     ...(typeof normalizedUsage.cacheWrite === "number"
       ? { cacheWrite: normalizedUsage.cacheWrite }
       : {}),
+    ...(gap ? { cacheUnmeasuredInput: gap } : {}),
     ...(legacyCliUsage
       ? { contextUsage: { state: "unavailable" } as const }
       : normalizedUsage.contextUsage
         ? { contextUsage: normalizedUsage.contextUsage }
         : {}),
     ...(typeof totalTokens === "number" ? { totalTokens, totalTokensFresh: true } : {}),
-    ...(typeof costUsd === "number" && Number.isFinite(costUsd) ? { costUsd } : {}),
+    ...(costPartial
+      ? { costPartial }
+      : typeof costUsd === "number" && Number.isFinite(costUsd)
+        ? { costUsd }
+        : {}),
   };
 }
 
@@ -134,6 +149,7 @@ export function createSessionTranscriptUsageAccumulator(source: TranscriptUsageS
     "outputTokens",
     "cacheRead",
     "cacheWrite",
+    "cacheUnmeasuredInput",
     "costUsd",
   ] as const;
   const totals: Pick<SessionTranscriptUsageSnapshot, (typeof summedFields)[number]> = {};
@@ -160,6 +176,9 @@ export function createSessionTranscriptUsageAccumulator(source: TranscriptUsageS
     sawUsage = true;
     if (aggregate.usageReport?.state !== "unavailable" && snapshot.usageReport) {
       aggregate.usageReport = snapshot.usageReport;
+    }
+    if (snapshot.costPartial) {
+      aggregate.costPartial = true;
     }
     if (snapshot.modelProvider) {
       aggregate.modelProvider = snapshot.modelProvider;
@@ -195,6 +214,9 @@ export function createSessionTranscriptUsageAccumulator(source: TranscriptUsageS
       if (typeof value === "number") {
         aggregate[field] = value;
       }
+    }
+    if (aggregate.costPartial) {
+      delete aggregate.costUsd;
     }
     if (
       source === "artifact" &&

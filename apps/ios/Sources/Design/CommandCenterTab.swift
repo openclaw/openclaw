@@ -541,7 +541,7 @@ struct CommandSessionsScreen: View {
             canArchive: ChatSessionSidebarModel.canArchiveSession(session, mainSessionKey: mainSessionKey),
             canDelete: ChatSessionSidebarModel.canDeleteSession(key: session.key, mainSessionKey: mainSessionKey),
             archivesSession: { self.statusScope != .archived && session.archived != true },
-            performMutation: self.performMutation,
+            refresh: self.refreshSessions,
             fork: { self.forkSession(session) })
         .modifier(RootSidebarAnchoredRow(id: session.key, anchor: self.scrollAnchor))
     }
@@ -817,23 +817,6 @@ struct CommandSessionsScreen: View {
                         format: String(localized: "Couldn’t fork “%@”."),
                         SessionPresentation.title(session)),
                     retry: { self.forkSession(session) }))
-            }
-        }
-    }
-
-    private func performMutation(
-        resetActiveSessionKey: String? = nil,
-        _ operation: @escaping (any OpenClawChatTransport) async throws -> Void)
-    {
-        Task {
-            do {
-                try await operation(self.appModel.makeChatTransport())
-                if resetActiveSessionKey == self.appModel.chatSessionKey {
-                    self.appModel.focusChatSession(nil)
-                }
-                await self.refreshSessions()
-            } catch {
-                // The row's action already said what failed, in a toast with Try again.
             }
         }
     }
