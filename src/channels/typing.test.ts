@@ -164,6 +164,62 @@ describe("createTypingCallbacks", () => {
     expect(acceptedStarts).toHaveLength(countAtTaskCompletion);
   });
 
+  it("re-arms keepalive to the remaining coalescing window after an early tick or phase shift", async () => {
+    vi.setSystemTime(0);
+    const acceptedStarts: number[] = [];
+    let blockedUntil = 0;
+    let firstDelayPending = true;
+    const { callbacks } = createTypingHarness({
+      keepaliveIntervalMs: 4_000,
+      resolveNextKeepaliveDelayMs: () => {
+        const remaining = blockedUntil - Date.now();
+        return remaining > 0 ? remaining : undefined;
+      },
+      start: async () => {
+        const now = Date.now();
+        if (now < blockedUntil) {
+          return;
+        }
+        if (firstDelayPending) {
+          firstDelayPending = false;
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, 150);
+          });
+        }
+        acceptedStarts.push(now);
+        blockedUntil = now + 4_000;
+      },
+    });
+    await callbacks.onReplyStart();
+    await vi.advanceTimersByTimeAsync(150);
+    await flushMicrotasks();
+    expect(acceptedStarts).toEqual([0]);
+
+    await vi.advanceTimersByTimeAsync(3_850);
+    expect(acceptedStarts).toEqual([0, 4_000]);
+
+    blockedUntil = 0;
+    await vi.advanceTimersByTimeAsync(2_000);
+    await callbacks.onReplyStart();
+    await flushMicrotasks();
+    expect(acceptedStarts).toEqual([0, 4_000, 6_000]);
+
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(acceptedStarts).toEqual([0, 4_000, 6_000, 10_000]);
+
+    blockedUntil = 14_002;
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(acceptedStarts).toEqual([0, 4_000, 6_000, 10_000]);
+    await vi.advanceTimersByTimeAsync(2);
+    expect(acceptedStarts).toEqual([0, 4_000, 6_000, 10_000, 14_002]);
+
+    callbacks.onCleanup?.();
+    await flushMicrotasks();
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(acceptedStarts).toEqual([0, 4_000, 6_000, 10_000, 14_002]);
+  });
+
   it.each([1, 2])(
     "coalesces failures, stops at breaker %i, and resets for a new reply",
     async (limit) => {
