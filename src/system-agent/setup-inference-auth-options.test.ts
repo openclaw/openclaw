@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ProviderInstallCatalogEntry } from "../plugins/provider-install-catalog.js";
 import {
+  findSetupCredentialChoice,
   listSetupInferenceAuthOptions,
   listSetupInferenceEnableOptions,
   listSetupInferenceInstallOptions,
@@ -29,6 +30,35 @@ const presentation = {
   label: "Meta API key",
   hint: "Meta Responses API",
 };
+
+it("infers Anthropic API keys without overriding an explicit setup-token choice", () => {
+  const key = {
+    ...metaEntry,
+    pluginId: "anthropic",
+    providerId: "anthropic",
+    choiceId: "anthropic-api-key",
+    appGuidedSecret: true,
+  };
+  const token = { ...key, methodId: "setup-token", choiceId: "token" };
+  const credential = { type: "api_key" as const, provider: "anthropic", key: "fixture-key" };
+  expect(findSetupCredentialChoice([token, key], credential)).toBe(key);
+  expect(
+    findSetupCredentialChoice([token, key], {
+      ...credential,
+      setup: {
+        authChoice: token.choiceId,
+        pluginId: token.pluginId,
+        replacement: true,
+        modelRef: "anthropic/fixture",
+        configJson: "{}",
+      },
+    }),
+  ).toBe(token);
+  const other = { ...metaEntry, appGuidedSecret: true };
+  expect(findSetupCredentialChoice([token, other], { ...credential, provider: "meta" })).toBe(
+    other,
+  );
+});
 
 describe("setup inference install options", () => {
   it("keeps detected-only choices out of every metadata-only setup row", () => {
