@@ -1,0 +1,201 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { createDeferredCore } from "../../shared/deferred.js";
+import { openReadinessWindow } from "./computer-readiness-window.js";
+import { checkGatewayComputerReadiness } from "./computer-readiness.js";
+import type { GatewayComputerService } from "./computer-service.js";
+import { computerCapabilities } from "./computer.test-support.js";
+
+vi.mock("./computer-readiness-window.js", () => ({ openReadinessWindow: vi.fn() }));
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.clearAllMocks();
+});
+
+function setup(fault?: string) {
+  const caps = computerCapabilities({ id: "cua-computer", label: "Test", generation: "one" }, [
+    "list_windows",
+    "get_window_state",
+    "left_click",
+    "key",
+  ]);
+  caps.targets = ["element", "window"];
+  caps.observations = ["image", "accessibility"];
+  caps.deliveryModes = fault === "foreground" ? ["foreground"] : ["background"];
+  const lost = new AbortController();
+  const stop = new AbortController();
+  const focused = createDeferredCore();
+  const verified = createDeferredCore();
+  let current = true;
+  const close = vi.fn(async () => {
+    current = fault !== "revoked";
+  });
+  let title = "",
+    field = "",
+    value = "",
+    revision = 0;
+  vi.mocked(openReadinessWindow).mockImplementation((params) => {
+    title = params.title;
+    field = params.field;
+    return {
+      ready: Promise.resolve(),
+      focused: focused.promise,
+      verified: verified.promise,
+      close,
+      lost: lost.signal,
+    };
+  });
+  const invoke = vi.fn<GatewayComputerService["invoke"]>(async ({ params }) => {
+    switch (params.action) {
+      case "list_windows":
+        return {
+          ok: true,
+          details: {
+            windows: [
+              { windowRef: "user", title: "other" },
+              { windowRef: "test", title: fault === "session" ? "other" : title },
+            ],
+          },
+        };
+      case "get_window_state": {
+        revision++;
+        return {
+          ok: true,
+          observation: {
+            kind: "window",
+            format: "png",
+            base64: fault === "image" ? undefined : "aW1hZ2U=",
+            observationId: fault === "stale" ? "old" : String(revision),
+            elements: [
+              {
+                elementRef: "entry" + revision,
+                role: "text",
+                label: fault === "identity" && revision > 1 ? "other" : field,
+                value,
+                bounds: { x: 0, y: 0, width: 100, height: 30 },
+              },
+            ],
+          },
+        };
+      }
+      case "left_click":
+        if (fault === "refusal") {
+          throw new Error("COMPUTER_REFUSED_background_unavailable: private details");
+        }
+        if (fault === "lost") {
+          lost.abort();
+        }
+        if (fault === "cancel") {
+          stop.abort();
+        }
+        if (fault !== "timeout") {
+          focused.resolve();
+        }
+        return { ok: true };
+      case "key":
+        if (fault === "takeover") {
+          throw new Error("Input paused");
+        }
+        if (fault !== "noop") {
+          value += params.keys;
+        }
+        if (value === "ok") {
+          verified.resolve();
+        }
+        return { ok: true };
+      case "__close_execution":
+        if (fault === "cleanup") {
+          throw new Error("close failed");
+        }
+        return { ok: true };
+      default:
+        throw new Error("Unexpected action");
+    }
+  });
+  const run = () =>
+    checkGatewayComputerReadiness({
+      computer: {
+        status: async () => ({ configured: true, available: true, computerUse: caps }),
+        invoke,
+      },
+      assertCurrent() {
+        if (!current) {
+          throw new Error("Desktop session changed");
+        }
+      },
+      signal: stop.signal,
+      env: {},
+    });
+  return { run, close, requests: () => invoke.mock.calls.map(([request]) => request) };
+}
+
+it("requires a fresh targeted observation per click and key and reads back both characters", async () => {
+  const f = setup();
+  expect(await f.run()).toEqual({ ready: true });
+  const requests = f.requests();
+  expect(requests.map((r) => r.params.action)).toEqual([
+    "list_windows",
+    "get_window_state",
+    "left_click",
+    "get_window_state",
+    "key",
+    "get_window_state",
+    "key",
+    "get_window_state",
+    "__close_execution",
+  ]);
+  for (const [index, keys] of [undefined, "o", "k"].entries()) {
+    expect(requests[index * 2 + 2]?.params).toEqual({
+      executionId: requests[0]?.params.executionId,
+      action: keys ? "key" : "left_click",
+      ...(keys ? { keys } : {}),
+      deliveryMode: "background",
+      windowRef: "test",
+      elementRef: "entry" + (index + 1),
+      observationId: String(index + 1),
+    });
+  }
+  expect(new Set(requests.map((r) => r.owner)).size).toBe(1);
+  expect(new Set(requests.map((r) => r.idempotencyKey)).size).toBe(requests.length);
+  expect(f.close).toHaveBeenCalledOnce();
+});
+
+it("never starts a fixture on a foreground-only provider", async () => {
+  const f = setup("foreground");
+  expect(await f.run()).toEqual({ ready: false, step: "unsupported" });
+  expect(openReadinessWindow).not.toHaveBeenCalled();
+  expect(f.requests()).toHaveLength(0);
+});
+
+it.each([
+  ["session", "window", 0],
+  ["image", "capture", 0],
+  ["refusal", "unsupported", 1],
+  ["identity", "focus", 1],
+  ["stale", "focus", 1],
+  ["lost", "click", 1],
+  ["cancel", "cancelled", 1],
+  ["takeover", "type", 2],
+  ["noop", "readback", 2],
+  ["cleanup", "cleanup", 3],
+  ["revoked", "cancelled", 3],
+] as const)("stops and releases its execution on %s", async (fault, step, inputs) => {
+  const f = setup(fault);
+  expect(await f.run()).toEqual({ ready: false, step });
+  expect(
+    f.requests().filter((r) => ["key", "left_click"].includes(String(r.params.action))),
+  ).toHaveLength(inputs);
+  expect(f.requests().at(-1)?.params.action).toBe("__close_execution");
+  expect(f.close).toHaveBeenCalledOnce();
+});
+
+it("times out waiting for independent focus confirmation without typing", async () => {
+  const deadline = new AbortController();
+  vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+  const f = setup("timeout");
+  const result = f.run();
+  await vi.waitFor(() => expect(f.requests().at(-1)?.params.action).toBe("left_click"));
+  deadline.abort();
+  expect(await result).toEqual({ ready: false, step: "timeout" });
+  expect(f.requests().at(-1)?.params.action).toBe("__close_execution");
+  expect(f.close).toHaveBeenCalledOnce();
+});

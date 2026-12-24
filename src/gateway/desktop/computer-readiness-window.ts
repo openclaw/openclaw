@@ -1,0 +1,191 @@
+import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
+import { resolveDiagnosticProcessEnv } from "../../infra/process-env.js";
+import { resolveSystemBin } from "../../infra/resolve-system-bin.js";
+import { createDeferredCore } from "../../shared/deferred.js";
+
+const gtk = String.raw`
+import ctypes as c, sys, time
+g = c.CDLL('libgtk-3.so.0')
+g.gtk_init(None, None)
+g.gtk_builder_new_from_string.restype = g.gtk_builder_get_object.restype = c.c_void_p
+g.gtk_entry_get_text.restype = c.c_char_p
+builder = c.c_void_p(g.gtk_builder_new_from_string(b'''
+<interface><object class="GtkWindow" id="window">
+  <property name="border-width">20</property>
+  <child><object class="GtkBox">
+    <property name="spacing">12</property>
+    <child><object class="GtkButton" id="cancel"><property name="label">Cancel</property></object></child>
+    <child><object class="GtkEntry" id="entry"/></child>
+  </object></child>
+</object></interface>''', -1))
+def widget(name): return c.c_void_p(g.gtk_builder_get_object(builder, name))
+w, entry = widget(b'window'), widget(b'entry')
+g.gtk_window_set_title(w, sys.argv[1].encode())
+g.gtk_widget_get_accessible.restype = c.c_void_p
+g.atk_object_set_name(c.c_void_p(g.gtk_widget_get_accessible(entry)), sys.argv[2].encode())
+stop = c.CFUNCTYPE(None)(lambda: g.gtk_main_quit())
+g.g_signal_connect_data(w, b'destroy', stop, None, None, 0)
+g.g_signal_connect_data(widget(b'cancel'), b'clicked', stop, None, None, 0)
+@c.CFUNCTYPE(c.c_int)
+def blur():
+    g.gtk_main_quit()
+    return 0
+g.g_signal_connect_data(w, b'focus-out-event', blur, None, None, 0)
+g.g_signal_connect_data(entry, b'focus-out-event', blur, None, None, 0)
+state = 0
+deadline = time.monotonic() + 65
+@c.CFUNCTYPE(c.c_int)
+def tick():
+    global state
+    if time.monotonic() > deadline: g.gtk_main_quit(); return 0
+    if not g.gtk_window_is_active(w): return 1
+    if state == 0 and g.gtk_widget_has_focus(widget(b'cancel')):
+        print('ready', flush=True); state = 1
+    elif state == 1 and g.gtk_widget_has_focus(entry):
+        print('focused', flush=True); state = 2
+    elif state == 2 and g.gtk_entry_get_text(entry) == b'ok':
+        print('verified', flush=True); state = 3
+    return 1
+g.g_timeout_add(20, tick, None)
+g.gtk_widget_show_all(w)
+g.gtk_window_present(w)
+g.gtk_main()
+`;
+
+const winForms = String.raw`
+Add-Type -AssemblyName System.Windows.Forms
+$form = New-Object Windows.Forms.Form
+$form.Text = $env:OPENCLAW_CHECK_TITLE
+$cancel = New-Object Windows.Forms.Button
+$cancel.Text = 'Cancel'
+$cancel.Add_Click({$form.Close()})
+$field = New-Object Windows.Forms.TextBox
+$field.Width = 200
+$field.Top = 40
+$field.AccessibleName = $env:OPENCLAW_CHECK_FIELD
+$form.Controls.AddRange(@($cancel, $field))
+$form.ActiveControl = $cancel
+$form.Add_Shown({if ($cancel.Focused) { [Console]::WriteLine('ready') }})
+$form.Add_Deactivate({$form.Close()})
+$field.Add_Leave({$form.Close()})
+$field.Add_Enter({ [Console]::WriteLine('focused')})
+$field.Add_TextChanged({if ($field.Focused -and $field.Text -ceq 'ok') { [Console]::WriteLine('verified') }})
+$timer = New-Object Windows.Forms.Timer
+$timer.Interval = 65000
+$timer.Add_Tick({$form.Close()})
+$timer.Start()
+[Windows.Forms.Application]::Run($form)
+`;
+
+const appKit = String.raw`
+ObjC.import('AppKit')
+function run(args) {
+  const app = $.NSApplication.sharedApplication
+  app.setActivationPolicy($.NSApplicationActivationPolicyAccessory)
+  const alert = $.NSAlert.alloc.init
+  alert.messageText = 'Checking desktop control'
+  const cancel = alert.addButtonWithTitle('Cancel')
+  const field = $.NSTextField.alloc.initWithFrame($.NSMakeRect(0, 0, 240, 26))
+  field.setAccessibilityLabel(args[1])
+  alert.accessoryView = field
+  alert.layout
+  const w = alert.window
+  w.title = args[0]
+  w.makeFirstResponder(cancel)
+  app.activateIgnoringOtherApps(true)
+  w.makeKeyAndOrderFront(null)
+  function send(line) { $.NSFileHandle.fileHandleWithStandardOutput.writeData($(line + '\n').dataUsingEncoding($.NSUTF8StringEncoding)) }
+  const end = Date.now() + 65000
+  let state = 0
+  while (w.isVisible && Date.now() < end) {
+    const event = app.nextEventMatchingMaskUntilDateInModeDequeue($.NSEventMaskAny, $.NSDate.dateWithTimeIntervalSinceNow(0.02), $.NSDefaultRunLoopMode, true)
+    if (event && !event.isNil()) app.sendEvent(event)
+    if (state && !w.isKeyWindow) return
+    const editing = Boolean(field.currentEditor && !field.currentEditor.isNil())
+    if (!state && w.isKeyWindow && !editing) { send('ready'); state = 1 }
+    else if (state === 1 && editing) { send('focused'); state = 2 }
+    else if (state >= 2 && !editing) return
+    else if (state === 2 && ObjC.unwrap(field.currentEditor.string) === 'ok') { send('verified'); state = 3 }
+  }
+}
+`;
+
+export function openReadinessWindow({
+  title,
+  field,
+  env: session,
+}: {
+  title: string;
+  field: string;
+  env: NodeJS.ProcessEnv;
+}) {
+  const env: NodeJS.ProcessEnv = resolveDiagnosticProcessEnv(session);
+  const launch = () => {
+    switch (process.platform) {
+      case "linux":
+        for (const name of [
+          "DISPLAY",
+          "XAUTHORITY",
+          "XDG_RUNTIME_DIR",
+          "XDG_SESSION_TYPE",
+          "WAYLAND_DISPLAY",
+          "DBUS_SESSION_BUS_ADDRESS",
+          "GDK_BACKEND",
+        ]) {
+          env[name] = session[name];
+        }
+        return spawn("/usr/bin/python3", ["-I", "-c", gtk, title, field], { env });
+      case "darwin":
+        return spawn("/usr/bin/osascript", ["-l", "JavaScript", "-e", appKit, title, field], {
+          env,
+        });
+      case "win32": {
+        const shell = resolveSystemBin("powershell.exe");
+        if (!shell) {
+          throw new Error("Windows PowerShell unavailable");
+        }
+        return spawn(shell, ["-NoProfile", "-NonInteractive", "-STA", "-Command", winForms], {
+          windowsHide: true,
+          env: { ...env, OPENCLAW_CHECK_TITLE: title, OPENCLAW_CHECK_FIELD: field },
+        });
+      }
+      default:
+        throw new Error("Unsupported desktop");
+    }
+  };
+  const child = launch();
+  const lost = new AbortController();
+  const ready = createDeferredCore();
+  const focused = createDeferredCore();
+  const verified = createDeferredCore();
+  const closed = createDeferredCore();
+  child.on("error", () => lost.abort());
+  child.once("exit", () => lost.abort());
+  child.once("close", () => {
+    lost.abort();
+    closed.resolve();
+  });
+  child.stderr.resume();
+  createInterface({ input: child.stdout }).on("line", (line) => {
+    if (line === "ready") {
+      ready.resolve();
+    } else if (line === "focused") {
+      focused.resolve();
+    } else if (line === "verified") {
+      verified.resolve();
+    }
+  });
+  return {
+    ready: ready.promise,
+    focused: focused.promise,
+    verified: verified.promise,
+    lost: lost.signal,
+    async close() {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill("SIGKILL");
+      }
+      await closed.promise;
+    },
+  };
+}
