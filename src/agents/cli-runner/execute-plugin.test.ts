@@ -633,6 +633,55 @@ describe("plugin-owned CLI execution host boundary", () => {
     expect(started).toHaveBeenCalledOnce();
   });
 
+  it("reserves a retiring user's slot ahead of an earlier internal waiter", async () => {
+    vi.useFakeTimers();
+    const { context: owner } = await createExecution();
+    await fillLiveSessions(owner);
+    owner.params.trigger = "user";
+    const { context: internal } = await createExecution();
+    internal.params.trigger = "event";
+    const starts: string[] = [];
+    const pending = runTurn(internal, () => starts.push("internal"), { liveSession: true });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(starts).toEqual([]);
+    await runTurn(owner, () => starts.push("user"), { liveSession: true, forceNewSession: true });
+    await pending;
+    expect(starts).toEqual(["user", "internal"]);
+  });
+
+  it("bounds a memory-driven retirement even when the internal turn has no overall timeout", async () => {
+    vi.useFakeTimers();
+    const { context: owner } = await createExecution();
+    owner.params.sessionId = "memory-held";
+    const idle = await registerOwnerSession(owner, "memory-held");
+    const confirmed = createDeferred();
+    vi.spyOn(idle.handle, "waitForExit").mockReturnValueOnce(confirmed.promise);
+    const { context } = await createExecution({ timeoutMs: 0 });
+    context.params.trigger = "event";
+    hostMemory.freeBytes.mockReturnValue(LOW_MEMORY);
+    const started = vi.fn();
+    const settled = vi.fn();
+    const pending = runTurn(context, started, { liveSession: true, noOutputTimeoutMs: 0 }).then(
+      () => settled("launched"),
+      settled,
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(idle.close).toHaveBeenCalledWith("idle");
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ code: CLI_LIVE_SESSION_LIMIT_ERROR_CODE }),
+      );
+    } finally {
+      hostMemory.freeBytes.mockReturnValue(8 * 1024 ** 3);
+      confirmed.resolve();
+      await pending;
+      await closeCliLiveSession(owner, "restart");
+    }
+    expect(started).not.toHaveBeenCalled();
+  });
+
   it("rechecks host memory after a slot opens and releases a failed reservation", async () => {
     const { context: owner } = await createExecution();
     const busy = await fillLiveSessions(owner);
