@@ -30,9 +30,7 @@ const {
     guardedFetchMock: vi.fn(),
     googleAuthGetAccessTokenMock: googleAuthGetAccessTokenMockLocal,
     googleAuthMock: vi.fn(function GoogleAuthMock() {
-      return {
-        getAccessToken: googleAuthGetAccessTokenMockLocal,
-      };
+      return { getAccessToken: googleAuthGetAccessTokenMockLocal };
     }),
   };
 });
@@ -44,6 +42,7 @@ vi.mock("openclaw/plugin-sdk/provider-transport-runtime", async (importOriginal)
 
 vi.mock("google-auth-library", () => ({
   GoogleAuth: googleAuthMock,
+  gcpMetadata: { resetIsAvailableCache: () => {} },
 }));
 
 let buildGoogleGenerativeAiParams: typeof import("./transport-stream.js").buildGoogleGenerativeAiParams;
