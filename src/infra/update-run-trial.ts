@@ -17,7 +17,10 @@ export async function settleRefusedUpdateRestart(code: string | undefined, run?:
   }
   const { reason, message } = LAUNCHER_NODE_UNAVAILABLE;
   if (!run) {
-    throw new Error(message);
+    // Only plugin maintenance requests a restart after the run has already finished.
+    throw new Error(
+      "Plugin maintenance completed, but the Gateway launcher can no longer run its Node.js executable. Restart the Gateway with the current Node.js to load the changes.",
+    );
   }
   // The Gateway may also have lost its state workers. The preparing CLI still has a working Node.
   const { runId } = run;

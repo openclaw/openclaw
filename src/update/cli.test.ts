@@ -545,6 +545,19 @@ it.each(["status", "restart"] as const)(
   },
 );
 
+it("preserves completed plugin maintenance when the launcher cannot restart", async () => {
+  prepareReply.mockResolvedValueOnce({ status: "current", version: VERSION, pluginsChanged: true });
+  restartReply.mockImplementationOnce(async () => ({
+    ok: false,
+    code: "launcher-node-unavailable",
+  }));
+  const finish = vi.spyOn(updateWrites, "finishUpdateRunAsync");
+  await expect(
+    runReleaseUpdateCli({ json: true, restart: true, runningRoot: root, tag: VERSION }),
+  ).rejects.toThrow(/Plugin maintenance completed.*Restart the Gateway with the current Node.js/);
+  expect(finish).not.toHaveBeenCalled();
+});
+
 it("distinguishes completed plugin maintenance from an unconfirmed restart at expiry", async () => {
   const json = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
@@ -1041,7 +1054,7 @@ it.each([
   expect(createRun).not.toHaveBeenCalled();
 });
 
-it.each(["matching", "replaced", "history unavailable"])(
+it.each(["matching", "replaced", "history unavailable", "cleanup failed"])(
   "handles a refused tagged restart with the pending trial %s",
   async (scenario) => {
     install.kind = "package";
@@ -1062,6 +1075,9 @@ it.each(["matching", "replaced", "history unavailable"])(
         finishUpdateRunRecord(run, result);
         return run;
       });
+    if (scenario === "cleanup failed") {
+      vi.spyOn(releaseStore, "removeTrial").mockRejectedValueOnce(new Error("cleanup failed"));
+    }
     const trialRunId = scenario === "replaced" ? "another-run" : run.runId;
     await createTrialPending({
       runId: trialRunId,
@@ -1086,7 +1102,9 @@ it.each(["matching", "replaced", "history unavailable"])(
       await expect(update).rejects.toThrow(
         replaced
           ? "The pending update changed."
-          : /Gateway stayed online.*prepared update.*activate.*openclaw update status.*history unavailable/,
+          : new RegExp(
+              `Gateway stayed online.*prepared update.*activate.*openclaw update status.*${scenario}`,
+            ),
       );
       expect(finish).toHaveBeenCalledTimes(replaced ? 0 : 1);
       expect(await releaseStore.readTrial()).toMatchObject({ runId: trialRunId, phase: "pending" });
