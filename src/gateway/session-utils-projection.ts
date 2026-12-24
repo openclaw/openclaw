@@ -140,6 +140,8 @@ function projectChildLinkEntry(entry: SessionEntry) {
     endedAt: entry.endedAt,
     spawnedBy: entry.spawnedBy,
     parentSessionKey: entry.parentSessionKey,
+    createdVia: entry.createdVia,
+    spawnDepth: entry.spawnDepth,
     sidebarRoot: entry.sidebarRoot,
     $sidebarParentKey: entry.$sidebarParentKey,
     createdActor: entry.createdActor,

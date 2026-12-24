@@ -65,64 +65,80 @@ test("resolves durable native lineage without inspecting retained execution stat
   expect(executionReads).toBe(0);
 });
 
-test.each(["idle", "fork", "visible spawn", "native spawn", "legacy native spawn"] as const)(
-  "keeps durable parent navigation beyond run retention (%s)",
-  async (kind) => {
-    using clock = vi.spyOn(Date, "now");
-    clock.mockReturnValue(now);
-    const parentKey = "agent:main:dashboard:parent";
-    const controllerKey = "agent:main:subagent:controller";
-    const native = kind === "native spawn" || kind === "legacy native spawn";
-    const childKey = native ? "agent:main:subagent:child" : "agent:main:dashboard:child";
-    const child: SessionEntry = {
-      sessionId: "child",
-      updatedAt: kind === "fork" ? now - 1_000 : old,
-      parentSessionKey: parentKey,
-      parentSessionId: "parent",
-    };
-    if (kind === "fork") {
-      child.status = "done";
-      child.endedAt = old;
-      child.forkSource = { sessionKey: parentKey, sessionId: "parent" };
-    } else if (kind === "visible spawn" || native) {
-      child.spawnedBy = native ? parentKey : controllerKey;
-      if (kind === "legacy native spawn") {
-        delete child.parentSessionKey;
-      }
-      child.spawnDepth = 1;
-      seedSubagentRunForReadTest({
-        runId: "completed-visible-spawn",
-        childSessionKey: childKey,
-        requesterSessionKey: native ? parentKey : controllerKey,
-        requesterDisplayKey: "controller",
-        createdAt: old - 2_000,
-        startedAt: old - 1_000,
-        endedAt: old,
-        outcome: { status: "ok" },
-      });
+test.each([
+  "idle",
+  "fork",
+  "native app chat",
+  "channel fork",
+  "visible spawn",
+  "native spawn",
+  "legacy native spawn",
+] as const)("keeps durable parent navigation beyond run retention (%s)", async (kind) => {
+  using clock = vi.spyOn(Date, "now");
+  clock.mockReturnValue(now);
+  const parentKey = "agent:main:dashboard:parent";
+  const controllerKey = "agent:main:subagent:controller";
+  const native = kind === "native spawn" || kind === "legacy native spawn";
+  const childKey = native
+    ? "agent:main:subagent:child"
+    : kind === "native app chat"
+      ? "agent:main:ios-child"
+      : kind === "channel fork"
+        ? "agent:main:fork:child"
+        : "agent:main:dashboard:child";
+  const child: SessionEntry = {
+    sessionId: "child",
+    updatedAt: kind === "fork" ? now - 1_000 : old,
+    parentSessionKey: parentKey,
+    parentSessionId: "parent",
+  };
+  if (kind === "fork") {
+    child.status = "done";
+    child.endedAt = old;
+    child.forkSource = { sessionKey: parentKey, sessionId: "parent" };
+  } else if (kind === "native app chat" || kind === "channel fork") {
+    child.createdVia = kind === "channel fork" ? "channel" : "operator";
+    child.spawnDepth = 0;
+    child.status = "done";
+    child.endedAt = old;
+  } else if (kind === "visible spawn" || native) {
+    child.spawnedBy = native ? parentKey : controllerKey;
+    if (kind === "legacy native spawn") {
+      delete child.parentSessionKey;
     }
-    const store = {
-      [parentKey]: { sessionId: "parent", updatedAt: now },
-      [controllerKey]: { sessionId: "controller", updatedAt: now },
-      [childKey]: child,
-    };
-    const list = (spawnedBy?: string) =>
-      listSessionFixture({ cfg, storePath: storePath(), store, opts: { spawnedBy } });
-    const all = await list();
-    const find = (key: string) => all.sessions.find((row) => row.key === key);
-    if (kind !== "legacy native spawn") {
-      expect(find(childKey)?.parentSessionKey).toBe(parentKey);
-    }
-    expect(find(parentKey)?.childSessions).toEqual([childKey]);
-    expect((await list(parentKey)).sessions.map((row) => row.key)).toEqual([childKey]);
-    expect(find(controllerKey)?.childSessions).toBeUndefined();
-    expect((await list(controllerKey)).sessions).toEqual([]);
-    child.archivedAt = now;
-    expect((await list(parentKey)).sessions).toEqual([]);
-    delete child.archivedAt;
-    expect((await list(parentKey)).sessions.map((row) => row.key)).toEqual([childKey]);
-  },
-);
+    child.spawnDepth = 1;
+    seedSubagentRunForReadTest({
+      runId: "completed-visible-spawn",
+      childSessionKey: childKey,
+      requesterSessionKey: native ? parentKey : controllerKey,
+      requesterDisplayKey: "controller",
+      createdAt: old - 2_000,
+      startedAt: old - 1_000,
+      endedAt: old,
+      outcome: { status: "ok" },
+    });
+  }
+  const store = {
+    [parentKey]: { sessionId: "parent", updatedAt: now },
+    [controllerKey]: { sessionId: "controller", updatedAt: now },
+    [childKey]: child,
+  };
+  const list = (spawnedBy?: string) =>
+    listSessionFixture({ cfg, storePath: storePath(), store, opts: { spawnedBy } });
+  const all = await list();
+  const find = (key: string) => all.sessions.find((row) => row.key === key);
+  if (kind !== "legacy native spawn") {
+    expect(find(childKey)?.parentSessionKey).toBe(parentKey);
+  }
+  expect(find(parentKey)?.childSessions).toEqual([childKey]);
+  expect((await list(parentKey)).sessions.map((row) => row.key)).toEqual([childKey]);
+  expect(find(controllerKey)?.childSessions).toBeUndefined();
+  expect((await list(controllerKey)).sessions).toEqual([]);
+  child.archivedAt = now;
+  expect((await list(parentKey)).sessions).toEqual([]);
+  delete child.archivedAt;
+  expect((await list(parentKey)).sessions.map((row) => row.key)).toEqual([childKey]);
+});
 
 test.each(["explicit", "legacy"] as const)(
   "preserves %s lineage without stealing a verified active controller",
