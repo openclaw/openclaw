@@ -160,7 +160,7 @@ suite.define(() => {
         if (!before) {
           await row.getByText(notice.title, { exact: true }).waitFor();
           expect(await row.count()).toBe(1);
-          expect(await page.locator(".chat-error--reply").count()).toBe(0);
+          expect(await page.locator(".agent-chat__composer-notices .chat-error").count()).toBe(0);
           expect(await row.textContent()).not.toContain("Synthetic");
           expect(
             await row.locator("details, summary, [popover], [aria-controls], [tabindex]").count(),

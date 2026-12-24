@@ -2914,19 +2914,33 @@ path_has_dir() {
     esac
 }
 
+openclaw_ahead_of_dir() {
+    local first=""
+    path_has_dir "$ORIGINAL_PATH" "$1" || return 0
+    first="$(PATH="$ORIGINAL_PATH" type -P openclaw 2>/dev/null || true)"
+    if [[ -n "$first" && -x "$1/openclaw" && ! "$first" -ef "$1/openclaw" ]]; then
+        echo "$first"
+    fi
+}
+
 warn_shell_path_missing_dir() {
     local dir="${1%/}"
     local label="$2"
     if [[ -z "$dir" ]]; then
         return 0
     fi
-    if path_has_dir "$ORIGINAL_PATH" "$dir"; then
+    local shadowing_claw=""
+    shadowing_claw="$(openclaw_ahead_of_dir "$dir")"
+    if [[ -z "$shadowing_claw" ]] && path_has_dir "$ORIGINAL_PATH" "$dir"; then
         return 0
     fi
 
+    local version=""
     if [[ -n "${NVM_DIR:-}" && "$dir" == "$NVM_DIR"/versions/node/*/bin ]]; then
-        local version="${dir%/bin}"
+        version="${dir%/bin}"
         version="${version##*/}"
+    fi
+    if [[ -z "$shadowing_claw" && -n "$version" ]]; then
         ui_info "OpenClaw was installed under nvm Node.js ${version}"
         echo "  For this shell and future shells, run: nvm use ${version}"
         echo "  Shell profiles were not changed."
@@ -2955,8 +2969,14 @@ warn_shell_path_missing_dir() {
     fish_dir="${fish_dir//\"/\\\"}"
     fish_dir="${fish_dir//\$/\\\$}"
     echo ""
-    ui_warn "PATH missing ${label}: ${dir}"
-    echo "  This directory was not on PATH when the installer started."
+    if [[ -n "$shadowing_claw" ]]; then
+        ui_warn "Another openclaw comes before the new install on PATH"
+        echo "  First on PATH: ${shadowing_claw}"
+        echo "  New install: ${dir}/openclaw"
+    else
+        ui_warn "PATH missing ${label}: ${dir}"
+        echo "  This directory was not on PATH when the installer started."
+    fi
     case "$shell_name" in
         bash|zsh)
             echo "  For this shell, run:"
@@ -2972,7 +2992,16 @@ warn_shell_path_missing_dir() {
             printf "    Fish: set -gx PATH \"%s\" \$PATH\n" "$fish_dir"
             ;;
     esac
-    local shadowing_claw=""
+    if [[ -n "$shadowing_claw" && -n "$version" ]]; then
+        echo "  If a new terminal does not inherit an nvm bin directory on PATH, load nvm after any startup file line that adds ${shadowing_claw%/*}."
+        echo "  This install uses nvm's Node.js ${version}."
+        echo "  If the older OpenClaw still comes first in a new terminal, run the command above there."
+        return 0
+    fi
+    if [[ -n "$shadowing_claw" ]]; then
+        echo "  For future shells, add the command for your shell at the end of its startup file, after any line that adds ${shadowing_claw%/*}."
+        return 0
+    fi
     shadowing_claw="$(PATH="$ORIGINAL_PATH" type -P openclaw 2>/dev/null || true)"
     if [[ -n "$shadowing_claw" && -x "$dir/openclaw" && "$shadowing_claw" != "$dir/openclaw" ]]; then
         echo "  Until then, openclaw in this shell runs a different install: ${shadowing_claw}"
@@ -5161,6 +5190,9 @@ finish_install() {
         staged_version="$(node -e 'process.stdout.write(JSON.parse(process.argv[1]).version)' "$NPM_GATEWAY_RELEASE")"
         installed_version="$staged_version"
     fi
+    if [[ -n "$shell_bin" && -z "$staged_version" && -n "$(openclaw_ahead_of_dir "$shell_bin")" ]]; then
+        shell_setup_needed=true
+    fi
     echo ""
     if [[ "$shell_setup_needed" == "true" ]]; then
         ui_warn "Installed; one shell setup step remains${installed_version:+ (${installed_version})}"
@@ -5176,6 +5208,7 @@ finish_install() {
         warn_shell_path_missing_dir "$shell_bin" "$shell_bin_label"
     elif [[ -n "$staged_version" ]]; then
         ui_info "The Gateway is still stopped."
+        warn_shell_path_missing_dir "$shell_bin" "$shell_bin_label"
     elif [[ "$is_upgrade" == "true" ]]; then
         ui_info "Upgrade complete"
     else

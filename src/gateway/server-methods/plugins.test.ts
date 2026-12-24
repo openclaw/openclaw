@@ -670,6 +670,63 @@ describe("plugin management Gateway handlers", () => {
     expect(managementMocks.list).not.toHaveBeenCalled();
   });
 
+  it("joins filtered ClawHub summaries with bundled matches from local declarations", async () => {
+    const capabilities = ["web-fetch", "web-search"];
+    inventory([
+      { ...memoryBundle, enabled: false },
+      { ...memoryBundle, id: "fetch-only" },
+    ]);
+    managementMocks.metadata.mockReturnValue({
+      byPluginId: new Map([
+        [
+          memoryBundle.id,
+          { artifactContracts: { webFetchProviders: ["reader"], webSearchProviders: ["finder"] } },
+        ],
+        ["fetch-only", { artifactContracts: { webFetchProviders: ["reader"] } }],
+      ]),
+    });
+    const remote = createRemotePluginCatalogFixture();
+    catalogMocks.browse.mockResolvedValue({
+      items: [
+        { ...remote, capabilities },
+        { ...remote, packageName: "server-filtered", displayName: "Published Reader" },
+      ],
+    });
+    await expectBrowse(
+      { capabilities: "web-search,unknown,web-fetch" },
+      {
+        items: [
+          { catalog: { name: "Memory Plus" } },
+          { catalog: { name: "Memory Bundle" } },
+          { catalog: { name: "Published Reader" } },
+        ],
+      },
+    );
+    expect(catalogMocks.browse).toHaveBeenCalledWith(
+      expect.objectContaining({ capabilities: "web-fetch,web-search" }),
+    );
+    expect(catalogMocks.overview).not.toHaveBeenCalled();
+    catalogMocks.browse.mockResolvedValueOnce({
+      items: [],
+      nextCursor: "sparse",
+      manualContinuation: true,
+      remoteError: "Registry rate limited (resets in 9s)",
+      retryAfterMs: 9000,
+      capabilityFilterIncomplete: "unavailable",
+    });
+    await expectBrowse(
+      { capabilities: "web-fetch,web-search" },
+      {
+        items: [{ catalog: { name: "Memory Bundle" } }],
+        nextCursor: "sparse",
+        manualContinuation: true,
+        remoteError: expect.stringContaining("Registry rate limited (resets in 9s)"),
+        retryAfterMs: 9000,
+        capabilityFilterIncomplete: "unavailable",
+      },
+    );
+  });
+
   it("keeps enabled Media membership through browse pages and registry failure", async () => {
     const provider = {
       id: "novita",

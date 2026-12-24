@@ -20,6 +20,7 @@ import { resolveConfiguredAgentDatabaseTargets } from "../config/sessions/target
 import type { OptionalBootstrapFileName } from "../config/types.agent-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { FsSafeError } from "../infra/fs-safe.js";
+import { validateLocalWorkspaceForCreation } from "../infra/workspace-path.js";
 import { normalizeAgentId, normalizeAgentIdStrict } from "../routing/session-key.js";
 import { runWithAgentCreationClaim } from "../state/agent-creation-claim.js";
 import {
@@ -51,6 +52,7 @@ import {
   mergeIdentityMarkdownContent,
   sanitizeAgentIdentityLine,
 } from "./identity-file.js";
+import { getAgentWorkspaceAccess } from "./workspace-access.js";
 import { assertCurrentAgentDeletionRecoveryHolds } from "./workspace-file-mutation-guard.js";
 import {
   DEFAULT_IDENTITY_FILENAME,
@@ -75,6 +77,7 @@ export type CreateAgentSuccess = {
 type CreateError = {
   status: "error";
   reason:
+    | "invalid-workspace"
     | "invalid-name"
     | "reserved-id"
     | "already-exists"
@@ -127,6 +130,7 @@ type CreateAgentParams = {
   provenance?: { createdVia: AgentCreatedVia; creatorAgentId?: string };
 };
 
+class InvalidWorkspaceError extends Error {}
 class InvalidAgentBindingsError extends Error {}
 class UnfinishedRoleBootstrapError extends Error {}
 
@@ -461,6 +465,12 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
           creating = true;
           const workspaceDir =
             explicitWorkspace ?? resolveAgentWorkspaceDir(currentConfig, agentId);
+          if (explicitWorkspace && !getAgentWorkspaceAccess(workspaceDir)) {
+            const error = await validateLocalWorkspaceForCreation(workspaceDir);
+            if (error) {
+              throw new InvalidWorkspaceError(`Invalid --workspace: ${error}`);
+            }
+          }
           const agentDir = explicitAgentDir ?? resolveAgentDir(currentConfig, agentId);
           const creationBase = bootstrappingFirstAgent
             ? {
@@ -699,6 +709,9 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
         error.message || `agent "${agentId}" already exists`,
         agentId,
       );
+    }
+    if (error instanceof InvalidWorkspaceError) {
+      return createError("invalid-workspace", error.message, agentId);
     }
     if (error instanceof InvalidAgentBindingsError) {
       return createError("invalid-bindings", error.message, agentId);

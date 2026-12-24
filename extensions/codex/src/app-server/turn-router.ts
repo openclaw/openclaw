@@ -90,6 +90,7 @@ type Route = {
   binding?: Deferred;
   turnId?: string;
   pending: PendingNotification[];
+  prebindReceipts?: WeakMap<object, () => void>;
   notificationPause?: Promise<void>;
   notificationTail: Promise<void>;
   observedNativeTurn?: { id: string; completed: boolean };
@@ -103,7 +104,31 @@ type NativeTurnCompletionWatcher = {
   onStarted?: () => void;
 };
 
-const routers = new WeakMap<CodexAppServerClient, ClientTurnRouter>();
+const routers = new WeakMap<
+  Pick<CodexAppServerClient, "addNotificationHandler">,
+  ClientTurnRouter
+>();
+
+export function captureCodexTurnReceipt<T>(
+  client: Pick<CodexAppServerClient, "addNotificationHandler">,
+  threadId: string,
+  params: object,
+  capture: () => T,
+): (apply: (value: T) => void) => void {
+  let applyWhenBound: ((value: T) => void) | undefined;
+  let observe = (apply: (value: T) => void) => {
+    applyWhenBound = apply;
+  };
+  const bind = () => {
+    const value = capture();
+    observe = (apply) => apply(value);
+    applyWhenBound?.(value);
+  };
+  if (!routers.get(client)?.deferReceipt(threadId, params, bind)) {
+    bind();
+  }
+  return (apply) => observe(apply);
+}
 
 export function hasCodexAppServerSiblingRouteWork(
   client: CodexAppServerClient,
@@ -133,6 +158,15 @@ class ClientTurnRouter {
     Set<NativeTurnCompletionWatcher>
   >();
   private closeError?: Error;
+
+  deferReceipt(threadId: string, params: object, bind: () => void): boolean {
+    const route = this.routes.get(threadId);
+    if (route?.gate !== "armed" || route.released) {
+      return false;
+    }
+    (route.prebindReceipts ??= new WeakMap()).set(params, bind);
+    return true;
+  }
 
   hasSiblingWork(threadId: string): boolean {
     if (this.mcpRequests.hasSiblingWork(threadId)) {
@@ -338,6 +372,7 @@ class ClientTurnRouter {
     if (route.released || route.gate !== "armed") {
       return;
     }
+    route.prebindReceipts = undefined;
     route.gate = "open";
     route.binding?.resolve();
     route.binding = undefined;
@@ -383,6 +418,7 @@ class ClientTurnRouter {
       void route.notificationPause.catch(() => {});
     }
     this.flushNotifications(route);
+    route.prebindReceipts = undefined;
     route.binding?.resolve();
     await this.waitForNotifications(route);
     this.assertRoute(route, turnId);
@@ -575,6 +611,16 @@ class ClientTurnRouter {
         continue;
       }
       this.observeNotificationReceipt(route, pending);
+      const payload = pending.notification.params;
+      if (
+        route.gate === "bound" &&
+        pending.scope.turnId === route.turnId &&
+        payload &&
+        typeof payload === "object"
+      ) {
+        route.prebindReceipts?.get(payload)?.();
+        route.prebindReceipts?.delete(payload);
+      }
       if (route.notificationPause) {
         route.pending.push(pending);
       } else {

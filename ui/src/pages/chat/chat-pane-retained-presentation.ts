@@ -700,6 +700,18 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
         selectComposerInput(input, handoff.draft.length, handoff.draft.length);
       });
     }
+    if (handoff.dictate) {
+      void this.awaitDomCommit().then(() => {
+        if (
+          this.state === state &&
+          state.sessionKey === sessionKey &&
+          this.active &&
+          this.isConnected
+        ) {
+          getChatComposerState(this.presentationId).dictation?.startDirect();
+        }
+      });
+    }
     if (handoff.send) {
       const composer = getChatComposerState(this.presentationId);
       const editRevision = composer.editRevision;

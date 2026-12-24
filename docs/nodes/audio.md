@@ -25,7 +25,7 @@ If you have not configured models and `tools.media.audio.enabled` is not `false`
    - `parakeet-mlx`, on Apple Silicon
    - `whisper`, the Python CLI, which downloads models automatically
 
-ClawRouter is used only when it is listed under `models.providers` or `tools.media.models`. Gemini CLI and Antigravity are not auto-detected.
+ClawRouter is used only when it is listed under `models.providers` or `tools.media.models`. [Google Vertex AI](/providers/google-vertex#audio-transcription) is never picked automatically; it needs an entry in `tools.media.models` with `capabilities: ["audio"]`. Gemini CLI and Antigravity are not auto-detected.
 
 To choose a provider or CLI yourself, add an entry to `tools.media.models`. To turn off auto-detection, set `tools.media.audio.enabled: false`.
 
@@ -38,18 +38,19 @@ To choose a provider or CLI yourself, add an entry to `tools.media.models`. To t
 These repository plugins serve audio transcription, and availability on your host depends on installation, configuration, and credentials.
 Run `openclaw infer audio providers` to see providers on this host.
 
-| Provider id  | Plugin                                      | Availability                                                    | Manifest default model          |
-| ------------ | ------------------------------------------- | --------------------------------------------------------------- | ------------------------------- |
-| `clawrouter` | [clawrouter](/plugins/reference/clawrouter) | Included in OpenClaw                                            | `gpt-4o-transcribe`             |
-| `deepgram`   | [deepgram](/plugins/reference/deepgram)     | Included in OpenClaw                                            | `nova-3`                        |
-| `deepinfra`  | [deepinfra](/plugins/reference/deepinfra)   | [Install separately](/plugins/reference/deepinfra#distribution) | `openai/whisper-large-v3-turbo` |
-| `elevenlabs` | [elevenlabs](/plugins/reference/elevenlabs) | Included in OpenClaw                                            | `scribe_v2`                     |
-| `google`     | [google](/plugins/reference/google)         | Included in OpenClaw                                            | `gemini-3-flash-preview`        |
-| `groq`       | [groq](/plugins/reference/groq)             | [Install separately](/plugins/reference/groq#distribution)      | `whisper-large-v3-turbo`        |
-| `mistral`    | [mistral](/plugins/reference/mistral)       | [Install separately](/plugins/reference/mistral#distribution)   | `voxtral-mini-latest`           |
-| `openai`     | [openai](/plugins/reference/openai)         | Included in OpenClaw                                            | `gpt-transcribe`                |
-| `openrouter` | [openrouter](/plugins/reference/openrouter) | Included in OpenClaw                                            | `openai/whisper-large-v3-turbo` |
-| `xai`        | [xai](/plugins/reference/xai)               | Included in OpenClaw                                            | Not declared                    |
+| Provider id     | Plugin                                      | Availability                                                    | Manifest default model          |
+| --------------- | ------------------------------------------- | --------------------------------------------------------------- | ------------------------------- |
+| `clawrouter`    | [clawrouter](/plugins/reference/clawrouter) | Included in OpenClaw                                            | `gpt-4o-transcribe`             |
+| `deepgram`      | [deepgram](/plugins/reference/deepgram)     | Included in OpenClaw                                            | `nova-3`                        |
+| `deepinfra`     | [deepinfra](/plugins/reference/deepinfra)   | [Install separately](/plugins/reference/deepinfra#distribution) | `openai/whisper-large-v3-turbo` |
+| `elevenlabs`    | [elevenlabs](/plugins/reference/elevenlabs) | Included in OpenClaw                                            | `scribe_v2`                     |
+| `google`        | [google](/plugins/reference/google)         | Included in OpenClaw                                            | `gemini-3-flash-preview`        |
+| `google-vertex` | [google](/plugins/reference/google)         | Included in OpenClaw                                            | `gemini-2.5-flash`              |
+| `groq`          | [groq](/plugins/reference/groq)             | [Install separately](/plugins/reference/groq#distribution)      | `whisper-large-v3-turbo`        |
+| `mistral`       | [mistral](/plugins/reference/mistral)       | [Install separately](/plugins/reference/mistral#distribution)   | `voxtral-mini-latest`           |
+| `openai`        | [openai](/plugins/reference/openai)         | Included in OpenClaw                                            | `gpt-transcribe`                |
+| `openrouter`    | [openrouter](/plugins/reference/openrouter) | Included in OpenClaw                                            | `openai/whisper-large-v3-turbo` |
+| `xai`           | [xai](/plugins/reference/xai)               | Included in OpenClaw                                            | Not declared                    |
 
 <!-- openclaw-plugin-inventory:audio-end -->
 

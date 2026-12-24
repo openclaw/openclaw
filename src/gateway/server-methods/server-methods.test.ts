@@ -1436,10 +1436,12 @@ describe("exec approval handlers", () => {
         request: {
           id: "approval-reviewer-runtime-admin",
           twoPhase: true,
+          acceptsNote: true,
           approvalReviewerDeviceIds: ["device-ios-reviewer"],
         },
       },
-      async ({ manager, handlers, context, requestPromise }) => {
+      async ({ manager, handlers, context, requestPromise, request }) => {
+        expect(request).not.toHaveProperty("acceptsNote");
         const resolveRespond = await resolveExecApprovalForTest({
           handlers,
           id: "approval-reviewer-runtime-admin",
