@@ -1,7 +1,5 @@
-import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AssistantDeliveryTtsFacts, AssistantMessage } from "../../llm/types.js";
-import { readSessionTranscriptRunId } from "../../sessions/transcript-events.js";
 import {
   extractAssistantPhaseText,
   prepareAssistantTranscriptText,
@@ -98,20 +96,4 @@ export function projectAssistantTranscriptText(
       : {}),
     ...(openclawDelivery ? { openclawDelivery } : {}),
   };
-}
-
-export function findSavedAssistantTranscriptReply(
-  messages: readonly unknown[],
-  runId: string,
-): { id: string; text: string } | undefined {
-  for (const message of messages.toReversed()) {
-    if (readSessionTranscriptRunId(message) !== runId) {
-      continue;
-    }
-    const reply = projectAssistantTranscriptText(message, readSessionMessageIdentity(message)?.id);
-    if (reply?.id) {
-      return { id: reply.id, text: reply.text };
-    }
-  }
-  return undefined;
 }

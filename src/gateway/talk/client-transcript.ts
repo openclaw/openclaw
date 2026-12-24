@@ -1,5 +1,5 @@
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
-import { findSavedAssistantTranscriptReply } from "../../config/sessions/transcript-assistant-delivery-read.js";
+import { findSavedAssistantTranscriptReply } from "../../config/sessions/transcript-consult-reply.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { appendClientVoiceTranscript } from "../../talk/client-voice-session.js";
 import { isDashboardSessionTitleCandidate } from "../dashboard-session-title.js";
