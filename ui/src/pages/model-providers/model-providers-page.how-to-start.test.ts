@@ -106,7 +106,7 @@ function startHarness() {
   };
 }
 
-async function clickAnswer(root: HTMLElement, answer: string) {
+async function clickAnswer(root: Pick<ParentNode, "querySelectorAll">, answer: string) {
   const row = () =>
     [...root.querySelectorAll<HTMLElement>(`${question} button`)].find((button) =>
       button.textContent?.includes(answer),
