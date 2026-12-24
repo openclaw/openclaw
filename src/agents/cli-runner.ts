@@ -462,7 +462,6 @@ async function runPreparedCliAgentOwned(
       params,
       context.modelId,
       context.memoryScribe?.formatReport,
-      turnTaint,
     );
     const nativeOutput = await executePreparedCliRun(
       attemptContext,

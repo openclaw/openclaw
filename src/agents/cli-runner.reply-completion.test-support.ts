@@ -13,6 +13,13 @@ import type { CliBackendPlugin } from "../plugins/cli-backend.types.js";
 import type { RunExit } from "../process/supervisor/types.js";
 import { readAssistantDisplayContent } from "../shared/assistant-display-content.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
+import {
+  claudeBlockStart,
+  claudeBlockStop,
+  claudeMessageStart,
+  claudeMessageStop,
+  claudeTextDelta,
+} from "./cli-output.test-helpers.js";
 import { supervisorSpawnMock, type createManagedRun } from "./cli-runner.test-support.js";
 import type { PreparedCliRunContext, RunCliAgentParams } from "./cli-runner/types.js";
 import { applyCliSessionBindingResult, getCliSessionBinding } from "./cli-session.js";
@@ -545,6 +552,21 @@ export function registerCliReplyCompletionTests({
       const { dir, sessionTarget } = createSessionFixture({ sessionKey });
       const frame = (uuid: string, type: "assistant" | "user", block: Record<string, unknown>) =>
         `${JSON.stringify({ type, uuid, session_id: "claude-session", message: { id: uuid, role: type, content: [block] } })}\n`;
+      const line = (event: unknown) => `${JSON.stringify(event)}\n`;
+      const said = (id: string, text: string) => [
+        line(claudeMessageStart(id)),
+        line(claudeTextDelta(text)),
+        frame(id, "assistant", { type: "text", text }),
+        line(claudeMessageStop()),
+      ];
+      const unsaved = (id: string, text: string, toolId: string, name: string) =>
+        [
+          claudeMessageStart(id),
+          claudeTextDelta(text),
+          claudeBlockStart({ type: "tool_use", id: toolId, name, input: {} }, 1),
+          claudeBlockStop(1),
+          claudeMessageStop(),
+        ].map(line);
       const turn = async (runId: string, ...frames: string[]) => {
         const context = createContext({
           sessionKey,
@@ -557,9 +579,7 @@ export function registerCliReplyCompletionTests({
           buildAnthropicCliBackend().projectNativeToolAuthority;
         context.resultContentSourceByToolName = new Map([["web_fetch", "network"]]);
         supervisorSpawnMock.mockImplementationOnce(async (input) => {
-          for (const line of frames) {
-            input.onStdout?.(line);
-          }
+          frames.forEach((frameLine) => input.onStdout?.(frameLine));
           return makeManagedRun();
         });
         await run(context);
@@ -568,30 +588,30 @@ export function registerCliReplyCompletionTests({
         `${JSON.stringify({ type: "result", session_id: "claude-session", result: text })}\n`;
       await turn(
         "web",
-        frame("before", "assistant", { type: "text", text: "Opening the page." }),
-        frame("call", "assistant", { type: "tool_use", id: "web-1", name: toolName, input: {} }),
+        ...said("before", "Opening the page."),
+        ...unsaved("web-call", "Checking the docs.", "web-1", toolName),
         frame("page", "user", { type: "tool_result", tool_use_id: "web-1", content: "Page text" }),
-        frame("after", "assistant", { type: "text", text: "The page says hello." }),
+        ...unsaved("local-call", "The docs agree.", "read-1", "Read"),
+        frame("file", "user", { type: "tool_result", tool_use_id: "read-1", content: "Notes" }),
+        ...said("after", "The page says hello."),
         result("The page says hello."),
       );
-      await turn(
-        "ordinary",
-        frame("next", "assistant", { type: "text", text: "Teal it is." }),
-        result("Teal it is."),
-      );
+      await turn("ordinary", ...said("next", "Teal it is."), result("Teal it is."));
 
       const replies = (await readTranscriptMessages(sessionTarget)).filter(
         (message) => isRecord(message) && message.role === "assistant",
       );
       expect(
         replies.map((message) => [
-          extractStoredAssistantText(message),
+          asOptionalRecord(message)?.content,
           asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.turnTainted,
         ]),
       ).toEqual([
-        ["Opening the page.", undefined],
-        ["The page says hello.", true],
-        ["Teal it is.", undefined],
+        [[expect.objectContaining({ text: "Opening the page." })], undefined],
+        [[expect.objectContaining({ text: "Checking the docs." })], undefined],
+        [[expect.objectContaining({ text: "The docs agree." })], true],
+        [[expect.objectContaining({ text: "The page says hello." })], true],
+        [[expect.objectContaining({ text: "Teal it is." })], undefined],
       ]);
     },
   );

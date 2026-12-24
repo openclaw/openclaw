@@ -258,6 +258,30 @@ describe("cli tool result events", () => {
     },
   );
 
+  it.each([
+    { outcome: "blocked", deniedReason: "plugin-before-tool-call" },
+    { outcome: "failed" },
+  ] as const)("marks the turn only when a network call ran: $outcome", (outcome) => {
+    const context = buildContext(`network-${outcome.outcome}`);
+    context.turnTaint = { observed: false };
+    context.resultContentSourceByToolName = new Map([["web_fetch", "network"]]);
+    const captureKey = context.params.runId;
+    const tracking = createCliToolTracking(context);
+    tracking.beginGatewayCapture(captureKey, () => {});
+    onTestFinished(() => tracking.finalizeCapture(() => {}));
+    const { start, emitResult } = eventFixture(context, tracking);
+    const call = { toolName: "web_fetch", args: {} };
+    start("fetch", "mcp__openclaw__web_fetch");
+    const captureHandle = expectDefined(
+      markMcpLoopbackToolCallStarted({ captureKey, ...call }),
+      "Missing loopback capture",
+    );
+    recordMcpLoopbackToolCallResult({ captureHandle, ...call, ...outcome });
+    markMcpLoopbackToolCallFinished(captureHandle);
+    emitResult("fetch", "mcp__openclaw__web_fetch", true);
+    expect(context.turnTaint.observed).toBe(outcome.outcome === "failed");
+  });
+
   it.each(["completed", "failed"] as const)(
     "restores a loopback sign-in action on the %s result Claude relays as text",
     (outcome) => {

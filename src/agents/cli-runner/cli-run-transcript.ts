@@ -97,7 +97,6 @@ export function collectCliNativeReplies(
   runParams: RunCliAgentParams,
   modelId: string,
   formatReport?: (text: string) => string | undefined,
-  turnTaint?: PreparedCliRunContext["turnTaint"],
 ) {
   const replies = new Map<string, CliNativeReply>();
   return {
@@ -106,11 +105,7 @@ export function collectCliNativeReplies(
       onNativeReply: (reply: CliNativeReply) => {
         const report = formatReport?.(reply.text);
         const earlier = reply.line !== undefined && replies.get(reply.externalId);
-        const retained = {
-          ...reply,
-          tainted: turnTaint?.observed,
-          ...(earlier && { line: earlier.line ?? 0 }),
-        };
+        const retained = earlier ? { ...reply, line: earlier.line ?? 0 } : reply;
         replies.set(reply.externalId, report ? { ...retained, text: report } : retained);
       },
       onNativeReplyRejected: (externalId: string) => replies.delete(externalId),
@@ -339,13 +334,13 @@ export async function persistCliAssistantTranscript(params: {
         text: reply.text,
         modelId: params.modelId,
         ...("offset" in reply
-          ? { narrationOffset: reply.offset, tainted: params.tainted }
+          ? { narrationOffset: reply.offset }
           : {
               nativeIdentity: { cliSessionId: reply.cliSessionId, externalId: reply.externalId },
               interim: true as const,
               phase: reply.phase,
-              tainted: reply.tainted,
             }),
+        tainted: reply.tainted,
         stopReason: params.stopReason,
         timestamp: reply.timestamp,
         contextHandoff: params.contextHandoff,
