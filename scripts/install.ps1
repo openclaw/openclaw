@@ -1265,6 +1265,7 @@ function Invoke-InteractiveOpenClawCommand {
 
     $isBatch = [System.IO.Path]::GetExtension($commandPath) -match '^\.(cmd|bat)$'
     $previousShimPath = $env:OPENCLAW_INSTALLER_SETUP_SHIM
+    $process = New-Object System.Diagnostics.Process
     try {
         $launchPath = $commandPath
         $launchArguments = $Arguments
@@ -1278,7 +1279,14 @@ function Invoke-InteractiveOpenClawCommand {
             $env:OPENCLAW_INSTALLER_SETUP_SHIM = $commandPath
             $launchArguments = '/d /v:off /s /c ""%OPENCLAW_INSTALLER_SETUP_SHIM%" ' + ($Arguments -join ' ') + '"'
         }
-        $process = Start-Process -FilePath $launchPath -ArgumentList $launchArguments -NoNewWindow -Wait -PassThru
+        # Keep the handle from process creation so fast exits retain their status.
+        $process.StartInfo.FileName = $launchPath
+        $process.StartInfo.Arguments = $launchArguments -join ' '
+        $process.StartInfo.WorkingDirectory = $ExecutionContext.SessionState.Path.CurrentFileSystemLocation.ProviderPath
+        $process.StartInfo.UseShellExecute = $false
+        $null = $process.Start()
+        $process.WaitForExit()
+        $exitCode = $process.ExitCode
     } catch {
         Write-OpenClawSetupRecovery -CommandPath $commandPath -Arguments $Arguments
         throw
@@ -1286,9 +1294,10 @@ function Invoke-InteractiveOpenClawCommand {
         if ($isBatch) {
             $env:OPENCLAW_INSTALLER_SETUP_SHIM = $previousShimPath
         }
+        $process.Dispose()
     }
-    if ($process.ExitCode -ne 0) {
-        throw "openclaw $($Arguments -join ' ') failed with exit code $($process.ExitCode)."
+    if ($exitCode -ne 0) {
+        throw "openclaw $($Arguments -join ' ') failed with exit code $exitCode."
     }
 }
 
