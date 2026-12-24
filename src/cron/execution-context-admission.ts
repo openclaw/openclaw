@@ -32,6 +32,7 @@ import {
   type ScheduledRequesterRef,
 } from "./execution-context.js";
 import { cronExecutionActor } from "./human-owner.js";
+import { resolveJobOwnerSource } from "./job-owner-source.js";
 import { readCronOperatorSnapshot, resolveCronCreatorSandbox } from "./operator-source-snapshot.js";
 import { type ParentResetWatch, watchParentReset } from "./parent-reset-watch.js";
 import {
@@ -310,6 +311,11 @@ export async function admitScheduledOccurrence(
       } catch (error) {
         return failedScheduledExecution(error instanceof Error ? error.message : String(error));
       }
+      const jobOwnerSource = resolveJobOwnerSource(
+        job.operatorSource?.source.snapshot,
+        job.ownerProfileId,
+        run.cfg,
+      );
       const lease = generation;
       const assertParentCurrent =
         result.status === "ready" && result.facts.principal.kind === "parent" && lease
@@ -337,11 +343,7 @@ export async function admitScheduledOccurrence(
             ...(requesterCeiling ? { requesterCeiling } : {}),
             assertCurrent,
             ...(result.facts.authority.owner ? { assertOwnerCurrent: assertCurrent } : {}),
-            ...(job.ownerProfileId &&
-            job.operatorSource?.source.snapshot.profileId === job.ownerProfileId &&
-            !job.operatorSource.source.snapshot.participationCeiling
-              ? { jobOwnerSource: true as const }
-              : {}),
+            ...(jobOwnerSource ? { jobOwnerSource } : {}),
           };
           const unbindContext = bindScheduledExecutionContext(admittedRun, context);
           unbind = () => {

@@ -179,11 +179,13 @@ function resolveGatewayScheduledToolAccess(
     ownerOnlyDeny: (senderIsOwner, sessionPortal) => [
       ...resolveGatewayOwnerOnlyToolDenylist(
         surface === "http" ? senderIsOwner === true : senderIsOwner,
-        scheduledTargets && senderIsOwner === undefined
+        scheduledTargets &&
+          scheduledTargets.jobOwnerSource !== "unverified" &&
+          senderIsOwner === undefined
           ? readAdmittedRunOperatorAuthority(params.admittedRunContext)
           : undefined,
         false,
-        scheduledTargets?.jobOwnerSource === true,
+        scheduledTargets?.jobOwnerSource === "verified",
       ).filter(
         (name) =>
           name !== "sessions" &&
