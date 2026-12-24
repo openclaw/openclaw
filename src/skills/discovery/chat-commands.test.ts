@@ -8,6 +8,7 @@ import { createFixtureSkillEntry } from "../test-support/test-helpers.js";
 import type { SkillCommandSpec } from "../types.js";
 import {
   expandExplicitSkillReferences,
+  hasSkillReferenceCandidate,
   resolveSkillCommandInvocation,
 } from "./chat-command-invocation.js";
 
@@ -376,5 +377,37 @@ describe("skill commands", () => {
       skillCommands: [bundle, library],
     });
     expect(invocation?.command).toBe(bundle);
+  });
+
+  it.each([
+    ["bare reference", "Run $hidden-skill now", true],
+    ["single-backtick inline code", "Quote `$hidden-skill` literally", false],
+    ["double-backtick inline code", "Quote ``$hidden-skill`` literally", false],
+    ["triple-backtick inline code", "Quote ```$hidden-skill``` literally", false],
+    ["backtick inside double-backtick span", "Quote ``a ` $hidden-skill b`` literally", false],
+    ["tilde fence without any backtick", "Example:\n~~~\nRun $hidden-skill\n~~~\nDone", false],
+    ["tilde fence with info string", "Example:\n~~~text\nRun $hidden-skill\n~~~\nDone", false],
+    ["backtick fence", "Example:\n```\nRun $hidden-skill\n```\nDone", false],
+    ["backtick fence with info string", "Example:\n```md\nRun $hidden-skill\n```\nDone", false],
+    ["backticks inside tilde fence", "~~~\n``` $hidden-skill ```\n~~~", false],
+    ["tilde inside backtick fence", "```\n~~~ $hidden-skill\n```", false],
+    ["unclosed inline backtick is literal", "A stray ` tick, then $hidden-skill", true],
+    ["unclosed backtick fence", "```\n$hidden-skill", false],
+    ["unclosed tilde fence", "~~~\n$hidden-skill", false],
+    ["escaped reference", String.raw`Literal \$hidden-skill only`, false],
+    ["escaped backticks do not open code", String.raw`Quote \`$hidden-skill\` literally`, true],
+    ["mixed code and bare reference", "Quote `$hidden-skill`, run $manual-skill", true],
+    ["three-space indented fence", "   ```\n$hidden-skill\n   ```", false],
+    ["four-space indented code block", "Para\n\n    $hidden-skill code\n\nDone", false],
+    ["four-space indent inside a paragraph", "Para\n    $hidden-skill still para", true],
+    ["longer closing fence", "````\n$hidden-skill\n```\nstill $also-hidden\n````", false],
+    ["shorter fence does not close", "````\n$hidden-skill\n```\n$also-hidden", false],
+    ["longer tilde fence", "~~~~\n$hidden-skill\n~~~\n$also-hidden\n~~~~", false],
+    ["multiline inline code", "Quote `start\n$hidden-skill end` done", false],
+    ["reference after a closed fence", "```\ncode\n```\nRun $hidden-skill", true],
+    ["CRLF fence", "```\r\n$hidden-skill\r\n```", false],
+    ["tab indented code block", "Para\n\n\t$hidden-skill code", false],
+  ])("code-region candidate detection: %s", (_name, text, expected) => {
+    expect(hasSkillReferenceCandidate(text)).toBe(expected);
   });
 });

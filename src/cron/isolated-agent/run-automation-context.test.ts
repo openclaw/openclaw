@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { makeCronJob } from "../delivery.test-helpers.js";
 import type { CronStoredJob } from "../types.js";
 import { prepareCronAutomationPrompt } from "./run-automation-context.js";
 
@@ -26,33 +27,21 @@ const hiddenSkill = {
 const prepareSkillCommandsMock = vi.hoisted(() => vi.fn());
 const skillFilterMock = vi.hoisted(() => vi.fn());
 
-// mock-isolation: cron tests control the skill catalog/allowlist; real module scans workspace/plugins.
-vi.mock("../../skills/discovery/chat-commands.runtime.js", async () => {
-  const invocation = await import("../../skills/discovery/chat-command-invocation.js");
-  return {
-    expandExplicitSkillReferencesForAgent: async (params: {
-      text: string;
-      cfg: unknown;
-      agentId: string;
-    }) => {
-      const { text } = params;
-      if (
-        !text.trimStart().startsWith("/") &&
-        !invocation.hasSkillReferenceCandidate(text)
-      ) {
-        return null;
-      }
-      const skillFilter = skillFilterMock(params.cfg, params.agentId);
-      const skillCommands = await prepareSkillCommandsMock({
-        ...(skillFilter ? { skillFilter } : {}),
-      });
-      const allSkillCommands = skillFilter
-        ? await prepareSkillCommandsMock({ skillFilter, includeAllowlistHidden: true })
-        : skillCommands;
-      return invocation.expandExplicitSkillReferences({ text, skillCommands, allSkillCommands });
-    },
-  };
-});
+// mock-isolation: discovery inputs only; production helper/candidate/dual-catalog run real.
+vi.mock("../../skills/discovery/command-specs.js", () => ({
+  buildWorkspaceSkillCommandSpecs: vi.fn(() => []),
+  prepareWorkspaceSkillCommandSpecs: prepareSkillCommandsMock,
+}));
+
+// mock-isolation: allowlist resolution covered by filter tests; supplies helper's filter.
+vi.mock("../../skills/discovery/agent-filter.js", () => ({
+  resolveEffectiveAgentSkillFilter: skillFilterMock,
+}));
+
+// mock-isolation: remote skill connections need live nodes; expansion never reads them.
+vi.mock("../../skills/runtime/remote-skills.js", () => ({
+  prepareRemoteSkillConnections: vi.fn(async () => {}),
+}));
 
 // mock-isolation: scratch state is covered by scratch-store tests; here it only adds filesystem state.
 vi.mock("../scratch-read.js", () => ({
@@ -66,17 +55,21 @@ vi.mock("./run-current-context.js", () => ({
   ),
 }));
 
-function makeJob(message: string, sessionTarget: CronStoredJob["sessionTarget"] = "isolated") {
-  return {
-    id: "job-1",
+function makeJob(
+  message: string,
+  sessionTarget: CronStoredJob["sessionTarget"] = "isolated",
+): CronStoredJob {
+  return makeCronJob({
     name: "Daily",
     sessionTarget,
     payload: { kind: "agentTurn", message },
-    createdAtMs: 1,
-  } as unknown as CronStoredJob;
+  });
 }
 
-function prepare(message: string, overrides: Record<string, unknown> = {}) {
+function prepare(
+  message: string,
+  overrides: Partial<Parameters<typeof prepareCronAutomationPrompt>[0]> = {},
+) {
   return prepareCronAutomationPrompt({
     cfg: {},
     job: makeJob(message),
@@ -91,15 +84,15 @@ function prepare(message: string, overrides: Record<string, unknown> = {}) {
     timeLine: "Current time: 2026-12-22",
     workspaceDir: "/workspace",
     ...overrides,
-  } as Parameters<typeof prepareCronAutomationPrompt>[0]);
+  });
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
   skillFilterMock.mockReturnValue(["manual-skill", "normal-skill"]);
   prepareSkillCommandsMock.mockImplementation(
-    async (params: { includeAllowlistHidden?: boolean }) =>
-      params.includeAllowlistHidden
+    async (_workspaceDir: string, options: { includeAllowlistHidden?: boolean }) =>
+      options.includeAllowlistHidden
         ? [manualSkill, normalSkill, hiddenSkill]
         : [manualSkill, normalSkill],
   );
@@ -155,6 +148,16 @@ describe("prepareCronAutomationPrompt explicit skill references", () => {
     expect(prepareSkillCommandsMock).not.toHaveBeenCalled();
   });
 
+  it("treats tilde-fenced and triple-backtick references as literal text", async () => {
+    const tilde = await prepare("Example:\n~~~\nRun $hidden-skill\n~~~\nDone.");
+    expect(tilde.commandBody).toContain("Run $hidden-skill");
+    expect(tilde.commandBody).not.toContain("explicitly referenced skills");
+    const triple = await prepare("Quote ```$hidden-skill``` literally.");
+    expect(triple.commandBody).toContain("Quote ```$hidden-skill``` literally.");
+    expect(triple.commandBody).not.toContain("explicitly referenced skills");
+    expect(prepareSkillCommandsMock).not.toHaveBeenCalled();
+  });
+
   it("expands only references outside code spans in mixed messages", async () => {
     const { commandBody } = await prepare(
       "Quote `$hidden-skill`, then run $manual-skill.\n```\n$normal-skill\n```",
@@ -193,7 +196,7 @@ describe("prepareCronAutomationPrompt explicit skill references", () => {
     const { commandBody } = await prepare("Run $manual-skill now.", {
       job: makeJob("Run $manual-skill now.", "current"),
       sourceSessionKey: "agent:main:main",
-      sourceEntry: { sessionId: "source" },
+      sourceEntry: { sessionId: "source", updatedAt: 1 },
     });
     expect(commandBody.match(/explicitly referenced skills/gu)).toHaveLength(1);
     expect(commandBody.indexOf("Conversation context mentions")).toBeLessThan(
@@ -202,10 +205,10 @@ describe("prepareCronAutomationPrompt explicit skill references", () => {
   });
 
   it("does not expand references in non-agentTurn payloads", async () => {
-    const job = {
+    const job: CronStoredJob = {
       ...makeJob("ignored"),
       payload: { kind: "systemEvent", text: "Run $manual-skill now." },
-    } as unknown as CronStoredJob;
+    };
     const { commandBody } = await prepare("Run $manual-skill now.", { job });
     expect(commandBody).not.toContain("explicitly referenced skills");
     expect(prepareSkillCommandsMock).not.toHaveBeenCalled();
