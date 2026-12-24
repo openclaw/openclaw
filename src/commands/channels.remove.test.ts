@@ -475,6 +475,13 @@ describe("channelsRemoveCommand", () => {
     expect(unknownRefusal).toContain("channels remove --agent <id> --channel <id> --account <id>");
     expect(unknownRefusal).toContain("openclaw --profile default agents list");
     expect(unknownRefusal).not.toContain("--agent oops");
+
+    runtime.error.mockClear();
+    runtime.exit.mockClear();
+    await channelsRemoveCommand({ agent: "???" }, runtime, { hasFlags: false });
+    const garbageRefusal = runtime.error.mock.calls[0]?.[0];
+    expect(garbageRefusal).toContain("channels remove --agent <id> --channel <id> --account <id>");
+    expect(garbageRefusal).not.toContain("--agent main");
   });
 
   it("qualifies the list hint when the system agent differs from the removal agent", async () => {
@@ -499,6 +506,14 @@ describe("channelsRemoveCommand", () => {
       "openclaw --profile default channels remove --agent ops --channel <id> --account <id>",
     );
     expect(refusal).toContain("installed only in another agent's workspace");
+
+    runtime.error.mockClear();
+    runtime.exit.mockClear();
+    await channelsRemoveCommand({ agent: "oops" }, runtime, { hasFlags: false });
+    const unknownRefusal = runtime.error.mock.calls[0]?.[0];
+    expect(unknownRefusal).toContain("openclaw --profile default channels remove --agent <id>");
+    expect(unknownRefusal).not.toContain("--agent oops");
+    expect(unknownRefusal).not.toContain("--agent research");
   });
 
   it("refuses a fresh no-op deletion result before runtime, lifecycle, or config effects", async () => {

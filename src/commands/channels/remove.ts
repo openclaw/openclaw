@@ -1,4 +1,3 @@
-import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   listAgentIds,
@@ -77,24 +76,23 @@ export async function channelsRemoveCommand(
       const deleteConfig = Boolean(opts.delete);
       const requestedAgent = normalizeOptionalString(opts.agent);
       const ambientOwner = tryResolveAmbientOwnerAgentId(cfg);
-      // An unknown selector fails channel discovery, so treat it like an absent flag and
-      // point the caller at `agents list` instead of echoing a `--agent` that cannot resolve.
-      const requestedAgentId = requestedAgent ? normalizeAgentId(requestedAgent) : undefined;
-      const knownAgent = requestedAgentId ? listAgentIds(cfg).includes(requestedAgentId) : false;
-      // No usable owner named and no sole ambient owner: `channels remove` needs `--agent <id>`.
-      const ownerRequired = !knownAgent && tryResolveAgentOperationAgentId(cfg) === undefined;
-      const agentFlag = knownAgent
-        ? ` --agent ${requestedAgentId}`
-        : ownerRequired
+      const knownAgentId =
+        requestedAgent && listAgentIds(cfg).includes(requestedAgent) ? requestedAgent : undefined;
+      const invalidAgent = requestedAgent !== undefined && knownAgentId === undefined;
+      const ownerRequired =
+        requestedAgent === undefined && tryResolveAgentOperationAgentId(cfg) === undefined;
+      const agentFlag = knownAgentId
+        ? ` --agent ${knownAgentId}`
+        : invalidAgent || ownerRequired
           ? " --agent <id>"
           : "";
       const ownerHint = ownerRequired
         ? ` This profile has several explicit agents and no system agent, so replace <id> with one from ${formatRecoveryCommand("openclaw agents list")}.`
-        : "";
-      // `channels list` scopes to the ambient owner's workspace, which may differ from `--agent`.
-      const removalAgentId = knownAgent ? requestedAgentId : ambientOwner;
+        : invalidAgent
+          ? ` "${requestedAgent}" is not a configured agent, so replace <id> with one from ${formatRecoveryCommand("openclaw agents list")}.`
+          : "";
       const listScopeHint =
-        ambientOwner === undefined || ambientOwner !== removalAgentId
+        ambientOwner === undefined || ambientOwner !== knownAgentId
           ? ` (it can omit channels that are installed only in another agent's workspace)`
           : "";
 
