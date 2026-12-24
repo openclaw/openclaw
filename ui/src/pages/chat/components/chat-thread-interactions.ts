@@ -77,9 +77,10 @@ export type ChatThreadState = Parameters<typeof createAsyncQuestionPresentation>
   threadElement?: HTMLElement;
   commentPins?: ChatCommentPinsHandle;
   observedWorkRun?: { sessionKey: string; runId: string };
-  standaloneTalkStatusRun?: {
+  talkStatusPlacement?: {
     sessionKey: string;
     runId: string;
+    standalone: boolean;
   };
   readerExpandedWork?: { sessionKey: string; keys: ReadonlySet<string> };
   search: TranscriptSearchState;
@@ -340,7 +341,7 @@ export function resetTranscriptSession(paneId: string, owner?: ParentNode): void
   if (state) {
     state.asyncQuestionDrafts = new Map();
     state.observedWorkRun = undefined;
-    state.standaloneTalkStatusRun = undefined;
+    state.talkStatusPlacement = undefined;
     state.readerExpandedWork = undefined;
     state.search.reset();
   }

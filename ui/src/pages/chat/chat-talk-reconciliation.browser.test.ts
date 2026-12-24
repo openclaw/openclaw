@@ -135,11 +135,17 @@ it.each([true, false])("scopes the Working row to one run (Talk active: %s)", as
   await expect.poll(() => fixture!.querySelectorAll(".chat-group.assistant").length).toBe(1);
 });
 
-it.each(["direct", "idle gap", "readback only"])(
+it.each(["direct", "idle gap", "readback only", "during consult", "standalone"])(
   "scopes the Working row while a prior caption awaits history (%s)",
   async (scenario) => {
-    const idleGap = scenario !== "direct";
-    const readbackOnly = scenario === "readback only";
+    const lateSpeech = scenario !== "direct";
+    const duringConsult = scenario === "during consult" || scenario === "standalone";
+    const savedQuestion = scenario === "readback only" || duringConsult;
+    const question = {
+      role: "user",
+      content: "Fetch the news.",
+      __openclaw: { id: "voice:call:1" },
+    };
     await page.viewport(1440, 900);
     fixture = createComposerContainer();
     fixture.style.cssText = "display:block;height:900px;width:100%";
@@ -156,9 +162,8 @@ it.each(["direct", "idle gap", "readback only"])(
       runActive: true,
       stream: null,
       streamStartedAt: Date.now(),
-      messages: readbackOnly
-        ? [{ role: "user", content: "Fetch the news.", __openclaw: { id: "voice:call:1" } }, prior]
-        : [prior],
+      messages:
+        scenario === "standalone" ? [question] : savedQuestion ? [question, prior] : [prior],
       readRealtimeTalkConversation: () => [
         {
           id: "rt-1",
@@ -172,10 +177,12 @@ it.each(["direct", "idle gap", "readback only"])(
     const groups = () =>
       fixture!.querySelectorAll(".chat-group.assistant:not(.agent-chat__voice-turn)").length;
     renderChatPropsInto(fixture, props);
-    await expect.poll(groups).toBe(readbackOnly ? 1 : 2);
-    if (idleGap) {
-      props.runId = null;
-      props.runActive = false;
+    await expect.poll(groups).toBe(savedQuestion ? 1 : 2);
+    if (lateSpeech) {
+      if (!duringConsult) {
+        props.runId = null;
+        props.runActive = false;
+      }
       const pending = props.readRealtimeTalkConversation!();
       props.readRealtimeTalkConversation = () => [
         ...pending,
@@ -192,18 +199,27 @@ it.each(["direct", "idle gap", "readback only"])(
       await expect.poll(groups).toBe(1);
       props.runActive = true;
     }
+    const saveSpeech = async () => {
+      props.messages = [
+        question,
+        lateSpeech
+          ? { role: "assistant", content: "Checking.", __openclaw: { id: "voice:call:2" } }
+          : prior,
+      ];
+      renderChatPropsInto(fixture!, props);
+      await expect.poll(() => fixture!.querySelector(".agent-chat__voice-turn")).toBeNull();
+    };
+    if (duringConsult) {
+      await saveSpeech();
+      expect(groups()).toBe(scenario === "standalone" ? 2 : 1);
+    }
     props.runId = "later-typed-run";
     renderChatPropsInto(fixture, props);
     await expect.poll(groups).toBe(1);
-    props.messages = [
-      { role: "user", content: "Fetch the news.", __openclaw: { id: "voice:call:1" } },
-      idleGap
-        ? { role: "assistant", content: "Checking.", __openclaw: { id: "voice:call:2" } }
-        : prior,
-    ];
-    renderChatPropsInto(fixture, props);
-    await expect.poll(() => fixture!.querySelector(".agent-chat__voice-turn")).toBeNull();
-    expect(groups()).toBe(1);
+    if (!duringConsult) {
+      await saveSpeech();
+      expect(groups()).toBe(1);
+    }
     props.readRealtimeTalkConversation = () => [
       { id: "rt-2", role: "user", text: "Next question.", isStreaming: true },
     ];
@@ -214,8 +230,8 @@ it.each(["direct", "idle gap", "readback only"])(
   },
 );
 
-it.each([false, true])(
-  "advances speech only across saved captions (intervening typed turn: %s)",
+it.each(["none", "typed", "compaction"])(
+  "advances speech only across saved captions (intervening row: %s)",
   async (intervening) => {
     await page.viewport(1440, 900);
     fixture = createComposerContainer();
@@ -223,8 +239,10 @@ it.each([false, true])(
     document.body.append(fixture);
     const typed = { role: "assistant", content: "Typed answer.", __openclaw: { id: "m-1" } };
     const props = createChatProps({
-      transcript: createChatTranscript(() => "talk-handoff", { canFollowEnd: () => true }),
-      paneId: "talk-handoff",
+      transcript: createChatTranscript(() => `talk-handoff-${intervening}`, {
+        canFollowEnd: () => true,
+      }),
+      paneId: `talk-handoff-${intervening}`,
       assistantName: "Assistant",
       realtimeTalkActive: true,
       messages: [typed],
@@ -252,17 +270,20 @@ it.each([false, true])(
         element.textContent?.trim(),
       );
     await expect.poll(() => order().length).toBe(3);
-    const followUp = {
-      role: "user",
-      content: "Typed follow-up.",
-      __openclaw: { id: "typed-later" },
-    };
-    if (intervening) {
-      props.messages = [typed, followUp];
+    if (intervening !== "none") {
+      const row =
+        intervening === "typed"
+          ? { role: "user", content: "Typed follow-up.", __openclaw: { id: "typed-later" } }
+          : { role: "system", __openclaw: { kind: "compaction", id: "boundary" } };
+      props.messages = [typed, row];
       renderChatPropsInto(fixture, props);
-      await expect
-        .poll(order)
-        .toEqual(["Typed answer.", "Spoken question.", "Spoken answer.", "Typed follow-up."]);
+      if (intervening === "typed") {
+        await expect
+          .poll(order)
+          .toEqual(["Typed answer.", "Spoken question.", "Spoken answer.", "Typed follow-up."]);
+      } else {
+        await expect.poll(() => fixture!.querySelector(".chat-compaction-activity")).not.toBeNull();
+      }
     }
     props.messages = [
       ...props.messages,
@@ -271,12 +292,17 @@ it.each([false, true])(
     renderChatPropsInto(fixture, props);
     await expect
       .poll(() => fixture!.querySelectorAll(".chat-text").length)
-      .toBe(intervening ? 3 : 2);
+      .toBe(intervening === "typed" ? 3 : 2);
     await expect
       .poll(order)
       .toEqual(
-        intervening
-          ? ["Typed answer.", "Spoken answer.", "Typed follow-up.", "Spoken question."]
+        intervening !== "none"
+          ? [
+              "Typed answer.",
+              "Spoken answer.",
+              ...(intervening === "typed" ? ["Typed follow-up."] : []),
+              "Spoken question.",
+            ]
           : ["Typed answer.", "Spoken question.", "Spoken answer."],
       );
   },

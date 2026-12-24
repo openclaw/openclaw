@@ -4,6 +4,7 @@ import { projectPresentation } from "../../../lib/reactive/presentation.ts";
 import type { ChatAvatarProps } from "../chat-avatar-view.tsx";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import type { ChatThreadProps } from "./chat-thread-interactions.ts";
+import type { TranscriptRow } from "./chat-transcript-layout.ts";
 import { createTranscriptMemo, transcriptArraysEqual } from "./chat-transcript-memo.ts";
 
 const persistedMessageIds = createTranscriptMemo<Set<string | null>>();
@@ -43,17 +44,27 @@ export function projectRealtimeTalkConversation(
   const hasEntries = createMemo(() => captions().turns.some((turn) => !turn.replacement));
   return {
     hasEntries,
-    hasVisibleEntries: createMemo(() => presented() && hasEntries()),
+    presented,
     replacedCaptionIds: createMemo(() => captions().replaced, {
       equals: (left, right) => left.size === right.size && [...left].every((id) => right.has(id)),
     }),
-    blocks(messageRowKeysById: ReadonlyMap<string, string>) {
+    blocks(messageRowKeysById: ReadonlyMap<string, string>, rows: readonly TranscriptRow[]) {
       const successors = () =>
-        visibleSuccessors(messageRowKeysById, [], () => {
+        visibleSuccessors(messageRowKeysById, [rows], () => {
+          const positions = new Map(rows.map((row, index) => [row.key, index]));
           const next = new Map<string | null, string>();
           let previous: string | null = null;
-          for (const id of messageRowKeysById.keys()) {
-            next.set(previous, id);
+          // Rows without a message ID, such as compaction markers, also break adjacency.
+          let previousIndex: number | undefined = -1;
+          for (const [id, key] of messageRowKeysById) {
+            const index = positions.get(key);
+            if (
+              previousIndex !== undefined &&
+              (index === previousIndex || index === previousIndex + 1)
+            ) {
+              next.set(previous, id);
+            }
+            previousIndex = index;
             previous = id;
           }
           return next;
