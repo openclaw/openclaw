@@ -325,8 +325,10 @@ openclaw workboard dispatch [--board <id>] [--json]
 id prefix.
 
 <Warning>
-After an update, let the Gateway finish activation or rollback. Then stop it before the first local command, including `list`, which can upgrade the database.
-Stop the Gateway before `create`, `move`, or data-only dispatch. A connection error does not confirm shutdown. While the Gateway runs, use the Control UI or RPC for changes.
+After an update, let the Gateway finish activation or rollback. Stop it before the first local command: even `list` can upgrade the database.
+Stop it before `create`, `move`, or data-only dispatch. A connection error does not confirm shutdown. While running, use the Control UI or RPC.
+
+Before downgrading, [restore a matching backup](/cli/update/repair-and-recovery#downgrade). An older writer can leave new session links invisible.
 </Warning>
 
 See [Workboard CLI](/cli/workboard) for full flags and JSON output.
