@@ -171,7 +171,11 @@ export async function runCronSessionTurn(
         : undefined;
     const route = delivery
       ? delivery.resolvedDelivery.ok
-        ? delivery.resolvedDelivery
+        ? {
+            ...delivery.resolvedDelivery,
+            // An omitted account means the default at admission; pin it so a later default can't redirect the send.
+            accountId: delivery.resolvedDelivery.accountId ?? DEFAULT_ACCOUNT_ID,
+          }
         : undefined
       : params.deliveryContext;
     let checkedDeliveryConfig: OpenClawConfig | undefined;
@@ -196,8 +200,7 @@ export async function runCronSessionTurn(
             route &&
             current.resolvedDelivery.channel === route.channel &&
             current.resolvedDelivery.to === route.to &&
-            (current.resolvedDelivery.accountId ?? DEFAULT_ACCOUNT_ID) ===
-              (route.accountId ?? DEFAULT_ACCOUNT_ID) &&
+            (current.resolvedDelivery.accountId ?? DEFAULT_ACCOUNT_ID) === route.accountId &&
             sameDeliveryThread(current.resolvedDelivery, route.threadId);
         if (!current.deliveryRequested || !sameRoute) {
           throw new Error(
