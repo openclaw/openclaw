@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   compareStableReleases,
   evaluatePluginSdkShippedSurface,
+  matchesWorkspaceCutover,
   parsePluginSdkShippedSurface,
   typedPluginSdkSubpaths,
   type PluginSdkShippedSurface,
@@ -106,6 +107,43 @@ describe("shipped Plugin SDK removal authorization", () => {
       ]);
     },
   );
+});
+
+it("limits the workspace cutover to the exact shipped snapshot and five-name diff", () => {
+  const subpath = "agent-workspace-runtime";
+  const names = [
+    "AgentWorkspaceMemoryCopyV1",
+    "admitAgentWorkspaceMemoryResource",
+    "listAgentWorkspaceMemoryResourceIds",
+    "normalizeMemoryArtifactRelativePath",
+    "withAgentWorkspaceMemoryCopy",
+  ];
+  const shipped = {
+    ...inventory,
+    release: "v2026.12.19",
+    commit: "52db31dfe20cd9f0021df2f2d87cd6956f94a407",
+    entrypoints: { [subpath]: [...names, "getAgentWorkspaceAccess"] },
+  };
+  const diff = evaluatePluginSdkShippedSurface(
+    shipped,
+    new Map([[subpath, ["getAgentWorkspaceAccess"]]]),
+    [],
+    now,
+  );
+  const finding = { subpath, missingSubpath: false, names };
+  expect(diff).toEqual([finding]);
+  expect(matchesWorkspaceCutover(shipped, finding)).toBe(true);
+  expect(matchesWorkspaceCutover({ ...shipped, release: "v2026.12.20" }, finding)).toBe(false);
+  expect(matchesWorkspaceCutover({ ...shipped, commit: inventory.commit }, finding)).toBe(false);
+  for (const change of [
+    { subpath: "other" },
+    { missingSubpath: true },
+    { names: names.slice(1) },
+    { names: [...names, "getAgentWorkspaceAccess"] },
+    { names: [...names.slice(1), "getAgentWorkspaceAccess"] },
+  ]) {
+    expect(matchesWorkspaceCutover(shipped, { ...finding, ...change })).toBe(false);
+  }
 });
 
 describe("shipped inventory inputs", () => {
