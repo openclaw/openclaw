@@ -1,3 +1,4 @@
+import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   tryResolveAgentOperationAgentId,
@@ -73,24 +74,24 @@ export async function channelsRemoveCommand(
       let channel: ChatChannel | null = normalizeChannelId(rawChannel);
       let accountId = selectedAccountId;
       const deleteConfig = Boolean(opts.delete);
-      // Several explicit agents without a system agent: these retries fail during
-      // channel discovery until the caller names an owner, and `channels list`
-      // skips that agent's workspace-only plugins.
+      const requestedAgent = normalizeOptionalString(opts.agent);
+      const ambientOwner = tryResolveAmbientOwnerAgentId(cfg);
+      // No system agent: `channels remove` needs an explicit owner until the caller names one.
       const ownerRequired =
-        opts.agent === undefined && tryResolveAgentOperationAgentId(cfg) === undefined;
-      const agentFlag = opts.agent
-        ? ` --agent ${opts.agent}`
+        requestedAgent === undefined && tryResolveAgentOperationAgentId(cfg) === undefined;
+      const agentFlag = requestedAgent
+        ? ` --agent ${requestedAgent}`
         : ownerRequired
           ? " --agent <id>"
           : "";
       const ownerHint = ownerRequired
         ? ` This profile has several explicit agents and no system agent, so replace <id> with one from ${formatRecoveryCommand("openclaw agents list")}.`
         : "";
-      // `channels list` picks its workspace from the ambient owner, not `--agent`, so it
-      // omits workspace-only channels whenever that owner is unset, even if `--agent` was given.
+      // `channels list` scopes to the ambient owner's workspace, which may differ from `--agent`.
+      const removalAgentId = requestedAgent ? normalizeAgentId(requestedAgent) : ambientOwner;
       const listScopeHint =
-        tryResolveAmbientOwnerAgentId(cfg) === undefined
-          ? ` (it omits channels installed only in an agent workspace until a system agent is set)`
+        ambientOwner === undefined || ambientOwner !== removalAgentId
+          ? ` (it can omit channels that are installed only in another agent's workspace)`
           : "";
 
       if (useWizard && prompter) {

@@ -448,7 +448,7 @@ describe("channelsRemoveCommand", () => {
     );
     expect(wizardRefusal).toContain("openclaw --profile default agents list");
     expect(wizardRefusal).toContain("several explicit agents and no system agent");
-    expect(wizardRefusal).toContain("omits channels installed only in an agent workspace");
+    expect(wizardRefusal).toContain("installed only in another agent's workspace");
 
     runtime.error.mockClear();
     runtime.exit.mockClear();
@@ -459,7 +459,38 @@ describe("channelsRemoveCommand", () => {
     );
     expect(agentRefusal).not.toContain("--agent <id>");
     expect(agentRefusal).not.toContain("several explicit agents and no system agent");
-    expect(agentRefusal).toContain("omits channels installed only in an agent workspace");
+    expect(agentRefusal).toContain("installed only in another agent's workspace");
+
+    runtime.error.mockClear();
+    runtime.exit.mockClear();
+    await channelsRemoveCommand({ agent: "" }, runtime, { hasFlags: false });
+    const blankRefusal = runtime.error.mock.calls[0]?.[0];
+    expect(blankRefusal).toContain("channels remove --agent <id> --channel <id> --account <id>");
+    expect(blankRefusal).toContain("openclaw --profile default agents list");
+  });
+
+  it("qualifies the list hint when the system agent differs from the removal agent", async () => {
+    configMocks.readConfigFileSnapshot.mockResolvedValue(
+      createTestConfigSnapshot({
+        agents: {
+          ownership: "explicit",
+          defaults: { systemAgent: { agentId: "research" } },
+          entries: { ops: {}, research: {} },
+        },
+        channels: { telegram: { botToken: "123:abc", enabled: true } },
+      }),
+    );
+
+    vi.stubEnv("OPENCLAW_PROFILE", "default");
+    terminalMocks.isTerminalInteractive.mockReturnValue(false);
+    prompterMocks.intro.mockClear();
+    await channelsRemoveCommand({ agent: "ops" }, runtime, { hasFlags: false });
+
+    const refusal = runtime.error.mock.calls[0]?.[0];
+    expect(refusal).toContain(
+      "openclaw --profile default channels remove --agent ops --channel <id> --account <id>",
+    );
+    expect(refusal).toContain("installed only in another agent's workspace");
   });
 
   it("refuses a fresh no-op deletion result before runtime, lifecycle, or config effects", async () => {
