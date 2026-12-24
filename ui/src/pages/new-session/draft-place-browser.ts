@@ -397,9 +397,6 @@ export class DraftPlaceBrowser {
         continue;
       }
       folders.add(folder);
-      if (folders.size >= 4) {
-        break;
-      }
     }
     return Array.from(folders, (folder): ProjectRecent => ({
       kind: "folder",

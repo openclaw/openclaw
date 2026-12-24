@@ -139,7 +139,7 @@ function createBrowser(
 }
 
 describe("DraftPlaceBrowser", () => {
-  it("deduplicates Gateway locations, caps newest-first, and ignores historical node folders", () => {
+  it("keeps all distinct Gateway folders newest-first and excludes node and device folders", () => {
     const { browser } = createBrowser(async () => ({ projects: [] }));
     expect(
       browser.resolveProjectRecents({
@@ -151,7 +151,8 @@ describe("DraftPlaceBrowser", () => {
           { execCwd: "/preferred/selected", worktree: { repoRoot: "/ignored/worktree" } },
           { worktree: { repoRoot: "/worktree/one" } },
           { execCwd: "  /cwd/two  " },
-          { worktree: { repoRoot: "/capped/out" } },
+          { execCwd: "/gateway/repo" },
+          { worktree: { repoRoot: "/work/Alpha" } },
         ],
         workspace: "/workspace",
         workspaceRoots: [],
@@ -162,6 +163,7 @@ describe("DraftPlaceBrowser", () => {
       { kind: "folder", folder: "/preferred/selected", displayName: "selected" },
       { kind: "folder", folder: "/worktree/one", displayName: "one" },
       { kind: "folder", folder: "/cwd/two", displayName: "two" },
+      { kind: "folder", folder: "/work/Alpha", displayName: "Alpha" },
     ]);
   });
 
