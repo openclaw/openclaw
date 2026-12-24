@@ -180,6 +180,75 @@ it.each([true, false])("scopes the Working row to one run (Talk active: %s)", as
   await expect.poll(() => fixture!.querySelectorAll(".chat-group.assistant").length).toBe(1);
 });
 
+it.each([false, true])(
+  "scopes the Working row while a prior caption awaits history (idle gap: %s)",
+  async (idleGap) => {
+    await page.viewport(1440, 900);
+    fixture = createComposerContainer();
+    fixture.style.cssText = "display:block;height:900px;width:100%";
+    document.body.append(fixture);
+    const prior = { role: "assistant", content: "Prior answer.", __openclaw: { id: "prior" } };
+    const props = createChatProps({
+      transcript: createChatTranscript(() => "talk-pending", { canFollowEnd: () => true }),
+      paneId: "talk-pending",
+      realtimeTalkActive: true,
+      runId: "consult-run",
+      runActive: true,
+      stream: null,
+      streamStartedAt: Date.now(),
+      messages: [prior],
+      readRealtimeTalkConversation: () => [
+        {
+          id: "rt-1",
+          role: "user",
+          text: "Fetch the news.",
+          isStreaming: false,
+          transcriptId: "voice:call:1",
+        },
+      ],
+    });
+    const groups = () =>
+      fixture!.querySelectorAll(".chat-group.assistant:not(.agent-chat__voice-turn)").length;
+    renderChatPropsInto(fixture, props);
+    await expect.poll(groups).toBe(2);
+    if (idleGap) {
+      props.runId = null;
+      props.runActive = false;
+      const pending = props.readRealtimeTalkConversation!();
+      props.readRealtimeTalkConversation = () => [
+        ...pending,
+        {
+          id: "late",
+          role: "assistant",
+          text: "Checking.",
+          isStreaming: false,
+          transcriptId: "voice:call:2",
+        },
+      ];
+      renderChatPropsInto(fixture, props);
+      await expect.poll(groups).toBe(1);
+      props.runActive = true;
+    }
+    props.runId = "later-typed-run";
+    renderChatPropsInto(fixture, props);
+    await expect.poll(groups).toBe(1);
+    props.messages = [
+      { role: "user", content: "Fetch the news.", __openclaw: { id: "voice:call:1" } },
+      idleGap
+        ? { role: "assistant", content: "Checking.", __openclaw: { id: "voice:call:2" } }
+        : prior,
+    ];
+    renderChatPropsInto(fixture, props);
+    await expect.poll(() => fixture!.querySelector(".agent-chat__voice-turn")).toBeNull();
+    expect(groups()).toBe(1);
+    props.readRealtimeTalkConversation = () => [
+      { id: "rt-2", role: "user", text: "Next question.", isStreaming: true },
+    ];
+    renderChatPropsInto(fixture, props);
+    await expect.poll(groups).toBe(2);
+  },
+);
+
 it("keeps a saved voice turn above the live captions that followed it", async () => {
   await page.viewport(1440, 900);
   fixture = createComposerContainer();
