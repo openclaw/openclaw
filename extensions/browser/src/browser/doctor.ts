@@ -192,28 +192,24 @@ export function buildBrowserDoctorReport(params: {
       status: status.cdpReady
         ? "pass"
         : status.cdpBlockedByPolicy
-          ? "fail"
+          ? "info"
           : status.running
             ? "fail"
             : "info",
       summary: status.cdpReady
         ? "CDP WebSocket is reachable"
         : status.cdpBlockedByPolicy
-          ? `CDP WebSocket ${status.cdpUrl ? `(${status.cdpUrl}) ` : ""}is blocked by the browser SSRF policy`
+          ? "CDP WebSocket was not exercised; the passive HTTP inventory was denied by the browser SSRF policy"
           : status.running
             ? "CDP WebSocket is not reachable"
             : "Browser is not currently running",
       ...(status.cdpReady
         ? {}
-        : status.cdpBlockedByPolicy
-          ? {
-              fixHint: status.cdpBlockRemedy,
-            }
-          : !status.running
-            ? {}
-            : {
-                fixHint: "Check Chrome launch logs, stale locks, proxy env, and port conflicts.",
-              }),
+        : status.cdpBlockedByPolicy || !status.running
+          ? {}
+          : {
+              fixHint: "Check Chrome launch logs, stale locks, proxy env, and port conflicts.",
+            }),
     });
 
     if (status.graphics) {

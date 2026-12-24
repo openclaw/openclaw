@@ -144,12 +144,15 @@ it("reports an SSRF policy block as its own failing CDP state with a fix hint", 
     cdpUrl: "http://100.64.250.4:9223",
   });
   expect(report.ok).toBe(false);
-  for (const id of ["cdp-http", "cdp-websocket"]) {
-    const cdpCheck = check(report, id);
-    expect(cdpCheck?.status).toBe("fail");
-    expect(cdpCheck?.summary).toContain("blocked by the browser SSRF policy");
-    expect(cdpCheck?.fixHint).toContain("browser.ssrfPolicy.allowedHostnames");
-  }
+  const httpCheck = check(report, "cdp-http");
+  expect(httpCheck?.status).toBe("fail");
+  expect(httpCheck?.summary).toContain("blocked by the browser SSRF policy");
+  expect(httpCheck?.fixHint).toContain("browser.ssrfPolicy.allowedHostnames");
+  // Passive inventory only exercised HTTP; the WebSocket check was not run.
+  const wsCheck = check(report, "cdp-websocket");
+  expect(wsCheck?.status).toBe("info");
+  expect(wsCheck?.summary).toContain("was not exercised");
+  expect(wsCheck?.fixHint).toBeUndefined();
 });
 
 it("surfaces a blocklist denial with its specific remedy", () => {
