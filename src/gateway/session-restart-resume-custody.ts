@@ -206,22 +206,22 @@ export async function prepareRestartCompletionCustody(
     const byRunId = new Map<string, SubagentRunRecord[]>();
     let resolved = 0;
     const findByRunId = function* (runId: string) {
-      yield* byRunId.get(runId) ?? [];
-      while (resolved < candidates.length) {
-        const entry = candidates[resolved++]!;
-        const entryRunId = resolveRunId(entry);
-        if (entryRunId === undefined) {
-          continue;
+      for (let index = 0; ; index++) {
+        let wake = byRunId.get(runId)?.[index];
+        while (!wake && resolved < candidates.length) {
+          const entry = candidates[resolved++]!;
+          const entryRunId = resolveRunId(entry);
+          if (entryRunId !== undefined) {
+            const wakes = byRunId.get(entryRunId) ?? [];
+            wakes.push(entry);
+            byRunId.set(entryRunId, wakes);
+          }
+          wake = byRunId.get(runId)?.[index];
         }
-        const wakes = byRunId.get(entryRunId);
-        if (wakes) {
-          wakes.push(entry);
-        } else {
-          byRunId.set(entryRunId, [entry]);
+        if (!wake) {
+          return;
         }
-        if (entryRunId === runId) {
-          yield entry;
-        }
+        yield wake;
       }
     };
     recoveredWakes = { revision, sessionKey, agentId, runsById, findByRunId };
