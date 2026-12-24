@@ -1,6 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterAll, afterEach, assert, beforeEach, describe, expect, test, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  assert,
+  beforeEach,
+  describe,
+  expect,
+  onTestFinished,
+  test,
+  vi,
+} from "vitest";
 import { WebSocket } from "ws";
 import { buildDeviceAuthPayloadV3 } from "../../packages/gateway-client/src/device-auth.js";
 import {
@@ -104,8 +114,8 @@ async function closeSharedProxyGateway(): Promise<void> {
   }
 }
 
-async function sharedProxyPort() {
-  sharedProxyGateway ??= await createGatewaySuiteHarness();
+async function sharedProxyPort(port?: number) {
+  sharedProxyGateway ??= await createGatewaySuiteHarness({ port });
   return sharedProxyGateway.port;
 }
 
@@ -146,6 +156,7 @@ async function writeGatewayAuthConfig(params: {
   deviceAutoApprove?: { enabled?: boolean; scopes?: string[] };
   narrowToDeviceGrant?: boolean;
   identityScopes?: GatewayAuthConfig["identityScopes"];
+  allowUsers?: string[];
 }): Promise<void> {
   testState.gatewayAuth = undefined;
   await writeConfigFile({
@@ -159,7 +170,7 @@ async function writeGatewayAuthConfig(params: {
           ...(params.mode === "trusted-proxy"
             ? {
                 requiredHeaders: ["x-forwarded-proto"],
-                allowUsers: ["operator@example.com"],
+                allowUsers: params.allowUsers ?? ["operator@example.com"],
                 allowLoopback: true,
               }
             : {}),
@@ -708,6 +719,46 @@ describe("trusted-proxy operator device auto-approval", () => {
     expect(paired?.approvedScopes).toEqual(["operator.read"]);
     expect(paired?.approvedVia).not.toBe("trusted-proxy");
   });
+});
+
+test("keeps a person's browser sign-in when the list of allowed users changes around them", async () => {
+  onTestFinished(closeSharedProxyGateway);
+  const identityPath = deviceIdentityPath("allowed-users-change");
+  let port: number | undefined;
+  const allow = async (allowUsers: string[]) => {
+    await closeSharedProxyGateway();
+    await writeGatewayAuthConfig({
+      mode: "trusted-proxy",
+      deviceAutoApprove: { enabled: true, scopes: READ_WRITE },
+      identityScopes: { "operator@example.com": ["operator.approvals"] },
+      allowUsers,
+    });
+  };
+  const connect = async (scopes: string[], deviceToken?: string) => {
+    port = await sharedProxyPort(port);
+    const response = await withBrowserWs(port, trustedProxyHeaders(), (ws) =>
+      connectReq(ws, {
+        client: CONTROL_UI_CLIENT,
+        deviceIdentityPath: identityPath,
+        scopes,
+        skipDefaultAuth: true,
+        deviceToken,
+      }),
+    );
+    const auth = asOptionalRecord(asOptionalRecord(response.payload)?.auth);
+    return { ok: response.ok, deviceToken: auth?.deviceToken };
+  };
+  const requested = READ_WRITE.toReversed();
+  await allow(["operator@example.com"]);
+  const deviceToken = String((await connect(requested)).deviceToken);
+  expect(deviceToken).toMatch(/^person\./);
+
+  await allow(["operator@example.com", "added@example.com"]);
+  expect(await connect(requested)).toEqual({ ok: true, deviceToken });
+
+  await allow(["added@example.com"]);
+  expect((await connect(requested)).ok).toBe(false);
+  expect((await connect(WITH_APPROVALS, deviceToken)).ok).toBe(false);
 });
 
 test("caps personal proxy replays without replacing their approved grant", async () => {
