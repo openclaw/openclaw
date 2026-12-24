@@ -18,7 +18,7 @@ import { uniqueValues } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveActiveMemoryRecallSources } from "./active-memory-session-sources.js";
 import { mergeHybridResults, selectHybridSearchResults } from "./hybrid.js";
 import { tokenizeFtsQuery } from "./keyword-query.js";
-import { runMemoryIndexState } from "./manager-cpu-worker-runtime.js";
+import { runAsTriggerRecall, runMemoryIndexState } from "./manager-cpu-worker-runtime.js";
 import {
   createMemoryEmbeddingOperationError,
   isMemoryEmbeddingOperationError,
@@ -80,14 +80,18 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
           }
           return result;
         });
-    const results = await this.searchCandidates(normalizedQuery, {
-      ...opts,
-      maxResults: candidateMaxResults,
-      minScore,
-      onPartialResults: opts?.onPartialResults
-        ? (partial) => opts.onPartialResults?.(partial && selectResults(partial))
-        : undefined,
-    });
+    const readCandidates = () =>
+      this.searchCandidates(normalizedQuery, {
+        ...opts,
+        maxResults: candidateMaxResults,
+        minScore,
+        onPartialResults: opts?.onPartialResults
+          ? (partial) => opts.onPartialResults?.(partial && selectResults(partial))
+          : undefined,
+      });
+    const results = await (opts?.purpose === "trigger-recall"
+      ? runAsTriggerRecall(readCandidates)
+      : readCandidates());
     return selectResults(results);
   }
 

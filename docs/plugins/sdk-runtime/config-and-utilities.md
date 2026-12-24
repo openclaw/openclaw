@@ -130,7 +130,6 @@ a numeric limit for older hosts.
 - `reader`, `file-reader`, and `compute` workers default to a 512 MiB V8 old-generation limit; `workerOptions.resourceLimits` overrides it. Native allocations, buffers, and WASM memory are not limited.
 - Tasks start in FIFO order but parallel tasks can finish out of order. Use a serial class when completion order matters.
 - `burstIdleTimeoutMs` retires workers beyond the first sooner than `idleTimeoutMs`.
-- `new WorkerTaskPool(options, { retainOneIdleWorker: true })` keeps the newest idle worker past `idleTimeoutMs`, for work with a deadline that a cold worker start can miss. Critical memory pressure still retires it.
 - `prepareWorker()` can return `temporaryDirectory` and an async `releaseResources()` callback. Both clean up after the worker exits or if construction fails.
 - If termination fails, retry `close()` on the same pool and dispose dependent files only after it succeeds. `onRetirementFailure(error)` observes the failure. The pool calls `onInputConsumed` after preparation and shutdown finish.
 - An input factory must not await the same pool's `close()`. The `run()` signal does not cancel work awaited inside the factory, so cancel that work before awaiting `close()`. Handle errors from `close()` even when `run()` already rejected.
