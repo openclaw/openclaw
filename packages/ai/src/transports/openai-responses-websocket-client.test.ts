@@ -637,7 +637,7 @@ describe("native OpenAI Responses WebSocket client integration", () => {
     });
   });
 
-  it.for(["websocket", "duplicate", "changed"] as const)(
+  it.for(["websocket", "duplicate", "changed", "tier recovery"] as const)(
     "applies final policy once and checks the actual HTTP retry after socket setup (%s)",
     async (scenario, { onTestFinished }) => {
       const {
@@ -656,7 +656,18 @@ describe("native OpenAI Responses WebSocket client integration", () => {
         transport.responseBatches.push(reply("resp_socket", "ok"));
       } else {
         transport.handshakeMessages.push({ type: "error", error: new Error("connect failed") });
-        transport.sdkOutcomes.push(new Error(rejection), sdkCompletion("resp_retry"));
+        if (scenario === "tier recovery") {
+          const rejectTier = () =>
+            Object.assign(new Error("Invalid service_tier argument"), { status: 400 });
+          transport.sdkOutcomes.push(
+            rejectTier(),
+            new Error(rejection),
+            rejectTier(),
+            sdkCompletion("resp_retry"),
+          );
+        } else {
+          transport.sdkOutcomes.push(new Error(rejection), sdkCompletion("resp_retry"));
+        }
       }
       // A replacement hook can pin both the effort and normally varying turn metadata.
       const policy = vi.fn(async (payload: unknown) => {
@@ -666,6 +677,7 @@ describe("native OpenAI Responses WebSocket client integration", () => {
         return {
           ...payload,
           metadata: { stable: "yes" },
+          ...(scenario === "tier recovery" ? { service_tier: "priority" } : {}),
           reasoning: scenario === "changed" ? payload.reasoning : { effort: "high" },
         };
       });
@@ -705,8 +717,15 @@ describe("native OpenAI Responses WebSocket client integration", () => {
       });
       const second = await request("low");
       expect(policy).toHaveBeenCalledTimes(2);
-      if (scenario === "duplicate") {
-        expectCounts(0, 1);
+      if (scenario !== "changed") {
+        expectCounts(0, scenario === "tier recovery" ? 3 : 1);
+        if (scenario === "tier recovery") {
+          expect(transport.sdkRequests.map((body) => body.service_tier)).toEqual([
+            "priority",
+            "default",
+            "priority",
+          ]);
+        }
         expect(second.errorMessage).toContain(rejection);
         expect(
           readSessionForkContext({ runId, model, modelId: model.id }).preparedRequest,

@@ -321,6 +321,7 @@ async function recordProviderPrompt(params: {
   encode?: boolean;
   preparedRequest?: PreparedProviderRequest;
   thinking?: ProviderPromptState[typeof thinkingAttempt];
+  retry?: ThinkingRetry;
 }) {
   const scope = stableStringify({
     provider: params.model.provider,
@@ -366,8 +367,7 @@ async function recordProviderPrompt(params: {
   if (snapshot.wire && params.thinking && params.preparedRequest) {
     const { digest, scopeDigest } = snapshot;
     const api = params.preparedRequest.model.api;
-    const { retry } = params.thinking;
-    params.thinking.retry = undefined;
+    const { retry } = params;
     if (retry?.scopeDigest === scopeDigest && retry.digest === digest && retry.api === api) {
       params.thinking.current = retry;
       throw retry.error;
@@ -454,7 +454,11 @@ export function wrapStreamFnWithProviderPromptState<T>(params: {
     const summary = checkpointSummaryRequest.getStore();
     const state: ProviderPromptState = params.persistent && summary ? {} : params.state;
     const thinking = summary ? undefined : state[thinkingAttempt];
+    // Transport recovery can encode several bodies in one model call. Check
+    // each one, then leave the next independent call free to send again.
+    const retry = thinking?.retry;
     if (thinking) {
+      thinking.retry = undefined;
       thinking.current = undefined;
     }
     state.lastAttempt = undefined;
@@ -578,6 +582,7 @@ export function wrapStreamFnWithProviderPromptState<T>(params: {
         effectiveContextTokenBudget: params.effectiveContextTokenBudget,
         encode: true,
         thinking,
+        retry,
       });
       const wire = state.lastAttempt?.wire;
       if (wire) {

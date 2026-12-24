@@ -480,9 +480,10 @@ describe("provider prompt state", () => {
         await retry;
       }
       expect(send).toHaveBeenCalledTimes(2);
-      await request("high", {});
-      reject();
-      await request("low", {}, { ...model, baseUrl: "https://second.example.test" });
+      // An independent call at the same level has no pending rejection.
+      await request("low", {});
+      reject("medium");
+      await request("medium", {}, { ...model, baseUrl: "https://second.example.test" });
       expect(send).toHaveBeenCalledTimes(4);
     } finally {
       clearProviderPromptState(runId);
