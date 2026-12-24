@@ -15,7 +15,6 @@ export const mcpAuthStatusHandlers: GatewayRequestHandlers = {
     "mcp.authStatus",
     validateMcpAuthStatusParams,
     async ({ context, respond }) => {
-      // Settings → MCP lists explicit config, which overrides plugin declarations by name.
       const config = context.getRuntimeConfig();
       const identities = Object.keys(config.mcp?.servers ?? {}).flatMap((serverName) => {
         const connection = resolveOperatorMcpOAuthConnection({ config, serverName });

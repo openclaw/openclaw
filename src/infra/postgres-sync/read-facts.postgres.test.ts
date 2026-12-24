@@ -99,7 +99,6 @@ function commandFor(...names: string[]) {
 }
 
 function seedAcp(db: PostgresSqlConnection, name: string, value: string) {
-  // Seed durable rows without the writer's optional metadata postimage publication.
   const row = bindAcpSessionMeta({
     sessionKey: buildAcpDatabaseSessionKey(`agent:main:acp:${name}`, "main"),
     lifecycleRevision: "generation",
@@ -193,11 +192,12 @@ describe.skipIf(!connection)("PostgreSQL admitted read facts", () => {
         message: { role: "user" as const, content: "hello", timestamp: 0 },
       };
       let rowReads = 0;
-      const read = () =>
+      const read = (navigationWriteRevision: number | undefined) =>
         readModelContextNavigationPages({
           database: agent.writer,
+          navigationWriteRevision,
           sessionId: "cache-session",
-          generation: "generation",
+          version: { generation: "generation", rawSeq: 0, updatedAt: 1 },
           through: 0,
           maxEvents: 1,
           readRows: () => {
@@ -206,19 +206,21 @@ describe.skipIf(!connection)("PostgreSQL admitted read facts", () => {
           },
         });
 
-      runSqliteReadSnapshotSync(agent.writer, () => {
-        expect(hasUncommittedSqliteWrites(agent.writer)).toBe(false);
-        expect(read().prepared).toBeUndefined();
-      });
-      runSqliteReadSnapshotSync(agent.writer, () => {
-        expect(hasUncommittedSqliteWrites(agent.writer)).toBe(false);
-        expect(read().prepared).toBeDefined();
-      });
+      const readSnapshot = () => {
+        const revision = readSqliteDatabaseWriteRevision(agent.writer, { requireSettled: true });
+        return runSqliteReadSnapshotSync(agent.writer, () => {
+          expect(hasUncommittedSqliteWrites(agent.writer)).toBe(false);
+          return read(revision);
+        });
+      };
+      expect(readSnapshot().prepared).toBeUndefined();
+      expect(readSnapshot().prepared).toBeDefined();
       expect(rowReads).toBe(1);
 
+      const revision = readSqliteDatabaseWriteRevision(agent.writer, { requireSettled: true });
       agent.writer.runTransaction(() => {
         expect(hasUncommittedSqliteWrites(agent.writer)).toBe(true);
-        expect(read().prepared).toBeUndefined();
+        expect(read(revision).prepared).toBeUndefined();
       });
       expect(rowReads).toBe(2);
     });

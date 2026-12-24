@@ -9,13 +9,17 @@ import UniformTypeIdentifiers
 struct ChatComposerTextViewIOS: UIViewRepresentable {
     @Environment(\.isEnabled) private var effectiveEnvironmentEnabled
     @Binding var text: String
+    var mentionPicks: [ChatMentionPick] = []
+    var onMentionEdit: ((String, [ChatMentionPick]) -> Void)?
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     /// Dictated words not yet in the draft. They follow it in a secondary color; typing waits until they land.
     var provisionalText: String = ""
     var focusRequested: Bool
     var isEnabled: Bool
     var minHeight: CGFloat
     var maxHeight: CGFloat
-    var onFocusChange: (Bool) -> Void
+    var onFocusChange: (UITextView?) -> Void
     var onHistoryUp: (Bool) -> Bool
     var onHistoryDown: () -> Bool
     /// Nil leaves paste entirely to UIKit.
@@ -32,12 +36,15 @@ struct ChatComposerTextViewIOS: UIViewRepresentable {
     func makeUIView(context: Context) -> ChatComposerUITextView {
         let textView = ChatComposerTextViewIOSFactory.makeConfiguredTextView()
         textView.delegate = context.coordinator
-        textView.text = self.text
+        textView.applyDraftText(self.text, picks: self.mentionPicks, dark: self.colorScheme == .dark)
         textView.inputRouter = context.coordinator
         return textView
     }
 
     func updateUIView(_ textView: ChatComposerUITextView, context: Context) {
+        let previous = context.coordinator.parent
+        let restyle = !self.mentionPicks.isEmpty && (previous.colorScheme != self.colorScheme ||
+            previous.dynamicTypeSize != self.dynamicTypeSize)
         context.coordinator.parent = self
         context.coordinator.scheduleInteractionUpdate(textView)
 
@@ -45,12 +52,20 @@ struct ChatComposerTextViewIOS: UIViewRepresentable {
         guard !context.coordinator.isReportingTextChange else { return }
         let isEcho = context.coordinator.lastReportedText == self.text
         let provisionalChanged = context.coordinator.lastProvisionalText != self.provisionalText
-        if textView.isFirstResponder, isEcho, !provisionalChanged {
+        if textView.isFirstResponder, isEcho, !provisionalChanged, !restyle,
+           self.mentionPicks == context.coordinator.lastReportedPicks
+        {
             return
         }
 
         context.coordinator.isProgrammaticUpdate = true
-        textView.applyDraftText(self.text, provisional: self.provisionalText)
+        textView.applyDraftText(
+            self.text,
+            provisional: self.provisionalText,
+            picks: self.mentionPicks,
+            dark: self.colorScheme == .dark,
+            restyle: restyle)
+        context.coordinator.lastReportedPicks = self.mentionPicks
         context.coordinator.isProgrammaticUpdate = false
         context.coordinator.lastReportedText = self.text
         context.coordinator.lastProvisionalText = self.provisionalText
@@ -75,6 +90,7 @@ struct ChatComposerTextViewIOS: UIViewRepresentable {
         var isProgrammaticUpdate = false
         private(set) var isReportingTextChange = false
         var lastReportedText: String?
+        var lastReportedPicks: [ChatMentionPick] = []
         var lastProvisionalText = ""
         private var interactionUpdateScheduled = false
 
@@ -126,21 +142,62 @@ struct ChatComposerTextViewIOS: UIViewRepresentable {
         }
 
         func textViewDidBeginEditing(_ textView: UITextView) {
-            self.parent.onFocusChange(true)
+            self.parent.onFocusChange(textView)
         }
 
         func textViewDidEndEditing(_ textView: UITextView) {
-            self.parent.onFocusChange(false)
+            self.parent.onFocusChange(nil)
         }
 
         func textViewDidChange(_ textView: UITextView) {
             guard !self.isProgrammaticUpdate, textView.isFirstResponder else { return }
             self.isReportingTextChange = true
             defer { self.isReportingTextChange = false }
-            self.lastReportedText = textView.text
-            self.parent.text = textView.text
+            if let edit = self.parent.onMentionEdit,
+               !self.lastReportedPicks.isEmpty || textView.text.contains("\u{FFFC}")
+            {
+                let draft = textView.validatedMentionDraft()
+                self.lastReportedText = draft.text
+                self.lastReportedPicks = draft.picks
+                edit(draft.text, draft.picks)
+            } else {
+                self.lastReportedText = textView.text
+                self.parent.text = textView.text
+            }
             textView.invalidateIntrinsicContentSize()
         }
+    }
+}
+
+@MainActor
+extension UITextView {
+    func validatedMentionDraft() -> (text: String, picks: [ChatMentionPick]) {
+        let draft = self.textStorage.mentionDraft()
+        let mentions = ChatMentionPick.mentions(in: draft.text, picks: draft.picks)
+        guard mentions.count != draft.picks.count else { return draft }
+        let starts = Set(mentions.map(\.start))
+        let picks = draft.picks.filter { starts.contains($0.start) }
+        // Replacing text now would end an input method's composition; its commit reports again.
+        guard self.markedTextRange == nil else { return (draft.text, picks) }
+        var removedUnits = 0
+        var selection = self.selectedRange
+        for pick in draft.picks {
+            let location = pick.start - removedUnits
+            let extra = pick.token.utf16.count - 1
+            if starts.contains(pick.start) {
+                removedUnits += extra
+                continue
+            }
+            let plain = NSAttributedString(string: pick.token, attributes: self.typingAttributes)
+            self.textStorage.replaceCharacters(in: NSRange(location: location, length: 1), with: plain)
+            if location < selection.location {
+                selection.location += extra
+            } else if location < NSMaxRange(selection) {
+                selection.length += extra
+            }
+        }
+        self.selectedRange = selection
+        return (draft.text, picks)
     }
 }
 
@@ -181,14 +238,28 @@ final class ChatComposerUITextView: UITextView {
     ///
     /// `provisional` is dictation still being recognized: shown after the draft in the secondary text color,
     /// joined the way the finished words will be, and never part of the draft.
-    func applyDraftText(_ text: String, provisional: String = "") {
+    func applyDraftText(
+        _ text: String,
+        provisional: String = "",
+        picks: [ChatMentionPick] = [],
+        dark: Bool = false,
+        restyle: Bool = false)
+    {
         let shown = provisional.isEmpty ? text : Self.joined(draft: text, dictation: provisional)
-        guard self.text != shown || self.isShowingProvisional != !provisional.isEmpty else { return }
+        let selection = self.selectedRange
+        if !restyle, self.isShowingProvisional == !provisional.isEmpty {
+            if picks.isEmpty, self.text == shown {
+                return
+            }
+            if !picks.isEmpty, self.textStorage.mentionDraft() == (shown, picks) {
+                return
+            }
+        }
         if self.markedTextRange != nil {
             self.unmarkText()
         }
         self.inputDelegate?.textWillChange(self)
-        if !provisional.isEmpty {
+        if !provisional.isEmpty || !picks.isEmpty {
             let draftAttributes = self.draftAttributes
             let attributed = NSMutableAttributedString(
                 string: String(shown.prefix(text.count)),
@@ -198,8 +269,20 @@ final class ChatComposerUITextView: UITextView {
             attributed.append(NSAttributedString(
                 string: String(shown.dropFirst(text.count)),
                 attributes: dictationAttributes))
+            for pick in picks.reversed() {
+                let range = NSRange(location: pick.start, length: pick.token.utf16.count)
+                guard NSMaxRange(range) <= attributed.length,
+                      attributed.attributedSubstring(from: range).string.utf16.elementsEqual(pick.token.utf16)
+                else { continue }
+                let attachment = ChatMentionAttachment(
+                    pick: pick,
+                    font: OpenClawChatTypography.mentionUIFont,
+                    dark: dark)
+                attributed.replaceCharacters(in: range, with: NSAttributedString(attachment: attachment))
+            }
             self.attributedText = attributed
-            self.isShowingProvisional = true
+            self.typingAttributes = draftAttributes
+            self.isShowingProvisional = !provisional.isEmpty
         } else if self.isShowingProvisional {
             // Back to plain draft styling, so typing after dictation is not gray.
             self.attributedText = NSAttributedString(string: text, attributes: self.draftAttributes)
@@ -208,8 +291,10 @@ final class ChatComposerUITextView: UITextView {
         } else {
             self.text = text
         }
-        if self.isFirstResponder {
-            self.selectedRange = NSRange(location: (shown as NSString).length, length: 0)
+        if restyle, NSMaxRange(selection) <= self.textStorage.length {
+            self.selectedRange = selection
+        } else if self.isFirstResponder {
+            self.selectedRange = NSRange(location: self.textStorage.length, length: 0)
         }
         self.inputDelegate?.textDidChange(self)
         self.invalidateIntrinsicContentSize()
@@ -257,6 +342,22 @@ final class ChatComposerUITextView: UITextView {
             return true
         }
         return super.canPerformAction(action, withSender: sender)
+    }
+
+    var selectedMentionText: String? {
+        let selection = self.textStorage.attributedSubstring(from: self.selectedRange).mentionDraft()
+        return selection.picks.isEmpty ? nil : selection.text
+    }
+
+    override func copy(_ sender: Any?) {
+        guard let text = self.selectedMentionText else { return super.copy(sender) }
+        UIPasteboard.general.string = text
+    }
+
+    override func cut(_ sender: Any?) {
+        guard self.isEditable, let text = self.selectedMentionText else { return super.cut(sender) }
+        UIPasteboard.general.string = text
+        self.deleteBackward()
     }
 
     override func paste(_ sender: Any?) {

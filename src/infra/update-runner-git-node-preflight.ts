@@ -15,6 +15,7 @@ const MAX_PACKAGE_JSON_BYTES = 1024 * 1024;
 async function resolveCandidateNode(
   env: NodeJS.ProcessEnv,
   acceptNodeVersion: (version: string | null) => boolean,
+  probeTimeoutMs?: () => number,
 ) {
   let firstAvailable: Awaited<ReturnType<typeof resolveSystemNodeInfo>> = null;
   const directories = (resolveEnvironmentValue(env, "PATH") ?? "")
@@ -25,24 +26,27 @@ async function resolveCandidateNode(
     if (!executable) {
       continue;
     }
-    const runtime = { ...(await resolveNodeRuntimeInfo(executable, env)), path: executable };
+    const runtime = {
+      ...(await resolveNodeRuntimeInfo(executable, env, probeTimeoutMs?.())),
+      path: executable,
+    };
     if (runtime.status === "supported" && acceptNodeVersion(runtime.version)) {
       return runtime;
     }
     firstAvailable ??= runtime;
   }
-  const systemNode = await resolveSystemNodeInfo({ env, acceptNodeVersion });
+  const systemNode = await resolveSystemNodeInfo({ env, acceptNodeVersion, probeTimeoutMs });
   return systemNode?.status === "supported" && acceptNodeVersion(systemNode.version)
     ? systemNode
     : (firstAvailable ?? systemNode);
 }
 
-/** Qualify package-tooling Node and bind candidate commands without changing the Gateway runtime. */
 export async function prepareGitCandidateNodeRuntime(
   root: string,
   env: NodeJS.ProcessEnv = process.env,
   mode: "package-tooling" | "current-runtime" = "package-tooling",
   inspectedNodeEngine?: string | null,
+  probeTimeoutMs?: () => number,
 ): Promise<{ env: NodeJS.ProcessEnv; step?: never } | { step: UpdateStepResult; env?: never }> {
   const startedAt = Date.now();
   let engine = inspectedNodeEngine;
@@ -61,7 +65,7 @@ export async function prepareGitCandidateNodeRuntime(
   let capabilityError = process.versions.bun
     ? null
     : nodeRuntimeFailure(currentVersion, await detectCurrentSqliteCapabilities());
-  let systemNode: Awaited<ReturnType<typeof resolveSystemNodeInfo>> | null = null;
+  let systemNode: Awaited<ReturnType<typeof resolveSystemNodeInfo>> | undefined;
 
   if (
     process.versions.bun ||
@@ -70,9 +74,7 @@ export async function prepareGitCandidateNodeRuntime(
       !capabilityError &&
       acceptNodeVersion(currentVersion))
   ) {
-    // Tooling follows the updater's PATH, which can contain an operator-managed
-    // Node outside daemon installation paths. Bun's emulated Node version is not proof.
-    systemNode = await resolveCandidateNode(env, acceptNodeVersion);
+    systemNode = await resolveCandidateNode(env, acceptNodeVersion, probeTimeoutMs);
     currentPath = systemNode?.path ?? "system Node";
     currentVersion =
       systemNode?.status === "supported" || systemNode?.status === "unsupported"
@@ -103,9 +105,6 @@ export async function prepareGitCandidateNodeRuntime(
     const firstNode = directories.findIndex((directory) =>
       resolveExecutableFromPathEnv("node", [directory], env, { cwd: root, useCache: false }),
     );
-    // Keep scoped package-manager launchers ahead of the runtime directory, which
-    // can contain a competing pnpm. Reinsert the selected runtime before other
-    // Node providers so its old PATH position cannot hide a scoped launcher.
     const prefixLength = firstNode < 0 ? directories.length : firstNode;
     return {
       env: {
@@ -118,7 +117,9 @@ export async function prepareGitCandidateNodeRuntime(
     };
   }
 
-  systemNode ??= await resolveSystemNodeInfo({ env, acceptNodeVersion });
+  if (systemNode === undefined) {
+    systemNode = await resolveSystemNodeInfo({ env, acceptNodeVersion, probeTimeoutMs });
+  }
   let systemDiagnostic: string;
   if (systemNode?.status === "probe-failed") {
     systemDiagnostic = `System Node compatibility remains unknown because its check failed: ${systemNode.error.message}`;

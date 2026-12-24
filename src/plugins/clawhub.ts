@@ -11,7 +11,10 @@ import {
   DEFAULT_MAX_ENTRY_BYTES,
   type ArchiveEntryKind,
 } from "../infra/archive.js";
-import { downloadClawHubPackageArchive } from "../infra/clawhub-artifacts.js";
+import {
+  downloadClawHubPackageArchive,
+  type ClawHubInstallSource,
+} from "../infra/clawhub-artifacts.js";
 import {
   ClawHubRequestError,
   isDefaultClawHubBaseUrl,
@@ -407,14 +410,8 @@ async function resolveCompatiblePackageVersion(params: {
   }
   const resolvedVersion = normalizeOptionalString(artifactVersion.version) ?? requestedVersion;
   const latestVersion = resolveLatestVersionFromPackage(params.detail);
-  // Only fall back to package-level compatibility when the resolved version is the
-  // package latest. Older pinned versions should not inherit the latest version's
-  // compatibility requirements.
   const packageCompatibilityFallback =
     resolvedVersion === latestVersion ? (params.detail.package?.compatibility ?? null) : null;
-  // When the artifact endpoint returns sparse metadata (no compatibility) for a
-  // pinned older version, fetch the version endpoint which may have the real
-  // version-specific compatibility data.
   let versionEndpointCompatibility: ClawHubPackageCompatibility | null = null;
   if (!artifactVersion.compatibility && resolvedVersion !== latestVersion) {
     try {
@@ -484,6 +481,7 @@ export async function installPluginFromClawHub(
       confirmInstall?: (warning?: string) => boolean | Promise<boolean>;
       requireClawHubTrust?: boolean;
       retainInstalled?: { record: PluginInstallRecord; installPath: string };
+      clawhubInstallSource?: ClawHubInstallSource;
     },
 ): Promise<
   | ({
@@ -699,6 +697,7 @@ export async function installPluginFromClawHub(
         baseUrl: params.baseUrl,
         token: params.token,
         timeoutMs: params.timeoutMs,
+        installSource: params.clawhubInstallSource,
       }),
     );
   } catch (error) {
@@ -710,8 +709,6 @@ export async function installPluginFromClawHub(
         versionState.version,
       );
     }
-    // Fix-me(clawhub): remove this npm hint once ClawHub ClawPack artifact
-    // routing is live for official package installs.
     const downloadErrorMessage = formatErrorMessage(error);
     return buildClawHubInstallFailure(
       expectedClawPackSha256 && error instanceof ClawHubRequestError
@@ -888,8 +885,6 @@ export async function installPluginFromClawHub(
         clawhubFamily,
         clawhubChannel: pkg.channel,
         version: installResult.version ?? versionState.version,
-        // For fallback installs this is the observed download digest, not a
-        // server-attested sha256hash from ClawHub version metadata.
         integrity: archive.integrity,
         resolvedAt: new Date().toISOString(),
         ...clawpackFields,

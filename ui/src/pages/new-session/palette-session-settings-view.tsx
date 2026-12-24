@@ -13,6 +13,7 @@ import { elementRef } from "../../lib/reactive/element-ref.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { nativeListener } from "../../lib/solid-native-listener.ts";
 import { resolvePaletteSessionSettings, type SettingsOptions } from "./palette-session-settings.ts";
+import { createHostedReasonScroll } from "./picker-navigation.ts";
 import { createPresentationAction } from "./submission-action.ts";
 import { repositoryIssueText } from "./submit-gates.ts";
 import { AgentSelect, RequiredSessionPlacement } from "./target-controls-view.tsx";
@@ -63,7 +64,7 @@ export function PaletteSessionSettingsView(properties: {
     }
     machine.select();
     const place = properties.options.draft.place;
-    if (!machine.hosted) {
+    if (!machine.singleChoice) {
       if (projectId) {
         place.selectProjectId(projectId);
       } else if (machine.remote) {
@@ -88,7 +89,6 @@ export function PaletteSessionSettingsView(properties: {
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229) {
       return;
     }
-    // Nested menus own Escape and roving focus, including their triggers.
     if (
       event
         .composedPath()
@@ -118,7 +118,6 @@ export function PaletteSessionSettingsView(properties: {
     }
     const panel = event.currentTarget;
     const controls = [...focusControls, ...(readAgentControls?.() ?? [])]
-      // Arrows walk the field and the choices; Tab still reaches the field's clear button.
       .filter(
         (control) =>
           panel.contains(control) &&
@@ -227,7 +226,7 @@ export function PaletteSessionSettingsView(properties: {
   }) {
     const selected = () =>
       props.machine.selected &&
-      (props.machine.hosted ||
+      (props.machine.singleChoice !== undefined ||
         (props.choice.id
           ? properties.options.draft.browser.projectId === props.choice.id
           : !properties.options.draft.browser.projectId &&
@@ -235,6 +234,7 @@ export function PaletteSessionSettingsView(properties: {
               ? properties.options.draft.place.freshWorkspace
               : properties.options.draft.place.folder ===
                 properties.options.draft.place.workspacePath())));
+    const guidance = createHostedReasonScroll();
     const choose = nativeListener("click", () => selectMachine(props.machine, props.choice.id));
     const row = () => (
       <button
@@ -272,9 +272,15 @@ export function PaletteSessionSettingsView(properties: {
             class="palette-session-settings__reason"
             placement="right-start"
             prop:openOnClick={true}
-            prop:content={props.machine.disabledReason}
+            prop:content={props.machine.singleChoice ? "" : props.machine.disabledReason}
+            ref={props.machine.singleChoice ? guidance.keydown : undefined}
           >
             {row()}
+            {props.machine.singleChoice ? (
+              <span slot="content" class="new-session-page__hosted-reason" ref={guidance.content}>
+                {props.machine.disabledReason}
+              </span>
+            ) : undefined}
           </openclaw-tooltip>
         ) : (
           row()

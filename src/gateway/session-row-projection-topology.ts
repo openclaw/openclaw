@@ -1,9 +1,11 @@
 import { createSubagentSessionListReadView } from "../agents/subagents/registry/subagent-registry-state.js";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import { resolveStateDir } from "../config/state-dir.js";
+import { AgentDatabaseExecutionAdmissionClosedError } from "../state/agent-database-admission-error.js";
 import { prepareAgentDatabaseDeletionSnapshotRead } from "../state/agent-deletion-journal.read.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import * as profiles from "../state/user-profile-list.js";
+import { sessionProjectionNotReady } from "./session-projection-work.js";
 import type { createSessionRowEntryReadAccess } from "./session-row-membership-read.js";
 import { SessionRowFactsPending } from "./session-row-prepared-read.js";
 import * as records from "./session-row-projection-record.js";
@@ -23,13 +25,10 @@ export async function prepareSessionRowTopologySources() {
 
 type TouchedSessionRow = { sessionKey: string; agentId?: string; storePath?: string };
 type SessionRowTopologyRead = {
-  /** Row publications during the read; their live state wins over the snapshot. */
   touched: Map<string, TouchedSessionRow>;
-  /** A store-topology or config change during the read needs one more read. */
   rerun: boolean;
 };
 
-/** Admission prepares physical stores; the projection alone publishes their rows and scope. */
 export function createSessionRowTopology(owner: {
   env: NodeJS.ProcessEnv;
   profileCatalogPath: string;
@@ -76,7 +75,6 @@ export function createSessionRowTopology(owner: {
         if (current.disposed || !current.dirty) {
           return;
         }
-        // Every completed read publishes; changes during it reconcile per key at publication.
         read = { touched: new Map(), rerun: false };
         const nextConfig = owner.config();
         const prepared = await owner.discovery.readWithCurrentAdmission();
@@ -110,7 +108,6 @@ export function createSessionRowTopology(owner: {
                 put: owner.put,
               });
               owner.setStores(storeRead.sources);
-              // Every stored identity precedes an earlier store selecting a later parent.
               for (const { row, entry } of acquisitions) {
                 owner.acquire(row, entry);
               }
@@ -130,6 +127,9 @@ export function createSessionRowTopology(owner: {
             if (!isActive()) {
               break;
             }
+            if (error instanceof AgentDatabaseExecutionAdmissionClosedError) {
+              throw sessionProjectionNotReady();
+            }
             if (!(error instanceof SessionRowFactsPending)) {
               throw error;
             }
@@ -144,7 +144,6 @@ export function createSessionRowTopology(owner: {
   };
   return Object.assign(prepare, {
     touch(this: void, { sessionKey, agentId, storePath }: TouchedSessionRow) {
-      // Reconciliation rereads committed state; it never replays the publication's facts.
       read?.touched.set(JSON.stringify([agentId, storePath, sessionKey]), {
         sessionKey,
         agentId,

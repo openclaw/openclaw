@@ -1,4 +1,3 @@
-// Display-only Inbox metadata. The existing claw writer owns persistence; no admission inputs.
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
   isMemberBrowserRequestPayload,
@@ -8,10 +7,8 @@ import {
 import type { AuthorityAccepted, AuthorityRefusal } from "./authority-result.js";
 import type { MemberBrowserRequestState, StoredClaw } from "./claw-store.js";
 
-// Cancellation never refunds a request slot; unseen terminal IDs have a separate bounded budget.
 const REQUESTS_PER_WINDOW = 3;
 
-/** Retire removed/expired notices and approvals through the existing metadata writer. */
 export function retainBrowserRequests(
   record: StoredClaw,
   now: number,
@@ -56,7 +53,6 @@ export function retainBrowserRequests(
   return changed ? { ...record, member_browser_requests: Object.fromEntries(kept) } : record;
 }
 
-/** Validate untrusted mail against current local membership and clock; never write signed state. */
 function applyMemberBrowserRequest(
   current: StoredClaw | undefined,
   message: MailboxMessage,
@@ -110,7 +106,6 @@ function applyMemberBrowserRequest(
         terminal: [...terminal, { requestId: payload.request_id, until: payload.expires_at }],
       };
     } else {
-      // Keep every accepted-ID receipt. Suppress new notices until overflow terminals expire.
       next = {
         notice: previous?.notice ?? null,
         recent,
@@ -158,7 +153,6 @@ function applyMemberBrowserRequest(
   };
 }
 
-/** Serialize display metadata through the same owner as membership, without submitting statements. */
 export function createBrowserRequestHandler(owner: {
   serialize: <T>(work: () => Promise<T>) => Promise<T>;
   load: () => Promise<StoredClaw | undefined>;
@@ -178,7 +172,6 @@ export function createBrowserRequestHandler(owner: {
     });
 }
 
-/** Owner-only projection, using current canonical profiles rather than claimed sender identity. */
 export function listMemberBrowserRequests(
   record: StoredClaw | undefined,
   members: Array<{ accountId: string; displayName: string | null; email: string | null }>,

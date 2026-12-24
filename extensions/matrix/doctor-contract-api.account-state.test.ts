@@ -1,5 +1,3 @@
-// Core Doctor tests own CLI dispatch and contract loading. This suite keeps the released account
-// fixture at the registered Matrix migration boundary so plugin-shard startup cannot consume it.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -58,7 +56,6 @@ afterEach(() => lifetime.cleanup());
 
 it("repairs active account state without opening token-root archives", () =>
   lifetime.run(async () => {
-    // Lifetime drains the body before closing stores, and retains files if closing fails.
     await lifetime.acquire(async () => ({ cleanup: resetMatrixTestStores }));
     const stateDir = lifetime.createTempDir("openclaw-matrix-doctor-");
     const root = accountStorageRoot(stateDir, "sync-cache-backup");

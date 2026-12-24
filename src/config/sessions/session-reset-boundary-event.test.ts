@@ -23,7 +23,7 @@ function message(
 }
 
 describe("reset boundary planning", () => {
-  it("counts a placed background result at its logical slot across repeated resets", () => {
+  it("counts a placed background result once across daily resets", () => {
     const pending = timedMessageEvent("pending", null, "2026-07-22T00:00:00.000Z", {
       ...createExactAssistantMessage({
         text: "background",
@@ -60,7 +60,7 @@ describe("reset boundary planning", () => {
         context: "preserve-tail",
         reason: "daily",
       });
-      expect(boundary.firstKeptEntryId).toBe("user-2");
+      expect(boundary.firstKeptEntryId).toBe(reset === 0 ? "user-2" : undefined);
       events.push(boundary);
     }
   });
@@ -140,7 +140,6 @@ describe("reset boundary planning", () => {
     });
   });
 
-  // Sessions without a placement marker keep the same tail as before reset planning read facts.
   const call = (callId: string) => ({
     role: "assistant",
     content: [{ type: "toolCall", id: callId, name: "exec", arguments: {} }],
@@ -177,7 +176,7 @@ describe("reset boundary planning", () => {
       { type: "compaction", summary: "s", tokensBefore: 1, firstKeptEntryId: "u2" },
       "u3",
     ],
-    ["reset", { type: "reset", reason: "idle", firstKeptEntryId: "u2" }, "u3"],
+    ["reset", { type: "reset", reason: "idle", firstKeptEntryId: "u2" }, "u4"],
     ["no", undefined, "u3"],
     [
       "compaction without firstKeptEntryId",

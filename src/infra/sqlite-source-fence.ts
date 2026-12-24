@@ -5,6 +5,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { getPostgresPhysicalFacts } from "./database-engine/physical-facts.js";
 import { tryReservePostgresTransactionSync } from "./postgres-sync/transaction.js";
+import { readProcessClockNs } from "./process-clock.js";
 import {
   isPostgresSqlConnection,
   sqlPublicationAnchor,
@@ -24,7 +25,7 @@ import {
 } from "./sqlite-source-fence-contract.js";
 import type { SynchronousSqliteCallback } from "./sqlite-transaction-types.js";
 import { assertTransactionUsable, runSqliteReservedTransactionSync } from "./sqlite-transaction.js";
-import { readSqliteWorkerMonotonicNs, SqliteWorkerError } from "./sqlite-worker-contract.js";
+import { SqliteWorkerError } from "./sqlite-worker-contract.js";
 import { assertDatabasePathIdentity } from "./sqlite-worker-identity.js";
 import {
   assertSqliteWorkerCommitReceiptPending,
@@ -38,7 +39,6 @@ const bindings = resolveGlobalSingleton(
   () => new WeakMap<EngineConnection, SqliteSourceFenceIdentity>(),
 );
 
-/** Bind once after native admission; later uses carry the captured physical facts. */
 function bindSqliteSourceFenceDatabase({ database, identity }: SqliteSourceFenceDatabase): void {
   const previous = bindings.get(database);
   if (previous) {
@@ -125,7 +125,6 @@ function rollbackReservations(reservations: readonly SqliteSourceFenceDatabase[]
   }
 }
 
-/** A native waiter may block MAIN; this interval must complete without host messages. */
 function withSqliteWorkerSourceReservations<T>(operation: () => T): T {
   const scope = currentSqliteWorkerOperationAdmission.getStore();
   if (!scope?.active || scope.owner.sourceReservations) {
@@ -143,7 +142,6 @@ function withSqliteWorkerSourceReservations<T>(operation: () => T): T {
 }
 
 function reservationKey({ identity }: SqliteSourceFenceDatabase): string {
-  // The operation retains one engine configuration; aliases of a PG store share one lock.
   return identity.postgres
     ? JSON.stringify([identity.postgres.namespace, identity.postgres.storeId])
     : identity.physical.key;
@@ -151,10 +149,6 @@ function reservationKey({ identity }: SqliteSourceFenceDatabase): string {
 
 const reservationBusy = new Error("Source reservation is busy");
 
-/**
- * Only empty acquisition attempts retry. All reservations live in this worker;
- * source rollback follows the destination's definitive COMMIT or rollback.
- */
 export async function runSqliteSourceFence<T>(
   fence: SqliteSourceFence,
   inOperation: <Result>(operation: () => Result) => Result,
@@ -171,7 +165,6 @@ export async function runSqliteSourceFence<T>(
   ) {
     throw new SqliteWorkerError("SQLite source fence differs from its retained owners", "closed");
   }
-  // Prefer the destination handle when a source is an alias of the destination.
   const physical = new Map<string, SqliteSourceFenceDatabase>();
   for (const source of [fence.destination, ...fence.sources]) {
     bindSqliteSourceFenceDatabase(source);
@@ -197,10 +190,7 @@ export async function runSqliteSourceFence<T>(
   };
   const decision = new Int32Array(grant.decision);
   const assertReady = () => {
-    if (
-      Atomics.load(decision, 0) !== SOURCE_FENCE_READY ||
-      readSqliteWorkerMonotonicNs() >= deadlineNs
-    ) {
+    if (Atomics.load(decision, 0) !== SOURCE_FENCE_READY || readProcessClockNs() >= deadlineNs) {
       throw new SqliteWorkerError("SQLite source fence authority expired", "closed");
     }
     for (const { database } of captured) {
@@ -210,15 +200,10 @@ export async function runSqliteSourceFence<T>(
       }
     }
   };
-  // All code loading, physical/schema admission and host policy precede reservations.
   inOperation(() =>
     requestSqliteWorkerOperationAdmission({ stage: "prepare", facts: "sqlite-source-fence" }),
   );
-  // The host refreshes the remaining budget at its final preparation grant.
-  // Message delivery is outside this local monotonic interval; owner revocation
-  // remains shared through the decision word.
-  const deadlineNs =
-    readSqliteWorkerMonotonicNs() + Atomics.load(new BigInt64Array(grant.remainingNs), 0);
+  const deadlineNs = readProcessClockNs() + Atomics.load(new BigInt64Array(grant.remainingNs), 0);
   for (;;) {
     let entered = false;
     try {
@@ -226,7 +211,6 @@ export async function runSqliteSourceFence<T>(
         let cleanupFailure: { error: unknown } | undefined;
         let committedResult: T;
         try {
-          // Publication follows source release, so reentrant observers own ordinary writes.
           committedResult = withSqlitePostCommitPublications(destinationAnchor, () =>
             withSqliteWorkerSourceReservations(() => {
               assertReady();
@@ -239,7 +223,6 @@ export async function runSqliteSourceFence<T>(
               const reservations: SqliteSourceFenceDatabase[] = [];
               try {
                 for (const source of ordered) {
-                  // A failed PostgreSQL lock attempt still opens a transaction to release.
                   reservations.push(source);
                   if (isPostgresSqlConnection(source.database)) {
                     if (!tryReservePostgresTransactionSync(source.database)) {
@@ -296,7 +279,6 @@ export async function runSqliteSourceFence<T>(
                 try {
                   rollbackReservations(reservations);
                 } catch (error) {
-                  // Destination COMMIT already owns its receipt even if source disposal fails.
                   cleanupFailure = { error };
                 }
               }
@@ -322,7 +304,7 @@ export async function runSqliteSourceFence<T>(
         throw error;
       }
       assertReady();
-      const remainingMs = Number(deadlineNs - readSqliteWorkerMonotonicNs()) / 1_000_000;
+      const remainingMs = Number(deadlineNs - readProcessClockNs()) / 1_000_000;
       await sleep(Math.min(25, Math.max(0, remainingMs)));
     }
   }

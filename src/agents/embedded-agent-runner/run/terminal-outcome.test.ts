@@ -84,6 +84,24 @@ describe("embedded run attempt terminal outcome", () => {
     expect(assistant).toEqual(original);
   });
 
+  it("keeps a refusal terminal when its explanation resembles a retryable error", () => {
+    const explanation = "Service unavailable. Try again.";
+    const category = "reasoning_extraction";
+    const assistant: AssistantMessage = {
+      ...makeAssistant("error"),
+      errorMessage: `Anthropic refusal (category: ${category}): ${explanation}`,
+      diagnostics: [{ type: "provider_refusal", timestamp: 0, details: { category, explanation } }],
+    };
+    expect(
+      resolveEmbeddedRunAttemptTerminalOutcome({ attempt: makeAttempt(), assistant }),
+    ).toMatchObject({
+      reason: "failed",
+      status: "error",
+      error:
+        "The provider refused this request (category: reasoning_extraction). Revise the request and try again.",
+    });
+  });
+
   it.each([
     {
       name: "run-budget prompt timeout",

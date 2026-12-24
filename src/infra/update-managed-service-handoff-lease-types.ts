@@ -4,7 +4,6 @@ import type {
   ManagedHandoffLeasePayload,
 } from "./update-managed-service-handoff-schema.js";
 
-/** Read-only authority borrowed while the shipped v1 helper owns its unchanged row. */
 export type BorrowedLegacyHandoffParent = Readonly<{
   version: 1;
   key: string;
@@ -42,7 +41,6 @@ export type ManagedHandoffLeaseStoreOptions = {
 };
 
 export type ManagedHandoffRepair = {
-  /** Present while this claim stands in for cancelled update custody. */
   cancelledCustody?: Omit<ManagedHandoffRetainedCustody, "reason">;
   assertCurrent: () => void;
   bindRun(runId: string): void;
@@ -50,7 +48,6 @@ export type ManagedHandoffRepair = {
   [Symbol.dispose](): void;
 };
 
-/** Custody explicit repair left in place; the next update admission stays blocked. */
 export type ManagedHandoffRetainedCustody = {
   key: string;
   owner: string;

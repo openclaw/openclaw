@@ -17,7 +17,6 @@ export type AcpEventLedgerReplay = {
   events: AcpEventLedgerEntry[];
 };
 
-/** Storage interface for recording ACP session prompts/updates and reading replay state. */
 export type AcpEventLedger = {
   startSession: (params: {
     sessionId: string;

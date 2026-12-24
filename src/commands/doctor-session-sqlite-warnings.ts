@@ -23,7 +23,6 @@ import { VERSION } from "../version.js";
 import { resolveActiveSqliteTranscriptFile } from "./doctor-session-sqlite-transcript-file.js";
 import type { DoctorSessionSqliteTargetReport } from "./doctor-session-sqlite-types.js";
 
-// Old manifests stored paths in diagnostic text, not structured artifact fields.
 const TRANSCRIPT_FINDINGS = new Map([
   [
     "active_sqlite_transcript_jsonl",
@@ -117,7 +116,6 @@ function currentMigrationIssues(
             );
           }
           const parsed = parseAgentSessionKey(issue.sessionKey);
-          // Renamed legacy keys and unknown diagnostics cannot establish resolution.
           if (
             !issue.sessionKey ||
             !parsed ||
@@ -131,7 +129,6 @@ function currentMigrationIssues(
             return true;
           }
           const current = countTranscriptEventsForPath(file);
-          // Existing malformed originals still need repair even if a prefix was imported.
           if (current.status === "malformed") {
             return true;
           }
@@ -148,7 +145,6 @@ function currentMigrationIssues(
     );
     return read.found ? read.value : target.issues;
   } catch {
-    // Missing, unreadable, or unsupported stores are not evidence of recovery.
     return target.issues;
   }
 }
@@ -159,7 +155,6 @@ export function formatSessionSqliteMigrationWarnings(
 ): string[] {
   return targets.flatMap((target) => {
     let historicalCount = 0;
-    // Bound presentation only: raw reports and recovery receipts keep every claim.
     const warnings = target.issues.flatMap((issue) => {
       if (
         issue.code === "historical_transcript_deferred" &&
@@ -184,7 +179,6 @@ export function formatSessionSqliteMigrationWarnings(
   });
 }
 
-/** Published updaters may predate the warning result channel; Doctor owns this durable report. */
 export function readSessionSqliteMigrationStatus(env = process.env) {
   const warnings: string[] = [];
   const historicalNotices: string[] = [];
@@ -197,7 +191,6 @@ export function readSessionSqliteMigrationStatus(env = process.env) {
     "",
   );
   for (const manifest of completedManifests) {
-    // Starting a retry does not clear the previous completed import's warnings.
     for (const target of manifest.targets) {
       const key = JSON.stringify([target.agentId, target.storePath, target.sqlitePath]);
       if (seen.has(key)) {
@@ -254,7 +247,6 @@ export function readSessionSqliteMigrationStatus(env = process.env) {
   return { warnings, historicalNotices };
 }
 
-/** Bound human presentation; manifests and warning result channels retain their evidence. */
 export function collectSessionSqliteMigrationFindings(
   targets: readonly Pick<DoctorSessionSqliteTargetReport, "storePath" | "issues">[],
   env = process.env,

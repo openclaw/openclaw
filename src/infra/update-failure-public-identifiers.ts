@@ -1,5 +1,9 @@
 import type { z } from "zod";
 import { UPDATE_RUN_PHASES } from "../../packages/gateway-protocol/src/update-run-vocabulary.js";
+import {
+  legacyStateMigrationPreludeLayout,
+  legacyStateMigrationStepLayout,
+} from "./state-migrations.step-layout.js";
 import { CANARY_CHECKS, isPublicUpdateFailureCode } from "./update-failure-public-codes.js";
 import type { UpdateFailureFactSchema } from "./update-run-schema.js";
 import { resolvePublicUpdateStepId } from "./update-step-identity.js";
@@ -9,10 +13,21 @@ type PublicFailureIdentifiers = Pick<
   "check" | "code" | "pluginId" | "errorName"
 >;
 
-// Fixed labels emitted by the canary, finalizer, package runner, and service verifier.
 const NATIVE_CHECKS = new Set<string>([
   ...UPDATE_RUN_PHASES,
   ...CANARY_CHECKS,
+  ...legacyStateMigrationPreludeLayout.map(([id]) => id),
+  ...legacyStateMigrationStepLayout.map(([id]) => id),
+  "state-dir",
+  "state-schema",
+  "config-machine-state",
+  "migration-detection",
+  "agent-migration-targets",
+  "retired-core-state",
+  "reserved-incognito-session-keys",
+  "session-legacy-worker-prompts",
+  "gateway-stop",
+  "gateway-restoration",
   "doctor",
   "lint",
   "config-write",
@@ -61,7 +76,6 @@ function loadPublicPluginIds(): Promise<ReadonlySet<string>> {
     import("../plugins/official-external-plugin-bundled-catalogs.js"),
     import("../plugins/official-external-plugin-catalog-source.js"),
   ]).then(([catalogs, identities]) => {
-    // Installation directories can contain private extensions; only shipped catalogs establish public IDs.
     const ids = new Set<string>();
     for (const entry of catalogs.BUNDLED_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_ENTRIES) {
       const id = identities.resolveOfficialExternalPluginId(entry);
@@ -81,21 +95,17 @@ function loadPublicDoctorCheckIds(): Promise<ReadonlySet<string>> {
   return publicDoctorCheckIds;
 }
 
-/** Capture catalogs before an interactive update can replace their code. */
 export async function preparePublicUpdateFailureIdentifiers(): Promise<void> {
   await Promise.allSettled([loadPublicDoctorCheckIds(), loadPublicPluginIds()]);
 }
 
-/** Only source-defined public identities leave the local diagnostic report. */
 export async function projectPublicUpdateFailureIdentifiers(
   fact: PublicFailureIdentifiers,
 ): Promise<PublicFailureIdentifiers> {
-  // Admission failures use their reason code as the check ID.
   const nativeCheck =
     NATIVE_CHECKS.has(fact.check) ||
     resolvePublicUpdateStepId(fact.check) === fact.check ||
     isPublicUpdateFailureCode(fact.check);
-  // Unavailable metadata cannot establish that an identifier is public.
   const [doctorIds, pluginIds] = await Promise.all([
     nativeCheck ? undefined : loadPublicDoctorCheckIds().catch(() => undefined),
     fact.pluginId ? loadPublicPluginIds().catch(() => undefined) : undefined,

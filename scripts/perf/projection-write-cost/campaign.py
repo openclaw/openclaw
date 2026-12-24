@@ -79,7 +79,6 @@ def cold_template():
          "--config.optimistic-repeat-install=false", "--store-dir",
          ROOT / "store/builder"], template,
     )
-    # Same publication rule as the owner: retain source and node_modules only.
     shutil.rmtree(template / ".cache")
     (ROOT / "cold.json").write_text(json.dumps(
         {"stages": stages, "extents": extent(template)}, indent=2,
@@ -94,7 +93,6 @@ def sample(label, kind):
     assert not dest.exists()
     template = MOUNT / "template"
     stages, extents = {}, {}
-    # One representative default/owner pair records extents; all samples record IO.
     inspect = kind in ["mismatched", "matching"] or label in ["default1", "owner1"]
     stages["clone"] = measure(
         label, "clone", [NODE, TOOLS / "clone.mjs", "copy", template, dest], ROOT,
@@ -176,7 +174,6 @@ def sample(label, kind):
     with (ROOT / "results.jsonl").open("a") as out:
         out.write(json.dumps(row) + "\n")
     remove(dest)
-    # pnpm's version suffix is part of the recorded store identity; parent is private.
     if store.parent.exists():
         shutil.rmtree(store.parent)
     print(json.dumps({"label": label, "kind": kind, "total": total}), flush=True)

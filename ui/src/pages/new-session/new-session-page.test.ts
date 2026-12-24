@@ -61,7 +61,6 @@ function message(page: NewSessionElement): string {
 
 afterEach(async () => {
   document.querySelectorAll("openclaw-new-session-page").forEach((element) => element.remove());
-  // Keyboard intent prefetches custom elements; finish registration before the shared graph resets.
   await vi.dynamicImportSettled();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -464,7 +463,6 @@ it("retains an earlier recording's error while the next microphone connects", as
   owner.dictationError = "Prior error";
   owner.dictation.dispatchEvent(new Event("change"));
   expect(owner.dictationError).toBeNull();
-  // The older recording reports a result after the newer capture was admitted.
   owner.dictationError = errorMessage;
   owner.dictation.dispatchEvent(new Event("change"));
   expect(owner.dictationError).toBe(errorMessage);

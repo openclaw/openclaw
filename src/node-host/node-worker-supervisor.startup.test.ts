@@ -134,13 +134,11 @@ describe("node worker startup", () => {
       const url = (await listen(gateway)) + "/__openclaw__/worker";
       const connected = once(ws, "connection");
       const closed = connected.then(([remote]) => once(remote, "close"));
-      // Do not leave transport preparation blocked if an assertion fails.
       const release = createDeferred();
       await using f = fixture();
       const prepare = workerLaunchTransport.prepareNodeWorkerLaunchTransport;
       vi.spyOn(workerLaunchTransport, "prepareNodeWorkerLaunchTransport").mockImplementation(
         async (options) => {
-          // Require a real upstream before any custody anchor or worker can spawn.
           await Promise.race([connected, release.promise]);
           return await prepare(options);
         },
@@ -241,15 +239,26 @@ ${TEST_WORKER_SOURCE}`,
     },
   );
 
-  it("does not open or signal a child after markRunning observes its terminal receipt", async () => {
-    await using f = fixture({ capacity: 1 });
-    const { supervisor, workspaceDir, capacities } = f;
+  it("does not open or signal a child after markRunning observes its terminal receipt", async ({
+    signal: testSignal,
+  }) => {
+    let adapter: NodeWorkerChildAdapter | undefined;
+    const released = createDeferred<{ total: number; available: number }>();
+    await using f = fixture({
+      capacity: 1,
+      onCapacityChanged: (capacity) => {
+        // Initialization also publishes a free slot before the child is created.
+        if (adapter && capacity.available > 0) {
+          released.resolve(capacity);
+        }
+      },
+    });
+    const { supervisor, workspaceDir } = f;
     const input = launchInput(workspaceDir, "fast-terminal-launch", "fast-terminal");
     let opened: MockInstance | undefined;
     let signalled: MockInstance | undefined;
     let childExit: { code: number | null; signal: NodeJS.Signals | null } | undefined;
     let cleanupSettled = false;
-    let adapter: NodeWorkerChildAdapter | undefined;
     observeNodeWorkerAdapters((child) => {
       adapter = child;
       child.onExit((code, signal) => {
@@ -281,10 +290,7 @@ ${TEST_WORKER_SOURCE}`,
     });
 
     expect(await f.launch(input)).toMatchObject({ state: "completed" });
-    // Capacity returns only after the real child exit and adapter settlement.
-    await vi.waitFor(() => expect(capacities.at(-1)).toEqual({ total: 1, available: 1 }), {
-      timeout: 5_000,
-    });
+    expect(await withinTest(released.promise, testSignal)).toEqual({ total: 1, available: 1 });
     expect(childExit).toEqual({ code: 0, signal: null });
     expect([cleanupSettled, adapter?.stdin?.destroyed]).toEqual([true, true]);
     expect(opened).not.toHaveBeenCalled();
@@ -319,11 +325,9 @@ ${TEST_WORKER_SOURCE}`,
       let closing: Promise<void> | undefined;
       let childExit: { code: number | null; signal: NodeJS.Signals | null } | undefined;
       const captureAdapter = observeNodeWorkerAdapters((adapter) => {
-        // Let the supervisor subscribe before wait can claim stdout for discarding.
         const wait = adapter.wait;
         const openStartGate = adapter.openStartGate!;
         const kill = adapter.kill;
-        // Reach the closed real pipe before its exit can settle the launch journal.
         vi.spyOn(adapter, "openStartGate").mockImplementation(async () => {
           await openStartGate();
           childExit = await wait();
@@ -464,7 +468,6 @@ describe("node worker supervisor initialization", () => {
     observation.workerState = "reused";
     const inspectTree = workerTreeControl.inspectOwnedNodeWorkerTree;
     vi.spyOn(workerTreeControl, "inspectOwnedNodeWorkerTree").mockImplementation((identity) => {
-      // Scope the Windows observation to its owner; the real database remains host-native.
       const platform = mockProcessPlatform("win32");
       try {
         return inspectTree(identity);
@@ -557,8 +560,6 @@ it.skipIf(process.platform === "win32").for(["uncertain", "confirmed"] as const)
           );
           expect(results.some((result) => result.action === "at-capacity")).toBe(true);
         });
-        // Expire the real policy only after the worker proves the slot remains reserved.
-        // Timers and database/process lifecycle keep their native behavior.
         clock = vi.spyOn(performance, "now").mockReturnValue(performance.now() + 10_000);
         await expect(launching).rejects.toMatchObject({
           code: NODE_WORKER_CAPACITY_EXHAUSTED_ERROR_CODE,

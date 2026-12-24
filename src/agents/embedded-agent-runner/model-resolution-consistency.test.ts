@@ -1,17 +1,9 @@
-const compactionSessionInput = () => ({
-  agentId: "main",
-  sessionId: "compact-session",
-  sessionKey: "agent:main:compact-session",
-  sessionFile: "agent:main:compact-session",
-});
-
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SqliteTranscriptMutationConflictError } from "../../config/sessions/session-mutation-conflict-error.js";
 import {
   prepareModelRunCapabilities,
   resolvePreparedModelThinkingCompat,
 } from "../model-catalog-lookup.js";
-import type { ModelCatalogEntry } from "../model-catalog.types.js";
 import { resolveModelCandidateChain } from "../model-fallback-candidates.js";
 import { resolveInitialEmbeddedRunModel } from "./run/runtime-resolution.js";
 
@@ -25,7 +17,6 @@ const resolveHookModelSelectionMock = vi.hoisted(() =>
 );
 const loadManifestMetadataSnapshotMock = vi.hoisted(() => vi.fn());
 const normalizeProviderModelIdWithRuntimeMock = vi.hoisted(() => vi.fn(() => undefined));
-const resolveEmbeddedCompactionThinkingLevelMock = vi.hoisted(() => vi.fn(() => "off"));
 const logWarnMock = vi.hoisted(() => vi.fn());
 
 const emptyModelRegistry = {
@@ -44,7 +35,11 @@ const staticCatalogModel = {
   input: ["text", "image"],
   contextWindow: 200_000,
   maxTokens: 64_000,
-  compat: { supportsLongCacheRetention: false },
+  compat: {
+    supportsLongCacheRetention: false,
+    thinkingRequired: true,
+    thinkingLevels: ["low", "high"],
+  },
   compactionThinkingDefault: "off",
 };
 
@@ -118,24 +113,8 @@ vi.mock("./run/setup.js", () => ({
   resolveHookModelSelection: resolveHookModelSelectionMock,
 }));
 
-vi.mock("./compaction-runtime-preparation.js", () => ({
-  resolveCompactionRuntimeSelection: ({
-    provider,
-    modelId,
-  }: {
-    provider: string;
-    modelId: string;
-  }) => ({
-    runtimePolicySessionKey: "agent:main:test",
-    runtimePolicyAgentId: "main",
-    boundHarnessRuntime: undefined,
-    selectedHarnessRuntimeOverride: undefined,
-    runtimeModelAuth: { plan: undefined, authProfileId: undefined, modelAuth: undefined },
-    provider,
-    runtimeProvider: provider,
-    contextConfigProvider: provider,
-    modelId,
-  }),
+vi.mock("./compaction-runtime-preparation.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./compaction-runtime-preparation.js")>()),
   prepareCompactionHarnessAuth: vi.fn(async () => ({
     ok: true,
     runtimeAuthProfileStore: {},
@@ -174,15 +153,6 @@ vi.mock("../provider-request-config.js", () => ({
   applyPreparedRuntimeAuthToModel: (model: unknown) => model,
 }));
 
-vi.mock("../sandbox/context.js", async () => ({
-  ...(await vi.importActual<typeof import("../sandbox/context.js")>("../sandbox/context.js")),
-  resolveSandboxContext: vi.fn(async () => undefined),
-}));
-
-vi.mock("./compaction-runtime-context.js", () => ({
-  resolveEmbeddedCompactionThinkingLevel: resolveEmbeddedCompactionThinkingLevelMock,
-}));
-
 vi.mock("./logger.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./logger.js")>();
   return {
@@ -206,6 +176,24 @@ function createPreparedModelRuntime(config: Record<string, unknown>) {
     inlineProviderModels: [],
     createStores: () => ({ authStorage, modelRegistry: emptyModelRegistry }),
   };
+}
+
+function prepareCompaction(
+  { provider, modelId } = { provider: PROVIDER, modelId: STATIC_MODEL_ID },
+  runtime = createPreparedModelRuntime({}),
+) {
+  return prepareDirectCompactionAttempt({
+    config: runtime.config,
+    provider,
+    model: modelId,
+    agentId: "main",
+    sessionId: "compact-session",
+    sessionKey: "agent:main:compact-session",
+    sessionFile: "agent:main:compact-session",
+    sandbox: null,
+    workspaceDir: runtime.workspaceDir,
+    preparedModelRuntime: runtime as never,
+  });
 }
 
 describe("embedded model resolution consistency", () => {
@@ -342,16 +330,8 @@ describe("embedded model resolution consistency", () => {
       compactionThinkingDefault: "off",
     });
 
-    const compaction = await prepareDirectCompactionAttempt({
-      config,
-      provider: target.provider,
-      model: target.modelId,
-      ...compactionSessionInput(),
-      workspaceDir: preparedModelRuntime.workspaceDir,
-      preparedModelRuntime: preparedModelRuntime as never,
-    });
+    const compaction = await prepareCompaction(target, preparedModelRuntime);
 
-    expect(emptyModelRegistry.find(PROVIDER, STATIC_MODEL_ID)).toBeNull();
     if (!compaction.ok) {
       throw new Error(`manual compaction failed: ${compaction.result.reason}`);
     }
@@ -359,25 +339,17 @@ describe("embedded model resolution consistency", () => {
       provider: PROVIDER,
       id: STATIC_MODEL_ID,
     });
-    expect(resolveEmbeddedCompactionThinkingLevelMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        provider: PROVIDER,
-        modelId: STATIC_MODEL_ID,
-        compactionThinkingDefault: "off",
-      }),
-    );
+    const { selection, initial, policy } = compaction.value.thinking;
+    expect(selection).toEqual({ requestedLevel: "off", level: "low", supported: false });
+    expect(initial.providerThinkingLevel).toBe("low");
+    expect(policy.canRetry("off")).toBe(false);
+    expect(policy.canRetry("high")).toBe(true);
   });
 
   it("labels an unresolved compaction model independently of provider error text", async () => {
-    const config = {};
-    const preparedModelRuntime = createPreparedModelRuntime(config);
-    const compaction = await prepareDirectCompactionAttempt({
-      config,
+    const compaction = await prepareCompaction({
       provider: "test-provider",
-      model: "missing-compaction-model",
-      ...compactionSessionInput(),
-      workspaceDir: preparedModelRuntime.workspaceDir,
-      preparedModelRuntime: preparedModelRuntime as never,
+      modelId: "missing-compaction-model",
     });
 
     expect(compaction).toMatchObject({
@@ -395,16 +367,7 @@ describe("embedded model resolution consistency", () => {
   });
 
   it("logs a typed transcript conflict with a specific diagnostic reason", async () => {
-    const config = {};
-    const preparedModelRuntime = createPreparedModelRuntime(config);
-    const preparation = await prepareDirectCompactionAttempt({
-      config,
-      provider: PROVIDER,
-      model: STATIC_MODEL_ID,
-      ...compactionSessionInput(),
-      workspaceDir: preparedModelRuntime.workspaceDir,
-      preparedModelRuntime: preparedModelRuntime as never,
-    });
+    const preparation = await prepareCompaction();
     if (!preparation.ok) {
       throw new Error("Expected prepared compaction");
     }
@@ -422,19 +385,10 @@ describe("embedded model resolution consistency", () => {
   });
 
   it("returns compaction auth failure details without logging provider prose", async () => {
-    const config = {};
-    const preparedModelRuntime = createPreparedModelRuntime(config);
     const error = new Error("private_compaction_auth_payload");
     vi.mocked(prepareCompactionHarnessAuth).mockResolvedValueOnce({ ok: false, error });
 
-    const compaction = await prepareDirectCompactionAttempt({
-      config,
-      provider: PROVIDER,
-      model: STATIC_MODEL_ID,
-      ...compactionSessionInput(),
-      workspaceDir: preparedModelRuntime.workspaceDir,
-      preparedModelRuntime: preparedModelRuntime as never,
-    });
+    const compaction = await prepareCompaction();
 
     expect(compaction).toMatchObject({
       ok: false,
@@ -466,52 +420,31 @@ describe("embedded model resolution consistency", () => {
     ).toEqual(capability.compat);
   });
 
-  it("keeps configured provider routes off harness-scoped thinking capability", () => {
+  it("carries harness thinking compatibility across auth routes without binding the configured route", () => {
     const compat = { supportedReasoningEfforts: ["max", "ultra"] };
-    const preparedCatalog: ModelCatalogEntry[] = [
-      {
-        provider: PROVIDER,
-        id: STATIC_MODEL_ID,
-        name: STATIC_MODEL_ID,
-        api: "openai-chatgpt-responses",
-        baseUrl: "https://chatgpt.example/codex",
-        compat,
-      },
-    ];
-    const configuredCatalog: ModelCatalogEntry[] = [
-      {
-        provider: PROVIDER,
-        id: STATIC_MODEL_ID,
-        name: STATIC_MODEL_ID,
-        api: "anthropic-messages",
-        baseUrl: staticCatalogModel.baseUrl,
-      },
-    ];
-
-    expect(
-      prepareModelRunCapabilities(
-        [preparedCatalog, configuredCatalog],
-        [PROVIDER, STATIC_MODEL_ID, "codex"],
-      ).modelThinkingCapability,
-    ).toEqual({
+    const { provider, id, api, baseUrl } = staticCatalogModel;
+    const configured = { provider, id, api, baseUrl };
+    const prepared = {
+      provider,
+      id,
+      api: "openai-chatgpt-responses",
+      baseUrl: "https://chatgpt.example/codex",
+      compat,
+    };
+    const { modelThinkingCapability: capability } = prepareModelRunCapabilities({
+      entry: prepared,
+      configuredEntry: configured,
+      agentRuntime: "codex",
+    });
+    expect(capability).toEqual({
       provider: PROVIDER,
       modelId: STATIC_MODEL_ID,
       agentRuntime: "codex",
       compat,
     });
-  });
-
-  it("resolves harness-scoped thinking compatibility across prepared auth routes", () => {
-    const compat = { supportedReasoningEfforts: ["max", "ultra"] } as const;
-
     expect(
       resolvePreparedModelThinkingCompat({
-        capability: {
-          provider: PROVIDER,
-          modelId: STATIC_MODEL_ID,
-          agentRuntime: "codex",
-          compat,
-        },
+        capability,
         model: {
           ...staticCatalogModel,
           api: "openai-responses",

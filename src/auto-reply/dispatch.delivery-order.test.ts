@@ -213,7 +213,6 @@ describe("foreground reply delivery order", () => {
 
     mockReplies({
       "old-message": finalReply("old final", older.wait),
-      // Same-session follow-up admission waits for the owning final delivery.
       "new-message": finalReply(undefined, () => olderDelivered.promise, newerStarted.resolve),
     });
 
@@ -352,7 +351,6 @@ describe("foreground reply delivery order", () => {
         },
         "new-message": async (params) => {
           newerStarted.resolve();
-          // A generic status flag is not an admission acknowledgment.
           params.dispatcher.sendFinalReply({ text: "new status", isStatusNotice: true });
           return queuedFinalResult();
         },

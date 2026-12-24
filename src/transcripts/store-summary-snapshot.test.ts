@@ -79,8 +79,6 @@ it("keeps overlapping speech in one order across Markdown export chunks", async 
   const start = Date.parse(target.startedAt);
   let seed = 2141;
   const expected: string[] = [];
-  // The 64-row export boundary splits the last group, with both an inversion and
-  // a start-time tie spanning that boundary. Times within each group overlap.
   for (let group = 0; group < 8; group++) {
     const groupStart = start + group * 12_000;
     const byStart: string[][] = [[], [], []];

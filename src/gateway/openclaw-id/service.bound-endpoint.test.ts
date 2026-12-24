@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from "vitest";
 import { createOpenClawIdAuthority } from "./authority.js";
 import { linkedClaw, memoryStore, serviceFor, TEST_K_SRV } from "./openclaw-id.test-support.js";
 
-// The K_srv getter each tunnel child (re)start reads, as the service passes it.
 const runtime = vi.hoisted(() => ({
   boundEndpointKey: undefined as (() => string | undefined) | undefined,
 }));
@@ -36,7 +35,6 @@ describe("tunnel child restarts for a linked claw", () => {
       write: async (
         ...[next, assertCurrent, roles, onCommitted]: Parameters<typeof claw.store.write>
       ) => {
-        // Lose the native receipt along with the acknowledgement while the fault is armed.
         await claw.store.write(next, assertCurrent, roles, uncertain ? undefined : onCommitted);
         if (uncertain) {
           throw new Error("acknowledgement lost");
@@ -46,7 +44,7 @@ describe("tunnel child restarts for a linked claw", () => {
     });
     const { service } = serviceFor(
       authority,
-      { enabled: true, relayUrl: "https://relay.test/" },
+      { enabled: true, protocol: "v1", relayUrl: "https://relay.test/" },
       claw.stateDir,
     );
     try {
@@ -55,7 +53,6 @@ describe("tunnel child restarts for a linked claw", () => {
       uncertain = true;
       await expect(authority.recordDiscovery({ mailbox_cursor: "x" })).rejects.toThrow("uncertain");
       expect(authority.current()).toBeUndefined();
-      // Never the unlinked start, which would create or accept any endpoint key.
       expect(runtime.boundEndpointKey?.()).toBe(TEST_K_SRV);
     } finally {
       await service.stop();
@@ -66,7 +63,7 @@ describe("tunnel child restarts for a linked claw", () => {
     const claw = await linkedClaw();
     const { service } = serviceFor(
       claw.authority,
-      { enabled: true, relayUrl: "https://relay.test/" },
+      { enabled: true, protocol: "v1", relayUrl: "https://relay.test/" },
       claw.stateDir,
     );
     try {
@@ -101,7 +98,6 @@ describe("tunnel child restarts for a linked claw", () => {
         ) => {
           await store.write(next, assertCurrent, roles, uncertain ? undefined : onCommitted);
           if (uncertain) {
-            // Persistence completed, but the caller still sees the pre-write cached record.
             pinBeforeAcknowledgement = runtime.boundEndpointKey?.();
             throw new Error("acknowledgement lost");
           }
@@ -113,7 +109,7 @@ describe("tunnel child restarts for a linked claw", () => {
         owner = authority;
         service = serviceFor(
           authority,
-          { enabled: true, relayUrl: "https://relay.test/" },
+          { enabled: true, protocol: "v1", relayUrl: "https://relay.test/" },
           stateDir,
         ).service;
         await service.reconcileRuntimePolicy();

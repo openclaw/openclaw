@@ -1,5 +1,6 @@
 import type { BoardCommandEvent, BoardGetParams, BoardSnapshot } from "@openclaw/gateway-protocol";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import {
   normalizeDefaultMainSessionAliasForUi,
   resolveUiConversationIdentity,
@@ -50,9 +51,11 @@ export function createNullBoardProvider(key: string): BoardProvider {
   };
 }
 
+type BoardConsumer = { demand: Promise<boolean> | undefined };
+
 const gatewayProviders = new Map<
   string,
-  { provider: GatewayBoardProvider; consumers: number; presentationScope?: object }
+  { provider: GatewayBoardProvider; consumers: Set<BoardConsumer>; presentationScope?: object }
 >();
 export function boardProviderCacheKey(session: BoardGetParams): string {
   const identity = resolveUiConversationIdentity(
@@ -63,8 +66,6 @@ export function boardProviderCacheKey(session: BoardGetParams): string {
   return JSON.stringify([session.agentId ?? identity.agentId, identity.sessionKey]);
 }
 
-// Session lookups are read-only: only a lifecycle-owned lease may create and
-// subscribe a gateway transport, so hidden panes cannot orphan subscriptions.
 export function boardProviderForSession(
   session: BoardGetParams,
   available = true,
@@ -80,6 +81,7 @@ export type BoardProviderLease = {
     client: BoardGatewayClient,
     connected: boolean,
     capabilities: Pick<BoardProvider, "canPinWidgets" | "canPinMcpApps" | "canMutate" | "canGrant">,
+    deferRefresh?: boolean,
   ) => void;
   release: () => void;
 };
@@ -94,12 +96,14 @@ export function acquireBoardProviderForSession(
   canGrant = true,
   presentationScope?: object,
   cacheSnapshot?: (snapshot: BoardSnapshot | null, receivedAtMs: number) => void,
+  deferRefresh = false,
 ): BoardProviderLease {
   const key = boardProviderCacheKey(session);
+  const consumer: BoardConsumer = {
+    demand: connected && !deferRefresh ? pendingReconnectReply(client) : undefined,
+  };
   let entry = gatewayProviders.get(key);
   if (entry && entry.presentationScope !== presentationScope) {
-    // Retiring views may still hold leases; they must not lend their account's
-    // loaded transport to the new presentation owner.
     entry.provider.dispose();
     entry = undefined;
   }
@@ -108,13 +112,22 @@ export function acquireBoardProviderForSession(
       ...session,
       sessionKey: normalizeDefaultMainSessionAliasForUi(session.sessionKey),
     };
+    const consumers = new Set([consumer]);
     entry = {
-      provider: new GatewayBoardProvider(target, client, connected),
-      consumers: 0,
+      provider: new GatewayBoardProvider(target, client, connected, (reply) => {
+        for (const lease of consumers) {
+          if (lease.demand === reply) {
+            return true;
+          }
+        }
+        return false;
+      }),
+      consumers,
       presentationScope,
     };
     gatewayProviders.set(key, entry);
   } else {
+    entry.consumers.add(consumer);
     entry.provider.attachClient(client, connected);
   }
   const transport = entry.provider;
@@ -124,7 +137,6 @@ export function acquireBoardProviderForSession(
     canMutate,
     canGrant,
   };
-  entry.consumers += 1;
   let released = false;
   let leaseConnected = connected;
   const isCurrent = () => !released && gatewayProviders.get(key) === entry;
@@ -145,7 +157,6 @@ export function acquireBoardProviderForSession(
         transport.restoreSnapshot(snapshot, receivedAtMs);
       }
     },
-    // Transport snapshots are shared; mutation authority belongs to this live lease.
     provider: {
       loadError$: transport.loadError$,
       snapshot$: transport.snapshot$,
@@ -192,12 +203,13 @@ export function acquireBoardProviderForSession(
         await transport.pinMcpApp(input);
       },
     },
-    update: (nextClient, nextConnected, nextCapabilities) => {
+    update: (nextClient, nextConnected, nextCapabilities, deferred) => {
       if (!isCurrent()) {
         return;
       }
       capabilities = nextCapabilities;
       leaseConnected = nextConnected;
+      consumer.demand = nextConnected && !deferred ? pendingReconnectReply(nextClient) : undefined;
       entry.provider.attachClient(nextClient, nextConnected);
     },
     release: () => {
@@ -206,8 +218,8 @@ export function acquireBoardProviderForSession(
       }
       released = true;
       stopCache?.();
-      entry.consumers -= 1;
-      if (entry.consumers > 0) {
+      entry.consumers.delete(consumer);
+      if (entry.consumers.size > 0) {
         return;
       }
       if (gatewayProviders.get(key) === entry) {

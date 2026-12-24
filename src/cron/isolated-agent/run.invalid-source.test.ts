@@ -276,7 +276,7 @@ describe("undecodable scheduled authority", () => {
                     "changed listing",
                     "membership revoked while parked",
                   ].includes(name)
-                    ? "I did not start this request. The sign-in it was started with is no longer valid. Reconnect to the Gateway, then send your message again."
+                    ? "OpenClaw did not start this request. The sign-in it was started with is no longer valid. Reconnect to the Gateway, then send your message again."
                     : scenario.refusal,
                 ),
               ).message,
@@ -290,7 +290,6 @@ describe("undecodable scheduled authority", () => {
           });
         }
         if (unavailable) {
-          // A transient admission outage schedules a quick retry before alerting.
           expect(sendCronFailureAlert).not.toHaveBeenCalled();
         } else {
           expect(sendCronFailureAlert).toHaveBeenCalledTimes(1);

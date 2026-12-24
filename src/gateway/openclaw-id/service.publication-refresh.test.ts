@@ -25,7 +25,6 @@ const tunnelEvents = vi.hoisted(() => ({
   stop: () => {},
 }));
 
-// Replace the native tunnel and mailbox loop, not the service's publication owner.
 // mock-isolation: the native tunnel runtime and Discovery mailbox loop stay out of these service tests.
 vi.mock("./tunnel-runtime.js", () => ({
   startTunnelRuntime: async (params: {
@@ -59,7 +58,6 @@ beforeEach(() => {
   tunnelEvents.stop = () => {};
   vi.useFakeTimers();
   stateDir = mkdtempSync(path.join(tmpdir(), "ocid-publication-refresh-"));
-  // Fixed external Discovery answers; signing, authority and publication are real.
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     if (url.endsWith("/registration")) {
@@ -81,10 +79,10 @@ beforeEach(() => {
   service = startService();
 });
 
-// A Gateway restart creates a new service over the same stored claw.
 function startService(): OpenClawIdService {
   return createOpenClawIdService({
     getConfig: () => ({
+      protocol: "v1",
       enabled,
       loaderDomain: "claws.test",
       discoveryUrl: "https://discovery.test",
@@ -105,7 +103,6 @@ afterEach(async () => {
   rmSync(stateDir, { recursive: true, force: true });
 });
 
-// Link through the running service with the statements its loopback browser signs.
 async function commitLink() {
   await service.reconcileRuntimePolicy();
   const prep = await service.prepareLink("local_operator", {
@@ -155,7 +152,6 @@ async function commitLink() {
   ).toMatchObject({ ok: true, publication: { state: "published" } });
 }
 
-// Check the caller-visible publication, not private scheduler state.
 async function expectArmed() {
   const publication = (await service.linkStatus()).publication;
   expect(publication?.state).toBe("published");
@@ -325,11 +321,9 @@ describe("service publication refresh scheduling", () => {
         : answer(input, init),
     );
     await expect(service.publish()).resolves.toMatchObject({ code: "binding_superseded" });
-    // The claw still accepts its own origin, but links no longer point at it.
     expect(resolveOpenClawIdClawOrigin()).toBe("https://studio-k7x2q.claws.test");
     expect(resolveOpenClawIdLinkOrigin()).toBeUndefined();
 
-    // A later transient failure does not forget the known supersession.
     vi.mocked(fetch).mockRejectedValue(new Error("Discovery unreachable"));
     await expect(service.publish()).resolves.toMatchObject({ state: "failed" });
     expect(resolveOpenClawIdLinkOrigin()).toBeUndefined();
@@ -338,7 +332,6 @@ describe("service publication refresh scheduling", () => {
     await expect(service.publish()).resolves.toMatchObject({ state: "published" });
     expect(resolveOpenClawIdLinkOrigin()).toBe("https://studio-k7x2q.claws.test");
 
-    // A Gateway key refused after start withholds the claw origin too.
     rmSync(path.join(stateDir, "openclaw-id", "gateway.key"));
     await expect(service.publish()).resolves.toMatchObject({ code: "keys_missing" });
     expect(resolveOpenClawIdLinkOrigin()).toBeUndefined();
@@ -349,7 +342,6 @@ describe("service publication refresh scheduling", () => {
 
   it("withholds notification links until Discovery holds the current binding", async () => {
     await commitLink();
-    // A binding committed locally whose registration has not reached Discovery yet.
     await authority.recordDiscovery({
       owner_account_id: null,
       published_binding_seq: 0,
@@ -483,13 +475,11 @@ describe("service publication refresh scheduling", () => {
             descriptor,
           });
         }
-        // Registration metadata must be durable before any remote publication is attempted.
         expect(authority.current()?.discovery.owner_account_id).toBe("acct-owner");
         writes.push(url);
         return new Response(null, { status: 204 });
       });
       await service.reconcileRuntimePolicy();
-      // Startup publication runs beside the lifecycle; wait for its public outcome.
       await vi.waitFor(async () => {
         if (scenario === "matching") {
           await expectArmed();
@@ -504,7 +494,6 @@ describe("service publication refresh scheduling", () => {
           code: "unavailable",
         });
         await vi.advanceTimersByTimeAsync(2_000);
-        // The timer starts async signing/file I/O; wait for the public completion, not timer delivery.
         await vi.waitFor(async () => {
           expect(lookups).toBe(2);
           await expectArmed();
@@ -547,7 +536,6 @@ describe("service publication refresh scheduling", () => {
       }
       const { snapshot }: PublishSnapshotRequest = await request.json();
       const previous = snapshots.at(-1);
-      // Discovery accepts a same-seq refresh only with a newer issued_at.
       if (
         previous &&
         snapshot.body.seq === previous.body.seq &&

@@ -56,7 +56,6 @@ function closeClientCredentialWorker(): Promise<void> {
   return runtime.closing;
 }
 
-/** Run one bounded off-thread operation, routing to the app when it owns this root. */
 export async function runClientCredentialOperationAsync(
   env: NodeJS.ProcessEnv,
   operation: ClientCredentialOperation,
@@ -65,7 +64,6 @@ export async function runClientCredentialOperationAsync(
   return runClientCredentialTaskAsync(env, operation, options);
 }
 
-/** Reuse native admission's postimage without reading credentials on the caller thread. */
 export async function prepareClientCredentialStoreAsync(
   env: NodeJS.ProcessEnv,
 ): Promise<ClientCredentialPreparation["state"]> {
@@ -89,7 +87,6 @@ async function runClientCredentialTaskAsync(
 ): Promise<ClientCredentialResult | ClientCredentialPreparation> {
   options.signal?.throwIfAborted();
   options.assertCurrent?.();
-  // Resolve aliases in invocation order before reserving their shared canonical writer queue.
   const root = await enqueueKeyedTask({
     tails: queues,
     key: "\0credential-root-resolution",
@@ -114,7 +111,6 @@ async function runClientCredentialTaskAsync(
     key: root,
     task: async () => {
       const offline = async () => {
-        // Token-only Gateway clients do not need a local database or worker runtime.
         const [
           { registerOpenClawAgentDatabaseReadCandidateResource },
           { hydrateOpenClawStateWorkerError, retainOpenClawStateWorkerErrorPayload },
@@ -241,13 +237,14 @@ async function runClientCredentialTaskAsync(
             : result;
         }
       }
-      // An uncertain app dispatch is terminal. Offline custody requires no app
-      // request, a definite predispatch refusal, or held maintenance admission.
       const retried = await offline();
       if (retried.kind === "result") {
         return retried.result;
       }
-      throw new Error("Client credentials are busy; retry after the current owner finishes.");
+      const { ClientCredentialBusyError } = await import("./client-credential-store.js");
+      throw new ClientCredentialBusyError(
+        "Client credentials are busy; retry after the current owner finishes.",
+      );
     },
   });
 }

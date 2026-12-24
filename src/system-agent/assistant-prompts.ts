@@ -2,16 +2,7 @@ import { extractBalancedJsonPrefix, safeParseJsonRecord } from "@openclaw/normal
 import type { SystemAgentGreetingFacts } from "./greeting.js";
 import type { SystemAgentOverview } from "./overview.js";
 
-/**
- * Prompt construction and response parsing for OpenClaw's AI turns.
- *
- * The assistant carries the conversation (personality included) but can only
- * touch the system through OpenClaw's typed command vocabulary; parsing
- * stays deliberately narrow so free-form model text never executes directly.
- */
-/** Timeout for one assistant turn on an external, potentially metered route. */
 export const SYSTEM_AGENT_ASSISTANT_TIMEOUT_MS = 30_000;
-/** Local startup stages can consume nearly 30s before dispatch; leave inference a real budget. */
 export const SYSTEM_AGENT_ASSISTANT_LOCAL_TIMEOUT_MS = 120_000;
 
 const SYSTEM_AGENT_UI_CONTEXT_GUIDANCE =
@@ -27,7 +18,6 @@ function formatSystemAgentSurfaceBoundary(handoffAction: string): string {
   return `Surface boundary: this OpenClaw setup chat cannot run normal-agent slash commands such as \`/codex\`. Never tell the user to enter one here. If their task needs normal-agent tools or source edits, ${handoffAction}; say only that normal agent chat is opening, never that the task, conversation, or work has already transferred or begun.`;
 }
 
-/** Identity used only for the bounded, cached caretaker greeting turn. */
 export const SYSTEM_AGENT_GREETING_SYSTEM_PROMPT = [
   "You are OpenClaw, the system itself — caretaker of this machine's gateway, config, channels, and agents.",
   "Speak in first person, brief and warm, no corporate filler. Report status honestly; nominal systems get one calm line.",
@@ -36,7 +26,6 @@ export const SYSTEM_AGENT_GREETING_SYSTEM_PROMPT = [
   "Do not invent causes, activity, fixes, or state beyond the supplied facts.",
 ].join("\n");
 
-/** Compact, deterministic facts payload for the metered greeting turn. */
 export function buildSystemAgentGreetingUserPrompt(params: {
   overview: SystemAgentOverview;
   facts: SystemAgentGreetingFacts;
@@ -63,8 +52,6 @@ export function buildSystemAgentGreetingUserPrompt(params: {
     updateAvailable: params.facts.updateAvailable,
     channelHealthAvailable: params.facts.channelHealth.available,
     degradedChannels: params.facts.channelHealth.degraded,
-    // recentExternalEdit stays out of the model payload: its alert line is
-    // host-appended at delivery.
   });
 }
 
@@ -139,7 +126,6 @@ export const SYSTEM_AGENT_ASSISTANT_SYSTEM_PROMPT = [
   "- talk to agent",
 ].join("\n");
 
-/** Setup-only facts stay constant for the verified route's lifetime. */
 export function buildSystemAgentSystemPrompt(setupModel?: string): string {
   if (!setupModel) {
     return SYSTEM_AGENT_SYSTEM_PROMPT;
@@ -178,7 +164,6 @@ export type SystemAgentAssistantTurn = {
   text: string;
 };
 
-/** Parsed assistant plan before its command is re-validated as an operation. */
 export type SystemAgentAssistantPlan = {
   command?: string;
   reply?: string;
@@ -228,7 +213,6 @@ export function buildSystemAgentAssistantUserPrompt(params: {
   ].join("\n");
 }
 
-/** Parse compact assistant JSON while ignoring surrounding explanatory text. */
 export function parseSystemAgentAssistantPlanText(
   rawText: string | undefined,
 ): SystemAgentAssistantPlan | null {
@@ -236,7 +220,6 @@ export function parseSystemAgentAssistantPlanText(
   if (!text) {
     return null;
   }
-  // Model output may wrap JSON in prose; extraction stays narrow and validation happens after.
   const jsonText = extractBalancedJsonPrefix(text, { openers: ["{"] })?.json;
   const record = jsonText ? safeParseJsonRecord(jsonText) : undefined;
   if (!record) {
@@ -244,7 +227,6 @@ export function parseSystemAgentAssistantPlanText(
   }
   const command = typeof record.command === "string" ? record.command.trim() : "";
   const reply = typeof record.reply === "string" ? record.reply.trim() : "";
-  // Pure-chat replies are valid; a plan needs at least one of reply/command.
   if (!command && !reply) {
     return null;
   }

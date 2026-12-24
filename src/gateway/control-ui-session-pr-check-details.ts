@@ -37,7 +37,6 @@ export type ControlUiSessionPullRequestChecksParams = Pick<
 
 type LoadSessionCheckDetailsDeps = {
   credential?: () => SessionPullRequestReadCredential | undefined;
-  /** The request handler binds and rechecks session visibility, generation, and workspace. */
   sessionScope: string;
   assertCurrent: () => void;
   loadPullRequests: (
@@ -45,7 +44,6 @@ type LoadSessionCheckDetailsDeps = {
   ) => Promise<ControlUiSessionPullRequests>;
 };
 
-/** The only details admission path: clients select a PR already resolved for this session. */
 export async function loadControlUiSessionPullRequestChecks(
   params: ControlUiSessionPullRequestChecksParams,
   deps: LoadSessionCheckDetailsDeps,
@@ -123,7 +121,6 @@ export async function loadControlUiSessionPullRequestChecks(
           );
         }
         return transportRead.request(url, maxBytes, signal, async () => {
-          // A renamed/transferred repository is not the session's admitted repository.
           throw new gitHubPublicApi.ControlUiGitHubError(
             409,
             "GitHub repository changed; reopen CI details",
@@ -131,7 +128,6 @@ export async function loadControlUiSessionPullRequestChecks(
         });
       };
       try {
-        // CI details describe the chip's exact head until the session PR snapshot refreshes.
         const details = await fetchSessionPullRequestCheckDetails(checkTarget, request);
         const result: ControlUiSessionPullRequestCheckDetails = {
           ...target,
@@ -161,7 +157,6 @@ export async function loadControlUiSessionPullRequestChecks(
           error instanceof gitHubPublicApi.ControlUiGitHubError && error.statusCode === 409;
         const rateLimited =
           error instanceof gitHubPublicApi.ControlUiGitHubError && error.statusCode === 429;
-        // Permission loss and changed bindings must not revive previously private details.
         const retain =
           !changed &&
           previous &&

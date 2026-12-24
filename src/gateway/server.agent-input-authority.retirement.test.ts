@@ -36,7 +36,6 @@ import {
 const { kernel } = installAuthorityProofKernel();
 
 it("keeps admitted creation alive after Gateway retirement", async ({ signal }) => {
-  // Visible creation validates its inherited model against the Gateway catalog.
   await configureProofModelProvider();
   await prepareGatewayReplyRuntimeForTest();
   const { gatewayRequestContext: context, gatewayInstanceRuntime: runtime } = kernel();
@@ -49,7 +48,6 @@ it("keeps admitted creation alive after Gateway retirement", async ({ signal }) 
     { agentId: "main", sessionKey: childKey },
     { sessionId, updatedAt: Date.now() },
   );
-  // Like production tool construction, creation inherits from the stored requester session.
   await sessionAccessor.upsertSessionEntryCore(
     { agentId: "main", sessionKey: parentKey },
     { sessionId: `parent-${runId}`, updatedAt: Date.now() },
@@ -201,8 +199,6 @@ it("keeps admitted creation alive after Gateway retirement", async ({ signal }) 
     });
     expect(createdAbortEntry.input.abortSignal.aborted).toBe(false);
 
-    // The creation already started and keeps its admitted authority. The held
-    // agent has not dispatched yet and still needs an available Gateway.
     expect(runtime.isAvailable()).toBe(true);
     runtime.close();
     expect(runtime.isAvailable()).toBe(false);
@@ -217,7 +213,6 @@ it("keeps admitted creation alive after Gateway retirement", async ({ signal }) 
     expect(createdRecorder.getAdmissionReceipt()).toEqual(createdAdmission);
     release();
     await Promise.all([held.resume(), createdWorkReleased]);
-    // The service owns source release after the intercepted execution returns.
     await expectDefined(abort.entry, "accepted source").input.settlement.promise;
 
     expect(accepted).toEqual(originalAck);

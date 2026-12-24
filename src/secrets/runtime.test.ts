@@ -1,8 +1,8 @@
-/** Tests runtime SecretRef resolution across core config and auth-profile surfaces. */
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.ts";
+import { resolveConfiguredProviderFallback } from "../agents/configured-provider-fallback.js";
 import { setConfigResolutionFacts } from "../config/resolution-facts.js";
 import { getRuntimeConfigSnapshotRefreshHandler } from "../config/runtime-snapshot.js";
 import { redactSensitiveText } from "../logging/redact.js";
@@ -108,6 +108,27 @@ function expectSandboxWarning(snapshot: Snapshot, code: string): void {
 }
 
 describe("secrets runtime snapshot", () => {
+  it("applies provider order changes made alongside an agent timeout edit", async () => {
+    const first = { ...provider("first-key"), models: [{ id: "one", name: "One" }] };
+    const second = {
+      ...provider("second-key", "https://second.example.invalid/v1"),
+      models: [{ id: "two", name: "Two" }],
+    };
+    const config = (reverse: boolean) =>
+      coreConfig({
+        agents: { defaults: { timeoutSeconds: reverse ? 45 : 30 }, entries: { main: {} } },
+        models: { providers: reverse ? { second, first } : { first, second } },
+      });
+    activateSecretsRuntimeSnapshot(await prepare(config(false)));
+    for (const reverse of [true, false]) {
+      const snapshot = await prepare(config(reverse), {}, { loadablePluginOrigins: undefined });
+      expect(resolveConfiguredProviderFallback({ cfg: snapshot.config })).toEqual(
+        reverse ? { provider: "second", model: "two" } : { provider: "first", model: "one" },
+      );
+      activateSecretsRuntimeSnapshot(snapshot);
+    }
+  });
+
   it("retains resolved credentials for UI edits but re-resolves explicit and changed-input refreshes", async () => {
     const secretFile = path.join(tempDirs.make("openclaw-ui-secret-"), "secrets.json");
     await fs.writeFile(secretFile, JSON.stringify({ apiKey: "prepared-value" }), { mode: 0o600 });

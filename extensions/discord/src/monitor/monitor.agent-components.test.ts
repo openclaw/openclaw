@@ -78,7 +78,6 @@ beforeEach(() => {
   });
 });
 
-/** Renders one core-marked presentation the way a message action sends it, through the send parser. */
 function sendMarked(blocks: Record<string, unknown>[]) {
   const { presentation } = stampAgentControls({ presentation: { blocks } });
   const spec = readDiscordComponentSpec(
@@ -103,7 +102,6 @@ const controlIds = (components: ReturnType<typeof sendMarked>) =>
     ),
   );
 
-/** Routes a tap to the registered control the way the Discord client resolves it. */
 async function tap(params: {
   components: ReturnType<typeof sendMarked>;
   customId: string;
@@ -167,7 +165,6 @@ it.each([
 
   expect(reply).not.toHaveBeenCalled();
   expect(lastBody).toBe(`callback_data: ${value}`);
-  // Single use: the tap disables the controls and keeps the rest of the message.
   expect(update).toHaveBeenCalledExactlyOnceWith({
     components: [
       expect.objectContaining({
@@ -230,6 +227,13 @@ it("routes the unrouted member's callback to the same bound subagent as text", a
       update,
       editReply,
     });
+  const outbound = await import("openclaw/plugin-sdk/channel-outbound");
+  const results = [{ channel: "discord", messageId: "button-reply" }];
+  const send = vi.spyOn(outbound, "sendDurableMessageBatch").mockResolvedValue({
+    status: "sent",
+    results,
+    receipt: outbound.createMessageReceiptFromOutboundResults({ results }),
+  });
   registerSessionBindingAdapter(adapter);
   try {
     const { interaction } = createComponentButtonInteraction();
@@ -243,13 +247,24 @@ it("routes the unrouted member's callback to the same bound subagent as text", a
       earlyThreadParentId: thread.parentId,
     });
     expect(typed.baseSessionKey).toBe(bound);
+    dispatchReplyMock.mockImplementationOnce(async ({ dispatcherOptions }) => {
+      await dispatcherOptions.deliver({ text: "Picked B" }, { kind: "final" });
+      return { queuedFinal: true, counts: { block: 0, final: 1, tool: 0 } };
+    });
     await click();
     expect(dispatchReplyMock.mock.calls[0]?.[0].ctx).toMatchObject({
       SessionKey: bound,
       BodyForAgent: "callback_data: pick:b",
     });
+    expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0]?.[0]).toMatchObject({
+      to: `channel:${thread.id}`,
+      payloads: [{ text: "Picked B" }],
+      session: { key: bound, agentId: "worker" },
+    });
     expect(JSON.stringify(update.mock.calls)).toContain('"disabled":true');
   } finally {
+    send.mockRestore();
     unregisterSessionBindingAdapter({ ...scope, adapter });
   }
   update.mockClear();
@@ -294,7 +309,6 @@ it("starts a tapped turn under the sender's ingress decision bound to it", async
         MessageSid: "interaction-1",
         ReplyThreading: { implicitCurrentMessage: "deny" },
       });
-      // Without it the host never attaches the sender's linked profile or role to the turn.
       expect(
         consumeChannelAdmissionEvidence(readChannelContextAdmissionEvidence(turn!)),
       ).toMatchObject({ ingressState: "present", invoker: { state: "present", kind: "person" } });

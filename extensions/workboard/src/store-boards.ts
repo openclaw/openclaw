@@ -70,13 +70,32 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
     };
     this.attachmentStore = {
       ...this.track(stores.attachments, { notifyChanges: false }),
-      // Deletion also removes the card's metadata row, unlike blob-only registration.
       delete: (key) => this.trackMutation(() => stores.attachments.delete(key)),
     };
   }
 
   async list(options: WorkboardListOptions = {}): Promise<WorkboardCard[]> {
     const boardId = normalizeBoardId(options.boardId);
+    if (options.lifecycle === true) {
+      return readCards(this.store, {
+        kind: "lifecycle",
+        ...(boardId === undefined ? {} : { boardId }),
+      });
+    }
+    const sessionKey =
+      typeof options.sessionKey === "string" && options.sessionKey.trim()
+        ? options.sessionKey.trim()
+        : undefined;
+    const runId =
+      typeof options.runId === "string" && options.runId.trim() ? options.runId.trim() : undefined;
+    if (sessionKey !== undefined || runId !== undefined) {
+      return readCards(this.store, {
+        kind: "lifecycle-event",
+        ...(sessionKey === undefined ? {} : { sessionKey }),
+        ...(runId === undefined ? {} : { runId }),
+        ...(boardId === undefined ? {} : { boardId }),
+      });
+    }
     return readCards(this.store, boardId === undefined ? undefined : { kind: "board", boardId });
   }
 
@@ -119,8 +138,6 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
               ...(sessionKey === undefined ? {} : { sessionKey }),
             },
           };
-          // A concurrent update may finish this read with older facts; the writer
-          // receipt invalidates them on the next request.
           return result;
         })
         .catch((error: unknown) => {

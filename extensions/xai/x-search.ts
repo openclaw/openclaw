@@ -73,7 +73,6 @@ export function createXSearchTool(options?: {
   config?: unknown;
   runtimeConfig?: Record<string, unknown> | null;
   auth?: XaiToolAuthContext;
-  /** Exposed only through Grok OAuth: never fall back to a billed API key. */
   subscriptionOnly?: boolean;
 }) {
   const xSearchConfig = resolveEffectiveXSearchConfig(options?.config as never);

@@ -133,4 +133,46 @@ struct RemindersServiceTests {
         reminder.notes = "Bring the signed form"
         #expect(RemindersService.payload(from: reminder, formatter: formatter).notes == "Bring the signed form")
     }
+
+    @Test(arguments: [nil, "Team"] as [String?])
+    func `missing list ID rejects the reminder even when another destination is available`(name: String?) {
+        let store = DestinationStore()
+        #expect {
+            try RemindersService.resolveList(store: store, listId: "missing", listName: name)
+        } throws: { error in
+            error.localizedDescription == "REMINDERS_LIST_NOT_FOUND: could not resolve list id missing. " +
+                "Use a current ID, or omit listId to choose by name or use the default list."
+        }
+    }
+
+    @Test func `list ID takes precedence and an omitted ID permits name or default`() throws {
+        let store = DestinationStore()
+        let byID = try RemindersService.resolveList(store: store, listId: " home ", listName: "Team")
+        let byName = try RemindersService.resolveList(store: store, listId: " ", listName: "team")
+        let byDefault = try RemindersService.resolveList(store: store, listId: nil, listName: nil)
+        #expect(byID === store.home)
+        #expect(byName === store.team)
+        #expect(byDefault === store.home)
+    }
+}
+
+private final class DestinationStore: EKEventStore {
+    lazy var home = EKCalendar(for: .reminder, eventStore: self)
+    lazy var team: EKCalendar = {
+        let calendar = EKCalendar(for: .reminder, eventStore: self)
+        calendar.title = "Team"
+        return calendar
+    }()
+
+    override func calendar(withIdentifier identifier: String) -> EKCalendar? {
+        identifier == "home" ? self.home : nil
+    }
+
+    override func calendars(for entityType: EKEntityType) -> [EKCalendar] {
+        [self.team]
+    }
+
+    override func defaultCalendarForNewReminders() -> EKCalendar? {
+        self.home
+    }
 }

@@ -54,7 +54,6 @@ it("keeps compact custom snooze keyboard input inside its popover", async () => 
   const picker = menu.querySelector<HTMLElement>(".session-menu__snooze-picker")!;
   await expect.element(field).toHaveFocus();
   const cancel = page.getByRole("button", { name: "Cancel", exact: true });
-  // Date/time segments and the native picker button precede the next form control.
   for (let step = 0; step < 8 && document.activeElement !== cancel.element(); step += 1) {
     await userEvent.tab();
     expect(picker.contains(document.activeElement)).toBe(true);

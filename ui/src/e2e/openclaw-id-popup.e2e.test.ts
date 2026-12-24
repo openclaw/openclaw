@@ -89,11 +89,9 @@ suite.define(() => {
   });
 
   it("opens a usable detached sign-in window from the account menu", async () => {
-    // No emulated viewport: the popup must use its real window.open dimensions.
     await suite.withPage(
       { ...createControlUiE2eContextOptions(), viewport: null },
       async ({ page, context }) => {
-        // Resize only the parent; Chromium launch dimensions would override the popup too.
         const cdp = await context.newCDPSession(page);
         const { windowId } = await cdp.send("Browser.getWindowForTarget");
         await cdp.send("Browser.setWindowBounds", {
@@ -173,7 +171,6 @@ suite.define(() => {
         }
         expect(geometry.openerDetached).toBe(true);
         expect(geometry.width).toBe(Math.min(520, parent.availableWidth));
-        // Chromium caps the whole window to the screen, leaving less content space for chrome.
         const chromeHeight = geometry.outerHeight - geometry.height;
         const expectedHeight = Math.min(720, parent.availableHeight - chromeHeight);
         expect(Math.abs(geometry.height - expectedHeight)).toBeLessThanOrEqual(1);
@@ -183,7 +180,6 @@ suite.define(() => {
         }
         expect(form.y + form.height).toBeLessThanOrEqual(geometry.height);
         expect(form.x + form.width).toBeLessThanOrEqual(geometry.width);
-        // Chromium's window manager may constrain requested placement to the work area.
         expect(geometry.left).toBeGreaterThan(parent.left);
         await popup.close();
       },

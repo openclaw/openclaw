@@ -17,7 +17,7 @@ export { DEFAULT_WORKER_BUNDLE_ARCHIVE_LIMITS } from "./worker-bundle-limits.js"
 
 const MAX_ENTRY_PATH_LENGTH = 1024;
 const MAX_ARCHIVE_DEPTH = 64;
-const MAX_DECOMPRESSION_RATIO = 64;
+export const MAX_WORKER_BUNDLE_DECOMPRESSION_RATIO = 64;
 
 type WorkerBundleArchiveLimits = {
   maxEntries: number;
@@ -57,9 +57,6 @@ export async function readWorkerBundleArchiveManifest(
   let expandedBytes = 0;
   let decompressedBytes = 0;
   let compressedBytes = 0;
-  // Read the compressed stream here so the admission bound counts the bytes
-  // this reader feeds to the decompressor. The totals do not depend on how
-  // tar groups chunks, so a future tar change cannot weaken the bound.
   const input = fsSync.createReadStream(tarballPath, { highWaterMark: 16 * 1024 * 1024 });
   async function* compressedInput(): AsyncGenerator<Uint8Array> {
     try {
@@ -68,7 +65,6 @@ export async function readWorkerBundleArchiveManifest(
         yield chunk;
       }
     } finally {
-      // TarReader.return() cancels this iterable; close the file before settling.
       if (!input.closed) {
         input.destroy();
         await finished(input).catch(() => undefined);
@@ -78,7 +74,7 @@ export async function readWorkerBundleArchiveManifest(
   await tar.list({
     input: compressedInput(),
     strict: true,
-    maxDecompressionRatio: MAX_DECOMPRESSION_RATIO,
+    maxDecompressionRatio: MAX_WORKER_BUNDLE_DECOMPRESSION_RATIO,
     async onEntry(entry) {
       const entryPath = requireArchivePath(entry.path);
       if (paths.has(entryPath)) {
@@ -106,7 +102,7 @@ export async function readWorkerBundleArchiveManifest(
       pending.push(item);
       for await (const chunk of entry.body) {
         decompressedBytes += chunk.byteLength;
-        if (decompressedBytes > MAX_DECOMPRESSION_RATIO * compressedBytes) {
+        if (decompressedBytes > MAX_WORKER_BUNDLE_DECOMPRESSION_RATIO * compressedBytes) {
           throw new Error("Worker bundle archive exceeds its decompression ratio limit");
         }
         item.actualSize += chunk.byteLength;
@@ -164,7 +160,6 @@ export async function readWorkerBundleDirectoryManifest(params: {
       if (!stats.isFile()) {
         throw new Error(`Worker bundle contains an unsupported entry: ${relative}`);
       }
-      // Keep literal inventory names such as "~/worker.mjs" from expanding to the home directory.
       const opened = await root.open(absolute, { symlinks: "reject", hardlinks: "allow" });
       try {
         totalBytes += opened.stat.size;
@@ -217,7 +212,7 @@ export async function extractWorkerBundleArchive(params: {
     chmod: true,
     processUmask: 0o077,
     maxDepth: MAX_ARCHIVE_DEPTH,
-    maxDecompressionRatio: MAX_DECOMPRESSION_RATIO,
+    maxDecompressionRatio: MAX_WORKER_BUNDLE_DECOMPRESSION_RATIO,
     filter: (entryPath) => allowed.has(entryPath),
   });
   const extracted = await readWorkerBundleDirectoryManifest({

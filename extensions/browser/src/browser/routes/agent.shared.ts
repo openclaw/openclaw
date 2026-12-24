@@ -74,7 +74,6 @@ export function browserNavigationPolicyForProfile(
   return resolveBrowserNavigationPolicy(ctx.state(), profileCtx.profile);
 }
 
-/** Require Playwright support for a route feature, returning a 501 when absent. */
 export async function requirePwAi(
   res: BrowserResponse,
   feature: string,
@@ -99,7 +98,6 @@ export type RouteTabContext = {
   profileCtx: ProfileContext;
   tab: Awaited<ReturnType<ProfileContext["ensureTabAvailable"]>>;
   cdpUrl: string;
-  /** The profile's CDP policy; every Playwright read in the route connects under it. */
   cdpPolicy: InteractionTargetOptions["cdpPolicy"];
   signal: AbortSignal;
   assertCurrent?: InteractionTargetOptions["assertCurrent"];
@@ -107,7 +105,6 @@ export type RouteTabContext = {
   resolveTabUrl: (fallbackUrl?: string) => Promise<string | undefined>;
 };
 
-/** The target listing may describe a pending navigation rather than its document. */
 export async function assertRouteCurrentDocumentAllowed(
   params: Pick<
     RouteTabContext,
@@ -157,10 +154,6 @@ type RouteWithTabParams<T> = {
   profileCtx?: ProfileContext;
   targetId?: string;
   preserveWarmup?: boolean;
-  /**
-   * Set for routes that read from or return data scoped to the selected tab.
-   * Leave false only for routes that navigate, activate, close, or otherwise manage the tab.
-   */
   enforceCurrentUrlAllowed?: boolean;
   run: (ctx: RouteTabContext) => Promise<T>;
 };
@@ -182,7 +175,6 @@ export async function withRouteTabContext<T>(
       signal: params.req.signal,
       assertCurrent: params.req.assertCurrent,
       run: async (signal) => {
-        // Agent routes can address local-managed tabs through Playwright when per-tab WS discovery lags.
         const operatorPages = operatorPagesOption(params.req);
         const tab = await profileCtx.ensureTabAvailable(params.targetId, {
           allowPlaywrightFallback: true,
@@ -243,10 +235,6 @@ export async function withRouteTabContext<T>(
   }
 }
 
-/**
- * Response-only URL redaction. This swallows policy failures and must not be used as
- * an execution gate; use enforceCurrentUrlAllowed on the route helper instead.
- */
 export async function resolveSafeRouteTabUrl(params: {
   ctx: BrowserRouteContext;
   profileCtx: ProfileContext;

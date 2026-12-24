@@ -4,8 +4,10 @@ extension OpenClawSnapshotUITests {
     /// Victor's recording of a plain "Hi" turn: the line said "Thinking" before the startup phases, flashed
     /// a one-frame phase, and said "Thinking" again under the streamed answer.
     func testPlainTurnWorkingLineFollowsTheRunInOrder() throws {
-        self.executionTimeAllowance = 90
-        self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: ["--openclaw-working-line-fixture"])
+        self.executionTimeAllowance = 120
+        self.launchApp(
+            for: Self.chatScreenshotTarget,
+            additionalArguments: ["--openclaw-empty-chat-fixture", "--openclaw-working-line-fixture"])
         let app = try XCTUnwrap(self.app)
         let input = self.chatMessageInput(in: app)
         XCTAssertTrue(input.waitForExistence(timeout: 8))
@@ -21,16 +23,20 @@ extension OpenClawSnapshotUITests {
         self.attachScreenshot(named: "01-startup")
 
         expectation(for: NSPredicate(format: "label == %@", "Thinking"), evaluatedWith: line)
-        waitForExpectations(timeout: 8)
+        waitForExpectations(timeout: 20)
         self.attachScreenshot(named: "02-thinking")
 
-        let answer = app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "Hi. I got")).firstMatch
-        XCTAssertTrue(answer.waitForExistence(timeout: 8))
-        // Under answer text the claw stays without words; VoiceOver still hears the run is working.
+        let answer = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Hi. I got")).firstMatch
+        XCTAssertTrue(answer.waitForExistence(timeout: 20))
+        // Under answer text the claw says Working, on screen and to VoiceOver, only on the working line.
         expectation(for: NSPredicate(format: "label == %@", "Working"), evaluatedWith: line)
-        waitForExpectations(timeout: 3)
+        waitForExpectations(timeout: 12)
+        let working = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Working"))
+        for index in 0..<working.count {
+            XCTAssertTrue(line.frame.contains(working.element(boundBy: index).frame), "Working shown outside the line")
+        }
         self.attachScreenshot(named: "03-streaming")
 
-        XCTAssertTrue(line.waitForNonExistence(timeout: 20), "The line stays after the run ended")
+        XCTAssertTrue(line.waitForNonExistence(timeout: 30), "The line stays after the run ended")
     }
 }

@@ -276,7 +276,6 @@ it("owns resize observation and wheel interception with the rendered viewport", 
   const reopenedViewport = panel.querySelector<HTMLElement>(".bp-viewport")!;
   expect(reopenedViewport).not.toBe(viewport);
   expect(observed.has(reopenedViewport)).toBe(true);
-  // A retained detached node must not send input to the reopened browser.
   expectWheel(viewport, false);
   expectWheel(reopenedViewport, true);
 
@@ -290,6 +289,40 @@ it("owns resize observation and wheel interception with the rendered viewport", 
   await waitForTitle(panel, "managed");
   expectRequest(gateway, { path: "/tabs" });
 });
+
+it.each([false, true])(
+  "keeps control when chat prefers a sign-in on another profile (manual: %s)",
+  async (manual) => {
+    const tab = { ...hostTab, profile: "accounts", targetId: "account" };
+    const gateway = browserGateway(({ path }) =>
+      path === "/control"
+        ? {
+            available: true,
+            controlled: true,
+            byYou: true,
+            login: manual ? { id: "login", tab } : null,
+          }
+        : undefined,
+    );
+    const panel = await mountPanel(gateway.client);
+    await waitForTitle(panel, "managed");
+    await waitForSolid(() =>
+      expect(
+        getQueriesForElement(panel).getByRole("button", { name: "Release control" }),
+      ).toBeTruthy(),
+    );
+    panel.preferredTab = { tab, revision: "requested" };
+    await panel.updateComplete;
+    await flush();
+    expect(
+      requests(gateway).filter((r) => r.method === "DELETE" && r.path === "/control"),
+    ).toHaveLength(0);
+    expect(pageTitle(panel)).toBe("managed");
+    if (manual) {
+      expect(panel.querySelector(".bp-sign-in strong")?.textContent).toBe("Sign in");
+    }
+  },
+);
 
 it("follows each session result once on presentation and clears session/gateway ownership", async () => {
   const gateway = browserGateway();
@@ -310,7 +343,6 @@ it("follows each session result once on presentation and clears session/gateway 
 
   panel.preferredTab = { tab: hostTab, revision: "second" };
   await waitForTitle(panel, "managed");
-  // Session results choose the panel route without moving the user's browser focus.
   expect(focusCount()).toBe(0);
   panel.selectHostedTab("t2");
   await waitForSolid(() => expect(panel.querySelector(".bp-shot")).not.toBeNull());
@@ -353,6 +385,54 @@ it("follows each session result once on presentation and clears session/gateway 
   panel.client = replacement.client;
   panel.preferredTab = undefined;
   await waitForTitle(panel, "default");
+});
+
+it("retries only the tab list from the warning above a live preview", async () => {
+  let reads = 0;
+  const gateway = browserGateway(({ method, path, body }) => {
+    if (method === "DELETE") {
+      throw new Error("Close not acknowledged");
+    }
+    if (body?.kind === "resize") {
+      throw new Error("Resize unavailable");
+    }
+    if (path === "/tabs") {
+      reads += 1;
+      if (reads > 1 && reads < 6) {
+        throw new Error("List unavailable");
+      }
+    }
+    if (path === "/act" && reads === 6) {
+      return metrics("https://managed.example/", "Recovered");
+    }
+    return undefined;
+  });
+  const panel = await mountPanel(gateway.client);
+  await waitForTitle(panel, "managed");
+  vi.useFakeTimers();
+  const closing = panel.closeHostedTab("t2");
+  await vi.advanceTimersByTimeAsync(2_000);
+  await closing;
+  observed.get(panel.querySelector(".bp-viewport")!)!(640, 480);
+  await vi.advanceTimersByTimeAsync(300);
+  expectRequest(gateway, {
+    body: { kind: "resize", targetId: "t1", width: 640, height: 480 },
+  });
+  vi.useRealTimers();
+  const ui = getQueriesForElement(panel);
+  const retry = () => ui.getByRole("button", { name: "Retry" });
+  expect(pageTitle(panel)).toBe("managed");
+  expect(ui.getByRole("alert").textContent).toContain("Couldn’t check which tabs are open.");
+  expect(reads).toBe(4);
+  retry().click();
+  await waitForSolid(() => expect(reads).toBe(5));
+  await waitForSolid(() => expect(retry()).toBeTruthy());
+  retry().click();
+  await waitForTitle(panel, "Recovered");
+  expect(ui.queryByRole("alert")).toBeNull();
+  expect(reads).toBe(6);
+  expect(requests(gateway).filter(({ method }) => method === "DELETE")).toHaveLength(1);
+  expect(requests(gateway).map(({ path }) => path)).not.toContain("/start");
 });
 
 it("defers a retained panel refresh to a pending session result", async () => {

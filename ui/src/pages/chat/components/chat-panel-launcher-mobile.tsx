@@ -15,10 +15,9 @@ type LauncherDefinition = Pick<
   "slot" | "label" | "icon" | "iconSvg" | "available" | "prepare"
 >;
 
-export type MobilePanelLauncherProps = {
+type MobilePanelLauncherProps = {
   definitions: readonly LauncherDefinition[];
   onScrollPortRef?: RegionProps["onScrollPortRef"];
-  /** The host owns native create/select behavior and returning from the launcher. */
   onOpen: SidebarRegionCallbacks["openSlot"];
 };
 
@@ -55,7 +54,6 @@ function LauncherOption(props: {
   );
 }
 
-/** Same controlled content for empty Panels and +; no tabs or resource state live here. */
 export function MobilePanelLauncher(props: MobilePanelLauncherProps) {
   const available = createMemo(() =>
     props.definitions.filter(

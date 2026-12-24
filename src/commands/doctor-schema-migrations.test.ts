@@ -4,10 +4,6 @@ import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as sqlite from "../infra/node-sqlite.js";
-import {
-  readSqliteCleanCloseSeal,
-  writeSqliteCleanCloseSeal,
-} from "../infra/sqlite-clean-close-seal.js";
 import { readSqliteDatabaseIntegrityVerification } from "../infra/sqlite-database-admission.js";
 import * as integrityWorker from "../infra/sqlite-integrity-worker.js";
 import { inspectScopedMigrationSnapshot } from "../infra/sqlite-migration-scoped-snapshot.js";
@@ -29,7 +25,6 @@ import { getOpenClawAgentMigrationSchema } from "../state/openclaw-agent-schema-
 import { OPENCLAW_AGENT_SCHEMA_V24_SQL } from "../state/openclaw-agent-schema-v24.test-support.js";
 import { OPENCLAW_AGENT_SCHEMA_V26_SQL } from "../state/openclaw-agent-schema-v25.test-support.js";
 import { preflightOpenClawDatabaseSchemas } from "../state/openclaw-database-preflight.js";
-import { sqliteDatabaseSealSchemaFor } from "../state/openclaw-database-seal-schema.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
 import { ensureGitHubPublicationSchema } from "../state/openclaw-state-db-schema-additive.js";
 import {
@@ -137,17 +132,13 @@ it("attributes version and additive schema preparation before admitting retained
   });
 });
 
-it.each(["sealed", "wal", "expired", "failed", "restored"] as const)(
-  "keeps a clean-close seal's full verification only across a committed Doctor version step (%s)",
+it.each(["committed", "failed", "restored"] as const)(
+  "carries no prior full verification across a Doctor version step (%s)",
   async (source) => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-      // Donor facts from a current clean close; only their full-verification entry is carried.
-      const donor = openOpenClawAgentDatabase({ agentId: "donor", env: state.env }).path;
+      openOpenClawAgentDatabase({ agentId: "donor", env: state.env });
       closeOpenClawAgentDatabasesForTest();
       await closeOpenClawStateDatabaseAsync();
-      const seal = readSqliteCleanCloseSeal(donor, fs.statSync(donor, { bigint: true }))!;
-      const verifiedAt =
-        source === "expired" ? Date.now() - 8 * 24 * 60 * 60 * 1_000 : seal.verifiedAt;
       const migration = {
         kind: "agent" as const,
         agentId: "main",
@@ -163,36 +154,14 @@ it.each(["sealed", "wal", "expired", "failed", "restored"] as const)(
       const migrations = source === "restored" ? [migration, broken] : [migration];
       for (const target of migrations) {
         using database = openLegacyDatabase(target.path, 26, target.agentId);
-        // Every migration table supports scoped recovery without pending-input storage.
         database.exec("DROP TABLE session_pending_inputs");
         if (target === broken || source === "failed") {
-          // Valid SQLite that the real version runner refuses.
           database.exec("ALTER TABLE context_engine_turn_outbox DROP COLUMN last_error");
         }
       }
-      // The prior release's clean close of these v26 bytes.
-      writeSqliteCleanCloseSeal(
-        migration.path,
-        "prior",
-        fs.statSync(migration.path, { bigint: true }),
-        {
-          verifiedAt,
-          facts: String(seal.facts)
-            .replace(/"userVersion":\d+/u, '"userVersion":26')
-            .replace(
-              `["sqlite.full-verification",false,${seal.verifiedAt}]`,
-              `["sqlite.full-verification",false,${verifiedAt}]`,
-            ),
-          identity: { ...sqliteDatabaseSealSchemaFor("agent")!.identity, schema: "prior" },
-        },
-      );
-      if (source === "wal") {
-        // Frames the seal does not cover: the prior process did not checkpoint cleanly.
-        fs.writeFileSync(`${migration.path}-wal`, "uncheckpointed");
-      }
       await withMaintenance(async () => {
         const prepared = prepareDoctorDatabaseMigrations(migrationParams(state.env, migrations));
-        if (source === "sealed" || source === "wal" || source === "expired") {
+        if (source === "committed") {
           expect((await prepared).warnings).toEqual([]);
         } else {
           await expect(prepared).rejects.toThrow(/context_engine_turn_outbox|last_error/);
@@ -208,10 +177,9 @@ it.each(["sealed", "wal", "expired", "failed", "restored"] as const)(
           env: state.env,
         });
       }
-      // Backup revokes the source seal; only a committed step on these bytes keeps its time.
-      expect(readSqliteDatabaseIntegrityVerification(migration.path)).toEqual(
-        source === "sealed" ? { verifiedAt } : undefined,
-      );
+      if (source !== "committed") {
+        expect(readSqliteDatabaseIntegrityVerification(migration.path)).toBeUndefined();
+      }
     });
   },
 );
@@ -276,7 +244,6 @@ it.each([
         } else {
           await expect(result).resolves.toMatchObject({ warnings: [] });
           if (version === 24) {
-            // The byte-equal capture already checked this unchanged source.
             expect(worker.mock.calls.filter((call) => call[0] === pathname)).toHaveLength(0);
           }
         }
@@ -380,7 +347,6 @@ it.each([
           expect(additiveSchema).toHaveBeenCalledTimes(update ? 0 : 1);
           const verification = readSqliteDatabaseIntegrityVerification(pathname);
           const validation = getOpenClawAgentDatabaseValidationForTransfer(target);
-          // Updater backups verify private images; its inline migration checks the live source.
           const verifiedLiveSource = check === "full" && !update;
           if (verifiedLiveSource) {
             expect(verification).toBeDefined();
@@ -459,8 +425,6 @@ it("bounds the version phase and restores a committed member when a later migrat
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const pathname = state.statePath("agents", "main", "agent", "openclaw-agent.sqlite");
     using database = openLegacyDatabase(pathname);
-    // Before optional pending-input first use, every present migration table
-    // supports scoped recovery; present AUTOINCREMENT storage needs a full image.
     expect(database.prepare("SELECT * FROM session_pending_inputs").all()).toEqual([]);
     database.exec(`
       DROP TABLE session_pending_inputs;
@@ -478,8 +442,6 @@ it("bounds the version phase and restores a committed member when a later migrat
       VALUES ('migration-proof', 'unrelated', '"before"', 1);
       ANALYZE;
     `);
-    // Older writers may lack startup additions. The version phase must leave
-    // those siblings alone; subsequent same-version admission still repairs them.
     const column = database
       .prepare("PRAGMA table_info(session_nodes)")
       .all()
@@ -502,8 +464,6 @@ it("bounds the version phase and restores a committed member when a later migrat
     {
       using broken = openLegacyDatabase(failedMigration.path, 26, "broken");
       expect(broken.prepare("SELECT * FROM session_pending_inputs").all()).toEqual([]);
-      // Valid SQLite, but an unsupported outbox shape makes the real version
-      // runner fail after the first member has committed.
       broken.exec(`
         DROP TABLE session_pending_inputs;
         ALTER TABLE context_engine_turn_outbox DROP COLUMN last_error;
@@ -548,14 +508,11 @@ it("bounds the version phase and restores a committed member when a later migrat
       tables,
     );
 
-    // Explicit recovery of the failed group must preserve subsequent writes by
-    // unrelated owners while restoring the first member's original outbox.
     database.exec(`UPDATE cache_entries SET value_json = '"later owner write"'
       WHERE scope = 'migration-proof'`);
     await restoreDoctorMigrationBackup({ sourcePath: pathname, backupPath, env: state.env });
     expect(database.prepare("PRAGMA user_version").get()?.user_version).toBe(26);
     {
-      // Node 24.19 retains stale SELECT * metadata across another handle's table rebuild.
       using restored = new DatabaseSync(pathname, { readOnly: true });
       expect(restored.prepare(outboxSchemaQuery).all()).toEqual(originalOutboxSchema);
       expect(
@@ -577,7 +534,6 @@ it("bounds the version phase and restores a committed member when a later migrat
         path: pathname,
         env: state.env,
       });
-      // Re-running at the same version retains the explicit repair contract.
       database.exec("ALTER TABLE session_nodes DROP COLUMN project_id");
       agentSchema.ensureOpenClawAgentDatabaseSchema(database, {
         agentId: "main",
@@ -603,8 +559,6 @@ it("preserves orphan history before admitting a group of scoped version migratio
     }));
     for (const migration of migrations) {
       using database = openLegacyDatabase(migration.path, 26, migration.agentId);
-      // Exercise current-target scoped migrations before optional pending-input
-      // first use, without discarding any accepted input or seeded history.
       expect(database.prepare("SELECT * FROM session_pending_inputs").all()).toEqual([]);
       database.exec("DROP TABLE session_pending_inputs");
       database.exec("PRAGMA foreign_keys = OFF;");
@@ -637,7 +591,11 @@ it("preserves orphan history before admitting a group of scoped version migratio
       expect(database.prepare("PRAGMA foreign_key_check").all()).toHaveLength(1);
     }
     await withMaintenance(async () => {
-      const result = await prepareDoctorDatabaseMigrations(migrationParams(state.env, migrations));
+      // Only an explicit Doctor check may preserve and remove orphan history.
+      const result = await prepareDoctorDatabaseMigrations({
+        ...migrationParams(state.env, migrations),
+        check: "quick",
+      });
       expect(result.warnings).toEqual([]);
       expect(result.changes).toContain(
         `Removed 1 orphan session window(s) from ${damagedPath}; their dependent history remains in the backup.`,
@@ -697,7 +655,6 @@ it.each([
         using database = new DatabaseSync(sharedPath);
         database.exec("ALTER TABLE github_publication_requests DROP COLUMN draft");
         if (versionPhase) {
-          // The v34 source predates Template names; workspace CAS tables stay absent.
           restorePreTemplateStateIdentifiersForTest(database);
           database.exec(
             "PRAGMA user_version = 34; UPDATE schema_meta SET schema_version = 34 WHERE meta_key = 'primary'",

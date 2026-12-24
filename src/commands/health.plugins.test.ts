@@ -194,7 +194,6 @@ describe("collectGatewayHealthSnapshot plugin state", () => {
     expect(snap.plugins?.errors[0]?.error.length).toBeLessThanOrEqual(1000);
     expect(probeAccount).not.toHaveBeenCalled();
 
-    // A different live owner wins over a failed plugin declaring the same channel.
     setActivePluginRegistry({
       ...registry,
       ...createTestRegistry([

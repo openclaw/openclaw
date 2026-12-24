@@ -20,17 +20,12 @@ import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import type { ProviderPlugin } from "../plugins/types.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { describeImageWithModelCore } from "./image.js";
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
-// gpt-5.6-luna has a Platform route and a ChatGPT route. Resolving the model first returns the
-// Platform route, which rejects a ChatGPT OAuth profile. The credential must pick the route.
-// A caller can supply the run attempt's store, which holds a profile the agent store lacks.
 it.each([
   {
     name: "ChatGPT OAuth from the agent store",
@@ -135,8 +130,6 @@ it.each([
         : {}),
     };
     if (scenario.tool) {
-      // Worker turns retain their config and prepared runtime in the Gateway-owned tool.
-      // Exercise that configured-model path without inventing a worker inference authority.
       const tool = createRequiredImageTool({
         config,
         agentDir,

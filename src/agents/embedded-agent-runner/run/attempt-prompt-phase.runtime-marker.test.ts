@@ -1,5 +1,9 @@
-import { afterEach, expect, it, vi } from "vitest";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { closeOpenClawAgentDatabasesForTest } from "../../../state/openclaw-agent-db.js";
+import { createSandboxTestContext } from "../../sandbox/test-fixtures.js";
 import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
 import {
   createAssistant,
@@ -46,8 +50,10 @@ it("retains runtime-only input without attributing it to a human through the rea
   });
   mocks.submitPrompt.mockImplementation(submitEmbeddedAttemptPrompt);
   const requests: string[] = [];
+  const systemPrompts: Array<string | undefined> = [];
   streamMocks.streamSimple.mockImplementation((model, context) => {
     requests.push(JSON.stringify(context.messages));
+    systemPrompts.push(context.systemPrompt);
     return createAssistantResultStream(createAssistant(model, "done"));
   });
   const guardedManager = guardSessionManager(SessionManager.inMemory(), {
@@ -76,12 +82,22 @@ it("retains runtime-only input without attributing it to a human through the rea
   };
   input.preparedStreamRuntime.promptActiveSession = (prompt, options) =>
     session.prompt(prompt, options);
+  const workspaceDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-prompt-workspace-"));
+  onTestFinished(() => fs.rm(workspaceDir, { recursive: true, force: true }));
+  await fs.writeFile(path.join(workspaceDir, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+  input.setup.sandbox = createSandboxTestContext({
+    overrides: { workspaceSource: "managed-worktree", workspaceDir },
+  });
 
   await runEmbeddedAttemptPromptPhase(input, promptState);
 
   expect(requests).toHaveLength(1);
   expect(requests[0]).toContain("Continue the OpenClaw runtime event.");
   expect(requests[0]).toContain("room event payload: a runtime-only turn");
+  const notice = "dependencies are not installed in this workspace";
+  expect(requests[0]?.split(notice)).toHaveLength(2);
+  expect(requests[0]).toContain("`pnpm install --offline --frozen-lockfile`");
+  expect(systemPrompts[0]).not.toContain(notice);
   const persistedUsers = () =>
     guardedManager
       .getEntries()
@@ -101,9 +117,12 @@ it("retains runtime-only input without attributing it to a human through the rea
     prompt: "actual user text",
     runtimeContextFragments: undefined,
   };
+  await fs.mkdir(path.join(workspaceDir, "node_modules"));
   await runEmbeddedAttemptPromptPhase(input, promptState);
 
   expect(requests.at(-1)).toContain("actual user text");
+  expect(requests.at(-1)?.split(notice)).toHaveLength(2);
+  expect(systemPrompts[1]).toBe(systemPrompts[0]);
   const users = persistedUsers();
   expect(users).toHaveLength(2);
   expect(users.at(-1)).toMatchObject({
@@ -111,4 +130,12 @@ it("retains runtime-only input without attributing it to a human through the rea
   });
   expect(users.at(-1)).not.toHaveProperty("display", false);
   expect(users.at(-1)).not.toHaveProperty("provenance");
+
+  const installRecord = path.join(workspaceDir, "node_modules", ".modules.yaml");
+  await fs.writeFile(installRecord, "layoutVersion: 5\n");
+  const installedAt = new Date(Date.now() - 60_000);
+  await fs.utimes(installRecord, installedAt, installedAt);
+  input.attempt = { ...input.attempt, prompt: "after a lockfile change" };
+  await runEmbeddedAttemptPromptPhase(input, promptState);
+  expect(requests.at(-1)).toContain("dependencies are older than pnpm-lock.yaml");
 });

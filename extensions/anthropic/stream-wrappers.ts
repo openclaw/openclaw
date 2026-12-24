@@ -4,8 +4,11 @@ import { getEnvApiKey, streamSimple } from "openclaw/plugin-sdk/llm";
 import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-entry";
 import { resolveProviderEndpoint } from "openclaw/plugin-sdk/provider-model-shared";
 import {
+  applyAnthropicFastModePricing,
   applyAnthropicPayloadPolicyToParams,
+  resolveAnthropicFastMode,
   composeProviderStreamWrappers,
+  createAnthropicHostedWebSearchWrapper,
   createAnthropicThinkingPrefillPayloadWrapper,
   createPayloadPatchStreamWrapper,
   isAnthropicOAuthApiKey,
@@ -13,10 +16,7 @@ import {
   streamWithPayloadPatch,
 } from "openclaw/plugin-sdk/provider-stream-shared";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
-import {
-  normalizeFastMode,
-  normalizeLowercaseStringOrEmpty,
-} from "openclaw/plugin-sdk/string-coerce-runtime";
+import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   normalizeAnthropicServiceTier,
   recordFastModeUnsupported,
@@ -24,12 +24,12 @@ import {
   supportsAnthropicPriorityTier,
   type AnthropicServiceTier,
 } from "./fast-mode-policy.js";
+import { resolveNativeWebSearch } from "./native-web-search-policy.js";
 
 const log = createSubsystemLogger("anthropic-stream");
 
 const ANTHROPIC_CONTEXT_1M_BETA_LEGACY = "context-1m-2025-08-07";
 const ANTHROPIC_FAST_MODE_BETA = "fast-mode-2026-02-01";
-const ANTHROPIC_FAST_MODE_COST_MULTIPLIER = 2;
 const OPENCLAW_DEFAULT_ANTHROPIC_BETAS = [
   "fine-grained-tool-streaming-2025-05-14",
   "interleaved-thinking-2025-05-14",
@@ -42,11 +42,6 @@ const OPENCLAW_OAUTH_ANTHROPIC_BETAS = [
 
 type DynamicFastMode = boolean | (() => boolean | undefined);
 
-/**
- * Publish the newest known Claude Code version (installed CLI or the version
- * Anthropic last required) and collect new requirements; the transport owns
- * the floor, the retry, and the billing snapshot.
- */
 export function createAnthropicClaudeCodeIdentityWrapper(
   baseStreamFn: StreamFn | undefined,
   identity: {
@@ -102,29 +97,6 @@ function mergeAnthropicBetaHeader(
   return merged;
 }
 
-function applyAnthropicFastModePricing(model: Parameters<StreamFn>[0]): Parameters<StreamFn>[0] {
-  const scaleRates = (rates: Parameters<StreamFn>[0]["cost"]) => ({
-    input: rates.input * ANTHROPIC_FAST_MODE_COST_MULTIPLIER,
-    output: rates.output * ANTHROPIC_FAST_MODE_COST_MULTIPLIER,
-    cacheRead: rates.cacheRead * ANTHROPIC_FAST_MODE_COST_MULTIPLIER,
-    cacheWrite: rates.cacheWrite * ANTHROPIC_FAST_MODE_COST_MULTIPLIER,
-  });
-  return {
-    ...model,
-    cost: {
-      ...scaleRates(model.cost),
-      ...(model.cost.tieredPricing
-        ? {
-            tieredPricing: model.cost.tieredPricing.map((tier) => ({
-              ...tier,
-              ...scaleRates(tier),
-            })),
-          }
-        : {}),
-    },
-  };
-}
-
 function hasConfiguredAnthropicBeta(extraParams: Record<string, unknown> | undefined): boolean {
   const configured = extraParams?.anthropicBeta;
   if (typeof configured === "string") {
@@ -145,8 +117,6 @@ export function resolveAnthropicBetas(
     typeof configured === "string" ? [configured] : Array.isArray(configured) ? configured : [];
   const betas = new Set(values.flatMap(parseHeaderList));
 
-  // Newer Claude 4.x 1M context is GA. Keep context1m as a context-sizing
-  // opt-in, but do not send the retired beta even if it remains in older config.
   betas.delete(ANTHROPIC_CONTEXT_1M_BETA_LEGACY);
 
   return betas.size > 0 ? [...betas] : undefined;
@@ -264,13 +234,7 @@ function createAnthropicThinkingPrefillWrapper(baseStreamFn: StreamFn | undefine
   });
 }
 
-export function resolveAnthropicFastMode(
-  extraParams: Record<string, unknown> | undefined,
-): boolean | undefined {
-  const raw = extraParams?.fastMode ?? extraParams?.fast_mode;
-  const fastMode = normalizeFastMode(typeof raw === "function" ? (raw as () => unknown)() : raw);
-  return fastMode === "auto" ? undefined : fastMode === "ultrafast" ? true : fastMode;
-}
+export { resolveAnthropicFastMode };
 
 export function resolveAnthropicServiceTier(
   extraParams: Record<string, unknown> | undefined,
@@ -309,5 +273,15 @@ export function wrapAnthropicProviderStream(ctx: ProviderWrapStreamFnContext): S
           )
       : undefined,
   );
-  return createAnthropicThinkingPrefillWrapper(wrapped);
+  return createAnthropicHostedWebSearchWrapper(
+    createAnthropicThinkingPrefillWrapper(wrapped),
+    ctx.nativeWebSearchAllowedByToolPolicy,
+    ({ model }) =>
+      resolveNativeWebSearch({
+        config: ctx.config,
+        provider: model.provider,
+        api: ctx.sourceApi ?? model.api,
+        baseUrl: model.baseUrl,
+      }),
+  );
 }

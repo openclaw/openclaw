@@ -21,7 +21,10 @@ import {
   successfulSessionRequest,
 } from "./server.sessions.create.projects.test-support.js";
 import { dispatchInboundMessageMock, gatewayReplyMock, testState } from "./test-helpers.js";
-import { setupGatewaySessionsHandlerTestHarness } from "./test/server-sessions.test-helpers.js";
+import {
+  directSessionReq,
+  setupGatewaySessionsHandlerTestHarness,
+} from "./test/server-sessions.test-helpers.js";
 
 const temporaryDirs = useAutoCleanupTempDirTracker(afterEach);
 const { createSessionStoreDir } = setupGatewaySessionsHandlerTestHarness();
@@ -53,8 +56,6 @@ test.each(["initial", "follow-up"] as const)(
         { fileName: "orders.csv", mimeType: "text/csv", content: bytes.toString("base64") },
       ],
     };
-    // Keep public input admission, workspace preparation, and reply staging real.
-    // Only model execution is replaced with an observation of its prepared input.
     gatewayReplyMock.mockImplementation((ctx, opts, cfg) =>
       getReplyFromConfig(ctx, opts, withFullRuntimeReplyConfig(cfg ?? getRuntimeConfig())),
     );
@@ -106,5 +107,86 @@ test.each(["initial", "follow-up"] as const)(
       await removeOwnedSessionWorktree(key);
       run.mockRestore();
     }
+  },
+);
+
+test.each(["invalid", "over budget", "recording plus upload", "file over configured limit"])(
+  "sessions.create rejects %s before saving a mixed turn",
+  async (kind) => {
+    const { storePath } = await createSessionStoreDir();
+    const key = "agent:main:dashboard:invalid-recording";
+    const cfg = getRuntimeConfig();
+    const recording = (size: number) => {
+      const bytes = Buffer.alloc(size);
+      if (size >= 44) {
+        Buffer.from(
+          "524946462800000057415645666d74201000000001000100803e0000007d000002001000646174610400000001000200",
+          "hex",
+        ).copy(bytes);
+        bytes.writeUInt32LE(size - 8, 4);
+        bytes.writeUInt32LE(size - 44, 40);
+      }
+      return {
+        type: "native-audio",
+        mimeType: "audio/wav",
+        fileName: "clip.wav",
+        content: bytes.toString("base64"),
+      };
+    };
+    const upload = (mib: number) => ({
+      ...recording(mib * 1024 * 1024),
+      type: "file",
+      origin: "file",
+    });
+    const clips =
+      kind === "invalid"
+        ? [recording(1)]
+        : [
+            kind === "file over configured limit" ? upload(9) : recording(9 * 1024 * 1024),
+            kind === "over budget" ? recording(8 * 1024 * 1024) : upload(8),
+          ];
+    const result = await directSessionReq(
+      "sessions.create",
+      {
+        key,
+        agentId: "main",
+        message: "Listen",
+        attachments: [
+          { type: "file", fileName: "note.txt", mimeType: "text/plain", content: "aGk=" },
+          ...clips,
+        ],
+      },
+      {
+        ...controlUiClient,
+        context: {
+          getRuntimeConfig: () => ({
+            ...cfg,
+            ...(kind === "file over configured limit"
+              ? { agents: { ...cfg.agents, defaults: { ...cfg.agents?.defaults, mediaMaxMb: 8 } } }
+              : {}),
+            gateway: {
+              ...cfg.gateway,
+              controlUi: { ...cfg.gateway?.controlUi, experimental: { audioRecordings: true } },
+            },
+          }),
+        },
+      },
+    );
+    expect(loadSessionEntry({ agentId: "main", sessionKey: key, storePath })).toBeUndefined();
+    expect(result).toMatchObject({
+      ok: false,
+      error: {
+        code: "INVALID_REQUEST",
+        message: expect.stringMatching(
+          kind === "invalid"
+            ? /WAV or MP3/
+            : kind === "over budget"
+              ? /exceeds.*limit.*shorter clip or fewer recordings/i
+              : kind === "file over configured limit"
+                ? /exceeds.*limit/i
+                : /audio exceeds the size limit/i,
+        ),
+      },
+    });
   },
 );

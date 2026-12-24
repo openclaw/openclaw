@@ -1,10 +1,16 @@
-import { expect, it, vi, type Mock } from "vitest";
+import { expect, it, onTestFinished, vi, type Mock } from "vitest";
+import { createMemorySessionActorOwner } from "../../../config/sessions/session-actor-memory.js";
+import {
+  getSessionActorStorageBinding,
+  runWithSessionActorStorage,
+} from "../../../config/sessions/session-actor-storage-binding.js";
 import * as transcripts from "../../../config/sessions/transcript-write-context.js";
 import type { CallGatewayOptions } from "../../../gateway/call.js";
 import { dispatchGatewayMethodInProcess } from "../../../gateway/server-plugin-in-process-dispatch.js";
 import { createContext as createGatewayContext } from "../../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import * as rootWork from "../../../process/gateway-work-admission.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
+import { resolveIncognitoOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db.paths.js";
 import { getOpenClawStateWorkerOwner } from "../../../state/openclaw-state-worker-owner.js";
 import { createTestAdmittedRunContext } from "../../admitted-run-context.test-support.js";
 import { createRequesterTranscriptWriter } from "../../test-helpers/requester-transcript-writer.test-support.js";
@@ -68,7 +74,6 @@ export function registerCleanupBurstAuthorityTest({
     using preparation = vi.spyOn(controller, "runBackgroundWork");
     preparation.mockImplementation((entry, run) =>
       runBackgroundWork(entry, (release) => {
-        // The first callback starts preparation; later callbacks settle the same run.
         if (!started.includes(entry.childSessionKey)) {
           started.push(entry.childSessionKey);
         }
@@ -110,6 +115,17 @@ export function registerDetachedCleanupAuthorityTest({
 }: Pick<fixtures.LifecycleTestDrivers, "createRunEntry" | "createLifecycleController">) {
   it("delivers detached cleanup after its requester tool and transcript owners retire", async () => {
     const sessionKey = "agent:main:disposed-cleanup-owner";
+    const agentId = "main";
+    const path = resolveIncognitoOpenClawAgentSqlitePath({ agentId });
+    const owner = createMemorySessionActorOwner({ agentId, path });
+    const actor = await owner.acquire(
+      { database: owner.identity, sessionKey },
+      { assertCurrent() {}, assertReadable() {} },
+    );
+    onTestFinished(async () => {
+      await actor.release();
+      owner.close();
+    });
     const entry = createRunEntry({
       requesterSessionKey: sessionKey,
       endedAt: 4_000,
@@ -141,8 +157,11 @@ export function registerDetachedCleanupAuthorityTest({
         },
       ),
     );
+    let inheritedStorage: boolean | undefined;
     const runSubagentAnnounceFlow = vi.fn(async () => {
       await cleanupReady.promise;
+      // Check before dispatch, which independently detaches an agent turn.
+      inheritedStorage = Boolean(getSessionActorStorageBinding({}));
       await dispatch();
       await transcripts.runWithOwnedSessionTranscriptWrite({ sessionKey }, freshTranscriptWrite);
       return "delivered" as const;
@@ -152,30 +171,41 @@ export function registerDetachedCleanupAuthorityTest({
       runSubagentAnnounceFlow,
     });
 
-    await withGatewayToolCallerIdentity(
-      {
-        agentId: "main",
-        sessionKey,
-        operationalRunInstance:
-          createTestAdmittedRunContext("cleanup-requester").operationalRunInstance,
-        receiptAuthority: () => {
-          if (disposed) {
-            throw new Error("agent tool caller authority is no longer active");
-          }
-        },
-      },
+    const assertCurrent = () => {
+      if (disposed) {
+        throw new Error("requester storage is no longer active");
+      }
+    };
+    await runWithSessionActorStorage(
+      { agentId, path, actor, authority: { assertCurrent, authorize: assertCurrent } },
       () =>
-        transcripts.withOwnedSessionTranscriptWrites(
-          { sessionKey, withTranscriptWrite: withRequesterTranscriptWrite },
-          async () => {
-            expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
+        withGatewayToolCallerIdentity(
+          {
+            agentId: "main",
+            sessionKey,
+            operationalRunInstance:
+              createTestAdmittedRunContext("cleanup-requester").operationalRunInstance,
+            receiptAuthority: () => {
+              if (disposed) {
+                throw new Error("agent tool caller authority is no longer active");
+              }
+            },
           },
+          () =>
+            transcripts.withOwnedSessionTranscriptWrites(
+              { sessionKey, withTranscriptWrite: withRequesterTranscriptWrite },
+              async () => {
+                expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
+              },
+            ),
         ),
     );
 
     disposed = true;
     cleanupReady.resolve();
     await joinCleanup();
+    expect(inheritedStorage).toBe(false);
+    expect(runSubagentAnnounceFlow).toHaveBeenCalledOnce();
     await expect(dispatch.mock.results[0]?.value).resolves.toEqual(delivered);
     expect(freshTranscriptWrite).toHaveBeenCalledOnce();
     expect(fixtures.readLifecycleRun(entry).delivery?.status).toBe("delivered");
@@ -270,13 +300,18 @@ export function registerDirectSessionCleanupAuthorityTests({
       });
       const runs = new Map([[entry.runId, entry]]);
       let current = true;
-      using sessionRead = vi.spyOn(sessionEntryRuntime, "loadSessionEntryByKey");
+      using sessionRead = vi.spyOn(sessionEntryRuntime, "loadRequesterSessionEntry");
       sessionRead.mockImplementationOnce(async () => {
         current = false;
         return {
-          sessionId: "child-session-id",
-          updatedAt: 4_000,
-          ...(unversioned ? {} : { lifecycleRevision: "child-lifecycle-revision" }),
+          cfg: {},
+          canonicalKey: entry.childSessionKey,
+          agentId: "main",
+          entry: {
+            sessionId: "child-session-id",
+            updatedAt: 4_000,
+            ...(unversioned ? {} : { lifecycleRevision: "child-lifecycle-revision" }),
+          },
         };
       });
       const assertCurrent = () => {
@@ -323,7 +358,6 @@ export function registerDeliveryRetryOwnerTests({
   helperMocks: { safeRemoveAttachmentsDir: Mock<() => Promise<void>> };
 }) {
   async function useRetryTimers() {
-    // Retire real-read maintenance before faking the delivery retry clock.
     await getOpenClawStateWorkerOwner().close();
     vi.useFakeTimers();
   }
@@ -489,7 +523,6 @@ export function registerDeliveryRetryOwnerTests({
     "keeps a required final scheduled after detached cleanup failures (%s)",
     async (outcome) => {
       await useRetryTimers();
-      // Prevent worker maintenance from advancing this proof to an unrelated deadline.
       const maintenance = setTimeout(() => {}, 30_000);
       const countPendingDescendantRuns = vi.fn<
         SubagentLifecycleOptions["countPendingDescendantRuns"]

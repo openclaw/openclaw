@@ -8,7 +8,6 @@ export const managedWindowsJobEntrypoint = {
   distWorkerPath: "tooling/managed-windows-job-launcher.js",
 } as const;
 
-/** Tooling preflight has no application dependencies, including for worker resolution. */
 export function resolveManagedWindowsJobEntrypointUrl(): URL {
   const current = new URL(import.meta.url);
   const distIndex = current.pathname.lastIndexOf("/dist/");
