@@ -1,5 +1,5 @@
 import type { RealtimeVoiceCloseOptions } from "../../../../../src/talk/provider-types.js";
-import { normalizeSpeechText, resolveTalkSpeechText } from "../../../../../src/tts/speech-text.js";
+import { isCodeHeavySpeechText, normalizeSpeechText } from "../../../../../src/tts/speech-text.js";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import { t } from "../../../i18n/index.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
@@ -143,8 +143,8 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
 
   private speakableText(segment: string): string {
     const text = segment.trim();
-    const spoken = this.options.speechMethod === "talk.speak" ? resolveTalkSpeechText(text) : text;
-    return normalizeSpeechText(spoken) ? text : "";
+    const spokenAsCue = this.options.speechMethod === "talk.speak" && isCodeHeavySpeechText(text);
+    return spokenAsCue || normalizeSpeechText(text) ? text : "";
   }
 
   private async speakReply(message: string): Promise<boolean> {
