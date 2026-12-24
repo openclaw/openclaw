@@ -328,7 +328,11 @@ export function ChatClawHubCardBody(
               author: detail.owner?.handle ?? undefined,
               pluginId: undefined,
               description: detail.skill.summary ?? undefined,
-              official: detail.skill.isOfficial ?? card.official,
+              official:
+                detail.skill.isOfficial ??
+                (card.official &&
+                  detail.registry === card.registry &&
+                  detail.installRef === card.skillRef),
               installed,
               canInstall: !installed,
               restricted: false,

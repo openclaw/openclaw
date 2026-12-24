@@ -174,11 +174,12 @@ export async function runCronSessionTurn(
         : undefined
       : params.deliveryContext;
     let checkedDeliveryConfig: OpenClawConfig | undefined;
-    const assertDeliveryCurrent = () => {
-      if (checkedDeliveryConfig && checkedDeliveryConfig !== getRuntimeConfig()) {
+    const assertDeliveryConfig = (cfg: OpenClawConfig | undefined) => {
+      if (cfg && cfg !== getRuntimeConfig()) {
         throw new Error("Automation delivery policy changed before send");
       }
     };
+    const assertDeliveryCurrent = () => assertDeliveryConfig(checkedDeliveryConfig);
     const checkDelivery = async () => {
       await params.prepare?.();
       assertCurrent();
@@ -202,9 +203,7 @@ export async function runCronSessionTurn(
           );
         }
       }
-      if (cfg !== getRuntimeConfig()) {
-        throw new Error("Automation delivery policy changed before send");
-      }
+      assertDeliveryConfig(cfg);
       return cfg;
     };
     const beforeDeliver = async () => {

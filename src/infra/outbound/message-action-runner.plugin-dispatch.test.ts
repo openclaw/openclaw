@@ -341,7 +341,7 @@ describe("runMessageAction plugin dispatch", () => {
       expect(lookup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ skipAuth: true }));
       expect(result.payload).toMatchObject({
         clawhub: null,
-        message: `Here it is.\n\nInstall from the Control UI:\n${link}`,
+        message: `Here it is.\n\n${"skill" in offer ? "Ask a Gateway administrator to add this skill to the research workspace, not My skills." : "Install from the Control UI:"}\n${link}`,
       });
       const headless = await (async () => {
         vi.stubEnv("OPENCLAW_CLAWHUB_URL", "https://private-registry.example/team");

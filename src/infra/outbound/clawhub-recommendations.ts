@@ -409,7 +409,7 @@ export async function resolveClawHubRecommendations(
 
 function linkClawHubRecommendations(
   cards: ClawHubRecommendation[],
-  { config, agentId }: OfferContext,
+  { config, agentId, delivery }: OfferContext,
   notice?: string,
 ): string {
   const disabled = config.gateway?.controlUi?.enabled === false;
@@ -437,8 +437,10 @@ function linkClawHubRecommendations(
   });
   const instruction = disabled
     ? `The Control UI is disabled. ${CLAWHUB_CLI_REGISTRY_CHECK}`
-    : location
-      ? "Install from the Control UI:"
-      : undefined;
+    : delivery === "links" && cards.some((card) => card.kind === "skill")
+      ? `Ask a Gateway administrator to add ${cards.length === 1 ? "this skill" : "these skills"} to the ${agentId} workspace, not My skills.`
+      : location
+        ? "Install from the Control UI:"
+        : undefined;
   return [notice, instruction, ...links].filter(Boolean).join("\n");
 }
