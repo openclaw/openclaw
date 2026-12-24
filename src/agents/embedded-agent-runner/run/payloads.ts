@@ -420,8 +420,6 @@ export function buildEmbeddedRunPayloads(params: {
               : sanitizeUserFacingText(sanitizeAssistantVisibleText(prepared.text), {
                   errorContext: false,
                 }));
-        // Authored speech is a reply of its own, so it outlives an omitted caption. Words that
-        // were tagged to be both spoken and shown stay readable.
         const ttsFacts =
           shouldUseCanonicalFinalAnswer && (!omitAssistantText || storedDelivery?.tts?.text?.trim())
             ? storedDelivery?.tts

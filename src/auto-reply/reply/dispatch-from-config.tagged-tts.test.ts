@@ -1,8 +1,12 @@
 // oxfmt-ignore
-import { ttsMocks } from "./dispatch-from-config.shared.test-harness.js";
+import { mocks, ttsMocks } from "./dispatch-from-config.shared.test-harness.js";
 import path from "node:path";
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import {
+  OutboundDeliveryError,
+  PlatformMessageNotDispatchedError,
+} from "../../infra/outbound/deliver-types.js";
 import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import * as ttsConfig from "../../tts/tts-config.js";
 import { maybeApplyTtsToPayloadCore } from "../../tts/tts-payload.js";
@@ -224,3 +228,80 @@ it.each([true, false])(
     ]);
   },
 );
+
+const notSent = new PlatformMessageNotDispatchedError("offline", { cause: undefined });
+const queueOwned = Object.assign(new OutboundDeliveryError("queued", { cause: notSent }), {
+  queueCustody: "held" as const,
+});
+
+describe.each([false, true])("earlier answer audio (routed: %s)", (routed) => {
+  it.each([
+    { name: "never sent", error: notSent, attempts: 2 },
+    { name: "possibly sent", error: new Error("send outcome unknown"), attempts: 1 },
+    { name: "kept by the delivery queue", error: queueOwned, attempts: 1 },
+    { name: "delivered", error: undefined, attempts: 1 },
+  ])("is sent $attempts time(s) when it was $name", async ({ error, attempts }) => {
+    const sent: ReplyPayload[] = [];
+    const send = (payload: ReplyPayload) => {
+      sent.push(payload);
+      return sent.length === 1 ? error : undefined;
+    };
+    dispatcher = createReplyDispatcher({
+      deliver: async (payload) => {
+        const failure = send(payload);
+        if (failure) {
+          throw failure;
+        }
+      },
+    });
+    mocks.routeReply.mockImplementation(async ({ payload }) => {
+      const cause = send(payload);
+      return cause
+        ? {
+            ok: false,
+            delivered: false,
+            error: cause.message,
+            cause,
+            ...(cause === queueOwned ? { queueCustody: "held" as const } : {}),
+          }
+        : { ok: true, delivered: true, messageId: "mock" };
+    });
+    await dispatchReplyFromConfig({
+      ctx: buildTestCtx({
+        Provider: routed ? "slack" : "telegram",
+        Surface: routed ? "slack" : "telegram",
+        ...(routed ? { OriginatingChannel: "telegram", OriginatingTo: "telegram:999" } : {}),
+      }),
+      cfg: { tts: { auto: "tagged", provider: "openai" } },
+      dispatcher,
+      replyResolver: async (_ctx, opts) => {
+        await opts?.onBlockReply?.(
+          setReplyPayloadMetadata(
+            { text: `[[tts:text]]${speech}[[/tts:text]]` },
+            { assistantMessageIndex: 0 },
+          ),
+        );
+        return [
+          setReplyPayloadMetadata(
+            {},
+            {
+              assistantMessageIndex: 0,
+              precedingInputAnswer: true,
+              tts: { tagged: true, text: speech },
+            },
+          ),
+          setReplyPayloadMetadata({ text: "See you tomorrow." }, { assistantMessageIndex: 1 }),
+        ];
+      },
+    });
+    dispatcher.markComplete();
+    await dispatcher.waitForIdle();
+
+    expect(ttsSynthesis.textToSpeechCore).toHaveBeenCalledTimes(attempts);
+    expect(sent.map(({ mediaUrl, text }) => mediaUrl ?? text)).toEqual([
+      audioPath,
+      "See you tomorrow.",
+      ...Array.from({ length: attempts - 1 }, () => audioPath),
+    ]);
+  });
+});

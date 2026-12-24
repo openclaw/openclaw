@@ -63,7 +63,6 @@ export function extractTtsDirectiveParts(texts: readonly string[]): Array<{
     return "";
   });
 
-  // Both forms that show their words are read in one pass, so the words keep their written order.
   replaceOutsideCodeRegionParts(
     parts.map((part) => part.cleanedText),
     /\[\[\s*tts\s*\]\]([\s\S]*?)\[\[\s*\/\s*tts\s*\]\]|\[\[\s*tts\s*:\s*([^\]]+)\]\]/gi,
@@ -134,7 +133,6 @@ export function extractTtsDirectiveParts(texts: readonly string[]): Array<{
   return parts;
 }
 
-/** Writes authored speech back as directives, with only the words it also showed as text. */
 export function formatTtsSpeechDirectives(
   facts: AssistantDeliveryTtsFacts | undefined,
 ): string | undefined {

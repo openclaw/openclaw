@@ -34,6 +34,7 @@ import {
   clearPendingFinalDeliveryAfterSuccess,
   suppressPendingFinalDelivery,
 } from "./dispatch-from-config.pending-final.js";
+import type { ReplyDispatchDeliveryOutcome } from "./reply-dispatch-outcome.types.js";
 
 type ExecuteDispatchReadyState = Extract<
   Awaited<ReturnType<typeof executeDispatch>>,
@@ -119,7 +120,11 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
   const sentFinalPayloadDedupeKeys = new Set<string>();
   let deferredTtsTextPending = explicitSilence ? "" : state.progressState.accumulatedBlockTtsText;
   const sentMessageIndexes = new Set<number | undefined>();
-  const unspokenBlockSpeech: string[] = [];
+  const earlierBlockSpeech: Array<{
+    text: string;
+    spoken?: boolean;
+    outcome?: ReplyDispatchDeliveryOutcome | Promise<ReplyDispatchDeliveryOutcome>;
+  }> = [];
   const readBlockSpeech = (include: (assistantMessageIndex: number | undefined) => boolean) =>
     state.progressState.blockTtsRanges
       .filter((range) => include(range.assistantMessageIndex))
@@ -197,6 +202,26 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
         deferredTtsTextPending = "";
       }
       state.observeDeliveryProgress(finalReply.dispatcherOutcome, "reply:final_delivered");
+      const sentIndex = metadata?.precedingInputAnswer ? metadata.assistantMessageIndex : undefined;
+      if (
+        sentIndex !== undefined &&
+        hasSpeech &&
+        !shouldAttachDeferredText &&
+        (finalReply.queuedFinal || finalReply.routedOutcome) &&
+        !sentMessageIndexes.has(sentIndex) &&
+        deferredTtsTextPending
+      ) {
+        const text = readBlockSpeech((index) => index === sentIndex);
+        if (text.trim()) {
+          earlierBlockSpeech.push({
+            text,
+            spoken: finalReply.spoken,
+            outcome: finalReply.dispatcherOutcome ?? finalReply.routedOutcome,
+          });
+        }
+        sentMessageIndexes.add(sentIndex);
+        deferredTtsTextPending = readBlockSpeech((index) => !sentMessageIndexes.has(index));
+      }
       if (finalReply.suppressionReason) {
         channelTransformSuppressedFinal ||= finalReply.suppressionReason === "channel_transform";
         if (!finalReply.blockDeliveryOutcome) {
@@ -206,22 +231,6 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
       finalDeliveries.push(finalReply);
       if (shouldAttachDeferredText) {
         deferredTtsTextPending = "";
-      }
-      if (
-        metadata?.precedingInputAnswer &&
-        metadata.assistantMessageIndex !== undefined &&
-        hasSpeech &&
-        (finalReply.queuedFinal || finalReply.routedFinalCount > 0) &&
-        deferredTtsTextPending
-      ) {
-        // This answer was sent on its own, so only the other messages are still pending. If it went
-        // out without audio, its streamed speech gets one more try.
-        const sentIndex = metadata.assistantMessageIndex;
-        if (!finalReply.spoken && !sentMessageIndexes.has(sentIndex)) {
-          unspokenBlockSpeech.push(readBlockSpeech((index) => index === sentIndex));
-        }
-        sentMessageIndexes.add(sentIndex);
-        deferredTtsTextPending = readBlockSpeech((index) => !sentMessageIndexes.has(index));
       }
       queuedFinal ||= finalReply.queuedFinal;
       routedFinalCount += finalReply.routedFinalCount;
@@ -320,10 +329,18 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     }
     throwIfDispatchOperationAborted();
   }
-  const pendingSpeech = [
-    ...unspokenBlockSpeech.map((text) => ({ text, answerSent: true })),
-    { text: deferredTtsTextPending, answerSent: false },
-  ];
+  const pendingSpeech: Array<{ text: string; answerSent: boolean }> = [];
+  if (earlierBlockSpeech.length > 0) {
+    const settled = await turnLedger.settleQueued(getDispatchAbortSignal());
+    throwIfDispatchOperationAborted();
+    for (const { text, spoken, outcome } of settled === "settled" ? earlierBlockSpeech : []) {
+      const delivery = (await outcome) ?? "delivered";
+      if (delivery === "failed-before-deliver" || (delivery === "delivered" && !spoken)) {
+        pendingSpeech.push({ text, answerSent: delivery === "delivered" });
+      }
+    }
+  }
+  pendingSpeech.push({ text: deferredTtsTextPending, answerSent: false });
   for (const { text: pendingText, answerSent } of pendingSpeech) {
     if (suppressDelivery || channelTransformSuppressed || !pendingText.trim()) {
       continue;

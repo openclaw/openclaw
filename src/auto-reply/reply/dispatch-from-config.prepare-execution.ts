@@ -82,7 +82,6 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
   const progressState = {
     accumulatedBlockText: "",
     accumulatedBlockTtsText: "",
-    /** Which assistant message each part of `accumulatedBlockTtsText` came from. */
     blockTtsRanges: [] as Array<{
       assistantMessageIndex: number | undefined;
       start: number;

@@ -348,7 +348,6 @@ export type EmbeddedRunAttemptResult = {
     meta?: string;
     replaySafe?: boolean;
     isError?: boolean;
-    /** Present only when the call was skipped or blocked before it ran. */
     executionStarted?: false;
     terminate?: boolean;
     asyncStarted?: boolean;

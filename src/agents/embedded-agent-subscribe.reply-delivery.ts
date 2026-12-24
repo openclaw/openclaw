@@ -509,7 +509,6 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
   const releaseDeferredReplies = () => {
     const segmentOf = (index: number) =>
       state.answerSegments.find((candidate) => index <= candidate.messageEnd);
-    // Only the message that closed the segment can be narration; earlier ones are superseded.
     const narrationOf = (index: number | undefined) => {
       const segment = index === undefined ? undefined : segmentOf(index);
       return segment &&
@@ -550,7 +549,6 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
       const index = metadata?.assistantMessageIndex;
       if (!payload.isReasoning && isSuperseded(index)) {
         const narration = narrationOf(index);
-        // One message can span several replies, so its merged speech goes out with the first.
         const speech =
           narration && !spokenSegments.has(narration)
             ? formatTtsSpeechDirectives(narration.lastAssistant.openclawDelivery?.tts)

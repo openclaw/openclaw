@@ -98,12 +98,6 @@ type AnswerSegment = {
   sourceReplyDeliveryState?: ReplyDeliveryState;
 };
 
-/**
- * Text before a tool call is narration once that tool ran and the run went on. A steered
- * message can interrupt the tool, so an error result still counts as having run.
- * The text stays the answer when it is marked final, when every tool was skipped or blocked,
- * or when the tool intentionally ended the turn.
- */
 export function endsInToolNarration(
   { keptAnswer, lastAssistant }: Pick<AnswerSegment, "keptAnswer" | "lastAssistant">,
   toolMetas: EmbeddedRunAttemptResult["toolMetas"],

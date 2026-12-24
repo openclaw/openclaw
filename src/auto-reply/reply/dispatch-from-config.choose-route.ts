@@ -299,7 +299,6 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
     pendingBlock?: boolean;
     queuedFinal: boolean;
     routedFinalCount: number;
-    /** The payload was sent with audio made from its speech, not only with text. */
     spoken?: boolean;
     suppressionReason?: NormalizeReplySkipReason;
     dispatcherOutcome?: Promise<ReplyDispatchDeliveryOutcome>;
