@@ -427,24 +427,35 @@ function parseMutationReceipt(
   value: unknown,
   writeId: string,
   runIds: readonly string[],
+  transferred?: true,
 ): MutationReceipt {
+  const remaining = transferred ? new Set(runIds) : undefined;
+  const acceptRun = (id: string) => (remaining ? remaining.delete(id) : runIds.includes(id));
   if (
     !isRecord(value) ||
     value.writeId !== writeId ||
     (typeof value.applied !== "boolean" && value.applied !== null) ||
     !Array.isArray(value.records) ||
     !Array.isArray(value.retiredRunIds) ||
-    !value.retiredRunIds.every((id): id is string => typeof id === "string" && runIds.includes(id))
+    !value.retiredRunIds.every((id): id is string => typeof id === "string" && acceptRun(id))
   ) {
     throw new Error("Subagent completion mutation acknowledgment does not identify its write");
   }
   const records = value.records.map((record) => {
     const acknowledged = parseAcknowledgedRecord(record);
-    if (!runIds.includes(acknowledged.subagent.runId)) {
+    if (!acceptRun(acknowledged.subagent.runId)) {
       throw new Error("Subagent completion acknowledged another native owner");
     }
     return acknowledged;
   });
+  if (
+    remaining &&
+    (value.applied !== true ||
+      remaining.size ||
+      records.length + value.retiredRunIds.length !== runIds.length)
+  ) {
+    throw new Error("Requester completion transfer omitted an admitted run");
+  }
   return {
     writeId,
     applied: value.applied,
@@ -647,12 +658,16 @@ async function mutateCompletion(
           mutation: planned.mutation,
         };
         const receipt = await runSubagentRegistryWorkerWrite<MutationReceipt>(context, () => ({
-          kind: "completion",
+          kind:
+            input.mutation.kind === "requesterWake" || input.mutation.kind === "requesterBatch"
+              ? "requester"
+              : "completion",
           writeId: input.writeId,
           assertCurrent: authority.assertCurrent,
           execute: (scope) =>
             scope.execute({ type: "sessionDelivery.mutateSubagentCompletion", input }),
-          decodeCommitted: (value) => parseMutationReceipt(value, input.writeId, runIds),
+          decodeCommitted: (value, transferred) =>
+            parseMutationReceipt(value, input.writeId, runIds, transferred),
         }));
         const postimages = new Map<string, SubagentRunRecord | null>();
         for (const runId of receipt.retiredRunIds) {
