@@ -1064,7 +1064,10 @@ private struct WatchChatBubble: View {
                 Text(self.item.localizedRoleTitle)
                     .font(WatchClawType.label(size: 9, weight: .bold))
                     .foregroundStyle(self.isUser ? .secondary : WatchClawStyle.accent)
-                Text(self.item.text)
+                Text(
+                    self.isUser
+                        ? self.item.text
+                        : WatchChatDisplayText.plainText(from: self.item.text))
                     .font(WatchClawType.body(size: 13))
                     .fixedSize(horizontal: false, vertical: true)
             }
