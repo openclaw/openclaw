@@ -363,6 +363,7 @@ export class DraftPlaceBrowser {
       deviceFolder?: unknown;
       execCwd?: unknown;
       execNode?: unknown;
+      spawnedBy?: string;
       spawnedCwd?: string;
       worktree?: { repoRoot?: unknown } | null;
     }[];
@@ -382,6 +383,9 @@ export class DraftPlaceBrowser {
     }
     const folders = new Set<string>();
     for (const row of params.sessions) {
+      if (row.spawnedBy) {
+        continue;
+      }
       const folder =
         normalizeOptionalString(row.execCwd) ??
         normalizeOptionalString(row.worktree?.repoRoot) ??

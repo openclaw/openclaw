@@ -139,7 +139,7 @@ function createBrowser(
 }
 
 describe("DraftPlaceBrowser", () => {
-  it("keeps all distinct Gateway folders newest-first and excludes node and device folders", () => {
+  it("keeps distinct Gateway folders newest-first, excluding helper, node and device folders", () => {
     const { browser } = createBrowser(async () => ({ projects: [] }));
     expect(
       browser.resolveProjectRecents({
@@ -147,6 +147,7 @@ describe("DraftPlaceBrowser", () => {
           { execCwd: "/workspace" },
           { execCwd: "/node/repo", execNode: "macbook" },
           { spawnedCwd: "/device/alpha", deviceFolder: { deviceId: "d", path: "/device/alpha" } },
+          { spawnedBy: "agent:main:parent", spawnedCwd: "/work/tasks/studio-helper" },
           { spawnedCwd: "/gateway/repo" },
           { execCwd: "/preferred/selected", worktree: { repoRoot: "/ignored/worktree" } },
           { worktree: { repoRoot: "/worktree/one" } },
