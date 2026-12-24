@@ -97,6 +97,36 @@
       "class": "core-runtime",
       "risk": ["provider-routing", "model-io"]
     },
+    "@openclaw/beam-clean-darwin-arm64": {
+      "owner": "plugin:beam",
+      "class": "plugin-runtime",
+      "risk": ["native", "process-execution"]
+    },
+    "@openclaw/beam-clean-darwin-x64": {
+      "owner": "plugin:beam",
+      "class": "plugin-runtime",
+      "risk": ["native", "process-execution"]
+    },
+    "@openclaw/beam-clean-linux-arm64": {
+      "owner": "plugin:beam",
+      "class": "plugin-runtime",
+      "risk": ["native", "process-execution"]
+    },
+    "@openclaw/beam-clean-linux-x64": {
+      "owner": "plugin:beam",
+      "class": "plugin-runtime",
+      "risk": ["native", "process-execution"]
+    },
+    "@openclaw/beam-clean-win32-arm64": {
+      "owner": "plugin:beam",
+      "class": "plugin-runtime",
+      "risk": ["native", "process-execution"]
+    },
+    "@openclaw/beam-clean-win32-x64": {
+      "owner": "plugin:beam",
+      "class": "plugin-runtime",
+      "risk": ["native", "process-execution"]
+    },
     "@openclaw/fs-safe": {
       "owner": "core:filesystem-safety",
       "class": "core-runtime",
@@ -158,11 +188,6 @@
       "owner": "core:config",
       "class": "core-runtime",
       "risk": ["env-loading"]
-    },
-    "entities": {
-      "owner": "core:html-entities",
-      "class": "core-runtime",
-      "risk": ["parser", "untrusted-html"]
     },
     "esbuild": {
       "owner": "core:plugin-loader",
@@ -250,6 +275,11 @@
       "class": "core-runtime",
       "risk": ["pattern-matching"]
     },
+    "music-metadata": {
+      "owner": "core:media",
+      "class": "core-runtime",
+      "risk": ["media-parser", "untrusted-files"]
+    },
     "node-edge-tts": {
       "owner": "plugin:microsoft",
       "class": "plugin-runtime",
@@ -302,11 +332,6 @@
       "activation": ["input_file.application_pdf", "plugins.entries.document-extract.enabled"],
       "risk": ["wasm", "parser", "untrusted-files"]
     },
-    "qrcode": {
-      "owner": "core:qr-setup",
-      "class": "default-runtime-initially",
-      "risk": ["terminal-rendering", "png-encoding"]
-    },
     "rastermill": {
       "owner": "core:media",
       "class": "core-runtime",
@@ -321,11 +346,6 @@
       "owner": "capability:memory-sqlite-vec",
       "class": "default-runtime-initially",
       "risk": ["native", "database-extension"]
-    },
-    "tar": {
-      "owner": "core:archive-handling",
-      "class": "core-runtime",
-      "risk": ["archive-parser", "untrusted-files"]
     },
     "tslog": {
       "owner": "core:logging",

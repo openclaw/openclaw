@@ -1,13 +1,15 @@
 /* @vitest-environment jsdom */
 import { flush } from "solid-js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import { t } from "../../../i18n/index.ts";
 import type { ToolCard } from "../../../lib/chat/chat-types.ts";
 import * as toolOutputFormatting from "../../../lib/chat/tool-output.ts";
+import { useMockCleanup } from "../../../test-helpers/mock-cleanup.ts";
 import { mountSolid as mountComponent } from "../../../test-helpers/solid-render.tsx";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
+import { createGatewayBrowserClientFixture } from "../chat-application-context.test-support.ts";
 import { createSidebarFullMessageLoader } from "../chat-pane-sidebar-layout.ts";
 import { createTestChatPane } from "../chat-pane.test-support.ts";
 import { stubObjectUrls } from "./chat-message-media.test-helpers.ts";
@@ -87,11 +89,7 @@ const actions = (root: ParentNode) => root.querySelector(".chat-tool-output__act
 const expectText = (root: ParentNode, text: string) =>
   waitForSolid(() => expect(textOf(root)).toBe(text));
 
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+useMockCleanup({ clearBody: true, unstubGlobals: true });
 
 describe("tool output inspection", () => {
   it.each([
@@ -223,6 +221,18 @@ describe("tool output inspection", () => {
       expect(revoke).toHaveBeenCalledWith("blob:output-fixture");
     },
   );
+
+  it("keeps Download available when the same chat refreshes", async () => {
+    const unavailable = { ok: false, unavailableReason: "oversized" };
+    const { state, pane } = createTestChatPane({
+      client: createGatewayBrowserClientFixture({ request: () => unavailable }),
+    });
+    const load = () => createSidebarFullMessageLoader(state, pane.context.gateway)!;
+    const panel = mount(outputCard({ outputTruncated: true }), load());
+    await waitForSolid(() => expect(busy(panel.container)).toBe("false"));
+    panel.update({ ...panel.props, loadFullMessage: load() });
+    button(panel.container, t("chat.toolCards.downloadOutput"));
+  });
 
   it.each(["legacy capture", "recorded capture", "oversized"] as const)(
     "keeps available output when full output is unavailable: %s",

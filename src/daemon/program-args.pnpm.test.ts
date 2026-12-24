@@ -62,7 +62,6 @@ describe("pnpm Scheduled Task entrypoint", () => {
       const runtimePath = path.win32.join("C:\\Program Files", "nodejs", "node.exe");
       const resolved = await gatewayArgs(path.join(fixture.originalRoot, entry), runtimePath);
 
-      // Real filesystem ownership is host-native; the writer receives Windows paths.
       const windowsHome = path.win32.join("C:\\Users", "Fixture User");
       const toWindowsPath = (value: string) =>
         path.win32.join(windowsHome, ...path.relative(fixture.home, value).split(path.sep));
@@ -130,19 +129,22 @@ describe("pnpm Scheduled Task entrypoint", () => {
   );
 });
 
-it.each(["openclaw.mjs", "dist/index.js"])(
-  "keeps the persisted pnpm v11 systemd command usable after project replacement (%s)",
-  async (entry) => {
+it.each([
+  { entry: "openclaw.mjs", virtualStore: "node_modules/.pnpm" },
+  { entry: "dist/index.js", virtualStore: "node_modules/.pnpm" },
+  { entry: "openclaw.mjs", virtualStore: ".pnpm" },
+  { entry: "dist/index.js", virtualStore: ".pnpm" },
+])(
+  "keeps the persisted pnpm v11 systemd command usable after project replacement ($entry in $virtualStore)",
+  async ({ entry, virtualStore }) => {
     const home = tempDirs.make("openclaw-pnpm-systemd-");
     const globalRoot = path.join(home, "global", "v11");
     const projectLink = path.join(globalRoot, "hash-a1b2");
     const writeProject = async (version: string) => {
       const project = path.join(globalRoot, `${version}-0`);
-      const root = path.join(
-        project,
-        `node_modules/.pnpm/openclaw@${version}/node_modules/openclaw`,
-      );
+      const root = path.join(project, virtualStore, `openclaw@${version}/node_modules/openclaw`);
       await writePackage(root, version);
+      await fs.mkdir(path.join(project, "node_modules"), { recursive: true });
       await fs.writeFile(
         path.join(project, "package.json"),
         JSON.stringify({ dependencies: { openclaw: version } }),

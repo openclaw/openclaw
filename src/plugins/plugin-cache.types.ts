@@ -26,6 +26,9 @@ export type PluginRootCacheRecord = PluginRootArtifactCache & {
 export interface PluginCache
   extends PluginCacheMetadata, PluginCacheManagement<PluginCache>, PluginCacheArtifacts {
   kind: "process" | "operation";
+  // Fixed for this cache's lifetime: startup's artifact-preserving database
+  // reads still need ordinary discovery repair, unlike retained-resource scans.
+  readonly discoveryPermissionPolicy: "repair" | "preserve";
   roots: Map<string, PluginRootCacheRecord>;
   rootAliases: Map<string, string>;
   sdk: PluginCacheSdk;

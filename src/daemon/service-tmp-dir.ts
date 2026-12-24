@@ -2,17 +2,26 @@ import os from "node:os";
 import path from "node:path";
 import { resolveGatewayStateDir } from "./paths.js";
 
-/** Temporary root installed into managed service environments for this state. */
+export function resolveServiceTmpDir(
+  env: Record<string, string | undefined>,
+  platform: "darwin",
+): string;
 export function resolveServiceTmpDir(
   env: Record<string, string | undefined>,
   platform: NodeJS.Platform,
-): string {
+): string | undefined;
+export function resolveServiceTmpDir(
+  env: Record<string, string | undefined>,
+  platform: NodeJS.Platform,
+): string | undefined {
   if (platform === "darwin") {
     try {
       return path.join(resolveGatewayStateDir(env), "tmp");
-    } catch {
-      // Fall back to the same host temporary directory used by other platforms.
-    }
+    } catch {}
   }
-  return env.TMPDIR?.trim() || os.tmpdir();
+  const explicit = env.TMPDIR?.trim();
+  if (platform === "linux") {
+    return explicit || undefined;
+  }
+  return explicit || os.tmpdir();
 }

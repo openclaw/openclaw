@@ -27,7 +27,6 @@ const ROLLOUT_SOURCE_DENIAL_CODES = new Set([
   "path-alias",
 ]);
 
-/** Codex returns the plain logical path for either rollout representation. */
 export function codexCatalogRolloutLogicalPath(rolloutPath: string): string {
   return rolloutPath.replace(/\.zst$/u, "");
 }
@@ -55,8 +54,6 @@ function* records(bytes: Buffer, skipFirst: boolean) {
   let start = skipFirst ? text.indexOf("\n") + 1 : 0;
   for (let end; (end = text.indexOf("\n", start)) !== -1; start = end + 1) {
     const line = text.slice(start, end);
-    // Keep the physical first line for envelope validation. Unicode escapes can
-    // encode any event tag; other lines need a catalog event before parsing.
     if (
       start > 0 &&
       !/"(?:user_message|item_completed|task_started|turn_started|thread_settings_applied)"|\\u/u.test(
@@ -159,7 +156,6 @@ async function compressedHead(handle: fs.FileHandle, size: number): Promise<Buff
   }
 }
 
-/** Background-only display projection; never reads an entire large rollout. */
 export async function readCodexCatalogRollout(
   sessionsRoot: string,
   rolloutPath: string,
@@ -220,8 +216,6 @@ export async function readCodexCatalogRollout(
           : undefined,
       sessionId: boundedCatalogString(metadata.session_id, 256),
     };
-    // Response items include injected model context. Only native user events
-    // represent a first-user preview; a missed prefix keeps the native value.
     const { sanitizeTerminalText } = await loadTextChunking();
     for (const window of windows) {
       for (const record of window) {
@@ -242,8 +236,6 @@ export async function readCodexCatalogRollout(
               : typeof record.timestamp === "string"
                 ? Date.parse(record.timestamp) / 1_000
                 : Number.NaN;
-          // Codex advances recency for turn starts, not file rewrites. Match the
-          // protocol's whole seconds so a reread preserves native tie ordering.
           if (Number.isFinite(startedAt)) {
             thread.recencyAt = Math.max(
               thread.recencyAt ?? Number.NEGATIVE_INFINITY,
@@ -262,8 +254,6 @@ export async function readCodexCatalogRollout(
     if (code && ROLLOUT_SOURCE_DENIAL_CODES.has(code)) {
       return undefined;
     }
-    // Failed observations must not become cached absences: permissions and
-    // raced identities can recover without changing a rollout's mtime or size.
     throw error;
   } finally {
     await opened?.handle.close().catch(() => undefined);

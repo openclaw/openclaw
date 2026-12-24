@@ -8,7 +8,7 @@ import { hasErrnoCode, ignoreMissingPath, isErrno } from "./errno.js";
 import { formatErrorMessage } from "./errors.js";
 import { parseNpmErrorCode } from "./npm-error.js";
 import { packageActivationIdentity } from "./package-update-activation-paths.js";
-import { resolvePackageUpdateLauncherNames } from "./package-update-filesystem.js";
+import { resolvePackageUpdateLauncherNames } from "./package-update-launcher-names.js";
 import { realpathOrResolve } from "./path-existence.js";
 import { createPackageUpdateErrorFacts, createUpdateFailureFact } from "./update-failure-facts.js";
 import type { CommandRunner } from "./update-global-command-runner.js";
@@ -24,11 +24,6 @@ import {
 } from "./update-npm-prefix.js";
 import type { UpdateStepResult } from "./update-step-result.js";
 
-/**
- * Bind verified paths through both pnpm configuration dialects, in both cases,
- * after original-env probes so inherited aliases cannot redirect it. pnpm 11
- * keeps its already-probed config and cwd.
- */
 export function bindPnpmGlobalInstallEnv(
   globalRoot: string,
   env: NodeJS.ProcessEnv,
@@ -71,8 +66,6 @@ export async function runPnpmPreflightProbe(params: {
   const startedAt = Date.now();
   const argv = [params.installTarget.command, ...params.args];
   const probeCwd = params.cwd ?? params.installTarget.globalRoot ?? undefined;
-  // pnpm reads project packageManager/config for every command. Keep all
-  // ownership probes in one manager-owned context before mutation.
   const result = await params
     .runCommand(argv, {
       timeoutMs: params.timeoutMs,
@@ -204,8 +197,6 @@ export async function validatePnpmIsolatedUpdate(params: {
     };
   }
 
-  // The CLI major is independent of the global layout (pnpm 12 still uses v11).
-  // Ownership is established by the active project, reported root, and bin above.
   return {
     globalBinDir,
     failedStep: null,
@@ -263,7 +254,6 @@ async function permissionFailure(
   };
 }
 
-/** Admit writable npm parents and owned publication objects before staging or validation. */
 export async function checkGlobalPackageUpdateAdmission(
   target: ResolvedGlobalInstallTarget,
   packageName: string,
@@ -295,14 +285,11 @@ export async function checkGlobalPackageUpdateAdmission(
           env,
         );
       }
-      // An unavailable inspection is not proof of a permission failure. The
-      // install boundary still classifies an actual denial after this read.
     }
   }
   if (process.platform !== "win32" && layout && target.packageRoot) {
     try {
       const packageStat = fsSync.lstatSync(target.packageRoot, { throwIfNoEntry: false });
-      // Admit the source link itself; its external checkout remains operator-owned.
       if (packageStat) {
         packageActivationIdentity(
           target.packageRoot,
@@ -336,7 +323,6 @@ export async function checkGlobalPackageUpdateAdmission(
   return null;
 }
 
-/** Keep real install/staging errors actionable even when permissions change after admission. */
 export async function classifyPackageUpdatePermissionFailure(
   inputStep: UpdateStepResult,
   target: ResolvedGlobalInstallTarget,
@@ -371,8 +357,6 @@ export async function classifyPackageUpdatePermissionFailure(
   if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
     return await permissionFailure(step, null, code, env);
   }
-  // Only a reported location inside the install root supports ownership repair advice.
-  // Rename/unlink require the parent directory even when the package itself exists.
   const directory = await existingDirectory(
     /\b(rename|unlink)\b/u.test(text) ? path.dirname(reportedPath) : reportedPath,
   );

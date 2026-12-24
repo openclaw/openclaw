@@ -3,7 +3,9 @@ import path from "node:path";
 import { readDirectoryIdentity } from "@openclaw/fs-safe/advanced";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { unstubEnvsAndRestoreMocks } from "../test-utils/mock-cleanup.js";
 import "../test-utils/prepare-compiled-subprocesses.js";
+import * as hostMemory from "./host-memory.js";
 import { resolveRuntimeProcessEntrypointUrl } from "./runtime-process-url.js";
 import type {
   UpdateCandidatePluginFileReply,
@@ -24,12 +26,12 @@ vi.mock("node:os", async (importOriginal) => ({
 
 const directories = useAutoCleanupTempDirTracker(afterEach);
 beforeEach(() => {
-  vi.spyOn(process, "availableMemory").mockReturnValue(4 * 1024 ** 3);
+  vi.spyOn(hostMemory, "readProcessMemory").mockReturnValue({
+    limitBytes: 0,
+    availableBytes: 4 * 1024 ** 3,
+  });
 });
-afterEach(() => {
-  vi.unstubAllEnvs();
-  vi.restoreAllMocks();
-});
+afterEach(unstubEnvsAndRestoreMocks);
 
 async function fixture(count = 1) {
   const layout = await pluginTreeLayout(directories.make("update-file-workers-"), "owner/snapshot");

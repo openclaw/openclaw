@@ -89,6 +89,7 @@ const OpenAICompletionsCompatSchema = Type.Object({
 const OpenAIResponsesCompatSchema = Type.Object({
   supportsTemperature: Type.Optional(Type.Boolean()),
   supportsInstructions: Type.Optional(Type.Boolean()),
+  cachesInstructions: Type.Optional(Type.Boolean()),
   sendSessionIdHeader: Type.Optional(Type.Boolean()),
   supportsLongCacheRetention: Type.Optional(Type.Boolean()),
 });
@@ -114,7 +115,6 @@ const ProviderAuthModeSchema = Type.Union([
 ]);
 export type ProviderAuthMode = Static<typeof ProviderAuthModeSchema>;
 
-// Most fields are optional with sensible defaults for local models (Ollama, LM Studio, etc.)
 const ModelDefinitionSchema = Type.Object({
   id: Type.String({ minLength: 1 }),
   name: Type.Optional(Type.String({ minLength: 1 })),
@@ -138,12 +138,21 @@ const ModelDefinitionSchema = Type.Object({
       output: Type.Number(),
       cacheRead: Type.Number(),
       cacheWrite: Type.Number(),
+      unpriced: Type.Optional(
+        Type.Array(
+          Type.Union([
+            Type.Literal("input"),
+            Type.Literal("output"),
+            Type.Literal("cacheRead"),
+            Type.Literal("cacheWrite"),
+          ]),
+        ),
+      ),
     }),
   ),
   contextWindow: Type.Optional(Type.Number()),
   contextTokens: Type.Optional(Type.Number()),
   parameterCount: Type.Optional(Type.Integer({ minimum: 1 })),
-  // Normalized when read: an unusable family drops only that fact, never the registry.
   family: Type.Optional(Type.String()),
   maxTokens: Type.Optional(Type.Number()),
   params: Type.Optional(Type.Record(Type.String(), Type.Unknown())),

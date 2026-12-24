@@ -2,7 +2,7 @@ import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import { registerPluginMetadataProcessMemoLifecycleClear } from "../plugins/plugin-metadata-lifecycle.js";
 import { withPluginSetupPreparation } from "../plugins/plugin-setup-module.js";
 import { freezeJsonSnapshot } from "../shared/immutable-data.js";
-import { detectPluginAutoEnableCandidates } from "./plugin-auto-enable.detect.js";
+import { detectPluginAutoEnableCandidatesWithRegistry } from "./plugin-auto-enable.detect.js";
 import { materializePluginAutoEnableCandidatesInternal } from "./plugin-auto-enable.materialize.js";
 import {
   preparePluginAutoEnableSetup,
@@ -20,7 +20,6 @@ import type { OpenClawConfig } from "./types.openclaw.js";
 let sameTurnApplyCache: PluginAutoEnableConfigCache | undefined;
 let sameTurnApplyCacheClearScheduled = false;
 
-// Metadata snapshots are replaced; mutable discovery is invalidated by its lifecycle owner.
 registerPluginMetadataProcessMemoLifecycleClear(() => {
   sameTurnApplyCache = undefined;
 });
@@ -30,7 +29,6 @@ function scheduleSameTurnApplyCacheClear(): void {
     return;
   }
   sameTurnApplyCacheClearScheduled = true;
-  // process.env and discovery inputs can mutate; only dedupe one RPC fanout turn.
   const handle = setImmediate(() => {
     sameTurnApplyCache = undefined;
     sameTurnApplyCacheClearScheduled = false;
@@ -50,7 +48,6 @@ function getOrCreateWeakMap<K extends object, ChildKey extends object, V>(
   return child;
 }
 
-/** Applies already detected plugin auto-enable candidates to config. */
 export function materializePluginAutoEnableCandidates(params: {
   config?: OpenClawConfig;
   candidates: readonly PluginAutoEnableCandidate[];
@@ -82,7 +79,7 @@ export function materializePluginAutoEnableCandidates(params: {
 }
 
 export function applyPluginAutoEnable(
-  params: Parameters<typeof detectPluginAutoEnableCandidates>[0] & {
+  params: Parameters<typeof detectPluginAutoEnableCandidatesWithRegistry>[0] & {
     runtimePreparation?: PluginAutoEnableRuntimePreparation;
   },
 ): PluginAutoEnableResult {
@@ -113,16 +110,17 @@ export function applyPluginAutoEnable(
   }
 
   const preparationConfig = capturedConfig ?? config;
-  const candidates = detectPluginAutoEnableCandidates({ ...params, config: preparationConfig });
+  const { candidates, manifestRegistry } = detectPluginAutoEnableCandidatesWithRegistry({
+    ...params,
+    config: preparationConfig,
+  });
   const result = materializePluginAutoEnableCandidates({
     config: preparationConfig,
     candidates,
     env: params.env,
-    manifestRegistry: params.manifestRegistry,
+    manifestRegistry,
   });
   if (runtime) {
-    // Preserve the no-rewrite identity without freezing the mutable publication.
-    // Rewritten captures reuse config-state's existing immutable policy projection.
     if (result.config === capturedConfig) {
       result.config = config!;
     } else {
@@ -144,7 +142,6 @@ export function applyPluginAutoEnable(
   return result;
 }
 
-/** Prepare setup probes before applying the same synchronous activation policy. */
 export async function applyPluginAutoEnableAsync(
   params: Parameters<typeof applyPluginAutoEnable>[0],
 ): Promise<PluginAutoEnableResult> {

@@ -144,14 +144,12 @@ it.each([
     "![label `a  b`][id]\n\n![label `a b`][id]\n\n[id]: /url\n\nDone. More.",
     "![label `a  b`][id]\n\n[id]: /url\n\nDone. More.",
   ],
-  ["A\n\nA\n\n```text\ninside\n\ninside\n```", "A\n\n```text\ninside\n\ninside\n```"],
   ["A\n\nA\n\n    code\n\n    code", "A\n\n    code\n\n    code"],
   ["A\n\nA\n\n \n\nB", "A\n\n\n\nB"],
   ["\0\0\0\n\nA\n\nA\n\n`x`\0`y` `x`", "\0\0\0\n\nA\n\n`x`\0`y` `x`"],
   [`Ready.\n\nReady.\n\n${link}\n\n${link} more`, `Ready.\n\n${link}\n\n${link} more`],
   ["A\r\n\r\nA\r\n\r\nB", "A\r\n\r\nB"],
   ["A\r\nB\r\n\r\nA\r\nB", "A\r\nB"],
-  ["```text\r\nA\r\n\r\nA\r\n```\r\n\r\nB\r\n\r\nB", "```text\r\nA\r\n\r\nA\r\n```\r\n\r\nB"],
   ["A\n\nA\n\n```\n", "A\n\n```\n"],
 ])("preserves canonical separators and whitespace %#", (source, expected) => {
   expect(text.duplicateParagraphTextFilter.transform(source)).toBe(expected);
@@ -161,6 +159,52 @@ it.each([
   ];
   for (const chunks of partitions) {
     replay(text.duplicateParagraphTextFilter, chunks, expected);
+  }
+});
+
+it("preserves generated fenced code while collapsing surrounding duplicate prose", () => {
+  for (const marker of ["`", "~"]) {
+    for (const newline of ["\n", "\r\n"]) {
+      for (const position of [0, 1, 2]) {
+        for (const indent of ["", "    "]) {
+          const separator = newline.repeat(2);
+          const fence = marker.repeat(indent ? 4 : 3);
+          const repeated = Array.from({ length: indent ? 3 : 2 }, () => indent + "retry()").join(
+            separator,
+          );
+          const code = fence + "text" + newline + repeated + newline + fence;
+          const prose = "Status ready.";
+          const repeatedProse = Array.from({ length: 3 }, () => prose).join(separator);
+          const source = [
+            ...(position > 0 ? [repeatedProse] : []),
+            code,
+            ...(position < 2 ? [repeatedProse] : []),
+          ].join(separator);
+          const expected = [
+            ...(position > 0 ? [prose] : []),
+            code,
+            ...(position < 2 ? [prose] : []),
+          ].join(separator);
+          expect(
+            text.duplicateParagraphTextFilter.transform(source),
+            JSON.stringify({ marker, newline, position, indent }),
+          ).toBe(expected);
+          const partitions = [
+            source.split(""),
+            Array.from({ length: Math.ceil(source.length / 7) }, (_, i) =>
+              source.slice(i * 7, i * 7 + 7),
+            ),
+            ...Array.from({ length: source.length + 1 }, (_, i) => [
+              source.slice(0, i),
+              source.slice(i),
+            ]),
+          ];
+          for (const chunks of partitions) {
+            replay(text.duplicateParagraphTextFilter, chunks, expected);
+          }
+        }
+      }
+    }
   }
 });
 

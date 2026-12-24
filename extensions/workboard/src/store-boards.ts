@@ -21,6 +21,7 @@ import type {
   WorkboardSubscriptionStore,
   WorkboardWriteAuthority,
 } from "./persistence-types.js";
+import { sessionReferenceKeys, type SessionReferenceEdits } from "./sessions-board-references.js";
 import { normalizeBoardMetadata } from "./store-board-normalizers.js";
 import { compareCards } from "./store-card-helpers.js";
 import type { WorkboardBoardInput, WorkboardListOptions } from "./store-inputs.js";
@@ -30,6 +31,13 @@ import { WorkboardStoreRuntime } from "./store-runtime.js";
 
 function emptyBoardSummary(id: string): WorkboardBoardSummary {
   return { id, total: 0, active: 0, archived: 0, byStatus: {} };
+}
+
+export class WorkboardBoardNotEmptyError extends Error {
+  constructor() {
+    super("board still has cards; archive it or move/delete the cards first.");
+    this.name = "WorkboardBoardNotEmptyError";
+  }
 }
 
 export class WorkboardBoardStore extends WorkboardStoreRuntime {
@@ -62,13 +70,32 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
     };
     this.attachmentStore = {
       ...this.track(stores.attachments, { notifyChanges: false }),
-      // Deletion also removes the card's metadata row, unlike blob-only registration.
       delete: (key) => this.trackMutation(() => stores.attachments.delete(key)),
     };
   }
 
   async list(options: WorkboardListOptions = {}): Promise<WorkboardCard[]> {
     const boardId = normalizeBoardId(options.boardId);
+    if (options.lifecycle === true) {
+      return readCards(this.store, {
+        kind: "lifecycle",
+        ...(boardId === undefined ? {} : { boardId }),
+      });
+    }
+    const sessionKey =
+      typeof options.sessionKey === "string" && options.sessionKey.trim()
+        ? options.sessionKey.trim()
+        : undefined;
+    const runId =
+      typeof options.runId === "string" && options.runId.trim() ? options.runId.trim() : undefined;
+    if (sessionKey !== undefined || runId !== undefined) {
+      return readCards(this.store, {
+        kind: "lifecycle-event",
+        ...(sessionKey === undefined ? {} : { sessionKey }),
+        ...(runId === undefined ? {} : { runId }),
+        ...(boardId === undefined ? {} : { boardId }),
+      });
+    }
     return readCards(this.store, boardId === undefined ? undefined : { kind: "board", boardId });
   }
 
@@ -111,8 +138,6 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
               ...(sessionKey === undefined ? {} : { sessionKey }),
             },
           };
-          // A concurrent update may finish this read with older facts; the writer
-          // receipt invalidates them on the next request.
           return result;
         })
         .catch((error: unknown) => {
@@ -160,9 +185,6 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
         ...(archivedAt ? { archivedAt } : {}),
       });
     }
-    if (!boards.has("default")) {
-      boards.set("default", emptyBoardSummary("default"));
-    }
     const cardAggregates = await this.store.listBoardAggregates();
     for (const aggregate of cardAggregates) {
       const boardId = aggregate.boardId;
@@ -182,11 +204,20 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
     };
   }
 
-  async upsertBoard(input: WorkboardBoardInput): Promise<WorkboardBoardMetadata> {
+  async upsertBoard(
+    input: WorkboardBoardInput,
+    checkNewReferences?: (keys: readonly string[]) => Promise<void>,
+  ): Promise<WorkboardBoardMetadata> {
     return await this.enqueueMutation(async () => {
       const id = normalizeBoardIdRequired(input.id);
       const existing = await this.boardStore.lookup(id);
       const board = normalizeBoardMetadata({ ...input, id }, existing?.board);
+      if (!existing && checkNewReferences) {
+        const keys = sessionReferenceKeys(board);
+        if (keys.length) {
+          await checkNewReferences(keys);
+        }
+      }
       await this.boardStore.register(id, { version: 1, board });
       return board.kind === "sessions" ? await this.getSessionsBoard(id) : board;
     });
@@ -200,11 +231,17 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
     boardId: string,
     patch: unknown,
     assertCurrent?: () => void,
+    referenceEdits?: SessionReferenceEdits,
   ): Promise<WorkboardSessionsBoard> {
     return this.enqueueMutation(
       () =>
         this.trackMutation(
-          () => this.sessionsBoardStore.update(normalizeBoardIdRequired(boardId), patch),
+          () =>
+            this.sessionsBoardStore.update(
+              normalizeBoardIdRequired(boardId),
+              patch,
+              referenceEdits,
+            ),
           () => true,
           true,
         ),
@@ -264,11 +301,8 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
   async deleteBoard(id: unknown): Promise<{ deleted: boolean }> {
     return await this.enqueueMutation(async () => {
       const boardId = normalizeBoardIdRequired(id);
-      if (boardId === "default") {
-        throw new Error("default board cannot be deleted.");
-      }
       if (await this.store.hasCards(boardId)) {
-        throw new Error("board still has cards; archive it or move/delete the cards first.");
+        throw new WorkboardBoardNotEmptyError();
       }
       for (const entry of await this.subscriptionStore.entries({ boardId })) {
         await this.subscriptionStore.delete(entry.key);

@@ -178,7 +178,6 @@ async function listCodexSessions(options: CodexSessionsCliOptions): Promise<void
   const signal = getAsyncWorkSignal();
   const raw = await callGatewayFromCli("sessions.catalog.list", gatewayOptions(options), params, {
     mode: "cli",
-    // Federation invokes paired nodes, so this inherits node.invoke's write scope.
     scopes: ["operator.write"],
     signal,
   }).catch((error: unknown) => {
@@ -186,7 +185,6 @@ async function listCodexSessions(options: CodexSessionsCliOptions): Promise<void
       throw error;
     }
   });
-  // A catalog that settles after Ctrl+C or SIGTERM is not printed.
   if (signal?.aborted) {
     return;
   }

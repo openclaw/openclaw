@@ -8,8 +8,6 @@ import type {
   SageResponse,
 } from "./sage-wire.js";
 
-// The caller supplies its normal media probe after authorized media preparation.
-// This module never fetches media, opens a path, or trusts caller-supplied dimensions.
 export type SageImageProbe = (bytes: Buffer) => Promise<{ width: number; height: number } | null>;
 function check(condition: unknown, field: string): asserts condition {
   if (!condition) {
@@ -38,12 +36,10 @@ function array(value: unknown, min: number, max: number, field: string): unknown
 function unique(values: unknown[], field: string) {
   check(new Set(values).size === values.length, field);
 }
-// Native optional fields accept null and preserve empty strings and whitespace.
 function assertSageNullableString(value: unknown, field: string) {
   check(value == null || readStringValue(value) !== undefined, field);
 }
 export async function validateSageImage(media: string, probe: SageImageProbe): Promise<void> {
-  // Decision admission already owns canonical encoding and byte limits.
   check(sanitizeInlineImageDataUrl(media) === media, "image encoding or MIME");
   const bytes = Buffer.from(media.slice(media.indexOf(",") + 1), "base64");
   const dimensions = await probe(bytes);
@@ -197,7 +193,6 @@ export function parseSageResponse(value: unknown, q: SageQuestion, c: SageConten
       break;
     }
   }
-  // Keep the original JSON object, including vendor usage/provenance extensions.
   // SAFETY: Transport supplies decoded JSON and a validated question; all native fields and correlation were checked above.
   return value as SageResponse;
 }

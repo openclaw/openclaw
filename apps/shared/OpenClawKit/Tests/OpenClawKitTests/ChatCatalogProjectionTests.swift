@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import OpenClawChatUI
 
-private struct CatalogProjectionTransport: OpenClawChatTransport {
+private struct CatalogProjectionTransport: ChatTransportStub {
     var catalog = OpenClawChatModelCatalogSnapshot(choices: [], availabilityIsSessionScoped: false)
 
     func requestHistory(sessionKey: String) async throws -> OpenClawChatHistoryPayload {
@@ -14,14 +14,6 @@ private struct CatalogProjectionTransport: OpenClawChatTransport {
         attachments: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
     {
         .init(runId: idempotencyKey, status: "started")
-    }
-
-    func requestHealth(timeoutMs: Int) async throws -> Bool {
-        true
-    }
-
-    func events() -> AsyncStream<OpenClawChatTransportEvent> {
-        AsyncStream { $0.finish() }
     }
 
     func loadModelCatalog(sessionKey _: String, agentID _: String?) async throws -> OpenClawChatModelCatalogSnapshot {
@@ -84,6 +76,30 @@ struct ChatCatalogProjectionTests {
         #expect(!model.selectedModelSupportsFastMode)
         #expect(!model.showsThinkingPicker)
         #expect(model.effectiveThinkingLevelForSend("high") == "high")
+    }
+
+    @Test func `effort control is offered only when the model has levels or speed options`() throws {
+        let plain = try self.viewModel(#"{"id":"choice","name":"Choice","provider":"fixture"}"#)
+        plain.syncThinkingLevelOptions()
+        #expect(!plain.composerOffersEffortChoices)
+        let levels = try self.viewModel(
+            #"{"id":"choice","name":"Choice","provider":"fixture","thinkingLevels":[{"id":"low","label":"low"},{"id":"high","label":"high"}]}"#)
+        levels.syncThinkingLevelOptions()
+        #expect(levels.composerOffersEffortChoices)
+        let speedOnly = try self
+            .viewModel(#"{"id":"choice","name":"Choice","provider":"fixture","supportsFastMode":true}"#)
+        speedOnly.syncThinkingLevelOptions()
+        #expect(!speedOnly.showsThinkingPicker)
+        #expect(speedOnly.composerOffersEffortChoices)
+    }
+
+    @Test func `effort controls stay open while a reply runs`() throws {
+        let model = try self.viewModel(#"{"id":"choice","name":"Choice","provider":"fixture"}"#)
+        #expect(model.composerPhoneEffortLockReason == nil)
+        model.pendingRuns.insert("r")
+        #expect(model.pendingRunCount == 1)
+        #expect(model.composerPhoneEffortLockReason == nil)
+        #expect(!model.composerModelChoicesLocked)
     }
 
     @Test func `unknown availability stays selectable without refusal guidance`() throws {
@@ -152,12 +168,14 @@ struct ChatCatalogProjectionTests {
         #expect(request.params["includeDetails"]?.value as? Bool == true)
     }
 
-    @Test func `failed catalog refresh preserves supplied rows without a picker warning`() throws {
+    @Test func `failed catalog refresh preserves supplied rows without a picker warning`() async throws {
         let catalog = try OpenClawChatGatewayPayloadCodec.decodeModelCatalog(Data(
             #"{"models":[{"id":"choice","name":"Choice","provider":"fixture"}],"refreshFailed":true}"#.utf8))
         #expect(catalog.refreshFailed)
         #expect(catalog.choices.map(\.selectionID) == ["fixture/choice"])
-        #expect(catalog.message == nil)
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: CatalogProjectionTransport(catalog: catalog))
+        await model.fetchModels()
+        #expect(model.modelCatalogMessage == nil)
     }
 
     @Test(arguments: [false, true])
@@ -178,9 +196,10 @@ struct ChatCatalogProjectionTests {
         await model.fetchModels()
 
         #expect(model.modelSelectionID == OpenClawChatViewModel.defaultModelSelectionID)
-        #expect(model.isSelectedModel(OpenClawChatViewModel.defaultModelSelectionID))
-        #expect(model.composerInlineModelLabel == (hasDefault ? "allowed" : "Default"))
-        #expect(model.selectedModelChoice(for: model.sessions.first)?.selectionID == (hasDefault ? "fixture/allowed" : nil))
+        #expect(model.canonicalModelSelectionID == OpenClawChatViewModel.defaultModelSelectionID)
+        #expect(model.composerInlineModelLabel == (hasDefault ? "Allowed" : "Default"))
+        #expect(model.selectedModelChoice(for: model.sessions.first)?
+            .selectionID == (hasDefault ? "fixture/allowed" : nil))
         #expect(model.sessions.first?.model == "historical")
         #expect(model.sessions.first?.modelProvider == "fixture")
         #expect(model.canSelectModel("fixture/allowed"))
@@ -206,5 +225,19 @@ struct ChatCatalogProjectionTests {
                 .utf8))
         model.syncSelectedModel()
         #expect(model.effectiveThinkingLevelForSend("high", sessionKey: "other") == "high")
+    }
+
+    @Test(arguments: [
+        ("Claude Opus 5.5", "Claude Opus 5.5"),
+        ("Anthropic Claude Opus 5.5", "Claude Opus 5.5"),
+        ("Claude Opus 5.5 (Anthropic)", "Claude Opus 5.5"),
+        ("anthropic/claude-opus-5-5", "claude-opus-5-5"),
+        ("", "claude-opus-5-5"),
+    ])
+    func `composer model label reads the catalog name without the provider`(name: String, expected: String) throws {
+        let model = try self.viewModel(
+            #"{"id":"claude-opus-5-5","name":"\#(name)","provider":"anthropic"}"#)
+        model.sessionDefaults = .init(modelProvider: "anthropic", model: "claude-opus-5-5", contextTokens: nil)
+        #expect(model.composerInlineModelLabel == expected)
     }
 }

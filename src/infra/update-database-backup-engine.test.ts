@@ -8,6 +8,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as configIo from "../config/io.js";
 import * as databaseBackup from "../snapshot/database-backup.js";
+import { expectNoCalls } from "../test-utils/mock-call-assertions.js";
 import * as fileDescriptor from "./file-descriptor.js";
 import * as fileGeneration from "./sqlite-file-generation.js";
 import * as sqliteIntegrity from "./sqlite-integrity.js";
@@ -175,8 +176,6 @@ it.each(["auto", "off"] as const)(
     } finally {
       configureFsSafeNative(previous);
     }
-    // Fresh source-family verification reuses the first committed receipt;
-    // neither snapshot publication nor its after-check needs another image hash.
     expect(f.generationImages.mock.calls.filter(([file]) => file === payload)).toHaveLength(1);
     expect(privateHashes).toBe(1);
     expect(privateReadBytes).toBeGreaterThanOrEqual(before.length);
@@ -291,7 +290,6 @@ it.each(["new content", "same-content WAL commit"] as const)(
           return;
         }
         wrote = true;
-        // Keep the writer open so WAL commit identity survives even when rows match.
         writer.exec("UPDATE payload SET value = 'new-value';");
         if (write === "same-content WAL commit") {
           writer.exec("UPDATE payload SET value = 'retained';");
@@ -301,7 +299,9 @@ it.each(["new content", "same-content WAL commit"] as const)(
     expect(wrote).toBe(true);
     expect(backup.sourceGenerations[f.shared]).toBeUndefined();
     expect(backup.warnings).toContainEqual(
-      expect.stringContaining("snapshot requires manual recovery"),
+      expect.stringContaining(
+        "Database write generation changed or could not be confirmed during capture (the running Gateway may have written to it); automatic rollback keeps the live database instead of this snapshot",
+      ),
     );
     using captured = new DatabaseSync(backup.databases[0]!.snapshotPath, { readOnly: true });
     expect(captured.prepare("SELECT value FROM payload").get()).toEqual({ value: "retained" });
@@ -309,7 +309,6 @@ it.each(["new content", "same-content WAL commit"] as const)(
     expect(source.prepare("SELECT value FROM payload").get()).toEqual({
       value: write === "new content" ? "new-value" : "retained",
     });
-    // Only WAL frames need a private image; a drained new generation is read in place.
     expect(f.generationImages).toHaveBeenCalledTimes(write === "new content" ? 1 : 2);
   },
 );
@@ -349,7 +348,9 @@ it("keeps manual recovery after fresh after-capture observation fails without re
   expect(backup.warnings).toEqual(
     expect.arrayContaining([
       expect.stringContaining(failure.message),
-      expect.stringContaining("snapshot requires manual recovery"),
+      expect.stringContaining(
+        "Database write generation changed or could not be confirmed during capture (the running Gateway may have written to it); automatic rollback keeps the live database instead of this snapshot",
+      ),
     ]),
   );
   using snapshot = new DatabaseSync(backup.databases[0]!.snapshotPath, { readOnly: true });
@@ -443,8 +444,7 @@ it.each([
   if (outcome === "throw") {
     expect(causes).toContain(cleanupFailure);
   }
-  expect(reacquire).not.toHaveBeenCalled();
-  expect(publish).not.toHaveBeenCalled();
+  expectNoCalls(reacquire, publish);
   expect(f.generationImages).toHaveBeenCalledTimes(1);
   expect(fs.readdirSync(f.stagingRoot)).toEqual([]);
 });
@@ -471,7 +471,9 @@ it.each(["acquisition", "settlement"] as const)(
     expect(backup.warnings).toEqual(
       expect.arrayContaining([
         expect.stringContaining(failure.message),
-        expect.stringContaining("snapshot requires manual recovery"),
+        expect.stringContaining(
+          "Database write generation changed or could not be confirmed during capture (the running Gateway may have written to it); automatic rollback keeps the live database instead of this snapshot",
+        ),
       ]),
     );
     const entry = backup.databases[0]!;
@@ -538,10 +540,7 @@ it.each(["automatic", "original"] as const)(
         originalCaptureSourcePaths: mode === "original" ? [f.shared, postgres] : undefined,
       }),
     ).rejects.toThrow("PostgreSQL update capture requires exclusive ownership");
-    expect(fingerprint).not.toHaveBeenCalled();
-    expect(capture).not.toHaveBeenCalled();
-    expect(config).not.toHaveBeenCalled();
-    expect(snapshot).not.toHaveBeenCalled();
+    expectNoCalls(fingerprint, capture, config, snapshot);
     expect(fs.readdirSync(f.directory)).toEqual([]);
     expect(fs.readdirSync(f.stagingRoot)).toEqual([]);
     expect([f.shared, postgres].map((file) => fs.readFileSync(file))).toEqual(before);

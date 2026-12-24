@@ -2,6 +2,7 @@ import type { BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
 import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
 import type { BackupResourceInventory } from "../commands/backup-resource-inventory.js";
+import { BackupSqliteSourceAppearedError } from "./backup-sqlite-discovery-retry.js";
 import { ignoreMissingPath } from "./errno.js";
 import { sameFileMutationFingerprint, type FileMutationFingerprint } from "./file-descriptor.js";
 import { assertNotUpdateCapturePath } from "./update-capture-paths.js";
@@ -33,7 +34,10 @@ export async function planBackupSqliteSources(
     }
     let canonicalSource: CanonicalSqliteSource | undefined;
     if (owner.role !== "plugin") {
-      if (!owner.identity || !sameFileIdentity(owner.identity, identity)) {
+      if (!owner.identity) {
+        throw new BackupSqliteSourceAppearedError(archiveSourcePath);
+      }
+      if (!sameFileIdentity(owner.identity, identity)) {
         throw new Error(`Canonical SQLite path changed after discovery: ${archiveSourcePath}`);
       }
       canonicalSource = {
@@ -143,7 +147,6 @@ export async function assertBackupSqliteSourceGroup(group: BackupSqliteSourceGro
   ) {
     throw new Error(`SQLite hardlink journal ownership changed during backup: ${group.sourcePath}`);
   }
-  // An alias can checkpoint and truncate its WAL between journal checks.
   if (
     !sameFileMutationFingerprint(
       group.databaseFingerprint,
@@ -156,7 +159,6 @@ export async function assertBackupSqliteSourceGroup(group: BackupSqliteSourceGro
   }
 }
 
-/** Resolve journal ownership after canonical role validation and physical path resolution. */
 export async function planBackupSqliteSourceGroups(
   sources: readonly BackupSqliteSource[],
 ): Promise<Map<string, BackupSqliteSourceGroup>> {
@@ -203,8 +205,6 @@ export async function captureBackupSqliteSourceGroup(
   capture: () => Promise<unknown>,
 ): Promise<void> {
   await assertBackupSqliteSourceGroup(group);
-  // SQLite owns source descriptors: closing a raw fs descriptor can release
-  // another connection's POSIX locks in this process. WAL appends remain valid.
   await capture();
   await assertBackupSqliteSourceGroup(group);
 }

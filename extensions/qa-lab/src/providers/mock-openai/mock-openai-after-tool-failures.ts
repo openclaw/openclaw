@@ -3,16 +3,14 @@ import type { MockScenarioState, QaMockProviderFailure } from "./mock-openai-con
 const QA_PROVIDER_HTTP_503_AFTER_TOOL_PROMPT_RE = /provider http 503 after tool qa check/i;
 const QA_PROVIDER_HTTP_429_AFTER_TOOL_PROMPT_RE = /provider http 429 after tool qa check/i;
 
-/** Scripts a provider HTTP failure on a request that carries a tool result. */
-export function resolveAfterToolHttpFailure(
+const QA_PROVIDER_HTTP_429_INITIAL_PROMPT_RE = /provider http 429 initial qa check/i;
+
+export function resolveQaHttpFailure(
   text: string,
   hasToolOutput: boolean,
   state: MockScenarioState,
 ): QaMockProviderFailure | undefined {
-  if (!hasToolOutput) {
-    return undefined;
-  }
-  if (QA_PROVIDER_HTTP_503_AFTER_TOOL_PROMPT_RE.test(text)) {
+  if (hasToolOutput && QA_PROVIDER_HTTP_503_AFTER_TOOL_PROMPT_RE.test(text)) {
     return {
       status: 503,
       type: "server_error",
@@ -20,9 +18,11 @@ export function resolveAfterToolHttpFailure(
       retryAfterSeconds: 120,
     };
   }
-  // One OpenAI tokens-per-minute limit on the first tool continuation; the retry succeeds.
-  if (QA_PROVIDER_HTTP_429_AFTER_TOOL_PROMPT_RE.test(text) && !state.rateLimitAfterToolInjected) {
-    state.rateLimitAfterToolInjected = true;
+  const rateLimitPrompt = hasToolOutput
+    ? QA_PROVIDER_HTTP_429_AFTER_TOOL_PROMPT_RE
+    : QA_PROVIDER_HTTP_429_INITIAL_PROMPT_RE;
+  if (!state.rateLimitInjected && rateLimitPrompt.test(text)) {
+    state.rateLimitInjected = true;
     return {
       status: 429,
       type: "tokens",

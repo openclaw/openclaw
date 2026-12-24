@@ -40,6 +40,7 @@ const DriveCommentFileType = Type.Union([
   Type.Literal("sheet"),
   Type.Literal("file"),
   Type.Literal("slides"),
+  Type.Literal("bitable"),
 ]);
 
 const FeishuDriveSchema = Type.Union([
@@ -127,8 +128,8 @@ const FeishuDriveSchema = Type.Union([
 type FeishuExplorerRootFolderMetaResponse = {
   code: number;
   msg?: string;
-  data?: {
-    token?: string;
+  data: {
+    token: string;
   };
 };
 
@@ -262,8 +263,6 @@ async function listFolder(client: Lark.Client, params: Record<string, unknown> =
   });
   const pageToken = typeof params.page_token === "string" ? params.page_token.trim() : undefined;
 
-  // Bot credentials have no browsable root. A continuation cursor is only valid with the
-  // same concrete folder token that produced it, so do not forward pagination for root.
   const listParams = validFolderToken
     ? {
         folder_token: validFolderToken,
@@ -302,28 +301,21 @@ async function getRootFileInfo(client: Lark.Client, fileToken: string) {
 }
 
 async function createFolder(client: Lark.Client, name: string, folderToken?: string) {
-  // Feishu supports using folder_token="0" as the root folder.
-  // We *try* to resolve the real root token (explorer API), but fall back to "0"
-  // because some tenants/apps return 400 for that explorer endpoint.
-  let effectiveToken = folderToken && folderToken !== "0" ? folderToken : "0";
-  if (effectiveToken === "0") {
-    try {
-      const domain = client.domain ?? "https://open.feishu.cn";
-      const root = await client.httpInstance.get<FeishuExplorerRootFolderMetaResponse>(
-        `${domain}/open-apis/drive/explorer/v2/root_folder/meta`,
-      );
-      if (root.code === 0 && root.data?.token) {
-        effectiveToken = root.data.token;
-      }
-    } catch {
-      // ignore and keep "0"
-    }
-  }
+  const parentToken =
+    folderToken && folderToken !== "0"
+      ? folderToken
+      : assertDriveApiSuccess(
+          await requestDriveApi<FeishuExplorerRootFolderMetaResponse>({
+            client,
+            method: "GET",
+            url: "/open-apis/drive/explorer/v2/root_folder/meta",
+          }),
+        ).data.token;
 
   const res = await client.drive.file.createFolder({
     data: {
       name,
-      folder_token: effectiveToken,
+      folder_token: parentToken,
     },
   });
   assertFeishuApiSuccess(res);
@@ -387,7 +379,6 @@ export async function deliverCommentThreadText(
   let isWholeComment = params.is_whole_comment;
   if (isWholeComment === undefined) {
     try {
-      // The single-comment endpoint does not support partial comments.
       const response = assertDriveApiSuccess(
         await requestDriveApi<FeishuDriveListCommentsResponse>({
           client,
@@ -527,8 +518,6 @@ export function registerFeishuDriveTools(api: OpenClawPluginApi) {
           case "info": {
             const { file_token: fileToken, type } = p;
             if (type === "shortcut") {
-              // The metadata API does not accept shortcut as a document type. Keep the existing
-              // root-list behavior so the advertised shortcut info contract does not regress.
               return jsonResult(await getRootFileInfo(client, fileToken));
             }
 
@@ -542,8 +531,6 @@ export function registerFeishuDriveTools(api: OpenClawPluginApi) {
               });
             } catch (error) {
               if (extractFeishuApiErrorMeta(error).feishuCode === 99991672) {
-                // Existing read-only apps may not have the newer metadata scope. Preserve their
-                // root-file lookup while allowing scoped apps to resolve files in any shared folder.
                 return jsonResult(await getRootFileInfo(client, fileToken));
               }
               throw error;
@@ -639,7 +626,6 @@ export function registerFeishuDriveTools(api: OpenClawPluginApi) {
                   : deliverCommentThreadText(client, resolved)),
               );
             } finally {
-              // Typing cleanup must not delay the visible write result.
               void cleanupAmbientCommentTypingReaction({
                 client,
                 deliveryContext: ctx.deliveryContext,

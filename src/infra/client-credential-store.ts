@@ -22,17 +22,23 @@ import {
   CLIENT_CREDENTIAL_SCHEMA_VERSION,
 } from "./client-credential-schema.js";
 import { hasErrnoCode } from "./errno.js";
-import { openNodeSqliteDatabase, resolveExistingSqliteFileUri } from "./node-sqlite.js";
+import {
+  openNodeSqliteDatabase,
+  resolveExistingSqliteFileUri,
+  resolveReadOnlyShmSqliteFileUri,
+} from "./node-sqlite.js";
 import { preparePrivateStoreFileSync } from "./private-store-file.js";
 import {
   publishSqliteDatabaseAdmission,
   type SqliteDatabaseAdmissionKey,
 } from "./sqlite-database-admission.js";
-import { isSqliteLockError } from "./sqlite-error-diagnostics.js";
-import { assertSqliteIntegrity } from "./sqlite-integrity.js";
+import { isSqliteLockError, sqliteExtendedResultCode } from "./sqlite-error-diagnostics.js";
 import { resolveSqliteInspectionSignal } from "./sqlite-readonly-worker-context.js";
 import { assertSqliteSchemaContains } from "./sqlite-schema-contract.js";
-import { runSqliteImmediateTransactionSync } from "./sqlite-transaction.js";
+import {
+  runSqliteDeferredTransactionSync,
+  runSqliteImmediateTransactionSync,
+} from "./sqlite-transaction.js";
 import { readSqliteUserVersion, writeSqliteUserVersion } from "./sqlite-user-version.js";
 import { readDatabaseIdentityBirthtime, resolveDatabasePathKey } from "./sqlite-worker-identity.js";
 import {
@@ -56,9 +62,9 @@ const admittedFiles = resolveGlobalSingleton(
   () => new Map<string, { identity: string; version: number }>(),
   (files) => files.clear(),
 );
-class ClientCredentialBusyError extends Error {
-  constructor() {
-    super("Client credential owner is busy.");
+export class ClientCredentialBusyError extends Error {
+  constructor(message = "Client credential owner is busy.") {
+    super(message);
     this.name = "ClientCredentialBusyError";
   }
 }
@@ -76,6 +82,42 @@ function assertPrivateAcl(pathname: string): void {
   if (process.platform === "darwin" && inspectDarwinAcl(pathname).kind !== "none") {
     throw new Error("Client credentials require a private directory and file without ACL entries.");
   }
+}
+
+export function hasClientCredentialStoreMigrationWork(
+  env: NodeJS.ProcessEnv,
+  inspect: (database: DatabaseSync) => boolean,
+): boolean {
+  const pathname = resolveClientCredentialStorePath(env);
+  const directory = path.dirname(pathname);
+  const unsafe = (stat: fs.Stats) =>
+    (process.getuid !== undefined && stat.uid !== process.getuid()) ||
+    (process.platform !== "win32" && (stat.mode & 0o077) !== 0);
+  const parent = fs.lstatSync(directory, { throwIfNoEntry: false });
+  const file = fs.lstatSync(pathname, { throwIfNoEntry: false });
+  if (!parent?.isDirectory() || unsafe(parent) || !file?.isFile() || unsafe(file)) {
+    return true;
+  }
+  try {
+    assertPrivateAcl(directory);
+    assertPrivateAcl(pathname);
+  } catch {
+    return true;
+  }
+  using database = openNodeSqliteDatabase(pathname, { readOnly: true });
+  if (
+    // sqlite-allow-raw -- Read native journal policy, as custody admission does.
+    database.prepare("PRAGMA journal_mode").get()?.journal_mode !== "delete" ||
+    readSqliteUserVersion(database) !== CLIENT_CREDENTIAL_SCHEMA_VERSION
+  ) {
+    return true;
+  }
+  try {
+    assertSqliteSchemaContains(database, "Client credentials", CLIENT_CREDENTIAL_SCHEMA_SQL);
+  } catch {
+    return true;
+  }
+  return inspect(database);
 }
 
 export type ClientCredentialCustody = {
@@ -96,7 +138,6 @@ type CredentialAdmissionStep = {
   admit(this: void): void;
 };
 
-/** One admitted handle retains SQLite exclusion across individual commits. */
 export function openClientCredentialCustody(
   ...args: Parameters<typeof openClientCredentialCustodySteps>
 ): ClientCredentialCustody | undefined {
@@ -113,7 +154,6 @@ export function openClientCredentialCustody(
   return step.value;
 }
 
-/** Doctor awaits generation admission before the same synchronous native transaction. */
 export async function openClientCredentialCustodyAsync(
   ...args: Parameters<typeof openClientCredentialCustodySteps>
 ): Promise<ClientCredentialCustody | undefined> {
@@ -135,7 +175,6 @@ export async function openClientCredentialCustodyAsync(
   return step.value;
 }
 
-/** Retain custody across its asynchronous observation and settle the native write synchronously. */
 export function runClientCredentialTransactionAsync<T>(
   owner: ClientCredentialCustody,
   operation: () => T,
@@ -150,18 +189,51 @@ export function runClientCredentialTransactionAsync<T>(
   );
 }
 
+type ClientTransactionKind =
+  | ClientCredentialOperation["kind"]
+  | "open"
+  | "migration"
+  | "transaction";
+
+// Only fixed operation names belong in diagnostics, even for malformed worker input.
+function transactionLabel(kind: ClientTransactionKind): string {
+  switch (kind) {
+    case "identity.read":
+    case "identity.create":
+    case "identity.repair":
+    case "token.list":
+    case "native.tokens.clear":
+    case "native.token.claim":
+    case "token.read":
+    case "token.replace":
+    case "token.remove":
+    case "socket.read":
+    case "socket.ensure":
+    case "open":
+    case "migration":
+    case "transaction":
+      return `client.credentials.${kind}`;
+    default:
+      return "client.credentials.unknown";
+  }
+}
+
 function* openClientCredentialCustodySteps(
   env: NodeJS.ProcessEnv,
   options: {
     createIfMissing?: boolean;
     readOnly?: boolean;
+    inspect?: boolean;
     migration?: boolean;
+    operationKind?: ClientCredentialOperation["kind"];
     timeoutMs?: number;
   } = {},
   execute?: (database: DatabaseSync) => void,
 ): Generator<CredentialAdmissionStep, ClientCredentialCustody | undefined, void> {
-  const createIfMissing = (options.createIfMissing ?? false) && !options.readOnly;
+  const readOnly = options.readOnly === true || options.inspect === true;
+  const createIfMissing = (options.createIfMissing ?? false) && !readOnly;
   const pathname = resolveClientCredentialStorePath(env);
+  const inspect = options.inspect === true;
   const directory = path.dirname(pathname);
   const custodyKey = resolveDatabasePathKey(pathname);
   if (retainedPaths.has(custodyKey)) {
@@ -218,9 +290,14 @@ function* openClientCredentialCustodySteps(
     }
     const identity = `${stat.dev}:${stat.ino}:${readDatabaseIdentityBirthtime(stat)}`;
     assertPrivateAcl(pathname);
-    db = openNodeSqliteDatabase(resolveExistingSqliteFileUri(pathname), {
-      timeout: options.timeoutMs ?? 5000,
-    });
+    db = inspect
+      ? openNodeSqliteDatabase(resolveReadOnlyShmSqliteFileUri(pathname), {
+          readOnly: true,
+          timeout: options.timeoutMs ?? 5000,
+        })
+      : openNodeSqliteDatabase(resolveExistingSqliteFileUri(pathname), {
+          timeout: options.timeoutMs ?? 5000,
+        });
     const database = db;
     if (
       // sqlite-allow-raw -- Read native journal policy before admission.
@@ -241,20 +318,32 @@ function* openClientCredentialCustodySteps(
         }
       }
     };
-    const transaction = <T>(operation: () => T): T => {
+    const transaction = <T>(kind: ClientTransactionKind, operation: () => T): T => {
       if (closed) {
         throw new Error("Client credential custody is closed.");
       }
-      if (options.readOnly) {
-        return runSqliteImmediateTransactionSync(database, operation);
+      const diagnostics = {
+        databaseLabel: "client-credentials",
+        operationLabel: transactionLabel(kind),
+      };
+      if (inspect) {
+        return runSqliteDeferredTransactionSync(database, operation, diagnostics);
+      }
+      if (readOnly) {
+        return runSqliteImmediateTransactionSync(database, operation, diagnostics);
       }
       return runUpdateSqliteMigration(
         database,
         pathname,
-        () => runSqliteImmediateTransactionSync(database, operation),
+        () => runSqliteImmediateTransactionSync(database, operation, diagnostics),
         { retainExclusive: true },
       );
     };
+    const openingKind = options.migration
+      ? "migration"
+      : created
+        ? "open"
+        : (options.operationKind ?? "open");
     const cached = admittedFiles.get(custodyKey);
     let initialized = false;
     let needsMetadataUpgrade = false;
@@ -263,9 +352,10 @@ function* openClientCredentialCustodySteps(
       path: pathname,
       created,
       admit: () =>
-        transaction(() => {
-          // Acquire custody before retaining locks so competing openers can release their shared locks.
-          database.exec("PRAGMA locking_mode=EXCLUSIVE"); // sqlite-allow-raw -- Retain owner custody across operation commits.
+        transaction(openingKind, () => {
+          if (!inspect) {
+            database.exec("PRAGMA locking_mode=EXCLUSIVE"); // sqlite-allow-raw -- Retain owner custody across operation commits.
+          }
           if (
             options.migration ||
             cached?.identity !== identity ||
@@ -293,7 +383,6 @@ function* openClientCredentialCustodySteps(
                 "Client credentials",
                 CLIENT_CREDENTIAL_SCHEMA_SQL,
               );
-              assertSqliteIntegrity(database, "Client credentials");
             }
             publishSqliteDatabaseAdmission(database, schemaAdmission, true);
           }
@@ -301,24 +390,22 @@ function* openClientCredentialCustodySteps(
             const admission = readClientCredentialAdmission(database);
             const receipt = admitClientCredentialStore(database, env, {
               initialize: initialized,
-              readOnly: options.readOnly ?? false,
+              readOnly,
               stored: admission.stored,
             });
             needsMetadataUpgrade = receipt.sharedFile !== null && receipt.source === null;
           }
-          // Bounded callers join admission and row work in this same exclusive transaction.
           if (!initialized) {
             execute?.(database);
           }
         }),
     };
-    // First-use schema creation survives cancellation of the caller's row write.
     if (initialized && execute) {
       yield {
         database,
         path: pathname,
         created,
-        admit: () => transaction(() => execute(database)),
+        admit: () => transaction(options.operationKind ?? "open", () => execute(database)),
       };
     }
     if (!options.migration) {
@@ -329,12 +416,12 @@ function* openClientCredentialCustodySteps(
       path: pathname,
       created,
       needsMetadataUpgrade,
-      transaction,
+      transaction: (operation) => transaction("transaction", operation),
       run(operation, beforeCommit) {
         if (closed) {
           throw new Error("Client credential custody is closed.");
         }
-        if (options.readOnly && isClientCredentialMutation(operation)) {
+        if (readOnly && isClientCredentialMutation(operation)) {
           throw new Error("Client credential custody is read-only.");
         }
         const run = () => {
@@ -346,7 +433,7 @@ function* openClientCredentialCustodySteps(
           beforeCommit?.();
           return result;
         };
-        return transaction(run);
+        return transaction(operation.kind, run);
       },
       close: physicalClose,
       [Symbol.dispose]: physicalClose,
@@ -377,27 +464,38 @@ export function isClientCredentialMutation(operation: ClientCredentialOperation)
 export function runClientCredentialOperation(
   env: NodeJS.ProcessEnv,
   operation: ClientCredentialOperation,
-  options: { beforeCommit?: () => void; readOnly?: boolean } = {},
+  options: { beforeCommit?: () => void; readOnly?: boolean; inspect?: boolean } = {},
 ): ClientCredentialResult {
-  if (options.readOnly && isClientCredentialMutation(operation)) {
+  if ((options.readOnly || options.inspect) && isClientCredentialMutation(operation)) {
     throw new Error("Client credential custody is read-only.");
   }
   let result!: ClientCredentialResult;
-  using owner = openClientCredentialCustody(
-    env,
-    {
-      createIfMissing: clientCredentialOperationCreatesStore(operation),
-      readOnly: options.readOnly,
-    },
-    (database) => {
-      result = performClientCredentialOperation(database, operation, resolveStateDir(env));
-      options.beforeCommit?.();
-    },
-  );
-  return owner ? result : missingClientCredentialResult(env, operation);
+  try {
+    using owner = openClientCredentialCustody(
+      env,
+      {
+        createIfMissing: clientCredentialOperationCreatesStore(operation),
+        operationKind: operation.kind,
+        readOnly: options.readOnly,
+        inspect: options.inspect,
+      },
+      (database) => {
+        result = performClientCredentialOperation(database, operation, resolveStateDir(env));
+        options.beforeCommit?.();
+      },
+    );
+    return owner ? result : missingClientCredentialResult(env, operation);
+  } catch (error) {
+    if (options.inspect && sqliteExtendedResultCode(error) === 776) {
+      return runClientCredentialOperation(env, operation, {
+        beforeCommit: options.beforeCommit,
+        readOnly: true,
+      });
+    }
+    throw error;
+  }
 }
 
-/** Doctor retains this native owner while awaiting attribution; runtime uses its worker adapter. */
 export async function runClientCredentialOperationForDoctor(
   env: NodeJS.ProcessEnv,
   operation: ClientCredentialOperation,
@@ -411,6 +509,7 @@ export async function runClientCredentialOperationForDoctor(
     env,
     {
       createIfMissing: clientCredentialOperationCreatesStore(operation),
+      operationKind: operation.kind,
       readOnly: options.readOnly,
     },
     (database) => {
@@ -421,7 +520,6 @@ export async function runClientCredentialOperationForDoctor(
   return owner ? result : missingClientCredentialResult(env, operation);
 }
 
-/** A noncreating lookup can settle without opening any database. */
 function missingClientCredentialResult(
   env: NodeJS.ProcessEnv,
   operation: ClientCredentialOperation,

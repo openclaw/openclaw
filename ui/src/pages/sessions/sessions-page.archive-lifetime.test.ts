@@ -23,7 +23,6 @@ const archiveImport = vi.hoisted(() => {
   };
 });
 
-// Hold only module availability; confirmations and archive operations stay real.
 vi.mock("../../components/session-organizer-archive.runtime.ts", async (importOriginal) => {
   archiveImport.markStarted();
   await archiveImport.held;

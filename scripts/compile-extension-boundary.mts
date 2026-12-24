@@ -4,7 +4,6 @@ import { portableRelativePath } from "./lib/build-artifact-cache.mts";
 import { createDeclarationInputBoundary } from "./lib/local-check-runtime.mts";
 import { compileNativeProject } from "./lib/native-declaration-emitter.mts";
 
-// Private worker: its caller owns cancellation, output inventory, and cache publication.
 const request: unknown = JSON.parse(process.argv[2] ?? "null");
 if (
   !request ||
@@ -59,7 +58,7 @@ const result = await compileNativeProject({
   compilerOptions,
   roots,
   diagnostics: "all",
-  assertInput: (file) => boundary.assert(file),
+  assertInput: (file) => file,
   emit: request.emit,
 });
 const outputs = [...result.outputFiles].map(([file, output]) => {

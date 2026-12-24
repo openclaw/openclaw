@@ -22,7 +22,6 @@ import {
 registerNewSessionRuntimeEnglish();
 
 export type SubmittedWorktreePreference = NewSessionPreference & {
-  // Fresh drafts know the stored override; recovery only retains the effective create input.
   selectedBaseRef?: string;
 };
 
@@ -69,7 +68,7 @@ export class DraftPreferenceState {
     },
   ) {}
 
-  static forChat(context: ApplicationContext, changed: () => void): DraftPreferenceState {
+  static forChat(context: ApplicationContext): DraftPreferenceState {
     return new DraftPreferenceState(
       () => {
         const gateway = context.gateway;
@@ -87,7 +86,7 @@ export class DraftPreferenceState {
           agentsHydrated: true,
         };
       },
-      { changed, onAdoptAgentDefaults: () => {} },
+      { changed: () => {}, onAdoptAgentDefaults: () => {} },
     );
   }
 
@@ -181,8 +180,6 @@ export class DraftPreferenceState {
       return ordinary;
     }
     const palette = this.callbacks.readPalettePreference?.();
-    // Name is one-use input belonging to the foreground draft, not a default
-    // the lightweight launcher can silently borrow or consume.
     return {
       ...ordinary,
       ...(palette?.agentId === normalizeAgentId(agentId) ? palette.selection : {}),
@@ -267,7 +264,6 @@ export class DraftPreferenceState {
         return (current.baseRef ?? "") === expected.selectedBaseRef ? "match" : "superseded";
       }
       if (!current.baseRef && expected.baseRef) {
-        // Recovery cannot distinguish an original default from another draft clearing its base.
         return "unconfirmed";
       }
       return (current.baseRef ?? "") === (expected.baseRef ?? "") ? "match" : "superseded";
@@ -281,7 +277,6 @@ export class DraftPreferenceState {
         return;
       }
       const isCurrent = () => ownsConnection() && (accepted || this.preferenceScope === scope);
-      // A disconnected preference owner must still fence work admitted to its Gateway queue.
       const queued = this.preferenceModeValue !== "local";
       const write = async () => {
         if (queued) {
@@ -323,9 +318,6 @@ export class DraftPreferenceState {
                   Object.keys(entries).map((key) => [key, current[key] ?? null]),
                 ),
               });
-              // Route disposal cannot undo a committed value. Surviving projections
-              // receive it without adopting another draft’s unsubmitted choices.
-              // Uncommitted retries still belong to the initiating draft.
               if (!ownsConnection() || (result.status !== "ok" && !isCurrent())) {
                 return undefined;
               }
@@ -349,7 +341,6 @@ export class DraftPreferenceState {
             if (current && this.preferenceScope === scope) {
               this.identityPreferences = { ...this.identityPreferences, [agentId]: next };
               if (this.callbacks.preferenceScope === "palette") {
-                // The palette may have reopened while its own model save was pending.
                 this.adoptPreferences();
               } else {
                 this.callbacks.changed();
@@ -362,7 +353,6 @@ export class DraftPreferenceState {
           return false;
         }
       };
-      // Local storage is synchronous; Gateway writes outlive the submitting route.
       const pending = queued ? writer.write.then(write, write) : write();
       writer.write = pending.then((confirmed) => {
         if (confirmed === false && isCurrent()) {
@@ -420,7 +410,6 @@ export class DraftPreferenceState {
           if (imports.length < USER_PREFS_ENTRY_LIMIT) {
             batch[PREFS_MIGRATION_KEY] = true;
           }
-          // Guard the marker even in batches that do not complete migration.
           const response = await saveUserPreferences(params.client, {
             entries: batch,
             expectedEntries: {
@@ -462,4 +451,15 @@ export class DraftPreferenceState {
       }
     }
   }
+}
+
+export function rememberChatAccessProgram(
+  owner: { accessPreferences?: DraftPreferenceState },
+  context: ApplicationContext,
+  agentId: string,
+  program: NonNullable<NewSessionPreference["cyberAccessProgram"]>,
+) {
+  const preferences = (owner.accessPreferences ??= DraftPreferenceState.forChat(context));
+  preferences.synchronize();
+  return preferences.persistPreference(agentId, undefined, { cyberAccessProgram: program });
 }

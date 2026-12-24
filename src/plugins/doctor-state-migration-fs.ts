@@ -1,20 +1,11 @@
-// Shared filesystem helpers for plugin doctor legacy-state migrations.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { safeStat } from "../infra/path-existence.js";
 
-/** True when the legacy-state path exists and is a regular file. */
 export async function legacyStateFileExists(filePath: string): Promise<boolean> {
   return (await safeStat(filePath))?.isFile() ?? false;
 }
 
-/**
- * Renames a migrated legacy source to `<path>.migrated`, recording the outcome in the
- * doctor changes/warnings lists. An optional archive directory confines all collision
- * suffixes to a declared migration backup resource, refusing symbolic-link sources
- * rather than changing their relative target. Never throws: a failed archive leaves
- * the source in place so a later doctor run can retry without losing migrated data.
- */
 export async function archiveLegacyStateSource(params: {
   filePath: string;
   archiveDirectory?: string;
@@ -34,9 +25,6 @@ export async function archiveLegacyStateSource(params: {
       await fs.mkdir(params.archiveDirectory, { recursive: true });
     }
     if (await legacyStateFileExists(archivedPath)) {
-      // Import commits before archival, so an existing archive must converge
-      // instead of re-warning every startup (#102749): identical bytes already
-      // preserve the snapshot; differing bytes archive under a free suffix.
       const [sourceBytes, archiveBytes] = await Promise.all([
         fs.readFile(params.filePath),
         fs.readFile(archivedPath),

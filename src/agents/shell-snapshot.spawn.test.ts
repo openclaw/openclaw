@@ -1,14 +1,19 @@
-import type { ChildProcess, SpawnOptions } from "node:child_process";
+import type { ChildProcess, SpawnOptions, spawn as nativeSpawn } from "node:child_process";
 import { EventEmitter } from "node:events";
+import fs from "node:fs";
 import os from "node:os";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { runWithSpawnBroker } from "../process/spawn-broker/context.js";
+import type { SpawnBrokerHost } from "../process/spawn-broker/host.js";
 import { captureEnv, setTestEnvValue } from "../test-utils/env.js";
 import { maybeWrapCommandWithShellSnapshot } from "./shell-snapshot.js";
 
-const { killProcessTreeMock, spawnMock } = vi.hoisted(() => ({
+const { killProcessTreeMock, spawnMock, getAgentExecCgroupMock } = vi.hoisted(() => ({
   killProcessTreeMock: vi.fn(),
   spawnMock: vi.fn(),
+  getAgentExecCgroupMock: vi.fn(),
 }));
 
 vi.mock("node:child_process", async () => {
@@ -23,6 +28,31 @@ vi.mock("../process/kill-tree.js", () => ({
   killProcessTree: killProcessTreeMock,
 }));
 
+vi.mock("../process/linux-exec-cgroup.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../process/linux-exec-cgroup.js")>();
+  return { ...actual, getAgentExecCgroup: getAgentExecCgroupMock };
+});
+
+const CAPTURE_MARKER = "__OPENCLAW_SHELL_SNAPSHOT_CAPTURE__";
+const ENV_MARKER = "__OPENCLAW_SHELL_SNAPSHOT_ENV__";
+
+function fakeChild(pid: number): ChildProcess {
+  const child = Object.assign(new EventEmitter(), {
+    pid,
+    kill: vi.fn(),
+  }) as unknown as ChildProcess;
+  return child;
+}
+
+function captureShellWritesOutput(command: string): boolean {
+  const target = command.match(/>\s*'([^']*snapshot\.out)'/u)?.[1];
+  if (!target) {
+    return false;
+  }
+  fs.writeFileSync(target, ["", CAPTURE_MARKER, "", ENV_MARKER, "{}", ""].join("\n"), "utf8");
+  return true;
+}
+
 describe.skipIf(process.platform === "win32")("shell snapshot subprocesses", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
   let envSnapshot: ReturnType<typeof captureEnv>;
@@ -31,6 +61,8 @@ describe.skipIf(process.platform === "win32")("shell snapshot subprocesses", () 
     envSnapshot = captureEnv(["HOME", "OPENCLAW_EXEC_SHELL_SNAPSHOT", "OPENCLAW_STATE_DIR"]);
     spawnMock.mockReset();
     killProcessTreeMock.mockReset();
+    getAgentExecCgroupMock.mockReset();
+    getAgentExecCgroupMock.mockReturnValue(undefined);
   });
 
   afterEach(() => {
@@ -38,7 +70,7 @@ describe.skipIf(process.platform === "win32")("shell snapshot subprocesses", () 
   });
 
   it("does not create output pipes for status-only shell commands", async () => {
-    const child = Object.assign(new EventEmitter(), { pid: 4242 }) as ChildProcess;
+    const child = fakeChild(4242);
     spawnMock.mockImplementation(() => {
       queueMicrotask(() => child.emit("close", 1));
       return child;
@@ -63,5 +95,78 @@ describe.skipIf(process.platform === "win32")("shell snapshot subprocesses", () 
     const options = spawnMock.mock.calls[0]?.[2] as SpawnOptions | undefined;
     expect(options?.stdio).toBe("ignore");
     expect(killProcessTreeMock).toHaveBeenCalledWith(4242, { graceMs: 0, detached: true });
+  });
+
+  it("places a shell it starts itself in the agent exec cgroup when no broker is running", async () => {
+    const agentExecCgroup = tempDirs.make("openclaw-snapshot-agent-exec-");
+    const cgroupProcs = path.join(agentExecCgroup, "cgroup.procs");
+    fs.writeFileSync(cgroupProcs, "");
+    getAgentExecCgroupMock.mockReturnValue(agentExecCgroup);
+
+    type SpawnFunction = (...args: Parameters<typeof nativeSpawn>) => ChildProcess;
+    const { spawn } =
+      await vi.importActual<typeof import("node:child_process")>("node:child_process");
+    const realSpawn = spawn as SpawnFunction;
+    spawnMock.mockImplementation((...args: Parameters<SpawnFunction>) => realSpawn(...args));
+
+    const home = tempDirs.make("openclaw-snapshot-self-home-");
+    const stateDir = tempDirs.make("openclaw-snapshot-self-state-");
+    setTestEnvValue("HOME", home);
+    setTestEnvValue("OPENCLAW_STATE_DIR", stateDir);
+
+    const wrapped = await maybeWrapCommandWithShellSnapshot({
+      command: "echo captured",
+      shell: "/bin/bash",
+      shellArgs: ["-c"],
+      cwd: os.tmpdir(),
+      env: { ...process.env },
+    });
+
+    const started = spawnMock.mock.results
+      .map((result) => (result.value as ChildProcess | undefined)?.pid)
+      .filter((pid): pid is number => typeof pid === "number");
+    const placed = fs.readFileSync(cgroupProcs, "utf8").split("\n").filter(Boolean).map(Number);
+    expect(started).toHaveLength(2);
+    const byPid = (left: number, right: number) => left - right;
+    expect(placed.toSorted(byPid)).toEqual(started.toSorted(byPid));
+    expect(wrapped).toContain("shell-snapshots");
+    expect(wrapped).toContain("echo captured");
+  });
+
+  it("places capture and validation shells in the agent exec cgroup via the broker", async () => {
+    const agentExecCgroup = "/sys/fs/cgroup/openclaw-test.service/agent-exec";
+    getAgentExecCgroupMock.mockReturnValue(agentExecCgroup);
+
+    let nextPid = 5000;
+    const brokerSpawn = vi.fn((...args: Parameters<SpawnBrokerHost["spawn"]>) => {
+      const child = fakeChild(nextPid++);
+      const command = args[1].at(-1) ?? "";
+      const wroteCapture = captureShellWritesOutput(command);
+      queueMicrotask(() => child.emit("close", wroteCapture || command.startsWith(". ") ? 0 : 1));
+      return child;
+    });
+
+    const home = tempDirs.make("openclaw-snapshot-broker-home-");
+    const stateDir = tempDirs.make("openclaw-snapshot-broker-state-");
+    setTestEnvValue("HOME", home);
+    setTestEnvValue("OPENCLAW_STATE_DIR", stateDir);
+
+    const wrapped = await runWithSpawnBroker(
+      { spawn: brokerSpawn } as unknown as SpawnBrokerHost,
+      () =>
+        maybeWrapCommandWithShellSnapshot({
+          command: "echo captured",
+          shell: "/bin/bash",
+          shellArgs: ["-c"],
+          cwd: os.tmpdir(),
+          env: { ...process.env },
+        }),
+    );
+
+    expect(brokerSpawn).toHaveBeenCalledTimes(2);
+    const placement = brokerSpawn.mock.calls.map((call) => call[4]);
+    expect(placement).toEqual([agentExecCgroup, agentExecCgroup]);
+    expect(wrapped).toContain("shell-snapshots");
+    expect(wrapped).toContain("echo captured");
   });
 });

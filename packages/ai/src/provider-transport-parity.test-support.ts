@@ -128,36 +128,38 @@ export async function captureAnthropicExchange(
     model?: Partial<Model<"anthropic-messages">>;
     apiKey?: string;
     transportApi?: Model["api"];
+    endpointClass?: string;
+    createClient?: (fetchMock: typeof fetch) => NonNullable<AnthropicOptions["client"]>;
     reasoning?: SimpleStreamOptions["reasoning"];
     temperature?: number;
     thinkingDisplay?: AnthropicOptions["thinkingDisplay"];
     toolChoice?: AnthropicOptions["toolChoice"];
     cacheRetention?: "short" | "long" | "none";
+    cacheRetentionDefault?: SimpleStreamOptions["cacheRetentionDefault"];
+    sessionId?: string;
     events?: readonly Record<string, unknown>[];
     context?: Context;
     thinkingOverride?: { type: "disabled" } | { type: "enabled"; budget_tokens: number };
     headers?: Record<string, string>;
     cacheTtlPruning?: { tools?: { allow?: string[]; deny?: string[] } };
-    anthropicServerCompaction?: boolean;
-    anthropicCompactThreshold?: number;
     contextManagement?: unknown;
-    /** Responses for the first requests, in order, before the scripted success. */
     leadingResponses?: readonly (() => Response)[];
     onClaudeCodeVersionRequired?: (version: string) => void;
     onFastModeUnsupported?: (modelId: string) => void;
     onPayloadPatch?: (payload: Record<string, unknown>) => void;
   } = {},
 ) {
-  const requests: Array<{ payload: Record<string, unknown>; headers: Headers }> = [];
+  const requests: Array<{ url: string; payload: Record<string, unknown>; headers: Headers }> = [];
   const warnings: string[] = [];
   const info: string[] = [];
   const capabilities = getAiTransportHost().resolveProviderRequestCapabilities({});
-  const fetchMock: typeof fetch = async (_input, init) => {
-    const payload: unknown = JSON.parse(await new Request(_input, init).text());
+  const fetchMock: typeof fetch = async (input, init) => {
+    const request = new Request(input, init);
+    const payload: unknown = JSON.parse(await request.text());
     if (!isRecord(payload)) {
       throw new Error("Expected an Anthropic request object");
     }
-    requests.push({ payload, headers: new Headers(init?.headers) });
+    requests.push({ url: request.url, payload, headers: new Headers(init?.headers) });
     const leading = options.leadingResponses?.[requests.length - 1];
     return leading ? leading() : createAnthropicResponse(options.events ?? anthropicEvents);
   };
@@ -169,9 +171,10 @@ export async function captureAnthropicExchange(
     resolveProviderRequestCapabilities: (input) => ({
       ...capabilities,
       endpointClass:
-        new URL(input.baseUrl ?? "https://api.anthropic.com").hostname === "api.anthropic.com"
+        options.endpointClass ??
+        (new URL(input.baseUrl ?? "https://api.anthropic.com").hostname === "api.anthropic.com"
           ? "anthropic-public"
-          : "custom",
+          : "custom"),
     }),
   });
   const model = { ...anthropicModel, ...options.model };
@@ -182,10 +185,12 @@ export async function captureAnthropicExchange(
     thinkingDisplay: options.thinkingDisplay,
     toolChoice: options.toolChoice,
     cacheRetention: options.cacheRetention,
+    ...(options.cacheRetentionDefault !== undefined
+      ? { cacheRetentionDefault: options.cacheRetentionDefault }
+      : {}),
+    ...(options.sessionId !== undefined ? { sessionId: options.sessionId } : {}),
     headers: options.headers,
     cacheTtlPruning: options.cacheTtlPruning,
-    anthropicServerCompaction: options.anthropicServerCompaction,
-    anthropicCompactThreshold: options.anthropicCompactThreshold,
     onClaudeCodeVersionRequired: options.onClaudeCodeVersionRequired,
     onFastModeUnsupported: options.onFastModeUnsupported,
     onPayload: (payload: unknown) => {
@@ -201,20 +206,24 @@ export async function captureAnthropicExchange(
       options.onPayloadPatch?.(payload);
     },
   } as const;
-  const [{ streamSimpleAnthropic }, { createAnthropicMessagesTransportStreamFn: createTransport }] =
-    await Promise.all([
-      import("./providers/anthropic.js"),
-      import("./transports/anthropic-transport-stream.js"),
-    ]);
+  const [provider, transport] = await Promise.all([
+    import("./providers/anthropic.js"),
+    import("./transports/anthropic-transport-stream.js"),
+  ]);
   const requestContext = options.context ?? context;
   const stream =
-    implementation === "provider"
-      ? streamSimpleAnthropic(model, requestContext, streamOptions)
-      : await createTransport()(
+    implementation === "transport"
+      ? await transport.createAnthropicMessagesTransportStreamFn()(
           { ...model, api: options.transportApi ?? model.api },
           requestContext,
           streamOptions,
-        );
+        )
+      : options.createClient
+        ? provider.streamAnthropic(model, requestContext, {
+            ...streamOptions,
+            client: options.createClient(fetchMock),
+          })
+        : provider.streamSimpleAnthropic(model, requestContext, streamOptions);
   const eventTrace = [];
   for await (const event of stream) {
     eventTrace.push(event);

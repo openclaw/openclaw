@@ -63,8 +63,6 @@ export function renderBunCliLauncher(target) {
   if (issue) {
     throw new Error(issue);
   }
-  // Released updaters rewrite raw prefixes, including an unknown final basename.
-  // Only inert data follows the terminal exit; the shell never parses paths as code.
   return `${HEADER}${BODY}#openclaw-bun=${target.bunPath}\n#openclaw-entry=${target.entryPath}\n`;
 }
 
@@ -176,7 +174,6 @@ export function installBunCliLauncher(params) {
     const file = join(temporary, "openclaw");
     writeFileSync(file, content, { mode: 0o755, flag: "wx" });
     chmodSync(file, 0o755);
-    // Recheck ownership after preparing the replacement, including Doctor consent.
     if (inspectBunCliLauncher(params).state === "conflict") {
       throw new Error(`Bun CLI launcher ${inspected.path} changed; left unchanged`);
     }

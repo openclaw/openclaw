@@ -28,7 +28,7 @@ vi.mock("../../flows/search-setup.js", () => ({ listSearchProviderOptions: mocks
 vi.mock("../../web-search/runtime.js", () => ({
   runWebSearch: mocks.search,
   isWebSearchProviderConfigured: mocks.configured,
-  listConfiguredWebSearchProviders: mocks.available,
+  listWebSearchProviders: mocks.available,
   resolveWebSearchProviderId: mocks.selection,
 }));
 // mock-isolation: Provider status uses fixed metadata without loading the discovery registry.
@@ -55,10 +55,7 @@ vi.doMock("../../agents/native-web-search.js", () => ({
 }));
 // mock-isolation: Admit a synthetic requester without opening the live identity database.
 vi.mock("./users-profile-access.js", () => ({
-  prepareAuthenticatedProfile: async () => ({
-    profileId: mocks.profile(),
-    assertCurrent: () => {},
-  }),
+  prepareAuthenticatedProfile: async () => ({ profileId: mocks.profile() }),
 }));
 const { webSearchHandlers } = await import("./web-search.js");
 
@@ -175,6 +172,28 @@ it.each(["missing-catalog", "unknown-model", "native"])(
   },
 );
 
+it("reports chat search unavailable on a tool-free Claude model without hiding the independent provider probe", async () => {
+  const entry = {
+    provider: "anthropic",
+    id: "claude-sonnet-4-6",
+    api: "anthropic-messages",
+    baseUrl: "https://api.anthropic.com",
+    compat: { supportsTools: false },
+  };
+  runtimeMocks.catalog.mockResolvedValue({ ...preparedWebSearchCatalog(), entries: [entry] });
+  const native = await vi.importActual<typeof import("../../agents/native-web-search.js")>(
+    "../../agents/native-web-search.js",
+  );
+  mocks.native.mockImplementation(native.resolveNativeWebSearchRoute);
+  const status = await readStatus({ modelProvider: entry.provider, modelId: entry.id });
+  expect(status?.route).toMatchObject({
+    kind: "unavailable",
+    testable: false,
+    reason: "Select a tool-capable model to search in chat.",
+  });
+  expect(status?.testProvider?.id).toBe("example");
+});
+
 it("uses the authenticated requester's existing model account decision", async () => {
   mocks.decisions.mockImplementation(({ requesterProfileId }: { requesterProfileId?: string }) => ({
     evaluateEntry: () => ({
@@ -255,5 +274,76 @@ it.each([false, true])(
     expect(result?.route).toMatchObject({ kind: "disabled", testable: false });
     expect(result?.testProvider).toBeUndefined();
     expect(runtimeMocks.catalog).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  [
+    "fresh",
+    "example-free",
+    "now uses Example Search (example-free). To undo this, choose Automatic in Settings → Search or remove",
+  ],
+  [
+    "explicit",
+    "example-free",
+    "instead of prior. To switch back, choose Other Search in Settings → Search or set tools.web.search.provider to prior.",
+  ],
+  [
+    "automatic",
+    "example-free",
+    "instead of the auto-detected Other Search. To switch back, choose Automatic in Settings → Search or remove",
+  ],
+  [
+    "native",
+    "example-free",
+    "native search. To switch back, choose Automatic in Settings → Search or remove",
+  ],
+  ["disabled", undefined, "disabled"],
+  ["denied", undefined, "policy"],
+  ["missing-catalog", "example-free", "now uses Example Search (example-free)."],
+  ["keyed", "second", "also offers example-free"],
+  ["selected", undefined, "already uses Example Search (example-free)"],
+  ["not-configured", undefined, "setup"],
+] as const)(
+  "handles %s search on a new plugin card install",
+  async (scenario, expected, message) => {
+    config = {};
+    const free = provider({ id: "example-free", requiresCredential: false });
+    const other = provider({ id: "prior", pluginId: "other", label: "Other Search" });
+    const available = [free, other];
+    mocks.selection.mockReturnValue("");
+    if (scenario === "explicit") {
+      config = { tools: { web: { search: { provider: "prior" } } } };
+    }
+    if (scenario === "automatic") {
+      mocks.selection.mockReturnValue("prior");
+    }
+    if (scenario === "disabled") {
+      config = { tools: { web: { search: { enabled: false } } } };
+    }
+    if (scenario === "denied") {
+      mocks.policy.mockReturnValue({ allowed: false });
+    }
+    if (scenario === "native") {
+      mocks.native.mockReturnValue(nativeRoute);
+    }
+    if (scenario === "missing-catalog") {
+      runtimeMocks.catalog.mockResolvedValue(undefined);
+    }
+    if (scenario === "keyed") {
+      available.push(provider({ id: "second" }));
+    }
+    if (scenario === "selected") {
+      config = { tools: { web: { search: { provider: "Example-Free" } } } };
+    }
+    if (scenario === "not-configured") {
+      mocks.configured.mockReturnValue(false);
+    }
+    mocks.available.mockReturnValue(available);
+    mocks.options.mockReturnValue([]);
+    const { planInstalledWebSearch } = await import("./web-search.js");
+    const result = planInstalledWebSearch(await readStatus(), "example");
+    expect(result?.select).toBe(expected);
+    expect(result?.guidance.toLowerCase()).toContain(message.toLowerCase());
   },
 );

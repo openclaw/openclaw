@@ -22,6 +22,48 @@ OpenClaw Android is the officially released Google Play app. It connects to an O
 - Manage installed skills and Gateway-verified ClawHub releases, and inspect or edit automations with the required Gateway access.
 - Use the Wear OS companion for sessions, replies, aborts, and realtime Talk through the paired phone without storing Gateway credentials on the watch.
 
+## HTTPS reverse-proxy login
+
+During manual or QR/setup-code onboarding, confirm the destination and choose
+**Proxy authentication → HTTP Basic → Configure**. Edit saved logins under
+**Settings → Gateway**. Proxy credentials are separate from Gateway tokens,
+passwords, and pairing; **None** remains the default.
+
+The destination must use HTTPS with a certificate trusted by Android and a
+matching hostname. Existing certificate pins remain enforced, and authenticated
+requests never follow redirects. The reverse proxy must authenticate Basic and
+forward the separate Gateway authentication header. See
+[HTTP authentication behind a proxy](https://docs.openclaw.ai/gateway/config-gateway#http-authentication-behind-a-proxy).
+
+Newer Gateways advertise support for independent HTTP credentials. Android then
+retains the proxy login while authenticating image and source-preview requests
+to the Gateway. Older Gateways keep their existing behavior. If chat connects
+but images fail, update the Gateway and check that the proxy forwards
+`X-OpenClaw-Gateway-Authorization` unchanged on every Gateway-owned route.
+
+Once connected or paired, the proxy username is locked. Password changes and
+**Remove** preserve Gateway pairing; changing usernames requires **Forget Gateway**
+and adding it again. Forget clears local credentials, pins, and cached chat data,
+not the phone identity, server-side pairing, or server history.
+
+Basic login does not establish Gateway user identity or isolate users. Named
+operator roles also require trusted identity forwarding on WebSocket upgrades.
+If onboarding asks for an authenticated setup code, generate it with
+`openclaw qr --url` using that proxy's `wss://` address. For browser-session proxies,
+choose **Browser sign-in** when confirming the HTTPS destination. The app uses
+an isolated WebView profile. If pairing is required, approve it in the native
+flow. Only the Gateway’s operator response confirms the browser login.
+A login in an external browser does not authenticate the app. Mutually untrusted users need separate, isolated
+Gateways; see the [Gateway trust model](https://docs.openclaw.ai/gateway/security/trust-model#scope-one-trust-boundary-per-gateway).
+
+Failed credential writes preserve the saved login and Gateway authentication.
+Cancel discards the draft; changing accounts requires successful local cleanup.
+Proxy credentials never enter setup codes or Gateway token/password fields.
+Image requests retain the proxy login instead of replacing it with a Gateway
+Bearer token. They require the proxy to authenticate those HTTP routes to the
+Gateway too; an ingress-only proxy can leave images unavailable. Chat attachments
+keep their existing authenticated media path.
+
 ## Certificate-pinned Gateways
 
 Use the app's native screens when a Gateway connection uses a stored TLS
@@ -52,7 +94,7 @@ Long-press a row on the **Threads** page and choose **Color**, then select a swa
 
 ## Session snooze
 
-Long-press an eligible session on **Threads** and choose **Snooze**, then **In 1 hour**, **In 3 hours**, **This evening** (18:00 local, when more than one hour away), **Tomorrow** (09:00 local), or **Next week** (next Monday at 09:00 local). Next week is omitted on Sundays because it matches Tomorrow. Archived, child, and protected sessions cannot be snoozed.
+Long-press an eligible session on **Threads** and choose **Snooze**, then **In 1 hour**, **In 3 hours**, **This evening** (18:00 local, when more than one hour away), **Tomorrow** (09:00 local), or **Next week** (next Monday at 09:00 local). Next week is omitted on Sundays because it matches Tomorrow. You can snooze a child thread without snoozing its parent. Archived and protected sessions cannot be snoozed.
 
 Snoozed sessions leave **Recent**, **Current**, and sidebar recents. Open the **Snoozed** pill to see their **Wakes** times, or long-press and choose **Wake session** to bring one back early. The Gateway saves the wake time across clients. A session wakes at its deadline, when a real message arrives, or when a run completes; pinning or archiving also clears its snooze. Snooze never stops a run, blocks messages, or disables an automation.
 
@@ -227,6 +269,8 @@ Other dialogs, sheets, and popup menus are not fold-adapted yet.
 
 The `wear` app is a paired-phone companion with the same application ID and signing identity as the phone app. The watch discovers the phone through Wear OS Data Layer, then uses the phone's existing authenticated operator session. It never receives or stores Gateway tokens, passwords, TLS pins, or device-signing identity.
 
+After a connection drops, **Send again** can retry a confirmed failed notification reply without opening the chat first. A reply that is still running or whose delivery is uncertain is not sent as a second copy. Retries keep the saved text and original conversation. Update the Gateway, phone, and watch together for this recovery; older versions keep their existing retry behavior.
+
 The watch supports agent and session selection, bounded text-only transcript history, streaming reply state, text and voice replies, abort, realtime Talk within the selected session, paired-phone Gateway controls, local reply notifications, theme and automatic-speech settings, and a launch Tile. Realtime Talk streams watch microphone and playback audio over a temporary Wear OS Data Layer channel; it still uses the phone's authenticated Gateway session and closes when the selected phone or Gateway connection changes. A missing Data Layer event sequence or changed phone-process epoch triggers a fresh history request instead of applying uncertain deltas. Agent and Gateway controls are capability-negotiated so an older paired phone remains usable during staggered updates.
 
 ```bash
@@ -388,7 +432,13 @@ Start a fresh app process between scenes.
 
 - Play build: `openclaw-<version>-play-release.aab`
 - Wear build: `openclaw-<version>-wear-release.aab`
-- Third-party build: `openclaw-<version>-third-party-release.apk`
+- Universal third-party build: `openclaw-<version>-third-party-release.apk`
+- ABI-specific third-party builds: `openclaw-<version>-third-party-release-<abi>.apk`,
+  where `<abi>` is `armeabi-v7a`, `arm64-v8a`, `x86`, or `x86_64`.
+
+Each APK is independently installable and uses the same application ID, version,
+and signing key. Choose the APK matching the device's ABI, or use the universal
+APK. Play and Wear bundles keep their existing Google Play delivery settings.
 
 `pnpm android:bundle:release` is an alias for the same Fastlane archive lane.
 
