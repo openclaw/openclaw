@@ -633,7 +633,7 @@ export function createChatPageState(
           close: () => {
             const layout = ownsPane();
             if (layout) {
-              closeSplitPane(layout, newPaneId);
+              closeSplitPane(layout, newPaneId, true);
             }
           },
         });
@@ -719,10 +719,10 @@ export function createChatPageState(
   const handleSplitRight = (paneId: string) => handleSplit(paneId, "right");
   const handleSplitDown = (paneId: string) => handleSplit(paneId, "down");
 
-  function closeSplitPane(layout: ChatSplitLayout, paneId: string): void {
+  function closeSplitPane(layout: ChatSplitLayout, paneId: string, provisional = false): void {
     const single = singleBoundPane();
     if (single) {
-      if (single.id === paneId && paneCreating(single)) {
+      if (single.id === paneId && (provisional || paneCreating(single))) {
         retainedSessions.discardPane(paneId);
         persistLayout(undefined);
       }
@@ -733,7 +733,7 @@ export function createChatPageState(
     retainedSessions.discardPane(paneId);
     const closing = findPane(layout, paneId)?.pane;
     let next = closePane(
-      closing && paneCreating(closing) ? withoutPaneWidth(layout, paneId) : layout,
+      closing && (provisional || paneCreating(closing)) ? withoutPaneWidth(layout, paneId) : layout,
       paneId,
       retainedSessions.unboundPaneIds,
     );

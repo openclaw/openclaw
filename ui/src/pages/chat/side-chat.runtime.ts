@@ -195,7 +195,7 @@ function openDraft(host: SideChatHost, options: DraftOptions): boolean {
     },
     fail: (error) => {
       const input = sent;
-      if (error === undefined || !input || !pane?.isOpen()) {
+      if (error === undefined || !input || !pane?.isOpen() || !canDisplay()) {
         handle.clear();
         release();
         pane?.close();
