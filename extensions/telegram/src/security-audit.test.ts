@@ -15,7 +15,7 @@ vi.mock("openclaw/plugin-sdk/conversation-runtime", () => ({
 
 const accessGroups: OpenClawConfig["accessGroups"] = {
   everyone: { type: "message.senders", members: { telegram: ["*"] } },
-  mixed: { type: "message.senders", members: { telegram: ["alice"], "*": ["*"] } },
+  mixed: { type: "message.senders", members: { telegram: ["al\nice\u001b[2J"], "*": ["*"] } },
   blank: { type: "message.senders", members: { telegram: [" "] } },
   owners: { type: "message.senders", members: { telegram: ["123456789", "alice"] } },
   discordOnly: { type: "message.senders", members: { discord: ["5"] } },
@@ -83,7 +83,7 @@ describe("Telegram security audit findings", () => {
 
   it.each([
     ["accessGroup:everyone", []],
-    ["accessGroup:mixed", ["accessGroups.mixed.members.telegram: alice"]],
+    ["accessGroup:mixed", ["accessGroups.mixed.members.telegram: al\\nice"]],
     ["accessGroup:owners", ["accessGroups.owners.members.telegram: alice"]],
     ["accessGroup:discordOnly", []],
     ["accessGroup:bad", []],

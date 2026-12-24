@@ -1,5 +1,6 @@
 import { readChannelAllowFromStore } from "openclaw/plugin-sdk/conversation-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { sanitizeTerminalText } from "openclaw/plugin-sdk/text-chunking";
 import type { OpenClawConfig } from "../runtime-api.js";
 import type { ResolvedTelegramAccount } from "./accounts.js";
 import { resolveTelegramSenders } from "./allow-from.js";
@@ -29,7 +30,7 @@ export async function collectTelegramSecurityAuditFindings(params: {
   const readSenders = (allowFrom: unknown, accessGroups = params.cfg.accessGroups) => {
     const senders = resolveTelegramSenders(accessGroups, allowFrom);
     for (const entry of senders.invalidEntries) {
-      invalidTelegramAllowFromEntries.add(entry);
+      invalidTelegramAllowFromEntries.add(sanitizeTerminalText(entry));
     }
     return senders;
   };
