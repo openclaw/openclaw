@@ -515,7 +515,6 @@ still work, but they do not notice changes to the script. Revoke them if you wan
 
 Grants last **until you revoke them** by default.
 
-<<<<<<< HEAD
 - `tools.exec.grantExpiryDays` (unset by default) sets the default lifetime,
   in days, for **future** grants. Existing grants keep the terms they were
   minted with. Use revocation to retire them early. This is the fleet-policy
@@ -530,11 +529,6 @@ Grants last **until you revoke them** by default.
   no expiry, or an expiry still in the future. Revoking the grant, or reaching
   its expiry, lets the next cleanup delete the approval. A missing approval
   still stops the grant.
-=======
-- `tools.exec.grantExpiryDays` (unset) sets the lifetime of **future** grants.
-- To set it for one grant, use `openclaw approvals resolve <id> allow-always --expires-in-days <n>`, or `grantExpiresInDays`
-  on `approval.resolve` / `exec.approval.resolve`.
->>>>>>> origin/main
 
 ### Listing and revoking
 
