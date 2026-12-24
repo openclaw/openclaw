@@ -166,12 +166,17 @@ export async function settleSteeredRelayConsult(runId: string, targetRunId: stri
   const forced =
     slot && session.harness.forcedConsults.handles().find((handle) => handle.id === slot[0]);
   if (slot) {
-    await submitTalkRealtimeRelayToolResult({
-      relaySessionId: session.id,
-      connId: session.connId,
-      callId: slot[0],
-      result: buildAlreadyDeliveredToolResult(),
-      options: forced ? { suppressResponse: true } : suppressedToolResultOptions(session),
-    });
+    const epoch = session.toolResultEpoch;
+    try {
+      await submitTalkRealtimeRelayToolResult({
+        relaySessionId: session.id,
+        connId: session.connId,
+        callId: slot[0],
+        result: buildAlreadyDeliveredToolResult(),
+        options: forced ? { suppressResponse: true } : suppressedToolResultOptions(session),
+      });
+    } catch {
+      reportToolResultFailure(session, epoch);
+    }
   }
 }

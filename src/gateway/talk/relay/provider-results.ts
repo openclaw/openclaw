@@ -59,7 +59,10 @@ export function completeAfterToolResultSubmissions(
 
 export function reportToolResultFailure(session: RelaySession, epoch: number): void {
   if (relaySessions.get(session.id) === session && session.toolResultEpoch === epoch) {
-    broadcastToOwner(session, { type: "error", message: "Realtime provider error." });
+    broadcastToOwner(session, {
+      type: "error",
+      message: "Talk couldn't finish sending a reply. Check the chat or ask again.",
+    });
   }
 }
 
