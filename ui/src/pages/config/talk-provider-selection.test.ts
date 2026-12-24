@@ -66,6 +66,27 @@ it("edits an unlisted realtime provider with a populated catalog", async () => {
   );
 });
 
+it("keeps a pending argument edit when the program changes", async () => {
+  const { page } = createTalkMutationHarness();
+  const update = (command: string) => {
+    page.configObject = splitProviderConfig("tts-local-cli", {
+      "tts-local-cli": { command, args: ["one"] },
+    });
+  };
+  update("first");
+  const editor = () =>
+    page.querySelector<HTMLTextAreaElement>('textarea[aria-label="Arguments (one per line)"]');
+  await waitForSolid(() => expect(editor()?.value).toBe("one"));
+  editor()!.value = "two";
+  update("second");
+  await waitForSolid(() =>
+    expect(page.querySelector<HTMLInputElement>('input[aria-label="Program"]')?.value).toBe(
+      "second",
+    ),
+  );
+  expect(editor()?.value).toBe("two");
+});
+
 it("keeps empty Custom command arguments when the editor is committed", async () => {
   const { page, runtimeConfig } = createTalkMutationHarness();
   const args = ["--voice", "", "--text", "{{Text}}"];

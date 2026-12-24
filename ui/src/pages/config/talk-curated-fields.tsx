@@ -243,6 +243,7 @@ function CommandFields(props: FieldsProps) {
   const entry = () =>
     record(record(record(props.config?.talk)?.providers)?.[CUSTOM_COMMAND_PROVIDER]);
   const args = createMemo(() => commandArguments(entry()?.args));
+  const argsText = createMemo(() => args().text);
   return (
     <>
       <TalkInput
@@ -261,7 +262,7 @@ function CommandFields(props: FieldsProps) {
             disabled={props.disabled}
             rows={3}
             readonly={args().readOnly}
-            ref={liveValue(() => args().text)}
+            ref={liveValue(argsText)}
             onChange={(event) => {
               const value = event.currentTarget.value;
               if (args().readOnly || value === args().text) {
