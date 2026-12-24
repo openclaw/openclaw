@@ -91,9 +91,14 @@ transcripts with stable entry IDs; for other sessions, the Gateway saves them.
 New Gateway-relay and Gateway-controlled calls start with recent session history: the
 newest 16 entries, up to 800 characters each and 8,000 UTF-8 bytes in total.
 
-Chat shows the spoken answer once. In native provider-owned calls, assistant speech
-appears in an expandable **Voice transcript** next to the agent's answer. Internal
-consult prompts are hidden from chat but included in
+When GPT-Live reads back a saved agent answer in browser Talk, Chat keeps the
+original answer with its links and formatting. Expand **Spoken response** below
+the answer to read the final voice transcript, even after you end the call.
+If Talk can't match the speech to a saved answer, it saves the speech separately.
+
+In native provider-owned calls, assistant speech appears in an expandable
+**Voice transcript** next to the agent's answer. Internal consult prompts are
+hidden from chat but included in
 [session exports](/tools/slash-commands).
 
 ## Permissions during a call
