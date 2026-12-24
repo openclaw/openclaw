@@ -26,25 +26,8 @@ export type ClaudeCliHistoryParams = {
   reseedReceipt?: CliSessionReseedReceipt;
 };
 
-function isPostSendAcknowledgement(
-  entry: ClaudeCliProjectEntry,
-  lastMessageUuid: unknown,
-  previous: Message | undefined,
-): boolean {
-  const content = entry.message?.content;
-  if (
-    entry.type !== "assistant" ||
-    entry.message?.stop_reason !== "end_turn" ||
-    typeof lastMessageUuid !== "string" ||
-    entry.parentUuid !== lastMessageUuid ||
-    !Array.isArray(content) ||
-    content.length !== 1 ||
-    content[0]?.type !== "text" ||
-    content[0].text !== "No response requested."
-  ) {
-    return false;
-  }
-  const pair = previous?.content;
+function isFinalSourceReplyReceipt(message: Message | undefined): boolean {
+  const pair = message?.content;
   if (!Array.isArray(pair) || pair.length !== 2) {
     return false;
   }
@@ -58,7 +41,8 @@ function isPostSendAcknowledgement(
     result.is_error === false &&
     Array.isArray(result.content) &&
     result.content[0]?.type === "text" &&
-    result.content[0].text ===
+    typeof result.content[0].text === "string" &&
+    result.content[0].text.split("\n", 1)[0] ===
       "Sent visible reply to the current source conversation via internal-ui."
   );
 }
@@ -177,7 +161,7 @@ export async function visitClaudeCliSessionMessages(
   const toolNames = new Map<string, string>();
   const reseedState = createClaudeReseedImportState(params);
   let previousResponseId: string | undefined;
-  let lastMessageUuid: unknown;
+  let sourceReplyDelivered = false;
   let turnExternalId: unknown;
   const complete = await visitClaudeCliProjectEntries(
     filePath,
@@ -200,9 +184,16 @@ export async function visitClaudeCliSessionMessages(
             content.some((block) => asOptionalRecord(block)?.type === "tool_result"));
         if (entry.type === "user" && !continuesTurn) {
           turnExternalId = entry.uuid;
+          sourceReplyDelivered = false;
         }
-        if (isPostSendAcknowledgement(entry, lastMessageUuid, messages.at(-1))) {
-          return;
+        if (sourceReplyDelivered && entry.type === "assistant" && entry.isSidechain !== true) {
+          sourceReplyDelivered = !(
+            Array.isArray(content) &&
+            content.some((block) => asOptionalRecord(block)?.type === "tool_use")
+          );
+          if (sourceReplyDelivered) {
+            return;
+          }
         }
         parsedMessage = parseClaudeCliHistoryEntry(
           entry,
@@ -211,9 +202,6 @@ export async function visitClaudeCliSessionMessages(
           toolNames,
           { reseedMode: "recover", reseedState },
         );
-        if (parsedMessage) {
-          lastMessageUuid = entry.uuid;
-        }
         const meta = asOptionalRecord(parsedMessage?.["__openclaw"]);
         if (meta && entry !== decoded) {
           const key = readOversizedImageTurnKey(decoded);
@@ -227,6 +215,7 @@ export async function visitClaudeCliSessionMessages(
       } catch {}
       if (parsedMessage) {
         appendCoalescedClaudeCliToolMessage(messages, parsedMessage);
+        sourceReplyDelivered ||= isFinalSourceReplyReceipt(messages.at(-1));
         if (messages.length > 1) {
           visit(redactClaudeCliHistoryMessage(messages.shift()!), previousResponseId);
         }
