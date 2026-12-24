@@ -45,6 +45,7 @@ import { isTelegramForumTopicTitleUpdate } from "./forum-service-message.js";
 import { resolveTelegramForumTopicMetadata } from "./forum-topic-metadata.js";
 import { evaluateTelegramGroupBaseAccess } from "./group-access.js";
 import { resolveTelegramNativeCommandAdmission } from "./ingress.js";
+import { isTelegramLinkStart } from "./link-code.js";
 import {
   buildTelegramStatusReactionVariants,
   type TelegramReactionEmoji,
@@ -302,6 +303,10 @@ export const buildTelegramMessageContext = async ({
       upsertPairingRequest,
     }))
   ) {
+    return null;
+  }
+  if (!isGroup && isTelegramLinkStart(msg.text)) {
+    logVerbose(`telegram setup link message ignored for chat ${chatId}`);
     return null;
   }
 

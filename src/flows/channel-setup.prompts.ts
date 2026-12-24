@@ -1,4 +1,5 @@
 import { formatDocsLink } from "../../packages/terminal-core/src/links.js";
+import { resolveChannelAllowFrom } from "../channels/account-resolution.js";
 import { resolveChannelDefaultAccountId } from "../channels/plugins/helpers.js";
 import { getChannelSetupPlugin } from "../channels/plugins/setup-registry.js";
 import type {
@@ -65,10 +66,13 @@ export async function maybeConfigureCommandOwner(params: {
             .map(({ id, label }) => ({ value: id, label })),
         });
   const channel = channels.find(({ id }) => id === channelId)!;
-  const allowFrom = channel.plugin?.config.resolveAllowFrom?.({
-    cfg,
-    accountId: channel.accountId,
-  });
+  const allowFrom =
+    channel.plugin &&
+    (await resolveChannelAllowFrom({
+      plugin: channel.plugin,
+      cfg,
+      accountId: channel.accountId,
+    }));
   const onlyEntry = allowFrom?.length === 1 ? String(allowFrom[0]) : "*";
   const onlySender = /[\s*:]/.test(onlyEntry) ? undefined : onlyEntry;
   const id = (
