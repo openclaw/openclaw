@@ -24,6 +24,7 @@ const senderKey = "agent:main:dashboard:settings-sender";
 const targetKey = "agent:main:dashboard:settings-target";
 const origin = "https://settings.example.test";
 const scopes = ["operator.read", "operator.write"];
+const admin = "admin@settings.example.test";
 
 function lastToolOutput(body: Record<string, unknown>): string {
   const items = Array.isArray(body.input) ? body.input.map((item) => asRecord(item)) : [];
@@ -37,12 +38,19 @@ const REFUSED = "write is outside the tools this run allows. Do not retry write.
 const cases = [
   { name: "read-only sender, two restarts", permissionMode: "read-only", restarts: 2 },
   { name: "default sender, one restart", permissionMode: undefined, restarts: 1 },
+  {
+    name: "read-only chat given full access mid-run, two restarts",
+    permissionMode: "read-only",
+    widened: true,
+    restarts: 2,
+  },
 ] as const;
 
 it.skipIf(process.platform === "win32").for(cases)(
   "keeps turn settings after a restart ($name)",
   { timeout: 180_000 },
-  async ({ permissionMode, restarts }, { signal }) => {
+  async ({ permissionMode, restarts, ...options }, { signal }) => {
+    const widened = "widened" in options;
     const failed = createDeferred<never>();
     void failed.promise.catch(() => {});
     const outputs = Array.from({ length: restarts + 1 }, () => createDeferred<string>());
@@ -142,7 +150,11 @@ it.skipIf(process.platform === "win32").for(cases)(
               roles: {
                 default: "operator",
                 definitions: {
-                  operator: { scopes, agents: "*", sessions: { others: "write" } },
+                  operator: {
+                    scopes: ["operator.admin"],
+                    agents: "*",
+                    sessions: { others: "write" },
+                  },
                 },
               },
               auth: {
@@ -154,6 +166,7 @@ it.skipIf(process.platform === "win32").for(cases)(
                   allowLoopback: true,
                   deviceAutoApprove: { enabled: true, scopes },
                 },
+                identityScopes: { [admin]: ["operator.admin"] },
               },
               controlUi: { enabled: false, allowedOrigins: [origin] },
             },
@@ -176,18 +189,32 @@ it.skipIf(process.platform === "win32").for(cases)(
         });
 
         const first = await startAndConnect();
-        await first.call("sessions.create", { key: targetKey, agentId: "main" });
+        await first.call("sessions.create", {
+          key: targetKey,
+          agentId: "main",
+          ...(widened ? { permissionMode } : {}),
+        });
         await first.call("sessions.create", {
           key: senderKey,
           agentId: "main",
           ...(permissionMode ? { permissionMode } : {}),
         });
         await first.call("chat.send", {
-          sessionKey: senderKey,
-          message: SENDER_INPUT,
+          sessionKey: widened ? targetKey : senderKey,
+          message: widened ? TARGET_INPUT : SENDER_INPUT,
           idempotencyKey: randomUUID(),
         });
         const runs = [await observeRun(0)];
+        if (widened) {
+          const editor = await connectProxiedRestartOperator(gateway, {
+            user: admin,
+            origin,
+            scopes: ["operator.admin"],
+            signal,
+          });
+          await editor.call("sessions.patch", { key: targetKey, permissionMode: "full" });
+          await editor.close();
+        }
 
         while (run < restarts) {
           await client?.close();
@@ -202,9 +229,12 @@ it.skipIf(process.platform === "win32").for(cases)(
 
         for (const observed of runs) {
           expect(observed).toEqual({
-            output: permissionMode
-              ? expect.stringContaining(REFUSED)
-              : expect.not.stringContaining(REFUSED),
+            // A read-only chat has no write tool. A read-only sender's target lists it and refuses.
+            output: widened
+              ? expect.any(String)
+              : permissionMode
+                ? expect.stringContaining(REFUSED)
+                : expect.not.stringContaining(REFUSED),
             wrote: !permissionMode,
           });
         }

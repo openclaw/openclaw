@@ -33,6 +33,7 @@ import { acceptGatewayDeviceSourceAuthority } from "../device-revocation.js";
 import {
   captureChatRunRecoveryStart,
   captureOrdinaryOperatorRecoverySource,
+  captureRunToolLimits,
 } from "../operator-run-recovery-source.js";
 import { runOutsideOperatorToolGatewayAuthority } from "../operator-tool-gateway-authority.js";
 import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
@@ -461,6 +462,7 @@ export async function handleChatSendWithStorage(
                   sessionKey,
                   entry: admission.initialSessionEntry ?? entry,
                   authority: admission.operatorAuthority,
+                  toolLimits: captureRunToolLimits(admission.admittedSessionSettings),
                   originatingChannel: ctx.OriginatingChannel,
                   memoryImport: request.toolBindings?.knowledge_scribe,
                 })),

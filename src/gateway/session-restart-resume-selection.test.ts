@@ -202,6 +202,7 @@ it("retains the exact chat requester after a late restart terminal arrives", () 
       expect(loadExactSessionEntry(scope)?.entry.resumeAfterRestart?.operatorSource).toEqual({
         kind: "gateway",
         snapshot: requester.snapshot,
+        toolLimits: { settings: {} },
       });
       operation.complete();
       releaseSessionControllerClaim(claim);

@@ -859,6 +859,7 @@ async function resumeRestartStore(
               operatorAuthority: authority?.authority,
               // A run started by a restricted session resumes within that session's ceiling.
               permissionCeiling: operatorSource.permissionCeiling,
+              producerPolicy: operatorSource.toolLimits,
               requiredQueuedStartScope,
               assertCurrent: assertWanted,
             });

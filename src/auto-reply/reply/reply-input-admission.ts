@@ -5,7 +5,10 @@ import { readSessionEntryInWorker } from "../../config/sessions/session-entry-re
 import { bindUserTurnInputActor } from "../../config/sessions/session-input-actor.js";
 import { derivePersistedSessionLifecyclePatch } from "../../config/sessions/session-run-lifecycle-projection.js";
 import { buildSessionTranscriptTurnExpectedState } from "../../config/sessions/session-transcript-turn-state.js";
-import { captureChatRunRecoveryStart } from "../../gateway/operator-run-recovery-source.js";
+import {
+  captureChatRunRecoveryStart,
+  captureRunToolLimits,
+} from "../../gateway/operator-run-recovery-source.js";
 import { resolveSessionWorkerPlacementContext } from "../../gateway/session-worker-placement-context.js";
 import {
   assertAgentRunLifecycleGenerationCurrent,
@@ -127,6 +130,7 @@ export function createReplyInputAdmission(params: {
               entry,
               authority: followupRun.operatorAuthority,
               permissionCeiling: input?.sourceAdapter?.permissionCeiling,
+              toolLimits: captureRunToolLimits(followupRun.run, followupRun.toolsAllow),
               originatingChannel: followupRun.originatingChannel,
               memoryImport: followupRun.run.toolBindings?.knowledge_scribe,
             })

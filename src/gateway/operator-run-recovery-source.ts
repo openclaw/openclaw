@@ -7,6 +7,7 @@ import {
 import { isMemoryScribeSelection } from "../agents/knowledge-scribe-scope.js";
 import { captureOperatorModelPolicySnapshot } from "../agents/operator-model-policy.js";
 import type { PreparedOperatorModelPolicy } from "../agents/operator-model-policy.types.js";
+import { copyToolGrant } from "../agents/tool-policy-shared.js";
 import { createRestartResumeMarker } from "../config/sessions/session-restart-resume-scope.js";
 import { restartResumeSkipReason } from "../config/sessions/session-run-lifecycle-projection.js";
 import type { SessionEntry } from "../config/sessions/types.js";
@@ -14,6 +15,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadPairedDevicePairingStoreRecordReadOnly } from "../infra/device-pairing-store-readonly.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { intersectOperatorScopes } from "../shared/operator-scope-compat.js";
+import type { ToolGrant } from "../shared/tool-grant.js";
 import type { prepareUserProfileIdentity } from "../state/user-profile-list.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
 import { isBrowserOperatorUiClient } from "../utils/message-channel.js";
@@ -24,9 +26,27 @@ import {
   type OperatorRecoveryUnavailableReason,
   type OperatorRunRecoverySnapshot,
   type QueuedOperatorRecoverySource,
+  type RunToolLimits,
 } from "./operator-run-recovery-source.codec.js";
 import { isGatewayUiAdmin } from "./operator-scopes.js";
 import type { GatewayClient } from "./server-methods/shared-types.js";
+
+export function captureRunToolLimits(
+  settings: Pick<SessionEntry, "permissionMode" | "toolOverrides"> | undefined,
+  toolsAllow?: ToolGrant,
+): RunToolLimits | undefined {
+  return settings || toolsAllow
+    ? {
+        ...(toolsAllow && { toolsAllow: copyToolGrant(toolsAllow) }),
+        ...(settings && {
+          settings: {
+            ...(settings.permissionMode && { permissionMode: settings.permissionMode }),
+            ...(settings.toolOverrides && { toolOverrides: settings.toolOverrides }),
+          },
+        }),
+      }
+    : undefined;
+}
 
 export function captureChatRunRecoveryStart(params: {
   runId: string;
@@ -34,6 +54,7 @@ export function captureChatRunRecoveryStart(params: {
   entry: SessionEntry | undefined;
   authority: AdmittedRunOperatorAuthority | undefined;
   permissionCeiling?: QueuedOperatorRecoverySource["permissionCeiling"];
+  toolLimits?: RunToolLimits;
   originatingChannel: string | undefined;
   memoryImport?: unknown;
 }) {
@@ -56,9 +77,11 @@ export function captureChatRunRecoveryStart(params: {
     ? {
         resumeAfterRestart: createRestartResumeMarker({
           sourceRunId: params.runId,
-          admittedSource: params.permissionCeiling
-            ? { ...admittedSource, permissionCeiling: params.permissionCeiling }
-            : admittedSource,
+          admittedSource: {
+            ...admittedSource,
+            ...(params.permissionCeiling && { permissionCeiling: params.permissionCeiling }),
+            ...(params.toolLimits && { toolLimits: params.toolLimits }),
+          },
           ...(memoryImport && { memoryImport }),
         }),
       }

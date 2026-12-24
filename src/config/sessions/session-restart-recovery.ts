@@ -143,8 +143,9 @@ export function resolveInterruptedShellNoticeRoute(
   marker: Marker,
 ) {
   const route = pending.notice;
-  return route &&
-    (!marker.operatorSource || isDeepStrictEqual(route.operatorSource, marker.operatorSource))
+  const requester = marker.operatorSource && { ...marker.operatorSource };
+  delete requester?.toolLimits;
+  return route && (!requester || isDeepStrictEqual(route.operatorSource, requester))
     ? route
     : undefined;
 }

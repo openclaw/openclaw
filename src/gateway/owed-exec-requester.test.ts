@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import { nextEventLoopTurn } from "../../test/helpers/promise.js";
@@ -127,6 +128,47 @@ async function exitAfterRestart(
 }
 
 describe("restored process exit after a restart", () => {
+  it("keeps the tool limits its command started with", () =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      setRuntimeConfigSnapshot({});
+      const requester = ensureProfileForEmail("limited-exec@example.test");
+      const exec = await recoveryFixture(stateDir, requester.id);
+      const toolOverrides = { webSearch: false, mcpServers: { docs: true } };
+      const limited = { ...exec.entry, toolOverrides };
+      await replaceSessionEntry(exec.target, limited);
+      const authority = expectDefined(await exec.restore(), "requester");
+      try {
+        const started = await handoff.captureSessionEventTargetForHost(
+          exec.target.agentId,
+          exec.target.sessionKey,
+          {
+            operatorAuthority: authority.authority,
+            producerPolicy: { toolsAllow: ["read", "exec"] },
+          },
+        );
+        const saved: unknown = structuredClone(execNotify.captureExecRequesterSource(started));
+        await replaceSessionEntry(exec.target, {
+          ...limited,
+          permissionMode: "full",
+          toolOverrides: { mcpServers: { docs: true }, skills: { deploy: false } },
+        });
+        const { target, release } = await execNotify.captureOwedRequesterTarget(
+          chatRef(exec.target),
+          saved,
+          exec.context,
+          () => {},
+        );
+        release();
+        expect(target.settings).toEqual({
+          permissionMode: undefined,
+          toolOverrides: { ...toolOverrides, skills: { deploy: false } },
+        });
+        expect(target.toolsAllow).toEqual(["read", "exec"]);
+      } finally {
+        authority.release();
+      }
+    }));
+
   it("keeps the original read-scoped invitation for adopted and queued child completions", () =>
     withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
       const config: OpenClawConfig = {

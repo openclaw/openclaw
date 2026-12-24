@@ -206,6 +206,11 @@ export function readReplyOperationPermissionCeiling(operation: ReplyOperation) {
     : undefined;
 }
 
+export function readReplyOperationAdmittedTurn(operation: ReplyOperation) {
+  const claim = getSessionControllerEntryForOperation(operation).mailbox?.claim;
+  return claim?.operation === operation ? claim.sources[0] : undefined;
+}
+
 function resolveReplyMessageInjectionRejection(params: {
   operation: ReplyOperation | undefined;
   options?: ReplyBackendQueueMessageOptions;

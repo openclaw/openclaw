@@ -33,6 +33,7 @@ import { captureSessionRestartOperatorSource } from "./session-restart-requester
 vi.mock("../sessions/session-controller.message-injection.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../sessions/session-controller.message-injection.js")>()),
   readReplyOperationPermissionCeiling: () => undefined,
+  readReplyOperationAdmittedTurn: () => undefined,
 }));
 
 type Save = (

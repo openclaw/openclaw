@@ -134,17 +134,43 @@ const recoveryUnavailableReasonSchema = z.enum([
 export type OperatorRecoveryUnavailableReason = z.infer<typeof recoveryUnavailableReasonSchema>;
 
 // Mode of a restricted session that sent the run's request; a resumed run keeps it.
-const permissionCeiling = z.enum(["read-only", "guarded", "workspace", "full"]).optional();
+const permissionMode = z.enum(["read-only", "guarded", "workspace", "full"]);
+const permissionCeiling = permissionMode.optional();
+const toolLimitsSchema = z.strictObject({
+  toolsAllow: z
+    .union([
+      z.array(z.string()),
+      z.strictObject({ mode: z.literal("exact"), allow: z.array(z.string()) }),
+    ])
+    .optional(),
+  settings: z
+    .strictObject({
+      permissionMode: permissionMode.optional(),
+      toolOverrides: z
+        .strictObject({
+          mcpServers: z.record(z.string(), z.boolean()).optional(),
+          mcpToolsDeny: z.record(z.string(), z.array(z.string())).optional(),
+          skills: z.record(z.string(), z.boolean()).optional(),
+          webSearch: z.boolean().optional(),
+        })
+        .optional(),
+    })
+    .optional(),
+});
+export type RunToolLimits = z.infer<typeof toolLimitsSchema>;
+const toolLimits = toolLimitsSchema.optional();
 const queuedSourceSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("gateway"),
     snapshot: operatorRunRecoverySnapshotSchema,
     permissionCeiling,
+    toolLimits,
   }),
   z.strictObject({
     kind: z.literal("channel"),
     snapshot: channelSnapshotSchema,
     permissionCeiling,
+    toolLimits,
   }),
   z.strictObject({
     kind: z.literal("local-owner"),
@@ -154,6 +180,7 @@ const queuedSourceSchema = z.discriminatedUnion("kind", [
       modelPolicy: handshakeRecoverySnapshotSchema.shape.modelPolicy,
     }),
     permissionCeiling,
+    toolLimits,
   }),
   z.strictObject({
     kind: z.literal("channel-owner"),
@@ -163,11 +190,13 @@ const queuedSourceSchema = z.discriminatedUnion("kind", [
       senderId: boundedString,
     }),
     permissionCeiling,
+    toolLimits,
   }),
   z.strictObject({
     kind: z.literal("unavailable"),
     reason: recoveryUnavailableReasonSchema.optional(),
     permissionCeiling,
+    toolLimits,
   }),
 ]);
 

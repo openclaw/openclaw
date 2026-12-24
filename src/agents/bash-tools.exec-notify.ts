@@ -9,7 +9,11 @@ import { captureSessionEventTargetForHost as captureSessionEventTarget } from ".
 import { readSessionEventTargetOperatorAuthority } from "../auto-reply/reply/session-event-target.js";
 import { runWithoutSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
 import { isMissingOwedExecRequester } from "../config/sessions/session-pending-input-value.js";
-import { captureOrdinaryOperatorRecoverySource } from "../gateway/operator-run-recovery-source.js";
+import { decodeQueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.codec.js";
+import {
+  captureOrdinaryOperatorRecoverySource,
+  captureRunToolLimits,
+} from "../gateway/operator-run-recovery-source.js";
 import { restoreGatewayQueuedOperatorRecovery } from "../gateway/operator-run-recovery.js";
 import type {
   GatewayContextResolver,
@@ -337,9 +341,11 @@ function prepareExecExitWake(
 }
 
 export function captureExecRequesterSource(target: SessionEventTarget | undefined) {
-  return captureOrdinaryOperatorRecoverySource(
+  const source = captureOrdinaryOperatorRecoverySource(
     target && readSessionEventTargetOperatorAuthority(target),
   );
+  const toolLimits = captureRunToolLimits(target?.settings, target?.toolsAllow);
+  return source && toolLimits ? { ...source, toolLimits } : source;
 }
 
 export async function captureOwedRequesterTarget(
@@ -365,6 +371,7 @@ export async function captureOwedRequesterTarget(
   try {
     target = await captureSessionEventTarget(to.agentId, to.sessionKey, {
       operatorAuthority: admitted.authority,
+      producerPolicy: decodeQueuedOperatorRecoverySource(source).toolLimits,
       assertCurrent: () => {
         assertCurrent();
         assertAuthorized();
