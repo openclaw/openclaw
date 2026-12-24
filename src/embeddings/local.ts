@@ -31,7 +31,12 @@ export type LocalEmbeddings = {
 type Batch = { model: string; vectors: Float32Array[] };
 type EmbeddingRequest = Omit<Search, "signal"> | { text: string };
 
-type Admission = { signal?: AbortSignal; assertCurrent?: () => void };
+export type EmbeddingFailure = "busy" | "model" | "documents" | "unavailable";
+type Admission = {
+  signal?: AbortSignal;
+  assertCurrent?: () => void;
+  onUnavailable?: (reason: EmbeddingFailure) => void;
+};
 type SearchInput = Omit<Search, "documents" | "signal"> &
   Admission & {
     documents: Search["documents"] | ((signal: AbortSignal) => Promise<Search["documents"]>);
@@ -49,7 +54,7 @@ function createHost() {
   let unsubscribe: (() => void) | undefined;
   const queue = createPermitPool(1);
   let lifetime = new AbortController();
-  let retryAt = 0;
+  let cooldown: { until: number; reason: EmbeddingFailure } | undefined;
   function retire() {
     clearTimeout(idle);
     worker?.kill();
@@ -62,12 +67,12 @@ function createHost() {
     lifetime.abort();
     lifetime = new AbortController();
     retire();
-    retryAt = 0;
+    cooldown = undefined;
   }
-  function failed(epoch: AbortSignal) {
+  function failed(epoch: AbortSignal, reason: EmbeddingFailure = "unavailable") {
     if (!epoch.aborted) {
       stop();
-      retryAt = performance.now() + 30_000;
+      cooldown = { until: performance.now() + 30_000, reason };
     }
     return null;
   }
@@ -80,8 +85,8 @@ function createHost() {
     if (!worker?.connected) {
       const cache = path.join(resolveStateDir(), "cache", "local-embeddings");
       const { prepareModel } = await import("./blink.js");
-      const dir = await prepareModel(cache, epoch);
-      if (signal.aborted || !localEmbeddingsEnabled()) {
+      const dir = await prepareModel(cache, epoch).catch(() => failed(epoch, "model"));
+      if (!dir || signal.aborted || !localEmbeddingsEnabled()) {
         return null;
       }
       const entry = resolveRuntimeProcessEntrypointUrl("localEmbeddings");
@@ -168,8 +173,16 @@ function createHost() {
     }
     return { hits: hits.toSorted((a, b) => b.score - a.score).slice(0, limit) };
   }
-  async function run(prepare: Prepare, { signal: caller, assertCurrent }: Admission) {
-    if (queue.pendingCount >= 4 || performance.now() < retryAt) {
+  async function run(
+    prepare: Prepare,
+    { signal: caller, assertCurrent, onUnavailable }: Admission,
+  ) {
+    if (queue.pendingCount >= 4) {
+      onUnavailable?.("busy");
+      return null;
+    }
+    if (cooldown && performance.now() < cooldown.until) {
+      onUnavailable?.(cooldown.reason);
       return null;
     }
     unsubscribe ??= onSessionIdentityMutation(({ kind }) => {
@@ -194,6 +207,7 @@ function createHost() {
     try {
       return await racePromiseWithAbortSignal(execute().finally(release), signal);
     } catch {
+      onUnavailable?.(signal.aborted ? (cooldown?.reason ?? "unavailable") : "documents");
       return null;
     }
   }

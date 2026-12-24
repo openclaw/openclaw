@@ -1,7 +1,13 @@
-import { localEmbeddings } from "../../embeddings/local.js";
+import { localEmbeddings, type EmbeddingFailure } from "../../embeddings/local.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import type { SelectionRow } from "../session-row-selection-facts.js";
 import { deriveSessionTitle } from "../session-utils-core.js";
+
+export class RelatedSearchError extends Error {
+  constructor(readonly reason: EmbeddingFailure) {
+    super("Related chat search is unavailable");
+  }
+}
 
 export async function findRelatedChats(
   query: string,
@@ -11,8 +17,12 @@ export async function findRelatedChats(
   readOpenings: (rows: SelectionRow[], signal: AbortSignal) => Promise<Map<SelectionRow, string>>,
 ) {
   let eligible: SelectionRow[] = [];
+  let reason: EmbeddingFailure = "unavailable";
   const result = await localEmbeddings.search({
     query,
+    onUnavailable: (cause) => {
+      reason = cause;
+    },
     documents: async (active) => {
       const candidates = rows.filter(
         (row) => !row.entry.incognito && !isIncognitoSessionKey(row.key),
@@ -30,7 +40,7 @@ export async function findRelatedChats(
     signal,
   });
   if (!result) {
-    throw new Error("Related chat search is unavailable");
+    throw new RelatedSearchError(reason);
   }
   return result.hits
     .filter((hit) => hit.score >= result.hits[0]!.score - 0.12)

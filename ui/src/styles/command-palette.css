@@ -49,6 +49,12 @@
   padding: 10px 12px 0;
 }
 
+.cmd-palette__filters > .session-run-spinner {
+  align-self: center;
+  margin-inline-start: auto;
+  margin-inline-end: 10px;
+}
+
 .cmd-palette__filter {
   display: inline-flex;
   align-items: center;

@@ -33,7 +33,12 @@ const enCommandPalette = {
     filterLabel: "Filter search results",
     filters: { all: "All", sessions: "Sessions", messages: "Messages" },
     searchFailed: "OpenClaw couldn’t finish the search. Edit your search to try again.",
-    relatedFailed: "Related chats are unavailable right now. Try again later.",
+    findingRelated: "Finding related chats…",
+    relatedModelFailed:
+      "OpenClaw couldn’t prepare the search model. Check access to huggingface.co on the computer running OpenClaw. Try again in 30 seconds or search for a word from the chat.",
+    relatedBusy: "Related search is busy. Try a word from the chat or search again shortly.",
+    relatedHistoryFailed: "OpenClaw couldn’t read chat history. Try a word from the chat title.",
+    relatedFailed: "Related chats are unavailable right now. Try a word from the chat.",
     searchOffline: "Session search is unavailable without a Gateway connection.",
     modelSearchFailed: "OpenClaw couldn’t load the model list. Edit your search to try again.",
     skillSearchFailed: "Couldn’t search skills. Change your search to try again.",

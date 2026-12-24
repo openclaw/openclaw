@@ -551,7 +551,7 @@ describe("CommandPalette search", () => {
     const stale = createDeferred<typeof exact>();
     const extra = vi
       .fn()
-      .mockRejectedValueOnce(new Error("Model unavailable"))
+      .mockRejectedValueOnce({ details: { relatedChats: "model" } })
       .mockResolvedValueOnce(exact)
       .mockReturnValue(stale.promise);
     const { palette, context, query } = await mountSearch({
@@ -577,12 +577,18 @@ describe("CommandPalette search", () => {
     await searchPalette(palette, "missing archive");
     expect(palette.textContent).toContain("OpenClaw couldn’t finish the search.");
     await searchPalette(palette, "missing model");
-    expect(palette.textContent).toContain("Related chats are unavailable right now.");
+    expect.soft(palette.textContent).toContain("huggingface.co");
     expect(palette.textContent).toContain("No matching messages in recent history.");
     await searchPalette(palette, "leaky fixture");
     expect(query(".cmd-palette__group-label")?.textContent).toContain("Related chats");
     expect(findPaletteOption(palette, "Dripping tap")).toBeDefined();
     await searchPalette(palette, "leaking faucet");
+    expect(query('[role="status"][aria-label="Finding related chats…"]')).not.toBeNull();
+    const filters = palette.querySelectorAll<HTMLButtonElement>(".cmd-palette__filter");
+    filters[2]!.click();
+    await palette.updateComplete;
+    expect(query(".cmd-palette__no-results")).not.toBeNull();
+    filters[0]!.click();
     await searchPalette(palette, "leaking faucet repair");
     expect(extra).toHaveBeenCalledTimes(3);
     await searchPalette(palette, "dripping tap");
@@ -592,6 +598,7 @@ describe("CommandPalette search", () => {
     expect(findPaletteOption(palette, "Dripping tap")).toBeDefined();
     expect(query(".cmd-palette__group-label")?.textContent).not.toContain("Related chats");
     expect(findPaletteOption(palette, "Old result")).toBeUndefined();
+    expect(query('[role="status"][aria-label="Finding related chats…"]')).toBeNull();
   });
 
   it.each(["titles", "messages"])(

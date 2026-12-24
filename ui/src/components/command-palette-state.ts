@@ -68,6 +68,8 @@ export type CommandPaletteProperties = {
   custodianAvailable: boolean;
 };
 
+type SessionSearchStatus = "words" | "finding" | "related" | "model" | "busy" | "documents" | null;
+
 type CatalogLoad = {
   client: NonNullable<ApplicationContext["gateway"]["snapshot"]["client"]>;
   agentId: string;
@@ -154,7 +156,7 @@ export class CommandPaletteState {
   private readonly catalogEntries = new Map<CommandPaletteCatalogSource, CommandPaletteItem[]>();
   private readonly catalogFailures = new Set<CommandPaletteCatalogSource>();
   private sessionSearchRead: { promise: Promise<void> } | undefined;
-  private sessionSearchError: "words" | "related" | null = null;
+  private sessionSearchStatus: SessionSearchStatus = null;
   private sessionSearchPartial = false;
   private sessionSearchIndexing = false;
   private sessionSearchTruncation: "more" | "none-recent" | null = null;
@@ -442,7 +444,7 @@ export class CommandPaletteState {
     this.invalidateSessionSearch();
     this.sessionItems = [];
     this.sessionSearchRead = undefined;
-    this.sessionSearchError = null;
+    this.sessionSearchStatus = null;
     this.sessionSearchPartial = false;
     this.sessionSearchIndexing = false;
     this.sessionSearchTruncation = null;
@@ -633,8 +635,7 @@ export class CommandPaletteState {
     if (activeSearchTiming) {
       this.activeSearchTiming = { requestId, handle: activeSearchTiming };
     }
-    this.sessionSearchError = null;
-    let findingRelated = false;
+    this.sessionSearchStatus = null;
     let searchOutcome: "ok" | "error" | "timeout" = "ok";
     const scope = gatewayPresentationScope(gateway);
     const isCurrent = () =>
@@ -761,10 +762,12 @@ export class CommandPaletteState {
           return;
         }
         if (!archived) {
-          this.sessionSearchError = "words";
+          this.sessionSearchStatus = "words";
           searchOutcome = "error";
         } else if (!archived.sessions.length && !this.sessionItems.length) {
-          findingRelated = true;
+          this.sessionSearchRead = undefined;
+          this.sessionSearchStatus = "finding";
+          this.changed();
           const related = await readLatest("related", () =>
             searchVisibleSessionTranscripts({
               client,
@@ -774,13 +777,20 @@ export class CommandPaletteState {
             }),
           );
           if (related && isCurrent()) {
+            this.sessionSearchStatus = null;
             this.sessionItems = relatedChatItems(related.sessions);
           }
         }
       }
     } catch (error) {
       if (isCurrent()) {
-        this.sessionSearchError = findingRelated ? "related" : "words";
+        if (this.sessionSearchStatus === "finding") {
+          const reason = asNullableRecord(asNullableRecord(error)?.details)?.relatedChats;
+          this.sessionSearchStatus =
+            reason === "model" || reason === "busy" || reason === "documents" ? reason : "related";
+        } else {
+          this.sessionSearchStatus = "words";
+        }
         searchOutcome = classifyControlUiErrorOutcome(error) ?? "error";
       }
     } finally {
@@ -919,7 +929,7 @@ export class CommandPaletteState {
       catalogSearchPending: Boolean(this.catalogLoad?.pending.size),
       skillSearchFailed: this.gateway.connected && this.catalogFailures.has("skills"),
       pluginSearchFailed: this.gateway.connected && this.catalogFailures.has("plugins"),
-      sessionSearchError: this.sessionSearchError,
+      sessionSearchStatus: this.sessionSearchStatus,
       sessionSearchPartial: this.sessionSearchPartial,
       sessionSearchIndexing: this.sessionSearchIndexing,
       sessionSearchTruncation: this.sessionSearchTruncation,

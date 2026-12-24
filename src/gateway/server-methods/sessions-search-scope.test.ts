@@ -686,6 +686,7 @@ test("only ranks accessible chats while the local embeddings lab is enabled", as
       label: "Leaking faucet",
     });
     await seed("main", "private", "other", "Faucet repair", { visibility: "draft" });
+    const searchEmbeddings = localEmbeddings.search;
     const rank = vi.spyOn(localEmbeddings, "search");
     const batches: (readonly { title?: string; text: string }[])[] = [];
     rank.mockImplementation(async ({ documents, signal }) => {
@@ -727,7 +728,9 @@ test("only ranks accessible chats while the local embeddings lab is enabled", as
     vi.spyOn(runtime, "withSessionHistoryWorkerDatabase").mockRejectedValueOnce(
       new Error("History unavailable"),
     );
-    expect((await search(enabled, identifiedClient(owner), request)).ok).toBe(false);
+    rank.mockImplementationOnce(searchEmbeddings);
+    const failed = await search(enabled, identifiedClient(owner), request);
+    expect(failed.error).toMatchObject({ details: { relatedChats: "documents" } });
     rank.mockImplementationOnce(async ({ documents, signal }) => {
       if (typeof documents === "function") {
         await documents(expectDefined(signal, "search lifetime"));

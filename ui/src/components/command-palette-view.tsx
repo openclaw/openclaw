@@ -184,7 +184,26 @@ function PaletteSearch(props: {
   optionElements: Map<string, HTMLElement>;
 }) {
   const current = () => props.readProps();
-  const sessionSearchPending = () => isPending(props.sessionRead);
+  const findingRelated = () => current().sessionSearchStatus === "finding";
+  const sessionSearchPending = () =>
+    findingRelated() ? current().filter !== "messages" : isPending(props.sessionRead);
+  const relatedNotice = () => {
+    if (current().filter === "messages") {
+      return null;
+    }
+    switch (current().sessionSearchStatus) {
+      case "model":
+        return t("palette.relatedModelFailed");
+      case "busy":
+        return t("palette.relatedBusy");
+      case "documents":
+        return t("palette.relatedHistoryFailed");
+      case "related":
+        return t("palette.relatedFailed");
+      default:
+        return null;
+    }
+  };
   const catalogSearchPending = () =>
     Boolean(current().searchQuery.trim()) &&
     current().mode !== "compose" &&
@@ -204,8 +223,8 @@ function PaletteSearch(props: {
       current().remoteSearchOffline ? t("palette.searchOffline") : null,
       skillSearchFailed() ? t("palette.skillSearchFailed") : null,
       pluginSearchFailed() ? t("palette.pluginSearchFailed") : null,
-      current().sessionSearchError === "related" ? t("palette.relatedFailed") : null,
-      current().sessionSearchError === "words"
+      relatedNotice(),
+      current().sessionSearchStatus === "words"
         ? t("palette.searchFailed")
         : current().sessionSearchPartial
           ? t("palette.searchPartial")
@@ -224,7 +243,8 @@ function PaletteSearch(props: {
     !current().modelSearchError &&
     !skillSearchFailed() &&
     !pluginSearchFailed() &&
-    !current().sessionSearchError &&
+    current().sessionSearchStatus !== "words" &&
+    !relatedNotice() &&
     !current().sessionSearchPartial &&
     !current().sessionSearchIndexing;
   return (
@@ -249,6 +269,13 @@ function PaletteSearch(props: {
               </button>
             )}
           </For>
+          <Show when={findingRelated() && current().filter !== "messages"}>
+            <span
+              class="session-run-spinner"
+              role="status"
+              aria-label={t("palette.findingRelated")}
+            />
+          </Show>
         </div>
       </Show>
       <div
