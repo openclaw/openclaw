@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
+import { formatCliCommand } from "../cli/command-format.js";
 import { resolveStateDir } from "../config/paths.js";
+import { resolveDaemonRuntimePinStorePath } from "../daemon/runtime-pin-paths.js";
 import {
   completeUnshippedDaemonRuntimePinMigrationAsync,
   daemonRuntimePinMigrationSourcesMatch,
@@ -18,12 +20,14 @@ import {
   runOpenClawStateWriteTransaction,
 } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import { formatErrorMessage } from "./errors.js";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
 } from "./kysely-sync.js";
 import { isPostgresSqlConnection } from "./sql-connection.js";
+import { isSqliteCorruptionError } from "./sqlite-error-diagnostics.js";
 import { getAdmittedSqliteSchemaFacts } from "./sqlite-schema-facts.js";
 import { runSqliteImmediateTransactionSync } from "./sqlite-transaction.js";
 import { withLegacyMigrationStateLock } from "./state-migrations.lock.js";
@@ -150,6 +154,13 @@ export function hasDaemonRuntimePinMigrationWork(env: NodeJS.ProcessEnv): boolea
   return !daemonRuntimePinMigrationComplete(env, resolveOpenClawStateSqlitePath(env));
 }
 
+function formatDaemonRuntimePinReadFailure(error: unknown, env: NodeJS.ProcessEnv): string {
+  if (!isSqliteCorruptionError(error)) {
+    return `Failed migrating daemon runtime pins: ${String(error)}`;
+  }
+  return `control/services.sqlite is damaged (${formatErrorMessage(error)}). Stop the Gateway, move that file and any -wal, -shm, or -journal files to another folder, then run "${formatCliCommand("openclaw doctor --fix", env)}". To keep the saved Gateway service settings, put a verified backup of the file in its place first. Otherwise Doctor creates a new database, and you must repeat any "gateway install --runtime" or macOS "gateway stop --disable" choice. The damaged file was left unchanged: ${resolveDaemonRuntimePinStorePath(env)}`;
+}
+
 export async function migrateDaemonRuntimePins(env: NodeJS.ProcessEnv): Promise<MigrationMessages> {
   if (await completeUnshippedDaemonRuntimePinMigrationAsync(env)) {
     return { changes: [], warnings: [] };
@@ -162,7 +173,7 @@ export async function migrateDaemonRuntimePins(env: NodeJS.ProcessEnv): Promise<
       return { changes: [], warnings: [] };
     }
   } catch (error) {
-    return { changes: [], warnings: [`Failed migrating daemon runtime pins: ${String(error)}`] };
+    return { changes: [], warnings: [formatDaemonRuntimePinReadFailure(error, env)] };
   }
   return await withLegacyMigrationStateLock({
     env,

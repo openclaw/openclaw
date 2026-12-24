@@ -25,6 +25,15 @@ OpenClaw creates many of the tables below only when you first use the feature. O
 
 If status reports `migrationPending`, run `openclaw doctor`. If the old and new records conflict, the migration stops and keeps both.
 
+If Doctor reports that `control/services.sqlite` is damaged:
+
+1. Stop the Gateway.
+2. Move the file and any `services.sqlite-wal`, `-shm`, or `-journal` files to another folder. Keep them until the repair is done.
+3. If you have a [verified backup](/cli/backup#restore-a-full-archive) of the file, put it in the same place.
+4. Run `openclaw doctor --fix`.
+
+Without a backup, Doctor creates a new database. If you chose a runtime with `gateway install --runtime`, or turned the Gateway off on macOS with `gateway stop --disable`, run that command again.
+
 ### Retired Tasks and TaskFlow rows
 
 OpenClaw no longer has a Tasks or TaskFlow feature. Old rows in `task_runs`, `task_delivery_state`, and `flow_runs` stay in place, unused. Cron uses only the `runtime = 'cron'` rows in `task_runs`.

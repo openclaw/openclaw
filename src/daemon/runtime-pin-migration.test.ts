@@ -1,15 +1,18 @@
 import { createHash } from "node:crypto";
+import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { inspectServiceRuntimeIntent } from "../cli/daemon-cli/status.runtime-intent.js";
 import { createConfigMachineStateStep } from "../infra/state-migrations.config-machine-state-step.js";
 import * as temporaryState from "../infra/tmp-openclaw-dir.js";
+import { normalizeUpdateFailureFacts } from "../infra/update-failure-facts.js";
 import {
   openOpenClawStateDatabase,
   runOpenClawStateWriteTransaction,
 } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { resolveDaemonRuntimePinStorePath } from "./runtime-pin-paths.js";
 import {
   readDaemonRuntimePin,
   readDaemonRuntimePinMigrationPending,
@@ -130,6 +133,43 @@ describe("runtime pin migration before service resume", () => {
       });
     },
   );
+
+  it.each([
+    { damage: "non-database content", corrupt: () => Buffer.from("not a database ".repeat(20)) },
+    { damage: "a truncated image", corrupt: (healthy: Buffer) => healthy.subarray(0, 100) },
+  ])("names a recovery that unblocks Doctor for $damage", async ({ corrupt }) => {
+    await withOpenClawTestState({ label: "runtime-pin-corrupt" }, async (state) => {
+      vi.spyOn(temporaryState, "resolvePreferredOpenClawTmpDir").mockReturnValue(state.stateDir);
+      const { env } = state;
+      withDaemonRuntimePinStore(env, true, () => undefined);
+      const storePath = resolveDaemonRuntimePinStorePath(env);
+      const damaged = corrupt(fs.readFileSync(storePath));
+      fs.writeFileSync(storePath, damaged);
+      const runStep = () =>
+        createConfigMachineStateStep({
+          config: {},
+          configPath: state.configPath,
+          configIncludedPaths: [],
+          stateDir: state.stateDir,
+          env,
+        }).run();
+
+      const refused = await runStep();
+      expect(refused.changes).toEqual([]);
+      expect(refused.warnings).toEqual([expect.stringContaining(storePath)]);
+      const [fact] = normalizeUpdateFailureFacts(
+        [{ check: "config-machine-state", code: "step-refused", message: refused.warnings[0] }],
+        env,
+      );
+      expect(fact?.message).toContain("control/services.sqlite is damaged");
+      expect(fact?.message).toContain("move that file and any -wal, -shm, or -journal files");
+      expect(fs.readFileSync(storePath)).toEqual(damaged);
+
+      fs.renameSync(storePath, path.join(state.root, "services.sqlite"));
+      expect((await runStep()).warnings).toEqual([]);
+      expect(readDaemonRuntimePinMigrationPending(env)).toBe(false);
+    });
+  });
 
   it("treats another state root's complete receipt as pending", async () => {
     await withOpenClawTestState({ label: "runtime-pin-receipt-root" }, async (state) => {
