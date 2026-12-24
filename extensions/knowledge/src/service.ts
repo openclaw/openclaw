@@ -29,6 +29,7 @@ import {
   importLanceDbMemories,
   listMemoryImportPaths,
   memoryImportWorkspaceDir,
+  memoryNoteExtraction,
   type PendingImportDates,
   reconcileImportDates,
   resolveMemoryImportFile,
@@ -38,6 +39,7 @@ import {
 import { registerMemoryIndexHook } from "./memory-index-hook.js";
 import { buildKnowledgeMemoryPrompt } from "./memory-prompt.js";
 import { createKnowledgeMemoryRuntime } from "./memory-provider.js";
+import { registerMemorySwitch } from "./memory-switch.js";
 import { correctionRequest } from "./mutation-contract.js";
 import { recordPageTarget } from "./page-location.js";
 import { locatePluginFiles } from "./plugin-files.js";
@@ -49,11 +51,13 @@ import {
 import { queryFreshness } from "./query-freshness.js";
 import { registerRecallGateHook } from "./recall-gate-hook.js";
 import {
+  ConversationInventory,
+  type ConversationPlan,
   NOTHING_SAVED,
   REMEMBER_ATTRIBUTION_MAX_CHARS,
   RememberInput,
 } from "./remember-contract.js";
-import { scribeById } from "./scribes-catalog.js";
+import { previousMemorySources, scribeById, scribeSetup, setupPrompt } from "./scribes-catalog.js";
 import type { StorageOperations } from "./storage-host.js";
 import { canonical, scopeKey } from "./storage-types.js";
 import { createStoreOperations } from "./store-assignments.js";
@@ -111,6 +115,7 @@ export function createKnowledgeService(
   }
   const instanceId = randomUUID(),
     startedAt = new Date().toISOString();
+  const queues = new WeakMap<object, { scope: string; plan: ConversationPlan }>();
   const policy = parsePolicy(api.pluginConfig);
   const stores = new Stores(api, policy, () => {
     try {
@@ -143,6 +148,7 @@ export function createKnowledgeService(
       registerRecallGateHook(api, stores, policy.recallGate);
     }
   }
+  const memorySwitch = registerMemorySwitch(api, stores);
   const maintenance = new Maintenance(stores, {
     info: (m) => api.logger?.info?.(m),
     warn: (m) => api.logger?.warn?.(m),
@@ -154,6 +160,7 @@ export function createKnowledgeService(
       stores.start();
       if (ctx?.scheduler) {
         const scheduler = ctx.scheduler;
+        await memorySwitch?.start(ctx);
         if (getResourceProfile() === "lean") {
           stores.onFirstUse = () => {
             void maintenance
@@ -166,7 +173,7 @@ export function createKnowledgeService(
       }
     },
     stop() {
-      return stores.stop(maintenance.stop());
+      return stores.stop(Promise.all([maintenance.stop(), memorySwitch?.stop()]));
     },
   });
   api.lifecycle?.onDispose?.(() => stores.dispose(maintenance.stop()));
@@ -352,6 +359,39 @@ export function createKnowledgeService(
       plan_conversations: (input, context) => {
         if (context.source !== "tool") {
           return Promise.reject(chatOnly());
+        }
+        const inventory = context.tool.toolBindings?.knowledge_conversation_inventory;
+        const batch: unknown = typeof inventory === "function" ? inventory() : undefined;
+        if (batch !== undefined) {
+          if (!Check(ConversationInventory, batch)) {
+            throw new Error("Invalid conversation inventory.");
+          }
+          return use(context, "read", async (runtime, access) => {
+            const scope = JSON.stringify([runtime.vaultId, access.agentId, scopeKey(access.scope)]);
+            let queue = queues.get(batch.sources);
+            if (queue?.scope !== scope) {
+              if (batch.offset) {
+                throw new Error("The conversation plan changed. Start a new run before refilling.");
+              }
+              const plan = await runtime.client.call("planConversations", access, batch);
+              queue = { scope, plan };
+              queues.set(batch.sources, queue);
+            }
+            const { plan } = queue;
+            const offset = batch.offset ?? 0;
+            const pending = plan.pending.slice(offset, offset + batch.batchLimit);
+            return {
+              pending: [...(batch.outstanding ?? []), ...pending],
+              covered: [],
+              coveredCount: plan.covered.length,
+              remaining: plan.pending.length - offset - pending.length,
+              unavailable: batch.unavailable ?? 0,
+              previousCursors: [
+                ...(batch.previousCursors ?? []),
+                ...(plan.previousCursors?.filter((row) => pending.includes(row.sessionKey)) ?? []),
+              ],
+            };
+          });
         }
         const listed = context.tool.toolBindings?.knowledge_plan_conversations;
         const sources =
@@ -626,9 +666,12 @@ export function createKnowledgeService(
                   if (resolved) {
                     files.push(resolved);
                   } else if (sources?.includes(file.path)) {
-                    throw new Error(
-                      "A selected memory file disappeared while checking it. Restore the source before continuing.",
-                    );
+                    if (check?.files) {
+                      throw new Error(
+                        "A selected memory file disappeared while checking it. Restore the source before continuing.",
+                      );
+                    }
+                    files.push({ path: file.path });
                   }
                 }
               }
@@ -654,7 +697,22 @@ export function createKnowledgeService(
         );
         if (typeof observe === "function") {
           const nextAction: unknown = await observe(
-            { ...result, sourceRoot, expectsLanceDb: savedMemories },
+            {
+              ...result,
+              sourceRoot,
+              expectsLanceDb: savedMemories,
+              ...(check &&
+                hasMemorySourceSelection(selection) && {
+                  extraction: {
+                    ...memoryNoteExtraction,
+                    defaultPrompt: setupPrompt(
+                      scribeSetup("memory", "once", {
+                        sources: previousMemorySources(selection.sources),
+                      }),
+                    ),
+                  },
+                }),
+            },
             input.operation === "complete" || "unresolvedDate" in result
               ? finishing?.file
               : undefined,

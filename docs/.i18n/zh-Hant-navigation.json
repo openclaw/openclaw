@@ -55,7 +55,6 @@
             "zh-TW/install/node",
             "zh-TW/install/node-compatibility",
             "zh-TW/install/bun",
-            "zh-TW/install/bun-compatibility",
             "zh-TW/install/standalone",
             "zh-TW/install/nix"
           ]

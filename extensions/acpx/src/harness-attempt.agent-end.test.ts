@@ -1665,6 +1665,42 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       visible: "",
     },
     {
+      name: "silent token followed by a split Liquid endraw tag",
+      events: [chunk("NO_REPLY"), chunk("{% end"), chunk("raw %}")],
+      text: "NO_REPLY",
+      visible: "",
+    },
+    {
+      name: "visible Liquid closing tag after a silent control line",
+      events: [chunk("Started."), thought, chunk("NO_REPLY\n{% endraw %}")],
+      text: "Started.\n\n{% endraw %}",
+      visible: "Started.\n\n{% endraw %}",
+    },
+    ...["NO_REPLY\nHello", "NO_REPLY{% endraw %}\nHello"].map((first) => ({
+      name: `first-segment control line ${JSON.stringify(first)}`,
+      events: [chunk(first)],
+      text: "NO_REPLY\nHello",
+      visible: "NO_REPLY\nHello",
+    })),
+    {
+      name: "Liquid tag inside the token",
+      events: [chunk("NO_{% raw %}REPLY")],
+      text: "NO_{% raw %}REPLY",
+      visible: "NO_{% raw %}REPLY",
+    },
+    {
+      name: "compact Liquid tag after the token",
+      events: [chunk("NO_REPLY{%end"), chunk("raw%}")],
+      text: "NO_REPLY{%endraw%}",
+      visible: "NO_REPLY{%endraw%}",
+    },
+    {
+      name: "literal text after a Liquid-tagged token",
+      events: [chunk("NO_REPLY{% endraw %}"), chunk(" is literal.")],
+      text: "NO_REPLY{% endraw %} is literal.",
+      visible: "NO_REPLY{% endraw %} is literal.",
+    },
+    {
       name: "visible segments across thought without tools",
       events: [chunk("First."), thought, chunk("Second.")],
       text: "First.\n\nSecond.",
@@ -1735,6 +1771,13 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       events: [chunk("NO_"), tool, chunk("REPLY is literal.")],
       text: "REPLY is literal.",
       visible: "REPLY is literal.",
+    },
+    {
+      name: "Liquid-tagged silent Antigravity wake-up reply after a response",
+      agent: "antigravity",
+      events: [chunk("Started."), usage, chunk("\n\nNO_REPLY{% endraw %}"), usage],
+      text: "Started.",
+      visible: "Started.",
     },
     {
       name: "silent Antigravity wake-up replies after a response",
@@ -1845,6 +1888,14 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       expect(assistantEvents).toEqual([]);
       expect(onPartialReply).not.toHaveBeenCalled();
     }
+  });
+  it("asks the agent to narrate before tool batches like other runtimes", async () => {
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    await runAttempt(makeInput());
+    const text = streamMock.consume.mock.calls[0]?.[0]?.turn.text;
+    expect(text).toMatch(
+      /^Conversation instructions:\n[\s\S]*Before each tool batch, tell the user/u,
+    );
   });
   it("keeps only the final post-tool answer when multiple pre-tool narration segments precede tools", async () => {
     const toolEvent = (id: string, status: "in_progress" | "completed"): AcpRuntimeEvent => ({
@@ -2552,7 +2603,10 @@ describe("runAcpHarnessAttempt contained turns", () => {
     );
     assert.ok(result.terminal.kind === "failed");
     expect(result.terminal.error).toMatchObject({
-      userMessage: expect.stringContaining('stayed in permission mode "auto"'),
+      message: expect.stringContaining('stayed in permission mode "auto"'),
+      desktopMessage: expect.stringContaining('stayed in permission mode "auto"'),
+      userMessage:
+        "Google Antigravity could not start for this conversation. Please ask the operator to check the Gateway setup.",
     });
     expect(streamMock.consume).not.toHaveBeenCalled();
   });
@@ -2592,6 +2646,7 @@ describe("runAcpHarnessAttempt contained turns", () => {
     const promptText = streamMock.consume.mock.calls[0]?.[0]?.turn?.text as string;
     expect(promptText).toContain("Antigravity built-in tools are disabled in this turn");
     expect(promptText).toContain("no other tools are available. Answer without calling tools.");
+    expect(promptText).not.toContain("Before each tool batch");
   });
 
   it("passes served exec/process tool names to the prompt build helper", async () => {
@@ -3541,6 +3596,16 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
         "Opened the PR.",
         "usage",
         "\n\nNO_REPLY\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n",
+      ],
+      reply: "Opened the PR.\n\nGates passed.",
+      ...noRead,
+    },
+    {
+      name: "after a visible reply and a Liquid-tagged silent reply",
+      first: [
+        "Opened the PR.",
+        "usage",
+        "\n\nNO_REPLY{% endraw %}\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n",
       ],
       reply: "Opened the PR.\n\nGates passed.",
       ...noRead,
@@ -4977,7 +5042,8 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
       const text = sent();
       if (
         text.includes("[Assistant]: OK") &&
-        tokens(`${text.replace(notice, "")}${turn}`) <= room
+        // The budget rounds each prompt part up; one token covers the instructions block.
+        tokens(`${text.replace(notice, "")}${turn}`) <= room - 1
       ) {
         checked += 1;
         expect(text, `room ${room}`).toContain(`[User]: ${wide}`);
@@ -5000,7 +5066,8 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
       streamMock.consume.mockClear();
       await runAttempt(makeInput({ contextTokenBudget: 16000 }), missed(messages, 16000 - room));
       const text = sent();
-      if (text.includes("[Assistant]: OK") && tokens(`${text}${turn}`) <= room) {
+      // The budget rounds each prompt part up; one token covers the instructions block.
+      if (text.includes("[Assistant]: OK") && tokens(`${text}${turn}`) <= room - 1) {
         checked += 1;
         expect(text, `room ${room}`).toContain("[User]: Use B");
       }
@@ -5026,7 +5093,7 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
   });
 
   it("keeps the newest screenshot before expanding an older excerpt", async () => {
-    const room = IMAGE_BLOCK_TOKENS + 100;
+    const room = IMAGE_BLOCK_TOKENS + 200;
     const runtime = missed(
       [
         { role: "user", content: "older ".repeat(5000), timestamp: 10 },
@@ -5045,7 +5112,7 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
   it.each([false, true])(
     "keeps the newest screenshot ahead of a whole older turn (reply after it: %s)",
     async (reply) => {
-      const room = IMAGE_BLOCK_TOKENS + 100;
+      const room = IMAGE_BLOCK_TOKENS + 200;
       const runtime = missed(
         [
           { role: "user", content: "o".repeat(4000), timestamp: 10 },
@@ -5142,5 +5209,213 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     expect(text).not.toContain("DOC-END");
     expect(text).not.toMatch(brokenText);
     expect(text.endsWith("Current turn:\nhello")).toBe(true);
+  });
+});
+
+describe("runAcpHarnessAttempt execution phases", () => {
+  it("reports context_assembled, turn_accepted, tool_execution_started, and assistant_output_started in order", async () => {
+    const phases: Array<
+      Parameters<NonNullable<AgentHarnessAttemptParamsV2["onExecutionPhase"]>>[0]
+    > = [];
+    const runtime = makeRuntime();
+    runtime.advertisesHttpMcp = vi.fn(async () => true);
+    toolsMock.open.mockResolvedValue({
+      ...loopback(),
+      toolNames: ["exec"],
+    });
+    streamMock.consume.mockImplementation(
+      async ({
+        onPromptStarted,
+        onOutputEvent,
+      }: {
+        onPromptStarted?: (params: { authoritative: boolean }) => Promise<void> | void;
+        onOutputEvent?: (event: AcpRuntimeEvent) => Promise<void>;
+      }) => {
+        await onPromptStarted?.({ authoritative: true });
+        await onOutputEvent?.({ type: "text_delta", stream: "thought", text: "Planning..." });
+        await onOutputEvent?.({
+          type: "tool_call",
+          toolCallId: "tool-1",
+          kind: "execute",
+          title: "Run mcp_openclaw_exec",
+          status: "in_progress",
+          rawInput: { ServerName: "openclaw", ToolName: "exec", Arguments: '{"cmd":"pwd"}' },
+          text: "Running exec",
+        });
+        await onOutputEvent?.({
+          type: "tool_call",
+          toolCallId: "tool-1",
+          kind: "execute",
+          status: "completed",
+          text: "Done",
+        });
+        await onOutputEvent?.({
+          type: "tool_call",
+          kind: "read",
+          title: "Inspect file",
+          status: "in_progress",
+          text: "Reading",
+        });
+        await onOutputEvent?.({ type: "text_delta", stream: "output", text: "All set." });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+
+    const input = makeInput({
+      provider: "acp-antigravity",
+      modelId: "gemini-4-neon",
+      onExecutionPhase: (info: (typeof phases)[number]) => {
+        phases.push(info);
+      },
+    });
+    input.hostCapabilities = {
+      ...input.hostCapabilities,
+      openToolLoopback: toolsMock.open,
+    };
+
+    const result = await runAttempt(input, runtime, ["agy", "acp"], "antigravity");
+    expect(result.terminal.kind).toBe("ok");
+    expect(phases).toEqual([
+      {
+        provider: "acp-antigravity",
+        model: "gemini-4-neon",
+        backend: "acpx",
+        phase: "context_assembled",
+      },
+      {
+        provider: "acp-antigravity",
+        model: "gemini-4-neon",
+        backend: "acpx",
+        phase: "turn_accepted",
+      },
+      {
+        provider: "acp-antigravity",
+        model: "gemini-4-neon",
+        backend: "acpx",
+        phase: "tool_execution_started",
+        tool: "exec",
+        toolCallId: "tool-1",
+        itemId: "tool-1",
+      },
+      {
+        provider: "acp-antigravity",
+        model: "gemini-4-neon",
+        backend: "acpx",
+        phase: "tool_execution_started",
+        tool: "Inspect file",
+      },
+      {
+        provider: "acp-antigravity",
+        model: "gemini-4-neon",
+        backend: "acpx",
+        phase: "assistant_output_started",
+      },
+    ]);
+  });
+
+  it("emits turn_accepted during thinking-only silent turns without assistant_output_started", async () => {
+    const phases: string[] = [];
+    streamMock.consume.mockImplementation(
+      async ({
+        onPromptStarted,
+        onOutputEvent,
+      }: {
+        onPromptStarted?: (params: { authoritative: boolean }) => Promise<void> | void;
+        onOutputEvent?: (event: AcpRuntimeEvent) => Promise<void>;
+      }) => {
+        await onPromptStarted?.({ authoritative: true });
+        await onOutputEvent?.({ type: "text_delta", stream: "thought", text: "Checking..." });
+        await onOutputEvent?.({ type: "text_delta", stream: "output", text: "NO_REPLY" });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+
+    const result = await runAttempt(
+      makeInput({
+        onExecutionPhase: (info: { phase: string }) => {
+          phases.push(info.phase);
+        },
+      }),
+    );
+    expect(result.terminal.kind).toBe("ok");
+    expect(phases).toEqual(["context_assembled", "turn_accepted"]);
+  });
+
+  it("does not emit turn_accepted when session preparation fails before prompt submission", async () => {
+    const phases: string[] = [];
+    const runtime = makeRuntime();
+    runtime.ensureSession.mockRejectedValueOnce(new Error("agent launch failed"));
+
+    const result = await runAttempt(
+      makeInput({
+        onExecutionPhase: (info: { phase: string }) => {
+          phases.push(info.phase);
+        },
+      }),
+      runtime,
+    );
+    expect(result.terminal.kind).toBe("failed");
+    expect(phases).toEqual([]);
+  });
+
+  it("emits turn_accepted once across an Antigravity backend retry while reporting new tools", async () => {
+    const phases: Array<{ phase: string; toolCallId?: string }> = [];
+    const runtime = makeRuntime();
+    runtime.advertisesAntigravity = vi.fn(async () => true);
+    let calls = 0;
+    streamMock.consume.mockImplementation(
+      async ({
+        onPromptStarted,
+        onOutputEvent,
+      }: {
+        onPromptStarted?: (params: { authoritative: boolean }) => Promise<void> | void;
+        onOutputEvent?: (event: AcpRuntimeEvent) => Promise<void>;
+      }) => {
+        calls += 1;
+        await onPromptStarted?.({ authoritative: true });
+        if (calls === 1) {
+          await onOutputEvent?.({
+            type: "text_delta",
+            stream: "output",
+            text: "⚠ RESOURCE_EXHAUSTED (code 429): quota",
+          });
+          return { sawOutput: true, terminalStatus: "completed" };
+        }
+        await onOutputEvent?.({
+          type: "tool_call",
+          toolCallId: "retry-tool-1",
+          kind: "read",
+          title: "Read retry",
+          status: "completed",
+          text: "Read retry",
+        });
+        await onOutputEvent?.({ type: "text_delta", stream: "output", text: "Recovered." });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+
+    const result = await runAttempt(
+      makeInput({
+        provider: "acp-antigravity",
+        modelId: "gemini-4-neon",
+        onExecutionPhase: (info: { phase: string; toolCallId?: string }) => {
+          phases.push({
+            phase: info.phase,
+            ...(info.toolCallId ? { toolCallId: info.toolCallId } : {}),
+          });
+        },
+      }),
+      runtime,
+      ["agy", "acp"],
+      "antigravity",
+    );
+    expect(result.terminal.kind).toBe("ok");
+    expect(calls).toBe(2);
+    expect(phases).toEqual([
+      { phase: "context_assembled" },
+      { phase: "turn_accepted" },
+      { phase: "tool_execution_started", toolCallId: "retry-tool-1" },
+      { phase: "assistant_output_started" },
+    ]);
   });
 });

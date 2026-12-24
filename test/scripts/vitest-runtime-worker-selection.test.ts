@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import {
   TUI_PTY_BUILT_CLI_CANARY_PATTERN,
+  canUseRuntimeVitestWorkers,
   resolveCiVitestWorkerPreset,
   shouldUseRuntimeOnlyVitestWorkers,
   shouldUseToolingOnlyVitestWorkers,
@@ -380,6 +381,33 @@ it("shares tooling workers across the DeepSeek catalog CI shard", () => {
   expect(resolveCiVitestWorkerPreset(plans, true)).toBe("full");
   plans[0]!.includePatterns.push("test/scripts/unknown-catalog.test.ts");
   expect(resolveCiVitestWorkerPreset(plans)).toBe("full");
+});
+
+it.each([
+  { name: "a product test", files: ["src/gateway/server-startup-early.test.ts"], runtime: true },
+  {
+    name: "a test whose helper names a fixture",
+    files: ["src/gateway/gateway-cli-backend.connect.test.ts"],
+    runtime: false,
+  },
+  {
+    name: "a mixed selection",
+    files: [
+      "src/gateway/server-startup-early.test.ts",
+      "src/gateway/gateway-cli-backend.connect.test.ts",
+    ],
+    runtime: false,
+  },
+  { name: "a missing file", files: ["src/gateway/unknown.test.ts"], runtime: false },
+  { name: "a directory", files: ["src/gateway"], runtime: false },
+  {
+    name: "a hosted run",
+    files: ["src/gateway/server-startup-early.test.ts"],
+    env: { GITHUB_ACTIONS: "true" },
+    runtime: false,
+  },
+])("chooses local workers for $name", ({ files, env = {}, runtime }) => {
+  expect(canUseRuntimeVitestWorkers(gatewayServer, ["run", ...files], env)).toBe(runtime);
 });
 
 it("keeps the built PTY CI canary aligned with runtime-only preparation", () => {

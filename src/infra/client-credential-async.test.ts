@@ -14,10 +14,12 @@ import { drainGlobalSingletonLifecycleState } from "../shared/global-singleton.j
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
+import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { runClientCredentialOperationAsync } from "./client-credential-async.js";
 import { requestClientCredentialsFromApp } from "./client-credential-ipc.js";
 import { resolveClientCredentialStorePath } from "./client-credential-paths.js";
 import {
+  ClientCredentialBusyError,
   runClientCredentialOperation,
   type ClientCredentialOperation,
 } from "./client-credential-store.js";
@@ -242,7 +244,9 @@ it("classifies startup preparation contention as a typed busy error", async () =
   await runClientCredentialOperationAsync(env, { kind: "identity.create", identity });
   const child = await holdStore(env);
   try {
-    await expect(prepareStartupClientCredentials({ env })).rejects.toMatchObject({
+    const preparation = prepareStartupClientCredentials({ env });
+    await expect(preparation).rejects.toBeInstanceOf(ClientCredentialBusyError);
+    await expect(preparation).rejects.toMatchObject({
       name: "ClientCredentialBusyError",
       message: "Client credentials are busy; retry after the current owner finishes.",
     });
@@ -388,6 +392,61 @@ mac.each([
     }
   },
 );
+
+it.each(["Work", "gateway"])(
+  "starts from the local store when macOS profile %s has no app endpoint",
+  async (profile) => {
+    const home = dirs.make("cc-profile-");
+    const env = { HOME: home, USERPROFILE: home, OPENCLAW_PROFILE: profile };
+    const identity = storedDeviceIdentityToRow("primary", generateStoredDeviceIdentity());
+    runClientCredentialOperation(env, { kind: "identity.create", identity });
+    await withMockedPlatform("darwin", async () => {
+      await prepareStartupClientCredentials({ env });
+      await expect(runClientCredentialOperationAsync(env, identityRead)).resolves.toEqual({
+        kind: "identity",
+        identity,
+      });
+    });
+  },
+);
+
+it("refuses to look for a macOS app under a profile name the CLI rejects", async () => {
+  const { env } = fixture();
+  await withMockedPlatform("darwin", () =>
+    expect(
+      requestClientCredentialsFromApp({ ...env, OPENCLAW_PROFILE: "../work" }, identityRead),
+    ).rejects.toThrow("require a valid"),
+  );
+});
+
+it.each(["mac", "node"])("works without a macOS app for profile %s", async (profile) => {
+  const { env } = fixture();
+  await withMockedPlatform("darwin", () =>
+    expect(
+      requestClientCredentialsFromApp({ ...env, OPENCLAW_PROFILE: profile }, identityRead),
+    ).resolves.toBeUndefined(),
+  );
+});
+
+mac("asks the app that owns the same folder under a lowercase name", async ({ skip }) => {
+  const { root, env } = fixture();
+  const requests: string[] = [];
+  await using _ = await listenApp(
+    root,
+    (request, socket) => {
+      requests.push(request.operation);
+      socket.end(
+        `${JSON.stringify({ ok: false, error: { code: "busy", message: "synthetic owner" } })}\n`,
+      );
+    },
+    "work",
+  );
+  skip(!fs.existsSync(path.join(root, ".openclaw-Work")), "requires a case-insensitive disk");
+  await expect(
+    requestClientCredentialsFromApp({ ...env, OPENCLAW_PROFILE: "Work" }, identityRead),
+  ).rejects.toThrow("synthetic owner");
+  expect(requests).toEqual(["client.credentials"]);
+});
 
 mac("rejects unsafe app credentials before dispatch", async () => {
   const { root, env } = fixture();

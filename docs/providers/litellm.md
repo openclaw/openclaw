@@ -6,9 +6,8 @@ read_when:
   - You need cost tracking, logging, or model routing through LiteLLM
 ---
 
-[LiteLLM](https://litellm.ai) is an open-source LLM gateway with a unified API to 100+ model
-providers. Route OpenClaw through LiteLLM for centralized cost tracking, logging, virtual keys with
-spend limits, and backend failover without changing OpenClaw config.
+[LiteLLM](https://litellm.ai) is an open-source LLM gateway with one API for 100+ model providers.
+Use it for central cost tracking, logging, virtual keys with spend limits, and backend failover.
 
 ## Quick start
 
@@ -18,15 +17,12 @@ spend limits, and backend failover without changing OpenClaw config.
     openclaw onboard --auth-choice litellm-api-key
     ```
 
-    Onboarding prompts for the proxy base URL. Press Enter to keep the `http://localhost:4000`
-    default, or enter your proxy's URL. After the API key, choose a model returned by the proxy's
-    `/v1/models` endpoint. Setup skips disabled and explicitly non-chat models, then selects the
-    first remaining model in proxy order. You can also enter a model ID manually. If discovery
-    fails or returns no eligible models, setup explains why and asks for a model ID.
-    Setup saves the selected deployment's advertised `max_input_tokens` and `max_output_tokens`
-    as the model's `contextWindow` and `maxTokens`, with `maxTokens` capped at `contextWindow`.
-    If the configuration changes while credentials are being prepared, setup stops before
-    sending the discovery request. Rerun onboarding with the updated configuration.
+    Onboarding prompts for the proxy base URL (default `http://localhost:4000`) and the API key.
+    Then choose a model returned by the proxy's `/v1/models` endpoint, or enter a model ID yourself.
+    The first available chat model is preselected.
+
+    Setup saves the model's `max_input_tokens` and `max_output_tokens` as `contextWindow` and
+    `maxTokens`.
 
     For non-interactive setup against a remote proxy, pass the proxy URL explicitly:
 
@@ -35,8 +31,7 @@ spend limits, and backend failover without changing OpenClaw config.
       --litellm-api-key "$LITELLM_API_KEY" --custom-base-url "https://litellm.example/v1"
     ```
 
-    The URL must be a full `http://` or `https://` URL. Non-interactive setup reports an invalid
-    proxy URL and exits with status 1 without saving credentials or configuration.
+    The URL must be a full `http://` or `https://` URL. An invalid URL exits with status 1 and saves nothing.
 
   </Tab>
 
@@ -103,35 +98,23 @@ spend limits, and backend failover without changing OpenClaw config.
 }
 ```
 
-Interactive onboarding saves the chosen model as `litellm/<model-id>` and keeps authored model
-settings when that ID is already configured. Re-authentication keeps an existing default model
-and makes the selected model available. Non-interactive onboarding retains its
-`litellm/claude-opus-4-6` default. To change it after setup:
+Onboarding keeps model settings you wrote for the same ID. Signing in again keeps your current
+default model. Non-interactive onboarding uses `litellm/claude-opus-4-6` as the default. To change
+it after setup:
 
 ```bash
 openclaw models list --provider litellm --refresh --json
 openclaw models set litellm/your-model-id
 ```
 
-Interactive setup records the selected model in both merge and replace modes while preserving
-authored provider models. Non-interactive setup with an explicit proxy URL leaves the model list
-available for discovery in merge mode; replace mode keeps its documented default. Run
-`openclaw models list --provider litellm --refresh --json` to refresh the proxy's model list.
-Refresh reads `max_input_tokens` and `max_output_tokens` from each listing row or its
-`model_info` object and adopts them as `contextWindow` and `maxTokens`, even for the static
-starter `claude-opus-4-6` ID.
+`--refresh` rereads the proxy's model list, including context and output limits.
 
-Chat model choices include the models the proxy lists with `mode: "chat"`, which LiteLLM sets
-from its model map or from `model_info.mode` in the proxy config, and `claude-opus-4-6`. Models
-listed with another mode stay out of chat choices. Models listed without a mode follow the
-[shared listing rule](/plugins/sdk-provider-plugins/model-catalogs#live-model-discovery); set
-`model_info.mode` on a deployment to classify it explicitly.
+Chat model choices include `claude-opus-4-6` and the models the proxy lists with `mode: "chat"`.
+Models with another mode are left out. Models without a mode follow the
+[shared listing rule](/plugins/sdk-provider-plugins/model-catalogs#live-model-discovery). To classify
+a deployment, set `model_info.mode` in the LiteLLM config.
 
-Re-running authentication also combines case-variant provider keys, such as `LiteLLM` and `litellm`,
-into one canonical row while preserving authored provider options and model settings, including when
-activating a saved sign-in. Non-interactive
-reauthentication without `--custom-base-url` keeps the configured proxy URL, including when the
-existing provider key uses different casing.
+Non-interactive reauthentication without `--custom-base-url` keeps the configured proxy URL.
 
 ## Image generation
 
@@ -162,16 +145,14 @@ LiteLLM can back the `image_generate` tool through OpenAI-compatible `/images/ge
 }
 ```
 
-Loopback LiteLLM URLs (`http://localhost:4000`, `127.0.0.1`, `::1`, `host.docker.internal`) work
-without a global private-network override. For a LAN-hosted proxy, set
-`models.providers.litellm.request.allowPrivateNetwork: true` because the API key is sent to that host.
+Loopback LiteLLM URLs (`localhost`, `127.0.0.1`, `::1`, `host.docker.internal`) work without a
+private-network override. For a proxy on your LAN, set
+`models.providers.litellm.request.allowPrivateNetwork: true`.
 
-Backends that answer with image URLs (`data[].url`, for example `dall-e-3`) work like base64
-results: OpenClaw downloads URLs at the configured provider origin automatically. Other private
-image hosts (including another port on loopback) require
-`models.providers.litellm.request.allowPrivateNetwork: true`. Redirects are checked at every hop.
-Downloads share the request deadline and the image size cap from `agents.defaults.mediaMaxMb`,
-without sending the LiteLLM API key or configured HTTP credentials to the image host.
+Backends that return image URLs, such as `dall-e-3`, also work. OpenClaw downloads images from the
+proxy's own origin automatically. Other private image hosts, including another port on loopback,
+need the same setting. `agents.defaults.mediaMaxMb` limits the download size. OpenClaw does not send
+your LiteLLM key to the image host.
 
 ## Advanced
 
@@ -228,19 +209,10 @@ without sending the LiteLLM API key or configured HTTP credentials to the image 
   </Accordion>
 
   <Accordion title="Proxy behavior notes">
-    - LiteLLM runs on `http://localhost:4000` by default.
-    - OpenClaw connects through LiteLLM's proxy-style OpenAI-compatible `/v1` endpoint.
-    - Native-OpenAI-only request shaping does not apply through a configured LiteLLM base URL:
-      no `service_tier`, no Responses `store`, no prompt-cache hints, no OpenAI reasoning-effort
-      payload shaping.
-    - Hidden OpenClaw attribution headers (`originator`, `version`, `User-Agent`) are only sent to
-      verified native OpenAI endpoints, so they are not injected on a custom LiteLLM base URL.
+    OpenClaw does not send OpenAI-only fields through LiteLLM: no `service_tier`, no Responses
+    `store`, no prompt-cache hints, and no OpenAI reasoning-effort payload.
   </Accordion>
 </AccordionGroup>
-
-<Note>
-For general provider configuration and failover behavior, see [Model Providers](/concepts/model-providers).
-</Note>
 
 ## Related
 

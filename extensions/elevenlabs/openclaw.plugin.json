@@ -1,6 +1,9 @@
 {
   "id": "elevenlabs",
   "categories": ["voice"],
+  "homepage": "https://elevenlabs.io/",
+  "privacyPolicyUrl": "https://elevenlabs.io/privacy-policy",
+  "termsOfServiceUrl": "https://elevenlabs.io/elevenapi-terms",
   "providerNames": {
     "elevenlabs": "ElevenLabs"
   },

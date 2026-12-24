@@ -23,6 +23,7 @@ import {
   waitForSessionTranscriptProjection,
   type SessionTranscriptReadScope,
 } from "./session-accessor.js";
+import { readSessionTranscriptCompactionPlanInTransaction } from "./session-accessor.sqlite-active-context-read.js";
 import { readSessionTranscriptBoundedActiveContextCore } from "./session-accessor.sqlite-active-context.js";
 import { readRecentSessionTranscriptHistoryEvents } from "./session-accessor.sqlite-history-events.test-support.js";
 import {
@@ -130,6 +131,27 @@ function readHistoryWithQueryPlans(
   expect(markers.length).toBeLessThanOrEqual(1);
   return { page, drivingSearch: searches(markers)[0], anchorSearches: searches(anchors) };
 }
+
+it("plans compaction beyond the function argument limit without losing transcript rows", async () => {
+  const { scope, database } = await seedHistory("long-compaction");
+  const eventCount = 150_001;
+  insertSyntheticHistory(database, scope.sessionId, eventCount - 1);
+  let selected = 0;
+  const plan = runSqliteReadSnapshotSync(database.db, () =>
+    readSessionTranscriptCompactionPlanInTransaction(database, scope, {
+      compaction: true,
+      onRead: (_projection, rows) => {
+        // The header occupies sequence zero, followed by the seed and appended events.
+        selected = rows.length;
+        expect(rows.every((row, index) => row.rawSeq === index)).toBe(true);
+      },
+    }),
+  );
+  expect(selected).toBe(eventCount + 1);
+  expect(plan.totalEvents).toBe(eventCount);
+  expect(plan.truncated).toBe(false);
+  expect(plan.activeLeafEntryId).toBe(`synthetic-message-${eventCount}`);
+});
 
 it.each([false, true])("keeps history marker reads selective (analyzed=%s)", async (analyzed) => {
   const { scope, database } = await seedHistory("history-events-test");

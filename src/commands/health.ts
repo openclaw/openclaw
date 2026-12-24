@@ -16,6 +16,7 @@ import {
   formatGatewayClientRequestErrorJson,
   formatGatewayTransportErrorJson,
   isGatewayCredentialsRequiredError,
+  isGatewayExplicitAuthRequiredError,
 } from "../gateway/call.js";
 import { isGatewaySecretRefUnavailableError } from "../gateway/credentials.js";
 import { resolveHealthAccountContext } from "../gateway/health/account-context.js";
@@ -59,6 +60,7 @@ export async function emitReachableGatewayAuthDiagnostic(params: {
   config: OpenClawConfig;
   runtime: RuntimeEnv;
   timeoutMs?: number;
+  url?: string;
   token?: string;
   password?: string;
   ignoreEnvUrlOverride?: boolean;
@@ -67,15 +69,18 @@ export async function emitReachableGatewayAuthDiagnostic(params: {
   signal?: AbortSignal;
 }): Promise<boolean> {
   const directRateLimit = gatewayConnectErrorWasRateLimited(params.error);
-  if (!directRateLimit && !isGatewayHealthAuthUnavailableError(params.error)) {
+  const url = params.url?.trim() || undefined;
+  const explicitAuth = Boolean(url && isGatewayExplicitAuthRequiredError(params.error));
+  if (!directRateLimit && !explicitAuth && !isGatewayHealthAuthUnavailableError(params.error)) {
     return false;
   }
   let rateLimited = directRateLimit;
   if (!directRateLimit) {
     try {
-      const details = await buildGatewayProbeConnectionDetails(params);
+      const details = await buildGatewayProbeConnectionDetails({ ...params, url });
       const probe = await probeGatewayStatus({
         url: details.url,
+        ...(url ? { urlOverride: url } : {}),
         token: params.token,
         password: params.password,
         tlsFingerprint: details.tlsFingerprint,
@@ -99,6 +104,10 @@ export async function emitReachableGatewayAuthDiagnostic(params: {
   const diagnostic = rateLimited
     ? buildRateLimitedHealthDiagnostic(directRateLimit ? params.error : undefined)
     : buildCredentialsRequiredHealthDiagnostic();
+  if (!rateLimited && explicitAuth) {
+    diagnostic.error.message +=
+      "\nFix: pass --token or --password, or remove --url to use the configured target.";
+  }
   if (params.json) {
     writeRuntimeJson(params.runtime, diagnostic);
   } else {

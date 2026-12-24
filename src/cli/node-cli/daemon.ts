@@ -14,6 +14,7 @@ import {
   resolveNodeWindowsTaskName,
   resolveNodeServiceIdentityEnvironment,
 } from "../../daemon/constants.js";
+import { resolveContainerHostServiceBlock } from "../../daemon/container-host.js";
 import { installDurableServiceCli } from "../../daemon/durable-service-entrypoint.js";
 import { resolveNodeService } from "../../daemon/node-service.js";
 import { resolveNodeProgramArguments } from "../../daemon/program-args.js";
@@ -65,7 +66,7 @@ import {
 } from "../daemon-cli/shared.js";
 import { inspectServiceRuntimeIntent } from "../daemon-cli/status.runtime-intent.js";
 import { formatInvalidConfigPort, formatInvalidPortOption } from "../error-format.js";
-import { quoteCliArg } from "../quote-cli-arg.js";
+import { formatServiceCommand, quoteCliArg } from "../quote-cli-arg.js";
 import { resolveNodeGatewayOptions } from "./gateway-options.js";
 
 type NodeDaemonInstallOptions = Parameters<typeof resolveNodeGatewayOptions>[0] & {
@@ -167,6 +168,16 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     OPENCLAW_WRAPPER:
       process.env.OPENCLAW_WRAPPER ?? existingManagedCommand?.environment?.OPENCLAW_WRAPPER,
   };
+  const containerBlock = existingManagedCommand
+    ? undefined
+    : await resolveContainerHostServiceBlock({
+        service: "node",
+        wrapperPath: installEnv.OPENCLAW_WRAPPER,
+      });
+  if (containerBlock) {
+    fail(containerBlock.message, containerBlock.hints, "container-shares-host-manager");
+    return;
+  }
   let pinSnapshot;
   try {
     pinSnapshot = await withDaemonRuntimePinMigration(
@@ -460,7 +471,9 @@ export async function runNodeDaemonStatus(opts: NodeDaemonOutputOptions = {}) {
   defaultRuntime.log(`${label("Service:")} ${accent(service.label)} (${serviceStatus})`);
 
   if (command?.programArguments?.length) {
-    defaultRuntime.log(`${label("Command:")} ${infoText(command.programArguments.join(" "))}`);
+    defaultRuntime.log(
+      `${label("Command:")} ${infoText(formatServiceCommand(command.programArguments))}`,
+    );
   }
   if (command?.sourcePath) {
     defaultRuntime.log(`${label("Service file:")} ${infoText(command.sourcePath)}`);

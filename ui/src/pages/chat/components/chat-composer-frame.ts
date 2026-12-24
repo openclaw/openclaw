@@ -1,4 +1,6 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import type { EnvironmentsListResult } from "../../../../../packages/gateway-protocol/src/schema/environments.ts";
+import { hasOperatorAdminAccess } from "../../../app/operator-access.ts";
 import {
   normalizeChatSendShortcut,
   patchSettings,
@@ -141,13 +143,11 @@ export function createChatComposerContext(
   const assistantName = props.assistantName || "OpenClaw";
   const inProgressLabel = props.waitingApproval
     ? t("chat.waitingForApproval")
-    : submittedProgress?.sendState === "waiting-model"
-      ? t("chat.composer.preparingModel")
-      : streaming
-        ? t("chat.composer.responding", { name: assistantName })
-        : sendingForCurrentSession || submittedProgress
-          ? t("chat.composer.sendingMessage")
-          : t("chat.composer.working", { name: assistantName });
+    : streaming
+      ? t("chat.composer.responding", { name: assistantName })
+      : sendingForCurrentSession || submittedProgress
+        ? t("chat.composer.sendingMessage")
+        : t("chat.composer.working", { name: assistantName });
   const cancellationCaveat =
     composerRunStatus?.phase === "interrupted" && composerRunStatus.localModelMayStillBeFinishing
       ? t("chat.composer.localCancellationCaveat")
@@ -187,8 +187,29 @@ export function createChatComposerContext(
     refreshCommands: props.onSlashIntent,
     getSkillCommands: props.getSkillCommands,
   };
+  const client = props.gatewayClient;
+  const agentId = props.currentAgentId;
   const slashMenuHost: SlashMenuHost = {
     ...skillMenuHost,
+    deviceEnvironments:
+      props.connected && client && agentId && hasOperatorAdminAccess(client.auth)
+        ? async () =>
+            (
+              await client.request<EnvironmentsListResult>("environments.list", {
+                agentId,
+                includeProfiles: false,
+              })
+            ).environments
+        : undefined,
+    commitDraft: (next) => {
+      const mentions = getMentions();
+      commitMenuDraft(
+        next,
+        mentions.length
+          ? updateHumanMentions(props.getDraft?.() ?? props.draft, next, mentions)
+          : undefined,
+      );
+    },
     commandFilter: (command) => command.key !== "steer" || props.canSteerNow !== false,
     resolveArgOptions: (command) => resolveChatSlashCommandArgOptions(command, props),
     runCommand: () => submitDraft(props.getDraft?.() ?? props.draft),
@@ -589,8 +610,9 @@ export function createChatComposerContext(
     onDirectDictationStart: handleDictationStart,
   };
   const clearSlashMenu =
-    ((draftScopeChanged || !props.connected || !canCompose) &&
-      state.slashMenu.state.pendingSkillPick !== null) ||
+    draftScopeChanged ||
+    ((!props.connected || !canCompose) &&
+      (state.slashMenu.state.slashMenuOpen || state.slashMenu.state.pendingSkillPick !== null)) ||
     (props.modelSwitching && state.slashMenu.state.slashMenuCommand?.key === "think");
   const emojiEnabled =
     canCompose &&

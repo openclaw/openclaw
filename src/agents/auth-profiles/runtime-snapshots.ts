@@ -6,7 +6,10 @@ import { estimateRetainedDataSize } from "../../infra/retained-data-size.js";
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
 import { registerListener } from "../../shared/listeners.js";
 import { cloneAuthProfileStore } from "./clone.js";
-import { observeCanonicalAuthProfileCredentials } from "./credential-observation.js";
+import {
+  observeCachedCanonicalAuthProfileCredentials,
+  observeCanonicalAuthProfileCredentials,
+} from "./credential-observation.js";
 import { noteAuthProfileFileWrite, readAuthProfileDatabaseIdentity } from "./file-state.js";
 import {
   getRuntimeAuthProfileStoreMutationRevisionAtDatabasePath,
@@ -54,6 +57,17 @@ import type {
 } from "./types.js";
 
 const runtimeAuthStoreSnapshots = new Map<string, OwnedRuntimeSnapshot>();
+
+export function readRuntimeAuthProfileCredential(agentDir: string, profileId: string) {
+  const store = runtimeAuthStoreSnapshots.get(resolveRuntimeStoreKey(agentDir))?.store;
+  const credential = store?.profiles[profileId];
+  if (!store || !credential) {
+    return undefined;
+  }
+  const profiles = { [profileId]: credential };
+  observeCachedCanonicalAuthProfileCredentials(profiles);
+  return cloneAuthProfileStore({ version: store.version, profiles }).profiles[profileId];
+}
 
 export function measureRuntimeAuthProfileStores(): DiagnosticWorkerRetainedData[] {
   return [...runtimeAuthStoreSnapshots.values()].map(({ store }) =>

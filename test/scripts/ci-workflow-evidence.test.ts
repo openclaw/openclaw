@@ -714,6 +714,19 @@ describe("ci workflow guards", () => {
     );
   });
 
+  it.skipIf(process.platform === "win32")(
+    "accepts valid maturity score sources before rendering",
+    () => {
+      const { run } = step(
+        readMaturityScorecardWorkflow().jobs.publish,
+        "Validate maturity score sources",
+      );
+      expectSuccess(
+        runWorkflowShellScript(expectDefined(run, "maturity score source validation"), {}),
+      );
+    },
+  );
+
   it.skipIf(process.platform === "win32").each(["v2", "v3", "absent"] as const)(
     "Mantis readers use the owning API for %s evidence",
     (mode) => {

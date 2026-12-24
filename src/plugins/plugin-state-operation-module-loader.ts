@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { isEmbeddedStandaloneModule } from "../../cli-invocation.mjs";
 import { isPathInside } from "../infra/path-guards.js";
 import { isTypeScriptPackageEntry } from "./package-entrypoints.js";
 import {
@@ -79,6 +80,38 @@ export async function resolveBundledPluginStateOperationCaptureAsync(
   );
 }
 
+function bindBundledPluginStateOperationModules(
+  params: OperationCaptureSource,
+  instance: PluginModuleLoaderOwner,
+  artifact: Parameters<typeof bindPluginStateOperationModuleSource>[0]["artifact"],
+) {
+  bindPluginStateOperationModuleSource({
+    instance,
+    rootDir: params.rootDir,
+    source: params.source,
+    origin: "bundled",
+    artifact,
+    assertCodeCurrent: () => {
+      if (getSharedPluginCodeReloadWarning(instance)) {
+        throw new Error(
+          "Bundled plugin code changed; restart the Gateway before using state operations",
+        );
+      }
+    },
+  });
+}
+
+function embeddedPluginStateOperationModules(params: OperationCaptureSource) {
+  const bind = (instance: PluginModuleLoaderOwner) =>
+    bindBundledPluginStateOperationModules(params, instance, {
+      rootDir: params.rootDir,
+      hasSource: isEmbeddedStandaloneModule,
+      resolve: (filename) => filename,
+      prepareModule: () => [],
+    });
+  return { bind, capture: (): PluginModuleLoaderRecovery => ({ bind, async dispose() {} }) };
+}
+
 export function captureBundledPluginStateOperationModules(params: {
   rootDir: string;
   source: string;
@@ -86,6 +119,9 @@ export function captureBundledPluginStateOperationModules(params: {
   pluginSdkResolution?: PluginSdkResolutionPreference;
   preparedArtifact?: { artifact: PluginGenerationArtifact; hostRoot?: string };
 }) {
+  if (isEmbeddedStandaloneModule(params.source)) {
+    return embeddedPluginStateOperationModules(params);
+  }
   const capture = params.preparedArtifact
     ? undefined
     : resolveBundledPluginStateOperationCapture(params);
@@ -128,20 +164,7 @@ export function captureBundledPluginStateOperationModules(params: {
   };
   const bind = (instance: PluginModuleLoaderOwner) => {
     instance.onModuleDispose(release);
-    bindPluginStateOperationModuleSource({
-      instance,
-      rootDir: params.rootDir,
-      source: params.source,
-      origin: "bundled",
-      artifact,
-      assertCodeCurrent: () => {
-        if (getSharedPluginCodeReloadWarning(instance)) {
-          throw new Error(
-            "Bundled plugin code changed; restart the Gateway before using state operations",
-          );
-        }
-      },
-    });
+    bindBundledPluginStateOperationModules(params, instance, artifact);
   };
   return {
     bind(instance: PluginModuleLoaderOwner) {

@@ -1,5 +1,6 @@
 import { isOpenAIResponsesApi } from "@openclaw/ai/transports";
 import { floorPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
+import type { ThinkLevel } from "../../auto-reply/thinking.js";
 import { formatSqliteSessionFileMarker } from "../../config/sessions/legacy-sqlite-marker.js";
 import { captureOwnedTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
 import type { ContextEngineSessionTarget } from "../../context-engine/types.js";
@@ -24,6 +25,7 @@ import {
   agentSessionSetContextReplacementHook,
 } from "../sessions/agent-session-compaction.js";
 import type { AgentSession } from "../sessions/agent-session.js";
+import { CheckpointSummaryError } from "../sessions/compaction/checkpoint.js";
 import { estimateTokens } from "../sessions/compaction/compaction.js";
 import { getModelRegistryRuntime } from "../sessions/model-registry-runtime.js";
 import { DefaultResourceLoader } from "../sessions/resource-loader.js";
@@ -55,7 +57,7 @@ import { readCompactionAccountingRecorder } from "./run/compaction-accounting-br
 import { resolveEmbeddedSessionContextLimits } from "./run/session-context-limits.js";
 import { readSessionSentTools } from "./session-prompt-state.js";
 import { collectRegisteredToolNames, toSessionToolAllowlist } from "./tool-name-allowlist.js";
-import { mapThinkingLevel, mapThinkingLevelForProvider } from "./utils.js";
+import { prepareEmbeddedThinking } from "./utils.js";
 import { flushPendingToolResultsAfterIdle } from "./wait-for-idle-before-flush.js";
 
 export async function executePreparedCompactionSession(runtime: PreparedCompactionRuntime) {
@@ -67,7 +69,6 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
     agentDir,
     provider,
     modelId,
-    attemptedThinking,
     fail,
     modelRegistry,
     sandboxSessionKey,
@@ -84,7 +85,9 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
     resolvedMessageProvider,
     sessionAgentId,
   } = runtime;
-  let thinkLevel = runtime.thinkLevel;
+  const { policy, initial } = runtime.thinking;
+  const attemptedThinking = new Set<ThinkLevel>();
+  let thinking = initial;
   let compactionSessionManager: unknown = null;
 
   try {
@@ -205,7 +208,7 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
     );
 
     while (true) {
-      attemptedThinking.add(thinkLevel);
+      attemptedThinking.add(thinking.providerThinkingLevel ?? "off");
       const systemPromptText = initialSystemPromptText;
       const sessionToolAllowlist = toSessionToolAllowlist(collectRegisteredToolNames(customTools));
       let session: AgentSession | undefined;
@@ -224,7 +227,7 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
           cwd: effectiveCwd,
           modelRegistry,
           model: effectiveModel,
-          thinkingLevel: mapThinkingLevel(mapThinkingLevelForProvider(thinkLevel, effectiveModel)),
+          thinkingLevel: thinking.agentCoreThinkingLevel,
           tools: sessionToolAllowlist,
           customTools,
           sessionManager,
@@ -257,7 +260,7 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
           runtime,
           settingsManager,
           assertActive,
-          thinkLevel,
+          thinking.providerThinkingLevel,
           providerStreamFn,
           session,
         );
@@ -436,15 +439,28 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
       } catch (err) {
         const failure = resolveCompactionFailure({ error: err, abortSignal: params.abortSignal });
         assertActive();
-        const fallbackThinking = pickFallbackThinkingLevel({
-          message: formatErrorMessage(failure.error),
-          attempted: attemptedThinking,
-        });
+        const requests =
+          failure.error instanceof CheckpointSummaryError
+            ? failure.error.requestFailures
+            : [{ message: formatErrorMessage(failure.error) }];
+        let fallbackThinking: ReturnType<typeof pickFallbackThinkingLevel>;
+        for (const request of requests) {
+          fallbackThinking = pickFallbackThinkingLevel({
+            ...request,
+            model: effectiveModel,
+            attempted: attemptedThinking,
+            canRetry: policy.canRetry,
+            retryOnLevel: policy.retryOnLevel,
+          });
+          if (fallbackThinking) {
+            break;
+          }
+        }
         if (fallbackThinking) {
           log.warn(
             `[compaction] request rejected for ${provider}/${modelId}; retrying with ${fallbackThinking}`,
           );
-          thinkLevel = fallbackThinking;
+          thinking = prepareEmbeddedThinking(fallbackThinking, policy.providerLevel);
           refreshCompactionWatchdogs();
           continue;
         }

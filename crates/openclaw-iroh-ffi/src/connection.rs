@@ -39,6 +39,10 @@ impl Connection {
     pub fn remote_id(&self) -> String {
         self.inner.remote_id().to_string()
     }
+    /// UDP datagrams received on this connection, including keep-alive acknowledgements.
+    pub fn received_datagrams(&self) -> u64 {
+        self.inner.stats().udp_rx.datagrams
+    }
     pub fn tls_exporter_binding(&self) -> Result<Vec<u8>, IrohError> {
         if self.inner.alpn() != b"openclaw/tunnel/2" {
             return Err(transport("TLS channel binding requires openclaw/tunnel/2"));

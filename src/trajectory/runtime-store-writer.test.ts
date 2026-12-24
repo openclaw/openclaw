@@ -17,6 +17,8 @@ import {
 import { sessionSharingTestContext } from "../gateway/server-methods/sessions-sharing.test-support.js";
 import { trajectoryArchiveHandlers } from "../gateway/server-methods/sessions-trajectory-archive.js";
 import type { RespondFn } from "../gateway/server-methods/types.js";
+import * as databaseEngine from "../infra/database-engine/context.js";
+import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
 import { createDiagnosticEmbeddedRunOwner } from "../logging/diagnostic-run-activity.js";
 import { fileLogTransport } from "../logging/logger-file-transport.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -25,6 +27,7 @@ import {
   getOpenClawAgentDatabaseIfOpen,
   openOpenClawAgentDatabase,
 } from "../state/openclaw-agent-db.js";
+import * as execution from "../state/openclaw-agent-execution.js";
 import { runOpenClawAgentWriteAdmission } from "../state/openclaw-agent-write-admission.js";
 import {
   type OpenClawTestState,
@@ -320,6 +323,46 @@ it.each(["grows", "rolls out"])("retries a budget sweep when a selected run %s",
     expect(await read(file)).toBeUndefined();
   });
 });
+
+it.each([10, 200])(
+  "records into a held archive log without rereading its %i rows",
+  async (count) => {
+    await withTrajectoryState("held", async ({ target }) => {
+      const { sessionId } = target;
+      const history = await Promise.all(
+        Array.from({ length: count }, (_, seq) => {
+          const row = createTrajectoryEvent({
+            sessionId,
+            runId: "old",
+            seq,
+            type: "tool.result",
+            payloadSize: 8192,
+          });
+          return logs.encodeLogRecord({ ...row, line: JSON.stringify(row) }, seq, Date.now());
+        }),
+      );
+      const file = logs.trajectoryLogPath(target.storePath, sessionId);
+      await logs.publishTrajectoryLog(file, { sessionId, records: history }, () => {});
+      setRuntimeConfigSnapshot({ session: { maintenance: { trajectoryArchiveGuard: true } } });
+      const recorder = await createRecorder(target, {
+        runId: "active",
+        maxRuntimeFileBytes: 65536,
+      });
+      recorder.recordEvent("first");
+      await recorder.flush();
+      await retention.accepted;
+      const read = vi.spyOn(logs, "readTrajectoryLog");
+      for (const type of ["second", "third"]) {
+        recorder.recordEvent(type);
+        await recorder.flush();
+      }
+      expect(read).not.toHaveBeenCalled();
+      expect((await logs.readTrajectoryLog(file))?.records.map((row) => row.seq)).toEqual(
+        Array.from({ length: count + 3 }, (_, seq) => seq),
+      );
+    });
+  },
+);
 
 it
   .skipIf(process.platform === "win32")
@@ -813,6 +856,73 @@ it("preserves a run if the archive guard is enabled during cleanup", async () =>
     expect(await eventTypes(history)).toEqual(["session.ended"]);
   });
 });
+
+it.each(["committed", "unknown"] as const)(
+  "does not replay a SQL trajectory batch after a lost append response (%s)",
+  async (outcome) => {
+    await withTrajectoryState("trajectory-settlement", async ({ target }) => {
+      const selection = vi.spyOn(databaseEngine, "getDatabaseEngineSelection").mockReturnValue({
+        effectiveEngines: resolveDatabaseFamilyEngines({
+          database: { families: { agent: { engine: "postgres" } } },
+        }),
+      });
+      const recorder = await createRecorder(target).finally(() => selection.mockRestore());
+      const lost = new Error("Lost append response");
+      const capture = execution.captureOpenClawAgentDatabaseExecutionAsync;
+      vi.spyOn(execution, "captureOpenClawAgentDatabaseExecutionAsync").mockImplementationOnce(
+        async (...args) => {
+          const owner = await capture(...args);
+          return {
+            ...owner,
+            runExisting: (source, operation, options) =>
+              owner.runExisting(
+                {
+                  ...source,
+                  createAdmission(binding) {
+                    const create = source.createAdmission(binding);
+                    return (retained) => {
+                      if (outcome === "committed") {
+                        return create(retained);
+                      }
+                      const admission = create({
+                        settled: retained.settled.then(() => ({ kind: "unknown", error: lost })),
+                      });
+                      vi.spyOn(admission.admission, "committed", "get").mockReturnValue(undefined);
+                      return admission;
+                    };
+                  },
+                },
+                (worker) =>
+                  operation({
+                    execute: async (command, opts) => {
+                      await worker.execute(command, opts);
+                      throw lost;
+                    },
+                  }),
+                options,
+              ),
+          };
+        },
+      );
+      if (outcome === "committed") {
+        recorder.recordEvent("first");
+        await expect(recorder.flush()).rejects.toBe(lost);
+        recorder.recordEvent("later");
+        await recorder.flush();
+        expect(await eventTypes(target)).toEqual(["first", "later"]);
+      } else {
+        const batch = Array.from({ length: 32 }, (_, i) => `event-${i}`);
+        for (const event of batch) {
+          recorder.recordEvent(event);
+        }
+        await expect(recorder.flush()).rejects.toMatchObject({ code: "outcome-unknown" });
+        recorder.recordEvent("later");
+        await expect(recorder.flush()).rejects.toMatchObject({ code: "outcome-unknown" });
+        expect(await eventTypes(target)).toEqual(batch);
+      }
+    });
+  },
+);
 
 it("bounds 2,000 queued events while a background append awaits settlement", async () => {
   await withTrajectoryState("trajectory-long-run", async ({ target }) => {

@@ -448,6 +448,27 @@ it("retries the original remembered chat after another terminal selects Home", a
     expect(markerSends(await readFixtureLog(fixture.logPath), initialMessage)).toHaveLength(1);
   });
 }, 65_000);
+it("sends a deferred launch once when the user reopens the remembered chat before reconnect", async () => {
+  const stateDir = tempDirs.make("openclaw-tui-manual-restore-");
+  await seedRememberedSession(stateDir);
+  const fixture = await sessionFixture(stateDir, {
+    OPENCLAW_TUI_PTY_RESTORE_FAILURES: "1",
+    OPENCLAW_TUI_PTY_INITIAL_MESSAGE: "Follow up",
+    OPENCLAW_TUI_PTY_DISCONNECT_REASON: "transport loss",
+  });
+  await withFixture(fixture, async () => {
+    await fixture.containing("local ready", "session main");
+    await fixture.write(`/session ${REMEMBERED_SESSION_KEY}\r`);
+    await fixture.containing(`session ${REMEMBERED_SESSION_KEY}`);
+    await fixture.write("/session agent:main:mode-target\r");
+    await fixture.containing("session agent:main:mode-target");
+    await fixture.write("/gateway-status\r");
+    await fixture.containing("gateway reconnected after transport loss", "session mode-target");
+    expect(markerSends(await readFixtureLog(fixture.logPath), "Follow up")).toMatchObject([
+      { payload: { sessionKey: REMEMBERED_SESSION_KEY } },
+    ]);
+  });
+}, 65_000);
 it("does not send a deferred launch to Home when reconnect finds the remembered chat deleted", async ({
   signal,
 }) => {

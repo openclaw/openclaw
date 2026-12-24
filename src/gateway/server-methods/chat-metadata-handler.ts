@@ -103,6 +103,10 @@ export async function resolveChatMetadataReadParams(
       const workerInference = placement
         ? readWorkerPlacementIdentity(placement, context.workerEnvironmentService)?.inference
         : undefined;
+      const turnModel =
+        params.includeModels === false || !session.entry
+          ? undefined
+          : await read.resolveTurnModel();
       assertVisible();
       assertRequestCurrent();
       read.assertCurrent();
@@ -115,6 +119,7 @@ export async function resolveChatMetadataReadParams(
         sessionKey: session.canonicalKey,
         storePath: session.readSource?.path ?? session.storePath,
         sessionEntry: session.entry,
+        turnModel,
         ...(workerInference ? { workerInference } : {}),
         isCurrent,
         assertCurrent: () => {

@@ -48,6 +48,7 @@ import {
   createCoreGatewayMethodDescriptors,
   createGatewayMethodRegistry,
 } from "./methods/registry.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { readGatewayRequestMutationAuthority } from "./server-methods/session-mutation-guards.js";
@@ -120,19 +121,12 @@ async function createHostedCreation(
       },
       entries: { main: {}, reviewer: {} },
     },
-    gateway: {
-      roles: {
-        default: "view",
-        definitions: {
-          view: {
-            agents: ["main"],
-            scopes: ["operator.sessions.write"],
-            sessions: { others: "none" },
-            sandbox: "required",
-          },
-        },
-      },
-    },
+    gateway: gatewayWithRole("view", {
+      agents: ["main"],
+      scopes: ["operator.sessions.write"],
+      sessions: { others: "none" },
+      sandbox: "required",
+    }),
   };
   await state.writeConfig(cfg);
   setRuntimeConfigSnapshot(cfg);
@@ -749,17 +743,16 @@ describe("independent session creation tool", () => {
     }),
   );
 
-  it("retains backend role-agent, creating-run permission, and workspace restrictions", () =>
+  it("retains backend role-agent and creating-run permission restrictions and refuses a folder", () =>
     withHostedCreation(async ({ toolCreate, bindTool, keys, read, workspaceDir }) => {
       const before = await keys();
       await expect(toolCreate({ agentId: "reviewer" }, "forbidden-agent")).rejects.toThrow();
       await expect(toolCreate({ permissionMode: "full" }, "full-mode")).rejects.toThrow(
         /does not accept: permissionMode/,
       );
-      for (const cwd of ["relative", "/"]) {
-        const refused = await toolCreate({ cwd }, "outside-workspace");
-        expect(refused.details).toMatchObject({ status: "forbidden" });
-      }
+      await expect(toolCreate({ cwd: workspaceDir }, "folder")).rejects.toThrow(
+        /does not accept: cwd/,
+      );
       expect(await keys()).toEqual(before);
       const restricted = await bindTool({
         sessionPermissionPolicy: { mode: "read-only", root: workspaceDir },

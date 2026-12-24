@@ -634,6 +634,21 @@ it.each(["content", "mode", "link", "duplicate", "malformed", "larger"])(
           packSourcePackage(directory, destination);
           const tar = gunzipSync(readFileSync(path));
           const archive = (change: string) => {
+            const inventory = Buffer.alloc(1024);
+            new Header({
+              path: "package/dist/bundled-content-inventory.json",
+              type: "File",
+              size: 2,
+              mode: 0o644,
+            }).encode(inventory);
+            inventory.write("[]", 512);
+            const omitted = Buffer.alloc(512);
+            new Header({
+              path: "package/node_modules/dep/index.d.ts",
+              type: "File",
+              size: 0,
+              mode: 0o644,
+            }).encode(omitted);
             const file = Buffer.alloc(1024);
             new Header({
               path: "package/item",
@@ -649,7 +664,14 @@ it.each(["content", "mode", "link", "duplicate", "malformed", "larger"])(
               size: 0,
               linkpath: change === "link" ? "other" : "item",
             }).encode(link);
-            return Buffer.concat([file, link, ...(change === "duplicate" ? [file] : []), tar]);
+            return Buffer.concat([
+              inventory,
+              ...(scenario !== "larger" && change === "original" ? [omitted] : []),
+              file,
+              link,
+              ...(change === "duplicate" ? [file] : []),
+              tar,
+            ]);
           };
           original = gzipSync(archive("original"), { level: 0 });
           writeFileSync(path, original);
@@ -713,10 +735,11 @@ it("packs repeated core files together without changing any file", () => {
   expect(prepared.tarballSha256).toBe(hash(readFileSync(path)));
 });
 
-it("drops bundled type and map files unless the package inventory lists them", () => {
+it("trims only unlisted third-party development files even when recompression is larger", () => {
   const fixture = packageSourceFixture("2026.8.33");
   const files = [
     "dist/index.d.ts",
+    "node_modules/@openclaw/ai/dist/index.d.mts",
     "node_modules/dep/index.js",
     "node_modules/dep/index.d.ts",
     "node_modules/dep/index.js.map",
@@ -725,6 +748,7 @@ it("drops bundled type and map files unless the package inventory lists them", (
   ];
   const prepared = npm.prepareNpmPackageBundle({
     ...fixture,
+    gzipCore: (tar: Buffer) => gzipSync(tar, { level: 0 }),
     runRootPack(directory: string, destination: string) {
       const staging = tempDirs.make("npm-package-staging-");
       const add = (name: string, contents: Buffer | string) => {
@@ -759,6 +783,7 @@ it("drops bundled type and map files unless the package inventory lists them", (
     "package/package.json",
     "package/dist/bundled-content-inventory.json",
     "package/dist/index.d.ts",
+    "package/node_modules/@openclaw/ai/dist/index.d.mts",
     "package/node_modules/dep/index.js",
     "package/node_modules/listed/index.d.ts",
   ]);

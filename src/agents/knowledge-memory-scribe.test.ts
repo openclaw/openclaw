@@ -112,13 +112,13 @@ it("requires every listed note while allowing an absent MEMORY.md", async () => 
     async () => daily,
   );
   expect(work.report()).toMatch(/needs attention.*MEMORY.md.*memory notes/);
-  await work.observe(checked, undefined, ["MEMORY.md"]);
+  let next = await work.observe(checked, undefined, ["MEMORY.md"]);
   expect(work.report()).toMatch(/^Scribe status: needs attention/);
   for (const path of daily.slice(1)) {
-    expect(work.continueIncomplete("Scribe status: done")).toContain(path);
+    expect(next).toContain(path);
     await work.observe(checked, undefined, [path]);
     expect(work.report()).toMatch(/^Scribe status: needs attention/);
-    await work.observe({ files: [{ path, sha256: "b" }], completed: [path] });
+    next = await work.observe({ files: [{ path, sha256: "b" }], completed: [path] });
   }
   expect(work.report()).toMatch(/status: done/);
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -299,10 +299,7 @@ it.each(["host", "sandbox"] as const)(
       JSON.stringify({ path: readPath }),
     );
     await page(1);
-    expect(work.continueIncomplete("Scribe status: failed")).toBeUndefined();
-    expect(work.continueIncomplete("Scribe status: done")).toContain(
-      JSON.stringify({ path: readPath, offset: 2 }),
-    );
+    expect(await canComplete()).toContain(JSON.stringify({ path: readPath, offset: 2 }));
     await work.observe({ completed: [] }, target);
     expect(work.report()).toContain("Couldn’t confirm whether 1 file finished copying.");
     await page(3);

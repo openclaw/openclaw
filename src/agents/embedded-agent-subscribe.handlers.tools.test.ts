@@ -2088,6 +2088,25 @@ describe("messaging tool media URL tracking", () => {
     },
   );
 
+  it("keeps partial delivery on the target after middleware replaces details", async () => {
+    const { ctx } = createTestContext();
+    ctx.consumeToolSendReceipt = () => ({
+      details: {
+        messageDelivery: { status: "settled", partialDelivery: true, createdThreadIds: [] },
+      },
+    });
+    await executeTool(ctx, {
+      toolName: "message",
+      toolCallId: "tool-partial-album",
+      args: { action: "send", channel: "telegram", to: "123", message: "Album" },
+      isError: true,
+      result: { details: { redacted: true } },
+    });
+    expect(ctx.state.messagingToolSentTargets).toMatchObject([
+      { text: "Album", partialDelivery: true },
+    ]);
+  });
+
   it("does not commit dry-run or external message sends as internal-ui source replies", async () => {
     const { ctx } = createTestContext();
 

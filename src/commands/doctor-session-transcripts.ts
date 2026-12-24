@@ -14,6 +14,7 @@ import {
 } from "../config/sessions/legacy-transcript-repair.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { HealthFinding, HealthRepairEffect } from "../flows/health-checks.js";
+import { isTruthyEnvValue } from "../infra/env.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { isHistoricalSessionSqliteMigrationIssue } from "../infra/session-sqlite-migration-issues.js";
 import { listExistingAgentDatabaseTargets } from "../infra/session-sqlite-migration-readers.js";
@@ -25,6 +26,7 @@ import type {
   MigrationMessages,
   PreparedPostSessionPluginMigration,
 } from "../infra/state-migrations.types.js";
+import { resolveUpdateRehearsalRoot } from "../infra/update-rehearsal-paths.js";
 import { repairCanonicalSessionKeys } from "./doctor-session-canonical-keys.js";
 import { repairLegacyDashboardChatTypes } from "./doctor-session-dashboard-chat-type.js";
 import {
@@ -252,6 +254,20 @@ export async function noteSessionTranscriptHealth(options?: {
       apply:
         params.shouldRepair && (!legacyMainSessionResult.armed || legacyMainSessionResult.complete),
     });
+    if (
+      !isTruthyEnvValue(params.env.OPENCLAW_UPDATE_IN_PROGRESS) &&
+      !resolveUpdateRehearsalRoot(params.env)
+    ) {
+      const { planLegacyWorkerPrompts } = await import("./doctor-session-legacy-worker-prompts.js");
+      const plan = await planLegacyWorkerPrompts(rowRepairParams);
+      const prompts = params.shouldRepair
+        ? await plan.apply()
+        : { changes: plan.notices, warnings: plan.warnings };
+      if (prompts.changes.length || prompts.warnings.length) {
+        params.onWarnings?.(prompts.warnings);
+        note([...prompts.changes, ...prompts.warnings].join("\n"), "Saved worker instructions");
+      }
+    }
     return {
       legacyMainSessionResult,
       canonicalKeyReport,

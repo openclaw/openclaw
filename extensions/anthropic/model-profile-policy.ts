@@ -4,6 +4,7 @@ import {
   resolveClaudeMythos5ModelIdentity,
   resolveClaudeOpus55ModelIdentity,
   resolveClaudeOpus5ModelIdentity,
+  resolveClaudeOpusSonnet56ModelIdentity,
   resolveClaudeSonnet55ModelIdentity,
   resolveClaudeSonnet5ModelIdentity,
 } from "openclaw/plugin-sdk/claude-model-runtime";
@@ -12,6 +13,9 @@ import type { ProviderModelProfileClassesContext } from "openclaw/plugin-sdk/plu
 type ClaudeModelRef = Parameters<typeof resolveClaudeOpus5ModelIdentity>[0];
 
 function releaseName(ref: ClaudeModelRef) {
+  if (resolveClaudeOpusSonnet56ModelIdentity(ref)) {
+    return "anthropic-opus-sonnet-5-6";
+  }
   const identity =
     resolveClaudeOpus5ModelIdentity(ref) ??
     resolveClaudeSonnet5ModelIdentity(ref) ??

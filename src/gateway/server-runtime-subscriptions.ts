@@ -404,6 +404,9 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
             lifecycleGeneration === eventLifecycleGeneration)
         ) {
           setRpcSourceTerminalProjection(entry, terminal);
+          if (!terminal) {
+            entry.adapter.sessionLifecycleState = "started";
+          }
           entry.adapter.projectSessionTerminalObservedAt = observedAt;
           if (
             definitiveTerminal &&
@@ -411,6 +414,8 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
             !isAgentLifecycleYieldedWaiting(evt.data)
           ) {
             markChatAbortTerminalOutcome(entry);
+            entry.adapter.suppressErrorNotice =
+              evt.data.suppressErrorNotice === true ? true : undefined;
             if (evt.data.completionSource === "reply-dispatch") {
               entry.adapter.terminalErrorDetail = projectLifecycleChatErrorDetail(evt.data);
             }
@@ -471,6 +476,7 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
           : {};
         const prepareLifecyclePersistence = (sessionKey: string, agentId = sessionAgentId) => {
           const presentation = trackedEntry?.adapter.chatFailurePresentation;
+          const terminalStatus = resolveSessionLifecycleTerminal(evt).status;
           if (
             presentation &&
             definitiveTerminal &&
@@ -488,7 +494,7 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
                 { sessionKey, agentId },
               ),
             ) === trackedEntry &&
-            resolveSessionLifecycleTerminal(evt).status === "failed" &&
+            (terminalStatus === "failed" || terminalStatus === "timeout") &&
             evt.data.suppressErrorNotice !== true &&
             evt.data.errorKind !== "state_contention" &&
             resolvePublicLifecycleErrorNotice(evt.data)?.source !== "policy" &&
@@ -499,6 +505,9 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
             presentation.event = evt;
           }
           const persistence = sessionLifecyclePersistence.observe({
+            queuedCancellation:
+              terminalEntries?.get(evt.runId)?.adapter.sessionLifecycleState ===
+                "cancelled-while-queued" && evt.data.startedAt === undefined,
             sessionKey,
             ...(agentId ? { agentId } : {}),
             event: evt,
@@ -640,6 +649,9 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
   };
 
   const transcriptUnsub = onInternalSessionTranscriptUpdate((evt) => {
+    if (evt.modelPromptProjectionOnly) {
+      return;
+    }
     const releaseRoot = retainGatewayRootWorkAdmissionContinuation();
     const agentHandler = agentEventHandlerLoader.peek();
     const sourcePublication = agentHandler ? createDeferredCore<boolean>() : undefined;

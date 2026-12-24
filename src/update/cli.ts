@@ -427,8 +427,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       if (connection) {
         followedActivation = true;
         const releaseAdmission = opts.json ? record.origin.releaseAdmission : undefined;
-        record =
-          (await followRun(record.runId, connection, logProgress, deadline, record)) ?? record;
+        record = await followRun(record.runId, connection, logProgress, deadline, record);
         if (record && releaseAdmission) {
           record = { ...record, origin: { ...record.origin, releaseAdmission } };
         }
@@ -628,7 +627,6 @@ async function requestGatewayUpdate(
           );
         }
       },
-      timeoutMs: requireUpdateBudget(requestDeadline),
     });
     if (!response.runId) {
       if (restoreChannel && !consentRetry) {

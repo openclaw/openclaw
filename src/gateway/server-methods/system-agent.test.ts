@@ -28,6 +28,7 @@ import type { ActivateSetupInferenceParams } from "../../system-agent/setup-infe
 import * as workerConversation from "../../system-agent/worker-conversation.js";
 import type { SystemAgentWorkerRunTarget } from "../../system-agent/worker-session.js";
 import type { WizardPrompter } from "../../wizard/prompts.js";
+import { expectRpcFailure, expectRpcSuccess } from "../rpc-frame.test-support.js";
 import { withGatewayWorkerSessionAdmission } from "../server-worker-placement-dispatch-admission.js";
 import { createRequiredWorkerSessionPreparation } from "../server-worker-required-profile.js";
 import { resolveWorkerTurnTranscriptTarget } from "../worker-environments/worker-turn-transcript-target.js";
@@ -255,14 +256,11 @@ describe("openclaw.chat", () => {
 
     const call = await callChat(makeContext(sessions), { sessionId: "s1" });
 
-    expect(call).toMatchObject({
-      ok: false,
-      error: {
-        code: "UNAVAILABLE",
-        message: "OpenClaw requires working inference: no configured model",
-        details: {
-          code: "system_agent_inference_unavailable",
-        },
+    expectRpcFailure(call, {
+      code: "UNAVAILABLE",
+      message: "OpenClaw requires working inference: no configured model",
+      details: {
+        code: "system_agent_inference_unavailable",
       },
     });
     expect(sessions.size).toBe(0);
@@ -301,9 +299,9 @@ describe("openclaw.chat", () => {
       },
     );
 
-    expect(await callChat(context, { sessionId: "caller-chosen" })).toMatchObject({
-      ok: false,
-      error: { code: "UNAVAILABLE", details: { code: "system_agent_inference_unavailable" } },
+    expectRpcFailure(await callChat(context, { sessionId: "caller-chosen" }), {
+      code: "UNAVAILABLE",
+      details: { code: "system_agent_inference_unavailable" },
     });
     const target = expectDefined(captured, "probe target");
     expect(target.target.sessionKey).not.toContain("caller-chosen");
@@ -368,14 +366,11 @@ describe("openclaw.chat", () => {
       await entered.promise;
       settings.device = "second";
       finish.resolve();
-      expect(await pending).toMatchObject({
-        ok: true,
-        payload: { reply: "worker reply" },
-      });
+      expectRpcSuccess(await pending, { reply: "worker reply" });
       expect(ask.mock.calls[0]![0].sessionTarget).toEqual(ask.mock.calls[1]![0].sessionTarget);
-      expect(await chat("Continue")).toMatchObject({
-        ok: false,
-        error: { code: "UNAVAILABLE", details: { code: "system_agent_session_invalidated" } },
+      expectRpcFailure(await chat("Continue"), {
+        code: "UNAVAILABLE",
+        details: { code: "system_agent_session_invalidated" },
       });
       expect(ask).toHaveBeenCalledTimes(2);
       // Each answer is a Gateway-run turn with Gateway inference, gated on the required node
@@ -821,6 +816,7 @@ describe("openclaw.chat", () => {
           setting: { path: ["accounts", "name.with.dots"], label: "Account" },
         },
       },
+      assertCurrent: expect.any(Function),
     });
   });
 
@@ -840,7 +836,9 @@ describe("openclaw.chat", () => {
       });
 
       expect(call.ok).toBe(true);
-      expect(handle).toHaveBeenCalledWith("Status please.");
+      expect(handle).toHaveBeenCalledWith("Status please.", {
+        assertCurrent: expect.any(Function),
+      });
     },
   );
 
@@ -859,6 +857,7 @@ describe("openclaw.chat", () => {
     expect(call.ok).toBe(true);
     expect(handle).toHaveBeenCalledWith("Help with this", {
       uiContext: { page: "plugin-settings" },
+      assertCurrent: expect.any(Function),
     });
   });
 
@@ -880,6 +879,7 @@ describe("openclaw.chat", () => {
     });
     expect(handle).toHaveBeenCalledWith("Help with this", {
       uiContext: { page: "plugin-settings", plugin: { id: "example", name: "Example" } },
+      assertCurrent: expect.any(Function),
     });
   });
 
@@ -998,13 +998,10 @@ describe("openclaw.chat", () => {
 
     const failed = await callChat(context, { sessionId: "s1", message: "status please" });
 
-    expect(failed).toMatchObject({
-      ok: false,
-      error: {
-        code: "UNAVAILABLE",
-        message: expect.stringContaining("workspace owner openclaw is missing from the roster"),
-        details: { code: "system_agent_session_invalidated" },
-      },
+    expectRpcFailure(failed, {
+      code: "UNAVAILABLE",
+      message: expect.stringContaining("workspace owner openclaw is missing from the roster"),
+      details: { code: "system_agent_session_invalidated" },
     });
     expect(dispose).toHaveBeenCalledOnce();
     expect(sessions.has("s1")).toBe(false);

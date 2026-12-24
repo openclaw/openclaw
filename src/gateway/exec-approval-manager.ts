@@ -371,9 +371,6 @@ export class ExecApprovalManager<
         options.operatorReview &&
         localResolutionSource === "operator"
       ) {
-        if (options.operatorReview.note) {
-          localEntry.record.decisionNote = options.operatorReview.note;
-        }
         publishApprovalDecision(
           localEntry.record,
           decision,
