@@ -11,7 +11,7 @@ import { configFor } from "./model-auth.fixtures.test-support.js";
 import { providerConfig } from "./model-catalog-fixtures.test-support.js";
 import {
   hasResolvedThinkingCatalogEntry,
-  resolveCandidateThinkingLevel,
+  prepareCandidateThinkingPolicy,
   resolveEffectiveAgentRuntime,
 } from "./thinking-runtime.js";
 
@@ -318,12 +318,11 @@ describe("resolveEffectiveAgentRuntime", () => {
 
   it("keeps a supported candidate level unchanged", () => {
     expect(
-      resolveCandidateThinkingLevel({
+      prepareCandidateThinkingPolicy({
         cfg: {},
         provider: "demo",
         modelId: "demo-model",
-        level: "medium",
-      }),
+      }).select("medium").level,
     ).toBe("medium");
   });
 
@@ -331,12 +330,11 @@ describe("resolveEffectiveAgentRuntime", () => {
     const requested = "ultra" as const;
 
     expect(
-      resolveCandidateThinkingLevel({
+      prepareCandidateThinkingPolicy({
         cfg: {},
         provider: "demo",
         modelId: "demo-model",
-        level: requested,
-      }),
+      }).select(requested).level,
     ).toBe("ultra");
   });
 
@@ -354,20 +352,18 @@ describe("resolveEffectiveAgentRuntime", () => {
     const requested = "ultra" as const;
 
     expect(
-      resolveCandidateThinkingLevel({
+      prepareCandidateThinkingPolicy({
         cfg,
         provider: "openai",
         modelId: "gpt-5.6-luna",
-        level: requested,
-      }),
+      }).select(requested).level,
     ).toBe("ultra");
     expect(
-      resolveCandidateThinkingLevel({
+      prepareCandidateThinkingPolicy({
         cfg,
         provider: "openai",
         modelId: "gpt-5.6-sol",
-        level: requested,
-      }),
+      }).select(requested).level,
     ).toBe("ultra");
   });
 });

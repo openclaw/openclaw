@@ -195,7 +195,7 @@ describe("runNodeDaemonInstall", () => {
       commands: ["fixture.read"],
     });
     mocks.isSystemdUserServiceAvailable.mockResolvedValue(true);
-    mocks.resolveSystemdUserServiceAccount.mockReturnValue("pi");
+    mocks.resolveSystemdUserServiceAccount.mockResolvedValue("pi");
     mocks.readSystemdUserLingerStatus.mockResolvedValue({ user: "pi", linger: "no" });
   });
 
@@ -512,7 +512,7 @@ describe("runNodeDaemonInstall", () => {
     });
     await runNodeDaemonInstall({ force, json });
     const warning =
-      "Systemd lingering is disabled for pi. The node service will stop when you log out. Run: sudo loginctl enable-linger pi";
+      "Systemd lingering is disabled for pi. The node service can stop after the last login session ends. Run: sudo loginctl enable-linger pi";
     const message = force
       ? expect.stringContaining("Service command:")
       : "Node service already loaded.";
@@ -563,6 +563,14 @@ describe("runNodeDaemonStatus", () => {
     mocks.service.isLoaded.mockResolvedValue(true);
     mocks.service.readCommand.mockResolvedValue(null);
     mocks.service.readRuntime.mockResolvedValue({ status: "running" });
+  });
+
+  it("keeps spaces and empty arguments distinct in the service command", async () => {
+    useLinuxPlatform();
+    const programArguments = ["node", "Build Box", ""];
+    mocks.service.readCommand.mockResolvedValue({ programArguments });
+    await runNodeDaemonStatus();
+    expect(output("log")).toContain("Command: node 'Build Box' ''");
   });
 
   it.each([

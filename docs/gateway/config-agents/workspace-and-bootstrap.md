@@ -152,6 +152,38 @@ Maximum total characters across all bootstrap files. Default: `60000`.
 
 Per-agent override: `agents.entries.*.bootstrapTotalMaxChars`.
 
+## `agents.entries.*.sharedAgentsDir`
+
+Directory with an `AGENTS.md` to load along with the agent's workspace `AGENTS.md`. Use
+it to share one set of instructions between agents, or with coding tools that read
+`~/.agents/AGENTS.md`. Off by default.
+
+```json5
+{
+  agents: {
+    entries: {
+      main: { sharedAgentsDir: "~/.agents" },
+    },
+  },
+}
+```
+
+- It reaches the same sessions as the workspace `AGENTS.md`, including group chats and
+  subagents. Leave it off for agents that must not see personal instructions.
+- Light context for automations leaves it out. So does `contextInjection: "never"`, but only
+  on the built-in runtime. To stop sharing on every runtime, remove `sharedAgentsDir`.
+- Where the two files conflict, the agent is told to follow the workspace one.
+- `AGENTS.md` can be a symlink to another file named `AGENTS.md`.
+- It counts toward `agents.defaults.bootstrapTotalMaxChars` and gets the space the workspace
+  files leave, so a long shared file is shortened first.
+- If the file is missing, the agent runs without it and logs a warning.
+- On the built-in, Codex and Copilot runtimes, edits apply on the next turn. After you
+  remove the file or the setting, an open Codex chat still has the old rules in its history
+  and can follow them. Start a new chat to drop them.
+- Runtimes that send instructions only when a session starts, such as Agents API, Muse and
+  ACP agents, keep the shared rules an open session started with. Edits and removal apply to
+  new sessions.
+
 ## `agents.entries.*.sharedUserDir`
 
 Directory with a `USER.md` that several agents share. The agent loads that file
