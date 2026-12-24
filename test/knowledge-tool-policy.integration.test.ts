@@ -498,7 +498,7 @@ it.each([
   ["changed words", "Load tests need staging data.", undefined],
   [
     "joined list items",
-    "The sync moved to Tuesdays. Lesson: load tests need production data",
+    "The sync moved to Tuesdays. - Lesson: load tests need production data",
     undefined,
   ],
   ["joined paragraphs", "Book the lab first. Soak tests need approval.", undefined],

@@ -196,17 +196,17 @@ export function dailyNoteClaims(sourcePath: string, learning: MemoryImportLearni
       const value = item[field];
       const relative = item.sourceRelativeDates?.[field];
       if (relative) {
-        const quote = sourcePassage(learning.excerpt, relative.quote)?.replace(/\s+/gu, " ");
         if (
           !value ||
           !validSourceDate(day) ||
-          !quote?.trim() ||
+          !relative.quote.trim() ||
           !relative.expression.trim() ||
-          !quote.includes(relative.expression.replace(/\s+/gu, " "))
+          !learning.excerpt.includes(relative.quote) ||
+          !relative.quote.includes(relative.expression)
         ) {
           return false;
         }
-        if (!mentionsCalendarDate(quote)) {
+        if (!mentionsCalendarDate(relative.quote)) {
           return true;
         }
       }
@@ -286,7 +286,8 @@ const extractedItem = Type.Object(
 
 const PUNCTUATION = ".,;:!?'\"“”‘’";
 const WORD_GAP = `(?:[^\\S\\r\\n\\u2028\\u2029]|[${PUNCTUATION}])`;
-const LINE_WRAP = "(?<!^[^\\S\\r\\n]*#{1,6}\\s[^\\r\\n]*)\\r?\\n(?![^\\S\\r\\n]*#{1,6}\\s)";
+const LINE_WRAP =
+  "(?<!^[^\\S\\r\\n]*#{1,6}\\s[^\\r\\n]*)\\r?\\n(?![^\\S\\r\\n]*(?:#{1,6}|[-*+>|]|\\d{1,3}[.)])\\s)";
 
 function sourcePassage(source: string, quotation: string) {
   if (source.includes(quotation)) {
@@ -383,7 +384,12 @@ export const memoryNoteExtraction = {
               occurred_at: { quote: excerpt, expression: today },
             };
           } else if (Check(relativeDate, evidence)) {
-            candidate.sourceRelativeDates = { ...claim.sourceRelativeDates, [field]: evidence };
+            const quote = sourcePassage(excerpt, evidence.quote) ?? evidence.quote;
+            const expression = sourcePassage(quote, evidence.expression) ?? evidence.expression;
+            candidate.sourceRelativeDates = {
+              ...claim.sourceRelativeDates,
+              [field]: { quote, expression },
+            };
           } else {
             continue;
           }
