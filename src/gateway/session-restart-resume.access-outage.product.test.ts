@@ -63,10 +63,17 @@ it.for(["new message", "stop", "failed stop", "handoff"] as const)(
       await runQaGatewayFixture(
         async () => {
           await fixture.start();
+          // Keep automatic title requests from impersonating the interrupted chat turn.
+          await fixture.client.request("sessions.patch", {
+            key: target.sessionKey,
+            label: "Outage",
+          });
           await send(RUNNING);
           await withinTest(reached.promise, signal);
           await send(FOLLOW_UP);
           const before = fixture.requests.length;
+          expect(before).toBe(1);
+          expect(fixture.requests[0]).not.toContain("conversationLabelSource");
           using authority = vi.spyOn(systemTurnAuthority, "prepareSessionSystemTurnAuthority");
           using handoff = vi.spyOn(sessionEventTarget, "prepareSessionEventTargetForHost");
           if (scenario === "handoff") {
