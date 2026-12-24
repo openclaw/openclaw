@@ -40,6 +40,10 @@ the launch row and asks you to wait for a sub-agent to finish.
 
 ### Delivery backlog
 
+If the model runtime changes during initial preparation of a parent continuation,
+OpenClaw can make up to three preparation attempts. These attempts keep the
+original timeout and respect Stop. They do not repeat a turn that has started.
+
 Suspended completion deliveries do not block new work or change active-run
 limits. OpenClaw warns when the delivery backlog reaches 25, and again when the
 count changes at or above that threshold. The backlog never discards results.
