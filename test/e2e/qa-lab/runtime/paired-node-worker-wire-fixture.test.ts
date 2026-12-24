@@ -358,6 +358,7 @@ it("settles plugin requests during shutdown and dispatches recovery on the repla
   nodeCleanup.closeSupervisor.mockClear();
   nodeCleanup.closeState.mockClear();
   const root = tempDirs.make("openclaw-paired-node-dispatch-");
+  const stateDir = path.join(root, "dispatch-state");
   const host = await createPairedNodeWorkerHost({
     gateway: {
       wsUrl: "ws://fixture.invalid",
@@ -366,6 +367,7 @@ it("settles plugin requests during shutdown and dispatches recovery on the repla
     },
     operator,
     root,
+    workerEnv: { OPENCLAW_STATE_DIR: stateDir },
     pluginRuntime: {
       manifest: { caps: ["fixture"], commands: [command] },
       workerHostingEnabled: false,
@@ -462,7 +464,7 @@ it("settles plugin requests during shutdown and dispatches recovery on the repla
   const shutdown = host.stop();
   finishShutdownInvoke.resolve();
   await shutdown;
-  expect(nodeCleanup.closeState).toHaveBeenCalledExactlyOnceWith(path.join(root, "node-state"));
+  expect(nodeCleanup.closeState).toHaveBeenCalledExactlyOnceWith(stateDir);
   expect(nodeCleanup.closeSupervisor).toHaveBeenCalledBefore(nodeCleanup.closeState);
   expect(replacementClient.connected).toBe(false);
   expect(delivered).not.toHaveBeenCalled();

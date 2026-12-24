@@ -12,6 +12,7 @@ import {
   GATEWAY_CLIENT_NAMES,
 } from "../../../../packages/gateway-protocol/src/client-info.js";
 import { WORKER_BUNDLE_PREWARM_VERSION } from "../../../../packages/gateway-protocol/src/schema/worker-admission.js";
+import { resolveStateDir } from "../../../../src/config/state-dir.js";
 import type { OpenClawConfig } from "../../../../src/config/types.openclaw.js";
 import type { DeviceIdentity } from "../../../../src/infra/device-identity.js";
 import {
@@ -520,15 +521,15 @@ export async function createPairedNodeWorkerHost(
   if (options.pluginRuntime?.manifest.commands.includes("system.run")) {
     await prepareCommandReviewState(label, options.gateway.wsUrl);
   }
-  const nodeStateDir = path.join(options.root, `${label}-state`);
-  const nodeHostRoot = path.join(nodeStateDir, "node-host");
   const nodeEnv = {
     ...process.env,
     HOME: path.join(options.root, `${label}-home`),
     NODE_DISABLE_COMPILE_CACHE: undefined,
-    OPENCLAW_STATE_DIR: nodeStateDir,
+    OPENCLAW_STATE_DIR: path.join(options.root, `${label}-state`),
     ...options.workerEnv,
   };
+  const nodeStateDir = resolveStateDir(nodeEnv);
+  const nodeHostRoot = path.join(nodeStateDir, "node-host");
   await fs.mkdir(options.root, { recursive: true, mode: 0o700 });
   await fs.mkdir(nodeEnv.HOME, { recursive: true, mode: 0o700 });
   const workspace = new NodeWorkerWorkspaceRuntime({
