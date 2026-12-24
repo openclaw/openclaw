@@ -357,9 +357,10 @@ export async function channelsCapabilitiesCommand(
       const enabledLabel = report.enabled === false ? "disabled" : "enabled";
       lines.push(`Status: ${configuredLabel}, ${enabledLabel}`);
     }
-    const formattedProbeLines = report.plugin.status?.formatCapabilitiesProbe?.({
-      probe: report.probe,
-    });
+    const formattedProbeLines =
+      report.probe === undefined
+        ? undefined
+        : report.plugin.status?.formatCapabilitiesProbe?.({ probe: report.probe });
     const probeLines = formattedProbeLines?.length
       ? formattedProbeLines
       : formatGenericProbeLines(report.probe);
