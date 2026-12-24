@@ -532,6 +532,67 @@ describe("DebugProxyCaptureStore", () => {
     },
   );
 
+  it.each([
+    [Buffer.from(" a "), "a"],
+    [Buffer.from("a"), "\u00a0a"],
+    [Buffer.from("\t"), "other"],
+  ] as const)(
+    "preserves both sessions when deletion would normalize a converted ID (%#)",
+    (first, second) => {
+      const { dbPath, blobDir } = createLegacyCapture([first, second]);
+      expect(() => getDebugProxyCaptureStore(dbPath, blobDir)).toThrow(
+        /Check a copy.*blank or padded session IDs/u,
+      );
+      using db = openNodeSqliteDatabase(dbPath);
+      expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 0 });
+      expect(
+        db
+          .prepare(`
+            SELECT typeof(s.id) AS type, hex(s.id) AS bytes, s.started_at, e.flow_id
+            FROM capture_sessions AS s JOIN capture_events AS e ON e.session_id = s.id
+            ORDER BY s.started_at
+          `)
+          .all(),
+      ).toEqual([
+        {
+          type: "blob",
+          bytes: first.toString("hex").toUpperCase(),
+          started_at: 7,
+          flow_id: "flow-0",
+        },
+        {
+          type: "text",
+          bytes: Buffer.from(second).toString("hex").toUpperCase(),
+          started_at: 8,
+          flow_id: "flow-1",
+        },
+      ]);
+    },
+  );
+
+  it("rejects a converted payload reference that deletion would trim", () => {
+    const { dbPath, blobDir } = createLegacyCapture(["legacy"]);
+    {
+      using legacy = openNodeSqliteDatabase(dbPath);
+      legacy.exec("UPDATE capture_events SET data_blob_id = CAST(' payload ' AS BLOB)");
+    }
+    expect(() => getDebugProxyCaptureStore(dbPath, blobDir)).toThrow(
+      /Check a copy.*blank or padded blob IDs/u,
+    );
+    using db = openNodeSqliteDatabase(dbPath);
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 0 });
+    expect(
+      db
+        .prepare(
+          "SELECT typeof(data_blob_id) AS type, hex(data_blob_id) AS bytes FROM capture_events",
+        )
+        .get(),
+    ).toEqual({
+      type: "blob",
+      bytes: "207061796C6F616420",
+    });
+  });
+
   it("refuses to attach an orphan to a session with the same bytes", () => {
     const { dbPath, blobDir } = createLegacyCapture([Buffer.from("a")]);
     {

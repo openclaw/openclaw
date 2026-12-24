@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { applyPrivateModeSync } from "../infra/private-mode.js";
 import {
@@ -10,7 +11,7 @@ import {
 } from "../infra/sqlite-database-admission.js";
 import { resolveSqliteDatabaseFilePaths } from "../infra/sqlite-files.js";
 import {
-  createSqliteTextRoundTripCheck,
+  createSqliteLosslessTextDecoder,
   migrateSqliteSchemaToStrictInTransaction,
   withSqliteForeignKeysDisabled,
 } from "../infra/sqlite-strict.js";
@@ -112,13 +113,22 @@ const LEGACY_CAPTURE_IDS_SQL = `
 function assertLegacyCaptureIds(db: DatabaseSync) {
   // An event without a session must stay unassociated, even if only one table
   // needs conversion. Check the full namespace before replacing either table.
-  const roundTrips = createSqliteTextRoundTripCheck(db);
+  const decode = createSqliteLosslessTextDecoder(db);
   for (const { kind, bytes, variants } of db.prepare(LEGACY_CAPTURE_IDS_SQL).iterate()) {
     const conflict = Number(variants) > 1;
-    if (conflict || !roundTrips(bytes)) {
+    const id = decode(bytes);
+    // Session deletion trims both session and payload IDs and skips blanks.
+    // A listed key must still identify itself when passed back for deletion.
+    const changesOnDelete = kind !== "flow" && normalizeOptionalString(id) !== id;
+    if (conflict || id === undefined || changesOnDelete) {
+      const problem = conflict
+        ? "conflicting"
+        : id === undefined
+          ? "invalid text in"
+          : "blank or padded";
       throw new Error(
         "Stopped the legacy capture migration to preserve event associations. " +
-          `Check a copy of the database for ${conflict ? "conflicting" : "invalid text in"} ${String(kind)} IDs before retrying.`,
+          `Check a copy of the database for ${problem} ${String(kind)} IDs before retrying.`,
       );
     }
   }

@@ -343,15 +343,15 @@ export function withSqliteForeignKeysDisabled<T>(db: DatabaseSync, fn: () => T):
 
 // Bind the driver's decoded text back into the same database. SQLite casts
 // alone preserve malformed bytes that JavaScript cannot distinguish.
-export function createSqliteTextRoundTripCheck(db: DatabaseSync) {
+export function createSqliteLosslessTextDecoder(db: DatabaseSync) {
   const decode = db.prepare("SELECT CAST(? AS TEXT) AS value");
   const matches = db.prepare("SELECT 1 WHERE CAST(? AS BLOB) = ?");
   return (bytes: unknown) => {
     if (!isUint8Array(bytes)) {
-      return false;
+      return undefined;
     }
     const text = decode.get(bytes)?.value;
-    return typeof text === "string" && Boolean(matches.get(text, bytes));
+    return typeof text === "string" && matches.get(text, bytes) ? text : undefined;
   };
 }
 
@@ -377,10 +377,10 @@ function assertLosslessTextCopy(
     return;
   }
   const rows = db.prepare(`SELECT ${columns.join(", ")} FROM ${source}`);
-  const roundTrips = createSqliteTextRoundTripCheck(db);
+  const decode = createSqliteLosslessTextDecoder(db);
   for (const row of rows.iterate()) {
     for (const [name, bytes] of Object.entries(row)) {
-      if (bytes !== null && !roundTrips(bytes)) {
+      if (bytes !== null && decode(bytes) === undefined) {
         throw new Error(
           `Column ${quoteSqliteIdentifier(name)} contains bytes that cannot round-trip as text`,
         );
