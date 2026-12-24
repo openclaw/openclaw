@@ -8,6 +8,7 @@ import type { ChatThreadProps } from "./chat-thread-interactions.ts";
 import type { TranscriptRow } from "./chat-transcript-layout.ts";
 import { createTranscriptMemo, transcriptArraysEqual } from "./chat-transcript-memo.ts";
 
+const linkedSpeech = createTranscriptMemo<Map<string, RealtimeTalkConversationEntry>>();
 const persistedMessageIds = createTranscriptMemo<Set<string | null>>();
 const visibleSuccessors = createTranscriptMemo<Map<string | null, string>>();
 
@@ -31,9 +32,32 @@ export function projectRealtimeTalkConversation(
       [],
       () => new Set(props.messages.map(persistedMessageEntryId)),
     );
+  // A virtualized answer can outlive the projection that created it. Read from
+  // the call owner directly so a history refresh cannot freeze its caption.
+  const { readRealtimeTalkConversation } = props;
+  const liveSpeech = (id: string | null) => {
+    const entries = readRealtimeTalkConversation?.();
+    if (!id || !entries?.length) {
+      return undefined;
+    }
+    const messages = props.messages;
+    return linkedSpeech(entries, [messages], () => {
+      const speech = new Map<string, RealtimeTalkConversationEntry>();
+      for (const entry of entries) {
+        const reply = entry.findConsultReply?.(messages);
+        if (
+          reply?.id &&
+          !reply.hasSpeech &&
+          !(entry.transcriptId && savedIds().has(entry.transcriptId))
+        ) {
+          speech.set(reply.id, entry);
+        }
+      }
+      return speech;
+    }).get(id);
+  };
   const captions = createParkedProjection(() => {
     const replaced = new Set<string>();
-    const speech = new Map<string, RealtimeTalkConversationEntry>();
     let moved: { from: string | null | undefined; to: string | undefined } | undefined;
     const turns = (props.readRealtimeTalkConversation?.() ?? []).map((entry) => {
       const id = entry.transcriptId;
@@ -45,9 +69,6 @@ export function projectRealtimeTalkConversation(
       if (reply && !replacement) {
         // An interruption recorded against the same history must follow this answer too.
         moved = { from: entry.afterMessageId, to: reply.id };
-        if (reply.id && !reply.hasSpeech) {
-          speech.set(reply.id, entry);
-        }
       } else if (entry.afterMessageId !== moved?.from) {
         moved = undefined;
       }
@@ -56,12 +77,12 @@ export function projectRealtimeTalkConversation(
         replacement: replacement ?? reply?.id,
       };
     });
-    return { turns, replaced, speech };
+    return { turns, replaced };
   }, presented);
   const hasEntries = createMemo(() => captions().turns.some((turn) => !turn.replacement));
   return {
     hasEntries,
-    liveSpeech: (id: string | null) => (id ? captions().speech.get(id) : undefined),
+    liveSpeech,
     presented,
     replacedCaptionIds: createMemo(() => captions().replaced, {
       equals: (left, right) => left.size === right.size && [...left].every((id) => right.has(id)),
