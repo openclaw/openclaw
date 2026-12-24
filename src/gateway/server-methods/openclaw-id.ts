@@ -422,12 +422,15 @@ async function handleAccount(opts: GatewayRequestHandlerOptions, action: string)
           state: params.state,
           code: params.code,
           onVerifiedAccount: async (account) => {
-            const setup = await service.localSetup();
-            if (!setup) {
-              return service.recordVerifiedAccount(account);
-            }
+            await service.recordVerifiedAccount(account);
+            const setup = await service.localSetup().catch((error: unknown) => {
+              opts.context.logGateway.warn(
+                `openclaw-id: signed in, but setup could not be prepared: ${String(error)}`,
+              );
+              return null;
+            });
             const connection = opts.client?.connectionSignal;
-            if (connection) {
+            if (setup && connection) {
               readGatewayRequestMutationAuthority(opts).assertCurrent();
               setup.signedIn(connection, account);
             }
@@ -802,6 +805,7 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
     const unavailable = await service.unavailableV2Status();
     if (unavailable) {
       const { protocol, upgrade } = await service.protocolStatus();
+      const signIn = resolveOpenClawIdSignInRoute(opts.client);
       opts.respond(true, {
         protocol,
         upgrade: channel === "local_operator" ? upgrade : null,
@@ -810,7 +814,7 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
         link: { version: 2, linked: false },
         channel: channel ?? null,
         remoteAccessSetup: null,
-        accountSignIn: null,
+        accountSignIn: config?.issuerUrl && config.clientId ? signIn : null,
         owner: false,
         connection: { kind: "none" },
         services,
@@ -823,14 +827,12 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
     const connection = await service.connectionIdentity(channel, peerKey);
     const link = await service.linkSummary(channel);
     const remoteAccessSetup = resolveRemoteAccessSetupRoute(opts.client);
-    const setup =
+    const prepared =
       remoteAccessSetup === "personal_admin" && !ownerCheck()
         ? await prepareRemoteAccessSetup(opts)
         : undefined;
-    const publication =
-      setup && link.linked && !("ok" in setup)
-        ? (await service.linkStatus()).publication
-        : undefined;
+    const setup = prepared && !("ok" in prepared) ? prepared : undefined;
+    const publication = setup && link.linked ? (await service.linkStatus()).publication : undefined;
     const principal = opts.client?.internal?.openclawIdPrincipal;
     const owner =
       ownerCheck() || (principal?.kind === "owner" && browserChannelGuard(principal)?.() === true);
@@ -840,16 +842,18 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
       !principal &&
       !opts.client?.internal?.remoteIngressPrincipal &&
       opts.client?.connect?.scopes?.includes("operator.admin") === true;
-    const { protocol, upgrade } = await service.protocolStatus(localAdmin, owner);
+    const { protocol, upgrade, setupProblem } = await service.protocolStatus(
+      localAdmin,
+      owner || (setup !== undefined && !link.linked),
+    );
+    const remoteAdmin = setup !== undefined && isCurrent(setup);
     opts.respond(true, {
       remoteAccessSetup,
-      ...(publication && setup && !("ok" in setup) && isCurrent(setup) ? { publication } : {}),
+      ...(publication && remoteAdmin ? { publication } : {}),
       protocol,
       upgrade: owner ? upgrade : null,
-      pendingSetup:
-        !link.linked && (localAdmin || (setup && !("ok" in setup) && isCurrent(setup)))
-          ? service.pendingSetup()
-          : null,
+      ...(setupProblem && (owner || remoteAdmin) ? { setupProblem } : {}),
+      pendingSetup: !link.linked && (localAdmin || remoteAdmin) ? service.pendingSetup() : null,
       status: service.status(),
       link,
       channel: channel ?? null,
