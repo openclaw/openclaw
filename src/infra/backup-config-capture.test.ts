@@ -166,7 +166,7 @@ it.skipIf(process.platform === "win32")(
       await fs.writeFile(path.join(path.dirname(state.configPath), name), "{}");
       const output = state.path("backup.tar.gz");
       await expect(backup({ output, includeWorkspace: false })).rejects.toThrow(
-        /backslash.*site\\prod\.json/u,
+        /backslash.*site\\prod\.json.*[Rr]ename.*update.*\$include.*retry/u,
       );
       await expectMissing(output);
     }),

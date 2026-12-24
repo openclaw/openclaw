@@ -623,7 +623,7 @@ async function createBackupArchiveAttempt(
       ) {
         if (!opts.agentSchemaRecovery) {
           throw new Error(
-            `Backup cannot preserve a literal backslash in a name: ${inventoryPath}. Rename it and retry.`,
+            `Backup cannot preserve a literal backslash in a name: ${inventoryPath}. Rename the file or directory containing the backslash, update any references (including $include paths), then retry.`,
           );
         }
         if (!requiredSourcePaths.has(resolvedEntryPath)) {
