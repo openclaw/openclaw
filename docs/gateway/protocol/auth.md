@@ -35,7 +35,7 @@ After pairing, `hello-ok.auth.deviceToken` holds a token for this device and rol
 
 Over HTTP, send the device token as a bearer credential. Without it, Tailscale and trusted-proxy sign-ins allow the Control UI to read sessions. Verified Tailscale Serve sign-in also loads your own chat background, theme art, and installed plugin, tool and provider icons, like profile pictures. This does not grant access to standalone private files or protected plugin pages. `x-openclaw-scopes` can reduce those reads, not extend them. Trusted-proxy HTTP APIs follow [their own scope rules](/gateway/operator-scopes#identity-scope-grants).
 
-**Setup-code pairing** returns a node token in `deviceToken` and a limited operator token in `hello-ok.auth.deviceTokens`. The operator token cannot manage pairing and has no `operator.admin`. Store `deviceTokens` only when you connected with a bootstrap token over `wss://` or loopback.
+**Setup-code pairing** returns a node token in `deviceToken` and usually an operator token in `hello-ok.auth.deviceTokens`. A full-access code, the default over `wss://` or loopback, includes `operator.admin`; a limited code does not. A node-only code returns no operator token. See [Full and limited access](/channels/pairing#full-and-limited-access). Store `deviceTokens` only when you connected with a bootstrap token over `wss://` or loopback.
 
 **Rotate and revoke** with `device.token.rotate` and `device.token.revoke`:
 
