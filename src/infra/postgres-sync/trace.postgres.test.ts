@@ -79,7 +79,11 @@ it.skipIf(!connection)(
       const plain =
         "SELECT current_query() AS sql, current_setting('application_name') AS name, $1::int AS value";
       const inherited = await client.query<{ application_name: string }>("SHOW application_name");
-      const name = inherited.rows[0]!.application_name || `openclaw:agent:${process.pid}`;
+      const label = new URL(connection!).searchParams.getAll("application_name").at(-1);
+      const suffix = `:agent:${process.pid}`;
+      const name = label
+        ? label.replace(/[^ -~]/gu, encodeURIComponent).slice(0, 63 - suffix.length) + suffix
+        : inherited.rows[0]!.application_name || prefix + suffix;
       const untagged = { sql: plain, name, prepared: 1 };
       expect(await traced(false)).toEqual(untagged);
       expect(await traced(true)).toEqual({
@@ -117,6 +121,8 @@ it.skipIf(!connection)(
         },
         { failed: true, statements: [{ ...statement, outcome: "error" }] },
       ]);
+      expect(JSON.stringify(events)).not.toContain(name);
+      expect(JSON.stringify(events)).not.toContain(prefix);
       expect(other).toHaveLength(events.length);
       expect(other.every((data) => !Object.hasOwn(data, "postgres"))).toBe(true);
       expect(events[3]?.statements).toHaveLength(1024);

@@ -9,6 +9,7 @@ import {
 import { listDatabaseEngineStores } from "../database-engine/registry.js";
 import type { PostgresStatementBatch } from "../diagnostic-process-types.js";
 import { materializeErrorStack } from "../error-graph-internal.js";
+import { APPLICATION_NAME_BYTES, createNamedPostgresClient } from "../postgres-application-name.js";
 import type { PostgresPoolEndpoint } from "./pool-state.js";
 import type { PostgresPoolSetup, PostgresPoolWorkerData } from "./pool.js";
 import type {
@@ -49,10 +50,17 @@ const STATEMENT_LIMIT = 256;
 const CACHED_PLAN_RESULT_CHANGED = "0A000";
 const TRANSPORT_TIMEOUT_MS = 10_000;
 
-function storeFamily(namespace: string) {
-  const family = /^[a-z_][a-z0-9_]{0,26}_([a-z-]+)_[0-9a-f]{16}$/u.exec(namespace)?.[1];
-  const store = listDatabaseEngineStores().find(({ id, postgres }) => postgres && id === family);
-  return store?.id ?? "other";
+function storeIdentity(namespace: string, label: string) {
+  const match = /^([a-z_][a-z0-9_]{0,26})_([a-z-]+)_[0-9a-f]{16}$/u.exec(namespace);
+  const prefix = label || match?.[1] || "openclaw";
+  const family =
+    listDatabaseEngineStores().find(({ id, postgres }) => postgres && id === match?.[2])?.id ??
+    "other";
+  const suffix = `:${family}:${process.pid}`;
+  return {
+    family,
+    applicationName: prefix.slice(0, APPLICATION_NAME_BYTES - suffix.length) + suffix,
+  };
 }
 
 function statementOperation(command: string | undefined) {
@@ -156,7 +164,9 @@ function createStatementCache(client: pg.Client) {
 
 function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
   const { port, signal, url, connectTimeoutMs, lockTimeoutMs, statementTimeoutMs } = data;
+  let startupName = "";
   let schema = data.schema;
+  let store = "other";
   let generatedName: string | null = null;
   const control = new Int32Array(signal);
   let client: pg.Client;
@@ -177,6 +187,7 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
   }
 
   async function configureSchema(namespace: string, initial = false) {
+    const identity = storeIdentity(namespace, startupName);
     const settings = {
       text:
         "SELECT set_config('search_path', $1, false), " +
@@ -187,8 +198,8 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
           : ""),
       values: [
         `"${namespace.replaceAll('"', '""')}"`,
-        initial ? "" : generatedName,
-        `openclaw:${storeFamily(namespace)}:${process.pid}`,
+        initial ? startupName : generatedName,
+        identity.applicationName,
         ...(initial ? [`${lockTimeoutMs}ms`, `${statementTimeoutMs}ms`] : []),
       ],
       query_timeout: TRANSPORT_TIMEOUT_MS,
@@ -203,6 +214,7 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
     }
     generatedName = result.rows[0]?.generated_name ?? null;
     schema = namespace;
+    store = identity.family;
   }
 
   async function connect(namespace: string) {
@@ -210,7 +222,7 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
       await client.end().catch(() => {});
     }
     connectionError = undefined;
-    client = new pg.Client({
+    ({ client, startupName } = createNamedPostgresClient(pg.Client, {
       connectionString: url,
       connectionTimeoutMillis: connectTimeoutMs,
       keepAlive: true,
@@ -221,7 +233,7 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
             ? (value: string) => value
             : pg.types.getTypeParser(oid, format),
       },
-    });
+    }));
     statements = createStatementCache(client);
     client.on("error", (error) => {
       materializeErrorStack(error);
@@ -300,7 +312,6 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
     batch: PostgresStatementBatch,
   ) {
     const { sql, parameters } = request;
-    const store = storeFamily(schema);
     const multi = !data.readOnly && parameters.length === 0 && sql.includes(";");
     let start = performance.now();
     const record = (command: string | undefined, outcome: "ok" | "error") => {

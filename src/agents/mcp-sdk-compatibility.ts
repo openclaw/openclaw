@@ -75,6 +75,15 @@ export const mcpCallToolResultSchema = losslessWireResultSchema(
   "tools/call",
   V2CallToolResultSchema,
 );
+export const mcpToolCallOutcomeSchema: StandardSchemaV1<unknown, CallToolResult> = {
+  "~standard": {
+    ...mcpCallToolResultSchema["~standard"],
+    validate: (wire) =>
+      isRecord(wire) && wire.resultType === "task"
+        ? { value: { content: [], ...wire } }
+        : mcpCallToolResultSchema["~standard"].validate(wire),
+  },
+};
 export const mcpListToolsResultSchema = losslessWireResultSchema(
   "tools/list",
   V2ListToolsResultSchema,

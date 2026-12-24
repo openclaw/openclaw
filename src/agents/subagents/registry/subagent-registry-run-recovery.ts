@@ -451,6 +451,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
         }
       | undefined;
     let publishedNext: SubagentRunRecord | undefined;
+    let siblingRenamed = false;
     try {
       if (refreshCompletionAuthority) {
         assertRequiredCompletionCustody(selected, authority);
@@ -498,10 +499,15 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
           const siblings = [
             ...this.options.getRunsForChildSession(source.childSessionKey, source.childAgentId),
           ];
-          if (
-            siblings.some((row) => !runIds.has(row.runId)) ||
-            (source.requesterSettleWake?.batchRunIds ?? []).some((id) => !runIds.has(id))
-          ) {
+          const batchChanged = (source.requesterSettleWake?.batchRunIds ?? []).some(
+            (id) => !runIds.has(id),
+          );
+          const childChanged = siblings.some((row) => !runIds.has(row.runId));
+          if (batchChanged && !childChanged && replaceParams.preserveRequesterSettleWake) {
+            siblingRenamed = true;
+            return { value: undefined };
+          }
+          if (batchChanged || childChanged) {
             throw new SubagentRegistryMutationRejectedError("Replacement subagent cohort changed");
           }
           const now = Date.now();
@@ -739,6 +745,9 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
       if (!custodyTransferred) {
         authority?.release();
       }
+    }
+    if (siblingRenamed) {
+      return this.replaceSubagentRunAfterSteer(replaceParams);
     }
     if (!replacement) {
       return false;

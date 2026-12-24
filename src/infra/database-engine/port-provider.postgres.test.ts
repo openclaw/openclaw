@@ -83,6 +83,7 @@ describe.skipIf(!connection).each([
             }
             return [];
           });
+          expect(statements.filter((sql) => sql.startsWith("CREATE SCHEMA"))).toHaveLength(1);
           const reads = statements.filter(
             (sql) =>
               /^(?:SELECT|WITH|DECLARE)\b/.test(sql.trimStart()) &&
@@ -150,6 +151,10 @@ describe.skipIf(!connection).each([
             .rows,
         ).toEqual([]);
         expect((await fixture.inspect()).tables).toEqual(expected.tables);
+        await client.query(
+          `ALTER TABLE "${fixture.namespace}".port_items DISABLE TRIGGER port_item_edits`,
+        );
+        await expect(fixture.clone()).rejects.toThrow("PostgreSQL catalog differs");
         expect(
           (await client.query("SELECT name FROM pg_cursors WHERE starts_with(name, 'port_read_')"))
             .rows,
