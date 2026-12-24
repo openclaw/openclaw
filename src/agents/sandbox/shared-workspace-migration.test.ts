@@ -663,7 +663,7 @@ it.each([
 );
 
 it.each(["docker", "podman"] as const)(
-  "accepts an inspected nonoverlapping %s bind",
+  "checks each physical %s bind identity once and observes changed aliases on the next admission",
   async (backend) => {
     using owner = acquireSandboxGatewayOwner(state.root);
     owner.assertCurrent();
@@ -674,11 +674,57 @@ it.each(["docker", "podman"] as const)(
     await fs.mkdir(unrelated);
     await fs.symlink(unrelated, alias);
     mounts[0]!.Source = alias;
+    mounts.push({ ...mounts[0]!, Destination: "/secondary" });
     await registerLegacy("shared", backend, false, { workspaceDir: unrelated });
+    using stats = vi.spyOn(fs, "stat");
     expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
     expect(legacyExists).toBe(true);
+    expect(
+      stats.mock.calls.filter(([value]) => path.resolve(String(value)) === path.resolve(alias)),
+    ).toHaveLength(1);
+    await fs.unlink(alias);
+    await fs.symlink(root, alias);
+    expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+    expect(legacyExists).toBe(false);
   },
 );
+
+it("refreshes physical identities after retiring a runtime during admission", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  const alias = path.join(state.root, "engine-alias");
+  const unrelated = path.join(state.root, "unrelated");
+  await fs.mkdir(unrelated);
+  await fs.symlink(unrelated, alias);
+  mounts.unshift({ Type: "bind", Source: alias, Destination: "/secondary", RW: true });
+  await registerLegacy("shared", "docker", false, { workspaceDir: unrelated });
+  const foreignId = "2".repeat(64);
+  const execute = vi.mocked(execContainer).getMockImplementation()!;
+  vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+    const result = await execute(engine, args, options);
+    if (args[0] === "ps") {
+      return { ...result, stdout: `${result.stdout}${foreignId}\tforeign\n` };
+    }
+    if (args[0] === "inspect" && args.includes(foreignId)) {
+      const foreign = {
+        Id: foreignId,
+        State: { Running: false, Paused: false },
+        Labels: { "openclaw.sessionKey": "agent:foreign:main" },
+        ReadonlyRootfs: true,
+        Mounts: [{ Type: "bind", Source: alias, Destination: "/workspace", RW: true }],
+      };
+      return { ...result, stdout: `${result.stdout}\n${JSON.stringify(foreign)}` };
+    }
+    return result;
+  });
+  vi.mocked(retainSharedWorkspaceRuntime).mockImplementation(async (params) => {
+    await retainLegacyRuntime(params);
+    await fs.unlink(alias);
+    await fs.symlink(root, alias);
+  });
+  await expect(prepare()).rejects.toThrow("belongs to another or unfinished state owner");
+  expect(vi.mocked(retainSharedWorkspaceRuntime)).toHaveBeenCalledOnce();
+});
 
 it("holds workspace transitions until its old writer is retired", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
@@ -2074,6 +2120,8 @@ it.each(["docker", "podman"] as const)(
     const ids = Array.from({ length: 85 }, (_, index) =>
       (index + 1).toString(16).padStart(64, "0"),
     );
+    const foreignRoot = path.join(state.root, "foreign");
+    await fs.mkdir(foreignRoot);
     const exposingId = "e".repeat(64);
     let exposeRoot = false;
     let replacedStore = false;
@@ -2105,7 +2153,7 @@ it.each(["docker", "podman"] as const)(
                     Source:
                       id === exposingId || (replacedStore && id === ids[0])
                         ? root
-                        : path.join(state.root, "foreign", id),
+                        : path.join(foreignRoot, id),
                     Destination: "/workspace",
                     RW: true,
                   },
@@ -2118,8 +2166,14 @@ it.each(["docker", "podman"] as const)(
       }
       return await execute(engine, args, options);
     });
+    using stats = vi.spyOn(fs, "stat");
     await prepare();
     await prepare();
+    expect(
+      stats.mock.calls.filter(
+        ([value]) => path.resolve(String(value)) === path.resolve(foreignRoot),
+      ),
+    ).toHaveLength(4);
     expect(vi.mocked(execContainer).mock.calls.filter(([, args]) => args[0] === "ps")).toHaveLength(
       2,
     );
