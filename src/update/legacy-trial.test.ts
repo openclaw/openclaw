@@ -129,6 +129,8 @@ it.each(["matching config", "other config", "direct"])(
     const other = path.join(path.dirname(prefix), "other-profile");
     const receipt = JSON.stringify({ ...f.trial, config });
     await fs.writeFile(f.file, receipt);
+    const original = { env: { ...process.env } };
+    await prepareLegacyTrialRun(f.runId, f.root, () => {});
     vi.stubEnv("OPENCLAW_STATE_DIR", other);
     vi.stubEnv(
       "OPENCLAW_CONFIG_PATH",
@@ -140,6 +142,8 @@ it.each(["matching config", "other config", "direct"])(
         path.join(prefix, "openclaw-launcher.mjs"),
       );
     }
+    const unrelated = await createUpdateRunAsync({ trigger: "cli" });
+    const before = await getUpdateRunAsync(unrelated.runId);
     const captured = await captureLegacyTrial(f.root, f.trial.buildId);
     const recover = await observeLegacyTrialReadiness(f.trial.buildId, f.root, captured);
     if (mode === "direct") {
@@ -150,7 +154,10 @@ it.each(["matching config", "other config", "direct"])(
       expect(captured).toBeDefined();
       expect(recover).toBeDefined();
       await expect(fs.stat(f.file)).rejects.toMatchObject({ code: "ENOENT" });
+      await recover!();
+      expect((await getUpdateRunAsync(f.runId, original))?.status).toBe("succeeded");
     }
+    expect(await getUpdateRunAsync(unrelated.runId)).toEqual(before);
   },
 );
 

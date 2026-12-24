@@ -114,8 +114,9 @@ export async function disarmLegacyTrial(root: string, trial: LegacyTrial) {
   return { receipt, prefix };
 }
 
-export async function recoverLegacyTrialRun(receipt: LegacyTrialReceipt): Promise<boolean> {
-  const context = captureOpenClawStateWorkerContext();
+export async function recoverLegacyTrialRun(receipt: LegacyTrialReceipt, prefix: string) {
+  const env = { ...process.env, OPENCLAW_STATE_DIR: path.dirname(prefix) };
+  const context = captureOpenClawStateWorkerContext({ env });
   const result = await persistInterruptedUpdateObservationAsync(context, {
     legacyReady: receipt,
     detail: "The selected legacy Git release is core-ready after its original updater exited.",

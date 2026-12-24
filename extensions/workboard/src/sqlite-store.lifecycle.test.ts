@@ -25,7 +25,7 @@ beforeEach(() => {
 });
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-function launcher(mode: "idle" | "trial" | "separate profile" | "independent") {
+function launcher(mode: "idle" | "trial" | "separate profile" | "independent" | "legacy direct") {
   const state = tempDirs.make("workboard-trial-");
   vi.stubEnv("OPENCLAW_STATE_DIR", state);
   vi.stubEnv("OPENCLAW_LAUNCHER_IPC", "1");
@@ -51,7 +51,7 @@ function launcher(mode: "idle" | "trial" | "separate profile" | "independent") {
     const dir = path.join(state, "git-install", "releases");
     fs.mkdirSync(dir, { recursive: true });
     const config = path.join(state, "owner.json");
-    if (mode === "separate profile" || mode === "independent") {
+    if (mode !== "trial") {
       const root = path.join(dir, "candidate", "openclaw");
       const slot = path.join(state, "git-install", "openclaw");
       fs.mkdirSync(root, { recursive: true });
@@ -59,7 +59,7 @@ function launcher(mode: "idle" | "trial" | "separate profile" | "independent") {
       vi.stubEnv("OPENCLAW_STATE_DIR", path.join(state, "other"));
       vi.stubEnv(
         "OPENCLAW_CONFIG_PATH",
-        mode === "independent" ? path.join(state, "independent.json") : config,
+        mode === "separate profile" ? config : path.join(state, "independent.json"),
       );
       const argv = process.argv;
       process.argv = [process.execPath, path.join(slot, "dist", "index.js")];
@@ -67,9 +67,16 @@ function launcher(mode: "idle" | "trial" | "separate profile" | "independent") {
         process.argv = argv;
       });
     }
+    if (mode === "legacy direct") {
+      vi.stubEnv("OPENCLAW_LAUNCHER_IPC", undefined);
+    }
     fs.writeFileSync(
       path.join(dir, ".trial"),
-      JSON.stringify({ v: 2, runId: "test-run", phase: "trial", config }),
+      JSON.stringify(
+        mode === "legacy direct"
+          ? { attempts: 1, buildId: "candidate", config }
+          : { v: 2, runId: "test-run", phase: "trial", config },
+      ),
     );
   }
 }
@@ -181,7 +188,7 @@ describe("Workboard SQLite facade cleanup", () => {
     },
   );
 
-  it.each(["absent", "idle", "independent"] as const)(
+  it.each(["absent", "idle", "independent", "legacy direct"] as const)(
     "preserves initial admission failure outside an owned trial (launcher: %s)",
     async (mode) => {
       if (mode !== "absent") {

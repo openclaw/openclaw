@@ -257,7 +257,7 @@ export async function observeLegacyTrialReadiness(
     path.resolve(path.dirname(servingGitReleaseSlot(prefix)), trial.previous),
     prefix,
   );
-  return () => recoverLegacyTrialRun(receipt);
+  return () => recoverLegacyTrialRun(receipt, prefix);
 }
 
 export async function announceReady(buildId: string | null): Promise<void> {

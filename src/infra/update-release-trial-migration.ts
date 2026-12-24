@@ -67,6 +67,14 @@ function migrationTrial(prefix: string, scope: "database" | "process" | "registr
   if (pending && previousReleaseSelected(prefix, trial.previous)) {
     return undefined;
   }
+  if (
+    scope !== "database" &&
+    !("phase" in trial) &&
+    !activeGitReleaseLauncherPrefix() &&
+    canonical(prefix) !== canonical(resolveGitReleasePrefix())
+  ) {
+    return undefined;
+  }
   if (scope !== "database" && "phase" in trial && trial.config) {
     const selection = resolveLauncherConfig();
     if (
