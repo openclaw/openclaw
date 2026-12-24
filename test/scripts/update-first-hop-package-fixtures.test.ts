@@ -352,9 +352,11 @@ it.skipIf(process.platform === "win32")("routes recorded sources", () => {
     bin,
     {
       tar: `#!/bin/sh
-if [ "$1" = -xOf ] && [ "$2" = "$OPENCLAW_UPDATE_FIRST_HOP_CANDIDATE_PACKAGE_TGZ" ]; then
-  echo "redundant candidate metadata scan" >&2
-  exit 1
+if [ "$2" = "$OPENCLAW_UPDATE_FIRST_HOP_CANDIDATE_PACKAGE_TGZ" ]; then
+  if [ "$1" != -xzf ] || ! mkdir "$2.extracted"; then
+    echo "redundant candidate metadata scan" >&2
+    exit 1
+  fi
 fi
 exec "${execFileSync("sh", ["-c", "command -v tar"], { encoding: "utf8" }).trim()}" "$@"
 `,
