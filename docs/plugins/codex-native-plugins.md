@@ -376,8 +376,9 @@ when `appServer.approvalPolicy` is `"never"`. This does not enable shell approva
 Requests with a missing or ambiguous plugin identity, a missing or mismatched turn
 id, or an unsafe schema are declined under every value.
 
-OpenClaw checks native MCP approvals against the registered plugin and declared server.
-Unlisted, inactive or unidentified plugins and undeclared servers are declined.
+OpenClaw checks native MCP approvals against registered plugins and declared servers.
+It declines requests for unlisted, inactive or unidentified plugins and undeclared servers.
+Codex controls native calls that skip approval.
 Other unverified requests require one-time consent in chat. Custom forms must offer
 a single-use choice. One-time responses omit unrelated fields and decline incompatible
 required fields. Configured MCP servers and Computer Use keep separate policies.
