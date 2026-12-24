@@ -540,6 +540,19 @@ describe("active-memory legacy trigger recall", () => {
     expect(recalled).toEqual({ hasStrongHit: false, injectedCount: 0 });
   });
 
+  it("starts the search only after the candidate read, so one search worker serves both", async () => {
+    const pending = Promise.withResolvers<never[]>();
+    hoisted.listTriggerCandidates.mockReturnValue(pending.promise);
+
+    const lookup = legacyRequest("riverside hall booking status?");
+
+    await vi.waitFor(() => expect(hoisted.listTriggerCandidates).toHaveBeenCalledOnce());
+    expect(hoisted.managerSearch).not.toHaveBeenCalled();
+    pending.resolve([]);
+    await lookup;
+    expect(hoisted.managerSearch).toHaveBeenCalledOnce();
+  });
+
   it("skips managers that cannot enumerate trigger candidates", async () => {
     hoisted.getManager.mockResolvedValue({ manager: { search: hoisted.managerSearch } });
 

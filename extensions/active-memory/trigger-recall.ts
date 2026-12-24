@@ -203,32 +203,38 @@ async function loadNativeTriggerRecallCandidates(
     const projectFilter = lookup.provider.capabilities.projectFilter
       ? { activeProjectKeys: [...activeProjectKeys] }
       : {};
+    const provider = lookup.provider;
+    // One after the other, so both reads share one warm search worker. A second,
+    // concurrent read starts a cold worker that can miss the lookup deadline.
+    const lookupWork = async () => {
+      const triggerCandidates = (await provider
+        .candidates?.({ kind: "trigger", ...projectFilter })
+        .catch((error: unknown) => {
+          params.debug?.(
+            `active-memory: trigger recall candidates failed for ${lookup.providerId ?? "selected memory plugin"}: ${String(error)}`,
+          );
+          return { hits: [] };
+        })) ?? { hits: [] };
+      params.signal?.throwIfAborted();
+      const retrieved = await provider
+        .search({
+          query: params.query,
+          maxResults: TRIGGER_CANDIDATE_LIMIT,
+          minScore: 0,
+          sources: ["memory"],
+          lexicalOnly: true,
+          ...projectFilter,
+        })
+        .catch((error: unknown) => {
+          params.debug?.(
+            `active-memory: trigger recall search failed for ${lookup.providerId ?? "selected memory plugin"}: ${String(error)}`,
+          );
+          return { hits: [] };
+        });
+      return [retrieved, triggerCandidates] as const;
+    };
     const [retrieved, triggerCandidates] = await racePromiseWithAbortSignal(
-      Promise.all([
-        lookup.provider
-          .search({
-            query: params.query,
-            maxResults: TRIGGER_CANDIDATE_LIMIT,
-            minScore: 0,
-            sources: ["memory"],
-            lexicalOnly: true,
-            ...projectFilter,
-          })
-          .catch((error: unknown) => {
-            params.debug?.(
-              `active-memory: trigger recall search failed for ${lookup.providerId ?? "selected memory plugin"}: ${String(error)}`,
-            );
-            return { hits: [] };
-          }),
-        lookup.provider
-          .candidates({ kind: "trigger", ...projectFilter })
-          .catch((error: unknown) => {
-            params.debug?.(
-              `active-memory: trigger recall candidates failed for ${lookup.providerId ?? "selected memory plugin"}: ${String(error)}`,
-            );
-            return { hits: [] };
-          }),
-      ]),
+      lookupWork(),
       params.signal,
       (signal) => signal.reason,
     );
@@ -293,8 +299,15 @@ async function loadLegacyTriggerRecallCandidates(params: TriggerLookupParams) {
   if (!lookup.manager?.listTriggerCandidates) {
     return [];
   }
-  const lookupWork = Promise.all([
-    lookup.manager
+  const manager = lookup.manager;
+  // One after the other, for the same reason as the provider lookup above.
+  const lookupWork = async () => {
+    const triggerCandidates =
+      (await manager
+        .listTriggerCandidates?.({ activeProjectKeys: [...activeProjectKeys] })
+        .catch(() => [])) ?? [];
+    params.signal?.throwIfAborted();
+    const retrieved = await manager
       .search(params.query, {
         maxResults: TRIGGER_CANDIDATE_LIMIT,
         minScore: 0,
@@ -304,13 +317,11 @@ async function loadLegacyTriggerRecallCandidates(params: TriggerLookupParams) {
         purpose: "trigger-recall",
         activeProjectKeys: [...activeProjectKeys],
       })
-      .catch(() => []),
-    lookup.manager
-      .listTriggerCandidates({ activeProjectKeys: [...activeProjectKeys] })
-      .catch(() => []),
-  ]);
+      .catch(() => []);
+    return [retrieved, triggerCandidates] as const;
+  };
   const [retrieved, triggerCandidates] = await racePromiseWithAbortSignal(
-    lookupWork,
+    lookupWork(),
     params.signal,
     (signal) => signal.reason,
   );

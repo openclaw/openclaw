@@ -49,11 +49,15 @@ export type MemoryIndexTaskResult =
   | { kind: "prepared"; value: ReturnType<typeof prepareMemoryIndexChunks> }
   | { kind: "transcript-stats"; stats: ReturnType<typeof readTranscriptStatsBatchReadOnlySync> };
 
-const retrieval = new WorkerTaskPool<MemorySearchWorkerInput, MemorySearchWorkerOutput>({
-  workerUrl: resolveRuntimeWorkerUrl(memoryCpuProcessEntrypoints.search),
-  workerClass: "reader",
-  sharedCompute: true,
-});
+// Interactive recall has a sub-second budget that a cold worker start cannot meet.
+const retrieval = new WorkerTaskPool<MemorySearchWorkerInput, MemorySearchWorkerOutput>(
+  {
+    workerUrl: resolveRuntimeWorkerUrl(memoryCpuProcessEntrypoints.search),
+    workerClass: "reader",
+    sharedCompute: true,
+  },
+  { retainOneIdleWorker: true },
+);
 const indexing = new WorkerTaskPool<MemoryIndexTask, MemoryIndexTaskResult>({
   workerUrl: resolveRuntimeWorkerUrl(memoryCpuProcessEntrypoints.index),
   workerClass: "compute",

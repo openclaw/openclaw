@@ -14,14 +14,18 @@ export type { WorkerTaskResponse } from "./worker-task-pool.types.js";
 export class WorkerTaskPool<Input, Output> {
   private readonly core: WorkerTaskPoolCore<Input, Output>;
 
-  constructor(options: WorkerTaskPoolOptions<Output>) {
+  constructor(
+    options: WorkerTaskPoolOptions<Output>,
+    ownerOptions?: Pick<WorkerTaskPoolOwnerOptions, "retainOneIdleWorker">,
+  ) {
     this.core = new WorkerTaskPoolCore<Input, Output>(
       options,
-      createWorkerTaskHost(undefined, options.workerClass),
+      createWorkerTaskHost(ownerOptions, options.workerClass),
       {
         close: (error) => this.close(error),
         getSnapshot: () => this.getSnapshot(),
       },
+      ownerOptions,
     );
   }
 

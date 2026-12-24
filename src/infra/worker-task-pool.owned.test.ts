@@ -8,7 +8,7 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { runQueuedStoreWrite } from "../shared/store-writer-queue.js";
 import { SQLITE_SESSION_WRITER_QUEUES } from "../state/openclaw-agent-write-admission-state.js";
 import { closeWorkerTaskPoolResources } from "./worker-task-pool-registry.js";
-import { createOwnedWorkerTaskPool } from "./worker-task-pool.js";
+import { createOwnedWorkerTaskPool, WorkerTaskPool } from "./worker-task-pool.js";
 import {
   expectCalls,
   holdExit,
@@ -117,6 +117,22 @@ beforeEach(() => workers.splice(0));
 afterEach(async () => {
   await Promise.all(pools.splice(0).map((pool) => pool.close()));
   vi.useRealTimers();
+});
+
+it("lets a plain pool retain its worker past the idle timeout", async () => {
+  vi.useFakeTimers();
+  const pool = new WorkerTaskPool<string, string>(
+    { workerUrl: new URL("file:///fixture/owned-worker.js") },
+    { retainOneIdleWorker: true },
+  );
+  const task = pool.run("first", {});
+  const worker = workerFor("first");
+  reply(worker, "first");
+  await task;
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  expect(worker.terminate).not.toHaveBeenCalled();
+  await pool.close();
+  expect(worker.terminate).toHaveBeenCalledOnce();
 });
 
 it("keeps the newest idle worker warm without renewing expired surplus workers", async () => {
