@@ -246,11 +246,9 @@ export async function finalizeCronRun(params: {
     failureSignal: finalRunResult.meta?.failureSignal,
     finalAssistantVisibleText:
       replyDisposition === "visible" ? finalRunResult.meta?.finalAssistantVisibleText : undefined,
-    preferFinalAssistantVisibleText: (
-      await resolveCronChannelOutputPolicy(prepared.resolvedDelivery.channel, {
-        deliveryRequested: prepared.deliveryRequested,
-      })
-    ).preferFinalAssistantVisibleText,
+    ...(await resolveCronChannelOutputPolicy(prepared.resolvedDelivery.channel, {
+      deliveryRequested: prepared.deliveryRequested,
+    })),
   });
   if (finalRunResult.meta?.aborted === true && !cronPayloadOutcome.hasFatalErrorPayload) {
     const metaErrorMessage = normalizeOptionalString(finalRunResult.meta.error?.message);
@@ -482,6 +480,7 @@ export async function finalizeCronRun(params: {
     deliveryBestEffort: prepared.input.job.delivery?.bestEffort === true,
     dropReplyMedia: prepared.input.dropReplyMedia,
     deliveryPayloads,
+    earlierFilesAndSpeech: cronPayloadOutcome.earlierFilesAndSpeech,
     synthesizedText,
     ttsAuto: prepared.cronSession.sessionEntry.ttsAuto,
     summary,

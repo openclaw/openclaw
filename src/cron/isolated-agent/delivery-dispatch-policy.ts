@@ -1,4 +1,4 @@
-import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
+import { getReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { TtsAutoMode } from "../../config/types.tts.js";
@@ -208,6 +208,8 @@ export async function maybeApplyTtsToCronPayloads(params: {
   delivery: Pick<SuccessfulCronDeliveryTarget, "channel" | "accountId">;
   agentId: string;
   ttsAuto?: TtsAutoMode;
+  signal?: AbortSignal;
+  spokenTexts?: ReadonlySet<string>;
 }): Promise<ReplyPayload[]> {
   const preparedTtsPreferences = await prepareTtsPreferences();
   if (
@@ -236,9 +238,26 @@ export async function maybeApplyTtsToCronPayloads(params: {
             ttsAuto: params.ttsAuto,
             agentId: params.agentId,
             accountId: params.delivery.accountId,
+            signal: params.signal,
+            spokenTexts: params.spokenTexts,
           }),
     ),
   );
+}
+
+export function dropRepeatedOrSilentSpeech(
+  authored: ReplyPayload[],
+  synthesized: ReplyPayload[],
+): ReplyPayload[] {
+  return synthesized.flatMap((payload, index) => {
+    const speech = getReplyPayloadMetadata(authored[index]!)?.earlierSpeech;
+    if (speech && !payload.mediaUrl) {
+      return [];
+    }
+    return speech === "audio"
+      ? [{ ...payload, text: undefined, ttsSupplement: undefined }]
+      : [payload];
+  });
 }
 
 export function buildDirectCronDeliveryIdempotencyKey(params: {

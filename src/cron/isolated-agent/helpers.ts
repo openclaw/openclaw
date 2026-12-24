@@ -9,11 +9,15 @@ import {
 } from "../../agents/agent-terminal-snapshot.js";
 import { isExecLikeToolName } from "../../agents/tool-error-summary.js";
 import {
+  addReplyPayloadMediaFailures,
+  copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
   setReplyPayloadMetadata,
   shouldSuppressReasoningPayload,
   type ReplyPayload,
 } from "../../auto-reply/reply-payload.js";
+import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
+import { extractTtsDirectiveFacts } from "../../tts/directive-facts.js";
 import { truncateUtf16Safe } from "../../utils.js";
 
 type DeliveryPayload = Pick<
@@ -28,6 +32,7 @@ type CronPayloadOutcome = {
   synthesizedText?: string;
   deliveryPayload?: DeliveryPayload;
   deliveryPayloads: DeliveryPayload[];
+  earlierFilesAndSpeech?: DeliveryPayload[];
   deliveryDisposition: { kind: "visible" } | { kind: "silent" } | { kind: "empty" };
   deliveryPayloadHasStructuredContent: boolean;
   hasFatalErrorPayload: boolean;
@@ -110,6 +115,37 @@ function payloadHasStructuredDeliveryContent(payload: DeliveryPayload | null | u
   );
 }
 
+function readAuthoredReply(raw: string, options: { extractMarkdownImages?: boolean }) {
+  const { cleanedText, facts: tts } = extractTtsDirectiveFacts(raw);
+  const parsed = parseReplyDirectives(cleanedText, options);
+  const { text, mediaUrls = [], mediaFailures, ...delivery } = parsed;
+  return { caption: text.trim() || undefined, tts, mediaUrls, mediaFailures, delivery };
+}
+
+function readEarlierFilesAndSpeech(
+  finalText: string,
+  payloads: DeliveryPayload[],
+  options: { extractMarkdownImages?: boolean },
+): DeliveryPayload[] {
+  const final = readAuthoredReply(finalText, options);
+  return payloads.flatMap((payload, index) => {
+    const raw = payload.text ?? "";
+    const includesFinal = index === payloads.length - 1 && raw.endsWith(finalText);
+    const text = includesFinal ? raw.slice(0, -finalText.length) : raw;
+    const { tts, ...reply } = readAuthoredReply(text, options);
+    const caption = reply.caption === final.caption ? undefined : reply.caption;
+    const parsed = { ...reply.delivery, ...payload, text: reply.caption };
+    const extra = copyReplyPayloadMetadata(payload, parsed);
+    const { assistantMediaFailures } =
+      getReplyPayloadMetadata(addReplyPayloadMediaFailures(extra, reply.mediaFailures)) ?? {};
+    if (reply.mediaUrls.length > 0 || (assistantMediaFailures?.length && text.trim())) {
+      return [Object.assign(extra, { text: caption, mediaUrls: reply.mediaUrls })];
+    }
+    const earlierSpeech = caption ? "captioned" : "audio";
+    return tts ? [setReplyPayloadMetadata(extra, { tts, earlierSpeech })] : [];
+  });
+}
+
 function payloadHasNonTextDeliveryContent(payload: DeliveryPayload): boolean {
   return hasOutboundReplyContent({ ...payload, text: undefined }, { trimText: true });
 }
@@ -166,6 +202,7 @@ export function resolveCronPayloadOutcome(params: {
   failureSignal?: CronFailureSignal | undefined;
   finalAssistantVisibleText?: string | undefined;
   preferFinalAssistantVisibleText?: boolean;
+  extractMarkdownImages?: boolean;
   terminalReplyDisposition?: "visible" | "silent" | "empty";
 }): CronPayloadOutcome {
   const fallbackOutputText = pickLastNonEmptyTextFromPayloads(params.payloads);
@@ -294,6 +331,10 @@ export function resolveCronPayloadOutcome(params: {
     synthesizedText: fatalDeliveryText ?? synthesizedText,
     deliveryPayload: fatalDeliveryPayload ?? deliveryPayload,
     deliveryPayloads: delivery.deliveryPayloads,
+    earlierFilesAndSpeech:
+      finalDeliveryPayload && !fatalDeliveryPayload
+        ? readEarlierFilesAndSpeech(finalDeliveryPayload.text, successfulDeliveryPayloads, params)
+        : undefined,
     deliveryDisposition: delivery.deliveryDisposition,
     deliveryPayloadHasStructuredContent: fatalDeliveryPayload
       ? false

@@ -109,6 +109,8 @@ export async function maybeApplyTtsToPayloadCore(
     ttsAuto?: string;
     agentId?: string;
     accountId?: string;
+    signal?: AbortSignal;
+    spokenTexts?: ReadonlySet<string>;
   },
   persistTtsAudio: TtsAudioPersistence,
 ): Promise<ReplyPayload> {
@@ -215,6 +217,7 @@ export async function maybeApplyTtsToPayloadCore(
           config,
           timeoutMs: config.timeoutMs,
           agentId: params.agentId,
+          signal: params.signal,
         });
         textForAudio = summary.summary;
         wasSummarized = true;
@@ -250,6 +253,9 @@ export async function maybeApplyTtsToPayloadCore(
     return nextPayload;
   }
 
+  if (params.spokenTexts?.has(normalizedTextForAudio)) {
+    return { ...nextPayload, spokenText: textForAudio };
+  }
   const ttsStart = Date.now();
   const result = await textToSpeechCore(
     {
@@ -260,6 +266,7 @@ export async function maybeApplyTtsToPayloadCore(
       overrides: directives.overrides,
       agentId: params.agentId,
       accountId: params.accountId,
+      signal: params.signal,
     },
     persistTtsAudio,
   );

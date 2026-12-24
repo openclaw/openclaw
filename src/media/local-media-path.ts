@@ -6,7 +6,7 @@ import { resolveUserPath } from "../utils.js";
 const DATA_URL_RE = /^data:/i;
 const WINDOWS_DRIVE_RE = /^[A-Za-z]:[\\/]/;
 
-export function resolveLocalMediaPath(source: string): string | undefined {
+export function resolveLocalMediaPath(source: string, workspaceDir?: string): string | undefined {
   const trimmed = source.trim();
   if (!trimmed || isPassThroughRemoteMediaSource(trimmed) || DATA_URL_RE.test(trimmed)) {
     return undefined;
@@ -24,5 +24,5 @@ export function resolveLocalMediaPath(source: string): string | undefined {
   if (path.isAbsolute(trimmed) || WINDOWS_DRIVE_RE.test(trimmed)) {
     return path.resolve(trimmed);
   }
-  return undefined;
+  return workspaceDir ? path.resolve(workspaceDir, trimmed) : undefined;
 }

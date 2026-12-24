@@ -99,6 +99,7 @@ export async function summarizeText(
     config: ResolvedTtsConfig;
     timeoutMs: number;
     agentId?: string;
+    signal?: AbortSignal;
   },
   deps?: SummarizeTextDeps,
 ): Promise<SummarizeResult> {
@@ -153,7 +154,7 @@ export async function summarizeText(
             maxTokens: Math.ceil(targetLength / 2),
             temperature: 0.3,
             strictReasoningTags: true,
-            signal: controller.signal,
+            signal: AbortSignal.any([controller.signal, params.signal ?? controller.signal]),
           },
         });
         const summary = sanitizeAssistantVisibleText(

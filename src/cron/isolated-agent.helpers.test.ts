@@ -4,6 +4,7 @@ import {
   setReplyPayloadMetadata,
   type ReplyPayload,
 } from "../auto-reply/reply-payload.js";
+import { prepareCliReplyPayload } from "../auto-reply/reply/cli-reply-payload.js";
 import { resolveCronPayloadOutcome } from "./isolated-agent/helpers.js";
 import { resolveCronRunTimeoutOverrideMs } from "./isolated-agent/run-timeout.js";
 
@@ -195,4 +196,93 @@ it("prefers typed failure signals over denial-token fallback", () => {
 });
 it("preserves explicit payload timeoutSeconds even when it equals the agent default", () => {
   expect(resolveCronRunTimeoutOverrideMs(300)).toBe(300_000);
+});
+
+const ORDERS_FILE = "https://example.com/orders.png";
+
+function announcedAfter(final: string, replies: ReplyPayload[], options = {}) {
+  const { deliveryPayloads, earlierFilesAndSpeech, summary } = resolveCronPayloadOutcome({
+    ...finalOutput([...replies, { text: final }], final),
+    ...options,
+  });
+  expect(summary).toBe(final);
+  expect(deliveryPayloads).toEqual([{ text: final }]);
+  return earlierFilesAndSpeech;
+}
+
+it.each([
+  [
+    "a file the answer repeats, for the sender to choose from",
+    "Done.\nMEDIA:a.png",
+    ["MEDIA:a.png\nMEDIA:b.png"],
+    [{ mediaUrls: ["a.png", "b.png"] }],
+  ],
+  [
+    "both copies of a file, for the sender to choose from",
+    "Done.",
+    ["MEDIA:a.png", "Again.\nMEDIA:a.png"],
+    [{ mediaUrls: ["a.png"] }, { text: "Again.", mediaUrls: ["a.png"] }],
+  ],
+  [
+    "a voice file and its reply target",
+    "Done.",
+    ["[[reply_to:42]][[audio_as_voice]]\nMEDIA:a.ogg"],
+    [{ mediaUrls: ["a.ogg"], audioAsVoice: true, replyToId: "42" }],
+  ],
+  ["an attachment that could not be read", "Done.", ["MEDIA:../../secret.png"], [{}]],
+  ["no code example", "Done.", ["`[[tts:example]]`"], []],
+])("keeps %s after the answer", (_name, final, replies, expected) => {
+  const extras = announcedAfter(
+    final,
+    replies.map((text) => ({ text })),
+  );
+  expect(extras).toHaveLength(expected.length);
+  expect(extras).toMatchObject(expected);
+});
+
+it.each([{ text: "MEDIA:../../secret.png" }, prepareCliReplyPayload("MEDIA:../../secret.png")])(
+  "marks a rejected file reference",
+  (reply) => {
+    const [extra] = announcedAfter("Done.", [reply]) ?? [];
+    expect(extra?.text).toBeTruthy();
+    expect(extra?.text).not.toContain("../");
+    expect(getReplyPayloadMetadata(extra!)?.assistantMediaFailures).toHaveLength(1);
+  },
+);
+
+it.each([true, false])("follows the channel's Markdown image setting (%s)", (enabled) => {
+  const extras = announcedAfter("Done.", [{ text: `![Orders](${ORDERS_FILE})` }], {
+    extractMarkdownImages: enabled,
+  });
+  expect(extras).toMatchObject(enabled ? [{ mediaUrls: [ORDERS_FILE] }] : []);
+});
+
+it("keeps voice settings and delivery metadata without changing the source reply", () => {
+  const owner = {};
+  const text = "[[tts:provider=mock voice=alloy]][[tts:text]]Hello.[[/tts:text]]";
+  const reply = setReplyPayloadMetadata({ text }, { channelReplyTransformOwner: owner });
+  const speech = announcedAfter("Done.", [reply]);
+  expect(getReplyPayloadMetadata(speech![0]!)).toEqual({
+    channelReplyTransformOwner: owner,
+    earlierSpeech: "audio",
+    tts: {
+      tagged: true,
+      text: "Hello.",
+      directives: [{ provider: "mock", values: { voice: "alloy" } }],
+    },
+  });
+  expect(getReplyPayloadMetadata(reply)).toEqual({ channelReplyTransformOwner: owner });
+});
+
+it("keeps files but not a recovered warning on a default route", () => {
+  const warning = setReplyPayloadMetadata(
+    { text: "Exec failed: [[tts:diagnostic]]", isError: true },
+    { toolErrorWarning: { toolName: "exec" } },
+  );
+  const { deliveryPayloads, earlierFilesAndSpeech } = resolveCronPayloadOutcome({
+    payloads: [{ text: `MEDIA:${ORDERS_FILE}` }, { text: "Done." }, warning],
+    finalAssistantVisibleText: "Done.",
+  });
+  expect(deliveryPayloads).toEqual([{ text: "Done." }]);
+  expect(earlierFilesAndSpeech).toMatchObject([{ mediaUrls: [ORDERS_FILE] }]);
 });

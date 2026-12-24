@@ -314,6 +314,28 @@ it("retains the shipped injected callback shape and caller-owned returned model"
     },
   );
 });
+it("stops a summary request when its caller is cancelled", async () => {
+  const cfg: OpenClawConfig = { tts: { summaryModel: "mock/summary" } };
+  const caller = new AbortController();
+  let request: AbortSignal | undefined;
+  const pending = summarizeText(
+    { ...summaryRequest(cfg), signal: caller.signal },
+    {
+      prepareSimpleCompletionModel: async () =>
+        ({ model: { provider: "mock" }, auth: {} }) as never,
+      requireApiKey: () => "synthetic-key",
+      completeWithPreparedSimpleCompletionModel: async ({ options }) => {
+        request = options?.signal;
+        caller.abort();
+        request?.throwIfAborted();
+        throw new Error("The summary request was not cancelled");
+      },
+    },
+  );
+  await expect(pending).rejects.toThrow("Summarization timed out");
+  expect(request?.aborted).toBe(true);
+});
+
 it.each([
   { name: "canonical default", model: "kimi-for-coding" },
   { name: "canonical K3 default", model: "k3" },

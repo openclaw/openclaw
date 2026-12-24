@@ -11,6 +11,7 @@ import {
 } from "../config/sessions/session-accessor.js";
 import { sendGatewayCronWebhook } from "../gateway/server-cron-notifications.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
+import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
@@ -24,6 +25,7 @@ import {
 } from "./active-jobs.js";
 import { sendCronAnnouncePayloadStrict } from "./delivery.js";
 import { makeCronJob } from "./delivery.test-helpers.js";
+import { CRON_EXTRAS_LEFT_OUT } from "./execution-error-constants.js";
 import { readCronRunHistoryPageForTests } from "./run-history.test-support.js";
 import { TEST_SCHEDULED_TURN } from "./scheduled-occurrence.test-support.js";
 import { cronTestDeps, cronTestInput } from "./service.fixture-builders.test-support.js";
@@ -32,9 +34,11 @@ import {
   createCronServiceWithStateForTest,
   setupCronServiceSuite,
 } from "./service.test-harness.js";
+import { abortActiveCronTaskRuns } from "./service/active-run-cancellation.js";
 import { createCronCompletionDeliveryFence } from "./service/delivery-attempt-fence.js";
 import * as runtimeMutations from "./service/runtime-mutation.js";
 import type { CronServiceDeps } from "./service/state.js";
+import { executeJobCoreWithTimeout } from "./service/timer-job-runner.js";
 import { onTimer } from "./service/timer.test-support.js";
 import { saveCronStore } from "./store.js";
 import { cronStoreKey } from "./store/key.js";
@@ -121,6 +125,7 @@ it.for([
         return { status: "skipped" };
       }
       if (mode === "announce") {
+        await deliveryAttemptFence?.beforeAttempt();
         await sendCronAnnouncePayloadStrict({
           deps: {},
           cfg: {},
@@ -128,6 +133,7 @@ it.for([
           jobId: job.id,
           target: { channel: "telegram", to: "123" },
           payload: { text: result },
+          omissionWarning: CRON_EXTRAS_LEFT_OUT,
           abortSignal: abortSignal!,
           completion: {
             job,
@@ -256,6 +262,12 @@ it.for([
           runAtMs: receipt?.startedAtMs,
           deliveryStatus: "unknown",
         }),
+      );
+      const warnings = history.flatMap(
+        ({ diagnostics }) => diagnostics?.entries.map(({ message }) => message) ?? [],
+      );
+      expect(warnings).toEqual(
+        mode === "announce" && interrupted !== "before-delivery" ? [CRON_EXTRAS_LEFT_OUT] : [],
       );
       expect(
         openOpenClawStateDatabase()
@@ -570,3 +582,38 @@ it("records a retired cron follow-up without replay", () =>
     });
     expect(fence.assertCurrent).toThrow("cron delivery owner retired");
   }));
+
+it.each([CRON_EXTRAS_LEFT_OUT, undefined])(
+  "keeps the warning %s when a stop interrupts delivery",
+  (warning) =>
+    withOpenClawTestState({ label: "interrupted-cron-warning" }, async (fixture) => {
+      const storePath = fixture.statePath("cron", "jobs.json");
+      const job = makeCronJob({ agentId: "main" });
+      job.payload = { kind: "agentTurn", message: "Count orders" };
+      await saveCronStore(storePath, { version: 1, jobs: [job] });
+      const runReceipt = claimCronRunReceiptForTest(storePath, job, Date.now());
+      const activeJobMarker = markCronJobActive(job.id);
+      const { state } = createCronServiceWithStateForTest(
+        cronTestDeps({
+          storePath,
+          runIsolatedAgentJob: async ({ deliveryAttemptFence }) => {
+            await deliveryAttemptFence?.beforeAttempt();
+            await deliveryAttemptFence?.beforeAttempt(warning);
+            abortActiveCronTaskRuns("Gateway restarting.");
+            return { status: "ok" };
+          },
+        }),
+      );
+      const stopped = await executeJobCoreWithTimeout(state, job, {
+        runReceipt,
+        runReceiptContext: captureOpenClawStateWorkerContext(),
+        activeJobMarker,
+      });
+      clearCronJobActive(job.id, activeJobMarker);
+      expect(stopped).toMatchObject({ status: "error", error: "Gateway restarting." });
+      expect(stopped.diagnostics?.entries.map(({ message }) => message)).toEqual([
+        "Gateway restarting.",
+        ...(warning ? [warning] : []),
+      ]);
+    }),
+);

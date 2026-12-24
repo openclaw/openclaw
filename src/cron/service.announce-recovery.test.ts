@@ -99,3 +99,36 @@ it("reports delivery of the latest announcement recovered after the run finished
     }
   });
 });
+
+it.each([
+  [30, 30_000],
+  [0, undefined],
+])("tells delivery how much of a %s-second limit is left", async (timeoutSeconds, limitMs) => {
+  await withOpenClawTestState({ layout: "state-only" }, async (state) => {
+    let left: number | undefined;
+    const cron = new CronService(
+      cronTestDeps({
+        storePath: state.path("cron", "jobs.json"),
+        runIsolatedAgentJob: async ({ deliveryAttemptFence }) => {
+          left = deliveryAttemptFence?.remainingTimeoutMs?.();
+          return { status: "ok" };
+        },
+      }),
+    );
+    try {
+      await cron.start();
+      const payload = { kind: "agentTurn" as const, message: "Count orders", timeoutSeconds };
+      const job = await cron.add(cronTestInput({ payload }));
+      await cron.run(job.id, "force");
+      if (limitMs === undefined) {
+        expect(left).toBeUndefined();
+      } else {
+        expect(left).toBeGreaterThan(0);
+        expect(left).toBeLessThanOrEqual(limitMs);
+      }
+    } finally {
+      cron.stop();
+      await cron.waitForIdle();
+    }
+  });
+});

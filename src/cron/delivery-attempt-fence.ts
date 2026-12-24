@@ -4,8 +4,10 @@ import { CronRunReceiptRevisionError } from "./store/run-receipt.types.js";
 export type CronCompletionDeliveryFence = {
   standingGrantAuthority?: CronStandingGrantAuthority;
   prepare?: () => Promise<void>;
-  beforeAttempt: () => Promise<void>;
+  beforeAttempt: (omissionWarning?: string) => Promise<void>;
   assertCurrent: () => void;
+  remainingTimeoutMs?: () => number;
+  omissionWarning?: string;
   recordWithheld?: (outcome: {
     runId: string;
     sessionKey?: string;

@@ -53,10 +53,7 @@ export function markCronDeliveryStartedInWorker(
           "owner-unavailable",
         );
       }
-      markCronDeliveryStartedInDatabase({
-        database: db,
-        handle: input.handle,
-      });
+      markCronDeliveryStartedInDatabase({ database: db, ...input });
       return { outcome: {} };
     },
     { database, path: database.path, env: getSqliteWorkerStateContext().environment },

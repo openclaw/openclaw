@@ -133,6 +133,7 @@ export type CronRuntimeMutationInputs = {
   "cron.markDeliveryStarted": {
     storeKey: string;
     handle: CronRunReceiptHandle;
+    omissionWarning?: string;
   };
   "cron.finalizeRuns": {
     storeKey: string;

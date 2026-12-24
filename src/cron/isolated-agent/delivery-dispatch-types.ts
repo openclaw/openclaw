@@ -43,6 +43,7 @@ export type DispatchCronDeliveryParams = {
   deliveryBestEffort: boolean;
   dropReplyMedia?: true;
   deliveryPayloads: ReplyPayload[];
+  earlierFilesAndSpeech?: ReplyPayload[];
   synthesizedText?: string;
   ttsAuto?: TtsAutoMode;
   summary?: string;

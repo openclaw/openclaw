@@ -126,14 +126,14 @@ export function hasCronRunDeliveryStartedInDatabase(
 export function markCronDeliveryStartedInDatabase(params: {
   database: EngineConnection;
   handle: CronRunReceiptHandle;
+  omissionWarning?: string;
 }): void {
   executeSqliteQuerySync(
     params.database,
     getNodeSqliteKysely<CronRunReceiptDatabase>(params.database)
       .updateTable("cron_run_receipts")
-      .set({ delivery_attempt_state: "started" })
+      .set({ delivery_attempt_state: "started", error_text: params.omissionWarning })
       .where("receipt_id", "=", params.handle.receiptId)
-      .where("status", "=", "running")
-      .where("delivery_attempt_state", "!=", "started"),
+      .where("status", "=", "running"),
   );
 }

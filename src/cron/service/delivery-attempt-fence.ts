@@ -94,14 +94,15 @@ export function createCronCompletionDeliveryFence(params: {
         },
       });
     },
-    async beforeAttempt() {
+    async beforeAttempt(omissionWarning) {
       assertCurrent();
+      fence.omissionWarning ??= omissionWarning;
       let committed = false;
       try {
         await runCronRuntimeMutation({
           context,
           type: "cron.markDeliveryStarted",
-          input: { storeKey: handle.storeKey, handle: { ...handle } },
+          input: { storeKey: handle.storeKey, handle: { ...handle }, omissionWarning },
           assertCurrent,
           snapshot: {},
           publish() {

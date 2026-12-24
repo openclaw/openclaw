@@ -1,3 +1,4 @@
+import { resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
 import { copyReplyPayloadMetadata, type ReplyPayload } from "../auto-reply/reply-payload.js";
 import type { NormalizeReplySkipReason } from "../auto-reply/reply/normalize-reply-skip-reason.js";
 import { createMessageReceiptFromOutboundResults } from "../channels/message/receipt.js";
@@ -19,10 +20,13 @@ import { resolveAgentOutboundIdentity } from "../infra/outbound/identity.js";
 import type { OutboundSessionRoute } from "../infra/outbound/outbound-session.js";
 import { buildOutboundSessionContext } from "../infra/outbound/session-context.js";
 import { hasReplyPayloadContent } from "../interactive/payload.js";
+import { resolveLocalMediaPath } from "../media/local-media-path.js";
 import type { ChatRef } from "../sessions/chat-ref.js";
+import { normalizeSpeechText } from "../tts/speech-text.js";
 import type { CronCompletionDeliveryFence } from "./delivery-attempt-fence.js";
 import {
   buildDirectCronDeliveryIdempotencyKey,
+  dropRepeatedOrSilentSpeech,
   readDirectCronDeliveryReceipt,
   logCronDeliveryWarn,
   maybeApplyTtsToCronPayloads,
@@ -78,6 +82,9 @@ export async function sendCronAnnouncePayloadStrict(params: {
     runStartedAt: number;
     deliveryAttemptFence: CronCompletionDeliveryFence | null;
   };
+  arrived?: Record<"items" | "files" | "words", Set<string>>;
+  extraId?: string;
+  omissionWarning?: string;
   onDeliveryState?: (status: CronWebhookDeliveryOutcome["status"]) => void;
   onDeliveryReceipt?: (receipt: NonNullable<CronDeliveryTrace["receipts"]>[number]) => void;
 }): Promise<CronAnnounceResult> {
@@ -106,6 +113,13 @@ export async function sendCronAnnouncePayloadStrict(params: {
   });
   if (normalized.kind === "suppress") {
     return { status: "suppressed", reason: normalized.reason, skipReason: normalized.reason };
+  }
+  const workspaceDir = resolveAgentWorkspaceDir(params.cfg, params.agentId);
+  const fileKeys = ({ mediaUrls = [] }: ReplyPayload) =>
+    mediaUrls.map((url) => resolveLocalMediaPath(url, workspaceDir) ?? url);
+  const files = new Set(params.extraId ? sourcePayloads.flatMap(fileKeys) : []);
+  if (files.size > 0 && [...files].every((file) => params.arrived?.files.has(file))) {
+    return { status: "suppressed", reason: "already_sent" };
   }
   const fence = params.completion?.deliveryAttemptFence;
   const context = fence?.standingGrantAuthority?.context;
@@ -151,12 +165,14 @@ export async function sendCronAnnouncePayloadStrict(params: {
     }
     return { status: "suppressed", reason: "adapter_returned_no_identity" };
   };
+  const retention = DIRECT_CRON_DELIVERY_COMPLETION_RETENTION;
+  const idPrefix = params.extraId ? `${retention.idPrefix}after-answer:` : retention.idPrefix;
   const id = params.completion
     ? buildDirectCronDeliveryIdempotencyKey({
         jobId: params.jobId,
         runStartedAt: params.completion.runStartedAt,
         delivery,
-      })
+      }).replace(retention.idPrefix, idPrefix) + (params.extraId ? `:${params.extraId}` : "")
     : undefined;
   const queueName = outboundDeliveryQueueName({ sessionGeneration: params.sessionGeneration });
   if (id) {
@@ -174,26 +190,30 @@ export async function sendCronAnnouncePayloadStrict(params: {
       );
     }
   }
-  const prepared = params.tts
+  const synthesized = params.tts
     ? await maybeApplyTtsToCronPayloads({
         cfg: params.cfg,
         payloads: normalized.payload,
         delivery,
         agentId: params.agentId,
         ttsAuto: params.tts.auto,
+        signal: params.abortSignal,
+        spokenTexts: params.arrived?.words,
       })
     : normalized.payload;
+  const prepared = dropRepeatedOrSilentSpeech(normalized.payload, synthesized);
   const payloads = appendCronRunInspectionLink(
     labelCronDeliveryPayloads(
       prepared.filter((payload) => hasReplyPayloadContent(payload, { trimText: true })),
       { id: params.jobId, name: params.jobName },
-      params.cfg,
+      params.extraId ? undefined : params.cfg,
     ),
     params.inspectionUrl,
     channelId,
   );
   if (payloads.length === 0) {
-    return { status: "suppressed", reason: "empty_after_tts" };
+    const repeated = synthesized.some(({ spokenText }) => spokenText);
+    return { status: "suppressed", reason: repeated ? "already_sent" : "empty_after_tts" };
   }
   const session = buildOutboundSessionContext({
     cfg: params.cfg,
@@ -207,9 +227,10 @@ export async function sendCronAnnouncePayloadStrict(params: {
     shouldRetryError: () => !recipientReached,
     run: async () => {
       const deliveredPayloads: ReplyPayload[] = [];
+      let planned = 0;
       let confirmed = false;
       let diagnostics: CronRunDiagnostics | undefined;
-      await fence?.beforeAttempt();
+      await fence?.beforeAttempt(params.omissionWarning);
       params.abortSignal.throwIfAborted();
       fence?.assertCurrent();
       const result = await sendDurableMessageBatchCore(
@@ -242,7 +263,7 @@ export async function sendCronAnnouncePayloadStrict(params: {
             ? {
                 deliveryIntentId: id,
                 reusePendingDeliveryIntent: true,
-                completionRetention: DIRECT_CRON_DELIVERY_COMPLETION_RETENTION,
+                completionRetention: { ...retention, idPrefix },
               }
             : {}),
           deps: createOutboundSendDeps(params.deps),
@@ -252,6 +273,10 @@ export async function sendCronAnnouncePayloadStrict(params: {
             if (!recipientReached) {
               params.onDeliveryState?.("unknown");
             }
+          },
+          onPayload: (payload) => {
+            planned += payload.mediaUrls.length;
+            fileKeys(payload).forEach((file) => files.add(file));
           },
           onPayloadDeliveryOutcome: (outcome) => {
             if (outcome.status === "sent") {
@@ -303,6 +328,16 @@ export async function sendCronAnnouncePayloadStrict(params: {
       } else if (!recipientReached) {
         params.onDeliveryState?.("not-delivered");
       }
+      const media = deliveredPayloads.flatMap(({ mediaUrls = [] }) => mediaUrls).length;
+      const parts = "receipt" in result ? result.receipt.parts : [];
+      const mediaParts = parts.filter(({ kind }) => /^(media|voice|unknown)$/u.test(kind)).length;
+      if (confirmed && media > 0 && Math.min(media, mediaParts) >= planned) {
+        params.arrived?.items.add(params.extraId ?? "");
+        files.forEach((file) => params.arrived?.files.add(file));
+        payloads.forEach((sent) =>
+          params.arrived?.words.add(normalizeSpeechText(sent.spokenText ?? "")),
+        );
+      }
       if ((result.status === "failed" || result.status === "partial_failed") && confirmed) {
         return {
           status: "sent",
@@ -323,6 +358,12 @@ export async function sendCronAnnouncePayloadStrict(params: {
         });
         if (receipt) {
           return completedResult(receipt);
+        }
+        if (params.extraId && !recipientReached) {
+          const { status } = await readDirectCronDeliveryReceipt(id, queueName, queueContext);
+          if (status !== "pending") {
+            return { status: "suppressed", reason: "not_sent" };
+          }
         }
       }
       if (result.status === "failed" || result.status === "partial_failed") {

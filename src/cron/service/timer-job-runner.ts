@@ -14,7 +14,7 @@ import {
 import { resolveAdmittedCronCompletionStatus } from "../completion-status.js";
 import type { CronCompletionDeliveryFence } from "../delivery-attempt-fence.js";
 import { resolveCronDeliveryPlan } from "../delivery-plan.js";
-import { createCronRunDiagnosticsFromError } from "../run-diagnostics.js";
+import { createCronRunDiagnosticsFromError, mergeCronRunDiagnostics } from "../run-diagnostics.js";
 import type { CronRunReceiptHandle } from "../store/run-receipt.types.js";
 import type { CronAgentExecutionStarted, CronJob, CronRunErrorClassification } from "../types.js";
 import {
@@ -314,6 +314,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
         }
       }
     }
+    const omissionWarning = deliveryAttemptFence?.omissionWarning;
     const isolatedAgentSetupTimeout =
       interruption !== "cancelled" &&
       job.sessionTarget === "isolated" &&
@@ -341,9 +342,12 @@ async function executeJobCoreWithTimeoutUnfinalized(
       ...(interruption !== "cancelled" && watchdog?.executionDeadlineExceeded()
         ? { failureNotificationDetail: { kind: "scheduler-execution-deadline" } as const }
         : {}),
-      diagnostics: createCronRunDiagnosticsFromError("cron-setup", error, {
-        nowMs: state.deps.nowMs,
-      }),
+      diagnostics: mergeCronRunDiagnostics(
+        createCronRunDiagnosticsFromError("cron-setup", error, { nowMs: state.deps.nowMs }),
+        omissionWarning
+          ? createCronRunDiagnosticsFromError("delivery", omissionWarning, { severity: "warn" })
+          : undefined,
+      ),
     };
     return withPrimaryWebhookInterruption({ job, result, error: deliveryError });
   };
@@ -398,6 +402,9 @@ async function executeJobCoreWithTimeoutUnfinalized(
               timeout.resolve({ timeoutMs: jobTimeoutMs, reason });
             },
           });
+    if (deliveryAttemptFence && watchdog) {
+      deliveryAttemptFence.remainingTimeoutMs = watchdog.remainingTimeoutMs;
+    }
     let untimedExecution: CronAgentExecutionStarted | undefined;
     const accumulateExecution = (info?: CronAgentExecutionStarted) => {
       if (info) {

@@ -1,5 +1,10 @@
+import { racePromiseWithAbortSignal } from "@openclaw/retry";
 import { hasOutboundReplyContent } from "openclaw/plugin-sdk/reply-payload";
-import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
+import {
+  copyReplyPayloadMetadata,
+  getReplyPayloadMetadata,
+  type ReplyPayload,
+} from "../../auto-reply/reply-payload.js";
 import type { NormalizeReplySkipReason } from "../../auto-reply/reply/normalize-reply-skip-reason.js";
 import {
   resolveControlUiAutomationRunUrl,
@@ -9,6 +14,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { toAgentStoreSessionKey } from "../../routing/session-key.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { resolveAdmittedCronCompletionStatus } from "../completion-status.js";
+import { CRON_EXTRAS_LEFT_OUT } from "../execution-error-constants.js";
 import { createCronRunDiagnosticsFromError, mergeCronRunDiagnostics } from "../run-diagnostics.js";
 import { createCronExecutionId } from "../run-id.js";
 import { normalizeCronRunErrorText } from "../service/execution-errors.js";
@@ -37,6 +43,46 @@ const followup = createLazyImportLoader(() => import("./subagent-followup.runtim
 const conversationResult = createLazyImportLoader(() => import("../conversation-result.js"));
 const notification = createLazyImportLoader(() => import("../delivery.js"));
 
+const RUN_FINISH_RESERVE_MS = 5_000;
+const MAX_AFTER_ANSWER_MS = 10 * 60_000;
+
+type Announcement = Parameters<typeof import("../delivery.js").sendCronAnnouncePayloadStrict>[0];
+
+async function sendAfterAnswer(announcement: Announcement, extras: ReplyPayload[]) {
+  const fence = announcement.completion?.deliveryAttemptFence;
+  const runMs = fence?.remainingTimeoutMs?.() ?? Infinity;
+  const budgetMs = Math.floor(Math.min(runMs - RUN_FINISH_RESERVE_MS, MAX_AFTER_ANSWER_MS));
+  const deadline = budgetMs > 0 ? AbortSignal.timeout(budgetMs) : AbortSignal.abort();
+  const abortSignal = AbortSignal.any([announcement.abortSignal, deadline]);
+  const { sendCronAnnouncePayloadStrict: send } = await notification.load();
+  const speaks = (extra: ReplyPayload) => (getReplyPayloadMetadata(extra)?.earlierSpeech ? 1 : 0);
+  const rejected = (extra: ReplyPayload) =>
+    getReplyPayloadMetadata(extra)?.assistantMediaFailures?.length;
+  let leftOut = extras.some(rejected);
+  const filesFirst = extras.toSorted((left, right) => speaks(left) - speaks(right));
+  for (const [index, extra] of filesFirst.entries()) {
+    let { text } = extra;
+    const files = extra.mediaUrls?.length ? extra.mediaUrls : [""];
+    for (const [part, url] of files.entries()) {
+      fence?.assertCurrent();
+      const mediaUrls = url ? [url] : undefined;
+      const payload = copyReplyPayloadMetadata(extra, { ...extra, text, mediaUrls });
+      const extraId = `${index}:${part}`;
+      const request = { ...announcement, payload, abortSignal, extraId };
+      const sent = await racePromiseWithAbortSignal(() => send(request), abortSignal);
+      if (announcement.arrived?.items.has(extraId)) {
+        text = undefined;
+      } else if (sent.status === "sent" || sent.reason !== "already_sent") {
+        leftOut = true;
+      }
+      if (sent.status === "suppressed" && sent.reason === "adapter_returned_no_identity") {
+        throw new Error(sent.reason);
+      }
+    }
+  }
+  return leftOut;
+}
+
 export async function dispatchCronDelivery(
   params: DispatchCronDeliveryParams,
 ): Promise<DispatchCronDeliveryState> {
@@ -50,6 +96,8 @@ export async function dispatchCronDelivery(
     failureNotification: { status: "not-requested" },
   };
   let deliveryAttempted = params.sourceDeliveryOutcome.verifiedMessageToolDelivery;
+  const extras = params.dropReplyMedia ? [] : (params.earlierFilesAndSpeech ?? []);
+  let announcement: Announcement | undefined;
   const record = (
     status: CronResolvedDeliveryState["status"],
     error?: string,
@@ -78,6 +126,19 @@ export async function dispatchCronDelivery(
   const finish = async (
     disposition?: CronDeliveryDisposition,
   ): Promise<DispatchCronDeliveryState> => {
+    if (announcement && extras.length > 0) {
+      const request = { ...announcement, inspectionUrl: undefined };
+      const leftOut =
+        state.status !== "delivered" || (await sendAfterAnswer(request, extras).catch(() => true));
+      if (leftOut) {
+        const warning = createCronRunDiagnosticsFromError("delivery", CRON_EXTRAS_LEFT_OUT, {
+          severity: "warn",
+        });
+        diagnostics = mergeCronRunDiagnostics(diagnostics, warning);
+      } else if (params.deliveryAttemptFence) {
+        params.deliveryAttemptFence.omissionWarning = undefined;
+      }
+    }
     const failed = disposition?.kind === "error" && disposition.errorKind !== "delivery-target";
     const completion = resolveAdmittedCronCompletionStatus(
       params.job,
@@ -339,7 +400,7 @@ export async function dispatchCronDelivery(
     try {
       const { sendCronAnnouncePayloadStrict } = await notification.load();
       const sessionGeneration = resolveDirectCronDeliveryGeneration(params);
-      const sent = await sendCronAnnouncePayloadStrict({
+      announcement = {
         deps: params.deps,
         cfg: params.cfgWithAgentDefaults,
         agentId: params.agentId,
@@ -383,7 +444,10 @@ export async function dispatchCronDelivery(
         onDeliveryState: (status) => {
           mayHaveReachedRecipient = status !== "not-delivered";
         },
-      });
+        arrived: { items: new Set(), files: new Set(), words: new Set() },
+        omissionWarning: extras.length > 0 ? CRON_EXTRAS_LEFT_OUT : undefined,
+      };
+      const sent = await sendCronAnnouncePayloadStrict(announcement);
       if (sent.status === "sent") {
         deliveryPayloads = sent.payloads;
         diagnostics = mergeCronRunDiagnostics(diagnostics, sent.diagnostics);

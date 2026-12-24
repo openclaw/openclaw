@@ -1,5 +1,9 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { copyReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
+import {
+  copyReplyPayloadMetadata,
+  getReplyPayloadMetadata,
+  type ReplyPayload,
+} from "../../auto-reply/reply-payload.js";
 import type { NormalizeReplyOutcome } from "../../auto-reply/reply/normalize-reply.js";
 import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -41,7 +45,9 @@ export function normalizeDirectCronDeliveryPayloads(params: {
       { trimText: true },
     );
   };
-  const candidates = params.deliveryPayloads.filter(hasContent);
+  const candidates = params.deliveryPayloads.filter(
+    (payload) => getReplyPayloadMetadata(payload)?.earlierSpeech || hasContent(payload),
+  );
   if (candidates.length === 0 && fallbackText && hasContent({ text: fallbackText })) {
     candidates.push({ text: fallbackText });
   }

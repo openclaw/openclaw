@@ -1,7 +1,7 @@
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contract.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
-import { STARTUP_INTERRUPTED_ERROR } from "../execution-error-constants.js";
+import { CRON_EXTRAS_LEFT_OUT, STARTUP_INTERRUPTED_ERROR } from "../execution-error-constants.js";
 import { cronRunLogEntryToDetail } from "../run-history-detail.js";
 import { createCronExecutionId } from "../run-id.js";
 import { failureNotificationDeliveryFromJobState } from "../service/failure-alerts.js";
@@ -43,6 +43,7 @@ function recordInterruptedRun(params: {
   taskRunId?: string;
 }): InterruptedStartupRun {
   const { database, storeKey, job, receipt, nowMs } = params;
+  const message = receipt?.error;
   const publicRunId = receipt?.requestRunId?.trim();
   const interrupted = { ...params.interrupted, ...(publicRunId ? { runId: publicRunId } : {}) };
   const prefix = createCronExecutionId(interrupted.jobId, interrupted.runAtMs);
@@ -72,6 +73,10 @@ function recordInterruptedRun(params: {
         runAtMs: interrupted.runAtMs,
         durationMs: interrupted.durationMs,
         nextRunAtMs: job?.state.nextRunAtMs,
+        diagnostics:
+          message === CRON_EXTRAS_LEFT_OUT
+            ? { entries: [{ ts: nowMs, source: "delivery", severity: "warn", message }] }
+            : undefined,
       },
       { storeKey },
     ),

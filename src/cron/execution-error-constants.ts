@@ -1,4 +1,6 @@
 export const STARTUP_INTERRUPTED_ERROR = "cron: job interrupted by gateway restart";
+export const CRON_EXTRAS_LEFT_OUT =
+  "Some earlier files or speech were not confirmed as sent. Check the chat for them before rerunning the automation.";
 export const CRON_QUEUED_JOB_REMOVED = "cron: queued job was removed";
 export const CRON_QUEUED_JOB_RESCHEDULED = "cron: queued job was rescheduled";
 export const CRON_JOB_EXECUTION_TIMEOUT_ERROR = "cron: job execution timed out";
