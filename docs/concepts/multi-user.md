@@ -183,6 +183,8 @@ These keep running:
 
 - Other people's work.
 - An automation with no person recorded behind it, such as some older ones.
+- Child agents of an automation created from a chat app, and of some older automations.
+- Background commands started by a script automation, or left over from an automation run that has already finished.
 - Everything, when the new role only changes other limits, such as requiring a sandbox or allowing different models. That applies from the next message or run.
 - Everything, when you change the configuration or a role definition instead. That applies from the next message or run.
 
