@@ -32,7 +32,7 @@ afterEach(() => {
 });
 
 const LIVE_SESSION_LIMIT_COPY =
-  "⚠️ No session slot was available for this request in time. The model did not receive your message. Please resend it after another session finishes.";
+  "⚠️ No session slot opened in time for this CLI attempt. Check for earlier results. If needed, resend your message after another session finishes.";
 const HOST_MEMORY_COPY =
   "⚠️ This host is low on memory, so it could not start another session. Try again after active conversations finish.";
 
@@ -128,7 +128,7 @@ describe("a local CLI live-session refusal versus a provider rate limit", () => 
       provider: "claude-cli",
     });
     const copy =
-      "⚠️ The previous session for this chat did not finish closing in time. The model did not receive your message. Please resend it in a moment.";
+      "⚠️ The previous session for this chat did not finish closing in time. Check for earlier results before resending your message.";
     expect(await settleWithSavedLogin(failure)).toEqual([]);
     for (const controlUi of [true, false]) {
       expect(await presentFailure(failure, controlUi)).toEqual({ message: copy, notice: copy });

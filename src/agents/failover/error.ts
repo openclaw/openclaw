@@ -27,11 +27,11 @@ export const CLI_LIVE_SESSION_REFUSAL_TEXT = new Map<unknown, string>([
   ],
   [
     CLI_LIVE_SESSION_CLEANUP_TIMEOUT_ERROR_CODE,
-    "⚠️ The previous session for this chat did not finish closing in time. The model did not receive your message. Please resend it in a moment.",
+    "⚠️ The previous session for this chat did not finish closing in time. Check for earlier results before resending your message.",
   ],
   [
     CLI_LIVE_SESSION_LIMIT_ERROR_CODE,
-    "⚠️ No session slot was available for this request in time. The model did not receive your message. Please resend it after another session finishes.",
+    "⚠️ No session slot opened in time for this CLI attempt. Check for earlier results. If needed, resend your message after another session finishes.",
   ],
 ]);
 

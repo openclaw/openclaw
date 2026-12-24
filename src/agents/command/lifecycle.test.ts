@@ -10,6 +10,7 @@ import { normalizeAgentRunTerminalReceipt } from "../agent-run-terminal-receipt.
 import { createCliTimeoutError } from "../cli-runner/no-output-timeout-policy.js";
 import { FailoverError } from "../failover-error.js";
 import { renderFailoverCodeUserCopy } from "../failover/user-copy.js";
+import { throwFallbackFailureSummary } from "../model-fallback-attempt.js";
 import {
   createAgentAttemptLifecycleCallbacks,
   emitAgentAttemptRuntimeStart,
@@ -564,6 +565,38 @@ describe("createAgentCommandLifecycle", () => {
     const error = String(emittedEvent().data.error);
     expect(error).toContain(copy);
     expect(error).not.toContain(profileId);
+  });
+
+  it("limits a final CLI slot refusal to that attempt after an earlier provider failure", () => {
+    const primary = { provider: "primary", model: "first" };
+    const fallback = { provider: "claude-cli", model: "second" };
+    const code = "cli_live_session_limit";
+    const lifecycle = createLifecycle();
+    try {
+      throwFallbackFailureSummary({
+        label: "models",
+        candidates: [
+          { ...primary, routeOrigin: "requested", routeResolution: "raw" },
+          { ...fallback, routeOrigin: "configured-fallback", routeResolution: "raw" },
+        ],
+        attempts: [
+          { ...primary, status: 503, error: "Server failed after accepting the prompt" },
+          { ...fallback, reason: "overloaded", code, error: "No available slot" },
+        ],
+        lastError: new FailoverError("No available slot", {
+          ...fallback,
+          reason: "overloaded",
+          code,
+        }),
+        formatAttempt: (attempt) => attempt.error,
+      });
+    } catch (error) {
+      lifecycle.emitBasicError(error);
+    }
+    const message = String(emittedEvent().data.error);
+    expect(message).toContain("No session slot opened in time for this CLI attempt");
+    expect(message).toContain("Check for earlier results");
+    expect(message).not.toContain("did not receive your message");
   });
 
   it("does not let generic abort metadata erase a superseded outcome", () => {
