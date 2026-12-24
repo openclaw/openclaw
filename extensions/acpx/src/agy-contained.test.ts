@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { prepareAgyContainedLaunch, withAgyThrowawayGeminiDir } from "./agy-contained.js";
@@ -19,7 +20,11 @@ async function installAgy(version: string) {
 }
 
 beforeEach(async () => {
-  root = await fs.realpath(directories.make("acpx-agy-contained-"));
+  vi.stubEnv("OPENCLAW_INTERNAL_WORKER_TMPDIR", undefined);
+  root = await fs.realpath(
+    directories.make("acpx-agy-contained-", resolvePreferredOpenClawTmpDir()),
+  );
+  vi.stubEnv("OPENCLAW_INTERNAL_WORKER_TMPDIR", path.join(root, "private"));
   const bin = path.join(root, "bin");
   await fs.mkdir(bin);
   const signedIn = path.join(os.homedir(), ".gemini", "antigravity-cli");
@@ -125,17 +130,36 @@ describe.skipIf(process.platform === "win32")("prepareAgyContainedLaunch", () =>
     expect(new Set(launches.map((launch) => JSON.stringify(launch))).size).toBe(1);
   });
 
-  it("refuses a contained cwd inside a git repository", async () => {
-    await fs.mkdir(path.join(root, "repo", ".git"), { recursive: true });
-    await expect(
-      prepareAgyContainedLaunch({
-        stateDir: path.join(root, "repo", "state"),
-        command: [cli, "acp"],
-      }),
-    ).rejects.toMatchObject({
-      message: expect.stringContaining(`inside the git repository at ${path.join(root, "repo")}`),
-      desktopMessage: expect.stringContaining("Move the OpenClaw state directory"),
-      userMessage: CONTAINMENT_USER_MESSAGE,
+  describe("Git-backed state", () => {
+    const launch = (state = "repo") =>
+      prepareAgyContainedLaunch({ stateDir: path.join(root, state), command: [cli, "acp"] });
+    beforeEach(async () => {
+      await fs.mkdir(path.join(root, "repo", ".git"), { recursive: true });
+    });
+
+    it.each(["repo", "linked"])("keeps a separate temp folder for %s", async (state) => {
+      const data = path.join(root, "repo", "data");
+      await fs.mkdir(data);
+      await fs.symlink(data, path.join(root, "linked"), "dir");
+      const first = await launch(state);
+      expect(path.dirname(first.cwd)).toBe(resolvePreferredOpenClawTmpDir());
+      expect(await launch(state)).toEqual(first);
+      const other = await launch("repo/other");
+      expect(path.dirname(other.cwd)).toBe(resolvePreferredOpenClawTmpDir());
+      expect(other.cwd).not.toBe(first.cwd);
+    });
+
+    it.each([".git", ".agents"])("refuses a temp folder with %s", async (marker) => {
+      const { cwd } = await launch();
+      const dir = path.dirname(cwd);
+      await fs.mkdir(path.join(marker === ".git" ? dir : cwd, marker));
+      const detail =
+        marker === ".git" ? `inside the git repository at ${dir}` : ".agents must not exist";
+      await expect(launch()).rejects.toMatchObject({
+        message: expect.stringContaining(detail),
+        desktopMessage: expect.stringContaining(detail),
+        userMessage: CONTAINMENT_USER_MESSAGE,
+      });
     });
   });
 

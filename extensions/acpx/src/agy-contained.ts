@@ -5,6 +5,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { AgentHarnessPreflightError } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { resolveRuntimeWorkerEnv } from "openclaw/plugin-sdk/process-runtime";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import type { AcpRuntimeHandle, AcpRuntimeStatus } from "../runtime-api.js";
@@ -117,20 +118,18 @@ async function linkExact(target: string, linkPath: string): Promise<void> {
   await fs.symlink(target, linkPath);
 }
 
-async function assertOutsideWorkspace(cwd: string): Promise<void> {
-  if (await exists(path.join(cwd, ".agents"))) {
-    throw containmentError(`${path.join(cwd, ".agents")} must not exist.`);
-  }
-  for (let dir = cwd; ; dir = path.dirname(dir)) {
-    if (await exists(path.join(dir, ".git"))) {
-      throw containmentError(
-        `${cwd} is inside the git repository at ${dir}. Move the OpenClaw state directory outside any git repository.`,
-      );
-    }
-    if (path.dirname(dir) === dir) {
-      return;
+async function findGitRoot(target: string): Promise<string | undefined> {
+  for (const start of new Set([target, await fs.realpath(target)])) {
+    for (let dir = start; ; dir = path.dirname(dir)) {
+      if (await exists(path.join(dir, ".git"))) {
+        return dir;
+      }
+      if (path.dirname(dir) === dir) {
+        break;
+      }
     }
   }
+  return undefined;
 }
 
 const versionChecks = new Map<string, Promise<string>>();
@@ -162,18 +161,29 @@ function isAuditedVersion(version: string): boolean {
   return true;
 }
 
-const rootBuilds = new Map<string, Promise<void>>();
+const rootBuilds = new Map<string, Promise<string>>();
 
-async function buildContainedRoot(root: string): Promise<void> {
+async function buildContainedRoot(root: string): Promise<string> {
   const geminiDir = path.join(root, "gemini");
   const cliDir = path.join(geminiDir, "antigravity-cli");
-  const cwd = path.join(root, "cwd");
   const token = path.join(os.homedir(), ".gemini", "antigravity-cli", AGY_TOKEN_FILE);
   await Promise.all([
     fs.mkdir(path.join(geminiDir, "config"), { recursive: true }),
     fs.mkdir(cliDir, { recursive: true }),
-    fs.mkdir(cwd, { recursive: true }),
   ]);
+  const cwd = (await findGitRoot(root))
+    ? path.join(resolvePreferredOpenClawTmpDir(), `agy-contained-${sha256Hex(path.resolve(root))}`)
+    : path.join(root, "cwd");
+  await fs.mkdir(cwd, { recursive: true, mode: 0o700 });
+  if (await exists(path.join(cwd, ".agents"))) {
+    throw containmentError(`${path.join(cwd, ".agents")} must not exist.`);
+  }
+  const repo = await findGitRoot(cwd);
+  if (repo) {
+    throw containmentError(
+      `${cwd} is inside the git repository at ${repo}. Move the checkout away from this working path, then retry.`,
+    );
+  }
   const denyScript = path.join(root, "deny.mjs");
   await Promise.all([
     linkExact(token, path.join(cliDir, AGY_TOKEN_FILE)),
@@ -181,7 +191,7 @@ async function buildContainedRoot(root: string): Promise<void> {
     writeExact(denyScript, AGY_DENY_SCRIPT),
     writeExact(path.join(geminiDir, "config", "hooks.json"), buildAgyContainedHooks(denyScript)),
   ]);
-  await assertOutsideWorkspace(cwd);
+  return cwd;
 }
 
 export function isNativeAgyLaunch(command: readonly string[]): boolean {
@@ -259,13 +269,12 @@ export async function prepareAgyContainedLaunch(params: {
   }
   const root = path.join(params.stateDir, "acpx", "agy-contained");
   const geminiDir = path.join(root, "gemini");
-  const cwd = path.join(root, "cwd");
   let building = rootBuilds.get(root);
   if (!building) {
     building = buildContainedRoot(root).finally(() => rootBuilds.delete(root));
     rootBuilds.set(root, building);
   }
-  await building;
+  const cwd = await building;
   const command = [
     ...params.command,
     "--gemini-dir",
