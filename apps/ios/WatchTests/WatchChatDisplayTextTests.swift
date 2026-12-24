@@ -44,6 +44,17 @@ struct WatchChatDisplayTextTests {
         #expect(WatchChatDisplayText.plainText(from: markdown) == "code\n``` trailing\nmore")
     }
 
+    @Test func clippedClosingFenceBecomesEllipsis() {
+        #expect(WatchChatDisplayText.plainText(from: "```\ncode\n```...") == "code\n...")
+        #expect(WatchChatDisplayText.plainText(from: "```\ncode\n``...") == "code\n...")
+        #expect(WatchChatDisplayText.plainText(from: "```\ncode\n`...") == "code\n...")
+    }
+
+    @Test func literalIndentedFenceTrimmedByPreviewStaysLiteral() {
+        let markdown = "```shell\nliteral\n    ```"
+        #expect(WatchChatDisplayText.plainText(from: markdown) == markdown)
+    }
+
     @Test func handlesCRLFLineEndings() {
         let markdown = "a\r\n```\r\nx\r\n```\r\nb"
         #expect(WatchChatDisplayText.plainText(from: markdown) == "a\r\nx\r\nb")

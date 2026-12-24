@@ -1,3 +1,5 @@
+import Foundation
+
 enum WatchChatDisplayText {
     private struct Fence {
         let marker: Character
@@ -6,9 +8,20 @@ enum WatchChatDisplayText {
     }
 
     static func plainText(from markdown: String) -> String {
+        let lines = markdown.components(separatedBy: "\n")
+        if Self.isLiteralIndentedFence(lines) {
+            return markdown
+        }
         var output: [String] = []
         var openFence: Fence?
-        for line in markdown.components(separatedBy: "\n") {
+        for (index, line) in lines.enumerated() {
+            if let current = openFence, index == lines.count - 1,
+               Self.isClippedCloser(line, marker: current.marker)
+            {
+                output.append("...")
+                openFence = nil
+                continue
+            }
             if let fence = Self.fence(in: line) {
                 if let current = openFence {
                     if fence.marker == current.marker, fence.length >= current.length, fence.isBare {
@@ -23,6 +36,66 @@ enum WatchChatDisplayText {
             output.append(line)
         }
         return output.joined(separator: "\n")
+    }
+
+    private static func isLiteralIndentedFence(_ lines: [String]) -> Bool {
+        guard let first = lines.first, let opener = Self.fence(in: first),
+              lines.last?.hasSuffix("...") != true
+        else {
+            return false
+        }
+        var hasBareCloser = false
+        var hasIndentedFence = false
+        for line in lines.dropFirst() {
+            if let fence = Self.fence(in: line), fence.marker == opener.marker,
+               fence.length >= opener.length, fence.isBare
+            {
+                hasBareCloser = true
+            }
+            if Self.indentedFenceMarker(in: line) == opener.marker {
+                hasIndentedFence = true
+            }
+        }
+        return hasIndentedFence && !hasBareCloser
+    }
+
+    private static func indentedFenceMarker(in line: String) -> Character? {
+        var rest = Substring(line)
+        var indent = 0
+        while rest.first == " " {
+            rest = rest.dropFirst()
+            indent += 1
+        }
+        guard indent >= 4, let marker = rest.first, marker == "`" || marker == "~" else {
+            return nil
+        }
+        var length = 0
+        while rest.first == marker {
+            rest = rest.dropFirst()
+            length += 1
+        }
+        return length >= 3 ? marker : nil
+    }
+
+    private static func isClippedCloser(_ line: String, marker: Character) -> Bool {
+        var rest = Substring(line)
+        if rest.hasSuffix("\r") {
+            rest = rest.dropLast()
+        }
+        var indent = 0
+        while rest.first == " ", indent < 4 {
+            rest = rest.dropFirst()
+            indent += 1
+        }
+        guard indent <= 3 else {
+            return false
+        }
+        var length = 0
+        while rest.first == marker {
+            rest = rest.dropFirst()
+            length += 1
+        }
+        return length >= 1 && rest == "..."
     }
 
     private static func fence(in line: String) -> Fence? {

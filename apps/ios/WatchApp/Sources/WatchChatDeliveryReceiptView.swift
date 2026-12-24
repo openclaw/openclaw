@@ -12,7 +12,7 @@ struct WatchChatDeliveryReceiptView: View {
                     .foregroundStyle(.secondary)
                 switch outcome {
                 case let .reply(text):
-                    Text(text)
+                    Text(WatchChatDisplayText.plainText(from: text))
                         .font(WatchClawType.body(size: 12))
                 case .forwarded:
                     Text("Forwarded to Chat on iPhone.")
