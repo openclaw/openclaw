@@ -115,6 +115,8 @@ export type RunCliAgentParams = Pick<
   cliMcpStartup?: CliMcpStartup;
   cliSessionId?: string;
   cliSessionBinding?: CliSessionBinding;
+  /** Clear a stored binding only after preparation checked the child's transcript root. */
+  onMissingCliSessionTranscript?: (sessionId: string) => Promise<void>;
   forkCliSessionOnResume?: boolean;
   cliSessionResumeAt?: string;
   claimCliSessionFork?: () => Promise<boolean>;

@@ -17,7 +17,6 @@ import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-sess
 import { annotateInterSessionPromptText } from "../../sessions/input-provenance.js";
 import { captureReplyMessageJoinObservation } from "../../sessions/session-controller.message-join-observation.js";
 import { isExactToolGrant } from "../../shared/tool-grant.js";
-import { resolveUserPath } from "../../utils.js";
 import { readRunExecutionGrant } from "../admitted-run-context.js";
 import { narrowToolsAllowToSenderCeiling } from "../agent-command-execution-identity.js";
 import { resizeExecApprovalContinuationPrompt } from "../bash-tools.exec-approval-output.js";
@@ -28,7 +27,6 @@ import {
   resolveCliExecutionAuthProfileId,
 } from "../cli-execution-auth.js";
 import { isClaudeCliProvider } from "../cli-output-records.js";
-import { hasCliLiveSession } from "../cli-runner/cli-live-session-registry.js";
 import { buildCliMcpDelegationCapabilityBinding } from "../cli-runner/mcp-grant-context.js";
 import { resolveCliRuntimeToolsAllow } from "../cli-runner/tool-policy.js";
 import {
@@ -73,7 +71,6 @@ import {
 import {
   buildClaudeCliFallbackContextPrelude,
   resolveCompletionToolPolicy,
-  claudeCliSessionTranscriptHasContent,
   resolveFallbackRetryPrompt,
   rebaseExecApprovalContinuationPromptRange,
 } from "./attempt-execution.helpers.js";
@@ -348,7 +345,6 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
             })
           : authProfileId;
         const diagnosticOwner = params.deferredLifecycle?.handoffToCli();
-        const cliProcessCwd = params.cwd ? resolveUserPath(params.cwd) : params.workspaceDir;
         const cliContinuationBody = params.opts.execApprovalContinuationPromptRange
           ? resizeExecApprovalContinuationPrompt({
               prompt: params.body,
@@ -411,31 +407,6 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
           });
           return applyBindingUpdate(cleared);
         };
-        const prepareCliSessionBinding = async () => {
-          if (!isClaudeCliProvider(cliExecutionProvider) || !cliSessionBinding?.sessionId) {
-            return;
-          }
-          if (
-            hasCliLiveSession({
-              backendId: cliExecutionProvider,
-              agentId: params.sessionAgentId,
-              sessionId: params.sessionId,
-              sessionKey: params.sessionKey,
-            }) ||
-            (await claudeCliSessionTranscriptHasContent({
-              sessionId: cliSessionBinding.sessionId,
-              workspaceDir: cliProcessCwd,
-            }))
-          ) {
-            return;
-          }
-
-          log.warn(
-            `cli session reset: provider=${sanitizeForLog(cliExecutionProvider)} reason=transcript-missing sessionKey=${params.sessionKey ?? params.sessionId}`,
-          );
-
-          await clearCliBinding();
-        };
         const mediaTaskIdsBefore = getGeneratedMediaTaskIdsForSessionKey(
           params.sessionKey,
           params.sessionAgentId,
@@ -446,7 +417,6 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
             mediaTaskIdsBefore,
             params.sessionAgentId,
           );
-        await prepareCliSessionBinding();
         const { internalEvents, runtimeContextFragments: supplementalContext } = params.opts;
         let result: EmbeddedAgentRunResult;
         try {
@@ -501,6 +471,9 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
             cliSessionBindingFacts: params.opts.cliSessionBindingFacts,
             cliSessionId: cliSessionBinding?.sessionId,
             cliSessionBinding,
+            onMissingCliSessionTranscript: async (sessionId) => {
+              await clearCliBinding(sessionId);
+            },
             forkCliSessionOnResume: cliSessionBinding?.forkNextResume === true,
             persistStoppedFirstCliSession: params.preserveCliSessionBinding
               ? undefined
