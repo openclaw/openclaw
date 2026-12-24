@@ -8,8 +8,8 @@ export const classifyQwenFailoverReason: NonNullable<ProviderPlugin["classifyFai
 ) => {
   const codes = [context.code, context.errorType].map((code) => code?.trim().toLowerCase());
   if (
-    context.status === 403 &&
-    codes.some((code) => code === "arrearage" || code === "allocationquota.freetieronly")
+    ((context.status === 400 || context.status === 403) && codes.includes("arrearage")) ||
+    (context.status === 403 && codes.includes("allocationquota.freetieronly"))
   ) {
     return "billing";
   }

@@ -2,15 +2,16 @@ import { describe, expect, it } from "vitest";
 import { classifyQwenFailoverReason } from "./failover.js";
 
 describe("Qwen quota error semantics", () => {
-  it.each(["Arrearage", "AllocationQuota.FreeTierOnly"])(
-    "identifies a 403 %s as billing by its structured reason",
-    (code) => {
-      const failure = { status: 403, errorMessage: "Access denied" };
-      expect(classifyQwenFailoverReason({ ...failure, code })).toBe("billing");
-      expect(classifyQwenFailoverReason({ ...failure, errorType: code })).toBe("billing");
-      expect(classifyQwenFailoverReason({ ...failure, status: 401, code })).toBeUndefined();
-    },
-  );
+  it.each([
+    [400, "Arrearage"],
+    [403, "Arrearage"],
+    [403, "AllocationQuota.FreeTierOnly"],
+  ] as const)("identifies a %i %s as billing by its structured reason", (status, code) => {
+    const failure = { status, errorMessage: "Access denied" };
+    expect(classifyQwenFailoverReason({ ...failure, code })).toBe("billing");
+    expect(classifyQwenFailoverReason({ ...failure, errorType: code })).toBe("billing");
+    expect(classifyQwenFailoverReason({ ...failure, status: 401, code })).toBeUndefined();
+  });
 
   it("distinguishes transient quotas, exhausted credit, and errors owned by shared failover", () => {
     const cases: [
@@ -38,6 +39,8 @@ describe("Qwen quota error semantics", () => {
     }
     const errorMessage = messages[0]!;
     for (const context of [
+      { status: 400, code: "InvalidParameter", errorMessage: "Invalid request." },
+      { status: 400, code: "AllocationQuota.FreeTierOnly", errorMessage },
       { status: 403, code: "InvalidApiKey", errorMessage: "Incorrect API key provided." },
       { status: 403, code: "AllocationQuota.FreeTierOnlyExtra", errorMessage },
       { status: 403, errorMessage: "Arrearage" },
