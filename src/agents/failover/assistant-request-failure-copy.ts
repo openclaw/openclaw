@@ -28,7 +28,7 @@ import {
   renderClassifiedAssistantRequestFailureCopy,
 } from "../../shared/provider-run-failure-presentation.js";
 import { escapeMarkdownText } from "../../shared/text/escape-markdown.js";
-import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
+import { describeSignInAccount } from "../auth-profiles/selection-error.js";
 import { MODEL_REQUEST_POLICY_DENIED_TEXT } from "../harness/errors.js";
 import { classifyFailoverSignalCore } from "./classify-core.js";
 import { isContextOverflowErrorFromTables } from "./context-overflow-tables.js";
@@ -488,14 +488,14 @@ export function appendFailoverErrorDetail(text: string, error: unknown, shared =
   if (
     !shared &&
     account &&
-    !isUserModelAuthProfileId(account) &&
+    error.provider &&
     !attempts?.length &&
     (error.authMode === "oauth" || error.authMode === "token") &&
     !text.includes(account)
   ) {
-    const label = escapeMarkdownText(redactSensitiveText(account));
+    const label = escapeMarkdownText(describeSignInAccount(account, error.provider));
     if (error.reason === "rate_limit") {
-      text += ` Wait for ${label}'s limit to reset or choose another account.`;
+      text += ` Wait for the limit on ${label} to reset or choose another account.`;
     } else if (error.reason === "auth" || error.reason === "auth_permanent") {
       text += ` Sign in to ${label} again or choose another account.`;
     }

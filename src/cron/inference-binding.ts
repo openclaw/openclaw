@@ -26,7 +26,6 @@ export function isMissingCronPinnedProfile(error: unknown, profileId: string | u
     profileId !== undefined &&
     error instanceof FailoverError &&
     error.code === "selected_auth_profile_unavailable" &&
-    error.authMode === undefined &&
     error.profileId === profileId
   );
 }

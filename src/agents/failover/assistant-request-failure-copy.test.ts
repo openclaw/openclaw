@@ -549,6 +549,19 @@ it("keeps known native timeout details in opted-in shared replies", () => {
   );
 });
 
+it("explains subscription limits without sharing the login address", () => {
+  const error = new FailoverError("Limit reached.", {
+    reason: "rate_limit",
+    provider: "openai",
+    authMode: "oauth",
+    profileId: "openai:work@example.test",
+  });
+  expect(appendFailoverErrorDetail(error.message, error)).toBe(
+    "Limit reached. Wait for the limit on your OpenAI account to reset or choose another account.",
+  );
+  expect(appendFailoverErrorDetail(error.message, error, true)).toBe(error.message);
+});
+
 it("does not share unstructured timeout diagnostics", () => {
   expect(
     appendProviderErrorDetail(

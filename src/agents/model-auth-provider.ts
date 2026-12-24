@@ -34,7 +34,10 @@ import {
 } from "./auth-profiles/order.js";
 import { resolveAuthStorePathForDisplayAsync } from "./auth-profiles/paths.js";
 import { catalogAuthProfileScope } from "./auth-profiles/runtime-scope.js";
-import { createSelectedAuthProfileUnavailableError } from "./auth-profiles/selection-error.js";
+import {
+  createSelectedAuthProfileUnavailableError,
+  describeSignInAccount,
+} from "./auth-profiles/selection-error.js";
 import { recordObservedProviderAuthResolution } from "./model-auth-failure-provenance.js";
 import { isNonSecretApiKeyMarker, resolveExplicitProviderNoAuth } from "./model-auth-markers.js";
 import { assertAuthModeAllowedForModel, isAuthModeAllowedForModel } from "./model-auth-policy.js";
@@ -492,7 +495,7 @@ async function resolveApiKeyForProviderCoreInner(input: {
       mode,
       authFlow,
     });
-  const assertInlineSourceUsable = async (source: string) => {
+  const assertInlineSourceUsable = (source: string) => {
     if (authConfig.isConfigBackedInlineProviderApiKey({ cfg, provider, source, store })) {
       authConfig.assertInlineProviderApiKeyUsable({ store, provider });
     }
@@ -513,7 +516,7 @@ async function resolveApiKeyForProviderCoreInner(input: {
       inferredMode: resolved.source.includes("OAUTH_TOKEN") ? "oauth" : "api-key",
     });
     if (mode === "api-key") {
-      await assertInlineSourceUsable(resolved.source);
+      assertInlineSourceUsable(resolved.source);
     }
     if (!modeAllowed(mode)) {
       return null;
@@ -530,7 +533,10 @@ async function resolveApiKeyForProviderCoreInner(input: {
       mode,
     };
   };
-  if (params.credentialPrecedence === "env-first" && !selection?.subscriptionProfileId) {
+  if (
+    params.credentialPrecedence === "env-first" &&
+    (authOverride === "api-key" || !selection?.subscriptionProfileId)
+  ) {
     const auth = await resolveEnvAuth();
     if (auth) {
       return auth;
@@ -540,7 +546,7 @@ async function resolveApiKeyForProviderCoreInner(input: {
   const providerEntryAuth = await resolveProviderEntryApiKeyAuth({
     cfg,
     provider,
-    store: await getScopedStore(),
+    store,
     agentDir,
     signal: params.signal,
     modelApi: params.modelApi,
@@ -656,8 +662,10 @@ async function resolveApiKeyForProviderCoreInner(input: {
 
   if (selection?.subscriptionProfileId) {
     if (order.length > 0) {
-      throw new Error(
-        `This model can't use ${selection.subscriptionProfileId}. Choose another model or account.`,
+      throw new ProviderAuthError(
+        "missing-provider-auth",
+        provider,
+        `This model can't use ${describeSignInAccount(selection.subscriptionProfileId, provider)}. Choose another model or account.`,
       );
     }
     throw createSelectedAuthProfileUnavailableError({
@@ -674,7 +682,7 @@ async function resolveApiKeyForProviderCoreInner(input: {
 
   const managedRuntimeAuth = resolveManagedSecretRefRuntimeProviderAuth(directAuthParams);
   if (managedRuntimeAuth && modeAllowed(managedRuntimeAuth.mode)) {
-    await assertInlineSourceUsable(managedRuntimeAuth.source);
+    assertInlineSourceUsable(managedRuntimeAuth.source);
     return managedRuntimeAuth;
   }
 
