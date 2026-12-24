@@ -541,6 +541,27 @@ async function createBackupArchiveAttempt(
     }
     const verifiedContentPaths = new Set<string>();
     const checkConfiguredCaptureRoot = onlyConfig || plan.stateDir !== inventory.stateDir;
+    const hasNonportableName = (source: string): boolean => {
+      if (path.sep !== "/" || !source.includes("\\")) {
+        return false;
+      }
+      if (
+        result.assets.some(
+          ({ sourcePath: root }) =>
+            isPathInside(root, source) && path.relative(root, source).includes("\\"),
+        )
+      ) {
+        return true;
+      }
+      return (
+        plan.configCapture?.files.some(
+          (file, index) =>
+            index > 0 &&
+            file.canonicalPath === source &&
+            path.relative(path.dirname(plan.configPath), file.sourcePath).includes("\\"),
+        ) ?? false
+      );
+    };
     const tarFilter = (entryPath: string, entryStat: Stats, identity: BigIntStats): boolean => {
       const resolvedEntryPath = path.resolve(entryPath);
       const inventoryPath = sourcePathRemaps.get(resolvedEntryPath) ?? resolvedEntryPath;
@@ -597,13 +618,8 @@ async function createBackupArchiveAttempt(
         throw new BackupSqliteSourceAppearedError(stripSqliteSidecarSuffix(resolvedEntryPath));
       }
       if (
-        path.sep === "/" &&
-        inventoryPath.includes("\\") &&
-        (isDirectory || entryStat.isFile() || entryStat.isSymbolicLink()) &&
-        result.assets.some(
-          ({ sourcePath: root }) =>
-            isPathInside(root, inventoryPath) && path.relative(root, inventoryPath).includes("\\"),
-        )
+        hasNonportableName(inventoryPath) &&
+        (isDirectory || entryStat.isFile() || entryStat.isSymbolicLink())
       ) {
         if (!opts.agentSchemaRecovery) {
           throw new Error(
