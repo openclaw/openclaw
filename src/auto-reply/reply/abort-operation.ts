@@ -236,7 +236,7 @@ function combineChannelStopCaptures(
   };
 }
 
-export function prepareChannelStop(ctx: MsgContext) {
+export function prepareChannelStop(ctx: MsgContext, target: ChannelStopCapture) {
   const messageIdentity = resolveAbortCutoffFromContext(ctx);
   const sentAt = messageIdentity?.timestamp;
   const cutoffTimestamp = sentAt !== undefined && sentAt % 1000 === 0 ? sentAt + 999 : sentAt;
@@ -260,11 +260,16 @@ export function prepareChannelStop(ctx: MsgContext) {
       }),
     );
   };
+  const newerReply = (capture: ChannelStopCapture) =>
+    capture.controller.activeInputs.find((input) => input.claim?.operation && isNewer(input))?.claim
+      ?.operation;
+  const preserved = newerReply(target);
   return {
     messageIdentity,
     cutoffTimestamp,
-    hasNewerReply: (capture: ChannelStopCapture) =>
-      capture.controller.activeInputs.some((input) => input.claim?.operation && isNewer(input)),
+    preservedTurnRunId: preserved && getAttachedBackend(preserved)?.runId,
+    target: preserved ? combineChannelStopCaptures([], undefined) : target,
+    newerReply,
     cancelInput: (input: SessionControllerInput, cancel: () => boolean) =>
       !isNewer(input) && cancel(),
   };
@@ -316,7 +321,8 @@ export function abortSessionRunTargetWithOutcome(params: {
     hookContext: params.hookContext,
     messageIdentity: params.stop.messageIdentity,
     cancelInput: params.stop.cancelInput,
-    recordAbortTarget: params.recordAbortTarget,
+    recordAbortTarget:
+      params.stop.target === params.commandTarget ? params.recordAbortTarget : undefined,
     stopChildren: params.stopChildren,
     externalParent: {
       stop: () => {
@@ -378,6 +384,7 @@ export async function stopSubagentsForRequester(params: {
   requesterSession?: RequesterSession;
   prepareRequesterSession?: () => Promise<RequesterSession | undefined>;
   notifyStoppedSubagents?: boolean;
+  preservedTurnRunId?: string;
   assertCurrent?: () => void;
   acceptsRequest?: (identity: ExecRequestIdentity) => boolean;
   beforeKill?: Parameters<typeof killAllControlledSubagentRuns>[0]["beforeKill"];
@@ -432,7 +439,9 @@ export async function stopSubagentsForRequester(params: {
   });
   const requestSelection = {
     runs: selected.runs,
-    ownsRoot: (entry: (typeof selected.runs)[number]) => selected.ownsRoot(entry),
+    ownsRoot: (entry: (typeof selected.runs)[number]) =>
+      (!params.preservedTurnRunId || entry.requesterTurnRunId !== params.preservedTurnRunId) &&
+      selected.ownsRoot(entry),
     selectPublishedRoot:
       preparation || selected.selectPublishedRoot
         ? (entry: (typeof selected.runs)[number]) => selected.selectPublishedRoot?.(entry) === true
@@ -539,10 +548,9 @@ export async function executeFastAbortRequest(
     });
     const selection: { target: SessionAbortTargetIdentity | null } = { target: null };
     const retirements: Promise<void>[] = [];
-    let selectedCapture = mainCapture;
     let staleTarget = false;
     const stopState: { execution?: ReturnType<typeof abortSessionRunTargetWithOutcome> } = {};
-    const stop = prepareChannelStop(ctx);
+    const stop = prepareChannelStop(ctx, mainCapture);
     const abortCutoff = shouldPersistAbortCutoff({
       commandSessionKey,
       targetSessionKey: resolvedTargetKey,
@@ -557,6 +565,7 @@ export async function executeFastAbortRequest(
         const stoppedChildren = await stopSubagentsForRequester({
           cfg,
           requesterSessionKey: targetKey,
+          preservedTurnRunId: stop.preservedTurnRunId,
           requesterAgentId: agentId,
           notifyStoppedSubagents: true,
           prepareRequesterSession: async () => {
@@ -589,11 +598,10 @@ export async function executeFastAbortRequest(
             }
             const route = readConversationBindingRouteFacts(ctx);
             if (
-              stop.hasNewerReply(mainCapture) ||
-              (route?.kind === "agent" &&
-                stop.cutoffTimestamp !== undefined &&
-                route.boundAt > stop.cutoffTimestamp &&
-                normalizeStoreSessionKey(route.targetSessionKey) === resolvedTargetKey)
+              route?.kind === "agent" &&
+              stop.cutoffTimestamp !== undefined &&
+              route.boundAt > stop.cutoffTimestamp &&
+              normalizeStoreSessionKey(route.targetSessionKey) === resolvedTargetKey
             ) {
               staleTarget = true;
               return false;
@@ -612,7 +620,7 @@ export async function executeFastAbortRequest(
                     fallbackToActiveAcpWhenUnbound: false,
                   })
                 : undefined;
-            const captures = [mainCapture];
+            const captures = [stop.target];
             const boundKey = !isAcpSessionKey(resolvedTargetKey)
               ? conversationBoundAcpTargetKey
               : undefined;
@@ -646,8 +654,8 @@ export async function executeFastAbortRequest(
             ) {
               captures.push(sourceCapture);
             }
-            selectedCapture = combineChannelStopCaptures(
-              captures.filter((item) => item === mainCapture || !stop.hasNewerReply(item)),
+            const selectedCapture = combineChannelStopCaptures(
+              captures.filter((item) => item === stop.target || !stop.newerReply(item)),
               params.ownInput,
             );
             const current = params.isCommandTargetCurrent?.();

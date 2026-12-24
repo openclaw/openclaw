@@ -1,4 +1,4 @@
-import { AsyncResource } from "node:async_hooks";
+import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
@@ -21,11 +21,7 @@ import {
   getSubagentRunByChildSessionKey,
   releaseSubagentRun,
 } from "../../agents/subagents/registry/subagent-registry.test-helpers.js";
-import {
-  clearRuntimeConfigSnapshot,
-  getRuntimeConfig,
-  setRuntimeConfigSnapshot,
-} from "../../config/config.js";
+import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
 import * as sessionAccessor from "../../config/sessions/session-accessor.js";
 import {
   loadSessionEntry,
@@ -43,6 +39,7 @@ import {
   type ExecRequestIdentity,
   type ExecRequestOwner,
 } from "../../infra/exec-request-context.js";
+import { publishSystemEventStoreResolver } from "../../infra/system-event-ownership.js";
 import { captureSessionEntryCurrentCheckAsync } from "../../plugin-sdk/session-binding-runtime.js";
 import {
   getConversationSession,
@@ -166,6 +163,60 @@ function operationForTarget(target: ReturnType<typeof captureSessionTarget>, age
   });
 }
 
+async function startHelper(
+  state: Awaited<ReturnType<typeof setupStop>>,
+  runId: string,
+  requesterTurnRunId?: string,
+) {
+  const childKey = `agent:main:subagent:${runId}`;
+  const scope = { storePath: state.storePath, sessionKey: childKey };
+  const { sessionId, lifecycleRevision } = expectDefined(
+    await replaceSessionEntry(scope, { sessionId: `session-${runId}`, updatedAt: Date.now() }),
+    "child session",
+  );
+  publishSystemEventStoreConfig(state.cfg);
+  const controllerStorePath = resolvePhysicalSessionStorePath(
+    { sessionKey, agentId: "main" },
+    state.cfg,
+  );
+  await addSubagentRunForTests({
+    runId,
+    childSessionKey: childKey,
+    childAgentId: "main",
+    childSessionIdentity: { sessionId, lifecycleRevision },
+    requesterTurnRunId,
+    requesterSessionKey: sessionKey,
+    requesterAgentId: "main",
+    requesterDisplayKey: sessionKey,
+    requesterStorePath: controllerStorePath,
+    controllerSessionKey: sessionKey,
+    controllerStorePath,
+    expectsCompletionMessage: false,
+  });
+  const child = operationForTarget(
+    captureSessionTarget({
+      storeScope: state.storePath,
+      sessionKey: childKey,
+      incarnation: sessionId,
+      agentId: "main",
+    }),
+    "main",
+  );
+  child.attachBackend({
+    kind: "embedded",
+    runId,
+    isStreaming: () => true,
+    cancel: () => child.complete(),
+  });
+  child.setPhase("running");
+  onTestFinished(async () => {
+    child.complete();
+    await releaseSubagentRun(runId);
+    publishSystemEventStoreResolver(undefined);
+  });
+  return child;
+}
+
 function attachCompletingBackend(operation: ReplyOperation) {
   operation.attachBackend({
     kind: "embedded",
@@ -281,22 +332,41 @@ describe.each(["fast", "command"] as const)("%s Stop current owner", (pathKind) 
       : handleStopCommand({ ...state.params, opts: { isCommandTargetCurrent } }, true);
   }
 
-  it("keeps the command owned by a newer channel reply running", async () => {
+  it("stops an older helper but keeps the helper and command owned by a newer reply running", async () => {
     const state = await setupStop();
     const chat = { Provider: "slack", AccountId: "default", ChatId: "G12345678" };
-    Object.assign(state.ctx, chat, { Timestamp: 1000 });
+    const older = await startHelper(state, `older-${pathKind}`, "X");
+    const sentAt = Date.now();
+    Object.assign(state.ctx, chat, { Timestamp: sentAt });
+    const deliverStop = AsyncLocalStorage.bind(() => stop(state));
     const { input } = await prepareReplySourceInput(
-      { ...chat, SessionKey: sessionKey, Timestamp: 2000 },
+      { ...chat, SessionKey: sessionKey, Timestamp: sentAt + 1000 },
       state.cfg,
       undefined,
     );
     const identity = { sessionKey, sessionId: state.entry.sessionId, agentId: "main", runId: "Y" };
     await withSessionTurn(
       { ...identity, target: state.target, controllerInput: expectDefined(input, "reply source") },
-      async (_operation, abortSignal) =>
+      async (operation, abortSignal) =>
         withExecRequestTurn({ identity, abortSignal }, async () => {
           const owner = expectDefined(captureExecRequestOwners(identity)?.[0], "request owner");
-          await stop(state);
+          expectDefined(operation, "newer reply").attachBackend({
+            kind: "embedded",
+            runId: identity.runId,
+            isStreaming: () => true,
+            cancel: () => {},
+          });
+          const newer = await startHelper(state, `newer-${pathKind}`, identity.runId);
+          const result = await deliverStop();
+          const ended = (await getSubagentRunByChildSessionKey(older.key))?.endedReason;
+          expect(older.abortSignal.aborted).toBe(true);
+          expect(ended).toBe("subagent-killed");
+          expect(result).toMatchObject(
+            pathKind === "fast"
+              ? { handled: true, aborted: false, stoppedSubagents: 1 }
+              : { reply: { text: "⚙️ Stopped 1 sub-agent." } },
+          );
+          expect(newer.abortSignal.aborted).toBe(false);
           expect(owner.signal.aborted).toBe(false);
           expect(abortSignal.aborted).toBe(false);
         }),
@@ -333,7 +403,6 @@ describe.each(["fast", "command"] as const)("%s Stop current owner", (pathKind) 
       const releaseWriter = createDeferred();
       let writer: Promise<unknown> | undefined;
       let child: ReturnType<typeof createReplyOperation> | undefined;
-      const childRunId = `cleanup-child-${pathKind}`;
       const callback = new AsyncResource("channel-exec-callback");
       try {
         const [ordinary, service] = await withEnvAsync({ OPENCLAW_EXEC_SHELL_SNAPSHOT: "0" }, () =>
@@ -402,55 +471,7 @@ describe.each(["fast", "command"] as const)("%s Stop current owner", (pathKind) 
         expect(independentService.exited).toBe(false);
 
         if (phase === "cleanup-error") {
-          const childKey = `agent:main:subagent:${childRunId}`;
-          const childSessionId = `session-${childRunId}`;
-          await replaceSessionEntry(
-            { storePath: state.storePath, sessionKey: childKey },
-            { sessionId: childSessionId, updatedAt: Date.now() },
-          );
-          const childEntry = expectDefined(
-            loadSessionEntry({ storePath: state.storePath, sessionKey: childKey }),
-            "selected child session",
-          );
-          publishSystemEventStoreConfig(state.cfg);
-          const controllerStorePath = resolvePhysicalSessionStorePath(
-            { sessionKey, agentId: "main" },
-            state.cfg,
-          );
-          await addSubagentRunForTests({
-            runId: childRunId,
-            childSessionKey: childKey,
-            childAgentId: "main",
-            childSessionIdentity: {
-              sessionId: childEntry.sessionId,
-              lifecycleRevision: childEntry.lifecycleRevision,
-            },
-            requesterSessionKey: sessionKey,
-            requesterAgentId: "main",
-            requesterDisplayKey: sessionKey,
-            requesterStorePath: controllerStorePath,
-            controllerSessionKey: sessionKey,
-            controllerStorePath,
-            task: "selected child survives no accepted Stop",
-            cleanup: "keep",
-            expectsCompletionMessage: false,
-          });
-          child = operationForTarget(
-            captureSessionTarget({
-              storeScope: state.storePath,
-              sessionKey: childKey,
-              incarnation: childSessionId,
-              agentId: "main",
-            }),
-            "main",
-          );
-          child.attachBackend({
-            kind: "embedded",
-            runId: childRunId,
-            isStreaming: () => true,
-            cancel: () => child?.complete(),
-          });
-          child.setPhase("running");
+          child = await startHelper(state, `cleanup-child-${pathKind}`);
         }
         await (pathKind === "fast"
           ? tryFastAbortFromMessage({
@@ -538,11 +559,6 @@ describe.each(["fast", "command"] as const)("%s Stop current owner", (pathKind) 
         operation.complete();
         callback.emitDestroy();
         cleanupFailure?.mockRestore();
-        child?.complete();
-        if (phase === "cleanup-error") {
-          await releaseSubagentRun(childRunId);
-          publishSystemEventStoreConfig(getRuntimeConfig());
-        }
         for (const command of commands) {
           getProcessSupervisor().cancel(command.id, "manual-cancel");
         }

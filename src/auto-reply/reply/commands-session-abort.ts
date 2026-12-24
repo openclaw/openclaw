@@ -79,7 +79,7 @@ async function executeChannelUserStop(params: Parameters<CommandHandler>[0]) {
       throw new Error("The selected session changed before it could be stopped.");
     }
   };
-  const request = prepareChannelStop(params.ctx);
+  const request = prepareChannelStop(params.ctx, capture);
   const abortCutoff = shouldPersistAbortCutoff({
     commandSessionKey: params.sessionKey,
     targetSessionKey: abortTarget.key,
@@ -90,11 +90,8 @@ async function executeChannelUserStop(params: Parameters<CommandHandler>[0]) {
   if ((typeof current === "boolean" || current === undefined ? current : await current) === false) {
     throw new Error("The selected session changed before it could be stopped.");
   }
-  if (request.hasNewerReply(capture)) {
-    return commandReply(formatAbortReplyText({ aborted: false }));
-  }
   const stop = abortSessionRunTargetWithOutcome({
-    capture,
+    capture: request.target,
     commandTarget: capture,
     onTargetStopped: params.opts?.isCommandTargetCurrent?.onTargetStopped,
     retirements,
@@ -122,6 +119,7 @@ async function executeChannelUserStop(params: Parameters<CommandHandler>[0]) {
       stopSubagentsForRequester({
         cfg: params.cfg,
         notifyStoppedSubagents: true,
+        preservedTurnRunId: request.preservedTurnRunId,
         requesterSessionKey: abortTarget.key ?? params.sessionKey,
         requesterAgentId: params.agentId,
         requesterSession:
