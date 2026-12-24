@@ -1,8 +1,9 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import { prepareOperatorModelPolicy } from "../agents/operator-model-policy.js";
-import { mockPublishedUtilityModel } from "../agents/test-helpers/published-utility-model.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { completeComposerPrediction } from "./composer-prediction-completion.js";
 
 const { completion, route } = vi.hoisted(() => ({ completion: vi.fn(), route: vi.fn() }));
@@ -46,7 +47,7 @@ beforeEach(() => {
 });
 
 it.each([
-  [undefined, "example", "conversation", "profile:chosen"],
+  [undefined, "example", "small", "profile:chosen"],
   ["example/small@service", "example", "small", "service"],
   ["external/small@external:utility", "external", "small", "external:utility"],
   [{ fallbacks: ["external/small"] }, "external", "small", undefined],
@@ -54,9 +55,21 @@ it.each([
   "keeps the correct utility prediction account and runtime: %j",
   async (utilityModel, provider, model, authProfileId) => {
     const params = input("utility", { model: "primary/chat", utilityModel });
-    mockPublishedUtilityModel("example", "conversation", "profile:chosen");
     const entry = { ...params.entry, agentRuntimeOverride: "claude-cli" };
-    await completeComposerPrediction({ ...params, entry });
+    const predict = () => completeComposerPrediction({ ...params, entry });
+    if (utilityModel === undefined) {
+      const metadataSnapshot = createPluginMetadataSnapshotFixture({
+        plugins: [
+          {
+            id: "example",
+            modelCatalog: { providers: { example: { defaultUtilityModel: "small", models: [] } } },
+          },
+        ],
+      });
+      await withPluginRuntimeGenerationScope({ metadataSnapshot }, predict);
+    } else {
+      await predict();
+    }
     const expected = { provider, model, authProfileId };
     expect(route).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ ...expected, explicitRuntimeOverride: undefined }),

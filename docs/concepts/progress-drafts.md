@@ -148,7 +148,7 @@ Updating the default model in your config, then restarting the gateway to pick
 it up. One agent listing call failed and is being retried.
 ```
 
-The utility model gets your request and short tool summaries, never command output or tool results. With [Auto](/concepts/models#utility-model), narration follows the session provider and account and can use a listed pinned chat model. To turn this off, set `narration: false`. The agent's own headlines stay.
+The utility model gets your request and short tool summaries, never command output or tool results. With [Auto](/concepts/models#utility-model), narration follows the session provider and account. Without a small model or configured utility fallback, narration is off. To turn this off, set `narration: false`. The agent's own headlines stay.
 
 ### Line limits
 

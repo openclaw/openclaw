@@ -65,7 +65,8 @@ export function createSessionObserverLifecycle(params: {
     string,
     {
       agentId: string;
-      store?: string;
+      config: ReturnType<typeof params.getConfig>;
+      sessionPrimary: SessionObserverState["sessionPrimary"];
       selection: ReturnType<typeof projectSessionUtilitySelection>;
     }
   >();
@@ -93,17 +94,10 @@ export function createSessionObserverLifecycle(params: {
       return false;
     }
     const miss = unoffered.get(scopeKey);
-    if (
-      !miss ||
-      miss.agentId !== agentId ||
-      miss.store !== cfg.session?.store ||
-      event.stream === "lifecycle"
-    ) {
+    if (!miss || miss.agentId !== agentId || miss.config !== cfg || event.stream === "lifecycle") {
       return true;
     }
-    return Boolean(
-      prepareSessionUtilityRoute(cfg, agentId, miss.selection, { sessionKey: scopeKey }).ref,
-    );
+    return Boolean(prepareSessionUtilityRoute(cfg, agentId, miss.selection, miss).ref);
   };
   const admissionRoute = (
     scopeKey: string,
@@ -128,7 +122,8 @@ export function createSessionObserverLifecycle(params: {
     if (!modelRef && watchesModel) {
       unoffered.set(scopeKey, {
         agentId,
-        store: cfg.session?.store,
+        config: cfg,
+        sessionPrimary: route?.primary,
         selection: sessionSelection,
       });
       pruneMapToMaxSize(unoffered, 256);

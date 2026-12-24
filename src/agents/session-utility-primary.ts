@@ -7,7 +7,8 @@ import { createGatewaySessionLineageReader } from "../gateway/session-utils-stor
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { resolveStoredModelOverrideCore } from "../sessions/stored-model-overrides.js";
 import { resolveSessionAuthProfilePreference } from "./auth-profiles/selection-preference.js";
-import { resolveSessionModelRef } from "./session-model-ref.js";
+import { DEFAULT_PROVIDER } from "./defaults.js";
+import { resolveSessionConfiguredDefault } from "./session-model-ref.js";
 
 export type SessionPrimary = ReturnType<typeof sessionUtilityPrimaryForModel>;
 
@@ -18,49 +19,59 @@ export function resolveSessionUtilityPrimary(
   source?: { sessionKey?: string; readSourceEntry?: (key: string) => SessionEntry | undefined },
 ) {
   const { sessionKey, readSourceEntry } = source ?? {};
-  let model = resolveSessionModelRef(cfg, entry, agentId);
-  if (
-    entry &&
-    !entry.modelOverride &&
-    entry.modelOverrideSource !== "default" &&
-    (entry.parentSessionKey || sessionKey)
-  ) {
-    const stored = resolveStoredModelOverrideCore({
-      defaultProvider: model?.provider,
-      sessionKey,
-      parentSessionKey: entry.parentSessionKey,
-      loadSessionEntry: (key) => {
-        const owner = parseAgentSessionKey(key)?.agentId;
-        if (owner && owner !== agentId) {
-          return undefined;
-        }
-        if (readSourceEntry) {
-          return readSourceEntry(key);
-        }
-        const reader = createGatewaySessionLineageReader(cfg);
-        return selectStoredSessionLineage({
-          cfg,
-          agentId,
-          sessionKey: key,
-          read: reader.readStored,
-          readAlias: () => reader.readAlias(key, agentId),
-        }).value;
-      },
-    });
-    if (stored?.provider) {
-      const decision = resolveGatewayStoredDecision({
+  const primary = resolveSessionConfiguredDefault(cfg, agentId);
+  const lookup = {
+    defaultProvider: primary?.provider ?? DEFAULT_PROVIDER,
+    sessionKey,
+    parentSessionKey: entry?.parentSessionKey,
+    loadSessionEntry: (key: string) => {
+      const owner = parseAgentSessionKey(key)?.agentId;
+      if (owner && owner !== agentId) {
+        return undefined;
+      }
+      if (readSourceEntry) {
+        return readSourceEntry(key);
+      }
+      const reader = createGatewaySessionLineageReader(cfg);
+      return selectStoredSessionLineage({
         cfg,
         agentId,
-        sessionKey,
-        entry: undefined,
-        primary: model,
-        stored,
-      });
-      if (decision.reset === "keep") {
-        model = { provider: stored.provider, model: stored.model };
+        sessionKey: key,
+        read: reader.readStored,
+        readAlias: () => reader.readAlias(key, agentId),
+      }).value;
+    },
+  };
+  // SAFETY: Both stored-selection readers use only optional model fields, not sessionId or updatedAt.
+  const sessionEntry = entry as SessionEntry | undefined;
+  let stored = entry && resolveStoredModelOverrideCore({ ...lookup, sessionEntry });
+  let account = entry;
+  if (stored) {
+    const { reset, visibility, clearAccount } = resolveGatewayStoredDecision({
+      cfg,
+      agentId,
+      sessionKey,
+      entry: sessionEntry,
+      primary,
+      stored,
+      // Cached routes are shared across channels, so channels.modelByChannel is ignored here.
+      channelPrimary: primary,
+    });
+    if (reset !== "keep") {
+      const parent =
+        stored.source === "session" ? resolveStoredModelOverrideCore(lookup) : undefined;
+      stored =
+        parent?.provider && visibility.allows({ provider: parent.provider, model: parent.model })
+          ? parent
+          : null;
+      if (clearAccount) {
+        account = undefined;
       }
     }
   }
+  const model = stored
+    ? { provider: stored.provider ?? lookup.defaultProvider, model: stored.model }
+    : primary;
   if (!model) {
     return undefined;
   }
@@ -69,8 +80,8 @@ export function resolveSessionUtilityPrimary(
     agentId,
     provider: model.provider,
     modelId: model.model,
-    sessionProfileId: entry?.authProfileOverride?.trim() || undefined,
-    sessionProfileSource: resolveSessionAuthProfileOverrideSource(entry),
+    sessionProfileId: account?.authProfileOverride?.trim() || undefined,
+    sessionProfileSource: resolveSessionAuthProfileOverrideSource(account),
   });
   return sessionUtilityPrimaryForModel(model, preference?.profileId);
 }

@@ -64,14 +64,14 @@ The utility model writes session and thread titles, progress narration, [Activit
 
 `utilityModel` accepts a `provider/model` string, an alias, or `{ primary, fallbacks }`:
 
-| Setting                                                  | Result                                                                                                  |
-| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| Unset                                                    | Uses the session provider's small model, then configured fallbacks, then the session model if eligible. |
-| Only `fallbacks`                                         | Keeps the inherited primary.                                                                            |
-| Explicit primary without `fallbacks`, or `fallbacks: []` | Uses no fallbacks.                                                                                      |
-| Empty string                                             | Turns the small model off. Dashboard titles are still written.                                          |
+| Setting                                                  | Result                                                                                                                                                                                                           |
+| -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Unset                                                    | Uses the chat provider's small model, then uses the utility fallbacks in the order you configured them. If the account is offered none of these but the provider declares a small model, the chat model is used. |
+| Only `fallbacks`                                         | Keeps the inherited primary.                                                                                                                                                                                     |
+| Explicit primary without `fallbacks`, or `fallbacks: []` | Uses no fallbacks.                                                                                                                                                                                               |
+| Empty string                                             | Turns the small model off. Dashboard titles are still written.                                                                                                                                                   |
 
-- Auto can reuse the chat model when its provider's declared small model is not offered, including for a default-provider chat, or when the session is pinned to a different provider without a usable utility route. Reuse requires a non-router provider and a positive catalog listing for the selected account.
+- If the provider declares no small model and you have not configured a utility fallback, titles use the chat model. Other utility tasks are skipped.
 - If every utility model fails, titles use the session model once. Activity recaps pause and keep their last text.
 - If an operator's role allows none of the utility models, that person's recaps pause. `openclaw status`, `openclaw config validate`, and Doctor name the role.
 - If titles fail, the log names the provider and model. Fix its setup or choose another `utilityModel`.

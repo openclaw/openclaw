@@ -21,6 +21,7 @@ import {
   modelMessage,
   startAndAddToolNotes,
 } from "./session-observer.test-utils.js";
+import * as lineage from "./session-utils-store-lineage.native.js";
 
 const { createHarness, activeHarnesses } = useObserverSuite();
 const message = (headline: string, health: "on-track" | "done" = "on-track") =>
@@ -36,7 +37,7 @@ async function addToolNotes(harness: Harness, runId = "run-1") {
   }
 }
 
-it("runs the watched session's utility model, profile and CLI route when the agent has no utility route", async () => {
+function declareAnthropicSmall() {
   vi.spyOn(pluginMetadata, "getCurrentPluginMetadataSnapshot").mockReturnValue(
     createPluginMetadataSnapshotFixture({
       plugins: [
@@ -49,6 +50,10 @@ it("runs the watched session's utility model, profile and CLI route when the age
       ],
     }),
   );
+}
+
+it("runs the watched session's utility model, profile and CLI route when the agent has no utility route", async () => {
+  declareAnthropicSmall();
   const entry = {
     sessionId: "session-id",
     updatedAt: 0,
@@ -87,6 +92,37 @@ it("runs the watched session's utility model, profile and CLI route when the age
       authProfileId: "anthropic:team",
       agentHarnessRuntimeOverride: "claude-cli",
     }),
+  );
+});
+
+it("reads an unoffered parent once per watched run", async () => {
+  declareAnthropicSmall();
+  const parent = {
+    sessionId: "parent",
+    updatedAt: 1,
+    providerOverride: "first",
+    modelOverride: "chat",
+  };
+  const readStored = vi.fn(() => parent);
+  vi.spyOn(lineage, "createGatewaySessionLineageReader").mockReturnValue({
+    readStored,
+    readAlias: vi.fn(),
+  });
+  const harness = createHarness({
+    config: { agents: { defaults: { model: "primary/chat" } } },
+    readSession: vi.fn(() => ({
+      sessionId: "session-id",
+      updatedAt: 0,
+      parentSessionKey: "agent:main:parent",
+    })),
+  });
+  await startAndAddToolNotes(harness.observer, { count: 2 });
+  expect.soft(readStored).toHaveBeenCalledTimes(1);
+  parent.providerOverride = "anthropic";
+  await startAndAddToolNotes(harness.observer, { runId: "run-2" });
+  await advance(12_000);
+  expect(harness.prepareModel).toHaveBeenCalledWith(
+    expect.objectContaining({ modelRef: "anthropic/small" }),
   );
 });
 

@@ -3,7 +3,7 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
-import { resolveNativeModelPrimary, tryResolveDefaultAgentId } from "./agent-scope.js";
+import { resolveNativeModelPrimary } from "./agent-scope.js";
 import { hasConfiguredProviderModelRef } from "./configured-provider-model.js";
 import { DEFAULT_PROVIDER } from "./defaults.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.types.js";
@@ -68,17 +68,13 @@ function isUtilityModelOffered(
     if (outcomes?.some((outcome) => outcome.status !== "ready")) {
       return undefined;
     }
-    let hasListing = true;
     if (profileId) {
       const scoped = outcomes;
       if (!scoped?.length) {
         return undefined;
       }
-      const listings = scoped
-        .map((outcome) => outcome.listedModelIds ?? outcome.modelIdCatalog?.modelIds)
-        .filter((ids) => ids !== undefined);
-      hasListing = listings.length > 0;
-      if (hasListing && !listings.some((ids) => ids.includes(id))) {
+      const listings = scoped.filter((outcome) => outcome.listedModelIds !== undefined);
+      if (listings.length && !listings.some((outcome) => outcome.listedModelIds?.includes(id))) {
         return false;
       }
     }
@@ -94,7 +90,7 @@ function isUtilityModelOffered(
     ) {
       return undefined;
     }
-    const offered = rows.some(
+    return rows.some(
       (entry) =>
         entry.id === id &&
         entry.available !== false &&
@@ -103,7 +99,6 @@ function isUtilityModelOffered(
         entry.status !== "disabled" &&
         entry.status !== "deprecated",
     );
-    return offered && !hasListing ? undefined : offered;
   } catch {
     return undefined;
   }
@@ -114,7 +109,7 @@ export function resolveAutomaticUtilityModel(
 ):
   | { modelRef: string; source: "declared" | "fallback" | "primary" }
   | { disabled: UtilityModelDisabledReason } {
-  const provider = normalizeProviderId(params.primaryProvider);
+  const provider = params.primaryProvider.trim().toLowerCase();
   if (!provider) {
     return { disabled: "config" };
   }
@@ -210,25 +205,10 @@ export function resolveAutomaticUtilityModel(
   if (roleRefused) {
     return { disabled: "role-policy" };
   }
-  const agentId = params.agentId ?? tryResolveDefaultAgentId(params.cfg);
-  const sessionProviderDiffers =
-    agentId &&
-    primary &&
-    provider !==
-      normalizeProviderId(
-        resolveDefaultModelForAgent({
-          cfg: params.cfg,
-          agentId,
-          manifestPlugins: snapshot?.plugins,
-        })?.provider ?? "",
-      );
   if (
     !routed &&
+    declaredRef &&
     primaryModelId &&
-    (declaredRef || sessionProviderDiffers) &&
-    !snapshot?.plugins.some(
-      (plugin) => plugin.providerRequest?.providers?.[provider]?.family === "openrouter",
-    ) &&
     isUtilityModelOffered(catalog, provider, primaryModelId, primary?.profile) === true
   ) {
     return refused({ provider, model: primaryModelId })

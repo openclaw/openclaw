@@ -35,29 +35,21 @@ beforeEach(() => {
   complete.mockReset();
 });
 
-it("sends the progress request and tool notes to the pinned session account in Auto", async () => {
+it("skips narration when the pinned provider has no small model", async () => {
   mockPublishedUtilityModel("local", "chat", "local:session");
 
-  complete.mockResolvedValue({ text: "Checking the invoice." });
-  const onNarrationUpdate = vi.fn();
+  const original = { onNarrationUpdate: vi.fn(), onToolStart: vi.fn() };
   const opts = attachProgressNarratorToReplyOptions({
     cfg: { agents: { defaults: { model: "primary/chat" } } },
     agentId: "main",
     model: { provider: "local", model: "chat" },
     authProfileId: "local:session",
     userMessage: "Check the invoice",
-    opts: { onNarrationUpdate, onToolStart: vi.fn() },
+    opts: original,
   });
   await opts?.onToolStart?.({ name: "read", phase: "start" });
-  await vi.waitFor(() => expect(onNarrationUpdate).toHaveBeenCalled());
-  expect(complete).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({
-      provider: "local",
-      model: "chat",
-      authProfileId: "local:session",
-      prompt: expect.stringContaining("Check the invoice"),
-    }),
-  );
+  expect(opts).toBe(original);
+  expect(complete).not.toHaveBeenCalled();
 });
 
 it("prepares the current narration route and skips a denied fallback after a retryable failure", async () => {

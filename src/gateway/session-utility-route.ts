@@ -29,6 +29,7 @@ export function projectSessionUtilitySelection(entry: SessionEntry) {
     parentSessionKey: entry.parentSessionKey,
     providerOverride: entry.providerOverride,
     modelOverride: entry.modelOverride,
+    modelSelectionLocked: entry.modelSelectionLocked,
     modelOverrideSource: entry.modelOverrideSource,
     modelOverrideRouteResolution: entry.modelOverrideRouteResolution,
     modelOverrideFallbackOriginProvider: entry.modelOverrideFallbackOriginProvider,
@@ -44,6 +45,7 @@ const routeKey = (agentId: string, entry: SessionSelection | undefined) =>
     agentId,
     entry?.providerOverride,
     entry?.modelOverride,
+    entry?.modelSelectionLocked,
     entry?.modelOverrideSource,
     entry?.modelOverrideRouteResolution,
     entry?.modelOverrideFallbackOriginProvider,
@@ -85,7 +87,6 @@ export function prepareSessionUtilityRoute(
     routesByConfigRevision.set(publication, generation);
   }
   const inherits =
-    !entry?.modelOverride &&
     entry?.modelOverrideSource !== "default" &&
     (entry?.parentSessionKey || resolveSessionParentSessionKey(source?.sessionKey));
   if (inherits && !admitted) {

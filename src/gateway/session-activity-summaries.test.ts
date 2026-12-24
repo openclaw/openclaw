@@ -44,8 +44,10 @@ import { registerAgentRunContext, clearAgentRunContext } from "../infra/agent-ru
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import { requireNodeSqlite } from "../infra/node-sqlite.js";
 import * as workerAdmission from "../infra/sqlite-worker-operation-admission.js";
+import * as pluginMetadata from "../plugins/current-plugin-metadata-snapshot.js";
 import { createOwnedTestInstance } from "../plugins/plugin-instance.test-support.js";
 import { PluginInvocationScope } from "../plugins/plugin-invocation-scope.js";
+import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { createReplyOperation } from "../sessions/session-controller.js";
 import { runSessionMutation } from "../sessions/session-controller.lifecycle.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
@@ -313,13 +315,13 @@ describe("Activity recap lifecycle with the canonical session store", () => {
   });
 
   it.each([
-    [undefined, "local", "chat", "local:session"],
+    [undefined, "local", "small", "local:session"],
     ["local/small", "local", "small", "local:session"],
     ["chosen/small@chosen:operator", "chosen", "small", "chosen:operator"],
   ] as const)(
     "routes a pinned session's recap with utility setting %s",
     async (utilityModel, provider, model, authProfileId) => {
-      mockPublishedUtilityModel("local", model, "local:session");
+      declareSmall("local");
       cfg = { agents: { defaults: { model: "primary/chat", utilityModel } } };
       setRuntimeConfigSnapshot(cfg);
       prepare.mockImplementation(utilityCompletion.prepareUtilityCompletionForAgent);
@@ -342,6 +344,105 @@ describe("Activity recap lifecycle with the canonical session store", () => {
     },
   );
 
+  function declareSmall(...providers: string[]) {
+    vi.spyOn(pluginMetadata, "getCurrentPluginMetadataSnapshot").mockReturnValue(
+      createPluginMetadataSnapshotFixture({
+        plugins: providers.map((id) => ({
+          id,
+          modelCatalog: { providers: { [id]: { defaultUtilityModel: "small", models: [] } } },
+        })),
+      }),
+    );
+  }
+
+  it("uses a listed gateway chat model only for its title, not recap or notification", async () => {
+    const { generateConversationLabel } =
+      await import("../auto-reply/reply/conversation-label-generator.js");
+    const { createNotificationSummarizer } = await import("./notification-summary.js");
+    const provider = "vercel-ai-gateway";
+    const model = "anthropic/claude-sonnet-4";
+    mockPublishedUtilityModel(provider, model, "gateway:work");
+    cfg = { agents: { defaults: { model: "primary/chat" } } };
+    setRuntimeConfigSnapshot(cfg);
+    await seedConversation(scope, "Check the invoice", {
+      providerOverride: provider,
+      modelOverride: model,
+      authProfileOverride: "gateway:work",
+    });
+    const run = vi
+      .spyOn(utilityCompletion, "runUtilityCompletion")
+      .mockResolvedValue(result("Invoice"));
+    const work = new AsyncWorkScope();
+    await work.track(() => ensureRecap(target));
+    await work.drain();
+    expect.soft(complete).not.toHaveBeenCalled();
+    await createNotificationSummarizer({ getRuntimeConfig: () => cfg })({
+      kind: "agent-finished",
+      ...scope,
+      reply: "Done",
+    });
+    expect.soft(run).not.toHaveBeenCalled();
+    await generateConversationLabel({
+      cfg,
+      ...scope,
+      sessionEntry: read(),
+      userMessage: "Check the invoice",
+      prompt: "Title",
+    });
+    expect(run).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        provider,
+        model,
+        authProfileId: "gateway:work",
+        useUtilityModel: false,
+      }),
+    );
+  });
+
+  it.each([
+    [false, false, "primary/*", "primary"],
+    [true, false, "parent/*", "parent"],
+    [false, true, "primary/*", "direct"],
+    [false, false, "direct/*", "direct"],
+  ] as const)(
+    "routes direct pin notifications (parent %s, locked %s, allow %s)",
+    async (parent, modelSelectionLocked, allow, provider) => {
+      const { createNotificationSummarizer } = await import("./notification-summary.js");
+      declareSmall("primary", "direct", "parent");
+      cfg = { agents: { defaults: { model: "primary/chat", modelPolicy: { allow: [allow] } } } };
+      setRuntimeConfigSnapshot(cfg);
+      const parentSessionKey = parent ? "agent:main:parent" : undefined;
+      if (parentSessionKey) {
+        await upsertSessionEntryCore(
+          { agentId: "main", sessionKey: parentSessionKey },
+          { sessionId: "parent", updatedAt: 1, providerOverride: "parent", modelOverride: "chat" },
+        );
+      }
+      await seedConversation(scope, "Invoice", {
+        providerOverride: "direct",
+        modelOverride: "chat",
+        authProfileOverride: "direct:work",
+        modelSelectionLocked,
+        parentSessionKey,
+      });
+      const run = vi
+        .spyOn(utilityCompletion, "runUtilityCompletion")
+        .mockResolvedValue(result("Invoice"));
+      await createNotificationSummarizer({ getRuntimeConfig: () => cfg })({
+        kind: "agent-finished",
+        ...scope,
+        reply: "Done",
+      });
+      expect(run).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          provider,
+          model: "small",
+          authProfileId: provider === "direct" ? "direct:work" : undefined,
+        }),
+      );
+    },
+  );
+
   const parents = [
     ["main", undefined, false, "main"],
     ["main", "local:topic", false, "main"],
@@ -359,7 +460,7 @@ describe("Activity recap lifecycle with the canonical session store", () => {
       ? "agent:work:dashboard:chat"
       : "agent:main:telegram:direct:123:thread:456";
     const topic = { agentId, sessionKey: key, sessionId: "topic" };
-    mockPublishedUtilityModel("local", "chat", account ?? "local:owner");
+    declareSmall("local");
     const modelPolicy = refused ? { allow: ["primary/*"] } : undefined;
     const defaults = { model: "primary/chat", modelPolicy };
     cfg = { agents: { entries: { main: {}, work: {} }, defaults } };
@@ -409,7 +510,11 @@ describe("Activity recap lifecycle with the canonical session store", () => {
       isNewSession: false,
       nativeAuthProfileIds: ["local:topic"],
     });
-    const route = { provider, model, authProfileId: auth?.profileId };
+    const route = {
+      provider,
+      model: provider === "primary" ? model : "small",
+      authProfileId: auth?.profileId,
+    };
     await generateConversationLabel({
       cfg,
       agentId,
