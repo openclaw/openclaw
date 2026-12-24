@@ -741,9 +741,16 @@ describe("cron failure alert outcome write-back", () => {
     },
   );
 
-  it.each(["not-delivered", "delivered", "unknown"] as const)(
-    "settles a %s alert that returns after a quiet-hours skip",
-    async (status) => {
+  it.each([
+    ["not-delivered", "skipped"],
+    ["delivered", "skipped"],
+    ["unknown", "skipped"],
+    ["not-delivered", "error"],
+    ["delivered", "error"],
+    ["unknown", "error"],
+  ] as const)(
+    "settles a %s alert after an intervening %s without a new notification",
+    async (status, intervening) => {
       const { storePath } = fixtures.makeStorePath();
       const job = createAlertJob({ id: crypto.randomUUID(), dueAt });
       delete job.state.runningAtMs;
@@ -767,9 +774,9 @@ describe("cron failure alert outcome write-back", () => {
       try {
         await run();
         expect(send).toHaveBeenCalledOnce();
-        now = dueAt + 500;
+        now = intervening === "skipped" ? dueAt + 500 : dueAt - 1_000;
         await run();
-        expect((await loadCronStore(storePath)).jobs[0]?.state.lastRunStatus).toBe("skipped");
+        expect((await loadCronStore(storePath)).jobs[0]?.state.lastRunStatus).toBe(intervening);
         gate.resolve();
         await send.mock.results[0]?.value;
         expect(
@@ -786,7 +793,11 @@ describe("cron failure alert outcome write-back", () => {
           storeKey: state.deps.storeKey,
           jobId: job.id,
         });
-        expect(history.entries.map((entry) => entry.status)).toEqual(["error", "skipped", "error"]);
+        expect(history.entries.map((entry) => entry.status)).toEqual([
+          "error",
+          intervening,
+          "error",
+        ]);
         expect(history.entries[1]?.failureNotificationDelivery).toBeUndefined();
       } finally {
         gate.resolve();

@@ -41,6 +41,7 @@ import { hasCanonicalCronDeliveryMode } from "../store/delivery-codec.js";
 import type {
   CronAuthRecovery,
   CronCompletionStatus,
+  CronDeliveryStatus,
   CronDeliveryTrace,
   CronFailureNotificationDelivery,
   CronFailureNotificationDetail,
@@ -750,7 +751,7 @@ function requestFailureNotification(
   job: CronJob,
   alertConfig: ResolvedFailureAlert,
   incident: FailureAlertSignal,
-  previousAlertNotDelivered = false,
+  previousAlertStatus?: CronDeliveryStatus,
 ): false | "new" | "retry" {
   const now = state.deps.nowMs();
   const lastAlert = job.state.lastFailureAlertAtMs;
@@ -762,7 +763,10 @@ function requestFailureNotification(
     ? Math.max(SAME_FAILURE_REMINDER_MS, alertConfig.cooldownMs)
     : Math.max(0, alertConfig.cooldownMs);
   if (sinceLastAlert < quietMs) {
-    if (!sameFailure || !previousAlertNotDelivered) {
+    if (sameFailure && job.state.lastRunStatus === "error" && previousAlertStatus === "unknown") {
+      job.state.lastFailureNotificationDeliveryStatus = "unknown";
+    }
+    if (!sameFailure || previousAlertStatus !== "not-delivered") {
       return false;
     }
     startFailureNotification(job);
@@ -976,7 +980,7 @@ function maybeEmitFailureAlert(
     delivery?: CronDeliveryTrace;
     terminalOneShot?: boolean;
     hadPotentialSideEffects?: boolean;
-    previousAlertNotDelivered?: boolean;
+    previousAlertStatus?: CronDeliveryStatus;
     deferredNotifications: DeferredCronNotifications;
   },
 ): void {
@@ -1075,7 +1079,7 @@ function maybeEmitFailureAlert(
       params.job,
       alertConfig,
       incident,
-      params.previousAlertNotDelivered,
+      params.previousAlertStatus,
     );
     if (!notification) {
       return;
@@ -1165,7 +1169,7 @@ export function finalizeCronFailureNotifications(
     completionStatus: CronCompletionStatus;
     terminalOneShot?: boolean;
     pendingTransientRetry?: boolean;
-    previousAlertNotDelivered?: boolean;
+    previousAlertStatus?: CronDeliveryStatus;
     replay?: boolean;
     deferredNotifications: DeferredCronNotifications;
   },
@@ -1214,7 +1218,7 @@ export function finalizeCronFailureNotifications(
       ),
       streakCount,
       terminalOneShot: params.terminalOneShot,
-      previousAlertNotDelivered: params.previousAlertNotDelivered,
+      previousAlertStatus: params.previousAlertStatus,
       deferredNotifications: params.deferredNotifications,
     });
   } else if (
@@ -1233,7 +1237,7 @@ export function finalizeCronFailureNotifications(
         errorReason: params.job.state.lastErrorReason,
         route: params.alertConfig,
       }),
-      params.previousAlertNotDelivered,
+      params.previousAlertStatus,
     );
     if (!notification) {
       return;

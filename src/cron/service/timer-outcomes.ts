@@ -172,8 +172,7 @@ export function applyJobResult(
   job.state.lastDeliveryStatus = primaryDelivery.status;
   job.state.deliverySuppressionReason = deliveryState.deliverySuppressionReason;
   job.state.lastDeliveryError = primaryDelivery.error;
-  const previousAlertNotDelivered =
-    job.state.lastFailureNotificationDeliveryStatus === "not-delivered";
+  const previousAlertStatus = job.state.lastFailureNotificationDeliveryStatus;
   job.updatedAtMs = result.endedAt;
   const completionStatus =
     result.completionStatus ??
@@ -183,9 +182,11 @@ export function applyJobResult(
       deliveryState.status,
       deliveryState.deliverySuppressionReason,
     );
-  const pendingAlertAcrossSkip =
-    result.status === "skipped" && job.state.lastFailureNotificationDeliveryStatus === "unknown";
-  if ((!previousAlertNotDelivered && !pendingAlertAcrossSkip) || completionStatus === "succeeded") {
+  const pendingAlertAcrossSkip = result.status === "skipped" && previousAlertStatus === "unknown";
+  if (
+    (previousAlertStatus !== "not-delivered" && !pendingAlertAcrossSkip) ||
+    completionStatus === "succeeded"
+  ) {
     job.state.lastFailureNotificationDelivered = undefined;
     job.state.lastFailureNotificationDeliveryStatus = "not-requested";
     job.state.lastFailureNotificationDeliveryError = undefined;
@@ -299,7 +300,7 @@ export function applyJobResult(
         completionStatus,
         terminalOneShot,
         pendingTransientRetry,
-        previousAlertNotDelivered,
+        previousAlertStatus,
         replay: opts.replay,
         deferredNotifications: opts.deferredNotifications,
       });
