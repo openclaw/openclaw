@@ -169,7 +169,14 @@ describe("discordMessageActions", () => {
       cfg: discordCfg({ token: "Bot token-main" }),
     });
     expect(fieldsOf(defaults)).toEqual(
-      expect.arrayContaining(["guildId", "authorIds", "emojiName", "stickerName", "position"]),
+      expect.arrayContaining([
+        "guildId",
+        "authorIds",
+        "emojiName",
+        "stickerName",
+        "position",
+        "trackToolCalls",
+      ]),
     );
     for (const field of ["roleId", "deleteDays", "durationMin", "until"]) {
       expect(fieldsOf(defaults)).not.toContain(field);

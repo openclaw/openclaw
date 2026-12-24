@@ -88,20 +88,14 @@
             },
             "plugin": {
               "description": "Exact plugin package name, e.g. @scope/name, when already known: shows only that plugin; no search. Excludes query/kind.",
-              "maxLength": 214,
-              "minLength": 1,
               "type": "string"
             },
             "query": {
               "description": "App name for kind:app; otherwise a capability. Omit kind: plugins, then skills.",
-              "maxLength": 160,
-              "minLength": 1,
               "type": "string"
             },
             "skill": {
               "description": "Exact skill reference, e.g. @owner/slug, when already known: shows only that skill; no search. Excludes query/kind.",
-              "maxLength": 256,
-              "minLength": 1,
               "type": "string"
             }
           },
@@ -166,9 +160,6 @@
           "description": "Send media as document; no compression.",
           "type": "boolean"
         },
-        "groupId": {
-          "type": "string"
-        },
         "location": {
           "description": "Standalone Telegram location. Coordinates send a pin; name plus address sends a venue. Do not combine with message or media.",
           "properties": {
@@ -210,11 +201,7 @@
           "type": "string"
         },
         "message": {
-          "description": "Text for action=\"send\". A send needs message or another send payload such as media, attachments, or presentation.",
-          "type": "string"
-        },
-        "message_id": {
-          "description": "snake_case alias of messageId; same defaults.",
+          "description": "Text to send.",
           "type": "string"
         },
         "messageId": {
@@ -603,27 +590,12 @@
           "description": "Recipient/channel: E.164 for WhatsApp/Signal, Telegram chat id/@username, Discord/Slack/Mattermost <channelId|user:ID|channel:ID>, or iMessage handle/chat_id",
           "type": "string"
         },
-        "targets": {
-          "items": {
-            "description": "Recipient/channel targets (same format as --target); accepts ids or names when the directory is available.",
-            "type": "string"
-          },
-          "type": "array"
-        },
         "threadId": {
           "type": "string"
         },
         "timeoutMs": {
           "minimum": 1,
           "type": "integer"
-        },
-        "track_tool_calls": {
-          "description": "snake_case alias of trackToolCalls.",
-          "type": "boolean"
-        },
-        "trackToolCalls": {
-          "description": "Use the reacted message for this turn's status reaction lifecycle.",
-          "type": "boolean"
         },
         "voiceId": {
           "description": "Per-send speech voice override.",

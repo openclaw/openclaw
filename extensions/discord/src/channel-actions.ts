@@ -118,6 +118,12 @@ const discordActionFieldSchemas: readonly ChannelMessageToolSchemaContribution[]
     ],
     { guildId: optionalStringSchema() },
   ),
+  actionFields(["react"], {
+    trackToolCalls: optionalBooleanSchema(
+      "Use the reacted message for this turn's status reaction lifecycle.",
+    ),
+    track_tool_calls: optionalBooleanSchema("snake_case alias of trackToolCalls."),
+  }),
   actionFields(["role-add", "role-remove"], { roleId: optionalStringSchema() }),
   actionFields(["search"], { authorIds: Type.Optional(Type.Array(Type.String())) }),
   actionFields(["emoji-upload"], {

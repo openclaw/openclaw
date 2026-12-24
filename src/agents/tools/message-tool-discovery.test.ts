@@ -296,9 +296,10 @@ describe("message tool discovery without a current channel", () => {
     });
 
     expect(discovered).toEqual(actions);
-    for (const field of ["target", "targets", "media", "attachments", "presentation", "delivery"]) {
+    for (const field of ["target", "media", "attachments", "presentation", "delivery"]) {
       expect(properties).toHaveProperty(field);
     }
+    expect(Object.hasOwn(properties, "targets")).toBe(actions.includes("broadcast"));
     expect(properties.deliveryTag).toEqual(deliveryTag);
     expect(Object.hasOwn(properties, "messageId")).toBe(!compact);
     for (const field of ["pollId", "eventName", "deleteDays", "activityState"]) {
@@ -608,6 +609,7 @@ describe("channel-owned message tool fields", () => {
     "categoryId",
     "memberId",
     "userId",
+    "trackToolCalls",
   ];
 
   it("keeps other channels' fields out of a Telegram forum-topic turn", () => {

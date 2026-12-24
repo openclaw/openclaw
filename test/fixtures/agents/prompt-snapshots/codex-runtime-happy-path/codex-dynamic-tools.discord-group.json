@@ -101,19 +101,12 @@
             "description": "Send media as document; no compression.",
             "type": "boolean"
           },
-          "groupId": {
-            "type": "string"
-          },
           "media": {
             "description": "Media URL/path. data: use buffer.",
             "type": "string"
           },
           "message": {
-            "description": "Text for action=\"send\". A send needs message or another send payload such as media, attachments, or presentation.",
-            "type": "string"
-          },
-          "message_id": {
-            "description": "snake_case alias of messageId; same defaults.",
+            "description": "Text to send.",
             "type": "string"
           },
           "messageId": {
@@ -485,13 +478,6 @@
           "target": {
             "description": "Recipient/channel: E.164 for WhatsApp/Signal, Telegram chat id/@username, Discord/Slack/Mattermost <channelId|user:ID|channel:ID>, or iMessage handle/chat_id",
             "type": "string"
-          },
-          "targets": {
-            "items": {
-              "description": "Recipient/channel targets (same format as --target); accepts ids or names when the directory is available.",
-              "type": "string"
-            },
-            "type": "array"
           },
           "threadId": {
             "type": "string"

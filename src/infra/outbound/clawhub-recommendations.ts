@@ -48,7 +48,7 @@ const requestSchema = z.union(
       })
       .strict(),
     z.object({ plugin: z.string().trim().min(1).max(214) }).strict(),
-    z.object({ skill: z.string().trim().regex(CLAWHUB_SKILL_REFERENCE) }).strict(),
+    z.object({ skill: z.string().trim().max(256).regex(CLAWHUB_SKILL_REFERENCE) }).strict(),
   ],
   {
     error:

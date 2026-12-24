@@ -18,9 +18,6 @@ type MessageToolSchemaOptions = {
   extraProperties?: Record<string, TSchema>;
 };
 
-const MESSAGE_TOOL_SEND_TEXT_DESCRIPTION =
-  'Text for action="send". A send needs message or another send payload such as media, attachments, or presentation.';
-
 function optionalStringSchema(description?: string) {
   return Type.Optional(Type.String(description === undefined ? undefined : { description }));
 }
@@ -33,7 +30,6 @@ function buildRoutingSchema(options: { includeTeamId?: boolean }) {
   const props: Record<string, TSchema> = {
     channel: optionalStringSchema(),
     target: Type.Optional(channelTargetSchema()),
-    targets: Type.Optional(channelTargetsSchema()),
     accountId: optionalStringSchema(),
     dryRun: optionalBooleanSchema(),
   };
@@ -144,7 +140,7 @@ const presentationMessageSchema = Type.Object(
 
 function buildSendSchema(options: MessageToolSchemaOptions) {
   const props: Record<string, TSchema> = {
-    message: optionalStringSchema(MESSAGE_TOOL_SEND_TEXT_DESCRIPTION),
+    message: optionalStringSchema("Text to send."),
     media: optionalStringSchema("Media URL/path. data: use buffer."),
     filename: optionalStringSchema(),
     buffer: optionalStringSchema("Base64/data-URL attachment."),
@@ -181,30 +177,15 @@ function buildSendSchema(options: MessageToolSchemaOptions) {
     props.clawhub = Type.Optional(
       Type.Object(
         {
-          query: Type.Optional(
-            Type.String({
-              minLength: 1,
-              maxLength: 160,
-              description:
-                "App name for kind:app; otherwise a capability. Omit kind: plugins, then skills.",
-            }),
+          query: optionalStringSchema(
+            "App name for kind:app; otherwise a capability. Omit kind: plugins, then skills.",
           ),
           kind: Type.Optional(stringEnum(["app", "plugin", "skill"])),
-          plugin: Type.Optional(
-            Type.String({
-              minLength: 1,
-              maxLength: 214,
-              description:
-                "Exact plugin package name, e.g. @scope/name, when already known: shows only that plugin; no search. Excludes query/kind.",
-            }),
+          plugin: optionalStringSchema(
+            "Exact plugin package name, e.g. @scope/name, when already known: shows only that plugin; no search. Excludes query/kind.",
           ),
-          skill: Type.Optional(
-            Type.String({
-              minLength: 1,
-              maxLength: 256,
-              description:
-                "Exact skill reference, e.g. @owner/slug, when already known: shows only that skill; no search. Excludes query/kind.",
-            }),
+          skill: optionalStringSchema(
+            "Exact skill reference, e.g. @owner/slug, when already known: shows only that skill; no search. Excludes query/kind.",
           ),
         },
         {
@@ -338,14 +319,8 @@ const MESSAGE_SCHEMA_GROUPS: ReadonlyArray<{
       messageId: optionalStringSchema(
         "Target read/react/edit/delete/pin/unpin id; reactions default current inbound.",
       ),
-      message_id: optionalStringSchema("snake_case alias of messageId; same defaults."),
       emoji: optionalStringSchema("Unicode emoji; channels may also support custom emoji."),
       remove: optionalBooleanSchema(),
-      trackToolCalls: optionalBooleanSchema(
-        "Use the reacted message for this turn's status reaction lifecycle.",
-      ),
-      track_tool_calls: optionalBooleanSchema("snake_case alias of trackToolCalls."),
-      groupId: optionalStringSchema(),
     }),
     actions: [
       "react",
@@ -359,6 +334,10 @@ const MESSAGE_SCHEMA_GROUPS: ReadonlyArray<{
       "reply",
       "thread-create",
     ],
+  },
+  {
+    build: () => ({ targets: Type.Optional(channelTargetsSchema()) }),
+    actions: ["broadcast"],
   },
   {
     build: () => ({

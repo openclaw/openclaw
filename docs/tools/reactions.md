@@ -25,8 +25,8 @@ on channel messages also appear in the channel.
 - `remove: true` removes one specific emoji and needs a non-empty `emoji`.
 - `clearAll: true` (Feishu/Lark only) removes every reaction the bot placed on the
   message. Use it with an empty `emoji`.
-- `trackToolCalls: true` shows the turn's status on the message that got the reaction, on
-  channels with status reactions.
+- `trackToolCalls: true` (Discord only) shows the turn's status on the message that got the
+  reaction.
 
 The separate `emoji-list` action lists the emoji a channel accepts. See your
 [channel's page](/channels) for what it returns and how to enable it.
