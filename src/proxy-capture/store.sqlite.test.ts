@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { constants } from "node:sqlite";
-import { afterEach, describe, expect, it, vi, type MockInstance } from "vitest";
+import { afterEach, assert, describe, expect, it, vi, type MockInstance } from "vitest";
 import { cleanupTempDirs, makeTempDir } from "../../test/helpers/temp-dir.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { resolveSqliteDatabaseFilePaths } from "../infra/sqlite-files.js";
@@ -104,6 +104,39 @@ function recordPayload(store: DebugProxyCaptureStore, sessionId: string, data: s
   const blob = store.persistPayload(Buffer.from(data), "text/plain");
   recordEvent(store, { sessionId, dataBlobId: blob.blobId, dataSha256: blob.sha256 });
   return blob;
+}
+
+function createLegacyCapture(ids: (string | Buffer)[]) {
+  const paths = storagePaths(makeStateEnv());
+  using legacy = openNodeSqliteDatabase(paths.dbPath);
+  legacy.exec(`
+    CREATE TABLE capture_sessions (
+      id TEXT PRIMARY KEY, started_at INTEGER NOT NULL, ended_at INTEGER,
+      mode TEXT NOT NULL, source_scope TEXT NOT NULL, source_process TEXT NOT NULL,
+      proxy_url TEXT, db_path TEXT NOT NULL, blob_dir TEXT NOT NULL
+    );
+    CREATE TABLE capture_events (
+      id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, ts INTEGER NOT NULL,
+      source_scope TEXT NOT NULL, source_process TEXT NOT NULL, protocol TEXT NOT NULL,
+      direction TEXT NOT NULL, kind TEXT NOT NULL, flow_id TEXT NOT NULL, method TEXT,
+      host TEXT, path TEXT, status INTEGER, close_code INTEGER, content_type TEXT,
+      headers_json TEXT, data_text TEXT, data_blob_id TEXT, data_sha256 TEXT,
+      error_text TEXT, meta_json TEXT
+    );
+  `);
+  const session = legacy.prepare(
+    "INSERT INTO capture_sessions VALUES (?, ?, NULL, 'sdk', 'openclaw', 'plugin', NULL, ?, ?)",
+  );
+  const event = legacy.prepare(`
+    INSERT INTO capture_events
+      (session_id, ts, source_scope, source_process, protocol, direction, kind, flow_id)
+    VALUES (?, 10, 'openclaw', 'plugin', 'https', 'outbound', 'request', ?)
+  `);
+  for (const [index, id] of ids.entries()) {
+    session.run(id, 7 + index, paths.dbPath, paths.blobDir);
+    event.run(id, `flow-${index}`);
+  }
+  return paths;
 }
 
 function observed(...entries: Array<[string, number]>) {
@@ -361,38 +394,63 @@ describe("DebugProxyCaptureStore", () => {
     expect(store.isClosed).toBe(true);
   });
 
-  it("opens legacy SDK sessions stored with byte-encoded text after migration and reopen", () => {
-    const root = makeTempDir(cleanupDirs, "proxy-capture-");
-    const dbPath = path.join(root, "capture.sqlite");
-    const blobDir = path.join(root, "blobs");
-    {
-      using legacy = openNodeSqliteDatabase(dbPath);
-      legacy.exec(`
-        CREATE TABLE capture_sessions (
-          id TEXT PRIMARY KEY, started_at INTEGER NOT NULL, ended_at INTEGER,
-          mode TEXT NOT NULL, source_scope TEXT NOT NULL, source_process TEXT NOT NULL,
-          proxy_url TEXT, db_path TEXT NOT NULL, blob_dir TEXT NOT NULL
-        );
-      `);
-      legacy
-        .prepare(
-          "INSERT INTO capture_sessions VALUES (?, 7, NULL, 'sdk', 'openclaw', 'plugin', NULL, ?, ?)",
-        )
-        .run(Buffer.from("legacy-sdk"), dbPath, blobDir);
-    }
-
+  it("keeps listed legacy SDK session IDs usable after migration and reopen", () => {
+    const { dbPath, blobDir } = createLegacyCapture([
+      Buffer.from("legacy-sdk"),
+      Buffer.from("\uFFFD"),
+    ]);
     const store = getDebugProxyCaptureStore(dbPath, blobDir);
-    expect(store.listSessions()).toMatchObject([{ id: "legacy-sdk", startedAt: 7 }]);
+    const sessions = store.listSessions();
+    expect(sessions).toMatchObject([
+      { id: "\uFFFD", startedAt: 8, eventCount: 1 },
+      { id: "legacy-sdk", startedAt: 7, eventCount: 1 },
+    ]);
+    const [session] = sessions;
+    assert.isDefined(session);
+    expect(store.getSessionEvents(session.id)).toMatchObject([{ flowId: "flow-1" }]);
+    store.endSession(session.id, 42);
     expect(store.db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 1 });
     closeDebugProxyCaptureStore();
 
     const reopened = getDebugProxyCaptureStore(dbPath, blobDir);
-    expect(reopened.listSessions()).toMatchObject([{ id: "legacy-sdk", startedAt: 7 }]);
+    expect(reopened.listSessions()).toMatchObject([
+      { id: "\uFFFD", startedAt: 8, endedAt: 42 },
+      { id: "legacy-sdk", startedAt: 7, endedAt: null },
+    ]);
+    expect(reopened.getSessionEvents("legacy-sdk")).toMatchObject([{ flowId: "flow-0" }]);
     expect(
       reopened.db
         .prepare("SELECT strict FROM pragma_table_list WHERE name = 'capture_sessions'")
         .get(),
     ).toEqual({ strict: 1 });
+  });
+
+  it("rejects an unreadable SDK ID without aliasing a literal replacement character", () => {
+    const { dbPath, blobDir } = createLegacyCapture([Buffer.from([0x80]), "\uFFFD"]);
+    expect(() => getDebugProxyCaptureStore(dbPath, blobDir)).toThrow(/Check a copy.*invalid text/u);
+
+    using db = openNodeSqliteDatabase(dbPath);
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 0 });
+    expect(
+      db
+        .prepare(
+          "SELECT strict FROM pragma_table_list WHERE name IN ('capture_sessions', 'capture_events')",
+        )
+        .all(),
+    ).toEqual([{ strict: 0 }, { strict: 0 }]);
+    expect(
+      db
+        .prepare(`
+        SELECT typeof(s.id) AS type, hex(s.id) AS bytes, s.started_at, s.ended_at, e.flow_id
+        FROM capture_sessions AS s JOIN capture_events AS e ON e.session_id = s.id
+        ORDER BY s.started_at
+      `)
+        .all(),
+    ).toEqual([
+      { type: "blob", bytes: "80", started_at: 7, ended_at: null, flow_id: "flow-0" },
+      { type: "text", bytes: "EFBFBD", started_at: 8, ended_at: null, flow_id: "flow-1" },
+    ]);
+    expect(db.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
   });
 
   it.each([

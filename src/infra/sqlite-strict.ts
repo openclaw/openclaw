@@ -1,5 +1,6 @@
 // Migrates OpenClaw-owned SQLite tables to canonical STRICT schemas.
 import type { DatabaseSync } from "node:sqlite";
+import { isUint8Array } from "node:util/types";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import {
   readGeneratedSqliteCatalog,
@@ -340,6 +341,39 @@ export function withSqliteForeignKeysDisabled<T>(db: DatabaseSync, fn: () => T):
   }
 }
 
+function assertLosslessTextCopy(
+  db: DatabaseSync,
+  source: string,
+  casts: ReadonlyMap<string, string>,
+) {
+  if (casts.size === 0) {
+    return;
+  }
+  // A SQL-only cast can retain malformed bytes that become a different key when
+  // read and bound as a JS string. Stream only rows whose text projection changes.
+  const names = [...casts.keys()].join(", ");
+  const values = [...casts.values()].join(", ");
+  const rows = db.prepare(
+    `SELECT ${names} FROM ${source} WHERE (${names}) IS DISTINCT FROM (${values})`,
+  );
+  rows.setReadBigInts(true);
+  const decode = db.prepare("SELECT CAST(? AS TEXT) AS value");
+  const matches = db.prepare("SELECT 1 WHERE CAST(? AS BLOB) = ?");
+  for (const row of rows.iterate()) {
+    for (const [name, bytes] of Object.entries(row)) {
+      if (!isUint8Array(bytes)) {
+        continue;
+      }
+      const text = decode.get(bytes)?.value;
+      if (typeof text !== "string" || !matches.get(text, bytes)) {
+        throw new Error(
+          `Column ${quoteSqliteIdentifier(name)} contains bytes that cannot round-trip as text`,
+        );
+      }
+    }
+  }
+}
+
 /**
  * Rebuild canonical non-STRICT tables inside the caller's transaction.
  * Foreign-key enforcement must be disabled before BEGIN; integrity is checked
@@ -447,14 +481,20 @@ export function migrateSqliteSchemaToStrictInTransaction(
     const columns = table.rowidAlias
       ? [{ name: table.rowidAlias, type: "INTEGER" }, ...table.columns]
       : table.columns;
-    const targets = columns.map(({ name }) => quoteSqliteIdentifier(name));
-    // Older stores can hold text as bytes. Leave other destinations to STRICT validation.
-    const values = columns.map(({ type }, i) =>
-      type.toUpperCase() === "TEXT" ? `CAST(${targets[i]} AS TEXT)` : targets[i],
-    );
+    const targets: string[] = [];
+    const casts = new Map<string, string>();
+    for (const column of columns) {
+      const name = quoteSqliteIdentifier(column.name);
+      targets.push(name);
+      if (column.type.toUpperCase() === "TEXT") {
+        casts.set(name, `CAST(${name} AS TEXT)`);
+      }
+    }
+    const values = targets.map((name) => casts.get(name) ?? name);
     const source = quoteSqliteIdentifier(table.name);
     const target = quoteSqliteIdentifier(migrationTable);
     try {
+      assertLosslessTextCopy(db, source, casts);
       db.exec(
         `INSERT INTO ${target} (${targets.join(", ")}) SELECT ${values.join(", ")} FROM ${source};`,
       );
@@ -466,10 +506,14 @@ export function migrateSqliteSchemaToStrictInTransaction(
         )
         .get();
       if (!complete) {
-        throw new Error("SQLite STRICT copy changed the row count");
+        throw new Error("SQLite STRICT copy skipped or replaced a row");
       }
     } catch (error) {
-      throw new Error(`Failed migrating SQLite table ${table.name} to STRICT`, { cause: error });
+      throw new Error(
+        `Failed migrating SQLite table ${table.name} to STRICT. Stopped to preserve the original rows. ` +
+          "Check a copy of the database for invalid text, type mismatches or conflicting keys before retrying.",
+        { cause: error },
+      );
     }
     db.exec(`DROP TABLE ${source};`);
     db.exec(`ALTER TABLE ${target} RENAME TO ${source};`);

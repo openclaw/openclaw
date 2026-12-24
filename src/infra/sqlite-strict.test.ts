@@ -394,13 +394,12 @@ describe("migrateSqliteSchemaToStrict", () => {
       const bytes = Buffer.from("café");
       database.prepare("INSERT INTO entries VALUES (?, ?, ?)").run(bytes, bytes, bytes);
       database.exec(
-        "INSERT INTO entries VALUES (NULL, NULL, NULL), ('plain', X'00', 7), (X'8081FEFF', NULL, NULL)",
+        "INSERT INTO entries VALUES (NULL, NULL, NULL), ('plain', X'00', 7), (X'EFBFBD', X'8081FEFF', X'FF')",
       );
       const target = strictSchema(schema);
       migrate(database, target, catalogMigrationOptions(target, useCatalog));
       expect(strictFlags(database, "entries")).toEqual([1]);
       expect(
-        // Inspect the stored bytes directly so invalid UTF-8 never crosses the JS text decoder.
         rows(
           database,
           `SELECT rowid, typeof("na""me") AS storage, hex("na""me") AS value,
@@ -410,10 +409,51 @@ describe("migrateSqliteSchemaToStrict", () => {
         { rowid: 1, storage: "text", value: "636166C3A9", bytes: "636166C3A9", raw: "blob" },
         { rowid: 2, storage: "null", value: "", bytes: "", raw: "null" },
         { rowid: 3, storage: "text", value: "706C61696E", bytes: "00", raw: "integer" },
-        { rowid: 4, storage: "text", value: "8081FEFF", bytes: "", raw: "null" },
+        { rowid: 4, storage: "text", value: "EFBFBD", bytes: "8081FEFF", raw: "blob" },
       ]);
     },
   );
+
+  it.each([
+    ["UTF-8", "C080"],
+    ["UTF-16le", "00D8"],
+    ["UTF-16be", "D800"],
+  ])("requires legacy bytes to round-trip as %s text", (encoding, malformed) => {
+    const schema = "CREATE TABLE entries (id TEXT, label TEXT);";
+    const target = strictSchema(schema);
+    const label = "\uFEFFname\0\uFFFD";
+    for (const useCatalog of [false, true]) {
+      using database = createDatabase(`PRAGMA encoding = '${encoding}'; ${schema}`);
+      const options = catalogMigrationOptions(target, useCatalog);
+      database
+        .prepare("INSERT INTO entries VALUES (CAST(? AS BLOB), CAST(? AS BLOB))")
+        .run("valid", label);
+      database
+        .prepare("INSERT INTO entries VALUES ('other', ?)")
+        .run(Buffer.from(malformed, "hex"));
+
+      expect(() => migrate(database, target, options)).toThrow(/preserve the original rows/u);
+      expect(strictFlags(database, "entries")).toEqual([0]);
+      expect(
+        rows(
+          database,
+          "SELECT typeof(id) AS id, typeof(label) AS label FROM entries ORDER BY rowid",
+        ),
+      ).toEqual([
+        { id: "blob", label: "blob" },
+        { id: "text", label: "blob" },
+      ]);
+      expect(query(database, "SELECT hex(label) AS bytes FROM entries WHERE id = 'other'")).toEqual(
+        {
+          bytes: malformed,
+        },
+      );
+
+      database.exec("DELETE FROM entries WHERE id = 'other'");
+      migrate(database, target, options);
+      expect(rows(database, "SELECT * FROM entries")).toEqual([{ id: "valid", label }]);
+    }
+  });
 
   it.each([
     ["REPLACE", false],
@@ -428,7 +468,7 @@ describe("migrateSqliteSchemaToStrict", () => {
       database.exec("INSERT INTO dedupe VALUES (1, 'dup'), (2, CAST('dup' AS BLOB))");
       const target = strictSchema(schema);
       expect(() => migrate(database, target, catalogMigrationOptions(target, useCatalog))).toThrow(
-        "Failed migrating SQLite table dedupe",
+        /Failed migrating SQLite table dedupe.*Check a copy.*conflicting keys/u,
       );
       expect(strictFlags(database, "dedupe")).toEqual([0]);
       expect(
