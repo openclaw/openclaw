@@ -14,7 +14,7 @@ import { registerCommandPaletteEnglish } from "../i18n/locales/en-command-palett
 import { isMobileBrowserPlatform } from "../lib/browser-platform.ts";
 import { MAX_HUMAN_MENTIONS } from "../lib/chat/human-mentions.ts";
 import { preserveComposerActionTarget } from "../lib/composer-input.ts";
-import { isComposingKeyboardEvent } from "../lib/ime.ts";
+import { clearCompositionEnd, isComposingKeyboardEvent, recordCompositionEnd } from "../lib/ime.ts";
 import {
   KEYBOARD_SHORTCUT_COMBOS,
   matchesShortcutCombo,
@@ -461,6 +461,9 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
             class={["cmd-palette agent-chat__input", { "cmd-palette--prompt": hideSearch() }]}
             onClick={(event) => event.stopPropagation()}
             onKeyDown={(event) => handleKeydown(event, readCurrent, readResults, activeElement)}
+            onKeyUp={clearCompositionEnd}
+            onCompositionEnd={recordCompositionEnd}
+            onFocusOut={clearCompositionEnd}
             onDragEnter={drop.onDragenter}
             onDragLeave={drop.onDragleave}
             onDragOver={drop.onDragover}
