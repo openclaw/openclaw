@@ -361,7 +361,7 @@ function appendVoiceTranscript(
                 throw new Error(`agent session not found (${normalized.sessionKey})`);
               }
               const transcriptTarget = { ...target, sessionId: entry.sessionId };
-              const confirm = (duplicateOf?: string) =>
+              const confirm = (duplicateMessageId?: string) =>
                 writer.mutate({
                   agentId: normalized.agentId,
                   sessionKey: normalized.sessionKey,
@@ -369,7 +369,7 @@ function appendVoiceTranscript(
                   kind: "confirm",
                   role: normalized.role,
                   failureKey,
-                  ...(duplicateOf ? { duplicateOf } : {}),
+                  ...(duplicateMessageId ? { duplicateOf: duplicateMessageId } : {}),
                   now: Date.now(),
                 });
               const consultRunId = normalized.consultDelivery?.runId;
