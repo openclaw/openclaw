@@ -15,6 +15,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import {
   listIrcAccountIds,
   resolveDefaultIrcAccountId,
+  resolveIrcAccount,
   type ResolvedIrcAccount,
 } from "./accounts.js";
 import { ircPlugin } from "./channel.js";
@@ -313,6 +314,7 @@ describe("irc setup", () => {
   it.each<[string, string, Pick<IrcAccountConfig, "host">]>([
     ["Work", "work", {}],
     ["Work", "work", { host: "irc.example.org" }],
+    ["My Team", "my-team", {}],
     ["My Team", "my-team", { host: "irc.example.org" }],
   ])("updates the account saved as %s when %s is added again with %j", async (key, id, saved) => {
     const team = { nick: "team", password: "team-secret", channels: ["#team"], ...saved };
@@ -324,11 +326,27 @@ describe("irc setup", () => {
     });
   });
 
-  it("saves the host when an account without its own host gets a new key", async () => {
-    const cfg = ircConfig({ ...savedConnection, accounts: { "My Team": { nick: "team" } } });
-    const input = { host: savedConnection.host, nick: "renamed" };
-    const next = await addAccountAgain(cfg, "my-team", input);
-    expect(next.channels?.irc?.accounts?.["my-team"]).toEqual({ ...input, enabled: true });
+  it("updates the account that the Gateway uses when two saved names share an id", async () => {
+    const team = { host: "irc.example.org", nick: "team" };
+    const cfg = ircConfig({ enabled: false, accounts: { "My Team": team, "My-Team": team } });
+    const next = await addAccountAgain(cfg, "my-team", { host: team.host, nick: "renamed" });
+    const used = resolveIrcAccount({ cfg: next, accountId: "my-team" });
+    expect(used).toMatchObject({ nick: "renamed", enabled: true });
+  });
+
+  it("leaves the credentials of an account behind when its id moves to another server", async () => {
+    const work = {
+      host: "irc.example.org",
+      nick: "work",
+      passwordFile: "/run/secrets/irc-work",
+      nickserv: { password: "nickserv-secret" },
+    };
+    const input = { host: "irc.example.net", nick: "work" };
+    const next = await addAccountAgain(ircConfig({ accounts: { Work: work } }), "work", input);
+    expect(next.channels?.irc?.accounts).toEqual({
+      Work: work,
+      work: { ...input, enabled: true },
+    });
   });
 
   it("saves the host of a new named account that shares the default server", async () => {
