@@ -501,7 +501,7 @@ it("keeps a newer equal-valued profile pending when the first request settles", 
 it.each([
   ["screenRecording", "Screen Recording"],
   ["accessibility", "Accessibility"],
-  ["eventPosting", "Event Posting"],
+  ["eventPosting", "Mouse and keyboard control"],
 ] as const)(
   "requests %s access and retains explicit settings recovery without assuming a prior denial",
   async (id, title) => {
@@ -527,6 +527,29 @@ it.each([
     expect(permission.querySelector("button")).toBeNull();
   },
 );
+
+it("shows mouse and keyboard control only when it needs a separate step", async () => {
+  const snapshot = createNativeDeviceSettingsSnapshot();
+  snapshot.permissions.entries = [
+    { id: "accessibility", status: "notDetermined" },
+    { id: "eventPosting", status: "notDetermined" },
+  ];
+  const { page, render } = await setup(snapshot, permissionsTag);
+  expect(page.textContent).not.toContain("Mouse and keyboard control");
+
+  snapshot.permissions.entries[0] = { id: "accessibility", status: "granted" };
+  render(snapshot);
+  expect(row(page, "Mouse and keyboard control").textContent).toContain("Not granted");
+
+  snapshot.permissions.entries[1] = { id: "eventPosting", status: "limited" };
+  render(snapshot);
+  expect(row(page, "Mouse and keyboard control").textContent).toContain("Limited");
+
+  snapshot.permissions.entries[1] = { id: "eventPosting", status: "granted" };
+  render(snapshot);
+  expect(row(page, "Accessibility").textContent).toContain("Granted");
+  expect(page.textContent).not.toContain("Mouse and keyboard control");
+});
 
 it.each([false, undefined])(
   "keeps iOS permission order and system-owned precision read-only (editable: %s)",

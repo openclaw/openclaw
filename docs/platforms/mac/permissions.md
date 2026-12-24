@@ -15,6 +15,8 @@ macOS ties each permission to the app's code signature, bundle identifier, and p
 
 Open **Dashboard → Settings → This Mac → Permissions** in the macOS app to check each permission, request access, or open the right System Settings pane. The page also controls location access and precision.
 
+Full **Accessibility** access can also grant mouse and keyboard control (Event Posting). If **Mouse and keyboard control** still appears after you grant full access, quit and reopen OpenClaw.
+
 ## When a tool needs permission
 
 If a tool needs a missing permission, the command stops with `PERMISSION_MISSING`. The Control UI conversation shows a card that names the Mac and what is missing. Follow the card's button:

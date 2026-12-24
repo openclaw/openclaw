@@ -28,6 +28,14 @@ export function DevicePermissionsPage() {
   const snapshot = () => projection?.read();
 
   function Permissions(props: { snapshot: NativeDeviceSettingsSnapshot }) {
+    const visiblePermissions = () => {
+      const entries = props.snapshot.permissions.entries;
+      const access = entries.find((entry) => entry.id === "accessibility")?.status;
+      if (access !== "granted" && access !== "notDetermined") {
+        return entries;
+      }
+      return entries.filter((entry) => entry.id !== "eventPosting" || entry.status !== access);
+    };
     const location = () => props.snapshot.permissions.location;
     const preciseEditable = () =>
       location()?.preciseEditable ?? props.snapshot.device.platform === "macos";
@@ -35,7 +43,7 @@ export function DevicePermissionsPage() {
       <>
         <Show when={props.snapshot.permissions.entries.length > 0}>
           <SettingsSection title={t("configPage.deviceSettings.systemAccess")}>
-            <For each={props.snapshot.permissions.entries} keyed={(entry) => entry.id}>
+            <For each={visiblePermissions()} keyed={(entry) => entry.id}>
               {(permission) => {
                 const permissionTitle = () =>
                   t(`configPage.deviceSettings.permissions.${permission().id}.title`);
