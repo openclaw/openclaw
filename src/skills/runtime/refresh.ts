@@ -368,6 +368,18 @@ function startScan(): Scan {
           entry.skill = shareCatalogSkill(entry.skill);
         }
         scan.droppedResults?.set(result.key, result.sources);
+        // Publish the covering scan instead of leaving the older catalog in
+        // place: a newer edit is already pending (dirty stays set, so the
+        // follow-up scan still runs and replaces this), but readers that
+        // settle against this scan must observe its contents, not the
+        // catalog from before the request.
+        if (source.fingerprint !== undefined && source.fingerprint !== result.fingerprint) {
+          changed.add(source.workspaceDir);
+        }
+        source.sources = result.sources;
+        source.publishedGeneration = scanGenerations.get(result.key) ?? source.changeGeneration;
+        source.publishedRefreshEpoch = scan.refreshEpoch;
+        source.fingerprint = result.fingerprint;
         continue;
       }
       if (source.fingerprint !== undefined && source.fingerprint !== result.fingerprint) {
@@ -547,7 +559,12 @@ async function publishRegisteredSource(
   retried = false,
 ): Promise<WorkspaceSkillSources> {
   const { source } = registration;
-  if (source.dirty || !source.sources) {
+  if (
+    source.dirty ||
+    !source.sources ||
+    source.publishedGeneration < source.changeGeneration ||
+    source.publishedRefreshEpoch !== state.refreshEpoch
+  ) {
     const settled = await settlePublishedSource(registration).catch((error: unknown) => {
       if (source.retiredBy !== "refresh") {
         throw error;

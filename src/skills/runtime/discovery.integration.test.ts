@@ -282,6 +282,74 @@ it("keeps a stalled workspace out of the next batch and rescans it once it settl
   expect(scannedWorkspaces().slice(3)).toEqual([[workspace]]);
 });
 
+it("serves the covering scan, not the prior catalog, when a newer edit drops the first result", async () => {
+  vi.useRealTimers();
+  let changeEvents = 0;
+  const open = directoryWatch.watchDirectory;
+  vi.spyOn(directoryWatch, "watchDirectory").mockImplementation((dir, listener, recursive) =>
+    open(
+      dir,
+      (event, filename) => {
+        listener(event, filename);
+        if (event === "change") {
+          changeEvents++;
+        }
+      },
+      recursive,
+    ),
+  );
+  await write("Initial");
+  expect(await descriptions()).toEqual(["Initial"]);
+  const gates = [pauseAfter(() => Promise.resolve()), pauseAfter(() => Promise.resolve())];
+  // oxlint-disable-next-line typescript/unbound-method
+  const run = WorkerTaskPoolCore.prototype.run;
+  let calls = 0;
+  vi.spyOn(WorkerTaskPoolCore.prototype, "run").mockImplementation(async function (
+    this: WorkerTaskPoolCore<unknown, unknown>,
+    input,
+    options,
+  ) {
+    const gate = gates[calls++];
+    if (!gate) {
+      return run.call(this, input, options);
+    }
+    const response = await run.call(this, input, options);
+    await gate.run();
+    return response;
+  });
+  const pending: Array<Promise<string[]>> = [];
+  try {
+    const beforeRequested = changeEvents;
+    await write("Requested");
+    await vi.waitFor(() => expect(changeEvents).toBeGreaterThan(beforeRequested), {
+      timeout: 10_000,
+    });
+    const first = descriptions();
+    pending.push(first);
+    await withinTest(gates[0].entered, AbortSignal.timeout(10_000));
+    const beforeLater = changeEvents;
+    await write("Later");
+    await vi.waitFor(() => expect(changeEvents).toBeGreaterThan(beforeLater), {
+      timeout: 10_000,
+    });
+    gates[0].release();
+    await withinTest(gates[1].entered, AbortSignal.timeout(10_000));
+    const second = descriptions();
+    pending.push(second);
+    const secondSettled = trackSettlement(second);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(secondSettled).not.toHaveBeenCalled();
+    expect(await first).toEqual(["Requested"]);
+    gates[1].release();
+    expect(await second).toEqual(["Later"]);
+  } finally {
+    for (const gate of gates) {
+      gate.release();
+    }
+    await Promise.allSettled(pending);
+  }
+});
+
 it("skips released workspaces when a stalled batch resumes", async () => {
   await write("Slow instructions");
   const other = temporary.make("skills-resumed-batch-");
