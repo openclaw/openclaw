@@ -118,7 +118,7 @@ function statesCalendarDate(text: string, day: string) {
     value
       .toLowerCase()
       .replace(/(\d)(?:st|nd|rd|th)\b/gu, "$1")
-      .replace(/(\d), (?=\d{4}\b)/gu, "$1 ")
+      .replace(/(\d),\s+(?=\d{4}\b)/gu, "$1 ")
       .replace(/[.\s-]+/gu, " ")
       .trim();
   const statement = normalize(text);
@@ -196,17 +196,17 @@ export function dailyNoteClaims(sourcePath: string, learning: MemoryImportLearni
       const value = item[field];
       const relative = item.sourceRelativeDates?.[field];
       if (relative) {
+        const quote = sourcePassage(learning.excerpt, relative.quote)?.replace(/\s+/gu, " ");
         if (
           !value ||
           !validSourceDate(day) ||
-          !relative.quote.trim() ||
+          !quote?.trim() ||
           !relative.expression.trim() ||
-          !learning.excerpt.includes(relative.quote) ||
-          !relative.quote.includes(relative.expression)
+          !quote.includes(relative.expression.replace(/\s+/gu, " "))
         ) {
           return false;
         }
-        if (!mentionsCalendarDate(relative.quote)) {
+        if (!mentionsCalendarDate(quote)) {
           return true;
         }
       }
@@ -285,6 +285,8 @@ const extractedItem = Type.Object(
 );
 
 const PUNCTUATION = ".,;:!?'\"“”‘’";
+const WORD_GAP = `(?:[^\\S\\r\\n\\u2028\\u2029]|[${PUNCTUATION}])`;
+const LINE_WRAP = "(?<!^[^\\S\\r\\n]*#{1,6}\\s[^\\r\\n]*)\\r?\\n";
 
 function sourcePassage(source: string, quotation: string) {
   if (source.includes(quotation)) {
@@ -295,11 +297,13 @@ function sourcePassage(source: string, quotation: string) {
     return undefined;
   }
   const passage = new RegExp(
-    `(?<=(?:^|\\s)[${PUNCTUATION}]*)${words.map(escapeRegExp).join(`(?:[^\\S\\r\\n\\u2028\\u2029]|[${PUNCTUATION}])+`)}[.!?]?(?=[${PUNCTUATION}]*(?:\\s|$))`,
-    "giu",
+    `(?<=(?:^|\\s)[${PUNCTUATION}]*)${words.map(escapeRegExp).join(`(?:${WORD_GAP}+(?:${LINE_WRAP}${WORD_GAP}*)?|${LINE_WRAP}${WORD_GAP}*)`)}[.!?]?(?=[${PUNCTUATION}]*(?:\\s|$))`,
+    "gimu",
   );
-  const found = new Set(Array.from(source.matchAll(passage), ([text]) => text));
-  return found.size === 1 ? [...found][0] : undefined;
+  const found = new Map(
+    Array.from(source.matchAll(passage), ([text]) => [text.replace(/\s+/gu, " "), text]),
+  );
+  return found.size === 1 ? [...found.values()][0] : undefined;
 }
 
 export const memoryNoteExtraction = {
