@@ -11,7 +11,7 @@ sidebarTitle: "Model failover"
 OpenClaw handles model failures in this order:
 
 1. **Tries the same model again** for temporary rate limits and provider failures. Completed work is kept, and you can cancel.
-2. **Tries another account** (auth profile) of the same provider.
+2. **Tries another account** with the same provider. A subscription can switch to another subscription. To use an API key as a backup, [list it in the account order](#openai-codex-subscription-plus-api-key-backup).
 3. **Falls back** to the next model in `agents.defaults.model.fallbacks`.
 
 To set a fallback chain:
@@ -121,7 +121,9 @@ OpenClaw uses the first source that applies:
 3. `auth.profiles` for the provider.
 4. Stored profiles for the provider.
 
-Without an explicit order, OpenClaw prefers OAuth, then static tokens, then API keys. Within a type, the least recently used account goes first. Accounts in cooldown go last.
+With a saved sign-in and no explicit order, chats, automations and background model requests use sign-ins only. Saving an API key or setting one in the environment doesn't make it a backup. If all sign-ins fail or reach their limits, sign in again, wait for the limit to reset, or choose another account.
+
+OpenClaw tries OAuth before static tokens. Within a type, the least recently used account goes first. Accounts in cooldown go last. A provider set up with only an API key keeps using it.
 
 Signing in or saving an API key does not change an order you set, so add each new profile yourself. `openclaw models status --probe` reports one you left out as `excluded_by_auth_order`.
 

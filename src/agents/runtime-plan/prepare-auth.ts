@@ -13,7 +13,6 @@ import {
 import { resolveStoredCredentialReadOnlyAvailability } from "../auth-profiles/read-only-availability.js";
 import {
   createSelectedAuthProfileUnavailableError,
-  createSignInRequiredError,
   NoUsableProviderAuthSourceError,
 } from "../auth-profiles/selection-error.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
@@ -337,15 +336,12 @@ export function prepareAgentRuntimeAuth(
         eligibility.reasonCode !== "mode_mismatch" &&
         params.config?.auth?.profiles?.[lockedProfileId]?.mode !== "aws-sdk"
       ) {
-        if (eligibility.reasonCode === "expired" || eligibility.reasonCode === "refresh_failed") {
-          throw createSignInRequiredError(
-            lockedProfileId,
-            authProfileSelectionProvider,
-            params.modelId,
-          );
-        }
         throw createSelectedAuthProfileUnavailableError({
           profileId: lockedProfileId,
+          authMode:
+            eligibility.reasonCode === "expired" || eligibility.reasonCode === "refresh_failed"
+              ? store?.profiles[lockedProfileId]?.type
+              : undefined,
           provider: authProfileSelectionProvider,
           modelId: params.modelId,
         });
@@ -422,11 +418,12 @@ export function prepareAgentRuntimeAuth(
   const automaticOrderResolution = prependAuthProfilePin(resolvedAutomaticOrder, lockedProfileId);
   const { subscriptionProfileId } = automaticOrderResolution;
   if (subscriptionProfileId && !automaticOrderResolution.profileIds.length) {
-    throw createSignInRequiredError(
-      subscriptionProfileId,
-      authProfileSelectionProvider,
-      params.modelId,
-    );
+    throw createSelectedAuthProfileUnavailableError({
+      profileId: subscriptionProfileId,
+      provider: authProfileSelectionProvider,
+      modelId: params.modelId,
+      authMode: store?.profiles[subscriptionProfileId]?.type,
+    });
   }
   const providerPreferredProfileId =
     harnessAllowsAuthProfileForwarding &&

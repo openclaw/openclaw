@@ -936,7 +936,8 @@ export function createModelAuthAvailabilityResolver(
     const policy = directRoute ? directPolicy(auth, targetForRoute(directRoute)) : basePolicy;
     let profileIds = orderResolution.profileIds;
     if (profileIds.length === 0 && !modelLock && !routedBindingId && !policy.required) {
-      const evidenceProfileId = firstProfileEvidenceId(provider);
+      const evidenceProfileId =
+        orderResolution.subscriptionProfileId ?? firstProfileEvidenceId(provider);
       if (evidenceProfileId) {
         profileIds = [evidenceProfileId];
       }

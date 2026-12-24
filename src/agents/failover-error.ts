@@ -623,6 +623,7 @@ export function coerceToFailoverError(
     const status = normalizeFailoverStatus(err.status, err.code);
     if (
       !Object.is(status, err.status) ||
+      (context?.profileId && !err.profileId) ||
       (context?.authMode && !err.authMode) ||
       (context?.timeout && !err.timeout) ||
       context?.rateLimitAccounts ||
@@ -635,7 +636,7 @@ export function coerceToFailoverError(
           reason: err.reason,
           provider: err.provider,
           model: err.model,
-          profileId: err.profileId,
+          profileId: err.profileId ?? context?.profileId,
           authMode: err.authMode ?? context?.authMode,
           status,
           code: err.code,

@@ -39,9 +39,9 @@ To choose the runtime yourself, set `agentRuntime.id` to `"openclaw"` or `"codex
 `"codex"`, a route or sign-in that Codex does not support is rejected. A request
 override can still make the turn run on OpenClaw.
 
-The runtime does not decide who pays. If you have both a subscription and an API key,
-OpenClaw prefers the subscription. If you choose the OpenClaw runtime, it prefers the
-API key. To set the order yourself, use `auth.order.openai`.
+If you have a ChatGPT sign-in and an OpenAI API key, saving the key keeps the
+subscription in use. To use the key, select its account or
+[list it as a backup](/concepts/model-failover#openai-codex-subscription-plus-api-key-backup).
 
 Run `openclaw doctor --fix` to change older `codex/*` and `openai-codex/*` refs, auth
 profiles, and auth order to `openai`. Doctor tells you if this changes how a model is
@@ -74,8 +74,8 @@ openclaw migrate apply codex --from <codex-home> --agent <agent-id> --include-se
 If you sign in with a subscription, `OPENAI_API_KEY` in the Gateway environment does not
 replace it.
 
-If the subscription reaches a Codex usage limit, OpenClaw uses your next `openai:*`
-profile until the limit resets. The model and runtime stay the same. Purchased credits
+If the subscription reaches a Codex usage limit, OpenClaw tries another saved
+subscription until the limit resets. The model and runtime stay the same. Purchased credits
 on the same account can cover exhausted usage; other quota limits and spending caps
 still apply.
 

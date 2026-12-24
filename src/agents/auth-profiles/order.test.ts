@@ -73,6 +73,20 @@ describe("resolveAuthProfileOrder", () => {
     pluginMetadataMocks.loadPluginMetadataSnapshot.mockClear();
   });
 
+  it("keeps an agent's key after use instead of rotating to an unused shared key", () => {
+    const store = {
+      ...storeWith({
+        "openai:shared": createApiKeyCredential("openai", "shared"),
+        "openai:work": createApiKeyCredential("openai", "work"),
+      }),
+      runtimeLocalProfileIds: ["openai:work"],
+      usageStats: { "openai:work": { lastUsed: 1 } },
+    };
+    expect(resolveAuthProfileOrder({ store, provider: "openai", forModel: "gpt-5.5" })).toEqual([
+      "openai:work",
+    ]);
+  });
+
   it("includes pending OAuth refresh only for settlement-aware runtime resolution", () => {
     const profileId = "openai:pending";
     const pending = createOAuthRefreshFence({

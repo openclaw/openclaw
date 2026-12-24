@@ -16,7 +16,7 @@ import { resolveExplicitAuthOrderSelection } from "./explicit-order.js";
 import { isPendingOAuthRefreshFence } from "./oauth-refresh-marker.js";
 import { dedupeProfileIds } from "./profile-list.js";
 import { isSetupCredentialAccessible } from "./setup-access.js";
-import type { AuthProfileCredential, AuthProfileStore } from "./types.js";
+import type { AuthProfileCredential, AuthProfileStore, RuntimeAuthProfileStore } from "./types.js";
 import {
   clearExpiredCooldowns,
   isProfileInCooldown,
@@ -141,7 +141,7 @@ export function resolveAuthProfileEligibility(params: {
 
 type ResolveAuthProfileOrderParams = {
   cfg?: OpenClawConfig;
-  store: AuthProfileStore;
+  store: RuntimeAuthProfileStore;
   provider: string;
   authAliasLookupParams?: ProviderAuthAliasLookupParams;
   preferredProfile?: string;
@@ -202,24 +202,38 @@ function resolveAuthProfileCandidateOrder(
       isConfiguredAwsSdkAuthProfileForProvider({ ...params, profileId }),
     );
   const candidates = repairedFallbackToStoreProfiles ? storeProfiles : baseOrder;
-  const isSignIn = (profileId: string) => {
-    const credential = store.profiles[profileId];
-    return (
-      (credential?.type === "oauth" || credential?.type === "token") &&
-      matchesStoredProvider(credential.provider) &&
-      isSetupCredentialAccessible({ profileId, credential })
-    );
-  };
   const automatic = !explicitOrder || repairedFallbackToStoreProfiles;
-  const signIns = params.forModel === undefined ? [] : candidates.filter(isSignIn);
-  if (params.forModel !== undefined && automatic && !signIns.length) {
-    signIns.push(...storeProfiles.filter(isSignIn));
+  let profileIds = candidates;
+  let subscriptionProfileId: string | undefined;
+  if (params.forModel !== undefined) {
+    const signIns = (automatic ? storeProfiles : candidates).filter((profileId) => {
+      const credential = store.profiles[profileId];
+      return (
+        (credential?.type === "oauth" || credential?.type === "token") &&
+        isSetupCredentialAccessible({ profileId, credential })
+      );
+    });
+    subscriptionProfileId = signIns[0];
+    if (automatic) {
+      const local = store.runtimeLocalProfileIds;
+      const ownKeys = storeProfiles.filter(
+        (id) =>
+          local?.includes(id) &&
+          store.profiles[id]?.type === "api_key" &&
+          isSetupCredentialAccessible({ profileId: id, credential: store.profiles[id] }),
+      );
+      if (signIns.length) {
+        profileIds = signIns;
+      } else if (ownKeys.length && storeProfiles.some((id) => !local?.includes(id))) {
+        profileIds = ownKeys;
+      }
+    }
   }
   return {
-    baseOrder: automatic && signIns.length ? signIns : candidates,
-    subscriptionProfileId: signIns[0],
+    baseOrder: profileIds,
     explicitOrder,
     repairedFallbackToStoreProfiles,
+    subscriptionProfileId,
   };
 }
 

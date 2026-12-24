@@ -429,9 +429,14 @@ describe("getApiKeyForModelCore", () => {
       const agentDir = state.agentDir();
       const store = ensureAuthProfileStore(agentDir, { allowKeychainPrompt: false });
       const id = api === "openai-responses" ? "chat-latest" : "gpt-5.5";
-      await expect(
-        resolveModelAuth({ model: model(id, api), store, agentDir }),
-      ).resolves.toMatchObject({ apiKey, mode, profileId });
+      const request = { model: model(id, api), store, agentDir };
+      if (api === "openai-responses") {
+        await expect(resolveModelAuth(request)).rejects.toThrow(
+          /choose another model or account/iu,
+        );
+        store.order = { openai: ["openai:chatgpt", "openai:api-key"] };
+      }
+      await expect(resolveModelAuth(request)).resolves.toMatchObject({ apiKey, mode, profileId });
     });
   });
 

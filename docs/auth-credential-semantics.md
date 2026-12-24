@@ -85,6 +85,10 @@ available credential in this order:
    Gateway process environment or `env.vars`.
 6. `models.providers.<id>.apiKey` without `auth: "api-key"`.
 
+For model requests, a saved sign-in keeps unlisted API keys out of automatic
+retries, including keys in the environment. To allow a paid backup,
+[set the account order](/concepts/model-failover#rotation-order).
+
 Some provider paths check the environment variable first. For non-Azure endpoints,
 OpenAI image generation with an explicit `models.providers.openai.apiKey` uses
 `OPENAI_API_KEY` before profile bindings and the configured key when that variable
