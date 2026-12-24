@@ -534,7 +534,17 @@ export async function ensureCliLiveSessionMemory(
     cliBackendLog.warn(
       `cli live session memory pressure: closing idle session activeSessions=${liveSessions.size}`,
     );
-    await waitForAdmission(context, signal, () => closeRecord(record, "idle"), onWait);
+    await waitForAdmission(
+      context,
+      signal,
+      () => {
+        const retirement = closeRecord(record, "idle");
+        return isForegroundStart(context)
+          ? raceWithTimeout(retirement, IDLE_RETIREMENT_GRACE_MS, () => undefined, { signal })
+          : retirement;
+      },
+      onWait,
+    );
   }
   assertLaunchMemory(context, minFreeBytes);
 }

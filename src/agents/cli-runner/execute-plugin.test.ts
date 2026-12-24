@@ -676,6 +676,57 @@ describe("plugin-owned CLI execution host boundary", () => {
     expect(starts).toEqual(["user", "internal"]);
   });
 
+  it.each(["recovered", "second idle", "still low"] as const)(
+    "rechecks foreground memory during a stalled eviction: %s",
+    async (outcome) => {
+      vi.useFakeTimers();
+      const { context: owner } = await createExecution();
+      owner.params.sessionId = "slow-idle";
+      const first = await registerOwnerSession(owner, "slow-idle");
+      const exit = createDeferred();
+      vi.spyOn(first.handle, "waitForExit").mockReturnValue(exit.promise);
+      const { context: other } = await createExecution();
+      other.params.sessionId = "second-idle";
+      const second = await registerOwnerSession(other, "second-idle");
+      if (outcome === "second idle") {
+        vi.spyOn(second.handle, "waitForExit").mockImplementation(async () => {
+          hostMemory.freeBytes.mockReturnValue(8 * 1024 ** 3);
+        });
+      }
+      const { context } = await createExecution({ timeoutMs: 0 });
+      context.params.trigger = "user";
+      hostMemory.freeBytes.mockReturnValue(LOW_MEMORY);
+      const started = vi.fn();
+      const settled = vi.fn();
+      const pending = runTurn(context, started, { liveSession: true, noOutputTimeoutMs: 100 }).then(
+        () => settled("launched"),
+        settled,
+      );
+      try {
+        await vi.advanceTimersByTimeAsync(999);
+        expect(first.close).toHaveBeenCalledWith("idle");
+        expect(second.close).not.toHaveBeenCalled();
+        expect(settled).not.toHaveBeenCalled();
+        if (outcome === "recovered") {
+          hostMemory.freeBytes.mockReturnValue(8 * 1024 ** 3);
+        }
+        await vi.advanceTimersByTimeAsync(1);
+        expect(second.close).toHaveBeenCalledTimes(outcome === "recovered" ? 0 : 1);
+        expect(started).toHaveBeenCalledTimes(outcome === "still low" ? 0 : 1);
+        expect(settled).toHaveBeenCalledExactlyOnceWith(
+          outcome === "still low"
+            ? expect.objectContaining({ code: "cli_live_session_host_memory" })
+            : "launched",
+        );
+      } finally {
+        hostMemory.freeBytes.mockReturnValue(8 * 1024 ** 3);
+        exit.resolve();
+        await pending;
+        await closeCliLiveSession(owner, "restart");
+      }
+    },
+  );
+
   it("bounds a memory-driven retirement even when the internal turn has no overall timeout", async () => {
     vi.useFakeTimers();
     const { context: owner } = await createExecution();
