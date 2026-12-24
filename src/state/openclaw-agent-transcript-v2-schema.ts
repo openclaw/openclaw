@@ -1,8 +1,11 @@
+import { newTranscriptStorage } from "../config/sessions/transcript-storage-policy.js";
 import type { PostgresSchemaFragment } from "../infra/database-engine/contract.js";
 import { installPostgresSchemaFragment } from "../infra/database-engine/postgres-schema-fragment.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
 import { createSqliteSchemaEnsurer } from "../infra/sqlite-schema-ensure.js";
+import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { stageOpenClawAgentDatabaseSchemaExtension } from "./openclaw-agent-db-schema-extension.worker.js";
+import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 
 export type TranscriptV2Database = {
   transcript_v2_heads: { session_id: string };
@@ -114,4 +117,14 @@ export function ensureTranscriptV2Schema(db: EngineConnection) {
     apply(db);
     stageOpenClawAgentDatabaseSchemaExtension(db);
   });
+}
+
+export function prepareTranscriptV2Storage(db: EngineConnection): boolean {
+  if (newTranscriptStorage() !== "v2" || tableExists(db, TRANSCRIPT_V2_HEADS)) {
+    return false;
+  }
+  runSqliteImmediateTransactionSync(db, () => ensureTranscriptV2Schema(db), {
+    operationLabel: "agent.transcript-v2.prepare",
+  });
+  return true;
 }

@@ -600,8 +600,10 @@ function openAgentDatabaseBackend(
             currentSqliteWorkerOperationAdmission.getStore(),
             "Startup preparation admission",
           );
-          return withSqliteWorkerOperationAdmissionAsync(scope.owner, () =>
-            prepareStartupWriter(preparation),
+          return withNewTranscriptStorage(preparation.transcriptStorage, () =>
+            withSqliteWorkerOperationAdmissionAsync(scope.owner, () =>
+              prepareStartupWriter(preparation),
+            ),
           );
         }
       }

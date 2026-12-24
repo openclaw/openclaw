@@ -17,6 +17,7 @@ import {
   statusModelRefs,
 } from "../../status/status-message.test-support.js";
 import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
+import { setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
 import {
   appendTranscriptEvent as appendEvent,
   appendTranscriptMessage as appendMessage,
@@ -624,9 +625,14 @@ it("renders compaction status for the selected history after rewind, switch and 
   );
 });
 
-it.each(["parentless", "side-cursor", "reset-boundary"] as const)(
-  "keeps canonical navigation for a %s history",
-  async (kind) => {
+it.each(
+  (["v1", "v2"] as const).flatMap((storage) =>
+    (["parentless", "side-cursor", "reset-boundary"] as const).map((kind) => ({ kind, storage })),
+  ),
+)(
+  "keeps canonical navigation for a $kind history when $storage storage is first used",
+  async ({ kind, storage }) => {
+    setRuntimeConfigSnapshot({ session: { transcriptStorage: storage } });
     const { env, scope, key, sessionId, revision, stateDir, canonical } =
       await seedLegacyNavigation(kind);
     expect(await switchBranch({ agentId, env, sessionKey: key, leafEntryId: "a1" })).toEqual({
