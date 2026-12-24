@@ -65,7 +65,7 @@ export const pluginRegistrationContractCases = {
     webSearchProviderIds: ["gemini"],
     realtimeVoiceProviderIds: ["google"],
     speechProviderIds: ["google"],
-    mediaUnderstandingProviderIds: ["google"],
+    mediaUnderstandingProviderIds: ["google", "google-vertex"],
     imageGenerationProviderIds: ["google"],
     videoGenerationProviderIds: ["google"],
   },
