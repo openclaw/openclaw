@@ -262,7 +262,7 @@ export abstract class ChatPaneStateOwner {
   compact = false;
   subagentReader?: { component: typeof SubagentReaderHeader; onBack: () => void } = undefined;
   workContext?: ChatWorkContext = undefined;
-  workContextAttachment?: ChatWorkContext = undefined;
+  workContextAttachment?: ChatWorkContext & { focusComposer?: boolean } = undefined;
   private conversationVisible = false;
   get visuallyPresented(): boolean {
     return this.presentation.visuallyPresented;
@@ -656,7 +656,7 @@ export abstract class ChatPaneStateOwner {
         }
       | undefined;
   } = { pending: undefined };
-  protected readonly observedBoardPresence = new Map<string, boolean>();
+  protected readonly observedBoardPresence = new Map<string, boolean | "plugin-page">();
   protected dashboardPresentationActivation?: {
     client: ChatPageHost["client"];
     key: string;

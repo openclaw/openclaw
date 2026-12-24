@@ -36,14 +36,14 @@ it.each(["branch-switch", "rewind"] as const)(
     };
     const successor = { ...previous, sessionId: "successor-session", updatedAt: 2 };
     const initial = {
-      messages: [reply(1, "Earlier branch"), reply(2, "Old branch ending")],
+      messages: [reply(1, "Earlier branch"), userInput("old", "Old branch ending")],
       sessionId: previous.sessionId,
       sessionInfo: previous,
       deltaCursor: "previous-cursor",
       hasMore: false,
     } satisfies ChatHistoryResult;
     const authoritative = {
-      messages: [reply(1, "Selected branch")],
+      messages: [reply(1, "Selected branch"), userInput("new", "Selected prompt")],
       sessionId: successor.sessionId,
       sessionInfo: successor,
       deltaCursor: "successor-cursor",
@@ -114,12 +114,17 @@ it.each(["branch-switch", "rewind"] as const)(
       if (historyLoad.phase === "in-flight") {
         loading = historyLoad.promise;
       }
+      const up = { key: "ArrowUp", selectionStart: 0, selectionEnd: 0 } as const;
+      expect(pane.state.handleChatInputHistoryKey(up)).toBe(false);
+      expect(pane.state.chatMessage).toBe("Keep this unsent draft");
       successorHistory.resolve(authoritative);
       await loading;
       expect(pane.state.chatMessages).toEqual(authoritative.messages);
       expect(pane.state.currentSessionId).toBe(successor.sessionId);
       expect(pane.state.chatHistoryPagination.hasMore).toBe(false);
       expect(pane.state.chatMessage).toBe("Keep this unsent draft");
+      expect(pane.state.handleChatInputHistoryKey(up)).toBe(true);
+      expect(pane.state.chatMessage).toBe("Selected prompt");
     } finally {
       replacementList.resolve(sessionsResult([successor], 2));
       successorHistory.resolve(authoritative);

@@ -1,3 +1,4 @@
+import { THINKING_PROFILE_COMPAT_FIELDS } from "@openclaw/model-catalog-core/model-catalog-types";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { stripSelfProviderModelPrefix } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 import { asOptionalRecord as readRecord } from "@openclaw/normalization-core/record-coerce";
@@ -108,8 +109,13 @@ function hasNonEmptyRecord(value: unknown): boolean {
   return record !== undefined && Object.keys(record).length > 0;
 }
 
+const thinkingProfileFields = new Set<string>(THINKING_PROFILE_COMPAT_FIELDS);
+
 function hasRequestCompatOverrides(compat: ModelDefinitionConfig["compat"]): boolean {
   return Object.entries(compat ?? {}).some(([key, value]) => {
+    if (thinkingProfileFields.has(key)) {
+      return false;
+    }
     if (key === "supportsReasoningEffort") {
       return value !== true;
     }

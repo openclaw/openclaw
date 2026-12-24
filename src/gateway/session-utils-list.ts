@@ -18,7 +18,11 @@ import {
   SESSIONS_LIST_TRANSCRIPT_LIMIT,
 } from "../shared/session-list-limits.js";
 import { isUnfinishedSubagent } from "../shared/session-run-state.js";
-import { sessionToolListPages } from "../shared/session-tool-list-page.js";
+import {
+  type SessionToolInventoryPage,
+  sessionToolInventoryPages,
+  sessionToolListPages,
+} from "../shared/session-tool-list-page.js";
 import type { SessionAgentActivity } from "../shared/session-types.js";
 import { resolveAssistantIdentityName } from "./assistant-identity.js";
 import { prepareOperatorModelPresentation } from "./operator-model-presentation.js";
@@ -136,6 +140,7 @@ export function selectSessionEntries(
     offset === 0
       ? Math.min(limit ?? SESSIONS_LIST_OWNER_LIMIT, SESSIONS_LIST_OWNER_LIMIT)
       : 0;
+  const inventory = sessionToolInventoryPages.get(params.opts);
   const pageEnd =
     limit === undefined ? undefined : Math.min(offset + limit, Number.MAX_SAFE_INTEGER);
   const profile =
@@ -321,7 +326,11 @@ export function selectSessionEntries(
   } else {
     filteredResult = filterSessionEntries(
       facetParams,
-      params.entriesSorted ? { offset, limit, ownerLimit } : undefined,
+      params.entriesSorted
+        ? inventory
+          ? { offset: 0, limit: pageEnd, ownerLimit }
+          : { offset, limit, ownerLimit }
+        : undefined,
     );
     if (profile) {
       mergePeople(filteredResult);
@@ -361,13 +370,12 @@ export function selectSessionEntries(
   const { ownerEntries, entries: filtered, ...facets } = filteredResult;
   const sorted = !profile && params.entriesSorted;
   const incrementalRows = !profile && incremental;
-  const sharedEntries = incrementalRows
-    ? offset === 0
+  const ordered =
+    incrementalRows || sorted
       ? filtered
-      : filtered.slice(offset)
-    : sorted
-      ? filtered
-      : sortAndLimitSessionEntries(filtered, pageEnd, params.opts.sortBy, rank).slice(offset);
+      : sortAndLimitSessionEntries(filtered, pageEnd, params.opts.sortBy, rank);
+  const sharedEntries =
+    offset && (incrementalRows || !sorted || inventory) ? ordered.slice(offset) : ordered;
   let entries = sharedEntries;
   let ownerCount = 0;
   if (ownerLimit > 0) {
@@ -381,6 +389,24 @@ export function selectSessionEntries(
   }
   const nextOffset = offset + sharedEntries.length;
   const hasMore = nextOffset < facets.totalCount;
+  if (inventory && offset && !hasMore) {
+    const start = offset - inventory.pending.length;
+    const accepted = start === 0 ? [] : inventoryPrefixes.get(inventory.scan);
+    inventory.verify = () => {
+      if (!accepted || accepted.length !== start) {
+        return false;
+      }
+      const seen = new Set(accepted);
+      for (const stamp of inventory.pending) {
+        seen.add(stamp);
+      }
+      return (
+        seen.size === facets.totalCount &&
+        ordered.length === facets.totalCount &&
+        ordered.every((pair) => seen.delete(inventoryStamp(pair)))
+      );
+    };
+  }
   return {
     ...facets,
     entries,
@@ -633,7 +659,6 @@ export function prepareSessionRowSelection(
     storePath: selectedScope.path,
     userProfileIdentityById: rowContext.userProfileIdentityById,
     getRowContext: () => rowContext,
-    agentKeyRuntimeMayMatch: () => projection.modelSearchMayMatch("agent:", "prepared-only"),
     getTarget: (key: string): (SelectionTarget & { storeKey?: string }) | undefined => {
       const winner = selected.get(key);
       return !winner || key === winner.key ? winner : { ...winner, storeKey: winner.key };
@@ -656,6 +681,29 @@ export function filterAndSortSessionEntries(params: SessionListFilterParams): Se
       restrictProfileReferences: params.entryFilter !== undefined,
     }),
   ).entries;
+}
+
+const inventoryPrefixes = new WeakMap<object, string[]>();
+
+function inventoryStamp([key, entry]: SessionEntryPair) {
+  return JSON.stringify([key, entry.sessionId, entry.updatedAt]);
+}
+
+function stageInventoryPage(page: SessionToolInventoryPage, selection: SessionEntrySelection) {
+  const start = selection.offset - page.pending.length;
+  const accepted = start === 0 ? [] : inventoryPrefixes.get(page.scan);
+  page.pending.push(...selection.entries.map(inventoryStamp));
+  if (selection.offset === 0 && !selection.hasMore) {
+    page.verify = () => selection.entries.length === selection.totalCount;
+  }
+  page.accept = (end) => {
+    if (accepted && accepted.length === start) {
+      for (let i = 0; i < end - start; i++) {
+        accepted.push(page.pending[i]!);
+      }
+      inventoryPrefixes.set(page.scan, accepted);
+    }
+  };
 }
 
 export async function prepareSessionSearchIdentityNames(
@@ -961,6 +1009,7 @@ export async function listProjectedSessions(params: {
         });
         const { presentation, prepared, filters, ownerRunningCounts } = list;
         diagnostics?.mark("filterSetup");
+        const inventory = sessionToolInventoryPages.get(opts);
         const select = (retained?: SessionListPartitionStore, invited?: boolean) =>
           withAgentRosterFactsBatch(prepared.cfg, () =>
             selectSessionEntries({
@@ -1002,6 +1051,7 @@ export async function listProjectedSessions(params: {
           now,
           presentation,
           prepared,
+          inventory,
           selection: withRunningAgents(ownerRunningCounts(selection), projection, list),
         };
       } finally {
@@ -1123,6 +1173,9 @@ export async function listProjectedSessions(params: {
             client,
           );
           if (!params.acceptsSerializedJson) {
+            if (page.inventory && sessions.length === selection.entries.length) {
+              stageInventoryPage(page.inventory, selection);
+            }
             result.owners = result.owners?.slice();
             if (result.ownerSessionCounts) {
               result.ownerSessionCounts = result.ownerSessionCounts.map((count) => ({

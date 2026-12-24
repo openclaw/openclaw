@@ -258,8 +258,19 @@ export function toNumber(value: string, fallback: number): number {
 
 export function formatCost(cost: number | null | undefined): string {
   const value = cost != null && Number.isFinite(cost) && cost !== 0 ? cost : 0;
-  const digits = value === 0 ? 2 : value < 0.01 ? 4 : value < 1 ? 3 : 2;
-  return formatUsd(value, digits);
+  return formatUsd(value, costDigits(value));
+}
+
+/** Rounds down, so a known subtotal shown after `≥` never exceeds what was spent. */
+export function formatCostLowerBound(cost: number): string {
+  const digits = costDigits(cost);
+  const scale = 10 ** digits;
+  // The tolerance keeps float noise from dropping an exact amount by one step.
+  return formatUsd(Math.floor(cost * scale + 1e-6) / scale, digits);
+}
+
+function costDigits(value: number): number {
+  return value === 0 ? 2 : value < 0.01 ? 4 : value < 1 ? 3 : 2;
 }
 
 export function formatUsd(value: number, digits = 2): string {

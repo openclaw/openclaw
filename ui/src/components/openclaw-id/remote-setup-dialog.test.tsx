@@ -17,6 +17,7 @@ import { createSolidApplicationContextProvider } from "../../test-helpers/solid-
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import * as confirm from "../confirm-dialog.ts";
+import * as deviceSignIn from "./device-sign-in-dialog.tsx";
 import { OpenClawIdNotifications } from "./notifications.tsx";
 import { remoteSetupAction } from "./remote-setup-banner.tsx";
 import { showRemoteSetupDialog } from "./remote-setup-dialog.tsx";
@@ -1082,6 +1083,102 @@ it("starts with an unchecked new kit after canceling a rejected confirmation", a
   expect(request.mock.calls.filter(([, params]) => params.action === "setup_cancel")).toHaveLength(
     2,
   );
+});
+
+it("makes an unmatched OpenClaw ID the owner only after the admin confirms it", async () => {
+  const remote: OpenClawIdStatusResult = {
+    ...first,
+    channel: null,
+    owner: false,
+    accountSignIn: "device",
+    remoteAccessSetup: "personal_admin",
+  };
+  const signedIn = (sub: string, emailVerified: boolean) => ({
+    signedIn: {
+      sub,
+      idToken: "held",
+      email: "pat@example.test",
+      emailVerified,
+      name: null,
+      exp: Date.now() / 1000 + 360,
+    },
+  });
+  vi.spyOn(deviceSignIn, "showDeviceSignInDialog")
+    .mockResolvedValueOnce(signedIn("other", false))
+    .mockResolvedValueOnce(signedIn("owner", true));
+  mockPrepared(Date.now() + 60_000);
+  const prepare = vi.mocked(setup.prepareRemoteSetup);
+  const refused = { details: { code: "account_unconfirmed" } };
+  prepare.mockRejectedValueOnce(refused).mockRejectedValueOnce(refused);
+  const ask = vi
+    .spyOn(confirm, "showConfirmDialog")
+    .mockResolvedValueOnce(false)
+    .mockResolvedValueOnce(true);
+  vi.spyOn(downloads, "downloadTextFile").mockImplementation(() => {});
+  const { request } = open(remote, remote);
+  await click("Continue");
+  for (const attempt of [1, 2]) {
+    await click("Sign in with OpenClaw ID");
+    await click("Check name");
+    await click("Continue");
+    await waitForSolid(() => expect(ask).toHaveBeenCalledTimes(attempt));
+  }
+  expect(ask.mock.calls[0]?.[0].message).toMatch(/isn’t verified.*account ID other/);
+  expect(ask.mock.calls[1]?.[0].message).toMatch(/pat@example.test\..*account ID owner/);
+  await shows("Save your recovery kit");
+  expect(prepare.mock.calls.map((call) => call[4]?.())).toHaveLength(3);
+  expect(prepare.mock.lastCall?.[4]?.()).toEqual({ idToken: "held", ownerAccountId: "owner" });
+  const respond = request.getMockImplementation()!;
+  request.mockImplementation(async (method, params) =>
+    params.action === "setup_commit"
+      ? { published: true, clawId: "next", profileLink: "link_approval_required" }
+      : method === "openclawId.status"
+        ? { ...remote, protocol: active.protocol, link: active.link }
+        : respond(method, params),
+  );
+  await click("Download as text file");
+  document.querySelector<HTMLInputElement>("input[type=checkbox]")?.click();
+  flush();
+  await click("Continue");
+  await shows("Confirm");
+  document.querySelector<HTMLInputElement>("input[type=checkbox]")?.click();
+  flush();
+  document.querySelector<HTMLButtonElement>("button.primary")?.click();
+  await shows("Your devices will appear as the shared owner here");
+  expect(document.body.textContent).not.toContain("Create invite link");
+});
+
+it.each([
+  ["profile_linked", "Your profile already uses a different OpenClaw ID. Sign in with that one."],
+  ["linked_elsewhere", "This OpenClaw ID belongs to someone else on this Gateway."],
+])("asks for the right account on %s without suggesting an unlink", async (code, message) => {
+  const request = await readyToSwitch(upgrade("available"));
+  request.mockRejectedValueOnce({ code: "INVALID_REQUEST", details: { code } });
+  await click("Switch remote access");
+  await shows(message);
+  expect(document.body.textContent).not.toContain("Unlink");
+});
+
+it("says a profile changed when the Gateway refuses to save setup", async () => {
+  const request = await readyToSwitch(upgrade("available"));
+  request.mockRejectedValueOnce({
+    code: "INVALID_REQUEST",
+    details: { code: "profile_links_changed" },
+    message: "Private server diagnostic",
+  });
+  await click("Switch remote access");
+  await shows("A profile on this Gateway changed during setup, so nothing was saved.");
+});
+
+it("keeps the saved kit when a profile changes after setup is saved", async () => {
+  const request = await readyToSwitch(pendingSetup);
+  request.mockRejectedValueOnce({
+    code: "INVALID_REQUEST",
+    details: { code: "profile_links_changed" },
+  });
+  await click("Switch remote access");
+  await shows("Your kit is saved. Sign in again to finish setting up this address.");
+  expect(document.body.textContent).not.toContain("nothing was saved");
 });
 
 it("names a Discovery without v2 when it refuses the setup confirmation", async () => {

@@ -41,9 +41,11 @@ The prompt names which conversations (active only, or active and archived) and
 how far back to start (today, the last 30 or 90 days, or any time, in the
 owner's time zone).
 
-1. **Checkpoint.** Look up `Knowledge scribe checkpoint · Learn from conversations`
-   with `knowledge_lookup`. If found, read its body with `knowledge_record`; if
-   missing, start with no cursors. Each entry records the session key and the
+1. **Checkpoint.** For scheduled batches, the planner reads checkpoints and
+   returns the relevant cursors. Go to step 2. Otherwise look up
+   `Knowledge scribe checkpoint · Learn from conversations`
+   with `knowledge_lookup`. The planner also reads numbered `· Part N` notes.
+   Use its `previousCursors` across all parts. Each entry records the session key and the
    time of the last learned message. New rows also carry the observed list
    activity and publication request ID. Existing Markdown entries keep their
    progress. If an entry is ambiguous, verify its original time and normalize
@@ -57,7 +59,19 @@ owner's time zone).
    is `self` or `tree`, report that limit with the final counts. Follow
    `nextOffset` and keep only rows whose `agentId` matches this agent and whose
    activity is inside the prompt's window. Exclude this run, sessions whose
-   `displayName` or `label` starts with `Scribe · `. For each page, send all eligible keys
+   `displayName` or `label` starts with `Scribe · `.
+   When `batchInventory: true` is returned, the run collects the eligible
+   rows. Follow `nextOffset` to the end. Call `knowledge_plan_conversations`
+   with `sources: []` after the last page. Finish every returned `pending`
+   conversation. If skipped or incomplete chats left slots free and `remaining`
+   is positive, plan again with `sources: []` to fill those slots until the
+   target is reached or no candidates remain. Retry clipped pages as below
+   before refilling. Count `unavailable` rows as incomplete; they lack valid
+   listing metadata. Use the last `remaining` and `unavailable` counts. Include `N remaining`
+   in the final status line, using the exact decimal count without separators.
+   Report `Scribe status: on` with learned and remaining counts when the batch
+   succeeds. Never checkpoint deferred rows.
+   When the list returns session rows instead, send every page’s eligible keys
    and their listed `updatedAt` to `knowledge_plan_conversations` as `sources`
    (`sessionKey`, `updatedAt`). An empty inventory is an empty plan. Only keys
    it returns as `pending` need work. A `covered` entry is already learned;
@@ -110,7 +124,8 @@ owner's time zone).
    receipt before moving on.
 5. A published receipt has a `checkpoint` item and one `lesson…` item per new
    claim. An `alreadyPublished` result returns the original receipt for the
-   window. Its items count as zero new writes in this run. Continue with the next window or the
+   window. Count none of its original items again. A separate `checkpointReceipt`
+   records one new checkpoint write, not new lessons. Continue with the next window or the
    next listed source. Only report success after every pending key has either
    a published checkpoint covering the messages read, a genuine missing
    history response, or a complete empty history counted as skipped. If

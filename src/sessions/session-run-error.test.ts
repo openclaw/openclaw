@@ -196,6 +196,40 @@ it.each([
 
 it.each([
   [
+    'Session "Garden notes": its worktree was removed and could not be restored.',
+    "Worktree snapshot is missing or invalid; restore the source repository snapshot before retrying. Send another message to retry, or start a new session.",
+  ],
+  [
+    "This session's worktree storage is temporarily unavailable.",
+    "Reconnect or mount the original storage, then retry. The registered checkout is retained.",
+  ],
+])("shows why a session worktree is unavailable: %s", async (title, description) => {
+  expect.hasAssertions();
+  vi.mocked(appendSessionTranscriptReport).mockImplementation(async (_target, report) => {
+    if (report.kind !== "custom") {
+      throw new Error("Expected a custom run-failure notice");
+    }
+    expect(report.selectReport(undefined)).toMatchObject({
+      content: `${title} ${description}`,
+      details: { presentation: { title, description } },
+    });
+    return { ok: true, value: undefined };
+  });
+
+  await recordGatewaySessionRunFailure({
+    target: {
+      agentId: "main",
+      storePath: "/synthetic/sessions.json",
+      sessionKey: "agent:main:worktree-failure",
+      sessionId: "worktree-failure",
+    },
+    runId: "failed-run",
+    error: new Error(`${title} ${description}`),
+  });
+});
+
+it.each([
+  [
     "degenerate_output",
     undefined,
     "⚠️ The model returned only blank output in a tool call, so OpenClaw stopped this reply. Earlier actions in this turn may have completed; ask it to continue, or choose another model.",

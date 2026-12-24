@@ -366,12 +366,12 @@ Some targets behave differently:
 | `delivery.status`    | `pending`: the result comes back later, only for your own child or yourself. `skipped`: nothing more is delivered. |
 | `status: "no_reply"` | The turn ended without text, or the target already answered directly.                                              |
 | `replyTruncated`     | The full reply was not available. Ask the target for the missing part or a file.                                   |
+| `note`               | Sent, not confirmed as read yet. Do not resend during that run.                                                    |
 | `replyWait`          | `{ status: "unavailable", reason }`: your role cannot watch that run. Read the reply later.                        |
-| `sentBeforeError`    | The message was already sent before the error. Check the run before you retry.                                     |
+| `sentBeforeError`    | Already sent. Check the run before retrying.                                                                       |
 
 <Warning>
-A timeout or error does not prove that the message was not delivered. Check the target
-with `sessions_history` before you send it again.
+Timeouts and errors can follow delivery. Check `sessions_history` before resending.
 </Warning>
 
 A peer's reply comes back only while you wait. After that, read it with

@@ -68,14 +68,6 @@
 
 .chat-outputs__file {
   flex: 1;
-  white-space: pre;
-}
-
-.chat-outputs__file > :last-child {
-  display: flex;
-  justify-content: end;
-  max-width: 100%;
-  overflow: hidden;
 }
 
 .chat-outputs__name > span {
