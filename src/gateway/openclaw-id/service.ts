@@ -1325,9 +1325,14 @@ export function createOpenClawIdService(params: {
       const owner = enabled() ? await startupAuthority() : undefined;
       const record = await owner?.load();
       const config = params.getConfig();
+      // V2 can't start until an earlier v1 claw's records clear, so by default v1 stays available.
+      const v1Remains =
+        !record?.authority &&
+        !record?.client_trust &&
+        Boolean(record?.pending_unlinks?.length || record?.token_bindings?.length);
       return describeProtocol(
         record,
-        offeredOpenClawIdProtocol(config),
+        config?.protocol === undefined && v1Remains ? "v1" : offeredOpenClawIdProtocol(config),
         params.resetScheduler?.(),
         includeMembers ? owner : undefined,
         upgradeHold,
@@ -1337,7 +1342,7 @@ export function createOpenClawIdService(params: {
                 return SIGN_IN_CLIENT_MISSING;
               }
               transportProblem ??= import("./tunnel-runtime.js").then((runtimeModule) =>
-                runtimeModule.tunnelTransportProblem(),
+                runtimeModule.tunnelTransportProblem(params.log.warn),
               );
               const problem = await transportProblem;
               if (problem) {

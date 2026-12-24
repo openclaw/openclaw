@@ -52,6 +52,7 @@ type KeysStatus = {
     state?: string;
     key?: string;
     reason?: string;
+    missing?: string[];
     tunnel?: { relayOnline?: boolean; relayError?: string | null };
   };
   link?: {
@@ -109,6 +110,13 @@ export function describeKeysState(status: KeysStatus["status"]): string {
   }
   if (status?.state === "standby") {
     return "Remote access is off: another copy of this claw is running on another computer and is serving it. Two copies drift apart and can run scheduled work twice. Stop the copy you don't want. If you moved this claw here, stop the Gateway on the old computer. This copy takes over automatically. If the old Gateway stopped without releasing its registration, you may need to wait up to 5 minutes.";
+  }
+  if (status?.state === "failed" && status.reason) {
+    return `Remote access is off: ${sanitizeTerminalText(status.reason)}`;
+  }
+  if (status?.state === "unconfigured" && status.missing?.length) {
+    const keys = status.missing.map((key) => `gateway.openclawId.${sanitizeTerminalText(key)}`);
+    return `Remote access isn't configured. Set ${keys.join(", ")}, then restart the Gateway.`;
   }
   if (status?.state !== "keys_refused") {
     return `Remote access: ${status?.state ?? "unknown"}`;

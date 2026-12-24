@@ -117,10 +117,12 @@ export async function discardStagedEndpointKey(stateDir: string, keep: string): 
 }
 
 const TRANSPORT_CHECK_FAILED =
-  "The OpenClaw ID transport didn't start on this computer. Try again, or restart the Gateway if it keeps failing.";
+  "The OpenClaw ID transport didn't start on the Gateway. Try again. If it keeps failing, check the Gateway log and repair the OpenClaw installation.";
 
 /** Why the native transport can't load here, if it can't. Loads it in a child, never in the Gateway. */
-export async function tunnelTransportProblem(): Promise<string | undefined> {
+export async function tunnelTransportProblem(
+  warn: (message: string) => void = () => {},
+): Promise<string | undefined> {
   const entry = resolveRuntimeProcessEntrypointUrl("openclawIdTunnel");
   const child = fork(fileURLToPath(entry), [TUNNEL_CHECK_ARG], {
     env: resolveRuntimeWorkerEnv(entry, process.env),
@@ -129,7 +131,7 @@ export async function tunnelTransportProblem(): Promise<string | undefined> {
     timeout: STAGE_TIMEOUT_MS,
   });
   try {
-    const [output, [code]] = await Promise.all([
+    const [output, [code, signal]] = await Promise.all([
       child.stdout ? text(child.stdout) : "",
       once(child, "exit"),
     ]);
@@ -139,8 +141,9 @@ export async function tunnelTransportProblem(): Promise<string | undefined> {
     if (code === TUNNEL_EXIT_UNAVAILABLE) {
       return output.trim();
     }
-  } catch {
-    return TRANSPORT_CHECK_FAILED;
+    warn(`openclaw-id: transport check exited (code ${String(code)}, signal ${String(signal)})`);
+  } catch (error) {
+    warn(`openclaw-id: transport check did not start: ${String(error)}`);
   }
   return TRANSPORT_CHECK_FAILED;
 }

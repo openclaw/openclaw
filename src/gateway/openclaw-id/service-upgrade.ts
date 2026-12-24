@@ -78,7 +78,12 @@ export async function describeProtocol(
       ? "Finish v1 registration with Discovery before upgrading remote access."
       : undefined;
   const starting = active === null ? offered === "v2" : hostname && !blocked && !record?.upgrade;
-  const problem = starting ? await findProblem?.() : undefined;
+  const problem =
+    starting && findProblem
+      ? active === null && pending
+        ? "Finish pending unlinks before setting up remote access on v2, or set gateway.openclawId.protocol to v1."
+        : await findProblem()
+      : undefined;
   const state =
     record?.upgrade?.state ?? (blocked ? "failed" : problem ? "unavailable" : "available");
   const upgrade =

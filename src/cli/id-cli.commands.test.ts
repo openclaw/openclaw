@@ -173,6 +173,18 @@ describe("registered id commands", () => {
     expect(output).not.toContain("starting");
   });
 
+  it.each([
+    [{ state: "failed", reason: "Check the Gateway log." }, "off: Check the Gateway log."],
+    [
+      { state: "unconfigured", missing: ["relayUrl", "issuerUrl"] },
+      "Set gateway.openclawId.relayUrl, gateway.openclawId.issuerUrl",
+    ],
+  ])("says how to fix %o", async (status, message) => {
+    vi.mocked(callGatewayFromCli).mockResolvedValueOnce({ status, link: { linked: false } });
+    await run("status", false);
+    expect(output).toContain(message);
+  });
+
   it("prints why remote access can't be set up", async () => {
     vi.mocked(callGatewayFromCli).mockResolvedValueOnce({
       protocol: { active: null, offered: "v2" },

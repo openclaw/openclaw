@@ -1456,9 +1456,11 @@ it("offers v2 setup as soon as the last pending unlink settles without restartin
   const service = restart();
   try {
     expect(await service.localSetup()).toBeNull();
+    expect((await service.protocolStatus()).protocol).toEqual({ active: null, offered: "v1" });
     await service.reconcileRuntimePolicy();
     await vi.waitFor(async () => expect((await readStoredClaw())?.pending_unlinks).toBeUndefined());
     expect(await service.localSetup()).toBeTruthy();
+    expect((await service.protocolStatus()).protocol).toEqual({ active: null, offered: "v2" });
     expect(await service.prepareLink("local_operator", {})).toMatchObject({
       code: "not_available",
     });

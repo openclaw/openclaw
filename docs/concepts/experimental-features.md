@@ -153,7 +153,7 @@ OpenClaw ID lets you open this claw from your other devices without opening a po
 }
 ```
 
-No service URL has a production default yet. The Gateway reports `unconfigured` until `issuerUrl`, `discoveryUrl`, `loaderDomain`, and a relay are set. New setups use [OpenClaw ID v2](/gateway/config-gateway#openclaw-id-protocol).
+No service URL has a production default yet. The Gateway reports `unconfigured` until a relay and, on v2, `issuerUrl`, `discoveryUrl`, and `loaderDomain` are set. New setups use [OpenClaw ID v2](/gateway/config-gateway#openclaw-id-protocol).
 
 <a id="make-a-claw-reachable" />
 
