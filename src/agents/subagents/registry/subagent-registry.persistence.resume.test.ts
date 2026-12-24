@@ -9,6 +9,7 @@ import {
   closeSubagentPersistenceFixtureDatabases,
   resetSubagentPersistenceGatewayCalls,
 } from "./subagent-registry.persistence-fixture.test-support.js";
+import { createDeferred } from "../../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/config.js";
 import "./subagent-registry.mocks.shared.js";
@@ -32,6 +33,7 @@ let registryConfigModule: typeof import("../../../config/config.js");
 let registrySessionCleanupModule: typeof import("../../../test-utils/session-state-cleanup.js");
 let registryAgentDbTestModule: typeof import("../../../state/openclaw-agent-db.test-support.js");
 let registryStateDbModule: typeof import("../../../state/openclaw-state-db.js");
+let requesterWakeModule: typeof import("../announce/subagent-announce.requester-settle-wake.js");
 let observeRootWork: typeof import("./subagent-registry.browser-cleanup.test-support.js").observeRootWork;
 let settleOwnedWork: ReturnType<typeof observeRootWork> | undefined;
 
@@ -47,6 +49,7 @@ describe("subagent registry metadata hydration", () => {
     registryConfigModule = await import("../../../config/config.js");
     registryAgentDbTestModule = await import("../../../state/openclaw-agent-db.test-support.js");
     registrySessionCleanupModule = await import("../../../test-utils/session-state-cleanup.js");
+    requesterWakeModule = await import("../announce/subagent-announce.requester-settle-wake.js");
     ({ observeRootWork } = await import("./subagent-registry.browser-cleanup.test-support.js"));
   });
 
@@ -164,6 +167,56 @@ describe("subagent registry metadata hydration", () => {
         ...(expected.disposition ? { disposition: expected.disposition } : {}),
         ...(expected.queueId ? { queueId: expected.queueId } : {}),
       });
+    });
+  });
+
+  it("starts two restored requester wakes at a time after Gateway activation", async () => {
+    await withRegistryState(async () => {
+      const endedAt = Date.now();
+      const runs = ["first", "second", "third"].map((name) =>
+        createSubagentRunRecord({
+          runId: `run-${name}`,
+          childAgentId: "main",
+          requesterAgentId: "main",
+          childSessionKey: `agent:main:subagent:${name}`,
+          requesterSessionKey: `agent:main:requester-${name}`,
+          endedAt,
+          outcome: { status: "ok" },
+          expectsCompletionMessage: true,
+          completion: { required: true, resultText: "done", capturedAt: endedAt },
+          delivery: { status: "delivered", deliveredAt: endedAt },
+          cleanupHandled: true,
+          cleanupCompletedAt: endedAt,
+          requesterSettleWake: { status: "pending", attemptCount: 0, rearmGeneration: 1 },
+        }),
+      );
+      saveRuns(...runs);
+      const started: string[] = [];
+      const gates = runs.map(() => createDeferred());
+      vi.spyOn(requesterWakeModule, "maybeWakeRequesterAfterAllChildrenSettled").mockImplementation(
+        async ({ settledEntry, completeBatch }) => {
+          const gate = gates[started.push(settledEntry.runId) - 1];
+          await gate?.promise;
+          await completeBatch([settledEntry], settledEntry.requesterSettleWake?.rearmGeneration);
+          return true;
+        },
+      );
+      try {
+        await activateRegistry();
+        for (const { runId } of runs) {
+          mod.resumeSubagentRun(runId);
+        }
+        await vi.waitFor(() => expect(started.length).toBeGreaterThanOrEqual(2));
+        await nextTask();
+        expect(started).toEqual(["run-first", "run-second"]);
+        gates[0]!.resolve();
+        await vi.waitFor(() => expect(started).toEqual(["run-first", "run-second", "run-third"]));
+      } finally {
+        for (const gate of gates) {
+          gate.resolve();
+        }
+        await settleOwnedWork?.(true);
+      }
     });
   });
 

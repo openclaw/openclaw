@@ -121,6 +121,51 @@ it("keeps physical IDs, aliases, and requester/controller closures distinct thro
   expect(lookup.selectRunIds(new Set(["slot"]))).toEqual(["second-cache-key"]);
 });
 
+it("merges raw and canonical child matches once in each lookup's insertion order", () => {
+  const root = "agent:main:root";
+  const parent = createRun("parent", {
+    childSessionKey: "subagent:parent",
+    requesterSessionKey: root,
+  });
+  const retained = createRun("retained", {
+    childSessionKey: parent.childSessionKey,
+    childAgentId: "main",
+  });
+  const child = createRun("child", { requesterSessionKey: parent.childSessionKey });
+  const leaf = createRun("leaf", { requesterSessionKey: child.childSessionKey });
+  const unrelated = createRun("unrelated");
+  const persisted = new SubagentSessionReadLookup(runMap(child, unrelated, parent, retained));
+  const live = new SubagentSessionReadLookup(runMap(leaf, retained, parent, unrelated, child));
+
+  using copies = vi.spyOn(Array.prototype, "toSorted");
+  using sorts = vi.spyOn(Array.prototype, "sort");
+  const selected = persisted.selectSessions([root], live);
+  const orderingPasses = copies.mock.calls.length + sorts.mock.calls.length;
+  expect(orderingPasses).toBeLessThanOrEqual(2);
+  expect(selected.cacheKeys).toEqual(["child", "parent", "retained"]);
+  expect(selected.liveCacheKeys).toEqual(["leaf", "retained", "parent", "child"]);
+});
+
+it("keeps a shared child reachable as raw and normalized registrations change", () => {
+  const root = "agent:main:root";
+  const raw = createRun("raw", { requesterSessionKey: root });
+  const alias = createRun("alias", {
+    requesterSessionKey: root.toUpperCase(),
+    childSessionKey: "subagent:raw",
+    childAgentId: "main",
+  });
+  const lookup = new SubagentSessionReadLookup(runMap(alias, raw));
+  const select = () => lookup.selectSessions([root], lookup).cacheKeys;
+  expect(select()).toEqual(["alias", "raw"]);
+
+  lookup.set("raw", undefined);
+  expect(select()).toEqual(["alias"]);
+  lookup.set("alias", { ...alias, childSessionKey: raw.childSessionKey });
+  expect(select()).toEqual(["alias"]);
+  lookup.set("alias", { ...alias, requesterSessionKey: "agent:main:moved" });
+  expect(select()).toEqual([]);
+});
+
 it.each(["canonical", "retained", "bare"] as const)(
   "selects casing variants through descendant reads (%s)",
   (spelling) => {
@@ -161,10 +206,7 @@ it.each(["canonical", "retained", "bare"] as const)(
     ]);
     lookup.set(leaf.runId, { ...leaf, requesterSessionKey: "agent:main:another-parent" });
     expect(lookup.selectSessions([root], lookup).cacheKeys).toEqual([parent.runId, child.runId]);
-    lookup.invalidateSessions();
-    expect(lookup.selectSessions([root], lookup).cacheKeys).toEqual([parent.runId, child.runId]);
-    child.requesterSessionKey = "agent:main:another-parent";
-    lookup.invalidateSessions();
+    lookup.set(child.runId, { ...child, requesterSessionKey: "agent:main:another-parent" });
     expect(lookup.selectSessions([root], lookup).cacheKeys).toEqual([parent.runId]);
   },
 );
@@ -263,7 +305,7 @@ it("refreshes configured alias ownership without rescanning unchanged rows after
   expect(unrelatedReads).toBe(0);
   expect(select("ops", research)).toEqual([]);
   expect(select("research", research)).toEqual([child.runId]);
-  expect(unrelatedReads).toBeGreaterThan(0);
+  expect(unrelatedReads).toBe(0);
   unrelatedReads = 0;
   lookup.set(child.runId, { ...child, requesterAgentId: "ops" });
   expect(select("ops", research)).toEqual([child.runId]);

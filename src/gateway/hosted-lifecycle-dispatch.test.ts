@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, afterAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { withTestTimeout } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { readLatestAssistantReply } from "../agents/run-wait.js";
 import { deleteSubagentSessionForCleanup } from "../agents/subagents/registry/subagent-session-cleanup.js";
@@ -144,9 +144,9 @@ describe("hosted lifecycle Gateway dispatch", () => {
     },
   );
 
-  it.each(["timeout", "retirement"] as const)(
+  it.for(["timeout", "retirement"] as const)(
     "ends native child-deletion preparation on Gateway %s without a late deletion",
-    async (reason) => {
+    async (reason, { signal }) => {
       const resolveContext = createGateway({});
       const preparation = createEnteredGate();
       const onError = vi.fn();
@@ -168,13 +168,11 @@ describe("hosted lifecycle Gateway dispatch", () => {
         onError,
       });
       try {
-        await preparation.waitForEntry(running, "deletion preparation did not start");
+        await preparation.waitForEntry(running, "deletion preparation did not start", signal);
         if (reason === "retirement") {
           getGatewayContextLifetime(resolveContext).abort(retired);
         }
-        await expect(
-          withTestTimeout(running, 1_000, "native preparation ignored its request boundary"),
-        ).resolves.toBe("failed");
+        expect(await withinTest(running, signal)).toBe("failed");
         expect(onError).toHaveBeenCalledWith(
           reason === "retirement"
             ? retired
@@ -190,7 +188,7 @@ describe("hosted lifecycle Gateway dispatch", () => {
     },
   );
 
-  it("ends hosted child-deletion preparation when its Gateway retires", async () => {
+  it("ends hosted child-deletion preparation when its Gateway retires", async ({ signal }) => {
     const deleted = vi.fn();
     const resolveContext = createGateway({
       "sessions.delete": ({ respond }) => {
@@ -214,11 +212,9 @@ describe("hosted lifecycle Gateway dispatch", () => {
       onError,
     });
     try {
-      await preparation.waitForEntry(running, "hosted preparation did not start");
+      await preparation.waitForEntry(running, "hosted preparation did not start", signal);
       getGatewayContextLifetime(resolveContext).abort(retired);
-      await expect(
-        withTestTimeout(running, 1_000, "hosted preparation ignored Gateway retirement"),
-      ).resolves.toBe("failed");
+      expect(await withinTest(running, signal)).toBe("failed");
       expect(onError).toHaveBeenCalledWith(retired, false);
       expect(onDispatch).not.toHaveBeenCalled();
       expect(deleted).not.toHaveBeenCalled();

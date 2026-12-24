@@ -15,6 +15,7 @@ import { UpdateRequesterRevokedError } from "../../infra/update-requester-author
 import type { UpdateOwedStepId } from "../../infra/update-run-owed-step.js";
 import type { UpdateRunResult } from "../../infra/update-runner-types.js";
 import type { PluginInstallBatchTarget } from "../../plugins/install-runtime-batch.js";
+import { formatOfflinePluginUpdateHint } from "../../plugins/offline-plugin-update-hint.js";
 import type { MissingPluginInstallPayload } from "../../plugins/payload-verification.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { formatCliCommand } from "../command-format.js";
@@ -119,7 +120,10 @@ export function createPluginUpdateWarning(params: {
         : "openclaw update repair",
     params.env,
   );
-  const nextAction = `Run \`${command}\` to ${params.kind === "load" ? "check and repair the load problem" : "retry"}.`;
+  const nextAction =
+    params.pluginId && params.kind !== "load"
+      ? formatOfflinePluginUpdateHint([params.pluginId], { purpose: "to retry", env: params.env })
+      : `Run \`${command}\` to ${params.kind === "load" ? "check and repair the load problem" : "retry"}.`;
   return {
     ...(params.pluginId ? { pluginId: params.pluginId } : {}),
     reason: params.reason,

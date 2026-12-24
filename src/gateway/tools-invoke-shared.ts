@@ -51,6 +51,7 @@ import {
   isAgentHarnessSessionStoreEntryProtected,
 } from "../sessions/agent-harness-session-key.js";
 import { normalizeSessionKeyPreservingOpaquePeerIds } from "../sessions/session-key-utils.js";
+import { readOperatorToolRunAuthority } from "./operator-invocation-authority.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "./operator-role-enforcement.js";
 import {
   authorizeGatewaySessionCreation,
@@ -494,6 +495,15 @@ async function invokeGatewayToolWithSignal(
   );
   const sessionModel = resolveSessionModelRef(params.cfg, sessionEntry, selectedAgentId);
   const authProfileId = sessionEntry?.authProfileOverride;
+  const nativeSearch =
+    toolName === "web_search" &&
+    sessionEntry &&
+    sessionModel &&
+    (sessionModel.provider === "anthropic" || sessionModel.provider === "claude-cli")
+      ? await (
+          await import("../agents/cli-runner/native-web-search.js")
+        ).resolveCliWebSearch(params.cfg, selectedAgentId, sessionEntry, sessionModel)
+      : undefined;
   const { resolved, mcpUnavailable } = await resolveToolsWithInvocationMcp({
     toolName,
     knownCoreTool,
@@ -508,6 +518,11 @@ async function invokeGatewayToolWithSignal(
         modelProvider: sessionModel?.provider,
         modelId: sessionModel?.model,
         webSearchModelSelection: sessionModel && { ...sessionModel, authProfileId },
+        webSearchDisabled: sessionEntry?.toolOverrides?.webSearch === false ? true : undefined,
+        spawnedBy: nativeSearch ? sessionEntry?.spawnedBy : undefined,
+        nativeWebSearch: nativeSearch
+          ? () => ({ ...nativeSearch, operatorAuthority: readOperatorToolRunAuthority() })
+          : undefined,
         messageProvider: params.messageChannel,
         accountId: params.accountId,
         agentTo: params.agentTo,

@@ -7,6 +7,7 @@ import { formatMatrixMessageText, resolveMatrixReplacementContent } from "../med
 import { formatPollAsText, isPollStartType, parsePollStart } from "../poll-types.js";
 import type { MatrixClient } from "../sdk.js";
 import { setBoundedMap } from "./bounded-cache.js";
+import { resolveMatrixCurrentContent } from "./handler-helpers.js";
 import type { MatrixRawEvent } from "./types.js";
 
 function summarizeMatrixMessageContextEvent(event: MatrixRawEvent): string | undefined {
@@ -17,7 +18,9 @@ function summarizeMatrixMessageContextEvent(event: MatrixRawEvent): string | und
     }
   }
 
-  const content = resolveMatrixReplacementContent(event) ?? event.content;
+  const content = resolveMatrixCurrentContent(
+    resolveMatrixReplacementContent(event) ?? event.content,
+  );
   return formatMatrixMessageText({
     body: readStringValue(content.body),
     filename: readStringValue(content.filename),

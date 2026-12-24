@@ -3,6 +3,7 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildOpenAIResponsesParams } from "../../../../packages/ai/src/transports/openai-responses-params-internal.js";
+import { formatAudioTranscriptForDisplay } from "../../../../packages/media-understanding-common/src/format.js";
 import { createSolidPngBuffer } from "../../../../test/helpers/image-fixtures.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { buildInboundUserContext } from "../../../auto-reply/reply/inbound-meta.js";
@@ -30,6 +31,7 @@ import {
   readModelPromptProjection,
 } from "../../../sessions/user-turn-transcript.message.js";
 import { readTranscriptMessages } from "../../../sessions/user-turn-transcript.test-support.js";
+import { formatAudioTranscriptForAgent } from "../../../shared/audio-transcript.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
@@ -129,6 +131,78 @@ function promptImages(buffer: Buffer) {
 }
 
 describe("durable model prompt projection at provider dispatch", () => {
+  it.each([false, true])(
+    "preserves typed audio text and model-only context on reopen (%s)",
+    async (precommitted) => {
+      await withOpenClawTestState({ label: "audio-prompt-projection" }, async (state) => {
+        const target = await prepareTarget(state, "audio-prompt-projection");
+        const caption = "    example caption";
+        const speech = 'Say **hello**, "world", and `goodbye`.\nSecond line.';
+        const canonical = formatAudioTranscriptForDisplay({ caption, transcript: speech });
+        const modelPrompt = [
+          caption,
+          formatAudioTranscriptForAgent(speech),
+          "[Image]\nDescription:\nGenerated description",
+          "[Image attachment not analyzed: image understanding is disabled]",
+        ].join("\n\n");
+        const media = [
+          {
+            path: path.join(state.workspaceDir, "voice.ogg"),
+            contentType: "audio/ogg",
+            transcribed: true,
+          },
+          { path: path.join(state.workspaceDir, "photo.jpg"), contentType: "image/jpeg" },
+        ];
+        const recorder = createUserTurnTranscriptRecorder({
+          input: { text: canonical, media, timestamp: 1, idempotencyKey: "audio-projection:user" },
+          target: { ...target, sessionEntry: { sessionId, updatedAt: 1 } },
+        });
+        if (precommitted) {
+          await recorder.persistApproved();
+        }
+        const contexts = createUserTranscriptContextRegistry();
+        const manager = guardSessionManager(
+          await SessionManager.openAsync(target, state.workspaceDir),
+          {
+            preparedUserTurnMessage: recorder.message,
+            preparedUserTurnTranscriptRecorder: recorder,
+            onUserMessagePersisted: (message, runtimeMessage) => {
+              if (runtimeMessage) {
+                contexts.record(runtimeMessage, message);
+              }
+            },
+          },
+        );
+        const { session } = await createTestSession({ sessionManager: manager });
+        normalizeSession(session, () => ({ userTranscriptContexts: contexts.list() }));
+        const requests = captureRequests();
+        await submit(session, {
+          attempt: { sessionId, userTurnTranscriptRecorder: recorder },
+          transcriptPrompt: canonical,
+          modelPrompt,
+          prependContext: undefined,
+          appendContext: undefined,
+          getUserTranscriptContexts: () => contexts.list(),
+        });
+        await recorder.persistFallback();
+        expect(requests).toHaveLength(1);
+        expect(JSON.stringify(requests[0])).toContain(JSON.stringify(modelPrompt).slice(1, -1));
+        const users = (await readTranscriptMessages(target)).filter(isUserMessage);
+        expect(users).toHaveLength(1);
+        expect(users[0]).toMatchObject({
+          content: `Transcript:\n${speech}\n\n${caption}`,
+          __openclaw: { media, modelPromptProjection: { version: 1, text: modelPrompt } },
+        });
+        session.dispose();
+        const reopened = await SessionManager.openAsync(target, state.workspaceDir);
+        const replayed = normalizeMessagesForLlmBoundary(reopened.buildSessionContext().messages);
+        expect(replayed).toContainEqual(
+          expect.objectContaining({ role: "user", content: modelPrompt }),
+        );
+      });
+    },
+  );
+
   it.each([
     { precommitted: false, policy: "none" },
     { precommitted: true, policy: "none" },

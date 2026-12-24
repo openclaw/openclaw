@@ -1,8 +1,10 @@
 import { isDeepStrictEqual } from "node:util";
 import { deliverGoalCommandResult } from "../../../auto-reply/reply/goal-continuation.js";
 import { getRuntimeConfig } from "../../../config/config.js";
+import { runWithMainThreadTaskStep } from "../../../infra/main-thread-stall.js";
 import { isOperatorAuthorityUnavailable } from "../../../infra/operator-authority-error.js";
 import { getSharedGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
+import { isGatewayRestartDraining } from "../../../process/gateway-work-admission.js";
 import { markNetworkChildResult } from "../../../sessions/session-controller.child-result.js";
 import {
   retireSessionControllerInput,
@@ -68,6 +70,7 @@ import {
   needsRequesterSettleFindings,
   captureRequesterRunOwner,
   isRequesterSettleDeliveryClosed,
+  isStaleRequesterWake,
   resolveRequesterSettlePolicy,
   waitForRequesterDescendants,
   type RequesterSettleWakeParams,
@@ -77,24 +80,26 @@ export async function maybeWakeRequesterAfterAllChildrenSettled(
   params: RequesterSettleWakeParams,
 ): Promise<boolean> {
   let input: SessionControllerInput | undefined;
-  return withSubagentRequesterSource(
-    params.requesterSessionKey,
-    params.settledEntry.requesterAgentId,
-    async (isRequesterCurrent): Promise<boolean> => {
-      const guardedParams = isRequesterCurrent
-        ? {
-            ...params,
-            isSourceCurrent: () => isRequesterCurrent() && params.isSourceCurrent(),
-          }
-        : params;
-      return maybeWakeRequesterAfterAllChildrenSettledBound({
-        ...guardedParams,
-        onControllerInput: (reserved) => {
-          input = reserved;
-        },
-      });
-    },
-    () => input,
+  return runWithMainThreadTaskStep("subagents:requester-settle-wake", () =>
+    withSubagentRequesterSource(
+      params.requesterSessionKey,
+      params.settledEntry.requesterAgentId,
+      async (isRequesterCurrent): Promise<boolean> => {
+        const guardedParams = isRequesterCurrent
+          ? {
+              ...params,
+              isSourceCurrent: () => isRequesterCurrent() && params.isSourceCurrent(),
+            }
+          : params;
+        return maybeWakeRequesterAfterAllChildrenSettledBound({
+          ...guardedParams,
+          onControllerInput: (reserved) => {
+            input = reserved;
+          },
+        });
+      },
+      () => input,
+    ),
   );
 }
 
@@ -117,8 +122,12 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
   if (!requesterSessionKey || !initialState) {
     return false;
   }
-  const readRequesterRuns = () =>
-    listSubagentRunsForRequester(requesterSessionKey, { requesterAgentId, requesterStorePath });
+  const readRequesterRuns = (runIds?: readonly string[]) =>
+    listSubagentRunsForRequester(
+      requesterSessionKey,
+      { requesterAgentId, requesterStorePath },
+      runIds,
+    );
   const completeBatch = createRequesterSettleBatchCompletion({
     completeBatch: params.completeBatch,
     requesterAgentId,
@@ -130,8 +139,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     return false;
   }
 
-  const requesterRuns = readRequesterRuns();
-  const currentSettledEntry = requesterRuns.find(
+  const currentSettledEntry = readRequesterRuns([params.settledEntry.runId]).find(
     (entry) => entry.runId === params.settledEntry.runId,
   );
   const currentState = currentSettledEntry?.requesterSettleWake;
@@ -155,9 +163,8 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
   if (pauseNotice) {
     settledBatch = [currentSettledEntry];
   } else if (frozenBatchRunIds?.length) {
-    const runsById = new Map(requesterRuns.map((entry) => [entry.runId, entry]));
     const cohort = subagentRuns.selectCompletionAuthorityBatch(
-      frozenBatchRunIds.map((runId) => runsById.get(runId)).filter(hasCurrentWake),
+      readRequesterRuns(frozenBatchRunIds).filter(hasCurrentWake),
       currentSettledEntry,
     );
     settledBatch = cohort.filter(isRequesterSettleMemberReady);
@@ -165,7 +172,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
   } else {
     settledBatch = selectConnectedSettledSubagentWave(
       subagentRuns.selectCompletionAuthorityBatch(
-        requesterRuns.filter(
+        readRequesterRuns().filter(
           (entry) => hasCurrentWake(entry) && isRequesterSettleMemberReady(entry),
         ),
         currentSettledEntry,
@@ -223,7 +230,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
   const readCurrentBatch = () =>
     resolveCurrentRequesterSettleWakeBatch({
       observed: settledBatch,
-      currentRuns: readRequesterRuns(),
+      currentRuns: readRequesterRuns(batchRunIds),
       rearmGeneration: currentRearmGeneration,
       pause,
       isClaimedByLiveRequesterTurn,
@@ -288,7 +295,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     isRequesterSettleDeliveryClosed({
       requesterRun,
       currentRequester: getRequesterRun(),
-      currentRuns: readRequesterRuns(),
+      currentRuns: readRequesterRuns(batchRunIds),
       batch: settledBatch,
       requesterYieldBatch: selectedState.requesterYieldBatch === true,
     });
@@ -338,6 +345,15 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     const requesterEntry = requester.entry;
     if (!hasUsableSessionEntry(requesterEntry)) {
       return false;
+    }
+    if (params.isRecovering && settledBatch.some(params.isRecovering)) {
+      const stale = settledBatch.filter((member) => isStaleRequesterWake(member, requesterEntry));
+      if (stale.length > 0) {
+        if (params.isSourceCurrent() && isBatchCurrent()) {
+          await completeBatch(stale, selectedState);
+        }
+        return false;
+      }
     }
 
     const completionRows = currentCompletionRows(settledBatch);
@@ -640,6 +656,9 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     if (
       !settledDelivery.delivered &&
       (delivery.reason === "gateway_restarting" ||
+        // Shutdown can reject a prepared dispatch without labeling it as a restart.
+        // Leave it pending so recovery does not replay a result already added to history.
+        isGatewayRestartDraining() ||
         (await settleRevokedBatch()) ||
         delivery.path === "queued")
     ) {

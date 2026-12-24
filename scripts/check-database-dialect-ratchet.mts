@@ -98,7 +98,6 @@ export function main(root = process.cwd(), argv = process.argv.slice(2)) {
     }
     if (failures.length && reportsMainRatchets(args)) {
       reportRatchetWarnings("scripts/check-database-dialect-ratchet.mts", failures);
-      return 0;
     }
     if (
       reportRatchetFailures(

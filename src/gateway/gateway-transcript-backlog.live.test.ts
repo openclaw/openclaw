@@ -12,13 +12,13 @@ import {
   connectTestGatewayClient,
   ensurePairedTestGatewayClientIdentity,
 } from "./gateway-cli-backend.live-helpers.js";
-import * as transcriptReaders from "./session-transcript-readers.js";
+import * as sessionEventRows from "./session-event-prepared-row.js";
 
 const describeLive =
   isLiveTestEnabled() && process.env.OPENAI_API_KEY?.trim() ? describe : describe.skip;
 
 describeLive("transcript presentation backlog through a real Gateway", () => {
-  it("converges subscription history after a held canonical read without replaying the burst", async ({
+  it("converges subscription history after a held presentation without replaying the burst", async ({
     signal,
   }) => {
     const port = await getFreePort();
@@ -76,19 +76,19 @@ describeLive("transcript presentation backlog through a real Gateway", () => {
     const entered = createDeferred();
     const release = createDeferred();
     let holding = false;
-    let reads = 0;
+    let preparations = 0;
     let resets = 0;
-    const read = transcriptReaders.readSessionMessageByIdAsync;
+    // Core appends carry their position, so hold the async presentation boundary.
+    const prepare = sessionEventRows.withPreparedEventRow;
     const spy = vi
-      .spyOn(transcriptReaders, "readSessionMessageByIdAsync")
+      .spyOn(sessionEventRows, "withPreparedEventRow")
       .mockImplementation(async (...args) => {
-        const result = await read(...args);
-        if (holding && args[0].sessionKey === key) {
-          reads++;
+        if (holding && args[1]?.key === key) {
+          preparations++;
           entered.resolve();
           await release.promise;
         }
-        return result;
+        return prepare(...args);
       });
     let server:
       | Awaited<ReturnType<typeof import("./server-start.js").startGatewayServerCore>>
@@ -164,7 +164,7 @@ describeLive("transcript presentation backlog through a real Gateway", () => {
       for (let index = 0; index < 64; index++) {
         await client.request("chat.inject", { sessionKey: key, message: "backlog-row-" + index });
       }
-      expect(reads).toBe(1);
+      expect(preparations).toBe(1);
       expect(events.filter((event) => event.event === "session.message")).toHaveLength(0);
       release.resolve();
       await withinTest(reset.promise, signal);
@@ -177,11 +177,12 @@ describeLive("transcript presentation backlog through a real Gateway", () => {
       for (let index = 0; index < 64; index++) {
         expect(text).toContain(JSON.stringify("backlog-row-" + index));
       }
-      expect(reads).toBe(1);
+      // One held publication plus the coalesced history invalidation.
+      expect(preparations).toBe(2);
       expect(resets).toBe(1);
       expect(events.filter((event) => event.event === "session.message")).toHaveLength(1);
       console.error(
-        "[transcript-backlog-live] real model reply persisted; 65 committed injections; one canonical presentation read; one history invalidation; all rows recovered through chat.history",
+        "[transcript-backlog-live] agent reply persisted; 65 committed injections; one held and one resumed presentation; one history invalidation; all rows recovered through chat.history",
       );
     } finally {
       release.resolve();

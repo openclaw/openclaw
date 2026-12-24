@@ -9,27 +9,13 @@ import {
   type createConfigCapabilityHarness,
 } from "./config-test-harness.ts";
 import { makeSnapshot } from "./config-write.test-support.ts";
+import { createQueuedConfig, reconnectConfig } from "./runtime-config-background.test-support.ts";
 import { createRuntimeConfigCapability } from "./runtime-config-capability.ts";
 
 function createHarness(
   request: Parameters<typeof createConfigCapabilityHarness>[0] = createConfigServerMock().request,
 ) {
-  const auth = { role: "operator", scopes: ["operator.read"] };
-  const client = { request, auth } as unknown as GatewayBrowserClient;
-  const { gateway, publish } = createGatewayHarness(client);
-  const tasks: Array<() => Promise<void>> = [];
-  const scheduleBackground = vi.fn(
-    (task: () => Promise<void>) =>
-      new Promise<void>((resolve, reject) => {
-        tasks.push(() => task().then(resolve, reject));
-      }),
-  );
-  const runtimeConfig = createRuntimeConfigCapability(gateway, {
-    current: () => null,
-    subscribe: () => () => undefined,
-    scheduleBackground,
-  });
-  return { auth, client, publish, request, runtimeConfig, scheduleBackground, tasks };
+  return createQueuedConfig(request);
 }
 
 describe("activated config editor automatic reads", () => {
@@ -41,8 +27,7 @@ describe("activated config editor automatic reads", () => {
         await h.runtimeConfig.ensureLoaded();
         expect(h.request).toHaveBeenCalledTimes(1);
         if (event === "reconnect") {
-          h.publish(false);
-          h.publish(true);
+          reconnectConfig(h);
         } else {
           h.publish(true, h.client, undefined, { generation: 1 });
         }
@@ -60,8 +45,7 @@ describe("activated config editor automatic reads", () => {
     const h = createHarness();
     try {
       await h.runtimeConfig.ensureLoaded();
-      h.publish(false);
-      h.publish(true);
+      reconnectConfig(h);
       expect(h.tasks).toHaveLength(1);
       await h.runtimeConfig.refresh();
       expect(h.request).toHaveBeenCalledTimes(2);
@@ -81,8 +65,7 @@ describe("activated config editor automatic reads", () => {
       const h = createHarness(request);
       try {
         await h.runtimeConfig.ensureLoaded();
-        h.publish(false);
-        h.publish(true);
+        reconnectConfig(h);
         request.mockImplementationOnce(() => response.promise);
         const explicit = h.runtimeConfig.refresh();
         const background = timing === "during release" ? h.tasks[0]!() : undefined;
@@ -107,8 +90,7 @@ describe("activated config editor automatic reads", () => {
       const h = createHarness(request);
       try {
         await h.runtimeConfig.ensureLoaded();
-        h.publish(false);
-        h.publish(true);
+        reconnectConfig(h);
         request.mockImplementationOnce(() => response.promise);
         const explicit = h.runtimeConfig.refresh();
         const background = h.tasks[0]!();
@@ -132,8 +114,7 @@ describe("activated config editor automatic reads", () => {
     const h = createHarness(request);
     try {
       await h.runtimeConfig.ensureLoaded();
-      h.publish(false);
-      h.publish(true);
+      reconnectConfig(h);
       request.mockRejectedValueOnce(
         new GatewayRequestError({ code: "FORBIDDEN", message: "access denied" }),
       );
@@ -149,8 +130,7 @@ describe("activated config editor automatic reads", () => {
     const h = createHarness();
     try {
       await h.runtimeConfig.ensureLoaded();
-      h.publish(false);
-      h.publish(true);
+      reconnectConfig(h);
       h.publish(true, h.client, undefined, { generation: 1 });
       h.publish(true, h.client, undefined, { generation: 2 });
       expect(h.tasks).toHaveLength(1);
@@ -167,8 +147,7 @@ describe("activated config editor automatic reads", () => {
     const h = createHarness(request);
     try {
       await h.runtimeConfig.ensureLoaded();
-      h.publish(false);
-      h.publish(true);
+      reconnectConfig(h);
       request.mockImplementationOnce(() => response.promise);
       const foreground = h.runtimeConfig.refresh();
       const background = h.tasks[0]!();
@@ -186,10 +165,8 @@ describe("activated config editor automatic reads", () => {
     const h = createHarness();
     try {
       await h.runtimeConfig.ensureLoaded();
-      h.publish(false);
-      h.publish(true);
-      h.publish(false);
-      h.publish(true);
+      reconnectConfig(h);
+      reconnectConfig(h);
       expect(h.tasks).toHaveLength(2);
       await h.tasks[0]!();
       expect(h.request).toHaveBeenCalledTimes(1);
@@ -208,8 +185,7 @@ describe("activated config editor automatic reads", () => {
     try {
       await h.runtimeConfig.ensureLoaded();
       h.runtimeConfig.patchForm(["count"], 2);
-      h.publish(false);
-      h.publish(true);
+      reconnectConfig(h);
       expect(h.tasks).toHaveLength(1);
       expect(h.runtimeConfig.state.configForm).toEqual({ count: 2 });
       expect(server.submissions).toHaveLength(0);
@@ -230,8 +206,7 @@ describe("activated config editor automatic reads", () => {
     try {
       await h.runtimeConfig.ensureLoaded();
       h.runtimeConfig.patchForm(["count"], 2);
-      h.publish(false);
-      h.publish(true);
+      reconnectConfig(h);
       await h.runtimeConfig.refresh();
       expect(server.request).toHaveBeenCalledTimes(2);
       await h.tasks[0]!();
@@ -251,8 +226,7 @@ describe("activated config editor automatic reads", () => {
     try {
       await h.runtimeConfig.ensureLoaded();
       h.runtimeConfig.patchForm(["count"], 2);
-      h.publish(false);
-      h.publish(true);
+      reconnectConfig(h);
       server.request.mockRejectedValueOnce(new Error("temporarily unavailable"));
       await h.runtimeConfig.refresh();
       expect(server.submissions).toHaveLength(0);
@@ -272,8 +246,7 @@ describe("activated config editor automatic reads", () => {
     try {
       await h.runtimeConfig.ensureLoaded();
       h.runtimeConfig.patchForm(["count"], 2);
-      h.publish(false);
-      h.publish(true);
+      reconnectConfig(h);
       await expect(h.runtimeConfig.save()).resolves.toBe(true);
       expect(server.submissions).toHaveLength(1);
       const readsAfterSave = server.request.mock.calls.filter(
@@ -351,8 +324,7 @@ describe("activated config editor automatic reads", () => {
       h.runtimeConfig.patchForm(["count"], 2);
       const save = h.runtimeConfig.save();
       await vi.waitFor(() => expect(request).toHaveBeenCalledWith("config.set", expect.anything()));
-      h.publish(false);
-      h.publish(true);
+      reconnectConfig(h);
       expect(request.mock.calls.filter(([method]) => method === "config.get")).toHaveLength(2);
       expect(h.tasks).toHaveLength(0);
       ack.resolve({ config: { count: 2 }, hash: "hash-2" });

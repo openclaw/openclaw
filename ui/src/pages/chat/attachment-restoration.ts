@@ -9,8 +9,14 @@ const RESTORED_ATTACHMENT_BASE64 = /^[A-Za-z0-9+/]+={0,2}$/u;
 export function restoreRecordingIntent(
   type: unknown,
   mimeType: string,
-): Pick<ChatAttachment, "recordedAudio"> {
-  return type === "native-audio" && isNativeAudioMime(mimeType) ? { recordedAudio: true } : {};
+  revision?: unknown,
+): Pick<ChatAttachment, "recordedAudio" | "recordingRevision"> {
+  return type === "native-audio" && isNativeAudioMime(mimeType)
+    ? {
+        recordedAudio: true,
+        ...(typeof revision === "string" ? { recordingRevision: revision } : {}),
+      }
+    : {};
 }
 
 export function restoreChatApiAttachments(attachments?: readonly unknown[]): ChatAttachment[] {
@@ -33,7 +39,7 @@ export function restoreChatApiAttachments(attachments?: readonly unknown[]): Cha
         id: generateUUID(),
         dataUrl: `data:${mimeType};base64,${content}`,
         mimeType,
-        ...restoreRecordingIntent(attachment.type, mimeType),
+        ...restoreRecordingIntent(attachment.type, mimeType, attachment.recordingRevision),
         ...(attachment.origin === "paste" || attachment.origin === "file"
           ? { origin: attachment.origin }
           : {}),

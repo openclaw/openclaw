@@ -55,7 +55,7 @@ import { runEmbeddedAgentEntry } from "../embedded-agent-runner/run-entry.js";
 import type { RunEmbeddedAgentInternalParams } from "../embedded-agent-runner/run/internal-params.js";
 import type { EmbeddedAgentRunResult } from "../embedded-agent.js";
 import { FailoverError } from "../failover-error.js";
-import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../failover/user-copy.js";
+import { LEGACY_EXTERNAL_RUN_FAILURE_TEXT } from "../failover/user-copy.js";
 import { LiveSessionModelSwitchError } from "../live-model-switch-error.js";
 import { resetGeneratedMediaTaskActivityForTests } from "../media-generation-activity.test-support.js";
 import { prepareCandidateModelProfile } from "../model-profile-selection.js";
@@ -562,6 +562,7 @@ describe("CLI attempt execution", () => {
     sessionEntry: SessionEntry;
     sessionStore: Record<string, SessionEntry>;
     runId: string;
+    childTimeoutMs?: number;
     privateCompletion?: true;
     configuredSelection?: {
       cfg: OpenClawConfig;
@@ -607,8 +608,8 @@ describe("CLI attempt execution", () => {
       thinkOverride: undefined,
       thinkOnce: undefined,
       verboseOverride: undefined,
-      timeoutMs: 10_000,
-      runTimeoutOverrideMs: undefined,
+      timeoutMs: params.childTimeoutMs ?? 10_000,
+      runTimeoutOverrideMs: params.childTimeoutMs,
       sessionId: params.sessionEntry.sessionId,
       storePath,
       isNewSession: false,
@@ -918,8 +919,8 @@ describe("CLI attempt execution", () => {
           await finishFirst.promise;
           const result = makeCliResult("parent completed");
           if (!accepted) {
-            result.payloads = [{ text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT }];
-            result.meta.finalAssistantVisibleText = GENERIC_EXTERNAL_RUN_FAILURE_TEXT;
+            result.payloads = [{ text: LEGACY_EXTERNAL_RUN_FAILURE_TEXT }];
+            result.meta.finalAssistantVisibleText = LEGACY_EXTERNAL_RUN_FAILURE_TEXT;
           }
           if (outcome === "rejected-clear") {
             result.meta.agentMeta!.clearCliSessionBinding = true;
@@ -983,7 +984,7 @@ describe("CLI attempt execution", () => {
     );
     const runId = "cli-settlement-owner-loss-run";
     const output = {
-      text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
+      text: LEGACY_EXTERNAL_RUN_FAILURE_TEXT,
       rawText: "Captured raw action result",
       sessionId: "captured-native-session",
       usage: { input: 71, output: 9, total: 80 },
@@ -1032,6 +1033,48 @@ describe("CLI attempt execution", () => {
       uninstallOriginal();
     }
   });
+
+  it.each(["overall timeout", "late fallback", "early fallback"])(
+    "bounds a spawned CLI child across %s",
+    async (scenario) => {
+      const session = await createCliSession("agent:main:subagent:deadline");
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      const budgets: number[] = [];
+      let aborted = false;
+      runCliAgentMock
+        .mockImplementationOnce(async (run: RunCliAgentParams) => {
+          await run.onExecutionStarted?.();
+          budgets.push(run.timeoutMs);
+          const overall = scenario === "overall timeout";
+          await vi.advanceTimersByTimeAsync(overall ? 60_000 : 45_000);
+          aborted = run.abortSignal?.aborted === true;
+          throw new FailoverError("primary failed", {
+            reason: overall ? "timeout" : "rate_limit",
+            code: overall ? "cli_overall_timeout" : undefined,
+            provider: "claude-cli",
+            model: "sonnet",
+          });
+        })
+        .mockImplementationOnce(async (run: RunCliAgentParams) => {
+          budgets.push(run.timeoutMs);
+          await vi.advanceTimersByTimeAsync(scenario === "early fallback" ? 10_000 : 15_000);
+          aborted = run.abortSignal?.aborted === true;
+          return makeCliResult("fallback result");
+        });
+      const result = await runOuterCliFallback({
+        ...session,
+        runId: "deadline-run",
+        childTimeoutMs: 60_000,
+      }).catch((error: unknown) => error);
+      expect.soft(budgets).toEqual(scenario === "overall timeout" ? [60_000] : [60_000, 15_000]);
+      expect.soft(aborted).toBe(scenario !== "early fallback");
+      if (scenario === "early fallback") {
+        expect(result).toMatchObject({ result: { payloads: [{ text: "fallback result" }] } });
+      } else {
+        expect(result).toMatchObject({ name: "TimeoutError" });
+      }
+    },
+  );
 
   it("forwards private completion from command options to the embedded entry", async () => {
     const { sessionKey, sessionEntry, sessionStore } = await createCliSession(
@@ -1733,9 +1776,10 @@ describe("CLI attempt execution", () => {
     const sessionKey = "agent:main:direct:acp-media-only";
     const sessionEntry = makeSessionEntry("session-acp-media-only");
     const sessionStore = await seedSessionStore(sessionKey, sessionEntry);
+    const body = "[media attached: media://inbound/image-1]";
 
     await persistAcpTurnTranscript({
-      body: "[media attached: media://inbound/image-1]",
+      body,
       terminalOutcome: { reason: "completed", status: "ok" },
       transcriptBody: "",
       userInput: {
@@ -1752,6 +1796,7 @@ describe("CLI attempt execution", () => {
         role: "user",
         content: "",
         __openclaw: {
+          modelPromptProjection: { version: 1, text: body },
           media: [
             expect.objectContaining({
               path: "/media/inbound/image-1.png",

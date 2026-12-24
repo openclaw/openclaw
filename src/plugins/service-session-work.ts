@@ -4,6 +4,7 @@ import { getGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-con
 import { captureAmbientGatewayOperatorAuthority } from "../gateway/operator-invocation-authority.js";
 import { OperatorRefusalError } from "../gateway/operator-refusal.js";
 import type { OperatorRunRecoverySnapshot } from "../gateway/operator-run-recovery-source.codec.js";
+import { isScheduledOnlyOperatorAuthority } from "../gateway/operator-run-recovery-source.js";
 import {
   restoreGatewayOperatorSource,
   restoreScheduledAutomationOperator,
@@ -169,13 +170,19 @@ export function createPluginServiceSessionWork(params: {
         throw new Error("Session work target was not admitted");
       }
       assertCurrent();
+      const snapshot = captured.authority?.recoverySnapshot;
+      // run() restores sources with session write access outside scheduled admission.
+      const recoverable =
+        snapshot &&
+        !(
+          isScheduledOnlyOperatorAuthority(captured.authority) &&
+          operatorScopeSatisfied("operator.sessions.write", snapshot.scopes)
+        );
       const record: AcceptedWork = {
         target: Object.freeze({ ...target }),
         toolName: input.toolName,
         tools,
-        ...(captured.authority?.recoverySnapshot
-          ? { snapshot: captured.authority.recoverySnapshot }
-          : {}),
+        ...(recoverable ? { snapshot } : {}),
       };
       const value = await work(
         Object.freeze({ target: record.target, signal, assertCurrent }),

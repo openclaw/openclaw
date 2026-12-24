@@ -91,6 +91,7 @@ export function attributesSqliteStatements(operationLabel: string): boolean {
     operationLabel.startsWith("trajectory.") ||
     operationLabel.startsWith("audit.writer.") ||
     operationLabel.startsWith("knowledge.") ||
+    operationLabel === "session.actor.appendTranscriptEvent" ||
     operationLabel === "session.archive.materialize" ||
     operationLabel === "session.lifecycle.delete" ||
     operationLabel === "cold transcript selection" ||

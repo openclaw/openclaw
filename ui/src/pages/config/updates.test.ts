@@ -147,6 +147,7 @@ describe("renderUpdates", () => {
   ] as const)("names the %s state and its action", (status, update, title, action) => {
     renderUpdates({ update });
     expect(now().querySelector(".updates-event__title")?.textContent).toBe(title);
+    expect(button("Check for updates", now())?.disabled).toBe(false);
     const lead = button(action, now());
     expect(lead?.disabled).toBe(false);
     expect(lead?.classList.contains("primary")).toBe(status === "available");
@@ -241,8 +242,9 @@ describe("renderUpdates", () => {
     expect(update).toMatchObject({ disabled: expected.disabled, title: expected.title });
     if (props.update?.updateStatusCheckBanner) {
       expect(now().dataset.tone).toBe("warn");
-      const check = button("Check for updates")!;
+      const check = button("Check for updates", now())!;
       expect(check.disabled).toBe(false);
+      expect(container.querySelectorAll(".updates-check")).toHaveLength(1);
       check.click();
       expect(onCheckStatus).toHaveBeenCalledOnce();
     }

@@ -191,11 +191,19 @@ export async function prepareEmbeddedAttemptHistory(
         ? sessionManager[sessionManagerInheritedMessages]?.()
         : undefined;
     explicitChatFork = inherited !== undefined;
+    let copiedHistory = inherited;
+    if (attempt.sessionForkRequest?.recentHistory) {
+      const messages = activeSession.messages;
+      const lastUser = messages.findLastIndex(
+        (message) => message.role === "user" && !message.operatorMessage,
+      );
+      copiedHistory = new WeakSet(messages.slice(0, Math.max(0, lastUser)));
+    }
     const replaySource =
       isSettledTurnFinalization && attempt.settledTurnFinalizationMessages
         ? boundSettledFinalizationMessages(attempt)
-        : inherited
-          ? projectCopiedForkMessages(activeSession.messages, inherited)
+        : copiedHistory
+          ? projectCopiedForkMessages(activeSession.messages, copiedHistory)
           : activeSession.messages;
     const replayBound = bindToolResultPromptProjectionKeys(
       replaySource,
@@ -358,7 +366,7 @@ export async function prepareEmbeddedAttemptHistory(
       const start = historyLengthBeforeUser(
         heartbeatFiltered,
         activeContextEngine &&
-          (attempt.resumeAfterEngineCompaction ||
+          (attempt.preserveActiveTurn ||
             (switchViewEligible && mayUseSwitchView(heartbeatFiltered, route, replaySource)))
           ? admission?.idempotencyKey
           : undefined,

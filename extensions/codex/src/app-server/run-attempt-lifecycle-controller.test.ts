@@ -374,6 +374,27 @@ describe("Codex terminal dynamic-tool release", () => {
     },
   );
 
+  it.each([[["structured_output"]], [["structured_output", "read"]]] as const)(
+    "leaves the turn running after a recorded structured_output in %j",
+    async (callIds) => {
+      await using harness = createTerminalReleaseHarness();
+      await harness.observeResponse([...callIds]);
+      for (const callId of callIds) {
+        harness.controller.recordDynamicToolResult(
+          dynamicToolResult(callId, {
+            success: true,
+            ...(callId === "structured_output" ? { terminate: true } : {}),
+          }),
+        );
+        harness.controller.scheduleTerminalDynamicToolReleaseCheck();
+        await yieldImmediate();
+      }
+
+      expect(harness.request).not.toHaveBeenCalled();
+      expect(harness.state.completed).toBe(false);
+    },
+  );
+
   it("keeps steering open when the yield result fails", async () => {
     const harness = createTerminalReleaseHarness();
 

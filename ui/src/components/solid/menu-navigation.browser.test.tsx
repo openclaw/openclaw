@@ -99,6 +99,19 @@ describe("Solid menu navigation", () => {
     expect(openSurfaces()).toEqual([]);
   });
 
+  it("refuses admission for an off-panel control until it moves back", () => {
+    const view = mountControls((controls) => ({
+      items: [],
+      children: <input ref={controls.ref()} data-search />,
+    }));
+    const panel = surface();
+    const input = view.getByRole("textbox", { hidden: true });
+    panel.after(input);
+    expect(view.handle.open()).toBe(false);
+    panel.append(input);
+    expect(view.handle.open()).toBe(true);
+  });
+
   it("orders only focus and search candidates after controls move", async () => {
     const view = mountControls((controls) => ({
       children: (
@@ -113,7 +126,9 @@ describe("Solid menu navigation", () => {
     const first = view.getByRole("textbox", { name: "First" });
     const second = view.getByRole("textbox", { name: "Second" });
     expect(document.activeElement).toBe(first);
+    using contains = vi.spyOn(surface(), "contains");
     expect(findMenuSearch(surface())).toBe(first);
+    expect(contains).not.toHaveBeenCalledWith(item("Gamma"));
     first.before(second);
     using compare = vi.spyOn(item("Gamma"), "compareDocumentPosition");
     view.handle.focusFirst();
@@ -192,6 +207,13 @@ describe("Solid menu navigation", () => {
     expect(document.activeElement).toBe(alpha);
     const search = surface().querySelector<HTMLInputElement>("input")!;
     search.focus();
+    await vi.dynamicImportSettled();
+    const beta = item("Beta refreshed");
+    using closest = vi.spyOn(footer, "closest");
+    await userEvent.hover(beta);
+    await expect.poll(() => beta.hasAttribute("data-highlighted")).toBe(true);
+    expect(document.activeElement).toBe(search);
+    expect(closest).not.toHaveBeenCalled();
     await press("{ArrowDown}", alpha);
     await tabTo(surface().querySelector("[data-form-control]")!);
     await tabTo(alpha, true);
@@ -643,6 +665,14 @@ function coldKey(target: Element, value: string) {
   target.dispatchEvent(event);
   return event;
 }
+
+it("skips containment checks for owned rows", () => {
+  const { handle, panel } = mountColdMenu();
+  expect(handle.open()).toBe(true);
+  using contains = vi.spyOn(panel, "contains");
+  expect(findMenuSearch(panel)).toBeUndefined();
+  expect(contains).not.toHaveBeenCalledWith(item("Gamma"));
+});
 
 it("skips search row scans for modifiers and ArrowDown from a cold menu row", () => {
   const { handle } = mountColdMenu();

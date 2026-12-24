@@ -12,14 +12,17 @@ type IncognitoSessionSharingTarget = {
 };
 
 export class SessionMutationFactsUnavailableError extends Error {
+  readonly retryable: boolean;
   constructor(options?: ErrorOptions) {
+    const restartRequired = options?.cause instanceof SessionSharingAuthorityUnknownError;
     super(
-      options?.cause instanceof SessionSharingAuthorityUnknownError
+      restartRequired
         ? "Session access facts are unavailable after an uncertain write; restart the Gateway to restore this session."
         : "Session access facts are unavailable; retry after session storage is ready.",
       options,
     );
     this.name = "SessionMutationFactsUnavailableError";
+    this.retryable = !restartRequired;
   }
 }
 

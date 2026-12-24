@@ -506,6 +506,50 @@ function runCleanup(
     : resetCommand(runtime, { ...options, scope: "full" });
 }
 
+it.skipIf(process.platform === "win32").for(["reset", "uninstall"] as const)(
+  "keeps the install-cli.sh launcher and private Node installation through full %s",
+  async (command) => {
+    const state = await makeState();
+    const runtime = "tools/node-v24.24.0";
+    const pkg = `${runtime}/lib/node_modules/openclaw`;
+    const launcher = await state.writeText("bin/openclaw", "launcher");
+    await state.writeText(`${runtime}/bin/node`, "node");
+    await state.writeJson(`${pkg}/package.json`, { name: "openclaw" });
+    const entry = await state.writeText(`${pkg}/dist/entry.js`, "cli");
+    await fs.symlink(state.statePath(runtime), state.statePath("tools/node"));
+    const other = await state.writeText("tools/other", "remove");
+
+    if (command === "uninstall") {
+      await uninstallCommand(quietRuntime(), {
+        service: true,
+        state: true,
+        workspace: true,
+        yes: true,
+        nonInteractive: true,
+      });
+    } else {
+      await runCleanup(false, quietRuntime());
+    }
+
+    expect(await fs.readFile(launcher, "utf8")).toBe("launcher");
+    expect(await fs.readFile(state.statePath("tools/node/bin/node"), "utf8")).toBe("node");
+    expect(await fs.readFile(entry, "utf8")).toBe("cli");
+    await expect(fs.stat(other)).rejects.toMatchObject({ code: "ENOENT" });
+  },
+);
+
+it.runIf(process.platform === "linux")("removes state when bin is a symlink loop", async () => {
+  const state = await makeState();
+  const runtime = "tools/node-v24.24.0";
+  await state.writeJson(`${runtime}/lib/node_modules/openclaw/package.json`, { name: "openclaw" });
+  await fs.symlink(state.statePath(runtime), state.statePath("tools/node"));
+  await fs.symlink("bin", state.statePath("bin"));
+
+  await runCleanup(true, quietRuntime(), true);
+
+  await expect(fs.lstat(state.stateDir)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
 it.skipIf(process.platform === "win32")(
   "keeps installed Gateway files during macOS state uninstall and the app CLI through full reset",
   async () => {

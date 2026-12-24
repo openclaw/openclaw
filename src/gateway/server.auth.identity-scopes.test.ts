@@ -17,10 +17,12 @@ import {
 } from "../../packages/gateway-protocol/src/schema/users.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { GatewayAuthConfig, GatewayOperatorRolesConfig } from "../config/types.gateway.js";
+import { loadCronJobsStore, resolveCronJobsStorePathAsync } from "../cron/store.js";
 import {
   loadOriginDeviceToken,
   storeOriginDeviceToken as seedOriginDeviceToken,
 } from "../infra/device-auth-store.js";
+import { issueDeviceBootstrapToken } from "../infra/device-bootstrap.js";
 import {
   loadOrCreateDeviceIdentity,
   publicKeyRawBase64UrlFromPem,
@@ -35,6 +37,10 @@ import {
 } from "../infra/device-pairing.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import {
+  CONTROL_UI_OWNER_BOOTSTRAP_OPERATOR_SCOPES,
+  CONTROL_UI_OWNER_BOOTSTRAP_PROFILE,
+} from "../shared/device-bootstrap-profile.js";
 import { connectUserModelAccount } from "../state/user-model-accounts.js";
 import { setCanonicalUserProfileRole } from "../state/user-profile-writes.js";
 import {
@@ -1070,6 +1076,98 @@ test.each(["ambient", "stored", "legacy-token"] as const)(
     });
   },
 );
+
+test("saves an automation from a browser paired with a one-time link over Tailscale", async () => {
+  await configureTailscale();
+  const login = "linked@example.test";
+  testTailscaleWhois.value = { login, name: "Linked Person" };
+  const identityPath = deviceIdentityPath("tailscale-link");
+  const { deviceId } = loadOrCreateDeviceIdentity({ path: identityPath });
+  const issued = await issueDeviceBootstrapToken({ profile: CONTROL_UI_OWNER_BOOTSTRAP_PROFILE });
+  const options = {
+    deviceIdentityPath: identityPath,
+    prePairDevice: false,
+    scopes: [...CONTROL_UI_OWNER_BOOTSTRAP_OPERATOR_SCOPES],
+  };
+  await withIdentityServer(async ({ tailscale }) => {
+    const { connected } = await tailscale(login, { ...options, bootstrapToken: issued.token });
+    expectScopes(connected, options.scopes);
+    const { ws, connected: returning } = await tailscale(login, {
+      ...options,
+      deviceToken: responseAuth(connected)?.deviceToken,
+    });
+    expectScopes(returning, options.scopes);
+    const added = await rpcReq<{ id: string }>(ws, "cron.add", {
+      name: "Garden check",
+      schedule: { kind: "every", everyMs: 3_600_000 },
+      sessionTarget: "isolated",
+      wakeMode: "now",
+      payload: { kind: "agentTurn", message: "Check the garden." },
+      delivery: { mode: "none" },
+    });
+    expect(added).toMatchObject({ ok: true });
+    const { jobs } = await loadCronJobsStore(await resolveCronJobsStorePathAsync());
+    expect(
+      jobs.find((job) => job.id === added.payload?.id)?.operatorSource?.source.snapshot,
+    ).toMatchObject({
+      authPolicy: { authMethod: "tailscale", verifiedIdentity: login },
+      device: { deviceId },
+    });
+  });
+});
+
+test("keeps Serve backgrounds scoped to the verified profile", async () => {
+  const login = "background@example.com";
+  testTailscaleWhois.value = { login, name: "Background reader" };
+  await configureTailscale();
+  await withIdentityServer(async ({ server, tailscale }) => {
+    const { host, port } = tailscaleEndpoint(server);
+    const headers = {
+      origin: BROWSER_ORIGIN,
+      "x-forwarded-for": "100.64.0.1",
+      "x-forwarded-proto": "https",
+      "x-forwarded-host": "gateway.tailnet.ts.net",
+      "tailscale-user-login": login,
+    };
+    const imageBase64 = readFileSync(
+      new URL("../../test/fixtures/media/roof-camera-sky.jpg", import.meta.url),
+      "base64",
+    );
+    for (const token of ["secret", undefined]) {
+      const { ws, connected } = await tailscale(login, {
+        client: { id: "openclaw-macos", mode: "ui", platform: "macOS", version: "1.0.0" },
+        scopes: READ_WRITE,
+        token,
+      });
+      const deviceToken = responseAuth(connected)?.deviceToken;
+      const upload = await rpcReq<{ asset: { assetId: string } }>(ws, "users.background.upload", {
+        expectedAssetId: null,
+        expectedPreference: null,
+        imageBase64,
+      });
+      if (!deviceToken || !upload.payload?.asset) {
+        throw new Error("Expected a paired device and a saved background");
+      }
+      const url = `http://${host}:${port}/__openclaw__/users/background/${upload.payload.asset.assetId}`;
+      const read = () =>
+        fetch(url, { headers: { ...headers, authorization: `Bearer ${deviceToken}` } });
+      expect((await read()).status).toBe(200);
+      if (!token) {
+        expect((await fetch(url, { headers })).status).toBe(200);
+
+        const other = "other@example.com";
+        testTailscaleWhois.value = { login: other, name: "Other reader" };
+        expect((await read()).status).toBe(401);
+        const admin = await tailscale(other, { prePairDevice: false, scopes: ["operator.admin"] });
+        expectScopes(admin.connected, ["operator.admin"]);
+        const foreign = await fetch(url, {
+          headers: { ...headers, "tailscale-user-login": other },
+        });
+        expect(foreign.status).toBe(404);
+      }
+    }
+  });
+});
 
 test("keeps a native device-token reconnect within its device and identity grants", async () => {
   const login = "native-person@example.com";

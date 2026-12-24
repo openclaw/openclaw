@@ -24,43 +24,30 @@ openclaw browser dialog --accept
 openclaw browser dialog --dismiss --dialog-id d1
 ```
 
-Managed Chrome profiles save ordinary click-triggered downloads into the OpenClaw downloads directory (`/tmp/openclaw/downloads` by default, or the configured temp root). Use `waitfordownload` to recover an export that starts after the click returns. It returns the oldest pending download of that kind from the tab, or waits for the next one. Downloads already returned by a browser action are not returned again. Use `download` with a ref and path to wait for a new download triggered by that click. Uploads accept files from the OpenClaw temp uploads root and OpenClaw-managed inbound media, including `media://inbound/<id>`, sandbox-relative `media/inbound/<id>`, or a resolved path inside the managed inbound media directory. Nested media refs, traversal, and arbitrary local paths are rejected. Upload waiters belong to the selected tab; a new upload on that tab replaces its previous waiter. Cancelling a pending locator click, typing, or upload leaves other tabs connected.
+### Uploads
 
-Pass the trigger `--ref` with `upload` so OpenClaw arms the chooser and clicks
-in one request. Paths-only `upload` still works when a later trigger is
-intentional. Use `--input-ref` or `--element` to set a file input directly; these
-honor the upload timeout. For generated files with the same name, create a job
-folder under the uploads root (for example `job-a/report.pdf` and
-`job-b/report.pdf`) and pass the relative path. Copy or generate regular files
-there instead of linking them; symlinks, hardlinks, and job folders under
-`media/inbound` are rejected. Download and trace paths stay inside
-`/tmp/openclaw{,/downloads}` (fallback: `${os.tmpdir()}/openclaw/...`).
+You can upload files from the OpenClaw uploads folder (`/tmp/openclaw/uploads` by default) and inbound media (`media://inbound/<id>`). Other local paths, symlinks, and hardlinks are rejected. To upload two files with the same name, put each in its own folder, such as `job-a/report.pdf`.
 
-`dialog` is an arming call: run it before the click or press that opens the
-dialog. Dialog prompt text preserves whitespace and empty strings exactly.
+- `--ref` clicks the button that opens the file chooser and selects the file in one step.
+- `--input-ref` or `--element` sets a file input directly.
+- With only a path, the file is used when the next file chooser opens.
 
-For remote browser nodes, OpenClaw stages private copies and normalizes filenames for portability, including Windows device names and trailing dots or spaces. File bytes remain unchanged.
+### Downloads
 
-File-chooser uploads measure their completion timeout using elapsed time.
-Adjusting the Gateway host's wall clock does not shorten or extend that budget;
-the existing timeout and cancellation still apply.
+Downloads go to `/tmp/openclaw/downloads` by default. Output paths must stay in that folder. If `/tmp/openclaw` is not usable, OpenClaw uses an `openclaw` folder in the system temp directory.
 
-Explicit download paths and `trace stop --out` preserve filename whitespace where the filesystem supports it. Quote these paths, for example `openclaw browser download <ref> " report.pdf "`. Output paths must stay inside their managed download or trace directory.
+- `download <ref> <path>` clicks a ref and waits for the file.
+- `waitfordownload` returns the oldest download that no action has returned yet, or waits for the next one. If it reports that a file was moved or deleted, run it again for the next one.
 
-If saving a new download fails, OpenClaw requests cancellation of the transfer and reports the original save error. Correct the output path or filesystem problem before starting a new download.
+Files from an action that failed are not available to `waitfordownload`.
 
-When reusing a saved path, `waitfordownload` reports an error if that file was moved or deleted. It skips that entry, so you can run it again to check for another download. When another destination is requested, OpenClaw copies from the browser's retained download and checks the new file instead.
+### Dialogs
 
-Files collected by an action that fails are not available to `waitfordownload`.
-
-If a page closes before its next download starts, the pending download wait rejects
-immediately. Accepted downloads keep their existing save and cancellation behavior.
-
-When an action opens a modal dialog, text output reports the block and pending dialog IDs. The JSON response returns `blockedByDialog` with `browserState.dialogs.pending`. Pass `--dialog-id` to answer it directly. Dialogs handled outside OpenClaw appear under `browserState.dialogs.recent`.
+Run `dialog` before the click or key press that opens the dialog. If an action is already blocked by a dialog, answer it with `--dialog-id`. The ID is in the text output, and in `browserState.dialogs.pending` in JSON output.
 
 ## State and storage
 
-Viewport + emulation:
+Viewport and emulation:
 
 ```bash
 openclaw browser resize 1280 720
@@ -77,10 +64,9 @@ openclaw browser set credentials myuser mypass   # --clear to remove
 openclaw browser set geo 37.7749 -122.4194 --origin "https://example.com"   # --clear to remove
 ```
 
-`set media` accepts `dark`, `light`, `no-preference`, or `none`. `set device`
-uses Playwright device presets.
+`set media` accepts `dark`, `light`, `no-preference`, or `none`. `set device` accepts Playwright device names.
 
-Cookies + storage:
+Cookies and storage:
 
 ```bash
 openclaw browser cookies
@@ -91,11 +77,7 @@ openclaw browser storage local set token abc123
 openclaw browser storage session clear
 ```
 
-Reading all local or session storage preserves empty keys and keys such as
-`__proto__`. Storage keys preserve surrounding whitespace. Quote the key in shell commands,
-for example `openclaw browser storage local get " account "`. Setting that key
-does not overwrite the separate `account` entry. Empty or whitespace-only keys
-remain invalid for `set`; omitting the key in `get` lists all entries.
+`get` without a key lists all entries.
 
 ## Debugging
 
@@ -110,17 +92,14 @@ openclaw browser trace start
 openclaw browser trace stop --out trace.zip
 ```
 
-When an action fails (for example "not visible", "strict mode violation", or
-"covered"):
+When an action fails (for example "not visible", "strict mode violation", or "covered"):
 
 1. Run `snapshot --interactive` and retry with a role ref.
-2. Run `highlight <ref>` to see what Playwright is targeting.
+2. Run `highlight <ref>` to see which element is targeted.
 3. Check `errors --clear` and `requests --filter api --clear` if the page behaves oddly.
-4. Record a trace with `trace start`, reproduce the issue, then `trace stop` (prints `TRACE:<path>`).
+4. Record a trace with `trace start`, reproduce the issue, then `trace stop` (prints `TRACE:<path>`). Trace files must stay in the OpenClaw temp folder, `/tmp/openclaw` by default.
 
-`responsebody` writes the bounded response prefix to stdout and warns on stderr
-when it is truncated. `--json` includes the response metadata and `truncated`
-flag without a separate warning. Use `--max-chars` to select the prefix limit.
+`responsebody` cuts long responses and warns on stderr. Raise the limit with `--max-chars`. In JSON output, check `truncated`.
 
 ## Related
 

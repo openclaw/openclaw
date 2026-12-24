@@ -370,7 +370,9 @@ export function createExecRequestPreparation(params: {
     isResolveExecEnvPrepared: (args: ExecToolArgs) => resolvedExecEnvPreparedStates.has(args),
     prepareScratchEnv: (host: ExecHost) =>
       host === "gateway" && params.defaults?.cwd
-        ? prepareAgentExecScratch(params.defaults.scratchRoot ?? params.defaults.cwd)
+        ? prepareAgentExecScratch(params.defaults.scratchRoot ?? params.defaults.cwd, {
+            allowMissingWorkspace: true,
+          })
         : undefined,
     getExecHookContext: (args: ExecToolArgs) => execHookContexts.get(args),
     getResolvedExecWorkdirPreparedState: (args: ExecToolArgs) =>

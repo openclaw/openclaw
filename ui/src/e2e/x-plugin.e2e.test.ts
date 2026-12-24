@@ -1,6 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { expect as expectBrowser } from "playwright/test";
 import { expect, it } from "vitest";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
@@ -237,7 +238,15 @@ suite.define(() => {
         await surface.getByText("Account added. Its mentions can now receive replies.").waitFor();
 
         await gateway.setMethodResponse("x.allowlist.remove", snapshot());
-        await button("Remove stored entry for @example_new").click();
+        await page.setViewportSize({ width: 390, height: 844 });
+        const remove = button("Remove stored entry for @example_new");
+        await remove.focus();
+        await expectBrowser(remove).toBeInViewport({ ratio: 1 });
+        await expectBrowser(surface.getByText("@example_new", { exact: true })).toBeInViewport({
+          ratio: 1,
+        });
+        await remove.click();
+        await page.setViewportSize(desktop);
         await expectMutation("x.allowlist.remove", { userId: "202" });
         await surface.getByText("@example_new", { exact: true }).waitFor({ state: "detached" });
 

@@ -1,19 +1,36 @@
 ---
-summary: "Worker ingress, tool authority, minted credentials, enrollment binding, and credential boundaries"
+summary: "What a cloud worker can reach, which credentials it receives, and which stay on the Gateway"
 title: "Cloud worker security model"
 read_when: "You are reviewing what a cloud worker can reach and which credentials leave the Gateway."
 ---
 
-The boundaries that hold when session work runs on a throwaway machine: what the worker may call, which credentials it receives, and which never leave the Gateway.
+What a cloud worker can do, and what never leaves the Gateway.
 
 ## Security model
 
-- **Gateway-owned turns.** OpenClaw and Codex sessions run in `remote-exec` mode. The model loop, prompt, transcript, and tool policy stay on the Gateway; the remote host receives only tool operations, through the `node` or `ssh` sandbox backend for OpenClaw and the node or SSH transport for Codex. Gateway-owned tools keep their effects, hooks, and live authority checks on the Gateway, as in local sessions.
-- **Minted credentials, hashed at rest.** Each dispatch mints a worker credential; the Gateway stores only its hash. Credential rotation and owner-epoch fencing guarantee at most one live owner per session — a stale worker that reconnects is fenced, never merged.
-- **Deletion admission and cleanup custody.** Queued ordinary and forced deletion requests recheck the requester's authority before deletion is durably accepted. Prepared-worker cancellation applies the same check before recording cancellation. Once accepted, cleanup belongs to the environment lifecycle and continues through retries even if the requester disconnects or loses access. Upgrading ordinary cleanup to forced discard requires a separately authorized discard decision.
-- **Environment-bound enrollment.** A node-only setup credential is bound to the durable environment and can enroll its first device only while its enrollment is live. Closing or timing out an uncompleted enrollment revokes the credential; replay issues a fresh credential for the same setup identity. After a Gateway restart, only a live replacement enrollment may adopt a surviving pending credential. The first authenticated Ed25519 device identity is recorded atomically with setup completion; same-device delivery retries remain valid, and replay cannot substitute an unrelated node.
-- **Explicit Codex node authorization.** Cloud-node and paired-device remote execution require an explicitly allowed `codex.exec-server.stdio.v1` command, an approved pairing surface, and critical node invocation approval. Allow once never grants a later launch. Allow always creates an in-memory standing grant owned by the current Gateway process, with a 30-day maximum lifetime. Gateway restart clears it, and every launch revalidates the exact active placement, node pairing, environment owner, command approval scope, and workspace immediately before dispatch. The managed exec-server starts with a fresh private home and sanitized environment. Its managed workspace is not an OS sandbox: approved execution can access processes and files allowed to the node account, so use a separate least-privilege account when isolation is required.
-- **Model credentials stay on the Gateway.** OpenClaw and Codex keep model inference and provider authentication on the Gateway and send only sandbox operations to the box. A paired-device profile with `settings.inference: "worker"` refuses OpenClaw turns. Remote-exec requires prepared auth and rejects ambient auth fallback. Crabbox AWS lease metadata is checked authoritatively for an instance role before setup. Keep setup commands credential-free too.
-- **Gateway-owned GitHub publication.** Control UI and remote-exec publication use the Gateway broker, with credentials from the selected GitHub profile on the Gateway. Repository sessions publish an accepted Git-normalized checkpoint through GitHub's tree, commit, and compare-and-swap ref APIs. Gateway-worktree sessions use a temporary index, `git commit-tree`, and a command-local credential helper. Both paths disable repository hooks and reject unsafe Git configuration. Neither writes a bearer token to argv, a remote URL, `.git/config`, a publication request, or a transcript.
-- **Provider-owned egress.** Gateway-proxied inference removes any OpenClaw need for direct model access, but OpenClaw does not rewrite provider firewalls. Restrict outbound traffic in the worker provider when the task requires it.
-- **Gateway-owned transcripts.** Session databases remain on the Gateway, and placement-local tools do not open them. OpenClaw and Codex write the transcript through the Gateway's normal local path.
+- **Turns run on the Gateway.** The model, prompt, transcript, and tool policy stay there. The remote machine receives only commands and file operations.
+- **Model credentials stay on the Gateway.** They are never sent to the worker. Crabbox AWS machines with an instance role are rejected.
+- **Worker credentials are temporary.** Each dispatch creates a credential for one session. The Gateway stores only its hash. A stale worker that reconnects is refused.
+- **Enrollment is single-use.** A setup credential enrolls one device for one environment, and is revoked if enrollment fails or times out.
+- **Setup commands should not contain credentials.** Use [setup secrets](/gateway/config-cloud-workers#setup-secrets) instead.
+- **GitHub publication happens on the Gateway.** Tokens are not written to command arguments, remote URLs, `.git/config`, or transcripts. Repository hooks do not run.
+- **Outbound network access is your provider's policy.** OpenClaw does not change provider firewalls. Restrict outbound traffic there if the work requires it.
+
+### Codex on a node
+
+Codex needs three things: an allowed `codex.exec-server.stdio.v1` command, approved pairing, and approval for the launch.
+
+| Approval         | Covers                                                                                                       |
+| ---------------- | ------------------------------------------------------------------------------------------------------------ |
+| **Allow once**   | One launch.                                                                                                  |
+| **Allow always** | Later launches in the same session placement and workspace, for up to 30 days or until the Gateway restarts. |
+
+<Warning>
+Approving the launch does not override [Codex's native execution permissions](/plugins/codex-harness/placement#native-execution-permissions). The workspace is not an OS sandbox. Use a separate low-privilege node account to limit what the exec-server itself can access.
+</Warning>
+
+## Related
+
+- [Cloud workers](/gateway/cloud-workers)
+- [Operator scopes](/gateway/operator-scopes)
+- [Sandboxing](/gateway/sandboxing)

@@ -9,6 +9,7 @@ import type {
 import { projectGateway } from "../../lib/reactive/application.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { createTimeout } from "../../lib/reactive/timers.ts";
+import { renderSidebarMenuAction } from "../app-sidebar-dropdown.tsx";
 import {
   renderSidebarIdentityMenu as SidebarIdentityMenu,
   type SidebarIdentityMenuParams,
@@ -19,6 +20,7 @@ import {
   openClawIdSignOutEntries,
   selectOpenClawIdMenuValue,
 } from "./account-menu.tsx";
+import { remoteSetupAction } from "./remote-setup-banner.tsx";
 
 export function OpenClawIdIdentityMenu(props: SidebarIdentityMenuParams) {
   const context = useApplication();
@@ -107,22 +109,30 @@ export function OpenClawIdIdentityMenu(props: SidebarIdentityMenuParams) {
     if (!current || current.status.state === "off") {
       return undefined;
     }
+    const setup = remoteSetupAction(context.gateway);
     return {
       identity: openClawIdMenuIdentity(current),
-      entries: openClawIdMenuEntries(current, publication()?.(), copied, canManageDevices()),
+      entries: [
+        ...(setup
+          ? [renderSidebarMenuAction("openclaw-id:remote-setup", setup.label, "radio")]
+          : []),
+        ...openClawIdMenuEntries(current, publication()?.(), copied, canManageDevices()),
+      ],
       signOut: openClawIdSignOutEntries(current),
       onSelect: (value: string) =>
-        selectOpenClawIdMenuValue(value, {
-          status: status(),
-          deviceGateway: canManageDevices() ? context.gateway : undefined,
-          client: context.gateway.snapshot.client,
-          basePath: props.basePath,
-          onLinkCopied: () => {
-            setCopied(true);
-            resetCopied.schedule();
-          },
-          onKeysChanged: () => context.sidebarAttention.refreshOpenClawId(),
-        }),
+        value === "openclaw-id:remote-setup"
+          ? (void setup?.open(), true)
+          : selectOpenClawIdMenuValue(value, {
+              status: status(),
+              deviceGateway: canManageDevices() ? context.gateway : undefined,
+              client: context.gateway.snapshot.client,
+              basePath: props.basePath,
+              onLinkCopied: () => {
+                setCopied(true);
+                resetCopied.schedule();
+              },
+              onKeysChanged: () => context.sidebarAttention.refreshOpenClawId(),
+            }),
     };
   });
   return <SidebarIdentityMenu {...props} extension={extension()} />;

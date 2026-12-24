@@ -60,7 +60,7 @@ export function sidebarSessionFilter(
     (statusFilter === "archived" && row.archived !== true) ||
     (statusFilter === "active" && snoozed(row)) ||
     (statusFilter === "snoozed" && (row.archived === true || !snoozed(row)));
-  return { isLifecycleHidden, isSessionHidden };
+  return { isLifecycleHidden, isSessionHidden, snoozed };
 }
 
 export function projectSidebarAgentVisibility(
@@ -113,5 +113,10 @@ export function projectSidebarAgentVisibility(
       childWindowContains(sessionData.childSessionRowsByParent[parentKey], childKey)
     );
   };
-  return { childSessionRowsByParent, isSessionHidden, isChildSessionVisible, rows };
+  return {
+    childSessionRowsByParent,
+    isSessionHidden,
+    isChildSessionVisible,
+    rows,
+  };
 }

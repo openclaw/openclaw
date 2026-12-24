@@ -3,9 +3,16 @@ import { isSessionRunActive } from "../../../sessions/session-controller.queries
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import { loadRequesterSessionEntry } from "../announce/subagent-announce-delivery.runtime.js";
 import { resolveSubagentChildAgentId } from "./subagent-child-owner-match.js";
-import { ensureDeliveryState, loadPendingFinalDeliveryPayload } from "./subagent-delivery-state.js";
+import {
+  ensureDeliveryState,
+  isTerminalDiscardedSubagentRun,
+  loadPendingFinalDeliveryPayload,
+} from "./subagent-delivery-state.js";
 import { resolveAnnounceRetryDelayMs } from "./subagent-registry-helpers.js";
-import { scheduleResumeSubagentRun } from "./subagent-registry-lifecycle-cleanup.js";
+import {
+  assertSubagentCleanupGeneration,
+  scheduleResumeSubagentRun,
+} from "./subagent-registry-lifecycle-cleanup.js";
 import type { SubagentLifecycleAnnounceCleanupContext } from "./subagent-registry-lifecycle-context.js";
 import { buildSafeLifecycleErrorMeta } from "./subagent-registry-lifecycle-log.js";
 import { commitSubagentLifecycleMutation } from "./subagent-registry-lifecycle-persistence.js";
@@ -19,6 +26,7 @@ import { getSubagentRunRuntimeKey } from "./subagent-run-generation.js";
 import {
   deleteSubagentSessionForCleanup,
   isSubagentSessionIdleForCleanup,
+  subagentSessionDeleteTarget,
 } from "./subagent-session-cleanup.js";
 
 export function createSubagentChildSessionCleanup(
@@ -45,11 +53,8 @@ export function createSubagentChildSessionCleanup(
   };
   const assertCurrent = () => {
     assertPersistenceCurrent();
-    if (
-      cleanupGeneration !== undefined &&
-      !context.isCleanupGenerationCurrent(entry, cleanupGeneration)
-    ) {
-      throw new Error("Subagent cleanup generation changed before persistence.");
+    if (cleanupGeneration !== undefined) {
+      assertSubagentCleanupGeneration(context, entry, cleanupGeneration);
     }
     const current = getCurrentSubagentRunOwner(params.runs, entry);
     if (current) {
@@ -168,7 +173,7 @@ export function createSubagentChildSessionCleanup(
               draft.completion?.required === true &&
               draft.delivery?.status !== "delivered" &&
               draft.delivery?.status !== "failed" &&
-              draft.delivery?.status !== "discarded" &&
+              !isTerminalDiscardedSubagentRun(draft) &&
               draft.delivery?.status !== "not_required"
             ) {
               const delivery = ensureDeliveryState(draft);
@@ -190,13 +195,8 @@ export function createSubagentChildSessionCleanup(
             prepareCurrent: prepareDeletion,
             onDispatch: () => selected.clearUndispatchedMarker(),
             childSessionKey: entry.childSessionKey,
-            childAgentId: selected.childAgentId,
             spawnMode: entry.spawnMode,
-            expectedSessionId: selected.sessionIdentity.sessionId,
-            expectedLifecycleRevision: selected.sessionIdentity.lifecycleRevision,
-            ...(selected.expectedSessionMutationTarget
-              ? { expectedSessionMutationTarget: selected.expectedSessionMutationTarget }
-              : {}),
+            ...subagentSessionDeleteTarget(selected),
             onError: (error, requestDispatched) => {
               cleanupError = error;
               cleanupDispatched = requestDispatched;

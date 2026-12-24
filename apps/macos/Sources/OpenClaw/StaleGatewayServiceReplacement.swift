@@ -199,8 +199,10 @@ struct StaleGatewayServiceReplacement {
             switch trial?.phase {
             case "committed": return
             case "rolled-back":
-                throw Failure(message: String(localized:
-                    "The updated Gateway couldn’t start, so OpenClaw switched back to the previous version. Quit and reopen OpenClaw to try again."))
+                throw Failure(message: String(localized: """
+                The updated Gateway couldn’t start, so OpenClaw switched back to the previous version. \
+                Quit and reopen OpenClaw to try again.
+                """))
             case "pending" where restartError != nil && Date().timeIntervalSince(started) > startGrace:
                 throw Failure(message: restartError ?? "")
             default: try await waitForNextPoll()

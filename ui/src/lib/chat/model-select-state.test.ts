@@ -218,6 +218,22 @@ it.each<[string, ModelCatalogEntry[], string]>([
   ).toEqual({ currentOverride: expected, defaultModel: expected });
 });
 
+it("keeps the selected model distinct from a ready default with a different ID case", () => {
+  const state = modelState({
+    chatModelCatalog: [
+      model("voice", "Default", "custom", { available: true }),
+      model("Voice", "Saved", "custom", { available: false, unavailableReason: "missing-auth" }),
+    ],
+    sessionsResult: session("Voice", "custom", { defaultsModel: "voice" }),
+  });
+  const selection = { currentOverride: "custom/Voice", defaultModel: "custom/voice" };
+  expect(resolveChatModelSelectValues(state)).toEqual(selection);
+  expect(resolveChatModelSelectState(state)).toMatchObject({
+    ...selection,
+    options: [{ value: "custom/voice" }, { value: "custom/Voice", disabled: true }],
+  });
+});
+
 it("preserves unknown value-only model identities instead of matching display aliases", () => {
   expect(
     resolveChatModelSelectValues(

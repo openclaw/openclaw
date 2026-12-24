@@ -31,6 +31,7 @@ export type StartChatDispatchParams = {
   getSessionInitializationOptions: ReturnType<typeof createChatSendSessionInitialization>;
   externalAuthorityAdmission: ChatSendExternalAuthorityAdmission | undefined;
   injection: {
+    finishDecision?: () => void;
     beginCapturedMessageInjection: () => Promise<ReplyMessageInjectionAttempt | undefined>;
     replyContextFieldsPromise: Promise<ChatSendReplyContextFields> | undefined;
   };
@@ -41,5 +42,6 @@ export type StartChatDispatchParams = {
     chatSendTiming: ChatRunTiming | undefined;
   };
   turn: Awaited<ReturnType<typeof prepareChatSendUserTurn>>;
+  trackTitle?: (work: Promise<unknown>) => void;
   userTurn: ReturnType<typeof createGatewayChatUserTurnController>;
 };

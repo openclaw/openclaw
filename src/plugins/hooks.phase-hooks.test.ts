@@ -645,6 +645,49 @@ describe("before_prompt_build dispatch", () => {
     expect(handler).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [
+      "knowledge",
+      KNOWLEDGE_INDEX_REGISTRATION_ID,
+      " (operation=standing-memory-index elapsedMs=25)",
+    ],
+    ["knowledge", undefined, ""],
+    ["knowledge", "recall-gate", " (operation=recall-gate elapsedMs=25)"],
+    ["knowledge", "unrecognized\nprivate", ""],
+    ["other", KNOWLEDGE_INDEX_REGISTRATION_ID, ""],
+  ] as const)(
+    "reports only known prompt operations on timeout (%#)",
+    async (pluginId, registrationId, detail) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      const late = createDeferred();
+      const error = vi.fn();
+      const runner = promptRunner(
+        [
+          {
+            pluginId,
+            registrationId,
+            timeoutMs: 25,
+            handler: async () => {
+              await late.promise;
+            },
+          },
+        ],
+        { logger: { error, warn: vi.fn() } },
+      );
+      try {
+        const build = runner.runBeforePromptBuild(phaseEvent, {});
+        await vi.advanceTimersByTimeAsync(25);
+        await expect(build).resolves.toBeUndefined();
+        expect(error).toHaveBeenCalledExactlyOnceWith(
+          `[hooks] before_prompt_build handler from ${pluginId} failed: timed out after 25ms${detail}`,
+        );
+      } finally {
+        late.resolve();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("shares the remaining project recall budget across both Knowledge prompt phases", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     const error = vi.fn();
@@ -666,6 +709,7 @@ describe("before_prompt_build dispatch", () => {
         },
         {
           pluginId: "knowledge",
+          registrationId: "claim-search",
           requiresToolAuthority: "after-prefilter",
           handler: async () => {
             await lateContext.promise;
@@ -706,7 +750,7 @@ describe("before_prompt_build dispatch", () => {
       await vi.advanceTimersByTimeAsync(300);
       await expect(authorized).resolves.toEqual({ appendContext: "Other context" });
       expect(error).toHaveBeenCalledExactlyOnceWith(
-        "[hooks] before_prompt_build handler from knowledge failed: timed out after 300ms",
+        "[hooks] before_prompt_build handler from knowledge failed: timed out after 300ms (operation=claim-search elapsedMs=300)",
       );
       expect(skipped).not.toHaveBeenCalled();
       await expect(runner.runBeforePromptBuild(phaseEvent, {}, budget)).resolves.toMatchObject({
