@@ -14,6 +14,7 @@ export async function withCronManagementCaller<T>(
   runId: string,
   run: (identity: AgentRuntimeIdentity) => Promise<T>,
   origin: "unknown" | "channel-owner" = "unknown",
+  sessionKey = "agent:main:control-ui",
 ): Promise<T> {
   const { operationalRunInstance } = createTestAdmittedRunContext(runId);
   const authority = claimAgentRunDelegatedAuthority(operationalRunInstance);
@@ -28,7 +29,7 @@ export async function withCronManagementCaller<T>(
   const identity: AgentRuntimeIdentity = {
     kind: "agentRuntime",
     agentId: "main",
-    sessionKey: "agent:main:control-ui",
+    sessionKey,
     operationalRunInstance,
     delegatedAuthority: { ...authority, kind: "local" },
   };

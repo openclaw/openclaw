@@ -1,7 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
+  bindActiveCronCreatorAuthorityResolver,
   bindCronManagementGrant,
+  runWithCronCreatorAuthorityResolver,
   runWithCronCreatorAuthorityCapability,
 } from "../../agents/cron-creator-authority-context.js";
 import { createCronTool } from "../../agents/tools/cron-tool.js";
@@ -27,6 +29,7 @@ import {
 import { resetPluginRuntimeStateForTest } from "../../plugins/runtime.js";
 import { ensureGatewayOwnerProfile, ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import type { AgentRuntimeIdentity } from "../agent-runtime-identity-token.js";
 import {
   createCronCreatorAuthorityRunScope,
   mintCronCreatorAuthorityGrant,
@@ -341,6 +344,146 @@ describe("cron ownership access matrix", () => {
     });
   });
 
+  async function bindStoredJob(
+    storePath: string,
+    identity: AgentRuntimeIdentity,
+    seeded: CronStoredJob,
+  ) {
+    await saveCronStore(storePath, { version: 1, jobs: [seeded] });
+    const cron = createReadService({
+      storePath,
+      cronEnabled: false,
+      defaultAgentId: identity.agentId,
+      enqueueSystemEvent: vi.fn(),
+      runIsolatedAgentJob: vi.fn(async () => ({ status: "ok" as const })),
+    });
+    onTestFinished(() => cron.stop());
+    const context = createCronTestContext(undefined, getRuntimeConfig);
+    context.validateAgentRuntimeApprovalAuthority = () => true;
+    context.cron.readJob.mockImplementation((id) => cron.readJob(id));
+    context.cron.getJob.mockImplementation((id) => cron.getJob(id));
+    context.cron.updateWithPrecondition.mockImplementation((...args) =>
+      cron.updateWithPrecondition(...args),
+    );
+    const spy = vi
+      .spyOn(gatewayModule, "callGatewayTool")
+      .mockImplementation(async (method, _opts, params) => {
+        const caller = getGatewayToolCallerIdentity()!;
+        const client: GatewayClient = {
+          connect: {} as GatewayClient["connect"],
+          internal: {
+            agentRuntimeIdentity: {
+              ...identity,
+              cronToolsAllowCapture: caller.cronToolsAllowCapture,
+              cronManagementGrant: caller.cronManagementGrant,
+            },
+          },
+        };
+        const { respond } = await invokeCron(method, requireRecord(params, "tool params"), {
+          context,
+          client,
+        });
+        const [ok, result, error] = respond.mock.calls[0]!;
+        if (!ok) {
+          throw new Error(error.message);
+        }
+        return result;
+      });
+
+    onTestFinished(() => spy.mockRestore());
+  }
+
+  it.each(["healthy", "incomplete"])(
+    "saves an exact owner prompt edit without changing the scheduled tool grant (%s discovery)",
+    async (discovery) => {
+      const { storePath } = await makeStorePath();
+      await withCronManagementCaller(
+        "owner-prompt-edit",
+        async (identity) => {
+          const toolsAllow = ["exec", "automations", "web_search", "web_fetch"];
+          const owner = {
+            agentId: identity.agentId,
+            accountId: "default",
+            sessionKey: identity.sessionKey,
+          };
+          const seeded: CronStoredJob = {
+            ...createCronJob({
+              agentId: identity.agentId,
+              owner,
+              sessionTarget: "isolated",
+              payload: { kind: "agentTurn", message: "Original prompt", toolsAllow },
+              scheduledToolPolicy: policy(identity.sessionKey),
+            }),
+            toolsAllowProvenance: {
+              version: 1,
+              source: "final-executable-surface",
+              callerOrigin: { kind: "external", channel: "discord" },
+            },
+            toolsAllowExecTarget: { version: 1, host: "gateway", ask: "always" },
+            runtimeAuthority: {
+              version: 1,
+              runtimeId: "codex",
+              namespace: "codex.apps",
+              payload: { apps: [{ id: "calendar" }] },
+            },
+          };
+          await bindStoredJob(storePath, identity, seeded);
+          const runId = identity.operationalRunInstance.runId;
+          const resolve = vi.fn(async () => {
+            if (discovery === "incomplete") {
+              throw new Error(
+                "Configured MCP is incomplete for this scheduled run: unrelated: requires interactive approval.",
+              );
+            }
+            return {
+              tools: [...toolsAllow],
+              provenance: { version: 1 as const, source: "final-executable-surface" as const },
+            };
+          });
+          const resolveCreatorToolAuthority = runWithCronCreatorAuthorityResolver({
+            runId,
+            resolve,
+            run: () => bindActiveCronCreatorAuthorityResolver(runId),
+          });
+          expect(resolveCreatorToolAuthority).toBeDefined();
+          const tool = createCronTool({
+            runId,
+            agentSessionKey: identity.sessionKey,
+            creatorToolAllowlist: [...toolsAllow],
+            creatorToolAllowlistCaptureRef: {},
+            resolveCreatorToolAuthority,
+          });
+          await tool.execute("edit", {
+            action: "update",
+            jobId: seeded.id,
+            toolsAllowMode: "exact",
+            job: { payload: { kind: "agentTurn", message: "Edited prompt", toolsAllow } },
+          });
+          expect((await loadCronStore(storePath)).jobs[0]?.payload).toEqual({
+            ...seeded.payload,
+            message: "Edited prompt",
+          });
+          await tool.execute("retry", {
+            action: "update",
+            jobId: seeded.id,
+            toolsAllowMode: "exact",
+            job: { payload: { message: "Second edit", toolsAllow } },
+          });
+          const stored = (await loadCronStore(storePath)).jobs[0]!;
+          expect(stored.payload).toEqual({ ...seeded.payload, message: "Second edit" });
+          expect(stored.owner).toEqual(owner);
+          expect(stored.scheduledToolPolicy).toEqual(seeded.scheduledToolPolicy);
+          expect(stored.toolsAllowProvenance).toEqual(seeded.toolsAllowProvenance);
+          expect(stored.toolsAllowExecTarget).toEqual(seeded.toolsAllowExecTarget);
+          expect(stored.runtimeAuthority).toEqual(seeded.runtimeAuthority);
+          expect(resolve).not.toHaveBeenCalled();
+        },
+        "channel-owner",
+        "agent:main:discord:channel:123456789012345678",
+      );
+    },
+  );
+
   it.each([
     "model",
     "model-local",
@@ -380,46 +523,7 @@ describe("cron ownership access matrix", () => {
             }
           : {}),
       };
-      await saveCronStore(storePath, { version: 1, jobs: [seeded] });
-      const cron = createReadService({
-        storePath,
-        cronEnabled: false,
-        defaultAgentId: identity.agentId,
-        enqueueSystemEvent: vi.fn(),
-        runIsolatedAgentJob: vi.fn(async () => ({ status: "ok" as const })),
-      });
-      onTestFinished(() => cron.stop());
-      const context = createCronTestContext(undefined, getRuntimeConfig);
-      context.validateAgentRuntimeApprovalAuthority = () => true;
-      context.cron.readJob.mockImplementation((id) => cron.readJob(id));
-      context.cron.getJob.mockImplementation((id) => cron.getJob(id));
-      context.cron.updateWithPrecondition.mockImplementation((...args) =>
-        cron.updateWithPrecondition(...args),
-      );
-      using _ = vi
-        .spyOn(gatewayModule, "callGatewayTool")
-        .mockImplementation(async (method, _opts, params) => {
-          const caller = getGatewayToolCallerIdentity()!;
-          const client: GatewayClient = {
-            connect: {} as GatewayClient["connect"],
-            internal: {
-              agentRuntimeIdentity: {
-                ...identity,
-                cronToolsAllowCapture: caller.cronToolsAllowCapture,
-                cronManagementGrant: caller.cronManagementGrant,
-              },
-            },
-          };
-          const { respond } = await invokeCron(method, requireRecord(params, "tool params"), {
-            context,
-            client,
-          });
-          const [ok, result, error] = respond.mock.calls[0]!;
-          if (!ok) {
-            throw new Error(error.message);
-          }
-          return result;
-        });
+      await bindStoredJob(storePath, identity, seeded);
       const tool = createCronTool({
         runId: identity.operationalRunInstance.runId,
         agentSessionKey: sessionKey,

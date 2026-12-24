@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util";
+import type { cronJobReadView } from "../../cron/job-read-view.js";
 import {
   cronCreateRequiresStreamExecAuthority,
   cronUpdateNeedsCurrentJobForStreamAuthority,
@@ -15,6 +17,7 @@ import {
   normalizeToolList,
   normalizeToolPolicyName,
 } from "../tool-policy.js";
+import { AUTOMATIONS_TOOL_NAME } from "./automations-tool-name.js";
 import type { CronCreatorToolAllowlistEntry, CronToolsAllowCaptureRef } from "./cron-tool.types.js";
 
 type NormalizedCronCreatorTool = Exclude<CronCreatorToolAllowlistEntry, string>;
@@ -261,6 +264,44 @@ function explicitFiniteToolsNeedResolution(
   return firstUnresolvedCronTool(payload, creatorToolAllowlist) !== undefined;
 }
 
+function isExplicitBuiltinSelection(tools: unknown): tools is string[] {
+  return (
+    Array.isArray(tools) &&
+    tools.length > 0 &&
+    tools.every(
+      (name) => name === AUTOMATIONS_TOOL_NAME || NATIVE_CRON_CREATOR_CAPABILITIES.has(name),
+    )
+  );
+}
+
+export function canKeepCronOwnerPromptTools(
+  current: ReturnType<typeof cronJobReadView>,
+  patch: Record<string, unknown>,
+  visible: readonly CronCreatorToolAllowlistEntry[] | undefined,
+): boolean {
+  const payload = patch.payload;
+  const saved = current.payload;
+  const policy = current.scheduledToolPolicy;
+  return Boolean(
+    typeof current.configRevision === "string" &&
+    current.configRevision.length > 0 &&
+    current.reauthorizationRequired === false &&
+    policy?.mode === "account" &&
+    policy.ownerSessionKey === current.owner?.sessionKey &&
+    policy.ownerAccountId === current.owner?.accountId &&
+    saved.kind === "agentTurn" &&
+    !saved.toolsAllowIsDefault &&
+    Object.keys(patch).length === 1 &&
+    isRecord(payload) &&
+    typeof payload.message === "string" &&
+    payload.message !== saved.message &&
+    isExplicitBuiltinSelection(payload.toolsAllow) &&
+    isDeepStrictEqual({ ...saved, ...payload }, { ...saved, message: payload.message }) &&
+    visible &&
+    !explicitFiniteToolsNeedResolution(payload, visible),
+  );
+}
+
 export function describeCronOwnerCaptureFailure(
   error: unknown,
   payload: unknown,
@@ -270,9 +311,7 @@ export function describeCronOwnerCaptureFailure(
     !(error instanceof Error) ||
     !error.message.startsWith("Configured MCP is incomplete for this scheduled run:") ||
     !isRecord(payload) ||
-    classifyExplicitToolsAllow(payload) !== "finite" ||
-    !Array.isArray(payload.toolsAllow) ||
-    payload.toolsAllow.some((name) => typeof name !== "string" || name.includes("*"))
+    !isExplicitBuiltinSelection(payload.toolsAllow)
   ) {
     return error;
   }
@@ -282,7 +321,6 @@ export function describeCronOwnerCaptureFailure(
       ? `Requested automation tool ${JSON.stringify(missing)} is not visible in this turn. Check its availability in a fresh owner turn and retry.`
       : "MCP discovery was incomplete, so OpenClaw could not verify the editor's authority for the supplied toolsAllow list. Retry from a fresh authenticated owner turn.") +
       " No automation changes were saved.",
-    { cause: error },
   );
 }
 

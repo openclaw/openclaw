@@ -248,6 +248,8 @@ Jobs and run history live in the shared SQLite state database. Change them throu
 
 `cron.defaultTools` example: `["read"]` turns `["execute_code"]` into `["execute_code", "read"]`. It grants no unavailable tools and does not affect existing jobs, tool-less jobs (`payload.toolsAllow: []`), or CLI and direct Gateway writes. To keep an agent's list as given, pass `toolsAllowMode: "exact"` beside `action` and `job`.
 
+When you edit only the prompt of an account-bound job from its original owner conversation, repeating the same explicit built-in tools in the same order with `toolsAllowMode: "exact"` can preserve the saved permissions. All listed tools must be visible in that turn. To refresh permissions, save the tool list separately without changing the prompt.
+
 A caller who can define a host-executed automation can make the Gateway start a process with its host privileges, including access to credentials and config files the Gateway can read or write. Direct file writes bypass Gateway API restrictions such as `OPENCLAW_CONFIG_READONLY`.
 
 To block this, start the Gateway with `OPENCLAW_DISABLE_CRON_HOST_EXECUTION=1`. It refuses command and script payloads, condition triggers, `on-exit` schedules, and Gateway-hosted `stream` sources, including stored and manually requested jobs. Agent turns and authorized sandbox-backed stream sources still run, and blocked jobs can still be disabled or removed. Only the launch environment controls this; restart the Gateway after changing it. It does not restrict agent-turn tools or isolate the filesystem.

@@ -6,6 +6,7 @@ import {
 } from "../../gateway/cron-creator-authority-grant.js";
 import { consumeCronNextCheckProposal } from "../../infra/agent-run-registry.automation.js";
 import * as runRegistry from "../../infra/agent-run-registry.js";
+import { formatToolExecutionErrorMessage } from "../tool-execution-error.js";
 import type { AnyAgentTool } from "./common.js";
 import { createCronTool } from "./cron-tool.js";
 import { withCronManagementCaller } from "./cron-tool.management.test-support.js";
@@ -106,6 +107,7 @@ it.each([
   ],
   ["unknown snapshot", ownerTools, undefined, incompleteMcp, unverified],
   ["wildcard", ["*"], ownerTools, incompleteMcp, incompleteMcp],
+  ["requested MCP tool", ["notes__read"], ownerTools, incompleteMcp, incompleteMcp],
   ["discovery failure", ownerTools, ownerTools, discoveryFailure, discoveryFailure],
   ["expired turn", ownerTools, ownerTools, "Creator turn expired", "Creator turn expired"],
 ] as const)(
@@ -124,7 +126,11 @@ it.each([
         });
         await expect(result).rejects.toThrow(expected);
         if (expected !== failure) {
-          await expect(result).rejects.not.toThrow(/unrelated|provide an explicit finite|Sign in/);
+          const message = await result.catch((error: unknown) =>
+            formatToolExecutionErrorMessage(error, "Unknown error"),
+          );
+          expect(message).toContain(expected);
+          expect(message).not.toMatch(/unrelated|provide an explicit finite|Sign in/);
         }
         expect(calls.map(([method]) => method)).not.toContain("cron.update");
       },
@@ -139,6 +145,78 @@ it.each([
     );
   },
 );
+
+const sessionKey = "agent:main:control-ui";
+const ownerJob = {
+  owner: { sessionKey, accountId: "default" },
+  scheduledToolPolicy: {
+    version: 1,
+    mode: "account",
+    ownerSessionKey: sessionKey,
+    ownerAccountId: "default",
+  },
+  reauthorizationRequired: false,
+};
+
+it.each([
+  ["changed selection", { toolsAllow: ["exec"] }, {}, ownerTools],
+  ["model change", {}, {}, ownerTools],
+  ["missing tool", {}, {}, ownerTools.slice(0, -1)],
+  ["inherited list", { toolsAllowIsDefault: true }, {}, ownerTools],
+  ["reauthorization", {}, { reauthorizationRequired: true }, ownerTools],
+  ["missing revision", {}, { configRevision: undefined }, ownerTools],
+  ["trusted policy", {}, { scheduledToolPolicy: { version: 1, mode: "trusted" } }, ownerTools],
+] as const)("still requires authority for owner edits: %s", async (label, saved, job, visible) => {
+  await withAdminTool(
+    "channel-owner",
+    { kind: "agentTurn", message: "Original", toolsAllow: ownerTools, ...saved },
+    async (tool, calls) => {
+      await expect(
+        tool.execute("update", {
+          action: "update",
+          jobId,
+          toolsAllowMode: "exact",
+          job: {
+            payload: {
+              message: "Updated",
+              toolsAllow: ownerTools,
+              ...(label === "model change" ? { model: "provider/model-b" } : {}),
+            },
+          },
+        }),
+      ).rejects.toThrow(/Creator turn expired|missing configRevision/);
+      expect(calls.map(([method]) => method)).not.toContain("cron.update");
+    },
+    { ...ownerJob, ...job },
+    {
+      creatorToolAllowlist: [...visible],
+      creatorToolAllowlistCaptureRef: {},
+      resolveCreatorToolAuthority: async () => {
+        throw new Error("Creator turn expired");
+      },
+    },
+  );
+});
+
+it("pins an exact prompt-only edit to the revision that supplied the tool list", async () => {
+  await withAdminTool(
+    "channel-owner",
+    { kind: "agentTurn", message: "Original", toolsAllow: ownerTools },
+    async (tool, calls) => {
+      await tool.execute("update", {
+        action: "update",
+        jobId,
+        toolsAllowMode: "exact",
+        job: { payload: { message: "Updated", toolsAllow: ownerTools } },
+      });
+      expect(calls).toEqual(
+        updateCalls({ payload: { kind: "agentTurn", message: "Updated" } }, true),
+      );
+    },
+    ownerJob,
+    { creatorToolAllowlist: [...ownerTools], creatorToolAllowlistCaptureRef: {} },
+  );
+});
 
 const command = { kind: "command", argv: ["printf", "proof"] };
 it.each([
