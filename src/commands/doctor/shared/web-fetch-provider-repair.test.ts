@@ -135,53 +135,38 @@ describe("legacy credential-ordered fetch provider migration", () => {
     },
   );
 
-  it("pins the only usable file credential without overwriting an unresolved sibling", async () => {
+  it("does not pin a lower provider while a higher-ranked file credential is unreadable", async () => {
     await withTempDir("openclaw-fetch-upgrade-", async (dir) => {
       const file = path.join(dir, "refs.json");
-      await writeFile(file, JSON.stringify({ usable: "fixture" }), { mode: 0o600 });
-      const ref = (id: string) => ({ source: "file" as const, provider: "fixture", id });
+      await writeFile(file, "{}", { mode: 0o600 });
+      const ref = { source: "file" as const, provider: "fixture", id: "/key" };
       const config = {
         ...legacy,
-        plugins: {
-          entries: {
-            working: { config: { apiKey: ref("/usable") } },
-            broken: { config: { apiKey: ref("/missing") } },
-          },
-        },
+        plugins: { entries: { first: { config: { apiKey: ref } } } },
         secrets: { providers: { fixture: { source: "file" as const, path: file } } },
       };
       resolveProviders.mockResolvedValue([
-        ...["broken", "working"].map((id) =>
-          Object.assign(entry(id, 40), {
-            credentialPath: "plugins.entries." + id + ".config.apiKey",
-            getConfiguredCredentialValue: (cfg: OpenClawConfig | undefined) =>
-              cfg?.plugins?.entries?.[id]?.config?.apiKey,
-          }),
-        ),
+        entry("second", 60),
         {
-          ...entry("unconfigured", 30),
-          credentialPath: "plugins.entries.unconfigured.config.apiKey",
-          getConfiguredCredentialValue: () => ref("/usable"),
+          ...entry("first", 40),
+          credentialPath: "plugins.entries.first.config.apiKey",
+          getConfiguredCredentialValue: () => ref,
         },
       ]);
-      const pinned = await preserveLegacyWebFetchProvider(config, {
-        BROKEN: "not-the-configured-ref",
-      });
-      expect(pinned.config.tools?.web?.fetch?.provider).toBe("working");
-      expect(pinned.config.plugins).toBe(config.plugins);
-      expect((await preserveLegacyWebFetchProvider(pinned.config, {})).config).toBe(pinned.config);
-      await writeFile(file, "{}");
-      const pending = await preserveLegacyWebFetchProvider(config, {}, "2026.12.18");
+      const keys = { SECOND: "usable" };
+      const pending = await preserveLegacyWebFetchProvider(config, keys, "2026.12.19");
       expect(pending.config).toBe(config);
-      expect(pending.warnings?.[0]).toMatch(/credential.*restore.*doctor --fix/is);
-      await writeFile(file, JSON.stringify({ usable: "restored" }));
-      expect(
-        (await preserveLegacyWebFetchProvider(config, {}, "2026.12.18")).config.tools?.web?.fetch
-          ?.provider,
-      ).toBe("working");
-      const later = await preserveLegacyWebFetchProvider(config, {}, VERSION);
-      expect(later.config).toBe(config);
-      expect(later.warnings?.[0]).toMatch(/cannot verify.*config unset tools.web.fetch.provider/is);
+      expect(pending.warnings?.[0]).toMatch(/first.*credential.*restore.*doctor --fix/is);
+      await writeFile(file, JSON.stringify({ key: "restored" }));
+      const pinned = await preserveLegacyWebFetchProvider(config, keys, "2026.12.19");
+      expect(pinned.config.tools?.web?.fetch?.provider).toBe("first");
+      expect(pinned.config.plugins).toBe(config.plugins);
+      expect((await preserveLegacyWebFetchProvider(pinned.config, keys)).config).toBe(
+        pinned.config,
+      );
+      const cold = await preserveLegacyWebFetchProvider(config, keys, VERSION);
+      expect(cold.config).toBe(config);
+      expect(cold.warnings?.[0]).toMatch(/cannot verify.*config unset tools.web.fetch.provider/is);
     });
   });
 
@@ -383,7 +368,7 @@ describe("legacy credential-ordered fetch provider migration", () => {
 
   it.each(["environment", "literal", "file"] as const)(
     "does not pin a later %s credential after an unresolved fetch registration disappears between Doctor repairs",
-    async (source) => {
+    async (credentialSource) => {
       const [
         { withOpenClawTestState },
         { createConfigIO },
@@ -429,11 +414,11 @@ describe("legacy credential-ordered fetch provider migration", () => {
           const second = await run(VERSION, false);
           expect(second.meta?.migrations?.webFetchProvider).toBeUndefined();
           const fire = entry("firecrawl", 50);
-          if (source !== "environment") {
+          if (credentialSource !== "environment") {
             const file = state.path("later-key.json");
             await writeFile(file, JSON.stringify({ key: "new-on-third" }), { mode: 0o600 });
             const ref = { source: "file", provider: "later", id: "/key" };
-            const apiKey = source === "file" ? ref : "later-literal";
+            const apiKey = credentialSource === "file" ? ref : "later-literal";
             await writeFile(
               state.configPath,
               JSON.stringify({
@@ -447,7 +432,7 @@ describe("legacy credential-ordered fetch provider migration", () => {
             fire.getConfiguredCredentialValue = () => apiKey;
           }
           resolveProviders.mockResolvedValue([fire]);
-          const third = await run(VERSION, source === "environment");
+          const third = await run(VERSION, credentialSource === "environment");
           expect(third.tools?.web?.fetch?.provider).toBeUndefined();
           expect(third.meta?.migrations?.webFetchProvider).toBeUndefined();
         },

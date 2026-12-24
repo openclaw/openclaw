@@ -153,6 +153,7 @@ export function registerWebCapabilityCommands(capability: Command): void {
         const tool = createWebFetchTool({
           config: rawConfig,
           resolveFallbackConfig: resolveProviderConfig,
+          terminal: true,
         });
         if (!tool) {
           throwExpectedCliError(disabledMessage);

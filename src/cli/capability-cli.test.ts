@@ -2245,6 +2245,27 @@ describe("capability cli", () => {
     expectRuntimeErrorContains("Fetch provider firecrawl credential could not be resolved");
   });
 
+  it("gives the terminal user the recovery for an unreadable document", async () => {
+    const { createWebFetchTool } = await import("../agents/tools/web-fetch.js");
+    const real = await vi.importActual<typeof import("../agents/tools/web-fetch.js")>(
+      "../agents/tools/web-fetch.js",
+    );
+    vi.mocked(createWebFetchTool).mockImplementationOnce(real.createWebFetchTool);
+    mocks.loadConfig.mockReturnValue({ tools: { web: { fetch: { cacheTtlMinutes: 0 } } } });
+    vi.stubGlobal(
+      "fetch",
+      withFetchPreconnect(
+        vi.fn(
+          async () => new Response("%PDF-1.6", { headers: { "content-type": "application/pdf" } }),
+        ),
+      ),
+    );
+    await expect(
+      runCapability("web", "fetch", "--url", "https://93.184.216.34/report.pdf"),
+    ).rejects.toThrow("exit 1");
+    expectRuntimeErrorContains("Open the document or page in your browser");
+  });
+
   it("does not send a direct-only target to an explicitly named fetch provider", async () => {
     const { resolveWebFetchDefinition } = await import("../web-fetch/runtime.js");
     const execute = vi.fn(async () => ({ text: "unused" }));

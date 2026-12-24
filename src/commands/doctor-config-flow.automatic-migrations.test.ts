@@ -198,7 +198,7 @@ it.each(["config", "shared state"])(
             const { db } = openOpenClawStateDatabase();
             expect(resolveCronStoreSelectionInDatabase(db, undefined).status).toBe("ready");
             db.prepare("UPDATE schema_meta SET app_version = ? WHERE meta_key = 'primary'").run(
-              "2026.12.18",
+              "2026.12.16",
             );
             const competing = vi
               .spyOn(fetchProviders, "resolvePluginWebFetchProvidersAsync")

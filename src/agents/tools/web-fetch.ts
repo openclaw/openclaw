@@ -267,7 +267,23 @@ type FetchRecovery = "direct" | "setup" | "credential" | "limit";
 function unreadablePageNextStep(
   config: OpenClawConfig | undefined,
   recovery: FetchRecovery,
+  terminal: boolean,
 ): string {
+  if (terminal) {
+    const action = "Open the document or page in your browser.";
+    if (recovery === "limit") {
+      return action + " Retry later or check the selected fetch provider's quota.";
+    }
+    if (recovery === "credential") {
+      return (
+        action + " Repair the selected fetch provider's credential and run openclaw secrets reload."
+      );
+    }
+    if (recovery === "setup") {
+      return action + " To set up a fetch provider, open Plugins, Web category.";
+    }
+    return action;
+  }
   const action =
     "If the browser tool is available this turn, use it to open the page first. If it is unavailable or cannot read the page, tell the user the page could not be read";
   if (recovery === "limit") {
@@ -538,6 +554,7 @@ async function buildWebFetchPayload(params: {
 export function createWebFetchTool(options?: {
   config?: OpenClawConfig;
   resolveFallbackConfig?: (providerId: string) => Promise<OpenClawConfig>;
+  terminal?: boolean;
   sandboxed?: boolean;
   sandboxRoot?: string;
   sandboxFsBridge?: SandboxFsBridge;
@@ -660,7 +677,8 @@ export function createWebFetchTool(options?: {
           let unavailableFallbackHint = "";
           let deferredCredentialError: Error | undefined;
           let recovery: FetchRecovery = "direct";
-          const nextStep = () => unreadablePageNextStep(config, recovery);
+          const nextStep = () =>
+            unreadablePageNextStep(config, recovery, options?.terminal === true);
           async function fetchProviderPayload(
             urlToFetch: string,
             accept?: (providerText: string) => boolean,
@@ -1144,7 +1162,7 @@ export function createWebFetchTool(options?: {
           recovery === "credential" ||
           recovery === "limit"
         ) {
-          result.nextStep = unreadablePageNextStep(config, recovery);
+          result.nextStep = unreadablePageNextStep(config, recovery, options?.terminal === true);
         }
         const {
           extractor: _extractor,

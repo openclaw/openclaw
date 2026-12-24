@@ -141,15 +141,13 @@ async function planFetchRepair(
     );
   }
   const cache: SecretRefResolveCache = {};
-  let pending: Advisory | undefined;
   for (const entry of ordered) {
     const input = credential(entry, config, env);
     if (input === undefined) {
       continue;
     }
     if (input === null) {
-      pending ??= advise("OpenClaw cannot verify the credential source for " + entry.id);
-      continue;
+      return advise("OpenClaw cannot verify the credential source for " + entry.id);
     }
     if (typeof input === "object") {
       if (input.source === "exec") {
@@ -166,18 +164,15 @@ async function planFetchRepair(
         cache,
       });
       if (!normalizeOptionalSecretInput(resolved.get(secretRefKey(input)))) {
-        if (!pending?.retry) {
-          pending = {
-            ...advise(
-              `The legacy fetch provider ${entry.id} has a configured credential that could not be verified. Restore its configured secret source and run openclaw doctor --fix to retry`,
-              [entry.id],
-            ),
-            ...(input.source === "file"
-              ? { retry: { lastTouchedVersionOverride: isLegacy(touched) ? touched : undefined } }
-              : {}),
-          };
-        }
-        continue;
+        return {
+          ...advise(
+            `The legacy fetch provider ${entry.id} has a configured credential that could not be verified. Restore its configured secret source and run openclaw doctor --fix to retry`,
+            [entry.id],
+          ),
+          ...(input.source === "file"
+            ? { retry: { lastTouchedVersionOverride: isLegacy(touched) ? touched : undefined } }
+            : {}),
+        };
       }
     }
     if (saved) {
@@ -187,9 +182,6 @@ async function planFetchRepair(
       );
     }
     return { pin: entry.id };
-  }
-  if (pending) {
-    return pending;
   }
   return entries.length && !saved ? "complete" : undefined;
 }

@@ -83,7 +83,7 @@ it("pins the old winner on first Gateway start and keeps it after a credential i
     const database = openOpenClawStateDatabase({ env: state.env });
     database.db
       .prepare("UPDATE schema_meta SET app_version = ? WHERE meta_key = 'primary'")
-      .run("2026.12.18");
+      .run("2026.12.16");
     await closeOpenClawStateDatabaseAsync();
     fs.writeFileSync(
       state.configPath,
@@ -132,7 +132,7 @@ it("pins the old winner on first Gateway start and keeps it after a credential i
 it("names the authoritative fetch edit on ordinary startup with an included legacy config", async () => {
   await withOpenClawTestState({ label: "boot-include-fetch" }, async (state) => {
     const root = JSON.stringify({
-      meta: { lastTouchedVersion: "2026.12.18" },
+      meta: { lastTouchedVersion: "2026.12.16" },
       gateway: { mode: "local" },
       tools: { web: { fetch: { $include: "fetch-settings.json" } } },
     });
@@ -183,14 +183,14 @@ it.each([
       if (kind !== "fresh") {
         const db = openOpenClawStateDatabase({ env: state.env }).db;
         db.prepare("UPDATE schema_meta SET app_version = ? WHERE meta_key = 'primary'").run(
-          "2026.12.18",
+          "2026.12.16",
         );
         await closeOpenClawStateDatabaseAsync();
       }
       const file = state.path("fetch-key.json");
       const ref = { source: "file" as const, provider: "fixture", id: "/key" };
       const raw = JSON.stringify({
-        ...(kind.startsWith("retry-") ? { meta: { lastTouchedVersion: "2026.12.18" } } : {}),
+        ...(kind.startsWith("retry-") ? { meta: { lastTouchedVersion: "2026.12.16" } } : {}),
         ...(kind === "retry-file"
           ? {
               plugins: { entries: { firecrawl: { config: { webFetch: { apiKey: ref } } } } },
