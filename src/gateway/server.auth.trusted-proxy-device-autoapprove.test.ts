@@ -21,7 +21,9 @@ import { PROTOCOL_VERSION, type ConnectParams } from "../../packages/gateway-pro
 import { confirmGatewayReachable } from "../cli/daemon-cli/restart-health-probe.js";
 import { loadConfig, writeConfigFile } from "../config/config.js";
 import type { GatewayAuthConfig } from "../config/types.gateway.js";
+import { loadCronJobsStore, resolveCronJobsStorePathAsync } from "../cron/store.js";
 import { loadDeviceAuthTokenReadOnly, storeDeviceAuthToken } from "../infra/device-auth-store.js";
+import { issueDeviceBootstrapToken } from "../infra/device-bootstrap.js";
 import {
   loadDeviceIdentityIfPresent,
   loadOrCreateDeviceIdentity,
@@ -44,6 +46,10 @@ import {
 } from "../infra/device-pairing.js";
 import { resetLogger, setLoggerOverride } from "../logging.js";
 import { loggingState } from "../logging/state.js";
+import {
+  CONTROL_UI_OWNER_BOOTSTRAP_OPERATOR_SCOPES,
+  CONTROL_UI_OWNER_BOOTSTRAP_PROFILE,
+} from "../shared/device-bootstrap-profile.js";
 import { resolveGatewayClientPlatformIdentity } from "../shared/gateway-client-platform.js";
 import * as profileAuthority from "../state/user-channel-identity-operations.js";
 import { ensureCanonicalUserProfileForEmail } from "../state/user-profile-writes.js";
@@ -724,6 +730,83 @@ describe("trusted-proxy operator device auto-approval", () => {
     expect(paired?.approvedVia).not.toBe("trusted-proxy");
   });
 });
+
+test.each(["now", "by an earlier version"])(
+  "saves an automation from a browser paired with a one-time link %s",
+  async (pairedBy) => {
+    onTestFinished(closeSharedProxyGateway);
+    await writeGatewayAuthConfig({ mode: "trusted-proxy" });
+    const port = await sharedProxyPort();
+    const identityPath = deviceIdentityPath("link-automation");
+    const { deviceId } = loadOrCreateDeviceIdentity({ path: identityPath });
+    const scopes = [...CONTROL_UI_OWNER_BOOTSTRAP_OPERATOR_SCOPES];
+    const issued = await issueDeviceBootstrapToken({ profile: CONTROL_UI_OWNER_BOOTSTRAP_PROFILE });
+    const connect = (ws: WebSocket, auth: { bootstrapToken?: string; deviceToken?: string }) =>
+      connectReq(ws, {
+        skipDefaultAuth: true,
+        ...auth,
+        scopes,
+        client: CONTROL_UI_CLIENT,
+        deviceIdentityPath: identityPath,
+      });
+    await withBrowserWs(port, trustedProxyHeaders(), async (ws) => {
+      expect(await connect(ws, { bootstrapToken: issued.token })).toMatchObject({ ok: true });
+    });
+    let token = (await getPairedDevice(deviceId))?.tokens?.operator;
+    assert(token?.person);
+    if (pairedBy === "now") {
+      expect(token.person.authPolicy.authMethod).toBe("trusted-proxy");
+    } else {
+      const { person } = token;
+      const legacy = await ensureDeviceToken({
+        deviceId,
+        role: "operator",
+        scopes: token.scopes,
+        issuer: token.issuer,
+        person: {
+          ...person,
+          authPolicy: captureGatewayAuthPolicy(loadConfig(), {
+            ...person.authPolicy,
+            authMethod: "bootstrap-token",
+          }),
+        },
+      });
+      assert(legacy?.person?.authPolicy.authMethod === "bootstrap-token");
+      token = legacy;
+    }
+    const deviceToken = deviceAuthTokenForWire(token);
+    await withBrowserWs(port, trustedProxyHeaders(), async (ws) => {
+      expect(await connect(ws, { deviceToken })).toMatchObject({ ok: true });
+      const added = await rpcReq<{ id: string }>(ws, "cron.add", {
+        name: "Garden check",
+        schedule: { kind: "every", everyMs: 3_600_000 },
+        sessionTarget: "isolated",
+        wakeMode: "now",
+        payload: { kind: "agentTurn", message: "Check the garden." },
+        delivery: { mode: "none" },
+      });
+      expect(added).toMatchObject({ ok: true });
+      const { jobs } = await loadCronJobsStore(await resolveCronJobsStorePathAsync());
+      expect(
+        jobs.find((job) => job.id === added.payload?.id)?.operatorSource?.source.snapshot,
+      ).toMatchObject({
+        authPolicy: { authMethod: "trusted-proxy", verifiedIdentity: "operator@example.com" },
+        device: { deviceId },
+      });
+    });
+    await closeSharedProxyGateway();
+    await writeGatewayAuthConfig({
+      mode: "trusted-proxy",
+      allowUsers: ["operator@example.com", "added@example.com"],
+    });
+    await withBrowserWs(await sharedProxyPort(port), trustedProxyHeaders(), async (ws) => {
+      expect(await connect(ws, {})).toMatchObject({ ok: true });
+    });
+    const renewed = (await getPairedDevice(deviceId))?.tokens?.operator;
+    expect(renewed?.token).toBe(token.token);
+    expect(renewed?.person?.authPolicy.authMethod).toBe("trusted-proxy");
+  },
+);
 
 test("keeps a person's browser sign-in when the list of allowed users changes around them", async () => {
   onTestFinished(closeSharedProxyGateway);
