@@ -113,10 +113,15 @@ describe("Telegram transcript echo durable ownership", () => {
         sessionId: "beta-session",
         updatedAt: 1,
         chatType: "direct",
-        deliveryContext: {
-          channel: "telegram",
-          to: "telegram:123",
-          accountId: "account-fixture",
+        delivery: {
+          kind: "external",
+          context: { channel: "telegram", to: "telegram:123", accountId: "account-fixture" },
+          route: {
+            channel: "telegram",
+            accountId: "account-fixture",
+            target: { to: "telegram:123" },
+          },
+          origin: { provider: "telegram", to: "telegram:123", accountId: "account-fixture" },
         },
       },
     );
