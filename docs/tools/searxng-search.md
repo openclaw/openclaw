@@ -24,12 +24,32 @@ your queries go only to your own instance and the engines it uses.
 
   </Step>
   <Step title="Run a SearXNG instance">
+    A fresh container allows only the `html` output format, and OpenClaw requests `format=json`,
+    which the container rejects with HTTP 403 until `json` is enabled. Mount a host directory for
+    the generated settings, start the container, then add `json` to `search.formats`:
+
     ```bash
-    docker run -d -p 8888:8080 searxng/searxng
+    mkdir -p ./searxng
+    docker run -d --name searxng -p 8888:8080 -v "$PWD/searxng:/etc/searxng" searxng/searxng
     ```
 
-    Or use an existing SearXNG instance. Enable the `json` format under `search.formats` in
-    its `settings.yml`. OpenClaw needs it.
+    The first start writes `./searxng/settings.yml`. Add `json` to its `search.formats` list and
+    restart the container so it reloads the settings:
+
+    ```yaml
+    search:
+      formats:
+        - html
+        - json
+    ```
+
+    ```bash
+    docker restart searxng
+    curl -s -o /dev/null -w '%{http_code}\n' 'http://localhost:8888/search?q=test&format=json'
+    ```
+
+    A `200` response means the instance is ready. Or use an existing SearXNG instance whose
+    `settings.yml` already lists `json` under `search.formats`.
 
   </Step>
   <Step title="Configure">
