@@ -1,51 +1,23 @@
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { updateAuthProfileStoreWithLock } from "../../../agents/auth-profiles/store-runtime.js";
-import { readRecentConfigAuditRecords, type ConfigAuditRecord } from "../../../config/io.audit.js";
+import { collectConfigWriteChangedPaths } from "../../../config/config-change-paths.js";
+import {
+  configSnapshotAuditRecordMatchesPath,
+  fingerprintConfigSnapshotAuthoredConfigReadOnlySync,
+  readLatestConfigSnapshotAuditRecordAsync,
+} from "../../../config/config-journal-snapshot.js";
+import { readRecentConfigAuditRecords } from "../../../config/io.audit.js";
 import type { ConfigFileSnapshot } from "../../../config/types.openclaw.js";
 
-function wasSavedWithKey(
-  snapshot: Pick<ConfigFileSnapshot, "hash" | "path">,
-  records: readonly ConfigAuditRecord[],
-  provider: string,
-  first: string | undefined,
-): boolean {
-  let hash: string | null | undefined = snapshot.hash;
-  for (const record of records) {
-    if (
-      !hash ||
-      record.event !== "config.write" ||
-      record.nextHash !== hash ||
-      resolve(record.configPath) !== resolve(snapshot.path) ||
-      (record.result !== "rename" && record.result !== "copy-fallback")
-    ) {
-      continue;
-    }
-    const paths = record.changedPaths;
-    if (!paths || paths.length !== record.changedPathCount) {
-      return false;
-    }
-    if (
-      paths.some(
-        (path) =>
-          path === "auth" ||
-          path === "auth.order" ||
-          path === "auth.order." + provider ||
-          path.startsWith("auth.order." + provider + "."),
-      )
-    ) {
-      return (
-        first !== undefined &&
-        paths.includes("auth.profiles." + first) &&
-        (record.argv.includes("gateway") ||
-          record.argv.includes("paste-api-key") ||
-          record.argv.includes("onboard") ||
-          record.argv.includes("setup"))
-      );
-    }
-    hash = record.previousHash;
-  }
-  return false;
+function changesOrder(paths: readonly string[], provider: string) {
+  return paths.some(
+    (path) =>
+      path === "auth" ||
+      path === "auth.order" ||
+      path === "auth.order." + provider ||
+      path.startsWith("auth.order." + provider + "."),
+  );
 }
 
 export async function rememberGeneratedAuthOrders(snapshot: ConfigFileSnapshot) {
@@ -57,15 +29,60 @@ export async function rememberGeneratedAuthOrders(snapshot: ConfigFileSnapshot) 
     ([, ids]) =>
       ids[0] !== undefined &&
       profiles[ids[0]]?.mode === "api_key" &&
-      ids.some((id) => profiles[id]?.mode === "oauth" || profiles[id]?.mode === "token"),
+      ids.some((id) => profiles[id]?.mode !== "api_key"),
   );
   if (!mixed.length) {
     return;
   }
   const records = readRecentConfigAuditRecords({ env: process.env, homedir, limit: 2048 });
-  const generated = mixed.filter(([provider, ids]) =>
-    wasSavedWithKey(snapshot, records, provider, ids[0]),
-  );
+  const prior = await readLatestConfigSnapshotAuditRecordAsync();
+  const offline =
+    configSnapshotAuditRecordMatchesPath(prior, snapshot.path) && prior.rawHash !== snapshot.hash
+      ? [
+          ...collectConfigWriteChangedPaths(
+            prior.fingerprintedAuthoredConfig,
+            fingerprintConfigSnapshotAuthoredConfigReadOnlySync(snapshot.parsed),
+            [],
+          ),
+        ]
+      : undefined;
+  const generated = mixed.filter(([provider, ids]) => {
+    if (offline && changesOrder(offline, provider)) {
+      return false;
+    }
+    let hash = offline ? prior?.rawHash : snapshot.hash;
+    for (const record of records) {
+      if (
+        !hash ||
+        record.event === "config.observe" ||
+        record.nextHash !== hash ||
+        resolve(record.configPath) !== resolve(snapshot.path)
+      ) {
+        continue;
+      }
+      const paths = record.changedPaths;
+      if (record.event === "config.external") {
+        if (!record.valid || !paths || changesOrder(paths, provider)) {
+          return false;
+        }
+      } else {
+        if (record.result !== "rename" && record.result !== "copy-fallback") {
+          continue;
+        }
+        if (!paths || paths.length !== record.changedPathCount) {
+          return false;
+        }
+        if (changesOrder(paths, provider)) {
+          return (
+            paths.includes("auth.profiles." + ids[0]) &&
+            record.argv.some((arg) => ["gateway", "paste-api-key", "onboard", "setup"].includes(arg))
+          );
+        }
+      }
+      hash = record.previousHash ?? undefined;
+    }
+    return false;
+  });
   if (!generated.length) {
     return;
   }
