@@ -120,9 +120,7 @@ export class ShellNavigationOwner {
     if (!context || !isRouteId(routeId)) {
       return;
     }
-    if (this.host.shellElement?.hasAttribute("data-assistant-sheet")) {
-      context.assistantDock.close();
-    }
+    this.closeAssistantSheet();
     if (
       intent !== "sidebar-section" ||
       !isMobileNavLayout() ||
@@ -261,8 +259,23 @@ export class ShellNavigationOwner {
     context.replace(committedRouteId, { ...committedLocation, pathname });
   }
 
+  private closeAssistantSheet(): void {
+    if (this.host.shellElement?.hasAttribute("data-assistant-sheet")) {
+      this.host.context?.assistantDock.close();
+    }
+  }
+
   updateRouteState(routeState: ShellRouteState): void {
+    const previous = this.host.routeState;
     this.host.routeState = routeState;
+    if (
+      previous.committedRouteId !== routeState.committedRouteId ||
+      (isSessionRouteId(routeState.committedRouteId)
+        ? previous.committedSessionKey !== routeState.committedSessionKey
+        : !sameRouteLocation(previous.committedLocation, routeState.committedLocation))
+    ) {
+      this.closeAssistantSheet();
+    }
     if (routeState.routeId !== undefined) {
       if (this.host.lastConcreteRouteId === "custodian" && routeState.routeId !== "custodian") {
         this.host.custodianMinimizeRequestId += 1;
