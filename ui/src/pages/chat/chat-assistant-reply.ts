@@ -73,6 +73,7 @@ export function assistantMessageCanOwnTurnActions(message: unknown, explicitOnly
     phase === "commentary" ||
     stopReason === "toolUse" ||
     stopReason === "error" ||
+    metadata?.runTerminal === false ||
     (metadata?.mirrorOrigin === "codex-app-server" && metadata.runTerminal !== true)
   ) {
     return false;
@@ -96,6 +97,7 @@ export function hasTerminalRunOutcome(message: unknown, runId: string): boolean 
     record?.stopReason !== "toolUse" &&
     !isProviderVoiceTranscript(message) &&
     phase !== "commentary" &&
+    metadata?.runTerminal !== false &&
     metadata?.mirrorOrigin !== "codex-app-server" &&
     (phase === "final_answer" || record?.stopReason === "stop")
   );

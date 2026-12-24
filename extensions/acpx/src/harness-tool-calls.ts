@@ -130,9 +130,9 @@ export function createAcpToolCallProjection(params: {
     });
   };
   return {
-    async observe(event: ToolCallEvent): Promise<void> {
+    async observe(event: ToolCallEvent): Promise<string | undefined> {
       if (!event.toolCallId) {
-        return;
+        return undefined;
       }
       const rawInput = asOptionalRecord(event.rawInput);
       let call = calls.get(event.toolCallId);
@@ -169,7 +169,7 @@ export function createAcpToolCallProjection(params: {
         await publishStart(call, params.takeFollowsAssistantText?.() === true);
       }
       if (call.result || !terminal) {
-        return;
+        return undefined;
       }
       const isError = event.status === "failed";
       const output = readOutput(event);
@@ -181,6 +181,7 @@ export function createAcpToolCallProjection(params: {
         unknown: false,
         endedAt: Date.now(),
       });
+      return call.id;
     },
     async settle(): Promise<void> {
       for (const call of calls.values()) {
@@ -200,10 +201,12 @@ export function createAcpToolCallProjection(params: {
     transcript(
       attribution: Parameters<typeof createAgentHarnessToolCallMessage>[0],
       requestId: string,
+      completedId?: string,
     ): Array<{ message: AgentMessage; idempotencyKey: string }> {
-      return [...calls.values()].flatMap((call) => {
-        const result = call.result;
-        if (!result || result.unknown) {
+      const selected = completedId ? [calls.get(completedId)] : [...calls.values()];
+      return selected.flatMap((call) => {
+        const result = call?.result;
+        if (!call || !result || result.unknown) {
           return [];
         }
         const key = `${requestId}:acp:tool:${call.id}`;
