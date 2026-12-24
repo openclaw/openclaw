@@ -7,6 +7,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { createSqliteFamilyEngines } from "../infra/database-engine/selection-fixture.test-support.js";
 import type { DatabaseEngineSelection } from "../infra/database-engine/types.js";
+import { databaseFixture } from "./database-preflight-fixtures.test-support.js";
 import { preflightOpenClawDatabaseSchemas } from "./openclaw-database-preflight.js";
 import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
 import type { StateSchemaInspection } from "./openclaw-state-schema-preflight.js";
@@ -96,4 +97,17 @@ it("joins the unused PostgreSQL reader when startup aborts during state discover
     state.resolve(stateReply());
     await preflight.catch(() => {});
   }
+});
+
+it("checks the agent database in the same process as shared state on Gateway restart", async () => {
+  const fixture = databaseFixture(tempDirs.make("preflight-restart-"));
+  fixture.agent();
+  fixture.close();
+  vi.mocked(fork).mockClear();
+  const onAgentInspection = vi.fn();
+  await fixture.ready({}, "gateway-startup", { onAgentInspection });
+  expect(fork).toHaveBeenCalledOnce();
+  expect(onAgentInspection).toHaveBeenCalledWith(
+    expect.objectContaining({ schemaInspectionCount: 1 }),
+  );
 });

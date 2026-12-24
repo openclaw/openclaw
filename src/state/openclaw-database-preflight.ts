@@ -309,13 +309,17 @@ export async function preflightOpenClawDatabaseSchemas(
         };
         const inspectSource =
           stateLocation === undefined && options.preserveSourceArtifacts === false;
-        await using reader =
+        const reader =
           !assertStateSource &&
           (purpose === "runtime" || inspectSource) &&
           (!options.requireStartupMigrationReadiness || liveState) &&
           !options.openStateSchemaReadAdmission
             ? createAgentSchemaInspectionWorker()
             : undefined;
+        if (liveState && options.requireStartupMigrationReadiness && !prestartedReader) {
+          prestartedReader = reader;
+        }
+        await using _ = reader === prestartedReader ? undefined : reader;
         // Online inspection needs one native read transaction, not a payload-sized copy.
         // Keep it in the child: closing a source here could release this process's writer locks.
         let inspection =
