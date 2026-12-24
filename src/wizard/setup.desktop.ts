@@ -8,28 +8,22 @@ import { readSetupConfigAuthority, writeWizardConfigFile } from "./setup.shared.
 const provider = "cua-computer";
 
 export type DesktopSetupScope = { signal: AbortSignal; assertCurrent(): void };
-export type DesktopSetupRuntime = {
-  testGatewayDesktop(options: DesktopSetupScope & { update(message: string): void }): Promise<
-    | {
-        verified: true;
-        sawWindow: boolean;
-        clickedField: boolean;
-        typed: boolean;
-        readBack: boolean;
-      }
-    | { verified: false; nextStep: string }
-  >;
-  stopGatewayDesktop(scope: DesktopSetupScope): Promise<void>;
-};
-
-async function loadDesktopRuntime() {
-  const { loadBundledPluginPublicArtifactModuleSync } =
-    await import("../plugins/public-surface-loader.js");
-  return loadBundledPluginPublicArtifactModuleSync<DesktopSetupRuntime>({
-    dirName: provider,
-    artifactBasename: "runtime-api.js",
-  });
-}
+const checkGuidance = new Map([
+  ["provider", "Check that the bundled computer provider is installed and available."],
+  ["unsupported", "The driver cannot target the test field safely. Update OpenClaw and retry."],
+  [
+    "window",
+    "Unlock the desktop and keep the test window visible. On Linux check Python 3 and GTK 3.",
+  ],
+  ["capture", "Allow screen capture and accessibility access to the test window."],
+  ["click", "Allow pointer input and keep the test window active."],
+  ["focus", "The test field did not receive focus. Keep the desktop unlocked and retry."],
+  ["type", "Check keyboard input permissions and retry."],
+  ["readback", "OpenClaw could not verify the typed text. Keep the test window active and retry."],
+  ["cleanup", "The test did not close cleanly. Close the test window before retrying."],
+  ["timeout", "The test timed out. Unlock the desktop and retry."],
+  ["cancelled", "The test was interrupted. Check the desktop session and retry."],
+]);
 
 function usesManagedDesktop(config: OpenClawConfig) {
   const desktop = config.desktop?.host;
@@ -112,7 +106,7 @@ export async function setupGatewayDesktop(params: {
   await prompter.note(
     [
       `Agents with the computer tool can see private content on ${host}, open apps, click and type, even from chat on another device.`,
-      "Setup runs a helper at login. Stay at that computer to approve permissions and let OpenClaw click and type in a temporary test window.",
+      "OpenClaw starts a helper when needed. Stay at that computer to approve permissions and let OpenClaw click and type in a temporary test window.",
       `To retry or turn this off later, run ${resume} on ${host}.`,
     ].join("\n"),
     title,
@@ -146,21 +140,10 @@ export async function setupGatewayDesktop(params: {
   if (off) {
     const { setPluginEnabledInConfig } = await import("../plugins/toggle-config.js");
     const saved = await save(setPluginEnabledInConfig(current, provider, false));
-    let message = "Desktop control is disabled in Gateway settings. OS permissions are unchanged.";
-    try {
-      const runtime = await loadDesktopRuntime();
-      const cleanup = await readDesktopTarget(params.configPath, false, scope);
-      if (!cleanup) {
-        throw new Error("Desktop settings changed");
-      }
-      cleanup.effects.assertCurrent();
-      await runtime.stopGatewayDesktop(cleanup.effects);
-    } catch {
-      scope?.assertCurrent();
-      message =
-        "Desktop control was disabled in settings, but helper shutdown was not confirmed. Check the login helper and restart the Gateway.";
-    }
-    await prompter.note(message, title);
+    await prompter.note(
+      "Desktop control is disabled in Gateway settings. OS permissions are unchanged.",
+      title,
+    );
     return saved;
   }
   const { enablePluginInConfig } = await import("../plugins/enable.js");
@@ -194,28 +177,23 @@ export async function setupGatewayDesktop(params: {
     const progress = prompter.progress(`Checking desktop access on ${host}…`);
     let failure: string | undefined;
     try {
-      const runtime = await loadDesktopRuntime();
+      const { checkNativeGatewayDesktop } = await import("../gateway/desktop/computer-process.js");
       effects.assertCurrent();
-      const result = await runtime.testGatewayDesktop({
+      await checkNativeGatewayDesktop({
         ...effects,
         update: (step) => progress.update(terminalText`${host}: ${step}`),
       });
-      if (!result.verified) {
-        failure = terminalText`${result.nextStep}` || "The desktop test did not finish.";
-      } else if (
-        result.verified !== true ||
-        result.sawWindow !== true ||
-        result.clickedField !== true ||
-        result.typed !== true ||
-        result.readBack !== true
-      ) {
-        failure =
-          "The test could not verify seeing, clicking, typing and reading back text. Keep the desktop unlocked and retry.";
-      }
-    } catch {
+    } catch (error) {
       effects.assertCurrent();
+      const message = error instanceof Error ? error.message : "";
+      const step = /^DESKTOP_CHECK_FAILED:([a-z]+)$/u.exec(message)?.[1];
       failure =
-        "Could not run the desktop test. Check the OpenClaw installation and sign in to the graphical desktop.";
+        (step && checkGuidance.get(step)) ||
+        (message.startsWith("COMPUTER_DRIVER_UNAVAILABLE: ") &&
+          terminalText`${message.slice("COMPUTER_DRIVER_UNAVAILABLE: ".length)}`) ||
+        (process.platform === "darwin"
+          ? "Check the signed OpenClaw Gateway Desktop helper, Accessibility and Screen Recording on this Mac."
+          : "Could not run the desktop test. Check the OpenClaw installation and sign in to the graphical desktop.");
     } finally {
       progress.stop();
     }

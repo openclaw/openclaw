@@ -5,20 +5,12 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
 import { resetConfigRuntimeState } from "../config/io.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import * as surfaces from "../plugins/public-surface-loader.js";
+import * as computer from "../gateway/desktop/computer-process.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
-import { setupGatewayDesktop, type DesktopSetupRuntime } from "../wizard/setup.desktop.js";
+import { setupGatewayDesktop } from "../wizard/setup.desktop.js";
 
 const provider = "cua-computer";
 const active = { plugins: { entries: { [provider]: { enabled: true } } } };
-const proof = {
-  verified: true,
-  sawWindow: true,
-  clickedField: true,
-  typed: true,
-  readBack: true,
-} as const;
-
 afterEach(() => {
   closeOpenClawStateDatabaseForTest();
   resetConfigRuntimeState();
@@ -44,7 +36,7 @@ async function fixture(
       scope?: Parameters<typeof setupGatewayDesktop>[0]["scope"],
     ) => Promise<ReturnType<typeof createWizardPrompter>>;
     read: () => Promise<OpenClawConfig>;
-    runtime: ReturnType<typeof createDesktopRuntime>;
+    check: ReturnType<typeof vi.fn<typeof computer.checkNativeGatewayDesktop>>;
   }) => Promise<void>,
 ) {
   await withTempHome(async (home) => {
@@ -55,19 +47,14 @@ async function fixture(
     await fs.mkdir(state, { recursive: true });
     await fs.writeFile(configPath, JSON.stringify(config));
     resetConfigRuntimeState();
-    const runtime = createDesktopRuntime();
-    const load = surfaces.loadBundledPluginPublicArtifactModuleSync;
-    using loader = vi.spyOn(surfaces, "loadBundledPluginPublicArtifactModuleSync");
-    loader.mockImplementation((params) =>
-      params.dirName === provider && params.artifactBasename === "runtime-api.js"
-        ? runtime
-        : load(params),
-    );
+    using check = vi
+      .spyOn(computer, "checkNativeGatewayDesktop")
+      .mockRejectedValue(new Error("unexpected check"));
     const read = async (): Promise<OpenClawConfig> =>
       JSON.parse(await fs.readFile(configPath, "utf8"));
     await run({
       read,
-      runtime,
+      check,
       attempt: async (selectValues, scope) => {
         const prompter = createWizardPrompter({}, { selectValues });
         await setupGatewayDesktop({
@@ -83,38 +70,28 @@ async function fixture(
   });
 }
 
-function createDesktopRuntime() {
-  return {
-    testGatewayDesktop: vi.fn<DesktopSetupRuntime["testGatewayDesktop"]>(),
-    stopGatewayDesktop: vi.fn<DesktopSetupRuntime["stopGatewayDesktop"]>(),
-  };
-}
-
-it("keeps skip inert, retries with one consent and saves only verified access, then disables before cleanup", async () => {
+it("keeps skip inert, retries with one consent and saves only verified access, then disables without another test", async () => {
   const config: OpenClawConfig = { tools: { deny: ["exec"] }, gateway: { mode: "local" } };
-  await fixture(config, async ({ attempt, read, runtime }) => {
+  await fixture(config, async ({ attempt, read, check }) => {
     const skipped = await attempt(["skip"]);
     expect(skipped.select).toHaveBeenCalledWith(expect.objectContaining({ initialValue: "skip" }));
-    expect(runtime.testGatewayDesktop).not.toHaveBeenCalled();
+    expect(check).not.toHaveBeenCalled();
     expect(await read()).toEqual(config);
-    runtime.testGatewayDesktop
-      .mockResolvedValueOnce({ verified: false, nextStep: "Approve screen capture" })
+    check
+      .mockRejectedValueOnce(new Error("DESKTOP_CHECK_FAILED:capture"))
       .mockImplementationOnce(async () => {
         expect(await read()).toEqual(config);
-        return proof;
       });
     const prompts = await attempt(["allow", "retry"]);
     expect(prompts.note).toHaveBeenCalledWith(
-      expect.stringContaining("Approve screen capture"),
+      expect.stringContaining("Allow screen capture"),
       expect.stringContaining("Gateway desktop"),
     );
     expect(prompts.select).toHaveBeenCalledTimes(2);
     expect(await read()).toMatchObject({ ...config, ...active });
-    runtime.stopGatewayDesktop.mockImplementation(async () => {
-      expect((await read()).plugins?.entries?.[provider]?.enabled).toBe(false);
-    });
     const off = await attempt(["off"]);
-    expect(runtime.stopGatewayDesktop).toHaveBeenCalledOnce();
+    expect((await read()).plugins?.entries?.[provider]?.enabled).toBe(false);
+    expect(check).toHaveBeenCalledTimes(2);
     expect(off.note).toHaveBeenCalledWith(
       expect.stringContaining("OS permissions are unchanged"),
       expect.any(String),
@@ -128,19 +105,16 @@ it.each([
   { tools: { profile: "coding" } },
   { tools: { deny: ["computer"] } },
 ] satisfies OpenClawConfig[])("does not override policy: %j", async (config) => {
-  await fixture(config, async ({ attempt, read, runtime }) => {
+  await fixture(config, async ({ attempt, read, check }) => {
     await attempt(["allow"]);
-    expect(runtime.testGatewayDesktop).not.toHaveBeenCalled();
+    expect(check).not.toHaveBeenCalled();
     expect(await read()).toEqual(config);
   });
 });
 
 it("refuses incomplete proof and a revoked hosted wizard", async () => {
-  await fixture({}, async ({ attempt, read, runtime }) => {
-    runtime.testGatewayDesktop.mockResolvedValueOnce({
-      ...proof,
-      readBack: false,
-    });
+  await fixture({}, async ({ attempt, read, check }) => {
+    check.mockRejectedValueOnce(new Error("DESKTOP_CHECK_FAILED:readback"));
     const prompts = await attempt(["allow", "skip"]);
     expect(prompts.note).toHaveBeenCalledWith(
       expect.stringContaining("could not verify"),
@@ -148,10 +122,9 @@ it("refuses incomplete proof and a revoked hosted wizard", async () => {
     );
     expect(await read()).toEqual({});
     const controller = new AbortController();
-    runtime.testGatewayDesktop.mockImplementationOnce(async ({ signal }) => {
+    check.mockImplementationOnce(async ({ signal }) => {
       expect(signal).toBe(controller.signal);
       controller.abort(new Error("access lost"));
-      return proof;
     });
     await expect(
       attempt(["allow"], {

@@ -19,6 +19,7 @@ import {
   type ComputerHostExecutionClose,
   type ComputerHostInput,
 } from "./computer-protocol.js";
+import type { DesktopComputerLease } from "./managed-linux.js";
 
 const STARTUP_TIMEOUT_MS = 60_000;
 const SHUTDOWN_TIMEOUT_MS = 30_000;
@@ -26,9 +27,33 @@ const MAX_MESSAGE_CHARS = 32 * 1024 * 1024;
 
 export type ComputerHostProcess = ReturnType<typeof startComputerHostProcess>;
 
+export async function checkNativeGatewayDesktop(options: {
+  signal: AbortSignal;
+  assertCurrent(): void;
+  update(message: string): void;
+}) {
+  const child = startComputerHostProcess({
+    env: process.env,
+    pluginIds: ["cua-computer"],
+    check: options,
+    assertCurrent: options.assertCurrent,
+  });
+  try {
+    const capabilities = await child.ready;
+    if (capabilities.provider.id !== "cua-computer") {
+      throw new Error("DESKTOP_CHECK_FAILED:provider");
+    }
+    options.assertCurrent();
+  } finally {
+    await child.close();
+  }
+}
+
 export function startComputerHostProcess(params: {
   env: NodeJS.ProcessEnv;
   pluginIds: string[];
+  native?: boolean;
+  check?: { signal: AbortSignal; update(message: string): void };
   assertCurrent(): void;
 }) {
   const supervisor = getProcessSupervisor();
@@ -41,8 +66,17 @@ export function startComputerHostProcess(params: {
   let active = true;
   let buffer = "";
   let failure: Error | undefined;
+  let desktop: DesktopComputerLease | undefined;
+  const lifetime = new AbortController();
+  const signal = params.check
+    ? AbortSignal.any([params.check.signal, lifetime.signal])
+    : lifetime.signal;
   const assertActive = () => {
     params.assertCurrent();
+    signal.throwIfAborted();
+    if (desktop?.isCurrent() === false) {
+      throw new Error("Gateway desktop is no longer available");
+    }
     if (!active) {
       throw failure ?? new Error("Gateway computer process is closed");
     }
@@ -66,6 +100,10 @@ export function startComputerHostProcess(params: {
       failure ??= new Error("Gateway computer process exited");
     }
     active = false;
+    params.check?.signal.removeEventListener("abort", cancelSetup);
+    if (!run) {
+      lifetime.abort();
+    }
     const closedError = failure ?? new Error("Gateway computer process is closed");
     ready.reject(closedError);
     pending.rejectAll(closedError);
@@ -90,7 +128,12 @@ export function startComputerHostProcess(params: {
           clearTimeout(timer);
         }
       }
-      await cleanupScope();
+      try {
+        await cleanupScope();
+      } finally {
+        lifetime.abort();
+        desktop?.release();
+      }
       if (waitFailure) {
         throw waitFailure;
       }
@@ -114,6 +157,8 @@ export function startComputerHostProcess(params: {
     failure ??= error;
     void close().catch(() => {});
   };
+  const cancelSetup = () => fail(new Error("Desktop setup cancelled"));
+  params.check?.signal.addEventListener("abort", cancelSetup, { once: true });
   const failWhileOpen = (error: unknown) => {
     if (!closing) {
       fail(error instanceof Error ? error : new Error(String(error)));
@@ -131,7 +176,10 @@ export function startComputerHostProcess(params: {
       buffer = buffer.slice(newline + 1);
       try {
         const message = parseComputerHostOutput(JSON.parse(line));
-        if (message.type === "ready") {
+        if (message.type === "ready" || message.type === "checked") {
+          if ((message.type === "checked") !== Boolean(params.check)) {
+            throw new Error("Unexpected desktop readiness response");
+          }
           ready.resolve(parseComputerUseCapabilityDescriptor(message.computerUse));
         } else if (message.type === "result") {
           const payload: unknown = JSON.parse(message.payload);
@@ -149,7 +197,7 @@ export function startComputerHostProcess(params: {
 
   const startupTimer = setTimeout(
     () => fail(new Error("Gateway computer provider startup timed out")),
-    STARTUP_TIMEOUT_MS,
+    params.check ? 480_000 : STARTUP_TIMEOUT_MS,
   ).unref();
   void ready.promise.then(
     () => clearTimeout(startupTimer),
@@ -162,11 +210,33 @@ export function startComputerHostProcess(params: {
     try {
       const worker = resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.computerHost);
       assertActive();
+      let command = {
+        argv: [process.execPath, ...resolveRuntimeWorkerArgv(worker)],
+        env: params.env,
+      };
+      if (params.native || params.check) {
+        if (process.platform === "darwin") {
+          if (!params.env.OPENCLAW_CUA_DRIVER_ENDPOINT) {
+            const { acquireMacGatewayDesktop } = await import("./mac-gateway-desktop.js");
+            desktop = await acquireMacGatewayDesktop({
+              interactive: Boolean(params.check),
+              signal,
+              assertCurrent: assertActive,
+              onStep: (_, message) => params.check?.update(message),
+              onStop: () => close(),
+            });
+            command.env = desktop.env;
+          }
+        } else {
+          const { prepareNativeComputerLaunch } = await import("./native-computer-launch.js");
+          command = await prepareNativeComputerLaunch(command, signal);
+        }
+        assertActive();
+      }
       run = await supervisor.spawn({
         scopeKey,
         mode: "child",
-        argv: [process.execPath, ...resolveRuntimeWorkerArgv(worker)],
-        env: params.env,
+        ...command,
         exactEnv: true,
         stdinMode: "pipe-open",
         captureOutput: false,
@@ -177,7 +247,7 @@ export function startComputerHostProcess(params: {
         .wait()
         .then(() => failWhileOpen(new Error("Gateway computer process exited")), failWhileOpen);
       assertActive();
-      send({ type: "start", pluginIds: params.pluginIds });
+      send(params.check ? { type: "check" } : { type: "start", pluginIds: params.pluginIds });
     } catch (error) {
       failWhileOpen(error);
     }

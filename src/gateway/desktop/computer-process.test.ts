@@ -16,6 +16,7 @@ import {
   runExit,
   whileHeld,
 } from "./computer.test-support.js";
+import * as nativeLaunch from "./native-computer-launch.js";
 
 const computerUse = computerCapabilities({
   id: "fixture",
@@ -29,7 +30,13 @@ afterEach(async () => {
   }
 });
 
-function createChildFixture(options: { startupError?: string; finalizationError?: RegExp } = {}) {
+function createChildFixture(
+  options: {
+    startupError?: string;
+    finalizationError?: RegExp;
+    check?: "verified" | "ordinary";
+  } = {},
+) {
   const exited = createDeferredCore<RunExit>();
   const extinction = createDeferredCore();
   const cleanupStarted = createDeferredCore();
@@ -53,6 +60,13 @@ function createChildFixture(options: { startupError?: string; finalizationError?
       write(data, callback) {
         const message = JSON.parse(data.toString()) as ComputerHostInput;
         messages.push(message);
+        if (message.type === "check") {
+          emit(
+            options.check === "verified"
+              ? { type: "checked", verified: true, computerUse }
+              : { type: "ready", computerUse },
+          );
+        }
         if (message.type === "start") {
           emit(
             options.startupError
@@ -95,6 +109,7 @@ function createChildFixture(options: { startupError?: string; finalizationError?
   const child = startComputerHostProcess({
     env,
     pluginIds: ["fixture"],
+    check: options.check ? { signal: new AbortController().signal, update: vi.fn() } : undefined,
     assertCurrent: () => {},
   });
   cleanups.push(async () => {
@@ -151,6 +166,31 @@ async function expectJoinedFailure(
 }
 
 describe("Gateway computer process", () => {
+  it.runIf(process.platform === "linux").each(["verified", "ordinary"] as const)(
+    "binds the check-only worker to the selected seat and requires proof: %s",
+    async (check) => {
+      using launch = vi
+        .spyOn(nativeLaunch, "prepareNativeComputerLaunch")
+        .mockImplementation(async ({ argv }) => ({ argv, env: { DISPLAY: ":7" } }));
+      const f = createChildFixture({
+        check,
+        finalizationError: check === "ordinary" ? /Invalid Gateway computer response/ : undefined,
+      });
+      if (check === "ordinary") {
+        await expect(f.child.ready).rejects.toThrow("Invalid Gateway computer response");
+      } else {
+        expect(await f.child.ready).toEqual(computerUse);
+        const closing = f.child.close();
+        await f.stopReceived.promise;
+        f.exit();
+        f.extinction.resolve();
+        await closing;
+      }
+      expect(launch).toHaveBeenCalledOnce();
+      expect(f.messages[0]).toEqual({ type: "check" });
+      expect(f.inputs[0]?.env).toEqual({ DISPLAY: ":7" });
+    },
+  );
   it("carries the acquired desktop environment and selected provider into the child, then finalizes through its scope owner", async () => {
     const originalDisplay = process.env.DISPLAY;
     const originalBus = process.env.DBUS_SESSION_BUS_ADDRESS;

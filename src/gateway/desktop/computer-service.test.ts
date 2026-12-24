@@ -347,6 +347,30 @@ describe("Gateway computer service", () => {
     },
   );
 
+  it("launches the opted-in bundled provider on the native desktop and retires it on disable", async () => {
+    const plugin = f.registry.plugins[0]!;
+    plugin.id = "cua-computer";
+    for (const entry of f.registry.nodeHostCommands) {
+      entry.pluginId = plugin.id;
+    }
+    f.config.desktop = undefined;
+    const entry = { enabled: false };
+    f.config.plugins = { entries: { [plugin.id]: entry } };
+    expect((await f.service.status()).configured).toBe(false);
+    expect(startHost).not.toHaveBeenCalled();
+    entry.enabled = true;
+    expect((await f.service.status()).available).toBe(true);
+    expect(startHost).toHaveBeenCalledWith(
+      expect.objectContaining({ native: true, pluginIds: [plugin.id] }),
+    );
+    await f.service.invoke(f.click("first"));
+    expect(f.act).toHaveBeenCalledOnce();
+    entry.enabled = false;
+    await f.service.reconcileRuntimePolicy();
+    expect(f.children[0]?.close).toHaveBeenCalledOnce();
+    expect((await f.service.status()).configured).toBe(false);
+  });
+
   it("does not publish a native computer whose desktop target changes during readiness", async () => {
     f.config.desktop!.host!.enabled = false;
     const delayed = delayReadiness();

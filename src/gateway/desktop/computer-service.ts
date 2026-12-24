@@ -217,6 +217,14 @@ export function createGatewayComputerService(options: {
       runtime.process = startComputerHostProcess({
         env,
         pluginIds: [provider.pluginId],
+        native:
+          runtime.desktopTarget === "native" &&
+          provider.pluginId === "cua-computer" &&
+          options
+            .getPluginRegistry()
+            .plugins.some(
+              (plugin) => plugin.id === provider.pluginId && plugin.origin === "bundled",
+            ),
         assertCurrent: () => assertRuntime(runtime),
       });
       const computerUse = await runtime.process.ready;
@@ -239,7 +247,11 @@ export function createGatewayComputerService(options: {
   return {
     async reconcileRuntimePolicy() {
       const runtime = current;
-      if (runtime && runtime.desktopTarget !== configuredDesktopTarget()) {
+      if (
+        runtime &&
+        (runtime.desktopTarget !== configuredDesktopTarget() ||
+          configuredProvider()?.command !== runtime.provider.command)
+      ) {
         await retireForShutdown(runtime);
       }
     },
