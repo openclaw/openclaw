@@ -37,6 +37,10 @@ export async function prepareCliTurnHookContext(
   const { requesterDeviceId, execRequestOwners } = buildAgentHookContextIdentityFields(run);
   return {
     turnAudience,
+    promptCacheEpoch:
+      sessionEntry && isClaudeCliBackendId(run.provider)
+        ? `claude-cli:${sessionEntry.lifecycleRevision ?? ""}:${sessionEntry.compactionCount ?? 0}:${sessionEntry.transcriptTrimRevision ?? ""}`
+        : undefined,
     promptBuildHookContext: {
       runId: run.runId,
       agentId: facts.agentId,
@@ -48,13 +52,6 @@ export async function prepareCliTurnHookContext(
       contextTokenBudget: facts.contextTokenBudget,
       trigger: run.trigger,
       inputProvenance: run.inputProvenance,
-      ...(sessionEntry && isClaudeCliBackendId(run.provider)
-        ? {
-            promptCacheEpoch: `claude-cli:${sessionEntry.lifecycleRevision ?? ""}:${
-              sessionEntry.compactionCount ?? 0
-            }`,
-          }
-        : {}),
       ...buildAgentHookMemoryAudienceFields(turnAudience.memoryAudience, run.sessionKey),
       ...buildAgentHookContextChannelFields(run),
       ...(requesterDeviceId ? { requesterDeviceId } : {}),
@@ -90,6 +87,7 @@ export async function runCliAuthorizedPromptBuild(params: {
   admitted: Awaited<ReturnType<typeof admitCliRunParams>>;
   toolAuthorityFingerprint: string | undefined;
   hookCtx: PluginHookAgentContext;
+  promptCacheEpoch?: string;
   projectMemoryBudget?: ProjectMemoryBudget;
   messages: () => Promise<unknown[]>;
   activeToolNames: readonly string[];
@@ -121,6 +119,7 @@ export async function runCliAuthorizedPromptBuild(params: {
       {
         prompt: admitted.prompt,
         messages,
+        ...(params.promptCacheEpoch ? { promptCacheEpoch: params.promptCacheEpoch } : {}),
         continuity: {
           state: invalidatedReason ? "invalidated" : params.nativeSessionId ? "resumed" : "fresh",
           ...(invalidatedReason ? { invalidatedReason } : {}),

@@ -50,6 +50,14 @@ not parse envelope markers. An empty string means there is no textual request,
 such as image-only input; do not fall back to history. Either field can be
 omitted. Equal text or a run ID does not identify an admission.
 
+**Pinned system context.** Claude CLI can supply `event.promptCacheEpoch` to
+`before_prompt_build` when it has a session entry. Compare this opaque key only
+for equality within the same session. It changes on a new session lifecycle
+(including `/new` and a hard `/reset`), a change in compaction count, or a
+successful `sessions.compact` trim with `maxLines`. Appends, history imports,
+and `/reset soft` do not change it. An equal key does not mean the full prompt
+or provider cache is unchanged.
+
 **`toolsAllow`.** Limits which optional tools can run this turn. `[]` allows none;
 omitting it adds no restriction; multiple hooks can only narrow the list.
 

@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { clearAllCliSessions } from "../../config/sessions/cli-session-binding.js";
 import { prepareCliTurnHookContext } from "./prepare-hook-context.js";
 import type { RunCliAgentParams } from "./types.js";
 
@@ -23,10 +24,15 @@ it("gives CLI prompt-build hooks the device of a user turn only", async () => {
 });
 
 it("sets an epoch only for Claude CLI with a session entry", async () => {
-  const entry = { sessionId: "session", updatedAt: 0, lifecycleRevision: "revision" };
+  const entry = {
+    sessionId: "session",
+    updatedAt: 0,
+    lifecycleRevision: "revision",
+    cliSessionIds: { "claude-cli": "native" },
+  };
   const prepare = async (provider: string, sessionEntry?: RunCliAgentParams["sessionEntry"]) => {
     using resources = new DisposableStack();
-    const { promptBuildHookContext } = await prepareCliTurnHookContext(
+    const { promptCacheEpoch } = await prepareCliTurnHookContext(
       { provider, sessionId: "session", sessionEntry } as RunCliAgentParams,
       {
         agentId: "main",
@@ -37,12 +43,19 @@ it("sets an epoch only for Claude CLI with a session entry", async () => {
         resources,
       },
     );
-    return promptBuildHookContext.promptCacheEpoch;
+    return promptCacheEpoch;
   };
   await expect(prepare("claude-cli")).resolves.toBeUndefined();
   await expect(prepare("codex-cli", entry)).resolves.toBeUndefined();
-  await expect(prepare("claude-cli", entry)).resolves.toBe("claude-cli:revision:0");
-  await expect(prepare("claude-cli", { ...entry, lifecycleRevision: "new" })).resolves.toBe(
-    "claude-cli:new:0",
+  const epoch = await prepare("claude-cli", entry);
+  expect(epoch).toBeDefined();
+  await expect(prepare("claude-cli", { ...entry, lifecycleRevision: "new" })).resolves.not.toBe(
+    epoch,
   );
+  await expect(prepare("claude-cli", { ...entry, compactionCount: 1 })).resolves.not.toBe(epoch);
+
+  const softReset = { ...entry, updatedAt: 1 };
+  await expect(prepare("claude-cli", softReset)).resolves.toBe(epoch);
+  clearAllCliSessions(softReset);
+  await expect(prepare("claude-cli", softReset)).resolves.toBe(epoch);
 });

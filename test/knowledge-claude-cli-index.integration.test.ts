@@ -15,7 +15,7 @@ import { createHookRunnerWithRegistry } from "../src/plugins/hooks.test-fixtures
 
 const tempDirs = useTestTempDirs();
 
-it("keeps the Claude CLI system prompt byte-identical as its history window slides, then refreshes after compaction", async () => {
+it("keeps the Claude CLI system prompt byte-identical as its history window slides, then refreshes after a transcript trim", async () => {
   const f = await memoryFixture(tempDirs);
   await f.save("Initial garden note");
   const { runner } = createHookRunnerWithRegistry([
@@ -53,7 +53,7 @@ it("keeps the Claude CLI system prompt byte-identical as its history window slid
       prompt,
       timeoutMs: 1_000,
     };
-    const { promptBuildHookContext } = await prepareCliTurnHookContext(run, {
+    const { promptBuildHookContext, promptCacheEpoch } = await prepareCliTurnHookContext(run, {
       agentId,
       workspaceDir: run.workspaceDir,
       modelId,
@@ -66,6 +66,7 @@ it("keeps the Claude CLI system prompt byte-identical as its history window slid
       config: {},
       prompt,
       messages,
+      promptCacheEpoch,
       hookCtx: {
         ...promptBuildHookContext,
         memoryAudience: f.context.authority.audience,
@@ -96,6 +97,7 @@ it("keeps the Claude CLI system prompt byte-identical as its history window slid
         params: { sessionEntry },
       }),
       messages,
+      promptCacheEpoch,
     };
   };
 
@@ -108,6 +110,7 @@ it("keeps the Claude CLI system prompt byte-identical as its history window slid
     await append(later);
   }
   const first = await prepare();
+  expect(first.promptCacheEpoch).toBeDefined();
   expect(first.messages).toHaveLength(100);
   expect(first.messages[0]).toMatchObject({ timestamp: oldest });
   expect(first.systemPrompt.includes("Initial garden note")).toBe(true);
@@ -121,6 +124,7 @@ it("keeps the Claude CLI system prompt byte-identical as its history window slid
   expect(saved.items).toHaveLength(1);
   await append(later);
   const slid = await prepare();
+  expect(slid.promptCacheEpoch).toBe(first.promptCacheEpoch);
   expect(slid.messages).toHaveLength(100);
   expect(slid.messages[0]).toMatchObject({ timestamp: later });
   expect(
@@ -132,7 +136,8 @@ it("keeps the Claude CLI system prompt byte-identical as its history window slid
     "system prompt bytes should remain identical",
   ).toBe(true);
 
-  const compacted = await prepare(projectManuallyCompactedSessionEntry(entry));
-  expect(compacted.systemPrompt === first.systemPrompt).toBe(false);
-  expect(compacted.systemPrompt.includes(claim)).toBe(true);
+  const trimmed = await prepare(projectManuallyCompactedSessionEntry(entry));
+  expect(trimmed.promptCacheEpoch).not.toBe(first.promptCacheEpoch);
+  expect(trimmed.systemPrompt).not.toBe(first.systemPrompt);
+  expect(trimmed.systemPrompt).toContain(claim);
 });

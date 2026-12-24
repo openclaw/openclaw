@@ -242,9 +242,10 @@ export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores):
     async (event, ctx) => {
       try {
         const now = Date.now();
+        const { promptCacheEpoch } = event;
         const asOf =
-          ctx.sessionId && ctx.promptCacheEpoch ? now : memoryIndexCutoff(event.messages, now);
-        const text = await readMemoryIndex(stores, ctx, asOf);
+          ctx.sessionId && promptCacheEpoch ? now : memoryIndexCutoff(event.messages, now);
+        const text = await readMemoryIndex(stores, { ...ctx, promptCacheEpoch }, asOf);
         return text ? { appendSystemContext: text } : undefined;
       } catch (error) {
         if (ctx.hookInvocation?.cacheOnly && !(error instanceof IndexNotPinnedError)) {

@@ -264,10 +264,11 @@ it("omits the index for conversation, missing and sandboxed audiences and revoke
   expect(await hook(event, hookContext(f, { memoryAudience: conversation }))).toBeUndefined();
   expect(await hook(event, hookContext(f, { memoryAudience: undefined }))).toBeUndefined();
   expect(await hook(event, hookContext(f, { sandboxed: true }))).toBeUndefined();
-  const ctx = hookContext(f, { promptCacheEpoch: "claude-cli:revision-a:0" });
-  expect((await hook(event, ctx)).appendSystemContext).toContain("Private page title");
+  const epochEvent = { ...event, promptCacheEpoch: "opaque-key" };
+  const ctx = hookContext(f);
+  expect((await hook(epochEvent, ctx)).appendSystemContext).toContain("Private page title");
   f.revoke();
-  expect(await hook(event, ctx)).toBeUndefined();
+  expect(await hook(epochEvent, ctx)).toBeUndefined();
 });
 
 it("skips an unpinned index at debug once the prompt budget is spent, and still fails on real errors", async () => {

@@ -49,6 +49,7 @@ export async function resolvePromptBuildHookResult(params: {
   prompt: string;
   messages: unknown[];
   hookCtx: PluginHookAgentContext;
+  promptCacheEpoch?: string;
   hookRunner?: PromptBuildHookRunner | null;
   refreshContinuation?: boolean;
   beforePromptHooks?: () => Promise<void>;
@@ -65,6 +66,7 @@ export async function resolvePromptBuildHookResult(params: {
           {
             prompt: params.prompt,
             messages: params.messages,
+            ...(params.promptCacheEpoch ? { promptCacheEpoch: params.promptCacheEpoch } : {}),
           },
           params.hookCtx,
           params.projectMemoryBudget,

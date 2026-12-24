@@ -77,9 +77,11 @@ vault holds. No setting controls it.
 - A title that reads like an instruction or contains markup is shown as its
   record ID.
 - It refreshes after a new session or compaction. Records saved during a session
-  appear after the next refresh. In Claude CLI sessions, the index stays fixed
-  until compaction, a new or reset session, or a Gateway restart. A soft reset
-  alone does not refresh it.
+  appear after the next refresh. In Claude CLI sessions, the index stays pinned
+  through ordinary turns, including a soft reset. Compaction, a transcript trim,
+  a new or hard-reset session, or a Gateway restart can rebuild it. The Gateway
+  keeps at most 512 index pins in memory, so an idle chat whose pin is evicted
+  can rebuild its index from current records on the next turn.
 - Conversations without a grant and sandboxed sessions get no index. Granting or
   revoking read access takes effect on the next turn.
 
