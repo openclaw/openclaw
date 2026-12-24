@@ -27,6 +27,14 @@ describe("kimi provider plugin", () => {
       name: "Kimi Code",
       provider: "kimi",
       api: "anthropic-messages",
+      thinkingLevelMap: {
+        minimal: "low",
+        low: "low",
+        medium: "high",
+        high: "high",
+        xhigh: "max",
+        max: "max",
+      },
     });
 
     expect(provider.normalizeModelId?.({ provider: "kimi", modelId: "k3[1m]" } as never)).toBe(
@@ -34,7 +42,7 @@ describe("kimi provider plugin", () => {
     );
   });
 
-  it.each(["kimi-for-coding", "kimi-for-coding-highspeed", "kimi-code", "k2p5"])(
+  it.each(["kimi-for-coding-highspeed"])(
     "keeps %s thinking enabled and repairs replay signatures",
     async (modelId) => {
       const provider = await registerSingleProviderPlugin(plugin);
@@ -55,7 +63,7 @@ describe("kimi provider plugin", () => {
     },
   );
 
-  it.each(["kimi-for-coding", "kimi-for-coding-highspeed"])(
+  it.each(["kimi-for-coding-highspeed"])(
     "sends enabled thinking for default, stored off, and on requests to %s",
     async (modelId) => {
       const provider = await registerSingleProviderPlugin(plugin);
@@ -167,7 +175,7 @@ describe("kimi provider plugin", () => {
     { modelId: "kimi-k3", defaultLevel: "off" },
     { modelId: " Kimi-K3 ", defaultLevel: "off" },
   ])(
-    "exposes K3 thinking levels and the $defaultLevel default for $modelId",
+    "exposes thinking levels and the $defaultLevel default for $modelId",
     async ({ modelId, defaultLevel }) => {
       const provider = await registerSingleProviderPlugin(plugin);
 
@@ -194,8 +202,8 @@ describe("kimi provider plugin", () => {
     },
   );
 
-  it.each(["k3.1-pro", "k3.1-pro-highspeed", "k3.2-flash"])(
-    "exposes K3 thinking levels without off for %s",
+  it.each(["k3.1-pro", "k3.1-pro-highspeed", "k3.2-flash", "kimi-for-coding", "kimi-code", "k2p5"])(
+    "exposes thinking levels without off for %s",
     async (modelId) => {
       const provider = await registerSingleProviderPlugin(plugin);
 
@@ -236,14 +244,14 @@ describe("kimi provider plugin", () => {
     });
   });
 
-  it("leaves K2 simple completions unchanged", async () => {
+  it("leaves K2.7 simple completions unchanged", async () => {
     const provider = await registerSingleProviderPlugin(plugin);
     const streamFn = (() => undefined) as never;
 
     expect(
       provider.wrapSimpleCompletionStreamFn?.({
         provider: "kimi",
-        modelId: "kimi-for-coding",
+        modelId: "kimi-for-coding-highspeed",
         streamFn,
       } as never),
     ).toBe(streamFn);

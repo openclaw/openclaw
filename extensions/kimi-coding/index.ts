@@ -14,8 +14,8 @@ import { applyKimiCodeConfig } from "./onboard.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { buildKimiCodingProvider, normalizeKimiCodingModelId } from "./provider-catalog.js";
 import {
-  isKimiK3ModelId,
-  KIMI_K3_THINKING_EFFORTS,
+  isKimiEffortModelId,
+  KIMI_THINKING_EFFORTS,
   resolveThinkingProfile,
 } from "./provider-policy-api.js";
 
@@ -111,13 +111,13 @@ export default defineSingleProviderPluginEntry({
     buildReplayPolicy: () => ({ preserveSignatures: false }),
     normalizeResolvedModel: ({ model }) => {
       const normalizedId = normalizeKimiCodingModelId(model.id);
-      if (isKimiK3ModelId(normalizedId)) {
+      if (isKimiEffortModelId(normalizedId)) {
         // Session setup clamps before the stream wrapper can map the selected effort, and
         // hosted catalog rows such as K3.1 do not carry the bundled K3 map.
         return {
           ...model,
           id: normalizedId,
-          thinkingLevelMap: { ...KIMI_K3_THINKING_EFFORTS, ...model.thinkingLevelMap },
+          thinkingLevelMap: { ...KIMI_THINKING_EFFORTS, ...model.thinkingLevelMap },
         };
       }
       return normalizedId === model.id ? undefined : { ...model, id: normalizedId };
@@ -125,7 +125,7 @@ export default defineSingleProviderPluginEntry({
     normalizeModelId: ({ modelId }) => normalizeKimiCodingModelId(modelId),
     resolveThinkingProfile,
     wrapSimpleCompletionStreamFn: (ctx) =>
-      isKimiK3ModelId(ctx.modelId) ? wrapKimiProviderStream(ctx) : ctx.streamFn,
+      isKimiEffortModelId(ctx.modelId) ? wrapKimiProviderStream(ctx) : ctx.streamFn,
     wrapStreamFn: wrapKimiProviderStream,
   },
 });

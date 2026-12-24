@@ -6,10 +6,19 @@ import type {
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 
 const MODELS = manifest.modelCatalog.providers.kimi.models;
-// Rows that list reasoning efforts use the K3 request shape. Self-hosted K3 serves `kimi-k3`
-// without a Kimi Code row, and retired `k3[1m]` still names K3 in shipped configs.
-const KIMI_K3_MODEL_IDS = new Set([
+const KIMI_PREVIEW_IDS = new Set([
+  manifest.modelCatalog.providers.kimi.defaultModel,
+  "kimi-code",
+  "k2p5",
+]);
+
+export function isKimiPreviewModelId(modelId: string): boolean {
+  return KIMI_PREVIEW_IDS.has(modelId.trim().toLowerCase());
+}
+
+const KIMI_EFFORT_MODEL_IDS = new Set([
   ...MODELS.flatMap((row) => (row.compat?.supportedReasoningEfforts ? [row.id] : [])),
+  ...KIMI_PREVIEW_IDS,
   "kimi-k3",
   "k3[1m]",
 ]);
@@ -21,14 +30,11 @@ const KIMI_CODE_ENABLED_ONLY_MODEL_IDS = new Set([
       ? [row.id]
       : [],
   ),
-  "kimi-for-coding",
+  ...KIMI_PREVIEW_IDS,
   "kimi-for-coding-highspeed",
-  // Legacy aliases of kimi-for-coding.
-  "kimi-code",
-  "k2p5",
 ]);
 
-export const KIMI_K3_THINKING_EFFORTS = {
+export const KIMI_THINKING_EFFORTS = {
   minimal: "low",
   low: "low",
   medium: "high",
@@ -37,7 +43,7 @@ export const KIMI_K3_THINKING_EFFORTS = {
   max: "max",
 } as const;
 
-const KIMI_K3_THINKING_LEVELS = [
+const KIMI_THINKING_LEVELS = [
   { id: "off" },
   { id: "minimal" },
   { id: "low" },
@@ -48,8 +54,8 @@ const KIMI_K3_THINKING_LEVELS = [
   { id: "max" },
 ] as const satisfies ProviderThinkingProfile["levels"];
 
-export function isKimiK3ModelId(modelId: string): boolean {
-  return KIMI_K3_MODEL_IDS.has(modelId.trim().toLowerCase());
+export function isKimiEffortModelId(modelId: string): boolean {
+  return KIMI_EFFORT_MODEL_IDS.has(modelId.trim().toLowerCase());
 }
 
 /** Kimi Code models whose backend cannot honor disabled thinking. */
@@ -60,11 +66,11 @@ export function isKimiCodeEnabledOnlyModelId(modelId: string): boolean {
 export function resolveThinkingProfile({
   modelId,
 }: ProviderDefaultThinkingPolicyContext): ProviderThinkingProfile {
-  if (isKimiK3ModelId(modelId)) {
+  if (isKimiEffortModelId(modelId)) {
     return {
       levels: isKimiCodeEnabledOnlyModelId(modelId)
-        ? KIMI_K3_THINKING_LEVELS.filter(({ id }) => id !== "off")
-        : KIMI_K3_THINKING_LEVELS,
+        ? KIMI_THINKING_LEVELS.filter(({ id }) => id !== "off")
+        : KIMI_THINKING_LEVELS,
       defaultLevel: modelId.trim().toLowerCase() === "kimi-k3" ? "off" : "high",
       preserveWhenCatalogReasoningFalse: true,
     };
