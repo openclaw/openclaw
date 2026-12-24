@@ -16,7 +16,7 @@ import { isOccurrencePeriod } from "./claim-occurrence.js";
 import { contradictsCitedPassage } from "./claim-polarity.js";
 import { BatchInput, batchInputErrors } from "./ingestion-contract.js";
 import { assertLifecycleTarget, lifecycleRecord } from "./lifecycle.js";
-import { referenceIds } from "./merge.js";
+import { mergeRedirects, referenceIds } from "./merge.js";
 import {
   SavePage,
   ClaimInput,
@@ -60,6 +60,7 @@ import {
   type Plan,
   type Prepared,
 } from "./storage-types.js";
+import { claimSubjects } from "./supersede.js";
 import { digest } from "./vault.js";
 
 const RELINK_BASIS = {
@@ -160,7 +161,7 @@ const CLAIM_GROUP_INPUT_MIB = 32;
 type BatchPublication = {
   intent: string;
   conversationWindow?: Plan["conversationWindow"];
-  corrections?: { target: WithdrawInput; by: string; byHash?: string }[];
+  corrections?: { target: WithdrawInput; quote: string; by: string; byHash?: string }[];
 };
 
 function acceptedMemoryRows(plan: Plan, vault: string, agent: string): Plan["memoryImportRows"] {
@@ -617,13 +618,29 @@ export class StorageIngestion extends StorageLifecycle {
         return new Set(eligible(scan, withdrawn, false).map((r) => r.id));
       };
       const remaining = corrections.length ? activeIds(data) : new Set<string>();
-      const changes = corrections.map(({ target, by, byHash }) => {
+      const changes = corrections.map(({ target, quote, by, byHash }) => {
         const before = assertLifecycleTarget(data.records, target, true);
         if (before.kind !== "claim" || !remaining.delete(before.id)) {
           throw new Error("Each correction must target a distinct current claim.");
         }
-        if (byHash && !data.records.some((r) => r.id === by && r.hash === byHash)) {
+        const replacement = (byHash ? data.records : records).find((r) => r.id === by);
+        if (replacement?.kind !== "claim" || (byHash && replacement.hash !== byHash)) {
           throw new Error("The saved outcome changed. Read it again before correcting.");
+        }
+        if (!quote.trim() || !before.body.includes(quote)) {
+          throw new Error("The quote does not match the old claim. Check its correctionRef.");
+        }
+        const redirects = mergeRedirects(data.records);
+        const previous = claimSubjects(before, redirects);
+        const next = claimSubjects(replacement, redirects);
+        const oldKind = before.metadata.claim_kind;
+        const newKind = replacement.metadata.claim_kind;
+        const fulfilled = oldKind === "commitment" && (newKind === "fact" || newKind === "event");
+        if (
+          (previous.length && !previous.some((id) => next.includes(id))) ||
+          (oldKind !== newKind && !fulfilled)
+        ) {
+          throw new Error("The claims appear unrelated. Check the subject and claim kind.");
         }
         return { before, after: lifecycleRecord(before, "superseded", target, actor, by) };
       });

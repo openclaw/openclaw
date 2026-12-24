@@ -7,6 +7,13 @@ import type { Prepared } from "./storage-types.js";
 
 type Fence = SupersedeInput["by"];
 
+export function claimSubjects(record: LoadedRecord, redirects: Map<string, string>) {
+  const { entities, source_page } = record.metadata;
+  return [...(entities ?? []), ...(source_page ? [source_page] : [])].map(
+    (id) => redirects.get(id) ?? id,
+  );
+}
+
 export function planSupersede(
   data: Prepared["data"],
   current: LoadedRecord[],
@@ -61,11 +68,7 @@ export function planSupersede(
     );
   }
   const redirects = mergeRedirects(data.records);
-  const subjects = (r: LoadedRecord) =>
-    [
-      ...(r.metadata.entities ?? []),
-      ...(r.metadata.source_page ? [r.metadata.source_page] : []),
-    ].map((id) => redirects.get(id) ?? id);
+  const subjects = (r: LoadedRecord) => claimSubjects(r, redirects);
   const shared = new Set(subjects(by));
   const changes = input.superseded.map((fence) => {
     const r = exact(fence, "Superseded");

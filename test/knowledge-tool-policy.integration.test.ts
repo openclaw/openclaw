@@ -1797,7 +1797,8 @@ it("selects only granted operations, including the overlapping oldest-first sinc
 
 it("persists observed listing activity through the plugin-harness tool surface", async () => {
   const f = await register();
-  const old = "We picked acrylic. Jo will send the plan.";
+  const promiseText = "Jo will send the plan by May 15, 2027.";
+  const old = `We picked acrylic. ${promiseText}`;
   const sent = "Jo sent the plan.";
   f.context.resolveUserMessageExcerpt = (text: string) =>
     text === old || text === sent ? text : undefined;
@@ -1807,7 +1808,7 @@ it("persists observed listing activity through the plugin-harness tool surface",
     items: [
       { kind: "decision", text: "The team chose acrylic." },
       { kind: "decision", text: "We picked acrylic." },
-      { kind: "commitment", text: "Jo will send the plan." },
+      { kind: "commitment", text: promiseText, due_at: "2027-05-15" },
     ],
   });
   const outcome = { kind: "fact", text: sent };
@@ -1823,21 +1824,9 @@ it("persists observed listing activity through the plugin-harness tool surface",
   const promise = (await hits("send")).find((hit) => hit.id !== saved.items[0].id)!;
   const src = "agent:main:readable";
   const msgs = [
-    "We picked tin.",
-    "Actually, nothing was decided.",
-    "We picked copper.",
-    "That’s just a rumour.",
-    "We picked zinc.",
-    "Actually, that’s just a proposal.",
-    "Yes 👍",
-    "We picked brass.",
-    "It's still pending approval.",
-    "We picked iron. That’s a hypothetical example.",
-    "Draft for review only. We chose glass for underwater legibility. We switched to steel.",
-    "Rumour: the team chose oak. No change has been approved.",
-    `We chose glass for underwater legibility. ${sent} Jo’s travel proposal to fly is tentative. Flights are pending approval. No travel budget has been approved. Can you send a copy?`,
-    "No decision was made on flights.",
-  ].map((content, i) => ({ role: "user", timestamp: 990 + i, content }));
+    "We chose glass for underwater legibility. The travel plan is open. It is still pending approval.",
+    sent,
+  ].map((content, i) => ({ role: "user", timestamp: 1002 + i, content }));
   let listedAt = 1046;
   const gateway = vi
     .spyOn(inProcessGateway, "callAgentToolGatewayRequest")
@@ -1876,7 +1865,7 @@ it("persists observed listing activity through the plugin-harness tool surface",
     excerpt: "We chose glass for underwater legibility.",
     text: "Team chose glass.",
     kind: "decision",
-    replaces: copies.map((hit) => hit.correctionRef),
+    replaces: copies.map(({ correctionRef }) => ({ correctionRef, quote: "acrylic" })),
   };
   const open = async (runId: string, extra?: Record<string, unknown>) => {
     const { attempt } = await admittedAttempt(runId, {
@@ -1909,6 +1898,17 @@ it("persists observed listing activity through the plugin-harness tool surface",
     c("knowledge_finish_conversation", { sessionKey: src, through: 1003, lessons });
 
   const s1 = await open("codex-scribe-1");
+  const finishTool = expectDefined(
+    f.registeredTools().find((t) => t.name === "knowledge_finish_conversation"),
+    "Conversation save tool",
+  );
+  expect(
+    Check(finishTool.parameters, {
+      sessionKey: src,
+      through: 1003,
+      lessons: [{ ...outcome, excerpt: sent }],
+    }),
+  ).toBe(true);
   expect(await plan(s1)).toEqual({ pending: [src], covered: [] });
   for (const a of [
     { offset: 1, limit: 1 },
@@ -1919,25 +1919,23 @@ it("persists observed listing activity through the plugin-harness tool surface",
     await expect(fin(s1, [])).rejects.toThrow("No complete read");
   }
   await hist(s1, { offset: 1, limit: msgs.length - 1 });
-  for (const excerpt of [
-    "We picked tin.",
-    "We picked copper.",
-    "We picked zinc.",
-    "Yes 👍",
-    "We picked brass.",
-    "We picked iron.",
-    "the team chose oak",
-    "We switched to steel",
-    "Jo’s travel proposal to fly",
-    "Flights are pending approval.",
-  ]) {
-    await expect(fin(s1, [{ ...lesson, excerpt, text: excerpt }])).rejects.toThrow(
-      /confirmed statement/,
-    );
-  }
-  const fulfilled = { ...outcome, excerpt: sent, replaces: [promise.correctionRef] };
+  await expect(fin(s1, [{ ...lesson, excerpt: "We chose glass for clarity." }])).rejects.toThrow(
+    /exact quote/,
+  );
+  const target = { correctionRef: promise.correctionRef, quote: promiseText };
+  await expect(fin(s1, [{ ...lesson, replaces: [target] }])).rejects.toThrow(/unrelated/);
   await expect(
-    fin(s1, [lesson, { ...fulfilled, replaces: [promise.correctionRef.replace(":1:", ":2:")] }]),
+    fin(s1, [{ ...lesson, replaces: [{ ...target, quote: "acrylic" }] }]),
+  ).rejects.toThrow(/does not match/);
+  const fulfilled = { ...outcome, excerpt: sent, replaces: [target] };
+  await expect(
+    fin(s1, [
+      lesson,
+      {
+        ...fulfilled,
+        replaces: [{ ...target, correctionRef: promise.correctionRef.replace(":1:", ":2:") }],
+      },
+    ]),
   ).rejects.toThrow(/Lifecycle conflict/);
   expect(await hits("acrylic")).toHaveLength(2);
   expect(await hits("glass")).toHaveLength(0);

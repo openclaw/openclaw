@@ -197,7 +197,13 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
       .finishConversation(input, accessFor(f.owner, true), updatedAt),
   ).rejects.toThrow("interrupted");
   await f.remember([concurrent], { excerpt: concurrent.text });
-  const result = await f.service.finish_conversation(input, f.owner);
+  await expect(
+    f.stopAt("after-accept").finishConversation(input, accessFor(f.owner, true), updatedAt),
+  ).rejects.toThrow("interrupted");
+  const result = await f.service.finish_conversation(
+    { ...input, lessons: input.lessons.map((lesson) => ({ ...lesson, replaces: [] })) },
+    f.owner,
+  );
   expect(f.retainedChunks()).toBe(0);
   const coveredWindow = {
     sessionKey: input.sessionKey,

@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { Check } from "typebox/value";
 import type { VaultAccess } from "./access.js";
 import { resolveExcerptUpload } from "./attachments.js";
-import { contradictsCitedPassage } from "./claim-polarity.js";
 import type { BatchInput } from "./ingestion-contract.js";
 import {
   correctionTarget,
@@ -335,7 +334,12 @@ export class StorageConversations extends StorageIngestion {
       "a" + hex.slice(17, 20),
       hex.slice(20, 32),
     ].join("-");
-    const intent = digest(canonical({ operation: "finishConversation", input }));
+    const lessons = input.lessons.map(({ replaces, ...lesson }) =>
+      replaces?.length ? { ...lesson, replaces } : lesson,
+    );
+    const intent = digest(
+      canonical({ operation: "finishConversation", input: { ...input, lessons } }),
+    );
     await this.initialize(access);
     const prior = this.store.withDatabase((db) => this.row(db, scope, requestId));
     let published: (Receipt & { alreadyPublished: true }) | undefined;
@@ -371,14 +375,13 @@ export class StorageConversations extends StorageIngestion {
             );
         const plannedCorrections = plan.flatMap((item, n) => {
           const lesson = input.lessons[n]!;
-          return (lesson.replaces ?? []).map((ref) => {
-            const target = correctionTarget(ref, requestId, lesson.text);
+          return (lesson.replaces ?? []).map(({ correctionRef, quote }) => {
+            const target = correctionTarget(correctionRef, requestId, lesson.text);
             if (
               target.expectedVaultId !== this.config.vaultId ||
               target.expectedOntologyFingerprint !== data.ontology?.fingerprint ||
               lesson.origin === "user_belief" ||
-              lesson.kind === "belief" ||
-              contradictsCitedPassage(lesson.text, lesson.excerpt)
+              lesson.kind === "belief"
             ) {
               throw new Error(
                 "A correction needs a confirmed source and current references from this store.",
@@ -386,6 +389,7 @@ export class StorageConversations extends StorageIngestion {
             }
             return {
               target,
+              quote,
               by: item.duplicateOf ?? "@lesson" + (item.sameAs ?? n),
               byHash: item.duplicateOf && data.records.find((r) => r.id === item.duplicateOf)?.hash,
             };

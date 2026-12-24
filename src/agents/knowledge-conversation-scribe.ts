@@ -15,32 +15,8 @@ type ConversationWindow = {
   exhausted?: boolean;
   released?: boolean;
   hasMessages?: boolean;
-  sources?: { user: boolean; text: string; stamp: number }[];
+  sources?: { user: boolean; text: string }[];
 };
-
-function supportsCorrection(message: string, excerpt: string, followup: string) {
-  const uncertain = (part: string) =>
-    /\b(?:rumou?rs?|unconfirmed|unapproved|tentative|propos(?:al|ed)|might|maybe|perhaps|(?:pending|awaiting|subject to) approval|approval (?:is )?pending|(?:no|not|never) [^.?!\n]*?(?:approved|confirmed))\b/iu.test(
-      part.replace(/n['’]t\b/giu, " not"),
-    );
-  const qualifiesPrevious = (part: string) =>
-    /^\s*(?:actually,?\s+)?(?:it|this|that|still|pending|awaiting|subject to|approval|tentative|no change|not)\b/iu.test(
-      part,
-    ) && uncertain(part);
-  const start = message.indexOf(excerpt);
-  const prefix = message.slice(0, start).split(/[.!?]/u).at(-1) ?? "";
-  const after = message.slice(start + excerpt.length);
-  const suffix = /[.!]\s*$/u.test(excerpt) ? "" : (after.match(/^[^.!?]*[.!?]?/u)?.[0] ?? "");
-  const statement = prefix + excerpt + suffix;
-  return (
-    !uncertain(statement) &&
-    !/\b(?:draft for review|hypothetical|for review only)\b/iu.test(message) &&
-    !message.split(/[.!?]/u).some(qualifiesPrevious) &&
-    !qualifiesPrevious(followup) &&
-    !/^\s*(?:yes|ok(?:ay)?|sure|no)[^\p{L}\p{N}]*$/iu.test(excerpt) &&
-    !statement.includes("?")
-  );
-}
 
 function validActivity(updatedAt: number | undefined): updatedAt is number {
   return updatedAt !== undefined && Number.isSafeInteger(updatedAt) && updatedAt >= 0;
@@ -373,7 +349,7 @@ export class ConversationScribeWork {
           ) {
             const text = extractTextFromChatContent(row.content, { normalizeText: (s) => s });
             if (text) {
-              window.sources?.push({ user: row.role === "user", text, stamp });
+              window.sources?.push({ user: row.role === "user", text });
             }
           }
         }
@@ -565,25 +541,10 @@ export class ConversationScribeWork {
     if (corrections.length) {
       const messages = window.sources ?? [];
       const typed = messages.some((s) => s.user);
-      const sources = messages
-        .filter((s) => !typed || s.user)
-        .toSorted((a, b) => b.stamp - a.stamp);
-      const retraction = sources.find((s) =>
-        /\b(?:nothing (?:was|is|has been) (?:decided|approved|confirmed)|no decision (?:was|has been) made)\s*(?:[.!?]|$)/iu.test(
-          s.text,
-        ),
-      );
       for (const excerpt of corrections) {
-        const index = sources.findIndex((s) => s.text.includes(excerpt));
-        const source = sources[index];
-        const followup = sources[index - 1]?.text ?? "";
-        if (
-          !source ||
-          (retraction && retraction.stamp >= source.stamp) ||
-          !supportsCorrection(source.text, excerpt, followup)
-        ) {
+        if (!messages.some((s) => (!typed || s.user) && s.text.includes(excerpt))) {
           throw new Error(
-            "A correction needs a confirmed statement quoted from the new messages. Nothing was published.",
+            "A correction needs an exact quote from the new messages. Nothing was published.",
           );
         }
       }

@@ -169,25 +169,16 @@ export const ConversationPlan = Type.Object(
 
 export type ConversationPlan = Static<typeof ConversationPlan>;
 
-const replaces = Type.Array(CorrectionRef, {
-  description:
-    "Copy every obsolete correctionRef from knowledge_grep for a confirmed change or fulfilled promise. Otherwise use [].",
-  uniqueItems: true,
-});
-
-function conversationLessons<T extends typeof replaces>(targets: T) {
-  return Type.Array(
-    Type.Object(
-      {
-        ...RememberItem.properties,
-        excerpt: Type.String({ ...RememberInput.properties.excerpt, description: excerptGuidance }),
-        replaces: targets,
-      },
-      { additionalProperties: false },
-    ),
-    { maxItems: 24 },
-  );
-}
+const replaces = Type.Array(
+  Type.Object(
+    { correctionRef: CorrectionRef, quote: Type.String({ minLength: 1 }) },
+    { additionalProperties: false },
+  ),
+  {
+    description: "For each obsolete claim, copy its knowledge_grep correctionRef and quote its text.",
+    uniqueItems: true,
+  },
+);
 
 export const FinishConversationInput = Type.Object(
   {
@@ -202,18 +193,24 @@ export const FinishConversationInput = Type.Object(
       maximum: 8_640_000_000_000_000,
       description: "Last processed message time in ms. Verify saved through on refresh.",
     }),
-    lessons: conversationLessons(Type.Optional(replaces)),
+    lessons: Type.Array(
+      Type.Object(
+        {
+          ...RememberItem.properties,
+          excerpt: Type.String({ ...RememberInput.properties.excerpt, description: excerptGuidance }),
+          replaces: Type.Optional(replaces),
+        },
+        { additionalProperties: false },
+      ),
+      { maxItems: 24 },
+    ),
   },
-  { additionalProperties: false },
-);
-export const FinishConversationToolInput = Type.Object(
-  { ...FinishConversationInput.properties, lessons: conversationLessons(replaces) },
   { additionalProperties: false },
 );
 export type FinishConversationInput = Static<typeof FinishConversationInput>;
 
 const refreshInstruction =
-  "For recoverBoundary with only the saved message after a full read, call knowledge_finish_conversation with the same sessionKey, through and lessons: [].";
+  "On recoverBoundary alone after a full read, finish with the same sessionKey, through and lessons: [].";
 
 export const conversationTools = {
   plan_conversations: {
@@ -225,7 +222,7 @@ export const conversationTools = {
   },
   finish_conversation: {
     kind: "action",
-    description: `Save cited lessons and checkpoint together after a complete, nonempty read. Use [] for no new lessons. ${refreshInstruction} On alreadyPublished count only a new checkpointReceipt.`,
+    description: `Save cited lessons and checkpoint after a complete nonempty read. Use [] for no lessons. On alreadyPublished count only a new checkpointReceipt.`,
     input: FinishConversationInput,
     output: Type.Object(
       {
