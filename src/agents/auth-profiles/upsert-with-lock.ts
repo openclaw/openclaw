@@ -479,7 +479,8 @@ export async function upsertAuthProfileWithLock(
           store.profiles[params.profileId] = replaceAuthProfileAuthorization(credential);
         }
         const existingStats =
-          store.usageStats?.[params.profileId] ?? sharedStore?.usageStats?.[params.profileId];
+          store.usageStats?.[params.profileId] ??
+          (sharedStore?.profiles[params.profileId] ? {} : undefined);
         if (params.resetFailureState && existingStats) {
           store.usageStats = {
             ...store.usageStats,

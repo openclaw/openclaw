@@ -117,7 +117,7 @@ export async function saveModelProviderApiKey(params: {
   const configuredId = params.profileId ? undefined : configuredKey(config);
   if (agentOnly && configuredId && configuredBinding(config, configuredId) !== undefined) {
     throw new ProviderKeySetInConfigError(
-      `Nothing was saved. The ${provider} key is set in config, so every agent uses it. Change it in Settings → Models`,
+      `Nothing was saved. The ${provider} key is set in config for all agents. Change it in Settings → Models`,
     );
   }
   const connectionId = agentOnly ? undefined : configuredId;

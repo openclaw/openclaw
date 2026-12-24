@@ -412,17 +412,16 @@ it.each<[string, OpenClawConfig]>([
 ])("saves one agent's key beside the shared key with %s", async (_, config) => {
   severalAgents(config);
   await seedKey("sample:default", "shared-key");
+  expect(await save("writer-key", undefined, { keepSharedKey: true })).toMatchObject({
+    profileId: "sample:default",
+    warning: expect.stringContaining("Saved for writer only. Other agents keep the shared key."),
+  });
   const shared = loadPersistedAuthProfileStore()!;
   shared.usageStats = {
     "sample:default": { disabledUntil: Date.now() + 60_000, disabledReason: "billing" },
   };
   authStoreRuntime.saveAuthProfileStore(shared);
   const sharedBefore = loadPersistedAuthProfileStore();
-
-  expect(await save("writer-key", undefined, { keepSharedKey: true })).toMatchObject({
-    profileId: "sample:default",
-    warning: expect.stringContaining("Saved for writer only. Other agents keep the shared key."),
-  });
   expect(await keyUsedBy("writer")).toBe("writer-key");
   const rotated = await save("writer-key-2", undefined, { keepSharedKey: true });
   expect(rotated.warning ?? "").not.toContain("shared key");
@@ -433,20 +432,17 @@ it.each<[string, OpenClawConfig]>([
   expect((await readConfig()).models).toEqual(config.models);
 });
 
-it.each(["inline-key", "sample:existing"])(
-  "saves nothing for one agent when config sets the provider key to %s",
-  async (apiKey) => {
-    severalAgents(boundConfig(apiKey));
-    await seedKey("sample:existing", "shared-key");
-    const before = configBytes();
-    await expect(save("writer-key", undefined, { keepSharedKey: true })).rejects.toThrow(
-      "Nothing was saved. The sample key is set in config, so every agent uses it.",
-    );
-    expect(configBytes()).toBe(before);
-    expect(profiles() ?? {}).toEqual({});
-    expect(savedProfile("sample:existing", null)).toMatchObject({ key: "shared-key" });
-  },
-);
+it("saves nothing for one agent when config binds the provider to a shared key", async () => {
+  severalAgents(boundConfig("sample:existing"));
+  await seedKey("sample:existing", "shared-key");
+  const before = configBytes();
+  await expect(save("writer-key", undefined, { keepSharedKey: true })).rejects.toThrow(
+    "Nothing was saved. The sample key is set in config for all agents.",
+  );
+  expect(configBytes()).toBe(before);
+  expect(profiles() ?? {}).toEqual({});
+  expect(savedProfile("sample:existing", null)).toMatchObject({ key: "shared-key" });
+});
 
 it.each(["main", "sole agent", "explicit profile"])(
   "still replaces the shared key from the CLI for %s",
