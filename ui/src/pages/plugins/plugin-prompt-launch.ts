@@ -359,45 +359,26 @@ export function createPluginPromptLaunch(host: {
             installed = inspectedClawHubRelease(owner, read)?.plugin;
             verified = installed && matchingClawHubRelease(installed, owner.clawhubPackage);
           }
-          if (
-            verified?.recommendedPrompts?.length &&
-            catalog.detail.selectedRelease?.version !== verified.version
-          ) {
-            catalog = await loadPluginDiscoveryDetail(
-              scope.client,
-              catalogId,
-              controller.signal,
-              verified.version,
-            );
-          }
-        }
-        if (!isCurrent() || catalog.plugin.id !== catalogId || findInstalled(catalog) !== owner) {
-          return;
         }
         if (catalog.detail.remoteError) {
-          reportLookupFailure();
-          return;
-        }
-        if (catalog.detail.origin !== "clawhub") {
-          return;
-        }
-        if (
-          installedBundle &&
-          (!installed ||
-            installedClawHubFamily(installed, catalog) !== "bundle-plugin" ||
+          if (
             !verified ||
-            verified.packageName !== catalog.detail.packageName ||
-            verified.version !== catalog.detail.selectedRelease?.version)
-        ) {
+            !catalog.plugin.local.installed ||
+            catalog.plugin.local.pluginId !== owner?.id
+          ) {
+            reportLookupFailure();
+            return;
+          }
+        } else if (catalog.detail.origin !== "clawhub") {
           return;
         }
+        const publishedPrompts = installedBundle
+          ? verified?.recommendedPrompts
+          : catalog.detail.recommendedPrompts;
         const encoder = new TextEncoder();
-        prompt = catalog.detail.recommendedPrompts?.find(
+        prompt = publishedPrompts?.find(
           (text) => bytesToHex(sha256(encoder.encode(text))) === example,
         );
-        if (installedBundle && prompt && !verified?.recommendedPrompts?.includes(prompt)) {
-          return;
-        }
       } catch {
         reportLookupFailure();
         return;

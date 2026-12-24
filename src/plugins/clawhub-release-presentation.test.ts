@@ -225,6 +225,9 @@ it("follows version cursors past newer native releases and validates the histori
         nextCursor: "older",
       };
     }
+    if (!path?.includes("/versions/")) {
+      return { package: { ...pkg, stats: { versions: 12 } } };
+    }
     const v = path?.split("/").at(-1);
     return {
       package: pkg,
@@ -247,7 +250,7 @@ it("follows version cursors past newer native releases and validates the histori
         skipAuth: true,
       }),
     );
-    expect(read).toHaveBeenCalledTimes(4);
+    expect(read).toHaveBeenCalledTimes(5);
   } finally {
     read.mockRestore();
   }
@@ -269,6 +272,9 @@ it("ignores a later publication of identical bytes before accepting historical p
         items: [{ version: "1.2.3" }, { version: "2.0.0" }, { version: "1.2.5" }],
         nextCursor: null,
       };
+    }
+    if (!path?.includes("/versions/")) {
+      return { package: { ...pkg, stats: { versions: 3 } } };
     }
     const candidateVersion = path?.split("/").at(-1);
     const createdAt = Date.parse(candidateVersion === "1.2.5" ? "2026-01-01" : "2026-01-03");
@@ -324,6 +330,9 @@ it.each(["ambiguous", "pinned", "oversized-readme"])(
         if (path === `${basePath}/versions`) {
           return { items, nextCursor: null };
         }
+        if (path === basePath) {
+          return { package: { ...pkg, stats: { versions: items.length } } };
+        }
         const selected = search?.version ?? path?.split("/").at(-1);
         return {
           package: pkg,
@@ -347,6 +356,38 @@ it.each(["ambiguous", "pinned", "oversized-readme"])(
       expect(
         read.mock.calls.every(([params]) => params.skipAuth && !params.path?.endsWith("/detail")),
       ).toBe(true);
+    } finally {
+      read.mockRestore();
+    }
+  },
+);
+
+it.each([2, undefined])(
+  "rejects incomplete or unaccounted public history (package total: %s)",
+  async (total) => {
+    const digest = "a".repeat(64);
+    const read = vi.spyOn(client, "fetchClawHubJson").mockImplementation(async ({ path }) => {
+      if (path?.endsWith("/versions")) {
+        return { items: [{ version: "1.2.3", createdAt: 1 }], nextCursor: null };
+      }
+      if (path?.endsWith("/versions/1.2.3")) {
+        return {
+          package: pkg,
+          version: { version: "1.2.3", sha256hash: digest, pluginManifestSummary: summary },
+        };
+      }
+      return { package: { ...pkg, stats: { versions: total } } };
+    });
+    try {
+      expect(
+        await recoverInstalledClawHubRelease({
+          baseUrl: registry,
+          packageName,
+          version: "1.2.3",
+          integrity: digest,
+          pinned: false,
+        }),
+      ).toBeUndefined();
     } finally {
       read.mockRestore();
     }

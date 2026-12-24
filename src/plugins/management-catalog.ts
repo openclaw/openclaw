@@ -142,6 +142,28 @@ export function resolvePluginIconSource(params: {
   return undefined;
 }
 
+function installedPublisherSource(
+  installRecord?: PluginInstallRecord,
+): ManagedPluginClawHubIconSource | undefined {
+  if (
+    installRecord?.source !== "clawhub" ||
+    !installRecord.clawhubUrl ||
+    !installRecord.clawhubPackage
+  ) {
+    return undefined;
+  }
+  const spec = parseClawHubPluginSpec(installRecord.resolvedSpec ?? installRecord.spec ?? "");
+  if (spec && spec.name !== installRecord.clawhubPackage) {
+    return undefined;
+  }
+  return {
+    kind: "clawhub",
+    baseUrl: resolveClawHubBaseUrl(installRecord.clawhubUrl),
+    packageName: installRecord.clawhubPackage,
+    publisherOnly: true,
+  };
+}
+
 export async function resolvePluginIconSources(params: {
   metadata: PluginMetadataSnapshot;
   pluginId: string;
@@ -187,13 +209,11 @@ export async function resolvePluginIconSources(params: {
         file,
       });
     }
-    if (release && installRecord?.clawhubUrl) {
-      candidates.push({
-        kind: "clawhub",
-        baseUrl: resolveClawHubBaseUrl(installRecord.clawhubUrl),
-        packageName: release.packageName,
-        publisherOnly: true,
-      });
+    const publisher =
+      (release || (!installRecord?.integrity && !installRecord?.clawhubReleasePresentation)) &&
+      installedPublisherSource(installRecord);
+    if (publisher) {
+      candidates.push(publisher);
     }
     return candidates;
   }
@@ -713,7 +733,11 @@ export function resolveInstalledPluginPresentation(params: {
     recommendedPrompts: release?.recommendedPrompts ?? manifest?.recommendedPrompts,
     clawhubBundle,
     hasReleaseIconSource: Boolean(
-      release?.iconUrl || lookup || (release && params.installRecord?.clawhubUrl),
+      release?.iconUrl ||
+      lookup ||
+      ((release ||
+        (!params.installRecord?.integrity && !params.installRecord?.clawhubReleasePresentation)) &&
+        installedPublisherSource(params.installRecord)),
     ),
     legacyRelease,
   };

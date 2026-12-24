@@ -36,7 +36,14 @@ export function installedClawHubFamily(
   const fromClawHub = inspection
     ? inspection.plugin.id === owner.id && inspection.source?.kind === "clawhub"
     : Boolean(owner.clawhubPackage);
-  return owner.clawhubFamily ?? (fromClawHub ? catalog?.plugin.catalog.family : undefined);
+  return (
+    owner.clawhubFamily ??
+    (matchingClawHubRelease(owner, owner.clawhubPackage)
+      ? "bundle-plugin"
+      : fromClawHub
+        ? catalog?.plugin.catalog.family
+        : undefined)
+  );
 }
 
 export function canRecoverInstalledClawHubRelease(

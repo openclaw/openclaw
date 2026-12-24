@@ -243,7 +243,9 @@ describe("managed plugin inspection", () => {
         .mockImplementation(async ({ path }) =>
           path?.endsWith("/versions")
             ? history
-            : response(path?.includes("/versions/") ? (path.split("/").at(-1) ?? "") : published),
+            : path?.includes("/versions/")
+              ? response(path.split("/").at(-1) ?? "")
+              : { package: { name: packageName, stats: { versions: history.items.length } } },
         );
       const inspect = () => inspectManagedPlugin({ config: {}, env: {}, pluginId: id });
       const cold = await inspect();

@@ -381,10 +381,7 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       expect(await gateway.getRequests("plugins.setEnabled")).toHaveLength(0);
       await proof(page, "desktop-handoff-draft");
       expect((await gateway.getRequests("plugins.catalog.get")).map((read) => read.params)).toEqual(
-        [
-          { id: calendarDiscoveryPlugin.id },
-          { id: calendarDiscoveryPlugin.id, version: installed.version },
-        ],
+        [{ id: calendarDiscoveryPlugin.id }],
       );
       expect(await gateway.getRequests("plugins.inspect")).toHaveLength(0);
       expect(new URL(page.url()).searchParams.has("tryPrompt")).toBe(false);
@@ -400,6 +397,62 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       await context.close();
     }
   });
+  it.each(["latest available", "latest unavailable"] as const)(
+    "opens the verified installed example without its oversized README: %s",
+    async (preview) => {
+      const context = await newContext();
+      const page = await context.newPage();
+      const owner = { ...cachedInstalled([prompts[1]]), recommendedPrompts: [prompts[2]] };
+      const latest = publishedRelease("2.0.0", [prompts[0], prompts[1]]);
+      const unavailable = {
+        ...latest,
+        plugin: { ...latest.plugin, catalog: { ...latest.plugin.catalog, family: undefined } },
+        detail: {
+          ...latest.detail,
+          origin: "local",
+          remoteError: "ClawHub README preview returned HTTP 413",
+          selectedRelease: null,
+          recommendedPrompts: undefined,
+        },
+      };
+      const gateway = await installMockGateway(page, {
+        featureMethods: methods,
+        methodResponses: {
+          ...responses(owner),
+          "plugins.list": inventory([owner]),
+          "plugins.catalog.get": {
+            cases: [
+              { match: { id: owner.catalogId, version: owner.version }, response: unavailable },
+              {
+                match: { id: owner.catalogId },
+                response: preview === "latest available" ? latest : unavailable,
+              },
+            ],
+          },
+        },
+      });
+      try {
+        if (preview === "latest available") {
+          for (const other of [prompts[0], prompts[2]]) {
+            await page.goto(new URL(tryPath(other), server.baseUrl).href);
+            const displayed = recommendation(page).first();
+            await displayed.or(composer(page)).first().waitFor();
+            expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
+            expect(await displayed.textContent()).toContain(prompts[1]);
+          }
+        }
+        await page.goto(new URL(tryPath(prompts[1]), server.baseUrl).href);
+        await composer(page).or(recommendation(page).first()).first().waitFor();
+        expect(await gateway.getRequests("sessions.create")).toHaveLength(1);
+        await expectUnsent(page, gateway, prompts[1]);
+        expect(
+          (await gateway.getRequests("plugins.catalog.get")).map((read) => read.params),
+        ).toEqual([{ id: owner.catalogId }]);
+      } finally {
+        await context.close();
+      }
+    },
+  );
   it.each(["settings", "desktop"] as const)(
     "targets the selected installed child when siblings share one catalog ID: %s",
     async (entry) => {
@@ -517,10 +570,13 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       });
       try {
         await page.goto(new URL(tryPath(valid ? prompts[1] : prompts[0]), server.baseUrl).href);
-        await gateway.waitForRequest("plugins.catalog.get", { match: pinned });
         if (valid) {
           await expectUnsent(page, gateway, prompts[1]);
+          expect(
+            (await gateway.getRequests("plugins.catalog.get")).map((read) => read.params),
+          ).toEqual([{ id: plugin.catalogId }]);
         } else {
+          await gateway.waitForRequest("plugins.catalog.get", { match: pinned });
           await page
             .getByRole("switch", { name: "Calendar Plus", checked: true, exact: true })
             .waitFor();
@@ -538,11 +594,15 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
     async (stale) => {
       const context = await newContext();
       const page = await context.newPage();
+      const owner = cachedInstalled([prompts[0]]);
+      if (stale === "wrong release") {
+        owner.clawhubRelease.version = "2.0.0";
+      }
       const gateway = await installMockGateway(page, {
         featureMethods: methods,
         methodResponses: {
           ...responses(),
-          "plugins.list": inventory([cachedInstalled([prompts[0]])]),
+          "plugins.list": inventory([owner]),
           "plugins.catalog.get": publishedRelease(
             stale === "wrong release" ? "2.0.0" : installed.version,
           ),
@@ -749,7 +809,7 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       await page.goto(new URL(tryPath(prompts[1]), server.baseUrl).href);
       await expectUnsent(page, gateway, prompts[1]);
       expect((await gateway.getRequests("plugins.catalog.get")).map((read) => read.params)).toEqual(
-        [{ id: calendarDiscoveryPlugin.id }, { id: calendarDiscoveryPlugin.id, version }],
+        [{ id: calendarDiscoveryPlugin.id }],
       );
     } finally {
       await context.close();

@@ -132,6 +132,7 @@ export async function recoverInstalledClawHubRelease(
   const versions = new Set<string>();
   let match: ClawHubReleasePresentation | undefined;
   let filesOnly: string | undefined;
+  let packageResponse: Record<string, unknown> | undefined;
   try {
     if (lookup.pinned) {
       if (!lookup.version || !isExactRegistryVersion(lookup.version)) {
@@ -140,6 +141,7 @@ export async function recoverInstalledClawHubRelease(
       versions.add(lookup.version);
     } else {
       const cursors = new Set<string>();
+      const listed = new Set<string>();
       let cursor: string | undefined;
       do {
         if (
@@ -167,11 +169,16 @@ export async function recoverInstalledClawHubRelease(
         }
         for (const item of page.items) {
           const row = asRecord(item);
+          if (
+            typeof row.version !== "string" ||
+            !isExactRegistryVersion(row.version) ||
+            listed.has(row.version)
+          ) {
+            return undefined;
+          }
+          listed.add(row.version);
           if (typeof row.createdAt === "number" && row.createdAt > installedAt) {
             continue;
-          }
-          if (typeof row.version !== "string" || !isExactRegistryVersion(row.version)) {
-            return undefined;
           }
           versions.add(row.version);
           if (versions.size > MAX_RELEASE_LOOKUPS) {
@@ -180,6 +187,12 @@ export async function recoverInstalledClawHubRelease(
         }
         cursor = page.nextCursor || undefined;
       } while (cursor);
+      packageResponse = asRecord(await fetchClawHubJson<unknown>({ ...requests, path }));
+      const registryPackage = asRecord(packageResponse.package);
+      const publicationCount = asRecord(registryPackage.stats).versions;
+      if (registryPackage.name !== packageName || publicationCount !== listed.size) {
+        return undefined;
+      }
     }
     for (const version of versions) {
       if (signal.aborted) {
@@ -237,7 +250,8 @@ export async function recoverInstalledClawHubRelease(
     return match;
   }
   try {
-    const response = asRecord(await fetchClawHubJson<unknown>({ ...requests, path }));
+    const response =
+      packageResponse ?? asRecord(await fetchClawHubJson<unknown>({ ...requests, path }));
     const pkg = asRecord(response.package);
     if (pkg.name === packageName) {
       const url = (value: unknown) =>

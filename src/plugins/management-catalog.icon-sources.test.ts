@@ -103,7 +103,7 @@ it("retains the installed file and offers only the recorded release for a legacy
       { ...legacy, integrity: undefined, spec: "clawhub:@example/maps@2.0.0" },
       { file: false },
     ),
-  ).toEqual([]);
+  ).toEqual([{ kind: "clawhub", baseUrl, packageName, publisherOnly: true }]);
   expect(
     await sources({ ...legacy, spec: "clawhub:@example/maps@2.0.0" }, { file: false }),
   ).toEqual([
@@ -161,6 +161,7 @@ it("uses the installed file without repeating an already prepared iconless looku
   const fetch = vi
     .spyOn(client, "fetchClawHubJson")
     .mockResolvedValueOnce({ items: [{ version }], nextCursor: null })
+    .mockResolvedValueOnce({ package: { name: packageName, stats: { versions: 1 } } })
     .mockResolvedValue({
       package: { name: packageName, family: "bundle-plugin" },
       version: { version, sha256hash: integrity },
@@ -172,5 +173,12 @@ it("uses the installed file without repeating an already prepared iconless looku
     publisher,
   ]);
   expect(await sources(legacy, { file: false })).toEqual([publisher]);
-  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(fetch).toHaveBeenCalledTimes(3);
+});
+
+it("keeps publisher-only fallback for a legacy receipt without a digest", async () => {
+  const legacy = { ...receipt, clawhubReleasePresentation: undefined };
+  expect(await sources(legacy, { file: false })).toEqual([
+    { kind: "clawhub", baseUrl, packageName, publisherOnly: true },
+  ]);
 });
