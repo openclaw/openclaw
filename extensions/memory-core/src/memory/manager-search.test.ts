@@ -69,6 +69,22 @@ itWithTrigramFts("counts every query word before promoting mixed-script matches"
   expect(hits.map((hit) => hit.id)).not.toContain("fewer");
 });
 
+itWithTrigramFts("requires every exact word when looking behind partial matches", async () => {
+  const { db, search } = createKeywordSearch("trigram");
+  const notes = [
+    ["a", "before support"],
+    ["b", "before support"],
+    ["c", "beforehand port reference"],
+    ["d", "beforehand port reference"],
+    ["exact", `before port ${"other ".repeat(100)}`],
+  ] as const;
+  for (const [id, text] of notes) {
+    insertKeywordFixture(db, { id, path: `memory/${id}.md`, text });
+  }
+  const hits = await search("before port", { limit: 2, boostFallbackRanking: true });
+  expect(hits.map((hit) => hit.id)).toContain("exact");
+});
+
 itWithTrigramFts(
   "keeps notes with short CJK words when a longer word fills the candidates",
   async () => {

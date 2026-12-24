@@ -559,6 +559,7 @@ export async function searchKeyword(
         ]
           .filter(
             (word) =>
+              !params.matchAny ||
               prioritizeCoverage ||
               !/^\p{L}{3,}$/u.test(word) ||
               extractKeywords(word, params).length > 0,
