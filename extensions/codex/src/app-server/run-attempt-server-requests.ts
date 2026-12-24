@@ -131,8 +131,8 @@ export function createCodexAttemptServerRequestController(
           turnId,
           autoApproveMcpTools: autoApprove,
           projectedMcpServers: runtime.bundleMcpThreadConfig.configPatch?.mcp_servers,
-          getActiveMcpToolCall: (serverName, scope) =>
-            projector?.getActiveMcpToolCall(serverName, scope),
+          getActiveMcpToolCall: (serverName, lookupScope) =>
+            projector?.getActiveMcpToolCall(serverName, lookupScope),
           pluginAppPolicyContext: resourceState.thread.pluginAppPolicyContext,
           ...(computerUseConfig.enabled
             ? { computerUseMcpServerName: computerUseConfig.mcpServerName }
