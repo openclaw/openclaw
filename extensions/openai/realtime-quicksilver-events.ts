@@ -13,7 +13,7 @@ export type OpenAIQuicksilverInboundEvent =
   | { kind: "audio"; data: string }
   | { kind: "transcript-delta"; role: "user" | "assistant"; text: string }
   | { kind: "transcript-done"; role: "user" | "assistant"; text: string }
-  | { kind: "delegation"; id: string; prompt?: string }
+  | { kind: "delegation"; id: string; prompt?: string; userTurnId?: string }
   | { kind: "error"; fatalAuth: boolean }
   | { kind: "unknown"; eventType: string };
 
@@ -72,12 +72,14 @@ const framelessSchemas = new Map<string, z.ZodType<OpenAIQuicksilverInboundEvent
           type: z.literal("delegation"),
           target: z.literal("client"),
           id: z.string().min(1),
+          user_bidi_turn_id: z.string().min(1).max(512).optional().catch(undefined),
           content: z.array(z.object({ type: z.string(), text: z.string().optional() })).optional(),
         }),
       })
       .transform(({ item }) => ({
         kind: "delegation",
         id: item.id,
+        ...(item.user_bidi_turn_id?.trim() ? { userTurnId: item.user_bidi_turn_id } : {}),
         prompt: (item.content ?? [])
           .filter((part) => part.type === "input_text")
           .map((part) => part.text ?? "")
