@@ -286,12 +286,15 @@ it("serves the covering scan, not the prior catalog, when a newer edit drops the
   vi.useRealTimers();
   let changeEvents = 0;
   const open = directoryWatch.watchDirectory;
+  const admitted = Promise.withResolvers<void>();
   vi.spyOn(directoryWatch, "watchDirectory").mockImplementation((dir, listener, recursive) =>
     open(
       dir,
       (event, filename) => {
         listener(event, filename);
-        if (event === "change") {
+        if (event === "change" && filename === undefined) {
+          admitted.resolve();
+        } else if (event === "change") {
           changeEvents++;
         }
       },
@@ -300,6 +303,9 @@ it("serves the covering scan, not the prior catalog, when a newer edit drops the
   );
   await write("Initial");
   expect(await descriptions()).toEqual(["Initial"]);
+  // Staging edits before watch admission would let the filename-less
+  // admission callback satisfy the change-event waits below.
+  await withinTest(admitted.promise, AbortSignal.timeout(10_000));
   const gates = [pauseAfter(() => Promise.resolve()), pauseAfter(() => Promise.resolve())];
   // oxlint-disable-next-line typescript/unbound-method
   const run = WorkerTaskPoolCore.prototype.run;

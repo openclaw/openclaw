@@ -66,7 +66,6 @@ type Scan = {
   progress: Promise<void>;
   refreshEpoch: number;
   generations?: Map<string, number>;
-  droppedResults?: Map<string, WorkspaceSkillSources>;
 };
 type Source = {
   selection: SkillsDiscoverySourceSelection;
@@ -247,17 +246,6 @@ async function settlePublishedSource({
     }
     const scan = source.scan ?? findWorkspaceScan(source) ?? state.scan ?? startScan();
     await scan.progress;
-    const dropped = scan.droppedResults?.get(key);
-    const droppedGeneration = scan.generations?.get(key);
-    if (
-      dropped &&
-      droppedGeneration !== undefined &&
-      droppedGeneration >= requiredGeneration &&
-      scan.refreshEpoch === state.refreshEpoch &&
-      state.sources.get(key) === source
-    ) {
-      return dropped;
-    }
   }
   return undefined;
 }
@@ -280,7 +268,6 @@ function startScan(): Scan {
   const scan: Scan = {
     progress: progress.promise,
     refreshEpoch: state.refreshEpoch,
-    droppedResults: new Map(),
   };
   const releasedRequests = new Int32Array(
     new SharedArrayBuffer(selected.length * Int32Array.BYTES_PER_ELEMENT),
@@ -354,75 +341,52 @@ function startScan(): Scan {
     );
     const currentObservations: Source[] = [];
     const recovered: Source[] = [];
-    for (const result of results) {
-      const source = state.sources.get(result.key);
-      if (
-        !source ||
-        source !== selected.find(([key]) => key === result.key)?.[1] ||
-        source.scan !== scan
-      ) {
-        continue;
-      }
-      if (source.dirty) {
-        for (const entry of [...result.sources.entries, ...result.sources.executionEntries]) {
-          entry.skill = shareCatalogSkill(entry.skill);
-        }
-        scan.droppedResults?.set(result.key, result.sources);
-        // Publish the covering scan instead of leaving the older catalog in
-        // place: a newer edit is already pending (dirty stays set, so the
-        // follow-up scan still runs and replaces this), but readers that
-        // settle against this scan must observe its contents, not the
-        // catalog from before the request.
-        if (source.fingerprint !== undefined && source.fingerprint !== result.fingerprint) {
-          changed.add(source.workspaceDir);
-        }
-        source.sources = result.sources;
-        source.publishedGeneration = scanGenerations.get(result.key) ?? source.changeGeneration;
-        source.publishedRefreshEpoch = scan.refreshEpoch;
-        source.fingerprint = result.fingerprint;
-        continue;
-      }
+    const applyResult = (result: SkillsDiscoveryResult, covering: boolean) => {
+      const source = state.sources.get(result.key)!;
       if (source.fingerprint !== undefined && source.fingerprint !== result.fingerprint) {
         changed.add(source.workspaceDir);
       }
-      const resourceVersion = getSkillsResourceVersion(source.workspaceDir);
-      const current = resourceVersions.get(source.workspaceDir) === resourceVersion;
-      const { syncedContentDigest: digest, syncedContentStamp: stamp } = result;
-      const contentChanged = digest === undefined || source.syncedContentDigest !== digest;
-      if (contentChanged) {
-        const peers =
-          current && stamp !== undefined && !source.sources && !source.unavailable
-            ? previouslyObserved.filter((peer) => peer.workspaceDir === source.workspaceDir)
-            : [];
-        if (
-          peers.length === 0 ||
-          peers.some(
-            (peer) =>
-              peer.unavailable ||
-              peer.syncedContentVersion !== resourceVersion ||
-              peer.syncedContentDigest !== digest ||
-              peer.syncedContentStamp !== stamp ||
-              peer.fingerprint !== result.fingerprint,
-          )
-        ) {
-          syncedContentChanged.add(source.workspaceDir);
+      if (!covering) {
+        const resourceVersion = getSkillsResourceVersion(source.workspaceDir);
+        const current = resourceVersions.get(source.workspaceDir) === resourceVersion;
+        const { syncedContentDigest: digest, syncedContentStamp: stamp } = result;
+        const contentChanged = digest === undefined || source.syncedContentDigest !== digest;
+        if (contentChanged) {
+          const peers =
+            current && stamp !== undefined && !source.sources && !source.unavailable
+              ? previouslyObserved.filter((peer) => peer.workspaceDir === source.workspaceDir)
+              : [];
+          if (
+            peers.length === 0 ||
+            peers.some(
+              (peer) =>
+                peer.unavailable ||
+                peer.syncedContentVersion !== resourceVersion ||
+                peer.syncedContentDigest !== digest ||
+                peer.syncedContentStamp !== stamp ||
+                peer.fingerprint !== result.fingerprint,
+            )
+          ) {
+            syncedContentChanged.add(source.workspaceDir);
+          }
         }
-      }
-      if (
-        current &&
-        stamp !== undefined &&
-        (contentChanged ||
-          (source.syncedContentStamp === stamp && source.syncedContentVersion === resourceVersion))
-      ) {
-        currentObservations.push(source);
-      } else {
-        source.syncedContentVersion = undefined;
-      }
-      source.syncedContentDigest = digest;
-      source.syncedContentStamp = stamp;
-      if (source.unavailable) {
-        source.unavailable = false;
-        recovered.push(source);
+        if (
+          current &&
+          stamp !== undefined &&
+          (contentChanged ||
+            (source.syncedContentStamp === stamp &&
+              source.syncedContentVersion === resourceVersion))
+        ) {
+          currentObservations.push(source);
+        } else {
+          source.syncedContentVersion = undefined;
+        }
+        source.syncedContentDigest = digest;
+        source.syncedContentStamp = stamp;
+        if (source.unavailable) {
+          source.unavailable = false;
+          recovered.push(source);
+        }
       }
       if (result.plan && source.selection.plan) {
         const input = source.selection.plan.input;
@@ -437,6 +401,29 @@ function startScan(): Scan {
       source.fingerprint = result.fingerprint;
       source.watchDirectories = result.watchDirectories;
       observeSource(source);
+    };
+    for (const result of results) {
+      const source = state.sources.get(result.key);
+      if (
+        !source ||
+        source !== selected.find(([key]) => key === result.key)?.[1] ||
+        source.scan !== scan
+      ) {
+        continue;
+      }
+      if (source.dirty) {
+        // A newer edit landed while this scan ran, so this result is stale
+        // relative to that edit but still covers the generation readers are
+        // settling against. Publish it through the normal commit path
+        // (plan cache, watches) instead of leaving the prior catalog in
+        // place; dirty stays set so the follow-up scan still runs and
+        // replaces it. Results from a superseded refresh epoch are dropped.
+        if (scan.refreshEpoch === state.refreshEpoch) {
+          applyResult(result, true);
+        }
+        continue;
+      }
+      applyResult(result, false);
     }
     while (state.plans.size > MAX_SOURCES) {
       state.plans.delete(state.plans.keys().next().value!);
@@ -607,7 +594,7 @@ export async function prepareSkillSourcePlan(
         source.selection.plan &&
         JSON.stringify(source.selection.plan.input) === key
       ) {
-        await settleSource({ key: sourceKey, source });
+        await settlePublishedSource({ key: sourceKey, source });
         break;
       }
     }
