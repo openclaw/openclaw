@@ -1,4 +1,5 @@
 import type { Socket } from "node:net";
+import { MAX_PAYLOAD_BYTES } from "./payload-limits.js";
 
 export type WebSocketKeepaliveSocket = {
   readonly readyState: number;
@@ -18,6 +19,8 @@ type ControlUiKeepaliveSocket = Omit<WebSocketKeepaliveSocket, "ping" | "on" | "
 
 const KEEPALIVE_INTERVAL_MS = 25_000;
 const DEFAULT_PONG_GRACE_MS = 25_000;
+const MIN_UPLOAD_BYTES_PER_SECOND = 32_000;
+const UPLOAD_PONG_EXTENSION_MS = (MAX_PAYLOAD_BYTES / MIN_UPLOAD_BYTES_PER_SECOND) * 1000;
 const CONTROL_UI_PONG_GRACE_MS = 90_000;
 const PING_WRITE_TIMEOUT_MS = 25_000;
 
@@ -30,7 +33,8 @@ export type WebSocketHeartbeatDiagnostics = PingWrite & {
 };
 
 type MissedPongHandler = (diagnostics: WebSocketHeartbeatDiagnostics) => void;
-type KeepaliveTransport = Pick<Socket, "setTimeout" | "on" | "off" | "timeout">;
+type KeepaliveTransport = Pick<Socket, "setTimeout" | "on" | "off" | "timeout"> &
+  Partial<Pick<Socket, "bytesRead">>;
 
 export function startWebSocketKeepalive(
   socket: ControlUiKeepaliveSocket,
@@ -61,6 +65,7 @@ export function startWebSocketKeepalive(
   let lastInboundAt: number | undefined;
   let lastPongAt: number | undefined;
   let pongDeadline: number | undefined;
+  let lastBytesRead = 0;
   let controlUiPongTimer: ReturnType<typeof setTimeout> | undefined;
   const clearControlUiPongTimer = () => {
     clearTimeout(controlUiPongTimer);
@@ -129,11 +134,14 @@ export function startWebSocketKeepalive(
       stop();
       return;
     }
+    const bytesRead = transport?.bytesRead ?? 0;
+    const uploadExtensionMs = bytesRead > lastBytesRead ? UPLOAD_PONG_EXTENSION_MS : 0;
+    lastBytesRead = bytesRead;
     if (awaitingPong && onMissedPong) {
       if (
         writeTimeoutActive ||
         (controlUiSocket && awaitingPong.pingWriteState === "completed") ||
-        (pongDeadline !== undefined && performance.now() < pongDeadline)
+        (pongDeadline !== undefined && performance.now() < pongDeadline + uploadExtensionMs)
       ) {
         return;
       }
