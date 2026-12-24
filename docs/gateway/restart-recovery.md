@@ -17,6 +17,12 @@ Resumed work runs as the person who started it, with their current access. If th
 sign-in is gone or was not saved, the conversation shows a refusal. Send a new message to
 continue.
 
+If the Gateway cannot check that access yet, for example while OpenClaw ID is still connecting,
+the interrupted work stays saved and continues when the check succeeds. Until then, new messages
+from the app return an "unavailable" error; send them again later, or use Stop in the app to end
+the interrupted work. Messages from connected channels, including `/stop`, wait until the check
+succeeds.
+
 ## What survives a restart
 
 | Work                                              | After the restart                                                                                                          |
@@ -49,7 +55,8 @@ The Gateway can be ready before all conversations have resumed. New messages to 
 conversation wait their turn.
 
 Look for `restart-resume` in the logs. Each entry says whether a session was resumed, skipped
-with a reason, or parked because it is still waiting. "Resumed" means the agent was asked to
+with a reason, or parked because it is still waiting. `waiting-for-access` means the person's
+access cannot be checked yet. "Resumed" means the agent was asked to
 continue, not that it finished. `resume deferred: agent database unavailable` names an agent
 whose database could not be opened; other agents are not affected.
 

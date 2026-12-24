@@ -5,6 +5,7 @@ import {
 } from "../config/sessions/session-message-rewrite.js";
 import { readPersistedMediaFacts } from "../media/media-facts.js";
 import type { PersistedUserTurnMessage } from "./user-turn-input.types.js";
+import type { RewriteAdmittedUserTurn } from "./user-turn-transcript-admission.js";
 import {
   isUserMessage,
   prepareModelPromptProjection,
@@ -85,23 +86,26 @@ export async function confirmPersistedRecording(
   admission: UserTurnTranscriptAdmissionReceipt,
   revision: string,
   assertCurrent?: () => void,
+  rewrite?: RewriteAdmittedUserTurn,
 ) {
-  const rewritten = await rewritePreparedTranscriptMessageAtAnchor(
-    admission,
-    (message) => {
-      if (
-        !isUserMessage(message) ||
-        !message.excludeFromContext ||
-        message["__openclaw"]?.chatSendRuntime?.recordingRevision !== revision
-      ) {
-        return undefined;
-      }
-      const next = { ...message };
-      delete next.excludeFromContext;
-      return next;
-    },
-    { active: "sequence", assertCurrent },
-  );
+  const confirm = (message: unknown) => {
+    if (
+      !isUserMessage(message) ||
+      !message.excludeFromContext ||
+      message["__openclaw"]?.chatSendRuntime?.recordingRevision !== revision
+    ) {
+      return undefined;
+    }
+    const next = { ...message };
+    delete next.excludeFromContext;
+    return next;
+  };
+  const rewritten = rewrite
+    ? await rewrite(confirm, assertCurrent)
+    : await rewritePreparedTranscriptMessageAtAnchor(admission, confirm, {
+        active: "sequence",
+        assertCurrent,
+      });
   if (!rewritten) {
     return undefined;
   }

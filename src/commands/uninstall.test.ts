@@ -183,16 +183,25 @@ describe("uninstallCommand", () => {
     await runUninstall({ service: true });
   });
 
-  it("removes an unloaded service definition before deleting user data", async () => {
-    gatewayService.isLoaded.mockResolvedValue(false);
+  it.each(["linux", "win32"] as const)(
+    "removes an unloaded service before user data on %s",
+    async (platform) => {
+      using _ = vi.spyOn(process, "platform", "get").mockReturnValue(platform);
+      gatewayService.isLoaded.mockResolvedValue(false);
 
-    await runUninstall({ all: true });
+      await runUninstall({ all: true });
 
-    expect(gatewayService.stop).not.toHaveBeenCalled();
-    expect(gatewayService.uninstall).toHaveBeenCalledOnce();
-    expect(removeStateAndLinkedPaths).toHaveBeenCalledOnce();
-    expect(removeWorkspaceDirs).toHaveBeenCalledOnce();
-  });
+      expect(gatewayService.stop).not.toHaveBeenCalled();
+      expect(gatewayService.uninstall).toHaveBeenCalledOnce();
+      expect(removeStateAndLinkedPaths).toHaveBeenCalledOnce();
+      expect(removeStateAndLinkedPaths).toHaveBeenCalledWith(
+        expect.any(Object),
+        runtime,
+        expect.objectContaining({ preserveInstallation: platform === "win32" ? "cli" : undefined }),
+      );
+      expect(removeWorkspaceDirs).toHaveBeenCalledOnce();
+    },
+  );
 
   it("preserves workspace dirs during state-only uninstall", async () => {
     await runUninstall({ state: true, dryRun: true });

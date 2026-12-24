@@ -32,6 +32,7 @@ import { formatChatHistoryLoadError, isRetryableChatReadError } from "./chat-his
 import {
   chatHistoryRequests,
   getChatHistoryLoadState,
+  invalidateChatInputHistory,
   retireChatHistoryRead,
 } from "./chat-history-state.ts";
 import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
@@ -178,6 +179,9 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     if (catalogKey) {
       void this.loadCatalogSession(catalogKey, false);
       return undefined;
+    }
+    if (options?.replaceSession) {
+      invalidateChatInputHistory(state);
     }
     if (options?.replaceSession || !state.chatRunId) {
       resetToolStream(state, { preserveStreamSegments: state.chatRunId !== null });

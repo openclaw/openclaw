@@ -19,6 +19,7 @@ import {
 } from "../config/sessions/session-source-authority.js";
 import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-store-identity.js";
 import { observeDiagnosticsTimelinePhases } from "../infra/diagnostics-timeline.js";
+import { isPendingChatRecovery } from "../infra/operator-authority-error.js";
 import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
 import { resolveSessionMethodScope } from "../shared/session-method-scopes-base.js";
 import { waitForAgentInputAdmission } from "../state/agent-database-preparation-context.js";
@@ -33,7 +34,6 @@ import { sanitizeChatSendMessageInput } from "./chat-input-sanitize.js";
 import { errorShapeFromError } from "./error-shape.js";
 import {
   admitSessionPrincipalScope,
-  assertOpenClawIdAccessRemains,
   decideOperatorAdmission,
   prepareOperatorAdmission,
   refuseSessionPrincipalAccess,
@@ -182,6 +182,7 @@ export async function prepareSessionPrincipalRunAuthority(
       admitted = await restoreSessionOperatorSource({
         context: params.context,
         profileId: params.profileId,
+        identity,
         agentId: params.agentId,
         sessionKey: params.sessionKey,
         storePath: params.storePath,
@@ -194,10 +195,6 @@ export async function prepareSessionPrincipalRunAuthority(
     }
     const bindSessionScope = recap || admitted !== undefined;
     if (!admitted) {
-      if (identity) {
-        await assertOpenClawIdAccessRemains(identity, getConfig());
-        assertCurrent();
-      }
       const facts = {
         kind: "person",
         operation: params.operation,
@@ -535,6 +532,11 @@ export async function resolveSessionMutationAuthorizationAsync({
           sessionKey: target.sessionKey,
           owner: params.context.agentDatabaseStartup,
           signal: preparationSignal,
+          rejectWhileAccessUnavailable: true,
+        })?.catch((error: unknown) => {
+          if (!isPendingChatRecovery(error)) {
+            throw error;
+          }
         });
         preparationSignal?.throwIfAborted();
         request.assertInvocationCurrent?.();

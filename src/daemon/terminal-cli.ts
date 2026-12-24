@@ -12,6 +12,11 @@ import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import { resolvePathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import { ignoreMissingPath, isMissingPathError } from "../infra/errno.js";
 import { isExecutableFileAsync, resolveExecutablePathAsync } from "../infra/executable-path.js";
+import {
+  resolveGitReleaseEntrypointForForwardingTree,
+  resolveGitReleaseEntrypointForLauncher,
+  resolveGitReleaseLauncherForEntrypoint,
+} from "../infra/git-release-paths.js";
 import { resolveRequiredHomeDir } from "../infra/home-dir.js";
 import { readPackageName } from "../infra/package-json.js";
 import { lstatIfExists } from "../infra/path-existence.js";
@@ -63,8 +68,11 @@ export async function resolveGatewayTerminalCliInstallationPaths(
   const windows = process.platform === "win32";
   const launcher = terminalCliPath(resolveStateDir(env));
   const source = await fs.realpath(launcher).catch(ignoreMissingPath);
+  const sourceStat = source ? await lstatIfExists(source) : undefined;
   const previous =
-    source && (await lstatIfExists(source))?.isFile() ? await snapshot(source) : undefined;
+    source && sourceStat?.isFile() && sourceStat.size <= 1024 * 1024
+      ? await readRegularFile({ filePath: source, maxBytes: 1024 * 1024 })
+      : undefined;
   if (!previous) {
     return [];
   }
@@ -73,9 +81,24 @@ export async function resolveGatewayTerminalCliInstallationPaths(
     return [];
   }
   const words = windows
-    ? parseCmdScriptCommandLine(text.trimEnd().split(/\r?\n/u).at(-1) ?? "")
+    ? parseCmdScriptCommandLine(text.trimEnd().split(/\r?\n/u).at(-1) ?? "", {
+        delayedExpansion: false,
+      })
     : readShellLauncherWords(text).map((word) => word.value);
   const paths = [launcher, ...words.filter((word) => path.isAbsolute(word))];
+  const { isManagedReleaseLauncher } = await import("../update/launcher.js");
+  for (const argument of paths.slice()) {
+    const entrypoint =
+      resolveGitReleaseEntrypointForForwardingTree(argument) ??
+      resolveGitReleaseEntrypointForLauncher(argument);
+    const releaseLauncher = entrypoint && resolveGitReleaseLauncherForEntrypoint(entrypoint);
+    if (entrypoint && releaseLauncher && (await isManagedReleaseLauncher(releaseLauncher, env))) {
+      const releaseRoot = path.dirname(path.dirname(entrypoint));
+      if ((await readPackageName(releaseRoot)) === "openclaw") {
+        paths.push(releaseLauncher, releaseRoot);
+      }
+    }
+  }
   const { packageRoot } = resolveDurableLayout(env);
   if ((await readPackageName(packageRoot)) === "openclaw") {
     paths.push(packageRoot);

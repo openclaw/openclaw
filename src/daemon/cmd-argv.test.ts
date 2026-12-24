@@ -28,24 +28,29 @@ describe("cmd argv helpers", () => {
     },
   );
 
-  it("round-trips mixed command lines", () => {
-    const args = [
-      "node",
-      "gateway.js",
-      "--display-name",
-      "",
-      "safe&whoami",
-      "--percent",
-      "%TEMP%",
-      "--bang",
-      "!token!",
-      "--quoted",
-      'he said "hi"',
-      "",
-    ];
-    const encoded = args.map((arg) => quoteCmdScriptArg(arg)).join(" ");
-    expect(parseCmdScriptCommandLine(encoded)).toEqual(args);
-  });
+  it.each([true, false])(
+    "round-trips mixed command lines (delayedExpansion=%s)",
+    (delayedExpansion) => {
+      const args = [
+        "node",
+        "gateway.js",
+        "--display-name",
+        "",
+        "safe&whoami",
+        "--percent",
+        "%TEMP%",
+        "--bang",
+        "!token!",
+        "C:\\tools\\Node^!\\node.exe",
+        "--quoted",
+        'he said "hi"',
+        "",
+      ];
+      const options = { delayedExpansion };
+      const encoded = args.map((arg) => quoteCmdScriptArg(arg, options)).join(" ");
+      expect(parseCmdScriptCommandLine(encoded, options)).toEqual(args);
+    },
+  );
 
   it("rejects CR/LF in command arguments", () => {
     expect(() => quoteCmdScriptArg("bad\narg")).toThrow(/Command argument cannot contain CR or LF/);

@@ -84,6 +84,15 @@ import {
 const notices = vi.hoisted(() => [] as Array<{ runId: string; kind: string; status: string }>);
 const backgroundWork = vi.hoisted(() => [] as Promise<void>[]);
 const maintenanceWarning = vi.hoisted(() => vi.fn<(message: string) => void>());
+const installGatewayTerminalCli = vi.hoisted(() =>
+  vi.fn<typeof import("../daemon/terminal-cli.js").installGatewayTerminalCli>(async () => {}),
+);
+
+// mock-isolation: Readiness fixtures must not publish host launchers or change host PATH.
+vi.mock("../daemon/terminal-cli.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../daemon/terminal-cli.js")>()),
+  installGatewayTerminalCli,
+}));
 
 // mock-isolation: Boot maintenance must not initialize the Git checkout preparation path.
 vi.mock("./prepare-git.js", () => {
@@ -627,6 +636,19 @@ it.each([
   "settles a %s activation run at readiness (already settled: %s)",
   async (status, reported) => {
     await useState("openclaw-trial-");
+    const serviceCommand = {
+      programArguments: [
+        process.execPath,
+        path.join(resolvePrefix(), "openclaw-launcher.mjs"),
+        "gateway",
+      ],
+      environment: { OPENCLAW_PROFILE: "work" },
+    };
+    if (process.platform === "win32") {
+      vi.spyOn(daemonService, "resolveGatewayService").mockReturnValue(
+        createMockGatewayService({ readCommand: vi.fn(async () => serviceCommand) }),
+      );
+    }
     const options = { env: process.env };
     openOpenClawStateDatabase(options);
     const releaseAdmission: NonNullable<UpdateRunRecord["origin"]["releaseAdmission"]> = {
@@ -708,7 +730,17 @@ it.each([
       expect(startup?.stderrTail).toContain("failed with token");
     }
     expect(await readTrial(resolvePrefix())).toMatchObject({ reported: true });
+    const terminalPublications = process.platform === "win32" && status === "succeeded" ? 1 : 0;
+    expect(installGatewayTerminalCli).toHaveBeenCalledTimes(terminalPublications);
+    if (terminalPublications) {
+      expect(installGatewayTerminalCli).toHaveBeenCalledWith({
+        env: process.env,
+        command: serviceCommand,
+        warn: expect.any(Function),
+      });
+    }
     await announceReady(null);
+    expect(installGatewayTerminalCli).toHaveBeenCalledTimes(terminalPublications);
     expect((await getUpdateRunAsync(run.runId, options))?.finishedAtMs).toBe(
       finished?.finishedAtMs,
     );
@@ -1383,6 +1415,7 @@ it("collects obsolete paths after ready but keeps same-version selected and tria
   vi.stubEnv("OPENCLAW_STATE_DIR", state);
   const prefix = resolvePrefix();
   const manifest = JSON.stringify({ name: "openclaw", version: VERSION });
+  await fs.mkdir(path.join(prefix, "releases"), { recursive: true });
   const publish = async (id: string) => {
     const staging = await allocateStaging({ id }, prefix);
     await fs.mkdir(path.join(staging.releaseRoot, "dist"), { recursive: true });

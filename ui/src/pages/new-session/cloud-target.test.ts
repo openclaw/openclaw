@@ -126,7 +126,14 @@ describe("cloud target menu", () => {
     await waitForSolid(() => expect(card.textContent).toContain("Update failed"));
     expect(card.textContent).toContain("This device is offline.");
     expect(button()?.textContent).toBe("Update");
-    expect(commands(card)).toEqual(["openclaw update", "openclaw node restart"]);
+    expect(commands(card)).toEqual([
+      "openclaw node stop",
+      "openclaw update",
+      "openclaw node start",
+    ]);
+    expect(card.querySelector("a")?.getAttribute("href")).toBe(
+      "https://docs.openclaw.ai/install/updating/automatic-updates#update-a-node-by-hand",
+    );
   });
 
   it("drops a request error once a newer update reports its result", async () => {
@@ -156,7 +163,9 @@ describe("cloud target menu", () => {
     });
     expect(card.textContent).toContain(text);
     expect(button() !== null).toBe(retry);
-    expect(commands(card)).toEqual(retry ? ["openclaw update", "openclaw node restart"] : []);
+    expect(commands(card)).toEqual(
+      retry ? ["openclaw node stop", "openclaw update", "openclaw node start"] : [],
+    );
   });
 
   it("offers an update on an older device that stays selectable", () => {
@@ -168,7 +177,33 @@ describe("cloud target menu", () => {
     });
     expect(card.textContent).toContain("older OpenClaw version than the Gateway");
     expect(button()?.textContent).toBe("Update");
+    expect(card.querySelector("a")).toBeNull();
   });
+
+  it.each(["refused", "failed"] as const)(
+    "links to the update guide when a selectable device's update is %s",
+    async (outcome) => {
+      const { card, button } = updateCard({
+        disabled: false,
+        title: undefined,
+        remediation: undefined,
+        onUpdate: () => Promise.reject(new Error("Only an admin can update another device.")),
+        updateStatus:
+          outcome === "failed"
+            ? { requestId: "request-1", phase: "failed", targetVersion: "2026.12.17" }
+            : undefined,
+      });
+      if (outcome === "refused") {
+        button()?.click();
+      }
+      await waitForSolid(() =>
+        expect(card.querySelector("a")?.getAttribute("href")).toBe(
+          "https://docs.openclaw.ai/install/updating/automatic-updates#update-a-node-by-hand",
+        ),
+      );
+      expect(commands(card)).toEqual([]);
+    },
+  );
 
   it.each([
     ["no free slots", undefined, "No session slots are available."],
@@ -189,8 +224,9 @@ describe("cloud target menu", () => {
     const { card, button } = updateCard({});
     expect(button()).toBeNull();
     expect(Array.from(card.querySelectorAll("code"), (command) => command.textContent)).toEqual([
+      "openclaw node stop",
       "openclaw update",
-      "openclaw node restart",
+      "openclaw node start",
     ]);
   });
 

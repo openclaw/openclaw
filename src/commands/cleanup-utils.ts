@@ -803,7 +803,7 @@ async function resolveStateCleanupWorkspaces(
       ? await resolveMacosInstallationPaths(cleanup.env ?? process.env, opts.preserveInstallation)
       : undefined;
   const paths = new Set([...workspaceTargets.keys(), ...(kept?.preserveInstallations ?? [])]);
-  if (opts?.preserveInstallation === "cli") {
+  if (opts?.preserveInstallation) {
     for (const installation of await resolveGatewayTerminalCliInstallationPaths({
       ...(cleanup.env ?? process.env),
       OPENCLAW_STATE_DIR: stateDir,

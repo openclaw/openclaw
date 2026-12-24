@@ -4,7 +4,10 @@ import {
   createMessageReceiptFromOutboundResults,
   type MessageReceiptPart,
 } from "openclaw/plugin-sdk/channel-outbound";
-import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
+import {
+  formatErrorMessage,
+  PlatformMessageNotDispatchedError,
+} from "openclaw/plugin-sdk/error-runtime";
 import * as mediaRuntime from "openclaw/plugin-sdk/media-runtime";
 import {
   addTestHook,
@@ -527,6 +530,98 @@ describe("Telegram send recovery conformance over HTTP", () => {
     expect(uploadedPhotos()).toEqual(["album-0.png", "album-1.png", "album-2.png"]);
     expect(requests.at(-1)!.fields.text).toBe("x".repeat(1100));
     expect(result.receipt?.platformMessageIds).toEqual(["2", "3", "4", "5"]);
+  });
+
+  it.each([
+    { rejected: [0], tries: 2, arrived: [1, 2] },
+    { rejected: [1], tries: 2, arrived: [0, 2] },
+    { rejected: [2], tries: 2, arrived: [0, 1] },
+    { rejected: [0], tries: 1, arrived: [1, 2, 0] },
+    { rejected: [0, 1, 2], tries: 2, arrived: [] },
+  ])(
+    "tells the message tool which photos of a split album arrived ($rejected rejected $tries times)",
+    async ({ rejected, tries, arrived }) => {
+      const label = (index: number) => `album-${index}.png`;
+      const attempts: string[] = [];
+      const accepted: string[] = [];
+      fixture.handleRequest = (method, fields, response) => {
+        const name =
+          method === "sendPhoto" ? resolveTelegramTestUpload(fields, "photo").name : undefined;
+        if (name) {
+          attempts.push(name);
+        }
+        const failed =
+          name !== undefined &&
+          rejected.map(label).includes(name) &&
+          attempts.filter((item) => item === name).length <= tries;
+        if (method !== "sendMediaGroup" && !failed) {
+          accepted.push(name ?? String(fields.text));
+          return false;
+        }
+        response.statusCode = 400;
+        response.end(
+          JSON.stringify({
+            ok: false,
+            error_code: 400,
+            description: failed
+              ? "Bad Request: FILE_INVALID"
+              : "Bad Request: PHOTO_INVALID_DIMENSIONS",
+          }),
+        );
+        return true;
+      };
+      const outcome = await splitAlbum("message tool").then(
+        () => "sent",
+        (error: unknown) => formatErrorMessage(error),
+      );
+      expect(accepted.filter((item) => item.endsWith(".png"))).toEqual(arrived.map(label));
+      expect(accepted.filter((item) => item === "x".repeat(1100))).toHaveLength(
+        arrived.length > 0 ? 1 : 0,
+      );
+      expect(accepted).toHaveLength(arrived.length + (arrived.length > 0 ? 1 : 0));
+      if (tries === 1) {
+        expect(outcome).toBe("sent");
+      } else {
+        expect(outcome).toContain("FILE_INVALID");
+        expect(outcome).toContain(
+          `Delivered: ${arrived.map(label).join(", ") || "nothing"}. Not delivered: ${rejected.map(label).join(", ")} (rejected by Telegram).${arrived.length > 0 ? " Don't send the delivered files again." : ""}`,
+        );
+      }
+      for (const index of rejected) {
+        expect(attempts.filter((item) => item === label(index))).toHaveLength(2);
+      }
+    },
+  );
+
+  it("tells the message tool that only the text of a refused voice note arrived", async () => {
+    fixture.handleRequest = (method, _fields, response) => {
+      if (method !== "sendVoice" && method !== "sendDocument") {
+        return false;
+      }
+      response.statusCode = 400;
+      response.end(
+        JSON.stringify({
+          ok: false,
+          error_code: 400,
+          description: `Bad Request: ${method === "sendVoice" ? "VOICE_MESSAGES_FORBIDDEN" : "DOCUMENT_INVALID"}`,
+        }),
+      );
+      return true;
+    };
+    const report = path.join(fixture.mediaDir, "report.txt");
+    await fs.writeFile(report, "report");
+    const outcome = await sendMessageTelegram("123", "Spoken text", {
+      ...mediaOptions(),
+      mediaUrls: [voicePath, report],
+      asVoice: true,
+    }).then(
+      () => "sent",
+      (error: unknown) => formatErrorMessage(error),
+    );
+    expect(outcome).toContain(
+      "Delivered: note.ogg (only its text). Not delivered: report.txt (rejected by Telegram).",
+    );
+    expectMethods("sendVoice", "sendMessage", "sendDocument", "sendDocument");
   });
 
   it.each(["reply", "message tool"] as const)(

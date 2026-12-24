@@ -510,7 +510,7 @@ function runCleanup(
 }
 
 it.each([false, true])(
-  "retains the managed terminal installation only for reset (uninstall=%s)",
+  "retains the managed terminal installation for reset and Windows uninstall (uninstall=%s)",
   async (uninstall) => {
     const state = await makeState();
     const windows = process.platform === "win32";
@@ -519,7 +519,7 @@ it.each([false, true])(
     const pkg = windows ? "npm/node_modules/openclaw" : "npm/lib/node_modules/openclaw";
     await state.writeJson(`${pkg}/package.json`, { name: "openclaw" });
     const entry = await state.writeText(`${pkg}/dist/index.js`, "cli");
-    const node = await state.writeText(`tools/runtime/node${windows ? ".exe" : ""}`, "runtime");
+    const node = await state.writeText(`tools/Node^!/node${windows ? ".exe" : ""}`, "runtime");
     const launcher = await state.writeText(`${directory}/${executable}`, "");
     const script = windows
       ? "@echo off\r\n@rem OpenClaw managed terminal CLI\r\nsetlocal DisableDelayedExpansion\r\n" +
@@ -530,11 +530,11 @@ it.each([false, true])(
       : Buffer.from(script);
     await fs.writeFile(launcher, content);
     const other = await state.writeText(`${directory}/unrelated`, "remove");
-    const otherRuntime = await state.writeText("tools/runtime/unrelated", "remove");
+    const otherRuntime = await state.writeText("tools/Node^!/unrelated", "remove");
 
     await runCleanup(uninstall, quietRuntime(), uninstall);
 
-    if (uninstall) {
+    if (uninstall && !windows) {
       for (const file of [launcher, entry, node]) {
         await expect(fs.stat(file)).rejects.toMatchObject({ code: "ENOENT" });
       }
