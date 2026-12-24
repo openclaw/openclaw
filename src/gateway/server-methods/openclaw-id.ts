@@ -422,17 +422,15 @@ async function handleAccount(opts: GatewayRequestHandlerOptions, action: string)
           state: params.state,
           code: params.code,
           onVerifiedAccount: async (account) => {
+            await service.recordVerifiedAccount(account);
             const setup = await service.localSetup().catch((error: unknown) => {
               opts.context.logGateway.warn(
                 `openclaw-id: signed in, but setup could not be prepared: ${String(error)}`,
               );
               return null;
             });
-            if (!setup) {
-              return service.recordVerifiedAccount(account);
-            }
             const connection = opts.client?.connectionSignal;
-            if (connection) {
+            if (setup && connection) {
               readGatewayRequestMutationAuthority(opts).assertCurrent();
               setup.signedIn(connection, account);
             }

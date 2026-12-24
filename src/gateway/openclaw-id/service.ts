@@ -1458,6 +1458,7 @@ export function createOpenClawIdService(params: {
     },
     onPeopleChanged: (listener: () => void) => registerListener(peopleListeners, listener),
     ...connectionAccess,
+    /** V1 shows its owner's verified profile to connected devices. V2 keeps it in the browser. */
     async recordVerifiedAccount(account: OpenClawIdAccount): Promise<void> {
       await selectProtocol();
       if (v2 === "production") {

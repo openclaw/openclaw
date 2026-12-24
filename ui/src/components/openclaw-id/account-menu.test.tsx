@@ -639,9 +639,9 @@ describe("approved OpenClaw ID account menu", () => {
     expect(menu(current).text).not.toContain("Invited by");
   });
 
-  it.each([null, "v1"] as const)("shows this browser's account before v2 (%s)", async (active) => {
+  it("shows this browser's own account before a v2 claw is linked", async () => {
     const current = status({
-      protocol: { active, offered: "v2" },
+      protocol: { active: null, offered: "v2" },
       connection: { kind: "local", accountEmail: null, accountName: null },
     });
     expect(openClawIdMenuIdentity(current)?.name).toBe("Local access");
