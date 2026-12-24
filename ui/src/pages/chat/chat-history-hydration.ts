@@ -137,6 +137,11 @@ function confirmsCompletedTurn(
       );
 }
 
+export type RecoveredChatHistory = {
+  response: ObservedChatHistoryResponse;
+  beforeReset?: ReturnType<typeof getChatSessionProjection>;
+};
+
 export async function hydrateChatHistory(
   state: ChatHistoryHost,
   client: NonNullable<ChatState["client"]>,
@@ -152,8 +157,8 @@ export async function hydrateChatHistory(
     runIds: string[],
   ) => string,
   fresh: boolean,
-  recover: (response: ObservedChatHistoryResponse) => void,
-  recovered?: ObservedChatHistoryResponse,
+  recover: (history: RecoveredChatHistory) => void,
+  recovered?: RecoveredChatHistory,
 ): Promise<ObservedChatHistoryResult | undefined> {
   const requests = chatHistoryRequests(state);
   requests.historyRead?.abort();
@@ -177,6 +182,13 @@ export async function hydrateChatHistory(
   const originalLeaf = state.chatDisplayedLeafEntryId;
   const originalCursor = state.chatHistoryCursor;
   let recovery: ChatHistoryRecovery | undefined;
+  let beforeReset = recovered?.beforeReset;
+  let recovering = false;
+  const release = () => {
+    if (requests.historyRead === read) {
+      delete requests.historyRead;
+    }
+  };
   if (
     (requests.acceptedHistory && !ownsChatInputHistory(state)) ||
     requests.windowReset?.isCurrent()
@@ -203,7 +215,7 @@ export async function hydrateChatHistory(
         )
     );
   };
-  const request = (cursor?: string, compactOpening = false) => {
+  const request = async (cursor?: string, compactOpening = false) => {
     const requestedCursor = matchesOpeningReceipt(compactOpening) ? undefined : cursor;
     const initialHistory = requests.initialHistory;
     delete requests.initialHistory;
@@ -213,8 +225,7 @@ export async function hydrateChatHistory(
     if (load.phase === "in-flight") {
       load.key = key;
     }
-    recovery = undefined;
-    return requestSharedHistory(
+    const response = await requestSharedHistory(
       sessions,
       client,
       key,
@@ -240,6 +251,8 @@ export async function hydrateChatHistory(
       compactOpening,
       fresh,
     );
+    recovery = undefined;
+    return response;
   };
   try {
     const openingStartedAt = performance.now();
@@ -292,8 +305,8 @@ export async function hydrateChatHistory(
     let compactPageRequested = compactOpening && (cursor === undefined || compactReceipt);
     let response = await (recovered
       ? Promise.resolve({
-          ...recovered,
-          observation: { ...recovered.observation, run: captureRun() },
+          ...recovered.response,
+          observation: { ...recovered.response.observation, run: captureRun() },
         })
       : request(cursor, compactOpening));
     const openingMs = performance.now() - openingStartedAt;
@@ -318,8 +331,7 @@ export async function hydrateChatHistory(
         }
       }
     }
-    const cursorReset = isHistoryCursor(response) && response.kind === "reset";
-    if (cursorReset) {
+    if (isHistoryCursor(response) && response.kind === "reset") {
       delete requests.sendTarget;
       if (receipt && beforeCursorRead) {
         const prior = rejectedCursors.get(receipt);
@@ -329,6 +341,7 @@ export async function hydrateChatHistory(
           rejectedCursors.set(receipt, { client, connectionEpoch, projection: beforeCursorRead });
         }
       }
+      beforeReset = beforeCursorRead;
       response = await request();
       if (!isCurrent()) {
         return undefined;
@@ -373,7 +386,7 @@ export async function hydrateChatHistory(
       return undefined;
     }
     if (
-      cursorReset &&
+      beforeReset &&
       !isHistoryCursor(response) &&
       !requests.windowReset?.isCurrent() &&
       fillHeldHistoryGap
@@ -573,8 +586,8 @@ export async function hydrateChatHistory(
         messages: authoritativeMessages,
         options: {
           shouldIncludeMessage:
-            cursorReset && beforeCursorRead && resetHistoryVisibility && !nextPagination.hasMore
-              ? resetHistoryVisibility(state, beforeCursorRead, res, authoritativeMessages)
+            beforeReset && resetHistoryVisibility && !nextPagination.hasMore
+              ? resetHistoryVisibility(state, beforeReset, res, authoritativeMessages)
               : isVisibleChatHistoryMessage,
         },
       },
@@ -743,32 +756,38 @@ export async function hydrateChatHistory(
     } as const;
     setChatHistoryLoad(state, failure);
     if (timedOutTurn && recovery) {
-      void recovery().then(
-        ({ observation, ...result }) => {
-          if (
-            observation?.run?.runId !== timedOutTurn.runId ||
-            observation.run.sessionId !== timedOutTurn.sessionId ||
-            requests.historyLoad !== failure ||
-            !isCurrent() ||
-            state.chatDisplayedLeafEntryId !== originalLeaf ||
-            state.chatHistoryCursor !== originalCursor ||
-            !confirmsCompletedTurn(result, timedOutTurn.sessionId, timedOutTurn.runId)
-          ) {
-            return;
-          }
-          if (timedOutTurn.isCurrent() && observation.run.isCurrent()) {
-            recover({ ...result, observation });
-          } else if (settled()) {
-            setChatHistoryLoad(state, { phase: "idle" });
-          }
-        },
-        () => undefined,
-      );
+      recovering = true;
+      void recovery
+        .then(
+          ({ observation, ...result }) => {
+            if (
+              observation?.run?.runId !== timedOutTurn.runId ||
+              observation.run.sessionId !== timedOutTurn.sessionId ||
+              requests.historyLoad !== failure ||
+              !isCurrent() ||
+              state.chatDisplayedLeafEntryId !== originalLeaf ||
+              state.chatHistoryCursor !== originalCursor ||
+              !confirmsCompletedTurn(result, timedOutTurn.sessionId, timedOutTurn.runId)
+            ) {
+              return;
+            }
+            if (timedOutTurn.isCurrent() && observation.run.isCurrent()) {
+              recover({ response: { ...result, observation }, beforeReset });
+            } else if (settled()) {
+              setChatHistoryLoad(state, { phase: "idle" });
+            }
+          },
+          () => undefined,
+        )
+        .finally(release);
     }
   } finally {
     switchTiming?.cancel();
-    if (requests.historyRead === read) {
-      delete requests.historyRead;
+    if (!recovering) {
+      release();
+      if (recovery) {
+        read.abort();
+      }
     }
     if (ownsHistoryRequest(state, ownership)) {
       setChatHistoryRetrying(state, "history", false);

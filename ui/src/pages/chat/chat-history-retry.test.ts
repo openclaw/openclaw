@@ -1,5 +1,8 @@
 // @vitest-environment node
-import { GatewayProtocolRequestTimeoutError } from "@openclaw/gateway-client/browser";
+import {
+  GatewayProtocolRequestTimeoutError,
+  reduceSessionProjection,
+} from "@openclaw/gateway-client/browser";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   getLatestWebSocket,
@@ -15,10 +18,12 @@ import { isRetryableChatReadError } from "./chat-history-retry.ts";
 import {
   getChatHistoryLoadState,
   isChatHistoryRetrying,
+  retireChatHistoryRead,
   setChatHistoryLoad,
 } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
+import { getChatSessionProjection, publishChatSessionProjection } from "./history-merge.ts";
 import {
   cacheChatSessionSnapshot,
   readChatMessagesFromCache,
@@ -442,6 +447,127 @@ describe("shared chat history transient recovery", () => {
       expect(reads().some(({ method }) => method === "chat.send")).toBe(false);
     },
   );
+
+  it.each([
+    { hideAt: 40_000, joined: false },
+    { hideAt: 61_000, joined: false },
+    { hideAt: 61_000, joined: true },
+  ])("retires a hidden pane's retry at $hideAt ms (joined=$joined)", async ({ hideAt, joined }) => {
+    const { client, socket, reads, timing, reply } = await connectHistoryClient();
+    const options = { client, sessionKey: "main", currentSessionId: "s", chatRunId: "run" };
+    const hidden = makeChatHost(options);
+    const visible = joined ? makeChatHost({ ...options, sessions: hidden.sessions }) : undefined;
+    const loading = [hidden, ...(visible ? [visible] : [])].map((host) =>
+      loadChatHistory(host, { deferBranches: true }),
+    );
+    await vi.advanceTimersByTimeAsync(31_000);
+    const history = reads().filter((frame) => frame.method === "chat.history");
+    expect(history).toHaveLength(2);
+    reply(history[0].id, []);
+    await vi.advanceTimersByTimeAsync(hideAt - 31_000);
+    expect(client.connected).toBe(true);
+    const id = history[1].id;
+    retireChatHistoryRead(hidden, true);
+    await Promise.all(loading);
+    const previous = getChatHistoryLoadState(hidden);
+    expect(previous.phase).toBe(hideAt < 60_000 ? "pending-presentation" : "failed");
+    expect(timing.mock.calls.filter(([event]) => event.id === id)).toEqual(
+      joined ? [] : [[expect.objectContaining({ errorCode: "CLIENT_ABORTED" })]],
+    );
+    socket.emitMessage(
+      gatewaySuccessFrame(id, {
+        sessionInfo: { key: "main", sessionId: "s", status: "done", lastRunId: "run" },
+        messages: [
+          {
+            role: "assistant",
+            content: "Saved reply",
+            stopReason: "stop",
+            __openclaw: { id: "saved", seq: 1, runId: "run" },
+          },
+        ],
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.dynamicImportSettled();
+    expect(getChatHistoryLoadState(hidden)).toBe(previous);
+    expect(hidden.chatMessages).toEqual([]);
+    if (visible) {
+      expect(getChatHistoryLoadState(visible).phase).toBe("committed");
+      expect(visible.chatMessages.at(-1)).toMatchObject({ content: "Saved reply" });
+    }
+  });
+
+  it("fills the held gap when a reset's replacement page arrives after Retry", async () => {
+    const { client, socket, reads, reply } = await connectHistoryClient();
+    const earlier = { role: "user", content: "Earlier", __openclaw: { id: "earlier", seq: 1 } };
+    const state = makeChatHost({
+      client,
+      sessionKey: "main",
+      currentSessionId: "s",
+      chatRunId: "run",
+      chatMessages: [earlier],
+      chatHistoryPagination: { hasMore: false, totalMessages: 1 },
+    });
+    const prior = getChatSessionProjection(state);
+    const stale = {
+      role: "assistant",
+      content: "Stale reply",
+      __openclaw: { id: "stale", seq: 4 },
+    };
+    const live = reduceSessionProjection(prior, {
+      type: "messagePersisted",
+      message: stale,
+      scope: prior.scope,
+    });
+    publishChatSessionProjection(state, live);
+    state.chatMessages = [...live.messages];
+    expect(state.chatMessages).toEqual([earlier, stale]);
+    setChatHistoryCursor(state, "stale");
+    const history = () => reads().filter((frame) => frame.method === "chat.history");
+    const loading = loadChatHistory(state, { deferBranches: true });
+    expect(history()[0].params.cursor).toBe("stale");
+    socket.emitMessage(gatewaySuccessFrame(history()[0].id, { kind: "reset" }));
+    await vi.advanceTimersByTimeAsync(31_000);
+    reply(history()[1].id, []);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(client.connected).toBe(true);
+    await loading;
+    expect(getChatHistoryLoadState(state).phase).toBe("failed");
+    expect(history()).toHaveLength(3);
+    expect(history()[2].params).not.toHaveProperty("cursor");
+    const sessionInfo = { key: "main", sessionId: "s", status: "done", lastRunId: "run" };
+    const answer = {
+      role: "assistant",
+      content: "Saved reply",
+      stopReason: "stop",
+      __openclaw: { id: "saved", seq: 3, runId: "run" },
+    };
+    socket.emitMessage(
+      gatewaySuccessFrame(history()[2].id, {
+        sessionInfo,
+        messages: [answer],
+        hasMore: true,
+        nextOffset: 1,
+        totalMessages: 3,
+        olderCursor: "gap",
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.dynamicImportSettled();
+    expect(history()[3]?.params.cursor).toBe("gap");
+    const middle = { role: "user", content: "Question", __openclaw: { id: "middle", seq: 2 } };
+    socket.emitMessage(
+      gatewaySuccessFrame(history()[3].id, {
+        sessionInfo,
+        messages: [earlier, middle],
+        hasMore: false,
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state.chatMessages).toEqual([earlier, middle, answer]);
+    expect(state.chatHistoryPagination.hasMore).toBe(false);
+    expect(getChatHistoryLoadState(state).phase).toBe("committed");
+  });
 
   it.each([false, true])("releases a retired wire consumer (joined=%s)", async (joined) => {
     const { client, timing, reads, reply } = await connectHistoryClient();

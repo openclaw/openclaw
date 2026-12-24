@@ -8,11 +8,8 @@ import {
 } from "../../lib/sessions/session-key.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { refreshChatBranches } from "./chat-history-branches.ts";
-import { hydrateChatHistory } from "./chat-history-hydration.ts";
-import type {
-  ObservedChatHistoryResponse,
-  ObservedChatHistoryResult,
-} from "./chat-history-snapshot.ts";
+import { hydrateChatHistory, type RecoveredChatHistory } from "./chat-history-hydration.ts";
+import type { ObservedChatHistoryResult } from "./chat-history-snapshot.ts";
 import { historySessionId } from "./chat-history-snapshot.ts";
 import {
   acceptsHistoryResult,
@@ -33,7 +30,7 @@ type LoadChatHistoryOptions = {
   fresh?: boolean;
   startup?: boolean;
   reconcileBeforeSend?: boolean;
-  recovered?: ObservedChatHistoryResponse;
+  recovered?: RecoveredChatHistory;
 };
 
 type ChatErrorDetail = Extract<ChatEvent, { state: "error" }>["errorDetail"];
