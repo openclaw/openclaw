@@ -479,6 +479,85 @@ describe("stale OAuth profile shadow doctor repair", () => {
     });
   });
 
+  it("preserves local logins when retirement would flip inherited order or shorten refresh grant lifetime", async () => {
+    writeConfigMachineState(SHARED_AUTH_STORE_STATE_KEY, { location: "state-db" });
+    const mainDir = path.join(stateDir, "agents", "main", "agent");
+    const workId = "openai:work";
+    const personalId = "openai:personal";
+    const refreshGrantId = "google:ultra";
+    const aliceToken = openaiJwt({
+      "https://api.openai.com/auth": {
+        chatgpt_account_id: "ws-work",
+        chatgpt_user_id: "user-alice",
+      },
+    });
+    const localWork = oauthCredential({
+      provider: "openai",
+      accountId: "ws-work",
+      access: aliceToken,
+      refresh: "work-local-refresh",
+      expires: now - 60_000,
+    });
+    const localRefreshGrant = oauthCredential({
+      provider: "google",
+      accountId: "acct-google",
+      access: "google-local-access",
+      refresh: "google-local-refresh",
+      expires: now + 10 * 60_000,
+      refreshExpiresAt: now + 24 * 60 * 60_000,
+    });
+    writePersistedAuthProfileStoreRaw({
+      version: 1,
+      profiles: {
+        [personalId]: oauthCredential({
+          provider: "openai",
+          accountId: "ws-personal",
+          access: "personal-access",
+          refresh: "personal-refresh",
+          expires: now + 3_600_000,
+        }),
+        [workId]: oauthCredential({
+          provider: "openai",
+          accountId: "ws-work",
+          access: aliceToken,
+          refresh: "work-shared-refresh",
+          expires: now + 3_600_000,
+        }),
+        [refreshGrantId]: oauthCredential({
+          provider: "google",
+          accountId: "acct-google",
+          access: "google-shared-access",
+          refresh: "google-shared-refresh",
+          expires: now + 60 * 60_000,
+          refreshExpiresAt: now + 20 * 60_000,
+        }),
+      },
+      order: {
+        openai: [personalId, workId],
+      },
+    });
+    writePersistedAuthProfileStoreRaw(
+      {
+        version: 1,
+        profiles: {
+          [workId]: localWork,
+          [refreshGrantId]: localRefreshGrant,
+        },
+      },
+      mainDir,
+    );
+
+    const { hits } = await scanStaleOAuthProfileShadows({ cfg: {}, now });
+    expect(hits).toEqual([]);
+
+    const result = await repairStaleOAuthProfileShadows({ cfg: {} });
+    expect(result).toEqual({ changes: [], warnings: [] });
+    expect(loadPersistedAuthProfileStore(mainDir)?.profiles).toEqual({
+      [workId]: localWork,
+      [refreshGrantId]: localRefreshGrant,
+    });
+  });
+
   it("repairs shadows against the OPENCLAW_AGENT_DIR shared-main store", async () => {
     const profileId = "anthropic:default";
     const relocatedMainAgentDir = path.join(tempRoot, "relocated-main-agent");

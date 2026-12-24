@@ -21,15 +21,18 @@ import { resolveSharedAuthStorePath } from "../../../agents/auth-profiles/path-r
 import {
   loadPersistedAuthProfileStore,
   loadPersistedSharedAuthProfileStore,
+  mergeAuthProfileStores,
 } from "../../../agents/auth-profiles/persisted.js";
 import { resolveAuthProfileDatabasePath } from "../../../agents/auth-profiles/sqlite.js";
 import { updateAuthProfileStoreWithLock } from "../../../agents/auth-profiles/store-runtime.js";
 import type {
+  AuthProfileCredential,
   AuthProfileStore,
   OAuthCredential,
   ProfileUsageStats,
 } from "../../../agents/auth-profiles/types.js";
 import { resolveProfileUnusableUntil } from "../../../agents/auth-profiles/usage-state.js";
+import { normalizeProviderId } from "../../../agents/model-selection.js";
 import { resolveStateDir } from "../../../config/paths.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { hasErrnoCode } from "../../../infra/errno.js";
@@ -237,18 +240,88 @@ function canSharedOAuthGrantReplaceLocal(local: OAuthCredential, main: OAuthCred
   return true;
 }
 
+function coversRefreshGrantLifetime(
+  local: OAuthCredential,
+  main: OAuthCredential,
+  now: number,
+): boolean {
+  if (main.refreshExpiresAt === undefined) {
+    return true;
+  }
+  if (local.refreshExpiresAt !== undefined) {
+    return local.refreshExpiresAt <= now || main.refreshExpiresAt >= local.refreshExpiresAt;
+  }
+  return !hasUsableOAuthCredential(local, { now, refreshMarginMs: 0 });
+}
+
+function findNormalizedProviderOrder(
+  order: Record<string, string[]> | undefined,
+  providerKey: string,
+): string[] | undefined {
+  if (!order) {
+    return undefined;
+  }
+  for (const [key, value] of Object.entries(order)) {
+    if (normalizeProviderId(key) === providerKey) {
+      return value;
+    }
+  }
+  return undefined;
+}
+
+function wouldChangeEffectiveExplicitOrder(params: {
+  localStore: AuthProfileStore;
+  mainStore: AuthProfileStore;
+  profileId: string;
+  provider: string;
+}): boolean {
+  const { localStore, mainStore, profileId, provider } = params;
+  const providerKey = normalizeProviderId(provider);
+  if (
+    findNormalizedProviderOrder(localStore.order, providerKey) ||
+    !findNormalizedProviderOrder(mainStore.order, providerKey)
+  ) {
+    return false;
+  }
+  const beforeOrder = findNormalizedProviderOrder(
+    mergeAuthProfileStores(mainStore, localStore).order,
+    providerKey,
+  );
+  const remainingProfiles = { ...localStore.profiles };
+  delete remainingProfiles[profileId];
+  const afterOrder = findNormalizedProviderOrder(
+    mergeAuthProfileStores(mainStore, { ...localStore, profiles: remainingProfiles }).order,
+    providerKey,
+  );
+  return JSON.stringify(beforeOrder) !== JSON.stringify(afterOrder);
+}
+
+type StoredOAuthCredential = Extract<AuthProfileCredential, { type: "oauth" }>;
+
 function shouldRemoveLocalOAuthShadow(params: {
-  local: OAuthCredential;
-  main: OAuthCredential | undefined;
-  mainUsageStats?: ProfileUsageStats;
+  local: StoredOAuthCredential;
+  main: StoredOAuthCredential | undefined;
+  localStore: AuthProfileStore;
+  mainStore: AuthProfileStore;
+  profileId: string;
   now: number;
 }): boolean {
-  const { local, main, mainUsageStats, now } = params;
+  const { local, main, localStore, mainStore, profileId, now } = params;
+  const mainUsageStats = mainStore.usageStats?.[profileId];
   if (
     !main ||
     isLegacyOAuthRef(local.oauthRef) ||
     local.provider !== main.provider ||
-    !canSharedOAuthGrantReplaceLocal(local, main)
+    local.setup !== undefined ||
+    main.setup !== undefined ||
+    (local.dpop !== undefined && main.dpop === undefined) ||
+    !canSharedOAuthGrantReplaceLocal(local, main) ||
+    wouldChangeEffectiveExplicitOrder({
+      localStore,
+      mainStore,
+      profileId,
+      provider: local.provider,
+    })
   ) {
     return false;
   }
@@ -265,6 +338,7 @@ function shouldRemoveLocalOAuthShadow(params: {
     return isSafeToAdoptMainStoreOAuthIdentity(local, main);
   }
   if (
+    !coversRefreshGrantLifetime(local, main, now) ||
     !matchesOpenAISharedAccountIdentity(local, main) ||
     !hasMatchingOAuthIdentity(local, main) ||
     !hasUsableOAuthCredential(main, { now })
@@ -322,7 +396,9 @@ export async function scanStaleOAuthProfileShadows(params: {
         shouldRemoveLocalOAuthShadow({
           local,
           main: main?.type === "oauth" ? main : undefined,
-          mainUsageStats: mainStore.usageStats?.[profileId],
+          localStore,
+          mainStore,
+          profileId,
           now,
         })
       ) {
@@ -349,7 +425,9 @@ function removeStaleProfilesFromStore(params: {
       !shouldRemoveLocalOAuthShadow({
         local,
         main: main?.type === "oauth" ? main : undefined,
-        mainUsageStats: params.mainStore.usageStats?.[profileId],
+        localStore: params.store,
+        mainStore: params.mainStore,
+        profileId,
         now: params.now,
       })
     ) {
