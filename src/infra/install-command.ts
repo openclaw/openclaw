@@ -1,5 +1,6 @@
 import { closeSync, openSync } from "node:fs";
 import { runWithSignalExitAbort } from "../cli/signal-exit-barrier.js";
+import { readCommandProcessCleanup } from "../process/exec-result.js";
 import { resolveCommandProcessSignal } from "../process/exec-spawn.js";
 import { runCommandWithTimeout, type CommandOptions, type SpawnResult } from "../process/exec.js";
 import { getSpawnBroker } from "../process/spawn-broker/context-state.js";
@@ -23,13 +24,16 @@ export async function runInstallCommand(
   { mayPrompt, ...options }: CommandOptions & { mayPrompt?: boolean },
 ): Promise<SpawnResult> {
   const attached = process.platform === "win32" || (mayPrompt && canPrompt());
-  return await runWithSignalExitAbort({ hangup: true }, (stop) =>
-    runCommandWithTimeout(argv, {
+  return await runWithSignalExitAbort({ hangup: true }, async (stop) => {
+    const result = await runCommandWithTimeout(argv, {
       ...options,
       signal: AbortSignal.any(
         [stop, options.signal, getAsyncWorkSignal()].filter((signal) => signal !== undefined),
       ),
       ...(attached ? { killAttachedProcessTree: true } : { killProcessTree: true }),
-    }),
-  );
+    });
+    // A stop during spawn returns early; npm may still write until its cleanup ends.
+    const cleanup = await readCommandProcessCleanup(result);
+    return cleanup ? { ...result, cleanup } : result;
+  });
 }

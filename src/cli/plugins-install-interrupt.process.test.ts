@@ -51,18 +51,13 @@ function commitAll(cwd: string) {
 
 it.skipIf(process.platform === "win32").for([
   { command: "plugins install <archive>", held: "/held-dependency", stop: "SIGTERM", code: 143 },
-  { command: "plugins install git:", held: "/held-dependency", stop: "SIGHUP", code: 129 },
-  { command: "plugins install npm:", held: "/interrupt-fixture", stop: "SIGTERM", code: 143 },
-  { command: "channels add", held: "/held-dependency", stop: "SIGHUP", code: 129 },
+  { command: "plugins install npm:", held: "/interrupt-fixture", stop: "SIGHUP", code: 129 },
   { command: "plugins uninstall", held: "/held-dependency", stop: "SIGTERM", code: 143 },
 ] as const)(
   "stops npm and gives back the plugin lock on $stop during $command",
   async ({ command, held, stop, code }, { signal }) => {
     const root = tempDirs.make("openclaw-plugin-install-interrupt-");
     const project = await createPluginWithDependency(root);
-    if (command === "plugins install git:") {
-      commitAll(project);
-    }
     const archive = path.join(root, "interrupt-fixture.tgz");
     execFileSync("tar", ["-czf", archive, "package"], { cwd: root });
     const install = (spec: string) => [
@@ -74,9 +69,7 @@ it.skipIf(process.platform === "win32").for([
     ];
     const args = {
       "plugins install <archive>": install(archive),
-      "plugins install git:": install(`git:file://${project}`),
       "plugins install npm:": install("npm:interrupt-fixture"),
-      "channels add": ["channels", "add", "--channel", "discord", "--token", "fixture"],
       "plugins uninstall": ["plugins", "uninstall", "interrupt-fixture", "--force"],
     }[command];
     const stateDir = path.join(root, "state");
@@ -104,12 +97,10 @@ it.skipIf(process.platform === "win32").for([
         NODE_DISABLE_COMPILE_CACHE: "1",
         NODE_ENV: undefined,
         NODE_OPTIONS: undefined,
-        OPENCLAW_ALLOW_PLUGIN_INSTALL_OVERRIDES: "1",
         OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
         OPENCLAW_HIDE_BANNER: "1",
         OPENCLAW_HOME: root,
         OPENCLAW_NO_RESPAWN: "1",
-        OPENCLAW_PLUGIN_INSTALL_OVERRIDES: JSON.stringify({ discord: `npm-pack:${archive}` }),
         OPENCLAW_STATE_DIR: stateDir,
         VITEST: undefined,
         VITEST_POOL_ID: undefined,

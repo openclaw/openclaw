@@ -188,7 +188,7 @@ describe("packNpmSpecToArchive", () => {
       expect.objectContaining({
         timeoutMs: undefined,
         signal,
-        killProcessTree: true,
+        [process.platform === "win32" ? "killAttachedProcessTree" : "killProcessTree"]: true,
         env: expect.objectContaining({
           NPM_CONFIG_IGNORE_SCRIPTS: "true",
           NPM_CONFIG_BEFORE: "",
