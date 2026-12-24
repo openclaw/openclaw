@@ -20,7 +20,9 @@ const HOST_SHELL_WRAPPER_ALLOWED_OVERRIDE_ENV_KEYS = new Set([
 ]);
 const HOST_DANGEROUS_ENV_KEYS = new Set(HOST_ENV_SECURITY_POLICY.blockedKeys);
 const HOST_DANGEROUS_INHERITED_ENV_KEYS = new Set(HOST_ENV_SECURITY_POLICY.blockedInheritedKeys);
-const HOST_DANGEROUS_OVERRIDE_ENV_KEYS = new Set(HOST_ENV_SECURITY_POLICY.blockedOverrideKeys);
+const HOST_DANGEROUS_OVERRIDE_ENV_KEYS = new Set(
+  HOST_ENV_SECURITY_POLICY.blockedOverrideOnlyKeys.map((key) => key.toUpperCase()),
+);
 const NODE_SERVICE_ENV_KEYS = new Set([
   ...Object.keys(resolveNodeServiceIdentityEnvironment()),
   "OPENCLAW_GATEWAY_SERVICE_PID",
@@ -148,6 +150,14 @@ export function isDangerousHostInheritedEnvVarName(rawKey: string): boolean {
   );
 }
 
+/** Workspace dotenv and host requests cannot choose operator-owned settings. */
+export function isBlockedHostRequestOverride(rawKey: string): boolean {
+  return (
+    HOST_ENV_SECURITY_POLICY.blockedRequestOnlyKeys.includes(rawKey.toUpperCase()) ||
+    isDangerousHostEnvOverrideVarName(rawKey)
+  );
+}
+
 export function isDangerousHostEnvOverrideVarName(rawKey: string): boolean {
   const upper = normalizeEnvVarKey(rawKey)?.toUpperCase();
   return (
@@ -246,10 +256,13 @@ function sanitizeHostInheritedEnvValue(key: string, value: string): string | und
   return value;
 }
 
-function sanitizeHostEnvOverridesWithDiagnostics(params?: {
-  overrides?: Record<string, string> | null;
-  blockPathOverrides?: boolean;
-}): {
+function sanitizeHostEnvOverridesWithDiagnostics(
+  params?: {
+    overrides?: Record<string, string> | null;
+    blockPathOverrides?: boolean;
+  },
+  source: "request" | "configured" = "request",
+): {
   acceptedOverrides: Record<string, string>;
   rejectedOverrideBlockedKeys: string[];
   rejectedOverrideInvalidKeys: string[];
@@ -278,7 +291,11 @@ function sanitizeHostEnvOverridesWithDiagnostics(params?: {
       acceptedOverrides[normalized] = "";
       continue;
     }
-    if (isDangerousHostEnvVarName(upper) || isDangerousHostEnvOverrideVarName(upper)) {
+    const blockedOverride =
+      source === "configured"
+        ? isDangerousHostEnvOverrideVarName(upper)
+        : isBlockedHostRequestOverride(upper);
+    if (isDangerousHostEnvVarName(upper) || blockedOverride) {
       rejectedBlocked.push(upper);
       continue;
     }
@@ -292,11 +309,17 @@ function sanitizeHostEnvOverridesWithDiagnostics(params?: {
   };
 }
 
-export function sanitizeHostExecEnvWithDiagnostics(params?: {
+type HostExecEnvInput = {
   baseEnv?: Record<string, string | undefined>;
+  /** Operator-configured child settings, never workspace or command input. */
+  configuredOverrides?: Record<string, string>;
   overrides?: Record<string, string> | null;
   blockPathOverrides?: boolean;
-}): HostExecEnvSanitizationResult {
+};
+
+export function sanitizeHostExecEnvWithDiagnostics(
+  params?: HostExecEnvInput,
+): HostExecEnvSanitizationResult {
   const baseEnv = params?.baseEnv ?? process.env;
 
   const merged: Record<string, string> = {};
@@ -313,6 +336,15 @@ export function sanitizeHostExecEnvWithDiagnostics(params?: {
     }
   }
 
+  const configured = params?.configuredOverrides
+    ? sanitizeHostEnvOverridesWithDiagnostics(
+        { overrides: params.configuredOverrides, blockPathOverrides: true },
+        "configured",
+      )
+    : undefined;
+  if (configured) {
+    Object.assign(merged, configured.acceptedOverrides);
+  }
   const overrideResult = sanitizeHostEnvOverridesWithDiagnostics(params);
   for (const [key, value] of Object.entries(overrideResult.acceptedOverrides)) {
     merged[key] = value;
@@ -320,8 +352,18 @@ export function sanitizeHostExecEnvWithDiagnostics(params?: {
 
   return {
     env: markOpenClawExecEnv(merged),
-    rejectedOverrideBlockedKeys: overrideResult.rejectedOverrideBlockedKeys,
-    rejectedOverrideInvalidKeys: overrideResult.rejectedOverrideInvalidKeys,
+    rejectedOverrideBlockedKeys: configured
+      ? sortUniqueStrings([
+          ...configured.rejectedOverrideBlockedKeys,
+          ...overrideResult.rejectedOverrideBlockedKeys,
+        ])
+      : overrideResult.rejectedOverrideBlockedKeys,
+    rejectedOverrideInvalidKeys: configured
+      ? sortUniqueStrings([
+          ...configured.rejectedOverrideInvalidKeys,
+          ...overrideResult.rejectedOverrideInvalidKeys,
+        ])
+      : overrideResult.rejectedOverrideInvalidKeys,
   };
 }
 
@@ -336,11 +378,7 @@ export function inspectHostExecEnvOverrides(params?: {
   };
 }
 
-export function sanitizeHostExecEnv(params?: {
-  baseEnv?: Record<string, string | undefined>;
-  overrides?: Record<string, string> | null;
-  blockPathOverrides?: boolean;
-}): Record<string, string> {
+export function sanitizeHostExecEnv(params?: HostExecEnvInput): Record<string, string> {
   return sanitizeHostExecEnvWithDiagnostics(params).env;
 }
 

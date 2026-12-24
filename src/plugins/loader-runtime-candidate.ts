@@ -498,6 +498,7 @@ export function* loadRuntimePluginCandidate(params: {
       : run();
   try {
     const moduleOwner = {
+      preparationClosed: false,
       record,
       rootDir: moduleRoot,
       registry,
@@ -520,6 +521,9 @@ export function* loadRuntimePluginCandidate(params: {
         };
       }
     } finally {
+      // The sync loader can resume this candidate before its worker returns.
+      // Stop late results binding to a record even if module creation fails.
+      moduleOwner.preparationClosed = true;
       if (!cliMetadata) {
         recordImportedPluginId(record.id);
       }

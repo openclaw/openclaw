@@ -69,6 +69,21 @@ afterEach(() => {
   hoisted.controllerListeners.clear();
 });
 
+function connectProvider(
+  providerSendMessage: Parameters<typeof createWebSendApi>[0]["sock"]["sendMessage"],
+) {
+  const sendApi = createWebSendApi({
+    sock: {
+      sendMessage: providerSendMessage,
+      sendPresenceUpdate: vi.fn(async () => undefined),
+    },
+    defaultAccountId: "default",
+  });
+  const listenerSendMessage = vi.fn(sendApi.sendMessage);
+  hoisted.controllerListeners.set("default", { ...listener, sendMessage: listenerSendMessage });
+  return listenerSendMessage;
+}
+
 it.each(["ogg", "m4a"])("delivers %s voice and caption in one activity scope", async (format) => {
   recordChannelActivity.mockImplementation(() => {
     if (recordChannelActivity.mock.calls.length > 1) {
@@ -93,21 +108,7 @@ it.each(["ogg", "m4a"])("delivers %s voice and caption in one activity scope", a
       key: { id, remoteJid: "1555@s.whatsapp.net", fromMe: true },
     } as WAMessage);
   }
-  const sendApi = createWebSendApi({
-    sock: {
-      sendMessage: providerSendMessage,
-      sendPresenceUpdate: vi.fn(async () => undefined),
-    },
-    defaultAccountId: "default",
-  });
-  const listenerSendMessage = vi.fn<ActiveWebListener["sendMessage"]>(
-    async (to, text, mediaBuffer, mediaType, options) =>
-      await sendApi.sendMessage(to, text, mediaBuffer, mediaType, options),
-  );
-  hoisted.controllerListeners.set("default", {
-    ...listener,
-    sendMessage: listenerSendMessage,
-  });
+  const listenerSendMessage = connectProvider(providerSendMessage);
   const onDeliveryResult = vi.fn();
 
   const result = await sendMessageWhatsApp("+1555", caption, {
@@ -163,6 +164,31 @@ it.each(["ogg", "m4a"])("delivers %s voice and caption in one activity scope", a
     });
     expect(listenerSendMessage).toHaveBeenNthCalledWith(2, "+1555", caption, undefined, undefined);
   }
+});
+
+it.each([
+  ["uploaded", "song.mp3", "audio/mpeg", "ID3 original bytes"],
+  ["linked", "memo.ogg", "audio/ogg", `OggS${"\0".repeat(22)}\x01\x13OpusHead`.padEnd(64, "\0")],
+])("sends %s %s unchanged as a captioned document", async (source, fileName, mimetype, bytes) => {
+  const original = Buffer.from(bytes);
+  const media = { buffer: original, contentType: mimetype, fileName };
+  loadWebMediaMock.mockResolvedValueOnce({ ...media, kind: "audio" });
+  const providerSendMessage = vi.fn().mockResolvedValue({
+    key: { id: "audio-document", remoteJid: "1555@s.whatsapp.net", fromMe: true },
+  } as WAMessage);
+  connectProvider(providerSendMessage);
+
+  await sendMessageWhatsApp("+1555", "caption", {
+    verbose: false,
+    cfg: WHATSAPP_TEST_CFG,
+    ...(source === "uploaded" ? { mediaPayload: media } : { mediaUrl: `/tmp/${fileName}` }),
+    forceDocument: true,
+  });
+
+  expect(providerSendMessage.mock.calls).toEqual([
+    ["1555@s.whatsapp.net", { document: original, fileName, caption: "caption", mimetype }],
+  ]);
+  expect(hoisted.transcodeAudioBufferToOpus).not.toHaveBeenCalled();
 });
 
 it.each([false, true])(
