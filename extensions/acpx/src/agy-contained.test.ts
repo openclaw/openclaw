@@ -213,20 +213,51 @@ describe.skipIf(process.platform === "win32")("prepareAgyContainedLaunch", () =>
     ).rejects.toThrow(`inside the git repository at ${repo}`);
   });
 
-  it("refuses a symbolic link in place of the temporary working folder", async () => {
-    const stateDir = path.join(root, "state");
-    await fs.mkdir(path.join(stateDir, ".git"), { recursive: true });
-    const launch = () => prepareAgyContainedLaunch({ stateDir, command: [cli, "acp"] });
-    const { cwd } = await launch();
-    const other = await prepareAgyContainedLaunch({
-      stateDir: path.join(stateDir, "other"),
-      command: [cli, "acp"],
+  describe("temporary working folder", () => {
+    const state = () => path.join(root, "state");
+    const launch = (stateDir = state()) =>
+      prepareAgyContainedLaunch({ stateDir, command: [cli, "acp"] });
+    beforeEach(async () => {
+      vi.stubEnv("TMPDIR", root);
+      await fs.mkdir(path.join(state(), ".git"), { recursive: true });
     });
-    await fs.rmdir(cwd);
-    await fs.symlink(other.cwd, cwd, "dir");
-    await expect(launch()).rejects.toMatchObject({
-      message: expect.stringContaining("symbolic link"),
-      userMessage: CONTAINMENT_USER_MESSAGE,
+
+    it("keeps a safe fallback until it contains .agents", async () => {
+      const preferred = path.join(root, "private");
+      await fs.writeFile(preferred, "busy");
+      const first = await launch();
+      await fs.unlink(preferred);
+      expect(await launch()).toEqual(first);
+      await fs.mkdir(path.join(first.cwd, ".agents"));
+      expect(path.dirname((await launch()).cwd)).toBe(preferred);
+    });
+
+    it.each(["other state", "checkout", "linked root"])(
+      "ignores a planted temp-cwd: %s",
+      async (kind) => {
+        const first = await launch();
+        const link = path.join(root, "link");
+        await fs.symlink(path.dirname(first.cwd), link, "dir");
+        const saved =
+          kind === "other state"
+            ? (await launch(path.join(state(), "other"))).cwd
+            : path.join(kind === "checkout" ? state() : link, path.basename(first.cwd));
+        if (kind === "checkout") {
+          await fs.mkdir(saved);
+        }
+        await fs.writeFile(path.join(first.geminiDir, "..", "temp-cwd"), saved);
+        expect(await launch()).toEqual(first);
+      },
+    );
+
+    it.each([false, true])("refuses a symbolic link (dangling: %s)", async (dangling) => {
+      const { cwd } = await launch();
+      await fs.rmdir(cwd);
+      await fs.symlink(dangling ? path.join(root, "missing") : root, cwd, "dir");
+      await expect(launch()).rejects.toMatchObject({
+        message: expect.stringContaining("symbolic link"),
+        userMessage: CONTAINMENT_USER_MESSAGE,
+      });
     });
   });
 
