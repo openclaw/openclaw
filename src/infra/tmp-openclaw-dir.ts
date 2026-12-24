@@ -1,3 +1,4 @@
+import os from "node:os";
 import path from "node:path";
 import { resolveStateDir } from "../config/state-dir.js";
 import { getNodeTrustedWritableAncestors } from "./node-filesystem-policy.js";
@@ -113,13 +114,26 @@ export function resolvePreferredOpenClawTmpDir(
   return resolvePreferredOpenClawTmpDirWithPolicy(options, getNodeTrustedWritableAncestors());
 }
 
-export function resolvePreferredOpenClawTmpDirWithPolicy(
-  options: ResolvePreferredOpenClawTmpDirOptions,
-  trustedWritableAncestors: readonly string[] | undefined,
-): string {
-  const resolveRoot = loadResolveSecureTempRoot();
-  const rootOptions = {
+function prepareTempRootOptions(options: ResolvePreferredOpenClawTmpDirOptions) {
+  const getuid = options.getuid;
+  // Preferred and fallback admission must use the same captured user identity.
+  const uid = getuid
+    ? getuid()
+    : (() => {
+        try {
+          return process.getuid?.();
+        } catch {
+          return undefined;
+        }
+      })();
+  if (uid !== undefined && (!Number.isSafeInteger(uid) || uid < 0)) {
+    throw new Error("Secure temp directory user identity is invalid.");
+  }
+  return {
     ...options,
+    platform: options.platform ?? process.platform,
+    getuid: () => uid,
+    tmpdir: options.tmpdir ?? os.tmpdir,
     preferredDir:
       options.preferredDir ?? process.env.OPENCLAW_INTERNAL_WORKER_TMPDIR ?? DEFAULT_POSIX_TMP_ROOT,
     fallbackPrefix: "openclaw",
@@ -127,6 +141,33 @@ export function resolvePreferredOpenClawTmpDirWithPolicy(
     unsafeFallbackLabel: "OpenClaw temp dir",
     skipPreferredOnWindows: true,
   };
+}
+
+// Existing users can retain a fallback after a preferred root becomes usable.
+// Inventory all owner-selected paths without probing, creating, or repairing them.
+export function resolveOpenClawTmpDirCandidates(
+  options: ResolvePreferredOpenClawTmpDirOptions = {},
+): string[] {
+  const prepared = prepareTempRootOptions(options);
+  const joiner = prepared.platform === "win32" ? path.win32 : path;
+  const uid = prepared.getuid();
+  const suffix = uid === undefined ? prepared.fallbackPrefix : `${prepared.fallbackPrefix}-${uid}`;
+  const candidates = [
+    ...(prepared.preferredDir && prepared.platform !== "win32" ? [prepared.preferredDir] : []),
+    joiner.join(prepared.tmpdir(), suffix),
+    ...(options.purpose === "coordination"
+      ? []
+      : [joiner.join(options.stateDir ?? resolveStateDir(), "tmp", suffix)]),
+  ];
+  return [...new Set(candidates.map((candidate) => joiner.resolve(candidate)))];
+}
+
+export function resolvePreferredOpenClawTmpDirWithPolicy(
+  options: ResolvePreferredOpenClawTmpDirOptions,
+  trustedWritableAncestors: readonly string[] | undefined,
+): string {
+  const resolveRoot = loadResolveSecureTempRoot();
+  const rootOptions = prepareTempRootOptions(options);
   const root = resolveRoot(rootOptions);
   if (options.purpose === "coordination") {
     return root;

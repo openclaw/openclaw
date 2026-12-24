@@ -9,7 +9,10 @@ import {
   hasSqliteSnapshotCapacityCode,
   SqliteSnapshotCapacityError,
 } from "./sqlite-snapshot-capacity-error.js";
-import { resolvePreferredOpenClawTmpDir } from "./tmp-openclaw-dir.js";
+import {
+  resolveOpenClawTmpDirCandidates,
+  resolvePreferredOpenClawTmpDir,
+} from "./tmp-openclaw-dir.js";
 import { createPrivateWindowsDirectory } from "./windows-private-directory.js";
 
 const SQLITE_DIRECTORY_MODE = 0o700;
@@ -38,13 +41,10 @@ export function resolvePrivateSqliteSnapshotStagingRoot(
   }
 }
 
-function resolveSnapshotStagingRoot(env: NodeJS.ProcessEnv): string {
+function resolveSnapshotTempSelection(env: NodeJS.ProcessEnv) {
   const updateTmp = env.OPENCLAW_UPDATE_IN_PROGRESS === "1" ? env.TMPDIR?.trim() : undefined;
   if (updateTmp && path.isAbsolute(updateTmp)) {
-    return resolvePreferredOpenClawTmpDir({
-      preferredDir: path.join(updateTmp, "openclaw"),
-      tmpdir: () => updateTmp,
-    });
+    return { root: updateTmp, namespaced: false };
   }
   const appData = process.platform === "win32" ? env.LOCALAPPDATA?.trim() : undefined;
   const defaultRoot = process.platform === "win32" ? "AppData/Local" : ".cache";
@@ -52,13 +52,34 @@ function resolveSnapshotStagingRoot(env: NodeJS.ProcessEnv): string {
   const cacheRoot =
     [env.XDG_CACHE_HOME?.trim(), appData].find((root) => root && path.isAbsolute(root)) ??
     path.join(resolveRequiredOsHomeDir(env), platformRoot);
+  return { root: cacheRoot, namespaced: true };
+}
+
+// Retain the enclosing roots: other installations may use sibling namespaces.
+// This shares creation's selection without admitting or creating any directory.
+export function resolvePrivateSqliteSnapshotTempRootCandidates(
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  const selected = resolveSnapshotTempSelection(env);
+  return resolveOpenClawTmpDirCandidates({
+    preferredDir: path.join(selected.root, "openclaw"),
+    tmpdir: () => selected.root,
+  });
+}
+
+function resolveSnapshotStagingRoot(env: NodeJS.ProcessEnv): string {
+  const selected = resolveSnapshotTempSelection(env);
+  const options = {
+    preferredDir: path.join(selected.root, "openclaw"),
+    tmpdir: () => selected.root,
+  };
+  if (!selected.namespaced) {
+    return resolvePreferredOpenClawTmpDir(options);
+  }
   const stateDir = resolveStateDir(env);
   const installation = createHash("sha256").update(stateDir).digest("hex").slice(0, 24);
-  fsSync.mkdirSync(cacheRoot, { recursive: true, mode: SQLITE_DIRECTORY_MODE });
-  const admittedRoot = resolvePreferredOpenClawTmpDir({
-    preferredDir: path.join(cacheRoot, "openclaw"),
-    tmpdir: () => cacheRoot,
-  });
+  fsSync.mkdirSync(selected.root, { recursive: true, mode: SQLITE_DIRECTORY_MODE });
+  const admittedRoot = resolvePreferredOpenClawTmpDir(options);
   const [enclosing = "", ...inside] = path.relative(admittedRoot, stateDir).split(path.sep);
   const namespace =
     inside.length > 0 && /^sqlite-[a-f0-9]{24}$/u.test(enclosing)

@@ -6,6 +6,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as nodeFilesystemPolicy from "./node-filesystem-policy.js";
 import {
   DEFAULT_POSIX_TMP_ROOT,
+  resolveOpenClawTmpDirCandidates,
   resolvePreferredOpenClawTmpDir,
   resolveExistingPreferredOpenClawTmpDir,
 } from "./tmp-openclaw-dir.js";
@@ -52,6 +53,107 @@ function resolveWithStats(
     ...options,
   });
 }
+
+describe("temp root candidate inventory", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  });
+
+  it.skipIf(process.platform === "win32").each([0, undefined])(
+    "captures UID %s once and includes prior fallback roots",
+    (uid) => {
+      const getuid = vi.fn(() => uid);
+      const suffix = uid === undefined ? "openclaw" : "openclaw-0";
+      expect(
+        resolveOpenClawTmpDirCandidates({
+          platform: "linux",
+          preferredDir: "/candidate/preferred",
+          tmpdir: () => "/candidate/host",
+          stateDir: "/candidate/state",
+          getuid,
+        }),
+      ).toEqual([
+        "/candidate/preferred",
+        `/candidate/host/${suffix}`,
+        `/candidate/state/tmp/${suffix}`,
+      ]);
+      expect(getuid).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.skipIf(process.platform === "win32")("deduplicates absolute candidate paths", () => {
+    expect(
+      resolveOpenClawTmpDirCandidates({
+        preferredDir: "/candidate/host/../host/openclaw",
+        tmpdir: () => "/candidate/host",
+        stateDir: "/candidate/state",
+        getuid: () => undefined,
+      }),
+    ).toEqual(["/candidate/host/openclaw", "/candidate/state/tmp/openclaw"]);
+  });
+
+  it.skipIf(process.platform === "win32").each(["option", "environment"] as const)(
+    "does not treat an empty preferred %s as the working directory",
+    (source) => {
+      if (source === "environment") {
+        vi.stubEnv("OPENCLAW_INTERNAL_WORKER_TMPDIR", "");
+      }
+      expect(
+        resolveOpenClawTmpDirCandidates({
+          preferredDir: source === "option" ? "" : undefined,
+          tmpdir: () => "/candidate/host",
+          stateDir: "/candidate/state",
+          getuid: () => 0,
+        }),
+      ).toEqual(["/candidate/host/openclaw-0", "/candidate/state/tmp/openclaw-0"]);
+    },
+  );
+
+  it("keeps Windows and coordination candidates aligned with runtime policy", () => {
+    expect(
+      resolveOpenClawTmpDirCandidates({
+        platform: "win32",
+        preferredDir: "C:\\candidate\\preferred",
+        tmpdir: () => "C:\\candidate\\host",
+        stateDir: "C:\\candidate\\state",
+        getuid: () => undefined,
+      }),
+    ).toEqual(["C:\\candidate\\host\\openclaw", "C:\\candidate\\state\\tmp\\openclaw"]);
+    expect(
+      resolveOpenClawTmpDirCandidates({
+        platform: "win32",
+        preferredDir: "C:\\candidate\\host\\openclaw-0",
+        tmpdir: () => "C:\\candidate\\host",
+        stateDir: "C:\\candidate\\state",
+        getuid: () => 0,
+        purpose: "coordination",
+      }),
+    ).toEqual(["C:\\candidate\\host\\openclaw-0"]);
+  });
+
+  it("does not probe, create, or repair filesystem entries", () => {
+    const probes = [
+      vi.spyOn(fs, "accessSync"),
+      vi.spyOn(fs, "lstatSync"),
+      vi.spyOn(fs, "mkdirSync"),
+      vi.spyOn(fs, "openSync"),
+      vi.spyOn(fs, "fchmodSync"),
+      vi.spyOn(fs, "chmodSync"),
+    ];
+    const candidates = resolveOpenClawTmpDirCandidates({
+      preferredDir: "/candidate/preferred",
+      tmpdir: () => "/candidate/host",
+      stateDir: "/candidate/state",
+      getuid: () => 0,
+      platform: "linux",
+    });
+    for (const probe of probes) {
+      expect(probe).not.toHaveBeenCalled();
+    }
+    expect(candidates).toHaveLength(3);
+  });
+});
 
 describe.skipIf(process.platform === "win32")("POSIX preferred temp directory selection", () => {
   it.each([
@@ -104,6 +206,39 @@ describe.skipIf(process.platform === "win32")("POSIX temp directory admission an
       vi.unstubAllEnvs();
       cleanup();
     });
+  });
+
+  it("retains preferred and previous fallback candidates when availability changes", () => {
+    const root = fs.realpathSync(tempDirs.make("openclaw-temp-candidates-"));
+    const preferredDir = path.join(root, "preferred");
+    const stateDir = path.join(root, "state");
+    const options = { preferredDir, tmpdir: () => root, stateDir };
+    const before = resolveOpenClawTmpDirCandidates(options);
+    fs.writeFileSync(preferredDir, "not a directory");
+    const fallback = resolvePreferredOpenClawTmpDir(options);
+    expect(before).toContain(fallback);
+    fs.unlinkSync(preferredDir);
+    expect(resolvePreferredOpenClawTmpDir(options)).toBe(preferredDir);
+    expect(resolveOpenClawTmpDirCandidates(options)).toEqual(before);
+    expect(fs.statSync(fallback).isDirectory()).toBe(true);
+  });
+
+  it("uses one captured UID across preferred and private-state admission", () => {
+    const getuid = vi.fn().mockReturnValueOnce(0).mockReturnValue(501);
+    expect(
+      resolvePreferredOpenClawTmpDir({
+        preferredDir: "/unsafe/preferred",
+        tmpdir: () => "/unsafe",
+        stateDir: "/safe/state",
+        getuid,
+        accessSync: vi.fn(),
+        mkdirSync: vi.fn(),
+        lstatSync: (directory) =>
+          makeDirStat({ uid: 0, mode: directory === "/unsafe" ? 0o40775 : 0o40700 }),
+        warn: vi.fn(),
+      }),
+    ).toBe("/safe/state/tmp/openclaw-0");
+    expect(getuid).toHaveBeenCalledOnce();
   });
 
   it("refuses a group-writable state fallback without creating its temp directory", () => {

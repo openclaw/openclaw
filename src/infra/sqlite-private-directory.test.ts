@@ -3,14 +3,20 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { isPrivateDirectoryCreationRefused } from "./private-directory-creation.js";
-import { resolvePrivateSqliteSnapshotStagingRoot } from "./sqlite-private-directory.js";
+import {
+  resolvePrivateSqliteSnapshotStagingRoot,
+  resolvePrivateSqliteSnapshotTempRootCandidates,
+} from "./sqlite-private-directory.js";
 import * as tmpOpenClawDir from "./tmp-openclaw-dir.js";
 import {
   createPrivateWindowsDirectory,
   createPrivateWindowsFile,
 } from "./windows-private-directory.js";
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
 const selectionDirs = useAutoCleanupTempDirTracker(afterEach);
 function captureFailure(create: () => unknown): unknown {
   try {
@@ -19,6 +25,59 @@ function captureFailure(create: () => unknown): unknown {
     return error;
   }
 }
+
+it.each([
+  { platform: "linux", selected: "xdg", xdg: true },
+  { platform: "linux", selected: "home/.cache" },
+  { platform: "darwin", selected: "home/Library/Caches" },
+  { platform: "win32", selected: "app", app: true },
+  { platform: "win32", selected: "xdg", app: true, xdg: true },
+  { platform: "win32", selected: "home/AppData/Local" },
+  { platform: "linux", selected: "update", update: true },
+] as const)(
+  "shares $platform $selected selection without observing or creating roots",
+  (testCase) => {
+    const base = selectionDirs.make("sqlite-candidate-selection-");
+    vi.spyOn(process, "platform", "get").mockReturnValue(testCase.platform);
+    const env: NodeJS.ProcessEnv = {
+      HOME: path.join(base, "home"),
+      OPENCLAW_STATE_DIR: path.join(base, "state"),
+      ...("xdg" in testCase && testCase.xdg ? { XDG_CACHE_HOME: path.join(base, "xdg") } : {}),
+      ...("app" in testCase && testCase.app ? { LOCALAPPDATA: path.join(base, "app") } : {}),
+      ...("update" in testCase && testCase.update
+        ? { OPENCLAW_UPDATE_IN_PROGRESS: "1", TMPDIR: path.join(base, "update") }
+        : {}),
+    };
+    const creating = vi
+      .spyOn(tmpOpenClawDir, "resolvePreferredOpenClawTmpDir")
+      .mockImplementation((options) => {
+        const root = options!.preferredDir!;
+        fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+        return root;
+      });
+    const selected = resolvePrivateSqliteSnapshotStagingRoot(env);
+    const selectedRoot = path.join(base, testCase.selected, "openclaw");
+    expect("update" in testCase ? selected : path.dirname(selected)).toBe(selectedRoot);
+    const creatingOptions = creating.mock.calls[0]![0]!;
+    const candidates = vi
+      .spyOn(tmpOpenClawDir, "resolveOpenClawTmpDirCandidates")
+      .mockImplementation((options) => [options!.preferredDir!]);
+    const probes = [
+      vi.spyOn(fs, "mkdirSync"),
+      vi.spyOn(fs, "lstatSync"),
+      vi.spyOn(fs, "accessSync"),
+      vi.spyOn(fs, "chmodSync"),
+      vi.spyOn(fs, "fchmodSync"),
+    ];
+    expect(resolvePrivateSqliteSnapshotTempRootCandidates(env)).toEqual([selectedRoot]);
+    const candidateOptions = candidates.mock.calls[0]![0]!;
+    expect(candidateOptions.preferredDir).toBe(creatingOptions.preferredDir);
+    expect(candidateOptions.tmpdir!()).toBe(creatingOptions.tmpdir!());
+    for (const probe of probes) {
+      expect(probe).not.toHaveBeenCalled();
+    }
+  },
+);
 
 it.each([
   [undefined, "sqlite-local-app-data", "sqlite-local-app-data"],
@@ -66,6 +125,12 @@ describe.skipIf(process.platform === "win32")("private creation adapter on the n
     for (const directory of [first, second]) {
       expect(fs.statSync(directory).mode & 0o777).toBe(0o700);
     }
+    const before = fs.readdirSync(path.dirname(first));
+    const candidates = resolvePrivateSqliteSnapshotTempRootCandidates(firstEnv);
+    expect(candidates).toContain(path.dirname(first));
+    expect(candidates).not.toContain(first);
+    expect(candidates).not.toContain(second);
+    expect(fs.readdirSync(path.dirname(first))).toEqual(before);
   });
 
   it("keeps a private state copy in its enclosing namespace but hashes any other cache path", () => {

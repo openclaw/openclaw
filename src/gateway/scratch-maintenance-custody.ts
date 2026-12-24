@@ -34,6 +34,8 @@ import { GATEWAY_AGENT_SHIM_DIR_NAMES } from "../infra/openclaw-cli-shim.js";
 import { resolveIdentityPathViaExistingAncestor } from "../infra/path-existence.js";
 import { isPathInside, normalizeWindowsPathForComparison } from "../infra/path-guards.js";
 import type { ScratchCleanupTarget } from "../infra/scratch-cleanup.js";
+import { resolvePrivateSqliteSnapshotTempRootCandidates } from "../infra/sqlite-private-directory.js";
+import { resolveOpenClawTmpDirCandidates } from "../infra/tmp-openclaw-dir.js";
 import {
   isLegacyPluginSourceCaptureName,
   resolvePluginSourceCapturesDirectory,
@@ -153,9 +155,11 @@ async function protectRuntimeScratchEntries(targets: ScratchCleanupTarget[], hos
         resolvePluginSourceCapturesDirectory(stateDir),
         ...GATEWAY_AGENT_SHIM_DIR_NAMES.map((name) => path.join(stateDir, "tmp", name)),
         resolveGatewayLockDir(stateDir),
-        ...["openclaw", "node-workspace-transfer", "skill-uploads"].map((name) =>
+        ...["node-workspace-transfer", "skill-uploads"].map((name) =>
           path.join(stateDir, "tmp", name),
         ),
+        ...resolveOpenClawTmpDirCandidates({ stateDir }),
+        ...resolvePrivateSqliteSnapshotTempRootCandidates(),
       ].map(captureScratchDirectory),
     ),
   ]);
