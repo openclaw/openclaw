@@ -132,8 +132,11 @@ const NODE_VALUE_OPTIONS = new Set([
   "--trace-require-module",
   "--trace-event-categories",
   "--trace-event-file-pattern",
+  "--experimental-test-isolation",
   "--test-concurrency",
+  "--test-isolation",
   "--test-name-pattern",
+  "--test-shard",
   "--test-skip-pattern",
   "--test-timeout",
 ]);

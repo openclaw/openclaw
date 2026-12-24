@@ -126,7 +126,7 @@ it("uses POSIX literal words when installed Git Bash delegates an inline grant",
     }
     for (const receiver of [shell, path.join(runtime, "bash.exe")]) {
       for (const word of ["*.txt", "s?mple.txt", "[s]ample.txt", "{sample,other}.txt", "ok"]) {
-        const inner = [receiver, script, word];
+        const inner = [receiver, "./argv.sh", word];
         const context = { cwd: root, platform: "win32", safeBins: new Set<string>() };
         for (const operand of [script, "./argv.sh"]) {
           const nested = [receiver, operand, word];
@@ -229,7 +229,7 @@ it("preserves script grants for physical installed Git for Windows shells", asyn
   roots.mockReturnValue([root]);
   await withMockedPlatform("win32", async () => {
     for (const shell of [...shells, substitute]) {
-      const argv = [shell, script, "", "report", " ", ""];
+      const argv = [shell, "./job.sh", "", "report", " ", ""];
       const execution = makeMockExecutableResolution({
         rawExecutable: shell,
         resolvedPath: shell,
@@ -273,10 +273,24 @@ it("preserves script grants for physical installed Git for Windows shells", asyn
         expect(nested.allowlistSatisfied, `${shell} inline`).toBe(expected);
       }
       if (allowed) {
-        for (const changed of [
-          [shell, script, "report"],
-          [...argv, ""],
-        ]) {
+        const rooted = script.replaceAll("\\", "/").replace(/^[a-z]:/iu, "");
+        const mount = argv.with(1, rooted);
+        const analysis = {
+          ok: true,
+          segments: [{ ...segments[0]!, argv: mount, raw: mount.join(" ") }],
+        };
+        expect(
+          await resolveAllowAlwaysPatternEntries({ ...context, segments: analysis.segments }),
+        ).toEqual([]);
+        const exact = {
+          pattern: shell,
+          argPattern: buildCwdBoundHashedArgPattern(mount, root, "win32"),
+        };
+        expect(
+          (await evaluateExecAllowlist({ ...context, analysis, allowlist: [exact] }))
+            .allowlistSatisfied,
+        ).toBe(true);
+        for (const changed of [mount, [shell, "./job.sh", "report"], [...argv, ""]]) {
           const replay = await evaluateExecAllowlist({
             ...context,
             analysis: {

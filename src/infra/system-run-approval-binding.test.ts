@@ -1410,9 +1410,14 @@ describe("mutable file operand binding", () => {
         ["--test", "--test-concurrency", "1", "--test-skip-pattern=slow"],
         ["--test", "--test-timeout=1000"],
         ["--test", "--test-timeout", "1000"],
+        ["--test", "--test-isolation=none", "--test-reporter=spec"],
+        ["--test", "--test-isolation", "process", "--test-shard=1/1"],
+        ["--test", "--experimental-test-isolation=none"],
         ["--test-reporter=spec", "--test"],
         ["--test", "--test-reporter", "dot"],
         ["--test", "--test-reporter=tap", "--"],
+        ["--test", "--test-reporter=junit"],
+        ["--test", "--test-reporter", "lcov"],
       ]) {
         const argv = ["node", ...flags, "./one.test.mjs"];
         const binding = await bind({ kind: "argv", argv }, cwd);
@@ -1430,6 +1435,9 @@ describe("mutable file operand binding", () => {
         ["--test-timeout=1000", "--import", "./other.mjs", "./one.test.mjs"],
         ["--test-concurrency", "1", "./one.test.mjs", "./other.mjs"],
         ["--test-reporter=./other.mjs", "./one.test.mjs"],
+        ["--test-reporter=junit.mjs", "./one.test.mjs"],
+        ["--test-isolation=none", "--import", "./other.mjs", "./one.test.mjs"],
+        ["--test-isolation=none", "./one.test.mjs", "./other.mjs"],
         ["./one.test.mjs", "other.mjs"],
         ["*.mjs"],
       ]) {

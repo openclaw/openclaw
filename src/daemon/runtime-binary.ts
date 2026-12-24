@@ -60,7 +60,7 @@ const RUNTIME_BOOLEAN_OPTIONS = new Set([
 ]);
 
 export function runtimeOptionKind(option: string, bun: boolean, value?: string) {
-  if (!bun && option === "--test-reporter" && /^(?:dot|spec|tap)$/.test(value ?? "")) {
+  if (!bun && option === "--test-reporter" && /^(?:dot|junit|lcov|spec|tap)$/.test(value ?? "")) {
     return "value";
   }
   if (RUNTIME_VALUE_OPTIONS.has(option)) {

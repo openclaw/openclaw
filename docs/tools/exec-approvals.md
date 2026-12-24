@@ -311,6 +311,7 @@ Remove broader `python3` rules to restrict access to `safe.py`.
 **Always allow here** binds arguments and directory. Script rules require verified interpreters.
 
 - Windows Bash and sh require Git for Windows installed in Program Files (`Git/bin` or `Git/usr/bin`).
+  For script approvals, use a path like `./job.sh` or `C:/work/job.sh`. Git Bash and Windows can open different files for `/c/work/job.sh`.
 - POSIX PowerShell needs `-NoProfile` without startup or directory switches.
 
 Upgrades retain rules. Unattended jobs can stop for PortableGit, portable PowerShell or omitted arguments

@@ -98,6 +98,7 @@ import {
   hasLiteralShellWords,
   isAmbiguousShellScriptPath,
   resolvePosixShellScriptOperand,
+  resolvePosixShellScriptPath,
 } from "./system-run-shell-file-operand.js";
 import { analyzeWindowsShellCommand } from "./windows-shell-command.js";
 
@@ -1385,8 +1386,11 @@ async function resolveShellScriptCandidate(
     nativeWindowsEntry && segment.argv.slice(index + 1).some((arg) => /[*?[\]{}]/u.test(arg));
   const base = cwd?.trim() ? cwd : process.cwd();
   const candidate = posix
-    ? resolveExecFilePath(token, base)
+    ? resolvePosixShellScriptPath(token, base)
     : path.resolve(base, expandHomePrefix(token));
+  if (!candidate) {
+    return undefined;
+  }
   const oneShot =
     posix &&
     (unprovenArguments ||

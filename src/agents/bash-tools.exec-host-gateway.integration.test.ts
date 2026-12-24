@@ -90,14 +90,21 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     });
   }
 
-  it.each(["bash.exe", "sh.exe", "report.exe", "timeout.exe"])(
-    "keeps first Windows consent bound to the selected %s transport",
-    async (name) => {
+  it.each([
+    ["bash.exe", "allowlist"],
+    ["sh.exe", "allowlist"],
+    ["report.exe", "allowlist"],
+    ["timeout.exe", "allowlist"],
+    ["bash.exe", "full"],
+    ["timeout.exe", "full"],
+  ] as const)(
+    "keeps first Windows consent bound to the selected %s transport under %s",
+    async (name, security) => {
       const cwd = fs.realpathSync(root);
       const program = path.join(cwd, "bin", name);
-      const script = path.join(cwd, "job.sh");
+      const script = "./job.sh";
       fs.writeFileSync(program, "", { mode: 0o755 });
-      fs.writeFileSync(script, "# inert");
+      fs.writeFileSync(path.join(cwd, script), "# inert");
       const shell = path.join(cwd, "bin", "bash.exe");
       if (name === "timeout.exe") {
         fs.writeFileSync(shell, "", { mode: 0o755 });
@@ -106,11 +113,17 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
         name === "timeout.exe"
           ? `${program} 5 ${shell} ${script} ok " " ""`
           : `${program} ${script} ok ""`;
+      const ask = security === "full" ? "always" : "on-miss";
+      saveExecApprovals({
+        version: 1,
+        defaults: { security, ask, askFallback: "deny" },
+        agents: {},
+      });
       const tool = createExecTool({
         agentId: "main",
         host: "gateway",
-        security: "allowlist",
-        ask: "on-miss",
+        security,
+        ask,
         cwd,
         safeBins: [],
         messageProvider: "webchat",
@@ -133,6 +146,22 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       );
     },
   );
+
+  it("refuses a Windows Bash script with an ambiguous mount path before approval", async () => {
+    const cwd = fs.realpathSync(root);
+    const shell = path.join(cwd, "bin", "bash.exe");
+    const script = path.join(cwd, "job.sh");
+    fs.writeFileSync(shell, "", { mode: 0o755 });
+    fs.writeFileSync(script, "# inert");
+    const tool = makeTool("ask");
+    await withMockedPlatform("win32", async () => {
+      vi.mocked(callGatewayTool).mockResolvedValue({ decision: "allow-once" });
+      const result = await tool.execute("mount", { command: `${shell} ${script} ok ""` });
+      expect(result.details).toMatchObject({ status: "failed", code: "SYSTEM_RUN_DENIED" });
+      expect(callGatewayTool).not.toHaveBeenCalled();
+      expect(spawn).not.toHaveBeenCalled();
+    });
+  });
 
   it("rejects an ambiguous Windows PowerShell script before requesting approval", async () => {
     const shell = path.join(binDir, "pwsh.exe");

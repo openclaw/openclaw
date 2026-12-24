@@ -237,7 +237,7 @@ export async function processGatewayAllowlist(
       ? directShellArgv
       : undefined;
   const windowsPlan =
-    shouldPrepareAllowlistExecution && analysisOk && process.platform === "win32"
+    analysisOk && process.platform === "win32"
       ? { command: params.command, segments: allowlistEval.segments, platform: process.platform }
       : undefined;
   const windowsEnforcedCommand = windowsPlan ? buildEnforcedShellCommand(windowsPlan) : undefined;

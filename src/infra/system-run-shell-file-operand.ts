@@ -145,6 +145,13 @@ export async function isAmbiguousShellScriptPath(token: string, cwd?: string): P
   return !physical || physical !== (await resolveExecutableRealPath(path.resolve(raw)));
 }
 
+export function resolvePosixShellScriptPath(file: string, cwd?: string): string | undefined {
+  if (process.platform === "win32" && file.startsWith("/")) {
+    return undefined;
+  }
+  return resolveExecFilePath(file, cwd);
+}
+
 export async function resolvePosixShellFileBinding(
   argv: string[],
   executable: string,
@@ -157,8 +164,12 @@ export async function resolvePosixShellFileBinding(
   }
   if (!operand.inline) {
     const file = argv[operand.index] ?? "";
+    const filePath = resolvePosixShellScriptPath(file, cwd);
+    if (!filePath) {
+      return "unstable";
+    }
     return !path.basename(file).startsWith("-")
-      ? { argvIndex: operand.index, filePath: resolveExecFilePath(file, cwd) }
+      ? { argvIndex: operand.index, filePath }
       : { argvIndex: operand.index };
   }
   const selection = resolveShellPositionalTarget(argv, resolvePosixInlineCommand(argv));
