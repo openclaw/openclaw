@@ -49,7 +49,10 @@ import type { GatewayHttpTransport } from "./server-transport-bridge.js";
 import { startWorkerHumanPresence } from "./server/client-human-presence.js";
 import { collectGatewayWorkerPoolMetrics } from "./server/process-vitals.js";
 import { disconnectDisallowedGatewayPolicyClients } from "./server/ws-origin-policy.js";
-import { checkGatewayInstallationReplacement } from "./stale-install.js";
+import {
+  checkGatewayInstallationReplacement,
+  isGatewayInstallationSettled,
+} from "./stale-install.js";
 import { DEFAULT_TERMINAL_DETACH_SECONDS } from "./terminal/session-limits.js";
 
 type GatewayLogger = ReturnType<typeof createSubsystemLogger>;
@@ -733,6 +736,32 @@ export async function finishGatewayStartup(params: {
         startupTrace.detail("memory.post-ready", collectGatewayProcessMemoryUsageMb());
       },
     });
+    if (
+      process.platform === "darwin" &&
+      cfgAtStart.desktop?.computer &&
+      cfgAtStart.plugins?.entries?.["cua-computer"]?.enabled
+    ) {
+      registerGatewayLifetimeSidecars(
+        gatewayRuntimeServices.scheduleGatewayIdleTask({
+          id: "maintenance:gateway-desktop",
+          scheduler: runtime.scheduler,
+          delayMs: POST_READY_MAINTENANCE_DELAY_MS,
+          retryDelayMs: POST_READY_MAINTENANCE_DELAY_MS,
+          isClosing: () => lifecycle.closePreludeStarted,
+          waitForReady: params.waitForPostReadyWork,
+          isBusy: () => !getReadiness().coreReady || !isGatewayInstallationSettled(),
+          run: async (signal) => {
+            const { readTrial } = await import("../update/store.js");
+            const trial = await readTrial();
+            if (!trial || trial.phase === "committed" || trial.phase === "rolled-back") {
+              await runtime.gatewayComputerService.provisionDesktop(signal);
+            }
+          },
+          log,
+          errorMessage: "Could not prepare the signed Gateway desktop helper",
+        }),
+      );
+    }
     if (opts.pruneRecoveryImages) {
       registerGatewayLifetimeSidecars(
         gatewayRuntimeServices.scheduleGatewayIdleTask({

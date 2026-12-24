@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
 import { resetConfigRuntimeState } from "../config/io.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { hasComputerConsent } from "../gateway/desktop/computer-consent.js";
 import * as computer from "../gateway/desktop/computer-process.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { setupGatewayDesktop } from "../wizard/setup.desktop.js";
@@ -95,7 +96,12 @@ it("keeps skip inert, retries with one consent and saves only verified access, t
       );
     }
     expect(await read()).toMatchObject({ ...config, ...active });
+    const selection = (await read()).desktop!.computer!;
+    expect(await hasComputerConsent(selection)).toBe(true);
+    expect(await hasComputerConsent(selection, "other-profile.json")).toBe(false);
     const off = await attempt(["off"]);
+    expect((await read()).desktop).toBeUndefined();
+    expect(await hasComputerConsent(selection)).toBe(false);
     expect((await read()).plugins?.entries?.[provider]?.enabled).toBe(false);
     expect(check).toHaveBeenCalledTimes(2);
     expect(off.note).toHaveBeenCalledWith(
@@ -103,6 +109,23 @@ it("keeps skip inert, retries with one consent and saves only verified access, t
       expect.any(String),
     );
     expect((await read()).tools).toEqual(config.tools);
+  });
+});
+
+it("keeps a manually enabled provider unchanged until an explicit successful retest", async () => {
+  await fixture(active, async ({ attempt, read, check }) => {
+    await attempt(["skip"]);
+    expect(await read()).toEqual(active);
+    check.mockRejectedValueOnce(new Error("DESKTOP_CHECK_FAILED:cleanup"));
+    await attempt(["test", "skip"]);
+    expect(await read()).toEqual(active);
+    check.mockResolvedValueOnce();
+    await attempt(["test"]);
+    const verified = await read();
+    expect(await hasComputerConsent(verified.desktop!.computer!)).toBe(true);
+    check.mockResolvedValueOnce();
+    await attempt(["test"]);
+    expect(await read()).toEqual(verified);
   });
 });
 

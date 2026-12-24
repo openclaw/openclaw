@@ -43,7 +43,7 @@ export type GatewayComputerService = ReturnType<typeof createGatewayComputerServ
 
 type HostRuntime = {
   provider: PluginNodeHostCommandRegistration;
-  desktopTarget: "native" | "managed";
+  desktopTarget: "native" | "managed" | `interactive:${string}`;
   prepared: Promise<ComputerUseCapabilityDescriptor>;
   computerUse?: ComputerUseCapabilityDescriptor;
   process?: ComputerHostProcess;
@@ -69,6 +69,13 @@ export function createGatewayComputerService(options: {
   let current: HostRuntime | undefined;
   let stopped = false;
   let paused = false;
+  let provisioning:
+    | {
+        controller: AbortController;
+        target: HostRuntime["desktopTarget"];
+        provider: PluginNodeHostCommandRegistration;
+      }
+    | undefined;
   let declaration:
     | {
         command: PluginNodeHostCommandRegistration["command"];
@@ -93,8 +100,41 @@ export function createGatewayComputerService(options: {
     });
   };
   const configuredDesktopTarget = (): HostRuntime["desktopTarget"] => {
-    const desktop = options.getConfig().desktop?.host;
-    return desktop?.enabled && desktop.managed && desktop.port === undefined ? "managed" : "native";
+    const desktop = options.getConfig().desktop;
+    if (desktop?.host?.enabled && desktop.host.managed && desktop.host.port === undefined) {
+      return "managed";
+    }
+    return desktop?.computer ? `interactive:${desktop.computer}` : "native";
+  };
+  const assertInteractive = (
+    provider: PluginNodeHostCommandRegistration,
+    target: HostRuntime["desktopTarget"],
+  ) => {
+    assertAvailable();
+    if (
+      provider.pluginId !== "cua-computer" ||
+      configuredProvider()?.command !== provider.command ||
+      configuredDesktopTarget() !== target ||
+      process.env.OPENCLAW_CUA_DRIVER_ENDPOINT ||
+      !options
+        .getPluginRegistry()
+        .plugins.some((plugin) => plugin.id === provider.pluginId && plugin.origin === "bundled")
+    ) {
+      throw new Error("The selected desktop requires the bundled local computer provider.");
+    }
+  };
+  const verifyInteractive = async (
+    provider: PluginNodeHostCommandRegistration,
+    target: HostRuntime["desktopTarget"],
+  ) => {
+    assertInteractive(provider, target);
+    const { hasComputerConsent } = await import("./computer-consent.js");
+    if (!(await hasComputerConsent(target.slice("interactive:".length)))) {
+      throw new Error(
+        "Run openclaw configure --section desktop on this Gateway computer to confirm access.",
+      );
+    }
+    assertInteractive(provider, target);
   };
   const assertRuntime = (runtime: HostRuntime) => {
     if (
@@ -213,18 +253,15 @@ export function createGatewayComputerService(options: {
         });
         env = runtime.desktop.env;
       }
+      const interactive = runtime.desktopTarget.startsWith("interactive:");
+      if (interactive) {
+        await verifyInteractive(provider, runtime.desktopTarget);
+      }
       assertRuntime(runtime);
       runtime.process = startComputerHostProcess({
         env,
         pluginIds: [provider.pluginId],
-        native:
-          runtime.desktopTarget === "native" &&
-          provider.pluginId === "cua-computer" &&
-          options
-            .getPluginRegistry()
-            .plugins.some(
-              (plugin) => plugin.id === provider.pluginId && plugin.origin === "bundled",
-            ),
+        native: interactive,
         assertCurrent: () => assertRuntime(runtime),
       });
       const computerUse = await runtime.process.ready;
@@ -245,7 +282,43 @@ export function createGatewayComputerService(options: {
   };
 
   return {
+    async provisionDesktop(signal: AbortSignal) {
+      const target = configuredDesktopTarget();
+      const provider = configuredProvider();
+      if (
+        process.platform !== "darwin" ||
+        !target.startsWith("interactive:") ||
+        !provider ||
+        provisioning ||
+        stopped ||
+        paused
+      ) {
+        return;
+      }
+      const controller = new AbortController();
+      provisioning = { controller, target, provider };
+      const lifetime = AbortSignal.any([controller.signal, signal]);
+      const assertCurrent = () => {
+        lifetime.throwIfAborted();
+        assertInteractive(provider, target);
+      };
+      try {
+        await verifyInteractive(provider, target);
+        const { provisionMacGatewayDesktop } = await import("./mac-gateway-desktop.js");
+        assertCurrent();
+        await provisionMacGatewayDesktop({ setupConfirmed: true, signal: lifetime, assertCurrent });
+      } finally {
+        provisioning = undefined;
+      }
+    },
     async reconcileRuntimePolicy() {
+      if (
+        provisioning &&
+        (provisioning.target !== configuredDesktopTarget() ||
+          provisioning.provider.command !== configuredProvider()?.command)
+      ) {
+        provisioning.controller.abort();
+      }
       const runtime = current;
       if (
         runtime &&
@@ -263,6 +336,7 @@ export function createGatewayComputerService(options: {
       const affected = provider !== undefined && changedPluginIds.has(provider.pluginId);
       if (affected) {
         paused = true;
+        provisioning?.controller.abort();
       }
       return {
         drain: async () => {
@@ -452,6 +526,7 @@ export function createGatewayComputerService(options: {
     },
     async close() {
       stopped = true;
+      provisioning?.controller.abort();
       if (current) {
         await retireForShutdown(current);
       }

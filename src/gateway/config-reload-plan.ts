@@ -220,6 +220,7 @@ const CORE_RELOAD_POLICIES: ReloadPolicy[] = [
       "agents.defaults",
       "models",
       "desktop.host",
+      "desktop.computer",
       "gateway.openclawId",
       "cloudWorkers",
     ],

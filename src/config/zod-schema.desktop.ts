@@ -35,6 +35,10 @@ const DesktopHostConfigSchema = z
 
 export const DesktopConfigSchema = z
   .strictObject({
+    computer: z.uuid().optional().register(configUiMetadata, {
+      label: "Gateway Desktop Selection",
+      help: "Local setup reference for computer control. Use openclaw configure --section desktop to test or turn off access. Copying this value does not grant access.",
+    }),
     host: DesktopHostConfigSchema.optional().register(configUiMetadata, {
       label: "Local Desktop",
       help: "Desktop observation for paired nodes, or the experimental Gateway host source, backed by a local VNC server.",

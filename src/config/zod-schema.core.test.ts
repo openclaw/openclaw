@@ -31,6 +31,12 @@ describe("config schema regressions", () => {
 
   it("round-trips desktop host config and rejects unsafe or unknown fields", () => {
     const host = { enabled: true, managed: true, port: 5901, passwordFile: "/run/vnc/passwd" };
+    const computer = "123e4567-e89b-42d3-a456-426614174000";
+    expect(OpenClawSchema.parse({ desktop: { computer, host } }).desktop).toEqual({
+      computer,
+      host,
+    });
+    expect(OpenClawSchema.safeParse({ desktop: { computer: true } }).success).toBe(false);
     expect(OpenClawSchema.parse({ desktop: { host } }).desktop).toStrictEqual({ host });
     expect(
       OpenClawSchema.safeParse({ desktop: { host: { enabled: true, port: 0 } } }).success,

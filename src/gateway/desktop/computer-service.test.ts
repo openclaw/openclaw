@@ -1,12 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
+import * as consent from "./computer-consent.js";
 import { startComputerHostProcess, type ComputerHostProcess } from "./computer-process.js";
 import { ComputerHostFinalizationError } from "./computer-protocol.js";
 import { createComputerRegistry } from "./computer-registry.test-support.js";
 import { createGatewayComputerService, type GatewayComputerService } from "./computer-service.js";
 import { computerCapabilities, observeSettlement, whileHeld } from "./computer.test-support.js";
 import type { HostDesktopService } from "./host-source.js";
+import * as mac from "./mac-gateway-desktop.js";
 import type { DesktopComputerLease } from "./managed-linux.js";
 
 vi.mock("./computer-process.js", () => ({ startComputerHostProcess: vi.fn() }));
@@ -359,16 +362,60 @@ describe("Gateway computer service", () => {
     expect((await f.service.status()).configured).toBe(false);
     expect(startHost).not.toHaveBeenCalled();
     entry.enabled = true;
+    using check = vi.spyOn(consent, "hasComputerConsent").mockResolvedValue(false);
     expect((await f.service.status()).available).toBe(true);
-    expect(startHost).toHaveBeenCalledWith(
+    expect(startHost).toHaveBeenCalledWith(expect.objectContaining({ native: false }));
+    expect(check).not.toHaveBeenCalled();
+    f.config.desktop = { computer: logicalId };
+    await f.service.reconcileRuntimePolicy();
+    expect(f.children[0]?.close).toHaveBeenCalledOnce();
+    expect((await f.service.status()).available).toBe(false);
+    expect(startHost).toHaveBeenCalledOnce();
+    check.mockResolvedValue(true);
+    expect((await f.service.status()).available).toBe(true);
+    expect(startHost).toHaveBeenLastCalledWith(
       expect.objectContaining({ native: true, pluginIds: [plugin.id] }),
     );
     await f.service.invoke(f.click("first"));
     expect(f.act).toHaveBeenCalledOnce();
+    f.config.desktop.computer = "223e4567-e89b-42d3-a456-426614174000";
+    await f.service.reconcileRuntimePolicy();
+    expect(f.children[1]?.close).toHaveBeenCalledOnce();
+    expect((await f.service.status()).available).toBe(true);
     entry.enabled = false;
     await f.service.reconcileRuntimePolicy();
-    expect(f.children[0]?.close).toHaveBeenCalledOnce();
+    expect(f.children[2]?.close).toHaveBeenCalledOnce();
     expect((await f.service.status()).configured).toBe(false);
+  });
+
+  it("provisions only a confirmed active Mac selection without starting a worker", async () => {
+    mockProcessPlatform("darwin");
+    try {
+      const plugin = f.registry.plugins[0]!;
+      plugin.id = "cua-computer";
+      for (const entry of f.registry.nodeHostCommands) {
+        entry.pluginId = plugin.id;
+      }
+      f.config.plugins = { entries: { [plugin.id]: { enabled: true } } };
+      f.config.desktop = undefined;
+      using check = vi.spyOn(consent, "hasComputerConsent").mockResolvedValue(false);
+      using install = vi.spyOn(mac, "provisionMacGatewayDesktop").mockResolvedValue();
+      const run = () => f.service.provisionDesktop(new AbortController().signal);
+      await run();
+      expect(check).not.toHaveBeenCalled();
+      f.config.desktop = { computer: logicalId };
+      await expect(run()).rejects.toThrow("confirm access");
+      expect(install).not.toHaveBeenCalled();
+      check.mockResolvedValue(true);
+      await run();
+      expect(install).toHaveBeenCalledWith(expect.objectContaining({ setupConfirmed: true }));
+      await f.service.close();
+      await run();
+      expect(install).toHaveBeenCalledOnce();
+      expect(startHost).not.toHaveBeenCalled();
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   it("does not publish a native computer whose desktop target changes during readiness", async () => {

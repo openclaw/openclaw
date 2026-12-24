@@ -39,6 +39,7 @@ function usesManagedDesktop(config: OpenClawConfig) {
 async function readDesktopTarget(
   configPath: string,
   enabled: boolean | undefined,
+  selection: string | undefined,
   scope?: DesktopSetupScope,
 ) {
   const { snapshot, assertCurrent } = await readSetupConfigAuthority();
@@ -48,13 +49,15 @@ async function readDesktopTarget(
     snapshot.path !== configPath ||
     current.gateway?.mode === "remote" ||
     current.plugins?.entries?.[provider]?.enabled !== enabled ||
-    usesManagedDesktop(current)
+    current.desktop?.computer !== selection ||
+    (usesManagedDesktop(current) && !selection)
   ) {
     return undefined;
   }
   const effects: DesktopSetupScope = {
     signal: scope?.signal ?? new AbortController().signal,
     assertCurrent() {
+      scope?.signal.throwIfAborted();
       scope?.assertCurrent();
       assertCurrent();
     },
@@ -85,6 +88,7 @@ export async function setupGatewayDesktop(params: {
 }): Promise<OpenClawConfig> {
   const { config, prompter, manage, scope } = params;
   const enabled = config.plugins?.entries?.[provider]?.enabled;
+  const selection = config.desktop?.computer;
   const host = terminalText`${hostname()}`;
   const title = `Gateway desktop: ${host}`;
   const resume = formatCliCommand("openclaw configure --section desktop");
@@ -97,10 +101,10 @@ export async function setupGatewayDesktop(params: {
     }
     return config;
   }
-  if (!manage && enabled !== undefined) {
+  if (!manage && (enabled !== undefined || selection)) {
     return config;
   }
-  if (usesManagedDesktop(config)) {
+  if (usesManagedDesktop(config) && !selection) {
     if (manage) {
       await prompter.note(
         "This Gateway uses a managed desktop. It has not been switched to your signed-in desktop.",
@@ -125,32 +129,51 @@ export async function setupGatewayDesktop(params: {
     options: enabled
       ? [
           { value: "skip", label: "Keep current settings" },
-          { value: "test", label: "Check permissions and test again" },
+          { value: "test", label: `Allow and test the signed-in desktop on ${host}` },
           { value: "off", label: "Turn off Gateway desktop control" },
         ]
       : [
           { value: "skip", label: "Skip for now" },
           { value: "allow", label: `Allow and test on ${host}` },
+          ...(selection ? [{ value: "off", label: "Turn off Gateway desktop control" }] : []),
         ],
   });
-  const off = enabled === true && choice === "off";
+  const off = (enabled === true || selection !== undefined) && choice === "off";
   if (!off && choice !== (enabled ? "test" : "allow")) {
     return config;
   }
-  const target = await readDesktopTarget(params.configPath, enabled, scope);
+  const target = await readDesktopTarget(params.configPath, enabled, selection, scope);
   if (!target) {
     await prompter.note(`Gateway settings changed. Review them and run ${resume} again.`, title);
     return config;
   }
   const { current, effects, save } = target;
+  const { changeComputerConsent, hasComputerConsent } =
+    await import("../gateway/desktop/computer-consent.js");
   if (off) {
     const { setPluginEnabledInConfig } = await import("../plugins/toggle-config.js");
-    const saved = await save(setPluginEnabledInConfig(current, provider, false));
+    const next = setPluginEnabledInConfig(current, provider, false);
+    if (selection) {
+      await changeComputerConsent(params.configPath, false, effects.assertCurrent);
+      next.desktop = { ...current.desktop };
+      delete next.desktop.computer;
+      if (!next.desktop.host) {
+        delete next.desktop;
+      }
+    }
+    const saved = await save(next);
     await prompter.note(
       "Desktop control is disabled in Gateway settings. OS permissions are unchanged.",
       title,
     );
     return saved;
+  }
+  if (usesManagedDesktop(current) || process.env.OPENCLAW_CUA_DRIVER_ENDPOINT) {
+    await prompter.note(
+      "A managed desktop or manual driver endpoint is selected. Remove that override before testing the signed-in desktop.",
+      title,
+    );
+    return config;
   }
   const { enablePluginInConfig } = await import("../plugins/enable.js");
   const plugin = enablePluginInConfig(current, provider);
@@ -220,7 +243,18 @@ export async function setupGatewayDesktop(params: {
     }
     effects.assertCurrent();
     if (!failure) {
-      const saved = enabled ? config : await save(plugin.config);
+      const confirmed =
+        enabled && selection && (await hasComputerConsent(selection, params.configPath));
+      effects.assertCurrent();
+      let saved = current;
+      if (!confirmed) {
+        const computer = await changeComputerConsent(
+          params.configPath,
+          true,
+          effects.assertCurrent,
+        );
+        saved = await save({ ...plugin.config, desktop: { ...current.desktop, computer } });
+      }
       await prompter.note(
         `Desktop test passed on ${host}.${process.platform === "linux" ? " Capture, click and accessibility text entry/readback were verified; keyboard events were not tested." : ""} Ask an agent with vision and the computer tool to use the Gateway desktop.`,
         title,
