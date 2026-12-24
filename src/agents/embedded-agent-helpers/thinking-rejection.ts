@@ -57,7 +57,14 @@ function explicitlyRejectsEffort(text: string) {
   );
 }
 
-export function readThinkingRejection(params: Partial<ApiRejection>) {
+type ThinkingRejection =
+  | { kind: "summary"; explanation?: string }
+  | { kind: "unsupported-effort"; raw: string }
+  | { kind: "effort"; raw: string; requiresReasoning: boolean };
+
+export function readThinkingRejection(
+  params: Partial<ApiRejection>,
+): ThinkingRejection | undefined {
   const envelope = stripRetryTiming(params.message?.trim() ?? "");
   // The proxy and its last attempt can report different statuses. Neither
   // an auth failure nor a rate limit proves these request bytes were invalid.
@@ -96,6 +103,11 @@ export function readThinkingRejection(params: Partial<ApiRejection>) {
   }
   // Only a parent field or a missing field lets the message name the control.
   const param = error?.param;
+  // A proxy can use identical wording for both controls. Keep the
+  // selected field for the reply without offering an effort retry.
+  if (param && /^reasoning[._]summary$/i.test(param)) {
+    return { kind: "summary", explanation: SUMMARY.test(message) ? message : undefined };
+  }
   const parent = !param || /^(?:reasoning|think(?:ing)?)$/i.test(param);
   // Scope the rejected control without rewriting an offer that mentions
   // summaries, such as "Supported values are: 'low' (summaries optional)".
@@ -110,14 +122,16 @@ export function readThinkingRejection(params: Partial<ApiRejection>) {
         error?.code,
       )
     ) {
-      return { raw: message, requiresReasoning: false, unsupportedParameter: true };
+      return { kind: "unsupported-effort", raw: message };
     }
-    return { raw: message, requiresReasoning };
+    return { kind: "effort", raw: message, requiresReasoning };
   }
   const canEnable =
     parent ||
     /^(?:reasoning\.enabled|thinking\.type|(?:chat_template_kwargs\.)?enable_thinking)$/i.test(
       param,
     );
-  return requiresReasoning && canEnable ? { raw: message, requiresReasoning } : undefined;
+  return requiresReasoning && canEnable
+    ? { kind: "effort", raw: message, requiresReasoning }
+    : undefined;
 }

@@ -10,6 +10,7 @@ import { DEGENERATE_OUTPUT_ERROR_CODE } from "../../llm/types.js";
 import { redactSensitiveText } from "../../logging/redact.js";
 import {
   CONTEXT_OVERFLOW_ERROR_MESSAGE,
+  captureApiRejection,
   extractErrorHttpStatus,
   formatGatewayCredentialError,
   formatTransportErrorCopy,
@@ -32,6 +33,7 @@ import {
   RUNNER_OFFLINE_PRESENTATION,
 } from "../../shared/run-failure-notice.js";
 import { escapeMarkdownText } from "../../shared/text/escape-markdown.js";
+import { readThinkingRejection } from "../embedded-agent-helpers/thinking-rejection.js";
 import { MODEL_REQUEST_POLICY_DENIED_TEXT } from "../harness/errors.js";
 import { classifyFailoverSignalCore } from "./classify-core.js";
 import { isContextOverflowErrorFromTables } from "./context-overflow-tables.js";
@@ -502,9 +504,6 @@ export function renderFormatErrorCopy(raw: string, options?: FailureCopyOptions)
   if (PROVIDER_CACHE_CONTROL_LIMIT_RE.test(candidate)) {
     return "The AI service couldn't accept this conversation. Start a new conversation with /new, or choose another model in the OpenClaw app.";
   }
-  if (isUnsupportedReasoningEffortParameterError(candidate)) {
-    return "This model endpoint does not support reasoning_effort. Set compat.supportsReasoningEffort: false on this model in your custom provider configuration and try again.";
-  }
   if (candidate.length > 300 || !PROVIDER_OUTPUT_TOKEN_LIMIT_RE.test(candidate)) {
     if (!candidate || /^[{<]/u.test(candidate)) {
       return PROVIDER_SCHEMA_REJECTION_USER_TEXT;
@@ -528,19 +527,64 @@ export function renderFormatErrorCopy(raw: string, options?: FailureCopyOptions)
   return "The reply length is set too high for this model. Lower its reply limit in the OpenClaw app settings, or choose another model.";
 }
 
+type AssistantFormatFailure = {
+  errorMessage?: unknown;
+  errorBody?: unknown;
+  errorType?: unknown;
+  errorCode?: unknown;
+};
+
+// Live replies and history must use the selected failure. A proxy's
+// headline can blame effort while the final attempt rejected a summary.
+export function renderThinkingFailureCopy(
+  message: AssistantFormatFailure,
+  options?: FailureCopyOptions,
+) {
+  const body = typeof message.errorBody === "string" ? message.errorBody.trim() : "";
+  const raw = (typeof message.errorMessage === "string" && message.errorMessage.trim()) || body;
+  const failure = captureApiRejection(raw, message);
+  // JSON history drops the in-memory selection. A clipped body or a
+  // redaction marker cannot tell us which control the proxy rejected.
+  if (!failure.rejection && /^[{[]/u.test(body) && !safeParseJsonRecord(body)) {
+    return undefined;
+  }
+  const rejection = readThinkingRejection(failure);
+  if (rejection?.kind === "summary") {
+    // Let the existing sanitized formatter keep a specific explanation
+    // only when the provider displayed that very same summary error.
+    if (
+      options?.includeRawFormatDetails !== false &&
+      rejection.explanation &&
+      rejection.explanation === readProviderErrorMessage(raw)
+    ) {
+      return undefined;
+    }
+    return "The AI service rejected the reasoning summary setting. Use /model list to find another model, then try again.";
+  }
+  if (rejection?.kind === "effort" && rejection.requiresReasoning) {
+    return (
+      "Reasoning is required for this model endpoint. " +
+      "Use /think minimal (or any non-off level) and try again."
+    );
+  }
+  if (
+    rejection?.kind === "unsupported-effort" &&
+    isUnsupportedReasoningEffortParameterError(rejection.raw)
+  ) {
+    return "This model endpoint does not support reasoning_effort. Set compat.supportsReasoningEffort: false on this model in your custom provider configuration and try again.";
+  }
+  return undefined;
+}
+
 export function renderAssistantFormatFailureCopy(
-  message: {
-    errorMessage?: unknown;
-    errorBody?: unknown;
-    errorType?: unknown;
-    errorCode?: unknown;
-  },
+  message: AssistantFormatFailure,
   reason?: FailoverReason | null,
   options?: FailureCopyOptions,
 ): string | undefined {
   if (message.errorCode === "item_conflict" || message.errorMessage === ITEM_CONFLICT_USER_TEXT) {
     return ITEM_CONFLICT_USER_TEXT;
   }
+  const thinkingCopy = renderThinkingFailureCopy(message, options);
   for (const [isBody, raw] of [
     [true, message.errorBody],
     [false, message.errorMessage],
@@ -573,7 +617,7 @@ export function renderAssistantFormatFailureCopy(
     ) {
       continue;
     }
-    const copy = renderFormatErrorCopy(raw, options);
+    const copy = thinkingCopy ?? renderFormatErrorCopy(raw, options);
     if (copy !== PROVIDER_SCHEMA_REJECTION_USER_TEXT) {
       return copy;
     }

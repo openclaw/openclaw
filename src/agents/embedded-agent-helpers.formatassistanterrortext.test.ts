@@ -180,6 +180,7 @@ describe("formatAssistantErrorText", () => {
           ...makeAssistantError(prefix + message),
           errorBody: JSON.stringify({ message, param }),
         });
+      expect(render("reasoning.summary")).toContain("reasoning summary setting");
       expect(render("reasoning.summary")).not.toContain("/think minimal");
       expect(render("reasoning.effort")).toContain("/think minimal");
     },
@@ -195,9 +196,12 @@ describe("formatAssistantErrorText", () => {
   });
 
   it.each([
-    [400, "reasoning.summary", 0, false],
-    [503, "reasoning.effort", 0, false],
-    [400, "reasoning.effort", 5_000, true],
+    [400, "reasoning.summary", 0, "summary"],
+    [422, "reasoning.summary", 5_000, "summary"],
+    [429, "reasoning.summary", 0, "neither"],
+    [503, "reasoning.summary", 5_000, "neither"],
+    [503, "reasoning.effort", 0, "neither"],
+    [400, "reasoning.effort", 5_000, "effort"],
   ] as const)(
     "uses the final proxy failure for visible effort advice (%i, %s, %i trace characters)",
     (status, param, length, expected) => {
@@ -208,7 +212,43 @@ describe("formatAssistantErrorText", () => {
       const failure = projectProviderError(new APIError(400, error, undefined, new Headers()));
       const text = formatUserFacingAssistantErrorText(makeAssistantMessageFixture(failure));
       expect(text.trim()).not.toBe("");
-      expect(text.includes("/think minimal")).toBe(expected);
+      expect(text.includes("/think minimal")).toBe(expected === "effort");
+      expect(text.includes("reasoning summary")).toBe(expected === "summary");
+      if (expected === "summary") {
+        expect(text).toBe(
+          "The AI service rejected the reasoning summary setting. Use /model list to find another model, then try again.",
+        );
+      }
+    },
+  );
+
+  it.each([
+    ["invalid_value", true],
+    ["invalid_api_key", false],
+    ["server_error", false],
+  ] as const)(
+    "uses the selected summary field without quoting proxy details (%s)",
+    (code, expected) => {
+      const error = {
+        message: "Proxy rejected the request.",
+        attempts: [
+          {
+            status: 400,
+            details: { param: "reasoning.effort", message: "Reasoning is required." },
+          },
+          {
+            status: 422,
+            details: {
+              error: { param: "reasoning.summary", code, message: "Internal trace marker" },
+            },
+          },
+        ],
+      };
+      const failure = projectProviderError(new APIError(400, error, undefined, new Headers()));
+      const text = formatUserFacingAssistantErrorText(makeAssistantMessageFixture(failure));
+      expect(text.includes("reasoning summary setting")).toBe(expected);
+      expect(text).not.toContain("/think minimal");
+      expect(text).not.toContain("Internal trace marker");
     },
   );
 

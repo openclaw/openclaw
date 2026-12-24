@@ -38,10 +38,10 @@ export function pickFallbackThinkingLevel(params: ThinkingRetryInput): ThinkLeve
 // Another request from the same compaction may still trigger a retry.
 export function resolveThinkingRetry(params: ThinkingRetryInput) {
   const rejection = readThinkingRejection(params);
-  if (!rejection) {
+  if (!rejection || rejection.kind === "summary") {
     return undefined;
   }
-  if (rejection.unsupportedParameter) {
+  if (rejection.kind === "unsupported-effort") {
     return { level: undefined };
   }
   const { raw, requiresReasoning } = rejection;

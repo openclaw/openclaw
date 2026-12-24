@@ -358,6 +358,71 @@ describe("renderAssistantRequestFailureCopy", () => {
     );
   });
 
+  it.each([
+    [422, "reasoning.summary", "reasoning summary setting"],
+    [422, "reasoning.effort", "/think minimal"],
+    [422, "service_tier", undefined],
+    [503, "reasoning.summary", undefined],
+  ] as const)(
+    "uses the final proxy rejection for live and saved advice (%i, %s)",
+    (status, param, advice) => {
+      const message = "Unsupported parameter: 'reasoning_effort'.";
+      const error = {
+        message,
+        attempts: [{ status, details: { error: { param, message: "Reasoning is required." } } }],
+      };
+      const msg = makeAssistant({
+        errorMessage: "400 " + message,
+        errorBody: JSON.stringify(error),
+      });
+      for (const reply of copies(msg)) {
+        expect(reply).toBeTruthy();
+        expect(reply).not.toContain("supportsReasoningEffort");
+        if (advice) {
+          expect(reply).toContain(advice);
+        } else {
+          expect(reply).not.toMatch(/\/think|reasoning summary/);
+        }
+      }
+    },
+  );
+
+  it.each([
+    ["Unsupported parameter: 'reasoning_effort'.", 600],
+    ["Reasoning is required.", 600],
+    ["Reasoning is required.", 17_000],
+  ] as const)(
+    "does not infer effort advice from an incomplete saved error (%s, %i)",
+    (message, length) => {
+      const projection = projectProviderError({
+        status: 400,
+        message,
+        body: {
+          message,
+          trace: "x".repeat(length),
+          attempts: [{ status: 422, details: { error: { param: "reasoning.summary", message } } }],
+        },
+      });
+      const msg = makeAssistant(projection);
+      expect(msg.errorBody).toContain(length === 600 ? "[truncated]" : "diagnostic JSON redacted");
+      expect(formatUserFacingAssistantErrorText(msg)).toContain("reasoning summary setting");
+      const saved = JSON.parse(JSON.stringify(msg));
+      for (const text of copies(saved)) {
+        expect(text).toBeTruthy();
+        expect(text).not.toMatch(/\/think|supportsReasoningEffort|reasoning summary setting/);
+      }
+    },
+  );
+
+  it("keeps useful direct guidance that names the summary", () => {
+    const error = { param: "reasoning.summary", message: "Invalid summary value. Try concise." };
+    const raw = JSON.stringify({ error });
+    for (const text of copies(makeAssistant({ errorMessage: "400 " + raw, errorBody: raw }))) {
+      expect(text).toContain("Invalid summary value");
+      expect(text).toContain("Try concise");
+    }
+  });
+
   it("gives the custom-model opt-out for rejected reasoning controls", () => {
     const detail = "'reasoning_effort' is not supported for this model";
     expectBoth(

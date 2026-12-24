@@ -16,7 +16,6 @@ import { redactSensitiveText } from "../../logging/redact.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
   CONTEXT_OVERFLOW_ERROR_MESSAGE,
-  captureApiRejection,
   extractErrorHttpStatus,
   extractLeadingHttpStatus,
   formatGatewayCredentialError,
@@ -38,6 +37,7 @@ import {
   renderFormatErrorCopy,
   renderModelLoadFailureCopy,
   renderSpecificProviderAccessFailureCopy,
+  renderThinkingFailureCopy,
 } from "../failover/assistant-request-failure-copy.js";
 import {
   failoverReasonFromClassification,
@@ -71,7 +71,6 @@ import {
 } from "../sandbox/runtime-status.js";
 import { buildAssistantFailoverSignal } from "./assistant-message-failures.js";
 import { classifyProviderRuntimeFailureKind } from "./provider-runtime-failure.js";
-import { readThinkingRejection } from "./thinking-rejection.js";
 const log = createSubsystemLogger("errors");
 const TOOL_REPEAT_LIMIT_FALLBACK =
   "OpenClaw stopped this turn: the model repeated the same tool call too many times. Send a new message to continue.";
@@ -242,11 +241,9 @@ export function formatAssistantErrorText(
   if (failoverReason === "context_overflow") {
     return CONTEXT_OVERFLOW_ERROR_MESSAGE;
   }
-  if (readThinkingRejection(captureApiRejection(raw, msg))?.requiresReasoning) {
-    return (
-      "Reasoning is required for this model endpoint. " +
-      "Use /think minimal (or any non-off level) and try again."
-    );
+  const thinkingCopy = renderThinkingFailureCopy(msg);
+  if (thinkingCopy) {
+    return thinkingCopy;
   }
 
   if (isInvalidStreamingEventOrderError(raw)) {
