@@ -1240,12 +1240,21 @@ struct TalkConfigRefreshTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
-    func `a native turn resuming on a realtime route retires its silence monitor first`() async throws {
+    func `only native speech reaches chat during a realtime handoff and fallback`() async throws {
         let served = ServedTalkConfig(Self.json([:]))
-        let monitorAtRealtimeStart = AsyncStream<Bool>.makeStream()
-        defer { monitorAtRealtimeStart.continuation.finish() }
+        let creates = AsyncStream<String>.makeStream()
+        defer { creates.continuation.finish() }
+        let duplicate = XCTestExpectation(description: "Realtime speech reached chat.send")
+        duplicate.isInverted = true
+        let resumed = XCTestExpectation(description: "Native speech reached chat.send after fallback")
+        let realtimeText = "Realtime speech"
+        let fallbackText = "Native speech after fallback"
         let manager = TalkModeManager(allowSimulatorCapture: true)
-        let socket = GatewayTestWebSocketTask(sendHook: { [weak manager] socket, message, _ in
+        func partialTranscript(_ text: String) async {
+            await manager._test_handleTranscript(
+                text, isFinal: false, pttCaptureId: nil, recognitionGeneration: manager._test_recognitionGeneration())
+        }
+        let socket = GatewayTestWebSocketTask(sendHook: { socket, message, _ in
             let method = GatewayWebSocketTestSupport.requestMethod(from: message)
             guard let id = GatewayWebSocketTestSupport.requestID(from: message) else { return }
             if method == "talk.config" {
@@ -1259,15 +1268,13 @@ struct TalkConfigRefreshTests {
                 let frame = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
                 let params = try #require(frame["params"] as? [String: Any])
                 let runID = try #require(params["idempotencyKey"] as? String)
-                // The turn only has to reach the real send boundary; a terminal error ends it at once.
+                let prompt = try #require(params["message"] as? String)
+                if prompt.hasSuffix(realtimeText) { duplicate.fulfill() }
+                if prompt.hasSuffix(fallbackText) { resumed.fulfill() }
                 socket.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.okResponseData(
                     id: id, payload: "{\"runId\":\"\(runID)\",\"status\":\"error\"}")))
             } else if method == "talk.session.create" {
-                // Observe the monitor when realtime startup begins, then fail it to exercise the native fallback.
-                let monitorIsRunning = await manager?._test_hasSilenceMonitor() ?? true
-                monitorAtRealtimeStart.continuation.yield(monitorIsRunning)
-                try socket.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.errorResponseData(
-                    id: id, code: "UNAVAILABLE", message: "Synthetic realtime failure", details: [:])))
+                creates.continuation.yield(id)
             }
         })
         let gateway = GatewayNodeSession()
@@ -1279,24 +1286,37 @@ struct TalkConfigRefreshTests {
             manager.isEnabled = true
             await manager.start()
             try #require(manager.isListening)
-            try #require(manager._test_hasSilenceMonitor())
+            try #require(manager._test_hasRecognitionRequest())
 
-            // The Gateway switches to realtime while the native turn is answered; its resume then starts realtime.
             await served.set(Self.relayTalkConfig(provider: "xai", voice: "ara"))
-            await manager._test_handleTranscript(
-                "What time is it?",
-                isFinal: true,
-                pttCaptureId: nil,
-                recognitionGeneration: manager._test_recognitionGeneration())
+            await partialTranscript("What time is it?")
+            let createID = try await AsyncTimeout.withTimeout(
+                seconds: 5,
+                onTimeout: { URLError(.timedOut) },
+                operation: {
+                    var requests = creates.stream.makeAsyncIterator()
+                    return try #require(await requests.next())
+                })
 
-            var observed = monitorAtRealtimeStart.stream.makeAsyncIterator()
-            let monitorWasRunning = await observed.next()
-            #expect(monitorWasRunning == false)
-            // The failed realtime start falls back to native capture with its own monitor.
-            while !(manager.isListening && manager._test_hasSilenceMonitor()) {
+            manager._test_handleRealtimeRelayStatus("Listening (Realtime)")
+            await partialTranscript(realtimeText)
+            let quiet = await XCTWaiter.fulfillment(of: [duplicate], timeout: 2)
+            try #require(quiet == .completed)
+            try #require(manager._test_lastTranscript() == realtimeText)
+
+            let issue = TalkRuntimeIssue(message: "Synthetic realtime failure")
+            try socket.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.errorResponseData(
+                id: createID, code: "UNAVAILABLE", message: issue.message, details: [:])))
+            let deadline = ContinuousClock.now + .seconds(5)
+            while ContinuousClock.now < deadline, manager.statusText != issue.fallbackStatusText {
+                try Task.checkCancellation()
                 await Task.yield()
             }
-            #expect(manager._test_hasRecognitionRequest())
+            try #require(manager.isListening && manager.statusText == issue.fallbackStatusText)
+            try #require(manager._test_hasRecognitionRequest())
+            await partialTranscript(fallbackText)
+            let sent = await XCTWaiter.fulfillment(of: [resumed], timeout: 5)
+            #expect(sent == .completed)
         } catch {
             await gateway.disconnect()
             throw error

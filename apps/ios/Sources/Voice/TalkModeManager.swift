@@ -4503,10 +4503,6 @@ extension TalkModeManager {
         self.recognitionRequest != nil
     }
 
-    func _test_hasSilenceMonitor() -> Bool {
-        self.silenceTask != nil
-    }
-
     func _test_activePushToTalkCaptureId() -> String? {
         self.activePTTCaptureId
     }
