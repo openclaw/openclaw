@@ -9,10 +9,12 @@ import {
   registerSubagentCompletionToolHandoff,
 } from "../gateway/subagent-completion-tool-handoff.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
+import { createOpenClawCodingToolsInternal } from "./agent-tools.js";
 import { resolvePluginHarnessToolPolicies } from "./harness/execution-environment.js";
 import { resolveRequesterToolPolicies } from "./requester-tool-policy.js";
 import type { TrustedSubagentCompletionHandoff } from "./subagents/announce/subagent-announce-handoff.js";
 import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
+import { createOpenClawOnlyToolConstructionPlan } from "./test-helpers/tool-construction-plan.js";
 import { isToolAllowedByPolicyName } from "./tool-policy-match.js";
 import { resolveWebSearchToolPolicy } from "./web-search-tool-policy.js";
 
@@ -390,6 +392,85 @@ describe("resolveRequesterToolPolicies", () => {
     );
     expect(await searchPolicy(cfg, "agent:main:subagent:forged")).toEqual(denied);
   });
+
+  it.each<{
+    name: string;
+    allowed: boolean;
+    tools?: OpenClawConfig["tools"];
+    turn?: Parameters<typeof createOpenClawCodingToolsInternal>[0];
+  }>([
+    { name: "permitted", allowed: true },
+    { name: "denied to the sender", allowed: false, turn: { senderId: "bob" } },
+    { name: "denied by config", allowed: false, tools: { deny: ["web_search"] } },
+    {
+      name: "denied by deployment policy",
+      allowed: false,
+      tools: { gatewayPolicy: { allow: ["sessions_spawn"] } },
+    },
+    {
+      name: "disabled in config",
+      allowed: false,
+      tools: { web: { search: { enabled: false } } },
+    },
+    { name: "off for the session", allowed: false, turn: { webSearchEnabled: false } },
+    {
+      name: "outside the run's tools",
+      allowed: false,
+      turn: { runtimeToolAllowlist: ["sessions_spawn"], inheritRuntimeToolAllowlist: true },
+    },
+  ])(
+    "gives a child and its completion the parent's hosted search: $name",
+    async ({ allowed, tools, turn }) => {
+      const parent = "agent:main:main";
+      const child = "agent:main:subagent:hosted-search";
+      const inheritedToolAllow: string[] = [];
+      const parentTools = createOpenClawCodingToolsInternal({
+        config: config({
+          tools: {
+            profile: "coding",
+            ...tools,
+            toolsBySender: { "id:bob": { deny: ["web_search"] } },
+          },
+        }),
+        agentId: "main",
+        sessionKey: parent,
+        messageProvider: "discord",
+        senderId: "alice",
+        modelProvider: "openai",
+        modelId: "gpt-test",
+        modelApi: "openai-responses",
+        toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
+        wrapBeforeToolCallHook: false,
+        inheritedToolAllowlistRef: inheritedToolAllow,
+        ...turn,
+      });
+      expect(parentTools.map((tool) => tool.name)).not.toContain("web_search");
+      expect(inheritedToolAllow).toContain("sessions_spawn");
+      await writeChild(child, { spawnedBy: parent, inheritedToolAllow });
+
+      const cfg = config({ tools: { profile: "coding" } });
+      const handoff = completionHandoffFacts(child, parent);
+      const search = (sessionKey: string, facts = {}) =>
+        withPreparedSessionCapabilityRead(
+          () =>
+            resolveWebSearchToolPolicy({ config: cfg, agentId: "main", sessionKey, ...facts })
+              .allowed,
+        );
+      expect(await search(child)).toBe(allowed);
+      expect(await search(parent, handoff)).toBe(allowed);
+      const completion = await withPreparedSessionCapabilityRead(() =>
+        resolvePluginHarnessToolPolicies({
+          config: cfg,
+          agentId: "main",
+          sessionKey: parent,
+          preparedSessionEntry: null,
+          provider: "openai",
+          ...handoff,
+        }),
+      );
+      expect(completion).toMatchObject({ toolPolicyRestricted: true, toolPolicyScope: "turn" });
+    },
+  );
 
   it("lets a session-event web_search entry pass only while current policy allows it", () => {
     const runtimeToolAllowlist = ["read", "web_search"];

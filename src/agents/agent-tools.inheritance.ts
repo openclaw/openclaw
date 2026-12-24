@@ -7,6 +7,7 @@ import { isConversationToolAllowed } from "./conversation-tool-policy-pipeline.j
 import { CORE_TOOL_DEFINITIONS } from "./core-tool-facts.js";
 import type { DelegatedToolDenyFloor } from "./delegated-tool-policy.js";
 import { applyGatewayToolPolicy } from "./gateway-tool-policy.js";
+import { resolveNativeWebSearchRoute } from "./native-web-search.js";
 import { filterToolsByPolicy } from "./tool-operation-policy.js";
 import { createToolPolicyMatcher } from "./tool-policy-match.js";
 import { createToolExecutionMatcher } from "./tool-policy-shared.js";
@@ -31,22 +32,38 @@ export function captureChildToolAllowlist(params: {
   const { options, capabilityProfile } = params;
   const captureAllowlist =
     capabilityProfile.policy.inheritancePolicies.some(hasRestrictiveAllowPolicy);
+  const grant = params.delegatedToolDenyFloor;
+  const capturesChildPolicy = captureAllowlist || Boolean(grant?.allow);
   const extraNames = options?.additionalInheritedToolNamesRef ?? [];
   extraNames.length = 0;
-  if (
-    (captureAllowlist || options?.additionalInheritedToolNamesRef) &&
-    params.includeOpenClawTools &&
-    !params.isMemoryFlushRun &&
-    options?.githubPublicationAvailable === false
-  ) {
+  if (params.includeOpenClawTools && !params.isMemoryFlushRun) {
+    const unlisted: Array<{ name: string; parameters: unknown }> = [];
+    if (
+      (captureAllowlist || options?.additionalInheritedToolNamesRef) &&
+      options?.githubPublicationAvailable === false
+    ) {
+      unlisted.push(githubPublishToolDefinition);
+    }
+    if (
+      capturesChildPolicy &&
+      !params.tools.some((tool) => tool.name === "web_search") &&
+      resolveNativeWebSearchRoute({
+        ...options,
+        preparedRequesterPolicy: capabilityProfile.policy,
+        modelSupportsTools: options?.modelCompat?.supportsTools,
+        sandboxToolPolicy: capabilityProfile.policy.sandboxPolicy,
+        pluginMetadataSnapshot: options?.preparedModelRuntime?.metadataSnapshot,
+      }).kind === "native"
+    ) {
+      unlisted.push({ name: "web_search", parameters: {} });
+    }
     const permitted = filterToolsByMessageProvider(
-      [githubPublishToolDefinition],
+      unlisted,
       options?.toolPolicyMessageProvider ?? options?.messageProvider,
     ).filter(({ name }) => isConversationToolAllowed(capabilityProfile, name));
     extraNames.push(...applyGatewayToolPolicy(permitted, options?.config).map((tool) => tool.name));
   }
-  const grant = params.delegatedToolDenyFloor;
-  if (!captureAllowlist && !grant?.allow) {
+  if (!capturesChildPolicy) {
     return undefined;
   }
   const ordinary = params.inheritedToolAllowlist;
