@@ -98,7 +98,6 @@ const pluginAppPolicyContextSchema = z
     nativeMcp: z
       .object({
         plugins: z.array(pluginAppPolicyEntrySchema.extend({ pluginId: z.string().min(1) })),
-        incomplete: z.literal(true).optional(),
       })
       .strict()
       .optional(),

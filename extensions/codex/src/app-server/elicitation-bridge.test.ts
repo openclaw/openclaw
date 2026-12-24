@@ -753,7 +753,7 @@ describe("Codex app-server elicitation bridge", () => {
     },
   );
 
-  it.each(["admitted", "legacy-incomplete", "unlisted-server", "duplicate-id"] as const)(
+  it.each(["admitted", "unlisted-server", "duplicate-id"] as const)(
     "applies the active server's approval policy when a plugin name overlaps (%s)",
     async (nativePolicy) => {
       const serverName = "google-calendar-mcp";
@@ -778,7 +778,6 @@ describe("Codex app-server elicitation bridge", () => {
         pluginAppPolicyContext: {
           ...context,
           nativeMcp: {
-            ...(nativePolicy === "legacy-incomplete" ? { incomplete: true } : {}),
             plugins: [
               {
                 ...plugin,
@@ -797,9 +796,7 @@ describe("Codex app-server elicitation bridge", () => {
         ...request,
         getActiveMcpToolCall: () => ({ ...item, pluginId: "calendar@openai-curated" }),
       });
-      expect(native?.action).toBe(
-        nativePolicy === "admitted" || nativePolicy === "legacy-incomplete" ? "accept" : "decline",
-      );
+      expect(native?.action).toBe(nativePolicy === "admitted" ? "accept" : "decline");
       expectNoApproval();
 
       mockApprovalDecision("plugin:overlapping-server", "deny");
