@@ -104,7 +104,7 @@ function resolveResourceDetectors(): resources.ResourceDetector[] {
   if (names.includes("none")) {
     return [];
   }
-  return names.flatMap((name) => {
+  const detectors = names.flatMap((name) => {
     const detector = RESOURCE_DETECTORS.find(([candidate]) => candidate === name)?.[1];
     if (!detector) {
       diag.warn(
@@ -113,9 +113,14 @@ function resolveResourceDetectors(): resources.ResourceDetector[] {
     }
     return detector ? [detector] : [];
   });
+  const instance = detectors.indexOf(resources.serviceInstanceIdDetector);
+  if (instance > 0) {
+    detectors.unshift(...detectors.splice(instance, 1));
+  }
+  return detectors;
 }
 
-const CONTROL_UI_RESOURCE_KEYS = new Set([
+const CONTROL_UI_RESOURCE_KEYS = [
   ATTR_SERVICE_INSTANCE_ID,
   ATTR_SERVICE_VERSION,
   ATTR_SERVICE_NAMESPACE,
@@ -123,16 +128,17 @@ const CONTROL_UI_RESOURCE_KEYS = new Set([
   "host.name",
   "host.id",
   "process.pid",
-]);
+];
 
 function controlUiResource(traceResource: resources.Resource, serviceName: string) {
   const attributes: resources.DetectedResourceAttributes = {
     [ATTR_SERVICE_NAME]: `${serviceName}-control-ui`,
   };
-  for (const [key, value] of traceResource.getRawAttributes()) {
-    if (CONTROL_UI_RESOURCE_KEYS.has(key)) {
-      attributes[key] ??= value;
-    }
+  const ready = traceResource.waitForAsyncAttributes?.();
+  for (const key of CONTROL_UI_RESOURCE_KEYS) {
+    attributes[key] = ready
+      ? ready.then(() => traceResource.attributes[key])
+      : traceResource.attributes[key];
   }
   return resources.detectResources({ detectors: [{ detect: () => ({ attributes }) }] });
 }
@@ -422,8 +428,11 @@ export function createDiagnosticsOtelService(
       let traceResource = resource;
       if (tracesToOtlp || metricsToOtlp) {
         try {
-          const detectors = resolveResourceDetectors();
-          const detectedResource = resources.detectResources({ detectors }).merge(resource);
+          const detectedResource = resources
+            .detectResources({
+              detectors: resolveResourceDetectors(),
+            })
+            .merge(resource);
           const sdkMetricsEnabled = otelCore.getBooleanFromEnv(
             "OTEL_NODE_EXPERIMENTAL_SDK_METRICS",
           );
@@ -474,20 +483,12 @@ export function createDiagnosticsOtelService(
             : undefined;
           if (traceExporter) {
             const identity = internalDiagnostics?.getRuntimeIdentity?.();
-            const traceBase =
-              identity && detectors.includes(resources.serviceInstanceIdDetector)
-                ? resources
-                    .detectResources({
-                      detectors: detectors.filter((d) => d !== resources.serviceInstanceIdDetector),
-                    })
-                    .merge(resource)
-                : detectedResource;
             traceResource = resources
               .resourceFromAttributes({
                 [ATTR_SERVICE_INSTANCE_ID]: identity?.processInstanceId,
                 [ATTR_SERVICE_VERSION]: serviceVersion,
               })
-              .merge(traceBase);
+              .merge(detectedResource);
             const maxQueueSize = readPositiveOtelNumber("OTEL_BSP_MAX_QUEUE_SIZE", 2048);
             spanProcessor = new BatchSpanProcessor({
               exporter: traceExporter,

@@ -5,6 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { context, diag, propagation, trace } from "@opentelemetry/api";
 import { OTLPMetricExporter } from "@opentelemetry/exporter-metrics-otlp-proto";
 import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-proto";
+import { hostDetector } from "@opentelemetry/resources";
 import { TracerProvider, SimpleSpanProcessor } from "@opentelemetry/sdk-trace";
 import { createChannelPairingChallengeIssuer } from "openclaw/plugin-sdk/channel-pairing";
 import {
@@ -56,16 +57,22 @@ function releasePreloadedOtelGlobals() {
   process.env[PRELOAD_ENV] = "0";
 }
 
-test.each([false, true])(
-  "shares Gateway identity with Control UI spans (operator overrides: %s)",
-  async (override) => {
+test.each(["runtime", "operator", "detectors"] as const)(
+  "shares Gateway identity with Control UI spans (%s)",
+  async (source) => {
     releasePreloadedOtelGlobals();
-    if (override) {
+    process.env.OTEL_RESOURCE_ATTRIBUTES = "deployment.environment.name=test";
+    if (source === "operator") {
       process.env.OTEL_NODE_RESOURCE_DETECTORS = "env,process,serviceinstance";
+      process.env.OTEL_RESOURCE_ATTRIBUTES += ",service.instance.id=blue,service.version=custom";
+    } else if (source === "detectors") {
+      process.env.OTEL_NODE_RESOURCE_DETECTORS = "env,host,process,serviceinstance";
+      process.env.OTEL_RESOURCE_ATTRIBUTES += ",host.id=fallback";
+      const host = vi.spyOn(hostDetector, "detect").mockReturnValue({
+        attributes: { "host.id": Promise.resolve(undefined) },
+      });
+      onTestFinished(() => host.mockRestore());
     }
-    process.env.OTEL_RESOURCE_ATTRIBUTES = override
-      ? "deployment.environment.name=test,service.instance.id=blue,service.version=custom"
-      : "deployment.environment.name=test";
     const receiver = await startOtlpReceiver();
     onTestFinished(() => receiver.close());
     const exported = vi.spyOn(OTLPTraceExporter.prototype, "export");
@@ -104,8 +111,14 @@ test.each([false, true])(
     }
     const metricResource = metrics.mock.calls[0]?.[0].resource.attributes;
     expect(metricResource?.["service.name"]).toBe("gateway");
-    if (!override) {
-      expect.soft(metricResource?.["service.instance.id"]).toBeUndefined();
+    const metricId = metricResource?.["service.instance.id"];
+    if (source === "detectors") {
+      expect(metricId).toEqual(expect.any(String));
+      expect.soft(browser?.["host.id"]).toBe("fallback");
+    } else if (source === "operator") {
+      expect(metricId).toBe("blue");
+    } else {
+      expect.soft(metricId).toBeUndefined();
       expect.soft(metricResource?.["service.version"]).toBeUndefined();
       const gateway = spans.find((span) => span.name === "openclaw.run")?.resource.attributes;
       expect(browser?.["host.name"]).toEqual(expect.any(String));
@@ -117,8 +130,8 @@ test.each([false, true])(
     ]) {
       expect(spans.find((span) => span.name === name)?.resource.attributes).toMatchObject({
         "service.name": serviceName,
-        "service.instance.id": override ? "blue" : "process-1",
-        "service.version": override ? "custom" : "1.2.3",
+        "service.instance.id": source === "runtime" ? "process-1" : metricId,
+        "service.version": source === "operator" ? "custom" : "1.2.3",
         "deployment.environment.name": "test",
         "process.pid": process.pid,
       });
