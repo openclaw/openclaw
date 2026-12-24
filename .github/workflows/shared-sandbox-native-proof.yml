@@ -177,7 +177,7 @@ jobs:
           cache-mode: "off"
           install-bun: "false"
       - uses: ./.github/actions/setup-ripgrep
-      - name: Prove the pre-fix failures
+      - name: Prove recovery history before and after the fix
         shell: bash
         run: |
           set -euo pipefail
@@ -197,6 +197,10 @@ jobs:
           grep -F 'notes.md' "$RUNNER_TEMP/recovery-before.log"
           grep -F '4 failed' "$RUNNER_TEMP/recovery-before.log"
           node scripts/run-vitest.mjs src/agents/sandbox/workspace-layout.repair.test.ts --maxWorkers=1 -t 'includes retained files in the first completed report|rebuilds retained file recovery across roots'
+      - name: Prove the remaining pre-fix failures
+        shell: bash
+        run: |
+          set -euo pipefail
           work_sources=(src/agents/sandbox/shared-workspace-files.ts src/agents/sandbox/workspace-layout.ts)
           baseline=b49dc67f2629d23c81c0f83ead9dca3653e2124c
           git cat-file -e "$baseline^{commit}" || git fetch --no-tags --depth=1 origin "$baseline"
