@@ -885,6 +885,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
       );
     })
     .catch((error: unknown) => {
+      injection.finishDecision?.();
       diagnostics.finish(dispatchDisposition);
       return dispatchErrorLifecycle.handleError(error);
     });

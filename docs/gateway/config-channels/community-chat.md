@@ -90,7 +90,7 @@ Settings for Discord, Matrix, and IRC under `channels.*`. For behavior every cha
           },
         ],
         daveEncryption: true,
-        decryptionFailureTolerance: 24,
+        decryptionFailureTolerance: 36,
         connectTimeoutMs: 30000,
         reconnectGraceMs: 15000,
         tts: {
@@ -163,7 +163,7 @@ an enabled agent heartbeat.
 | `autoJoin[].whenOccupied`    | `false`                   | Join only while a person is in the channel.         |
 | `model`                      | agent model               | Model for voice replies.                            |
 | `daveEncryption`             | `true`                    | Discord end-to-end voice encryption.                |
-| `decryptionFailureTolerance` | `24`                      | Failures allowed before the voice library recovers. |
+| `decryptionFailureTolerance` | `36`                      | Failures allowed before the voice library recovers. |
 | `connectTimeoutMs`           | `30000`                   | Time to wait when joining.                          |
 | `reconnectGraceMs`           | `15000`                   | Time a dropped session has to start reconnecting.   |
 
