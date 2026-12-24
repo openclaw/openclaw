@@ -1,6 +1,7 @@
 import path from "node:path";
 import { isMainThread } from "node:worker_threads";
 import { resolveStateDir } from "../config/paths.js";
+import { registerSessionTranscriptSearchSqlite } from "../config/sessions/session-transcript-search-sqlite.js";
 import { assertEngineStoreExecutionAllowed } from "../infra/database-engine/admission-scope.js";
 import { isGatewayExternallySupervised } from "../infra/gateway-supervision.js";
 import { enableNodeSqliteKyselyStatementCache } from "../infra/kysely-sync.js";
@@ -311,6 +312,7 @@ function* openOpenClawAgentDatabaseSteps(
       { allowExtension, timeout: engineInput ? undefined : OPENCLAW_SQLITE_BUSY_TIMEOUT_MS },
     );
     openedDb = db;
+    registerSessionTranscriptSearchSqlite(db);
     let selected: EngineConnection = db;
     registerOpenClawAgentDatabaseIdentity(db, resolveOpenClawStateSqlitePath(leaseEnvironment));
     assertCurrent({ db, path: pathname });

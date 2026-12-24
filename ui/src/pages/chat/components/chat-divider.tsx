@@ -46,6 +46,9 @@ export type ChatNoticeProps = {
       | "onStartNewSession"
       | "runFailureModelsAction"
       | "onRefreshRunFailure"
+      | "readUsageLimitDetails"
+      | "onRefresh"
+      | "connected"
       | "onDismissPendingInput"
     >;
 };
