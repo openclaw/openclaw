@@ -633,9 +633,10 @@ describe("Workboard SQLite schema admission", () => {
     const trialFile = path.join(releases, ".trial");
     const before = fs.readFileSync(dbPath);
     const slot = path.join(state, "git-install", "openclaw");
-    const previous = path.join(releases, "previous", "openclaw");
+    const previous = path.resolve(import.meta.dirname, "../../..");
+    const otherRelease = path.join(releases, "previous", "openclaw");
     const target = path.join(releases, "candidate", "openclaw");
-    fs.mkdirSync(previous, { recursive: true });
+    fs.mkdirSync(otherRelease, { recursive: true });
     fs.mkdirSync(target, { recursive: true });
     fs.symlinkSync(previous, slot, "junction");
     const receipt = {
@@ -656,6 +657,13 @@ describe("Workboard SQLite schema admission", () => {
     };
     fs.unlinkSync(slot);
     await expectBlocked();
+    fs.symlinkSync(otherRelease, slot, "junction");
+    fs.writeFileSync(
+      trialFile,
+      JSON.stringify({ ...receipt, previous: otherRelease, phase: "pending" }),
+    );
+    await expectBlocked();
+    fs.unlinkSync(slot);
     fs.symlinkSync(target, slot, "junction");
     for (const phase of ["pending", "trial", "restoring"]) {
       fs.writeFileSync(trialFile, JSON.stringify({ ...receipt, phase }));

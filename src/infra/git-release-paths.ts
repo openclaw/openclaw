@@ -83,13 +83,18 @@ export function servingGitReleaseSlot(prefix: string, checkDeadline?: () => void
   return readPackageReleaseSlotSync(legacy, checkDeadline) ? legacy : slot;
 }
 
-export function resolveServingGitReleasePrefix(root: string): string | null {
+export function resolveGitReleasePrefixForRoot(root: string): string | null {
   const releasePrefix = packageReleasePrefixOfRoot(root);
   if (!releasePrefix) {
     return null;
   }
   const prefix = path.dirname(path.dirname(releasePrefix));
-  if (path.basename(prefix) !== GIT_RELEASE_DIR) {
+  return path.basename(prefix) === GIT_RELEASE_DIR ? prefix : null;
+}
+
+export function resolveServingGitReleasePrefix(root: string): string | null {
+  const prefix = resolveGitReleasePrefixForRoot(root);
+  if (!prefix) {
     return null;
   }
   const slot = readPackageReleaseSlotSync(servingGitReleaseSlot(prefix));

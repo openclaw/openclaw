@@ -9,7 +9,7 @@ export {
 export { resolveLaunchableNodePath } from "../infra/stable-node-path.js";
 export { holdPackageReleaseLeaseForModule } from "../infra/package-release-lease.js";
 
-export { pendingReleaseTrial } from "../infra/update-run-activity.js";
+export { pendingReleaseTrial } from "../infra/update-release-trial-migration.js";
 export { splitCommandArgs } from "../utils/shell-argv.js";
 export {
   type CommandOptions,
