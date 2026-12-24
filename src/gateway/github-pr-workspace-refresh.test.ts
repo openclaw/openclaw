@@ -10,6 +10,8 @@ import {
   installGitHubPublicationTestHarness,
   overrideCommands,
 } from "./github-publication.test-support.js";
+import { parseLocalWorkspaceSourcePaths } from "./worker-environments/local-workspace-inventory.js";
+import { withLocalWorkspaceStore } from "./worker-environments/local-workspace-store.js";
 
 describe("imported PR source refresh", () => {
   installGitHubPublicationTestHarness({
@@ -368,8 +370,8 @@ describe("imported PR source refresh", () => {
     },
   );
 
-  it.each([false, true])(
-    "stages a deletion introduced by an earlier refresh (interrupted=%s)",
+  it.each(["none", "inventory response", "pre-upgrade index lock"])(
+    "stages a deletion introduced by an earlier refresh (interruption=%s)",
     async (interrupted) => {
       const f = await fixture();
       await f.invoke();
@@ -383,7 +385,44 @@ describe("imported PR source refresh", () => {
       expect(await f.guestGit("show", ":obsolete.txt")).toBe("source introduced by refresh");
       await upstreamGit("rm", "obsolete.txt");
       await upstreamGit("commit", "-m", "Remove upstream source");
-      if (interrupted) {
+      if (interrupted === "pre-upgrade index lock") {
+        const lock = path.join(await f.guestGit("rev-parse", "--absolute-git-dir"), "index.lock");
+        await fs.writeFile(lock, "");
+        try {
+          await expect(refresh()).rejects.toThrow("index.lock");
+        } finally {
+          await fs.rm(lock);
+        }
+        await withLocalWorkspaceStore(
+          { worktreeId: f.readSession().worktree!.id },
+          async (store) => {
+            const row = store.get();
+            if (!row) {
+              throw new Error("Missing legacy source-admission fixture");
+            }
+            const paths = parseLocalWorkspaceSourcePaths(row.source_paths_json);
+            const legacy = paths.filter((name) => name !== "obsolete.txt");
+            if (legacy.length !== paths.length) {
+              await store.update(row, { source_paths_json: JSON.stringify(legacy) });
+            }
+            expect(JSON.parse(store.get()!.source_paths_json)).not.toContain("obsolete.txt");
+          },
+        );
+        expect(await f.guestGit("show", ":obsolete.txt")).toBe("source introduced by refresh");
+        await closeOpenClawAgentDatabasesAsync();
+        const note = path.join(f.projection, "index-only-upgrade.txt");
+        await fs.writeFile(note, "preserve staged upgrade work\n");
+        await f.guestGit("add", "index-only-upgrade.txt");
+        await fs.unlink(note);
+        const staged = await f.guestGit("write-tree");
+        await expect(refresh()).rejects.toThrow("Commit the staged changes");
+        expect(await f.guestGit("write-tree")).toBe(staged);
+        expect(await f.guestGit("show", ":index-only-upgrade.txt")).toBe(
+          "preserve staged upgrade work",
+        );
+        await fs.writeFile(note, "preserve staged upgrade work\n");
+        await f.guestGit("rm", "--cached", "--quiet", "index-only-upgrade.txt");
+      } else if (interrupted === "inventory response") {
         const backend = f.sandbox.backend!;
         const run = backend.runShellCommand.bind(backend);
         let lost = false;

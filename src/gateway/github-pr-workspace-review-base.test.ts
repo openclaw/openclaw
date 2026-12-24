@@ -261,6 +261,43 @@ it.each([
   expect(await fs.readFile(rulesFile, "utf8")).toBe(rule);
 });
 
+it.each(["missing", "empty"])(
+  "preserves native sparse fallback for a %s rules file",
+  async (rules) => {
+    const f = await fixture();
+    await f.git("config", "core.sparseCheckout", "true");
+    await f.git("config", "core.sparseCheckoutCone", "false");
+    const rulesFile = path.join(f.root, ".git/info/sparse-checkout");
+    if (rules === "empty") {
+      await fs.writeFile(rulesFile, "");
+    } else {
+      await fs.rm(rulesFile, { force: true });
+    }
+    await f.write("source.txt", "sparse fallback source\n");
+    await f.install(new Set(["source.txt"]));
+    expect(await f.git("show", ":source.txt")).toBe(
+      rules === "missing" ? "sparse fallback source" : "original source",
+    );
+    expect(await f.git("config", "--bool", "core.sparseCheckout")).toBe("true");
+    if (rules === "empty") {
+      expect(await fs.readFile(rulesFile, "utf8")).toBe("");
+    } else {
+      await expect(fs.stat(rulesFile)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+  },
+);
+
+it("removes cached deletions without admitting new unselected source content", async () => {
+  const f = await fixture();
+  await fs.unlink(path.join(f.root, "source.txt"));
+  await f.write("not-admitted.txt", "unselected source\n");
+  await f.install(new Set());
+  expect(await f.git("ls-files", "--", "source.txt", "not-admitted.txt")).toBe("");
+  expect(await fs.readFile(path.join(f.root, "not-admitted.txt"), "utf8")).toBe(
+    "unselected source\n",
+  );
+});
+
 it("explains a pending sandbox merge without changing its work or index", async () => {
   const f = await fixture();
   await f.write("source.txt", "saved merge work\n");

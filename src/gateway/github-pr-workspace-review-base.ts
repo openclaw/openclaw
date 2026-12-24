@@ -85,7 +85,7 @@ export async function importSandboxReviewBase(params: {
         name = fields.slice(kind === "1" ? 8 : 10).join(" ");
         removed = fields[kind === "1" ? 5 : 6] === "000000";
       }
-      if (sourcePaths.has(name)) {
+      if (removed || sourcePaths.has(name)) {
         selected.set(name, removed && selected.get(name) !== false);
       }
     }
@@ -176,6 +176,9 @@ git update-ref -d refs/openclaw/review-base
   REQUIRE_NO_SANDBOX_MERGE +
   String.raw`
 sparse=$(git config --bool core.sparseCheckout || test "$?" = 1)
+if test "$sparse" = true && ! test -e "$(git rev-parse --git-path info/sparse-checkout)"; then
+  sparse=false
+fi
 ignore_case=$(git config --bool core.ignoreCase || test "$?" = 1)
 printf '%s\0%s\0' "$sparse" "$ignore_case"
 if test "$sparse" = true; then
