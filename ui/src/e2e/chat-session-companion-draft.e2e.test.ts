@@ -559,4 +559,34 @@ suite.define(() => {
       expect(await sideDraftPane(page).locator("textarea").inputValue()).toBe("Keep this question");
     });
   });
+  it("retires an unsent draft when the Gateway connection changes", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      const gateway = await installMockGateway(page);
+      await page.goto(`${suite.server.baseUrl}chat`);
+      const side = await openSideDraft(page);
+      await side.fill("Old connection question");
+      const draftKey = await sideDraftPane(page).evaluate((pane) =>
+        "sessionKey" in pane ? String(pane.sessionKey) : "",
+      );
+      expect(draftKey).toMatch(/^agent:main:dashboard:/u);
+      const layoutKeys = () =>
+        evaluateControlUiContext(page, () =>
+          [...document.querySelectorAll("openclaw-chat-pane, openclaw-pending-session-create")].map(
+            (pane) => ("sessionKey" in pane ? String(pane.sessionKey) : ""),
+          ),
+        );
+      await evaluateControlUiContext(page, (context) =>
+        context.gateway.connect({ token: "rotated-test-token" }),
+      );
+      await expect.poll(() => sideDraftPane(page).count()).toBe(0);
+      await page.waitForTimeout(500);
+      expect(await layoutKeys()).not.toContain(draftKey);
+      const saved = await page.evaluate(
+        (key) => JSON.parse(localStorage.getItem(key) ?? "{}").chatSplitLayout,
+        controlUiBundledSettingsStorageKey(suite.server.baseUrl),
+      );
+      expect(JSON.stringify(saved ?? null)).not.toContain(draftKey);
+      expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
+    });
+  });
 });

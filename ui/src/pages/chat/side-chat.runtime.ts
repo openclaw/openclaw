@@ -117,8 +117,8 @@ function openDraft(host: SideChatHost, options: DraftOptions): boolean {
   const { context } = host;
   const { key } = options;
   const open = openDrafts.get(host.owner);
-  if (open && context.chatSubmissions.readCreateFor(open.key)?.draft) {
-    if (open.isOpen()) {
+  if (open) {
+    if (open.isOpen() && context.chatSubmissions.readCreateFor(open.key)?.draft) {
       open.reopen();
       return true;
     }
@@ -130,6 +130,18 @@ function openDraft(host: SideChatHost, options: DraftOptions): boolean {
   const canDisplay = () => gatewayPresentationScope(context.gateway) === scope;
   const displayName = t("chat.sidePanel.companion");
   let drafting = false;
+  let stopScope = () => {};
+  const setDrafting = (next: boolean) => {
+    drafting = next;
+    stopScope();
+    stopScope = next
+      ? context.gateway.subscribe(() => {
+          if (drafting && !canDisplay()) {
+            draft.close();
+          }
+        })
+      : () => {};
+  };
   let sent: SideChatInput | undefined;
   let pane: PendingSplitPane | undefined;
   const composer = new CreationComposer(context, host.agentId, false, () => queueMicrotask(send));
@@ -143,13 +155,13 @@ function openDraft(host: SideChatHost, options: DraftOptions): boolean {
       if (!drafting) {
         return;
       }
-      drafting = false;
+      setDrafting(false);
       pane?.close();
       handle.clear();
       composer.dispose();
     },
     unmounted: () => {
-      if (!pane?.isOpen()) {
+      if (!pane?.isOpen() || !canDisplay()) {
         draft.close();
       }
     },
@@ -190,7 +202,7 @@ function openDraft(host: SideChatHost, options: DraftOptions): boolean {
         return false;
       }
       sent = undefined;
-      drafting = true;
+      setDrafting(true);
       restoreInput(composer, input);
       handle.update(draftEntry());
       showToast({ severity: "error", message: error });
@@ -215,7 +227,7 @@ function openDraft(host: SideChatHost, options: DraftOptions): boolean {
       showToast({ severity: "error", message: formatUiError(error) });
       return;
     }
-    drafting = false;
+    setDrafting(false);
     sent = input;
     handle.update({
       creation,
@@ -261,7 +273,7 @@ function openDraft(host: SideChatHost, options: DraftOptions): boolean {
     );
     return true;
   }
-  drafting = true;
+  setDrafting(true);
   openDrafts.set(host.owner, {
     key,
     isOpen: () => pane?.isOpen() === true,
