@@ -380,7 +380,7 @@ export const zh_CN = {
       failureAuth: "认证失败。请重新登录或检查 key。",
       failureBilling: "此模型或账号尚未启用计费。",
       failureFormat: "模型没有返回可用的回复。",
-      failureRateLimit: "Provider 正在限流。请稍后重试。",
+      failureRateLimit: "Provider 正在限流。",
       failureTimeout: "Completion 超时。",
       failureUnavailable: "此 AI 路由目前不可用。",
       failureUnknown: "Completion 因未知原因失败。",

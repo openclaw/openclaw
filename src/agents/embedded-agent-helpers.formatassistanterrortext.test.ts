@@ -401,6 +401,16 @@ describe("formatAssistantErrorText", () => {
     expect(friendly).toBe(authInvalidTokenCopy);
   });
 
+  it("sends a privacy-settings refusal to the settings page instead of another model", () => {
+    const msg = makeAssistantError(
+      "404 No endpoints found matching your data policy (Free model training). Configure: https://openrouter.ai/settings/privacy",
+    );
+    expectBothCopies(
+      msg,
+      "Your privacy settings with this provider block this model. Change them at https://openrouter.ai/settings/privacy and try again, or choose another model.",
+    );
+  });
+
   it("uses structured error body detail for model-not-found copy", () => {
     const msg = makeAssistantMessageFixture({
       errorMessage: "400 Param Incorrect",

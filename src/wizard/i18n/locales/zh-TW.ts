@@ -382,7 +382,7 @@ export const zh_TW = {
       failureAuth: "認證失敗。請重新登入或檢查 key。",
       failureBilling: "此模型或帳號尚未啟用計費。",
       failureFormat: "模型沒有傳回可用的回覆。",
-      failureRateLimit: "Provider 正在限流。請稍後重試。",
+      failureRateLimit: "Provider 正在限流。",
       failureTimeout: "Completion 逾時。",
       failureUnavailable: "此 AI 路由目前不可用。",
       failureUnknown: "Completion 因未知原因失敗。",

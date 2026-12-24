@@ -394,7 +394,7 @@ export const en = {
       failureAuth: "Authentication failed. Sign in again or check the key.",
       failureBilling: "Billing is not active for this model or account.",
       failureFormat: "The model did not return a usable reply.",
-      failureRateLimit: "The provider is rate-limiting requests. Try again shortly.",
+      failureRateLimit: "The provider is limiting requests.",
       failureTimeout: "The completion timed out.",
       failureUnavailable: "This AI route is not available right now.",
       failureUnknown: "The completion failed for an unknown reason.",
