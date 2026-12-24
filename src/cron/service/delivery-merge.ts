@@ -37,17 +37,6 @@ export function clearRetargetedCronDeliveryAccount(
   return false;
 }
 
-/** Reads a Telegram address without the Telegram adapter, which the host may not have loaded. */
-export function readTelegramAddress(to: string) {
-  const target = stripPrefixes(to, ["telegram", "tg", "group"]);
-  const chat = target.replace(/:(?:(?:direct-)?topic:)?\d+$/i, "");
-  return {
-    // Usernames ignore case and can be written as name, @name or t.me/name.
-    chat: chat.replace(/^(?:(?:https?:\/\/)?t\.me\/|@)/i, "").toLowerCase(),
-    hasTopic: chat !== target,
-  };
-}
-
 function canKeepRecipientThread(
   before: string,
   after: string,
@@ -59,7 +48,10 @@ function canKeepRecipientThread(
   const to = stripPrefixes(after, prefixes);
   if (channel === "telegram" || from !== before || to !== after) {
     if (independentThread) {
-      return readTelegramAddress(from).chat === readTelegramAddress(to).chat;
+      // The host may not have loaded the Telegram session adapter yet.
+      const chat = (id: string) =>
+        stripPrefixes(id, ["group"]).replace(/:(?:(?:direct-)?topic:)?\d+$/i, "");
+      return chat(from) === chat(to);
     }
     const conversation = (rawId: string) =>
       resolveSessionConversation({

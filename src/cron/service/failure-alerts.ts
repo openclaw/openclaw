@@ -22,8 +22,15 @@ import {
 } from "../../gateway/operator-refusal.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { formatZonedTimestamp } from "../../infra/format-time/format-datetime.js";
-import { resolveTargetPrefixedChannel } from "../../infra/outbound/channel-target-prefix.js";
-import { normalizeTargetForProvider } from "../../infra/outbound/target-normalization.js";
+import {
+  resolveTargetPrefixedChannel,
+  stripOutboundTargetKindPrefix,
+  stripTargetProviderPrefix,
+} from "../../infra/outbound/channel-target-prefix.js";
+import {
+  normalizeTargetForProvider,
+  stripNormalizedTargetProviderPrefixes as stripPrefixes,
+} from "../../infra/outbound/target-normalization.js";
 import { DEFAULT_ACCOUNT_ID } from "../../routing/account-id.js";
 import type { AutomationChecks } from "../automation-checks-schema.js";
 import {
@@ -55,7 +62,6 @@ import {
   clearRetargetedCronDeliveryAccount,
   mergeCronDelivery,
   mergeCronFailureAlert,
-  readTelegramAddress,
   sameFailureAlertRecipient,
 } from "./delivery-merge.js";
 import { buildCronFailureRepairBrief } from "./failure-repair-brief.js";
@@ -382,18 +388,29 @@ function hasDirectAlertTopic(job: Pick<CronJob, "delivery">) {
   return destination?.mode === "announce" && Object.hasOwn(destination, "threadId");
 }
 
-function resolveReportRoute(state: Parameters<typeof resolveFailureAlert>[0], job: CronStoredJob) {
-  const defaults = resolveCronDeliveryDefaultsScope(
+function resolveReportDefaults(
+  state: Parameters<typeof resolveFailureAlert>[0],
+  job: CronStoredJob,
+) {
+  return resolveCronDeliveryDefaultsScope(
     state.deps.cronConfig,
     job,
     state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId,
   );
-  return resolveCronDeliveryPlan(job, defaults);
 }
 
-/** Another channel's address starts with a kind, such as "channel:123". */
-function isKindAddress(to: string) {
-  return /^(?!(?:telegram|tg|group):)[a-z]\w*:(?!\/\/|(?:direct-)?topic:)/i.test(to);
+/** An address without channel, kind, topic and case. If two of these differ, the chats differ. */
+function looseAddress({ channel, to = "" }: { channel: string; to?: string }) {
+  const bare = to.replace(/:(?:direct-)?topic:.+$/i, "").replace(/^(?:[a-z][\w-]*:)+(?=.*\D)/i, "");
+  return stripOutboundTargetKindPrefix(stripTargetProviderPrefix(bare, channel, "telegram", "tg"))
+    .replace(/:\d+$/, "")
+    .replace(/^(?:(?:(?:https?:)?\/\/)?t\.me\/|@)/i, "")
+    .toLowerCase();
+}
+
+function hasTopicAddress({ channel, to = "" }: { channel: string; to?: string }) {
+  const target = channel === "telegram" ? stripPrefixes(to, ["telegram", "tg", "group"]) : "";
+  return /:(?:direct-)?topic:\d+$/i.test(to) || /:\d+$/.test(target);
 }
 
 export function prepareDeclaredFailureAlert(
@@ -405,35 +422,44 @@ export function prepareDeclaredFailureAlert(
   if (!original) {
     return undefined;
   }
-  const before = original.threadId != null && resolveFailureAlert(state, asAnnouncement(previous));
+  const announcement = asAnnouncement(next);
+  const oldAlert =
+    original.threadId != null && resolveFailureAlert(state, asAnnouncement(previous));
+  const newAlert = oldAlert && resolveFailureAlert(state, announcement);
+  // Addresses that may name the same chat keep the existing handling.
+  const moved =
+    oldAlert &&
+    newAlert &&
+    oldAlert.mode === "announce" &&
+    newAlert.mode === "announce" &&
+    oldAlert.to &&
+    newAlert.to &&
+    ((oldAlert.channel !== newAlert.channel &&
+      oldAlert.channel !== "last" &&
+      newAlert.channel !== "last") ||
+      looseAddress(oldAlert) !== looseAddress(newAlert));
+  if (
+    !moved &&
+    oldAlert &&
+    oldAlert.channel === "last" &&
+    oldAlert.to &&
+    oldAlert.to === delivery?.to
+  ) {
+    return undefined;
+  }
   const candidate = { ...next, failureAlert: { ...original } };
-  if (before && before.to && before.mode === "announce") {
-    const announcement = asAnnouncement(next);
-    const after = resolveFailureAlert(state, announcement);
-    if (after?.mode === "announce" && after.to) {
-      // "last" does not name a channel, so compare the chats on the channel that is known.
-      const known = isKindAddress(before.to) || isKindAddress(after.to) ? "last" : "telegram";
-      const named = [before.channel, after.channel].find((id) => id !== "last") ?? known;
-      const from = before.channel === "last" ? named : before.channel;
-      const channel = after.channel === "last" ? named : after.channel;
-      const sameChat = sameFailureAlertRecipient(
-        { channel: from, to: before.to },
-        { channel, to: after.to },
-      );
-      if (sameChat && before.channel === "last") {
-        return undefined;
-      }
-      // Another chat uses its own topic, or the report's when it is the report's chat.
-      const destination = delivery?.failureDestination;
-      const ownTopic =
-        (destination && "threadId" in destination) ||
-        (channel === "telegram" && destination?.to && readTelegramAddress(destination.to).hasTopic);
-      if (
-        !sameChat &&
-        (ownTopic || !sameFailureAlertRecipient(resolveReportRoute(state, announcement), after))
-      ) {
-        delete candidate.failureAlert.threadId;
-      }
+  if (moved) {
+    // Another chat uses its own topic, or the report's when it is the report's chat.
+    const defaults = resolveReportDefaults(state, announcement);
+    const configured = resolveCronFailureAlertDefaults(defaults);
+    const destination = delivery?.failureDestination;
+    if (
+      (destination && "threadId" in destination) ||
+      (!destination?.to && configured?.to && configured.threadId != null) ||
+      hasTopicAddress(newAlert) ||
+      !sameFailureAlertRecipient(resolveCronDeliveryPlan(announcement, defaults), newAlert)
+    ) {
+      delete candidate.failureAlert.threadId;
     }
   }
   retargetFailureDelivery(state, previous, candidate, { delivery });
@@ -544,7 +570,8 @@ export function retargetFailureDelivery(
   ) {
     return patch;
   }
-  const primary = resolveReportRoute(state, announcement);
+  const defaults = resolveReportDefaults(state, announcement);
+  const primary = resolveCronDeliveryPlan(announcement, defaults);
   if (primary.mode !== "announce" || !sameFailureAlertRecipient(primary, after)) {
     return patch;
   }
