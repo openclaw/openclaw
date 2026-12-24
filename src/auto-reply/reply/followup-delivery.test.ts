@@ -4,6 +4,7 @@ import { createRunEntryCandidatePlanner } from "../../agents/embedded-agent-runn
 import { createChatSendLateFollowupDisposition } from "../../gateway/server-methods/chat-send-late-followup.js";
 import type * as ProviderRuntime from "../../plugins/provider-runtime.js";
 import { markReplyOperationUserReplyAccepted } from "../../sessions/reply-operation-accepted-reply.js";
+import { noteReplyOperationSteeredUserInput } from "../../sessions/reply-operation-steered-input.js";
 import { retireSessionControllerInput } from "../../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { getSessionControllerEntryForOperation } from "../../sessions/session-controller.state.js";
@@ -200,12 +201,12 @@ describe("resolveFollowupDeliveryDecision", () => {
     {
       state: "missing",
       routed: true,
-      outcome: "missing",
+      outcome: "deduped",
       text: "Completed.",
       sourceReplyFinal: undefined,
     },
     { state: undefined, routed: true, outcome: "deduped", text: "Done", sourceReplyFinal: false },
-    { state: "missing", routed: true, outcome: "missing", text: "Done", sourceReplyFinal: false },
+    { state: "missing", routed: true, outcome: "deduped", text: "Done", sourceReplyFinal: false },
     { state: undefined, routed: false, outcome: "reply", text: "Done", sourceReplyFinal: false },
     { state: undefined, routed: true, outcome: "deduped", text: "✅", sourceReplyFinal: false },
     {
@@ -232,6 +233,128 @@ describe("resolveFollowupDeliveryDecision", () => {
             ? { kind: "deliver", payloads: [{ text }] }
             : { kind: "deliver", payloads: [{ isError: true, text: expect.any(String) }] },
       );
+    },
+  );
+
+  it.each([
+    {
+      name: "a file with text",
+      media: ["https://example.com/a.pdf"],
+      text: "Report",
+      outcome: "deduped",
+    },
+    {
+      name: "a partly sent album",
+      media: ["https://example.com/a.jpg"],
+      text: "Album",
+      partial: true,
+      outcome: "missing",
+    },
+    { name: "partly sent text", text: "Long answer.", partial: true, outcome: "missing" },
+    { name: "the answer to an earlier message", text: "Done.", steer: true, outcome: "missing" },
+    {
+      name: "an earlier answer without a delivery state",
+      text: "Done.",
+      steer: true,
+      stateless: true,
+      outcome: "missing",
+    },
+    {
+      name: "a file whose send failed",
+      media: ["https://example.com/a.pdf"],
+      failed: true,
+      outcome: "reply",
+    },
+    { name: "an empty reply after a failed send", failed: true, outcome: "missing" },
+  ] as {
+    name: string;
+    media?: string[];
+    text?: string;
+    partial?: true;
+    failed?: true;
+    steer?: true;
+    stateless?: true;
+    outcome: string;
+  }[])(
+    "settles a queued reply that repeats $name as $outcome",
+    async ({ media, text, partial, failed, steer, stateless, outcome }) => {
+      const execution = createSettledExecution(text ?? "");
+      Object.assign(execution.outcome.result, {
+        sourceReplyDeliveryState: stateless ? undefined : "missing",
+        messagingToolSentTexts: failed || !text ? [] : [text],
+        messagingToolSentMediaUrls: failed ? [] : (media ?? []),
+        messagingToolSentTargets: failed
+          ? []
+          : [{ ...sourceReplyTarget, text, mediaUrls: media, partialDelivery: partial }],
+      });
+      const payloads = text || media ? [{ text, mediaUrls: media }] : [];
+      const turn = createTurn();
+      if (steer) {
+        noteReplyOperationSteeredUserInput(turn.operation);
+      }
+      const decision = await decide(turn, execution, createAccounting(payloads));
+      expect(decision).toMatchObject(
+        outcome === "deduped"
+          ? silent
+          : outcome === "reply"
+            ? { kind: "deliver", payloads: [{ mediaUrls: media }] }
+            : { kind: "deliver", payloads: [{ isError: true, text: expect.any(String) }] },
+      );
+    },
+  );
+
+  it.each([
+    "pending",
+    "observer-pending",
+    "legacy-observer-pending",
+    "silent",
+    "observer-error",
+    "failed",
+    "blocked",
+    "continuation",
+    "tool-only",
+  ] as const)(
+    "does not settle a duplicate while %s retains completion authority",
+    async (condition) => {
+      const text = "Completed.";
+      const turn = createTurn();
+      const execution = createSettledExecution(text);
+      execution.outcome.result.sourceReplyDeliveryState =
+        condition === "pending"
+          ? "pending"
+          : condition === "legacy-observer-pending"
+            ? undefined
+            : "missing";
+      execution.outcome.result.messagingToolSentTargets = [{ ...progressTarget, text }];
+      if (condition === "silent") {
+        execution.outcome.result.meta.terminalReply = { disposition: "silent" };
+      }
+      if (condition === "failed") {
+        execution.outcome.status = "failed";
+      }
+      if (condition === "blocked") {
+        execution.outcome.result.meta.error = { kind: "hook_block", message: "Blocked." };
+      }
+      if (condition === "continuation") {
+        execution.outcome.result.meta.continuationPending = true;
+      }
+      if (condition === "tool-only") {
+        turn.queued.run.sourceReplyDeliveryMode = "message_tool_only";
+      }
+      const onObservedReplyDelivery = vi.fn();
+      const resolveReplyDelivery =
+        condition === "observer-error"
+          ? async () => {
+              throw new Error("Observer unavailable");
+            }
+          : ["observer-pending", "legacy-observer-pending"].includes(condition)
+            ? async () => "pending" as const
+            : undefined;
+      await decide(turn, execution, createAccounting([{ text }]), {
+        onObservedReplyDelivery,
+        resolveReplyDelivery,
+      });
+      expect(onObservedReplyDelivery).not.toHaveBeenCalled();
     },
   );
 

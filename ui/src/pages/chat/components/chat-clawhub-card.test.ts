@@ -1055,18 +1055,48 @@ describe("ClawHub chat recommendations", () => {
   });
 
   it.each([
-    ["https://clawhub.ai", undefined, true],
-    ["https://other.example", undefined, false],
-    ["https://clawhub.ai", "skills-sh:openclaw/skills/calendar", false],
+    ["https://other.example", "@openclaw/calendar"],
+    ["https://clawhub.ai", "@other/calendar"],
+    [undefined, undefined],
   ] as const)(
-    "matches native skill identity (%s, %s) and keeps its agent in the detail link",
-    async (registry, requestedReference, installed) => {
+    "loads the saved skill without transferring its badge to %s %s",
+    async (registry, installRef) => {
+      const { card } = mount(
+        async (method) =>
+          method === "skills.detail"
+            ? {
+                registry,
+                installRef,
+                skill: { slug: "calendar", displayName: "Updated Calendar" },
+                owner: { handle: "openclaw" },
+              }
+            : { skills: [] },
+        skillRecommendation,
+        "research",
+      );
+      await vi.waitFor(() => expect(part(card, "name")?.textContent).toContain("Updated Calendar"));
+      expect(part(card, "install")).not.toBeNull();
+      expect(card.querySelector(".plugin-official-badge")).toBeNull();
+    },
+  );
+
+  it.each([
+    ["https://clawhub.ai", undefined, true, true],
+    ["https://other.example", undefined, false, true],
+    ["https://clawhub.ai", "skills-sh:openclaw/skills/calendar", false, true],
+    ["https://other.example", undefined, false, undefined],
+    ["https://other.example", undefined, false, false],
+  ] as const)(
+    "matches native skill identity (%s, %s, installed %s, official %s) and keeps its agent in the detail link",
+    async (registry, requestedReference, installed, isOfficial) => {
       const skill = skillRecommendation;
       const { card, context } = mount(
         async (method) =>
           method === "skills.detail"
             ? {
-                skill: { displayName: "Calendar", isOfficial: true },
+                registry: skill.registry,
+                installRef: skill.skillRef,
+                skill: { displayName: "Calendar", isOfficial },
                 owner: { handle: "openclaw" },
               }
             : {
@@ -1094,6 +1124,9 @@ describe("ClawHub chat recommendations", () => {
         ).not.toBeNull(),
       );
       expect(Boolean(part(card, "installed"))).toBe(installed);
+      expect(Boolean(card.querySelector(".plugin-official-badge"))).toBe(
+        isOfficial ?? skill.official,
+      );
       expectPublisher(card, skill.name);
       part(card, "listing")!.click();
       expect(context.navigate).toHaveBeenCalledWith("skills", {
