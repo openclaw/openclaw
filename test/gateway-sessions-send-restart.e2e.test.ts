@@ -32,7 +32,7 @@ it.skipIf(process.platform === "win32").for(["followup", "steer", "steer-global"
     let step = 0;
     let resendNotices = 0;
     const sendRunIds: string[] = [];
-    const requests: Array<{ at: number; busy: boolean; waiting: number; started: number }> = [];
+    const requests: Array<{ busy: boolean; waiting: number; started: number }> = [];
     const count = (body: string, text: string) => body.split(text).length - 1;
     const model = await startOpenAiResponsesModelServer({
       modelId: "session-message",
@@ -93,7 +93,6 @@ it.skipIf(process.platform === "win32").for(["followup", "steer", "steer-global"
           return;
         }
         requests.push({
-          at: Date.now(),
           busy: body.includes("BUSY-TASK"),
           waiting: count(body, WAITING),
           started: count(body, STARTED),
@@ -136,34 +135,29 @@ it.skipIf(process.platform === "win32").for(["followup", "steer", "steer-global"
       try {
         return database
           .prepare(
-            `SELECT session_key, state, end_cause, consumed_event_id IS NOT NULL AS consumed,
-               origin_source_json IS NOT NULL AS has_source, message_json FROM session_pending_inputs ORDER BY seq`,
+            `SELECT state, end_cause, consumed_event_id IS NOT NULL AS consumed,
+               message_json FROM session_pending_inputs ORDER BY seq`,
           )
           .all()
           .map((row) => {
             const input = row as {
-              session_key: string;
               state: string;
               end_cause: string | null;
               consumed: number;
-              has_source: number;
               message_json: string;
             };
             const text = input.message_json;
             const provenance = JSON.parse(text).provenance;
             return {
-              session_key: input.session_key,
               state: input.state,
               end_cause: input.end_cause,
               consumed: input.consumed,
-              has_source: input.has_source,
               kind: text.includes(WAITING)
                 ? "waited"
                 : text.includes(STARTED)
                   ? "started"
                   : "other",
               provenance: provenance?.sourceTool,
-              sourceSessionKey: provenance?.sourceSessionKey,
             };
           });
       } finally {
@@ -240,7 +234,7 @@ it.skipIf(process.platform === "win32").for(["followup", "steer", "steer-global"
       // The sender learns once that its message did not arrive, without its text or a new turn.
       expect(await undeliveredNotices()).toEqual([expect.stringContaining(chat("busy"))]);
       // The notice names the runId the sender got back for the dropped message.
-      expect(sendRunIds.length).toBeGreaterThan(0);
+      expect(sendRunIds).toHaveLength(2);
       expect((await undeliveredNotices())[0]).toContain(`runId ${sendRunIds[0]}`);
       expect((await undeliveredNotices())[0]).not.toContain(`runId ${sendRunIds[1]}`);
       expect(step).toBe(3);
