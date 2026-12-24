@@ -827,7 +827,12 @@ suite.define(() => {
       await button(page, "Call current activation").click();
       await gateway.waitForRequest("fixture.current", { after: calls });
       await outcome(page).toBe("completed");
-      expect(await gateway.getRequests("plugins.controlUi.report")).toHaveLength(reported);
+      const reconnected = await gateway.waitForRequest("plugins.controlUi.report", {
+        after: reported,
+      });
+      expect(reconnected.params).toMatchObject({
+        reports: [{ pluginId, revision: "three", status: "activated" }],
+      });
       expect(await readComposerSelection()).toBe(composerView);
       expect(retiredSelections).toEqual({ registration: "", removal: "" });
     });

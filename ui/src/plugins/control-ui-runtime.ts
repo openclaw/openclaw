@@ -255,6 +255,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       snapshot.phase === "reconnecting" &&
       snapshot.hello
     ) {
+      this.connectionId = null;
       return;
     }
     const client = canCallGatewayMethod(snapshot, "plugins.controlUi.list", "operator.read")
