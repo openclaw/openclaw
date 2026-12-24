@@ -1691,6 +1691,55 @@ it("keeps the diagnostic command when the plugin list exceeds the step text limi
 });
 
 it.each([
+  { warned: true, broken: false },
+  { warned: true, broken: true },
+  { warned: false, broken: true },
+])(
+  "refreshes the plugin warning on a later boot (warned=$warned, broken=$broken)",
+  async ({ warned, broken }) => {
+    await useState("openclaw-trial-plugin-refresh-");
+    openOpenClawStateDatabase({ env: process.env });
+    const registry = createEmptyPluginRegistry();
+    registry.plugins.push(
+      createPluginRecord({ id: "repaired", status: "loaded" }),
+      createPluginRecord({ id: "example", status: broken ? "error" : "loaded" }),
+    );
+    setActivePluginRegistry(registry);
+    try {
+      const run = await writes.createUpdateRunAsync({ trigger: "cli" });
+      await writes.finishUpdateRunAsync(run.runId, {
+        status: "succeeded",
+        after: { version: VERSION },
+      });
+      if (warned) {
+        await writes.reportPluginsNotLoaded(["repaired", "example"], run.runId);
+        const [warning] = updateRunWarningMessages((await getUpdateRunAsync(run.runId))!.steps);
+        expect(warning).toContain("repaired, example");
+      }
+      vi.mocked(runCommandWithTimeout).mockResolvedValueOnce({
+        stdout: JSON.stringify(createPostCorePluginUpdateResult({ status: "ok", changed: false })),
+        stderr: "",
+        code: 0,
+        signal: null,
+        killed: false,
+        termination: "exit",
+      });
+      await bootReady();
+      await Promise.all(backgroundWork);
+      expect(updateRunWarningMessages((await getUpdateRunAsync(run.runId))!.steps)).toEqual(
+        warned && broken
+          ? [
+              "Run `openclaw plugins doctor` to see why these plugins did not load after the update: example",
+            ]
+          : [],
+      );
+    } finally {
+      resetPluginRuntimeStateForTest();
+    }
+  },
+);
+
+it.each([
   { broken: true, activated: true },
   { broken: true, activated: false },
   { broken: false, activated: true },

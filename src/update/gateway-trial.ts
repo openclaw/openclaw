@@ -1,7 +1,6 @@
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isGatewayProtocolResponseError } from "../../packages/gateway-client/src/protocol-request.js";
-import { formatCliCommand } from "../cli/command-format.js";
 import { settleOwedServiceDefinition } from "../cli/update-cli/update-command-owed.js";
 import { resolveIsNixMode } from "../config/paths.js";
 import { wakeUpdateRunWatcher } from "../gateway/update-run-watcher.js";
@@ -14,6 +13,8 @@ import { settleTrialHistory } from "../infra/update-run-trial.js";
 import {
   finishUpdateRunAsync,
   recordUpdateRunStepAsync,
+  refreshPluginsNotLoaded,
+  reportPluginsNotLoaded,
   reportReleaseCleanup,
 } from "../infra/update-run-write.async.js";
 import { redactSensitiveText } from "../logging/redact.js";
@@ -150,6 +151,7 @@ export function schedulePluginMaintenance(observer: { pluginMaintenanceRunning?:
         };
       }
       const { lastRun } = await getUpdateRunStatusAsync();
+      await refreshPluginsNotLoaded(listEnabledPluginsNotLoaded(), lastRun);
       const pluginStep = lastRun?.steps.find((entry) => entry.step === "plugins");
       if (
         lastRun?.after?.version === VERSION &&
@@ -204,11 +206,9 @@ async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix())
       );
       await attachInstallerGitWrapper(trial.previous, prefix);
       await settleOwedServiceDefinition(trial.runId);
-      const failedPlugins = listEnabledPluginsNotLoaded().join(", ");
-      if (failedPlugins) {
-        const detail = `Run \`${formatCliCommand("openclaw plugins doctor")}\` to see why these plugins did not load after the update: ${failedPlugins}`;
-        const row = { step: "warning:plugins-not-loaded", status: "completed", detail } as const;
-        await recordUpdateRunStepAsync(trial.runId, row).catch((e: unknown) => log.warn(String(e)));
+      const pluginsNotLoaded = listEnabledPluginsNotLoaded();
+      if (pluginsNotLoaded.length > 0) {
+        await reportPluginsNotLoaded(pluginsNotLoaded, trial.runId);
       }
     }
     if (!trial.reported) {

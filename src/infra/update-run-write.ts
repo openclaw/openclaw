@@ -93,7 +93,9 @@ export function applyUpdateRunStep(
       record.status === "rolled-back") &&
     (step.status === "completed" ||
       (step.step === "plugins" && step.status === "failed") ||
-      (step.status === "skipped" && step.step === "warning:recovery-artifact-cleanup")) &&
+      (step.status === "skipped" &&
+        (step.step === "warning:recovery-artifact-cleanup" ||
+          step.step === "warning:plugins-not-loaded"))) &&
     [
       "recovery-artifact-cleanup",
       "warning:recovery-artifact-cleanup",
