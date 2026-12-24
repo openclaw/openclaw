@@ -49,7 +49,7 @@ export function extractUrls(markdown: string): ReadonlySet<string> {
 
   let m: RegExpExecArray | null;
   const bareRe =
-    /https?:\/\/(?:\[[0-9a-f:.]+\](?::\d+)?[^\s\]>\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]*|[^\s[\]>\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+)/gi;
+    /https?:\/\/(?:\[[0-9a-f:.]+\](?::\d+)?[^\s\]>"`\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]*|[^\s[\]>"`\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+)/gi;
   while ((m = bareRe.exec(stripped)) !== null) {
     const url = trimUrlTrailingPunctuation(m[0]);
     if (hasUrlContent(url)) {
@@ -110,7 +110,7 @@ export function addOsc8Hyperlinks(lines: string[], urls: ReadonlySet<string>): s
     }
 
     const urlRe =
-      /https?:\/\/(?:\[[0-9a-f:.]+\](?::\d+)?[^\s\]>\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]*|[^\s[\]>\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]*)/gi;
+      /https?:\/\/(?:\[[0-9a-f:.]+\](?::\d+)?[^\s\]>"`\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]*|[^\s[\]>"`\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]*)/gi;
     urlRe.lastIndex = searchFrom;
     let match: RegExpExecArray | null;
 
@@ -130,7 +130,7 @@ export function addOsc8Hyperlinks(lines: string[], urls: ReadonlySet<string>): s
         const nextToken =
           nextVisibleText
             ?.trimStart()
-            .match(/^[^\s\]>\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+/)?.[0] ?? "";
+            .match(/^[^\s\]>"`\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+/)?.[0] ?? "";
         const nextFragment = trimUrlTrailingPunctuation(nextToken);
         for (const known of urls) {
           if (!known.startsWith(fragment)) {

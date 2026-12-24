@@ -43,6 +43,15 @@ describe("HyperlinkMarkdown", () => {
     expect(normalizeTestText(rendered)).toContain("Wikipedia");
   });
 
+  it("links each inline-code URL to its own address when one extends the other", () => {
+    const list = "https://example.test/a";
+    const item = "https://example.test/a/b";
+    const text = `Use \`${list}\` for the list and \`${item}\` for one item.`;
+    const markdown = new HyperlinkMarkdown(text, 0, 0, markdownTheme);
+
+    expect(osc8Targets(markdown.render(120).join("\n"))).toEqual([list, item]);
+  });
+
   it("sanitizes constructor and updated markdown before rendering", () => {
     const attack = "\x1b]52;c;Y2xpcGJvYXJk\x07";
     const url = "https://example.test/path?mode=copy-safe#proof";
