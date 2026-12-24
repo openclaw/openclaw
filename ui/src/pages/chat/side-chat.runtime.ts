@@ -58,7 +58,10 @@ type DraftOptions = {
   create: (pane: PendingSideChat, question: string, turn: SideChatTurn | undefined) => void;
 };
 
-const openDrafts = new WeakMap<object, { key: string; reopen: () => void }>();
+const openDrafts = new WeakMap<
+  object,
+  { key: string; reopen: (focused: SideChatHost["focused"]) => void }
+>();
 const forking = new WeakSet<object>();
 
 function prepareTurn(context: ApplicationContext, input: SideChatInput): SideChatTurn {
@@ -115,7 +118,7 @@ function openDraft(host: SideChatHost, options: DraftOptions): boolean {
   const { key } = options;
   const open = openDrafts.get(host.owner);
   if (open && context.chatSubmissions.readCreateFor(open.key)?.draft) {
-    open.reopen();
+    open.reopen(host.focused);
     return true;
   }
   const owns = focusUnchanged(host.focused);
@@ -127,7 +130,13 @@ function openDraft(host: SideChatHost, options: DraftOptions): boolean {
   let sent: SideChatInput | undefined;
   let carried: (SplitPaneRestore & { draft: string }) | undefined;
   let pane: PendingSplitPane | undefined;
-  const composer = new CreationComposer(context, host.agentId, false, () => queueMicrotask(send));
+  let reopenOwns: (() => boolean) | undefined;
+  const composer = new CreationComposer(context, host.agentId, false, () =>
+    queueMicrotask(() => {
+      send();
+      promote();
+    }),
+  );
   composer.assistantName = host.state.assistantName;
   composer.acceptsCommands = true;
   composer.mentionDirectory = () =>
@@ -169,7 +178,7 @@ function openDraft(host: SideChatHost, options: DraftOptions): boolean {
           : undefined,
     open: (draftText, restore) => {
       creation.admitted = true;
-      pane?.open(draftText, carried !== undefined || pendingPaneHasFocus(key), restore);
+      pane?.open(draftText, carried ? reopenOwns?.() === true : pendingPaneHasFocus(key), restore);
       handle.clear();
       release();
     },
@@ -186,6 +195,7 @@ function openDraft(host: SideChatHost, options: DraftOptions): boolean {
         releaseChatAttachmentPayloads(carried.attachments);
         carried = undefined;
       }
+      reopenOwns = undefined;
       drafting = true;
       if (input) {
         restoreInput(composer, input);
@@ -262,26 +272,32 @@ function openDraft(host: SideChatHost, options: DraftOptions): boolean {
   drafting = true;
   openDrafts.set(host.owner, {
     key,
-    reopen: () => {
+    reopen: (focused) => {
       if (pane?.visible()) {
         draft.focus.current?.();
         return;
       }
-      if (!drafting || options.busy()) {
-        return;
+      if (drafting && !options.busy()) {
+        reopenOwns = focusUnchanged(focused);
+        promote();
       }
-      composer.flushInput?.();
-      drafting = false;
-      carried = {
-        draft: composer.message,
-        attachments: cloneChatAttachmentsForIndependentOwner(composer.attachmentDraft.attachments),
-        ...(composer.mentions.length ? { mentions: composer.mentions } : {}),
-      };
-      handle.update({ creation, displayName, canDisplay, message: null });
-      options.create(pending, "", undefined);
     },
   });
   return true;
+  function promote() {
+    if (!reopenOwns || carried || !drafting || composer.attachmentDraft.reads.pendingReads) {
+      return;
+    }
+    composer.flushInput?.();
+    drafting = false;
+    carried = {
+      draft: composer.message,
+      attachments: cloneChatAttachmentsForIndependentOwner(composer.attachmentDraft.attachments),
+      ...(composer.mentions.length ? { mentions: composer.mentions } : {}),
+    };
+    handle.update({ creation, displayName, canDisplay, message: null });
+    options.create(pending, "", undefined);
+  }
 }
 
 function openPending(

@@ -228,4 +228,27 @@ suite.define(() => {
       await expect.poll(() => shown.inputValue()).toBe("Half a question");
     });
   });
+  it("leaves focus in the parent when the user returns there during a narrow reopen", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      const gateway = await installMockGateway(page);
+      await page.goto(`${suite.server.baseUrl}chat`);
+      const parentUrl = page.url();
+      const side = await openSideDraft(page);
+      await side.fill("Half a question");
+      const parent = chatInputs(page).first();
+      await parent.click();
+      await page.setViewportSize({ width: 900, height: 900 });
+      await gateway.deferNext("sessions.create");
+      await page.keyboard.press("ControlOrMeta+Shift+S");
+      await gateway.waitForRequest("sessions.create");
+      await parent.click();
+      await page.keyboard.type("Still here");
+      await gateway.resolveDeferred("sessions.create");
+      await expect.poll(() => sideDraftPane(page).count()).toBe(0);
+      await page.waitForTimeout(500);
+      await page.keyboard.type(" typing");
+      expect(await parent.inputValue()).toBe("Still here typing");
+      expect(page.url()).toBe(parentUrl);
+    });
+  });
 });
