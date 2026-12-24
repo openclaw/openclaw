@@ -2,6 +2,7 @@ import { symlink } from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
+import { makeMissingToolResult } from "../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import * as runtimeConfig from "../config/config.js";
 import * as conversationRegistry from "../config/sessions/conversation-registry.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
@@ -283,7 +284,14 @@ describe("keep-warm eligibility", () => {
     agentRuntimeOverride?: string;
     fastMode?: "auto" | "ultrafast";
     replyTimestamp: number;
-    tail?: "handoff" | "declined" | "running" | "already pending" | "sent" | "progress";
+    tail?:
+      | "handoff"
+      | "declined"
+      | "running"
+      | "already pending"
+      | "sent"
+      | "progress"
+      | "interrupted";
     pendingChild?: "running" | "paused";
     runDone?: true;
     automation?: true;
@@ -628,7 +636,7 @@ describe("keep-warm eligibility", () => {
         await manager.appendMessageAsync(mail);
       }
     };
-    if (params.tail === "sent" || params.tail === "progress") {
+    if (params.tail === "sent" || params.tail === "progress" || params.tail === "interrupted") {
       await manager.appendMessageAsync({
         role: "assistant",
         content: [
@@ -636,8 +644,11 @@ describe("keep-warm eligibility", () => {
             type: "toolCall",
             id: "call-send",
             name: "message",
-            arguments: { action: "send", message: "Done.", final: params.tail === "sent" },
+            arguments: { action: "send", message: "Done.", final: params.tail !== "progress" },
           },
+          ...(params.tail === "interrupted"
+            ? [{ type: "toolCall" as const, id: "call-check", name: "exec", arguments: {} }]
+            : []),
         ],
         api: target.api,
         provider: target.provider,
@@ -674,6 +685,15 @@ describe("keep-warm eligibility", () => {
         isError: false,
         timestamp: params.replyTimestamp + 2,
       });
+      if (params.tail === "interrupted") {
+        await manager.appendMessageAsync(
+          makeMissingToolResult({
+            toolCallId: "call-check",
+            toolName: "exec",
+            timestamp: params.replyTimestamp + 3,
+          }),
+        );
+      }
     } else if (params.tail) {
       await yieldTurn(
         params.replyTimestamp,
@@ -837,6 +857,7 @@ describe("keep-warm eligibility", () => {
     },
     { name: "a turn that sent its final reply with the message tool", tail: "sent", slot: "ping" },
     { name: "a turn that only sent a progress update", tail: "progress", slot: "none" },
+    { name: "a turn interrupted after its final send", tail: "interrupted", slot: "none" },
     { name: "a turn with a tool call still running", tail: "running", slot: "none" },
     { name: "a turn whose yield found nothing to wait on", tail: "declined", slot: "none" },
     { name: "an automation turn waiting on its children", tail: "handoff", automation: true },

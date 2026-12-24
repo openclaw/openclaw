@@ -711,6 +711,13 @@ describe("idle return", () => {
     ["a reply sent beside other finished work", { final: true }, ["exec"], false, true],
     ["a final reaction", { action: "react", emoji: "👍", final: true }, [], false, true],
     ["a reaction that is not the whole reply", { action: "react" }, [], false, false],
+    [
+      "a reaction cleared by an empty emoji",
+      { action: "react", emoji: "", final: true },
+      [],
+      false,
+      false,
+    ],
     ["a removed reaction", { action: "react", remove: true, final: true }, [], false, false],
     ["a send that was only a preview", { dryRun: true, final: true }, [], false, false],
     ["a progress update sent through the message tool", { final: false }, [], false, false],
