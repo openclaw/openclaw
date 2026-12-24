@@ -682,6 +682,7 @@ export const gatewayServerIsolatedTestFiles = [
   "src/gateway/server.subagent-prompt-recent.gateway.test.ts",
   "src/gateway/setup-inference.first-signin.integration.test.ts",
   "test/plugins/deep-research-recovery.gateway.test.ts",
+  "test/plugins/reef-shutdown.gateway.test.ts",
   "src/gateway/server/plugin-legacy-listeners.test.ts",
   "src/gateway/server-startup-post-attach.test.ts",
   "src/gateway/server.agent-artifact-apis.test.ts",
