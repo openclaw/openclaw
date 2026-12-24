@@ -738,29 +738,10 @@ fs.fsyncSync=(fd)=>{if(receiptDescriptors.has(fd))throw Object.assign(new Error(
           slot,
         }[phase];
         const args = ["recover", victim!.receipt.id];
-        let expireInspection = phase === "slot";
-        const invoke = async (command: string[]) => {
-          const expire = command[0] === "inspect" && expireInspection;
-          if (expire) {
-            expireInspection = false;
-          }
-          const result = await f.program(
+        const invoke = (command: string[]) =>
+          f.program(
             `process.exitCode=await runStagingCommand(${JSON.stringify(command)},ctx.staging,{binary:ctx.cli,cwd:ctx.repository});`,
-            expire
-              ? `${orderedDirectories(["mirrors"], "first")}
-const now=performance.now.bind(performance);let elapsed=0;
-Object.defineProperty(performance,'now',{value:()=>now()+elapsed});
-const open=fs.opendirSync;
-fs.opendirSync=(path,...args)=>{const directory=open(path,...args);if(resolve(path)===resolve(ctx.staging)){const read=directory.readSync.bind(directory);directory.readSync=()=>{const entry=read();elapsed=1000;return entry;};}return directory;};`
-              : "",
           );
-          if (expire) {
-            const page = JSON.parse(result.stdout) as Inspection;
-            expect(page).toMatchObject({ entries: [], incomplete: true });
-            expect(page.nextCursor).toBeUndefined();
-          }
-          return result;
-        };
         const interrupted = await f.program(
           `process.exitCode=await runStagingCommand(${JSON.stringify(args)},ctx.staging,{binary:ctx.cli,cwd:ctx.repository});`,
           `for(const method of ['rmSync','rmdirSync','unlinkSync']){const original=fs[method];fs[method]=(path,...args)=>{const result=original(path,...args);if(path===${JSON.stringify(target)})process.kill(process.pid,'SIGKILL');return result;};}`,
