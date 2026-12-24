@@ -286,10 +286,6 @@ export function trimShellBoundaryWhitespace(command: string): string {
   return command.slice(start, end);
 }
 
-function isPosixShortOption(token: string, option: string): boolean {
-  return token.startsWith("-") && !token.includes("-", 1) && token.includes(option, 1);
-}
-
 export type PosixStartup = "login" | "interactive" | null;
 
 function scanInlineCommand(
@@ -310,25 +306,29 @@ function scanInlineCommand(
   unsafeStartup?: boolean;
   changesQuoting?: boolean;
   globSubst?: boolean;
+  extglob?: boolean;
   zshExpansion?: { magicEqualSubst: boolean; extendedGlob: boolean };
   postCommandOptions?: boolean;
   keywordMode?: boolean;
 } {
   let startup: PosixStartup = null;
   let keywordMode = false;
+  let extglob = false;
   let unsafeStartup = false;
   const noteOption = (token: string, index: number, enabledOption?: string) => {
-    if (
-      (shell === "bash" || shell === "sh") &&
-      (isPosixShortOption(token, "k") ||
-        (isPosixShortOption(token, "o") &&
-          argv
-            .slice(index + 1, index + advancePosixInlineOptionScan(token, shell))
-            .includes("keyword")))
-    ) {
-      keywordMode = true;
+    const letters = shortOptionFlags(token, shell);
+    const shortFlags = token.startsWith("-") ? letters : "";
+    if ((shell === "bash" || shell === "sh") && letters && !letters.includes("-")) {
+      keywordMode ||= shortFlags.includes("k");
+      countSeparateValueOptionChars(token, shell, (flag, offset) => {
+        const name = argv[index + 1 + offset];
+        if (flag === "O" && name === "extglob") {
+          extglob = token.startsWith("-");
+        } else if (flag === "o" && name === "keyword" && token.startsWith("-")) {
+          keywordMode = true;
+        }
+      });
     }
-    const shortFlags = token.startsWith("-") ? shortOptionFlags(token, shell) : "";
     if (
       token === "--interactive" ||
       shortFlags.includes("i") ||
@@ -383,6 +383,7 @@ function scanInlineCommand(
           keywordMode,
           changesQuoting: option.changesQuoting,
           globSubst: option.globSubst,
+          extglob,
           zshExpansion: option.zshExpansion,
           startup,
           unsafeStartup,
@@ -422,6 +423,7 @@ function scanInlineCommand(
         unsafeStartup,
         changesQuoting: option.changesQuoting,
         globSubst: option.globSubst,
+        extglob,
         zshExpansion: option.zshExpansion,
         postCommandOptions: commandIndex !== firstValue,
         keywordMode,
@@ -508,7 +510,8 @@ export function resolveShellPositionalTarget(
     (carrier.execTerminator &&
       !["bash", "zsh"].includes(normalizeExecutableToken(argv[0] ?? ""))) ||
     (execOptions && token.startsWith("-")) ||
-    (!slots[0]?.quoted && (inline.globSubst || /[\s*?[]/u.test(token)))
+    (!slots[0]?.quoted &&
+      (inline.globSubst || /[\s*?[]/u.test(token) || (inline.extglob && /[!+@]\(/u.test(token))))
   ) {
     return "unstable";
   }

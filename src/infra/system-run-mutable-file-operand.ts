@@ -11,7 +11,10 @@ import {
 import { detectInlineEvalArgv } from "./command-analysis/risks.js";
 import { inspectEnvInvocation, isEnvAssignmentToken } from "./command-carriers.js";
 import { explainShellCommand } from "./command-explainer/extract.js";
-import { MAX_DISPATCH_WRAPPER_DEPTH } from "./dispatch-wrapper-resolution.js";
+import {
+  isDispatchWrapperExecutable,
+  MAX_DISPATCH_WRAPPER_DEPTH,
+} from "./dispatch-wrapper-resolution.js";
 import { hasBlockingRisk } from "./exec-authorization-risks.js";
 import {
   isPosixScriptShell,
@@ -82,7 +85,6 @@ import {
 const PACKAGE_MANAGER_EXECUTABLES = new Set(["corepack", "npm", "npx", "pnpm", "yarn"]);
 
 const PYTHON_EXECUTABLE = /^python(?:\d+(?:\.\d+)*)?$/;
-const PYTHON_VALUE_OPTIONS = new Set(["-W", "-X", "--check-hash-based-pycs"]);
 
 const MUTABLE_ARGV1_INTERPRETER_PATTERNS = [
   /^perl$/,
@@ -250,11 +252,14 @@ function resolveOptionFilteredPositionalIndex(params: {
 async function resolveGenericInterpreterScriptOperand(params: {
   argv: string[];
   cwd: string | undefined;
-  optionsWithValue?: ReadonlySet<string>;
 }): Promise<{ argvIndex: number; filePath: string } | null> {
-  let afterDoubleDash = false;
+  const pythonEntry = resolvePythonEntry(params.argv);
+  if (pythonEntry === null || pythonEntry === "command-text") {
+    return null;
+  }
+  let afterDoubleDash = pythonEntry !== undefined;
   let script: { argvIndex: number; filePath: string } | null = null;
-  for (let i = 1; i < params.argv.length; i += 1) {
+  for (let i = pythonEntry ?? 1; i < params.argv.length; i += 1) {
     const token = params.argv[i] ?? "";
     if (
       !script &&
@@ -274,10 +279,6 @@ async function resolveGenericInterpreterScriptOperand(params: {
       return null;
     }
     if (!afterDoubleDash && token.startsWith("-")) {
-      if (params.optionsWithValue?.has(token)) {
-        i += 1;
-        continue;
-      }
       continue;
     }
     const filePath = resolveExecFilePath(token, params.cwd);
@@ -286,6 +287,8 @@ async function resolveGenericInterpreterScriptOperand(params: {
         return null;
       }
       script = { argvIndex: i, filePath };
+    } else if (i === pythonEntry) {
+      return null;
     }
   }
   return script;
@@ -381,21 +384,27 @@ function isCommandTextBoundInterpreterInvocation(argv: string[], executable: str
   return Boolean(detectInlineEvalArgv(argv));
 }
 
-function isPythonNonFileCommand(argv: string[]): boolean {
+function resolvePythonEntry(argv: string[]): number | "command-text" | null | undefined {
   if (!/^(?:python|pypy)(?:\d+(?:\.\d+)*)?$/u.test(normalizeExecutableToken(argv[0] ?? ""))) {
-    return false;
+    return undefined;
   }
   for (let index = 1; index < argv.length; index++) {
     const arg = argv[index] ?? "";
     if (["--version", "--help", "--help-env", "--help-xoptions", "--help-all"].includes(arg)) {
-      return true;
+      return "command-text";
     }
     if (arg === "--check-hash-based-pycs") {
       index++;
       continue;
     }
-    if (!arg.startsWith("-") || arg === "-") {
-      return false;
+    if (arg === "--") {
+      return index + 1;
+    }
+    if (!arg.startsWith("-")) {
+      return index;
+    }
+    if (arg === "-") {
+      return null;
     }
     const mode = arg.slice(1).replace(/^[bBdEiIOPqRsSuvx]+/u, "");
     if (mode.startsWith("X") || mode.startsWith("W")) {
@@ -403,12 +412,12 @@ function isPythonNonFileCommand(argv: string[]): boolean {
         index++;
       }
     } else if (mode.startsWith("m") || mode.startsWith("c")) {
-      return mode.length > 1 || Boolean(argv[index + 1]);
+      return mode.length > 1 || argv[index + 1] ? "command-text" : null;
     } else if (mode) {
-      return /^[hV?]/u.test(mode);
+      return /^[hV?]/u.test(mode) ? "command-text" : null;
     }
   }
-  return false;
+  return null;
 }
 
 function isMutableScriptRunner(executable: string): boolean {
@@ -494,7 +503,11 @@ async function resolveMutableFileOperand(
     if (!isMutableScriptRunner(target)) {
       const selected = plan.wrapperChain.length ? plan.argv[0] : operand.filePath;
       const physical = await resolveExecutableRealPath(selected);
-      if (!physical || isMutableScriptRunner(normalizeExecutableToken(physical))) {
+      if (
+        !physical ||
+        isDispatchWrapperExecutable(physical) ||
+        isMutableScriptRunner(normalizeExecutableToken(physical))
+      ) {
         return "unsupported-forwarding";
       }
       if (plan.wrapperChain.length === 0) {
@@ -582,7 +595,6 @@ async function resolveMutableFileOperand(
   const script = await resolveGenericInterpreterScriptOperand({
     argv: unwrapped.argv,
     cwd,
-    optionsWithValue: PYTHON_EXECUTABLE.test(executable) ? PYTHON_VALUE_OPTIONS : undefined,
   });
   if (script && POWERSHELL_WRAPPERS.has(executable)) {
     const file = resolvePowerShellFileInvocation(unwrapped.argv);
@@ -934,7 +946,7 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
   }
   if (params.allowCommandTextBinding === "login") {
     const plan = resolveExecWrapperTrustPlan(params.argv);
-    if (plan.dispatchChain && isPythonNonFileCommand(plan.argv)) {
+    if (plan.dispatchChain && resolvePythonEntry(plan.argv) === "command-text") {
       return { ok: true, argvIndex: null };
     }
   }

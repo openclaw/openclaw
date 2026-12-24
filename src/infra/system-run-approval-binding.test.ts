@@ -1041,6 +1041,9 @@ describe("mutable file operand binding", () => {
     });
   });
   it.runIf(process.platform !== "win32").each([
+    ["/usr/bin/python3", "-u", "./app", "./config.json"],
+    ["/usr/bin/python3", "-uW", "ignore", "./app", "./config.json"],
+    ["/usr/bin/python3", "--", "./app", "./config.json"],
     ["/usr/bin/python3", "-u", "./job.py", "-c", "./config.json"],
     ["/usr/bin/python3", "-u", "./space.py ", "./config.json"],
     ["/usr/bin/nice", " --", "/usr/bin/true"],
@@ -1051,6 +1054,8 @@ describe("mutable file operand binding", () => {
     ["/usr/bin/yash", "./job.sh"],
   ])("refuses unbound forwarding with a direct retry for %s %s %s", async (...tail) => {
     await withTempDir("forwarded-script-", async (cwd) => {
+      await fsp.mkdir(path.join(cwd, "app"));
+      await fsp.writeFile(path.join(cwd, "app", "__main__.py"), "first");
       await fsp.writeFile(path.join(cwd, "job.py"), "first");
       await fsp.writeFile(path.join(cwd, "config.json"), "{}");
       await fsp.writeFile(path.join(cwd, "space.py "), "literal");
@@ -1152,6 +1157,7 @@ describe("mutable file operand binding", () => {
   it.runIf(process.platform !== "win32").each([
     ["/usr/bin/python3", "./job.py"],
     ["/usr/bin/python3", "./job.py", "-c", "pass"],
+    ["/usr/bin/python3", "-uW", "ignore", "./job.py"],
     ["/usr/bin/python3", "-u", "./space.py "],
     ["/usr/bin/env", "/usr/bin/python3", "./job.py"],
   ])("binds the script forwarded to a protected interpreter %s %s %s", async (...forwarded) => {
@@ -1393,47 +1399,61 @@ describe("mutable file operand binding", () => {
     },
   );
 
-  it.runIf(process.platform !== "win32")(
-    "refuses an interpreter hidden behind a mutable forwarded alias",
-    async () => {
-      await withTempDir("forwarded-alias-", async (cwd) => {
-        await fsp.writeFile(path.join(cwd, "python3"), "", { mode: 0o755 });
-        await fsp.symlink("python3", path.join(cwd, "runner"));
-        await fsp.writeFile(path.join(cwd, "job.py"), "first");
-        const shellCommand = '"$0" "$@"';
-        const argv = ["/bin/sh", "-c", shellCommand, "./runner", "./job.py"];
-        await expect(
-          prepareSystemRunMutableFileBinding({
-            command: { kind: "argv", argv, shellCommand },
-            cwd,
-          }),
-        ).resolves.toMatchObject({ ok: false, reason: "unsupported-command-shape" });
-      });
-    },
-  );
+  it.runIf(process.platform !== "win32").each([
+    ["python3", "./job.py"],
+    ["env", "/usr/bin/python3", "./job.py"],
+    ["nice", "/usr/bin/python3", "./job.py"],
+  ])("refuses a mutable forwarded alias for %s", async (receiver, ...args) => {
+    await withTempDir("forwarded-alias-", async (cwd) => {
+      await fsp.writeFile(path.join(cwd, receiver), "", { mode: 0o755 });
+      await fsp.symlink(receiver, path.join(cwd, "runner"));
+      await fsp.writeFile(path.join(cwd, "job.py"), "first");
+      const shellCommand = '"$0" "$@"';
+      const argv = ["/bin/sh", "-c", shellCommand, "./runner", ...args];
+      await expect(
+        prepareSystemRunMutableFileBinding({
+          command: { kind: "argv", argv, shellCommand },
+          cwd,
+        }),
+      ).resolves.toMatchObject({ ok: false, reason: "unsupported-command-shape" });
+    });
+  });
 
-  it.runIf(process.platform !== "win32")(
-    "keeps a Zsh positional target literal only when quoting or options prevent glob substitution",
-    async () => {
+  it.runIf(process.platform !== "win32").each([
+    ["zsh", "<1-9>", "7", "-o", "GLOB_SUBST"],
+    ["bash", "@(report)", "report", "-O", "extglob"],
+  ])(
+    "keeps a %s positional target literal only when quoting or options prevent glob substitution",
+    async (shell, pattern, expanded, flag, option) => {
       await withTempDir("forwarded-glob-", async (dir) => {
         const cwd = await fsp.realpath(dir);
-        const file = path.join(cwd, "<1-9>");
+        const file = path.join(cwd, pattern);
         await fsp.writeFile(file, "first", { mode: 0o755 });
-        await fsp.writeFile(path.join(cwd, "7"), "other", { mode: 0o755 });
+        await fsp.writeFile(path.join(cwd, expanded), "other", { mode: 0o755 });
         const command = (shellCommand: string, ...options: string[]) => ({
           kind: "argv" as const,
-          argv: ["/bin/zsh", "-f", ...options, "-c", shellCommand, "./<1-9>"],
+          argv: [
+            `/bin/${shell}`,
+            ...(shell === "zsh" ? ["-f"] : []),
+            ...options,
+            "-c",
+            shellCommand,
+            `./${pattern}`,
+          ],
           shellCommand,
         });
         await expect(
-          prepareSystemRunMutableFileBinding({ command: command("$0", "-o", "GLOB_SUBST"), cwd }),
+          prepareSystemRunMutableFileBinding({ command: command("$0", flag, option), cwd }),
         ).resolves.toMatchObject({
           ok: false,
           message: "SYSTEM_RUN_DENIED: shell expansion can change which command or script runs",
         });
         for (const request of [
-          command('"$0"', "-o", "GLOB_SUBST"),
-          command("$0", "-oglobsubst", "+o", "globsubst"),
+          command('"$0"', flag, option),
+          command("$0"),
+          shell === "zsh"
+            ? command("$0", "-oglobsubst", "+o", "globsubst")
+            : command("$0", "-O", "extglob", "+O", "extglob"),
         ]) {
           const binding = await bind(request, cwd);
           expect(scriptPaths(binding)).toEqual([file]);
@@ -1490,6 +1510,8 @@ describe("mutable file operand binding", () => {
         ["--stack-size=8192"],
         ["--stack_size=8192"],
         ["--test", "--experimental-test-coverage", "--test-coverage-lines=80"],
+        ["--test", "--experimental-test-coverage", "--test-coverage-include=src/app.mjs"],
+        ["--test", "--test-coverage-exclude", "src/*.mjs", "--test-coverage-include", "*.mjs"],
         ["--test", "--test-coverage-branches", "80", "--test-coverage-functions=90"],
         ["--test", "--test-random-seed", "17"],
         ["--test"],
@@ -1524,6 +1546,9 @@ describe("mutable file operand binding", () => {
         ["--stack-size", "8192", "./one.test.mjs"],
         ["--stack-size=8192", "--import", "./other.mjs", "./one.test.mjs"],
         ["--test-coverage-lines", "./one.test.mjs"],
+        ["--test-coverage-include", "./one.test.mjs"],
+        ["--test-coverage-exclude=src", "--import", "./other.mjs", "./one.test.mjs"],
+        ["--test-coverage-include=*.mjs", "./one.test.mjs", "./other.mjs"],
         ["--test-coverage-lines=80", "./one.test.mjs", "./other.mjs"],
         ["--experimental-test-coverage", "--import", "./other.mjs", "./one.test.mjs"],
         ["--test-name-pattern", "smoke", "--import", "./other.mjs", "./one.test.mjs"],

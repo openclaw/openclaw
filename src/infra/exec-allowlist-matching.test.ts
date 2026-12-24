@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { matchAllowlist, type ExecAllowlistEntry } from "./exec-approvals.js";
+import {
+  buildCwdBoundHashedArgPattern,
+  matchAllowlist,
+  type ExecAllowlistEntry,
+} from "./exec-approvals.js";
 
 function executable(
   rawExecutable: string,
@@ -64,6 +68,26 @@ describe("exec allowlist matching", () => {
 
   describe("argPattern path matches", () => {
     const resolution = executable("python3", "/usr/bin/python3", "/usr/bin/python3");
+
+    it.runIf(process.platform === "darwin")(
+      "matches generated literal paths across macOS aliases",
+      () => {
+        const pattern = "/var/folders/example/job?";
+        const cwd = "/work";
+        const entry = {
+          pattern,
+          source: "allow-always" as const,
+          argPattern: buildCwdBoundHashedArgPattern([pattern, "blue"], cwd),
+        };
+        const target = executable(pattern, pattern, "/private" + pattern);
+        const match = (file: typeof target, word: string) =>
+          matchAllowlist([entry], file, [file.rawExecutable, word], process.platform, cwd);
+        expect(match(target, "blue")).toBe(entry);
+        expect(match(target, "green")).toBeNull();
+        const other = executable("/private/var/folders/example/job1");
+        expect(match(other, "blue")).toBeNull();
+      },
+    );
 
     it("ignores legacy generated path-only allow-always entries", () => {
       const legacyGenerated = { pattern: "/usr/bin/python3", source: "allow-always" as const };

@@ -697,6 +697,24 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     );
   });
 
+  it("checks Bash extended patterns before delegating a positional program grant", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const pattern = makeExecutable(cwd, "@(report)");
+    makeExecutable(cwd, "report");
+    const options = { cwd, env: shellEnv(cwd), allowlist: [{ pattern }] };
+    for (const [flags, selector, allowed] of [
+      ["-O extglob -c", "$0", false],
+      ["-c -O extglob", "$0", false],
+      ["-Oc extglob", "$0", false],
+      ["-O extglob -c", '"$0"', true],
+      ["-O extglob +O extglob -c", "$0", true],
+      ["-c", "$0", true],
+    ] as const) {
+      const command = `bash ${flags} '${selector}' './@(report)'`;
+      expect((await evaluate(command, options)).allowlistSatisfied, command).toBe(allowed);
+    }
+  });
+
   it("uses the decoded value of a quoted pattern joined to another word part", async () => {
     const cwd = makeExecApprovalsTempDir();
     const pattern = makeExecutable(cwd, "tool");
