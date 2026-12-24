@@ -453,7 +453,7 @@ export async function migrateSharedWorkspaceFiles(params: {
             assertCurrent();
             if (decision !== "fresh") {
               throw new Error(
-                `OpenClaw could not verify directory access for ${source.rootReal}. Your files remain in their current locations. Run openclaw doctor --fix to retry or choose to use ${workspaceDir} with the files already there.`,
+                `OpenClaw could not verify directory access. Run openclaw doctor --fix to retry or use a separate workspace. Your existing files remain at ${source.rootReal}.`,
                 { cause },
               );
             }
