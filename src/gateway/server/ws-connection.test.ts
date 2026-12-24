@@ -796,12 +796,15 @@ it.each([
   socket = makeSocket({ ping: true });
   if (worker) {
     Object.assign(socket, { [GATEWAY_WS_CONNECTION_KIND_PROPERTY]: "worker" });
-    markPublicWorkerIngress(socket as never, { clientIp: "203.0.113.10" });
+    markPublicWorkerIngress(socket as never, {
+      clientIp: "203.0.113.10",
+      rateLimiter: { check: vi.fn() } as never,
+    });
   }
   socket.ping?.mockImplementation((_data, _mask, callback) => callback?.());
   const transport = Object.assign(attachWs({ socket }).upgradeReq.socket, { bytesRead: 0 });
   await vi.dynamicImportSettled();
-  const attached = (worker ? attachWorker : attachMessage).mock.calls[0]![0];
+  const attached = (worker ? attachWorker : attachMessage).mock.calls[0]![0] as Handler;
   registerClient(attached, socket, { connect: nativeOperatorConnect });
   const upload = setInterval(() => (transport.bytesRead += 10_240), 1_000);
   setTimeout(() => clearInterval(upload), uploadMs);
