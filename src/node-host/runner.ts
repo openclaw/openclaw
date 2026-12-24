@@ -506,6 +506,7 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
       activeRuntime.connect({
         url,
         protocol: hello.protocol,
+        bootId: hello.server?.bootId,
         capabilities: hello.features?.capabilities ?? [],
         ...(tlsFingerprint ? { tlsFingerprint } : {}),
         ...(cloudflareAccess ? { cloudflareAccess } : {}),
