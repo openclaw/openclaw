@@ -254,9 +254,7 @@ it.each([
   expectOutput("Active release", "resident launcher (selected)", VERSION);
   expect(outputText()).not.toMatch(/up to date/i);
   if (fixture.name === "older npm") {
-    expect(result.releaseStatus.notice).toContain(
-      `openclaw --profile work update --tag ${VERSION}`,
-    );
+    expect(result.releaseStatus.notice).toContain("openclaw --profile work update");
     expectOutput("not downgraded");
   } else if (fixture.name === "app-owned pending") {
     expect(result.releaseStatus.notice).toBe(

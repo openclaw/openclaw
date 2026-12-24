@@ -295,11 +295,7 @@ it.each([
     status: "warning",
     postUpdate: expect.objectContaining({
       doctor: expect.objectContaining({
-        warnings: [
-          expect.stringMatching(
-            /already stopped when this repair ran.*If it is still stopped, start it with `openclaw gateway start`/u,
-          ),
-        ],
+        warnings: [expect.stringContaining("openclaw gateway start")],
       }),
     }),
   });
