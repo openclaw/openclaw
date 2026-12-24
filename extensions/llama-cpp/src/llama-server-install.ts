@@ -424,8 +424,26 @@ function formatRuntimeDependencyError(error: unknown): Error {
   return formatLlamaServerRuntimeError(error);
 }
 
-function queryServerVersion(command: string, signal?: AbortSignal): Promise<string> {
-  return runServerCommand(command, ["--version"], signal, VERSION_TIMEOUT_MS);
+function runServerProbe(
+  command: string,
+  flag: "--version" | "--list-devices",
+  { signal, localService }: LlamaServerInstallOptions,
+): Promise<string> {
+  const launch = localService
+    ? {
+        cwd: localService.cwd,
+        env: { ...process.env, ...localService.env },
+        killSignal: "SIGKILL" as const,
+      }
+    : undefined;
+  return runServerCommand(
+    command,
+    [flag],
+    signal,
+    flag === "--version" ? VERSION_TIMEOUT_MS : PROBE_TIMEOUT_MS,
+    undefined,
+    launch,
+  );
 }
 
 function validateServerVersionOutput(command: string, version: string): void {
@@ -453,27 +471,12 @@ function hasUnambiguousRadeon(devices: string): boolean {
 async function validateServerDevices(
   command: string,
   asset: LlamaServerAsset,
-  { signal, localService }: LlamaServerInstallOptions,
+  options: LlamaServerInstallOptions,
 ): Promise<void> {
   if (asset.backend !== "cuda" && asset.backend !== "vulkan") {
     return;
   }
-  const launch =
-    asset.backend === "vulkan" && localService
-      ? {
-          cwd: localService.cwd,
-          env: { ...process.env, ...localService.env },
-          killSignal: "SIGKILL" as const,
-        }
-      : undefined;
-  const devices = await runServerCommand(
-    command,
-    ["--list-devices"],
-    signal,
-    undefined,
-    undefined,
-    launch,
-  );
+  const devices = await runServerProbe(command, "--list-devices", options);
   if (asset.backend === "vulkan" && !hasUnambiguousRadeon(devices)) {
     throw new Error(
       "Managed AMD Vulkan requires exactly one Vulkan device, an AMD Radeon. Check the driver, render device permissions, and localService.env, or rerun setup and choose CPU.",
@@ -491,7 +494,7 @@ async function validateInstalledServer(
   asset: LlamaServerAsset,
   options: LlamaServerInstallOptions,
 ): Promise<void> {
-  validateServerVersionOutput(command, await queryServerVersion(command, options.signal));
+  validateServerVersionOutput(command, await runServerProbe(command, "--version", options));
   await validateServerDevices(command, asset, options);
 }
 
@@ -699,7 +702,7 @@ async function installLlamaServer(
     if (windowsRuntimeDependencies.length > 0) {
       let version: string;
       try {
-        version = await queryServerVersion(extractedCommand, options.signal);
+        version = await runServerProbe(extractedCommand, "--version", options);
       } catch (startupError) {
         options.signal?.throwIfAborted();
         try {
@@ -711,7 +714,7 @@ async function installLlamaServer(
           throw formatVcRuntimeFallbackError(startupError, stagingError);
         }
         try {
-          version = await queryServerVersion(extractedCommand, options.signal);
+          version = await runServerProbe(extractedCommand, "--version", options);
         } catch (retryError) {
           options.signal?.throwIfAborted();
           throw formatVcRuntimeFallbackError(startupError, retryError);

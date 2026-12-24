@@ -654,6 +654,7 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
         try {
           await ensureLlamaServerInstalled({
             asset: plan.draft.asset,
+            localService: managedExisting?.localService,
             signal: ctx.signal,
             onProgress: (status) =>
               progress.update(formatDownloadProgress("llama.cpp graphics card runtime", status)),

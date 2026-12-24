@@ -154,9 +154,8 @@ async function createDestination(): Promise<{ destination: string; root: string 
   return { destination: path.join(root, "model.gguf"), root };
 }
 
-async function createInstalledServer(): Promise<string> {
+async function createInstalledServer(asset = selectLlamaServerAsset()): Promise<string> {
   await createRoot("llama-server-installed-");
-  const asset = selectLlamaServerAsset();
   const { command } = resolveManagedLlamaServerPaths(asset);
   await fs.mkdir(path.dirname(command), { recursive: true });
   await fs.writeFile(command, "");
@@ -862,6 +861,38 @@ describe("downloadVerifiedFile", () => {
 });
 
 describe("ensureLlamaServerInstalled", () => {
+  it("checks the preserved service environment before switching from Vulkan to CPU", async () => {
+    const asset = selectLlamaServerAsset("linux", "x64");
+    const command = await createInstalledServer(asset);
+    const vulkan = selectLlamaServerAsset("linux", "x64", { kind: "vulkan" });
+    const cwd = path.dirname(command);
+    mockCommand((_, __, { env = process.env }) => {
+      if (env.LLAMA_ARG_DEVICE === "Vulkan0") {
+        throw new Error("invalid device: Vulkan0");
+      }
+      return pinnedVersion;
+    });
+    const probe = (device: string) =>
+      ensureLlamaServerInstalled({
+        asset,
+        localService: {
+          command: resolveManagedLlamaServerPaths(vulkan).command,
+          cwd,
+          env: { LLAMA_ARG_DEVICE: device },
+        },
+      });
+    vi.stubEnv("LLAMA_ARG_DEVICE", "none");
+    await expect(probe("Vulkan0")).rejects.toThrow("invalid device: Vulkan0");
+    vi.stubEnv("LLAMA_ARG_DEVICE", "Vulkan0");
+    await expect(probe("none")).resolves.toEqual({ command });
+    expect(mocks.execFile).toHaveBeenLastCalledWith(
+      command,
+      ["--version"],
+      expect.objectContaining({ cwd }),
+      expect.any(Function),
+    );
+  });
+
   it.each([
     ["libssl.so.3", "OpenSSL 3", "libssl3t64"],
     ["libcrypto.so.3", "OpenSSL 3", "libssl3t64"],

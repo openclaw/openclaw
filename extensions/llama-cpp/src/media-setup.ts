@@ -200,7 +200,11 @@ export async function runLlamaCppMediaSetup(
   let verified = false;
   try {
     ctx.assertCurrent?.();
-    await ensureLlamaServerInstalled({ asset, signal: ctx.signal });
+    await ensureLlamaServerInstalled({
+      asset,
+      localService: existing?.localService,
+      signal: ctx.signal,
+    });
     const device = "none";
     for (const artifact of artifacts) {
       ctx.assertCurrent?.();
