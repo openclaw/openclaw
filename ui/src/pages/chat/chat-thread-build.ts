@@ -1,13 +1,11 @@
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { readNodePermissionRequest } from "../../../../packages/gateway-protocol/src/node-permissions.js";
-import { isExecLikeToolName } from "../../../../src/agents/tool-error-summary.ts";
 import {
   type ContextHandoffFact,
   readContextHandoffFact,
 } from "../../../../src/shared/context-handoff-fact.js";
 import { readModelFallbackNotice } from "../../../../src/shared/model-fallback-notice.js";
-import { normalizeToolApprovalNote } from "../../../../src/shared/tool-approval-reviews.js";
 import { t } from "../../i18n/index.ts";
 import {
   type ChatItem,
@@ -102,7 +100,6 @@ import {
 import { readProjectedContinuation, safeNormalizeMessage } from "./chat-turn-boundary.ts";
 import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
 import { readNoticeContent } from "./system-notice-kinds.ts";
-import { buildToolStreamIdentity } from "./tool-stream-identity.ts";
 
 export type { BuildChatItemsProps } from "./chat-thread-build.types.ts";
 
@@ -189,35 +186,6 @@ export function buildChatItems(
     props.showToolCalls ||
     hasHandoffToolCall(message) ||
     extractToolCardsCached(message).some(toolCardNeedsUserAction);
-  const approvalKeys = new Set<string>();
-  function approvalNotice(message: unknown, itemKey: string): ChatItem | undefined {
-    const card = extractToolCardsCached(message).find(
-      (entry) => asRecord(entry.details)?.approvalNote && isExecLikeToolName(entry.name),
-    );
-    const note = normalizeToolApprovalNote(asRecord(card?.details)?.approvalNote);
-    if (!note) {
-      return undefined;
-    }
-    const key =
-      card?.runId && card.callId
-        ? `approval:${buildToolStreamIdentity(card.runId, card.callId)}`
-        : `${itemKey}:approval`;
-    if (approvalKeys.has(key)) {
-      return undefined;
-    }
-    approvalKeys.add(key);
-    return {
-      kind: "notice",
-      key,
-      text: t(
-        note.decision === "deny"
-          ? "chat.systemNotice.commandDenied"
-          : "chat.systemNotice.commandAllowed",
-        { note: note.text },
-      ),
-      timestamp: rawMessageTimestamp(message) ?? Date.now(),
-    };
-  }
   const automation =
     props.projectAutomations &&
     (history.some(hasAutomationActivity) || tools.some(hasAutomationActivity))
@@ -472,12 +440,6 @@ export function buildChatItems(
     }
 
     const isToolResult = normalized.role.toLowerCase() === "toolresult";
-    if (isToolResult && asRecord(raw.details)?.approvalNote) {
-      const notice = approvalNotice(msg, itemKey);
-      if (notice) {
-        items.push(notice);
-      }
-    }
     const source = isToolResult ? extractChatMessagePreview(msg) : null;
     if (source) {
       const first = claimCanvas(msg, source, facts);
@@ -808,14 +770,6 @@ export function buildChatItems(
     toolItems.map((tool) => tool.projection),
   );
   for (const { projection, runId, afterSend } of toolItems) {
-    const notice = approvalNotice(projection.item.message, projection.item.key);
-    if (notice) {
-      projections.push({
-        item: notice,
-        bounds: projection.bounds ?? resolveProjectionBounds(runId, afterSend),
-        predecessorKey: projection.item.key,
-      });
-    }
     const views = pluginInlineViewItems(projection.item, inlineInvocations);
     let index =
       props.showToolCalls && views.length
