@@ -202,7 +202,11 @@ export function projectTranscriptChain(
   if (cached?.key.every((value, index) => Object.is(value, key[index]))) {
     return cached.value;
   }
-  const streamRuns = coalesceStreamRuns(chatItems);
+  // Find skips agent frames, so the stream and indicator still share their row key.
+  const streamRuns = coalesceStreamRuns(
+    chatItems,
+    options.searchActive ? undefined : options.standaloneStatusRunId,
+  );
   const runDurations = resolveTurnRunDurations(streamRuns, options);
   const frames = coalesceAgentRunFrames(
     coalesceActivityRuns(

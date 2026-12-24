@@ -1010,6 +1010,12 @@ it("keeps Working at the bottom while Talk adds a caption in a long chat", async
   expect(Math.max(...positions.map((y) => Math.abs(y - before)))).toBeLessThanOrEqual(1);
   const indicator = working();
   const preamble = "I’ll check the event list against your calendar.";
+  props.stream = preamble;
+  renderChatPropsInto(fixture, props);
+  expect(fixture.textContent).toContain(preamble);
+  expect(working()).toBe(indicator);
+  expect(Math.abs(top() - before)).toBeLessThanOrEqual(1);
+  props.stream = null;
   props.messages = [
     ...messages,
     {

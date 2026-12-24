@@ -69,6 +69,7 @@ export type StreamRunRenderItem = {
 };
 export function coalesceStreamRuns(
   items: RenderChatItem[],
+  standaloneStatusRunId?: string,
 ): Array<RenderChatItem | StreamRunRenderItem> {
   const result: Array<RenderChatItem | StreamRunRenderItem> = [];
   let run: StreamRunRenderItem["parts"] = [];
@@ -92,7 +93,16 @@ export function coalesceStreamRuns(
   for (const item of items) {
     if (item.kind === "stream" || item.kind === "reading-indicator") {
       const first = run[0];
-      if (first && (first.runId !== item.runId || first.boundaryId !== item.boundaryId)) {
+      // A short live preamble can turn into saved progress on the next frame.
+      // Keep the Talk indicator in its own row through both presentations.
+      const standalone =
+        standaloneStatusRunId !== undefined &&
+        item.runId === standaloneStatusRunId &&
+        item.kind === "reading-indicator";
+      if (
+        first &&
+        (standalone || first.runId !== item.runId || first.boundaryId !== item.boundaryId)
+      ) {
         flush();
       }
       run.push(item);
