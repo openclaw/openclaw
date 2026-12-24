@@ -516,6 +516,24 @@ it("replaces the shared key from the app when the selected agent uses its own", 
   expect(profiles("reader")).toEqual({ "sample:notes": keyCredential("reader-key") });
 });
 
+it("keeps a healthy backup when replacing a shared key in cooldown", async () => {
+  severalAgents(boundConfig());
+  await seedKey("sample:manual", "shared-key");
+  await seedKey("sample:backup", "backup-key");
+  await seedKey("sample:notes", "reader-key", "reader");
+  const shared = loadPersistedAuthProfileStore()!;
+  shared.usageStats = {
+    "sample:manual": { cooldownUntil: Date.now() + 60_000, cooldownReason: "rate_limit" },
+  };
+  authStoreRuntime.saveAuthProfileStore(shared);
+  const target = { agentId: "main", agentDir: agentDir("main"), keepSharedKey: true };
+  expect(await save("shared-key-2", undefined, target)).toMatchObject({
+    profileId: "sample:manual",
+  });
+  expect(savedProfile("sample:manual", null)).toMatchObject({ key: "shared-key-2" });
+  expect(savedProfile("sample:backup", null)).toMatchObject({ key: "backup-key" });
+});
+
 it("leaves another agent on its unlisted sign-in when saving one agent's key", async () => {
   severalAgents(boundConfig());
   await seedKey("sample:manual", "shared-key");

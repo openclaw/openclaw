@@ -182,8 +182,13 @@ export async function saveModelProviderApiKey(params: {
       agentDir: params.agentDir,
       profileId: replaceableId,
     }));
+  const savedKeys = Object.values(store.profiles).filter(
+    (credential) =>
+      credential.type === "api_key" && normalizeProviderId(credential.provider) === provider,
+  );
   const keepsAgentAccounts =
     entryBinding === undefined &&
+    savedKeys.length <= 1 &&
     replaceableId === profileOrder[0] &&
     !replaceableOwnerDir &&
     (replaceableId !== undefined || !hasExplicitOrder) &&
