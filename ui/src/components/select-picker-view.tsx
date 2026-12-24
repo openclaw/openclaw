@@ -49,6 +49,10 @@ const sheetAdapter: OverlayNativeAdapter = {
 };
 const normalizeSearch = (value: string) => value.toLocaleLowerCase().normalize("NFC");
 
+function matchesTerm(text: string, term: string) {
+  return text.includes(term) || text.normalize("NFKC").includes(term.normalize("NFKC"));
+}
+
 export function PickerContent<Option extends PickerOption>(props: {
   params: PickerParams<Option>;
   host: HTMLElement;
@@ -145,12 +149,7 @@ export function PickerContent<Option extends PickerOption>(props: {
       const ungrouped: Section<Option> = { options: [], expanded: true };
       const groups = new Map<string, Section<Option>>();
       for (const [index, { option, group }] of catalog().entries()) {
-        const row = text?.[index];
-        if (
-          row &&
-          !terms.every((term) => row.includes(term)) &&
-          !terms.every((term) => row.normalize("NFKC").includes(term.normalize("NFKC")))
-        ) {
+        if (text && !terms.every((term) => matchesTerm(text[index]!, term))) {
           continue;
         }
         if (!group) {
