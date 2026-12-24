@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
-import type {
-  AgentMessage,
-  ContextEngineProjection,
+import {
+  type AgentMessage,
+  type ContextEngineProjection,
+  embeddedAgentLog,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { ContextHandoffRecord } from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import {
@@ -20,6 +21,7 @@ import {
   CodexContextAttachmentError,
   isCodexDurableCustomMessage,
   projectContextEngineAssemblyForCodex,
+  truncateText,
 } from "./context-engine-projection.js";
 import { joinPresentSections } from "./developer-instruction-sections.js";
 import type { CodexAttemptContext } from "./run-attempt-context.js";
@@ -41,6 +43,59 @@ import type {
 } from "./thread-lifecycle-types.js";
 
 type ProjectionParams = Parameters<typeof projectContextEngineAssemblyForCodex>[0];
+
+const MIN_SHORTENED_TEXT_CHARS = 200;
+
+function readMessageParts(row: AgentMessage) {
+  if (row.role !== "user" && row.role !== "assistant" && row.role !== "custom") {
+    return [];
+  }
+  return typeof row.content === "string"
+    ? [{ type: "text" as const, text: row.content }]
+    : row.content;
+}
+
+function hasMessage(row: AgentMessage) {
+  return readMessageParts(row).some(
+    (part) => part.type === "image" || (part.type === "text" && part.text.trim() !== ""),
+  );
+}
+
+function keepToolWork(row: AgentMessage): AgentMessage[] {
+  if (row.role === "toolResult") {
+    return [row];
+  }
+  if (row.role !== "assistant") {
+    return [];
+  }
+  const content = row.content.filter((part) => part.type === "toolCall");
+  return content.length ? [{ ...row, content }] : [];
+}
+
+function shortenMessageText(row: AgentMessage, maxChars: number): AgentMessage {
+  if (row.role !== "user" && row.role !== "assistant" && row.role !== "custom") {
+    return row;
+  }
+  const parts = readMessageParts(row);
+  const text = parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
+  const shortened = truncateText(
+    text,
+    keepToolWork(row).length ? maxChars : Math.max(maxChars, MIN_SHORTENED_TEXT_CHARS),
+  );
+  const shortenedPart = { type: "text" as const, text: shortened };
+  const isShorter = shortened.length < text.length;
+  if (row.role === "assistant") {
+    return {
+      ...row,
+      content: isShorter
+        ? [shortenedPart, ...row.content.filter((part) => part.type === "toolCall")]
+        : row.content.filter((part) => part.type !== "thinking"),
+    };
+  }
+  return isShorter
+    ? { ...row, content: [shortenedPart, ...parts.filter((part) => part.type === "image")] }
+    : row;
+}
 
 function selectHistoryPrefix(
   messages: AgentMessage[],
@@ -202,9 +257,72 @@ export async function prepareCodexContextEngineHistory(params: {
           return items;
         }
       : await buildSeed(messages);
+  const tryBuildSeed = (...args: Parameters<typeof buildSeed>) =>
+    buildSeed(...args).catch((error: unknown) => {
+      if (error instanceof CodexContextAttachmentError) {
+        return undefined;
+      }
+      throw error;
+    });
+  const buildFittedSeed = async (rows: AgentMessage[]) => {
+    const textOnly = { attachments: false };
+    const minChars = rows.some((row) => hasMessage(row) && keepToolWork(row).length)
+      ? 0
+      : MIN_SHORTENED_TEXT_CHARS;
+    let shortest = rows;
+    for (
+      let maxChars = (params.historyTokenBudget ?? 0) * 4;
+      ;
+      maxChars = Math.floor(maxChars / 2)
+    ) {
+      const shortened = rows.map((row) => shortenMessageText(row, maxChars));
+      const text = await tryBuildSeed(shortened, textOnly);
+      if (text) {
+        return (await tryBuildSeed(shortened)) ?? text;
+      }
+      if (maxChars <= minChars) {
+        shortest = shortened;
+        break;
+      }
+    }
+    const droppable = shortest.filter(hasMessage);
+    const withoutOldest = (count: number) => {
+      const dropped = new Set(droppable.slice(0, count));
+      return shortest.flatMap((row) => (dropped.has(row) ? keepToolWork(row) : [row]));
+    };
+    let omitted = droppable.length;
+    if (!(await tryBuildSeed(withoutOldest(omitted), textOnly))) {
+      return undefined;
+    }
+    for (let low = 1; low < omitted;) {
+      const count = Math.floor((low + omitted) / 2);
+      if (await tryBuildSeed(withoutOldest(count), textOnly)) {
+        omitted = count;
+      } else {
+        low = count + 1;
+      }
+    }
+    embeddedAgentLog.warn("codex app-server left out chat messages that do not fit", {
+      sessionId: params.runtimeParams.sessionId,
+      messages: omitted,
+    });
+    const kept = withoutOldest(omitted);
+    const notice: AgentMessage = {
+      role: "user",
+      content: `${omitted} earlier ${omitted === 1 ? "message was" : "messages were"} left out and can be read in the session history.`,
+      timestamp: 0,
+    };
+    return (
+      (await tryBuildSeed([notice, ...kept])) ??
+      (await tryBuildSeed(kept)) ??
+      (await tryBuildSeed([notice, ...kept], textOnly)) ??
+      (await tryBuildSeed(kept, textOnly))
+    );
+  };
   // A reused thread under the host seed gets the rows it missed: whole or as a switch view, with
-  // attachments when they fit and as text otherwise. Rows that fit in no form fail the turn
-  // before its coverage advances.
+  // attachments when they fit and as text otherwise. Messages that still do not fit are shortened,
+  // then left out from the oldest side. Tool work that does not fit fails the turn before its
+  // coverage advances.
   params.recordSwitch?.(undefined);
   const missed =
     configured && prepareSeed && !params.hasContinuation
@@ -212,13 +330,10 @@ export async function prepareCodexContextEngineHistory(params: {
       : undefined;
   const historyDeltaItems = missed?.length
     ? ((await buildSwitchSeed(missed)) ??
-      (await buildSeed(missed).catch((error: unknown) => {
-        if (error instanceof CodexContextAttachmentError) {
-          return undefined;
-        }
-        throw error;
-      })) ??
+      (await tryBuildSeed(missed)) ??
       (await buildSwitchSeed(missed, false)) ??
+      (await tryBuildSeed(missed, { attachments: false })) ??
+      (await buildFittedSeed(missed)) ??
       (await buildSeed(missed, { attachments: false })))
     : configured && selection?.prefixLength !== undefined && !projectionDecision.project
       ? await buildSeed(messages.slice(selection.prefixLength))
