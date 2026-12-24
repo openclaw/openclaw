@@ -600,7 +600,7 @@ export function createPluginsPage(options: {
       });
     }
     if (state.result?.generation === result?.generation) {
-      icons.installed.reconcile(result);
+      icons.installed.reconcile(result, state.result);
     } else {
       icons.installed.reset();
     }

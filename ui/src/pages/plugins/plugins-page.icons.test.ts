@@ -144,6 +144,72 @@ it("does not republish the page when an iconless tile joins the rendered invento
   }
 });
 
+it.each(["local", "missing"])(
+  "refreshes a %s icon when inventory learns the release before inspection",
+  async (initial) => {
+    const old = deferred<ReturnType<typeof createInspectResult>>();
+    const plugin = createPlugin({
+      origin: "global",
+      version: "1.2.3",
+      clawhubPackage: "workboard",
+      clawhubFamily: "bundle-plugin",
+      hasIcon: true,
+    });
+    const verified = {
+      ...plugin,
+      description: "Verified inventory",
+      clawhubRelease: { packageName: "workboard", version: "1.2.3" },
+    };
+    let inspections = 0;
+    const { gateway } = iconGateway(async (method) =>
+      method === "plugins.inspect"
+        ? ++inspections === 1
+          ? old.promise
+          : createInspectResult({
+              plugin: verified,
+              source: { kind: "clawhub", packageName: "workboard" },
+            })
+        : requestResult(method),
+    );
+    const fetchIcon = vi.fn(async () => iconResponse());
+    if (initial === "missing") {
+      fetchIcon.mockResolvedValueOnce(new Response(null, { status: 404 }));
+    }
+    vi.stubGlobal("fetch", fetchIcon);
+    const { revoke } = stubUrls(() => `blob:icon-${fetchIcon.mock.calls.length}`);
+    const path = "/settings/plugins/workboard";
+    const { page } = await mountIcons(gateway, createResult(plugin), path);
+    const hero = () => page.querySelector(".plugin-catalog-detail__hero img")?.getAttribute("src");
+    await waitForSolid(() => expect(fetchIcon).toHaveBeenCalledTimes(1));
+    await settlePlugins();
+    expect(inspections).toBe(1);
+    expect(hero()).toBe(initial === "local" ? "blob:icon-1" : undefined);
+    const refresh = () => {
+      page.routeData = {
+        location: createPluginsRouteLocation(path),
+        inventory: {
+          gateway,
+          gatewaySnapshot: gateway.snapshot,
+          generation: gateway.snapshot.pluginCapabilities?.generation,
+          signal: new AbortController().signal,
+          result: Promise.resolve({ value: createResult(structuredClone(verified)) }),
+        },
+      };
+    };
+    refresh();
+    await waitForSolid(() => expect(inspections).toBe(2));
+    await settlePlugins();
+    expect(page.textContent).toContain("Verified inventory");
+    expect(hero()).toBe("blob:icon-2");
+    expect(revoke.mock.calls).toEqual(initial === "local" ? [["blob:icon-1"]] : []);
+    refresh();
+    old.resolve(createInspectResult({ plugin }));
+    await settlePlugins();
+    expect(fetchIcon).toHaveBeenCalledTimes(2);
+    expect(hero()).toBe("blob:icon-2");
+  },
+);
+
 it("loads artwork when a retained tile changes identity without a page refresh", async () => {
   let nextUrl = 0;
   const { revoke } = stubUrls(() => `blob:icon-${++nextUrl}`);
