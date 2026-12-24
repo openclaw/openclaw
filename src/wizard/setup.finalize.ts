@@ -184,17 +184,23 @@ function buildGatewayRecoveryProjection(params: {
   if (gateway.reason === "external") {
     return { detail: [notDetected, startGuidance].join("\n"), summary };
   }
+  const serviceRetry =
+    gateway.reason === "systemd-unavailable"
+      ? []
+      : [
+          t("wizard.finalize.rerunInstallDaemon", {
+            command: formatCliCommand("openclaw onboard --install-daemon"),
+          }),
+          ...(detectServiceContainer(process.env)
+            ? [t("wizard.finalize.containerInstallDaemonNote", { url: CONTAINER_SERVICE_DOCS_URL })]
+            : []),
+        ];
   return {
     detail: [
       notDetected,
       t("wizard.finalize.noBackgroundGatewayExpected"),
       startGuidance,
-      t("wizard.finalize.rerunInstallDaemon", {
-        command: formatCliCommand("openclaw onboard --install-daemon"),
-      }),
-      ...(detectServiceContainer(process.env)
-        ? [t("wizard.finalize.containerInstallDaemonNote", { url: CONTAINER_SERVICE_DOCS_URL })]
-        : []),
+      ...serviceRetry,
       t("wizard.finalize.skipHealthNextTime", {
         command: formatCliCommand("openclaw onboard --skip-health"),
       }),
