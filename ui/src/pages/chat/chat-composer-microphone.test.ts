@@ -287,12 +287,18 @@ it("points a sign-in without voice to its provider's API key", async () => {
   expect(onToggleRealtimeTalk).not.toHaveBeenCalled();
 });
 
-it("offers a reload when the microphone picker module cannot load", async () => {
+it("offers a reload while the microphone picker module is unreachable", async () => {
   const v = await mountPicker({ realtimeTalkActive: true, realtimeTalkStatus: "listening" });
-  const load = vi
-    .spyOn(chunkLoader, "retryControlUiImport")
-    .mockRejectedValue(new Error("chunk unavailable"));
-  onTestFinished(() => load.mockRestore());
+  const offline = createDeferred();
+  const retry = vi.spyOn(chunkLoader, "retryControlUiImport").mockReturnValue(offline.promise);
+  vi.doMock(import("./talk/device-discovery.ts"), () => {
+    throw new TypeError("Failed to fetch dynamically imported module");
+  });
+  onTestFinished(() => {
+    vi.doUnmock("./talk/device-discovery.ts");
+    retry.mockRestore();
+    offline.resolve();
+  });
   await v.open();
   await expectEventually(() => v.part("alert")?.textContent?.trim(), t("lazyView.staleSubtitle"));
   expect(discover).not.toHaveBeenCalled();

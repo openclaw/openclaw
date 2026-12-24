@@ -207,18 +207,20 @@ export function projectChatTranscript(
       ? (props.runId ?? chatItemsInput.soleActiveRunId)
       : undefined;
   if (
-    state.standaloneTalkStatusRun?.sessionKey !== props.sessionKey ||
-    state.standaloneTalkStatusRun.runId !== statusRunId
+    state.talkStatusPlacement?.sessionKey !== props.sessionKey ||
+    state.talkStatusPlacement.runId !== statusRunId
   ) {
-    state.standaloneTalkStatusRun = undefined;
+    state.talkStatusPlacement = undefined;
   }
-  if (
+  const firstConsultStatus =
     statusRunId &&
     statusRunId === props.realtimeTalkConsultRunId &&
-    realtimeConversation.hasVisibleEntries()
-  ) {
-    state.standaloneTalkStatusRun ??= { sessionKey: props.sessionKey, runId: statusRunId };
-  }
+    !state.talkStatusPlacement &&
+    workingIndicator &&
+    realtimeConversation.presented();
+  const separateStatus =
+    state.talkStatusPlacement?.standalone ??
+    (firstConsultStatus && realtimeConversation.hasEntries());
   const transcriptChainOptions = {
     sessionKey: props.sessionKey,
     messages: props.messages,
@@ -228,11 +230,19 @@ export function projectChatTranscript(
     searchActive: searchFiltering,
     showToolCalls: props.showToolCalls,
     bubbleMode: props.chatBubbleMode === true,
-    standaloneStatusRunId: state.standaloneTalkStatusRun?.runId,
+    standaloneStatusRunId: separateStatus ? statusRunId : undefined,
     session: props.transcriptMetadata ?? activeSession,
   };
   const transcriptChain = projectTranscriptChain(chatItems, transcriptChainOptions);
   const { collapsedItems, transcriptItems, continuations } = transcriptChain;
+  // Keep the first visible placement even if captions start or save mid-consult.
+  if (firstConsultStatus) {
+    state.talkStatusPlacement = {
+      sessionKey: props.sessionKey,
+      runId: statusRunId,
+      standalone: ![...continuations.values()].some((parts) => parts.includes(workingIndicator)),
+    };
+  }
   if (state.observedWorkRun?.sessionKey !== props.sessionKey) {
     state.observedWorkRun = undefined;
   }
@@ -566,7 +576,7 @@ export function projectChatTranscript(
       content: new GuardedTranscriptItem([content], content),
       after,
     });
-  for (const { afterMessageId, content } of realtimeConversation.blocks(messageRowKeysById)) {
+  for (const { afterMessageId, content } of realtimeConversation.blocks(messageRowKeysById, rows)) {
     appendContent(
       afterMessageId === undefined ? "realtime-talk" : `realtime-talk:${afterMessageId ?? ""}`,
       content,
