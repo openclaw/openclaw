@@ -44,15 +44,29 @@ Here, stopping the Gateway also stops its container, and `--container` works onl
 
 With Docker Compose, run the commands in the folder of your deployment, with the same settings as when you started the Gateway: options such as `-p`, `-f`, or `--env-file`, the `.env` file, and shell variables such as `OPENCLAW_CONFIG_DIR` or `COMPOSE_PROJECT_NAME`. Add the options to every `docker compose` command below. With other settings, Compose can use another folder or volume and change healthy data.
 
-This check compares your current settings and volumes with the existing Gateway container. It changes nothing and prints no secrets:
+This check compares your current settings with the existing Gateway container, including which folder or volume is mounted at each path. It uses Node.js from the Gateway image in a temporary container without network or your data mounts. It does not change the Gateway or its data, and prints no secrets:
 
 ```bash
 check_gateway() {
   if id=$(docker compose ps --all --quiet openclaw-gateway) && [ -n "$id" ] &&
     [ "$(docker compose config --hash openclaw-gateway)" = "$(docker inspect --format \
       'openclaw-gateway {{index .Config.Labels "com.docker.compose.config-hash"}}' "$id")" ] &&
-    [ -z "$(docker inspect --format '{{range .Mounts}}{{if .Name}}{{println .Name}}{{end}}{{end}}' "$id" |
-      grep -vxF -f <(docker compose config | sed -n 's/^ *name: //p'))" ]
+    { docker inspect --format '{{json .Mounts}}' "$id" && docker compose config --format json; } |
+      docker run --rm -i --network none --entrypoint node \
+        "$(docker inspect --format '{{.Image}}' "$id")" -e '
+          process.on("uncaughtException", () => process.exit(1));
+          const input = require("fs").readFileSync(0, "utf8");
+          const end = input.indexOf("\n");
+          const mounts = JSON.parse(input.slice(0, end));
+          const { services, volumes } = JSON.parse(input.slice(end));
+          const actual = mounts
+            .filter((m) => m.Type === "volume")
+            .map((m) => [m.Destination, m.Name]);
+          const expected = (services["openclaw-gateway"].volumes ?? [])
+            .filter((v) => v.type === "volume")
+            .map((v) => [require("path").resolve(v.target), volumes?.[v.source]?.name]);
+          const same = JSON.stringify(actual.sort()) === JSON.stringify(expected.sort());
+          process.exit(mounts.length > 0 && same ? 0 : 1);'
   then
     docker inspect --format 'OK: {{.Name}}' "$id"
   else
@@ -63,7 +77,7 @@ check_gateway() {
 check_gateway
 ```
 
-Continue only if it prints `OK` and the name of the damaged Gateway's container. If it prints `STOP`, restore the original settings and run it again. If the container was removed, first find the folder or volume that holds its data. Then create the container with those settings, using `docker compose create openclaw-gateway`, and run the check again.
+Continue only if it prints `OK` and the name of the damaged Gateway's container. If it prints `STOP`, restore the original settings and run it again. It always prints `STOP` if the Gateway uses a volume without a name in the Compose files, because a one-off container would get a different volume. Do not use the commands below in that case. If the container was removed, first find the folder or volume that holds its data. Then create the container with those settings, using `docker compose create openclaw-gateway`, and run the check again.
 
 Each step repeats the check and does nothing if it fails. If you open a new shell, set the same variables and paste the check again.
 
