@@ -5,6 +5,7 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { afterAll, afterEach, expect, it, vi } from "vitest";
 import type { StandaloneBuildInfo } from "../../cli-invocation.mjs";
+import { nextEventLoopTurn } from "../../test/helpers/promise.js";
 import { createGatewayStartupTrace } from "../gateway/server-startup-trace.js";
 import { NativeWorker } from "../infra/worker-native-handle.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -476,6 +477,10 @@ it.each(["preparing", "registering", "acquisition fails", "disposal fails"])(
             throw new Error("Tool load finished before the expected suspension");
           }),
         ]);
+        const waiting = Promise.allSettled([
+          loadOpenClawPluginsAsync(input),
+          loadOpenClawPluginsAsync({ ...input, throwOnLoadError: true }),
+        ]);
         const sync = scope.run("second", () => loadOpenClawPlugins(input));
         expect(sync.tools.flatMap((tool) => tool.names)).toEqual(["first_tool", "second_tool"]);
         expect(getPluginCacheRetention(getPluginCache())).toBeDefined();
@@ -483,6 +488,8 @@ it.each(["preparing", "registering", "acquisition fails", "disposal fails"])(
         const retain = vi.fn();
         const later = loadOpenClawPluginsAsync(input, retain);
         const retainedBeforeRelease = retain.mock.calls.length;
+        // Finish a turn with the worker still held so cleanup cannot settle the waiters.
+        const early = await Promise.race([waiting, nextEventLoopTurn().then(() => [])]);
         release.resolve();
         if (phase === "disposal fails") {
           await expect(loading).rejects.toBe(failure);
@@ -491,6 +498,10 @@ it.each(["preparing", "registering", "acquisition fails", "disposal fails"])(
         }
         await expect(later).resolves.toBe(sync);
         expect(retainedBeforeRelease).toBe(1);
+        expect(early).toHaveLength(2);
+        for (const result of early) {
+          expect(result.status === "fulfilled" && result.value).toBe(sync);
+        }
         expect(getPluginCacheRetention(getPluginCache())).toBeUndefined();
         expect(registrations).toEqual([
           [first.id, "first"],
@@ -617,11 +628,12 @@ it.each(["synchronous CLI", "cached async"])("loads %s without worker acquisitio
 );
 
 it.each([
-  { first: "lenient", second: "strict" },
-  { first: "strict", second: "lenient" },
+  { first: "lenient", second: "strict", toolDiscovery: false },
+  { first: "strict", second: "lenient", toolDiscovery: false },
+  { first: "lenient", second: "strict", toolDiscovery: true },
 ] as const)(
-  "applies each concurrent caller's load-error policy when a $second load joins a $first one",
-  async ({ first, second }) => {
+  "applies the $second policy when joining a $first load (toolDiscovery=$toolDiscovery)",
+  async ({ first, second, toolDiscovery }) => {
     useNoBundledPlugins();
     const counterKey = "__openclawJoinedLoadRegistrations";
     const plugin = writePlugin({
@@ -636,6 +648,7 @@ it.each([
       loadOpenClawPluginsAsync({
         config,
         activate: false,
+        toolDiscovery,
         ...(policy === "strict" ? { throwOnLoadError: true } : {}),
       });
     try {

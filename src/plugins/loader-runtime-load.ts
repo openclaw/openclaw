@@ -22,6 +22,7 @@ import { redactSensitiveText } from "../logging/redact.js";
 import { createDebugProxyWebSocketAgent, resolveDebugProxySettings } from "../proxy-capture/env.js";
 import { captureWsEvent, captureWsEventAsync } from "../proxy-capture/runtime.js";
 import { createRealtimeTranscriptionWebSocketSession } from "../realtime-transcription/websocket-session.js";
+import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { createLazyRuntimeMethod, createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import { resolveCompatibleRuntimePluginRegistry } from "./active-runtime-registry.js";
 import type { PluginCapabilityCatalogHostContext } from "./capability-catalog-context.types.js";
@@ -217,6 +218,7 @@ export function loadOpenClawPlugins(options: PluginLoadOptions = {}): PluginRegi
 }
 
 type SuspendedToolLoad = {
+  registration?: Deferred<PluginRegistry>;
   stopJoining: () => void;
   finish?: () => PluginRegistry;
   result?: PromiseSettledResult<PluginRegistry>;
@@ -259,7 +261,15 @@ export async function loadOpenClawPluginsAsync(
   const strict = options.throwOnLoadError === true;
   for (let joined = pending.get(cacheKey); joined; joined = pending.get(cacheKey)) {
     if (!joined.strict) {
-      const registry = await joined.promise;
+      const { toolLoad } = joined;
+      if (toolLoad && !toolLoad.registration) {
+        // A synchronous caller can finish registration before the discarded worker settles.
+        // Without that handoff, joiners share the original load's outcome.
+        const registration = createDeferredCore<PluginRegistry>();
+        toolLoad.registration = registration;
+        void joined.promise.then(registration.resolve, registration.reject);
+      }
+      const registry = await (toolLoad?.registration?.promise ?? joined.promise);
       maybeThrowOnPluginLoadError(registry, options.throwOnLoadError);
       return bindBorrowedCachedRegistryView(registry, options, cacheContext);
     }
@@ -314,9 +324,11 @@ async function runPluginLoadStepsAsync(
       try {
         const value = runPluginLoadStepsSync(steps);
         toolLoad.result = { status: "fulfilled", value };
+        toolLoad.registration?.resolve(value);
         return value;
       } catch (reason) {
         toolLoad.result = { status: "rejected", reason };
+        toolLoad.registration?.reject(reason);
         throw reason;
       } finally {
         // Later callers must check the cache again. Only the original load
