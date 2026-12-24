@@ -994,3 +994,22 @@ it.each(["index", "status --index"])(
     );
   },
 );
+
+it("reports each skipped file once when status inspects the same index", async () => {
+  const warning = "Skipped photo.webp (unsupported media format: image/webp).";
+  mockStatus(
+    {
+      files: 1,
+      custom: { skippedMediaFiles: [warning] },
+      sourceCounts: [{ source: "memory", eligible: 1, files: 1, chunks: 1, issues: [warning] }],
+    },
+    {
+      sync: async () => {},
+      probeVectorAvailability: async () => true,
+      probeEmbeddingAvailability: async () => ({ ok: true }),
+    },
+  );
+  const log = spyRuntimeLogs(defaultRuntime);
+  await run("status --index");
+  expect(loggedOutput(log).split(warning)).toHaveLength(2);
+});

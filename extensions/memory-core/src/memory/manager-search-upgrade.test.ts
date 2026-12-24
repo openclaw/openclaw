@@ -362,6 +362,7 @@ const mediaUpgradeCases = [
   { mode: "append audio", pattern: "**/*.wav" },
   { mode: "skip", pattern: "**/*.{png,wav}" },
   { mode: "image only", pattern: "**/*.{png,jpg,wav,mp3}" },
+  { mode: "explicit Markdown", pattern: "**/*.png", rebuild: true },
   { mode: "mixed Markdown", pattern: "**/*.{png,wav,md}", rebuild: true },
   { mode: "unknown suffix", pattern: "**/*.{png,wav,unknown}", rebuild: true },
 ];
@@ -374,6 +375,11 @@ it.each(mediaUpgradeCases)(
     await fs.writeFile(path.join(media, "diagram.png"), "png");
     await fs.writeFile(path.join(media, "meeting.wav"), "wav");
     await fs.writeFile(path.join(media, "unsupported.webp"), "webp");
+    const explicit = mode === "explicit Markdown";
+    const notePath = path.join(fixture.paths.workspace, "new.md");
+    if (explicit) {
+      await fs.writeFile(notePath, "New Markdown note");
+    }
     const skipped = mode === "skip";
     let supportsMedia = !skipped;
     registerEmbeddingProvider({
@@ -407,7 +413,11 @@ it.each(mediaUpgradeCases)(
         fallback: "none",
         ...(folder ? { sources: ["memory", "sessions"], sessionMemory: true } : {}),
         extraPaths: folder
-          ? [reports, ...existing, ...(enabled ? [{ path: media, pattern }] : [])]
+          ? [
+              reports,
+              ...existing,
+              ...(enabled ? [{ path: explicit ? notePath : media, pattern }] : []),
+            ]
           : !enabled && mode === "change paths"
             ? []
             : [media],
@@ -489,9 +499,9 @@ it.each(mediaUpgradeCases)(
             .all(),
         );
         expect(rows.filter((row) => row.source === "memory").map((row) => row.path)).toEqual([
-          "media/diagram.png",
-          ...(imageOnly ? [] : ["media/meeting.wav"]),
+          ...(explicit ? [] : ["media/diagram.png", ...(imageOnly ? [] : ["media/meeting.wav"])]),
           note,
+          ...(explicit ? ["new.md"] : []),
         ]);
         if (rebuild) {
           expect(rows.find((row) => row.path === note)?.updated_at).toBeGreaterThan(17);
@@ -997,3 +1007,41 @@ it.each(["chunking upgrade", "content change", "orphan cache"] as const)(
     }
   },
 );
+
+it("fails strict media indexing on an empty index when local preparation refuses", async () => {
+  registerEmbeddingProvider({
+    id: "local",
+    transport: "local",
+    mediaModalities: () => ["image", "audio"],
+    create: async () => {
+      throw new Error("Add the local address to NO_PROXY");
+    },
+  });
+  const { createEmbeddingProvider } = await vi.importActual<typeof embeddings>("./embeddings.js");
+  using factory = vi
+    .spyOn(embeddings, "createEmbeddingProvider")
+    .mockImplementation(createEmbeddingProvider);
+  fixture.createConfig({
+    provider: "local",
+    model: "local-embed",
+    fallback: "none",
+    multimodal: { enabled: true },
+  });
+  const exitCode = process.exitCode;
+  using error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+  using log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+  try {
+    await runMemoryIndex(
+      { agent: "main" },
+      { runInBackgroundContext: runInMemoryTestBackgroundContext },
+    );
+    expect(factory).toHaveBeenCalledWith(
+      expect.objectContaining({ mediaModalities: ["image", "audio"] }),
+    );
+    expect(error).toHaveBeenCalledWith(expect.stringContaining("NO_PROXY"));
+    expect(process.exitCode).toBe(1);
+    expect(log).not.toHaveBeenCalledWith(expect.stringContaining("Memory index updated"));
+  } finally {
+    process.exitCode = exitCode;
+  }
+});

@@ -256,7 +256,7 @@ export async function runMemoryStatus(
     if (opts.index) {
       const line = indexError
         ? terminalText`Memory index failed: ${indexError}`
-        : formatMemoryIndexOutcome(status, scan, agentId);
+        : formatMemoryIndexOutcome(status, scan, agentId, new Set(scan?.issues));
       defaultRuntime.log(line);
     }
     const requestedProvider = status.requestedProvider ?? status.provider;

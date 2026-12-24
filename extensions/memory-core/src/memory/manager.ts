@@ -454,6 +454,17 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
 
         const runGeneration = async (keywordOnly: boolean) => {
           this.cliSignal?.throwIfAborted();
+          const { multimodal, allowPartialMedia } = this.settings;
+          if (
+            (keywordOnly || !this.provider) &&
+            multimodal.enabled &&
+            multimodal.modalities.length &&
+            !allowPartialMedia
+          ) {
+            throw new Error(
+              `Memory indexing requires embeddings for the requested media. ${this.providerUnavailableReason ?? "The embedding provider is unavailable."}`,
+            );
+          }
           const dbPath = resolveUserPath(this.settings.store.databasePath);
           const lock = await waitForMemoryReindexLock(dbPath, { waitForActive: true });
           try {

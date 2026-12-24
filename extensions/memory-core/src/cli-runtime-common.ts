@@ -246,6 +246,7 @@ export function formatMemoryIndexOutcome(
   status: ReturnType<MemoryManager["status"]>,
   scan: MemorySourceScan | undefined,
   agentId: string,
+  reportedIssues?: ReadonlySet<string>,
 ): string {
   const indexedFiles = status.files ?? 0;
   const skipped = status.custom?.skippedMediaFiles;
@@ -256,6 +257,8 @@ export function formatMemoryIndexOutcome(
   const fileLabel = indexedFiles === 1 ? "file" : "files";
   return [
     terminalText`Memory index updated (${agentId}): ${indexedFiles} ${fileLabel} indexed.`,
-    ...messages.map((message) => terminalText`${message}`),
+    ...messages
+      .filter((message) => !reportedIssues?.has(message))
+      .map((message) => terminalText`${message}`),
   ].join("\n");
 }

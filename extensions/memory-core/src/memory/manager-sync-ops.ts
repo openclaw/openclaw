@@ -7,6 +7,7 @@ import {
 import type { SessionTranscriptCorpusEntry } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
 import {
   formatMemoryIndexRebuildGuidance,
+  normalizeExtraMemoryPathEntries,
   type MemorySyncParams,
   type MemorySyncProgressUpdate,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
@@ -196,6 +197,10 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
     const allMedia: typeof multimodal = { ...multimodal, modalities: ["image", "audio"] };
     const isMediaOnly = (entry: (typeof extraPaths)[number]) => {
       if (typeof entry === "string" || !entry.pattern) {
+        return false;
+      }
+      const [root] = normalizeExtraMemoryPathEntries(this.workspaceDir, [entry]);
+      if (!root || /\.md$/iu.test(root.path)) {
         return false;
       }
       const match = /^(?:\*\*\/)?\*\.(?:([a-z0-9]+)|\{([a-z0-9]+(?:,[a-z0-9]+)+)\})$/iu.exec(

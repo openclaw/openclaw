@@ -396,8 +396,6 @@ async function postEmbeddingRequest(params: {
       url: client.endpointUrl,
       headers: client.headers,
     });
-    // The local service lease may have waited for a worker. Recheck the actual destination
-    // after that wait and never forward a local media body across a redirect.
     params.assertDirectLoopback?.(target.url);
     return await withRemoteHttpResponse({
       url: target.url,
