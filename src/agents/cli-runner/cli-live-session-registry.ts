@@ -57,6 +57,7 @@ type CliLiveSessionRecord = {
 const liveSessions = new Map<string, CliLiveSessionRecord>();
 const retiringSessions = new Map<string, CliLiveSessionRecord>();
 const unconfirmedExits = new Set<CliLiveSessionRecord>();
+const pendingExitCleanups = new Set<Promise<void>>();
 let exitRecheck: NodeJS.Timeout | undefined;
 let exitRecheckUntil = 0;
 const retiringSessionHandles = new WeakSet<CliBackendLiveSessionHandle>();
@@ -470,8 +471,14 @@ export async function restartCliLiveSession(
 
 async function releaseDetachedExit(record: CliLiveSessionRecord): Promise<void> {
   retiringSessionHandles.delete(record.handle);
-  admitWaitingStarts();
-  await record.cleanup?.();
+  const cleanup = Promise.resolve().then(() => record.cleanup?.());
+  pendingExitCleanups.add(cleanup);
+  try {
+    admitWaitingStarts();
+    await cleanup;
+  } finally {
+    pendingExitCleanups.delete(cleanup);
+  }
 }
 
 function detachUnconfirmedExit(record: CliLiveSessionRecord, error: unknown): void {
@@ -567,10 +574,14 @@ export async function disposeAllCliLiveSessions(): Promise<void> {
     entry.ready.reject(new Error("CLI live sessions are shutting down."));
   }
   const results = await Promise.allSettled([
+    ...pendingExitCleanups,
     recheckUnconfirmedExits(),
     ...Array.from(retiringSessions, ([key, record]) => settleRetirement(key, record)),
     ...Array.from(liveSessions.values()).map((record) => closeRecord(record, "abort")),
   ]);
+  while (pendingExitCleanups.size) {
+    results.push(...(await Promise.allSettled(pendingExitCleanups)));
+  }
   const failure = results.find((result) => result.status === "rejected");
   if (failure) {
     throw failure.reason;

@@ -12,6 +12,7 @@ import {
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import { isHostGeneratedInputProvenance } from "../sessions/input-provenance.js";
+import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
 import { sleep } from "../utils/sleep.js";
 import {
   hasAcceptedSessionSpawn,
@@ -283,7 +284,8 @@ async function runPreparedCliAgentOwned(
   const controlOperation = params.controlOperation !== undefined;
   const turnSideEffectsDisabled = isolatedCompletion || controlOperation;
   const hookRunner = turnSideEffectsDisabled ? undefined : getGlobalHookRunner();
-  const hasLlmInputHooks = hookRunner?.hasHooks("llm_input") === true;
+  const hasLlmInputHooks =
+    !isIncognitoSessionKey(params.sessionKey) && hookRunner?.hasHooks("llm_input") === true;
   const hasLlmOutputHooks = hookRunner?.hasHooks("llm_output") === true;
   const hasAgentEndHooks = hookRunner?.hasHooks("agent_end") === true;
   const hasBeforeAgentRunHooks = hookRunner?.hasHooks("before_agent_run") === true;

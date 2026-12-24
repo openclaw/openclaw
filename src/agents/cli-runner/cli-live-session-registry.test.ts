@@ -652,6 +652,43 @@ describe("generic plugin-owned live session registry", () => {
     }
   });
 
+  it.each(["before", "during"] as const)(
+    "joins late resource cleanup confirmed %s disposal without keeping the slot",
+    async (when) => {
+      const held = createDeferred();
+      const cleanup = vi.fn(() => held.promise);
+      const original = await registeredOwner({ cleanup });
+      const lost = new Error("unconfirmed exit");
+      original.waitForExit.mockRejectedValueOnce(lost);
+      vi.useFakeTimers();
+      try {
+        original.session.close("idle");
+        await expect(closeCliLiveSession(original.context, "restart")).rejects.toBe(lost);
+        if (when === "before") {
+          await vi.advanceTimersByTimeAsync(1_000);
+          expect(cleanup).toHaveBeenCalledOnce();
+          for (let index = 0; index < 16; index++) {
+            await registeredOwner();
+          }
+        }
+        const settled = vi.fn();
+        const disposal = disposeAllCliLiveSessions().then(settled, settled);
+        await vi.advanceTimersByTimeAsync(1_100);
+        expect(cleanup).toHaveBeenCalledOnce();
+        expect(settled).not.toHaveBeenCalled();
+        const failure = new Error("late cleanup failed");
+        held.reject(failure);
+        await disposal;
+        expect(settled).toHaveBeenCalledExactlyOnceWith(failure);
+        await disposeAllCliLiveSessions();
+        expect(cleanup).toHaveBeenCalledOnce();
+      } finally {
+        held.resolve();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("requires fresh exit confirmation before reusing an ordinary plugin's last slot", async () => {
     const cleanup = vi.fn(async () => {});
     const original = await registeredOwner({ cleanup });
