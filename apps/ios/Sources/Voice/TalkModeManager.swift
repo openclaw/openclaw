@@ -484,6 +484,7 @@ final class TalkModeManager {
         systemVoice: nil)
     private var incrementalSpeechBuffer = IncrementalSpeechBuffer()
     private var incrementalSpeechContext: IncrementalSpeechContext?
+    private var incrementalAcceptedVoice: String?
     private var incrementalSpeechPrefetch: IncrementalSpeechPrefetchState?
     private var incrementalSpeechPrefetchContext: IncrementalSpeechContext?
 
@@ -3642,6 +3643,7 @@ final class TalkModeManager {
     private func stopSpeaking(storeInterruption: Bool = true) {
         self.speechGeneration += 1
         guard self.isSpeechOutputActive else { return }
+        if storeInterruption, self.incrementalSpeechActive { self.commitIncrementalVoice() }
         if self.isSpeaking {
             let streamedInterruptedAt = self.lastPlaybackWasPCM
                 ? self.pcmPlayer?.stop()
@@ -3714,6 +3716,14 @@ final class TalkModeManager {
         self.cancelIncrementalPrefetch()
         self.incrementalSpeechActive = false
         self.incrementalSpeechContext = nil
+        self.incrementalAcceptedVoice = nil
+    }
+
+    private func commitIncrementalVoice() {
+        guard let voice = self.incrementalAcceptedVoice,
+              let directive = self.incrementalSpeechBuffer.directive, directive.once != true,
+              self.resolveElevenLabsVoiceAlias(directive.voiceId) == voice else { return }
+        self.voiceOverride = voice
     }
 
     private func enqueueIncrementalSpeech(_ text: String) {
@@ -3890,6 +3900,7 @@ final class TalkModeManager {
         }
         await self.finishIncrementalSpeech()
         guard self.isCurrentSpeechGeneration(speechGeneration) else { return false }
+        self.commitIncrementalVoice()
         if !self.incrementalSpeechUsed {
             // A reply with no incremental segment (for example a single-line JSON reply) is spoken whole.
             let played = await self.playAssistant(text: text)
@@ -3982,7 +3993,7 @@ final class TalkModeManager {
             apiKey: apiKey,
             baseUrl: baseUrl,
             voiceId: voiceId,
-            voiceOverride: directive?.once == true ? nil : resolvedVoice,
+            voiceOverride: directive?.once == true && !self.incrementalSpeechActive ? nil : resolvedVoice,
             modelId: modelId,
             outputFormat: outputFormat,
             language: language,
@@ -4006,10 +4017,15 @@ final class TalkModeManager {
                 var pendingVoice = voiceOverride
                 do {
                     for try await chunk in stream {
-                        if let voice = pendingVoice, !chunk.isEmpty, let self,
+                        if let voice = pendingVoice, chunk.count >= (failureBox == nil ? 1 : MemoryLayout<Int16>.size),
+                           let self,
                            self.isCurrentSpeechGeneration(generation), self.runtimeRoute == .localElevenLabs
                         {
-                            self.voiceOverride = voice
+                            if self.incrementalSpeechActive {
+                                self.incrementalAcceptedVoice = voice
+                            } else {
+                                self.voiceOverride = voice
+                            }
                             pendingVoice = nil
                         }
                         continuation.yield(chunk)
@@ -4458,6 +4474,7 @@ extension TalkModeManager {
     {
         if self.configuredSpeechProvider != parsed.snapshot.activeProvider {
             self.voiceOverride = nil
+            self.incrementalAcceptedVoice = nil
             self.modelOverride = nil
         }
         self.configuredSpeechProvider = parsed.snapshot.activeProvider
@@ -4914,6 +4931,13 @@ extension TalkModeManager {
     func _test_beginIncrementalSpeechOwnership() -> Int {
         self.resetIncrementalSpeech()
         return self.speechGeneration
+    }
+
+    func _test_playIncrementalDelta(_ text: String) async {
+        for segment in self.incrementalSpeechBuffer.ingest(text: text, isFinal: false) {
+            self.enqueueIncrementalSpeech(segment)
+        }
+        await self.incrementalSpeechTask?.value
     }
 
     func _test_handleIncrementalAssistantFinal(text: String, speechGeneration: Int) async -> Bool {

@@ -206,6 +206,9 @@ private actor TalkReplyWire {
         case "talk.speak":
             self.speechVoices.append(params["voiceId"] as? String)
             self.speechModels.append(params["modelId"] as? String)
+            if params["voiceId"] as? String == "emptyVoice" {
+                return #"{"provider":"elevenlabs","audioBase64":"AQID","outputFormat":"mp3_44100"}"#
+            }
             if case let .gatewayPCM(truncated) = self.scenario {
                 let silence = Data(repeating: 0, count: truncated ? 1 : 4800).base64EncodedString()
                 return #"{"provider":"elevenlabs","audioBase64":"\#(silence)","outputFormat":"pcm_24000"}"#
@@ -579,7 +582,7 @@ struct TalkModeRuntimeReplyTests {
                 let voices = target.hasSuffix("/voices")
                 let body = voices
                     ? Data(#"{"voices":[{"voice_id":"EXAVITQu4vr4xnSDxMaL","name":"Fixture"}]}"#.utf8)
-                    : Data(repeating: 0, count: 4800)
+                    : Data(repeating: 0, count: target.contains("/emptyVoice/") ? 0 : 4800)
                 let type = voices ? "application/json" : "application/octet-stream"
                 let header = "HTTP/1.1 200 OK\r\nContent-Type: \(type)\r\n" +
                     "Content-Length: \(body.count)\r\nConnection: close\r\n\r\n"
@@ -597,6 +600,8 @@ struct TalkModeRuntimeReplyTests {
                             #"{"voice":"temporaryVoice","once":true}"# + "\nOnce.",
                             "Resume.",
                             #"{"voice":"deletedVoice"}"# + "\nTry.",
+                            "Continue.",
+                            #"{"voice":"emptyVoice"}"# + "\nTry again.",
                             "Continue.",
                         ] {
                             try await wire.setReplyText(reply)
@@ -627,6 +632,7 @@ struct TalkModeRuntimeReplyTests {
                 #expect(voices == [
                     "EXAVITQu4vr4xnSDxMaL", "acceptedVoice", "temporaryVoice",
                     "acceptedVoice", "deletedVoice", "acceptedVoice",
+                    "emptyVoice", "acceptedVoice",
                 ])
             } else {
                 #expect(targets.contains("/changed/v1/voices"))

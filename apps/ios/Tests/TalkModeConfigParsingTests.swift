@@ -202,6 +202,15 @@ struct TalkModeManagerTests {
             await manager._test_playAssistant(text: "Continue.")
             await manager._test_playAssistant(text: #"{"voice":"deletedVoice"}"# + "\nRetry.")
             await manager._test_playAssistant(text: "Continue.")
+            let persistent = manager._test_beginIncrementalSpeechOwnership()
+            _ = await manager._test_handleIncrementalAssistantFinal(
+                text: #"{"voice":"streamVoice"}"# + "\nSwitch.", speechGeneration: persistent)
+            let revised = manager._test_beginIncrementalSpeechOwnership()
+            await manager._test_playIncrementalDelta(#"{"voice":"revisedVoice"}"# + "\nFirst sentence.")
+            await manager._test_playIncrementalDelta("First sentence.")
+            _ = await manager._test_handleIncrementalAssistantFinal(
+                text: #"{"voice":"revisedVoice","once":true}"# + "\nFirst sentence.", speechGeneration: revised)
+            await manager._test_playAssistant(text: "Continue.")
         }
         if mode == 0 {
             config["baseUrl"] = "https://api.eu.residency.elevenlabs.io/changed"
@@ -228,6 +237,7 @@ struct TalkModeManagerTests {
                 "EXAVITQu4vr4xnSDxMaL", "acceptedVoice", "temporaryVoice",
                 "acceptedVoice", "deletedVoice", "acceptedVoice",
                 "deletedVoice", "acceptedVoice",
+                "streamVoice", "revisedVoice", "streamVoice",
             ])
         }
         if mode == 2 {

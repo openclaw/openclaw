@@ -1176,9 +1176,6 @@ extension TalkModeRuntime {
                 NSLocalizedDescriptionKey: "gateway talk.speak returned no playable audio",
             ])
         }
-        if result.provider == Self.defaultTalkProvider {
-            self.acceptElevenLabsVoice(input)
-        }
         _ = await self.dependencies.stopPCM()
         _ = await self.dependencies.stopMP3()
         guard await self.beginSpeaking(generation: input.generation) else { return }
@@ -1203,6 +1200,9 @@ extension TalkModeRuntime {
             throw NSError(domain: "TalkSpeak", code: 2, userInfo: [
                 NSLocalizedDescriptionKey: "gateway talk.speak audio playback failed",
             ])
+        }
+        if result.provider == Self.defaultTalkProvider {
+            self.acceptElevenLabsVoice(input)
         }
     }
 
