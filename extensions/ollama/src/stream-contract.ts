@@ -1,3 +1,5 @@
+import type { ProviderPlugin } from "openclaw/plugin-sdk/plugin-entry";
+
 // Lightweight stream constants used before the Ollama transport is activated.
 export const OLLAMA_INCOMPLETE_STREAM_ERROR = "Ollama API stream ended without a final response";
 
@@ -15,3 +17,13 @@ export function resolveOllamaStopReason(response: {
   }
   return "stop" as const;
 }
+
+type FailureClassifier = NonNullable<ProviderPlugin["classifyFailoverReason"]>;
+export const classifyStreamFailure: FailureClassifier = ({ errorMessage }) =>
+  errorMessage.trim() === OLLAMA_INCOMPLETE_STREAM_ERROR ? "server_error" : undefined;
+export const classifyLocalFailure: FailureClassifier = (error) =>
+  error.errorType === "local_daemon_connection_refused" &&
+  error.status === undefined &&
+  error.code === "ECONNREFUSED"
+    ? "route_unavailable"
+    : classifyStreamFailure(error);

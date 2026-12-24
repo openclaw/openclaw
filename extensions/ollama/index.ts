@@ -91,7 +91,7 @@ import {
   createConfiguredOllamaCompatStreamWrapper,
   resolveConfiguredOllamaProviderConfig,
 } from "./src/stream-compat.js";
-import { OLLAMA_INCOMPLETE_STREAM_ERROR } from "./src/stream-contract.js";
+import * as streamContract from "./src/stream-contract.js";
 import { createLazyConfiguredOllamaStreamFn } from "./src/stream-registration.js";
 import { createOllamaUsageHooks } from "./src/usage-registration.js";
 import { createLazyOllamaWebSearchProvider } from "./src/web-search-provider-registration.js";
@@ -530,8 +530,6 @@ const createOllamaSharedProviderHooks = (api: OpenClawPluginApi) =>
     wrapStreamFn: createConfiguredOllamaCompatStreamWrapper,
     matchesContextOverflowError: ({ errorMessage }) =>
       matchesOllamaContextOverflowError(errorMessage),
-    classifyFailoverReason: ({ errorMessage }) =>
-      errorMessage.trim() === OLLAMA_INCOMPLETE_STREAM_ERROR ? "server_error" : undefined,
   }) satisfies Partial<ProviderPlugin>;
 
 export default definePluginEntry({
@@ -599,6 +597,7 @@ export default definePluginEntry({
         }),
       },
       ...providerHooks,
+      classifyFailoverReason: streamContract.classifyStreamFailure,
       resolveDynamicModel: ({ provider, modelId }) =>
         resolveBundledOllamaCloudModel(provider, modelId, buildStaticOllamaCloudProvider()),
       augmentModelCatalog: async (ctx) =>
@@ -741,6 +740,7 @@ export default definePluginEntry({
         await ensureOllamaModelPulled({ config, model, prompter });
       },
       ...providerHooks,
+      classifyFailoverReason: streamContract.classifyLocalFailure,
       augmentModelCatalog: async (
         ctx: ProviderAugmentModelCatalogContext & { modelIdCatalog?: OllamaListing },
       ) =>

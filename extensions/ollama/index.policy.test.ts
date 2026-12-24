@@ -37,6 +37,20 @@ describe("Ollama provider policies", () => {
     ).toBeUndefined();
   });
 
+  it("classifies only marked, status-free socket refusals as unavailable routes", () => {
+    const classify = registerProvider().classifyFailoverReason;
+    const refused = {
+      provider: "ollama",
+      errorMessage: "connect ECONNREFUSED",
+      code: "ECONNREFUSED",
+    };
+    const marked = { ...refused, errorType: "local_daemon_connection_refused" };
+    expect(classify?.(marked)).toBe("route_unavailable");
+    expect(classify?.(refused)).toBeUndefined();
+    expect(classify?.({ ...marked, status: 503 })).toBeUndefined();
+    expect(classify?.({ ...marked, code: "ETIMEDOUT" })).toBeUndefined();
+  });
+
   it.each(["ollama", "openai-completions"] as const)(
     "owns replay policy for %s routes",
     (modelApi) => {

@@ -334,6 +334,14 @@ export function classifyFailoverSignalCore(
       }
     }
   }
+  if (
+    providerPluginReason === "route_unavailable" &&
+    signal.code === "ECONNREFUSED" &&
+    signal.errorType === "local_daemon_connection_refused" &&
+    inferredStatus === undefined
+  ) {
+    return toReasonClassification("route_unavailable");
+  }
   const tlsCertificateError = inspectTlsCertificateError(signal);
   if (!providerPluginReason && tlsCertificateError && inferredStatus === undefined) {
     return toReasonClassification("tls_certificate");

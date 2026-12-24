@@ -480,14 +480,14 @@ function createRawOllamaStreamFn(
             timeoutMs: requestTimeoutMs,
             auditContext: "ollama-stream.chat",
           },
+          model,
+          localModel,
+          localServiceLease,
           body: serializedBody,
           exactModel,
           shortcutModel: normalizeOllamaWireModelId(model.id, model.provider),
           onResponse: (received) =>
             notifyProviderHttpResponse({ options, response: received, model }),
-        }).catch((error: unknown) => {
-          localServiceLease?.release();
-          throw error;
         });
 
         try {
