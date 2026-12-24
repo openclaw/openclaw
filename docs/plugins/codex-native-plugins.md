@@ -235,10 +235,11 @@ marketplace and skips it unless exactly one match exists. Plugins from
 settings and log an error; other plugins continue.
 
 Inventory or authentication failures disable hosted apps. Scheduled runs with saved
-app access stop. Native MCP approval follows the active call's plugin identity, so
-same-named configured servers keep their own policy. Unverified plugin requests are
-declined. Responses OAuth checks installed plugins without activating them and keeps
-hosted apps disabled. Inactive plugins stay blocked.
+app access stop. Native MCP approvals use the active call's plugin identity. A
+same-named configured server keeps its own policy. Incomplete plugin ownership blocks
+approvals unless the call identifies an ordinary server. Responses OAuth checks
+installed plugins without activating them, keeps hosted apps disabled, and declines
+approvals for configured plugins Codex reports inactive.
 
 ## Connected account apps
 
