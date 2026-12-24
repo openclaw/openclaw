@@ -10,6 +10,7 @@ import {
   waitForDiagnosticEventsDrained,
   type DiagnosticEventPrivateData,
 } from "../diagnostic-events.js";
+import { markTrustedOtelDiagnosticListener } from "../diagnostic-otel-listener-provenance.js";
 import {
   createDiagnosticTraceContext,
   runWithDiagnosticTraceContext,
@@ -30,12 +31,21 @@ it.skipIf(!connection)(
     const enabled = areDiagnosticsEnabledForProcess();
     setDiagnosticsEnabledForProcess(true);
     const events: DiagnosticEventPrivateData["postgres"][] = [];
-    const stop = onTrustedInternalDiagnosticEvent(
+    const other: DiagnosticEventPrivateData[] = [];
+    const stopOther = onTrustedInternalDiagnosticEvent(
       (event, _metadata, data) => {
+        if (event.type === "worker.request" && event.phase === "completed" && event.trace) {
+          other.push(data);
+        }
+      },
+      { include: ["worker.request"] },
+    );
+    const stop = onTrustedInternalDiagnosticEvent(
+      markTrustedOtelDiagnosticListener((event, _metadata, data) => {
         if (event.type === "worker.request" && event.phase === "completed" && event.trace) {
           events.push(data.postgres);
         }
-      },
+      }),
       { include: ["worker.request"] },
     );
     try {
@@ -101,6 +111,8 @@ it.skipIf(!connection)(
         },
         { failed: true, statements: [{ ...statement, outcome: "error" }] },
       ]);
+      expect(other).toHaveLength(events.length);
+      expect(other.every((data) => data.postgres === undefined)).toBe(true);
       expect(events[3]?.statements).toHaveLength(1024);
       expect(events[4]).not.toHaveProperty("failed");
       expect(JSON.stringify(events)).not.toMatch(
@@ -123,6 +135,7 @@ it.skipIf(!connection)(
       ]);
       await store.close();
     } finally {
+      stopOther();
       stop();
       setDiagnosticsEnabledForProcess(enabled);
       await broker.close();

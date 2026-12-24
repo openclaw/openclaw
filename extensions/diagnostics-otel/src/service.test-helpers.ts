@@ -166,12 +166,15 @@ export async function startOtelService({
   return started;
 }
 
-export async function startOtelServiceWithHostUsage() {
+export async function startOtelServiceWithHostUsage(
+  configure?: StartOtelServiceOptions["configure"],
+) {
   const onEvent =
     vi.fn<NonNullable<OpenClawPluginServiceContext["internalDiagnostics"]>["onEvent"]>();
   const started = await startOtelService({
     traces: true,
     configure: (ctx) => {
+      configure?.(ctx);
       onEvent.mockImplementation(ctx.internalDiagnostics!.onEvent);
       ctx.internalDiagnostics!.onEvent = onEvent;
     },
@@ -182,6 +185,16 @@ export async function startOtelServiceWithHostUsage() {
   }
   return {
     ...started,
+    emitHostPostgres(
+      this: void,
+      event: Extract<
+        Parameters<typeof emitTrustedDiagnosticEventWithPrivateData>[0],
+        { type: "worker.request" | "diagnostic.phase.completed" }
+      >,
+      data: Required<Pick<Parameters<typeof listener>[2], "postgres">>,
+    ) {
+      listener({ ...event, seq: 1, ts: Date.now() }, { trusted: true }, data);
+    },
     emitHostPluginUsage(event: ModelUsageEventInput, hostPluginId: string) {
       listener({ ...event, seq: 1, ts: Date.now() }, { trusted: true, internal: true }, {
         hostPluginId,

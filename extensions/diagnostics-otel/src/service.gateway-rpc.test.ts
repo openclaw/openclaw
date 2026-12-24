@@ -956,20 +956,16 @@ async function startPostgresRpc() {
   let resolve:
     | ((context: DiagnosticTraceContext) => DiagnosticTraceContext | undefined)
     | undefined;
-  await startOtelService({
-    traces: true,
-    captureContent: false,
-    configure(ctx) {
-      const diagnostics = ctx.internalDiagnostics!;
-      const register = diagnostics.registerTracePropagationBridge!;
-      ctx.internalDiagnostics = {
-        ...diagnostics,
-        registerTracePropagationBridge(bridge) {
-          resolve = (diagnostic) => bridge.resolveTraceContext(diagnostic, "postgres");
-          return register(bridge);
-        },
-      };
-    },
+  const { emitHostPostgres } = await startOtelServiceWithHostUsage((ctx) => {
+    const diagnostics = ctx.internalDiagnostics!;
+    const register = diagnostics.registerTracePropagationBridge!;
+    ctx.internalDiagnostics = {
+      ...diagnostics,
+      registerTracePropagationBridge(bridge) {
+        resolve = (diagnostic) => bridge.resolveTraceContext(diagnostic, "postgres");
+        return register(bridge);
+      },
+    };
   });
   const request = createDiagnosticTraceContext({ parentSpanId: "1111111111111111" });
   const rpc = { ...healthRpc, method: "chat.send", trace: request } as const;
@@ -987,7 +983,7 @@ async function startPostgresRpc() {
   if (!traceparent) {
     throw new Error("Dispatch must be ready before the first worker request");
   }
-  return { rpc, worker, traceparent, resolve };
+  return { rpc, worker, traceparent, resolve, emitHostPostgres };
 }
 
 test("keeps live and retained PostgreSQL dispatch parents out of the plugin trace getter", async () => {
@@ -1001,8 +997,48 @@ test("keeps live and retained PostgreSQL dispatch parents out of the plugin trac
   expect(formatDiagnosticTraceparent(resolve?.(rpc.trace))).toBe(traceparent);
 });
 
-test("counts PostgreSQL overflow on the RPC without exporting history or broker requests early", async () => {
+test("ignores PostgreSQL metadata on generic SDK diagnostics", async () => {
   const { rpc, worker, traceparent } = await startPostgresRpc();
+  const data = {
+    errorMessage: "synthetic failure",
+    postgres: {
+      traceparent,
+      statements: [
+        {
+          operation: "SELECT",
+          store: "agent",
+          startedAt: Date.now(),
+          durationMs: 1,
+          outcome: "ok" as const,
+        },
+      ],
+      dropped: 0,
+    },
+  };
+  emitTrustedDiagnosticEventWithPrivateData(worker, data);
+  emitTrustedDiagnosticEventWithPrivateData(
+    {
+      type: "diagnostic.phase.completed",
+      name: "session.history.read",
+      trace: rpc.trace,
+      startedAt: Date.now(),
+      durationMs: 1,
+      details: { interval: true, read: "rpc" },
+    },
+    data,
+  );
+  emit({ ...rpc, ...dispatched(5) });
+  await waitForDiagnosticEventsDrained();
+  const spans = sdk.exporter.getFinishedSpans();
+  expect(spanNamed(spans, "openclaw.gateway.rpc.dispatch")).toBeDefined();
+  expect(spanNamed(spans, "openclaw.diagnostic.phase")).toBeDefined();
+  expect(spans.filter((span) => span.attributes["db.system.name"] === "postgresql")).toHaveLength(
+    0,
+  );
+});
+
+test("counts PostgreSQL overflow on the RPC without exporting history or broker requests early", async () => {
+  const { rpc, worker, traceparent, emitHostPostgres } = await startPostgresRpc();
   const statement = {
     operation: "SELECT",
     store: "agent",
@@ -1012,17 +1048,17 @@ test("counts PostgreSQL overflow on the RPC without exporting history or broker 
   } as const;
   const statements = Array.from({ length: 1024 }, () => statement);
   for (let i = 0; i < 8; i++) {
-    emitTrustedDiagnosticEventWithPrivateData(worker, {
+    emitHostPostgres(worker, {
       postgres: { traceparent, statements, dropped: 0 },
     });
   }
   await waitForDiagnosticEventsDrained();
-  emitTrustedDiagnosticEventWithPrivateData(worker, {
+  emitHostPostgres(worker, {
     postgres: { traceparent, statements: [], dropped: 0, failed: true },
   });
   const postgres = { traceparent, statements: [statement], dropped: 2 };
-  emitTrustedDiagnosticEventWithPrivateData(worker, { postgres });
-  emitTrustedDiagnosticEventWithPrivateData(
+  emitHostPostgres(worker, { postgres });
+  emitHostPostgres(
     {
       type: "diagnostic.phase.completed",
       name: "session.history.read",
@@ -1050,10 +1086,10 @@ test("counts PostgreSQL overflow on the RPC without exporting history or broker 
 });
 
 test("marks failed PostgreSQL requests even when no statement was submitted", async () => {
-  const { rpc, worker, traceparent } = await startPostgresRpc();
+  const { rpc, worker, traceparent, emitHostPostgres } = await startPostgresRpc();
   const postgres = { traceparent, statements: [], dropped: 0, failed: true as const };
-  emitTrustedDiagnosticEventWithPrivateData(worker, { postgres });
-  emitTrustedDiagnosticEventWithPrivateData(
+  emitHostPostgres(worker, { postgres });
+  emitHostPostgres(
     {
       type: "diagnostic.phase.completed",
       name: "session.history.read",
@@ -1076,7 +1112,7 @@ test("marks failed PostgreSQL requests even when no statement was submitted", as
 });
 
 test("links fast PostgreSQL statements to the RPC without exporting SQL or error text", async () => {
-  const { rpc, worker, traceparent } = await startPostgresRpc();
+  const { rpc, worker, traceparent, emitHostPostgres } = await startPostgresRpc();
   const postgres: NonNullable<DiagnosticEventPrivateData["postgres"]> = {
     traceparent,
     dropped: 2,
@@ -1098,7 +1134,7 @@ test("links fast PostgreSQL statements to the RPC without exporting SQL or error
     ],
   };
   emitDiagnosticEvent(worker);
-  emitTrustedDiagnosticEventWithPrivateData(worker, { postgres });
+  emitHostPostgres(worker, { postgres });
   emit({ ...rpc, ...dispatched(5) });
   await waitForDiagnosticEventsDrained();
   const spans = sdk.exporter.getFinishedSpans();
@@ -1130,7 +1166,7 @@ test("links fast PostgreSQL statements to the RPC without exporting SQL or error
 });
 
 test("keeps a queued PostgreSQL request on its completed run, not the live harness", async () => {
-  await startOtelService({ traces: true });
+  const { emitHostPostgres } = await startOtelServiceWithHostUsage();
   const harness = { runId: "run", harnessId: "openclaw", trace: createDiagnosticTraceContext() };
   const run = { runId: harness.runId, trace: createChildDiagnosticTraceContext(harness.trace) };
   emit({ ...harness, type: "harness.run.started" });
@@ -1138,7 +1174,7 @@ test("keeps a queued PostgreSQL request on its completed run, not the live harne
   emit({ ...run, type: "run.completed", ...completed });
   const span = spanNamed(sdk.exporter.getFinishedSpans(), "openclaw.run")!;
   const { traceId, spanId } = span.spanContext();
-  emitTrustedDiagnosticEventWithPrivateData(
+  emitHostPostgres(
     {
       type: "diagnostic.phase.completed",
       name: "session.history.read",

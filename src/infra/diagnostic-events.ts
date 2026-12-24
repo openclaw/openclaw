@@ -820,6 +820,7 @@ type QueuedDiagnosticEvent = {
   event: DiagnosticEventPayload;
   metadata: DiagnosticEventMetadata;
   privateData?: DiagnosticEventPrivateData;
+  hostPostgres?: true;
   hostPluginId?: string;
   trustedListenersOnly?: boolean;
   otelListenersOnly?: boolean;
@@ -894,6 +895,7 @@ function dispatchDiagnosticEvent(
   privateData?: DiagnosticEventPrivateData,
   options: {
     hostPluginId?: string;
+    hostPostgres?: true;
     trustedListenersOnly?: boolean;
     otelListenersOnly?: boolean;
   } = {},
@@ -945,6 +947,11 @@ function dispatchDiagnosticEvent(
         let privateValue = EMPTY_DIAGNOSTIC_PRIVATE_DATA;
         if (interest?.includePrivateData !== false) {
           privateValue = privateValues?.() ?? EMPTY_DIAGNOSTIC_PRIVATE_DATA;
+          if ((!otel || !options.hostPostgres) && Object.hasOwn(privateValue, "postgres")) {
+            const other = { ...privateValue };
+            delete other.postgres;
+            privateValue = Object.freeze(other);
+          }
           if (otel && (options.hostPluginId || Object.hasOwn(privateValue, "hostPluginId"))) {
             const attributed = { ...privateValue, hostPluginId: options.hostPluginId };
             if (!options.hostPluginId) {
@@ -1059,6 +1066,7 @@ type EmitDiagnosticEventOptions = {
   allowSecurityEvent?: boolean;
   coreModelRequestLifecycle?: CoreModelRequestLifecycleProvenance;
   coreSemanticRunProgress?: CoreSemanticRunProgressProvenance;
+  hostPostgres?: DiagnosticEventPrivateData["postgres"];
   hostPluginId?: string;
   internal?: boolean;
   privateData?: DiagnosticEventPrivateData;
@@ -1168,8 +1176,9 @@ function emitDiagnosticEventWithTrust(
     const entry = {
       event: enriched,
       metadata,
-      privateData,
+      privateData: options.hostPostgres ? { postgres: options.hostPostgres } : privateData,
       hostPluginId,
+      ...(options.hostPostgres ? { hostPostgres: true as const } : {}),
       ...(options.otelListenersOnly ? { otelListenersOnly: true } : {}),
     };
     if (!captureQueuedDiagnosticEvent(entry, state.trustedListeners.values())) {
@@ -1273,6 +1282,13 @@ export function emitTrustedDiagnosticEvent(event: DiagnosticEventInput) {
   });
 }
 
+export function emitWorkerRequestDiagnosticEvent(
+  event: DiagnosticWorkerRequestFields,
+  hostPostgres?: DiagnosticEventPrivateData["postgres"],
+) {
+  emitDiagnosticEventWithTrust(event, true, { hostPostgres });
+}
+
 export function createQueuedDiagnosticPhaseEmitter() {
   const state = diagnosticEventsState;
   const interested = (traceInterval: boolean) => {
@@ -1308,9 +1324,7 @@ export function createQueuedDiagnosticPhaseEmitter() {
       true,
       {
         queuedPhase: true,
-        ...(traceInterval
-          ? { otelListenersOnly: true, ...(postgres ? { privateData: { postgres } } : {}) }
-          : {}),
+        ...(traceInterval ? { otelListenersOnly: true, hostPostgres: postgres } : {}),
       },
     );
   };
@@ -1344,7 +1358,7 @@ export function emitTrustedSkillUsedDiagnosticEvent(
 
 export function emitTrustedDiagnosticEventWithPrivateData(
   event: DiagnosticEventInput,
-  privateData?: DiagnosticEventPrivateData,
+  privateData?: Omit<DiagnosticEventPrivateData, "postgres">,
 ) {
   const coreModelRequestLifecycle = consumeCoreModelRequestLifecycleDiagnosticEvent(event);
   let sanitized = privateData;

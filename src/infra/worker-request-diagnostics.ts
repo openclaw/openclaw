@@ -6,7 +6,7 @@ import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { hasInternalDiagnosticEventInterest } from "./diagnostic-event-listener-presence.js";
 import {
   areDiagnosticsEnabledForProcess,
-  emitTrustedDiagnosticEventWithPrivateData,
+  emitWorkerRequestDiagnosticEvent,
 } from "./diagnostic-events.js";
 import { isDiagnosticFlagEnabled } from "./diagnostic-flags.js";
 import type {
@@ -161,15 +161,11 @@ export function trackWorkerRequest(
     const postgres =
       phase === "completed" && observation.postgresTrace && observation.postgresStatements
         ? {
-            postgres: {
-              ...observation.postgresStatements,
-              traceparent: observation.postgresTrace.traceparent,
-            },
+            ...observation.postgresStatements,
+            traceparent: observation.postgresTrace.traceparent,
           }
         : undefined;
-    runWithDiagnosticTraceContext(trace, () =>
-      emitTrustedDiagnosticEventWithPrivateData(event, postgres),
-    );
+    runWithDiagnosticTraceContext(trace, () => emitWorkerRequestDiagnosticEvent(event, postgres));
   };
   const dequeue = () => queued.set(kind, (queued.get(kind) ?? 0) - 1);
   queued.set(kind, (queued.get(kind) ?? 0) + 1);
