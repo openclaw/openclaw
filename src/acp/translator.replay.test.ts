@@ -88,6 +88,37 @@ it("keeps consecutive user prompts separate when a failed run replays nothing be
   ]);
 });
 
+it("assigns the same legacy fallback IDs regardless of history page layout", async () => {
+  const single = createAcpGateway(
+    vi.fn().mockResolvedValue({
+      messages: [
+        { role: "user", content: "First" },
+        { role: "user", content: "Second", __openclaw: { seq: 7 } },
+        { role: "user", content: "Third" },
+      ],
+    }),
+  );
+  const paged = createAcpGateway(
+    vi.fn().mockImplementation((_method, params) =>
+      params?.cursor === "earlier"
+        ? {
+            messages: [
+              { role: "user", content: "First" },
+              { role: "user", content: "Second", __openclaw: { seq: 7 } },
+            ],
+          }
+        : { messages: [{ role: "user", content: "Third" }], olderCursor: "earlier" },
+    ),
+  );
+  const expected = [
+    { sessionUpdate: "user_message_chunk", text: "First", messageId: "openclaw-replay-1" },
+    { sessionUpdate: "user_message_chunk", text: "Second", messageId: "openclaw-replay-seq-7" },
+    { sessionUpdate: "user_message_chunk", text: "Third", messageId: "openclaw-replay-2" },
+  ];
+  expect(await readSessionReplayChunks(single, "session")).toEqual(expected);
+  expect(await readSessionReplayChunks(paged, "session")).toEqual(expected);
+});
+
 it.each([
   [undefined, false],
   [undefined, true],

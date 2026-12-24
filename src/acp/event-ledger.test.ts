@@ -67,17 +67,9 @@ describe("ACP event ledger", () => {
       expect(replay.events.map((event) => event.runId)).toEqual(["run-1", "run-1", "run-1"]);
       expect(replay.events.map(({ seq, sessionKey, update }) => [seq, sessionKey, update])).toEqual(
         [
-          [
-            1,
-            original.sessionKey,
-            {
-              sessionUpdate: "user_message_chunk",
-              content: prompt[0],
-              messageId: "run-1:user",
-            },
-          ],
-          [2, original.sessionKey, { ...thought, messageId: "run-1:thought:2" }],
-          [3, session.sessionKey, { ...answer, messageId: "run-1:agent:3" }],
+          [1, original.sessionKey, { sessionUpdate: "user_message_chunk", content: prompt[0] }],
+          [2, original.sessionKey, thought],
+          [3, session.sessionKey, answer],
         ],
       );
     });
@@ -101,18 +93,8 @@ describe("ACP event ledger", () => {
         );
         const replay = await second.readReplay(session);
         expect(replay.events.map((event) => event.seq)).toEqual([1, 2]);
-        expect(
-          replay.events.map((event) => {
-            const update = event.update as ReturnType<typeof textUpdate> & {
-              messageId?: string;
-            };
-            return [update.content.text, update.messageId];
-          }),
-        ).toEqual(
-          expect.arrayContaining([
-            ["event-0", expect.stringMatching(/^ledger-[12]$/)],
-            ["event-1", expect.stringMatching(/^ledger-[12]$/)],
-          ]),
+        expect(replay.events.map((event) => event.update)).toEqual(
+          expect.arrayContaining([0, 1].map((index) => textUpdate(`event-${index}`))),
         );
         await second.markIncomplete(session);
         await expect(first.readReplay(session)).resolves.toEqual(incomplete);

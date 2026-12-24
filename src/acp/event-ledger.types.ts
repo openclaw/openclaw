@@ -46,59 +46,11 @@ export type AcpEventLedger = {
   readReplayBySessionKey: (params: { sessionKey: string }) => Promise<AcpEventLedgerReplay>;
 };
 
-export function createAcpPromptUpdates(
-  prompt: readonly ContentBlock[],
-  messageId: string,
-): SessionUpdate[] {
+export function createAcpPromptUpdates(prompt: readonly ContentBlock[]): SessionUpdate[] {
   return prompt.map((content) => ({
     sessionUpdate: "user_message_chunk",
     content: structuredClone(content),
-    messageId,
   }));
-}
-
-const CONTENT_CHUNK_UPDATES = new Set([
-  "user_message_chunk",
-  "agent_message_chunk",
-  "agent_thought_chunk",
-]);
-
-export function withAcpLedgerMessageIds(events: AcpEventLedgerEntry[]): AcpEventLedgerEntry[] {
-  let previous: { sessionUpdate: string; runId: string; messageId: string } | undefined;
-  return events.map((event) => {
-    const update = event.update as SessionUpdate & { messageId?: string | null };
-    if (!CONTENT_CHUNK_UPDATES.has(update.sessionUpdate)) {
-      previous = undefined;
-      return event;
-    }
-    if (update.messageId) {
-      previous = event.runId
-        ? { sessionUpdate: update.sessionUpdate, runId: event.runId, messageId: update.messageId }
-        : undefined;
-      return event;
-    }
-    const role =
-      update.sessionUpdate === "user_message_chunk"
-        ? "user"
-        : update.sessionUpdate === "agent_thought_chunk"
-          ? "thought"
-          : "agent";
-    const messageId =
-      previous &&
-      event.runId &&
-      previous.sessionUpdate === update.sessionUpdate &&
-      previous.runId === event.runId
-        ? previous.messageId
-        : event.runId
-          ? role === "user"
-            ? `${event.runId}:user`
-            : `${event.runId}:${role}:${event.seq}`
-          : `ledger-${event.seq}`;
-    previous = event.runId
-      ? { sessionUpdate: update.sessionUpdate, runId: event.runId, messageId }
-      : undefined;
-    return { ...event, update: { ...update, messageId } as SessionUpdate };
-  });
 }
 
 export function normalizeAcpLedgerEvent(raw: unknown): AcpEventLedgerEntry | undefined {
