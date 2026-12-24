@@ -451,9 +451,10 @@ export class GatewayClient {
         if (authInfo?.deviceToken && this.opts.deviceIdentity) {
           const tokenRole = authInfo.role ?? role;
           const connectionScopes = authInfo.scopes ?? [];
+          const savedToken = assembled.savedAuth?.token?.trim() || null;
           const storedScopes =
-            tokenRole === role && authInfo.deviceToken === assembled.savedAuth?.token?.trim()
-              ? assembled.savedAuth.scopes
+            tokenRole === role && authInfo.deviceToken === savedToken
+              ? assembled.savedAuth?.scopes
               : undefined;
           const usedSharedAuth = authInfo.method === "token" || authInfo.method === "password";
           const scopes =
@@ -470,7 +471,7 @@ export class GatewayClient {
               token: authInfo.deviceToken,
               scopes,
               env: this.opts.env,
-              ...(tokenRole === role ? { expectedToken: assembled.storedToken ?? null } : {}),
+              ...(tokenRole === role ? { expectedToken: savedToken } : {}),
             },
             persisted,
             (error) => {
