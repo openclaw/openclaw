@@ -177,10 +177,13 @@ suite.define(() => {
           await page
             .getByRole("textbox", { name: "Chat composer", exact: true })
             .fill("Read the project overview.");
-          const failures = page.locator(".chat-run-failure");
+          const failures = page.locator("[data-run-failure] .chat-run-failure");
           const priorFailures = await failures.count();
           await page.getByRole("button", { name: "Send message", exact: true }).click();
-          await expect.poll(() => failures.count(), { timeout: 60_000 }).toBe(priorFailures + 1);
+          await expect
+            .poll(() => terminalCodes, { timeout: 60_000 })
+            .toContain("degenerate_output");
+          await expect.poll(() => failures.count()).toBe(priorFailures + 1);
           const failure = failures.last();
           await openPrivateChatDocument(page, entryUrl);
           await failure.waitFor();
@@ -188,7 +191,6 @@ suite.define(() => {
           if (shot) {
             await page.screenshot({ path: `${shot}-collapsed.png`, animations: "disabled" });
           }
-          expect(terminalCodes).toContain("degenerate_output");
           await expect.poll(() => failure.textContent()).toContain("returned only blank output");
           expect(await failure.textContent()).not.toContain("Tool-call argument stream exceeded");
         },
