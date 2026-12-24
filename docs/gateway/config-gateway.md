@@ -387,24 +387,24 @@ See [Multiple Gateways](/gateway/multiple-gateways).
 | Key                                         | Default | Description                                                                 |
 | ------------------------------------------- | ------- | --------------------------------------------------------------------------- |
 | `enabled`                                   | `false` | Labs switch for remote access.                                              |
-| `protocol`                                  | `"v1"`  | Offers `"v1"` or `"v2"` for new setups and upgrades.                        |
+| `protocol`                                  | `"v2"`  | Protocol for new setups and upgrades: `"v1"` or `"v2"`.                     |
 | `issuerUrl`, `discoveryUrl`, `loaderDomain` | unset   | Services required for remote access.                                        |
 | `relayUrl`, `relayUrls`                     | unset   | One iroh relay, or a nonempty list that overrides it.                       |
 | `clientId`                                  | unset   | Public PKCE client that enables Sign in with OpenClaw ID in the Control UI. |
 | `ownerDeviceInactivityDays`                 | `90`    | Days before an unused owner device is removed.                              |
 | `memberDeviceInactivityDays`                | `30`    | Days before a member's unused browser is removed.                           |
 
-Turning it on or off applies without a restart. Restart after changing any other setting here. To offer v2:
+Turning it on or off applies without a restart. Restart after changing any other setting here. To keep new setups on v1:
 
 ```json5 validate=false
 {
   gateway: {
-    openclawId: { enabled: true, protocol: "v2" },
+    openclawId: { enabled: true, protocol: "v1" },
   },
 }
 ```
 
-Existing v1 setups keep using v1 until you [upgrade remote access](/cli/id#upgrade-remote-access). After an upgrade you cannot go back to v1.
+Existing v1 setups keep using v1 until you [upgrade remote access](/cli/id#upgrade-remote-access). They are offered the upgrade unless `protocol` is `"v1"`. After an upgrade you cannot go back to v1.
 
 <Warning>
 Back up the Gateway state and the `openclaw-id/` keys together. Keep the recovery kit somewhere else. If the keys are missing or do not match, remote access stops until you restore the originals.

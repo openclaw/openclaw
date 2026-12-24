@@ -4,6 +4,7 @@ import { fromBase64url } from "../protocol/encoding.js";
 import { REEF_ENVELOPE_MAX_AGE_SECONDS, seal, type Envelope } from "../protocol/envelope.js";
 import { admitVerdict } from "../protocol/guard.js";
 import {
+  bodyHash,
   composeInbound,
   confirmDelivery,
   createMonotonicUlidFactory,
@@ -16,9 +17,11 @@ import {
   signReceipt,
   type AuditStore,
   type GuardAdapter,
+  type MessageBody,
   type ReplayStore,
+  type ReviewRequest,
 } from "../protocol/index.js";
-import type { ReefAuditAppendEvent } from "./audit-state-operation.js";
+import type { ReefAuditAppendEvent, ReefAuditCursor } from "./audit-state-operation.js";
 import { getReefAuditOperationState, type ReefAuditStore } from "./audit-state.js";
 import type { ReefChannelConfig } from "./config-schema.js";
 import { autonomyBudget } from "./config-schema.js";
@@ -26,7 +29,12 @@ import { matchesReefPeerIdentity, type ReefPeerIdentity } from "./friend-types.j
 import type { ReefOutboundFailure, ReefOutboundOperations } from "./outbound-state-operation.js";
 import { reefMessageTextHash } from "./rejection-resend.js";
 import { getReefReviewOperationState, ReefDeliveredStore, ReviewApprovalStore } from "./state.js";
-import { ReefInboxEntryParkedError, ReefTransportClient } from "./transport.js";
+import {
+  isRetryableReefRelayFailure,
+  ReefInboxEntryParkedError,
+  ReefRelayError,
+  ReefTransportClient,
+} from "./transport.js";
 import { getReefRecoveryOperationState } from "./trust-store-delivery.js";
 import { requirePeer } from "./trust-store-format.js";
 import {
@@ -75,10 +83,16 @@ function rejectOutcome(outcome: ReefOutboundFailure, peer: string, id: string): 
       );
     case "peer-changed":
       throw new ReefPeerTrustChangedError(peer);
+    case "awaiting-receipt":
+      throw new ReefReviewPendingError("Reef is waiting for confirmation of this message.");
+    case "rejected":
+      throw new ReefOutboundRejectedError("Your friend’s Reef rejected this message.");
     case "duplicate":
       throw new Error(`Duplicate outbound Reef delivery id ${id}`);
     case "review-capacity":
-      throw new Error("Reef pending review capacity is exhausted");
+      throw new ReefOutboundRejectedError(
+        "Not sent. Reef’s review list is full. Contact your friend another way.",
+      );
     case "composition-failed":
       throw new Error("Reef outbound envelope composition failed");
   }
@@ -105,13 +119,26 @@ export function isPermanentReefOutboundRejection(error: unknown): boolean {
   );
 }
 
+type ReefSendContext = {
+  thread?: string;
+  replyTo?: string;
+  expectedRecipient?: ReefPeerIdentity;
+  resendDisabled?: true;
+  messageId?: string;
+  onPlatformSendDispatch?: () => Promise<void>;
+  recovery?: ReefRejectionRecovery;
+};
+
+export class ReefReviewSendError extends Error {}
+export class ReefReviewPendingError extends Error {}
+
 export class ReefMessageFlow {
   private readonly parkedEntries = new Map<
     string,
     | { envelopeHash: string; policyVersion: string; expiresAt: number; assertCurrent: () => void }
     | undefined
   >();
-  private readonly pendingOutbound = new Set<string>();
+  private readonly pendingOutbound = new Map<string, string | undefined>();
 
   constructor(
     readonly options: {
@@ -130,39 +157,120 @@ export class ReefMessageFlow {
     },
   ) {}
 
-  async send(
+  async decideReview(...args: Parameters<ReviewApprovalStore["decide"]>) {
+    const [digest, approved, assertOwnerCurrent] = args;
+    const { reviews } = this.options;
+    assertOwnerCurrent?.();
+    if (!approved) {
+      return reviews.decide(...args);
+    }
+    const record = await getReefReviewOperationState(reviews)?.store.lookup(digest);
+    if (!record || record.review.approvalDigest !== digest) {
+      return undefined;
+    }
+    const { review } = record;
+    if (review.direction === "inbound") {
+      return reviews.decide(...args);
+    }
+    if (record.approved !== undefined) {
+      return undefined;
+    }
+    const peer = parseHandleEpoch(review.to).handle;
+    let dispatched = false;
+    try {
+      await this.dispatch(peer, review, {
+        assertCurrent: assertOwnerCurrent,
+        onPlatformSendDispatch: async () => {
+          dispatched = true;
+        },
+      });
+      return review;
+    } catch (error) {
+      assertOwnerCurrent?.();
+      this.options.authoritySignal?.throwIfAborted();
+      if (dispatched) {
+        if (error instanceof ReefRelayError && !isRetryableReefRelayFailure(error)) {
+          const delivery = await this.options.trust.readOutboundDelivery(peer, review.id);
+          await delivery?.discard();
+          throw new ReefReviewSendError(
+            "Not sent. Reef rejected the message. Check your friendship before sending again.",
+          );
+        }
+        throw new ReefReviewSendError(
+          "Reef couldn’t confirm the send. Check with your friend before sending again.",
+        );
+      }
+      if (
+        error instanceof PipelineError &&
+        error.stage === "guard" &&
+        !isPermanentReefOutboundRejection(error)
+      ) {
+        throw new ReefReviewSendError(
+          "Not sent. Reef couldn’t finish the safety check. Approve again to retry.",
+        );
+      }
+      if (
+        error instanceof PipelineError ||
+        error instanceof ReefPeerTrustChangedError ||
+        error instanceof ReefOutboundRejectedError
+      ) {
+        await reviews.decide(digest, false, assertOwnerCurrent);
+        throw new ReefReviewSendError(
+          error instanceof PipelineError && error.stage !== "review"
+            ? "Not sent. The safety check blocked this message."
+            : "Not sent. This review no longer applies. Submit the message for a new review.",
+        );
+      }
+      throw new ReefReviewSendError(
+        "Reef couldn’t confirm the send. Check the pending reviews before trying again.",
+      );
+    }
+  }
+
+  send(peer: string, text: string, context: ReefSendContext = {}): Promise<string> {
+    return this.dispatch(
+      peer,
+      {
+        text,
+        ...(context.thread ? { thread: context.thread } : {}),
+        ...(context.replyTo ? { replyTo: context.replyTo } : {}),
+      },
+      context,
+    );
+  }
+
+  private async dispatch(
     peerInput: string,
-    text: string,
-    context: {
-      thread?: string;
-      replyTo?: string;
-      expectedRecipient?: ReefPeerIdentity;
-      resendDisabled?: true;
-      messageId?: string;
-      onPlatformSendDispatch?: () => Promise<void>;
-      recovery?: ReefRejectionRecovery;
-    } = {},
+    message: MessageBody | ReviewRequest,
+    context: ReefSendContext & { assertCurrent?: () => void },
   ): Promise<string> {
     const signal = this.options.authoritySignal;
     signal?.throwIfAborted();
     const peer = requirePeer(peerInput);
     const from = formatHandleEpoch(this.requireHandle(), this.options.keys.keyEpoch);
     const senderSigningSecretKey = this.options.keys.signing.secretKey;
-    const id = context.messageId ?? prepareReefMessageId();
+    const approval = "approvalDigest" in message ? message : undefined;
+    const proposed = "text" in message ? message : undefined;
+    const id = approval?.id ?? context.messageId ?? prepareReefMessageId();
     const pendingKey = `${peer}:${id}`;
     if (this.pendingOutbound.has(pendingKey)) {
+      if (context.messageId && this.pendingOutbound.get(pendingKey)) {
+        throw new ReefReviewPendingError("Reef is already sending this message.");
+      }
       throw new Error(`Duplicate outbound Reef delivery id ${id}`);
     }
-    const body = {
-      text,
-      ...(context.thread ? { thread: context.thread } : {}),
-      ...(context.replyTo ? { replyTo: context.replyTo } : {}),
-    };
+    if (
+      proposed &&
+      !context.messageId &&
+      this.pendingOutbound.size &&
+      [...this.pendingOutbound.values()].includes(`${peer}:${bodyHash(proposed)}`)
+    ) {
+      throw new ReefOutboundRejectedError("Reef is already sending this message.");
+    }
     const policyVersion = this.guardPolicyVersion();
     const expectedRecipient = context.expectedRecipient
       ? { ...context.expectedRecipient }
       : undefined;
-    const resendDisabled = context.resendDisabled;
     const onPlatformSendDispatch = context.onPlatformSendDispatch;
     const transport = this.options.transport;
     const activeState = getReefTrustOperationState(this.options.trust);
@@ -176,9 +284,14 @@ export class ReefMessageFlow {
     const senderSigningKeyLength = fromBase64url(senderSigningSecretKey).length;
     const classify = this.options.guard.classify.bind(this.options.guard);
     const pinnedModel = this.options.guard.pinnedModel;
+    let expiresAt: number | undefined;
     const assertActive = () => {
       signal?.throwIfAborted();
       state.assertCurrent();
+      context.assertCurrent?.();
+      if (expiresAt !== undefined && Date.now() >= expiresAt) {
+        throw new ReefOutboundRejectedError("Expired Reef proposal");
+      }
     };
     const operation = state.peers.createOperation!<ReefOutboundOperations>(
       [state.peers, state.deliveries, audit.head, audit.migration, audit.entries, reviews.store],
@@ -200,29 +313,47 @@ export class ReefMessageFlow {
         maxEntries: audit.maxEntries,
       },
     };
-    this.pendingOutbound.add(pendingKey);
+    this.pendingOutbound.set(pendingKey, approval && `${peer}:${approval.bodyHash}`);
     try {
-      const preparation = await operation.execute(
-        {
-          type: "prepare",
-          input: {
-            ...common,
-            id,
-            resumeReview: context.messageId === undefined,
-            from,
-            body,
-            senderSigningKeyLength,
-            policyVersion,
-            expectedRecipient,
+      const prepare = (cursor?: ReefAuditCursor) =>
+        operation.execute(
+          {
+            type: "prepare",
+            input: {
+              ...common,
+              id,
+              resumeReview: context.messageId === undefined && !approval,
+              approveDigest: approval?.approvalDigest,
+              resendDisabled: context.resendDisabled,
+              cursor,
+              from,
+              body: proposed,
+              senderSigningKeyLength,
+              policyVersion,
+              expectedRecipient,
+            },
           },
-        },
-        { writeStores: [2, 4], watchStores: [0, 5] },
-      );
+          { writeStores: [2, 4], watchStores: approval ? [0] : [0, 5] },
+        );
+      let preparation = await prepare();
+      while (preparation.value.kind === "continue") {
+        preparation.assertCurrent();
+        preparation = await prepare(preparation.value.cursor);
+      }
       preparation.assertCurrent();
+      if (preparation.value.kind === "accepted") {
+        return id;
+      }
       if (preparation.value.kind !== "prepared") {
         return rejectOutcome(preparation.value, peer, id);
       }
-      const prepared = preparation.value.prepared;
+      const { prepared, recovered, resendDisabled } = preparation.value;
+      const body = recovered ?? proposed;
+      if (!body) {
+        throw new ReefOutboundRejectedError("Missing Reef proposal");
+      }
+      expiresAt = preparation.value.expiresAt;
+      assertActive();
       const verdict = admitVerdict(
         await classify({
           direction: "outbound",
@@ -288,10 +419,11 @@ export class ReefMessageFlow {
       if (!envelope) {
         throw new Error("Reef outbound state recorded without a sealed envelope");
       }
+      assertActive();
       await onPlatformSendDispatch?.();
       signal?.throwIfAborted();
       await transport.sendEnvelope(peer, envelope, signal, () => {
-        signal?.throwIfAborted();
+        assertActive();
         recording.assertCurrent();
       });
       signal?.throwIfAborted();
