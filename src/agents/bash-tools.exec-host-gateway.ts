@@ -214,7 +214,10 @@ export async function processGatewayAllowlist(
     cwd: params.workdir,
     env: params.env,
     platform: process.platform,
-    commandText: params.command,
+    commandText: allowlistEval.shellGrant ? undefined : params.command,
+    preparedCoverage: allowlistEval.shellGrant
+      ? { complete: true, patterns: [allowlistEval.shellGrant] }
+      : undefined,
     strictInlineEval: params.strictInlineEval === true,
     authorizationPlan: allowlistEval.authorizationPlan,
     uncertainCwd: allowlistEval.uncertainCwd,

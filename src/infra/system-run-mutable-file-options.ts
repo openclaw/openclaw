@@ -163,13 +163,18 @@ export function resolveNodeEntry(
   | null {
   let text = false;
   let check = false;
+  let test = false;
   for (let i = 1; i < argv.length; i++) {
     const token = argv[i] ?? "";
     if (token === "--" || !token.startsWith("-")) {
       if (text) {
         return "command-text";
       }
-      return { argvIndex: token === "--" ? i + 1 : i, check };
+      const argvIndex = token === "--" ? i + 1 : i;
+      if (test && (argvIndex !== argv.length - 1 || /[*?[{}]/u.test(argv[argvIndex] ?? ""))) {
+        return null;
+      }
+      return { argvIndex, check };
     }
     const parsed = parseInlineOptionToken(token);
     const option = parsed.name.replaceAll("_", "-");
@@ -181,7 +186,15 @@ export function resolveNodeEntry(
       check = true;
       continue;
     }
-    const kind = runtimeOptionKind(option, false);
+    if (token === "--test") {
+      test = true;
+      continue;
+    }
+    const kind = runtimeOptionKind(
+      option,
+      false,
+      parsed.hasInlineValue ? parsed.inlineValue : argv[i + 1],
+    );
     if (kind === "module" || NODE_STARTUP_OPTIONS.has(option)) {
       return "additional-load";
     }

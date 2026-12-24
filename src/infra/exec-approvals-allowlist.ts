@@ -236,6 +236,7 @@ type ExecAllowlistContext = {
   allowShellBuiltins?: boolean;
   enforcePlannedArgv?: boolean;
   transportArgv?: string[];
+  shellGrant?: AllowAlwaysPattern;
   remotePaths?: "caller" | "node";
   preparedPatterns?: readonly AllowAlwaysPattern[];
 };
@@ -420,7 +421,7 @@ export async function requiresShellArgvAuthorization(params: {
   remote?: boolean;
 }): Promise<boolean> {
   const transport = resolveShellWrapperTransportArgv(params.argv);
-  if (!transport || powerShellFileInvocation(transport)) {
+  if (!transport || POWERSHELL_WRAPPERS.has(normalizeExecutableToken(transport[0] ?? ""))) {
     return true;
   }
   if (params.remote) {
@@ -631,6 +632,7 @@ async function resolveSegmentAllowlistMatch(params: {
     effectiveArgv,
     params.context.platform,
     params.context.cwd,
+    params.context.shellGrant ? "shell" : "command",
   );
   if (carrier && executableMatch) {
     const target = resolveShellPositionalTarget(
@@ -1112,6 +1114,7 @@ export async function evaluateExecAllowlist(
 
 export type ExecAllowlistAnalysis = ExecAllowlistEvaluation & {
   directShellArgv?: string[];
+  shellGrant?: AllowAlwaysPattern;
   uncertainCwd?: boolean;
   analysisOk: boolean;
   segments: ExecCommandSegment[];
@@ -1649,32 +1652,45 @@ export async function evaluateShellAllowlistWithAuthorization(
     if (!analysis?.ok) {
       return { analysisOk: false, ...emptyExecAllowlistEvaluation(), segments: [] };
     }
+    const shell = authorizeArgv ? params.shellArgv : undefined;
+    const shellGrant =
+      shell &&
+      shell[0] &&
+      params.cwd &&
+      !params.remotePaths &&
+      analysis.segments[0]?.resolution?.execution.resolvedRealPath === shell[0] &&
+      POSIX_PARSEABLE_SHELL_WRAPPERS.has(normalizeExecutableToken(shell[0])) &&
+      extractBindableShellWrapperInlineCommand(shell) !== null &&
+      resolvePosixInlineCommand(shell).valueTokenIndex === shell.length - 1 &&
+      shell.at(-1) === params.command
+        ? {
+            pattern: shell[0],
+            argPattern: buildCwdBoundHashedArgPattern(shell, params.cwd, params.platform, "shell"),
+          }
+        : undefined;
+    const exact =
+      shellGrant &&
+      params.allowlist.find(
+        (entry) =>
+          entry.pattern === shellGrant.pattern && entry.argPattern === shellGrant.argPattern,
+      );
     const evaluation = await evaluateExecAllowlist({
       ...params,
       analysis,
+      allowlist: exact ? [exact] : params.allowlist,
+      shellGrant,
       allowShellBuiltins: windows,
     });
-    const entry = evaluation.segmentAllowlistEntries[0];
-    const shell = params.shellArgv;
-    const exactShell =
-      authorizeArgv &&
-      shell &&
-      !params.remotePaths &&
-      evaluation.allowlistSatisfied &&
-      entry?.pattern === shell[0] &&
-      params.cwd &&
-      entry?.argPattern === buildCwdBoundHashedArgPattern(shell, params.cwd, params.platform) &&
-      analysis.segments[0]?.resolution?.execution.resolvedRealPath === shell[0] &&
-      extractBindableShellWrapperInlineCommand(shell) === params.command &&
-      shell.at(-1) === params.command;
     return {
       analysisOk: true,
       ...evaluation,
       segments: analysis.segments,
-      directShellArgv: authorizeArgv ? shell : undefined,
-      authorizationPlan: exactShell
-        ? await planExecAuthorization({ ...params, analysis })
-        : undefined,
+      directShellArgv: shell,
+      shellGrant,
+      authorizationPlan:
+        exact && evaluation.allowlistSatisfied && evaluation.segmentAllowlistEntries[0] === exact
+          ? await planExecAuthorization({ ...params, analysis })
+          : undefined,
     };
   }
   const allowlistContext = { ...params, allowShellBuiltins: true };

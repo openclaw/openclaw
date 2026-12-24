@@ -284,8 +284,7 @@ A stricter approvals document on the host still wins, except in a full-permissio
 - Paths and globs include `/opt/homebrew/bin/rg`, `~/.local/bin/*`, and `~/path/to/**/bin/peekaboo`.
 - Bare `rg` matches `PATH` lookups, excluding `./rg` and `/tmp/rg`.
 
-For `host=node`, use absolute paths like `/opt/homebrew/bin/git push` or **Always allow here**.
-The Gateway cannot verify bare names on the node's `PATH`.
+For `host=node`, use absolute paths or **Always allow here**. The Gateway cannot check the node's `PATH`.
 
 Use `agents.main`. Writes with `agents.default` fail. Run `openclaw doctor --fix` to
 [migrate older policies](/gateway/doctor/config-migrations#exec-approval-policy).
@@ -294,8 +293,7 @@ Unanalyzable commands never match automatically. [Some always fail](/tools/exec#
 
 ### Restricting arguments with argPattern
 
-Manual `argPattern` rules match a JavaScript regular expression against parsed arguments joined with single spaces.
-Exclude the executable. Anchor matches with `^` and `$`.
+Manual `argPattern` matches space-joined arguments without the executable. Anchor JavaScript regexes with `^` and `$`.
 
 ```json
 {
@@ -310,15 +308,18 @@ Exclude the executable. Anchor matches with `^` and `$`.
 
 Remove broader `python3` rules to restrict access to `safe.py`.
 
-**Always allow here** binds arguments and working directory. Script rules require a verified interpreter.
+**Always allow here** binds arguments and directory. Script rules require verified interpreters.
 
-- Windows Bash or sh must be a physical Git for Windows installation in Program Files (`Git/bin` or `Git/usr/bin`).
+- Windows Bash and sh require Git for Windows installed in Program Files (`Git/bin` or `Git/usr/bin`).
 - POSIX PowerShell needs `-NoProfile` without startup or directory switches.
 
-Upgrades retain rules. Unattended jobs can stop for unverified shells (private Bash, PortableGit, portable PowerShell)
-or omitted arguments, including empty, whitespace-only and trailing arguments. Approve once if safe, authorize
-the exact executable, directory, script and arguments, or save a complete rule on a verified installation.
-Shorter commands can still match old Windows rules. Remove unwanted entries under the host and agent in Control UI and save.
+Upgrades retain rules. Unattended jobs can stop for PortableGit, portable PowerShell or omitted arguments
+(including empty, whitespace-only and trailing arguments). Custom POSIX shells require fresh approval
+when older rules cannot distinguish nested directories from literal backslashes.
+
+If safe, approve once, authorize the exact executable, directory, script or command and all arguments,
+or save a complete rule with a verified interpreter. Shorter commands can still match older Windows rules.
+Remove unwanted rules under the host and agent in Control UI and save.
 
 Generated absolute POSIX paths match `*` and `?` literally. Manual globs still work.
 
@@ -338,7 +339,7 @@ scope. Reapprove affected commands.
 
 ### Shell chaining, wrappers, and multiplexers
 
-In allowlist mode, every part of a chain must be allowed.
+Allowlist every command in a chain.
 
 - Redirections and command substitution fail analysis. Single-quote literal text.
 - Neither `NAME=value cmd` nor `NAME=value; cmd` passes automatically, even with literal values.

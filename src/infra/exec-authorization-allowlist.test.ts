@@ -162,12 +162,18 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
       if (name === "pwsh ") {
         continue;
       }
-      const allowlist = [
-        {
-          pattern: shell,
-          argPattern: buildCwdBoundHashedArgPattern(shellArgv, cwd, process.platform),
-        },
-      ];
+      const legacy = {
+        pattern: shell,
+        argPattern: buildCwdBoundHashedArgPattern(shellArgv, cwd, process.platform),
+      };
+      if (name === "bash") {
+        const old = await evaluate(command, { ...options, shellArgv, allowlist: [legacy] });
+        expect(old.allowlistSatisfied).toBe(false);
+        expect(result.shellGrant).toBeDefined();
+      } else {
+        expect(result.shellGrant).toBeUndefined();
+      }
+      const allowlist = [result.shellGrant ?? legacy];
       expect(
         (await evaluate(command, { ...options, shellArgv, allowlist })).allowlistSatisfied,
       ).toBe(true);

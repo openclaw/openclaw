@@ -464,18 +464,18 @@ function renderGeneratedHashedArgPatternSubject(argv: string[]): string {
     .join("")}`;
 }
 
-function normalizeGrantCwd(cwd: string, platform?: string | null): string {
-  const effectivePlatform = normalizeLowercaseStringOrEmpty(platform ?? process.platform);
-  const pathApi = effectivePlatform.startsWith("win") ? path.win32 : path.posix;
-  return pathApi.normalize(cwd).replaceAll("\\", "/");
-}
-
 export function buildCwdBoundHashedArgPattern(
   argv: string[],
   cwd: string,
   platform?: string | null,
+  scope: "command" | "shell" = "command",
 ): string {
-  const normalizedCwd = normalizeGrantCwd(cwd, platform);
+  const windows = normalizeLowercaseStringOrEmpty(platform ?? process.platform).startsWith("win");
+  const directory = (windows ? path.win32 : path.posix).normalize(cwd);
+  const normalizedCwd =
+    scope === "shell" && !windows && (directory.includes("\\") || directory.slice(1).includes("/"))
+      ? `shell\x00${directory}`
+      : directory.replaceAll("\\", "/");
   const subject = `${Buffer.byteLength(normalizedCwd, "utf8")}\x00${normalizedCwd}\x00${renderGeneratedHashedArgPatternSubject(argv)}`;
   const digest = crypto.createHash("sha256").update(subject, "utf8").digest("hex");
   return `${CWD_BOUND_HASHED_ARG_PATTERN_PREFIX}${digest}`;
@@ -560,6 +560,7 @@ export function matchAllowlist(
   argv?: string[],
   platform?: string | null,
   cwd?: string,
+  scope: "command" | "shell" = "command",
 ): ExecAllowlistEntry | null {
   if (!entries.length) {
     return null;
@@ -621,7 +622,7 @@ export function matchAllowlist(
       if (cwd === undefined) {
         continue;
       }
-      cwdBoundHash ??= buildCwdBoundHashedArgPattern(argv, cwd, platform);
+      cwdBoundHash ??= buildCwdBoundHashedArgPattern(argv, cwd, platform, scope);
       if (entry.argPattern === cwdBoundHash) {
         return entry;
       }

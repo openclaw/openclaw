@@ -66,6 +66,14 @@ export async function prepareHostExecSpawn(params: {
         ? commandWithShellSnapshot
         : carryShellScript(shell, commandWithShellSnapshot, env),
     ];
+    const expected = params.enforcedShellArgv;
+    if (
+      expected &&
+      (shellArgv.length !== expected.length ||
+        shellArgv.some((arg, index) => arg !== expected[index]))
+    ) {
+      throw new Error("exec denied: approved shell invocation changed before execution");
+    }
     return {
       mode: params.usePty ? ("pty" as const) : ("child" as const),
       argv: params.githubProfileDir

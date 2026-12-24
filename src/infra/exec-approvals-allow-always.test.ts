@@ -409,6 +409,66 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
+it.skipIf(process.platform === "win32")(
+  "retains expansion after resolving a home path",
+  async () => {
+    const f = fixture(true);
+    const env = { ...f.env, HOME: f.dir };
+    const cwd = f.dir;
+    for (const [prefix, target] of [
+      ["~/report", f.exe("report")],
+      ["/bin/bash ~/job.sh", f.write("job.sh")],
+    ] as const) {
+      const allowlist = [
+        { pattern: fs.realpathSync(target), argPattern: f.hash([target, "*.txt"]) },
+      ];
+      for (const [suffix, literal] of [
+        ['*".txt"', false],
+        ["'*.txt'", true],
+      ] as const) {
+        const result = await evaluateShellAllowlistWithAuthorization({
+          command: prefix + " " + suffix,
+          env,
+          cwd,
+          allowlist,
+          safeBins: new Set(),
+        });
+        expect(result.allowlistSatisfied, prefix + suffix).toBe(literal);
+        expect(
+          await resolveAllowAlwaysPatternEntries({ segments: result.segments, env, cwd }),
+        ).toEqual(literal ? allowlist : []);
+      }
+    }
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "keeps PowerShell quoting out of the POSIX command planner",
+  async () => {
+    const f = fixture(true);
+    const pwsh = f.exe("pwsh");
+    simulateInstalledShell(pwsh);
+    const command = "/usr/bin/printf 'a*''b'";
+    const shellArgv = [pwsh, "-NoProfile", "-Command", command];
+    const evaluate = (pattern: string, argv: string[]) =>
+      evaluateShellAllowlistWithAuthorization({
+        command,
+        shellArgv,
+        cwd: f.dir,
+        env: f.env,
+        safeBins: new Set(),
+        allowlist: [{ pattern, argPattern: f.hash(argv) }],
+      });
+    expect(
+      (await evaluate(fs.realpathSync("/usr/bin/printf"), ["/usr/bin/printf", "a*b"]))
+        .allowlistSatisfied,
+    ).toBe(false);
+    expect((await evaluate("/opt/microsoft/powershell/7/pwsh", shellArgv)).allowlistSatisfied).toBe(
+      true,
+    );
+  },
+);
+
 it("keeps hashed arg patterns injective for empty argv tails", () => {
   const tool = "/usr/bin/tool";
   const cwd = "/workspace";

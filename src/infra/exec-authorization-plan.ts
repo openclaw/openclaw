@@ -244,17 +244,18 @@ async function commandSegmentFromStep(
     segment.shellBinding = "unverified";
   }
   const resolved = segment.resolution?.execution.resolvedPath;
-  const expansion = assignment
-    ? step.argv.findIndex((_, position) => {
-        const word = sourceAt(position);
-        if (!word) {
-          return hasUnquotedShellExpansionSource(step.text, zshEquals);
-        }
-        const resolvedHome =
-          (homeScript && position === index) || (homeExecutable && position === 0);
-        return hasUnquotedShellExpansionSource(resolvedHome ? word.slice(1) : word, zshEquals);
-      })
-    : -1;
+  const expansion =
+    assignment || homeExecutable || homeScript
+      ? step.argv.findIndex((_, position) => {
+          const word = sourceAt(position);
+          if (!word) {
+            return hasUnquotedShellExpansionSource(step.text, zshEquals);
+          }
+          const resolvedHome =
+            (homeScript && position === index) || (homeExecutable && position === 0);
+          return hasUnquotedShellExpansionSource(resolvedHome ? word.slice(1) : word, zshEquals);
+        })
+      : -1;
   let blocked =
     (expansion >= 0 && expansion <= Math.max(offset, index)) ||
     (programIndex !== null &&
@@ -330,11 +331,11 @@ async function commandSegmentFromStep(
     } else if (expansion > 0) {
       segment.firstExpansion = expansion;
     }
-  } else if (
-    step.firstExpansion !== undefined &&
-    !(homeScript && step.firstExpansion === index) &&
-    !(homeExecutable && step.firstExpansion === 0)
-  ) {
+  } else if (homeScript || homeExecutable) {
+    if (expansion >= 0) {
+      segment.firstExpansion = expansion;
+    }
+  } else if (step.firstExpansion !== undefined) {
     segment.firstExpansion = step.firstExpansion;
   }
   return segment;

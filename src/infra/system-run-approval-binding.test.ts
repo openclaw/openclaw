@@ -1312,6 +1312,34 @@ describe("mutable file operand binding", () => {
     },
   );
 
+  it("binds a single Node test with built-in reporters and refuses unbound inputs", async () => {
+    await withTempDir("node-reporters-", async (root) => {
+      const cwd = fs.realpathSync(root);
+      const file = path.join(cwd, "one.test.mjs");
+      fs.writeFileSync(file, "");
+      fs.writeFileSync(path.join(cwd, "other.mjs"), "");
+      for (const flags of [
+        ["--test-reporter=spec", "--test"],
+        ["--test", "--test-reporter", "dot"],
+        ["--test", "--test-reporter=tap", "--"],
+      ]) {
+        const argv = ["node", ...flags, "./one.test.mjs"];
+        expect(scriptPaths(await bind({ kind: "argv", argv }, cwd))).toEqual([file]);
+      }
+      for (const tail of [
+        [],
+        ["--test-reporter=./other.mjs", "./one.test.mjs"],
+        ["./one.test.mjs", "other.mjs"],
+        ["*.mjs"],
+      ]) {
+        const argv = ["node", "--test", ...tail];
+        expect(
+          (await prepareSystemRunMutableFileBinding({ command: { kind: "argv", argv }, cwd })).ok,
+        ).toBe(false);
+      }
+    });
+  });
+
   it("distinguishes a Node option value from a script before a loader flag", async () => {
     await withTempDir("openclaw-node-entry-", async (raw) => {
       const cwd = fs.realpathSync(raw);

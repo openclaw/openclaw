@@ -690,14 +690,7 @@ export async function runExecProcess({
       );
     }
     const spawnSpec = await prepareSpawnSpec();
-    const expected = opts.enforcedShellArgv;
-    if (
-      expected &&
-      (spawnSpec.mode === "adapter" ||
-        spawnSpec.cwd !== opts.workdir ||
-        spawnSpec.argv.length !== expected.length ||
-        spawnSpec.argv.some((arg, index) => arg !== expected[index]))
-    ) {
+    if (opts.enforcedShellArgv && (opts.sandbox || spawnSpec.cwd !== opts.workdir)) {
       throw new Error("exec denied: approved shell invocation changed before execution");
     }
     usingPty = spawnSpec.mode === "pty";

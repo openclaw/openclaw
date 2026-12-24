@@ -59,7 +59,10 @@ const RUNTIME_BOOLEAN_OPTIONS = new Set([
   "--bun",
 ]);
 
-export function runtimeOptionKind(option: string, bun: boolean) {
+export function runtimeOptionKind(option: string, bun: boolean, value?: string) {
+  if (!bun && option === "--test-reporter" && /^(?:dot|spec|tap)$/.test(value ?? "")) {
+    return "value";
+  }
   if (RUNTIME_VALUE_OPTIONS.has(option)) {
     return RUNTIME_MODULE_OPTIONS.has(option) ? "module" : "value";
   }
@@ -119,7 +122,9 @@ export function resolveRuntimeScriptPosition(args: readonly string[]): {
     }
     const equals = arg.indexOf("=");
     const option = equals < 0 ? arg : arg.slice(0, equals);
-    const kind = arg.startsWith("-") ? runtimeOptionKind(option, bun) : undefined;
+    const kind = arg.startsWith("-")
+      ? runtimeOptionKind(option, bun, equals < 0 ? args[index + 1] : arg.slice(equals + 1))
+      : undefined;
     if (arg.startsWith("-r") && !arg.startsWith("--") && arg.length > 2) {
       operands.push({ value: arg.slice(2), module: true });
     } else if (kind === "value" || kind === "module") {
@@ -127,9 +132,7 @@ export function resolveRuntimeScriptPosition(args: readonly string[]): {
       if (option === "--cwd") {
         runtimeCwd = bun && runtimeCwd === undefined ? value : null;
       }
-      const builtinReporter =
-        !bun && option === "--test-reporter" && /^(?:dot|spec|tap)$/.test(value);
-      if (kind === "module" && !builtinReporter && (!bun || option !== "--loader")) {
+      if (kind === "module" && (!bun || option !== "--loader")) {
         operands.push({ value, module: true });
       }
     } else if (arg.startsWith("-")) {
