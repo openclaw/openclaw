@@ -36,6 +36,7 @@ export type CliNativeReply = {
   text: string;
   cliSessionId: string;
   externalId: string;
+  tainted?: boolean;
   /** When Claude recorded it, so the canonical copy keeps its native position. */
   timestamp: number;
 };

@@ -223,6 +223,7 @@ export async function persistCliAssistantTranscript(params: {
   timestamp?: number;
   /** Completed native text records; each gets its own native-keyed row, final excluded. */
   nativeReplies?: Iterable<CliNativeReply>;
+  tainted?: boolean;
 }): Promise<{
   owned: boolean;
   cliUsageWrite?: EmbeddedAgentMeta["cliUsageWrite"];
@@ -245,6 +246,7 @@ export async function persistCliAssistantTranscript(params: {
       importedFrom: "claude-cli",
       ...params.nativeIdentity,
     };
+  const metadata = params.tainted ? { ...nativeMetadata, turnTainted: true } : nativeMetadata;
   if (!roomEvent && runParams.persistAssistantTranscript && runParams.sessionKey) {
     if (params.nativeIdentity && params.sourceReplyCheckpointKey) {
       try {
@@ -278,6 +280,7 @@ export async function persistCliAssistantTranscript(params: {
         stopReason: params.stopReason,
         timestamp: reply.timestamp,
         phase: reply.phase,
+        tainted: reply.tainted,
       });
     }
   }
@@ -335,7 +338,7 @@ export async function persistCliAssistantTranscript(params: {
           : null;
       },
       message: {
-        ...(nativeMetadata ? { __openclaw: nativeMetadata } : {}),
+        ...(nativeMetadata || params.tainted ? { __openclaw: metadata } : {}),
         ...buildAssistantMessage({
           model: {
             api: "cli",

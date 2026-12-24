@@ -23,11 +23,7 @@ import { truncateUtf8Suffix } from "../../utils/utf8-truncate.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import { runWithAgentToolSourceExecutionScope } from "../agent-tool-source-execution-guard.js";
 import { readClaudeCompactionResumeCheckpoint } from "../cli-compaction-checkpoint.js";
-import type {
-  CliNativeReplyCallbacks,
-  CliOutput,
-  CliTerminalInterruption,
-} from "../cli-output-contracts.js";
+import type * as Output from "../cli-output-contracts.js";
 import { isClaudeStreamJsonDialect } from "../cli-output-records.js";
 import { transformCliResultText } from "../cli-output-results.js";
 import { createCliJsonlStreamingParser } from "../cli-output-stream.js";
@@ -59,7 +55,7 @@ import type { NodeClaudePlacement, PreparedCliRunContext } from "./types.js";
 const CLI_RUNNER_OUTPUT_PARSE_BYTES = 1024 * 1024;
 const CLI_RUNNER_OUTPUT_TAIL_BYTES = 64 * 1024;
 
-type ExecuteCliProcessOptions = CliNativeReplyCallbacks & {
+type ExecuteCliProcessOptions = Output.CliNativeReplyCallbacks & {
   onPhase?: (phase: "send" | "resolve" | "cleanup") => void;
 };
 
@@ -94,7 +90,7 @@ export async function executeCliProcess(params: {
   cliTurnStartedAt: number;
   observeForkSuccessor: (sessionId: string) => void;
   options?: ExecuteCliProcessOptions;
-}): Promise<CliOutput> {
+}): Promise<Output.CliOutput> {
   const context = params.context;
   const runParams = context.params;
   const failoverContext = {
@@ -112,7 +108,7 @@ export async function executeCliProcess(params: {
   // carries the executed prompt for its reseed receipt as a returned turn does.
   const refuseStream = (
     errorText: string,
-    output: CliOutput | null | undefined,
+    output: Output.CliOutput | null | undefined,
     options?: Parameters<typeof createCliStreamRefusalError>[3],
   ) =>
     createCliStreamRefusalError(
@@ -125,7 +121,7 @@ export async function executeCliProcess(params: {
   const resumeAtArg =
     params.useResume && runParams.cliSessionResumeAt ? params.backend.resumeAtArg : undefined;
   const resumeCheckpointId = params.useResume ? runParams.cliSessionResumeAt : undefined;
-  const createOutputFailoverError = (output: CliOutput): FailoverError | undefined => {
+  const createOutputFailoverError = (output: Output.CliOutput): FailoverError | undefined => {
     if (!output.errorText) {
       return undefined;
     }
@@ -232,7 +228,8 @@ export async function executeCliProcess(params: {
           params.diagnostics?.observeAssistantMessage(message);
         },
         onNativeReplyRejected: params.options?.onNativeReplyRejected,
-        onNativeReply: params.options?.onNativeReply,
+        onNativeReply: (reply) =>
+          params.options?.onNativeReply?.({ ...reply, tainted: context.turnTaint?.observed }),
         onNativeReplyPhase: params.options?.onNativeReplyPhase,
         onUsage: params.diagnostics?.observeUsage,
         onAttributedSubagentProgress: (parentToolUseId) => {
@@ -317,7 +314,7 @@ export async function executeCliProcess(params: {
   let nodeRunAbortSignal: AbortSignal | undefined;
   let nodeRunTruncated = false;
   const pluginTimeout: { error?: FailoverError } = {};
-  let terminalInterruption: CliTerminalInterruption | undefined;
+  let terminalInterruption: Output.CliTerminalInterruption | undefined;
   let result: RunExit;
   runParams.assertCurrent?.();
   params.diagnostics?.observeRequestPayload(params.stdin ?? params.argsPrompt ?? "");

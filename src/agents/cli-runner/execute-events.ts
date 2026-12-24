@@ -273,9 +273,18 @@ export function createCliEventHandlers(params: {
     }
     if (emitLiveEvents) {
       const strippedName = stripOpenClawMcpToolPrefix(event.name);
-      const resultContentSource = tracked
-        ? context.resultContentSourceByToolName?.get(strippedName)
-        : undefined;
+      const resultContentSource =
+        tracked && loopbackOutcome?.outcome !== "blocked"
+          ? (context.resultContentSourceByToolName?.get(strippedName) ??
+            (context.backendResolved
+              .projectNativeToolAuthority?.([event.name])
+              .some((capability) => capability === "web_search" || capability === "web_fetch")
+              ? "network"
+              : undefined))
+          : undefined;
+      if (resultContentSource && context.turnTaint) {
+        context.turnTaint.observed = true;
+      }
       const startedArgs = startedCall?.args;
       const planUpdate =
         tracked &&

@@ -255,6 +255,7 @@ export type PreparedCliRunContext = {
   /** Set after bootstrap; sent as current-turn context so the system prompt stays cacheable. */
   contextEngineSystemPromptAddition?: string;
   promptContext?: CliBackendPromptContext;
+  turnTaint?: { observed: boolean };
   submittedUserTurns?: NonNullable<RunCliAgentParams["userTurnTranscriptRecorder"]>[];
   /** Logical model input retained for policy/observation hooks when transport context is separate. */
   promptForHooks?: string;

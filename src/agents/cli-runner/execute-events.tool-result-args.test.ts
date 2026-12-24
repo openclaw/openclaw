@@ -62,6 +62,30 @@ function eventFixture(context: PreparedCliRunContext, tracking = buildToolTracki
   return { handlers, events, start, emitResult, data };
 }
 
+it("does not mark blocked or display-only web results as received content", () => {
+  const context = buildContext("web-provenance");
+  context.turnTaint = { observed: false };
+  context.resultContentSourceByToolName = new Map([["web_fetch", "network"]]);
+  const tracking = buildToolTracking();
+  vi.mocked(tracking.resolveCliLoopbackTerminalOutcome).mockImplementation((id) =>
+    id === "blocked" ? { outcome: "blocked", deniedReason: "policy" } : undefined,
+  );
+  const { handlers, start, emitResult } = eventFixture(context, tracking);
+  const name = "mcp__openclaw__web_fetch";
+  start("blocked", name);
+  emitResult("blocked", name, true);
+  handlers.emitCliDisplayToolResult({
+    toolCallId: "display",
+    name,
+    isError: false,
+    result: "preview",
+  });
+  expect(context.turnTaint.observed).toBe(false);
+  start("received", name);
+  emitResult("received", name, false, "Page text");
+  expect(context.turnTaint.observed).toBe(true);
+});
+
 function captureCompletions(matcher: readonly [string, ...string[]] = ["exec", "web_fetch"]) {
   const observed: unknown[] = [];
   initializeGlobalHookRunner(

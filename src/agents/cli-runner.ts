@@ -252,6 +252,7 @@ async function runPreparedCliAgentOwned(
   const hasAgentEndHooks = hookRunner?.hasHooks("agent_end") === true;
   const hasBeforeAgentRunHooks = hookRunner?.hasHooks("before_agent_run") === true;
   const needsHookHistory = hasLlmInputHooks || hasAgentEndHooks || hasBeforeAgentRunHooks;
+  const turnTaint = (context.turnTaint = { observed: false });
   context.submittedUserTurns = hasAgentEndHooks ? [] : undefined;
   let historyMessages: unknown[] = [];
   let promptImages: ImageContent[] | undefined;
@@ -599,6 +600,7 @@ async function runPreparedCliAgentOwned(
           usage: pricedUsage.usage,
           stopReason: resolveCliAssistantStopReason(output),
           yielded: output.yielded,
+          tainted: turnTaint.observed,
         });
         // Delivered-failure settlement also consumes this decision if finalization throws.
         if (assistantTranscript.cliUsageWrite) {
