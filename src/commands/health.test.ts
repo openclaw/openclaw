@@ -284,14 +284,17 @@ describe("healthCommand", () => {
     },
   );
 
-  it("surfaces unhealthy secondary accounts without an explicit account binding", async () => {
-    const snapshot = multiAccountHealth({ healthState: "blocked" });
+  it.each([
+    { healthState: "blocked", linked: true },
+    { healthState: "logged-out", linked: false },
+  ])("surfaces a $healthState secondary account without an explicit binding", async (account) => {
+    const snapshot = multiAccountHealth(account);
     listReadOnlyChannelPluginsForConfigMock.mockReturnValueOnce([
       { id: "matrix", config: { listAccountIds: () => ["main", "alerts"] } },
     ]);
 
     const output = await renderHealth(snapshot, { timeoutMs: 1000 });
-    expect(output).toContain("Matrix: blocked");
+    expect(output).toContain(`Matrix: ${account.healthState}`);
     expect(output).not.toContain("Matrix: ok");
   });
 

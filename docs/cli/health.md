@@ -31,6 +31,8 @@ agent's accounts, not a new one.
 
 - A stopped channel shows its startup error when there is one. A disabled account
   shows `disabled`.
+- A channel shows `logged-out` when an enabled, configured account has logged out,
+  even if the primary account is healthy.
 - Text output lists up to 20 plugin problems.
 - A **delivery queue warning** counts messages that could not be sent or processed.
   Its age is that of the oldest failure. To inspect or retry incoming messages, use
