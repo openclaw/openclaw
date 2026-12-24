@@ -19,7 +19,7 @@ import { resolvePinnedHostnameWithPolicy } from "openclaw/plugin-sdk/ssrf-runtim
 import { asOptionalRecord as record } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import plugin, { getMcpEventsDiagnostics } from "../index.js";
-import { resolveMcpEventsConfig } from "./config.js";
+import { preflightCallbackOrigin, resolveMcpEventsConfig } from "./config.js";
 import { createCallbackHandler } from "./http.js";
 import { parseSubscriptionResult } from "./protocol.js";
 import { McpEventsService } from "./service.js";
@@ -85,6 +85,18 @@ function signed(secret: string, body: string, id: string, signedAt = epoch) {
     "webhook-signature": "v1," + signature,
     "x-mcp-subscription-id": "unsigned-routing-hint-is-not-authority",
   };
+}
+
+async function resolveCallbackHostTo(address: string) {
+  const ssrf = await vi.importActual<typeof import("openclaw/plugin-sdk/ssrf-runtime")>(
+    "openclaw/plugin-sdk/ssrf-runtime",
+  );
+  vi.mocked(resolvePinnedHostnameWithPolicy).mockImplementationOnce((hostname, params) =>
+    ssrf.resolvePinnedHostnameWithPolicy(hostname, {
+      ...params,
+      lookupFn: async () => [{ address, family: address.includes(":") ? 6 : 4 }],
+    }),
+  );
 }
 
 describe("MCP Events callback and subscription lifecycle", () => {
@@ -447,15 +459,7 @@ describe("MCP Events callback and subscription lifecycle", () => {
   });
 
   async function startWithTailnetOrigin(config: Record<string, unknown>) {
-    const ssrf = await vi.importActual<typeof import("openclaw/plugin-sdk/ssrf-runtime")>(
-      "openclaw/plugin-sdk/ssrf-runtime",
-    );
-    vi.mocked(resolvePinnedHostnameWithPolicy).mockImplementationOnce((hostname, params) =>
-      ssrf.resolvePinnedHostnameWithPolicy(hostname, {
-        ...params,
-        lookupFn: async () => [{ address: "100.101.102.103", family: 4 }],
-      }),
-    );
+    await resolveCallbackHostTo("100.101.102.103");
     current = new McpEventsService({
       ...deps,
       config: resolveMcpEventsConfig({
@@ -881,11 +885,60 @@ it.each([
   );
 });
 
-it.each(["true", 1])("refuses a non-boolean allowPrivateCallbackOrigin: %s", (value) => {
+it.each(["true", 1, null])("refuses a non-boolean allowPrivateCallbackOrigin: %s", (value) => {
   expect(() =>
     resolveMcpEventsConfig({
       callbackOrigin: "https://gateway.example.ts.net",
       allowPrivateCallbackOrigin: value,
     }),
   ).toThrow("MCP Events allowPrivateCallbackOrigin must be a boolean");
+});
+
+it.each([
+  ["tailnet", "100.101.102.103", true],
+  ["tailnet", "fd7a:115c:a1e0::1", true],
+  ["RFC 1918", "192.168.1.20", true],
+  ["loopback", "127.0.0.1", false],
+  ["link-local", "169.254.10.10", false],
+  ["cloud metadata", "169.254.169.254", false],
+  ["cloud metadata", "100.100.100.200", false],
+  ["cloud metadata", "fd00:ec2::254", false],
+])(
+  "trusts the callback host only for private answers: %s address %s",
+  async (_kind, address, allowed) => {
+    const preflight = async (allowPrivateCallbackOrigin: boolean) => {
+      await resolveCallbackHostTo(address);
+      return preflightCallbackOrigin(
+        resolveMcpEventsConfig({
+          callbackOrigin: "https://gateway.example.ts.net",
+          allowPrivateCallbackOrigin,
+        }),
+        new AbortController().signal,
+      );
+    };
+    const blocked = "Blocked: resolves to private/internal/special-use IP address";
+    await expect(preflight(false)).rejects.toThrow(blocked);
+    if (allowed) {
+      await expect(preflight(true)).resolves.toBeUndefined();
+    } else {
+      await expect(preflight(true)).rejects.toThrow(blocked);
+    }
+  },
+);
+
+it("accepts a loopback callback host only when the operator names it and allows private origins", async () => {
+  const preflight = async (allowPrivateCallbackOrigin: boolean) => {
+    await resolveCallbackHostTo("127.0.0.1");
+    return preflightCallbackOrigin(
+      resolveMcpEventsConfig({
+        callbackOrigin: "https://localhost:8444",
+        allowPrivateCallbackOrigin,
+      }),
+      new AbortController().signal,
+    );
+  };
+  await expect(preflight(false)).rejects.toThrow(
+    "Blocked hostname or private/internal/special-use IP address",
+  );
+  await expect(preflight(true)).resolves.toBeUndefined();
 });

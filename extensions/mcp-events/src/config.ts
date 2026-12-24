@@ -1,6 +1,6 @@
 import {
   resolvePinnedHostnameWithPolicy,
-  ssrfPolicyFromDangerouslyAllowPrivateNetwork,
+  ssrfPolicyFromHttpBaseUrlAllowedHostname,
 } from "openclaw/plugin-sdk/ssrf-runtime";
 import { asOptionalRecord as record } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { canonicalArguments } from "./protocol.js";
@@ -13,7 +13,7 @@ export type McpEventsConfig = {
 
 export function resolveMcpEventsConfig(value: unknown): McpEventsConfig {
   const config = record(value);
-  const allowPrivateCallbackOrigin = config?.allowPrivateCallbackOrigin ?? false;
+  const { allowPrivateCallbackOrigin = false } = config ?? {};
   if (typeof allowPrivateCallbackOrigin !== "boolean") {
     throw new Error("MCP Events allowPrivateCallbackOrigin must be a boolean");
   }
@@ -59,7 +59,9 @@ export async function preflightCallbackOrigin(
 ): Promise<void> {
   const url = new URL(callbackOrigin);
   await resolvePinnedHostnameWithPolicy(url.hostname, {
-    policy: ssrfPolicyFromDangerouslyAllowPrivateNetwork(allowPrivateCallbackOrigin),
+    policy: allowPrivateCallbackOrigin
+      ? ssrfPolicyFromHttpBaseUrlAllowedHostname(callbackOrigin)
+      : undefined,
     signal,
   });
 }
