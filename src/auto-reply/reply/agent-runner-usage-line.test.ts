@@ -1,3 +1,4 @@
+import { calculateUsageCost } from "@openclaw/llm-core";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import {
@@ -86,6 +87,78 @@ it.each([
     expect(line).toBe(`90/${lastRate}/2000`);
   },
 );
+
+it.each([
+  {
+    name: "known subtotal",
+    tokens: { input: 1_008_000, cacheWrite: 3 },
+    suffix: " · cache 0 cached / 3 new · est ≥$1.50",
+  },
+  {
+    name: "no known price",
+    tokens: { cacheWrite: 3 },
+    suffix: " · cache 0 cached / 3 new · est ≥$0.50",
+  },
+])("reports a turn with unpriced tokens and $name", async ({ tokens, suffix }) => {
+  const rates = { input: 1, output: 0, cacheRead: 0, cacheWrite: 0 };
+  const unpriced = normalizeUsage({
+    ...tokens,
+    cost: calculateUsageCost(tokens, { ...rates, unpriced: ["cacheWrite"] }),
+  });
+  const billed = normalizeUsage({
+    input: 10,
+    cost: { total: 0.5, totalOrigin: "provider-billed" },
+  });
+  const usage = createUsageAccumulator();
+  const diagnosticUsage = createUsageAccumulator();
+  await mergeCompletedAgentUsage({
+    usage,
+    diagnosticUsage,
+    config: {},
+    agentMetas: [unpriced, billed].map((call) => ({
+      sessionId: "test",
+      provider: "minimax",
+      model: "MiniMax-M4",
+      usage: call,
+    })),
+  });
+  const completed = buildCompletedAgentUsageMeta(usage, diagnosticUsage);
+  expect(completed.costUsd).toBeUndefined();
+  const line = await resolveResponseUsageLine({
+    config: { messages: { responseUsage: "full" } },
+    usage: completed.usage,
+    preparePricing: () => {
+      throw new Error("already priced");
+    },
+  });
+  expect(line?.split(" out")[1]).toBe(suffix);
+});
+
+it.each([
+  { name: "some", unpriced: ["cacheWrite" as const], cost: " · est ≥$1.50" },
+  { name: "all", unpriced: ["input" as const, "cacheWrite" as const], cost: "" },
+])("prices raw usage when $name of its rates are unknown", async ({ unpriced, cost }) => {
+  const rates = { input: 1, output: 0, cacheRead: 0, cacheWrite: 0, unpriced };
+  const config: OpenClawConfig = {
+    messages: { responseUsage: "full" },
+    models: {
+      providers: {
+        fixture: {
+          baseUrl: "https://fixture.example/v1",
+          models: [modelDefinition("raw", { cost: rates })],
+        },
+      },
+    },
+  };
+  const line = await resolveResponseUsageLine({
+    config,
+    provider: "fixture",
+    model: "raw",
+    usage: { input: 1_508_000, output: 0, cacheWrite: 3 },
+    preparePricing: () => captureModelCostPricing(config, "/synthetic/usage-raw-agent"),
+  });
+  expect(line).toBe(`Usage: 1.5m in / 0 out · cache 0 cached / 3 new${cost}`);
+});
 
 it("shows a lower bound when one call in a completed turn has an unpriced search", async () => {
   const search = normalizeUsage({ input: 10, output: 2, cost: { total: 0.25, status: "partial" } });

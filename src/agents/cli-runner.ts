@@ -736,6 +736,18 @@ async function runPreparedCliAgentOwned(
           usedHistoryPrompt,
           userTurnHandled,
         });
+        const { status: costStatus, total: costTotal } = pricedUsage.usage.cost;
+        if (
+          runResult.meta.agentMeta?.usage &&
+          (costStatus === "partial" || costStatus === "unavailable")
+        ) {
+          // Raw usage would be priced again later, without the child calls or their missing prices.
+          runResult.meta.agentMeta.usage = {
+            ...runResult.meta.agentMeta.usage,
+            cost: costTotal > 0 ? { total: costTotal } : undefined,
+            costStatus: costTotal > 0 ? "partial" : "unavailable",
+          };
+        }
         if (childUsage && runResult.meta.agentMeta) {
           const { totalTokens: _pricedTotal, ...buckets } = pricedUsage.usage;
           const parent = output.diagnosticUsage;

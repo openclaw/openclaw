@@ -8,7 +8,7 @@ read_when:
   - You want one place to find the currently documented experimental flags
 ---
 
-Experimental features are previews. They can change faster than stable features, and most are off by default. Try them in a small setup first.
+Experiments can change quickly. Most are off by default. Try them in a small setup first.
 
 All [plugin APIs](/plugins/sdk-overview#api-stability) are also experimental, but need no Labs switch. Native plugin UI is on for enabled plugins. To turn off user-installed browser code, use the [advanced opt-out](/plugins/feature-plugins#enable-custom-plugin-ui).
 
@@ -21,12 +21,12 @@ All [plugin APIs](/plugins/sdk-overview#api-stability) are also experimental, bu
 | This computer’s desktop | `desktop.host.enabled`                                                  | You want to watch or control the Gateway host through its VNC or Screen Sharing server                                            | [Desktop](/gateway/configuration-reference#desktop)                                                        |
 | OpenClaw ID             | `gateway.openclawId.enabled`                                            | You want to open this claw from your other devices through OpenClaw ID, without opening a port                                    | [OpenClaw ID remote access](#openclaw-id-remote-access)                                                    |
 | Speech bubbles          | `gateway.controlUi.experimental.chatBubbles`                            | You want to try conversation bubbles and compact activity; Home defaults on while the lab is enabled                              | [Chat](/web/control-ui/chat)                                                                               |
-| Local embeddings        | `agents.defaults.experimental.localEmbeddings`                          | Find chats by meaning when word search finds nothing                                                                              | [Local embeddings](#local-embeddings)                                                                      |
+| Local embeddings        | `agents.defaults.experimental.localEmbeddings`                          | Find chats by meaning                                                                                                             | [Local embeddings](#local-embeddings)                                                                      |
 | Usage-ranked tool index | `agents.defaults.experimental.usageRankedToolIndex`                     | You want frequently and recently used tools to take priority in bounded prompt indexes                                            | [Usage-ranked tool index](#usage-ranked-tool-index)                                                        |
 
 ## Control UI Labs
 
-Open **Settings → Labs** to switch experiments on or off. A change saves to the Gateway config and applies without a restart.
+**Settings → Labs** saves changes immediately without a restart.
 
 - **Audio recordings** is off by default. Turn it on to [send mic clips](/web/control-ui/chat#send-a-recording) to compatible models. When off, the mic dictates text; you can still upload files and play recordings.
 - **Cloud device desktop** controls access to existing desktop-capable workers. Changing a profile’s `settings.desktop` affects only newly provisioned workers.
@@ -43,9 +43,9 @@ These features have left Labs:
 
 ## Local embeddings
 
-When word search misses, **Related chats** suggests up to five chats across languages using titles and openings. It skips incognito chats.
+When word search finds nothing, **Related chats** compares titles and openings across languages, excluding incognito chats.
 
-First use downloads and verifies [Blink](https://huggingface.co/minishlab/blink-multilingual-64M-int8/tree/6221f95907a4522e78e9e7663ec65bf86edcffa7) (76 MB, checked 2026-12-23). Searches and [plugin comparisons](/plugins/sdk-runtime/models#local-embeddings) run locally. Deleting a chat, disabling the feature or restarting clears the in-memory cache. The model stays downloaded.
+First use downloads [Blink](https://huggingface.co/minishlab/blink-multilingual-64M-int8/tree/6221f95907a4522e78e9e7663ec65bf86edcffa7) (76 MB, checked 2026-12-23). Search and [plugin comparisons](/plugins/sdk-runtime/models#local-embeddings) run locally. Deleting a chat, restarting or disabling clears vectors but keeps Blink.
 
 ## Usage-ranked tool index
 
@@ -164,16 +164,20 @@ No service URL has a production default yet. The Gateway reports `unconfigured` 
 
 ### Turn on remote access
 
-1. With the lab on, open the account menu (your avatar, bottom left of the sidebar) and choose **Sign in with OpenClaw ID**.
-2. Choose **Turn on remote access**. If setup asks for a **Link code**, get one from **Add a claw** at `https://claws.<loaderDomain>/link`.
-3. Save the recovery kit (`OCK1-…`) and confirm that you saved it. The kit never leaves the browser.
-4. Setup links the claw and approves this browser as an owner device. The address is `<name>-<account tag>.<loaderDomain>`. Without a link code, the claw is linked locally and you can publish it later.
+1. Open the account menu (your avatar, bottom left).
+   - **v1:** choose **Sign in with OpenClaw ID**, then **Turn on remote access**. If setup asks for a **Link code**, get one from **Add a claw** at `https://claws.<loaderDomain>/link`.
+   - **v2:** choose **Set up remote access**, then sign in.
+2. Choose a name. The address is `<name>-<account tag>.<loaderDomain>`.
+3. Save the recovery kit (`OCK1-…` on v1, `OCK2-…` on v2) and confirm that you saved it. The kit never leaves the browser.
+4. Finish setup. V1 approves this browser as an owner device; without a link code, you publish the claw later. On v2, add your first remote browser with the kit.
 
 You can do this on the computer that runs the claw (direct loopback), or as an **admin** through a personal sign-in such as Tailscale Serve, Cloudflare Access, another trusted proxy, or an enterprise principal. It is refused for shared token or password connections over the network, members, non-administrators, and connections over the OpenClaw ID tunnel.
 
-Through a personal sign-in, setup also tries to [link OpenClaw ID to your profile](#link-openclaw-id-to-your-profile). If it cannot, [invite yourself to your existing profile](#invite-someone-who-already-has-a-profile) from an approved owner browser, with your current role.
+Through a personal sign-in, setup also tries to [link OpenClaw ID to your profile](#link-openclaw-id-to-your-profile). If it cannot, on v1 [invite yourself to your existing profile](#invite-someone-who-already-has-a-profile) from an approved owner browser, with your current role. On v2, your devices appear as the shared owner.
 
 The Gateway log records who ran each step (`openclaw-id: remote access …`).
+
+V2 is offered when you [select it](/gateway/config-gateway#openclaw-id-protocol). Setup needs HTTPS or localhost and refuses an OpenClaw ID linked to another profile. Upgrades and resets need a local connection. Without a personal sign-in, [connect over SSH](/gateway/remote#set-up-openclaw-id-over-ssh).
 
 ### Sign in with OpenClaw ID
 
@@ -189,10 +193,10 @@ Signing in alone grants no access. The Mac app keeps its own account, separate f
 
 ### Link OpenClaw ID to your profile
 
-Through a personal sign-in, choose **Settings → Profile → Identity → OpenClaw ID → Link**. If you already signed in with OpenClaw ID here, you may not need a second code.
+Through a personal sign-in, choose **Settings → Profile → Identity → OpenClaw ID → Link**. You may not need a second code.
 
 - Your OpenClaw ID email must be verified and match the email you connected with (your Tailscale login or trusted-proxy identity). Email aliases on your profile do not count.
-- If the emails differ, or your sign-in is not an email address, ask an owner to [invite you to your existing profile](#invite-someone-who-already-has-a-profile).
+- Otherwise, unless you own the claw on v2, ask an owner to [invite you to your existing profile](#invite-someone-who-already-has-a-profile).
 - An account links to one profile only. Linking one that belongs to another profile is refused. Merging profiles in **Users** keeps the link.
 
 Once the claw's owner account is linked to your profile, owner devices appear as you instead of the shared owner. Linking does not change permissions. **Unlink** returns owner devices to the shared owner on their next connection; sessions they already created do not change.
