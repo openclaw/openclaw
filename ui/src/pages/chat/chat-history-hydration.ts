@@ -135,7 +135,10 @@ function confirmsCompletedTurn(
 
 export type RecoveredChatHistory = {
   response: ObservedChatHistoryResponse;
+  inputRunIds: string[];
+  turn?: ReturnType<typeof captureChatHistoryRun>;
   beforeReset?: ReturnType<typeof getChatSessionProjection>;
+  beforeCursorRead?: ReturnType<typeof getChatSessionProjection>;
 };
 
 export async function hydrateChatHistory(
@@ -170,15 +173,34 @@ export async function hydrateChatHistory(
     (!recoveryScope ||
       (!client.offlineRecoveryRetired && client.recoveryScope === recoveryScope)) &&
     acceptsHistoryResult(state, ownership);
-  const captureRun = () => captureChatHistoryRun(state, isCurrent);
   const readRuns = () => readRunProjections(state, sessionKey, requestAgentId);
   const previousRunProjections = readRuns();
   const previousRunId = state.chatRunId;
-  const turn = method === "chat.history" ? captureRun() : undefined;
+  const currentTurn =
+    method === "chat.history" ? captureChatHistoryRun(state, isCurrent) : undefined;
+  const turn =
+    currentTurn?.runId === recovered?.turn?.runId &&
+    currentTurn?.sessionId === recovered?.turn?.sessionId
+      ? currentTurn
+      : (recovered?.turn ?? currentTurn);
+  const cursorRead = readChatHistoryCursor(state) !== undefined;
+  // A completed live turn can precede the retry, but its owned cursor can still be rejected.
+  const captureRun = () =>
+    captureChatHistoryRun(state, isCurrent) ??
+    (cursorRead &&
+    turn &&
+    isCurrent() &&
+    !state.chatRunId &&
+    state.currentSessionId === turn.sessionId &&
+    readRuns()[turn.runId]?.status === "completed" &&
+    hasCompletedReply(state.chatMessages, turn.runId)
+      ? turn
+      : undefined);
   const originalLeaf = state.chatDisplayedLeafEntryId;
   const originalCursor = state.chatHistoryCursor;
   let recovery: ChatHistoryRecovery | undefined;
   let beforeReset = recovered?.beforeReset;
+  let beforeCursorRead = recovered?.beforeCursorRead;
   let recovering = false;
   const release = () => {
     if (requests.historyRead === read) {
@@ -293,9 +315,14 @@ export async function hydrateChatHistory(
     if (method === "chat.startup" && !inputRunIds.length && requests.initialHistory?.isCurrent()) {
       inputRunIds = readChatInputRunIds(state);
     }
-    const cursor = readChatHistoryCursor(state);
+    let cursor = readChatHistoryCursor(state);
     const receipt = state.chatHistoryCursor;
-    let beforeCursorRead = cursor === undefined ? undefined : getChatSessionProjection(state);
+    const rejected = receipt && rejectedCursors.get(receipt);
+    if (rejected?.client === client && rejected.connectionEpoch === connectionEpoch) {
+      beforeReset ??= rejected.projection;
+      cursor = undefined;
+    }
+    beforeCursorRead ??= cursor === undefined ? undefined : getChatSessionProjection(state);
     const compactReceipt = matchesOpeningReceipt(true);
     const compactOpening = shouldRequestCompactOpening(state, compactReceipt);
     let compactPageRequested = compactOpening && (cursor === undefined || compactReceipt);
@@ -733,11 +760,12 @@ export async function hydrateChatHistory(
       timedOutTurn &&
       (!isCurrent() ||
         requests.historyLoad.phase !== "in-flight" ||
-        state.currentSessionId !== timedOutTurn.sessionId ||
-        (!beforeReset && settled()))
+        state.currentSessionId !== timedOutTurn.sessionId)
     ) {
       return undefined;
     }
+    const requiredReset = Boolean(beforeReset || requests.windowReset?.isCurrent());
+    const suppressed = Boolean(timedOutTurn && !requiredReset && settled());
     const failure = {
       phase: "failed",
       sessionKey,
@@ -750,8 +778,10 @@ export async function hydrateChatHistory(
         isRetryableChatReadError(err, method) ||
         (err instanceof GatewayRequestError && err.retryable),
     } as const;
-    setChatHistoryLoad(state, failure);
-    if (timedOutTurn && recovery) {
+    const waiting = suppressed ? ({ phase: "idle" } as const) : failure;
+    setChatHistoryLoad(state, waiting);
+    // Keep a cursor retry long enough to observe an authoritative reset, even without a warning.
+    if (timedOutTurn && recovery && (!suppressed || beforeCursorRead)) {
       recovering = true;
       void recovery
         .then(
@@ -759,10 +789,31 @@ export async function hydrateChatHistory(
             if (
               observation?.run?.runId !== timedOutTurn.runId ||
               observation.run.sessionId !== timedOutTurn.sessionId ||
-              requests.historyLoad !== failure ||
+              requests.historyLoad !== waiting ||
               !isCurrent() ||
               state.chatDisplayedLeafEntryId !== originalLeaf ||
-              state.chatHistoryCursor !== originalCursor ||
+              state.chatHistoryCursor !== originalCursor
+            ) {
+              return;
+            }
+            if (
+              isHistoryCursor(result) &&
+              result.kind === "reset" &&
+              beforeCursorRead &&
+              !beforeReset
+            ) {
+              if ((timedOutTurn.isCurrent() && observation.run.isCurrent()) || settled()) {
+                recover({
+                  response: { ...result, observation },
+                  inputRunIds,
+                  turn,
+                  beforeCursorRead,
+                });
+              }
+              return;
+            }
+            if (
+              suppressed ||
               (beforeReset && isHistoryCursor(result)) ||
               !confirmsCompletedTurn(result, timedOutTurn.sessionId, timedOutTurn.runId)
             ) {
@@ -770,9 +821,9 @@ export async function hydrateChatHistory(
             }
             if (
               (timedOutTurn.isCurrent() && observation.run.isCurrent()) ||
-              (beforeReset && settled())
+              (requiredReset && settled())
             ) {
-              recover({ response: { ...result, observation }, beforeReset });
+              recover({ response: { ...result, observation }, inputRunIds, turn, beforeReset });
             } else if (settled()) {
               setChatHistoryLoad(state, { phase: "idle" });
             }

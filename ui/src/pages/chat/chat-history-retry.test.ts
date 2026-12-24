@@ -16,6 +16,7 @@ import { handleChatGatewayEvent } from "./chat-gateway.ts";
 import { loadOlderChatHistoryPage, requestSharedHistory } from "./chat-history-request.ts";
 import { isRetryableChatReadError } from "./chat-history-retry.ts";
 import {
+  chatHistoryRequests,
   getChatHistoryLoadState,
   isChatHistoryRetrying,
   retireChatHistoryRead,
@@ -23,6 +24,7 @@ import {
 } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
+import { applyChatPendingInputs, getChatPendingInputs } from "./chat-pending-inputs.ts";
 import { getChatSessionProjection, publishChatSessionProjection } from "./history-merge.ts";
 import {
   cacheChatSessionSnapshot,
@@ -649,6 +651,360 @@ describe("shared chat history transient recovery", () => {
       expect(state.chatHistoryPagination.hasMore).toBe(false);
       expect(getChatHistoryLoadState(state).phase).toBe("committed");
       expect(reads().some(({ method }) => method === "chat.send")).toBe(false);
+    },
+  );
+
+  it.each(["late", "manual"] as const)(
+    "keeps Retry for a window reset and recovers by %s",
+    async (recovery) => {
+      const { client, socket, reads, reply } = await connectHistoryClient();
+      const state = makeChatHost({
+        client,
+        sessionKey: "main",
+        currentSessionId: "s",
+        chatRunId: "run",
+        chatMessages: [{ role: "user", content: "Earlier" }],
+      });
+      chatHistoryRequests(state).windowReset = { isCurrent: () => true };
+      const history = () => reads().filter((frame) => frame.method === "chat.history");
+      const loading = loadChatHistory(state, { deferBranches: true });
+      await vi.advanceTimersByTimeAsync(31_000);
+      reply(history()[0].id, []);
+      await vi.advanceTimersByTimeAsync(17_000);
+      handleChatGatewayEvent(state, {
+        sessionKey: "main",
+        runId: "run",
+        state: "final",
+        seq: 1,
+        message: { role: "assistant", content: "Finished" },
+      });
+      await vi.advanceTimersByTimeAsync(12_000);
+      await loading;
+      expect(getChatHistoryLoadState(state)).toMatchObject({ phase: "failed", retryable: true });
+      expect(history()).toHaveLength(2);
+      const manual =
+        recovery === "manual" ? loadChatHistory(state, { deferBranches: true }) : undefined;
+      const target = history().at(-1)!;
+      expect(target.params).not.toHaveProperty("cursor");
+      socket.emitMessage(
+        gatewaySuccessFrame(target.id, {
+          sessionInfo: { key: "main", sessionId: "s", status: "done", lastRunId: "run" },
+          messages: [
+            {
+              role: "assistant",
+              content: "Finished",
+              stopReason: "stop",
+              __openclaw: { id: "saved", seq: 1, runId: "run" },
+            },
+          ],
+          hasMore: false,
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.dynamicImportSettled();
+      await manual;
+      expect(getChatHistoryLoadState(state).phase).toBe("committed");
+      expect(state.chatMessages.at(-1)).toMatchObject({ content: "Finished" });
+      expect(reads().some(({ method }) => method === "chat.send")).toBe(false);
+    },
+  );
+
+  it.each([
+    "complete",
+    "no final",
+    "final before retry",
+    "final after deadline",
+    "denied",
+    "timeout",
+    "timeout then late",
+    "timeout then manual",
+    "hidden",
+    "superseded",
+    "new turn",
+    "new session",
+    "new connection",
+    "changed leaf",
+  ] as const)(
+    "handles a late cursor reset after a settled foreground deadline: %s",
+    async (outcome) => {
+      const { client, socket, reads, reply } = await connectHistoryClient();
+      const stale = { role: "assistant", content: "Stale", __openclaw: { id: "stale", seq: 1 } };
+      const state = makeChatHost({
+        client,
+        sessionKey: "main",
+        currentSessionId: "s",
+        chatRunId: "run",
+        chatMessages: [stale],
+        chatHistoryPagination: { hasMore: false, totalMessages: 1 },
+      });
+      setChatHistoryCursor(state, "cursor");
+      const history = () => reads().filter((frame) => frame.method === "chat.history");
+      const loading = loadChatHistory(state, { deferBranches: true });
+      const finish = () =>
+        handleChatGatewayEvent(state, {
+          sessionKey: "main",
+          runId: "run",
+          state: "final",
+          seq: 1,
+          message: { role: "assistant", content: "Finished" },
+        });
+      await vi.advanceTimersByTimeAsync(20_000);
+      if (outcome === "final before retry") {
+        finish();
+      }
+      await vi.advanceTimersByTimeAsync(11_000);
+      expect(history()).toHaveLength(2);
+      reply(history()[0].id, []);
+      await vi.advanceTimersByTimeAsync(17_000);
+      if (
+        outcome !== "final before retry" &&
+        outcome !== "final after deadline" &&
+        outcome !== "no final"
+      ) {
+        finish();
+      }
+      await vi.advanceTimersByTimeAsync(12_000);
+      await loading;
+      expect(client.connected).toBe(true);
+      if (outcome === "final after deadline") {
+        expect(getChatHistoryLoadState(state)).toMatchObject({ phase: "failed", retryable: true });
+        await vi.advanceTimersByTimeAsync(50);
+        finish();
+      } else if (outcome === "no final") {
+        expect(getChatHistoryLoadState(state)).toMatchObject({ phase: "failed", retryable: true });
+      } else {
+        expect(getChatHistoryLoadState(state).phase).not.toBe("failed");
+      }
+      await vi.advanceTimersByTimeAsync(outcome === "final after deadline" ? 75 : 125);
+      if (outcome === "hidden") {
+        retireChatHistoryRead(state);
+      } else if (outcome === "new turn") {
+        state.chatRunId = "next-run";
+      } else if (outcome === "new session") {
+        state.currentSessionId = "replacement";
+      } else if (outcome === "new connection") {
+        state.connectionEpoch++;
+      } else if (outcome === "changed leaf") {
+        state.chatDisplayedLeafEntryId = "other-leaf";
+      } else if (outcome === "superseded") {
+        const newer = loadChatHistory(state, { deferBranches: true });
+        socket.emitMessage({
+          type: "res",
+          id: history()[2].id,
+          ok: false,
+          error: { code: "PERMISSION_DENIED", message: "Newer failure" },
+        });
+        await newer;
+      }
+      const expectedReads = history().length;
+      socket.emitMessage(
+        gatewaySuccessFrame(history()[1].id, { kind: "reset", reason: "transcript-edit" }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      if (
+        [
+          "hidden",
+          "superseded",
+          "new turn",
+          "new session",
+          "new connection",
+          "changed leaf",
+        ].includes(outcome)
+      ) {
+        expect(history()).toHaveLength(expectedReads);
+        expect(reads().some(({ method }) => method === "chat.send")).toBe(false);
+        if (outcome === "superseded") {
+          expect(getChatHistoryLoadState(state)).toMatchObject({
+            phase: "failed",
+            message: "Newer failure",
+          });
+        }
+        return;
+      }
+      expect(history()).toHaveLength(3);
+      expect(history()[2].params).not.toHaveProperty("cursor");
+      if (outcome === "denied") {
+        socket.emitMessage({
+          type: "res",
+          id: history()[2].id,
+          ok: false,
+          error: { code: "PERMISSION_DENIED", message: "History denied" },
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(getChatHistoryLoadState(state)).toMatchObject({
+          phase: "failed",
+          message: "History denied",
+          retryable: false,
+        });
+        return;
+      }
+      if (
+        outcome === "timeout" ||
+        outcome === "timeout then late" ||
+        outcome === "timeout then manual"
+      ) {
+        await vi.advanceTimersByTimeAsync(31_000);
+        reply(history()[2].id, []);
+        await vi.advanceTimersByTimeAsync(29_000);
+        expect(getChatHistoryLoadState(state)).toMatchObject({ phase: "failed", retryable: true });
+        if (outcome === "timeout") {
+          expect(reads().some(({ method }) => method === "chat.send")).toBe(false);
+          return;
+        }
+        const manual =
+          outcome === "timeout then manual"
+            ? loadChatHistory(state, { deferBranches: true })
+            : undefined;
+        const target = history().at(-1)!;
+        expect(target.params).not.toHaveProperty("cursor");
+        socket.emitMessage(
+          gatewaySuccessFrame(target.id, {
+            sessionInfo: { key: "main", sessionId: "s", status: "done", lastRunId: "run" },
+            messages: [
+              {
+                role: "assistant",
+                content: "Finished",
+                stopReason: "stop",
+                __openclaw: { id: "saved", seq: 2, runId: "run" },
+              },
+            ],
+            hasMore: false,
+          }),
+        );
+        await vi.advanceTimersByTimeAsync(0);
+        await vi.dynamicImportSettled();
+        await manual;
+        expect(state.chatMessages).not.toContainEqual(stale);
+        expect(getChatHistoryLoadState(state).phase).toBe("committed");
+        expect(reads().some(({ method }) => method === "chat.send")).toBe(false);
+        return;
+      }
+      socket.emitMessage(
+        gatewaySuccessFrame(history()[2].id, {
+          sessionInfo: { key: "main", sessionId: "s", status: "done", lastRunId: "run" },
+          messages: [
+            {
+              role: "assistant",
+              content: "Finished",
+              stopReason: "stop",
+              __openclaw: { id: "saved", seq: 2, runId: "run" },
+            },
+          ],
+          hasMore: false,
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.dynamicImportSettled();
+      expect(state.chatMessages).not.toContainEqual(stale);
+      expect(getChatHistoryLoadState(state).phase).toBe("committed");
+      expect(reads().some(({ method }) => method === "chat.send")).toBe(false);
+      if (outcome === "final after deadline") {
+        expect(state.chatRunStatusClearTimer).not.toBeNull();
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(state.chatRunStatusClearTimer).toBeNull();
+        expect(history()).toHaveLength(3);
+        expect(reads().some(({ method }) => method === "chat.send")).toBe(false);
+      }
+    },
+  );
+
+  it.each(["existing", "empty", "manual", "reset"] as const)(
+    "uses the correct wire query's input IDs for %s receipts",
+    async (scope) => {
+      const { client, socket, reads, reply } = await connectHistoryClient();
+      const state = makeChatHost({
+        client,
+        sessionKey: "main",
+        currentSessionId: "s",
+        chatRunId: "run",
+      });
+      const queued = (id: string) => ({
+        id,
+        runId: id,
+        acceptedAt: 1,
+        state: "queued" as const,
+        queued: true as const,
+        message: { role: "user", content: id },
+      });
+      const first = queued("first");
+      const later = queued("later");
+      if (scope !== "empty") {
+        applyChatPendingInputs(state, {
+          items: [first],
+          total: 21,
+          nextBefore: 21,
+          queuedCount: 1,
+        });
+      }
+      if (scope === "reset") {
+        setChatHistoryCursor(state, "cursor");
+      }
+      const history = () => reads().filter((frame) => frame.method === "chat.history");
+      const loading = loadChatHistory(state, { deferBranches: true });
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect(history()[1].params.inputRunIds ?? []).toEqual(scope === "empty" ? [] : ["first"]);
+      reply(history()[0].id, []);
+      applyChatPendingInputs(state, {
+        items: scope === "empty" ? [first, later] : [later],
+        total: 21,
+        nextBefore: 21,
+        queuedCount: 2,
+      });
+      await vi.advanceTimersByTimeAsync(29_000);
+      await loading;
+      expect(client.connected).toBe(true);
+      expect(state.chatRunId).toBe("run");
+      expect(getChatHistoryLoadState(state)).toMatchObject({ phase: "failed", retryable: true });
+      const manual =
+        scope === "manual" ? loadChatHistory(state, { deferBranches: true }) : undefined;
+      if (manual) {
+        expect(history()[2].params.inputRunIds).toEqual(["first", "later"]);
+        socket.emitMessage(
+          gatewaySuccessFrame(history()[1].id, {
+            sessionInfo: { key: "main", sessionId: "s", status: "done", lastRunId: "run" },
+            messages: [],
+            inputReceipts: [{ runId: "first", state: "pending", queued: true }],
+          }),
+        );
+        await vi.advanceTimersByTimeAsync(0);
+        expect(getChatHistoryLoadState(state).phase).toBe("in-flight");
+        expect(getChatPendingInputs(state)?.queuedInputs.map((item) => item.runId)).toContain(
+          "later",
+        );
+      }
+      if (scope === "reset") {
+        socket.emitMessage(
+          gatewaySuccessFrame(history()[1].id, { kind: "reset", reason: "transcript-edit" }),
+        );
+        await vi.advanceTimersByTimeAsync(0);
+        expect(history()[2].params.inputRunIds).toEqual(["first"]);
+        expect(history()[2].params).not.toHaveProperty("cursor");
+      }
+      socket.emitMessage(
+        gatewaySuccessFrame(history()[manual || scope === "reset" ? 2 : 1].id, {
+          sessionInfo: { key: "main", sessionId: "s", status: "done", lastRunId: "run" },
+          messages: [
+            {
+              role: "assistant",
+              content: "Finished",
+              stopReason: "stop",
+              __openclaw: { id: "saved", seq: 1, runId: "run" },
+            },
+          ],
+          pendingInputs: { items: [first], total: 21, nextBefore: 21, queuedCount: 2 },
+          inputReceipts: [{ runId: "first", state: "pending", queued: true }],
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.dynamicImportSettled();
+      await manual;
+      expect(getChatHistoryLoadState(state).phase).toBe("committed");
+      const queuedIds = getChatPendingInputs(state)?.queuedInputs.map((item) => item.runId);
+      if (manual) {
+        expect(queuedIds).not.toContain("later");
+      } else {
+        expect(queuedIds).toContain("later");
+      }
     },
   );
 

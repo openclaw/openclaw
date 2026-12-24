@@ -106,7 +106,7 @@ export async function loadChatHistory(
   const connectionIsCurrent = () => ownsConnection() && state.sessions === sessions;
   const targetIsCurrent = () => matchesChatHistoryTarget(state, sessionKey, requestAgentId);
   const deltaCursor = readChatHistoryCursor(state);
-  const inputRunIds = readChatInputRunIds(state);
+  const inputRunIds = opts.recovered?.inputRunIds ?? readChatInputRunIds(state);
   const historyKey = (
     cursor: string | undefined,
     history: ReturnType<typeof readChatHistoryState>,
