@@ -17,10 +17,10 @@ it("replays user and assistant text without unsupported roles, empty text, or no
     }),
   );
   expect(await readSessionReplayChunks(gateway, "session")).toEqual([
-    { sessionUpdate: "user_message_chunk", text: "Question" },
-    { sessionUpdate: "agent_message_chunk", text: "Draft." },
-    { sessionUpdate: "agent_message_chunk", text: "\n\nReading." },
-    { sessionUpdate: "agent_message_chunk", text: "\n\nAnswer" },
+    { sessionUpdate: "user_message_chunk", text: "Question", messageId: "openclaw-replay-1" },
+    { sessionUpdate: "agent_message_chunk", text: "Draft.", messageId: "openclaw-replay-2" },
+    { sessionUpdate: "agent_message_chunk", text: "\n\nReading.", messageId: "openclaw-replay-3" },
+    { sessionUpdate: "agent_message_chunk", text: "\n\nAnswer", messageId: "openclaw-replay-4" },
   ]);
 });
 
@@ -39,9 +39,52 @@ it("replays an oversized legacy preview and the surrounding ID-less messages", a
     }),
   );
   expect(await readSessionReplayChunks(gateway, "session")).toEqual([
-    { sessionUpdate: "user_message_chunk", text: "Question" },
-    { sessionUpdate: "user_message_chunk", text: "[chat.history omitted: message too large]" },
-    { sessionUpdate: "agent_message_chunk", text: "Answer" },
+    { sessionUpdate: "user_message_chunk", text: "Question", messageId: "openclaw-replay-1" },
+    {
+      sessionUpdate: "user_message_chunk",
+      text: "[chat.history omitted: message too large]",
+      messageId: "openclaw-replay-2",
+    },
+    { sessionUpdate: "agent_message_chunk", text: "Answer", messageId: "openclaw-replay-3" },
+  ]);
+});
+
+it("keeps consecutive user prompts separate when a failed run replays nothing between them", async () => {
+  const gateway = createAcpGateway(
+    vi.fn().mockResolvedValue({
+      messages: [
+        {
+          role: "user",
+          content: [{ type: "text", text: "Retry me" }],
+          __openclaw: { id: "failed-prompt" },
+        },
+        { role: "custom", content: "run-failed-before-reply" },
+        { role: "assistant", content: [] },
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "Retry me" },
+            { type: "text", text: " (again)" },
+          ],
+          __openclaw: { id: "resent-prompt" },
+        },
+        {
+          role: "assistant",
+          content: [
+            { type: "thinking", thinking: "Working" },
+            { type: "text", text: "Done" },
+          ],
+          __openclaw: { id: "answer" },
+        },
+      ],
+    }),
+  );
+  expect(await readSessionReplayChunks(gateway, "session")).toEqual([
+    { sessionUpdate: "user_message_chunk", text: "Retry me", messageId: "failed-prompt" },
+    { sessionUpdate: "user_message_chunk", text: "Retry me", messageId: "resent-prompt" },
+    { sessionUpdate: "user_message_chunk", text: " (again)", messageId: "resent-prompt" },
+    { sessionUpdate: "agent_thought_chunk", text: "Working", messageId: "answer" },
+    { sessionUpdate: "agent_message_chunk", text: "Done", messageId: "answer" },
   ]);
 });
 

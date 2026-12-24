@@ -29,9 +29,10 @@ export type GatewayChatContentBlock = {
 type ReplayChunk = {
   sessionUpdate: "user_message_chunk" | "agent_message_chunk" | "agent_thought_chunk";
   text: string;
+  messageId: string;
 };
 
-function extractReplayChunks(message: GatewayTranscriptMessage): ReplayChunk[] {
+function extractReplayChunks(message: GatewayTranscriptMessage, messageId: string): ReplayChunk[] {
   const role = typeof message.role === "string" ? message.role : "";
   if (role !== "user" && role !== "assistant") {
     return [];
@@ -42,6 +43,7 @@ function extractReplayChunks(message: GatewayTranscriptMessage): ReplayChunk[] {
           {
             sessionUpdate: role === "user" ? "user_message_chunk" : "agent_message_chunk",
             text: message.content,
+            messageId,
           },
         ]
       : [];
@@ -60,6 +62,7 @@ function extractReplayChunks(message: GatewayTranscriptMessage): ReplayChunk[] {
       replayChunks.push({
         sessionUpdate: role === "user" ? "user_message_chunk" : "agent_message_chunk",
         text: typedBlock.text,
+        messageId,
       });
       continue;
     }
@@ -72,6 +75,7 @@ function extractReplayChunks(message: GatewayTranscriptMessage): ReplayChunk[] {
       replayChunks.push({
         sessionUpdate: "agent_thought_chunk",
         text: typedBlock.thinking,
+        messageId,
       });
     }
   }
@@ -145,6 +149,7 @@ export async function readSessionReplayChunks(gateway: GatewayClient, sessionKey
     return result;
   };
   const pages: ReplayChunk[][] = [];
+  let syntheticMessageCount = 0;
   let narrationRows: Map<ReplayChunk, GatewayTranscriptMessage> | undefined;
   let page = first;
   let offset = 0;
@@ -191,7 +196,17 @@ export async function readSessionReplayChunks(gateway: GatewayClient, sessionKey
         emitted.add(id);
         readFullMessage = true;
       }
-      const parts = extractReplayChunks(message);
+      const transcriptId = message["__openclaw"]?.id ?? id;
+      const parts = extractReplayChunks(
+        message,
+        transcriptId && transcriptId.length > 0 ? transcriptId : "",
+      );
+      if (parts.length > 0 && !parts[0]?.messageId) {
+        const messageId = `openclaw-replay-${++syntheticMessageCount}`;
+        for (const part of parts) {
+          part.messageId = messageId;
+        }
+      }
       if (message.endTurn === false && message.excludeFromContext === true) {
         narrationRows ??= new Map();
         for (const part of parts) {

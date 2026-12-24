@@ -16,6 +16,7 @@ import type {
 import { estimateAcpEventRowBytes, estimateAcpSessionRowBytes } from "./event-ledger-bytes.js";
 import {
   normalizeAcpLedgerEvent,
+  withAcpLedgerMessageIds,
   type AcpEventLedgerEntry,
   type AcpEventLedgerReplay,
 } from "./event-ledger.types.js";
@@ -482,10 +483,12 @@ function readSqliteReplay(db: EngineConnection, input: AcpReplayReadInput): AcpE
         complete: true,
         sessionId: session.replay_session_id,
         sessionKey: session.replay_session_key,
-        events: rows.flatMap((row) => {
-          const event = sqliteRowToLedgerEvent(row);
-          return event ? [event] : [];
-        }),
+        events: withAcpLedgerMessageIds(
+          rows.flatMap((row) => {
+            const event = sqliteRowToLedgerEvent(row);
+            return event ? [event] : [];
+          }),
+        ),
       }
     : { complete: false, events: [] };
 }
