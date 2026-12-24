@@ -152,7 +152,8 @@ export async function takeControlUiScreenshotFrame(
             JSON.stringify(settled) === JSON.stringify({ presentation, scroll })
           );
         },
-        { message: "Proof frame did not reach visible, settled targets" },
+        // Each sample already waits for stable layout across browser frames.
+        { interval: 0, message: "Proof frame did not reach visible, settled targets" },
       )
       .toBe(true);
     if (options.animationFrameBeforeCapture) {
