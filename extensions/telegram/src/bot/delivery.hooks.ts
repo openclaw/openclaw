@@ -11,6 +11,7 @@ import { getGlobalHookRunner } from "openclaw/plugin-sdk/plugin-runtime";
 
 type EmitMessageSentHookParams = {
   sessionKeyForInternalHooks?: string;
+  runId?: string;
   chatId: string;
   accountId?: string;
   content: string;
@@ -36,6 +37,7 @@ export function emitTelegramMessageSentHooks(params: EmitMessageSentHookParams):
     accountId: params.accountId,
     conversationId: params.chatId,
     sessionKey: params.sessionKeyForInternalHooks,
+    runId: params.runId,
     messageId: typeof params.messageId === "number" ? String(params.messageId) : undefined,
     isGroup: params.isGroup,
     groupId: params.groupId,

@@ -491,6 +491,7 @@ type DeliverRepliesParams = {
   chatId: string;
   accountId?: string;
   sessionKeyForInternalHooks?: string;
+  runId?: string;
   policySessionKey?: string;
   mirrorIsGroup?: boolean;
   mirrorGroupId?: string;
@@ -688,6 +689,7 @@ async function deliverReplyPlan(
       reply.text || (reply.audioAsVoice === true ? resolveVoiceFallbackText(reply) : "") || "";
     const sentHookContext = {
       sessionKeyForInternalHooks: params.sessionKeyForInternalHooks,
+      runId: params.runId,
       chatId: params.chatId,
       accountId: params.accountId,
       isGroup: params.mirrorIsGroup,

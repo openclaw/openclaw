@@ -1,6 +1,6 @@
 import { isOpenAIResponsesApi } from "@openclaw/ai/transports";
 import { floorPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
-import { prepareThinkingPolicy } from "../../auto-reply/thinking.js";
+import type { ThinkLevel } from "../../auto-reply/thinking.js";
 import { formatSqliteSessionFileMarker } from "../../config/sessions/legacy-sqlite-marker.js";
 import { captureOwnedTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
 import type { ContextEngineSessionTarget } from "../../context-engine/types.js";
@@ -69,7 +69,6 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
     agentDir,
     provider,
     modelId,
-    attemptedThinking,
     fail,
     modelRegistry,
     sandboxSessionKey,
@@ -86,8 +85,9 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
     resolvedMessageProvider,
     sessionAgentId,
   } = runtime;
-  let thinkLevel = runtime.thinkLevel;
-  let retryPolicy: ReturnType<typeof prepareThinkingPolicy> | undefined;
+  const { policy, initial } = runtime.thinking;
+  const attemptedThinking = new Set<ThinkLevel>();
+  let thinking = initial;
   let compactionSessionManager: unknown = null;
 
   try {
@@ -208,7 +208,6 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
     );
 
     while (true) {
-      const thinking = prepareEmbeddedThinking(thinkLevel, effectiveModel);
       attemptedThinking.add(thinking.providerThinkingLevel ?? "off");
       const systemPromptText = initialSystemPromptText;
       const sessionToolAllowlist = toSessionToolAllowlist(collectRegisteredToolNames(customTools));
@@ -261,7 +260,7 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
           runtime,
           settingsManager,
           assertActive,
-          thinkLevel,
+          thinking.providerThinkingLevel,
           providerStreamFn,
           session,
         );
@@ -445,22 +444,13 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
             ? failure.error.requestFailures
             : [{ message: formatErrorMessage(failure.error) }];
         let fallbackThinking: ReturnType<typeof pickFallbackThinkingLevel>;
-        const policy = () =>
-          (retryPolicy ??= prepareThinkingPolicy({
-            provider: effectiveModel.provider,
-            model: effectiveModel.id,
-            catalogResolver: () => effectiveModel,
-            agentRuntime: runtime.preparedHarnessRuntime,
-          }));
         for (const request of requests) {
           fallbackThinking = pickFallbackThinkingLevel({
             ...request,
             model: effectiveModel,
             attempted: attemptedThinking,
-            canRetry: (level) => policy().canRetry(level),
-            get retryOnLevel() {
-              return policy().retryOnLevel;
-            },
+            canRetry: policy.canRetry,
+            retryOnLevel: policy.retryOnLevel,
           });
           if (fallbackThinking) {
             break;
@@ -470,7 +460,7 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
           log.warn(
             `[compaction] request rejected for ${provider}/${modelId}; retrying with ${fallbackThinking}`,
           );
-          thinkLevel = fallbackThinking;
+          thinking = prepareEmbeddedThinking(fallbackThinking, policy.providerLevel);
           refreshCompactionWatchdogs();
           continue;
         }

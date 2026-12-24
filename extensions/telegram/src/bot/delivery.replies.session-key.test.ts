@@ -16,21 +16,23 @@ describe("telegram message hook session key", () => {
     vi.restoreAllMocks();
   });
 
-  async function observeSessionKeys(
-    options: Partial<Parameters<typeof deliverReplies>[0]>,
-  ): Promise<Record<"message_sending" | "message_sent", Array<string | undefined>>> {
-    const seen = { message_sending: [], message_sent: [] } as Record<
-      "message_sending" | "message_sent",
-      Array<string | undefined>
-    >;
+  async function observeHooks(options: Partial<Parameters<typeof deliverReplies>[0]>) {
+    const seen: Record<"message_sending" | "message_sent", Array<string | undefined>> = {
+      message_sending: [],
+      message_sent: [],
+    };
+    const sentRunIds: Array<{ event?: string; context?: string }> = [];
     const registry = createEmptyPluginRegistry();
     for (const hookName of ["message_sending", "message_sent"] as const) {
       addTestHook({
         registry,
         pluginId: "session-key-proof",
         hookName,
-        handler: (_event: unknown, ctx: { sessionKey?: string }) => {
+        handler: (event: { runId?: string }, ctx: { sessionKey?: string; runId?: string }) => {
           seen[hookName].push(ctx?.sessionKey);
+          if (hookName === "message_sent") {
+            sentRunIds.push({ event: event.runId, context: ctx.runId });
+          }
         },
       });
     }
@@ -47,24 +49,27 @@ describe("telegram message hook session key", () => {
       ...options,
     });
     await vi.waitFor(() => expect(seen.message_sent).toHaveLength(1));
-    return seen;
+    return { ...seen, sentRunIds };
   }
 
-  it("forwards the runtime session key to message_sending and message_sent", async () => {
+  it("forwards the runtime session key to both hooks and the producing run to message_sent", async () => {
     expect(
-      await observeSessionKeys({ sessionKeyForInternalHooks: "agent:main:telegram:direct:123" }),
+      await observeHooks({
+        sessionKeyForInternalHooks: "agent:main:telegram:direct:123",
+        runId: "run-1",
+      }),
     ).toEqual({
       message_sending: ["agent:main:telegram:direct:123"],
       message_sent: ["agent:main:telegram:direct:123"],
+      sentRunIds: [{ event: "run-1", context: "run-1" }],
     });
   });
 
   it("keeps the policy session key out of the hook session key", async () => {
-    expect(await observeSessionKeys({ policySessionKey: "agent:main:telegram:group:456" })).toEqual(
-      {
-        message_sending: [undefined],
-        message_sent: [undefined],
-      },
-    );
+    expect(await observeHooks({ policySessionKey: "agent:main:telegram:group:456" })).toEqual({
+      message_sending: [undefined],
+      message_sent: [undefined],
+      sentRunIds: [{ event: undefined, context: undefined }],
+    });
   });
 });

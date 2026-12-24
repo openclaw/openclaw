@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { extractFunctionBody } from "./install-ps1.test-support.js";
@@ -193,6 +193,43 @@ Resolve-GitCheckoutPath -RepoDir $alias`,
   expect(driveRoot).toMatch(/^[A-Za-z]:\\openclaw-drive-root-checkout$/);
   expect(nested).toBe(join(physical, "nested", "checkout").toLowerCase());
   expect(linked).toBe(physical.toLowerCase());
+});
+runWithPowerShell.each([
+  { name: "Restricted", policy: "Restricted", shown: true },
+  { name: "AllSigned", policy: "AllSigned", shown: true },
+  { name: "RemoteSigned", policy: "RemoteSigned", shown: false },
+  { name: "no script", files: ["openclaw.cmd"], shown: false },
+  { name: "no CMD launcher", files: ["openclaw.ps1"], shown: false },
+  { name: "alias to the CMD launcher", alias: "openclaw.cmd", shown: false },
+  { name: "alias to the script", alias: "openclaw.ps1", shown: true },
+  { name: "function", setup: "function openclaw { }", shown: false },
+])(
+  "points to openclaw.cmd only when 'openclaw' runs a script the policy may block: $name",
+  ({ policy = "Restricted", files = ["openclaw.ps1", "openclaw.cmd"], alias, setup, shown }) => {
+    const bin = harness.createTempDir("openclaw-install-policy-");
+    for (const file of files) {
+      writeFileSync(join(bin, file), "", { mode: 0o755 });
+    }
+    const quote = (value: string) => `'${value.replaceAll("'", "''")}'`;
+    const result = runPowerShell([
+      "-Command",
+      `$ErrorActionPreference = 'Stop'
+function Get-ExecutionPolicy { '${policy}' }
+function Write-ExecutionPolicyHint {
+${body("Write-ExecutionPolicyHint")}}
+$env:PATH = ${quote(bin)}
+${alias ? `Set-Alias openclaw ${quote(join(bin, alias))}` : (setup ?? "")}
+Write-ExecutionPolicyHint`,
+    ]);
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout.includes("use openclaw.cmd instead")).toBe(shown);
+  },
+);
+it("prints the openclaw.cmd note after the final install message", () => {
+  const main = body("Main");
+  const note = main.lastIndexOf("Write-ExecutionPolicyHint");
+  expect(note).toBeGreaterThan(main.indexOf('Write-Host "Upgrade complete."'));
+  expect(note).toBeGreaterThan(main.lastIndexOf("Invoke-InteractiveOpenClawCommand onboard"));
 });
 runWithPowerShell("replaces an existing command wrapper when reinstalling", () => {
   const define = (name: string) => `function ${name} {\n${body(name)}}`;

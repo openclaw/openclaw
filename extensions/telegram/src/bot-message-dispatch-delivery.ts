@@ -141,6 +141,11 @@ const createPromptContextSequence = (
     },
   });
 
+const resolveReplyRunId = (turn: Turn) =>
+  turn.context.ctxPayload.GroupThread || getGroupThreadDeliverySession()
+    ? undefined
+    : turn.transcriptMirrorRunId;
+
 function createDeliveryBaseOptions(turn: Turn) {
   const { context } = turn;
   return {
@@ -149,6 +154,7 @@ function createDeliveryBaseOptions(turn: Turn) {
     chatId: String(context.chatId),
     accountId: context.route.accountId,
     sessionKeyForInternalHooks: context.ctxPayload.SessionKey,
+    runId: resolveReplyRunId(turn),
     mirrorIsGroup: context.isGroup,
     mirrorGroupId: context.isGroup ? String(context.chatId) : undefined,
     token: turn.opts.token,
@@ -260,6 +266,7 @@ export async function sendPayload(
       accountId: turn.context.route.accountId,
       agentId: turn.context.route.agentId,
       ctxPayload: turn.context.ctxPayload,
+      runId: resolveReplyRunId(turn),
       plan,
       info: { kind: "final" },
       replyToMode: effectiveReplyToMode,
@@ -405,6 +412,7 @@ export async function handlePreviewFinalizedResult(
   if (!turn.isSuperseded()) {
     emitTelegramMessageSentHooks({
       sessionKeyForInternalHooks: turn.context.ctxPayload.SessionKey,
+      runId: resolveReplyRunId(turn),
       chatId: String(turn.context.chatId),
       accountId: turn.context.route.accountId,
       content: result.delivery.content,
