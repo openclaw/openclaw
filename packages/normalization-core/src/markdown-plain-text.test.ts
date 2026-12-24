@@ -191,6 +191,21 @@ describe("flattenMarkdownToPlainText", () => {
       "Command Meaning a `x` | b docs a | [x](u) y",
     ],
     [
+      "literal links in code surrounded by table cell prose",
+      "Command | Meaning\n--- | ---\n| Use `a | [x](u)` | Example |\n| Try ``a `b` | ![x](u)`` here | [help](v) |\n| Also `| [x](u)` | `[y](v) |` here |",
+      "Command Meaning Use a | [x](u) Example Try a `b` | ![x](u) here help Also | [x](u) [y](v) | here",
+    ],
+    [
+      "unmatched table runs next to a complete code cell",
+      "A | B | C\n--- | --- | ---\n| First `` | [docs](u) `` | ``a | b`` |",
+      "A B C First `` docs `` a | b",
+    ],
+    [
+      "table separators outside link destinations and titles",
+      'Command | Meaning\n--- | ---\n| [Docs](u`v) | `ok` |\n| ![Fig](a(b|c) "see `x` | y") | `ok` |',
+      "Command Meaning Docs ok Fig ok",
+    ],
+    [
       "non-table pipes and mismatched delimiters",
       "Keep a | b\n\nA | B\n--- | --- | ---",
       "Keep a | b A | B --- | --- | ---",

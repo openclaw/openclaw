@@ -37,26 +37,6 @@ const CODE_SPAN_OR_RUN = new RegExp(INLINE_CODE.source + "|`+", "y");
 
 type TableRow = { raw: string[]; cells: string[] };
 
-function crossesTableCells(line: string, start: number, span: RegExpExecArray): boolean {
-  const [match, , literal] = span;
-  if (!literal?.includes("|")) {
-    return false;
-  }
-  const content = literal.trim();
-  const enclosesCell = content.length > 1 && content.startsWith("|") && content.endsWith("|");
-  const crossesLink = literal.includes("](") && stripLinksInBlock(literal, {}) !== literal;
-  if (!enclosesCell && !crossesLink) {
-    return false;
-  }
-  if (crossesLink && (content.startsWith("|") || content.endsWith("|"))) {
-    return true;
-  }
-  return (
-    line.slice(start, span.index).trim().length > 0 ||
-    !/^\s*(?:\||$)/.test(line.slice(span.index + match.length))
-  );
-}
-
 function splitTableRow(line: string): TableRow | undefined {
   if (
     !line.includes("|") ||
@@ -65,25 +45,16 @@ function splitTableRow(line: string): TableRow | undefined {
   ) {
     return undefined;
   }
+  const pipes: number[] = [];
+  scanInline(line, {}, pipes);
+  if (!pipes.length) {
+    return undefined;
+  }
   const raw: string[] = [];
   let start = 0;
-  for (let index = 0; index < line.length; index += 1) {
-    if (line[index] === "\\") {
-      index += 1;
-    } else if (line[index] === "`") {
-      CODE_SPAN_OR_RUN.lastIndex = index;
-      const span = CODE_SPAN_OR_RUN.exec(line);
-      if (span) {
-        const run = span[1] && crossesTableCells(line, start, span) ? span[1] : span[0];
-        index += run.length - 1;
-      }
-    } else if (line[index] === "|") {
-      raw.push(line.slice(start, index));
-      start = index + 1;
-    }
-  }
-  if (raw.length === 0) {
-    return undefined;
+  for (const index of pipes) {
+    raw.push(line.slice(start, index));
+    start = index + 1;
   }
   raw.push(line.slice(start));
   const cells = raw.map((cell) => cell.trim());
@@ -371,7 +342,7 @@ function stripLinks(text: string, options: LinkOptions & { flatten?: boolean }):
   return output + (block ? stripLinksInBlock(block, options) : "");
 }
 
-function stripLinksInBlock(text: string, options: LinkOptions): string {
+function scanInline(text: string, options: LinkOptions, pipes?: number[]): Map<number, number> {
   const skips = new Map<number, number>();
   const parenClosers = matchParens(text);
   const brackets: number[] = [];
@@ -381,9 +352,18 @@ function stripLinksInBlock(text: string, options: LinkOptions): string {
       index += 1;
     } else if (char === "`") {
       CODE_SPAN_OR_RUN.lastIndex = index;
-      if (CODE_SPAN_OR_RUN.test(text)) {
-        index = CODE_SPAN_OR_RUN.lastIndex - 1;
+      const span = CODE_SPAN_OR_RUN.exec(text);
+      if (span) {
+        const [match, run, literal] = span;
+        const crossesCell =
+          pipes &&
+          literal &&
+          /^\s+\||(?<!\\)\|\s+$/.test(literal) &&
+          (/[^|\s]/.test(literal) || /[^|\s]/.test(text.charAt(CODE_SPAN_OR_RUN.lastIndex)));
+        index += (run && crossesCell ? run : match).length - 1;
       }
+    } else if (char === "|") {
+      pipes?.push(index);
     } else if (char === "[") {
       brackets.push(index);
     } else if (char === "]") {
@@ -393,6 +373,13 @@ function stripLinksInBlock(text: string, options: LinkOptions): string {
       }
       const end = findDestinationEnd(text, index + 1, parenClosers);
       if (end === undefined) {
+        continue;
+      }
+      if (pipes) {
+        while ((pipes.at(-1) ?? -1) > opener) {
+          pipes.pop();
+        }
+        index = end;
         continue;
       }
       let isImage = text.charAt(opener - 1) === "!";
@@ -410,6 +397,11 @@ function stripLinksInBlock(text: string, options: LinkOptions): string {
       index = end;
     }
   }
+  return skips;
+}
+
+function stripLinksInBlock(text: string, options: LinkOptions): string {
+  const skips = scanInline(text, options);
   if (skips.size === 0) {
     return options.transformText?.(text) ?? text;
   }
