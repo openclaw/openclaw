@@ -448,11 +448,14 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
           applyChatSendManagedMedia(ctx, pluginBoundMedia, managedMediaApplyMode);
           phase?.mark("replyInitialization");
           const { adapter } = activeRunAbort.entry;
-          const prepareFailurePresentation = () => {
+          const prepareFailurePresentation = (runId = clientRunId) => {
             if (
               !adapter.chatFailurePresentation &&
+              !replyDispatchRun &&
               adapter.controlUiVisible !== false &&
               isInternalSourceReplyChannel(ctx) &&
+              getRpcSourceForGateway(runId, context.resolveGatewayContext) ===
+                admission.sourceRef &&
               getGlobalHookRunner()?.hasHooks("reply_payload_sending")
             ) {
               adapter.chatFailurePresentation = createDeferredCore<string | null | undefined>();
@@ -483,7 +486,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
               !options &&
               getRpcSourceForGateway(runId, context.resolveGatewayContext) === admission.sourceRef
             ) {
-              prepareFailurePresentation();
+              prepareFailurePresentation(runId);
             } else {
               delete adapter.chatFailurePresentation;
             }
@@ -546,6 +549,9 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
                     phase?.mark("preparation");
                     admission.onSessionPrepared(binding);
                     replyDispatch.notePreparedSession(binding);
+                    if (!agentRunStarted) {
+                      prepareFailurePresentation();
+                    }
                     void recordSessionOperatorSource({
                       agentId,
                       sessionKey,

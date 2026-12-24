@@ -5,11 +5,10 @@ import { loadPublishedGatewayReplyDispatchRuntime } from "../agents/prepared-mod
 import { hasGlobalHooks } from "../plugins/hook-runner-global.js";
 import type { PluginHookHandlerMap } from "../plugins/hook-types.js";
 import { addTestHook } from "../plugins/hooks.test-helpers.js";
-import { requireActivePluginRegistry } from "../plugins/runtime.js";
 import { createChatFixture } from "./gateway-chat-fixture.test-support.js";
 import type { SessionsListResult } from "./session-utils.types.js";
 
-it("rewrites started and cooldown failures from their respective hook scopes", async () => {
+it("rewrites started and cooldown failures from a turn-only hook scope", async () => {
   const live: unknown[] = [];
   const fixture = createChatFixture("failure-rewrite", {
     configure: (cfg) => ({
@@ -47,9 +46,6 @@ it("rewrites started and cooldown failures from their respective hook scopes", a
   addTestHook({ registry: runtime.inboundPluginRegistry, ...hook });
   expect(hasGlobalHooks(hook.hookName)).toBe(false);
   for (const stage of ["started", "cooldown", "unchanged"]) {
-    if (stage === "cooldown") {
-      addTestHook({ registry: requireActivePluginRegistry(), ...hook });
-    }
     const sessionKey = "agent:other:" + stage;
     await client.request("sessions.create", { key: sessionKey, agentId });
     const runId = randomUUID();
