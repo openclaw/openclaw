@@ -4,7 +4,11 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
 import { enqueueKeyedTask } from "../plugin-sdk/keyed-async-queue.js";
 import { createCorePluginStateKeyedStore } from "../plugin-state/plugin-state-store.js";
-import { remappedHistoryKey, resourceWorkspaceKey } from "./memory-artifact-identity.js";
+import {
+  memoryHostRootsOverlap,
+  remappedHistoryKey,
+  resourceWorkspaceKey,
+} from "./memory-artifact-identity.js";
 import {
   isCuratedMemoryArtifactPath,
   normalizeMemoryArtifactRelativePath,
@@ -47,6 +51,28 @@ export type StoredMemoryArtifactProvenance = MemoryArtifactProvenanceObservation
     previous?: MemoryArtifactProvenanceObservation;
   };
 };
+
+type InheritedQuarantines = NonNullable<StoredMemoryArtifactProvenance["inheritedQuarantines"]>;
+
+function scopedQuarantines(records: InheritedQuarantines, relativePath: string) {
+  return records.map((record) =>
+    Object.assign({}, record, {
+      quarantineMatchScope: resolveMemoryArtifactQuarantineScope(record, relativePath, true),
+    }),
+  );
+}
+
+export function deduplicateInheritedQuarantines(inherited: InheritedQuarantines) {
+  const byContent = new Map<string, (typeof inherited)[number]>();
+  for (const record of inherited) {
+    const key = `${record.fileHash}:${record.pendingBeforeHash ?? ""}:${record.quarantineMatchScope ?? ""}`;
+    const prior = byContent.get(key);
+    if (!prior || (record.observationSequence ?? 0) >= (prior.observationSequence ?? 0)) {
+      byContent.set(key, record);
+    }
+  }
+  return [...byContent.values()];
+}
 
 const resourceInitializations = new Map<string, Promise<void>>();
 const legacySnapshots = new Map<string, Promise<void>>();
@@ -588,38 +614,37 @@ async function mergeResourceProvenance(params: {
         : -1;
       const ownCurrent =
         !stored.ownProvenanceAbsent && isMemoryArtifactObservationCurrent(stored, recoverySequence);
-      const sourceQuarantines: NonNullable<StoredMemoryArtifactProvenance["inheritedQuarantines"]> =
-        [
-          ...(stored.inheritedQuarantines ?? []).filter((record) =>
-            isMemoryArtifactObservationCurrent(record, recoverySequence),
-          ),
-          ...(ownCurrent && stored.originClass === "untrusted"
-            ? [
-                {
-                  ...toMemoryArtifactProvenanceObservation(stored),
-                  quarantineMatchScope: resolveMemoryArtifactQuarantineScope(
-                    stored,
-                    stored.relativePath,
-                  ),
-                  ...(stored.pendingWrite
-                    ? { pendingBeforeHash: stored.pendingWrite.beforeHash }
-                    : {}),
-                },
-              ]
-            : []),
-          ...(stored.pendingWrite?.previous?.originClass === "untrusted" &&
-          isMemoryArtifactObservationCurrent(stored.pendingWrite.previous, recoverySequence)
-            ? [
-                {
-                  ...stored.pendingWrite.previous,
-                  quarantineMatchScope: resolveMemoryArtifactQuarantineScope(
-                    stored.pendingWrite.previous,
-                    stored.relativePath,
-                  ),
-                },
-              ]
-            : []),
-        ];
+      const sourceQuarantines: InheritedQuarantines = [
+        ...(stored.inheritedQuarantines ?? []).filter((record) =>
+          isMemoryArtifactObservationCurrent(record, recoverySequence),
+        ),
+        ...(ownCurrent && stored.originClass === "untrusted"
+          ? [
+              {
+                ...toMemoryArtifactProvenanceObservation(stored),
+                quarantineMatchScope: resolveMemoryArtifactQuarantineScope(
+                  stored,
+                  stored.relativePath,
+                ),
+                ...(stored.pendingWrite
+                  ? { pendingBeforeHash: stored.pendingWrite.beforeHash }
+                  : {}),
+              },
+            ]
+          : []),
+        ...(stored.pendingWrite?.previous?.originClass === "untrusted" &&
+        isMemoryArtifactObservationCurrent(stored.pendingWrite.previous, recoverySequence)
+          ? [
+              {
+                ...stored.pendingWrite.previous,
+                quarantineMatchScope: resolveMemoryArtifactQuarantineScope(
+                  stored.pendingWrite.previous,
+                  stored.relativePath,
+                ),
+              },
+            ]
+          : []),
+      ];
       if (!sourceQuarantines.length && (params.quarantineOnly || !ownCurrent)) {
         continue;
       }
@@ -630,38 +655,10 @@ async function mergeResourceProvenance(params: {
           workspaceKey,
           relativePath,
         });
-        const inherited: NonNullable<StoredMemoryArtifactProvenance["inheritedQuarantines"]> = [
-          ...(current?.inheritedQuarantines ?? []).map((record) =>
-            Object.assign({}, record, {
-              quarantineMatchScope: resolveMemoryArtifactQuarantineScope(
-                record,
-                relativePath,
-                true,
-              ),
-            }),
-          ),
-          ...sourceQuarantines.map((record) =>
-            Object.assign({}, record, {
-              quarantineMatchScope: resolveMemoryArtifactQuarantineScope(
-                record,
-                stored.relativePath,
-                true,
-              ),
-            }),
-          ),
-        ];
-        const byContent = new Map<string, (typeof inherited)[number]>();
-        for (const record of inherited) {
-          const identity = `${record.fileHash}:${record.pendingBeforeHash ?? ""}:${record.quarantineMatchScope}`;
-          const previous = byContent.get(identity);
-          if (
-            !previous ||
-            (record.observationSequence ?? 0) >= (previous.observationSequence ?? 0)
-          ) {
-            byContent.set(identity, record);
-          }
-        }
-        const unique = [...byContent.values()];
+        const unique = deduplicateInheritedQuarantines([
+          ...scopedQuarantines(current?.inheritedQuarantines ?? [], relativePath),
+          ...scopedQuarantines(sourceQuarantines, stored.relativePath),
+        ]);
         const value = current
           ? { ...current, ...(unique.length ? { inheritedQuarantines: unique } : {}) }
           : {
@@ -699,18 +696,11 @@ export async function reconcileMemoryArtifactHostQuarantine(params: {
   sharedHosts: Array<{ hostRoot: string; resourceId: string }>;
   localRoots: readonly string[];
 }): Promise<void> {
-  const isInside = (root: string, target: string) => {
-    const relative = path.relative(root, target);
-    return !path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(`..${path.sep}`);
-  };
-  const sharedHosts = params.sharedHosts.filter(
-    (target) =>
-      isInside(params.hostRoot, target.hostRoot) || isInside(target.hostRoot, params.hostRoot),
+  const sharedHosts = params.sharedHosts.filter(({ hostRoot }) =>
+    memoryHostRootsOverlap(params.hostRoot, hostRoot),
   );
   const localRoots = new Set(
-    params.localRoots.filter(
-      (root) => isInside(params.hostRoot, root) || isInside(root, params.hostRoot),
-    ),
+    params.localRoots.filter((root) => memoryHostRootsOverlap(params.hostRoot, root)),
   );
   for (const { hostRoot } of sharedHosts) {
     localRoots.add(hostRoot);

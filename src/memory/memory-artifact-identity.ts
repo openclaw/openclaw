@@ -3,6 +3,14 @@ import path from "node:path";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isMissingPathError } from "../infra/errors.js";
 
+export function memoryHostRootsOverlap(left: string, right: string): boolean {
+  const inside = (root: string, target: string) => {
+    const relative = path.relative(root, target);
+    return !path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(`..${path.sep}`);
+  };
+  return inside(left, right) || inside(right, left);
+}
+
 export function canonicalWorkspaceKey(canonical: string): string {
   const normalized = canonical.replaceAll("\\", "/");
   return sha256Hex(process.platform === "win32" ? normalized.toLowerCase() : normalized);

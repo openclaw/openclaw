@@ -17,6 +17,7 @@ import {
   normalizeMemoryArtifactRelativePath,
 } from "./memory-artifact-path.js";
 import {
+  deduplicateInheritedQuarantines,
   normalizeStoredProvenance,
   memoryArtifactProvenanceForHash as provenanceForHash,
   prepareLegacyMemoryArtifactSnapshot,
@@ -217,19 +218,10 @@ async function reserveMemoryArtifactWrite(
     const rollbackStore = openStore(address.resourceId);
     let current = await rollbackStore.observe(address.storeKey);
     while (current.value?.reservationId === reservationId) {
-      const inherited = [
+      const inheritedQuarantines = deduplicateInheritedQuarantines([
         ...(value?.inheritedQuarantines ?? []),
         ...(current.value.inheritedQuarantines ?? []),
-      ];
-      const byContent = new Map<string, (typeof inherited)[number]>();
-      for (const record of inherited) {
-        const key = `${record.fileHash}:${record.pendingBeforeHash ?? ""}:${record.quarantineMatchScope ?? ""}`;
-        const prior = byContent.get(key);
-        if (!prior || (record.observationSequence ?? 0) >= (prior.observationSequence ?? 0)) {
-          byContent.set(key, record);
-        }
-      }
-      const inheritedQuarantines = [...byContent.values()];
+      ]);
       const { pendingWrite: _pending, ...currentValue } = current.value;
       const settled = inheritedQuarantines.length
         ? {

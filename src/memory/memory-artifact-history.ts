@@ -10,6 +10,7 @@ import { createCorePluginStateKeyedStore } from "../plugin-state/plugin-state-st
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import {
   canonicalWorkspaceKey,
+  memoryHostRootsOverlap,
   remappedHistoryKey,
   resourceWorkspaceKey,
 } from "./memory-artifact-identity.js";
@@ -23,12 +24,11 @@ type HistoricalProvenance = {
   sessionKey?: string;
 };
 
-function historyStore(namespace: string, env?: NodeJS.ProcessEnv) {
+function historyStore(namespace: string, env?: NodeJS.ProcessEnv, retention?: "retained") {
   return createCorePluginStateKeyedStore<unknown>({
     ownerId: "core:memory-artifact-provenance",
     namespace,
-    maxEntries: 50_000,
-    overflowPolicy: "reject-new",
+    ...(retention ? { retention } : { maxEntries: 50_000, overflowPolicy: "reject-new" as const }),
     env,
   });
 }
@@ -75,16 +75,6 @@ function observations(value: unknown) {
   });
 }
 
-// Retained and bounded namespaces are separate. Preserve reads of earlier bounded archives.
-function retainedHistoryStore(namespace: string, env?: NodeJS.ProcessEnv) {
-  return createCorePluginStateKeyedStore<unknown>({
-    ownerId: "core:memory-artifact-provenance",
-    namespace,
-    retention: "retained",
-    env,
-  });
-}
-
 async function entries(namespace: string, workspaceKey: string, env?: NodeJS.ProcessEnv) {
   const range = {
     keyStartInclusive: `${workspaceKey}:`,
@@ -96,7 +86,17 @@ async function entries(namespace: string, workspaceKey: string, env?: NodeJS.Pro
   if (namespace !== `workspace-remap-history-${workspaceKey}`) {
     return rows;
   }
-  return [...rows, ...(await retainedHistoryStore(namespace, env).entriesInKeyRange(range))];
+  // Earlier bounded archives precede retained rows.
+  return [...rows, ...(await historyStore(namespace, env, "retained").entriesInKeyRange(range))];
+}
+
+async function addImportedKeys(resourceKey: string, legacyKeys: Set<string>) {
+  for (const { key, value } of await entries("workspace-resources", resourceKey)) {
+    const sourceKey = key.slice(resourceKey.length + 1);
+    if (asNullableRecord(value)?.version === 1 && /^[a-f0-9]{64}$/.test(sourceKey)) {
+      legacyKeys.add(sourceKey);
+    }
+  }
 }
 
 function resourceIdentity(key: string, value: unknown) {
@@ -204,12 +204,7 @@ export async function listHistoricalMemoryArtifactWrites(params: {
           legacyKeys.add(canonicalWorkspaceKey(hostRoot));
         }
       }
-      for (const { key, value } of await entries("workspace-resources", resourceKey)) {
-        const sourceKey = key.slice(resourceKey.length + 1);
-        if (asNullableRecord(value)?.version === 1 && /^[a-f0-9]{64}$/.test(sourceKey)) {
-          legacyKeys.add(sourceKey);
-        }
-      }
+      await addImportedKeys(resourceKey, legacyKeys);
     }
     for (const key of legacyKeys) {
       const physicalRoot = physicalRootsByKey.get(key);
@@ -227,14 +222,8 @@ export async function listHistoricalMemoryArtifactWrites(params: {
         }
       };
       addLocalRoots(targetRoot);
-      const contains = (root: string, target: string) => {
-        const relative = path.relative(root, target);
-        return (
-          !path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(`..${path.sep}`)
-        );
-      };
       for (const root of physicalRootsByKey.values()) {
-        if (contains(targetRoot, root) || contains(root, targetRoot)) {
+        if (memoryHostRootsOverlap(targetRoot, root)) {
           addLocalRoots(root);
         }
       }
@@ -250,7 +239,7 @@ export async function listHistoricalMemoryArtifactWrites(params: {
       }
       for (const [key, record] of identities) {
         const target = targetRoot;
-        const matches = (root: string) => contains(target, root) || contains(root, target);
+        const matches = (root: string) => memoryHostRootsOverlap(target, root);
         const physicalRoot = record.hostRoot ?? undefined;
         if (!(physicalRoot && matches(physicalRoot)) && !record.previousHostRoots.some(matches)) {
           continue;
@@ -260,12 +249,7 @@ export async function listHistoricalMemoryArtifactWrites(params: {
         }
         sources.push({ namespace: `workspace-resource-${key}`, key, physicalRoot });
         const legacyWorkspaceKeys = new Set(resourcesById.get(record.id)?.legacyWorkspaceKeys);
-        for (const { key: marker, value: imported } of await entries("workspace-resources", key)) {
-          const sourceKey = marker.slice(key.length + 1);
-          if (asNullableRecord(imported)?.version === 1 && /^[a-f0-9]{64}$/.test(sourceKey)) {
-            legacyWorkspaceKeys.add(sourceKey);
-          }
-        }
+        await addImportedKeys(key, legacyWorkspaceKeys);
         for (const sourceKey of legacyWorkspaceKeys) {
           const legacyRoot = physicalRootsByKey.get(sourceKey);
           await addLegacySource(sourceKey, key, legacyRoot, Boolean(legacyRoot));

@@ -12,7 +12,10 @@ import {
   readPersistedMediaFacts,
   type MediaFact,
 } from "../media/media-facts.js";
-import { resourceWorkspaceKey } from "../memory/memory-artifact-identity.js";
+import {
+  memoryHostRootsOverlap,
+  resourceWorkspaceKey,
+} from "../memory/memory-artifact-identity.js";
 import { normalizeMemoryArtifactRelativePath } from "../memory/memory-artifact-path.js";
 import type { UserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.types.js";
 import type { WorkspaceSkillLifecycle } from "../skills/lifecycle/workspace-types.js";
@@ -194,14 +197,6 @@ function resolveMemoryResource(key: string, resource?: AgentWorkspaceMemoryResou
       ? { hostRoot: resolveIdentityPathViaExistingAncestorSync(memoryResource.hostRoot) }
       : {}),
   });
-}
-
-function memoryHostRootsOverlap(left: string, right: string): boolean {
-  const inside = (root: string, target: string) => {
-    const relative = path.relative(root, target);
-    return !path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(`..${path.sep}`);
-  };
-  return inside(left, right) || inside(right, left);
 }
 
 function createMemoryBinding(
