@@ -881,10 +881,15 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       const alreadyPrepared = scenario === "first inspection prepared";
       const mirror = scenario === "mirror";
       const versionless = scenario === "no saved version";
+      const localDescription = versionless ? undefined : "Local install details";
+      const releaseDescription = alreadyPrepared
+        ? "Verified installed release details"
+        : "Find shared calendar availability for a project review, compare working hours across time zones, and suggest times when everyone on the team can join.";
       const localId = "local_Y2FsZW5kYXItcGx1cw";
       const plugin = {
         ...installed,
         hasIcon: true,
+        description: localDescription,
         recommendedPrompts: undefined,
         version: versionless ? undefined : "1.2.3",
         ...(versionless ? { clawhubFamily: "bundle-plugin" as const } : {}),
@@ -900,7 +905,7 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       };
       const local = {
         ...calendarInspection,
-        plugin: { ...plugin, description: "Local install details" },
+        plugin,
         source,
       };
       const version = "1.2.5";
@@ -909,7 +914,7 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
         plugin: {
           ...plugin,
           version,
-          description: "Verified installed release details",
+          description: releaseDescription,
           clawhubRelease: releaseFact(version, [prompts[1]], source.packageName),
         },
         overview: { recommendedPrompts: [prompts[1]] },
@@ -992,7 +997,7 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
           expect((await original).ok()).toBe(true);
           const refreshed = page.waitForResponse(isIcon, { timeout: 5000 });
           await gateway.resolveDeferred("plugins.inspect");
-          await page.getByText("Verified installed release details", { exact: true }).waitFor();
+          await page.getByText(releaseDescription, { exact: true }).waitFor();
           expect((await refreshed).ok()).toBe(true);
           expect(await gateway.getRequests("plugins.inspect")).toHaveLength(1);
           return;
@@ -1005,7 +1010,12 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
         const localIcon = page.waitForResponse(isIcon);
         await navigate(page, "/settings/plugins/calendar-plus");
         await gateway.waitForRequest("plugins.catalog.get", { match: params });
-        await page.getByText("Local install details", { exact: true }).waitFor();
+        if (localDescription) {
+          await page.getByText(localDescription, { exact: true }).waitFor();
+        } else {
+          await page.getByText("calendar_create", { exact: true }).waitFor();
+          expect(await page.locator(".plugin-catalog-detail__summary").count()).toBe(0);
+        }
         expect(await recommendation(page).count()).toBe(0);
         expect((await localIcon).ok()).toBe(true);
         const tool = page.getByText("calendar_create", { exact: true });
@@ -1025,7 +1035,7 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
             message: "No such embedded release",
           });
         }
-        await page.getByText("Verified installed release details", { exact: true }).waitFor();
+        await page.getByText(releaseDescription, { exact: true }).waitFor();
         expect((await refreshedIcon).ok()).toBe(true);
         await page.getByText(version, { exact: true }).first().waitFor();
         const displayed = recommendation(page);
@@ -1037,6 +1047,12 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
         ).toEqual([prompts[1]]);
         await settleLaunch(page);
         expect(await tool.boundingBox()).toEqual(initialToolBounds);
+        const descriptionBounds = await page
+          .getByText(releaseDescription, { exact: true })
+          .boundingBox();
+        expect(descriptionBounds?.y).toBeGreaterThan(
+          initialToolBounds!.y + initialToolBounds!.height,
+        );
         const layoutShifts = await shifts.evaluate((probe) => probe.read());
         await shifts.evaluate((probe) => probe.stop());
         await shifts.dispose();

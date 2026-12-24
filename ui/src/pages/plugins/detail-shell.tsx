@@ -107,6 +107,7 @@ export function renderPluginDetailShell(props: {
   let heading!: HTMLHeadingElement;
   onSettled(() => props.registerHeading?.(heading));
   const titleId = () => `${props.id}-title`;
+  const installed = () => props.id === "plugin-installed-detail";
   return (
     <section
       class={[
@@ -126,7 +127,7 @@ export function renderPluginDetailShell(props: {
         ) : undefined}
         <div
           class="plugin-catalog-detail__heading"
-          style={props.id === "plugin-installed-detail" ? { "align-self": "start" } : undefined}
+          style={installed() ? { "align-self": "start" } : undefined}
         >
           <div class="plugin-catalog-detail__name">
             <div class="plugin-catalog-detail__title-row">
@@ -163,7 +164,16 @@ export function renderPluginDetailShell(props: {
           ) : undefined}
         </div>
         {props.sidebar ? (
-          <aside class="plugin-catalog-detail__sidebar">{props.sidebar}</aside>
+          <aside
+            class="plugin-catalog-detail__sidebar"
+            style={
+              installed()
+                ? { "min-height": "clamp(13rem, 22vw, 18rem)", "align-content": "start" }
+                : undefined
+            }
+          >
+            {props.sidebar}
+          </aside>
         ) : undefined}
         {props.footer}
       </div>
