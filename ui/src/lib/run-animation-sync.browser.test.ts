@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import "../styles/lobster-pet.css";
 import "../test-helpers/load-styles.ts";
 import { installRunAnimationSync } from "./run-animation-sync.ts";
@@ -13,9 +13,9 @@ const timeOf = (mark: Element) => animationOf(mark)?.currentTime;
 const taken = (mark: Element) => expect.poll(() => animationOf(mark)?.playbackRate).toBe(0);
 
 describe.skipIf(navigator.userAgent.includes("jsdom"))("run animation sync", () => {
+  beforeAll(installRunAnimationSync);
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
-    installRunAnimationSync();
   });
   afterEach(() => {
     document.body.replaceChildren();
@@ -40,21 +40,24 @@ describe.skipIf(navigator.userAgent.includes("jsdom"))("run animation sync", () 
     expect(animationOf(pet)!.playbackRate).toBe(1);
   });
 
-  it("lets go of a mark that went still and takes it back in step", async () => {
-    const running = start("session-glyph__ring");
-    const mark = start("session-glyph__ring");
-    await taken(running);
-    await taken(mark);
-    mark.classList.add("session-glyph__ring--queued");
-    vi.advanceTimersByTime(400);
-    const asked = vi.spyOn(mark, "getAnimations");
+  it("disturbs no other mark when one crosses the edge, and lets go of one that went still", async () => {
+    const [running, crossing, mark] = Array.from({ length: 3 }, () => start("session-glyph__ring"));
+    await Promise.all([running!, crossing!, mark!].map(taken));
+    mark!.classList.add("session-glyph__ring--queued");
+    vi.advanceTimersByTime(800);
+    const [runningAsked, crossingAsked, markAsked] = [running!, crossing!, mark!].map((element) =>
+      vi.spyOn(element, "getAnimations"),
+    );
+    crossing!.style.translate = mark!.style.translate = "0 -9999px";
+    await expect.poll(() => crossingAsked!.mock.calls.length, { interval: 0 }).toBeGreaterThan(0);
+    expect(runningAsked).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1200);
-    expect(asked).not.toHaveBeenCalled();
-    asked.mockRestore();
-    mark.classList.remove("session-glyph__ring--queued");
-    await taken(mark);
+    expect(markAsked).not.toHaveBeenCalled();
+    mark!.style.translate = "";
+    mark!.classList.remove("session-glyph__ring--queued");
+    await taken(mark!);
     vi.advanceTimersByTime(400);
-    expect(timeOf(mark)).toBe(timeOf(running));
+    expect(timeOf(mark!)).toBe(timeOf(running!));
   });
 
   it("rests while nothing is on screen and catches up afterwards", async () => {

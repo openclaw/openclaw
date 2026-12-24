@@ -3319,6 +3319,19 @@ openclaw-tooltip:last-child > .refresh-button,
   animation: run-breathe 4.8s ease-in-out infinite;
 }
 
+:where(
+    .agent-chat__goal-icon,
+    .chat-details-goal__pending,
+    .gateway-status__icon,
+    .login-gate__progress,
+    .sidebar-session-pagination__button,
+    .skill-file-hovercard__status
+  )
+  > .session-run-spinner {
+  --spinner-art: var(--spinner-mask);
+  animation: btn-spinner-spin 1.6s linear infinite;
+}
+
 .session-glyph__ring--queued,
 :where(.session-glyph__trace--queued) .session-glyph__trace-run {
   color: var(--muted);

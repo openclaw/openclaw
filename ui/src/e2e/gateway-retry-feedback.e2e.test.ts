@@ -47,7 +47,7 @@ suite.define(() => {
         });
         const spinner = await spinnerLocator.elementHandle();
         expect(await spinner!.evaluate((element) => getComputedStyle(element).animationName)).toBe(
-          "run-breathe",
+          "btn-spinner-spin",
         );
         const animation = await spinner!.evaluateHandle((element) => element.getAnimations()[0]!);
         await animation.evaluate((current) => {
@@ -76,7 +76,7 @@ suite.define(() => {
         const moving = async () => {
           const before = await spinnerLocator.evaluate((element) => ({
             time: Number(element.getAnimations()[0]!.currentTime),
-            opacity: getComputedStyle(element).opacity,
+            transform: getComputedStyle(element).transform,
           }));
           await expect
             .poll(() =>
@@ -88,7 +88,7 @@ suite.define(() => {
                 return {
                   advanced: Number(current.currentTime) > previous.time,
                   running: current.playState === "running",
-                  changed: getComputedStyle(element).opacity !== previous.opacity,
+                  changed: getComputedStyle(element).transform !== previous.transform,
                 };
               }, before),
             )

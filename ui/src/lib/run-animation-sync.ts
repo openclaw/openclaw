@@ -13,47 +13,49 @@ const MARKS = new Set([
 ]);
 const BEAT_MS = 400;
 
-const onScreen = new Set<Element>();
-let timer: ReturnType<typeof setTimeout> | undefined;
-
-function beat(): void {
-  clearTimeout(timer);
-  const now = performance.now();
-  const marks = [...onScreen].flatMap((element) => {
-    const own = element
-      .getAnimations({ subtree: true })
-      .filter(
-        (mark) =>
-          mark instanceof CSSAnimation &&
-          MARKS.has(mark.animationName) &&
-          mark.effect?.getTiming().iterations === Infinity,
-      );
-    if (own.length === 0) {
-      onScreen.delete(element);
-    }
-    return own;
-  });
-  const moving = marks.filter(({ playState }) => playState !== "paused");
-  for (const mark of moving) {
-    mark.playbackRate = 0;
-    mark.currentTime = now - (now % BEAT_MS);
-  }
-  if (marks.length > 0 && !document.hidden) {
-    timer = setTimeout(beat, BEAT_MS + 1 - (now % BEAT_MS));
-  }
-}
-
 export function installRunAnimationSync(): void {
-  const observer = new IntersectionObserver((entries) => {
-    for (const { target } of entries) {
-      onScreen.add(target);
+  const onScreen = new Set<Element>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const move = (elements: Iterable<Element>) => {
+    const now = performance.now();
+    const moving = [...elements].flatMap((element) => {
+      const marks = element
+        .getAnimations({ subtree: true })
+        .filter(
+          (mark) =>
+            mark instanceof CSSAnimation &&
+            MARKS.has(mark.animationName) &&
+            mark.effect?.getTiming().iterations === Infinity,
+        );
+      if (marks.length === 0) {
+        onScreen.delete(element);
+        observer.unobserve(element);
+      }
+      return marks.filter(({ playState }) => playState !== "paused");
+    });
+    for (const mark of moving) {
+      mark.playbackRate = 0;
+      mark.currentTime = now - (now % BEAT_MS);
     }
-    beat();
+    if (timer === undefined && onScreen.size > 0 && !document.hidden) {
+      timer = setTimeout(
+        () => {
+          timer = undefined;
+          move(onScreen);
+        },
+        BEAT_MS + 1 - (now % BEAT_MS),
+      );
+    }
+  };
+
+  const observer = new IntersectionObserver((entries) => {
     for (const { isIntersecting, target } of entries) {
       onScreen[isIntersecting ? "add" : "delete"](target);
     }
+    move(entries.map(({ target }) => target));
   });
-  listen(document, "visibilitychange", beat);
+  listen(document, "visibilitychange", () => move(onScreen));
   listen(document, "animationstart", ({ animationName, target }) => {
     if (MARKS.has(animationName) && target instanceof Element) {
       const mark = target.closest("svg") ?? target;

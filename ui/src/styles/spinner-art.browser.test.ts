@@ -18,6 +18,7 @@ const fixture = `
   <span class="session-glyph session-glyph--bare"><span id="bare-ring" data-art="--spinner-mask-avatar" class="session-glyph__ring"></span></span>
   <button class="btn" type="button"><span id="btn" data-art="--spinner-mask" class="btn__spinner"></span>Saving</button>
   <span id="run" data-art="--spinner-mask-small" class="session-run-spinner"></span>
+  <p class="login-gate__progress"><span id="loading" data-art="--spinner-mask" class="session-run-spinner"></span></p>
   <span class="sidebar-online__running"><span id="online" data-art="--spinner-mask-small" class="session-run-spinner"></span></span>
   <span class="sidebar-session-team-state" style="position:relative;display:block;width:12px;height:12px">
     <span id="roster" data-art="--spinner-mask-avatar" class="session-glyph__ring"></span>
@@ -67,7 +68,7 @@ describe.skipIf(!hasBrowserLayout)("spinner art", () => {
   it("animates unmasked hosts around their static masked art", () => {
     document.body.innerHTML = fixture;
     const spinners = [...document.querySelectorAll<HTMLElement>("[data-art]")];
-    expect(spinners).toHaveLength(17);
+    expect(spinners).toHaveLength(18);
     for (const spinner of spinners) {
       const { id, dataset } = spinner;
       const { animationName, color, width, height } = getComputedStyle(spinner);
@@ -79,6 +80,9 @@ describe.skipIf(!hasBrowserLayout)("spinner art", () => {
         `${id}::before: none | ${tokenMask(dataset.art!)} | ${color} | ${width} ${height}`,
       );
     }
+
+    const loading = document.querySelector<HTMLElement>("#loading")!;
+    expect(getComputedStyle(loading).animationName).toBe("btn-spinner-spin");
 
     const atlas = document.querySelector<HTMLElement>("#atlas")!;
     const { width, height } = getComputedStyle(atlas);
