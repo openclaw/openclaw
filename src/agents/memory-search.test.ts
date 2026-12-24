@@ -436,7 +436,9 @@ describe("memory search config", () => {
       transport: "local",
       defaultModel: "media.gguf",
       mediaModalities: ({ model }, selection) =>
-        (selection?.local?.modelPath ?? model) === "media.gguf" ? ["image"] : [],
+        !selection?.allowPartial && (selection?.local?.modelPath ?? model) === "media.gguf"
+          ? ["image"]
+          : [],
       create: async () => ({ provider: null }),
     });
     const config = multimodalSearch({
@@ -446,6 +448,12 @@ describe("memory search config", () => {
       local: { modelPath: "legacy.gguf" },
     });
     expect(() => resolve(config)).toThrow("Unsupported modalities: image");
+    const managed = { ...config, local: { modelPath: "media.gguf" } };
+    expect(resolve(managed)?.multimodal.modalities).toEqual(["image"]);
+    expect(resolve(managed, { multimodal: { allowPartial: true } })?.multimodal).toMatchObject({
+      modalities: [],
+      skippedModalities: ["image"],
+    });
     expect(resolve(config, { multimodal: { allowPartial: true } })?.multimodal).toMatchObject({
       modalities: [],
       skippedModalities: ["image"],

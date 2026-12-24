@@ -245,19 +245,19 @@ function produceMemorySearchConfig(cfg: OpenClawConfig, agentId: string) {
   const model = overrides?.model ?? providerDefaults?.model ?? primaryAdapter?.defaultModel ?? "";
   const local = { modelPath: overrides?.local?.modelPath ?? defaults?.local?.modelPath };
   const configuredMultimodal = indexConfig.multimodal;
+  const allowPartial = overrides?.multimodal?.allowPartial ?? defaults?.multimodal?.allowPartial;
   const configuredMediaActive = isMemoryMultimodalEnabled(configuredMultimodal);
   const supportedMedia =
     configuredMediaActive &&
     primaryAdapter &&
     (primaryAdapter.mediaModalities?.(
       { model },
-      primaryAdapter.transport === "local" ? { config: cfg, local } : undefined,
+      primaryAdapter.transport === "local" ? { config: cfg, local, allowPartial } : undefined,
     ) ??
       (primaryAdapter.supportsMultimodalEmbeddings?.({ model }) ? ["image", "audio"] : []));
   const skippedModalities = supportedMedia
     ? configuredMultimodal.modalities.filter((modality) => !supportedMedia.includes(modality))
     : [];
-  const allowPartial = overrides?.multimodal?.allowPartial ?? defaults?.multimodal?.allowPartial;
   if (skippedModalities.length && !allowPartial) {
     throw new Error(
       `memory.search.multimodal requires a provider adapter that supports multimodal embeddings for the configured model. Unsupported modalities: ${skippedModalities.join(", ")}.`,
@@ -277,12 +277,14 @@ function produceMemorySearchConfig(cfg: OpenClawConfig, agentId: string) {
         skippedModalities,
       }
     : configuredMultimodal;
+  const mediaEnabled = isMemoryMultimodalEnabled(multimodal);
   return {
     ...indexConfig,
     multimodal,
-    ...(allowPartial &&
-    primaryAdapter?.transport === "local" &&
-    isMemoryMultimodalEnabled(multimodal)
+    ...(mediaEnabled && primaryAdapter?.mediaMimeTypes
+      ? { mediaMimeTypes: primaryAdapter.mediaMimeTypes(multimodal.modalities) }
+      : {}),
+    ...(mediaEnabled && allowPartial && primaryAdapter?.transport === "local"
       ? { allowPartialMedia: true }
       : {}),
     provider,

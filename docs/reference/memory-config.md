@@ -499,7 +499,7 @@ Unsupported modalities block indexing unless `multimodal.allowPartial: true`. Ch
 | Images | `.jpg`, `.jpeg`, `.png`, `.webp`, `.gif`, `.heic`, `.heif`       |
 | Audio  | `.mp3`, `.wav`, `.ogg`, `.opus`, `.m4a`, `.m2a`, `.aac`, `.flac` |
 
-Managed EmbeddingGemma 2 accepts JPEG, PNG, GIF, MP3, WAV and FLAC. Set `multimodal.enabled: true` to extend a compatible text index. Keep existing paths; you can add media-only patterns like `**/*.{png,jpg,wav,mp3}`. Other scope changes or `--force` can rebuild it.
+Managed EmbeddingGemma 2 stays text-only with `allowPartial: true`. Set `multimodal.enabled: true` and `multimodal.allowPartial: false` for JPEG, PNG, GIF, MP3, WAV and FLAC. To extend a compatible index, keep existing paths and add only media patterns like `**/*.{png,jpg,wav,mp3}`. Other scope changes or `--force` can rebuild it.
 
 ## Embedding cache
 

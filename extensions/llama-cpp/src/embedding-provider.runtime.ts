@@ -22,6 +22,7 @@ import {
   LLAMA_CPP_PROVIDER_ID,
   resolveLlamaCppModelCacheDir,
 } from "./defaults.js";
+import { audioFormats, embeddingMediaMimeTypes } from "./embedding-media.js";
 import { LLAMA_SERVER_RELEASE } from "./llama-server-assets.js";
 import {
   runServerCommand,
@@ -44,20 +45,8 @@ import { formatLlamaServerRuntimeError } from "./runtime-error.js";
 
 const LOCAL_EMBEDDING_RUNTIME_FACTS = Symbol.for("openclaw.localEmbeddingRuntimeFacts");
 
-const audioFormats = new Map([
-  ["audio/wav", "wav"],
-  ["audio/x-wav", "wav"],
-  ["audio/mpeg", "mp3"],
-  ["audio/mp3", "mp3"],
-  ["audio/flac", "flac"],
-]);
-const imageFormats = ["image/jpeg", "image/png", "image/gif"];
-
 function embeddingMedia(modalities: readonly EmbeddingMediaModality[]) {
-  const mimeTypes = [
-    ...(modalities.includes("image") ? imageFormats : []),
-    ...(modalities.includes("audio") ? audioFormats.keys() : []),
-  ];
+  const mimeTypes = embeddingMediaMimeTypes(modalities);
   const serialize = (input: Exclude<EmbeddingInput, string>) => ({
     content: input.parts?.map((part) => {
       if (part.type === "text") {

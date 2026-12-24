@@ -52,8 +52,11 @@ export type EmbeddingProviderAdapter = {
   ) => EmbeddingProviderIndexIdentity;
   mediaModalities?: (
     params: { model: string },
-    selection?: Pick<EmbeddingProviderCreateOptions, "config" | "local">,
+    selection?: Pick<EmbeddingProviderCreateOptions, "config" | "local"> & {
+      allowPartial?: boolean;
+    },
   ) => readonly EmbeddingMediaModality[];
+  mediaMimeTypes?: (modalities: readonly EmbeddingMediaModality[]) => readonly string[];
   create: (options: EmbeddingProviderCreateOptions) => Promise<EmbeddingProviderCreateResult>;
   formatSetupError?: (err: unknown) => string;
 };

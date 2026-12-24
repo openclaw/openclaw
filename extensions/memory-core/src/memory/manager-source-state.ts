@@ -43,7 +43,7 @@ type MemorySourceInspection = {
 
 export async function resolveMemorySourceFileEntries(params: {
   workspaceDir: string;
-  settings: Pick<ResolvedMemorySearchConfig, "extraPaths" | "multimodal"> & {
+  settings: Pick<ResolvedMemorySearchConfig, "extraPaths" | "multimodal" | "mediaMimeTypes"> & {
     excludePaths?: readonly string[];
   };
   concurrency: number;
@@ -73,11 +73,12 @@ export async function resolveMemorySourceFileEntries(params: {
   );
   params.signal?.throwIfAborted();
   const skippedMedia: string[] = [];
+  const mediaMimeTypes = params.mediaMimeTypes ?? params.settings.mediaMimeTypes;
   const eligible = entries.filter((entry): entry is MemoryFileEntry => {
     if (
       entry?.kind === "multimodal" &&
-      params.mediaMimeTypes &&
-      (!entry.mimeType || !params.mediaMimeTypes.includes(entry.mimeType))
+      mediaMimeTypes &&
+      (!entry.mimeType || !mediaMimeTypes.includes(entry.mimeType))
     ) {
       skippedMedia.push(
         `Skipped ${entry.path} (unsupported media format: ${entry.mimeType ?? "unknown"}).`,
@@ -94,7 +95,7 @@ export async function inspectMemorySourceState(params: {
   mediaMimeTypes?: readonly string[];
   signal?: AbortSignal;
   workspaceDir: string;
-  settings: Pick<ResolvedMemorySearchConfig, "extraPaths" | "multimodal"> & {
+  settings: Pick<ResolvedMemorySearchConfig, "extraPaths" | "multimodal" | "mediaMimeTypes"> & {
     excludePaths?: readonly string[];
   };
   concurrency: number;

@@ -11,6 +11,7 @@ import {
   resolveLlamaCppModelCacheDir,
   resolveLlamaCppPresetPath,
 } from "./defaults.js";
+import { embeddingMediaMimeTypes } from "./embedding-media.js";
 
 function readIdentityLocalOptions(
   options: Pick<EmbeddingProviderCreateOptions, "config" | "local">,
@@ -56,9 +57,10 @@ export const llamaCppEmbeddingProviderAdapter: EmbeddingProviderAdapter = {
   id: "local",
   defaultModel: DEFAULT_LLAMA_CPP_EMBEDDING_MODEL,
   transport: "local",
+  mediaMimeTypes: embeddingMediaMimeTypes,
   mediaModalities: ({ model }, selection) => {
     const service = selection?.config.models?.providers?.[LLAMA_CPP_PROVIDER_ID]?.localService;
-    if (selection && !resolveLlamaCppPresetPath(service)) {
+    if (selection && (selection.allowPartial || !resolveLlamaCppPresetPath(service))) {
       return [];
     }
     const local = selection ? readIdentityLocalOptions(selection) : { modelPath: model };

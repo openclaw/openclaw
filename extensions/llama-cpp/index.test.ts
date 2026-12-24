@@ -360,7 +360,18 @@ describe("llama.cpp provider plugin", () => {
     expect(mediaModalities?.({ model: DEFAULT_MODEL })).toEqual(["image", "audio"]);
     expect(mediaModalities?.({ model: LEGACY_LLAMA_CPP_EMBEDDING_MODEL.source })).toEqual([]);
     expect(mediaModalities?.({ model: "/custom.gguf" })).toEqual([]);
-    const plain = await createEmbedding(fixture.options);
+    const selection = { config: fixture.config, local: { modelPath: DEFAULT_MODEL } };
+    const partial = mediaModalities?.(
+      { model: DEFAULT_MODEL },
+      { ...selection, allowPartial: true },
+    );
+    mocks.sha256.mockResolvedValueOnce(DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SHA256);
+    const plain = await createEmbedding({
+      ...fixture.options,
+      ...selection,
+      mediaModalities: partial,
+    });
+    expect(partial).toEqual([]);
     expect(mocks.ensureModel).toHaveBeenCalledTimes(1);
     expect(plain.runtime?.inlineMedia).toBeUndefined();
     expect(mocks.queryVersion).not.toHaveBeenCalled();
@@ -368,7 +379,8 @@ describe("llama.cpp provider plugin", () => {
     mocks.ensureModel.mockResolvedValueOnce("/text.gguf").mockResolvedValueOnce("/media.gguf");
     const result = await createEmbedding({
       ...fixture.options,
-      mediaModalities: ["image", "audio"],
+      ...selection,
+      mediaModalities: mediaModalities?.({ model: DEFAULT_MODEL }, selection),
     });
     expect(mocks.ensureModel).toHaveBeenLastCalledWith(
       expect.objectContaining({ source: LLAMA_CPP_EMBEDDING_PROJECTOR }),

@@ -366,6 +366,7 @@ it.each(["enable", "force", "change paths", "interrupt", "media folder", "append
     registerEmbeddingProvider({
       id: "gemini",
       mediaModalities: () => (supportsMedia ? ["image", "audio"] : []),
+      mediaMimeTypes: () => ["image/png", "audio/wav", "audio/x-wav"],
       create: async () => ({ provider: null }),
     });
     const folder = mode === "media folder" || mode === "append audio" || skipped;
@@ -503,6 +504,23 @@ it.each(["enable", "force", "change paths", "interrupt", "media folder", "append
         expect(provider.embedBatchCalls).toBe(textCalls);
         const host = { runInBackgroundContext: runInMemoryTestBackgroundContext };
         using log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+        using report = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+        for (const deep of [false, true]) {
+          spy.mockClear();
+          await runMemoryStatus({ agent: "main", json: true, deep }, host);
+          expect(report).toHaveBeenLastCalledWith([
+            expect.objectContaining({
+              status: expect.objectContaining({ files: 3, dirty: false }),
+              scan: expect.objectContaining({
+                totalFiles: 3,
+                issues: ["Skipped media/unsupported.webp (unsupported media format: image/webp)."],
+              }),
+            }),
+          ]);
+          if (!deep) {
+            expect(spy).not.toHaveBeenCalled();
+          }
+        }
         await runMemoryIndex({ agent: "main" }, host);
         expect(log).toHaveBeenCalledWith(expect.stringContaining("3 files indexed."));
         expect(log).toHaveBeenCalledWith(expect.stringContaining("media/unsupported.webp"));
