@@ -27,6 +27,7 @@ import {
   renderAssistantRequestFailureCopy,
   ERROR_DETAILS_HINT,
   ERROR_PREFIX_RE,
+  formatDataPolicyErrorCopy,
 } from "./assistant-request-failure-copy.js";
 import { formatBillingErrorMessage, renderBillingErrorDetail } from "./billing-error-detail.js";
 import { classifyFailoverReasonCore } from "./classify-core.js";
@@ -233,15 +234,6 @@ export function renderRateLimitOrOverloadedCopy(
     }
   }
   return extractProviderRateLimitMessage(raw) ?? RATE_LIMIT_ERROR_USER_MESSAGE;
-}
-
-/** OpenRouter answers 404 when account privacy settings exclude every endpoint for a model. */
-export function formatDataPolicyErrorCopy(raw: string): string | undefined {
-  if (!/\bno endpoints\b[^]*\bdata policy\b/i.test(raw)) {
-    return undefined;
-  }
-  const settings = /\bhttps:\/\/[^\s"'<>\\)]+/i.exec(raw)?.[0].replace(/[.,;]+$/, "");
-  return `Your privacy settings with this provider block this model. Change them ${settings ? `at ${settings}` : "in your provider account"} and try again, or choose another model.`;
 }
 
 export function formatDiskSpaceErrorCopy(raw: string): string | undefined {

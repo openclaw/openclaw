@@ -666,6 +666,21 @@ it("keeps only OpenRouter's public settings pages in provider details", () => {
   expect(detail("See https://openrouter.ai.example/settings/credits")).toBe("See [url]");
 });
 
+it.each([
+  [
+    "429 Rate limit exceeded: free-models-per-day. Add 10 credits to unlock 1000 free model requests per day",
+    "You have used today's free requests. Try again after the daily limit resets, add credits, or connect another provider.",
+  ],
+  [
+    "404 No endpoints found matching your data policy (Free model training). Configure: https://openrouter.ai/settings/privacy?account=private",
+    "Your privacy settings with this provider block this model. Change them at https://openrouter.ai/settings/privacy and try again, or choose another model.",
+  ],
+])("explains a free account's refusal in plain words: %s", (raw, detail) => {
+  expect(appendProviderErrorDetail("Failed.", raw, "route_unavailable")).toBe(
+    `Failed.\n\nError details: ${detail}`,
+  );
+});
+
 it("strips IPv6, bracketed hosts, host ports and single-segment private paths", () => {
   for (const identifier of [
     "::1",

@@ -32,6 +32,7 @@ import { formatRunFailurePresentationText } from "../../shared/run-failure-notic
 import {
   PROVIDER_SCHEMA_REJECTION_USER_TEXT,
   appendProviderErrorDetail,
+  formatDataPolicyErrorCopy,
   renderAssistantFormatFailureCopy,
   renderAssistantRequestFailureCopy,
   renderFormatErrorCopy,
@@ -57,7 +58,6 @@ import {
   AUTH_INVALID_TOKEN_USER_TEXT,
   TLS_CERTIFICATE_ERROR_USER_TEXT,
   formatBillingErrorMessage,
-  formatDataPolicyErrorCopy,
   formatDiskSpaceErrorCopy,
   isInvalidStreamingEventOrderError,
   isLikelyHttpErrorText,

@@ -139,7 +139,8 @@ async function loginOpenRouterOAuth(ctx: ProviderAuthContext): Promise<ProviderA
           await linkShown.promise;
           progress.stop("Sign-in link ready");
           return await ctx.prompter.text({
-            message: "Paste the OpenRouter redirect URL",
+            message:
+              "Approve access in your browser and setup continues by itself. If it doesn't, paste the address of the page your browser opened",
             placeholder: `${OPENROUTER_OAUTH_REDIRECT_URI}?state=...&code=...`,
             signal,
             validate: (value) => {

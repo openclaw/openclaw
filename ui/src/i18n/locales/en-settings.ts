@@ -1263,7 +1263,7 @@ const enSettings = {
         "Sign in with the account you pay for. For a Claude plan, sign in to Claude Code on the computer running OpenClaw, then reload this page.",
       free: "No, start free",
       freeHint:
-        "Sign in to {provider}, no card needed. Free models have a daily limit, and some may use your messages for training.",
+        "Sign in to {provider}, no card needed. Free models have a daily limit, and some may use your messages for training, so avoid sending anything private.",
       apiKey: "I have an API key",
       apiKeyHint: "Paste a key from any provider",
       local: "Run a model on this computer",

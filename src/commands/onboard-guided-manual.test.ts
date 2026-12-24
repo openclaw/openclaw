@@ -329,6 +329,7 @@ describe("guided provider catalog", () => {
         .mockResolvedValueOnce(connected);
       await expect(h.run()).resolves.toContain("Connected");
       expect(h.questions()).toEqual([question, question]);
+      expect(vi.mocked(h.prompter.select).mock.calls[1]?.[0].initialValue).toBe("free");
       expect(h.activate).toHaveBeenCalledWith(
         expect.objectContaining({ kind: "provider-auth", authChoice: "fixture-free" }),
       );

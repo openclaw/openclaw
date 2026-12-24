@@ -49,6 +49,7 @@ async function promptHowToStart(
   prompter: WizardPrompter,
   detection: SetupInferenceDetection,
   freeProvider: string,
+  initialValue: HowToStart | undefined,
 ): Promise<HowToStart> {
   return await prompter.select<HowToStart>({
     message: t("wizard.guided.howToStart"),
@@ -69,6 +70,7 @@ async function promptHowToStart(
         : []),
       { value: "skip", label: t("wizard.guided.howToStartSkip") },
     ],
+    ...(initialValue ? { initialValue } : {}),
   });
 }
 
@@ -87,6 +89,7 @@ export async function runManualStage(params: {
   const { promptAuthChoiceGrouped } = await import("./auth-choice-prompt.js");
   const freeOption = detection.authOptions.find((option) => option.free);
   const freeProvider = freeOption?.groupLabel ?? freeOption?.label ?? "";
+  let freeStartFailed = false;
   let askHowToStart = freeOption !== undefined && detection.candidates.length === 0;
   while (true) {
     const candidates = Array.from(candidatesByKind.values());
@@ -121,7 +124,12 @@ export async function runManualStage(params: {
     let choice: string;
     let startingFree = false;
     if (askHowToStart && freeOption) {
-      const start = await promptHowToStart(params.prompter, detection, freeProvider);
+      const start = await promptHowToStart(
+        params.prompter,
+        detection,
+        freeProvider,
+        freeStartFailed ? "free" : undefined,
+      );
       if (start === "skip") {
         return null;
       }
@@ -250,6 +258,7 @@ export async function runManualStage(params: {
     }
     // A failed free start returns to the question; other failures keep the saved sign-in list.
     askHowToStart = startingFree;
+    freeStartFailed = startingFree;
     const canChangeSavedModel = Array.from(candidatesByKind.values()).some(
       (entry) => savedRetryKinds.has(entry.kind) && !entry.modelTarget,
     );

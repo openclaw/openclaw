@@ -248,7 +248,7 @@ it.each([
   ["device_code_expired", "Start sign-in again", "retry"],
   ["consent_denied", "Retry this step", "retry"],
   ["callback_port_busy", "Open settings", "settings"],
-  [undefined, "Retry", "retry"],
+  [undefined, "Start sign-in again", "retry"],
   ["rate_limited", undefined, "Wait a few minutes, then start sign-in again."],
   ["admin_blocked", undefined, "Ask your administrator to allow this sign-in."],
 ] as const)("offers the one recovery core owns for %s", async (reason, button, outcome) => {

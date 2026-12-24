@@ -23,10 +23,10 @@ import { CopyButton } from "../../components/solid/copy-button.tsx";
 import { IconButton } from "../../components/solid/icon-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
+import { LinkedText } from "../../components/solid/linked-text.tsx";
 import "../../components/modal-dialog.tsx";
 import { ModelSetupSignIn } from "../../components/wizard-sign-in.tsx";
 import { registerModelSetupEnglish } from "../../i18n/locales/en-model-setup.ts";
-import { buildExternalLinkRel, EXTERNAL_LINK_TARGET } from "../../lib/external-link.ts";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { createPendingFocus } from "../../lib/reactive/pending-focus.ts";
@@ -135,7 +135,7 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
     return isProviderAuthFailureReason(reason)
       ? resolveProviderAuthRecovery(reason)
       : props.mode === "auth"
-        ? "start-over"
+        ? "restart"
         : undefined;
   };
   return (
@@ -252,21 +252,7 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
                     >
                       <InlineAlert tone="danger" class="model-setup-wizard__error" role="alert">
                         <p class="model-setup-wizard__error-text">
-                          <For each={state().message.split(/(https:\/\/\S*[^\s.,;:)])/u)}>
-                            {(part, index) =>
-                              index() % 2 ? (
-                                <a
-                                  href={part}
-                                  target={EXTERNAL_LINK_TARGET}
-                                  rel={buildExternalLinkRel()}
-                                >
-                                  {part}
-                                </a>
-                              ) : (
-                                part
-                              )
-                            }
-                          </For>
+                          <LinkedText text={state().message} />
                         </p>
                         <Show when={recovery() === "wait" || recovery() === "admin"}>
                           <p class="model-setup-wizard__error-text">
@@ -415,7 +401,6 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
                 recovery() === "retry" ||
                 recovery() === "restart" ||
                 recovery() === "fix-paste" ||
-                recovery() === "start-over" ||
                 recovery() === "open-settings"
               }
             >
@@ -437,9 +422,7 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
                       ? "modelSetup.wizard.openSettings"
                       : recovery() === "retry"
                         ? "modelSetup.wizard.retryStep"
-                        : recovery() === "start-over"
-                          ? "common.retry"
-                          : "modelSetup.wizard.startAgain",
+                        : "modelSetup.wizard.startAgain",
                   )}
                 </button>
               </openclaw-modal-actions>
