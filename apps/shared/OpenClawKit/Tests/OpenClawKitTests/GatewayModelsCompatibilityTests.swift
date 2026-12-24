@@ -312,6 +312,31 @@ struct GatewayModelsCompatibilityTests {
     }
 
     @Test
+    func `request frames round trip native numeric parameters`() throws {
+        let readings: [Any] = [
+            Int8(0), UInt8(1), Int16.min, Int32(-42), UInt32.max, UInt.max,
+            true, NSNumber(value: false), NSNumber(value: 1),
+        ]
+        let params = AnyCodable([
+            "port": AnyCodable(UInt16(18789)),
+            "sample": AnyCodable(Float(0.5)),
+            "nested": AnyCodable(["readings": readings]),
+        ])
+        let request = RequestFrame(type: "req", id: "req-1", method: "test.numeric", params: params)
+        let data = try JSONEncoder().encode(request)
+        let decoded = try #require(JSONDecoder().decode(RequestFrame.self, from: data).params)
+        let json = """
+        {"port":18789,"sample":0.5,"nested":{"readings":[
+          0,1,-32768,-42,4294967295,\(UInt.max),true,false,1
+        ]}}
+        """
+
+        let expected = try JSONDecoder().decode(AnyCodable.self, from: Data(json.utf8))
+        #expect(decoded == expected)
+        #expect(Set([params, decoded]).count == 1)
+    }
+
+    @Test
     func `response frames round trip current payloads`() throws {
         let frame = try self.roundTripGatewayFrame(
             """
