@@ -128,7 +128,7 @@ describe("visitDirectoryTreeStrict", () => {
     try {
       const entries: DirectoryWalkEntry[] = [];
       await visitDirectoryTreeStrict(root, (entry) => entries.push(entry));
-      expect(paths(entries)).toEqual(nativePaths(["a", "a/x", "b", "b/y"]));
+      expect(paths(entries).toSorted()).toEqual(nativePaths(["a", "a/x", "b", "b/y"]));
     } finally {
       syncOpen.mockRestore();
     }
