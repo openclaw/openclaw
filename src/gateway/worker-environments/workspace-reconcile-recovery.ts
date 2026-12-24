@@ -415,6 +415,9 @@ async function createWorkspaceRecoveryPatch(params: WorkspaceRecoveryContext): P
     for (const entryPath of [...paths].toSorted()) {
       const actual = actualNodes.get(entryPath);
       if (!actual) {
+        // Git may have removed this file mid-apply, or someone deleted it since. #108398 refused
+        // both to protect the deletion. Restore instead: a returned file is easy to delete again,
+        // while a refused undo leaves the chat stuck.
         continue;
       }
       const baseEntry = baseByPath.get(entryPath);
