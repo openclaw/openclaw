@@ -977,6 +977,7 @@ function maybeEmitFailureAlert(
     runAtMs: number;
     consecutiveCount: number;
     streakCount?: number;
+    pendingTransientRetry?: boolean;
     delivery?: CronDeliveryTrace;
     terminalOneShot?: boolean;
     hadPotentialSideEffects?: boolean;
@@ -1001,6 +1002,7 @@ function maybeEmitFailureAlert(
   const alertConfig = params.alertConfig;
   if (!alertConfig) {
     if (
+      !params.pendingTransientRetry &&
       params.status === "error" &&
       isSignInFailure(params.errorReason) &&
       (terminal || isJobEnabled(params.job)) &&
@@ -1075,7 +1077,7 @@ function maybeEmitFailureAlert(
   ) {
     params.job.state.lastFailureNotificationDeliveryStatus = "unknown";
   }
-  if (!terminal && params.consecutiveCount < alertConfig.after) {
+  if (params.pendingTransientRetry || (!terminal && params.consecutiveCount < alertConfig.after)) {
     return;
   }
   if (terminal || (repairPending && !repair)) {
@@ -1202,10 +1204,7 @@ export function finalizeCronFailureNotifications(
   if (params.replay) {
     return;
   }
-  if (
-    (params.result.status === "error" || params.result.status === "skipped") &&
-    !params.pendingTransientRetry
-  ) {
+  if (params.result.status === "error" || params.result.status === "skipped") {
     maybeEmitFailureAlert(state, {
       job: params.job,
       alertConfig: params.alertConfig,
@@ -1225,6 +1224,7 @@ export function finalizeCronFailureNotifications(
       ),
       streakCount,
       terminalOneShot: params.terminalOneShot,
+      pendingTransientRetry: params.pendingTransientRetry,
       previousAlertStatus: params.previousAlertStatus,
       deferredNotifications: params.deferredNotifications,
     });

@@ -750,6 +750,39 @@ describe("CronService failure repair", () => {
     );
 
     it(
+      "settles an earlier alert while scheduled retries defer the next alert",
+      repairCase(async (f) => {
+        f.runIsolatedAgentJob.mockResolvedValue({
+          status: "error",
+          error: "HTTP 503 Service Unavailable",
+        });
+        const job = await f.addJob("outage sync", {
+          ...hourly,
+          delivery: { mode: "none" },
+          failureAlert: { mode: "webhook", to: "https://alerts.example.test/cron", after: 1 },
+        });
+        await f.cron.run(job.id, "force");
+        expectNotifications(f, 0, 1, 0);
+        const pending = alertCallArg(f.sendCronFailureAlert);
+        vi.setSystemTime(Date.now() + 1_000);
+        await f.cron.update(job.id, {
+          schedule: { kind: "every", everyMs: 7_200_000, anchorMs: Date.now() + 4_000 },
+        });
+        await runDue(f.cron, job.id);
+        expect(f.cron.getJob(job.id)?.state).toMatchObject({
+          consecutiveErrors: 2,
+          nextRunAtMs: Date.now() + 60_000,
+        });
+        await pending.onDeliverySettled({ delivered: false, status: "not-delivered" });
+        expectNotifications(f, 0, 1, 1);
+        await runDue(f.cron, job.id);
+        expectNotifications(f, 0, 1, 1);
+        await runDue(f.cron, job.id);
+        expectNotifications(f, 0, 2, 1);
+      }),
+    );
+
+    it(
       "clears a held outage silently when a quick retry succeeds",
       repairCase(async (f) => {
         f.runIsolatedAgentJob.mockResolvedValue({
