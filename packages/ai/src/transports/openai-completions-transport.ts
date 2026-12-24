@@ -38,7 +38,7 @@ import {
 import { boundResponseBody } from "../utils/streaming-byte-guard.js";
 import { createAssistantOutput } from "./assistant-output.js";
 import { buildGuardedModelFetch } from "./host-policy.js";
-import { prepareModelRequestBody } from "./model-request-body.js";
+import { modelRequestBodyState, prepareModelRequestBody } from "./model-request-body.js";
 import { hasOpenAICompatibleConversationTurn } from "./openai-compatible-conversation-turn.js";
 import { readCompletionsCacheWriteTtl } from "./openai-completions-cache-control.js";
 import {
@@ -50,7 +50,7 @@ import { isAzureOpenAICompatibleHost } from "./openai-completions-host.js";
 import {
   buildOpenAICompletionsRequest,
   resolveCompletionsContextOutputBudget,
-  readSentCompletionsRequest,
+  readCompletionsOutputCap,
   resolveContextRejection,
   assertCompletionsPrewarmable,
   withPrewarmOutputCap,
@@ -483,10 +483,24 @@ export function streamOpenAICompletionsRequest(
       const builtParams = buildOpenAICompletionsRequest(model, requestContext, options, policy);
       const outputField = getCompat(model).maxTokensField;
       // extra_body edits this object in place, so keep the generated cap for comparison.
-      const generatedOutputCap = builtParams[outputField];
+      const generatedOutputCap = Number(builtParams[outputField]);
       let params = builtParams;
+      let sentPayload: typeof params | undefined;
+      let rejected: { error: unknown; cap: number } | undefined;
+      let contextOutputBudget: number | undefined;
       // Hooks and request policy can replace or mutate the payload after construction.
-      const encodeBody = prepareModelRequestBody(options, noTools ? withoutToolFields : undefined);
+      const encodeBody = prepareModelRequestBody(options, (value) => {
+        const payload = (noTools ? withoutToolFields(value) : value) as typeof params; // SAFETY: This encodes `params`.
+        const cap = readCompletionsOutputCap(model, payload);
+        // A hook can restore the rejected cap on a retry.
+        if (rejected && !(typeof cap === "number" && cap < rejected.cap)) {
+          throw rejected.error;
+        }
+        // A cap set by a hook is not an automatic budget, so its "length" stop stands.
+        contextOutputBudget = cap === automaticCap ? automaticCap : undefined;
+        sentPayload = mode === "managed" ? payload : undefined;
+        return payload;
+      });
       const nextParams = await awaitProviderLifecycleCallback(
         options?.onPayload ? () => options.onPayload?.(params, model) : undefined,
         options?.signal,
@@ -515,10 +529,9 @@ export function streamOpenAICompletionsRequest(
           assertOpenAICompletionsPayloadHasConversationTurn(params, model);
         }
       }
-      let contextOutputBudget = resolveCompletionsContextOutputBudget(builtParams, params);
+      let automaticCap = resolveCompletionsContextOutputBudget(builtParams, params);
       const emitReasoning = shouldEmitOpenAICompletionsReasoning(model, options, mode);
       const abort = (firstEventAbort = createFirstStreamEventAbortController(options?.signal));
-      let sentBody: Uint8Array | undefined;
       let contextLimitNote = "";
       const send = async () => {
         const requestOptions =
@@ -538,7 +551,10 @@ export function streamOpenAICompletionsRequest(
         if (URL.parse(client.baseURL)?.origin === "https://api.cortecs.ai") {
           Object.assign(requestOptions.headers, { "x-cortecs-cost-unit": "USD" });
         }
-        sentBody = requestOptions.body;
+        if (automaticCap !== undefined) {
+          // This cap fits only this request. A fork adds its own question, so it needs its own cap.
+          modelRequestBodyState(options ?? {}).onReplayOverride?.({ [outputField]: undefined });
+        }
         const request = client.chat.completions.create(
           params as OpenAI.Chat.Completions.ChatCompletionCreateParams,
           requestOptions,
@@ -571,29 +587,22 @@ export function streamOpenAICompletionsRequest(
       });
       const resend = async (error: unknown, resendsLeft: number): ReturnType<typeof send> => {
         const text = isRecord(error) && error.status === 400 ? String(error.message) : "";
-        const ownCap = contextOutputBudget ?? generatedOutputCap;
-        const rejection =
-          mode === "managed" && sentBody && resolveContextRejection(model, sentBody, ownCap, text);
-        if (!rejection) {
+        const ownCap = automaticCap ?? generatedOutputCap;
+        const { contextWindow, cap } = resolveContextRejection(model, sentPayload, ownCap, text);
+        if (!contextWindow) {
           throw error;
         }
-        const { contextWindow, cap } = rejection;
         // Recovery reads the limit from this text. Redaction can remove it from the server's own.
         contextLimitNote = ` This model's maximum context length is ${contextWindow} tokens.`;
         if (cap === undefined || resendsLeft === 0) {
           throw new Error(`Context length exceeded:${contextLimitNote} ${text}`);
         }
-        contextOutputBudget = cap;
+        automaticCap = cap;
+        rejected = { error, cap: ownCap };
         params = { ...params, [outputField]: cap };
         return send().catch((next: unknown) => resend(next, resendsLeft - 1));
       };
       const { request, response } = await firstSend.catch((error: unknown) => resend(error, 2));
-      // A cap set by a hook is not an automatic budget, so its "length" stop stands.
-      if (contextOutputBudget !== undefined && sentBody) {
-        const { outputCap } = readSentCompletionsRequest(sentBody);
-        contextOutputBudget = outputCap === contextOutputBudget ? contextOutputBudget : undefined;
-      }
-      sentBody = undefined;
       const responseStream = {
         async *[Symbol.asyncIterator]() {
           if (!params.stream) {

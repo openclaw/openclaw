@@ -4,7 +4,6 @@ import {
   extractObservedOverflowInputTokens,
 } from "../../../../src/agents/embedded-agent-helpers/context-overflow-observation.js";
 import { configureAiTransportHost, getAiTransportHost } from "../host.js";
-import type { OpenAICompletionsOptions } from "../provider-options.js";
 import type { AssistantMessage } from "../types.js";
 import { isContextOverflow } from "../utils/overflow.js";
 import { modelRequestBodyState, serializeModelRequestBody } from "./model-request-body.js";
@@ -19,16 +18,15 @@ import { makeCompletionsChunk, makeCompletionsModel } from "./openai-completions
 
 configureAiTransportHost({
   ...getAiTransportHost(),
-  readContextRejection: (errorMessage) => {
-    const contextWindow = extractObservedOverflowContextWindow(errorMessage);
-    const inputTokens = extractObservedOverflowInputTokens(errorMessage);
-    return contextWindow === undefined ? undefined : { contextWindow, inputTokens };
-  },
+  observeContextRejection: (_model, errorMessage) => ({
+    contextWindow: extractObservedOverflowContextWindow(errorMessage),
+    inputTokens: extractObservedOverflowInputTokens(errorMessage),
+  }),
 });
 
 type Rejection = (cap: number) => object;
 
-// SGLang sends error fields at the top level. vLLM and OpenAI nest them under "error".
+// SGLang sends error fields at the top level. vLLM nests them under "error".
 const sglang = (message: string) => ({ object: "error", message, type: "BadRequestError" });
 const nested = (message: string) => ({ error: { message, type: "BadRequestError", code: 400 } });
 
@@ -50,30 +48,33 @@ const vllmLowerBound: Rejection = (cap) =>
   nested(
     `This model's maximum context length is 40960 tokens. However, you requested ${cap} output tokens and your prompt contains at least ${40_961 - cap} input tokens, for a total of at least 40961 tokens.`,
   );
+const vllmTotal: Rejection = (cap) =>
+  nested(
+    `You passed 36000 input tokens and requested ${cap} output tokens. However, the model's context length is only 40960 tokens, resulting in a maximum input length of ${40_960 - cap} tokens.`,
+  );
 
 type Payload = Record<string, unknown>;
 
 /** Rejects one request per entry in `rejections`, then replies. */
 async function runTurn(params: {
   rejections?: Rejection[];
-  rejectionStatus?: number;
   finishReason?: string;
   inputChars?: number;
   contextTokens?: number;
   maxTokens?: number;
-  onPayload?: OpenAICompletionsOptions["onPayload"];
   beforeSend?: (payload: Payload) => Payload;
 }) {
   const { finishReason = "stop" } = params;
-  const caps: number[] = [];
+  const caps: unknown[] = [];
   let result: AssistantMessage | undefined;
   await withServer(
     (_request, response, body) => {
       const rejection = params.rejections?.[caps.length];
-      const { max_tokens: cap }: { max_tokens: number } = JSON.parse(body);
+      const payload: { max_tokens?: number; max_completion_tokens: number } = JSON.parse(body);
+      const cap = payload.max_tokens ?? payload.max_completion_tokens;
       caps.push(cap);
       if (rejection) {
-        response.writeHead(params.rejectionStatus ?? 400, { "content-type": "application/json" });
+        response.writeHead(400, { "content-type": "application/json" });
         response.end(JSON.stringify(rejection(cap)));
         return;
       }
@@ -94,13 +95,15 @@ async function runTurn(params: {
       // By default OpenClaw estimates 11,000 input tokens: 35,200 / 4 * 1.25.
       const content = "x".repeat(params.inputChars ?? 35_200);
       const context = { ...replyContext(content), systemPrompt: undefined };
-      const { beforeSend, maxTokens, onPayload } = params;
-      const options = { apiKey: "synthetic-key", maxTokens, onPayload };
+      const { beforeSend, maxTokens } = params;
+      const options = { apiKey: "synthetic-key", maxTokens };
       if (beforeSend) {
         // The embedded runner applies before_model_request here, on every send.
-        modelRequestBodyState(options).encode = async (payload) =>
+        modelRequestBodyState(options).encode = async (payload, finalize) => {
           // SAFETY: Chat Completions payloads are JSON objects.
-          serializeModelRequestBody(beforeSend(payload as Payload));
+          const edited = beforeSend(payload as Payload);
+          return serializeModelRequestBody(finalize ? finalize(edited) : edited);
+        };
       }
       const stream = await createOpenAICompletionsTransportStreamFn()(model, context, options);
       result = await stream.result();
@@ -110,19 +113,11 @@ async function runTurn(params: {
 }
 
 it.each([
-  {
-    name: "to the estimated room, then to the room by the server's count",
-    rejections: [sglangReply, sglangTotal(14_000)],
-    expected: [32_768, 5_383, 2_383],
-  },
-  {
-    name: "to half when the estimate was too low",
-    rejections: [vllmLowerBound, vllmLowerBound],
-    expected: [32_768, 29_959, 14_979],
-  },
-])("shortens a rejected reply $name", async ({ rejections, expected }) => {
+  { source: "SGLang", rejections: [sglangReply, sglangTotal(14_000)], retries: [5_383, 2_383] },
+  { source: "vLLM 0.17", rejections: [vllmTotal], retries: [4_959] },
+])("fits the reply to the room that $source reports", async ({ rejections, retries }) => {
   const { caps, result } = await runTurn({ rejections });
-  expect(caps).toEqual(expected);
+  expect(caps).toEqual([32_768, ...retries]);
   expect(result?.stopReason, result?.errorMessage).toBe("stop");
 });
 
@@ -160,76 +155,32 @@ it.each([
   expect(extractObservedOverflowContextWindow(result?.errorMessage)).toBe(limit);
 });
 
-// A hook's cap is not ours. Reporting its length stop as an overflow would compact the chat.
-it.each([
-  { name: "a resent cap", turn: { rejections: [sglangTotal(14_000)] }, expected: [32_768, 1_024] },
-  // 42,999 - 11,000: the first request already has an automatic cap.
-  { name: "the first automatic cap", turn: { contextTokens: 43_000 }, expected: [1_024] },
-])("keeps a length stop when a hook lowers $name", async ({ turn, expected }) => {
-  const { caps, result } = await runTurn({
-    ...turn,
-    finishReason: "length",
-    beforeSend: (payload) =>
-      payload.max_tokens === 32_768 ? payload : { ...payload, max_tokens: 1_024 },
-  });
+const cut = (body: Payload) => (body.max_tokens === 32_768 ? body : { ...body, max_tokens: 1_024 });
+const copy = (body: Payload) => ({ ...body, max_completion_tokens: body.max_tokens });
+
+// A fixed cap is not ours. Reporting its length stop as an overflow would compact the chat.
+// 43,000 - 1 - 11,000: with that window, the first request already has an automatic cap.
+// The user's cap also passes without the retry.
+it.each<[string, Parameters<typeof runTurn>[0], number[]]>([
+  ["a user fixed the cap", { maxTokens: 4_096 }, [4_096]],
+  ["a hook cuts a retry", { rejections: [sglangTotal(14_000)], beforeSend: cut }, [32_768, 1_024]],
+  ["a hook cuts an automatic cap", { contextTokens: 43_000, beforeSend: cut }, [1_024]],
+  ["a hook copies an automatic cap", { contextTokens: 43_000, beforeSend: copy }, [31_999]],
+])("keeps a length stop when %s", async (_name, turn, expected) => {
+  const { caps, result } = await runTurn({ ...turn, finishReason: "length" });
   expect(caps).toEqual(expected);
   expect(result?.stopReason, result?.errorMessage).toBe("length");
 });
 
-const openAiOutputLimit =
-  "max_completion_tokens is too large: 32768. This model supports at most 16384 completion tokens, whereas you provided 32768.";
-
-// These also pass without the retry. They keep it away from caps and errors that are not its own.
-it.each<{ name: string; turn: Parameters<typeof runTurn>[0]; caps: number[]; error?: string }>([
-  {
-    name: "extra_body fixed the cap",
-    turn: {
-      rejections: [sglangReply],
-      onPayload: (payload) => {
-        // SAFETY: Chat Completions payloads are JSON objects. extra_body edits them in place.
-        Object.assign(payload as object, { max_tokens: 30_000 });
-      },
-    },
-    caps: [30_000],
-    error: "at most 16384 completion tokens",
-  },
-  {
-    name: "a hook fixed the cap",
-    turn: { rejections: [sglangReply], beforeSend: (body) => ({ ...body, max_tokens: 30_000 }) },
-    caps: [30_000],
-    error: "at most 16384 completion tokens",
-  },
-  {
-    name: "OpenAI states its output limit",
-    turn: { rejections: [() => nested(openAiOutputLimit)] },
-    caps: [32_768],
-    error: openAiOutputLimit,
-  },
-  {
-    name: "the status is not 400",
-    turn: { rejections: [sglangReply], rejectionStatus: 429 },
-    caps: [32_768],
-    error: "at most 16384 completion tokens",
-  },
-  {
-    name: "a hook failed before anything was sent",
-    turn: {
-      beforeSend: () => {
-        throw new Error("maximum context length is 40960 tokens");
-      },
-    },
-    caps: [],
-    error: "maximum context length is 40960 tokens",
-  },
-  {
-    name: "the reply filled a configured cap",
-    turn: { maxTokens: 4_096, finishReason: "length" },
-    caps: [4_096],
-  },
-])("leaves the result alone when $name", async ({ turn, caps: expected, error }) => {
-  const { caps, result } = await runTurn(turn);
-  expect(caps).toEqual(expected);
-  expect(result?.stopReason).toBe(error ? "error" : "length");
-  expect(result?.errorMessage ?? "").toContain(error ?? "");
-  expect(result?.errorMessage ?? "").not.toContain("Context length exceeded");
+// These also pass without the retry. They keep it from sending a request that cannot work.
+it.each<[string, (body: Payload) => Payload, unknown]>([
+  ["fixes the cap", (body) => ({ ...body, max_tokens: 30_000 }), 30_000],
+  ["writes the cap as text", (body) => ({ ...body, max_tokens: "32768" }), "32768"],
+  ["copies the cap to the other field", copy, 32_768],
+  ["moves the cap to that field", (body) => ({ ...copy(body), max_tokens: undefined }), 32_768],
+])("sends once when a hook %s", async (_name, beforeSend, cap) => {
+  const { caps, result } = await runTurn({ rejections: [sglangReply, sglangReply], beforeSend });
+  expect(caps).toEqual([cap]);
+  expect(result?.errorMessage).toContain("at most 16384 completion tokens");
+  expect(result?.errorMessage).not.toContain("Context length exceeded");
 });

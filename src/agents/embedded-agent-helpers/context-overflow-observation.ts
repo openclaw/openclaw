@@ -71,11 +71,9 @@ const OBSERVED_OVERFLOW_CONTEXT_PATTERNS = [
 // vLLM's "at least" count is only a lower bound. It is useful when it alone exceeds the limit.
 const OBSERVED_OVERFLOW_INPUT_PATTERNS = [
   /([\d,]+)\s+tokens from the input messages/i,
-  /input (?:length )?\(([\d,]+)\s+tokens?\) (?:is longer than|exceeds)/i,
+  /(?:input|input length|decoder prompt) \((?:length )?([\d,]+)(?: tokens)?\) (?:is|plus|exceeds)/i,
   /\(([\d,]+) in the messages,\s*[\d,]+ in the completion\)/i,
-  /(?:your request has|contains) ([\d,]+) input tokens/i,
-  /contains at least ([\d,]+) input tokens, which exceeds/i,
-  /decoder prompt \(length ([\d,]+)\)/i,
+  /(?:your request has|contains|contains at least(?=[^.]* which exceeds)) ([\d,]+) input tokens/i,
 ];
 
 export function extractObservedOverflowContextWindow(errorMessage?: string): number | undefined {
@@ -83,6 +81,12 @@ export function extractObservedOverflowContextWindow(errorMessage?: string): num
 }
 
 export function extractObservedOverflowInputTokens(errorMessage?: string): number | undefined {
+  // vLLM 0.16 and 0.17 cut a long prompt to L - R + 1 tokens. Only a larger count is exact.
+  const passed = /You passed (\d+) input tokens and requested (\d+) .* length is only (\d+)/i;
+  const [, input = 0, output = 0, limit = 0] = errorMessage?.match(passed)?.map(Number) ?? [];
+  if (input > limit - output + 1) {
+    return input;
+  }
   return extractFirstTokenCount(OBSERVED_OVERFLOW_INPUT_PATTERNS, errorMessage);
 }
 

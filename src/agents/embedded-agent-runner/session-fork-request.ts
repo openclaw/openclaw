@@ -139,7 +139,10 @@ function sendPreparedItems(
   suffix: string[],
 ): void {
   const { prepared, key, sentItems } = sent;
-  const replay = replayData({ ...prepared, [key]: [] }, payload);
+  // The parent clears a cap that fits only its own request. The fork then uses its own.
+  const cleared = OUTPUT_LIMIT_KEYS.find((cap) => cap in prepared && prepared[cap] === undefined);
+  const ownCap = cleared && { [cleared]: payload[cleared] };
+  const replay = replayData({ ...prepared, ...ownCap, [key]: [] }, payload);
   for (const name of Object.keys(payload)) {
     delete payload[name];
   }

@@ -326,40 +326,34 @@ function resolveProxyContextBudget(
   return window === undefined ? undefined : { window, usable: Math.max(0, window - 1) };
 }
 
-/** Reads a request as sent. Hooks can change its cap or add the other output field. */
-export function readSentCompletionsRequest(body: Uint8Array) {
-  const payload: CompletionsRequest = JSON.parse(new TextDecoder().decode(body));
-  const caps = [payload.max_tokens, payload.max_completion_tokens].filter(
-    (cap) => cap !== undefined,
-  );
-  return { payload, outputCap: caps.every((cap) => cap === caps[0]) ? caps[0] : undefined };
+/** Reads the cap of a finished request. It is ours only in the one field this encoder writes. */
+export function readCompletionsOutputCap(model: OpenAIModeModel, payload: CompletionsRequest) {
+  const field = getCompat(model).maxTokensField;
+  const otherField = field === "max_tokens" ? "max_completion_tokens" : "max_tokens";
+  return payload[otherField] === undefined ? payload[field] : undefined;
 }
 
-/** Reads a context rejection of our own cap. `cap` is a smaller one, if it can fit. */
+/** Reads a context rejection of our own cap. Any other error has no `contextWindow`. */
 export function resolveContextRejection(
   model: OpenAIModeModel,
-  sentBody: Uint8Array,
-  ownCap: unknown,
-  errorMessage: string,
-): { contextWindow: number; cap?: number } | undefined {
+  payload: CompletionsRequest | undefined,
+  ownCap: number,
+  text: string,
+): { contextWindow?: number; cap?: number } {
   const budget = resolveProxyContextBudget(model, detectOpenAICompletionsCompat(model));
-  const rejection = budget && getAiTransportHost().readContextRejection?.(errorMessage);
-  if (!budget || !rejection) {
-    return undefined;
+  if (!payload || !text || !budget || readCompletionsOutputCap(model, payload) !== ownCap) {
+    return {};
   }
-  const { payload, outputCap } = readSentCompletionsRequest(sentBody);
-  if (typeof outputCap !== "number" || outputCap !== ownCap) {
-    return undefined;
-  }
-  const { contextWindow, inputTokens } = rejection;
-  const available =
-    Math.min(budget.usable, contextWindow - 1) -
-    (inputTokens ?? estimateOpenAICompletionsInputTokens(payload));
+  const estimate = estimateOpenAICompletionsInputTokens(payload);
   const hasTools = Boolean(payload.tools?.length && payload.tool_choice !== "none");
   const minimum = minimumCompletionsOutput(model.maxTokens, hasTools);
+  // A remembered limit also binds new chats. Leave room for a first message longer than this one.
+  const { contextWindow = 0, inputTokens = estimate } =
+    getAiTransportHost().observeContextRejection?.(model, text, estimate + minimum + 4_096) ?? {};
+  const available = Math.min(budget.usable, contextWindow - 1) - inputTokens;
   // If the rejected cap seems to fit, the input estimate is too low, so halve the cap instead.
-  const cap = available < outputCap ? available : Math.max(minimum, Math.floor(outputCap / 2));
-  return { contextWindow, cap: available >= minimum && cap < outputCap ? cap : undefined };
+  const cap = available < ownCap ? available : Math.max(minimum, Math.floor(ownCap / 2));
+  return { contextWindow, cap: available >= minimum && cap < ownCap ? cap : undefined };
 }
 
 function resolveRequestFormat(

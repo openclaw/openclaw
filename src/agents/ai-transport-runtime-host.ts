@@ -24,6 +24,7 @@ import {
   extractObservedOverflowInputTokens,
 } from "./embedded-agent-helpers/context-overflow-observation.js";
 import { resolveAliasedParamValue, resolveModelExtraParamSources } from "./model-extra-params.js";
+import { recordModelServingContextLimit } from "./model-serving-context.js";
 import {
   CHAT_TEMPLATE_KWARGS_KEYS,
   createOpenAICompletionsPayloadPolicyWrapper,
@@ -147,11 +148,13 @@ export function configureAiTransportRuntimeHost(): void {
           getModelProviderLocalServiceReconciler(source),
         ),
       ),
-    readContextRejection: (errorMessage) => {
+    observeContextRejection: (model, errorMessage, minimumWindow) => {
       const contextWindow = extractObservedOverflowContextWindow(errorMessage);
-      return contextWindow === undefined
-        ? undefined
-        : { contextWindow, inputTokens: extractObservedOverflowInputTokens(errorMessage) };
+      if (contextWindow && contextWindow >= minimumWindow) {
+        const { id, api, baseUrl, provider } = model;
+        recordModelServingContextLimit({ id, api, baseUrl, tokens: contextWindow }, provider);
+      }
+      return { contextWindow, inputTokens: extractObservedOverflowInputTokens(errorMessage) };
     },
     transformTransportMessages,
     registerCustomApi: ensureCustomApiRegistered,

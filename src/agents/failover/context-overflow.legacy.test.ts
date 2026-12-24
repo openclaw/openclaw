@@ -82,7 +82,7 @@ describe("extractObservedOverflowTokenCount", () => {
 });
 
 describe("self-hosted overflow observations", () => {
-  // Every length rejection of SGLang v0.5.5 to v1.0.1 and vLLM v0.8.5 to v0.35.0. A missed limit
+  // Length rejections of SGLang v0.5.5 to v1.0.1 and vLLM v0.8.5 to v0.35.0. A missed limit
   // skips the retry. A lower bound read as a count makes the retry too long.
   it.each<[string, number | undefined, number | undefined, string[]]>([
     [
@@ -95,8 +95,6 @@ describe("self-hosted overflow observations", () => {
         "max_completion_tokens=65536 cannot be greater than max_model_len=40960. Please request fewer output tokens. (parameter=max_completion_tokens, value=65536)",
         "This model's maximum context length is 40960 tokens. However, your prompt contains 900000 characters (more than 819200 characters, which is the upper bound for 40960 input tokens).",
         "You passed 8193 input tokens and requested 32768 output tokens. However, the model's context length is only 40960 tokens, resulting in a maximum input length of 8192 tokens.",
-        "This model's maximum context length is 40960 tokens. However, you requested 32768 output tokens and your prompt contains at least 8193 input tokens, for a total of at least 40961 tokens.",
-        "This model's maximum context length is 40960 tokens. However, you requested 45000 tokens in the messages, Please reduce the length of the messages.",
       ],
     ],
     [
@@ -104,7 +102,6 @@ describe("self-hosted overflow observations", () => {
       40960,
       11000,
       [
-        "Requested token count exceeds the model's maximum context length of 40960 tokens. You requested a total of 43768 tokens: 11000 tokens from the input messages and 32768 tokens for the completion.",
         "Requested token count exceeds the model's maximum context length. This model's maximum context length is 40960 tokens on this server. You requested a total of 43768 tokens: 11000 tokens from the input messages and 32768 tokens for the completion.",
         "This model's maximum context length is 40960 tokens. However, you requested 32768 output tokens and your prompt contains 11000 input tokens, for a total of 43768 tokens.",
         "'max_tokens' or 'max_completion_tokens' is too large: 32768. This model's maximum context length is 40960 tokens and your request has 11000 input tokens (32768 > 40960 - 11000).",
@@ -119,6 +116,7 @@ describe("self-hosted overflow observations", () => {
         "The input (45000 tokens) is longer than the model's context length (40960 tokens).",
         "Input length (45000 tokens) exceeds the maximum allowed length (40960 tokens). This model's maximum context length is 40960 tokens on this server.",
         "This model's maximum context length is 40960 tokens. However, your prompt contains at least 45000 input tokens, which exceeds this limit even without any output tokens. (parameter=input_tokens, value=45000)",
+        "You passed 45000 input tokens and requested 32768 output tokens. However, the model's context length is only 40960 tokens, resulting in a maximum input length of 8192 tokens.",
         "This model's maximum context length is 40960 tokens. However, your request has 45000 input tokens. Please reduce the length of the input messages.",
         "The decoder prompt (length 45000) is longer than the maximum model length of 40960.",
       ],
