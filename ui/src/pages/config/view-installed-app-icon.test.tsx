@@ -33,7 +33,14 @@ function mockInstallDevice() {
 function setup(savedCheck?: Promise<Response>) {
   const privateIcon = "/base/pwa-icon/" + "a".repeat(64) + "/icon.png";
   const { gateway, current } = createGatewayStoreTestStore();
-  const stop = bindInstallIconProfile(gateway, "/base", () => true);
+  const bind = () => bindInstallIconProfile(gateway, "/base", () => true);
+  let stop = bind();
+  const reattach = (whileAway?: () => void) => {
+    stop();
+    whileAway?.();
+    stop = bind();
+    flush();
+  };
   const login = (id: string) => {
     gateway.connect();
     current().testOptions.onHello?.({
@@ -73,7 +80,19 @@ function setup(savedCheck?: Promise<Response>) {
   const button = (name: string) => view.getByRole<HTMLButtonElement>("button", { name });
   const preview = () => view.getByRole("img").getAttribute("src");
   const status = () => view.getByRole("status").textContent;
-  return { login, gateway, view, privateIcon, save, fetch, setPicture, button, preview, status };
+  return {
+    login,
+    gateway,
+    view,
+    privateIcon,
+    save,
+    fetch,
+    setPicture,
+    button,
+    preview,
+    status,
+    reattach,
+  };
 }
 
 it("snapshots the selected agent only after a click and restores the bundled icon on reset", async () => {
@@ -97,7 +116,7 @@ it("snapshots the selected agent only after a click and restores the bundled ico
   expect(save).toHaveBeenCalledExactlyOnceWith("/avatars/two");
   expect(installLink()?.getAttribute("href")).toBe(privateIcon.replace("icon.png", "install"));
   expect(installLink()?.getAttribute("rel")).toBe("noreferrer");
-  expect(status()).toContain("saved");
+  expect(status()).toBe("");
   setPicture("/avatars/three");
   flush();
   expect(preview()).toBe(privateIcon);
@@ -144,7 +163,8 @@ it("keeps a committed link available only to its profile when storage is denied"
   expect(view.queryByRole("alert")).toBeNull();
   denied.mockRestore();
   button("Use current agent picture").click();
-  await waitForSolid(() => expect(status()).toContain("saved"));
+  await waitForSolid(() => expect(preview()).toBe(privateIcon));
+  expect(status()).toBe("");
   expect(localStorage.getItem(installIconSelection.owner!.storageKey)).toBe(privateIcon);
 });
 
@@ -196,8 +216,36 @@ it("does not clear a replacement saved while the original link is being checked"
   expect(preview()).toBe(replacement);
 });
 
+it.each(["away", "checking"])("adopts another tab’s receipt written while %s", async (when) => {
+  const { privateIcon, fetch, reattach, preview, status } = setup();
+  const owner = installIconSelection.owner!;
+  const replacement = "/base/pwa-icon/" + "b".repeat(64) + "/icon.png";
+  const denied = vi.spyOn(storage, "getSafeLocalStorage").mockReturnValue(null);
+  selectPwaInstallIcon(owner, privateIcon);
+  denied.mockRestore();
+  const write = () => localStorage.setItem(owner.storageKey, replacement);
+  const check = createDeferred<Response>();
+  fetch.mockReturnValueOnce(check.promise);
+  reattach(when === "away" ? write : undefined);
+  const checked = when === "away" ? replacement : privateIcon;
+  expect(fetch).toHaveBeenCalledExactlyOnceWith(
+    checked.replace("icon.png", "install"),
+    expect.objectContaining({ method: "HEAD" }),
+  );
+  if (when === "checking") {
+    write();
+  }
+  check.resolve(new Response(null, { status: when === "checking" ? 404 : 200 }));
+  await check.promise;
+  flush();
+  expect(localStorage.getItem(owner.storageKey)).toBe(replacement);
+  expect(preview()).toBe(replacement);
+  expect(status()).toBe("");
+});
+
 it("prefers a replacement over a revoked stored link even when storage rejects changes", async () => {
-  const { check, storageKey, privateIcon, preview, view, button, status } = openSavedPicker();
+  const { check, storageKey, privateIcon, preview, view, button, status, reattach } =
+    openSavedPicker();
   const replacement = "/base/pwa-icon/" + "b".repeat(64) + "/icon.png";
   const deny = () => {
     throw new Error("Storage denied");
@@ -209,6 +257,7 @@ it("prefers a replacement over a revoked stored link even when storage rejects c
   await check.promise;
   flush();
   expect(localStorage.getItem(storageKey)).toBe(privateIcon);
+  reattach();
   expect(preview()).toBe(replacement);
   expect(view.getByRole("link", { name: "Open install page" }).getAttribute("href")).toBe(
     replacement.replace("icon.png", "install"),
@@ -314,7 +363,7 @@ it("restores each signed-in profile’s selection and clears the preview between
   expect(button("Use OpenClaw default").disabled).toBe(true);
   login("second-installer");
   expect(preview()).toBe(original);
-  expect(status()).not.toContain("saved");
+  expect(status()).toBe("");
   login("installer");
   expect(preview()).toBe(privateIcon);
   button("Use OpenClaw default").click();
@@ -324,7 +373,7 @@ it("restores each signed-in profile’s selection and clears the preview between
 it.each([
   [403, { type: "forbidden", message: "missing scope: operator.write" }, "needs write access"],
   [429, "icon_store_busy", "Wait a moment"],
-  [507, "icon_store_full", "Restore the default in another browser"],
+  [507, "icon_store_full", "ask your Gateway administrator"],
 ] as const)(
   "offers a recovery action after HTTP %i and lets the owner retry",
   async (status, error, action) => {
@@ -366,5 +415,5 @@ it("cancels the previous profile’s pending reset without acknowledging it in t
   expect(request?.signal?.aborted).toBe(true);
   pending.resolve(new Response(null, { status: 204 }));
   await waitForSolid(() => expect(button("Use OpenClaw default").disabled).toBe(false));
-  expect(status()).not.toContain("saved");
+  expect(status()).toBe("");
 });

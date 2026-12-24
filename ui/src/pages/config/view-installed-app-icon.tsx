@@ -16,13 +16,12 @@ export function InstalledAppIcon(props: { agentPicture?: string | null }) {
   const owner = createMemo(() => selection.read().owner);
   const [saving, setSaving] = createOptimistic(false);
   type Owner = typeof installIconSelection.owner;
-  type Success = "saved" | "revoked";
-  const [result, setResult] = createSignal<{ owner: Owner; success?: Success; error?: string }>();
+  const [result, setResult] = createSignal<{ owner: Owner; revoked?: boolean; error?: string }>();
   const currentResult = createMemo(() => (result()?.owner === owner() ? result() : undefined));
   let input!: HTMLInputElement;
   let chooserOwner: Owner = null;
 
-  const apply = action(function* (expected: Owner, change: () => Promise<void>, success?: Success) {
+  const apply = action(function* (expected: Owner, change: () => Promise<void>, revoked = false) {
     if (!expected || expected !== installIconSelection.owner) {
       return;
     }
@@ -30,7 +29,7 @@ export function InstalledAppIcon(props: { agentPicture?: string | null }) {
     try {
       yield change();
       if (expected === installIconSelection.owner) {
-        setResult({ owner: expected, success });
+        setResult({ owner: expected, revoked });
       }
     } catch (err) {
       if (expected === installIconSelection.owner) {
@@ -83,7 +82,7 @@ export function InstalledAppIcon(props: { agentPicture?: string | null }) {
                     ? controlUiIconPreviews.installSource()
                     : props.agentPicture;
                   if (source) {
-                    void apply(owner(), () => savePwaInstallIcon(source), "saved");
+                    void apply(owner(), () => savePwaInstallIcon(source));
                   }
                 }}
               >
@@ -109,7 +108,7 @@ export function InstalledAppIcon(props: { agentPicture?: string | null }) {
                 onClick={() => {
                   const expected = owner();
                   if (window.confirm(t("configView.appearance.installIcon.confirmRevoke"))) {
-                    void apply(expected, () => resetPwaInstallIcon("profile"), "revoked");
+                    void apply(expected, () => resetPwaInstallIcon("profile"), true);
                   }
                 }}
               >
@@ -126,7 +125,7 @@ export function InstalledAppIcon(props: { agentPicture?: string | null }) {
                   const expected = chooserOwner;
                   chooserOwner = null;
                   if (file && expected) {
-                    void apply(expected, () => savePwaInstallIcon(file), "saved");
+                    void apply(expected, () => savePwaInstallIcon(file));
                   }
                 }}
               />
@@ -148,11 +147,9 @@ export function InstalledAppIcon(props: { agentPicture?: string | null }) {
             ? t("configView.appearance.installIcon.saving")
             : selection.read().temporaryLink
               ? t("configView.appearance.installIcon.temporaryLink")
-              : currentResult()?.success === "saved"
-                ? t("configView.appearance.installIcon.saved")
-                : currentResult()?.success === "revoked"
-                  ? t("configView.appearance.installIcon.revoked")
-                  : ""}
+              : currentResult()?.revoked && !selection.read().installPage
+                ? t("configView.appearance.installIcon.revoked")
+                : ""}
       </span>
       <Show when={!saving() && currentResult()?.error}>
         {(message) => <span role="alert">{message()}</span>}

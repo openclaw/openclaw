@@ -537,7 +537,6 @@ export function createGatewayHttpRequestHandler(
           async () =>
             (await loadHandler())(req, res, scopedRequestPath, {
               ...routeAuth,
-              root: controlUiRoot,
               clients,
               basePath: controlUiRouteBasePath,
             }),

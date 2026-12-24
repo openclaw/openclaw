@@ -280,15 +280,17 @@ it("publishes only a writer's flattened raster and a deployment-scoped install m
   }
 });
 
-it("accepts a paired writer or gateway secret, not anonymous or read-only devices", async () => {
+it("serves a complete install manifest for an index-only UI root and requires a writer to publish", async () => {
   const png = Uint8Array.from(createSolidPngBuffer(1024, 1024, { r: 7, g: 8, b: 9 }));
+  const customRoot = tempDirs.make("pwa-index-only-");
+  await writeFile(path.join(customRoot, "index.html"), "<!doctype html><title>Control UI</title>");
   for (const auth of [AUTH_TOKEN, { mode: "none", allowTailscale: false } as const]) {
     const server = createTestGatewayServer({
       resolvedAuth: auth,
       overrides: {
         controlUiEnabled: true,
         controlUiBasePath: "",
-        controlUiRoot,
+        controlUiRoot: { kind: "resolved", path: customRoot },
         getRuntimeConfig: () => ({ gateway: { auth } }),
       },
     });
@@ -317,10 +319,20 @@ it("accepts a paired writer or gateway secret, not anonymous or read-only device
       const upload = await mutate("POST", AUTH_TOKEN.token);
       expect(upload.status, await upload.clone().text()).toBe(200);
       const { iconUrl, manifestUrl } = await upload.json();
-      expect(await (await fetch(origin + manifestUrl)).json()).toMatchObject({
+      const manifest = await fetch(origin + manifestUrl);
+      expect(manifest.status).toBe(200);
+      expect(await manifest.json()).toMatchObject({
+        name: "OpenClaw Control",
+        short_name: "OpenClaw",
+        display: "standalone",
         id: "/",
         start_url: "/",
         scope: "/",
+        icons: [
+          { src: "./icon.png", sizes: "1024x1024", purpose: "maskable" },
+          { src: "./icon-512.png", sizes: "512x512", purpose: "any" },
+          { src: "./icon-192.png", sizes: "192x192", purpose: "any" },
+        ],
       });
       expect(iconUrl).toMatch(/^\/pwa-icon\//u);
       for (const scope of ["operator.read", "operator.write"]) {

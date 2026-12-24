@@ -23,7 +23,6 @@ import {
   PWA_MANIFEST_ICON_SIZES,
 } from "./pwa-icon-contract.js";
 import { createPwaIconStore, type PwaIconRasters } from "./pwa-icon-store.js";
-import { readControlUiRootAsset, type ControlUiRootState } from "./server-control-ui-root.js";
 import { hasGatewayDelegationClaim } from "./trusted-proxy-delegation.js";
 
 const icons = createPwaIconStore(resolveStateDir());
@@ -32,7 +31,7 @@ export async function handlePwaIconHttpRequest(
   req: IncomingMessage,
   res: ServerResponse,
   pathname: string,
-  options: GatewayHttpRequestAuthOptions & { basePath: string; root?: ControlUiRootState },
+  options: GatewayHttpRequestAuthOptions & { basePath: string },
 ): Promise<boolean> {
   const route = parsePwaIconRoute(pathname, options.basePath);
   if (!route) {
@@ -94,19 +93,15 @@ export async function handlePwaIconHttpRequest(
 </html>`);
     } else if (route.file === "manifest.webmanifest") {
       contentType = "application/manifest+json";
-      const root = options.root;
-      const source =
-        root && (root.kind === "resolved" || root.kind === "bundled")
-          ? await readControlUiRootAsset(root, "manifest.webmanifest", true)
-          : undefined;
-      if (!source?.file.body) {
-        respondNotFound(res);
-        return true;
-      }
       const mount = `${options.basePath}/`;
       body = Buffer.from(
         JSON.stringify({
-          ...JSON.parse(source.file.body.toString("utf8")),
+          name: "OpenClaw Control",
+          short_name: "OpenClaw",
+          description: "Multi-channel AI gateway control panel",
+          display: "standalone",
+          theme_color: "#0a0a0a",
+          background_color: "#0a0a0a",
           id: mount,
           start_url: mount,
           scope: mount,

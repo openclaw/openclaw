@@ -15,7 +15,7 @@ type IconOwner = {
 };
 
 const changes = createChangeListeners({ snapshot: true });
-const unsavedSelections = new Map<string, string | null>();
+const unsavedSelections = new Map<string, { icon: string | null; stored: string | null }>();
 let owner: IconOwner | null = null;
 
 export const installIconSelection = {
@@ -39,31 +39,32 @@ export const installIconSelection = {
     return owner;
   },
   get temporaryLink() {
-    return owner !== null && typeof unsavedSelections.get(owner.storageKey) === "string";
+    return owner !== null && typeof unsavedSelections.get(owner.storageKey)?.icon === "string";
   },
   get icon() {
     if (!owner) {
       return null;
     }
     const unsaved = unsavedSelections.get(owner.storageKey);
-    if (unsaved !== undefined) {
-      return unsaved;
+    if (unsaved) {
+      return unsaved.icon;
     }
-    try {
-      const path = getSafeLocalStorage()?.getItem(owner.storageKey);
-      return path && isInstallIconPath(path, owner.basePath) ? path : null;
-    } catch {
-      return null;
-    }
+    const path = readStoredSelection(owner.storageKey);
+    return path && isInstallIconPath(path, owner.basePath) ? path : null;
   },
   get installPage() {
-    return this.icon?.replace(/icon\.png$/u, "install") ?? null;
+    return installPageFor(this.icon);
   },
 };
 
+function installPageFor(icon: string | null) {
+  return icon?.replace(/icon\.png$/u, "install") ?? null;
+}
+
 async function reconcileInstallPage(picker: AbortSignal): Promise<void> {
   const expected = owner;
-  const page = installIconSelection.installPage;
+  const icon = installIconSelection.icon;
+  const page = installPageFor(icon);
   if (!expected || !page) {
     return;
   }
@@ -80,8 +81,17 @@ async function reconcileInstallPage(picker: AbortSignal): Promise<void> {
       redirect: "error",
       signal,
     });
-    if (response.status === 404 && !signal.aborted && installIconSelection.installPage === page) {
-      selectPwaInstallIcon(expected, null);
+    if (response.status === 404 && !signal.aborted && installIconSelection.icon === icon) {
+      const key = expected.storageKey;
+      if (refreshStoredSelection(key) === icon) {
+        selectPwaInstallIcon(expected, null);
+      } else {
+        const temporary = unsavedSelections.get(key);
+        if (temporary) {
+          temporary.icon = null;
+        }
+        changes.publish();
+      }
     }
   } catch {
     // Network and storage failures do not establish revocation.
@@ -123,6 +133,7 @@ export function bindInstallIconProfile(
         controller: new AbortController(),
         storageKey: "openclaw.installIcon.v2:" + JSON.stringify([basePath, profileId]),
       };
+      refreshStoredSelection(owner.storageKey);
     } else {
       if (!owner) {
         return;
@@ -153,32 +164,21 @@ export function bindInstallIconProfile(
   };
 }
 
-function rememberSelection(key: string, iconUrl: string | null): boolean {
-  const storage = getSafeLocalStorage();
-  if (!storage) {
-    return false;
-  }
+function readStoredSelection(key: string) {
   try {
-    if (iconUrl === null) {
-      storage.removeItem(key);
-    } else {
-      storage.setItem(key, iconUrl);
-    }
+    return getSafeLocalStorage()?.getItem(key);
   } catch {
-    if (iconUrl !== null) {
-      try {
-        storage.removeItem(key);
-      } catch {
-        // The previous, revoked link may still be in storage.
-      }
-    }
-    return false;
+    return undefined;
   }
-  try {
-    return storage.getItem(key) === iconUrl;
-  } catch {
-    return false;
+}
+
+function refreshStoredSelection(key: string) {
+  const stored = readStoredSelection(key);
+  const temporary = unsavedSelections.get(key);
+  if (temporary && stored !== undefined && stored !== temporary.stored) {
+    unsavedSelections.delete(key);
   }
+  return stored;
 }
 
 export function selectPwaInstallIcon(expected: IconOwner, iconUrl: string | null): void {
@@ -186,10 +186,22 @@ export function selectPwaInstallIcon(expected: IconOwner, iconUrl: string | null
   if (iconUrl !== null && !isInstallIconPath(iconUrl, expected.basePath)) {
     throw new Error("Invalid install icon receipt");
   }
-  if (rememberSelection(expected.storageKey, iconUrl)) {
-    unsavedSelections.delete(expected.storageKey);
+  const key = expected.storageKey;
+  const storage = getSafeLocalStorage();
+  try {
+    if (iconUrl === null) {
+      storage?.removeItem(key);
+    } else {
+      storage?.setItem(key, iconUrl);
+    }
+  } catch {
+    // The previous, revoked link may still be in storage.
+  }
+  const stored = readStoredSelection(key);
+  if (stored === iconUrl) {
+    unsavedSelections.delete(key);
   } else {
-    unsavedSelections.set(expected.storageKey, iconUrl);
+    unsavedSelections.set(key, { icon: iconUrl, stored: stored ?? null });
   }
   changes.publish();
 }

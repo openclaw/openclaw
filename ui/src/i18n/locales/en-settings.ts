@@ -2308,7 +2308,6 @@ const enSettings = {
         custom: "Upload custom picture…",
         noPicture: "No picture is available for the selected agent.",
         saving: "Updating icon…",
-        saved: "Icon saved for new installs.",
         temporaryLink:
           "Open the install page now. This browser can’t remember the link after you reload.",
         failed: "Couldn’t update the app icon. Try again.",
@@ -2320,7 +2319,7 @@ const enSettings = {
         chooseImage: "Choose another PNG, JPEG, or WebP image no larger than 10 MB.",
         device: "Reload this browser and reconnect before changing the icon.",
         busy: "The Gateway is busy. Wait a moment, then try again.",
-        full: "The Gateway has no free install icon slots. Restore the default in another browser or revoke all icon links for this profile, then try again.",
+        full: "No install icon slots are free. Restore the default in another browser or revoke this profile’s links. If other profiles use all the slots, ask your Gateway administrator or a link owner to free one.",
         httpFailed:
           "The Gateway couldn’t change the icon (HTTP {status}). Reconnect and try again.",
       },
