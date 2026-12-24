@@ -10,6 +10,20 @@ import { toToolSearchJsonSafe } from "./tool-search-json.js";
 type McpAgentContentBlock = AgentToolResult<unknown>["content"][number];
 
 const mcpCodeModeGuestResults = new WeakMap<AgentToolResult<unknown>, unknown>();
+type McpEmbeddedBlobResource = {
+  type: "resource";
+  resource: { uri: string; mimeType?: string; blob: string };
+};
+
+const mcpEmbeddedBlobResources = new WeakMap<object, McpEmbeddedBlobResource>();
+
+export function readMcpEmbeddedBlobResource(block: unknown): McpEmbeddedBlobResource | undefined {
+  if (!isRecord(block) || block.type !== "text") {
+    return undefined;
+  }
+  const embedded = mcpEmbeddedBlobResources.get(block);
+  return embedded && block.text === embedded.resource.uri ? embedded : undefined;
+}
 
 export function setMcpCodeModeGuestResult(
   result: AgentToolResult<unknown>,
@@ -133,7 +147,16 @@ function mcpContentBlockToAgentContent(block: unknown): McpAgentContentBlock {
         break;
       }
       const text = typeof block.resource.text === "string" ? block.resource.text : undefined;
-      return { type: "text", text: text ?? block.resource.uri };
+      const uri = block.resource.uri;
+      const { mimeType, blob } = block.resource;
+      const projected: McpAgentContentBlock = { type: "text", text: text ?? uri };
+      if (text === undefined && typeof blob === "string") {
+        mcpEmbeddedBlobResources.set(projected, {
+          type: "resource",
+          resource: { uri, ...(typeof mimeType === "string" ? { mimeType } : {}), blob },
+        });
+      }
+      return projected;
     }
   }
   return { type: "text", text: stringifyMcpContent(block) };
