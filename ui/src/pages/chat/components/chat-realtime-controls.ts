@@ -48,7 +48,11 @@ export function projectRealtimeTalkConversation(
     replacedCaptionIds: createMemo(() => captions().replaced, {
       equals: (left, right) => left.size === right.size && [...left].every((id) => right.has(id)),
     }),
-    blocks(messageRowKeysById: ReadonlyMap<string, string>, rows: readonly TranscriptRow[]) {
+    blocks(
+      messageRowKeysById: ReadonlyMap<string, string>,
+      rows: readonly TranscriptRow[],
+      onTurnChange?: () => void,
+    ) {
       const successors = () =>
         visibleSuccessors(messageRowKeysById, [rows], () => {
           const positions = new Map(rows.map((row, index) => [row.key, index]));
@@ -100,6 +104,7 @@ export function projectRealtimeTalkConversation(
         afterMessageId,
         content: {
           kind: "realtime" as const,
+          onTurnChange,
           assistantName: props.assistantName,
           userName: props.userName,
           get avatar() {

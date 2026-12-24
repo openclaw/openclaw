@@ -67,6 +67,7 @@ export type ChatTranscriptSession = {
   readonly expandedAssistantMessages: Map<string, AssistantMessageExpansionState>;
   readonly liveAnnouncement: TranscriptAnnouncementState["current"];
   readonly canFollowEnd: boolean;
+  readonly syncTalkRows: () => void;
   readonly scrollElementRef: (element?: Element) => void;
   render<T>(
     rows: readonly TranscriptRow<T>[],

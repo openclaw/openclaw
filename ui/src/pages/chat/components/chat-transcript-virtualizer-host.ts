@@ -343,6 +343,26 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     }
   }
 
+  // A new speaker grows the caption block above Working before the next
+  // ResizeObserver delivery. Keep the current end anchor across that commit.
+  readonly syncTalkRows = () => {
+    const { contentElement, offsetState } = this;
+    if (
+      !contentElement ||
+      !this.followsEnd ||
+      this.initialRange.pending ||
+      offsetState.touchActive ||
+      offsetState.hasPendingCommand
+    ) {
+      return;
+    }
+    if (this.#presentation.measureRowsWithoutScrollAdjustment()) {
+      this.layout.commitRange(contentElement, this.virtualizer.getTotalSize() + this.headerHeight);
+      this.virtualizer.scrollToEnd({ behavior: "instant" });
+      this.#endAnchor.capture(this.scrollElement);
+    }
+  };
+
   syncViewportGeometry(): void {
     this.layout.sync();
     this.#viewportRect.sync();

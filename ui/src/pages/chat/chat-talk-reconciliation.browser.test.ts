@@ -1,5 +1,7 @@
+import { createSignal } from "solid-js";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { page } from "vitest/browser";
+import { flush } from "../../test-helpers/solid-settle.ts";
 import "../../styles.css";
 import "../../styles/chat.ts";
 import { createComposerContainer } from "./chat-composer.test-support.ts";
@@ -717,4 +719,86 @@ it("keeps the mobile voice reply in place while the first user caption is saved"
   expect(fixture.querySelectorAll(".agent-chat__voice-turn")).toHaveLength(1);
   expect(fixture.querySelectorAll(".chat-group.user")).toHaveLength(1);
   expect(positions()).toEqual(before);
+});
+
+it("keeps Working at the bottom while Talk adds a caption in a long chat", async () => {
+  await page.viewport(390, 844);
+  fixture = createComposerContainer();
+  fixture.style.cssText = "display:block;height:844px;width:100%";
+  document.body.append(fixture);
+  const paneId = "talk-follow";
+  const transcript = createChatTranscript(() => paneId, { canFollowEnd: () => true });
+  const messages = Array.from({ length: 20 }, (_, i) => ({
+    role: i % 2 === 0 ? "user" : "assistant",
+    content: "Earlier turn " + i + " in a conversation with saved history.",
+    __openclaw: { id: "past-" + i },
+  }));
+  const question = {
+    id: "u",
+    role: "user" as const,
+    text: "What upcoming conferences am I attending?",
+    isStreaming: false,
+    afterMessageId: "past-19",
+  };
+  const [speaking, setSpeaking] = createSignal(false);
+  const props = createChatProps({
+    transcript,
+    paneId,
+    sessionKey: paneId,
+    chatBubbleMode: false,
+    realtimeTalkActive: true,
+    runId: "consult",
+    realtimeTalkConsultRunId: "consult",
+    runActive: true,
+    messages,
+    stream: null,
+    streamStartedAt: Date.now(),
+    readRealtimeTalkConversation: () =>
+      speaking()
+        ? [
+            question,
+            {
+              id: "a",
+              role: "assistant",
+              text: "I’ll check your calendar for upcoming conferences.",
+              isStreaming: true,
+              afterMessageId: "past-19",
+            },
+          ]
+        : [question],
+  });
+  renderChatPropsInto(fixture, props);
+  const frame = () =>
+    new Promise<void>((resolve) => {
+      requestAnimationFrame(() => resolve());
+    });
+  const working = () => fixture!.querySelector(".chat-working-indicator");
+  await expect.poll(working).not.toBeNull();
+  await document.fonts.ready;
+  await expect.poll(() => transcript.isPositionSettled).toBe(true);
+  for (let i = 0; i < 12; i++) {
+    await frame();
+  }
+  transcript.scrollToEnd();
+  const thread = fixture.querySelector(".chat-thread")!;
+  await expect
+    .poll(
+      () =>
+        thread.scrollTop > 0 && thread.scrollHeight - thread.clientHeight - thread.scrollTop <= 1,
+    )
+    .toBe(true);
+  const top = () => Math.round(working()!.getBoundingClientRect().top);
+  await frame();
+  expect(thread.scrollHeight - thread.clientHeight - thread.scrollTop).toBeLessThanOrEqual(1);
+  const before = top();
+  setSpeaking(true);
+  flush();
+  // A later resize notification can mask the initial displacement.
+  const positions = [top()];
+  for (let i = 0; i < 3; i++) {
+    await frame();
+    positions.push(top());
+  }
+  expect(fixture.querySelectorAll(".agent-chat__voice-turn")).toHaveLength(2);
+  expect(Math.max(...positions.map((y) => Math.abs(y - before)))).toBeLessThanOrEqual(1);
 });

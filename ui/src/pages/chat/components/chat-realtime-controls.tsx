@@ -2,6 +2,7 @@ import { For, Show } from "solid-js";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import { createLayoutMeasurement } from "../../../lib/reactive/layout-measurement.ts";
 import { createParkedProjection } from "../../../lib/reactive/parked-projection.ts";
 import { participantPalette } from "../../../lib/reactive/participant-palette.ts";
 import { createDocumentVisibility } from "../../../lib/reactive/platform.ts";
@@ -17,9 +18,16 @@ export function RealtimeTalkConversation(props: {
   userName?: string | null;
   avatar?: { assistant: ChatAvatarProps["assistant"]; mediaReadAllowed?: boolean; show: boolean };
   entries: readonly RealtimeTalkConversationEntry[];
+  onTurnChange?: () => void;
 }) {
   const documentVisible = createDocumentVisibility();
   const entries = createParkedProjection(() => props.entries, documentVisible);
+  // Measure speaker changes once, without forcing layout for every token.
+  createLayoutMeasurement(
+    () => entries().length,
+    () => props.onTurnChange?.(),
+    { targets: () => [], measureWithoutTarget: true, changeTiming: "sync" },
+  );
   return (
     <Show when={entries().length}>
       <div
