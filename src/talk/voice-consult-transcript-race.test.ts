@@ -180,7 +180,6 @@ describe("spoken copy of a consult reply", () => {
   it.each([
     ["a tool-call delivery in a separate", { runId }, false],
     ["a tool-call delivery in the agent", { runId }, true],
-    ["a delegated delivery in a separate", {}, false],
   ] as const)(
     "keeps the consult reply once for %s store and reports the spoken copy as a duplicate",
     async (label, consultDelivery, agentStore) => {
@@ -197,6 +196,10 @@ describe("spoken copy of a consult reply", () => {
 
   it.each([
     ["an untagged assistant line", { role: "assistant", text: spoken }],
+    [
+      "a tagged assistant line with no exact run",
+      { role: "assistant", text: spoken, consultDelivery: {} },
+    ],
     [
       "a line tagged with another run",
       { role: "assistant", text: spoken, consultDelivery: { runId: "other" } },

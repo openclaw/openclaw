@@ -372,8 +372,7 @@ function appendVoiceTranscript(
                   ...(duplicateOf ? { duplicateOf } : {}),
                   now: Date.now(),
                 });
-              const delivery = normalized.consultDelivery;
-              const consultRunId = delivery && (delivery.runId ?? record.consultRunIds.at(-1));
+              const consultRunId = normalized.consultDelivery?.runId;
               const consultReply =
                 normalized.role === "assistant" &&
                 consultRunId &&
