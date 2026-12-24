@@ -6,6 +6,11 @@ const abort = { aborted: true, origin: "rpc", runId: "run-1" };
 
 it.each([
   {
+    name: "a verbatim readback counts only once in search",
+    message: { content: "Hello", __openclaw: { spokenResponse: "Hello" } },
+    expected: "Hello",
+  },
+  {
     name: "a stopped text partial indexes its streamed text only",
     message: {
       content: [

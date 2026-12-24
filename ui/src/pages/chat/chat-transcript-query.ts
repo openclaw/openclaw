@@ -1,4 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { readAssistantSpokenResponse } from "../../../../src/shared/assistant-display-content.ts";
 import { escapeRegExp } from "../../../../src/shared/regexp.ts";
 import { messageSubagentCompletions } from "../../../../src/shared/subagent-completion.js";
 import { markdownVisibleTexts } from "../../components/markdown-visible-text.ts";
@@ -95,6 +96,10 @@ export function compileTranscriptSearch(
     recovery,
     skillCommands,
   ) => {
+    const spoken = readAssistantSpokenResponse(message);
+    if (spoken && phraseMatches(spoken)) {
+      return true;
+    }
     const completions = messageSubagentCompletions(message);
     if (
       completions.length &&

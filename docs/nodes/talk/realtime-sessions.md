@@ -94,6 +94,7 @@ newest 16 entries, up to 800 characters each and 8,000 UTF-8 bytes in total.
 When GPT-Live reads back a saved agent answer in browser Talk, Chat keeps the
 original answer with its links and formatting. Expand **Spoken response** below
 the answer to read the final voice transcript, even after you end the call.
+Searching for words from either version finds the same reply.
 If Talk can't match the speech to a saved answer, it saves the speech separately.
 
 In native provider-owned calls, assistant speech appears in an expandable

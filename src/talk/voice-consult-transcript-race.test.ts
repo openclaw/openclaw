@@ -15,6 +15,7 @@ import {
 import { readSessionTranscriptModelContext } from "../config/sessions/session-accessor.sqlite-model-context.js";
 import { runWithSessionTranscriptReadFence } from "../config/sessions/session-transcript-read-fence.js";
 import { readSessionTranscriptReplayGroupsCore } from "../config/sessions/session-transcript-replay.kernel.js";
+import { searchSessionTranscripts } from "../config/sessions/session-transcript-search.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { projectChatDisplayMessage } from "../gateway/chat-display-projection.core.js";
 import { readSessionMessageByIdAsync } from "../gateway/session-transcript-readers.js";
@@ -291,6 +292,17 @@ describe("spoken copy of a consult reply", () => {
         message: { content: [{ type: "text", text: reply }] },
       });
       expect(answer).not.toHaveProperty("message.__openclaw.spokenResponse");
+      for (const query of ["all Markdown files", "AGENTS.md"]) {
+        const { hits } = await searchSessionTranscripts({
+          ...scope,
+          query,
+          role: "assistant",
+          recentWindow: true,
+        });
+        expect(hits).toMatchObject([
+          { messageId: replyId, snippet: expect.stringContaining(query) },
+        ]);
+      }
     },
   );
 

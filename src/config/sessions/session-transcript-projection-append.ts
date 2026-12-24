@@ -1,5 +1,8 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { projectAssistantDisplayContent } from "../../shared/assistant-display-content.js";
+import {
+  projectAssistantDisplayContent,
+  readAssistantSpokenResponse,
+} from "../../shared/assistant-display-content.js";
 import type { SessionTranscriptActiveFacts } from "./session-transcript-active-facts.js";
 import type { PreparedTranscriptPayload, TranscriptPayloadRecord } from "./transcript-payload.js";
 import {
@@ -86,10 +89,13 @@ export function extractTranscriptIndexEntry(
   if (!message || !id || (role !== "user" && role !== "assistant")) {
     return undefined;
   }
-  const text = readMessageText(projectAssistantDisplayContent(message))?.replaceAll("\0", " ");
-  if (!text) {
+  const written = readMessageText(projectAssistantDisplayContent(message));
+  if (!written) {
     return undefined;
   }
+  // Search both wordings under the same reply ID, without duplicating a verbatim readback.
+  const spoken = readAssistantSpokenResponse(message);
+  const text = spoken && spoken !== written ? `${written}\n${spoken}` : written;
   const timestamp =
     typeof event.timestamp === "number"
       ? event.timestamp
@@ -99,7 +105,7 @@ export function extractTranscriptIndexEntry(
   return {
     messageId: id,
     role,
-    text,
+    text: text.replaceAll("\0", " "),
     timestamp: Number.isFinite(timestamp) ? timestamp : fallbackTimestamp,
   };
 }

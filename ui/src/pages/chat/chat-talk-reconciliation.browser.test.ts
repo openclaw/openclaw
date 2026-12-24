@@ -3,7 +3,9 @@ import { page } from "vitest/browser";
 import "../../styles.css";
 import "../../styles/chat.ts";
 import { createComposerContainer } from "./chat-composer.test-support.ts";
+import { compileTranscriptSearch } from "./chat-transcript-query.ts";
 import { createChatProps, disposeChatView, renderChatPropsInto } from "./chat-view.test-helpers.ts";
+import { getTranscriptState } from "./components/chat-thread-interactions.ts";
 import { createChatTranscript } from "./components/chat-transcript-controller.ts";
 import { createRealtimeTalkConversationState } from "./talk/conversation-state.ts";
 import { updateRealtimeTalkConversation } from "./talk/conversation.ts";
@@ -193,6 +195,15 @@ it("keeps a spoken response collapsed inside its saved consult answer", async ()
     )!
     .click();
   await expect.poll(() => write.mock.calls[0]?.[0]).toBe(content);
+
+  toggle.click();
+  const search = getTranscriptState(props.paneId).search;
+  search.toggle();
+  search.setQuery(compileTranscriptSearch("visit the library"));
+  renderChatPropsInto(fixture, props);
+  await expect.poll(() => fixture!.querySelector(summary)?.closest("details")?.open).toBe(true);
+  expect(fixture.querySelectorAll(".chat-group.assistant")).toHaveLength(1);
+  expect(fixture.querySelectorAll(".chat-text a")).toHaveLength(2);
 });
 
 it.each([true, false])("scopes the Working row to one run (Talk active: %s)", async (active) => {

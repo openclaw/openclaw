@@ -1,4 +1,5 @@
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { AssistantMessage } from "../llm/types.js";
 
 export const ASSISTANT_DISPLAY_CONTENT_FIELD = "openclawDisplayContent";
@@ -28,6 +29,13 @@ export function retainAssistantModelContent(
   blocks: readonly unknown[],
 ): AssistantMessage["content"] {
   return blocks.filter(isAssistantModelContentBlock).map((block) => Object.assign({}, block));
+}
+
+export function readAssistantSpokenResponse(message: unknown): string | undefined {
+  const record = asOptionalRecord(message);
+  return record?.role === "assistant"
+    ? normalizeOptionalString(asOptionalRecord(record["__openclaw"])?.spokenResponse)
+    : undefined;
 }
 
 export function readAssistantDisplayContent(message: unknown): Record<string, unknown>[] {

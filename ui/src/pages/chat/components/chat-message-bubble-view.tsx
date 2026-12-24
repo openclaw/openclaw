@@ -1,5 +1,4 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { JSX } from "@solidjs/web";
 import {
   createEffect,
@@ -16,6 +15,7 @@ import {
   useContext,
 } from "solid-js";
 import { readMessageWorkContext } from "../../../../../src/chat/work-context.js";
+import { readAssistantSpokenResponse } from "../../../../../src/shared/assistant-display-content.ts";
 import { toSanitizedMarkdownHtml } from "../../../components/markdown.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
@@ -73,6 +73,7 @@ import {
 } from "./chat-message-text-view.tsx";
 import { ReplyLineView } from "./chat-reply-attribution.tsx";
 import { ChatRowDisplayContext } from "./chat-row-display-context.ts";
+import { registerChatSearchTextBlock } from "./chat-search-highlight.ts";
 import type { SidebarContent } from "./chat-sidebar-content-types.ts";
 import { TranscriptMessageElementsContext } from "./chat-transcript-message-elements.ts";
 import { WorkspaceConflictTranscriptMessage } from "./chat-workspace-conflict.tsx";
@@ -103,12 +104,6 @@ export function GroupedMessage(props: {
   const state = createMemo(() =>
     prepareGroupedMessage(props.preparation, props.messageKey, props.options, props.onOpenSidebar),
   );
-  const spokenResponse = () => {
-    const message = asNullableRecord(props.preparation.message);
-    return message?.role === "assistant"
-      ? normalizeOptionalString(asNullableRecord(message["__openclaw"])?.spokenResponse)
-      : undefined;
-  };
   const messageElements = useContext(TranscriptMessageElementsContext);
   const initialMessageKey = untrack(() => props.messageKey);
   createEffect(
@@ -218,10 +213,13 @@ export function GroupedMessage(props: {
                         />
                       </Match>
                     </Switch>
-                    <Show when={spokenResponse()}>
+                    <Show when={readAssistantSpokenResponse(props.preparation.message)}>
                       {(text) => (
-                        <ChatBubbleActivity label={t("chat.messages.spokenResponse")}>
-                          {text()}
+                        <ChatBubbleActivity
+                          label={t("chat.messages.spokenResponse")}
+                          open={props.options.searchResult}
+                        >
+                          <span ref={elementRef(registerChatSearchTextBlock)}>{text()}</span>
                         </ChatBubbleActivity>
                       )}
                     </Show>
