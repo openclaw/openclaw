@@ -751,6 +751,40 @@ describe("voice reconciliation", () => {
     },
   );
 
+  it("keeps the visible caption anchor when search hides a saved turn", async () => {
+    const plan = savedMessage("Flight plan", "plan");
+    const update = untimedMessage("assistant", "Flight update", { id: "update" });
+    const props = threadProps("voice-search", undefined, [plan, update]);
+    props.readRealtimeTalkConversation = () => [
+      { ...caption("rt-1", "Sounds good", "voice:saved"), afterMessageId: "plan" },
+      {
+        id: "rt-2",
+        role: "assistant",
+        text: "Checking now",
+        isStreaming: true,
+        afterMessageId: "plan",
+      },
+    ];
+    const { search } = getTranscriptState(props.paneId);
+    search.toggle();
+    search.setQuery(compileTranscriptSearch("flight"));
+    const view = drawThread(props);
+    const order = () =>
+      renderedText(view.container, ".chat-text, .agent-chat__voice-turn-text").map((text) =>
+        text?.trim(),
+      );
+    view.draw();
+    await waitForSolid(() =>
+      expect(order()).toEqual(["Flight plan", "Sounds good", "Checking now", "Flight update"]),
+    );
+    props.messages = [plan, savedMessage("Sounds good", "voice:saved"), update];
+    view.draw();
+    expect(order()).toEqual(["Flight plan", "Checking now", "Flight update"]);
+    search.close();
+    view.draw();
+    expect(order()).toEqual(["Flight plan", "Sounds good", "Checking now", "Flight update"]);
+  });
+
   it("uses one raw-history scan, preserving pending captions and refreshing replaced history", async () => {
     const messages = [
       savedMessage("Hidden saved words", "voice:saved"),
