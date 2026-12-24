@@ -804,7 +804,8 @@ async function runSample(arm, sampleIndex, interrupt = false) {
     assert.equal(target.ino, sourceIdentity.ino, "Unpatched baseline replaced the ordinary file");
     assert(existsSync(source), "Unpatched baseline removed the original shared file");
   }
-  const coldCommands = commandCounts();
+  const coldRecords = commandRecords();
+  const coldCommands = commandCounts(coldRecords);
   assert.equal(coldCommands.export ?? 0, 0, "Automatic cutover exported a whole container");
   const warmHealthMs = [];
   for (let index = 0; index < 10; index++) {
@@ -842,7 +843,8 @@ async function runSample(arm, sampleIndex, interrupt = false) {
     preparedHealthRecords.every((request) => request.status === 200),
     "Prepared Files access interrupted unrelated health requests",
   );
-  const preparedCommands = commandCounts(commandRecords().slice(preparedCommandStart));
+  const preparedRecords = commandRecords().slice(preparedCommandStart);
+  const preparedCommands = commandCounts(preparedRecords);
   await stopGateway();
   const restartMs = await launchGateway(`${arm} restart`);
   const restartFilesStarted = performance.now();
@@ -869,7 +871,8 @@ async function runSample(arm, sampleIndex, interrupt = false) {
       "Read-only status disclosed admin-only workspace preparation",
     );
   }
-  const allCommands = commandCounts();
+  const allRecords = commandRecords();
+  const allCommands = commandCounts(allRecords);
   assert.equal(allCommands.export ?? 0, 0, "Restart exported a whole container");
   const row = {
     arm,
@@ -888,6 +891,9 @@ async function runSample(arm, sampleIndex, interrupt = false) {
     coldCommands,
     preparedCommands,
     allCommands,
+    coldEngineMs: coldRecords.reduce((total, command) => total + command.ms, 0),
+    preparedEngineMs: preparedRecords.reduce((total, command) => total + command.ms, 0),
+    allEngineMs: allRecords.reduce((total, command) => total + command.ms, 0),
     fileIdentity,
     healthMs,
     postReadyHealthMs: postReadyRequests.map((request) => request.ms),
@@ -967,13 +973,19 @@ try {
     await runSample("after", "interruption", true);
   }
   const summary = {};
+  const operations = new Set(samples.flatMap((sample) => Object.keys(sample.allCommands)));
   for (const arm of arms) {
     const selected = samples.filter((sample) => sample.arm === arm && !sample.interrupt);
     summary[arm] = Object.fromEntries(
-      ["readyMs", "firstFilesMs", "restartMs", "restartFilesMs"].map((key) => [
-        key,
-        distribution(selected.map((sample) => sample[key])),
-      ]),
+      [
+        "readyMs",
+        "firstFilesMs",
+        "restartMs",
+        "restartFilesMs",
+        "coldEngineMs",
+        "preparedEngineMs",
+        "allEngineMs",
+      ].map((key) => [key, distribution(selected.map((sample) => sample[key]))]),
     );
     summary[arm].duringUpgradeHealthMs = distribution(
       selected.flatMap((sample) => sample.healthMs),
@@ -987,27 +999,24 @@ try {
     }
     summary[arm].engineCalls = selected.map((sample) => sample.coldCommands);
     summary[arm].preparedEngineCalls = selected.map((sample) => sample.preparedCommands);
+    for (const operation of operations) {
+      const name = operation[0].toUpperCase() + operation.slice(1);
+      for (const phase of ["cold", "prepared", "all"]) {
+        summary[arm][`${phase}${name}Calls`] = distribution(
+          selected.map((sample) => sample[`${phase}Commands`][operation] ?? 0),
+        );
+      }
+    }
   }
   const regressions = [];
-  for (const metric of [
-    "readyMs",
-    "firstFilesMs",
-    "restartMs",
-    "restartFilesMs",
-    "duringUpgradeHealthMs",
-    "duringFilesCutoverHealthMs",
-    "warmHealthMs",
-    "postReadyHealthMs",
-    "preparedFilesMs",
-    "preparedHealthMs",
-  ]) {
-    if (!summary.before?.[metric] || !summary.after?.[metric]) {
+  for (const metric of Object.keys(summary.before ?? {})) {
+    if (typeof summary.before[metric]?.median !== "number" || !summary.after?.[metric]) {
       continue;
     }
     for (const percentile of ["median", "p95"]) {
       const before = summary.before[metric][percentile];
       const after = summary.after[metric][percentile];
-      if (after >= before * 1.2) {
+      if (after > before && after >= before * 1.2) {
         regressions.push({ metric, percentile, before, after });
       }
     }
