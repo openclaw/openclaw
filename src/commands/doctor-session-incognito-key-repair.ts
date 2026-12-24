@@ -12,6 +12,7 @@ import {
   getNodeSqliteKysely,
   iterateSqliteQuerySync,
 } from "../infra/kysely-sync.js";
+import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
 import {
   listExistingAgentDatabaseTargets,
   listFormerDirectoryDatabaseTargets,
@@ -93,15 +94,21 @@ export async function repairReservedIncognitoSessionKeys(params: {
   ].map((target) => ({
     target,
     databaseOptions: resolveTargetSqliteOptions(target, params.env),
+    identityPath: resolveIdentityPathViaExistingAncestorSync(target.sqlitePath),
     occupied: new Set<string>(),
     stored: new Set<string>(),
   }));
+  const isCurrentStore = (storePath: string) =>
+    targets.some(
+      ({ target, identityPath }) => !target.formerDirectory && identityPath === storePath,
+    );
   const sharedState = await withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync(
-    (database) => readReservedIncognitoKeyRepairState(database.db),
+    (database) => readReservedIncognitoKeyRepairState(database.db, isCurrentStore),
     { env: params.env },
   );
   const journalRenames = sharedState?.renames ?? [];
   const occupiedKeys = sharedState?.occupiedKeys ?? new Set<string>();
+  const referencedKeys = new Set(sharedState?.reservedKeys);
   const currentSessions = new Set<string>();
   const formerSessions = new Set<string>();
   let hasPostgresAgent = agentEngineInput() !== undefined;
@@ -128,6 +135,7 @@ export async function repairReservedIncognitoSessionKeys(params: {
       for (const key of operation.value.value.occupied) {
         occupied.add(key);
         occupiedKeys.add(key);
+        referencedKeys.add(key);
       }
       for (const key of operation.value.value.stored) {
         stored.add(key);
@@ -136,7 +144,7 @@ export async function repairReservedIncognitoSessionKeys(params: {
     }
   }
   const reservedKeys = new Set(
-    [...occupiedKeys].filter((key) => isIncognitoSessionKey(key) && !formerSessions.has(key)),
+    [...referencedKeys].filter((key) => isIncognitoSessionKey(key) && !formerSessions.has(key)),
   );
   const deferredKeys = [...currentSessions].filter((key) => formerSessions.has(key));
   if (deferredKeys.length > 0) {
@@ -187,7 +195,16 @@ export async function repairReservedIncognitoSessionKeys(params: {
     { operationLabel: "doctor.journal-reserved-incognito-session-keys" },
   );
   runOpenClawStateWriteTransaction(
-    (database) => rewriteSharedStateSessionKeys(database.db, renameMap),
+    (database) =>
+      rewriteSharedStateSessionKeys(
+        database.db,
+        renameMap,
+        (sessionKey, storePath) =>
+          isCurrentStore(storePath) ||
+          targets.some(
+            ({ identityPath, stored }) => identityPath === storePath && stored.has(sessionKey),
+          ),
+      ),
     { env: params.env },
     { operationLabel: "doctor.rename-reserved-incognito-shared-state-keys" },
   );

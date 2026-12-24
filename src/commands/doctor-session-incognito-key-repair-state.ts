@@ -21,6 +21,7 @@ const REPAIR_JOURNAL_KEY = "reserved-incognito-v1";
 type SharedStateSessionKeyColumn = {
   column: string;
   json: boolean;
+  storePathColumn?: string;
   table: string;
 };
 
@@ -73,28 +74,46 @@ function listSharedStateSessionKeyColumns(
         ).rows as Array<{ name: string }>);
     return columns.flatMap(({ name: column }): SharedStateSessionKeyColumn[] => {
       if (column === "session_key" || column.endsWith("_session_key")) {
-        return [{ table, column, json: false }];
+        const storePathColumn = column.replace(/session_key$/u, "store_path");
+        return [
+          {
+            table,
+            column,
+            json: false,
+            ...(columns.some(({ name }) => name === storePathColumn) ? { storePathColumn } : {}),
+          },
+        ];
       }
       return column.endsWith("_session_keys_json") ? [{ table, column, json: true }] : [];
     });
   });
 }
 
-function collectSharedStateSessionKeys(database: EngineConnection): Set<string> {
+function collectSharedStateSessionKeys(
+  database: EngineConnection,
+  isCurrentStore: (storePath: string) => boolean,
+) {
   const db = getNodeSqliteKysely<DynamicSharedStateDatabase>(database);
   const keys = new Set<string>();
-  for (const { table, column, json } of listSharedStateSessionKeyColumns(database)) {
+  const keysOfOtherStores = new Set<string>();
+  for (const { table, column, json, storePathColumn } of listSharedStateSessionKeyColumns(
+    database,
+  )) {
     const columnId = schemaIdentifier(column);
     const rows = executeSqliteQuerySync(
       database,
       db
         .selectFrom(sql`${schemaIdentifier(table)}`.as("session_key_table"))
         .select(columnId.as("value"))
+        .$if(storePathColumn !== undefined, (query) =>
+          query.select(schemaIdentifier(storePathColumn!).as("storePath")),
+        )
         .where(columnId, "is not", null),
-    ).rows as Array<{ value: unknown }>;
-    for (const { value } of rows) {
+    ).rows as Array<{ value: unknown; storePath?: unknown }>;
+    for (const { value, storePath } of rows) {
       if (!json && typeof value === "string") {
-        keys.add(value);
+        const isOtherStore = typeof storePath === "string" && !isCurrentStore(storePath);
+        (isOtherStore ? keysOfOtherStores : keys).add(value);
       } else if (json && typeof value === "string") {
         try {
           collectJsonStringValues(JSON.parse(value), keys);
@@ -108,26 +127,46 @@ function collectSharedStateSessionKeys(database: EngineConnection): Set<string> 
       keys.add(sessionKey);
     }
   }
-  return keys;
+  return { keys, keysOfOtherStores };
 }
 
 export function rewriteSharedStateSessionKeys(
   database: EngineConnection,
   renames: ReadonlyMap<string, string>,
+  isRenamedInStore: (sessionKey: string, storePath: string) => boolean,
 ): void {
   const db = getNodeSqliteKysely<DynamicSharedStateDatabase>(database);
-  for (const { table, column, json } of listSharedStateSessionKeyColumns(database)) {
+  for (const { table, column, json, storePathColumn } of listSharedStateSessionKeyColumns(
+    database,
+  )) {
     const tableId = schemaIdentifier(table);
     const columnId = schemaIdentifier(column);
     if (!json) {
       for (const [from, to] of renames) {
-        executeSqliteQuerySync(
+        const update = db
+          .updateTable(sql`${tableId}`.as("session_key_table"))
+          .set(columnId, to)
+          .where(columnId, "=", from);
+        if (!storePathColumn) {
+          executeSqliteQuerySync(database, update);
+          continue;
+        }
+        const storePathId = schemaIdentifier(storePathColumn);
+        const stores = executeSqliteQuerySync(
           database,
           db
-            .updateTable(sql`${tableId}`.as("session_key_table"))
-            .set(columnId, to)
+            .selectFrom(sql`${tableId}`.as("session_key_table"))
+            .select(storePathId.as("storePath"))
+            .distinct()
             .where(columnId, "=", from),
-        );
+        ).rows as Array<{ storePath: string | null }>;
+        for (const { storePath } of stores) {
+          if (storePath === null) {
+            executeSqliteQuerySync(database, update.where(storePathId, "is", null));
+          } else if (isRenamedInStore(from, storePath)) {
+            executeSqliteQuerySync(database, update.where(storePathId, "=", storePath));
+          }
+        }
       }
       continue;
     }
@@ -214,11 +253,14 @@ function readRepairJournal(database: EngineConnection): ReservedKeyRename[] {
   });
 }
 
-export function readReservedIncognitoKeyRepairState(database: EngineConnection) {
-  const occupiedKeys = collectSharedStateSessionKeys(database);
+export function readReservedIncognitoKeyRepairState(
+  database: EngineConnection,
+  isCurrentStore: (storePath: string) => boolean,
+) {
+  const { keys, keysOfOtherStores } = collectSharedStateSessionKeys(database, isCurrentStore);
   return {
-    occupiedKeys,
-    reservedKeys: [...occupiedKeys].filter(isIncognitoSessionKey),
+    occupiedKeys: new Set([...keys, ...keysOfOtherStores]),
+    reservedKeys: [...keys].filter(isIncognitoSessionKey),
     renames: readRepairJournal(database),
   };
 }

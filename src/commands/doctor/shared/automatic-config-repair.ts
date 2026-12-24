@@ -148,7 +148,7 @@ async function planConfigRepair(
       ? await preserveImplicitOpenAIPrimary(normalized, { env })
       : { config: normalized, changes: [] };
   const googleAdaptive = pluginContracts
-    ? await repairGoogleAdaptiveConfig(primary.config, { env })
+    ? await repairGoogleAdaptiveConfig(primary.config, { env, deferForFormerStores: true })
     : { config: primary.config, changes: [], warnings: undefined };
   const config = backupDiscovery
     ? tryProjectRetiredHeartbeatConfig(googleAdaptive.config)

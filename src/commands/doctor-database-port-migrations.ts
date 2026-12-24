@@ -12,6 +12,7 @@ import {
   type DatabaseEngineId,
 } from "../infra/database-engine/registry.js";
 import { statePortProvider } from "../infra/database-engine/state-port.js";
+import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
 import { admitSqliteSchema, getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import { openSqliteReadOnlyDatabase } from "../infra/sqlite-snapshot-source.js";
 import { createPluginDoctorStateMigrationInput } from "../infra/state-migrations.plugin-doctor.js";
@@ -54,6 +55,7 @@ function assertDatabasePortReservedIncognitoKeysRepaired(params: {
   const formerSessions = new Map<string, string>();
   let agentKeysPending = false;
   const sharedKeys = new Set<string>();
+  const statePaths: string[] = [];
   const agentPaths: string[] = [];
   let pending = false;
   for (const pathname of params.paths) {
@@ -64,12 +66,23 @@ function assertDatabasePortReservedIncognitoKeysRepaired(params: {
     admitSqliteSchema(db);
     const tables = getAdmittedSqliteSchemaFacts(db)!.tables;
     if (statePortProvider.matchesSqlite(tables)) {
-      const state = readReservedIncognitoKeyRepairState(db);
-      pending ||= state.renames.length > 0;
-      state.reservedKeys.forEach((key) => sharedKeys.add(key));
+      statePaths.push(pathname);
     } else if (agentPortProvider.matchesSqlite(tables)) {
       agentPaths.push(pathname);
     }
+  }
+  const currentStores = new Set(
+    agentPaths
+      .filter((pathname) => !params.isFormerDirectoryDatabase(pathname))
+      .map(resolveIdentityPathViaExistingAncestorSync),
+  );
+  for (const pathname of statePaths) {
+    using db = openSqliteReadOnlyDatabase(pathname);
+    const state = readReservedIncognitoKeyRepairState(db, (storePath) =>
+      currentStores.has(storePath),
+    );
+    pending ||= state.renames.length > 0;
+    state.reservedKeys.forEach((key) => sharedKeys.add(key));
   }
   if (params.includeAgents || sharedKeys.size > 0) {
     for (const pathname of agentPaths) {

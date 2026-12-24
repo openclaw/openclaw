@@ -153,6 +153,28 @@ describe("doctor reserved incognito session key repair", () => {
     seed(currentChild, shared);
     seed(formerChild, shared);
     writeConfigMachineState("tui.lastSession.scribe", shared, { env });
+    const stateSql = () => sessionSqlFixture(openStateDatabase({ env }).db);
+    for (const [id, storePath] of [
+      ["current", databasePath(stateDir, "scribe")],
+      ["former", databasePath(stateDir, "former")],
+      ["unscoped", null],
+    ] as const) {
+      stateSql()`INSERT INTO subagent_runs (run_id, child_session_key, controller_session_key, controller_store_path, requester_session_key, requester_store_path, created_at) VALUES (${id}, ${`agent:scribe:run-${id}`}, ${shared}, ${storePath}, ${shared}, ${storePath}, 1)`.run();
+      stateSql()`INSERT INTO session_watch_cursors (watcher_session_key, watcher_store_path, target_session_key, updated_at) VALUES (${shared}, ${storePath}, ${`agent:scribe:run-${id}`}, 1)`.run();
+    }
+    const readReferences = () =>
+      stateSql()`SELECT run_id, controller_session_key, requester_session_key, watcher_session_key FROM subagent_runs JOIN session_watch_cursors ON target_session_key = child_session_key ORDER BY run_id`.all();
+    const references = (current: string) =>
+      [
+        ["current", current],
+        ["former", shared],
+        ["unscoped", current],
+      ].map(([id, key]) => ({
+        run_id: id,
+        controller_session_key: key,
+        requester_session_key: key,
+        watcher_session_key: key,
+      }));
     const kept = [claim("former", shared), claim("scribe", shared), currentChild, formerChild];
     const before = kept.map(readClaim);
     const params = { cfg: { agents: { entries: { scribe: {} } } }, env };
@@ -163,6 +185,7 @@ describe("doctor reserved incognito session key repair", () => {
     expect(readClaim(claim("scribe", renamedOther))).toBeTruthy();
     expect(kept.map(readClaim)).toEqual(before);
     expect(readConfigMachineState<string>("tui.lastSession.scribe", { env })).toBe(shared);
+    expect(readReferences()).toEqual(references(shared));
     expect(note).toHaveBeenLastCalledWith(
       expect.stringContaining(path.dirname(formerChild.databasePath)),
       "Doctor warnings",
@@ -171,10 +194,9 @@ describe("doctor reserved incognito session key repair", () => {
 
     await closeAgentDatabases();
     closeAgentHandles();
-    fs.renameSync(
-      path.join(stateDir, "agents", "former"),
-      path.join(tempDirs.make("openclaw-doctor-incognito-backup-"), "former"),
-    );
+    const formerDirectory = path.join(stateDir, "agents", "former");
+    const backup = path.join(tempDirs.make("openclaw-doctor-incognito-backup-"), "former");
+    fs.renameSync(formerDirectory, backup);
     note.mockClear();
 
     expect(await repairKeys({ ...params, apply: true })).toEqual({ found: 1, repaired: 1 });
@@ -185,6 +207,14 @@ describe("doctor reserved incognito session key repair", () => {
       spawnedBy: renamedShared,
     });
     expect(readConfigMachineState<string>("tui.lastSession.scribe", { env })).toBe(renamedShared);
+    expect(readReferences()).toEqual(references(renamedShared));
+    expect(note).not.toHaveBeenCalled();
+
+    expect(await repairKeys({ ...params, apply: true })).toEqual({ found: 0, repaired: 0 });
+    fs.renameSync(backup, formerDirectory);
+    expect(await repairKeys({ ...params, apply: true })).toEqual({ found: 0, repaired: 0 });
+    expect(readReferences()).toEqual(references(renamedShared));
+    expect(readClaim(claim("former", shared))).toEqual(before[0]);
     expect(note).not.toHaveBeenCalled();
   });
 

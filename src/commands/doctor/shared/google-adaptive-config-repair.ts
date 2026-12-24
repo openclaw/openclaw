@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeGooglePreviewModelId } from "@openclaw/model-catalog-core/provider-model-id-normalize";
 import { asNullableRecord as asObjectRecord } from "@openclaw/normalization-core/record-coerce";
@@ -12,6 +13,7 @@ import {
   resolveRemovedGoogleAdaptiveThinkingLevel,
   type GoogleAdaptiveRouteResolver,
 } from "./google-adaptive-route.js";
+import { resolveDoctorModelSessionTargets } from "./model-session-targets.js";
 
 type GoogleModelRef = {
   provider: string;
@@ -779,7 +781,7 @@ function migrateGoogleAdaptiveConfig(params: {
 
 export async function repairGoogleAdaptiveConfig(
   cfg: OpenClawConfig,
-  options?: { env?: NodeJS.ProcessEnv },
+  options?: { env?: NodeJS.ProcessEnv; deferForFormerStores?: boolean },
 ): Promise<{ config: OpenClawConfig; changes: string[]; warnings?: string[] }> {
   const agents = asObjectRecord(cfg.agents);
   if (!agents || !hasAnyAdaptiveConfigCandidate(agents)) {
@@ -811,6 +813,20 @@ export async function repairGoogleAdaptiveConfig(
   const migration = migrateGoogleAdaptiveConfig({ cfg, resolveRoute });
   if (migration.changes.length === 0) {
     return migration;
+  }
+  if (options?.deferForFormerStores) {
+    const formerStores = resolveDoctorModelSessionTargets(cfg, env)
+      .filter((target) => target.formerDirectory && fs.existsSync(target.storePath))
+      .map((target) => target.storePath);
+    if (formerStores.length > 0) {
+      return {
+        config: cfg,
+        changes: [],
+        warnings: [
+          `Kept "adaptive" thinking for Google models in the config: sessions in ${formerStores.join(", ")}, under a former agent directory, can still inherit it. Run openclaw doctor --fix to check those sessions and finish the migration.`,
+        ],
+      };
+    }
   }
   const { listDeferredGoogleAdaptiveStores } = await import("./codex-route-session-repair.js");
   const deferredStores = await listDeferredGoogleAdaptiveStores({

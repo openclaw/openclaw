@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveAgentDir } from "../../../agents/agent-scope.js";
 import { upsertAuthProfileAsync } from "../../../agents/auth-profiles/profiles.js";
 import { resolveConfiguredThinkingDefaultCore } from "../../../agents/model-thinking-default-core.js";
@@ -9,6 +9,7 @@ import {
   readClaim,
   seedClaim,
 } from "../../../config/sessions/legacy-main-session-migration.test-support.js";
+import * as sessionAccessor from "../../../config/sessions/session-accessor.js";
 import {
   loadSessionEntryReadOnly,
   replaceSessionEntry,
@@ -669,23 +670,24 @@ describe("google adaptive session and persisted config migration", () => {
       expect(thinking(repair.config)).toBe(deferred ? "adaptive" : "high");
 
       const before = await readSnapshot(state, configPath);
+      const scanSessions = vi.spyOn(sessionAccessor, "scanDoctorSessionEntriesStrict");
       const plan = await planAutomaticConfigRepair(before, undefined, state.env);
+      expect(scanSessions).not.toHaveBeenCalled();
+      scanSessions.mockRestore();
       expect(
         plan?.snapshot.warnings.filter(({ message }) => message.includes(former)),
-      ).toHaveLength(deferred ? 1 : 0);
+      ).toHaveLength(1);
       await commitAutomaticConfigRepair(plan!, before);
       const saved = await readSnapshot(state, configPath);
       expect(saved.config.agents?.defaults?.modelPolicy?.allow).toEqual([model]);
-      expect(thinking(saved.config)).toBe(deferred ? "adaptive" : "high");
+      expect(thinking(saved.config)).toBe("adaptive");
       expect(await planAutomaticConfigRepair(saved, undefined, state.env)).toBeNull();
       expect(claims.map(readClaim)).toEqual(claimsBefore);
 
-      if (deferred) {
-        await closeOpenClawAgentDatabasesAsync(state.root);
-        await fs.rename(state.agentDir("former"), path.join(state.root, "former-backup"));
-        const { after } = await repairStoredConfig(state, configPath);
-        expect(thinking(after.config)).toBe("high");
-      }
+      await closeOpenClawAgentDatabasesAsync(state.root);
+      await fs.rename(state.agentDir("former"), path.join(state.root, "former-backup"));
+      const { after } = await repairStoredConfig(state, configPath);
+      expect(thinking(after.config)).toBe("high");
     },
   );
 
