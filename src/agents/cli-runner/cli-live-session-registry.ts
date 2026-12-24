@@ -592,9 +592,6 @@ export async function ensureCliLiveSessionMemory(
               });
             pending.add(retirement);
           }
-          if (!isForegroundStart(context)) {
-            return Promise.race(pending);
-          }
           const progress = createDeferredCore();
           recheck = setInterval(() => {
             if (availableCliMemoryBytes() >= minFreeBytes || nextIdle()) {

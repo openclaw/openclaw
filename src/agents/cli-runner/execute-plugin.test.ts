@@ -935,6 +935,45 @@ describe("plugin-owned CLI execution host boundary", () => {
     },
   );
 
+  it.each(["free memory", "second idle"] as const)(
+    "resumes an internal memory wait during stalled cleanup via %s",
+    async (recovery) => {
+      vi.useFakeTimers();
+      const { context: owner } = await createExecution();
+      owner.params.sessionId = "internal-blocked";
+      const first = await registerOwnerSession(owner, "internal-blocked");
+      const exit = createDeferred();
+      vi.spyOn(first.handle, "waitForExit").mockReturnValue(exit.promise);
+      const { context: other } = await createExecution();
+      other.params.sessionId = "internal-other";
+      const second = await registerOwnerSession(other, "internal-other");
+      vi.spyOn(second.handle, "waitForExit").mockImplementation(async () => {
+        hostMemory.freeBytes.mockReturnValue(8 * 1024 ** 3);
+      });
+      const { context } = await createExecution({ timeoutMs: 0 });
+      context.params.trigger = "event";
+      hostMemory.freeBytes.mockReturnValue(LOW_MEMORY);
+      const started = vi.fn();
+      const pending = runTurn(context, started, { liveSession: true });
+      try {
+        await vi.advanceTimersByTimeAsync(999);
+        expect(first.close).toHaveBeenCalledExactlyOnceWith("idle");
+        expect(started).not.toHaveBeenCalled();
+        if (recovery === "free memory") {
+          hostMemory.freeBytes.mockReturnValue(8 * 1024 ** 3);
+        }
+        await vi.advanceTimersByTimeAsync(1);
+        expect(second.close).toHaveBeenCalledTimes(recovery === "second idle" ? 1 : 0);
+        expect(started).toHaveBeenCalledOnce();
+      } finally {
+        hostMemory.freeBytes.mockReturnValue(8 * 1024 ** 3);
+        exit.resolve();
+        await pending;
+        await closeCliLiveSession(owner, "restart");
+      }
+    },
+  );
+
   it("bounds a memory-driven retirement even when the internal turn has no overall timeout", async () => {
     vi.useFakeTimers();
     const { context: owner } = await createExecution();
