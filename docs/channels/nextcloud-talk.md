@@ -48,19 +48,26 @@ Inbound attachments need an OpenClaw host that provides `runtime.channel.media.d
 
 4. To use direct messages, create a separate Nextcloud user with an app password and set it as OpenClaw's API account. If you skip this step, OpenClaw treats a DM as a room message, so by default you get no pairing code and no reply. Text messages in rooms do not need this account.
 
-   ```bash
-   openclaw config set channels.nextcloud-talk.apiUser "<api-user>"
-   openclaw config set channels.nextcloud-talk.apiPassword "<app-password>"
-   ```
+   With a text editor, save the app password in a file that only the Gateway's user can read. Then add these two keys to the existing `nextcloud-talk` entry in your [config file](/gateway/configuration), and keep the settings from step 3. On Windows, write the path with forward slashes, such as `C:/path/to/file`.
 
-   For a file-backed password, set `apiPasswordFile` instead of `apiPassword`.
+   ```json5
+   {
+     channels: {
+       "nextcloud-talk": {
+         apiUser: "<api-user>",
+         apiPasswordFile: "/path/to/nextcloud-talk-api-password",
+       },
+     },
+   }
+   ```
 
    Then, in Talk:
 
-   - Start a one-to-one conversation with that API user, enable the bot in its settings, and send your DMs there. By default, the first message returns a pairing code to [approve](#access-control-dms). OpenClaw cannot recognize a one-to-one conversation that the API user is not in.
+   - Start a one-to-one conversation with that API user and enable the bot in its settings. OpenClaw cannot recognize a one-to-one conversation that the API user is not in.
    - If the bot is also in private rooms, consider adding the API user to them. OpenClaw now looks up those rooms too, and Nextcloud can throttle repeated failed lookups, which delays messages. As a member, the API user can read those rooms.
 
 5. Check `openclaw channels status --probe`; start the Gateway if it is offline. If you changed the service environment, restart the Gateway.
+6. For DMs, send a message in the one-to-one conversation from step 4. By default, the first message returns a pairing code to [approve](#access-control-dms). The status can say `works` even when the API account is missing or wrong, so wait for the code.
 
 Minimal config (for DMs, also set the API account from step 4):
 
