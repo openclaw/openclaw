@@ -248,9 +248,14 @@ export function formatMemoryIndexOutcome(
   agentId: string,
 ): string {
   const indexedFiles = status.files ?? 0;
-  if (indexedFiles === 0 && status.workspaceDir && scan?.totalFiles === 0) {
+  const skipped = status.custom?.skippedMediaFiles;
+  const messages = Array.isArray(skipped) ? skipped.filter((item) => typeof item === "string") : [];
+  if (indexedFiles === 0 && status.workspaceDir && scan?.totalFiles === 0 && !messages.length) {
     return `No memory files found in ${shortenHomePath(status.workspaceDir)}; nothing indexed (${agentId}).`;
   }
   const fileLabel = indexedFiles === 1 ? "file" : "files";
-  return `Memory index updated (${agentId}): ${indexedFiles} ${fileLabel} indexed.`;
+  return [
+    `Memory index updated (${agentId}): ${indexedFiles} ${fileLabel} indexed.`,
+    ...messages,
+  ].join("\n");
 }

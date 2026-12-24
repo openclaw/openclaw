@@ -88,6 +88,7 @@ async function prepareEmbeddingServer(
   embeddingSource: string,
   canonicalSource: string,
 ) {
+  const { signal } = options;
   const provider = resolveManagedLlamaCppProviderConfig(options.config);
   const preset = resolveLlamaCppPresetPath(provider.localService);
   if (!preset && !options.local?.modelPath?.trim()) {
@@ -112,11 +113,11 @@ async function prepareEmbeddingServer(
     if (!service || !path.isAbsolute(service.command)) {
       throw new Error("Expected an absolute llama-server path.");
     }
-    executable = await resolveManagedLlamaServerExecutable({ localService: service });
+    executable = await resolveManagedLlamaServerExecutable({ localService: service, signal });
     const version = await runServerCommand(
       executable.command,
       ["--version"],
-      undefined,
+      signal,
       VERSION_TIMEOUT_MS,
       undefined,
       {
@@ -141,26 +142,32 @@ async function prepareEmbeddingServer(
   const cacheDir = resolveLlamaCppModelCacheDir(provider);
   const embeddingModelPath = await ensureLlamaCppModel({
     source: embeddingSource,
+    signal,
     cacheDir,
     download: true,
   });
   const pin = resolveKnownLlamaCppModelArtifact(canonicalSource)?.expectedSha256;
   const sha256 =
     preset && (pin || !/^(?:hf|huggingface):/iu.test(embeddingSource))
-      ? await sha256File(embeddingModelPath)
+      ? await sha256File(embeddingModelPath, signal)
       : undefined;
   if (media && sha256 !== DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SHA256) {
-    throw new Error("Local media embeddings require the verified EmbeddingGemma 2 Q8_0 weights.");
+    throw Object.assign(
+      new Error("Local media embeddings require the verified EmbeddingGemma 2 Q8_0 weights."),
+      { code: "UNSUPPORTED_EMBEDDING_MEDIA" },
+    );
   }
   const embeddingProjectorPath = media
     ? await ensureLlamaCppModel({
         source: LLAMA_CPP_EMBEDDING_PROJECTOR,
+        signal,
         cacheDir,
         download: true,
       })
     : undefined;
   const server = await prepareManagedLlamaServer({
     executable,
+    signal,
     chatModel: { mode: "preserve" },
     configuredChatModelIds: provider.models.map((model) => model.id),
     ...(mediaModels ? { mediaModels: [] } : {}),

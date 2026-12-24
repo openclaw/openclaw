@@ -501,6 +501,12 @@ it.each(["enable", "force", "change paths", "interrupt", "media folder", "append
       expect(after.meta.providerKey).toBe(before.providerKey);
       if (mode === "enable") {
         expect(provider.embedBatchCalls).toBe(textCalls);
+        const host = { runInBackgroundContext: runInMemoryTestBackgroundContext };
+        using log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+        await runMemoryIndex({ agent: "main" }, host);
+        expect(log).toHaveBeenCalledWith(expect.stringContaining("3 files indexed."));
+        expect(log).toHaveBeenCalledWith(expect.stringContaining("media/unsupported.webp"));
+        expect(log).toHaveBeenCalledWith(expect.stringContaining("image/webp"));
         const reopened = await fixture.getFreshManager(cfg, "default");
         expect(await reopened.search("alpha")).toEqual(alphaResult);
         await closeManager(reopened);

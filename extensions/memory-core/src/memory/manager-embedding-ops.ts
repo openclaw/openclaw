@@ -580,19 +580,6 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
           await this.deleteIndexedFile(entry.path, source);
           return null;
         }
-        const media = generation?.kind === "semantic" ? generation.runtime?.inlineMedia : undefined;
-        if (media) {
-          const mimeType = multimodalChunk.chunk.embeddingInput?.parts?.find(
-            (part) => part.type === "inline-data",
-          )?.mimeType;
-          if (!mimeType || !media.mimeTypes.includes(mimeType)) {
-            log.warn("memory embeddings: skipping unsupported media format", {
-              path: entry.path,
-              mimeType,
-            });
-            return { entry, source, chunks: [] };
-          }
-        }
         const pathClassification = await resolveMemoryPathClassification({
           absolutePath: entry.absPath,
           source,

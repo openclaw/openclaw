@@ -29,7 +29,6 @@ type CreateEmbeddingProviderOptions = Omit<MemoryEmbeddingProviderCreateOptions,
   outputDimensionality?: number;
   allowPartialMedia?: boolean;
   createProvider?: MemoryManagerProviderFactory;
-  signal?: AbortSignal;
 };
 
 const DEFAULT_MEMORY_EMBEDDING_PROVIDER = "openai";
@@ -60,7 +59,6 @@ function resolveAdapterCreateOptions(
     outputDimensionality,
     createProvider: _createProvider,
     allowPartialMedia: _allowPartialMedia,
-    signal: _signal,
     ...base
   } = options;
   const createOptions = {

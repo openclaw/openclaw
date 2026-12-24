@@ -186,7 +186,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
                 managerRegistry.track(manager, key);
                 await manager.memoryWatcherReady;
                 params.signal?.throwIfAborted();
-                if (params.inspectSources === "deferred" && manager.settings.allowPartialMedia) {
+                if (params.inspectSources === "deferred" && manager.settings.multimodal.enabled) {
                   manager.sourceInspectionPending = true;
                 } else if (params.inspectSources) {
                   await manager.inspectDiagnosticSourceState();
@@ -666,6 +666,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
       custom: {
         watcher: this.memoryWatcherHealth,
         skippedMultimodalModalities: this.settings.multimodal.skippedModalities,
+        ...(this.skippedMediaFiles.length ? { skippedMediaFiles: this.skippedMediaFiles } : {}),
         llamaCppRuntime: getLocalEmbeddingRuntimeFacts(this.provider),
         searchMode: providerInfo.searchMode,
         providerState: this.providerLifecycle,

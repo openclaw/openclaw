@@ -62,6 +62,7 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
       try {
         const database = this.database;
         const inspection = await inspectMemorySourceState({
+          mediaMimeTypes: this.providerRuntime?.inlineMedia?.mimeTypes,
           signal: this.cliSignal,
           files: this.memoryFiles,
           readIndexedRows: () => database.readSourceState({ source: "memory" }),

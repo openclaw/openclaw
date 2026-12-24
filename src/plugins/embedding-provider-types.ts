@@ -28,6 +28,7 @@ export type EmbeddingProviderCreateOptions = {
   dimensions?: number;
   taskType?: string;
   mediaModalities?: readonly EmbeddingMediaModality[];
+  signal?: AbortSignal;
 };
 
 export type EmbeddingProviderCreateResult = {

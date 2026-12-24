@@ -80,7 +80,10 @@ export type ManagedLlamaServer = {
   embeddingWeightsChanged?: AbortSignal;
 };
 
-const modelPromises = new Map<string, Promise<string>>();
+const modelPromises = new Map<
+  string,
+  { promise: Promise<string>; controller: AbortController; callers: number }
+>();
 const log = createSubsystemLogger("llama-cpp");
 const recoveries = new Map<string, Promise<"recovered" | "cancelled">>();
 const resolvedModelArtifacts = new Map<string, ModelArtifact>();
@@ -380,8 +383,11 @@ export async function ensureLlamaCppModel(params: {
   }
   const artifact = await resolveCachedModelArtifact(localSource, params.cacheDir, params.signal);
   const destination = path.join(params.cacheDir, artifact.fileName);
+  params.signal?.throwIfAborted();
   let load = modelPromises.get(destination);
   if (!load) {
+    const controller = new AbortController();
+    const { signal } = controller;
     const shared = (async () => {
       const exists = await fsp
         .stat(destination)
@@ -392,7 +398,7 @@ export async function ensureLlamaCppModel(params: {
         artifact.expectedSha256 &&
         (artifact.expectedSize === undefined ||
           (await fsp.stat(destination)).size === artifact.expectedSize) &&
-        (await sha256File(destination)) === artifact.expectedSha256
+        (await sha256File(destination, signal)) === artifact.expectedSha256
       ) {
         await assertGguf(destination);
         return destination;
@@ -416,21 +422,26 @@ export async function ensureLlamaCppModel(params: {
         expectedSha256: artifact.expectedSha256,
         expectedSize: artifact.expectedSize,
         requireServerDigest: !artifact.expectedSha256,
+        signal,
         onProgress: params.onProgress,
       });
       await assertGguf(destination);
       return destination;
     })();
-    modelPromises.set(destination, shared);
-    const release = () => {
-      if (modelPromises.get(destination) === shared) {
-        modelPromises.delete(destination);
-      }
-    };
-    void shared.then(release, release);
-    load = shared;
+    load = { promise: shared, controller, callers: 0 };
+    modelPromises.set(destination, load);
   }
-  return await racePromiseWithAbortSignal(load, params.signal);
+  load.callers++;
+  try {
+    return await racePromiseWithAbortSignal(load.promise, params.signal);
+  } finally {
+    if (--load.callers === 0) {
+      modelPromises.delete(destination);
+      if (params.signal?.aborted) {
+        load.controller.abort(params.signal.reason);
+      }
+    }
+  }
 }
 
 async function writePreset(presetPath: string, contents: string): Promise<void> {
@@ -454,6 +465,7 @@ async function updatePreset(
   },
 ): Promise<Pick<ManagedLlamaServer, "disableDraft" | "embeddingWeightsChanged">> {
   return runPresetTransition(async () => {
+    params.signal?.throwIfAborted();
     const existing = await fsp.readFile(presetPath, "utf8").catch((error: unknown) => {
       if (asOptionalRecord(error)?.code === "ENOENT") {
         return undefined;
@@ -469,6 +481,7 @@ async function updatePreset(
       ...params,
       routerTracked,
     });
+    params.signal?.throwIfAborted();
     if (next !== existing) {
       try {
         await writePreset(presetPath, next);

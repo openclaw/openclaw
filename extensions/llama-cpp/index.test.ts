@@ -469,8 +469,20 @@ describe("llama.cpp provider plugin", () => {
     lookup.mockReturnValue(asset);
     mocks.ensureRuntime.mockResolvedValueOnce({ command: service.command });
     mocks.sha256.mockResolvedValueOnce(DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SHA256);
-    const result = await createEmbedding({ ...fixture.options, mediaModalities: ["image"] });
-    expect(mocks.ensureRuntime).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ asset }));
+    const { signal } = new AbortController();
+    const result = await createEmbedding({
+      ...fixture.options,
+      mediaModalities: ["image"],
+      signal,
+    });
+    expect(mocks.ensureRuntime).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ asset, signal }),
+    );
+    expect(mocks.queryVersion.mock.lastCall?.[2]).toBe(signal);
+    expect(mocks.ensureModel).toHaveBeenLastCalledWith(
+      expect.objectContaining({ source: LLAMA_CPP_EMBEDDING_PROJECTOR, signal }),
+    );
+    expect(mocks.prepareServer).toHaveBeenCalledWith(expect.objectContaining({ signal }));
     expect(mocks.ensureRuntime).toHaveBeenCalledBefore(mocks.queryVersion);
     expect(mocks.queryVersion).toHaveBeenCalledBefore(mocks.ensureModel);
     expect(mocks.queryVersion).toHaveBeenCalledBefore(mocks.prepareServer);
@@ -489,15 +501,31 @@ describe("llama.cpp provider plugin", () => {
     expect(mocks.prepareServer).not.toHaveBeenCalled();
   });
 
-  it("refuses media on unverified weights and external servers before fetching a projector", async () => {
+  it("declines media for replacement weights but retains their text fingerprint", async () => {
+    const modelCacheDir = path.resolve("custom-cache");
+    fixture.providerConfig.params = { modelCacheDir };
+    const local = { modelPath: path.join(modelCacheDir, CACHE_FILE) };
+    const digest = "a".repeat(64);
+    mocks.sha256.mockResolvedValue(digest);
     await expect(
-      createEmbedding({ ...fixture.options, mediaModalities: ["image"] }),
-    ).rejects.toThrow("verified");
+      createEmbedding({ ...fixture.options, local, mediaModalities: ["image"] }),
+    ).rejects.toMatchObject({
+      code: "UNSUPPORTED_EMBEDDING_MEDIA",
+      message: expect.stringContaining("verified"),
+    });
+    expect(mocks.ensureModel).toHaveBeenCalledTimes(1);
+    expect(mocks.prepareServer).not.toHaveBeenCalled();
+    const text = await createEmbedding({ ...fixture.options, local });
+    expect(text.provider?.weightsSha256).toBe(digest);
+    expect(text.runtime?.inlineMedia).toBeUndefined();
+  });
+
+  it("refuses media on external servers before fetching a projector", async () => {
     fixture.providerConfig.baseUrl = "https://example.com:8080/v1";
     await expect(
       createEmbedding({ ...fixture.options, mediaModalities: ["image"] }),
     ).rejects.toThrow("loopback");
-    expect(mocks.ensureModel).toHaveBeenCalledTimes(1);
+    expect(mocks.ensureModel).not.toHaveBeenCalled();
     expect(mocks.prepareServer).not.toHaveBeenCalled();
   });
 

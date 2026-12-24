@@ -142,7 +142,8 @@ describe("createEmbeddingProvider", () => {
       const controller = new AbortController();
       const cancelled = new Error("Embedding setup cancelled");
       const formatSetupError = vi.fn(coerceErrorMessage);
-      const cancelledCreate: MemoryEmbeddingProviderAdapter["create"] = async () => {
+      const cancelledCreate: MemoryEmbeddingProviderAdapter["create"] = async ({ signal }) => {
+        expect(signal).toBe(controller.signal);
         await Promise.resolve();
         controller.abort(cancelled);
         throw missingBedrockCredentialsError;

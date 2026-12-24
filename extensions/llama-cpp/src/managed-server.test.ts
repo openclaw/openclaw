@@ -27,6 +27,7 @@ import {
   DEFAULT_LLAMA_CPP_MODEL_SIZE_BYTES,
   DEFAULT_LLAMA_CPP_MODEL_URI,
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
+  LLAMA_CPP_EMBEDDING_PROJECTOR,
 } from "./defaults.js";
 import { selectLlamaServerAsset } from "./llama-server-assets.js";
 import * as llamaServerInstall from "./llama-server-install.js";
@@ -644,6 +645,31 @@ it.each(["missing", "truncated"] as const)(
     expect(hash).not.toHaveBeenCalled();
   },
 );
+
+it("cancels the projector download when its last caller leaves", async () => {
+  const cacheDir = tempDirs.make("llama-cpp-projector-abort-");
+  const controller = new AbortController();
+  const started = createDeferred<AbortSignal | undefined>();
+  const finish = createDeferred<void>();
+  onTestFinished(() => finish.resolve());
+  using download = vi
+    .spyOn(llamaServerInstall, "downloadVerifiedFile")
+    .mockImplementation(async ({ signal }) => {
+      started.resolve(signal);
+      await racePromiseWithAbortSignal(finish.promise, signal);
+    });
+  const load = ensureLlamaCppModel({
+    source: LLAMA_CPP_EMBEDDING_PROJECTOR,
+    cacheDir,
+    download: true,
+    signal: controller.signal,
+  });
+  const signal = await started.promise;
+  controller.abort(new Error("index interrupted"));
+  await expect(load).rejects.toMatchObject({ cause: controller.signal.reason });
+  expect(signal?.aborted).toBe(true);
+  expect(download).toHaveBeenCalledOnce();
+});
 
 it("keeps a shared model load alive for the callers that did not abort", async () => {
   const cacheDir = tempDirs.make("llama-cpp-shared-abort-");
