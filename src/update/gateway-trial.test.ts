@@ -130,8 +130,7 @@ vi.mock("../logging/subsystem.js", async (importOriginal) => {
     },
   };
 });
-vi.mock("../gateway/update-run-notice.runtime.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof UpdateNotices>()),
+vi.mock("../gateway/update-run-notice.runtime.js", () => ({
   notifyUpdateRunPhase: async (run: { runId: string; phase: string; status: string }) => {
     notices.push({ runId: run.runId, kind: run.phase, status: run.status });
   },
