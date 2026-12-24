@@ -634,7 +634,7 @@ export function adoptPreparedLocation(
   let retainedCleanup: RetainedOperation<boolean> | undefined;
   let reported = false;
   const reportFailure = (error: unknown) => {
-    if (!requireCleanup && !reported) {
+    if (!reported) {
       reported = true;
       emitSnapshotCleanupFailure(
         { cleanupRoot: tempDir, operation: "rm", code: extractErrorCode(error) },
@@ -642,16 +642,18 @@ export function adoptPreparedLocation(
       );
     }
   };
+  const onFailure = requireCleanup ? undefined : reportFailure;
   const complete = (removed: boolean) => {
     if (removed) {
       active = false;
       snapshotDirectories.delete(tempDir);
     } else if (requireCleanup) {
-      const cause = snapshotDirectories.get(tempDir)?.cleanupFailure;
-      if (
-        requireCleanup === "defer-retired-directory" &&
-        deferSqliteSnapshotCleanupAfterRead(cause, tempDir)
-      ) {
+      const owner = snapshotDirectories.get(tempDir);
+      const cause = owner?.cleanupFailure;
+      if (requireCleanup === "defer-retired-directory" && owner?.retired) {
+        if (!deferSqliteSnapshotCleanupAfterRead(cause, tempDir)) {
+          reportFailure(cause);
+        }
         return true;
       }
       throw new SqliteSnapshotCleanupError(
@@ -671,7 +673,7 @@ export function adoptPreparedLocation(
       return (retainedCleanup = retained.operation);
     }
     return (retainedCleanup = mapRetainedOperation(
-      startRemoveTempDirectory(tempDir, reportFailure),
+      startRemoveTempDirectory(tempDir, onFailure),
       complete,
     ));
   };
@@ -685,7 +687,7 @@ export function adoptPreparedLocation(
       if (!active) {
         return complete(true);
       }
-      return complete(removeTempDirectory(tempDir, reportFailure));
+      return complete(removeTempDirectory(tempDir, onFailure));
     },
     cleanupAsync: () => {
       if (snapshotDirectories.get(tempDir)?.releaseRetained || retainedCleanup) {
@@ -698,7 +700,7 @@ export function adoptPreparedLocation(
         return Promise.resolve(complete(true));
       }
       pending = Promise.resolve()
-        .then(() => removeTempDirectoryAsync(tempDir, reportFailure))
+        .then(() => removeTempDirectoryAsync(tempDir, onFailure))
         .then(complete)
         .finally(() => {
           pending = undefined;

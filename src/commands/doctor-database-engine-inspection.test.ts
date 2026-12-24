@@ -91,7 +91,7 @@ describe("Doctor physical engine inspection", () => {
     expect(fs.readdirSync(path.join(root, "voice-calls", "state"))).toEqual(["openclaw.sqlite"]);
   });
 
-  it.each(["unchanged", "linked", "stale", "unused", "auth-first", "stale-auth"])(
+  it.each(["unchanged", "linked", "stale", "unused", "auth-first", "stale-auth", "settled-auth"])(
     "hands off the %s agent image and awaits retirement",
     (scenario) =>
       withOpenClawTestState(
@@ -127,12 +127,15 @@ describe("Doctor physical engine inspection", () => {
                   if (scenario === "unused") {
                     return image;
                   }
-                  if (scenario === "stale-auth") {
+                  if (scenario === "stale-auth" || scenario === "settled-auth") {
                     {
                       using db = openNodeSqliteDatabase(source);
                       db.exec(
                         `INSERT INTO auth_profile_store (store_key, store_json, updated_at) VALUES ('primary', '{"version":1,"profiles":{}}', 1)`,
                       );
+                    }
+                    if (scenario === "settled-auth") {
+                      fs.utimesSync(source, aged, aged);
                     }
                     const create = staging.createSqliteSnapshotStagingDirectory;
                     const stage = vi
@@ -196,7 +199,7 @@ describe("Doctor physical engine inspection", () => {
       ),
   );
 
-  it("keeps the engine report when only the retired image directory is busy", () =>
+  it.each(["EBUSY", "EACCES"])("keeps the report on retired directory %s", (code) =>
     withOpenClawTestState(
       { label: "doctor-engine-busy", env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" } },
       async ({ env, stateDir }) => {
@@ -209,7 +212,10 @@ describe("Doctor physical engine inspection", () => {
         try {
           using _ = vi.spyOn(fs.promises, "rm").mockImplementation(async (target, options) => {
             if (target === allocate.mock.results[0]?.value) {
-              throw Object.assign(new Error("busy directory"), { code: "EBUSY", syscall: "rmdir" });
+              throw Object.assign(new Error("directory removal failed"), {
+                code,
+                syscall: "rmdir",
+              });
             }
             return remove(target, options);
           });
@@ -228,7 +234,8 @@ describe("Doctor physical engine inspection", () => {
         }
         expect(fs.existsSync(allocate.mock.results[0]!.value)).toBe(false);
       },
-    ));
+    ),
+  );
 
   it("removes an installed plugin's Doctor contract capture when inspection ends", () =>
     withOpenClawTestState(

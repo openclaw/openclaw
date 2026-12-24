@@ -209,7 +209,7 @@ export async function prepareArtifactPreservingSqliteRead(
   const prepared = await prepareSqliteReadOnlyLocation(pathname, {
     preserveSourceArtifacts: true,
     signal,
-    reuse: true,
+    ...(snapshot ? { requireCleanup: "defer-retired-directory" } : { reuse: true }),
     expectedSourceIdentity: sourceIdentity,
   });
   if (scope.snapshots.has(sourceIdentity.canonicalPath)) {
@@ -282,7 +282,7 @@ export async function prepareSqliteReadOnlyLocation(
     preserveSourceArtifacts?: boolean;
     signal?: AbortSignal;
     allowLiveOwner?: boolean;
-    requireCleanup?: boolean;
+    requireCleanup?: boolean | "defer-retired-directory";
     shared?: false;
     reuse?: true;
     expectedSourceIdentity?: DatabaseFileIdentity;
@@ -308,9 +308,10 @@ export async function prepareSqliteReadOnlyLocation(
       return lease;
     }
     const requireCleanup = options.requireCleanup ?? options.signal !== undefined;
+    const cleanupPolicy = requireCleanup === true ? "strict" : requireCleanup || "best-effort";
     const flight = prepareSingleFlightSqliteSnapshot(
       pathname,
-      `${preserveSourceArtifacts ? "worker-sync" : "worker-async"}:${requireCleanup ? "strict" : "best-effort"}:sync-token${options.expectedSourceIdentity ? `:${JSON.stringify(options.expectedSourceIdentity)}` : ""}`,
+      `${preserveSourceArtifacts ? "worker-sync" : "worker-async"}:${cleanupPolicy}:sync-token${options.expectedSourceIdentity ? `:${JSON.stringify(options.expectedSourceIdentity)}` : ""}`,
       async (flightSignal, recordCleanupFailure) => {
         let stagingRoot: string | undefined;
         const source = reusable ? captureReusableSqliteSource(pathname) : undefined;
