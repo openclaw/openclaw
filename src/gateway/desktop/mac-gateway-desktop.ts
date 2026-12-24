@@ -26,15 +26,18 @@ const steps = {
     "On the Gateway Mac, allow OpenClaw Gateway Desktop in System Settings → Privacy & Security → Screen & System Audio Recording.",
 };
 
-type Options = {
-  interactive: boolean;
+type Guard = {
   signal: AbortSignal;
   assertCurrent(): void;
+};
+
+type Options = Guard & {
+  interactive: boolean;
   onStep(step: keyof typeof steps, guidance: string): void;
   onStop(): Promise<void>;
 };
 
-function check(options: Options) {
+function check(options: Guard) {
   options.signal.throwIfAborted();
   options.assertCurrent();
 }
@@ -80,7 +83,7 @@ async function verify(app: string, signal: AbortSignal) {
   }
 }
 
-async function install(options: Options, home: string) {
+async function install(options: Guard, home: string, allowInstall: boolean) {
   if (!/^\d+\.\d+\.\d+[a-zA-Z0-9.+-]*$/.test(VERSION)) {
     throw new Error("Invalid Gateway desktop version");
   }
@@ -97,7 +100,7 @@ async function install(options: Options, home: string) {
     },
   );
   if (!exists) {
-    if (!options.interactive) {
+    if (!allowInstall) {
       throw new Error("Run desktop setup to install the matching signed helper");
     }
     check(options);
@@ -211,7 +214,16 @@ function start(app: string, home: string, request: string, options: Options) {
   };
 }
 
-export async function acquireMacGatewayDesktop(options: Options): Promise<DesktopComputerLease> {
+type ProvisionOptions = Guard & { setupConfirmed: boolean };
+
+export async function provisionMacGatewayDesktop(options: ProvisionOptions): Promise<void> {
+  if (options.setupConfirmed !== true) {
+    throw new Error("Gateway desktop setup not confirmed");
+  }
+  await prepare(options, true);
+}
+
+async function prepare(options: Guard, allowInstall: boolean, onStep?: Options["onStep"]) {
   check(options);
   const user = os.userInfo();
   if (
@@ -219,16 +231,21 @@ export async function acquireMacGatewayDesktop(options: Options): Promise<Deskto
     user.uid <= 0 ||
     (await fs.stat("/dev/console")).uid !== user.uid
   ) {
-    options.onStep("console", steps.console);
+    onStep?.("console", steps.console);
     throw new Error(steps.console);
   }
-  const app = await install(options, user.homedir).catch((cause: unknown) => {
+  const app = await install(options, user.homedir, allowInstall).catch((cause: unknown) => {
     check(options);
     throw new Error(
       "The matching signed OpenClaw Gateway Desktop helper is missing or could not be verified. Update OpenClaw on the Gateway Mac and retry.",
       { cause },
     );
   });
+  return { app, user };
+}
+
+export async function acquireMacGatewayDesktop(options: Options): Promise<DesktopComputerLease> {
+  const { app, user } = await prepare(options, options.interactive === true, options.onStep);
   const prompted = new Set<string>();
   let request = "check";
   const deadline = Date.now() + 180000;

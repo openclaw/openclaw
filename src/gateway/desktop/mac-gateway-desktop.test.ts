@@ -3,19 +3,26 @@ import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { VERSION } from "../../version.js";
-import { acquireMacGatewayDesktop } from "./mac-gateway-desktop.js";
+import { acquireMacGatewayDesktop, provisionMacGatewayDesktop } from "./mac-gateway-desktop.js";
 
 const mac = vi.hoisted(() => ({
   run: vi.fn(),
   spawn: vi.fn(),
   delay: vi.fn(),
   uid: 501,
-  installed: true,
+  version: "2026.12.20",
+  installed: new Set<string>(),
   rename: vi.fn(),
   fetch: vi.fn(),
   write: vi.fn(),
   verify: vi.fn(),
   cleanup: vi.fn(),
+}));
+vi.mock("../../version.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../version.js")>()),
+  get VERSION() {
+    return mac.version;
+  },
 }));
 vi.mock("node:child_process", async (importOriginal) => {
   const original = await importOriginal<typeof import("node:child_process")>();
@@ -64,7 +71,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       rm: mac.cleanup,
       writeFile: mac.write,
       lstat: async (file: string) => {
-        if (!mac.installed && file.endsWith(".app")) {
+        if (file.endsWith(".app") && !mac.installed.has(file)) {
           throw Object.assign(new Error("missing"), { code: "ENOENT" });
         }
         return {
@@ -113,9 +120,10 @@ function fixture(...responses: string[]) {
 beforeEach(() => {
   mockProcessPlatform("darwin");
   mac.uid = 501;
-  mac.installed = true;
+  mac.version = "2026.12.20";
+  mac.installed = new Set([endpoint.binaryPath.split("/Contents/")[0]!]);
   mac.fetch.mockReset();
-  mac.run.mockResolvedValue({ stdout: VERSION });
+  mac.run.mockImplementation(async () => ({ stdout: mac.version }));
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -154,10 +162,14 @@ it("resumes without prompting and stops on disable", async () => {
   expect(options.onStop).not.toHaveBeenCalled();
 });
 it("never downloads a missing helper on a passive probe", async () => {
-  mac.installed = false;
-  await expect(
-    acquireMacGatewayDesktop({ ...fixture().options, interactive: false }),
-  ).rejects.toThrow("verified");
+  mac.installed.clear();
+  const { options } = fixture();
+  await expect(provisionMacGatewayDesktop({ ...options, setupConfirmed: false })).rejects.toThrow(
+    "not confirmed",
+  );
+  await expect(acquireMacGatewayDesktop({ ...options, interactive: false })).rejects.toThrow(
+    "verified",
+  );
   expect(mac.fetch).not.toHaveBeenCalled();
   expect(mac.spawn).not.toHaveBeenCalled();
 });
@@ -177,7 +189,7 @@ it("refuses a different console user before installation", async () => {
 const releaseUrl = `https://github.com/openclaw/openclaw/releases/download/v${VERSION}/OpenClaw-${VERSION}.zip`;
 const signature = Buffer.alloc(64).toString("base64");
 function releaseFixture(url = releaseUrl, body = "ZIP") {
-  mac.installed = false;
+  mac.installed.clear();
   const feed = `<item><enclosure url="${url}" length="3" type="application/octet-stream" sparkle:edSignature="${signature}"/></item>`;
   const release = vi.fn(async () => {});
   mac.fetch
@@ -185,6 +197,41 @@ function releaseFixture(url = releaseUrl, body = "ZIP") {
     .mockResolvedValueOnce({ response: new Response(body), release });
   return release;
 }
+it("provisions the serving release once after confirmed setup without launching or prompting", async () => {
+  const previous = "2026.12.19";
+  releaseFixture();
+  const oldDriver = endpoint.binaryPath.replace(VERSION, previous);
+  mac.installed.add(oldDriver.split("/Contents/")[0]!);
+  mac.verify.mockReturnValueOnce(true);
+  const { options } = fixture(
+    JSON.stringify(endpoint),
+    JSON.stringify({ ...endpoint, binaryPath: oldDriver }),
+  );
+  const upgrade = {
+    signal: options.signal,
+    assertCurrent: options.assertCurrent,
+    setupConfirmed: true,
+  };
+  mac.rename.mockImplementationOnce(async (_source: string, app: string) => {
+    mac.installed.add(app);
+  });
+  await provisionMacGatewayDesktop(upgrade);
+  await provisionMacGatewayDesktop(upgrade);
+  expect(mac.spawn).not.toHaveBeenCalled();
+  expect(mac.rename).toHaveBeenCalledOnce();
+  expect(mac.rename.mock.calls[0]?.[1]).toContain("GatewayDesktop/" + VERSION + "/");
+  const lease = await acquireMacGatewayDesktop({ ...options, interactive: false });
+  expect(mac.fetch).toHaveBeenCalledTimes(2);
+  expect(mac.spawn).toHaveBeenCalledOnce();
+  expect(options.onStep).not.toHaveBeenCalled();
+  lease.release();
+  mac.version = previous;
+  const rollback = await acquireMacGatewayDesktop({ ...options, interactive: false });
+  expect(mac.spawn.mock.calls[1]?.[0]).toContain("GatewayDesktop/" + previous + "/");
+  expect(mac.fetch).toHaveBeenCalledTimes(2);
+  rollback.release();
+});
+
 it("authenticates the exact Sparkle archive before extraction and installs only the helper", async () => {
   const cleanup = releaseFixture();
   mac.verify.mockReturnValueOnce(true);
