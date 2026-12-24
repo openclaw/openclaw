@@ -621,7 +621,9 @@ export class StorageIngestion extends StorageLifecycle {
       };
       const remaining = corrections.length ? activeIds(data) : new Set<string>();
       const problems: string[] = [];
-      const redirects = corrections.length ? mergeRedirects(data.records) : new Map<string, string>();
+      const redirects = corrections.length
+        ? mergeRedirects(data.records)
+        : new Map<string, string>();
       const changes = corrections.flatMap(({ target, quote, by, byHash }) => {
         let before: LoadedRecord;
         try {

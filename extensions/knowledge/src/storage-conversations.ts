@@ -433,7 +433,9 @@ export class StorageConversations extends StorageIngestion {
               if (key === "owner" && lesson.kind !== "commitment") {
                 continue;
               }
-              const values = priorClaims.map((claim) => claim?.[key]).filter((v) => v !== undefined);
+              const values = priorClaims
+                .map((claim) => claim?.[key])
+                .filter((v) => v !== undefined);
               if (values.length && values.every((v) => canonical(v) === canonical(values[0]))) {
                 Object.assign(inherited, { [key]: values[0] });
               }
