@@ -7,7 +7,7 @@ import {
   lockPostgresGeneration,
 } from "../../snapshot/postgres-generation.js";
 import { listDatabaseEngineStores } from "../database-engine/registry.js";
-import type { PostgresStatementTiming } from "../diagnostic-process-types.js";
+import type { PostgresStatementBatch } from "../diagnostic-process-types.js";
 import { materializeErrorStack } from "../error-graph-internal.js";
 import type { PostgresPoolEndpoint } from "./pool-state.js";
 import type { PostgresPoolSetup, PostgresPoolWorkerData } from "./pool.js";
@@ -277,9 +277,56 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
     }
   }
 
+  async function tracedQuery(
+    request: Extract<BridgeRequest, { operation: "query" }>,
+    trace: NonNullable<typeof request.trace>,
+    batch: PostgresStatementBatch,
+  ) {
+    const { sql, parameters } = request;
+    const store = storeFamily(schema);
+    const multi = !data.readOnly && parameters.length === 0 && sql.includes(";");
+    let start = performance.now();
+    const record = (command: string | undefined, outcome: "ok" | "error") => {
+      const end = performance.now();
+      if (batch.statements.length < trace.remaining) {
+        batch.statements.push({
+          operation: statementOperation(command),
+          store,
+          startedAt: performance.timeOrigin + start,
+          durationMs: end - start,
+          outcome,
+        });
+      } else {
+        batch.dropped++;
+      }
+      start = end;
+    };
+    const completed = ({ text }: { text: string }) => record(text.split(" ", 1)[0], "ok");
+    if (multi) {
+      client.connection.on("commandComplete", completed);
+    }
+    try {
+      const results = await query(sql, parameters, trace.comment ? trace.traceparent : undefined);
+      if (!Array.isArray(results) && !batch.statements.length && !batch.dropped) {
+        record(results.command, "ok");
+      }
+      return results;
+    } catch (error) {
+      record(
+        batch.statements.length ? undefined : /^\s*([a-z]+)\b/iu.exec(sql)?.[1]?.toUpperCase(),
+        "error",
+      );
+      throw error;
+    } finally {
+      if (multi) {
+        client.connection.off("commandComplete", completed);
+      }
+    }
+  }
+
   async function handleRequest(request: BridgeRequest) {
     let reply: BridgeReply;
-    let statement: PostgresStatementTiming | undefined;
+    let batch: PostgresStatementBatch | undefined;
     const cutoff =
       request.operation === "query" || request.operation === "recovery-generation"
         ? setTimeout(() => void client.end().catch(() => {}), request.deadlineMs - 20_000)
@@ -331,26 +378,14 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
           request.reconnectIfIdle === true,
           request.validateIfIdle === true,
         );
+        let results: QueryResult | QueryResult[];
         if (request.trace) {
-          statement = {
-            operation: statementOperation(/^\s*([a-z]+)\b/iu.exec(request.sql)?.[1]?.toUpperCase()),
-            store: storeFamily(schema),
-            startedAt: performance.timeOrigin + performance.now(),
-            durationMs: 0,
-            outcome: "error",
-          };
+          batch = { statements: [], dropped: 0 };
+          results = await tracedQuery(request, request.trace, batch);
+        } else {
+          results = await query(request.sql, request.parameters);
         }
-        const results = await query(
-          request.sql,
-          request.parameters,
-          request.trace?.comment ? request.trace.traceparent : undefined,
-        );
         const result: QueryResult = Array.isArray(results) ? results.at(-1)! : results;
-        if (statement) {
-          statement.durationMs = performance.timeOrigin + performance.now() - statement.startedAt;
-          statement.operation = statementOperation(result.command);
-          statement.outcome = "ok";
-        }
         const commands = (Array.isArray(results) ? results : [results]).map(
           ({ command }) => command,
         );
@@ -412,11 +447,8 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
       reply = { id: request.id, error: details };
     }
     clearTimeout(cutoff);
-    if (statement) {
-      if (statement.outcome === "error") {
-        statement.durationMs = performance.timeOrigin + performance.now() - statement.startedAt;
-      }
-      reply.statement = statement;
+    if (batch) {
+      reply.batch = batch;
     }
     send(reply);
     if (

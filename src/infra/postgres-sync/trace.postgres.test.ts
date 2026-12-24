@@ -71,6 +71,7 @@ it.skipIf(!connection)(
         prepared: 1,
       });
       expect(await run()).toEqual({ sql: plain, prepared: 1 });
+      expect(await traced(true, "batch")).toBe(false);
       await traced(false, "bulk");
       await expect(traced(true, "private-value")).rejects.toThrow(/invalid input syntax/);
       await waitForDiagnosticEventsDrained();
@@ -79,12 +80,19 @@ it.skipIf(!connection)(
       expect(events).toMatchObject([
         success,
         success,
+        {
+          statements: [
+            { ...statement, operation: "BEGIN" },
+            statement,
+            { ...statement, operation: "ROLLBACK" },
+          ],
+        },
         { dropped: 2 },
         { statements: [{ ...statement, outcome: "error" }] },
       ]);
-      expect(events[2]?.statements).toHaveLength(1024);
+      expect(events[3]?.statements).toHaveLength(1024);
       expect(JSON.stringify(events)).not.toMatch(
-        /current_query|pg_prepared_statements|private-value/,
+        /current_query|pg_prepared_statements|private-value|not;a;command/,
       );
       await store.close();
     } finally {

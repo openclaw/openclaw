@@ -63,7 +63,7 @@ export type DiagnosticRuntimeMeasurementFields =
       workerSlot?: number;
     };
 
-export type PostgresStatementTiming = {
+type PostgresStatementTiming = {
   operation: string;
   store: string;
   startedAt: number;

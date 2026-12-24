@@ -219,7 +219,10 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
         ? currentSqliteOperationTiming()?.transactions.postgres
         : undefined;
     if (postgres && request.operation === "query") {
-      request.trace = postgres.trace;
+      request.trace = {
+        ...postgres.trace,
+        remaining: MAX_TRACED_STATEMENTS_PER_REQUEST - postgres.batch.statements.length,
+      };
     }
     bridge.port.postMessage(
       {
@@ -255,12 +258,9 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     if (!reply || reply.id !== id) {
       throw this.loseConnection();
     }
-    if (postgres && reply.statement) {
-      if (postgres.batch.statements.length < MAX_TRACED_STATEMENTS_PER_REQUEST) {
-        postgres.batch.statements.push(reply.statement);
-      } else {
-        postgres.batch.dropped++;
-      }
+    if (postgres && reply.batch) {
+      postgres.batch.statements.push(...reply.batch.statements);
+      postgres.batch.dropped += reply.batch.dropped;
     }
     if ("error" in reply) {
       if (request.operation === "connect") {

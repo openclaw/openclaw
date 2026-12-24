@@ -557,7 +557,11 @@ export function createDiagnosticsOtelService(
       };
       const recorders = {
         ...createUsageRecorders(recorderRuntime),
-        ...createOperationsRecorders(recorderRuntime, dispatchSpans),
+        ...createOperationsRecorders(
+          recorderRuntime,
+          dispatchSpans,
+          Boolean(ctx.internalDiagnostics?.registerTracePropagationBridge),
+        ),
         ...createHarnessRecorders(recorderRuntime),
         ...createModelRecorders(recorderRuntime),
         ...createToolAndSystemRecorders(recorderRuntime, dispatchSpans),

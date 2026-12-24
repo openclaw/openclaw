@@ -55,6 +55,7 @@ export function prepareRpcDispatch(
 export function createOperationsRecorders(
   runtime: DiagnosticsRecorderRuntime,
   dispatchSpans: RpcDispatchSpans,
+  preparesDispatch: boolean,
 ) {
   const rowSelections = runtime.sessionRowSelectionBaseline;
   const sessionRecoveryAttrs = (evt: SessionRecoveryDiagnosticEvent) => {
@@ -240,6 +241,9 @@ export function createOperationsRecorders(
       const traced = runtime.tracesEnabled && evt.method !== CONTROL_UI_TELEMETRY_EXPORT_METHOD;
       if (evt.phase === "received") {
         runtime.gatewayRpcRequestsCounter.add(1, attrs);
+        if (traced && !preparesDispatch) {
+          prepareRpcDispatch(runtime, dispatchSpans, evt, metadata);
+        }
         return;
       }
       const outcomeAttrs = {

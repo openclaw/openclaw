@@ -15,6 +15,10 @@ export function createSqliteWorkerBackend(input: {
   const statement = db.prepare("SELECT current_query() AS sql, ?::int AS value");
   return {
     execute(command) {
+      if (command.input === "batch") {
+        db.exec("BEGIN; SELECT 'not;a;command' AS value; ROLLBACK");
+        return db.isTransaction;
+      }
       const bulk = command.input === "bulk";
       if (bulk) {
         for (let i = 0; i < 1024; i++) {

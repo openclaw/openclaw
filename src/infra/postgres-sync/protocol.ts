@@ -1,6 +1,6 @@
 import type { SQLInputValue, SQLOutputValue } from "node:sqlite";
 import type { MessagePort } from "node:worker_threads";
-import type { PostgresStatementTiming } from "../diagnostic-process-types.js";
+import type { PostgresStatementBatch } from "../diagnostic-process-types.js";
 import type { PostgresTrace } from "../diagnostic-trace-propagation.js";
 
 export type PostgresBridge = {
@@ -43,7 +43,7 @@ export type BridgeCommand =
     }
   | {
       operation: "query";
-      trace?: PostgresTrace;
+      trace?: PostgresTrace & { remaining: number };
       schema: string;
       sql: string;
       parameters: readonly SQLInputValue[];
@@ -54,7 +54,7 @@ export type BridgeRequest = BridgeCommand & {
   id: number;
   deadlineMs: number;
 };
-export type BridgeReply = { id: number; statement?: PostgresStatementTiming } & (
+export type BridgeReply = { id: number; batch?: PostgresStatementBatch } & (
   | { result: PostgresResult }
   | { generation: string; inTransaction: boolean }
   | { reusable: boolean }

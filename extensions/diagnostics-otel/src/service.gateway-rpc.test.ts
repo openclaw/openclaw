@@ -844,7 +844,15 @@ const dispatched = (durationMs: number) =>
   ({ phase: "dispatch", outcome: "returned", durationMs, response: "sent" }) as const;
 
 test("nests request phases and SQLite worker requests under the live Gateway RPC dispatch span", async () => {
-  await startOtelService({ traces: true });
+  await startOtelService({
+    traces: true,
+    configure(ctx) {
+      ctx.internalDiagnostics = {
+        ...ctx.internalDiagnostics!,
+        registerTracePropagationBridge: undefined,
+      };
+    },
+  });
   await waitForDiagnosticEventsDrained();
   const request = createDiagnosticTraceContext();
   const rpc = { ...healthRpc, method: "chat.send", trace: request } as const;
