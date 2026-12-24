@@ -88,6 +88,11 @@ it("shows a consult delivery caption until its own saved reply appears", async (
         content: "Earlier consult answer.",
         __openclaw: { id: "old-reply", runId: "old-consult" },
       },
+      {
+        role: "assistant",
+        content: [{ type: "text", text: "Hidden fallback.", openclawFallback: true }],
+        __openclaw: { id: "fallback", runId: "current-consult" },
+      },
     ],
     readRealtimeTalkConversation: () => [
       {

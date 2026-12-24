@@ -1,6 +1,8 @@
 import { createMemo } from "solid-js";
-import { projectAssistantTranscriptText } from "../../../../../src/config/sessions/transcript-assistant-delivery-read.js";
 import { readSessionTranscriptRunId } from "../../../../../src/sessions/transcript-events.js";
+import { extractTextCached } from "../../../lib/chat/message-extract.ts";
+import { resolveMessageRole } from "../../../lib/chat/message-normalizer.ts";
+import { isVisibleChatHistoryMessage } from "../../../lib/chat/message-visibility.ts";
 import { createParkedProjection } from "../../../lib/reactive/parked-projection.ts";
 import { projectPresentation } from "../../../lib/reactive/presentation.ts";
 import type { ChatAvatarProps } from "../chat-avatar-view.tsx";
@@ -39,8 +41,11 @@ export function projectRealtimeTalkConversation(
         const byRun = new Map<string, SavedCaption>();
         for (const [index, message] of props.messages.entries()) {
           const runId = readSessionTranscriptRunId(message);
+          if (!runId || resolveMessageRole(message) !== "assistant") {
+            continue;
+          }
           const id = persistedMessageEntryId(message);
-          if (runId && id && projectAssistantTranscriptText(message, id)) {
+          if (id && isVisibleChatHistoryMessage(message) && extractTextCached(message)?.trim()) {
             byRun.set(runId, { id, index });
           }
         }
