@@ -142,7 +142,13 @@ export async function discoverDatabases(
   stateDir: string,
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv,
-  { skipCorruptAgentStores = false }: { skipCorruptAgentStores?: boolean } = {},
+  {
+    skipCorruptAgentStores = false,
+    observeFile,
+  }: {
+    skipCorruptAgentStores?: boolean;
+    observeFile?: (pathname: string) => void;
+  } = {},
 ): Promise<StateUpgradeInventory> {
   const targets: DatabaseTarget[] = [];
   let metadataRows: PluginMetadataStateRow[] = [];
@@ -159,6 +165,9 @@ export async function discoverDatabases(
       return;
     }
     const stat = fs.statSync(pathname, { throwIfNoEntry: false });
+    if (stat) {
+      observeFile?.(pathname);
+    }
     if (!stat || stat.size === 0) {
       if (
         ["-wal", "-journal"].some(

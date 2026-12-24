@@ -42,6 +42,7 @@ import { stageProviderAuthProfileBatch } from "../plugins/provider-auth-persiste
 import type { ProviderAuthProfile } from "../plugins/types.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { defaultRuntime as runtime, type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
+import { withFirstLocalConfigWrite } from "../state/first-local-config-write.js";
 import { displayPath, resolveUserPath } from "../utils.js";
 import { createClackPrompter } from "../wizard/clack-prompter.js";
 import { WizardCancelledError } from "../wizard/prompts.js";
@@ -171,29 +172,32 @@ export async function agentsAddCommand(
         ? { onForeignOwner: "refuse" as const }
         : {}),
       runLocal: ({ assertCurrent }) =>
-        withPluginLifecycleLease({}, async () => {
-          const result = await createAgent({
-            name: nameInput,
-            workspace: workspaceFlag,
-            ...(opts.role ? { role: opts.role } : {}),
-            ...(opts.agentDir ? { agentDir: opts.agentDir } : {}),
-            ...(opts.model ? { model: opts.model } : {}),
-            ...(opts.bind?.length ? { bindingSpecs: opts.bind } : {}),
-            transformConfig: transformConfigWithPendingPluginInstalls,
-            beforePersistentApply: assertCurrent,
-          });
-          if (result.status === "error") {
-            if (result.reason === "invalid-workspace") {
-              throwInvalidWorkspace(result.message);
+        withFirstLocalConfigWrite((firstLocalConfigWrite) =>
+          withPluginLifecycleLease({}, async () => {
+            const result = await createAgent({
+              ...(firstLocalConfigWrite ? { firstLocalConfigWrite } : {}),
+              name: nameInput,
+              workspace: workspaceFlag,
+              ...(opts.role ? { role: opts.role } : {}),
+              ...(opts.agentDir ? { agentDir: opts.agentDir } : {}),
+              ...(opts.model ? { model: opts.model } : {}),
+              ...(opts.bind?.length ? { bindingSpecs: opts.bind } : {}),
+              transformConfig: transformConfigWithPendingPluginInstalls,
+              beforePersistentApply: assertCurrent,
+            });
+            if (result.status === "error") {
+              if (result.reason === "invalid-workspace") {
+                throwInvalidWorkspace(result.message);
+              }
+              throwExpectedCliError(
+                result.reason === "reserved-id"
+                  ? `"${result.agentId}" is reserved. Choose another name, or run ${formatCliCommand("openclaw agents list")} to inspect configured agents.`
+                  : result.message,
+              );
             }
-            throwExpectedCliError(
-              result.reason === "reserved-id"
-                ? `"${result.agentId}" is reserved. Choose another name, or run ${formatCliCommand("openclaw agents list")} to inspect configured agents.`
-                : result.message,
-            );
-          }
-          return result;
-        }),
+            return result;
+          }),
+        ),
     });
 
     const { added = [], updated = [], skipped = [], conflicts = [] } = created.bindingResult ?? {};
@@ -585,20 +589,25 @@ async function runInteractiveAgentsAdd(opts: AgentsAddOptions, wizardOutput: Nod
       if (!stagedEntry) {
         throw new Error(`staged agent "${agentId}" is missing from config`);
       }
-      const created = await withPluginLifecycleLease({}, async () => {
-        return await createAgent({
-          entry: { ...stagedEntry, id: agentId },
-          ...(opts.role ? { role: opts.role } : {}),
-          stagedConfig: { config: nextConfig, writeSnapshot },
-          transformConfig: transformConfigWithPendingPluginInstalls,
-          ...(stagedAuthBatch
-            ? {
-                prepareConfigCommit: async () =>
-                  await stageProviderAuthProfileBatch(stagedAuthBatch),
-              }
-            : {}),
-        });
-      });
+      const created = await withFirstLocalConfigWrite(
+        (firstLocalConfigWrite) =>
+          withPluginLifecycleLease({}, async () => {
+            return await createAgent({
+              ...(firstLocalConfigWrite ? { firstLocalConfigWrite } : {}),
+              entry: { ...stagedEntry, id: agentId },
+              ...(opts.role ? { role: opts.role } : {}),
+              stagedConfig: { config: nextConfig, writeSnapshot },
+              transformConfig: transformConfigWithPendingPluginInstalls,
+              ...(stagedAuthBatch
+                ? {
+                    prepareConfigCommit: async () =>
+                      await stageProviderAuthProfileBatch(stagedAuthBatch),
+                  }
+                : {}),
+            });
+          }),
+        writeSnapshot.snapshot,
+      );
       if (created.status === "error") {
         if (created.reason === "invalid-workspace") {
           throwInvalidWorkspace(created.message);

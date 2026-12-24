@@ -1,0 +1,194 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { expect, it } from "vitest";
+import { replaceConfigFile } from "../config/config.js";
+import { createConfigIO } from "../config/io.factory.js";
+import { tryAcquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
+import { withPluginLifecycleLease } from "../plugins/plugin-lifecycle-lease.js";
+import { createInstalledPluginIndex } from "../plugins/test-helpers/installed-plugin-index.js";
+import {
+  claimFirstLocalConfigWrite,
+  withFirstLocalConfigWrite,
+} from "../state/first-local-config-write.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { VERSION } from "../version.js";
+
+const local = { gateway: { mode: "local" }, wizard: { lastRunVersion: VERSION } } as const;
+
+it.each([
+  "own lease",
+  "prior plugin index before claim",
+  "concurrent database",
+  "different profile",
+  "remote",
+  "ended scope",
+] as const)("records first setup only for its own local commit: %s", async (kind) => {
+  await withOpenClawTestState({ label: "first-config-scope" }, async (state) => {
+    const io = createConfigIO({ env: state.env, observe: false });
+    const snapshot = await io.readConfigFileSnapshot({ observe: false });
+    const result = await withFirstLocalConfigWrite(
+      async (firstWrite) => {
+        expect.assert(firstWrite);
+        if (kind === "ended scope") {
+          return firstWrite;
+        }
+        if (kind === "concurrent database") {
+          const db = state.statePath("state", "openclaw.sqlite");
+          await fs.mkdir(path.dirname(db), { recursive: true });
+          using retained = new DatabaseSync(db);
+          retained.exec("CREATE TABLE retained (id INTEGER PRIMARY KEY)");
+          expect(
+            await claimFirstLocalConfigWrite(
+              firstWrite,
+              snapshot,
+              local,
+              state.env,
+              state.stateDir,
+            ),
+          ).toBeUndefined();
+          return undefined;
+        }
+        if (kind === "different profile") {
+          expect(
+            await claimFirstLocalConfigWrite(firstWrite, snapshot, local, state.env, state.root),
+          ).toBeUndefined();
+          expect(
+            await claimFirstLocalConfigWrite(
+              firstWrite,
+              snapshot,
+              local,
+              state.env,
+              state.stateDir,
+            ),
+          ).toBeUndefined();
+          return undefined;
+        }
+        await withPluginLifecycleLease({ env: state.env }, async () => {
+          if (kind === "own lease") {
+            const competitor = tryAcquireGatewayStateOwner(
+              state.statePath("state", "openclaw.sqlite"),
+            );
+            try {
+              expect(competitor).toBeNull();
+            } finally {
+              competitor?.release();
+            }
+          }
+          if (kind === "prior plugin index before claim") {
+            using concurrent = new DatabaseSync(state.statePath("state", "openclaw.sqlite"));
+            concurrent
+              .prepare(
+                "INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES (?, ?, ?)",
+              )
+              .run(
+                "plugins.installedIndex",
+                JSON.stringify({
+                  revision: 1,
+                  index: createInstalledPluginIndex({ hostContractVersion: "2026.12.19" }),
+                }),
+                1,
+              );
+          }
+          await replaceConfigFile({
+            sourceConfig: kind === "remote" ? { gateway: { mode: "remote" } } : local,
+            writeOptions: { firstLocalConfigWrite: firstWrite },
+          });
+        });
+        const saved = await io.readConfigFileSnapshot({ observe: false });
+        expect(saved.sourceConfig.meta?.migrations?.webFetchProvider).toBe(
+          kind === "own lease" ? true : undefined,
+        );
+        expect(saved.sourceConfig.tools?.web?.fetch?.provider).toBeUndefined();
+        return undefined;
+      },
+      snapshot,
+      state.env,
+    );
+    if (kind === "own lease") {
+      const after = tryAcquireGatewayStateOwner(state.statePath("state", "openclaw.sqlite"));
+      try {
+        expect(after).not.toBeNull();
+      } finally {
+        after?.release();
+      }
+    }
+    if (kind === "ended scope") {
+      expect.assert(result);
+      expect(
+        await claimFirstLocalConfigWrite(result, snapshot, local, state.env, state.stateDir),
+      ).toBeUndefined();
+    }
+  });
+});
+
+it.each(["remote", "imported", "read-only"] as const)(
+  "does not issue a local first-write receipt for %s input",
+  async (kind) => {
+    await withOpenClawTestState({ label: "first-config-ineligible" }, async (state) => {
+      const env =
+        kind === "read-only" ? { ...state.env, OPENCLAW_CONFIG_READONLY: "1" } : state.env;
+      const source =
+        kind === "imported"
+          ? { meta: { lastTouchedVersion: "2026.12.19" } }
+          : { gateway: { mode: kind === "remote" ? ("remote" as const) : ("local" as const) } };
+      await withFirstLocalConfigWrite(
+        async (write) => {
+          expect(write).toBeUndefined();
+        },
+        undefined,
+        env,
+        source,
+      );
+      await expect(fs.stat(state.configPath)).rejects.toMatchObject({ code: "ENOENT" });
+    });
+  },
+);
+
+it.each(["config", "legacy sessions", "in-place database"] as const)(
+  "does not publish stale first-setup evidence after a concurrent %s write",
+  async (kind) => {
+    await withOpenClawTestState({ label: "first-config-commit" }, async (state) => {
+      await withFirstLocalConfigWrite(
+        async (firstLocalConfigWrite) => {
+          expect.assert(firstLocalConfigWrite);
+          await withPluginLifecycleLease({ env: state.env }, async () => {
+            await expect(
+              replaceConfigFile({
+                sourceConfig: local,
+                writeOptions: {
+                  firstLocalConfigWrite,
+                  beforeCommit: async () => {
+                    if (kind === "config") {
+                      await state.writeConfig({ gateway: { mode: "remote" } });
+                    } else if (kind === "in-place database") {
+                      using concurrent = new DatabaseSync(
+                        state.statePath("state", "openclaw.sqlite"),
+                      );
+                      concurrent
+                        .prepare(
+                          "INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES (?, ?, ?)",
+                        )
+                        .run("prior-profile", "{}", 1);
+                    } else {
+                      await state.writeText("agents/main/sessions/sessions.json", "{}");
+                    }
+                  },
+                },
+              }),
+            ).rejects.toThrow(/changed/iu);
+          });
+        },
+        undefined,
+        state.env,
+      );
+      if (kind === "config") {
+        expect(JSON.parse(await fs.readFile(state.configPath, "utf8"))).toEqual({
+          gateway: { mode: "remote" },
+        });
+      } else {
+        await expect(fs.stat(state.configPath)).rejects.toMatchObject({ code: "ENOENT" });
+      }
+    });
+  },
+);

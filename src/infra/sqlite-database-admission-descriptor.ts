@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import fs, { type BigIntStats } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { threadId } from "node:worker_threads";
@@ -39,6 +40,18 @@ function fileIdentity(file: BigIntStats, canonicalPath: string): DatabasePathIde
     canonicalPath,
     birthtime: readDatabaseIdentityBirthtime(file),
   };
+}
+
+const sqliteCreatedFiles = resolveGlobalSingleton(
+  Symbol.for("openclaw.sqliteCreatedFiles"),
+  () => new AsyncLocalStorage<Map<string, string>>(),
+);
+
+export function withCreatedSqliteFiles<T>(
+  run: (created: ReadonlyMap<string, string>) => Promise<T>,
+): Promise<T> {
+  const created = new Map<string, string>();
+  return sqliteCreatedFiles.run(created, () => run(created));
 }
 
 const preparedDescriptors = resolveGlobalSingleton(
@@ -225,6 +238,7 @@ export function createSqliteDatabaseDescriptorOwner() {
           loadPrepared(record);
         } else {
           markPrepared(record);
+          sqliteCreatedFiles.getStore()?.set(physical.canonicalPath, record.identity);
           creator?.created?.(physical);
         }
         return physical;
@@ -453,6 +467,7 @@ export function createSqliteDatabaseDescriptorOwner() {
             cause: error,
           });
         }
+        sqliteCreatedFiles.getStore()?.set(record.location, record.identity);
         return record.identity;
       }
       throw error;

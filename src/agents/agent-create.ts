@@ -30,6 +30,7 @@ import {
 import type { HeldAgentDatabase } from "../state/agent-deletion-journal.types.js";
 import { resolveAgentDeletionRecoveryHoldsInWorker } from "../state/agent-deletion-recovery.js";
 import { recordAgentProvenance, type AgentCreatedVia } from "../state/agent-provenance.js";
+import type { FirstLocalConfigWrite } from "../state/first-local-config-write.js";
 import { createOpenClawAgentDatabasePathMatcher } from "../state/openclaw-agent-db.paths.js";
 import { prepareOpenClawAgentDatabaseExecution } from "../state/openclaw-agent-execution.js";
 import { isReservedSystemAgentId } from "../system-agent/agent-id.js";
@@ -102,6 +103,7 @@ type ConfigCommitReceipt = {
 };
 
 type CreateAgentParams = {
+  firstLocalConfigWrite?: FirstLocalConfigWrite;
   name?: string;
   role?: string;
   purpose?: string;
@@ -376,6 +378,9 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
         maxAttempts: 1,
         writeOptions: {
           ...params.stagedConfig?.writeSnapshot.writeOptions,
+          ...(params.firstLocalConfigWrite
+            ? { firstLocalConfigWrite: params.firstLocalConfigWrite }
+            : {}),
           ...(params.bootstrapFirstAgent
             ? { allowedAgentRosterRemovals: [BOOTSTRAP_AGENT_ID] }
             : {}),

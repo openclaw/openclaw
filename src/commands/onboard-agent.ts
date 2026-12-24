@@ -10,6 +10,10 @@ import { migrateLegacyMainSessionKeys } from "../config/sessions/legacy-main-ses
 import { projectSetupConfigChanges } from "../config/source-value-projection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeAgentId } from "../routing/session-key.js";
+import {
+  withFirstLocalConfigWrite,
+  type FirstLocalConfigWrite,
+} from "../state/first-local-config-write.js";
 
 export type FirstOnboardingAgent = { name: string; team?: boolean };
 
@@ -38,6 +42,7 @@ function mergeOnboardingCandidate(params: {
 }
 
 export async function ensureOnboardingAgent(params: {
+  firstLocalConfigWrite?: FirstLocalConfigWrite;
   config: OpenClawConfig;
   workspace: string;
   firstAgent?: FirstOnboardingAgent;
@@ -114,11 +119,6 @@ export async function ensureOnboardingAgent(params: {
       createdAgent: false,
     };
   }
-  const candidate = before.exists
-    ? params.config
-    : await (
-        await import("../state/existing-state-writer.js")
-      ).prepareFirstConfigFetchChoice(before, params.config, process.env);
   const firstAgentName = params.firstAgent?.name.trim() ?? "main";
   const agentId = normalizeAgentId(firstAgentName);
   const { resolveDefaultProactiveCadenceMs } = await import("../cron/default-proactive-job.js");
@@ -127,26 +127,33 @@ export async function ensureOnboardingAgent(params: {
     ...(hasExpectedConfigHash ? { expectedConfigHash: params.expectedConfigHash } : {}),
     beforePersistentApply: params.beforePersistentApply,
   };
-  const created = params.firstAgent?.team
-    ? await (
-        await import("../agents/agent-team.js")
-      ).createAgentTeam({
-        ...createOptions,
-        coordinator: firstAgentName,
-        workspaceRoot: params.workspace,
-      })
-    : await createAgent({
-        ...createOptions,
-        proactiveCadenceMs: resolveDefaultProactiveCadenceMs(params.config, agentId),
-        entry: {
-          id: agentId,
-          ...(params.firstAgent ? { name: firstAgentName } : {}),
-          workspace: params.workspace,
-        },
-        bootstrapMain: agentId === "main",
-        skipBootstrap: params.skipBootstrap ?? params.config.agents?.defaults?.skipBootstrap,
-        skipOptionalBootstrapFiles: params.config.agents?.defaults?.skipOptionalBootstrapFiles,
-      });
+  const createFirst = async (firstLocalConfigWrite?: FirstLocalConfigWrite) =>
+    params.firstAgent?.team
+      ? await (
+          await import("../agents/agent-team.js")
+        ).createAgentTeam({
+          ...createOptions,
+          ...(firstLocalConfigWrite ? { firstLocalConfigWrite } : {}),
+          coordinator: firstAgentName,
+          workspaceRoot: params.workspace,
+        })
+      : await createAgent({
+          ...createOptions,
+          ...(firstLocalConfigWrite ? { firstLocalConfigWrite } : {}),
+          proactiveCadenceMs: resolveDefaultProactiveCadenceMs(params.config, agentId),
+          entry: {
+            id: agentId,
+            ...(params.firstAgent ? { name: firstAgentName } : {}),
+            workspace: params.workspace,
+          },
+          bootstrapMain: agentId === "main",
+          skipBootstrap: params.skipBootstrap ?? params.config.agents?.defaults?.skipBootstrap,
+          skipOptionalBootstrapFiles: params.config.agents?.defaults?.skipOptionalBootstrapFiles,
+        });
+  const created =
+    params.firstLocalConfigWrite || before.exists
+      ? await createFirst(params.firstLocalConfigWrite)
+      : await withFirstLocalConfigWrite(createFirst, before, process.env, params.config);
   if (created.status === "error") {
     throw new Error(created.message);
   }
@@ -160,7 +167,7 @@ export async function ensureOnboardingAgent(params: {
   }
   const config = mergeOnboardingCandidate({
     base: candidateBase,
-    candidate,
+    candidate: params.config,
     currentRuntime: after.config,
   });
   const sessionMigration = await migrateLegacyMainSessionKeys({

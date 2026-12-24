@@ -17,6 +17,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { redactSecrets } from "../../logging/redact.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { ExitError, type RuntimeEnv, writeRuntimeJson } from "../../runtime.js";
+import type { FirstLocalConfigWrite } from "../../state/first-local-config-write.js";
 import { resolveUserPath } from "../../utils.js";
 import { DEFAULT_GATEWAY_DAEMON_RUNTIME } from "../daemon-runtime.js";
 import { resolveGatewayStartupTiming } from "../gateway-startup-timing.js";
@@ -321,6 +322,7 @@ async function resolveGatewayHealthProbeAuth(
 }
 
 export async function commitNonInteractiveLocalSetup(params: {
+  firstLocalConfigWrite?: FirstLocalConfigWrite;
   opts: OnboardOptions;
   runtime: RuntimeEnv;
   baseConfig: OpenClawConfig;
@@ -458,6 +460,9 @@ export async function commitNonInteractiveLocalSetup(params: {
 
   const { ensureOnboardingAgent } = await import("../onboard-agent.js");
   const created = await ensureOnboardingAgent({
+    ...(params.firstLocalConfigWrite
+      ? { firstLocalConfigWrite: params.firstLocalConfigWrite }
+      : {}),
     config: nextConfig,
     workspace: workspaceDir,
     baseConfig,

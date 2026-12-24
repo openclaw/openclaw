@@ -289,17 +289,34 @@ export async function writeConfigFileFromContext(
   const initial = snapshot.exists
     ? validatedCandidate
     : initializeNativeSessionCatalogPreferences(validatedCandidate);
-  const configToStamp =
-    !snapshot.exists && databaseAccessAllowed
+  const firstLocalWrite =
+    databaseAccessAllowed && options.baseSnapshot && options.firstLocalConfigWrite
       ? await (
-          await import("../state/existing-state-writer.js")
-        ).prepareFirstConfigFetchChoice(
+          await import("../state/first-local-config-write.js")
+        ).claimFirstLocalConfigWrite(
+          options.firstLocalConfigWrite,
           snapshot,
           initial,
           deps.env,
           resolveStateDir(deps.env, deps.homedir),
         )
-      : initial;
+      : undefined;
+  const fresh =
+    firstLocalWrite ||
+    (!snapshot.exists &&
+      databaseAccessAllowed &&
+      !options.firstLocalConfigWrite &&
+      (await (
+        await import("../state/existing-state-writer.js")
+      ).isFreshFirstConfigWrite(
+        snapshot,
+        initial,
+        deps.env,
+        resolveStateDir(deps.env, deps.homedir),
+      )));
+  const configToStamp = fresh
+    ? (await import("./web-fetch-upgrade-routing.js")).completeWebFetchProviderMigration(initial)
+    : initial;
   const materialized = stampConfigWriteMetadata(
     configToStamp,
     options.lastTouchedVersionOverride,
@@ -540,8 +557,10 @@ export async function writeConfigFileFromContext(
     const healthBaselineCapture = databaseAccessAllowed
       ? await captureConfigHealthBaselineForWrite(deps, configPath)
       : null;
+    await firstLocalWrite?.beforeCommit();
     const publish = () => {
       options.assertBeforePublish?.();
+      firstLocalWrite?.beforePublish();
       const published = preparedFile.publish();
       publication.phase = "published";
       return published;

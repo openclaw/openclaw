@@ -20,6 +20,10 @@ import { parseTcpPort } from "../infra/tcp-port.js";
 import { formatWindowsGatewayFirewallGuidance } from "../infra/windows-gateway-firewall-diagnostics.js";
 import { resolvePluginContributionOwners } from "../plugins/plugin-registry.js";
 import { defaultRuntime as runtime } from "../runtime.js";
+import {
+  withFirstLocalConfigWrite,
+  type FirstLocalConfigWrite,
+} from "../state/first-local-config-write.js";
 import { resolveUserPath } from "../utils.js";
 import { createClackPrompter } from "../wizard/clack-prompter.js";
 import { WizardCancelledError } from "../wizard/prompts.js";
@@ -416,10 +420,18 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
         previousConfig: mergeBaseConfig,
       });
 
-      const committed = await writeWizardConfigFile(nextConfig, {
-        mergeBase: mergeBaseConfig,
-        writeOptions: configWriteOwnership,
-      });
+      const commit = (firstLocalConfigWrite?: FirstLocalConfigWrite) =>
+        writeWizardConfigFile(nextConfig, {
+          mergeBase: mergeBaseConfig,
+          writeOptions: {
+            ...configWriteOwnership,
+            ...(firstLocalConfigWrite ? { firstLocalConfigWrite } : {}),
+          },
+        });
+      const committed =
+        !didPersistConfig && metadataMode === "local"
+          ? await withFirstLocalConfigWrite(commit, snapshot)
+          : await commit();
       mergeBaseConfig = structuredClone(committed.nextConfig);
       await channelSetup.runPostWriteHooks(committed.path);
       nextConfig = committed.nextConfig;
