@@ -83,11 +83,13 @@ function buildLargeVideoLinkBlocks(
   if (
     type !== "video" ||
     !(error instanceof ManagedMediaTooLargeError) ||
+    error.kind !== "video" ||
     !canShareVideoUrl(mediaUrl)
   ) {
     throw error;
   }
-  return [{ type: "text", text: `[Open video](<${new URL(mediaUrl).href}>)` }];
+  const destination = new URL(mediaUrl).href.replace(/&(?=#?\w+;)|\\/gu, "\\$&");
+  return [{ type: "text", text: `[Open video](<${destination}>)` }];
 }
 
 async function persistQueuedGeneratedMedia(params: {

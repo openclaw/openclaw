@@ -51,15 +51,19 @@ export type MediaFetchRetryOptions = RetryOptions;
 export class MediaFetchError extends Error {
   readonly code: MediaFetchErrorCode;
   readonly status?: number;
+  readonly contentType?: string;
 
   constructor(
     code: MediaFetchErrorCode,
     message: string,
-    options?: { cause?: unknown; status?: number },
+    options?: { cause?: unknown; status?: number; contentType?: string | null },
   ) {
     super(message, options);
     this.code = code;
     this.status = options?.status;
+    this.contentType = isGenericResponseContentType(options?.contentType)
+      ? undefined
+      : (options?.contentType ?? undefined);
     this.name = "MediaFetchError";
   }
 }
@@ -398,6 +402,7 @@ function assertMediaContentLength(params: {
     throw new MediaFetchError(
       "max_bytes",
       `Failed to fetch media from ${params.sourceUrl}: content length ${length} exceeds maxBytes ${params.maxBytes}`,
+      { contentType: params.res.headers.get("content-type") },
     );
   }
 }
@@ -549,7 +554,7 @@ async function saveOkMediaResponse(
       throw new MediaFetchError(
         "max_bytes",
         `Failed to fetch media from ${params.sourceUrl}: payload exceeds maxBytes ${params.maxBytes}`,
-        { cause: err },
+        { cause: err, contentType },
       );
     }
     throw createMediaFetchFailure(params.sourceUrl, err);
@@ -697,6 +702,7 @@ export async function readRemoteMediaBufferWithHeaders(
             new MediaFetchError(
               "max_bytes",
               `Failed to fetch media from ${redactSensitiveText(resLocal.url || options.url)}: payload exceeds maxBytes ${maxBytes}`,
+              { contentType: resLocal.headers.get("content-type") },
             ),
           chunkTimeoutMs: options.readIdleTimeoutMs,
           signal: bodyDeadline,

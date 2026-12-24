@@ -1,7 +1,17 @@
-import type { ManagedMediaKind } from "./managed-image-attachments.media-kind.js";
+import {
+  resolveManagedMediaKind,
+  type ManagedMediaKind,
+} from "./managed-image-attachments.media-kind.js";
 
 export class ManagedMediaTooLargeError extends Error {
   override name = "ManagedImageAttachmentError";
+
+  constructor(
+    message: string,
+    readonly kind: ManagedMediaKind | "media" | null,
+  ) {
+    super(message);
+  }
 }
 
 export function createManagedImageAttachmentError(message: string) {
@@ -31,6 +41,9 @@ export function getSanitizedManagedImageAttachmentError(
   ) {
     return new ManagedMediaTooLargeError(
       `Managed ${kind} attachment ${JSON.stringify(label)} is too large to download`,
+      "contentType" in error && typeof error.contentType === "string"
+        ? resolveManagedMediaKind(error.contentType)
+        : kind,
     );
   }
   return createManagedImageAttachmentError(

@@ -208,6 +208,7 @@ function assertManagedMediaByteLimit(
   if (size > maxBytes) {
     throw new ManagedMediaTooLargeError(
       `Managed ${kind} attachment ${JSON.stringify(label)} exceeds the ${formatLimitMiB(maxBytes)} byte limit`,
+      kind,
     );
   }
 }

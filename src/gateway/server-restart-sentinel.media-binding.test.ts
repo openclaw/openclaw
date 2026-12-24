@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import { setImmediate as nextMacrotask } from "node:timers/promises";
+import MarkdownIt from "markdown-it";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import { resetGeneratedMediaTaskActivityForTests } from "../agents/media-generation-activity.test-support.js";
@@ -325,21 +326,44 @@ describe("original requester media handoff", () => {
       ),
   );
 
-  const largeMp4 = () => {
+  const largeFile = (header: string) => {
     const bytes = new Uint8Array(16 * 1024 * 1024 + 1);
-    bytes.set(Buffer.from("0000001c6674797069736f6d0000020069736f6d69736f326d703431", "hex"));
+    bytes.set(Buffer.from(header, "hex"));
     return new Response(bytes, { headers: { "content-type": "video/mp4" } });
   };
+  const largeMp4 = () => largeFile("0000001c6674797069736f6d0000020069736f6d69736f326d703431");
+  const overDownloadLimit = (contentType: string) => () =>
+    new Response("x", { headers: { "content-type": contentType, "content-length": "200000000" } });
   it.each([
-    { name: "over the chat limit", respond: largeMp4, query: "?signature=a_b", shown: true },
+    {
+      name: "over the chat limit",
+      respond: largeMp4,
+      query: "?signature=a_b&copy;=1&sect=2",
+      shown: true,
+    },
     {
       name: "over the download limit",
-      respond: () =>
-        new Response("x", {
-          headers: { "content-type": "video/mp4", "content-length": "200000000" },
-        }),
+      respond: overDownloadLimit("video/mp4"),
       query: "",
       shown: true,
+    },
+    {
+      name: "without a type over the download limit",
+      respond: overDownloadLimit("application/octet-stream"),
+      query: "",
+      shown: true,
+    },
+    {
+      name: "that is an image",
+      respond: () => largeFile("89504e470d0a1a0a0000000d49484452000000010000000108020000"),
+      query: "",
+      shown: false,
+    },
+    {
+      name: "that is a web page over the download limit",
+      respond: overDownloadLimit("text/html"),
+      query: "",
+      shown: false,
     },
     { name: "with a key in its link", respond: largeMp4, query: "?api_key=private", shown: false },
     {
@@ -380,8 +404,11 @@ describe("original requester media handoff", () => {
       const transcript = JSON.stringify(
         await loadTranscriptEvents({ ...scope, sessionId: original.sessionId }),
       );
-      expect(transcript.includes(`[Open video](<${url}>)`)).toBe(shown);
-      expect(transcript.includes(url)).toBe(shown);
+      const link = /\[Open video\]\(<[^>]*>\)/u.exec(transcript)?.[0];
+      expect(link ? new MarkdownIt().render(JSON.parse(`"${link}"`)) : undefined).toBe(
+        shown ? `<p><a href="${url.replaceAll("&", "&amp;")}">Open video</a></p>\n` : undefined,
+      );
+      expect(transcript.includes("93.184.216.34")).toBe(shown);
       expect(await pending()).toHaveLength(shown ? 0 : 1);
     }, "webchat"),
   );
