@@ -3,6 +3,7 @@ import { expect, it } from "vitest";
 import { createEmptyCostUsageTotals } from "../../../../src/infra/session-cost-usage-totals.js";
 import { extractQueryTerms } from "../../../../src/shared/usage-query.js";
 import {
+  applySuggestionToQuery,
   buildDailyCsv,
   buildQuerySuggestions,
   buildSessionsCsv,
@@ -51,6 +52,17 @@ it("suggests values whose Greek sigma form differs from the query", () => {
       buildQuerySuggestions(query, extractQueryTerms(query), options).map((entry) => entry.value),
     ).toEqual(["agent:ΕΛΕΓΧΟΣ"]);
   }
+});
+
+it("pauses suggestions after a completed term and resumes on the next term", () => {
+  const options = { agent: [], channel: [], provider: [], model: [], tool: [] };
+  const suggest = (query: string) =>
+    buildQuerySuggestions(query, extractQueryTerms(query), options);
+  // No active token to replace after the space: offering suggestions here let
+  // the phone sheet replace the completed `billing` term with the pick.
+  expect(suggest("billing ")).toEqual([]);
+  expect(suggest("billing h").map((entry) => entry.value)).toContain("has:errors");
+  expect(applySuggestionToQuery("billing h", "has:errors")).toBe("billing has:errors ");
 });
 
 it.each([
