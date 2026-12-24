@@ -11,7 +11,6 @@ import { t } from "../lib/reactive/i18n.ts";
 import { createIntersectionObserver } from "../lib/reactive/observers.ts";
 import { createTimeout } from "../lib/reactive/timers.ts";
 import { readVisibleTime } from "../lib/reactive/visible-clock.ts";
-import { sessionNavigationTarget } from "../lib/sessions/route-navigation.ts";
 import { areUiSessionKeysEquivalent } from "../lib/sessions/session-key.ts";
 import { nextSessionSnoozeWakeAt } from "../lib/sessions/session-snooze.ts";
 import { renderSidebarNavLink as SidebarNavLink } from "./app-sidebar-nav-menus.tsx";
@@ -250,43 +249,36 @@ function PinnedSessionSection(params: { host: SidebarSessionListHost }) {
     };
   });
   return (
-    <Show when={section()}>
-      {(pinned) => (
-        <div class="sidebar-recent-sessions sidebar-recent-sessions--pinned">
-          <SessionSection host={params.host} section={pinned()} personHeaders={undefined} />
-        </div>
-      )}
-    </Show>
+    <>
+      <HomeSessionLink host={params.host} pinned={section()} />
+      <Show when={section()}>
+        {(pinned) => (
+          <div class="sidebar-recent-sessions sidebar-recent-sessions--pinned">
+            <SessionSection host={params.host} section={pinned()} personHeaders={undefined} />
+          </div>
+        )}
+      </Show>
+    </>
   );
 }
 
-/** The session list omits the main session, so one-agent mode needs its own way back to it. */
-function HomeSessionLink(props: { host: SidebarSessionListHost }) {
+function HomeSessionLink(props: {
+  host: SidebarSessionListHost;
+  pinned: RenderableSessionSection | undefined;
+}) {
   const agentId = createMemo(() => props.host.expandedAgentId());
   const mainKey = createMemo(() => props.host.selectedAgentMainSessionKey(agentId()));
-  // A saved pin can lack a row to show. Only a pin on screen replaces this link.
-  const pinned = createMemo(() => {
-    const zone = props.host.sidebarZone();
-    return zone.entries.some(
-      (entry) =>
-        entry.type === "session" &&
-        !entry.rail &&
-        zone.sessionRows.has(entry.key) &&
-        areUiSessionKeysEquivalent(entry.key, mainKey()),
-    );
-  });
+  const pinShown = createMemo(
+    () =>
+      props.pinned?.rows
+        .slice(0, props.pinned.visibleRowCount)
+        .some((row) => areUiSessionKeysEquivalent(row.key, mainKey())) === true,
+  );
   return (
-    <Show when={props.host.sidebarAgentsMode === "chip" && !pinned()}>
+    <Show when={props.host.sidebarAgentsMode === "chip" && !pinShown()}>
       <div class="sidebar-home-link">
         <SidebarNavLink
-          href={
-            sessionNavigationTarget({
-              face: "chat",
-              sessionKey: mainKey(),
-              fallbackAgentId: agentId(),
-              basePath: props.host.basePath,
-            }).href
-          }
+          href={props.host.mainSessionHref(agentId())}
           icon={<Icon name="home" />}
           label={t("assistantPanel.home")}
           active={
@@ -341,7 +333,6 @@ export function renderSessionListFrame(host: () => SidebarSessionListHost, body:
         </div>
       ) : undefined}
       {renderSessionListError(host())}
-      <HomeSessionLink host={host()} />
       <PinnedSessionSection host={host()} />
       {body}
     </section>

@@ -191,6 +191,7 @@ export type SidebarSessionListHost = SessionListHost & {
   readonly activeRouteId?: NavigationRouteId;
   getRouteSessionKey(): string;
   selectedAgentMainSessionKey(agentId?: string): string;
+  mainSessionHref(agentId: string): string;
   openMainSession(agentId: string): void;
   effectiveSessionsGrouping(): SidebarSessionsGrouping;
   effectiveSessionSortMode(): SidebarSessionSortMode;

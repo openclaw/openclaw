@@ -24,12 +24,21 @@ async function mountChip() {
   return mounted;
 }
 
-it("does not repeat a pinned main session", async () => {
+it("gives way to a pinned main session only while the pin is shown", async () => {
   const { sidebar } = await mountChip();
   expect(homeLink(sidebar)).not.toBeNull();
   sidebar.sidebarEntries = [`session:${main}`];
   await settleRoster(sidebar);
   expect(sidebar.querySelector(`[data-session-key="${main}"]`)).not.toBeNull();
+  expect(homeLink(sidebar)).toBeNull();
+
+  sidebar.toggleSection("pinned");
+  await settleRoster(sidebar);
+  expect(sidebar.querySelector(`[data-session-key="${main}"]`)).toBeNull();
+  expect(homeLink(sidebar)).not.toBeNull();
+
+  sidebar.toggleSection("pinned");
+  await settleRoster(sidebar);
   expect(homeLink(sidebar)).toBeNull();
 });
 
