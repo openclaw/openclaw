@@ -56,7 +56,7 @@ import {
   useProfileCatalog,
 } from "./model.static-catalog.profile.test-support.js";
 import { resolveAttemptThinkLevel } from "./run/runtime-resolution.js";
-import { mapThinkingLevel, mapThinkingLevelForProvider } from "./utils.js";
+import { prepareEmbeddedThinking } from "./utils.js";
 
 const catalogFetch = vi.hoisted(() => vi.fn<LiveModelCatalogFetchGuard>());
 vi.mock("../../plugin-sdk/ssrf-runtime.js", async (importOriginal) => ({
@@ -286,7 +286,7 @@ it("sends Particle defaults through cold, registered and live catalogs", async (
         supported: true,
         ...(override === undefined ? { requestedProfileDefault: true } : {}),
       });
-      const reasoning = mapThinkingLevel(mapThinkingLevelForProvider(selected.level, model));
+      const reasoning = prepareEmbeddedThinking(selected.level, model).agentCoreThinkingLevel;
       const payload = buildOpenAICompletionsParams(model, completionContext(), { reasoning });
       expect(payload).toMatchObject({ model: modelId, reasoning_effort: effort });
       const wire = JSON.stringify(payload);
@@ -331,7 +331,7 @@ it("omits effort when the account disables reasoning and leaves the preview unbo
     preparedModelProfile: prepareThinkingProfileFixture({ ...identity, level: "low" }),
   });
   expect(selected).toStrictEqual(off);
-  const reasoning = mapThinkingLevel(mapThinkingLevelForProvider(selected.level, disabled));
+  const reasoning = prepareEmbeddedThinking(selected.level, disabled).agentCoreThinkingLevel;
   const payload = buildOpenAICompletionsParams(disabled, completionContext(), { reasoning });
   expect(payload).not.toHaveProperty("reasoning_effort");
 });
@@ -420,7 +420,7 @@ it("records standalone medium and selected high even when both send high", async
       level: initial,
     });
     expect(admitted).toBe(level);
-    const thinkingLevel = mapThinkingLevel(mapThinkingLevelForProvider(admitted, particle));
+    const thinkingLevel = prepareEmbeddedThinking(admitted, particle).agentCoreThinkingLevel;
     const { session, sessionManager } = await createTestSession({ model: particle, thinkingLevel });
     await session.prompt("hello");
     expect(session.thinkingLevel).toBe(level);
