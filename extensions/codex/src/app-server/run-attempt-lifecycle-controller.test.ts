@@ -2,6 +2,7 @@ import { setImmediate as yieldImmediate } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 import {
   buildEmptyToolTelemetry,
+  createParams,
   createProjector,
   registerCodexEventProjectorTestLifecycle,
 } from "./event-projector.test-harness.js";
@@ -63,6 +64,29 @@ describe("buildCodexLifecycleTerminalMeta", () => {
       status: "cancelled",
       stopReason: "stop",
     });
+  });
+});
+
+describe("native web search", () => {
+  registerCodexEventProjectorTestLifecycle();
+
+  it("reports network content when the result arrives, before it is projected", async () => {
+    const onToolOutcome = vi.fn();
+    const projector = await createProjector({ ...(await createParams()), onToolOutcome });
+    await using h = createTerminalReleaseHarness({ projector });
+    const search = {
+      id: "search",
+      type: "webSearch",
+      query: "synthetic query",
+      action: { type: "search", query: "synthetic query" },
+      results: null,
+    };
+    h.receive({ method: "item/started", params: { ...scope, item: search } });
+    expect(onToolOutcome).not.toHaveBeenCalled();
+    h.receive({ method: "item/completed", params: { ...scope, item: search } });
+    expect(onToolOutcome).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ resultContentSource: "network" }),
+    );
   });
 });
 

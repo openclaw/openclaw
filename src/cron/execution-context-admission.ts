@@ -294,17 +294,17 @@ export async function admitScheduledOccurrence(
             : requesterAdmission?.grant.owner,
         );
         requesterCeiling = requesterAdmission?.ceiling;
-        if (job.operatorSource) {
+        result = buildScheduledExecutionContext(
+          job,
+          run.operatorAuthority ? { ...facts, operatorGrant: run.operatorAuthority.grant } : facts,
+        );
+        if (result.status === "ready" && job.operatorSource) {
           jobOwnerSource = resolveJobOwnerSource(
             job.operatorSource.source.snapshot,
             job.ownerProfileId,
             await captureRuntimeConfigAsyncReader()(),
           );
         }
-        result = buildScheduledExecutionContext(
-          job,
-          run.operatorAuthority ? { ...facts, operatorGrant: run.operatorAuthority.grant } : facts,
-        );
         if (
           result.status === "ready" &&
           (params.trigger === "cron" ||

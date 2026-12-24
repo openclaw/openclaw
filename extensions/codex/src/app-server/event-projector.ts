@@ -124,6 +124,14 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
     this.nativeToolLifecycleProjector.recordNativeToolOutcome(item);
   }
 
+  recordNativeWebSearch(item: CodexThreadItem, completed: boolean): void {
+    this.recordNativeToolOutcome(item);
+    if (completed) {
+      this.settlement.turnTainted = true;
+      this.nativeToolLifecycleProjector.recordNativeNetworkResult(item);
+    }
+  }
+
   recordNativeToolApprovalFailure(
     toolCallId: string,
     disposition: Exclude<BeforeToolCallFailureDisposition, "blocked">,
