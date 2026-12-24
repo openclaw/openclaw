@@ -33,6 +33,7 @@ import { scheduleRelayCancellationDeadline } from "./cancellation-deadline.js";
 import {
   FORCED_CONSULT_RESULT_MAX_CHARS,
   buildAlreadyDeliveredToolResult,
+  speakRelayLaterText,
   submitForcedTalkRealtimeRelayToolResult,
   submitRelayAgentControlProviderResults,
 } from "./forced-consults.js";
@@ -404,6 +405,7 @@ function isForcedConsultCall(session: RelaySession, callId: string): boolean {
 
 type RelayRunCall = {
   session: RelaySession;
+  epoch: number;
   callId: string;
   registration: RelayAgentRunRegistration;
 };
@@ -415,7 +417,12 @@ export function listTalkRealtimeRelayRunCalls(connId: string, runId: string): Re
     .flatMap((session) =>
       [...session.activeAgentToolCalls]
         .filter(([, registration]) => registration.run.runId === runId)
-        .map(([callId, registration]) => ({ session, callId, registration })),
+        .map(([callId, registration]) => ({
+          session,
+          epoch: session.toolResultEpoch,
+          callId,
+          registration,
+        })),
     );
 }
 
@@ -493,11 +500,7 @@ export async function submitTalkRealtimeRelayRunResult(params: {
       session.toolResultEpoch === epoch &&
       session.toolCalls.isAgentCompleted(callId)
     ) {
-      const replies = (session.spokenSteeredReplies ??= new Map<string, Set<string>>());
-      replies.set(
-        spoken.activeRunId,
-        (replies.get(spoken.activeRunId) ?? new Set<string>()).add(spoken.text),
-      );
+      rememberSpokenSteeredReply(session, spoken.activeRunId, spoken.text);
     }
     return true;
   };
@@ -507,12 +510,64 @@ export async function submitTalkRealtimeRelayRunResult(params: {
   return (await Promise.all(submissions)).every(Boolean);
 }
 
+/**
+ * Speaks text that the active run added after the reply. The call is answered by then, so this
+ * takes the same way as the answer to a forced consult. Never rejects.
+ */
+export async function speakTalkRealtimeRelayLaterText(params: {
+  calls: readonly RelayRunCall[];
+  text: string;
+  after: Promise<unknown>;
+  signal: AbortSignal;
+  /** Set if the active run speaks its own final, which then leaves this text out. */
+  activeRunId?: string;
+}): Promise<void> {
+  const { text, signal, activeRunId } = params;
+  const speak = async ({ session, epoch }: RelayRunCall) => {
+    const isCurrent = () =>
+      !signal.aborted &&
+      relaySessions.get(session.id) === session &&
+      session.toolResultEpoch === epoch;
+    await params.after;
+    if (isCurrent()) {
+      await waitForRelayOutput(session, signal);
+    }
+    if (!isCurrent()) {
+      return;
+    }
+    try {
+      await speakRelayLaterText(session, text, signal);
+    } catch (error) {
+      if (isCurrent()) {
+        session.context.logGateway.warn(
+          `failed to speak later steered text through realtime relay: ${formatError(error)}`,
+        );
+        session.reportError(error);
+      }
+      return;
+    }
+    if (activeRunId && isCurrent() && text.length <= FORCED_CONSULT_RESULT_MAX_CHARS) {
+      rememberSpokenSteeredReply(session, activeRunId, text);
+    }
+  };
+  await Promise.all(
+    params.calls.map((call) =>
+      activeRunId ? trackSteeredReply(call.session, activeRunId, speak(call)) : speak(call),
+    ),
+  );
+}
+
+function rememberSpokenSteeredReply(session: RelaySession, activeRunId: string, text: string) {
+  const replies = (session.spokenSteeredReplies ??= new Map<string, Set<string>>());
+  replies.set(activeRunId, (replies.get(activeRunId) ?? new Set<string>()).add(text));
+}
+
 /** The active run's own answer waits for this reply, so that it can leave out what was spoken. */
-function trackSteeredReply(
+function trackSteeredReply<T>(
   session: RelaySession,
   activeRunId: string,
-  submission: Promise<boolean>,
-): Promise<boolean> {
+  submission: Promise<T>,
+): Promise<T> {
   const replies = (session.pendingSteeredReplies ??= new Map<string, Promise<unknown>>());
   const pending = Promise.allSettled([replies.get(activeRunId), submission]).then(() => {
     if (replies.get(activeRunId) === pending) {

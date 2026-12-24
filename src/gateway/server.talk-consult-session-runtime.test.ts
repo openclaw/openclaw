@@ -795,6 +795,54 @@ it.each([{ forced: false }, { forced: true }])(
   },
 );
 
+it.each([
+  { forced: false, runtime: "claude-cli" },
+  { forced: true, runtime: "claude-cli" },
+  { forced: false, runtime: "embedded" },
+])("speaks the answer that follows a lookup line (%j)", async ({ forced, runtime }) => {
+  await prepare({});
+  relay = await openRelay();
+  const lookup = "I'll look that up.";
+  const answer = "The network is called Blue Pelican.";
+  const active = await startActiveTurn("CLI_FINAL_REPORT");
+  const say = (itemId: string, text: string) =>
+    runtime === "embedded"
+      ? emitText(active.runId, itemId, text)
+      : emitActive(active.runId, "item", {
+          kind: "preamble",
+          itemId,
+          phase: "end",
+          progressText: text,
+        });
+  const lookUp = () => emitActive(active.runId, "tool", { phase: "start", name: "read" });
+  try {
+    const steered = await steerVoiceConsult("STEERED_QUESTION", active.writes, forced);
+    say("m1", lookup);
+    lookUp();
+    await vi.waitFor(() => expect(chatEvents(steered)).toEqual([EMPTY_FINAL]));
+    say("m2", answer);
+    lookUp();
+    const spokenPrompts = forced ? [lookup, answer] : [answer];
+    await vi.waitFor(() =>
+      expect(relay?.sendUserMessage.mock.calls).toEqual(
+        spokenPrompts.map((text) => [expect.stringContaining(text)]),
+      ),
+    );
+    expect(providerResults(steered)).toEqual(forced ? [] : [{ result: lookup }]);
+    expect(chatEvents(steered)).toHaveLength(1);
+
+    await submitTalkRealtimeRelayToolResult({
+      relaySessionId: relay.session.id,
+      connId: connectionId,
+      callId: expectDefined(relay.calls.get(active.consultRunId), "active consult call"),
+      result: { result: `${lookup}\n\n${answer}\n\nStorage is fine.` },
+    });
+    expect(providerResults(active.consultRunId)).toEqual([{ result: "Storage is fine." }]);
+  } finally {
+    await active.finish();
+  }
+});
+
 it("ends a steered consult's chat run only after the provider took the reply", async () => {
   await prepare({});
   relay = await openRelay();

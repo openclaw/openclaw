@@ -64,6 +64,7 @@ import {
   registerTalkRealtimeRelayAgentRun,
   sendTalkRealtimeRelayAudio as sendRelayAudio,
   steerTalkRealtimeRelayAgentRun,
+  speakTalkRealtimeRelayLaterText,
   submitTalkRealtimeRelayRunResult,
   submitTalkRealtimeRelayToolResult,
   stopTalkRealtimeRelaySession as stopRelayRaw,
@@ -1872,9 +1873,15 @@ describe("talk realtime gateway relay", () => {
   ) {
     vi.useFakeTimers();
     const submitToolResult = vi.fn<RealtimeVoiceBridge["submitToolResult"]>();
+    const submitUserMessage = vi.fn(async (_text: string) => {});
     const acknowledgeMark = vi.fn();
     const { session, captured, events } = await createEventRelay(
-      makeRelayTransport({ submitToolResult, acknowledgeMark, withdrawToolResult }),
+      makeRelayTransport({
+        submitToolResult,
+        submitUserMessage,
+        acknowledgeMark,
+        withdrawToolResult,
+      }),
     );
     ensureActiveRelayTurnId(session.relaySessionId);
     consultCall(captured.request, "call-1", "call-1", "Check the storage");
@@ -1886,6 +1893,7 @@ describe("talk realtime gateway relay", () => {
       request: captured.request,
       events,
       submitToolResult,
+      submitUserMessage,
       acknowledgeMark,
       /** One second of PCM16 audio at 24 kHz. */
       speak: () => captured.request?.onAudio(Buffer.alloc(48_000)),
@@ -1923,6 +1931,99 @@ describe("talk realtime gateway relay", () => {
       ["call-1", { result: "Storage is fine." }, undefined],
     ]);
     expect(fixture.acknowledgeMark.mock.calls).toEqual([["provider-mark"]]);
+  });
+
+  const LOOKUP_ANSWER = "The network is called Blue Pelican.";
+  const speakLaterText = (text: string, signal = new AbortController().signal) => {
+    const reply = submitSteeredReply("I'll look that up.", "run-1", signal);
+    return speakTalkRealtimeRelayLaterText({
+      calls: laterCalls,
+      text,
+      after: reply,
+      signal,
+      activeRunId: "run-1",
+    });
+  };
+  let laterCalls: ReturnType<typeof steeredCalls> = [];
+
+  it("speaks later text after the reply and leaves both out of the final", async () => {
+    const fixture = await createSteeredPlaybackFixture();
+    laterCalls = steeredCalls();
+    fixture.speak();
+    const later = speakLaterText(LOOKUP_ANSWER);
+    submitResult(fixture.session, "call-1", {
+      result: `I'll look that up.\n\n${LOOKUP_ANSWER}\n\nStorage is fine.`,
+    });
+    // The reply itself is played before the later text goes out.
+    fixture.submitToolResult.mockImplementationOnce(fixture.speak);
+    fixture.acknowledge(fixture.playbackMark());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fixture.submitToolResult).toHaveBeenCalledOnce();
+    expect(fixture.submitUserMessage).not.toHaveBeenCalled();
+
+    fixture.acknowledge(String(eventPayloads(fixture.events, "mark").at(-1)?.markName));
+    await later;
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(fixture.submitUserMessage.mock.calls).toEqual([
+      [expect.stringContaining(LOOKUP_ANSWER), { signal: expect.any(AbortSignal) }],
+    ]);
+    expect(fixture.submitToolResult.mock.calls).toEqual([
+      ["steered-call", { result: "I'll look that up." }, undefined],
+      ["call-1", { result: "Storage is fine." }, undefined],
+    ]);
+  });
+
+  it.each([
+    { label: "the provider refused", text: LOOKUP_ANSWER, refused: true },
+    { label: "was cut at the speech limit", text: "a".repeat(1_801), refused: false },
+  ])("keeps later text that $label in the final", async ({ text, refused }) => {
+    const fixture = await createSteeredPlaybackFixture();
+    laterCalls = steeredCalls();
+    if (refused) {
+      fixture.submitUserMessage.mockRejectedValueOnce(new Error("offline"));
+    }
+    await speakLaterText(text);
+    await submitResult(fixture.session, "call-1", { result: `${text}\n\nStorage is fine.` });
+
+    expect(fixture.submitUserMessage).toHaveBeenCalledOnce();
+    expect(fixture.submitToolResult).toHaveBeenLastCalledWith(
+      "call-1",
+      { result: `${text}\n\nStorage is fine.` },
+      undefined,
+    );
+    expect(eventPayloads(fixture.events, "error")).toHaveLength(refused ? 1 : 0);
+  });
+
+  it.each([
+    { label: "a stop", end: "stop" },
+    { label: "a turn cancellation", end: "cancel" },
+    { label: "a hang-up", end: "hang-up" },
+    { label: "a continuity reset", end: "reset" },
+  ])("drops held later text after $label", async ({ end }) => {
+    const fixture = await createSteeredPlaybackFixture();
+    laterCalls = steeredCalls();
+    const controller = new AbortController();
+    fixture.speak();
+    const later = speakLaterText(LOOKUP_ANSWER, controller.signal);
+    if (end === "stop") {
+      controller.abort();
+    } else if (end === "cancel") {
+      void cancelTurn(
+        fixture.session,
+        ensureActiveRelayTurnId(fixture.session.relaySessionId),
+        "user",
+      );
+    } else if (end === "hang-up") {
+      void stopRelay(relayTarget(fixture.session));
+    } else {
+      resetContinuity(fixture.request);
+    }
+    await vi.advanceTimersByTimeAsync(12_000);
+    await later;
+
+    expect(fixture.submitUserMessage).not.toHaveBeenCalled();
+    expect(eventPayloads(fixture.events, "error")).toEqual([]);
   });
 
   it.each([

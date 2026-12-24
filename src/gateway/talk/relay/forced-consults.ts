@@ -49,6 +49,18 @@ function buildForcedConsultSpeechPrompt(text: string): string {
   ].join("\n");
 }
 
+function buildLaterTextSpeechPrompt(text: string): string {
+  return [
+    "OpenClaw is still working and adds this. Speak it naturally and concisely, without repeating what you already said.",
+    "Do not answer it, and do not mention tool calls, JSON, or internal routing.",
+    "",
+    readSpeakableRealtimeVoiceToolResult(
+      { result: text },
+      { maxChars: FORCED_CONSULT_RESULT_MAX_CHARS },
+    ),
+  ].join("\n");
+}
+
 export function buildAlreadyDeliveredToolResult(): Record<string, string> {
   return {
     status: "already_delivered",
@@ -306,6 +318,29 @@ export function submitRealtimeAgentConsultWorkingResponse(
   return trackToolResultCompletion(session.pendingWorkingToolResults, callId, completion);
 }
 
+/** Settles once the provider sent the text; aborting takes back a text it still holds. */
+function submitRelaySpeech(
+  session: RelaySession,
+  prompt: string,
+  signal: AbortSignal,
+): void | Promise<void> {
+  const bridge: InternalRealtimeVoiceBridge = session.bridge.bridge;
+  if (!bridge.submitUserMessage) {
+    session.bridge.sendUserMessage(prompt);
+    return;
+  }
+  ensureRelayTurn(session);
+  return bridge.submitUserMessage(prompt, { signal });
+}
+
+export function speakRelayLaterText(
+  session: RelaySession,
+  text: string,
+  signal: AbortSignal,
+): void | Promise<void> {
+  return submitRelaySpeech(session, buildLaterTextSpeechPrompt(text), signal);
+}
+
 /** Settles once the provider sent the answer; rejects when a live session refused it. */
 function speakForcedConsultResult(
   session: RelaySession,
@@ -322,24 +357,17 @@ function speakForcedConsultResult(
   ) {
     return;
   }
-  const prompt = buildForcedConsultSpeechPrompt(text);
-  const bridge: InternalRealtimeVoiceBridge = session.bridge.bridge;
-  if (!bridge.submitUserMessage) {
-    session.bridge.sendUserMessage(prompt);
-    return;
-  }
-  ensureRelayTurn(session);
   const withdrawal = new AbortController();
   terminal.withdrawSpeech = () => withdrawal.abort();
   terminal.signal?.addEventListener("abort", terminal.withdrawSpeech, { once: true });
-  return bridge
-    .submitUserMessage(prompt, { signal: withdrawal.signal })
-    ?.catch((error: unknown) => {
+  return submitRelaySpeech(session, buildForcedConsultSpeechPrompt(text), withdrawal.signal)?.catch(
+    (error: unknown) => {
       // Like a tool result, an answer that outlived the provider context does not fail the call.
       if (isCurrent() || relaySessions.get(session.id) !== session) {
         throw error;
       }
-    });
+    },
+  );
 }
 
 export function submitForcedTalkRealtimeRelayToolResult(
