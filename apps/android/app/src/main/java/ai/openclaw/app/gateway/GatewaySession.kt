@@ -1606,7 +1606,6 @@ class GatewaySession(
     fun probeOnForeground() {
       if ((socket?.queueSize() ?: 0) > 64 * 1024) return
       val missedTwoTicks = target.options.role == "operator" && SystemClock.elapsedRealtime() - lastInboundAtMs > 2 * tickIntervalMs
-      if (missedTwoTicks) cancelNetworkRestoreProbe()
       probeAfterNetworkRestore(timeoutMs = if (missedTwoTicks) 2_000 else 15_000)
     }
 

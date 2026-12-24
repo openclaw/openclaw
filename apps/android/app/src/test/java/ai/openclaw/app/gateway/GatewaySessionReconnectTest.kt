@@ -50,6 +50,7 @@ import okio.ByteString
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -313,7 +314,7 @@ class GatewaySessionReconnectTest {
       val cases =
         listOf(
           Triple("operator", 20_001L, 2_000L) to false,
-          Triple("operator", 20_001L, 2_000L) to true,
+          Triple("operator", 20_001L, 15_000L) to true,
           Triple("operator", 20_000L, 15_000L) to false,
           Triple("node", 20_001L, 15_000L) to false,
         )
@@ -360,11 +361,10 @@ class GatewaySessionReconnectTest {
           harness.session.checkConnectionOnForeground()
           assertNull("An unfinished upload must not be timed out", readField<Any?>(connection, "networkRestoreProbe"))
           unsentBytes = 1_000
-          if (networkCheckRunning) {
-            harness.session.retryAfterNetworkRestore()
-            assertEquals(15_000L, withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { dispatcher.awaitNextTimeoutRegistration() }.delayMs)
-          }
+          if (networkCheckRunning) harness.session.retryAfterNetworkRestore()
+          val runningCheck = readField<Any?>(connection, "networkRestoreProbe")
           harness.session.checkConnectionOnForeground()
+          if (networkCheckRunning) assertSame(runningCheck, readField<Any?>(connection, "networkRestoreProbe"))
           val timeout = withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { dispatcher.awaitNextTimeoutRegistration() }
           assertEquals("$role silent for $silentMs ms", limitMs, timeout.delayMs)
           assertTrue(harness.session.isReady())
