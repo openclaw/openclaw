@@ -39,8 +39,6 @@ globalThis.fetch = () => { throw new Error("Unexpected network access"); };
     script = path.join(root, "skill/scripts/meme.mjs");
   }
   const out = path.join(root, `meme.${format}`);
-  const fish = "\u001b]8;;https://example.test/a+b\u0007Fish\u001b]8;;\u0007";
-  const chips = "\u009d8;;https://example.test/c+d\u009cchips\u009d8;;\u009c";
   const result = execFileAsync(
     testNodeExecPath,
     [
@@ -69,6 +67,8 @@ describe("meme-maker local rendering", () => {
   });
 
   it("writes a self-contained SVG with escaped, box-centered text without optional rendering dependencies", async () => {
+    const fish = "\u001b]8;;https://example.test/a+b\u0007Fish\u001b]8;;\u0007";
+    const chips = "\u009d8;;https://example.test/c+d\u009cchips\u009d8;;\u009c";
     const { image, out, result } = renderFixture("svg", true, [
       `\u001b7\u001b[31m\u001b[K${fish}\u0007\u001b[0m\v&\f\u001b8${chips}\uffff`,
     ]);
