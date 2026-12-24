@@ -9,26 +9,26 @@ import {
   type BindingEvidence,
   type ClawPin,
   type FreshnessState,
+  sameGeneration,
 } from "../../packages/openclaw-id-protocol/src/index.js";
+import { parseNodeV2Target, type NodeV2Target } from "./openclaw-id-v2-target.js";
 
-/** Public enrollment facts only. W's secret is held separately in private node state. */
-export type NodeHostOpenClawIdTarget = {
+export type NodeV1Target = {
+  v?: never;
   hostname: string;
   pin: ClawPin & { claw_id: string };
   evidence: BindingEvidence;
   relayUrl: string;
-  /** Deployment-selected routing; never derived from hostname or relay. */
   discoveryUrl: string;
   freshness?: FreshnessState;
 };
 
-/**
- * Preview builds saved targets without a Discovery origin. Their trust facts still load so
- * `node join --discovery-url` can retain them, but such a target never dials.
- */
-export type SavedNodeHostOpenClawIdTarget = Omit<NodeHostOpenClawIdTarget, "discoveryUrl"> & {
+export type NodeHostOpenClawIdTarget = NodeV1Target | NodeV2Target;
+export type SavedNodeV1Target = Omit<NodeV1Target, "discoveryUrl"> & {
   discoveryUrl?: string;
 };
+
+export type SavedNodeHostOpenClawIdTarget = SavedNodeV1Target | NodeV2Target;
 
 export function parseNodeHostOpenClawIdTarget(value: unknown): NodeHostOpenClawIdTarget {
   return dialableNodeHostOpenClawIdTarget(parseSavedNodeHostOpenClawIdTarget(value));
@@ -47,6 +47,9 @@ export function dialableNodeHostOpenClawIdTarget(
 }
 
 export function parseSavedNodeHostOpenClawIdTarget(value: unknown): SavedNodeHostOpenClawIdTarget {
+  if (isRecord(value) && value.v !== undefined) {
+    return parseNodeV2Target(value);
+  }
   if (
     !isRecord(value) ||
     typeof value.hostname !== "string" ||
@@ -123,12 +126,10 @@ export function parseSavedNodeHostOpenClawIdTarget(value: unknown): SavedNodeHos
     evidence: { root_pub: value.evidence.root_pub, binding: binding.statement },
     relayUrl,
     ...(discoveryUrl ? { discoveryUrl } : {}),
-    // Only verified bindings raise the high-water; a marker saved before that rule is capped.
     ...(freshness ? { freshness: clampFreshnessState(freshness, value.pin.binding_seq) } : {}),
   };
 }
 
-/** Unsigned routing hint: a dialable relay URL without credentials or fragments. */
 export function parseNodeRelayUrl(value: unknown): string | undefined {
   const relay = typeof value === "string" ? URL.parse(value) : null;
   if (
@@ -143,7 +144,6 @@ export function parseNodeRelayUrl(value: unknown): string | undefined {
   return relay.href;
 }
 
-/** Discovery routing is deployment configuration, not an authority or a relay hint. */
 export function parseNodeDiscoveryOrigin(value: unknown): string {
   if (typeof value !== "string" || !isNodeDiscoveryOrigin(value)) {
     throw new Error("invalid OpenClaw ID Discovery origin");
@@ -155,17 +155,31 @@ function isNonNegativeInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-/** Discovery routing can change without changing the claw's trust identity. */
 export function sameNodeHostOpenClawIdIdentity(
   a: SavedNodeHostOpenClawIdTarget,
   b: SavedNodeHostOpenClawIdTarget,
 ): boolean {
+  if (a.v === 2 || b.v === 2) {
+    return (
+      a.v === 2 &&
+      b.v === 2 &&
+      a.hostname === b.hostname &&
+      a.clawId === b.clawId &&
+      sameGeneration(a, b) &&
+      a.bindingDigest === b.bindingDigest &&
+      a.inviteId === b.inviteId &&
+      a.requestId === b.requestId &&
+      a.grantId === b.grantId &&
+      a.scopeDigest === b.scopeDigest &&
+      a.peerKey === b.peerKey &&
+      a.nodeKeyId === b.nodeKeyId
+    );
+  }
   return (
     a.hostname === b.hostname && a.pin.claw_id === b.pin.claw_id && a.pin.root_fp === b.pin.root_fp
   );
 }
 
-/** A reconnect may advance trust within a claw, never switch its configured identity or route. */
 export function sameNodeHostOpenClawIdScope(
   a: SavedNodeHostOpenClawIdTarget,
   b: SavedNodeHostOpenClawIdTarget,

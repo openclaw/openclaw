@@ -28,7 +28,6 @@ async function requestDesktopEnvironments(
   client: Pick<GatewayBrowserClient, "request">,
   sessionTarget: string | null | undefined,
 ): Promise<EnvironmentSummary[]> {
-  // An unavailable session target is not the global picker.
   if (sessionTarget === null) {
     return [];
   }
@@ -120,7 +119,6 @@ export async function loadDesktopEnvironments(
     selectedTarget !== undefined &&
     !environments.some((environment) => environment.id === selectedTarget && environment.desktop)
   ) {
-    // Only a proven unavailable target enters the document's existing picker recovery.
     environments = await requestDesktopEnvironments(client, undefined);
     if (!options.isCurrent()) {
       return undefined;
@@ -138,7 +136,6 @@ export async function loadDesktopEnvironments(
     selectedSource === undefined &&
     selectedEnvironment?.status === "available"
   ) {
-    // Host Desktop is off: ask what setup the host needs; a failed check keeps the generic notice.
     const listed = await client
       .request<EnvironmentsListResult>("environments.list", { includeDesktopSetup: true })
       .catch(() => undefined);

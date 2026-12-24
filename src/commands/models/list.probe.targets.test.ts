@@ -249,6 +249,122 @@ describe("buildProbeTargets", () => {
     });
   });
 
+  it("skips an audio-only profile before discovery or secret resolution", async () => {
+    mockStore.order = {};
+    const cfg: OpenClawConfig = {
+      auth: { profiles: { "anthropic:default": { provider: "anthropic", mode: "token" } } },
+      tools: {
+        media: {
+          models: [
+            { provider: "anthropic", profile: "anthropic:default", capabilities: ["audio"] },
+          ],
+        },
+      },
+    };
+    const result = await withClearedAnthropicEnv(() =>
+      plan({ cfg, modelCandidates: [], options: { includeDirectKeys: true } }),
+    );
+    expect(result.targets).toEqual([]);
+    expect(result.results).toEqual([
+      {
+        provider: "anthropic",
+        profileId: "anthropic:default",
+        label: "anthropic:default",
+        source: "profile",
+        mode: "token",
+        status: "skipped",
+      },
+    ]);
+    expect(loadModelCatalogMock).not.toHaveBeenCalled();
+    expect(resolveSecretRefStringMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps sharing scoped to the effective order and current agent", async () => {
+    mockStore = {
+      version: 1,
+      profiles: { audio: createApiKeyCredential("byteplus", "synthetic-audio") },
+      order: { byteplus: [] },
+    };
+    const cfg: OpenClawConfig = {
+      auth: { order: { "byteplus-plan": ["audio"] } },
+      agents: {
+        defaults: { models: { "byteplus-plan/ark-code-latest": { alias: "fast" } } },
+        entries: { writer: {}, other: { model: "fast@audio" } },
+      },
+      tools: {
+        media: { models: [{ provider: "byteplus", profile: "audio", capabilities: ["audio"] }] },
+      },
+    };
+    const probe = {
+      cfg,
+      agentId: "writer",
+      providers: ["byteplus-plan"],
+      modelCandidates: ["byteplus-plan/ark-code-latest"],
+    };
+    const skipped = { targets: [], results: [{ profileId: "audio", status: "skipped" }] };
+    const shared = target("byteplus-plan", "ark-code-latest", "profile", {
+      profileId: "audio",
+      label: "audio",
+    });
+    expect(await plan(probe)).toMatchObject(skipped);
+    mockStore.order = { "byteplus-plan": ["audio"] };
+    cfg.auth = { order: { byteplus: [] } };
+    expectTargets(await plan(probe), shared);
+    mockStore.order.byteplus = [];
+    expect(await plan(probe)).toMatchObject(skipped);
+    mockStore.order = {};
+    cfg.auth = { order: { "byteplus-plan": ["audio"] } };
+    expectTargets(await plan(probe), shared);
+    cfg.auth = { order: { byteplus: [], "byteplus-plan": ["audio"] } };
+    expect(await plan(probe)).toMatchObject(skipped);
+    cfg.auth = {};
+    expectTargets(await plan({ ...probe, agentId: "other" }), shared);
+  });
+
+  it("uses only the effective current agent's exec reviewer pin", async () => {
+    mockStore = {
+      version: 1,
+      profiles: { audio: createApiKeyCredential("anthropic", "synthetic-audio") },
+    };
+    const writer = { tools: { exec: { reviewer: { model: "anthropic/other" } } } };
+    const cfg: OpenClawConfig = {
+      agents: { entries: { writer, other: {} } },
+      tools: {
+        exec: { reviewer: { model: "anthropic/chat@audio" } },
+        media: { models: [{ provider: "anthropic", profile: "audio", capabilities: ["audio"] }] },
+      },
+    };
+    expect((await plan({ cfg, agentId: "writer" })).results[0]?.status).toBe("skipped");
+    expect((await plan({ cfg, agentId: "other" })).targets[0]?.profileId).toBe("audio");
+    writer.tools.exec.reviewer.model = "anthropic/chat@audio";
+    expect((await plan({ cfg, agentId: "writer" })).targets[0]?.profileId).toBe("audio");
+  });
+
+  it("rechecks only the saved setup account with its starter model when discovery fails", async () => {
+    mockStore = {
+      version: 1,
+      profiles: {
+        rejected: {
+          ...createApiKeyCredential("anthropic", "bad"),
+          setup: { modelRef: "anthropic/first", configJson: "{}", replacement: false },
+        },
+        other: {
+          ...createApiKeyCredential("anthropic", "other"),
+          setup: { modelRef: "anthropic/other", configJson: "{}", replacement: false },
+        },
+      },
+      usageStats: { rejected: { signInRejected: true } },
+    };
+    const result = await plan({ modelCandidates: [] });
+    expect(result.targets).toMatchObject([
+      { profileId: "rejected", model: { provider: "anthropic", model: "first" } },
+    ]);
+    expect(result.results).toMatchObject([{ profileId: "other", status: "no_model" }]);
+
+    loadModelCatalogMock.mockResolvedValueOnce([catalogModel("anthropic", "first", "disabled")]);
+    expect((await plan({ modelCandidates: [] })).targets).toEqual([]);
+  });
+
   it("uses runtime auth and the first eligible catalog model for automatic local probes", async () => {
     emptyStore();
     loadModelCatalogMock.mockResolvedValueOnce([

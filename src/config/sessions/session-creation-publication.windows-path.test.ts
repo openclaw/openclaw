@@ -13,7 +13,6 @@ import {
   withSessionEntryCreationPublication as withPublication,
 } from "./session-accessor.sqlite-entry-cache-publication.js";
 
-// A shared worker may already hold the identity owner with its real filesystem imports.
 vi.hoisted(() => vi.resetModules());
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<
@@ -58,7 +57,6 @@ it.each([
     };
     if (runtimePath) {
       const metadata = statSync(databasePath, { bigint: true });
-      // On Windows, path and path.win32 share the method that spyOn replaces.
       const resolveWindowsPath = path.win32.resolve;
       mockProcessPlatform("win32");
       vi.spyOn(path, "resolve").mockImplementation(resolveWindowsPath);

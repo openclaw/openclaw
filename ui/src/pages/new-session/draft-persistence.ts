@@ -4,6 +4,10 @@ import type {
   DurableComposerDraftScope,
   DurableDraftModelSelection,
 } from "../../lib/chat/composer-draft-store.runtime.ts";
+import {
+  readDurableComposerDraft,
+  retireDurableComposerDraft,
+} from "../../lib/chat/composer-draft-store.ts";
 import { nextDraftRevision } from "../../lib/chat/outbox-store-draft-state.ts";
 import { storageTargetForGateway } from "../../lib/chat/outbox-store.ts";
 import { chatAttachmentDraftSignature } from "../chat/composer-draft.ts";
@@ -49,11 +53,6 @@ const createMutation = (): DraftMutation => ({
   writes: new Set(),
 });
 
-// Reuse the settled promise so later persistence operations retain their existing ordering.
-let durableComposerStore: Promise<typeof import("../../lib/chat/composer-draft-store.runtime.ts")>;
-const loadDurableComposerStore = () =>
-  (durableComposerStore ??= import("../../lib/chat/composer-draft-store.runtime.ts"));
-
 const NEW_SESSION_DRAFT_PERSIST_DELAY_MS = 200;
 
 export class NewSessionDraftPersistence {
@@ -77,18 +76,12 @@ export class NewSessionDraftPersistence {
   private disconnected = false;
   private pendingHandoffMutation: DraftMutation | null = null;
   private submittedMutation: DraftMutation | null = null;
-  // Mutation counter at the last programmatic content replacement (reset,
-  // handoff, restore). A generation beyond it means the composer holds text
-  // the user typed; a restore must never apply over that, and `revision`
-  // cannot arbitrate because `selectRoute` zeroes it after late owner setup.
   private pristineMutationBaseline = 0;
   private restoreGeneration = 0;
   private restoredIdentity = "";
   private pending: PendingDraftSnapshot | null = null;
   private timer: ReturnType<typeof globalThis.setTimeout> | null = null;
   private readonly lineageByScope = new Map<string, DraftLineage>();
-  // Mounted views are projections of the durable draft. A departed submitter
-  // can retire their restored copy without owning their newer edits.
   private static readonly active = new Set<NewSessionDraftPersistence>();
 
   constructor(
@@ -121,7 +114,6 @@ export class NewSessionDraftPersistence {
       this.pendingSelectionMutations.clear();
       this.apply({ message: "", attachments: [], permissionMode: undefined }, true);
     }
-    // The route may win the startup race; activate it as soon as its owner exists.
     if (!preserveCurrent) {
       this.activateRoute(routeKey);
     }
@@ -140,7 +132,6 @@ export class NewSessionDraftPersistence {
   transitionIncognito(wasIncognito: boolean, incognito: boolean, publish: () => void) {
     const transition = this.setIncognito(incognito);
     if (wasIncognito && !incognito) {
-      // Capture this route's input before navigation can replace the composer.
       this.noteUserMutation();
       void transition.finally(publish);
       return;
@@ -234,8 +225,6 @@ export class NewSessionDraftPersistence {
   }
 
   noteSelectionMutation(field: "model" | "permission") {
-    // A pristine submission cancels content hydration; a rejected create must not
-    // let the next selection-only edit CAS-write the still-empty composer over that content.
     const rehydrate =
       !this.contentReconciled &&
       this.mutationGeneration === this.pristineMutationBaseline &&
@@ -260,7 +249,6 @@ export class NewSessionDraftPersistence {
       this.submittedMutation !== this.mutation
     ) {
       this.noteUserMutation();
-      // Discrete choices can be followed immediately by reload; do not debounce them.
       this.persistNow();
     }
   }
@@ -295,10 +283,8 @@ export class NewSessionDraftPersistence {
       return Promise.resolve();
     }
     const lineage = this.lineage(scope);
-    // Revoke delayed writes immediately, including older edits of this route.
     lineage.localWriteIds.clear();
     lineage.retirement = (async () => {
-      const { retireDurableComposerDraft } = await loadDurableComposerStore();
       const minimumRevision = Math.max(requestedRevision, lineage.revision);
       const result = await retireDurableComposerDraft(scope, minimumRevision);
       if (result.status === "storage-failed") {
@@ -317,8 +303,6 @@ export class NewSessionDraftPersistence {
     this.pendingSelectionMutations.clear();
     this.reconcileHandoffCommit();
     this.submittedMutation = this.mutation;
-    // Freeze pristine restoration; a dirty draft must still finish its CAS
-    // retry under the captured mutation until acceptance retires that work.
     if (this.mutationGeneration === this.pristineMutationBaseline) {
       if (this.restorePromise) {
         this.contentReconciled = false;
@@ -368,15 +352,10 @@ export class NewSessionDraftPersistence {
       this.modelSelection?.retire();
       consume?.();
     }
-    // Fence retries before waiting: already-started writes settle before the CAS,
-    // while delayed conflict restores can no longer republish this mutation.
     await Promise.all(submitted.mutation.writes);
     if (!scope) {
       return;
     }
-    const { readDurableComposerDraft } = await loadDurableComposerStore();
-    // Retire captured writes, including the store's text-only oversized-file
-    // projection. A newer edit has a different write ID even when its text matches.
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const current = await readDurableComposerDraft(scope);
       if (current.status === "storage-failed") {
@@ -431,8 +410,6 @@ export class NewSessionDraftPersistence {
       return;
     }
     this.pending = null;
-    // Start each captured write before teardown; native transactions and CAS
-    // order writes without delaying attachments behind a promise chain.
     const writing = (async () => {
       try {
         const retirement = snapshot.retirement ? await snapshot.retirement : undefined;
@@ -469,7 +446,9 @@ export class NewSessionDraftPersistence {
           return;
         }
         if (result.status === "storage-failed") {
-          reportDurableComposerStorageError(snapshot.scope, this.onStorageError);
+          if (!snapshot.mutation.retired && snapshot.mutation === this.mutation) {
+            reportDurableComposerStorageError(snapshot.scope, this.onStorageError);
+          }
           return;
         }
         if (
@@ -529,8 +508,6 @@ export class NewSessionDraftPersistence {
     const state = this.read();
     const lineage = this.lineage(scope);
     const expectedWriteIds = [...lineage.localWriteIds];
-    // A CAS retry republishes this mutation, not a new user edit. Keep its
-    // identity stable so a captured submission can retire the successful retry.
     const writeId = this.mutation.writeId;
     lineage.localWriteIds.add(writeId);
     return {
@@ -557,7 +534,6 @@ export class NewSessionDraftPersistence {
     mutationGeneration: number,
     isCurrent: () => boolean,
   ): Promise<boolean> {
-    const { readDurableComposerDraft } = await loadDurableComposerStore();
     const result = await readDurableComposerDraft(scope);
     if (result.status === "storage-failed") {
       reportDurableComposerStorageError(scope, this.onStorageError);
@@ -566,7 +542,6 @@ export class NewSessionDraftPersistence {
     const storedRevision = result.status === "found" ? result.draft.revision : result.revision;
     const storedWriteId = result.status === "found" ? result.draft.writeId : result.writeId;
     const lineage = this.lineage(scope);
-    // An absent authoritative row clears committed facts, never in-flight IDs.
     lineage.revision = storedRevision ?? 0;
     lineage.writeId = storedWriteId;
     if (!isCurrent()) {
@@ -576,10 +551,6 @@ export class NewSessionDraftPersistence {
     if (this.submittedMutation === this.mutation && this.mutation.committedRevision > 0) {
       return false;
     }
-    // Restore only into a pristine composer: anything the user typed on this
-    // route wins over the stored draft, even when the stored revision is
-    // higher (after a reload `revision` restarts at 0, so revision order
-    // cannot arbitrate against live input).
     if (
       storedRevision === undefined ||
       storedRevision < this.revision ||
@@ -588,8 +559,6 @@ export class NewSessionDraftPersistence {
       if (storedRevision !== undefined && storedRevision >= this.revision) {
         this.revision = nextDraftRevision(storedRevision);
       } else if (this.revision <= 0 && mutationGeneration > this.pristineMutationBaseline) {
-        // Text typed before route activation: selectRoute zeroed its revision,
-        // so mint one or the snapshot below is empty and the draft never lands.
         this.revision = nextDraftRevision(0);
       }
       this.pending = this.snapshot();
@@ -610,7 +579,6 @@ export class NewSessionDraftPersistence {
     }
     this.revision = storedRevision;
     const draft = result.status === "found" ? result.draft : undefined;
-    // A choice made while content hydrates belongs to this draft's current edit.
     const permissionMode = this.pendingSelectionMutations.has("permission")
       ? this.read().permissionMode
       : draft?.permissionMode;
@@ -633,8 +601,6 @@ export class NewSessionDraftPersistence {
       this.mutation.committedRevision > 0 &&
       this.submittedMutation !== this.mutation
     ) {
-      // A transferred write can settle after adoption. Once saved, the handoff
-      // is a cache again; later durable edits win unless this view has submitted it.
       this.revision = Math.max(this.revision, this.mutation.committedRevision);
       this.pristineMutationBaseline = this.mutationGeneration;
       this.pendingHandoffMutation = null;

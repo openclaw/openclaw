@@ -5,6 +5,7 @@ import { memoryTextSearchSchema } from "../../../packages/memory-host-sdk/src/ho
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION as currentVersion } from "../../state/openclaw-agent-db-contract.js";
 import { seedOpenClawAgentSchemaV21 } from "../../state/openclaw-agent-schema-v21.test-support.js";
+import { repairSessionWindowOrphans } from "../../state/openclaw-agent-session-window-repair.js";
 import { seedAgentV30Schema } from "../../state/schema-migration.test-support.js";
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
 import {
@@ -12,7 +13,6 @@ import {
   USAGE_COST_PARTITION_SCOPE,
   usageCostPartitionKey,
 } from "../session-cost-usage-partitions.js";
-import { repairDoctorSessionWindowOrphans } from "../state-migrations.session-window-repair.js";
 import { loadAgentPortDescriptor } from "./agent-port-descriptor.js";
 import { inspectDatabasePort, migrateDatabasePortSource } from "./port.worker.js";
 import { admitStoreSearch } from "./search-admission.js";
@@ -33,7 +33,7 @@ it.each(["port", "orphan-window repair"])(
       Promise.resolve().then(async () =>
         operation === "port"
           ? descriptor.inspectSqliteSource!(db)
-          : repairDoctorSessionWindowOrphans(db, "retained.sqlite", () => {}),
+          : repairSessionWindowOrphans(db, "retained.sqlite", () => {}, true),
       ),
     ).rejects.toThrow(
       /Agent schema markers disagree.*stop the Gateway.*preserve the state directory.*openclaw backup restore <archive\.tar\.gz> --target <fresh-directory>.*repair-and-recovery#agent-schema-markers-disagree/,
@@ -306,4 +306,16 @@ it("ports retained cold navigation without decoding absent payloads", async () =
   const inspected = await inspectDatabasePort({ engine: "sqlite", db: source }, descriptor);
   expect(inspected.tables.session_transcript_active_events?.rows).toBe(1);
   expect(inspected.tables.session_transcript_active_event_facts).toBeUndefined();
+});
+
+it.each([45, 47, currentVersion])("projects the archive catalog at schema %i", async (version) => {
+  const descriptor = await loadAgentPortDescriptor(version);
+  const expected = version === currentVersion;
+  for (const name of ["trajectory_archive_runs", "trajectory_archive_state"]) {
+    expect(descriptor.tables.some((table) => table.name === name)).toBe(expected);
+    expect(descriptor.expectedCatalog.some((fact) => fact.table === name)).toBe(expected);
+    expect(descriptor.preData.includes(name)).toBe(expected);
+    expect(descriptor.sqlite.includes(name)).toBe(expected);
+  }
+  expect(descriptor.postData.includes("idx_agent_trajectory_archive_cursor")).toBe(expected);
 });

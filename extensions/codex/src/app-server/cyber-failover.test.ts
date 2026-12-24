@@ -14,8 +14,6 @@ const DAYBREAK = "gpt-6-astra";
 const PRIMARY = "gpt-6-astra";
 afterEach(() => vi.restoreAllMocks());
 
-// The unavailable-target record is process-global and keyed by workspace, so
-// each case uses its own workspace instead of a production reset hook.
 let workspaceCounter = 0;
 function nextWorkspace() {
   workspaceCounter += 1;

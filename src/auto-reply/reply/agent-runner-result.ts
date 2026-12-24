@@ -6,7 +6,10 @@ import {
   prepareSessionMaintenanceRequest,
   scheduleSessionMaintenance,
 } from "../../agents/session-maintenance/run.js";
+import { hasPendingAutomationContinuation } from "../../cron/automation-result.js";
+import { resolveFollowupSessionTarget } from "../../sessions/session-controller.mailbox.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
+import { markReplyRunStep } from "../../sessions/session-controller.watchdog-step.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import { getCommandOwnerAuthority } from "../command-owner-authority.js";
 import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
@@ -23,7 +26,6 @@ import { buildReplyDiagnosticsPayload } from "./agent-runner-result-diagnostics.
 import { prepareReplyAgentPayloads } from "./agent-runner-result-payloads.js";
 import type { FinalizeReplyAgentRunInput } from "./agent-runner-result.types.js";
 import { appendUsageLine } from "./agent-runner-usage-line.js";
-import { readCreatedGoalContinuationId } from "./goal-continuation-return.js";
 import { enqueueTurnSuccessor } from "./goal-continuation.js";
 import {
   buildRecoverablePendingFinalDeliveryText,
@@ -38,11 +40,7 @@ import { resolveStrandedReplyRecovery } from "./stranded-reply-recovery.js";
 export async function finalizeReplyAgentRun(
   context: FinalizeReplyAgentRunInput,
 ): Promise<ReplyPayload | ReplyPayload[] | undefined> {
-  const initialGoal = context.activeSessionEntry?.goal;
-  // A completed predecessor must not fence a new goal created by this user turn.
-  const initialGoalId =
-    readCreatedGoalContinuationId(context.runId, context.replyOperation) ??
-    (initialGoal?.status === "complete" ? undefined : initialGoal?.id);
+  markReplyRunStep(context.replyOperation, "terminal-accounting-admission");
   const { result, accounting: completedAccounting } = await withAgentTurnCompletion(
     {
       agentId: context.followupRun.run.agentId,
@@ -61,7 +59,9 @@ export async function finalizeReplyAgentRun(
     },
     async (completion) => {
       const current = { ...context, completion };
+      markReplyRunStep(context.replyOperation, "terminal-accounting");
       const accounting = await accountAgentTurn(current);
+      markReplyRunStep(context.replyOperation, "terminal-payloads");
       const prepared = await prepareReplyAgentPayloads({ context: current, accounting });
       if (prepared.kind === "return") {
         const diagnostics = await buildReplyDiagnosticsPayload({
@@ -108,13 +108,16 @@ export async function finalizeReplyAgentRun(
       const { completedSourceReplyDelivery, guardedReplyPayloads, responseUsageLine } = prepared;
       let { activeSessionEntry } = prepared;
 
-      // Prepend verbose operational notices. Model fallback notices are prepared
-      // earlier so they pass through normal reply threading and stream-dedupe.
       let finalPayloads = guardedReplyPayloads;
       const prefixNotices: ReplyPayload[] = [];
 
       if (verboseEnabled && activeIsNewSession) {
-        prefixNotices.push({ text: `🧭 New session: ${followupRun.run.sessionId}` });
+        prefixNotices.push(
+          setReplyPayloadMetadata(
+            { text: `🧭 New session: ${followupRun.run.sessionId}` },
+            { hostNotice: true },
+          ),
+        );
       }
 
       if (autoCompactionCount > 0) {
@@ -123,12 +126,19 @@ export async function finalizeReplyAgentRun(
           sessionKey && activeSessionStore ? activeSessionStore[sessionKey] : undefined;
         if (refreshedSessionEntry) {
           activeSessionEntry = refreshedSessionEntry;
-          refreshQueuedFollowupSession({
-            key: queueKey,
-            previousSessionId,
-            nextSessionId: refreshedSessionEntry.sessionId,
-            nextSessionFile: queueKey,
-          });
+          if (queueKey.trim()) {
+            refreshQueuedFollowupSession({
+              target: resolveFollowupSessionTarget(
+                queueKey,
+                followupRun.run,
+                storePath,
+                current.replyOperation,
+              ),
+              previousSessionId,
+              nextSessionId: refreshedSessionEntry.sessionId,
+              nextSessionFile: queueKey,
+            });
+          }
         }
 
         if (accounting.compactionNotice) {
@@ -178,9 +188,6 @@ export async function finalizeReplyAgentRun(
         finalPayloads = markBeforeAgentRunBlockedPayloads(finalPayloads);
       }
 
-      // Capture only policy-visible final payloads in session store to support
-      // durable delivery retries. Hidden reasoning, message-tool-only replies,
-      // and sendPolicy-denied replies must not become replayable text.
       const isStrandedReplyRetryRun = followupRun.strandedReplyRetry === true;
       if (
         sessionKey &&
@@ -196,7 +203,8 @@ export async function finalizeReplyAgentRun(
           runResult.meta?.finalAssistantVisibleText ?? rawAssistantText ?? "",
         );
         const recovery =
-          prepared.replyCompletion.outcome === "pending"
+          prepared.replyCompletion.outcome === "pending" ||
+          hasPendingAutomationContinuation(runResult.meta)
             ? { kind: "none" as const }
             : resolveStrandedReplyRecovery({
                 base: followupRun,
@@ -242,7 +250,6 @@ export async function finalizeReplyAgentRun(
         const pendingText = recoverySourceReplyPolicy.suppressDelivery
           ? ""
           : (recoverablePendingFinalText ?? "");
-        // Committed text/media needs no second delivery state machine; other parts still do.
         const canUseLocalTranscript =
           isInternalSourceReplyChannel(sessionCtx) && !prepared.reminderNoteAppended;
         const sendableFinalPayloads = recoverySourceReplyPolicy.suppressDelivery
@@ -302,8 +309,6 @@ export async function finalizeReplyAgentRun(
             runtimePolicySessionKey,
             opts,
           });
-          // A reset can rebind the key while the model runs; its replacement must
-          // never inherit the old run's final or advertise an uncommitted intent.
           if (!completion) {
             throw new Error("Pending final delivery has no admitted completion actor");
           }
@@ -359,7 +364,6 @@ export async function finalizeReplyAgentRun(
         timeoutMs: followupRun.run.timeoutMs,
         runtimePolicySessionKey,
       };
-      // The descriptor has no foreground authority; delivery settlement gates its new owner.
       const maintenanceRequest = await prepareSessionMaintenanceRequest({
         prepared: maintenancePrepared,
         followupRun: createSessionMaintenanceFollowup({
@@ -390,12 +394,13 @@ export async function finalizeReplyAgentRun(
       return { result: reply, accounting };
     },
   );
+  markReplyRunStep(context.replyOperation, "turn-successor");
   if (context.sessionKey && context.storePath && context.execution.status === "ok") {
     await enqueueTurnSuccessor({
+      admittedGoalId: context.admittedGoalBudget?.id,
       goalActive: completedAccounting.activeSessionEntry?.goal?.status === "active",
       base: context.followupRun,
       result: completedAccounting.runResult,
-      initialGoalId,
       expectedSession: completedAccounting.expectedSession,
       sessionKey: context.sessionKey,
       storePath: context.storePath,

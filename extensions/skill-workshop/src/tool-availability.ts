@@ -1,4 +1,3 @@
-/** Host-side Workshop access requires an unsandboxed run. */
 export function resolveSkillWorkshopToolConstructionBlock(context: {
   sandboxed?: boolean;
 }): { detail: string; fix: string } | undefined {

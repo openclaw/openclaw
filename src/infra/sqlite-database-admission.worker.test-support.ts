@@ -153,10 +153,8 @@ export function createSqliteWorkerBackend(
       admitSqliteSchema(reader);
       const before = captureSqliteDatabaseAdmissions();
       requestSqliteWorkerOperationAdmission({ stage: "prepare", facts: undefined });
-      // Relaying local knowledge cannot certify the host publication that just happened.
       installSqliteDatabaseAdmissions(captureSqliteDatabaseAdmissions());
       const value = getSqliteDatabaseAdmission(reader, hostFactKey);
-      // An older complete snapshot cannot revoke newer completeness already received.
       installSqliteDatabaseAdmissions(before);
       return { value, lookupMessages: countAbsentHostLookups(reader) };
     }

@@ -14,16 +14,13 @@ import type { ExtensionRelayResource } from "./extension-relay/relay-access.js";
 export type { BrowserTab };
 
 export type BrowserTabTargetOptions = BrowserOperationOptions & {
-  /** Resolve only the raw target-id namespace for an id already selected internally. */
   exactTargetId?: true;
-  /** Revalidate the owner after target preparation, before a new native effect. */
   assertCurrent?: () => void | Promise<void>;
 };
 
 export type ProfileRuntimeState = {
   profile: ResolvedBrowserProfile;
   running: RunningChrome | null;
-  /** Process-memory observation bound to one externally owned browser instance. */
   externalBrowserMode?: {
     browserWebSocketUrl: string;
     headless: Promise<boolean | undefined>;
@@ -33,9 +30,7 @@ export type ProfileRuntimeState = {
     cooldownUntil?: number;
     lastError: string;
   };
-  /** Sticky tab selection when callers omit targetId (keeps snapshot+act consistent). */
   lastTargetId?: string | null;
-  /** Stable, user-facing tab aliases scoped to this profile runtime. */
   tabAliases?: {
     nextTabNumber: number;
     byTargetId: Record<string, { tabId: string; label?: string; url?: string; crashedAt?: number }>;
@@ -48,7 +43,6 @@ export type BrowserServerState = {
   resolved: ResolvedBrowserConfig;
   showOpenedTabs?: boolean;
   profiles: Map<string, ProfileRuntimeState>;
-  /** Running extension relay servers keyed by profile name (extension driver). */
   extensionRelays?: Map<string, ExtensionRelayResource>;
   stopUnhandledRejectionHandler?: () => void;
 };
@@ -59,7 +53,6 @@ export type BrowserOperationOptions = OperatorBrowserPagesOption & {
 };
 
 export type EnsureTabAvailableOptions = BrowserOperationOptions & {
-  /** Allow a target-id-only tab when the caller can continue through Playwright. */
   allowPlaywrightFallback?: boolean;
   preserveWarmup?: boolean;
 };
@@ -90,6 +83,7 @@ export type ProfileContext = {
       signal?: AbortSignal;
       timeoutMs?: number;
       requireDurableOwnership?: boolean;
+      muted?: boolean;
     },
   ) => Promise<BrowserOpenResult>;
   labelTab: (targetId: string, label: string) => Promise<BrowserTab>;

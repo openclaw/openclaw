@@ -28,8 +28,8 @@ type InProcessGatewayDispatchOptions = {
   isWebchatConnect?: GatewayRequestOptions["isWebchatConnect"];
   methodRegistry?: GatewayMethodRegistry;
   onAccepted?: (payload: unknown) => void;
-  /** Observes handler settlement separately from the non-cancelling response deadline. */
   onExecution?: (execution: Promise<void>) => void;
+  onHandlerStart?: () => void;
   onSignalAbort?: () => Promise<void> | void;
   requestIdPrefix?: string;
   prepareDispatchCurrent?: () => Promise<void>;
@@ -66,9 +66,7 @@ export function unwrapGatewayMethodDispatchResponse(
 }
 
 type DispatchDeadline = {
-  /** Wall-clock deadline for diagnostic liveness (consumed with Date.now()). */
   readonly diagnosticDeadlineMs: number;
-  /** Monotonic deadline and clock for timeout computation (consumed by setTimeout). */
   readonly monotonicDeadlineMs: number;
 };
 
@@ -89,7 +87,6 @@ function resolveDispatchAbortError(method: string, signal: AbortSignal): Error {
     : createAbortError(`gateway request aborted for ${method}`, { cause: signal.reason });
 }
 
-/** Reject before a cancelled in-process request can invoke method work. */
 export function throwIfGatewayDispatchAborted(method: string, signal?: AbortSignal): void {
   if (signal?.aborted) {
     throw resolveDispatchAbortError(method, signal);
@@ -154,7 +151,6 @@ async function waitForDispatch<T>(
   }
 }
 
-/** Applies the same non-cancelling deadline used by in-process Gateway dispatch. */
 export async function waitForGatewayDispatch<T>(
   method: string,
   promise: Promise<T>,
@@ -174,7 +170,6 @@ export async function waitForGatewayDispatch<T>(
   );
 }
 
-/** Dispatches one request through the ordinary Gateway router without opening a transport. */
 export async function dispatchGatewayRequestInProcessRaw(
   method: string,
   params: unknown,
@@ -226,6 +221,7 @@ export async function dispatchGatewayRequestInProcessRaw(
               },
               context: options.context,
               methodRegistry: options.methodRegistry,
+              onHandlerStart: options.onHandlerStart,
               prepareDispatchCurrent: options.prepareDispatchCurrent,
               sessionMutationCommitGuard: options.sessionMutationCommitGuard,
               expectedSessionMutationTarget: options.expectedSessionMutationTarget,

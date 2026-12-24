@@ -1,4 +1,3 @@
-import { formatCliCommand } from "../../../cli/command-format.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../../../config/types.plugins.js";
 import { parseClawHubPluginSpec } from "../../../infra/clawhub-spec.js";
@@ -25,6 +24,7 @@ import {
   resolveOfficialExternalPluginId,
   resolveOfficialExternalPluginInstall,
 } from "../../../plugins/official-external-plugin-catalog.js";
+import { formatOfflinePluginUpdateHint } from "../../../plugins/offline-plugin-update-hint.js";
 import { isPayloadMissing } from "../../../plugins/payload-verification.js";
 import {
   detectPluginVersionDrift,
@@ -78,7 +78,6 @@ export function resolveConfiguredPluginRepairVersions(params: {
     installRecords: records,
     config: params.cfg,
   });
-  // A missing payload cannot supply currentVersion to the updater's downgrade guard.
   const newerRecordedPluginIds = new Set(
     updateChannel === "stable" || updateChannel === "beta"
       ? Object.keys(cohortSpecs).filter((pluginId) => {
@@ -110,12 +109,11 @@ export function resolveConfiguredPluginRepairVersions(params: {
           ) {
             return [];
           }
-          // Package-id migrations also change authored policy; the plugin command owns that write.
           if (
             resolveTrustedSourceLinkedOfficialNpmInstall({ pluginId, record })?.replacementPluginId
           ) {
             params.onWarning(
-              `Plugin "${pluginId}" needs a package-id migration. Run ${formatCliCommand(`openclaw plugins update ${cohortSpecs[pluginId]}`, env)}.`,
+              `Plugin "${pluginId}" needs a package-id migration. ${formatOfflinePluginUpdateHint([cohortSpecs[pluginId]], { env })}`,
               pluginId,
             );
             return [];
@@ -146,7 +144,6 @@ export function resolveRecordedInstallCandidate(params: {
             packageName,
       );
     if (officialReleasePackage) {
-      // Formerly bundled plugins have no recorded selector; restore the core's release cohort.
       return { ...params.candidate, versionBoundToOpenClaw: true };
     }
   }
@@ -159,8 +156,6 @@ export function resolveRecordedInstallCandidate(params: {
   const declaredSource = recordedSource
     ? resolvePluginInstallSources(params.candidate, recordedSource)[0]
     : undefined;
-  // Only the admitted cohort repair replaces a recorded target. Its new artifact
-  // uses the declared source's integrity; ordinary payload repair retains both pins.
   const recordedSpec = staleRuntimeRepair
     ? declaredSource?.spec
     : (record?.spec ?? declaredSource?.spec);
@@ -181,7 +176,6 @@ export function resolveRecordedInstallCandidate(params: {
     : params.candidate;
 }
 
-/** Keep stale-runtime pin replacement behind the same repair admission as doctor. */
 export function resolveConfiguredPluginCandidateRepair(params: {
   candidate: DownloadableInstallCandidate;
   records: Record<string, PluginInstallRecord>;
@@ -243,7 +237,6 @@ type ConfiguredNpmPluginTarget = Parameters<typeof resolveNpmInstallSpecsForUpda
   pluginId: string;
 };
 
-/** Metadata-only inventory for the same npm targets used by post-core sync and repair. */
 export async function collectConfiguredNpmPluginTargets(params: {
   config: OpenClawConfig;
   env: NodeJS.ProcessEnv;

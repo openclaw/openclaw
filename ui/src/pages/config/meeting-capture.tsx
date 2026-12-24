@@ -71,6 +71,7 @@ export function MeetingCaptureSettings(props: SettingsProps) {
   const [editedProviderId, setEditedProviderId] = createSignal("");
   const [locatorRequirements, setLocatorRequirements] = createSignal<SourceProvider["autoStart"]>();
   let sourceEditorOpener: HTMLButtonElement | undefined;
+  let sourceProvider: HTMLSelectElement | undefined;
   let editedSource: unknown;
   let sourceDraft: Record<string, unknown> = {};
   let originalLocatorRequirements: SourceProvider["autoStart"];
@@ -93,8 +94,6 @@ export function MeetingCaptureSettings(props: SettingsProps) {
     configProjection.read();
     gatewayProjection.read();
     const configState = context.runtimeConfig.state;
-    // A whole source-array edit cannot safely be built from the parsed snapshot
-    // while the authoritative raw buffer contains a different source list.
     return configState.configFormMode === "raw" && configState.configFormDirty;
   }
   function transcriptConfig() {
@@ -110,8 +109,12 @@ export function MeetingCaptureSettings(props: SettingsProps) {
     return Array.isArray(value) ? value : [];
   }
   function editSource(index: number | "new" | null, opener?: HTMLButtonElement) {
-    // The keyed form survives same-editor clicks. Keep its draft and captured
-    // source together until Cancel, save, or a different editor ends ownership.
+    if (opener) {
+      onSettled(() => {
+        sourceProvider?.form?.scrollIntoView({ block: "start" });
+        sourceProvider?.focus();
+      });
+    }
     if (editing() === index) {
       return;
     }
@@ -157,8 +160,6 @@ export function MeetingCaptureSettings(props: SettingsProps) {
       )?.autoStart;
       return requirements ? { ...existing, ...requirements } : existing;
     };
-    // Returning to the authored source still allows edits after health fails.
-    // Temporary provider choices must not erase its validation or confer availability.
     const originalProviderId = asNullableRecord(editedSource)?.providerId;
     originalLocatorRequirements = retain(originalProviderId, originalLocatorRequirements);
     setLocatorRequirements(
@@ -194,8 +195,6 @@ export function MeetingCaptureSettings(props: SettingsProps) {
       return;
     }
     for (const key of ["providerId", ...SOURCE_FIELDS]) {
-      // Drafts record input events; browser URL sanitization must not turn an
-      // untouched value into an edit. Absent controls still preserve configured fields.
       const draftValue = key === "providerId" ? editedProviderId() : sourceDraft[key];
       if (!data.has(key) || (index !== "new" && draftValue === source[key])) {
         continue;
@@ -227,8 +226,6 @@ export function MeetingCaptureSettings(props: SettingsProps) {
     closeSourceEditor();
   }
   function knownCaptureStatus() {
-    // A pending health refresh retains the last status from the current connection.
-    // Only the original request owner can seed an editor's validation rules.
     const currentResult = result();
     return client() && currentResult?.isCurrent() ? currentResult.status : null;
   }
@@ -278,6 +275,7 @@ export function MeetingCaptureSettings(props: SettingsProps) {
               title={t("meetingCapture.fields.providerId")}
               control={
                 <SettingsSelect
+                  ref={(element) => (sourceProvider = element)}
                   name="providerId"
                   aria-label={t("meetingCapture.fields.providerId")}
                   required
@@ -326,7 +324,6 @@ export function MeetingCaptureSettings(props: SettingsProps) {
                       }
                       value={typeof source?.[key] === "string" ? source[key] : ""}
                       onInput={(event) => {
-                        // Health refreshes can remove metadata; unsaved locators must survive.
                         sourceDraft[key] = event.currentTarget.value;
                       }}
                     />

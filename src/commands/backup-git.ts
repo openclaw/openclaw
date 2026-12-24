@@ -87,8 +87,6 @@ async function resolveCreateDatabases(options: BackupGitCreateOptions) {
       identity: { role: "global" },
     });
   }
-  // Config owns both the current roster and each agent root; durable registry
-  // rows can retain stale paths after an agent moves or is removed.
   for (const { agentId, databasePath } of agents) {
     assertNotUpdateCapturePath(databasePath, resolveStateDir());
     databases.push({ path: databasePath, identity: { role: "agent", agentId } });
@@ -157,8 +155,6 @@ export async function backupGitCreateCommand(runtime: RuntimeEnv, options: Backu
         push: options.push,
       }),
     );
-    // A completed local backup remains successful even when requested remote replication fails;
-    // pushFailed records that durable degradation without discarding the recoverable local commit.
     await recordBackupOutcomeBestEffort(runtime, {
       kind: "git",
       archivePath: repositoryPath,
@@ -177,7 +173,6 @@ export async function backupGitCreateCommand(runtime: RuntimeEnv, options: Backu
       runtime.log(terminalText`Git backup committed: ${result.commit}`);
     }
     if (result.pushWarning) {
-      // Keep escaped line breaks outside URL query values during console redaction.
       const warning = result.pushWarning.split("\n").join(" \\n ");
       runtime.error(terminalText`Warning: Git backup committed, but push failed: ${warning}`);
     }

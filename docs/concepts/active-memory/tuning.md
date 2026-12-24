@@ -1,5 +1,5 @@
 ---
-summary: "How much conversation the sub-agent sees, how eager it is about returning memory, and how its model is resolved."
+summary: "Balance recall quality against speed: query modes, prompt styles, and the recall model."
 read_when:
   - You are tuning recall quality against latency
   - You want a dedicated fast recall model
@@ -8,127 +8,55 @@ title: "Query modes, prompts, and models"
 
 ## Query modes
 
-`config.queryMode` controls how much conversation the blocking sub-agent
-sees. Pick the smallest mode that still answers follow-ups well; grow
-`timeoutMs` as context size grows, from `message` to `recent` to `full`.
+`config.queryMode` sets how much of the conversation recall sees. Use the
+smallest mode that still handles follow-up questions well.
 
-All modes share a 4,000-character budget (UTF-16 code units) for the assembled conversation
-context. The current message takes priority: when it fits, it is kept intact,
-and the remaining space holds the newest eligible history. Older history is
-omitted first, with an explicit marker when only part of the history fits.
-If the current message alone exceeds the
-budget, its beginning and end are kept with a middle-omission marker. This only
-limits the recall sub-agent; the answering model still receives the original
-request.
+<a id="message" />
+<a id="recent" />
+<a id="full" />
 
-<Tabs>
-  <Tab title="message">
-    Only the latest user message is sent.
+| Mode      | Recall sees                                    | Use it for                                                    | Starting `timeoutMs` |
+| --------- | ---------------------------------------------- | ------------------------------------------------------------- | -------------------- |
+| `message` | The latest user message                        | The fastest recall, mainly for stable preferences             | 3000-5000            |
+| `recent`  | The latest message and the last few turns      | Follow-up questions that depend on recent turns. The default. | 15000                |
+| `full`    | The latest message and as much history as fits | Questions that need more history than `recent` keeps          | 15000 or more        |
 
-    ```text
-    Latest user message only
-    ```
-
-    Use when you want the fastest behavior, the strongest bias toward stable
-    preference recall, and follow-up turns do not need conversational
-    context. Start around `3000`-`5000` ms for `config.timeoutMs`.
-
-  </Tab>
-
-  <Tab title="recent">
-    The latest user message plus a small recent conversational tail.
-
-    ```text
-    Recent conversation tail:
-    user: ...
-    assistant: ...
-    user: ...
-
-    Latest user message:
-    ...
-    ```
-
-    Use for a balance of speed and conversational grounding, when follow-up
-    questions often depend on the last few turns. Start around `15000` ms.
-
-  </Tab>
-
-  <Tab title="full">
-    All available conversation history is eligible within the shared budget.
-
-    ```text
-    Full conversation context:
-    user: ...
-    assistant: ...
-    user: ...
-    ...
-    ```
-
-    Use when recall needs more history than the recent-mode turn limits.
-    The newest history that fits is retained. Start around `15000` ms or higher
-    depending on context size.
-
-  </Tab>
-</Tabs>
+Every mode has a 4,000-character limit. Older history is dropped first. If the
+latest message alone is too long, its middle is removed. This affects only
+recall; the model that answers still gets your full message.
 
 ## Prompt styles
 
-`config.promptStyle` controls how eager or strict the sub-agent is about
-returning memory:
+`config.promptStyle` sets how readily recall returns a memory:
 
-| Style             | Behavior                                                                   |
-| ----------------- | -------------------------------------------------------------------------- |
-| `balanced`        | General-purpose default for `recent` mode                                  |
-| `strict`          | Least eager; minimal bleed from nearby context                             |
-| `contextual`      | Most continuity-friendly; conversation history matters more                |
-| `recall-heavy`    | Surfaces memory on softer but still plausible matches                      |
-| `precision-heavy` | Aggressively prefers `NONE` unless the match is obvious                    |
-| `preference-only` | Optimized for favorites, habits, routines, taste, recurring personal facts |
-
-Default mapping when `config.promptStyle` is unset:
-
-```text
-message -> strict
-recent -> balanced
-full -> contextual
-```
-
-An explicit `config.promptStyle` always overrides the mapping.
+| Style             | Behavior                                                      | Default for |
+| ----------------- | ------------------------------------------------------------- | ----------- |
+| `balanced`        | General purpose                                               | `recent`    |
+| `strict`          | Returns the least; ignores most nearby context                | `message`   |
+| `contextual`      | Gives conversation history more weight                        | `full`      |
+| `recall-heavy`    | Accepts weaker but plausible matches                          | -           |
+| `precision-heavy` | Returns nothing unless the match is obvious                   | -           |
+| `preference-only` | Favors tastes, habits, routines, and recurring personal facts | -           |
 
 ## Model fallback policy
 
-If `config.model` is unset, active memory resolves a model in this order:
+Recall uses the first of these that resolves:
 
-```text
-explicit plugin model (config.model)
--> current session model
--> agent primary model
--> optional configured fallback model (config.modelFallback)
-```
+1. `config.model`
+2. The current session model
+3. The agent's primary model
+4. `config.modelFallback`
 
-```json5
-modelFallback: "google/gemini-3-flash"
-```
-
-If nothing in that chain resolves, active memory skips recall for the turn.
-`config.modelFallbackPolicy` is a compatibility field kept for older configs,
-deprecated in v2026.4.12; it no longer changes runtime behavior — `modelFallback` is
-strictly the last resort in the chain above, not a runtime failover that
-swaps in another model when the resolved one errors.
+If none resolves, recall is skipped for that turn. `modelFallback` is not used
+when a resolved model returns an error. `config.modelFallbackPolicy` is
+deprecated and has no effect.
 
 ### Speed recommendations
 
-Leaving `config.model` unset (inherit the session model) is the safest
-default: it follows your existing provider, auth, and model preferences. For
-lower latency, use a dedicated fast model instead — recall quality matters,
-but latency matters more here than on the main answer path, and the tool
-surface is narrow (only memory recall tools).
-
-Good fast-model options:
-
-- `cerebras/gpt-oss-120b`, a dedicated low-latency recall model
-- `google/gemini-3-flash`, a low-latency fallback without changing your primary chat model
-- your normal session model, by leaving `config.model` unset
+Leave `config.model` unset to use your existing provider and auth. For faster
+recall, set a small, fast model such as `cerebras/gpt-oss-120b` or
+`google/gemini-3-flash`. Recall only calls memory tools, so it rarely needs a
+large model.
 
 #### Cerebras setup
 
@@ -155,5 +83,5 @@ Good fast-model options:
 }
 ```
 
-Confirm the Cerebras API key has `chat/completions` access for the chosen
-model — `/v1/models` visibility alone does not guarantee it.
+Check that your Cerebras API key can call `chat/completions` for this model.
+Seeing the model in `/v1/models` is not enough.

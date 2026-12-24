@@ -23,7 +23,6 @@ export function resolveChatPaneDesktopTarget(
   }
   const placement = session.placement;
   if (placement && placement.state !== "local") {
-    // Wait for the active owner; starting or reclaimed sessions do not own a desktop yet.
     if (placement.state !== "active") {
       return null;
     }
@@ -37,7 +36,6 @@ export function resolveChatPaneDesktopTarget(
   if (execNode) {
     return `node:${execNode}`;
   }
-  // A persistent local chat can own a secondary desktop without moving its workspace.
   return session.sessionId && !session.incognito && !isIncognitoSessionKey(session.key)
     ? { sessionKey: session.key, sessionId: session.sessionId, agentId }
     : "gateway";

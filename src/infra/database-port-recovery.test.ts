@@ -79,7 +79,6 @@ describe("database port startup exclusion", () => {
     () => {
       fs.mkdirSync(path.dirname(fixed), { recursive: true });
       expect(spawnSync("mkfifo", [fixed], { timeout: 5_000 }).status).toBe(0);
-      // A child bounds the synchronous hang so a regression cannot strand the test worker.
       const result = spawnSync(
         process.execPath,
         [
@@ -150,7 +149,6 @@ describe("database port startup exclusion", () => {
   });
 });
 
-// Private POSIX modes and directory fsync are required for manifest publication.
 describe.skipIf(process.platform === "win32")("durable port manifest lifecycle", () => {
   it("writes private revisions, allows complete, then archives before clearing the guard", () => {
     write();
@@ -179,7 +177,6 @@ describe.skipIf(process.platform === "win32")("durable port manifest lifecycle",
   it.each(["dev", "ino"] as const)(
     "preserves signed Node %s identities and still rejects a changed root",
     (field) => {
-      // Azure NFS inode 16140959063787438087 is exposed by Node as this signed value.
       const observed = "-2305785009922113529";
       let current = BigInt(observed);
       const lstat = fs.lstatSync;

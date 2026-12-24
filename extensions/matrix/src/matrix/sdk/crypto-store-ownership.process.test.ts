@@ -66,7 +66,6 @@ describe("Matrix crypto-store ownership across processes", () => {
       try {
         return await open(...args);
       } finally {
-        // Native exclusive create reports contention before opening the existing lock for reading.
         if (args[0] === `${snapshotPath}.owner.lock`) {
           contention.resolve();
         }

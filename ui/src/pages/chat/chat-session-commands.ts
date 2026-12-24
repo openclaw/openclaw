@@ -9,7 +9,6 @@ import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.t
 
 const pendingRefreshes = new WeakMap<ChatPageHost, object>();
 
-/** Agent metadata cannot represent a session's project skills or per-chat selections. */
 function resolveSessionSkillScope(host: ChatPageHost): string | undefined {
   const row = selectedChatSessionRow(host);
   return row && (row.worktree || row.spawnedCwd || row.toolOverrides)
@@ -65,7 +64,6 @@ export function applyChatMetadataCommands(host: ChatPageHost, result: ChatMetada
     };
     return;
   }
-  // A republished agent catalog (config or skill change) also retires the session's copy.
   invalidateSessionSlashCommands(host.client, {
     agentId: resolveChatAgentId(host) ?? undefined,
     sessionKey: host.sessionKey,

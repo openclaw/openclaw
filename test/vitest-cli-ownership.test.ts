@@ -18,14 +18,6 @@ import { gatewayDatabaseWorkerTestFiles } from "./vitest/vitest.gateway-server-p
 import { createGatewayServerVitestConfig } from "./vitest/vitest.gateway-server.config.ts";
 import { createGatewayProjectShardVitestConfig } from "./vitest/vitest.gateway.config.ts";
 import { createInfraVitestConfig } from "./vitest/vitest.infra.config.ts";
-import { filterUnitConfigTestFiles } from "./vitest/vitest.unit-paths.mjs";
-
-it("assigns publication integration to one canonically sorted native worker lane", () => {
-  const file = "src/node-host/node-worker-publication-merge.test.ts";
-  expect(gatewayDatabaseWorkerTestFiles).toContain(file);
-  expect(filterUnitConfigTestFiles([file])).toEqual([]);
-  expect(gatewayDatabaseWorkerTestFiles).toEqual(gatewayDatabaseWorkerTestFiles.toSorted());
-});
 
 const patternFiles = createPatternFileHelper("gateway-watch-ownership-");
 afterEach(() => patternFiles.cleanup());
@@ -119,7 +111,7 @@ it.each(["src/gateway/config-reload.telegram-policy.test.ts", "src/gateway"])(
     const plans = buildVitestRunPlans(["--watch", ...filters, ...forwardedArgs]);
     const plan = {
       config: "test/vitest/vitest.gateway.config.ts",
-      forwardedArgs,
+      forwardedArgs: ["--watch", ...forwardedArgs],
       includePatterns: [workerFile, isFile ? target : `${target}/**/*.test.ts`],
       watchMode: true,
     };

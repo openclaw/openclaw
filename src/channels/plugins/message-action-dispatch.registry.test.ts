@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { getPluginInstance } from "../../plugins/plugin-instance-scope.js";
 import { projectPluginContributions } from "../../plugins/registry-contributions.js";
-import { revokePluginRecord } from "../../plugins/registry-lifecycle.js";
+import { markPluginRecordBorrowed, revokePluginRecord } from "../../plugins/registry-lifecycle.js";
 import { createTestPluginRegistry } from "../../plugins/registry-runtime.test-helpers.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
+import { withPluginRuntimeGenerationRegistryScope } from "../../plugins/runtime/generation-state.js";
 import { createPluginRecord } from "../../plugins/status.test-fixtures.js";
 import {
   captureChannelReadAuthority,
@@ -91,6 +93,28 @@ describe("agent-authored controls", () => {
       buttons("::pick:a"),
       buttons("::::pick:a"),
     ]);
+  });
+
+  it("sanitizes thread-reply captions on direct plugin dispatch without mutating caller params", async () => {
+    const { dispatch, handleRootAction } = scopedReader(false);
+    const fenced = 'Example:\n```text\n[tool:read] {"path":"sample.txt"}\n```';
+    const citation = {
+      to: "recipient",
+      caption: "v2026.5.20 note \ue200cite\ue202turn2view0\ue201",
+    };
+    const toolOnly = { to: "recipient", caption: '[tool:read] {"path":"sample.txt"}' };
+    const mixedCode = { to: "recipient", caption: `${fenced}\n[tool:read] {"path":"drop.txt"}` };
+    await dispatch({ action: "thread-reply", params: citation });
+    await dispatch({ action: "thread-reply", params: toolOnly });
+    await dispatch({ action: "thread-reply", params: mixedCode });
+    expect(handleRootAction.mock.calls.map(([ctx]) => ctx.params.caption)).toEqual([
+      "v2026.5.20 note",
+      "",
+      `${fenced}\n`,
+    ]);
+    expect(citation.caption).toContain("turn2view0");
+    expect(toolOnly.caption).toContain("[tool:read]");
+    expect(mixedCode.caption).toContain("drop.txt");
   });
 });
 
@@ -460,7 +484,7 @@ describe("scheduled message write declaration", () => {
       },
     };
     await expect(dispatchChannelMessageAction(fixture.context)).rejects.toThrow(
-      "I did not edit the configured-reader channel. An agent created this automation in a conversation, so it cannot change channel settings. Ask the Gateway owner to create it in the Control UI or with the openclaw CLI.",
+      "OpenClaw did not edit the configured-reader channel. An agent created this automation in a conversation, so it cannot change channel settings. Ask the Gateway owner to create it in the Control UI or with the openclaw CLI.",
     );
     expect(fixture.handleAction).not.toHaveBeenCalled();
   });
@@ -500,6 +524,39 @@ describe("scheduled message write declaration", () => {
       expect(fixture.handleAction).toHaveBeenCalledTimes(outcome === "sent" ? 1 : 0);
     },
   );
+
+  it("uses the handoff registry when a scheduled write was prepared without a scope", async () => {
+    const fixture = registerWriter();
+    const { assertTargetAuthorityCurrent } = await prepareExternalMessageActionTargetForResolution(
+      fixture.context,
+    );
+    const scoped = registerOfficial({ activate: false });
+    expect(() =>
+      withPluginRuntimeRegistryScope(scoped.owner.registry, () => assertTargetAuthorityCurrent?.()),
+    ).toThrow("reloaded during alias resolution");
+    expect(fixture.handleAction).not.toHaveBeenCalled();
+  });
+
+  it("keeps a scheduled write's Gateway registration inside a borrowed provider view", async () => {
+    const fixture = registerWriter({ origin: "bundled" });
+    const { registry } = fixture.owner;
+    getPluginInstance(fixture.record)!.run(fixture.register);
+    const prepared = createEmptyPluginRegistry();
+    prepared.plugins.push(fixture.record);
+    markPluginRecordBorrowed(prepared, fixture.record);
+    projectPluginContributions(registry, fixture.record, prepared);
+    fixture.handleAction.mockImplementation(async (ctx) => {
+      ctx.assertDirectAdapterHandoff?.();
+      return receipt;
+    });
+    await expectDelivery(
+      withPluginRuntimeGenerationRegistryScope(prepared, () =>
+        withPluginRuntimeRegistryScope(registry, () =>
+          dispatchChannelMessageAction(fixture.context),
+        ),
+      ),
+    );
+  });
 
   it("stops a pending request after its plugin authority ends", async () => {
     const fixture = registerWriter();

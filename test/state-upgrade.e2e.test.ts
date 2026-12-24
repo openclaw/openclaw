@@ -1,5 +1,3 @@
-// Start this build's Gateway on real prior-release state and prove that
-// in-place migration preserves user data.
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -12,20 +10,14 @@ import { createOpenClawTestInstance } from "./helpers/openclaw-test-instance.js"
 
 const corpusDir = fileURLToPath(new URL("./fixtures/state-corpus-populated/", import.meta.url));
 
-// Values retired by the existing migration and startup owners.
 const CHAIN_RETIRED_VALUES = new Set([
-  // Native CLI-shaped OAuth profiles are read from the CLI, not stored.
   "anthropic:claude-cli",
   "fixture-cli-access",
-  // Pending pairing requests expire; delivery rows leave `queued` once the Gateway drains them.
   "corpus-device-1",
   "queued ",
-  // The running Gateway consumes its one-shot restart sentinel.
   "Synthetic restart",
 ]);
 
-// The corpus stores its synthetic device keys as `PRIVATE_KEY` so the repository
-// private-key scanner passes; restore the PEM marker before the Gateway reads them.
 function restoreCorpusDeviceKeys(stateDir: string): void {
   const deviceJson = path.join(stateDir, "identity", "device.json");
   if (fs.existsSync(deviceJson)) {
@@ -60,7 +52,6 @@ function sqliteFiles(root: string): string[] {
 
 const sha256 = (file: string) => createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 
-/** Every text value in the upgraded tree, excluding preserved generations, logs and diagnostics. */
 function upgradedText(stateDir: string): string {
   const parts: string[] = [];
   for (const { dirent, relativePath } of listDirectoryTreeStrictSync(stateDir)) {
@@ -93,9 +84,7 @@ function upgradedText(stateDir: string): string {
                 .join(" "),
             );
           }
-        } catch {
-          // Virtual-table internals need their module; content tables are read above.
-        }
+        } catch {}
       }
     } finally {
       db.close();
@@ -122,15 +111,11 @@ function installCorpus(instance: Instance, release: string, gatewayOverride = {}
     force: true,
   });
   restoreCorpusDeviceKeys(instance.stateDir);
-  // The corpus was written in a container as /home/fixture.
   const corpus = fs
     .readFileSync(path.join(instance.stateDir, "openclaw.json"), "utf8")
     .replaceAll("/home/fixture/.openclaw", instance.stateDir)
     .replaceAll("/home/fixture", instance.homeDir);
   const config = JSON.parse(corpus);
-  // The corpus plugin was installed from a path that exists only in the generator
-  // container; with it configured, Doctor (in place or here) defers the 7.x session
-  // import until the plugin converges.
   delete config.plugins?.entries?.["corpus-plugin"];
   fs.writeFileSync(
     instance.configPath,
@@ -149,7 +134,6 @@ describe("Gateway start upgrades prior-release state in place", () => {
       startTimeoutMs: 300_000,
     });
     try {
-      // An invalid combination Doctor cannot repair, so the start is refused.
       installCorpus(instance, "2026.10.10", { bind: "lan", tailscale: { mode: "serve" } });
       const files = [instance.configPath, ...sqliteFiles(instance.stateDir)];
       const before = files.map(sha256);
@@ -175,7 +159,6 @@ describe("Gateway start upgrades prior-release state in place", () => {
       try {
         installCorpus(instance, release);
         await instance.startGateway();
-        // Canonical readers serve the upgraded data through the Gateway.
         const call = async (method: string, params: object = {}): Promise<string> => {
           const result = await instance.cli([
             "gateway",
@@ -209,7 +192,6 @@ describe("Gateway start upgrades prior-release state in place", () => {
         }
         await instance.stopGateway();
 
-        // Every value the release wrote is still stored outside diagnostics after the upgrade.
         const text = upgradedText(instance.stateDir);
         const missing = Object.values(manifest.verification)
           .flat()

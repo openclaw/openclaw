@@ -86,13 +86,12 @@ export function availableLinkPreviewReaders(
   );
 }
 
-/** Register before native routing so plugin-supported links have one destination on every host. */
 export function startLinkReaderRouting(
   snapshot: () => ApplicationGatewaySnapshot,
-  options: { shouldOpenExternally?: () => boolean } = {},
+  options: { shouldOpenExternally?: (hostname: string) => boolean } = {},
 ) {
   const handleClick = (event: MouseEvent) => {
-    if (options.shouldOpenExternally?.() || !shouldHandleNavigationClick(event)) {
+    if (!shouldHandleNavigationClick(event)) {
       return;
     }
     const gateway = snapshot();
@@ -105,6 +104,7 @@ export function startLinkReaderRouting(
     );
     if (
       !anchor ||
+      options.shouldOpenExternally?.(anchor.hostname) ||
       !path.some(
         (element) => element instanceof Element && element.localName === "openclaw-app-shell",
       ) ||
@@ -123,8 +123,6 @@ export function startLinkReaderRouting(
           ? "keyboard"
           : undefined
       : undefined;
-    // Prevent navigation only after the shell accepts the request. Unmounted
-    // shells and unavailable surfaces must leave the ordinary link working.
     const request = new CustomEvent<LinkReaderPanelToggleDetail>(LINK_READER_PANEL_TOGGLE_EVENT, {
       cancelable: true,
       detail: {

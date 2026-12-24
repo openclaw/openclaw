@@ -56,7 +56,6 @@ export async function createObservedWorkerThreads() {
         observer.workers.add(this);
         const postMessage = this.postMessage.bind(this);
         this.postMessage = (message: unknown, transferList) => {
-          // Observe the real task's parent port before transfer; the native worker and FIFO stay real.
           const task = message as {
             input: { input: SessionTranscriptReconcileWorkerInput; port: MessagePort };
             taskId: number;
@@ -131,7 +130,6 @@ export function holdReconcileAck(
     plannerLeases,
     threadId: () => worker?.threadId,
     release: () => {
-      // A targeted lifecycle fence releases permanently; unscoped callers may hold later plans.
       released = sessionId !== undefined;
       release?.();
     },

@@ -11,7 +11,6 @@ import {
   type DockerPersistentExecTarget,
 } from "./persistent-exec.types.js";
 
-/** The existing registry provider envelope retains the daemon after stream custody ends. */
 export function dockerPersistentTargetToEngineTarget(
   target: DockerPersistentExecTarget,
 ): SandboxContainerEngineTarget {
@@ -82,7 +81,6 @@ export async function resolveLocalDockerEndpoint(signal: AbortSignal): Promise<s
   return endpoint.startsWith("unix:///") ? endpoint : undefined;
 }
 
-/** Resolve before allocating the backend; unsupported transports retain ordinary exec only. */
 export async function captureDockerPersistentTarget(): Promise<
   DockerPersistentExecTarget | undefined
 > {

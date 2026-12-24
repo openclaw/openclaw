@@ -76,9 +76,12 @@ export type PreparedToolCallExecution =
   | { kind: "immediate"; outcome: ExecutedToolCallOutcome }
   | ReadyToolCallExecution;
 
-function interruptedResult(result?: AgentToolResult<unknown>): AgentToolResult<unknown> {
+export function interruptedResult(
+  result?: AgentToolResult<unknown>,
+  text = USER_TOOL_INTERRUPTION_MESSAGE,
+): AgentToolResult<unknown> {
   return {
-    content: [...(result?.content ?? []), { type: "text", text: USER_TOOL_INTERRUPTION_MESSAGE }],
+    content: [...(result?.content ?? []), { type: "text", text }],
     details: { status: "interrupted", reason: "user_steer", partialResult: result?.details },
   };
 }
@@ -102,8 +105,8 @@ export async function prepareToolCallExecution(
     ...executionContext,
     pendingInput: pendingInput
       ? {
-          hasPending: () =>
-            acceptingUpdates && !signal?.aborted && pendingInput?.hasPending() === true,
+          hasPending: (kind) =>
+            acceptingUpdates && !signal?.aborted && pendingInput?.hasPending(kind) === true,
           subscribe: (listener) => {
             if (!acceptingUpdates || signal?.aborted || !pendingInput) {
               return () => {};
@@ -207,9 +210,10 @@ export async function prepareToolCallExecution(
             };
           }
           try {
-            // Hooks finish rewriting args before this prepared source can launch.
             interruption?.ready(
               canInterrupt === true || (typeof canInterrupt === "function" && canInterrupt(args)),
+              args,
+              pendingInput,
             );
             const result = await run(() => {
               try {
@@ -401,7 +405,6 @@ export async function launchParallelToolCalls(
       finish();
       return;
     }
-    // Package declarations target ES2023, which lacks Promise.withResolvers.
     let resolvePreparation = () => {};
     preparations.push(
       new Promise<void>((resolve) => {
@@ -417,8 +420,6 @@ export async function launchParallelToolCalls(
       if (launchState.outcome) {
         result.started.push({ ...current, outcome: launchState.outcome });
       }
-      // Advance only from the source-start callback so started bodies overlap in order;
-      // pre-source completion advances below.
       queueMicrotask(launchNext);
     };
     const outcome = current.entry.execution.execute(onStart);
@@ -443,7 +444,6 @@ export async function launchParallelToolCalls(
   };
   launchNext();
   await done;
-  // Already-invoked sources retain custody until they start or settle, even after a sibling fails.
   await Promise.all(preparations);
   return result;
 }

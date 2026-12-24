@@ -87,7 +87,6 @@ export function mintDesktopObserverToken(params: {
   audio?: DesktopAudioSource;
 }) {
   const { nowMs, audio: source, ...payload } = params;
-  // Audio is gated on the screen authentication result, not possession of its token.
   const audio =
     source && params.preauth
       ? mintDesktopAudioObserver({ source, requester: params.requester })
@@ -179,7 +178,6 @@ class WebSocketPreauthPeer extends RfbPreauthBuffer implements RfbPreauthPeer {
   }
 }
 
-/** Upgrades one authenticated observer token into a raw bidirectional RFB stream. */
 export function handleDesktopObserveUpgrade(
   req: IncomingMessage,
   socket: Duplex,
@@ -220,12 +218,10 @@ export function handleDesktopObserveUpgrade(
       ws.close(1013, "desktop stream unavailable");
       return;
     }
-    // View-only is enforced here at the RFB message boundary; the UI setting is only UX.
     const observer = deps.registry.attachObserver(entry.sourceKey, {
       control: entry.control,
       operatorName: entry.requester?.operatorName,
       ownerEpoch: entry.ownerEpoch,
-      // Retire the stream and keepalive before the close handshake can wait on a paused peer.
       close: (code, reason) => closeBoth(code, reason, "owner-close"),
     });
     if (!observer) {
@@ -254,7 +250,6 @@ export function handleDesktopObserveUpgrade(
       if (closeCause) {
         return;
       }
-      // Keep the first cleanup decision when its destroyed stream emits a later close.
       closeCause = { trigger, code };
       entry.audio?.close();
       entry.requester?.signal?.removeEventListener("abort", onRequesterGone);
@@ -265,7 +260,6 @@ export function handleDesktopObserveUpgrade(
       resumeTimer = undefined;
       observer.release();
       desktopSocket.off("drain", resumeWebSocket);
-      // A blocked desktop cannot drain, but the browser must still acknowledge close.
       ws.resume();
       desktopSocket.destroy();
       if (ws.readyState === NpmWebSocket.OPEN || ws.readyState === NpmWebSocket.CONNECTING) {

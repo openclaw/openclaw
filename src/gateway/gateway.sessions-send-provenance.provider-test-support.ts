@@ -71,7 +71,7 @@ export function toolResult(body: Record<string, unknown>): Record<string, unknow
   }
 }
 
-export function lastUserText(body: Record<string, unknown>): string {
+export function lastUserText(body: Record<string, unknown>, includeRuntimeContext = false): string {
   const input = Array.isArray(body.input) ? body.input : [];
   for (let index = input.length - 1; index >= 0; index -= 1) {
     const item = input[index];
@@ -88,7 +88,9 @@ export function lastUserText(body: Record<string, unknown>): string {
                 : [],
             )
             .join("\n");
-    // Runtime carriers can quote child tasks after the actual source input.
+    if (includeRuntimeContext && content.trim()) {
+      return content;
+    }
     const text = stripInternalRuntimeContext(content);
     if (
       /PROVENANCE_(?:SOURCE|TARGET|INCUMBENT|BOOTSTRAP)_|Agent-to-agent (?:announce|reply) step[.:]/.test(

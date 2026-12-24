@@ -72,7 +72,6 @@ export async function resolveSshConfig(
     args.push("-i", opts.identity.trim());
   }
   const userHost = target.user ? `${target.user}@${target.host}` : target.host;
-  // Use "--" so userHost can't be parsed as an ssh option.
   args.push("--", userHost);
 
   try {

@@ -238,8 +238,6 @@ it("windows large catalogs without losing keyboard traversal, reordered cards, o
   setItems(entries);
   await nextFrame();
   expect(card(boundary)).toBe(retainedCard);
-  // Native keyed moves also blur on the unwindowed catalog; preserve the node
-  // without adding a separate focus-restoration policy to the windowing owner.
   focused.focus();
   expect(document.activeElement).toBe(focused);
 
@@ -288,7 +286,6 @@ it("windows large catalogs without losing keyboard traversal, reordered cards, o
     expect(first.height).toBeCloseTo(compactHeight);
     expect(nextRow.getBoundingClientRect().top).toBeGreaterThanOrEqual(first.bottom);
   });
-  // Focus traversal leaves a later row active. Measure the first two rows from the top.
   find('input[type="search"]').focus({ preventScroll: true });
   container.style.width = "360px";
   await page.viewport(390, 844);
@@ -443,7 +440,6 @@ it.each([263, 362])(
       }
       expect(name.textContent).toBe(entry.catalog.name);
       expect(publisher.textContent).toBe("@" + entry.catalog.author);
-      // A large progress button moves to the next line rather than reducing the name to a column of letters.
       if (button.top < text.bottom) {
         expect(text.right).toBeLessThanOrEqual(button.left);
       } else {
@@ -688,9 +684,7 @@ it.each([390, 768, 1366, 1440])(
     }
     expect(gap()).toBeGreaterThanOrEqual(20);
     expect(gap()).toBeLessThanOrEqual(32);
-    await expect
-      .element(page.getByRole("heading", { name: "MCP servers", exact: true }))
-      .toBeVisible();
+    await expect.element(page.getByRole("heading", { name: "Apps", exact: true })).toBeVisible();
     expect(container.querySelector("details")).toBeNull();
     expect(container.textContent).not.toContain("OAuth");
     const closedGap = gap();
@@ -700,7 +694,7 @@ it.each([390, 768, 1366, 1440])(
     const dialog = page.getByRole("dialog", { name: "workspace", exact: true });
     await expect.element(dialog.getByText("OAuth", { exact: true })).toBeVisible();
     for (const value of [
-      "streamable-http",
+      "Streamable HTTP",
       "documents.read documents.write",
       "Connect your workspace in OpenClaw.",
     ]) {
@@ -730,7 +724,7 @@ it.each([390, 768, 1366, 1440])(
     await expect.element(row).toHaveFocus();
     expect(document.querySelector("openclaw-modal-dialog")).toBeNull();
     await userEvent.keyboard("{Enter}");
-    await expect.element(dialog).toBeVisible();
+    await expect.element(dialog).toHaveAttribute("data-phase", "open");
     await dialog.getByRole("button", { name: "Close", exact: true }).click();
     await expect.element(row).toHaveFocus();
     expect(document.querySelector("openclaw-modal-dialog")).toBeNull();

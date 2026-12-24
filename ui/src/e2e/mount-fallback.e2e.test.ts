@@ -7,7 +7,11 @@ import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { serveControlUiStartupRequest } from "../../../src/gateway/control-ui-availability.js";
 import { inlineControlUiStatusSidebar } from "../../config/control-ui-status-sidebar.ts";
-import { pauseVirtualClock, type ControlUiE2eServer } from "../test-helpers/control-ui-e2e.ts";
+import {
+  controlUiBundledSettingsStorageKey,
+  pauseVirtualClock,
+  type ControlUiE2eServer,
+} from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const indexHtmlPath = path.resolve(
@@ -79,6 +83,13 @@ async function startRegisteredElementFixture(): Promise<ControlUiE2eServer> {
   };
 }
 
+async function seedAbsolutely(page: Page, themeMode: "dark" | "light") {
+  await page.addInitScript(({ key, value }) => localStorage.setItem(key, value), {
+    key: controlUiBundledSettingsStorageKey(registeredElementSuite.server.baseUrl),
+    value: JSON.stringify({ theme: "absolutely", themeMode }),
+  });
+}
+
 async function preparePage(page: Page): Promise<void> {
   await page.addInitScript(
     ({ loadKey, renderedEvent, renderKey }) => {
@@ -97,8 +108,6 @@ async function preparePage(page: Page): Promise<void> {
 }
 
 async function exhaustMountRecovery(page: Page): Promise<void> {
-  // Every document gets a fresh grace period; only three recovery navigations
-  // are allowed before a broken bundle must leave the terminal fallback visible.
   for (let recovery = 1; recovery <= 3; recovery += 1) {
     const navigation = page.waitForNavigation({ waitUntil: "domcontentloaded" });
     await page.clock.runFor(12_001);
@@ -163,12 +172,7 @@ registeredElementSuite.define(() => {
         path.join(path.dirname(indexHtmlPath), "public/themes/absolutely.css"),
       );
       await registeredElementSuite.withPage(pageOptions, async ({ page }) => {
-        await page.addInitScript((mode) => {
-          localStorage.setItem(
-            "openclaw.control.settings.v1",
-            JSON.stringify({ theme: "absolutely", themeMode: mode }),
-          );
-        }, themeMode);
+        await seedAbsolutely(page, themeMode);
         await page.route("**/themes/absolutely.css", (route) =>
           route.fulfill({ contentType: "text/css", body: palette }),
         );
@@ -200,21 +204,14 @@ registeredElementSuite.define(() => {
   it("keeps the desktop rail in place when the download stalls", async () => {
     await registeredElementSuite.withPage(pageOptions, async ({ page }) => {
       await preparePage(page);
-      await page.addInitScript(() => {
-        localStorage.setItem(
-          "openclaw.control.settings.v1",
-          JSON.stringify({ theme: "absolutely", themeMode: "dark" }),
-        );
-      });
+      await seedAbsolutely(page, "dark");
       await page.route("**/themes/absolutely.css*", (route) =>
         route.fulfill({
           contentType: "text/css",
           body: ':root[data-theme="absolutely"] { --bg-content: #1b1b1a; --text-strong: #e8e8e2; }',
         }),
       );
-      await page.route("**/src/main.ts", () => {
-        // The entry request stays pending until the browser closes the page.
-      });
+      await page.route("**/src/main.ts", () => {});
       await page.goto(registeredElementSuite.server.baseUrl, { waitUntil: "commit" });
       const bootSidebar = page.locator("#openclaw-boot-shell .status-sidebar");
       const fallbackSidebar = page.locator("#openclaw-mount-fallback .status-sidebar");

@@ -101,8 +101,10 @@ export async function runBrowserNativeHost(params: {
   callerOrigin: string;
   expectedOrigins: string[];
   input: AsyncIterable<Buffer>;
-  buildPairing: (boundProfile?: string) => Promise<{ pairingString: string; topology: string }>;
-  /** Ensure the standalone extension relay daemon is running (ensure_relay op). */
+  buildPairing: (
+    boundProfile?: string,
+    authVersion?: 3,
+  ) => Promise<{ pairingString: string; topology: string }>;
   ensureRelay: (port: number) => Promise<BrowserNativeRelayEnsureStatus>;
   stateDir?: string;
 }): Promise<BrowserNativeBootstrapResponse> {
@@ -117,7 +119,6 @@ export async function runBrowserNativeHost(params: {
         if (process.platform === "win32") {
           const { validateWindowsNativeContext } = await import("./extension-windows-host.js");
           boundProfile = await validateWindowsNativeContext(params);
-          // Windows was admitted against its fixed Known Folder generation, not the POSIX state root.
           if (!params.expectedOrigins.includes(params.callerOrigin)) {
             throw new Error("origin forbidden");
           }
@@ -140,7 +141,7 @@ export async function runBrowserNativeHost(params: {
           const relay = await params.ensureRelay(decoded.request.relayPort);
           response = { v: 1, ok: true, nonce: decoded.request.nonce, relay };
         } else {
-          const pairing = await params.buildPairing(boundProfile);
+          const pairing = await params.buildPairing(boundProfile, decoded.request.authVersion);
           response =
             pairing.topology === "direct-remote"
               ? { v: 1, ok: false, code: "manual_required" }

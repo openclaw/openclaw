@@ -29,8 +29,6 @@ export function createComposerMobileInteraction(
     PHONE_COMPOSER_QUERY,
     globalThis.matchMedia(PHONE_COMPOSER_QUERY).matches,
   );
-  // Pane props refresh when the host consumes editing. Only changed scope/mode
-  // values may reset this local interaction state, not that props invalidation.
   const [editing, setEditing] = createSignal(() => {
     editingScope();
     mobileComposer();
@@ -65,10 +63,13 @@ export function createComposerMobileInteraction(
     setEditing(next);
   };
   const mobileEditing = createMemo(() => mobileComposer() && editing());
-  // Drawer navigation also serves wider windows; only phones rest on one line.
-  // A typed draft keeps the open surface and its controls after leaving the editor.
   const mobileResting = createMemo(
-    () => mobileComposer() && phoneLayout() && !editing() && !context().visibleDraft.trim(),
+    () =>
+      mobileComposer() &&
+      phoneLayout() &&
+      !editing() &&
+      !props.composerControls?.model.modelPickerOpen &&
+      !context().visibleDraft.trim(),
   );
   const editingTransition = createMemo(
     () => ({
@@ -78,7 +79,6 @@ export function createComposerMobileInteraction(
       keyboardNavigation: keyboardNavigation(),
       onChange: props.onComposerEditingChange,
     }),
-    // Prepare current facts without republishing editing on unrelated prop updates.
     { equals: (previous, next) => previous.editing === next.editing },
   );
   const keyboardTransition = createMemo(
@@ -87,7 +87,6 @@ export function createComposerMobileInteraction(
   );
   let previousEditing: ReturnType<typeof editingTransition> | undefined;
   let previousKeyboard: ReturnType<typeof keyboardTransition> | undefined;
-  // Only these nonvisual lifetimes change; the composer DOM and animation owner stay mounted.
   const lifecycle = (
     <>
       <Show when={editingTransition()} keyed>
@@ -127,8 +126,6 @@ export function createComposerMobileInteraction(
                     { duration: 180, easing: "cubic-bezier(0.32, 0.72, 0, 1)" },
                   ),
                 ];
-                // The compact hint and editor have different text origins. Reveal the
-                // hint after the surface settles instead of carrying it through that jump.
                 const hint = placeholder();
                 if (hint) {
                   inputReveals.push(
@@ -167,10 +164,8 @@ export function createComposerMobileInteraction(
     }
     const insideEditor = (target: Node | null) =>
       containsComposed(composerInput() ?? undefined, target) || ownedOverlay(target);
-    // Floating cards share the gesture surface without starting editor interaction.
     const insideComposer = (target: Node | null) =>
       containsComposed(shell(), target) ||
-      // Collapsing on pointerdown would move Latest before its click can activate.
       containsComposed(props.getScrollToLatestElement?.() ?? undefined, target) ||
       ownedOverlay(target, shell());
     const editable = (target: Node | null) =>
@@ -200,15 +195,11 @@ export function createComposerMobileInteraction(
             return;
           }
           const origin = event.composedPath()[0];
-          // The editor forwards pointer events through its hidden raw-value port.
-          // Those controller events must not replace the visible gesture target.
           if (origin === state.composerTextarea && state.composerTextarea?.hidden) {
             return;
           }
           pointerOrigin = origin;
           setKeyboardNavigation(false);
-          // Focus during the tap, before expansion moves the native hit target.
-          // iOS needs this user gesture to open the software keyboard.
           if (
             event.button === 0 &&
             isEditorTarget(pointerOrigin) &&
@@ -223,7 +214,6 @@ export function createComposerMobileInteraction(
             if (!insideComposer(origin)) {
               changeEditing(false);
             } else if (event.pointerType === "touch" && isAndroidBrowserPlatform()) {
-              // Android can dismiss the keyboard before the compatibility mousedown.
               preserveComposerActionTarget(event);
             }
           }
@@ -234,9 +224,6 @@ export function createComposerMobileInteraction(
         doc,
         "mousedown",
         (event) => {
-          // Chrome hit-tests the compatibility mouse events after touchend. The
-          // keyboard can move the entire composer before then; click is too
-          // late to prevent mousedown's default action from blurring the editor.
           if (retargetedEditorTap(event)) {
             event.preventDefault();
           }
@@ -247,8 +234,6 @@ export function createComposerMobileInteraction(
         doc,
         "click",
         (event) => {
-          // Expansion can move the toolbar under the first textarea tap. That tap
-          // belongs to the editor, never to the action now occupying its position.
           if (retargetedEditorTap(event)) {
             event.preventDefault();
             event.stopPropagation();
@@ -294,9 +279,6 @@ export function createComposerMobileInteraction(
         doc,
         "focusout",
         (event) => {
-          // Picker focus can pass through the document before reaching its
-          // control. Only an actual outside target ends editing; outside taps
-          // are handled by pointerdown even when they have no focus target.
           const next = event.relatedTarget;
           if (!next || next === doc.body || next === doc.documentElement) {
             return;
@@ -321,8 +303,6 @@ export function createComposerMobileInteraction(
     ];
     if (props.mobileComposer && insideEditor(doc.activeElement) && editable(doc.activeElement)) {
       changeEditing(true);
-      // A composer that mounts focused (a handed-off boot draft) never showed
-      // its compact form; opening it must not animate from that height.
       previousInputHeight = undefined;
     }
     return () => {

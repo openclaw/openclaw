@@ -42,7 +42,7 @@ export function createLiveSessionContext(client: GatewayBrowserClient) {
   return { connection, sessions, context: createContext(connection.gateway, sessions) };
 }
 
-export type TestSessionsPage = HTMLElement &
+type TestSessionsPage = HTMLElement &
   SessionsPageOwner["actions"] &
   ReturnType<SessionsPageOwner["view"]> & {
     readonly context: ApplicationContext;
@@ -254,11 +254,12 @@ export function createManagedSessions(overrides: Partial<SessionCapability> = {}
 export function createContext(
   gateway: ApplicationContext["gateway"],
   sessions: SessionCapability,
+  search = "",
 ): ApplicationContext {
   const subscribe = () => () => undefined;
   return {
     basePath: "",
-    router: { getState: () => ({ matches: [] }) },
+    router: { getState: () => ({ matches: [], location: { pathname: "/sessions", search } }) },
     gateway,
     navigation: createNavigationPreferencesFixture(),
     sessions,

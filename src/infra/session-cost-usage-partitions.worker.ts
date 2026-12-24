@@ -7,6 +7,7 @@ import { bindSessionUsageSourceFacts } from "../config/sessions/session-accessor
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import {
   ensureSessionUsageTables,
+  hasSessionUsageIndex,
   hasSessionUsageTables,
   type UsageTablesDatabase,
 } from "../state/openclaw-agent-session-usage-schema.js";
@@ -14,10 +15,12 @@ import { tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
 import { chunkItems } from "../utils/chunk-items.js";
 import { engineIndexHint } from "./database-engine/index-hint.js";
 import {
+  encodeSqliteStringSet,
   executeSqliteQuerySync,
   getNodeSqliteKysely,
   iterateSqliteQuerySync,
   sqliteStringSet,
+  sqliteStringSetEntries,
 } from "./kysely-sync.js";
 import {
   boundedUsageCacheColumn,
@@ -33,10 +36,14 @@ import {
 } from "./session-cost-usage-partitions.js";
 import { QUARTER_MS, USAGE_COST_QUARTER_SCOPE } from "./session-cost-usage-quarters.js";
 import {
+  decodeUsageCostRollupFacts,
+  readUsageCostDeferredMetadata,
   USAGE_COST_ROLLUP_FACTS_PREFIXES,
   USAGE_COST_ROLLUP_SCOPE,
   USAGE_COST_UNPRICED_FINGERPRINT,
   usageCostRollupFactColumns,
+  type UsageCostFreshnessCheckpoint,
+  type UsageCostRollupFacts,
 } from "./session-cost-usage-rollup-codec.js";
 import {
   MESSAGE_COLUMNS,
@@ -50,7 +57,6 @@ import { isPostgresSqlConnection, type EngineConnection } from "./sql-connection
 
 type CacheDatabase = Pick<DB, "cache_entries">;
 
-/** Rollup fact columns of one source row; a SQLite transcript key names its session. */
 function sourceFactColumns(rollupKey: string, facts: string | null, updatedAt: number) {
   const columns = usageCostRollupFactColumns(facts, updatedAt);
   return {
@@ -64,11 +70,6 @@ function sourceFactColumns(rollupKey: string, facts: string | null, updatedAt: n
   };
 }
 
-/**
- * Session facts for sources that have none yet, from the live entry of their window's session
- * (`bindSessionUsageSourceFacts`), a page of sources at a time. Sources whose session or entry
- * is gone keep none; the entry writer keeps the facts current after this.
- */
 function fillSessionUsageSourceFacts(db: EngineConnection, sourceIds?: readonly number[]) {
   const kysely = getNodeSqliteKysely<
     UsageTablesDatabase & Pick<DB, "session_windows" | "session_nodes">
@@ -119,7 +120,6 @@ function fillSessionUsageSourceFacts(db: EngineConnection, sourceIds?: readonly 
   }
 }
 
-// Quarter rows share partition keys and lifetime; every partition deletion removes both.
 const PARTITION_SCOPES = [USAGE_COST_PARTITION_SCOPE, USAGE_COST_QUARTER_SCOPE];
 const USAGE_ROW_TABLES = [
   "session_usage_tools",
@@ -127,7 +127,6 @@ const USAGE_ROW_TABLES = [
   "session_usage_quarters",
 ] as const;
 
-/** Quarter-time range of a `YYYY-MM-01` partition month. */
 function usageMonthRange(date: string): [number, number] {
   const year = Number(date.slice(0, 4));
   const month = Number(date.slice(5, 7)) - 1;
@@ -137,21 +136,15 @@ function usageMonthRange(date: string): [number, number] {
 export type SessionUsageRowsWrite = {
   rollupId: string;
   pricingFingerprint: string;
-  /** The rollup row's `updated_at`; readers count rows only while both match. */
   updatedAt: number;
-  /** `encodeUsageCostRollupFacts` of this rollup update. */
   facts: string;
-  /** Months to rewrite, or every month when `replace` is set. */
   months: ReadonlyArray<{ date: string; rows: SessionUsageRows }>;
   removedDates?: readonly string[];
   replace: boolean;
   untimestamped: SessionUsageRows;
+  recount?: true;
 };
 
-/**
- * Replace a source's report rows for the months its refresh rewrote, in the
- * rollup's own write transaction, and record the rollup update they belong to.
- */
 export function writeSessionUsageRowsInDatabase(
   db: EngineConnection,
   params: readonly SessionUsageRowsWrite[],
@@ -163,7 +156,6 @@ export function writeSessionUsageRowsInDatabase(
   assertUsagePartitionWorker();
   const kysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
   if (tables.factsAdded) {
-    // Sources written before the fact columns fill them once, in the transaction adding them.
     const stored = executeSqliteQuerySync(
       db,
       kysely
@@ -191,10 +183,8 @@ export function writeSessionUsageRowsInDatabase(
         .select(["applied_seq", "checkpoint_generation", "pricing_fingerprint", "rollup_facts"])
         .where("rollup_key", "=", write.rollupId),
     ).rows[0];
-    // Transcript appends keep these rows current past this refresh's checkpoint
-    // (`applyTranscriptEventUsageInTransaction`); the scanner replaces them only once that
-    // chain breaks: a rewrite, an older build's append, a change of prices or of counting rules.
     const ownedAppliedSeq =
+      !write.recount &&
       stored?.applied_seq != null &&
       factColumns.applied_seq !== null &&
       stored.applied_seq >= factColumns.applied_seq &&
@@ -260,7 +250,6 @@ export function writeSessionUsageRowsInDatabase(
     }
     const rows = [write.untimestamped, ...write.months.map((month) => month.rows)];
     const owned = <T>(values: T[]) => values.map((value) => ({ ...value, source_id: sourceId }));
-    // Parents first: model and tool rows reference their quarter row.
     for (const batch of chunkItems(
       rows.flatMap((month) => month.quarters),
       100,
@@ -280,19 +269,12 @@ export function writeSessionUsageRowsInDatabase(
       executeSqliteQuerySync(db, kysely.insertInto("session_usage_tools").values(owned(batch)));
     }
     if (factColumns.applied_seq !== null) {
-      // Appends committed while this refresh scanned rejoin the chain in the same transaction.
       repairTranscriptUsageTailInTransaction(db, sourceId);
     }
   }
   fillSessionUsageSourceFacts(db, sourceIds);
 }
 
-/**
- * Rollup update each source's report rows and rollup facts belong to; the refresh compares it
- * with the rollup row and backfills the rest from stored partitions. Sources without facts for
- * their update (rows written before `rollup_facts`, or re-upserted by a build without it) are
- * absent. Undefined on PostgreSQL, which keeps no report rows.
- */
 export function readSessionUsageSourceUpdatesInDatabase(
   db: EngineConnection,
   rollupIds?: readonly string[],
@@ -324,18 +306,12 @@ export function readSessionUsageSourceUpdatesInDatabase(
   return updates;
 }
 
-/**
- * Sources whose usage rows lag their SQLite transcript, split by the work they need. `tails`
- * still count the current rewrite generation: rewriting their own stored facts and prices
- * takes the owned-chain path of `writeSessionUsageRowsInDatabase`, which parses only the events
- * after `applied_seq`; a later price change still re-parses them. `rebuild` needs a re-parse:
- * a rewrite since they were counted, or a source without recorded facts.
- */
-export function listBehindSessionUsageSourcesInDatabase(db: EngineConnection): {
-  rebuild: Set<string>;
-  tails: SessionUsageRowsWrite[];
-} {
-  const rebuild = new Set<string>();
+export function readBehindSessionUsageSourcesPageInDatabase(
+  db: EngineConnection,
+  after: number,
+  limit: number,
+): { rebuild: string[]; tails: SessionUsageRowsWrite[]; next?: number } {
+  const rebuild: string[] = [];
   const tails: SessionUsageRowsWrite[] = [];
   if (
     isPostgresSqlConnection(db) ||
@@ -348,13 +324,12 @@ export function listBehindSessionUsageSourcesInDatabase(db: EngineConnection): {
     UsageTablesDatabase &
       Pick<DB, "session_windows" | "transcript_rewrite_watermarks" | "transcript_events">
   >(db);
-  // Per live window: its source by key and a watermark lookup; the indexed max(seq) seek runs
-  // only for windows changed since their source's last scan.
   const query = kysely
     .selectFrom("session_usage_sources as s")
     .innerJoin("session_windows as w", "w.session_id", "s.session_id")
     .leftJoin("transcript_rewrite_watermarks as rw", "rw.session_id", "s.session_id")
     .select((eb) => [
+      "s.source_id",
       "s.rollup_key",
       "s.rollup_facts",
       "s.rollup_updated_at",
@@ -362,6 +337,7 @@ export function listBehindSessionUsageSourcesInDatabase(db: EngineConnection): {
       "s.applied_seq",
       eb("s.checkpoint_generation", "is", eb.ref("rw.generation")).as("current"),
     ])
+    .where("s.source_id", ">", after)
     .where("s.rollup_key", "like", "sqlite:%")
     .where((eb) =>
       eb.or([
@@ -381,7 +357,8 @@ export function listBehindSessionUsageSourcesInDatabase(db: EngineConnection): {
       ]),
     );
   const empty = { quarters: [], models: [], tools: [] };
-  for (const row of executeSqliteQuerySync(db, query).rows) {
+  const rows = executeSqliteQuerySync(db, query.orderBy("s.source_id").limit(limit)).rows;
+  for (const row of rows) {
     if (row.current && row.applied_seq !== null && row.rollup_facts !== null) {
       tails.push({
         rollupId: row.rollup_key,
@@ -393,32 +370,20 @@ export function listBehindSessionUsageSourcesInDatabase(db: EngineConnection): {
         untimestamped: empty,
       });
     } else {
-      rebuild.add(row.rollup_key);
+      rebuild.push(row.rollup_key);
     }
   }
-  return { rebuild, tails };
+  return { rebuild, tails, next: rows.length === limit ? rows.at(-1)?.source_id : undefined };
 }
 
-/** A source's validity and freshness, decided in SQL from its fact columns. */
 export type SessionUsageSourceState = {
   rollupKey: string;
   rollupUpdatedAt: number;
   scannedAt: number;
-  /** The session window's last transcript mutation. */
   mutationMs: number;
-  /** `pending`: no window or a rewrite since the rollup; `stale`: written to since, or untimed. */
   state: "fresh" | "stale" | "pending";
 };
 
-/**
- * Validity and freshness of every SQLite transcript source whose fact columns describe its
- * current rollup update, in one statement that binds no session list: the rollup row pairs
- * by `updated_at`, pricing must match, and the session window and rewrite watermark decide
- * freshness as `evaluateInstance` does. Sources without current fact columns are left out;
- * readers take the rollup envelope path for them. Undefined before the fact columns exist,
- * and when `requested` sources are a small share of the store: key probes read those
- * cheaper than a scan of every source and month.
- */
 export function readSessionUsageSourceStatesInDatabase(
   db: EngineConnection,
   params: { pricingFingerprint: string; requested: number },
@@ -436,19 +401,12 @@ export function readSessionUsageSourceStatesInDatabase(
     db,
     kysely.selectFrom("session_usage_sources").select((eb) => eb.fn.countAll<number>().as("count")),
   ).rows[0]?.count;
-  // Same share as the rollup snapshot's scan choice.
   if (params.requested * 4 < (stored ?? 0)) {
     return undefined;
   }
   const { pricingFingerprint } = params;
   const query = kysely
     .selectFrom("session_usage_sources as source")
-    .innerJoin("cache_entries as rollup", (join) =>
-      join
-        .on("rollup.scope", "=", USAGE_COST_ROLLUP_SCOPE)
-        .onRef("rollup.key", "=", "source.rollup_key")
-        .onRef("rollup.updated_at", "=", "source.rollup_updated_at"),
-    )
     .leftJoin("session_windows as window", "window.session_id", "source.session_id")
     .leftJoin("transcript_rewrite_watermarks as rewrite", "rewrite.session_id", "source.session_id")
     .select((eb) => [
@@ -481,7 +439,6 @@ export function readSessionUsageSourceStatesInDatabase(
         .as("state"),
     ])
     .whereRef("source.facts_updated_at", "=", "source.rollup_updated_at")
-    // Facts of an older rollup version describe usage counted by older rules.
     .where(
       (eb) =>
         eb.fn<string>("substr", [
@@ -508,7 +465,6 @@ export function readSessionUsageSourceStatesInDatabase(
   }));
 }
 
-/** Report rows summed for one fold: quarter rows with their models and tools. */
 export type SessionUsageGroupedRows = {
   quarters: Array<SessionUsageRows["quarters"][number]>;
   models: Array<SessionUsageRows["models"][number]>;
@@ -525,10 +481,6 @@ const QUARTER_SUMS = [
   "timed_cost",
 ] as const;
 
-/**
- * Report rows of the selected sources from `startMs` through `endMs`, summed per quarter
- * across sources. Latency extremes keep their bounds over rows with timed turns.
- */
 export function readSessionUsageGroupedRowsInDatabase(
   db: EngineConnection,
   params: {
@@ -538,22 +490,33 @@ export function readSessionUsageGroupedRowsInDatabase(
   },
 ): Omit<SessionUsageGroupedRows, "tools"> {
   const kysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
-  const filter = selectionFilter(params.sources);
+  const filter = "include" in params.sources ? "in" : "not in";
+  const sourceIds = "include" in params.sources ? params.sources.include : params.sources.exclude;
+  const ids =
+    filter === "in" || sourceIds.length > 0
+      ? kysely
+          .selectFrom(
+            sqliteStringSetEntries(encodeSqliteStringSet(sourceIds.map(String))).as("ids"),
+          )
+          .select((eb) => eb.cast<number>("value", "integer").as("source_id"))
+      : undefined;
   type Rows = "session_usage_quarters" | "session_usage_models";
   const selected = (eb: ExpressionBuilder<UsageTablesDatabase, Rows>) =>
     eb.and([
       eb("quarter_time", ">=", params.startMs),
       eb("quarter_time", "<=", params.endMs),
-      ...(filter ? [eb(eb.cast<string>("source_id", "text"), filter.op, filter.ids)] : []),
+      ...(ids ? [eb("source_id", filter, ids)] : []),
     ]);
-  // Models have no time index: the sources with quarters in range drive seeks of their
-  // primary keys, so the table is never scanned whole.
-  const sources = kysely
-    .selectFrom("session_usage_quarters")
-    .select("source_id")
-    .distinct()
-    .where(selected)
-    .as("r");
+  const range = kysely.selectFrom("session_usage_quarters");
+  const outside = (operator: "<" | ">", bound: number) =>
+    executeSqliteQuerySync(
+      db,
+      range.select("quarter_time").where("quarter_time", operator, bound).limit(1),
+    ).rows.length > 0;
+  const seekSources =
+    filter !== "in" &&
+    !hasSessionUsageIndex(db, "session_usage_models_by_time") &&
+    (outside("<", params.startMs) || outside(">", params.endMs));
   return {
     quarters: executeSqliteQuerySync(
       db,
@@ -581,26 +544,23 @@ export function readSessionUsageGroupedRowsInDatabase(
     models: executeSqliteQuerySync(
       db,
       kysely
-        .selectFrom(sources)
-        .innerJoin("session_usage_models as m", "m.source_id", "r.source_id")
+        .selectFrom("session_usage_models")
         .select((eb) => [
-          "m.quarter_time",
-          "m.provider",
-          "m.model",
-          eb.fn.sum<number>("m.calls").as("calls"),
-          ...TOTAL_COLUMNS.map((column) => eb.fn.sum<number>(`m.${column}`).as(column)),
+          "quarter_time",
+          "provider",
+          "model",
+          eb.fn.sum<number>("calls").as("calls"),
+          ...TOTAL_COLUMNS.map((column) => eb.fn.sum<number>(column).as(column)),
         ])
-        .where("m.quarter_time", ">=", params.startMs)
-        .where("m.quarter_time", "<=", params.endMs)
-        .groupBy(["m.quarter_time", "m.provider", "m.model"]),
+        .where(selected)
+        .$if(seekSources, (query) =>
+          query.where("source_id", "in", range.select("source_id").distinct().where(selected)),
+        )
+        .groupBy(["quarter_time", "provider", "model"]),
     ).rows,
   };
 }
 
-/**
- * Every source's report-row id, rollup update and stored rollup facts (`null` until the
- * source's next write under this build). One read per report; readers match the rollup row.
- */
 export function readSessionUsageSourcesInDatabase(
   db: EngineConnection,
 ): Map<string, { sourceId: number; updatedAt: number; facts: string | null }> {
@@ -623,18 +583,10 @@ export function readSessionUsageSourcesInDatabase(
   return sources;
 }
 
-/**
- * Report rows to sum: the listed sources, or every source except the listed ones. A report
- * over most sources names the few it leaves out, so the sums scan the range index alone.
- */
 export type SessionUsageSourceSelection =
   | { include: readonly number[] }
   | { exclude: readonly number[] };
 
-/**
- * The source filter of a selection; `undefined` when it keeps every source. Ids bind as one
- * JSON text set, so the comparison reads the id as text.
- */
 function selectionFilter(sources: SessionUsageSourceSelection) {
   if ("include" in sources) {
     return { op: "in" as const, ids: sqliteStringSet(sources.include.map(String)) };
@@ -646,7 +598,6 @@ function selectionFilter(sources: SessionUsageSourceSelection) {
 
 type UsageQuarterTotals = UsageTotalsColumns & { quarter_time: number };
 
-/** Report totals of the selected sources, summed per timed quarter that overlaps the range. */
 export function readSessionUsageQuarterTotalsInDatabase(
   db: EngineConnection,
   params: { sources: SessionUsageSourceSelection; startMs: number; endMs: number },
@@ -670,7 +621,6 @@ export function readSessionUsageQuarterTotalsInDatabase(
   return executeSqliteQuerySync(db, query).rows;
 }
 
-/** Every source's own row for the given quarters, with its activity offsets. */
 export function readSessionUsageSourceQuartersInDatabase(
   db: EngineConnection,
   quarterTimes: readonly number[],
@@ -684,7 +634,6 @@ export function readSessionUsageSourceQuartersInDatabase(
   return executeSqliteQuerySync(db, query).rows;
 }
 
-/** Missing-cost entries of the selected sources per timed quarter and model, inside the range. */
 export function readSessionUsageMissingCostInDatabase(
   db: EngineConnection,
   params: { sources: SessionUsageSourceSelection; startMs: number; endMs: number },
@@ -709,7 +658,6 @@ export function readSessionUsageMissingCostInDatabase(
   return executeSqliteQuerySync(db, query).rows;
 }
 
-/** Every source's missing-cost entries per model for the given quarters. */
 export function readSessionUsageSourceMissingCostInDatabase(
   db: EngineConnection,
   quarterTimes: readonly number[],
@@ -729,8 +677,376 @@ export function readSessionUsageSourceMissingCostInDatabase(
   return executeSqliteQuerySync(db, query).rows;
 }
 
-/** Remove the report rows of rollups whose rows the caller deletes. */
-function deleteSessionUsageSourcesInDatabase(db: EngineConnection, rollupIds: readonly string[]) {
+export type SessionUsageSourceRowsEntry = {
+  rollupKey: string;
+  updatedAt: number;
+  facts: UsageCostRollupFacts;
+  rows: SessionUsageRows;
+};
+
+export function readSessionUsageSourceRowsInDatabase(
+  db: EngineConnection,
+  params: {
+    rollupKeys: readonly string[];
+    pricingFingerprint: string;
+    startMs?: number;
+    endMs?: number;
+    includeUntimestamped?: boolean;
+    budget?: {
+      remainingBytes: number;
+      deferredPaths: Set<string>;
+      deferredMetadata: Map<
+        string,
+        {
+          checkpoint: UsageCostFreshnessCheckpoint;
+          scannedAt: number;
+          sqliteGenerationHash?: string;
+        }
+      >;
+    };
+    throwIfCancelled?: () => void;
+  },
+): Map<string, SessionUsageSourceRowsEntry> {
+  const result = new Map<string, SessionUsageSourceRowsEntry>();
+  if (
+    isPostgresSqlConnection(db) ||
+    !hasSessionUsageTables(db) ||
+    !tableHasColumn(db, "session_usage_sources", "rollup_facts") ||
+    params.rollupKeys.length === 0
+  ) {
+    return result;
+  }
+  const { budget, throwIfCancelled } = params;
+  const deferSource = (sourceId: number | undefined, key: string, facts: UsageCostRollupFacts) => {
+    if (!budget) {
+      return;
+    }
+    budget.deferredPaths.add(key);
+    const deferred = readUsageCostDeferredMetadata(facts);
+    if (deferred) {
+      budget.deferredMetadata.set(key, deferred);
+    }
+    if (sourceId !== undefined) {
+      bySourceId.delete(sourceId);
+    }
+    result.delete(key);
+  };
+  const kysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
+  const bySourceId = new Map<number, SessionUsageSourceRowsEntry>();
+  for (const keys of chunkItems([...new Set(params.rollupKeys)], 200)) {
+    throwIfCancelled?.();
+    const sources = executeSqliteQuerySync(
+      db,
+      kysely
+        .selectFrom("session_usage_sources")
+        .select(["source_id", "rollup_key", "rollup_updated_at", "rollup_facts"])
+        .where("rollup_key", "in", keys)
+        .where("pricing_fingerprint", "in", [
+          params.pricingFingerprint,
+          USAGE_COST_UNPRICED_FINGERPRINT,
+        ]),
+    ).rows;
+    for (const source of sources) {
+      const facts = decodeUsageCostRollupFacts(
+        source.rollup_facts,
+        source.rollup_updated_at,
+        params.pricingFingerprint,
+      );
+      if (!facts) {
+        continue;
+      }
+      const factsBytes = 2 * (source.rollup_facts?.length ?? 0) + 128;
+      if (budget && (budget.remainingBytes <= 0 || factsBytes > budget.remainingBytes)) {
+        deferSource(undefined, source.rollup_key, facts);
+        continue;
+      }
+      if (budget) {
+        budget.remainingBytes -= factsBytes;
+      }
+      const entry: SessionUsageSourceRowsEntry = {
+        rollupKey: source.rollup_key,
+        updatedAt: source.rollup_updated_at,
+        facts,
+        rows: { quarters: [], models: [], tools: [] },
+      };
+      bySourceId.set(source.source_id, entry);
+      result.set(source.rollup_key, entry);
+    }
+  }
+  if (bySourceId.size === 0) {
+    return result;
+  }
+  const hasStart = params.startMs !== undefined && Number.isFinite(params.startMs);
+  const hasEnd = params.endMs !== undefined && Number.isFinite(params.endMs);
+  const quarterFloor = hasStart ? Math.floor(params.startMs! / QUARTER_MS) * QUARTER_MS : undefined;
+  const inRange = (
+    eb: ExpressionBuilder<UsageTablesDatabase, (typeof USAGE_ROW_TABLES)[number]>,
+  ) => {
+    const timed = [
+      ...(quarterFloor !== undefined ? [eb("quarter_time", ">=", quarterFloor)] : []),
+      ...(hasEnd ? [eb("quarter_time", "<=", params.endMs!)] : []),
+    ];
+    if (timed.length === 0) {
+      return undefined;
+    }
+    const timedExpr = timed.length === 1 ? timed[0]! : eb.and(timed);
+    if (params.includeUntimestamped === true) {
+      return eb.or([eb("quarter_time", "=", UNTIMESTAMPED_USAGE_QUARTER), timedExpr]);
+    }
+    return eb.and([eb("quarter_time", ">=", 0), timedExpr]);
+  };
+  const chargeRow = (sourceId: number, bytes: number): SessionUsageSourceRowsEntry | undefined => {
+    const entry = bySourceId.get(sourceId);
+    if (!entry) {
+      return undefined;
+    }
+    if (budget && bytes > budget.remainingBytes) {
+      deferSource(sourceId, entry.rollupKey, entry.facts);
+      return undefined;
+    }
+    if (budget) {
+      budget.remainingBytes -= bytes;
+    }
+    return entry;
+  };
+  for (const ids of chunkItems([...bySourceId.keys()], 200)) {
+    throwIfCancelled?.();
+    const quartersQuery = kysely
+      .selectFrom("session_usage_quarters")
+      .selectAll()
+      .where("source_id", "in", ids)
+      .$if(hasStart || hasEnd, (q) => q.where((eb) => inRange(eb)!));
+    for (const { source_id, ...row } of iterateSqliteQuerySync(db, quartersQuery)) {
+      throwIfCancelled?.();
+      chargeRow(source_id, 256)?.rows.quarters.push(row);
+    }
+    const liveAfterQuarters = ids.filter((id) => bySourceId.has(id));
+    if (liveAfterQuarters.length === 0) {
+      continue;
+    }
+    const modelsQuery = kysely
+      .selectFrom("session_usage_models")
+      .selectAll()
+      .where("source_id", "in", liveAfterQuarters)
+      .$if(hasStart || hasEnd, (q) => q.where((eb) => inRange(eb)!));
+    for (const { source_id, ...row } of iterateSqliteQuerySync(db, modelsQuery)) {
+      throwIfCancelled?.();
+      const bytes = 192 + 2 * ((row.provider?.length ?? 0) + (row.model?.length ?? 0));
+      chargeRow(source_id, bytes)?.rows.models.push(row);
+    }
+    const liveAfterModels = liveAfterQuarters.filter((id) => bySourceId.has(id));
+    if (liveAfterModels.length === 0) {
+      continue;
+    }
+    const toolsQuery = kysely
+      .selectFrom("session_usage_tools")
+      .selectAll()
+      .where("source_id", "in", liveAfterModels)
+      .$if(hasStart || hasEnd, (q) => q.where((eb) => inRange(eb)!));
+    for (const { source_id, ...row } of iterateSqliteQuerySync(db, toolsQuery)) {
+      throwIfCancelled?.();
+      const bytes = 96 + 2 * (row.tool?.length ?? 0);
+      chargeRow(source_id, bytes)?.rows.tools.push(row);
+    }
+  }
+  return result;
+}
+
+export type SessionUsageSourceCheckpoint = {
+  rollupKey: string;
+  updatedAt: number;
+  pricingFingerprint: string;
+  checkpointMtimeMs: number | null;
+  checkpointGeneration: string | null;
+  appliedSeq: number | null;
+  timed: number | null;
+  factsValid: boolean;
+  rollupFacts: string | null;
+};
+
+export function readNonSqliteSessionUsageUpdatesInDatabase(
+  db: EngineConnection,
+  checkProgress?: () => void,
+): Map<string, number> | undefined {
+  if (
+    isPostgresSqlConnection(db) ||
+    !hasSessionUsageTables(db) ||
+    !tableHasColumn(db, "session_usage_sources", "rollup_facts") ||
+    !tableHasColumn(db, "session_usage_sources", "checkpoint_mtime_ms")
+  ) {
+    return undefined;
+  }
+  return readSessionUsageArchiveUpdatesInDatabase(db, undefined, checkProgress);
+}
+
+export function readSessionUsageSourceCheckpointsInDatabase(
+  db: EngineConnection,
+  rollupKeys?: readonly string[],
+  options?: { includeFacts?: boolean },
+): Map<string, SessionUsageSourceCheckpoint> | undefined {
+  if (
+    isPostgresSqlConnection(db) ||
+    !hasSessionUsageTables(db) ||
+    !tableHasColumn(db, "session_usage_sources", "rollup_facts") ||
+    !tableHasColumn(db, "session_usage_sources", "checkpoint_mtime_ms")
+  ) {
+    return undefined;
+  }
+  const map = new Map<string, SessionUsageSourceCheckpoint>();
+  const kysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
+  const withAppliedSeq = tableHasColumn(db, "session_usage_sources", "applied_seq");
+  const includeFacts = options?.includeFacts !== false;
+  const selectCheckpoints = (keys?: readonly string[]) =>
+    kysely
+      .selectFrom("session_usage_sources")
+      .select([
+        "rollup_key",
+        "rollup_updated_at",
+        "pricing_fingerprint",
+        "checkpoint_mtime_ms",
+        "checkpoint_generation",
+        "timed",
+      ])
+      .select((eb) => [
+        (withAppliedSeq ? eb.ref("applied_seq") : eb.val(null)).as("applied_seq"),
+        (includeFacts ? eb.ref("rollup_facts") : eb.val(null)).as("rollup_facts"),
+        eb
+          .case()
+          .when(
+            eb.fn<string>("substr", [
+              "rollup_facts",
+              eb.val(1),
+              eb.val(USAGE_COST_ROLLUP_FACTS_PREFIXES[0].length),
+            ]),
+            "in",
+            [...USAGE_COST_ROLLUP_FACTS_PREFIXES],
+          )
+          .then(eb.val(1))
+          .else(eb.val(0))
+          .end()
+          .as("facts_valid"),
+      ])
+      .$if(keys !== undefined, (q) => q.where("rollup_key", "in", keys!));
+  const collect = (keys?: readonly string[]) => {
+    for (const row of iterateSqliteQuerySync(db, selectCheckpoints(keys))) {
+      map.set(row.rollup_key, {
+        rollupKey: row.rollup_key,
+        updatedAt: row.rollup_updated_at,
+        pricingFingerprint: row.pricing_fingerprint,
+        checkpointMtimeMs: row.checkpoint_mtime_ms,
+        checkpointGeneration: row.checkpoint_generation,
+        appliedSeq: row.applied_seq,
+        timed: row.timed,
+        factsValid: row.facts_valid === 1,
+        rollupFacts: row.rollup_facts,
+      });
+    }
+  };
+  if (rollupKeys === undefined) {
+    collect();
+  } else {
+    for (const batch of chunkItems([...new Set(rollupKeys)], 200)) {
+      collect(batch);
+    }
+  }
+  return map;
+}
+
+export function readSessionUsageSourceFactsInDatabase(
+  db: EngineConnection,
+  rollupKey: string,
+): string | null {
+  if (
+    isPostgresSqlConnection(db) ||
+    !hasSessionUsageTables(db) ||
+    !tableHasColumn(db, "session_usage_sources", "rollup_facts")
+  ) {
+    return null;
+  }
+  return (
+    executeSqliteQuerySync(
+      db,
+      getNodeSqliteKysely<UsageTablesDatabase>(db)
+        .selectFrom("session_usage_sources")
+        .select("rollup_facts")
+        .where("rollup_key", "=", rollupKey),
+    ).rows[0]?.rollup_facts ?? null
+  );
+}
+
+// A replacement file can predate the requested range even when its previous
+// contents contributed usage there. Only reopen files with overlapping quarters.
+export function readUsageFileKeysInRange(
+  db: EngineConnection,
+  keys: string[],
+  startMs: number,
+  checkProgress?: () => void,
+): Set<string> {
+  const overlapping = new Set<string>();
+  if (!keys.length || isPostgresSqlConnection(db) || !hasSessionUsageTables(db)) {
+    return overlapping;
+  }
+  const kysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
+  for (const batch of chunkItems(keys, 200)) {
+    checkProgress?.();
+    const query = kysely
+      .selectFrom("session_usage_sources as s")
+      .select("s.rollup_key")
+      .where("s.rollup_key", "in", batch)
+      .where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom("session_usage_quarters as q")
+            .select("q.source_id")
+            .whereRef("q.source_id", "=", "s.source_id")
+            .where("q.quarter_time", ">", startMs - QUARTER_MS),
+        ),
+      );
+    for (const row of iterateSqliteQuerySync(db, query)) {
+      overlapping.add(row.rollup_key);
+    }
+  }
+  return overlapping;
+}
+
+export function readSessionUsageArchiveUpdatesInDatabase(
+  db: EngineConnection,
+  archive?: {
+    currentKey: (key: string) => string | undefined;
+    readonly exactKeys: readonly string[] | undefined;
+  },
+  checkProgress?: () => void,
+): Map<string, number> {
+  const updates = new Map<string, number>();
+  if (isPostgresSqlConnection(db) || !hasSessionUsageTables(db)) {
+    return updates;
+  }
+  const query = getNodeSqliteKysely<UsageTablesDatabase>(db)
+    .selectFrom("session_usage_sources")
+    .select(["rollup_key", "rollup_updated_at"]);
+  const keys = archive?.exactKeys;
+  checkProgress?.();
+  const ranges = keys
+    ? [query.where("rollup_key", "in", sqliteStringSet(keys)).orderBy("rollup_key")]
+    : [query.where("rollup_key", "<", "sqlite:"), query.where("rollup_key", ">=", "sqlite;")];
+  let scanned = 0;
+  for (const range of ranges) {
+    for (const row of iterateSqliteQuerySync(db, range)) {
+      if (++scanned % 256 === 0) {
+        checkProgress?.();
+      }
+      if (!archive || archive.currentKey(row.rollup_key)) {
+        updates.set(row.rollup_key, row.rollup_updated_at);
+      }
+    }
+  }
+  return updates;
+}
+
+export function deleteSessionUsageSourcesInDatabase(
+  db: EngineConnection,
+  rollupIds: readonly string[],
+) {
   if (!hasSessionUsageTables(db)) {
     return;
   }
@@ -757,7 +1073,6 @@ function assertUsagePartitionWorker(): void {
 }
 
 function indexedUsageCacheEntries(db: EngineConnection) {
-  // Keep range probes indexed even when statistics still describe a one-row cache.
   return (
     /* kysely-allow-raw: SQLite's table index hint follows the alias; PostgreSQL omits it. */
     sql<DB["cache_entries"]>`"cache_entries"`.as<"cache_entries">(
@@ -777,7 +1092,6 @@ export function deleteSessionCostUsagePartitionsInDatabase(
   assertUsagePartitionWorker();
   const kysely = getNodeSqliteKysely<CacheDatabase>(db);
   const entries = indexedUsageCacheEntries(db);
-  // Combining ranges lets stale small-table statistics turn a refresh into a full scan.
   for (const row of params.filter((param) => param.replacePartitions)) {
     executeSqliteQuerySync(
       db,
@@ -832,7 +1146,6 @@ export function readSessionCostUsagePartitionsInDatabase(
           .where("key", ">=", usageCostPartitionKey(filePath, start))
           .where("key", "<=", usageCostPartitionKey(filePath, end)),
       )
-      // Separate ranges retain indexed access; merging their rows preserves budget order.
       .reduce((ranges, next) => ranges.unionAll(next))
       .orderBy("key", "asc");
     for (const row of iterateSqliteQuerySync(db, query)) {
@@ -906,7 +1219,6 @@ export function readSessionCostUsageRollupWithPartitionsInDatabase(
   for (const row of iterateSqliteQuerySync(db, query)) {
     bytes += 2 * (row.header_bytes ?? 0) + (row.body_bytes ?? 0);
     if (bytes > USAGE_CACHE_READ_BYTES) {
-      // The refresh can scan the source without loading the old checkpoint.
       return undefined;
     }
     if (row.scope === USAGE_COST_ROLLUP_SCOPE) {
@@ -948,8 +1260,6 @@ export function pruneSessionCostUsagePartitionsInDatabase(
           .where("key", ">=", usageCostPartitionKey(row.key, ""))
           .where("key", "<=", usageCostPartitionKey(row.key, "\uffff")),
       );
-      // A SQLite transcript's report rows outlive it: a deleted session keeps its spend and
-      // facts in the totals. Rows of transcript files go with their rescan cache.
       if (!parseSqliteSessionFileMarker(row.key)) {
         deleteSessionUsageSourcesInDatabase(db, [row.key]);
       }

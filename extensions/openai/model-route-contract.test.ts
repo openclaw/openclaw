@@ -27,6 +27,20 @@ function resolveBilling(overrides: Partial<Parameters<typeof resolveModelRoutes>
 }
 
 describe("OpenAI model route contract", () => {
+  it("routes GPT-6.3 Astra through Codex with ChatGPT or an API key before discovery", () => {
+    const runtimePolicy = { compatibleIds: expect.arrayContaining(["codex"]) };
+    expect(resolveUnconfiguredModel("gpt-6.3-astra")).toMatchObject({
+      kind: "routes",
+      defaultRuntimeId: "codex",
+      preferredAuthRequirement: "subscription",
+      routes: [
+        { api: "openai-responses", authRequirement: "api-key", runtimePolicy },
+        { ...subscriptionRoute, runtimePolicy },
+      ],
+    });
+    expect(resolveUnconfiguredModel("gpt-6.3-astra-test").kind).toBe("indeterminate");
+  });
+
   it("preserves custom model spelling while matching built-in routes case-insensitively", () => {
     expect(normalizeOpenAIModelRouteId("  openai/Future-MODEL  ")).toBe("openai/Future-MODEL");
     expect(normalizeOpenAIModelRouteId("future-model")).toBe("future-model");
@@ -35,6 +49,8 @@ describe("OpenAI model route contract", () => {
     expect(isOpenAIDualRouteModelId("GPT-5.5")).toBe(true);
     expect(isOpenAIDualRouteModelId("gpt-6-astra")).toBe(true);
     expect(isOpenAIPlatformOnlyRouteModelId("CHAT-LATEST")).toBe(true);
+    expect(isOpenAIPlatformOnlyRouteModelId("gpt-6.2-cyber")).toBe(true);
+    expect(isOpenAIDualRouteModelId("gpt-6.2-cyber")).toBe(false);
     expect(isOpenAISubscriptionOnlyRouteModelId("GPT-5.3-CODEX-SPARK")).toBe(true);
   });
 

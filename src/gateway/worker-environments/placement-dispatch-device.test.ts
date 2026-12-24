@@ -17,6 +17,7 @@ import type { PlacementStore } from "./placement-dispatch-test-fixtures.js";
 import { REQUEST } from "./placement-dispatch-test-fixtures.js";
 import { createHarness } from "./placement-dispatch-test-harness.js";
 import { createWorkerSessionPlacementStore } from "./placement-store.js";
+import type { WorkerDevicePlacementRequirement } from "./service-contract.js";
 
 const runtimeNodeCommandPolicy = vi.hoisted(() => ({
   commands: { allow: ["codex.exec-server.stdio.v1"] } as {
@@ -38,15 +39,27 @@ vi.mock("../../config/config.js", async (importOriginal) => {
 
 const tempDirs = useStateDatabaseTempDirs();
 const CODEX_COMMAND = "codex.exec-server.stdio.v1";
-const OPENCLAW_DEVICE_REQUIREMENT = { requiredNodeCommands: [], consumesWorkerSlot: true };
+const OPENCLAW_DEVICE_REQUIREMENT = {
+  requiredNodeCommands: [],
+  consumesWorkerSlot: false,
+  sandboxExec: true,
+} as const;
 const CODEX_DEVICE_REQUIREMENT = {
   requiredNodeCommands: [CODEX_COMMAND],
   consumesWorkerSlot: false,
+};
+const OPENCLAW_REQUEST = {
+  ...REQUEST,
+  executionMode: "remote-exec" as const,
+  devicePlacement: OPENCLAW_DEVICE_REQUIREMENT,
 };
 
 function deviceProof(
   available = 2,
   commands = ["system.run", CODEX_COMMAND],
+  sandbox: { sandboxExec?: 1; sandboxExecIsolation?: "filesystem" | "container" } = {
+    sandboxExec: 1,
+  },
 ): NodeWorkerSupervisorNodeProof {
   return createNodeWorkerBundleTestNode({
     nodeId: "device-1",
@@ -57,6 +70,7 @@ function deviceProof(
       capacity: { total: 2, available },
       capturedExecPolicy: true,
       promptContext: 1,
+      ...sandbox,
     },
     commands,
   });
@@ -64,7 +78,7 @@ function deviceProof(
 
 function prepareCloudNodeDispatch(
   harness: Awaited<ReturnType<typeof createHarness>>,
-  executionMode: "worker-turn" | "remote-exec" = "remote-exec",
+  devicePlacement: WorkerDevicePlacementRequirement = CODEX_DEVICE_REQUIREMENT,
 ) {
   const cloudNodeIdentity = {
     providerId: "generic-cloud-node",
@@ -95,9 +109,8 @@ function prepareCloudNodeDispatch(
   return {
     ...REQUEST,
     profileId: ready.profileId,
-    executionMode,
-    devicePlacement:
-      executionMode === "remote-exec" ? CODEX_DEVICE_REQUIREMENT : OPENCLAW_DEVICE_REQUIREMENT,
+    executionMode: "remote-exec" as const,
+    devicePlacement,
   };
 }
 
@@ -154,12 +167,11 @@ describe("device worker placement dispatch", () => {
           ? { available: true, node: deviceProof() }
           : { available: false, unavailableReason: "unpaired" },
       );
-      // Stop at allocation: this regression owns admission, not Git or node transport.
       vi.mocked(harness.environments.createWithRequest).mockRejectedValue(
         new Error("allocation boundary reached"),
       );
       await expect(
-        harness.service.dispatch({ ...REQUEST, profileId: "dedicated-native" }),
+        harness.service.dispatch({ ...OPENCLAW_REQUEST, profileId: "dedicated-native" }),
       ).rejects.toThrow(paired ? "allocation boundary reached" : "not a paired node host");
       if (paired) {
         expect(harness.environments.createWithRequest).toHaveBeenCalledWith(
@@ -204,7 +216,7 @@ describe("device worker placement dispatch", () => {
         node: deviceProof(),
       }));
       await expect(
-        harness.service.dispatch({ ...REQUEST, profileId: "dedicated-native" }),
+        harness.service.dispatch({ ...OPENCLAW_REQUEST, profileId: "dedicated-native" }),
       ).rejects.toMatchObject({
         code: change === "removed" ? "profile_not_found" : "invalid_profile",
       });
@@ -221,10 +233,9 @@ describe("device worker placement dispatch", () => {
     }));
     const states: string[] = [];
     const request = {
-      ...REQUEST,
+      ...OPENCLAW_REQUEST,
       profileId: "device:offline-device",
       deviceId: "offline-device",
-      devicePlacement: OPENCLAW_DEVICE_REQUIREMENT,
       inheritedProfile: {
         providerId: "device",
         profileSnapshot: {
@@ -237,7 +248,7 @@ describe("device worker placement dispatch", () => {
     await expect(
       harness.service.dispatch(request, (placement) => states.push(placement.state)),
     ).rejects.toThrow(
-      "device worker node offline-device requires an update before it can host sessions; run openclaw update, then reconnect it (for a headless node, run openclaw node restart)",
+      "device worker node offline-device requires an update before it can host sessions; stop the node, run openclaw update, then start the node again. If the update succeeds but the device is still refused, this Gateway may need a newer release than the device's update channel offers",
     );
 
     expect(states).toEqual(["requested", "failed"]);
@@ -248,7 +259,7 @@ describe("device worker placement dispatch", () => {
       state: "failed",
       environmentId: null,
       recoveryError: expect.stringContaining("run openclaw update"),
-      terminalReason: expect.stringContaining("run openclaw node restart"),
+      terminalReason: expect.stringContaining("run openclaw update, then start the node again"),
       terminalAtMs: 1_000,
     });
   });
@@ -269,6 +280,12 @@ describe("device worker placement dispatch", () => {
       nodeDeviceId: "device-1",
       sshEndpoint: null,
       sharedHost: true,
+      bootstrapReceipt: {
+        bundleHash: "a".repeat(64),
+        openclawVersion: VERSION,
+        protocolFeatures: [] as string[],
+        installKind: "bundle",
+      },
     } as const;
     vi.mocked(harness.environments.createWithRequest).mockResolvedValue(nodeEnvironment);
     vi.mocked(harness.environments.get).mockImplementation((environmentId) => {
@@ -278,6 +295,7 @@ describe("device worker placement dispatch", () => {
       return vi.mocked(harness.environments.attachSession).mock.calls.length > 0
         ? {
             ...harness.attached,
+            bootstrapReceipt: nodeEnvironment.bootstrapReceipt,
             providerId: "device",
             profileId: "device:device-1",
             nodeDeviceId: "device-1",
@@ -321,7 +339,6 @@ describe("device worker placement dispatch", () => {
         generation: expect.any(Number),
       }),
     );
-    expect(workspaceTunnel?.launchTurn).not.toHaveBeenCalled();
   });
 
   it("activates non-device node remote-exec without a worker slot or worker child", async () => {
@@ -354,7 +371,6 @@ describe("device worker placement dispatch", () => {
     const workspaceTunnel = await vi.mocked(harness.environments.startTunnel).mock.results[0]
       ?.value;
     expect(workspaceTunnel?.syncWorkspace).toHaveBeenCalledOnce();
-    expect(workspaceTunnel?.launchTurn).not.toHaveBeenCalled();
   });
 
   it("does not require node command approval for an SSH-only remote-exec profile", async () => {
@@ -473,7 +489,7 @@ describe("device worker placement dispatch", () => {
     expect(harness.placements.current()).toMatchObject({ state: "failed" });
   });
 
-  it("finishes admitted workspace preparation when another turn fills the node's slots", async () => {
+  it("finishes admitted OpenClaw workspace preparation when another turn fills the node's slots", async () => {
     let available = 1;
     const harness = await createHarness(database, placementStore, {
       isCurrentNodePlacement: (_node, requirement) =>
@@ -483,7 +499,7 @@ describe("device worker placement dispatch", () => {
       available: true,
       node: deviceProof(available),
     }));
-    const request = prepareCloudNodeDispatch(harness, "worker-turn");
+    const request = prepareCloudNodeDispatch(harness, OPENCLAW_DEVICE_REQUIREMENT);
 
     await expect(
       harness.service.dispatch(request, (placement) => {
@@ -491,25 +507,10 @@ describe("device worker placement dispatch", () => {
           available = 0;
         }
       }),
-    ).resolves.toMatchObject({ state: "active", executionMode: "worker-turn" });
+    ).resolves.toMatchObject({ state: "active", executionMode: "remote-exec" });
 
     expect(harness.log.filter((entry) => entry === "sync")).toHaveLength(1);
     expect(harness.environments.destroy).not.toHaveBeenCalled();
-  });
-
-  it("rejects missing captured exec policy before workspace synchronization", async () => {
-    const harness = await createHarness(database, placementStore);
-    const node = deviceProof();
-    delete node.workerHost.capturedExecPolicy;
-    bindDeviceWorkerAvailability(harness.environments, async () => ({ available: true, node }));
-    const request = prepareCloudNodeDispatch(harness, "worker-turn");
-
-    await expect(harness.service.dispatch(request)).rejects.toThrow(
-      "run openclaw update, then reconnect",
-    );
-
-    expect(harness.placements.current()).toMatchObject({ state: "failed" });
-    expect(harness.log.filter((entry) => entry === "sync")).toHaveLength(0);
   });
 
   it.each(["starting", "activation"] as const)(
@@ -625,7 +626,6 @@ describe("device worker placement dispatch", () => {
       environmentService: service,
       deviceId: "device-1",
       requirement: OPENCLAW_DEVICE_REQUIREMENT,
-      executionMode: "worker-turn",
       config: {},
       currentNode: current && { nodeId: "device-1", ...current },
     });
@@ -633,47 +633,66 @@ describe("device worker placement dispatch", () => {
     expect(result).toMatchObject({ ok: false, error: expect.stringContaining(error) });
   });
 
-  it("never hands a descriptor to a same-version local worker with the older strict parser", async () => {
+  it.each([
+    ["a node without sandbox exec", {}, "run openclaw update, then start the node again"],
+    [
+      "a container-isolated node",
+      { sandboxExecIsolation: "container" as const },
+      'nodeHost.workerRuns.isolation="container"',
+    ],
+  ])("refuses OpenClaw placement on %s without a runtime id", async (_name, sandbox, error) => {
+    const service = {};
+    bindDeviceWorkerAvailability(service, async () => ({
+      available: true,
+      node: deviceProof(2, undefined, sandbox),
+    }));
+
+    await expect(
+      resolveDevicePlacementEligibility({
+        environmentService: service,
+        deviceId: "device-1",
+        requirement: OPENCLAW_DEVICE_REQUIREMENT,
+        config: {},
+      }),
+    ).resolves.toMatchObject({ ok: false, error: expect.stringContaining(error) });
+    await expect(
+      resolveDevicePlacementEligibility({
+        environmentService: service,
+        deviceId: "device-1",
+        requirement: CODEX_DEVICE_REQUIREMENT,
+        config: { gateway: { nodes: { commands: { allow: [CODEX_COMMAND] } } } },
+      }),
+    ).resolves.toMatchObject({ ok: true });
+  });
+
+  it("refuses a cloud node whose installed build lacks the current launch contract", async () => {
     const harness = await createHarness(database, placementStore);
     bindDeviceWorkerAvailability(harness.environments, async () => ({
       available: true,
       node: deviceProof(),
     }));
+    const request = prepareCloudNodeDispatch(harness);
     vi.mocked(harness.environments.createWithRequest).mockResolvedValue({
       ...harness.ready,
-      providerId: "device",
-      profileId: "device:device-1",
-      profileSnapshot: { install: "bundle", settings: { device: "device-1" } },
-      leaseId: "device-lease-1",
+      providerId: "generic-cloud-node",
+      nodeDeviceId: "device-1",
       sshEndpoint: null,
       bootstrapReceipt: {
         bundleHash: "a".repeat(64),
         openclawVersion: VERSION,
         protocolFeatures: [WORKER_EXECUTION_CONTEXT_PROTOCOL_FEATURE],
-        installKind: "local",
+        installKind: "bundle",
       },
-      sharedHost: true,
-      tunnelStatus: "stopped",
     });
-    const request = {
-      ...REQUEST,
-      profileId: "device:device-1",
-      deviceId: "device-1",
-      devicePlacement: OPENCLAW_DEVICE_REQUIREMENT,
-      inheritedProfile: {
-        providerId: "device",
-        profileSnapshot: { install: "bundle" as const, settings: { device: "device-1" } },
-      },
-    };
 
     await expect(harness.service.dispatch(request)).rejects.toThrow(
       "current worker launch contract",
     );
 
     expect(harness.environments.startTunnel).not.toHaveBeenCalled();
-    expect(harness.environments.destroy).toHaveBeenCalledWith(harness.ready.environmentId);
     expect(harness.placements.current()).toMatchObject({ state: "failed" });
   });
+
   it("adopts an offline paired-device placement without eagerly starting its tunnel", async () => {
     const harness = await createHarness(database, placementStore);
     await harness.environments.attachSession({

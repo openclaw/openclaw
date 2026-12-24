@@ -34,6 +34,12 @@ export function worktreePreservationReason(error: unknown): WorktreePreservation
 
 export class WorktreeBranchMovedError extends Error {}
 
+export class WorktreePendingMergeError extends Error {}
+
+export class RetiredCheckoutInUseError extends Error {}
+
+export class RetiredCheckoutPressureError extends Error {}
+
 export function isWorktreeRepositoryCorruptionError(error: unknown): boolean {
   for (let cause = error; cause instanceof Error; cause = cause.cause) {
     if (
@@ -48,7 +54,6 @@ export function isWorktreeRepositoryCorruptionError(error: unknown): boolean {
   return false;
 }
 
-/** Removal aborted because snapshot loss was not permitted. */
 export class WorktreeSnapshotError extends Error {
   readonly snapshotError: string;
   constructor(snapshotError: string, options?: ErrorOptions) {

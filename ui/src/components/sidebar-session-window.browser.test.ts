@@ -48,8 +48,6 @@ it("preserves measured two-line row heights when layout invalidation does not re
   const height = first.getBoundingClientRect().height;
   sidebar.style.setProperty("--control-ui-text-scale", "1.1");
   first.querySelector<HTMLAnchorElement>("a")!.focus();
-  // This text-scale change leaves the fixed title/subtitle line boxes unchanged.
-  // Focusing a row updates retention without replacing the mounted elements.
   await new Promise<void>((resolve) => {
     requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
   });
@@ -116,7 +114,6 @@ it("keeps enlarged child groups apart when child loading settles after reopening
     expect(children).toHaveLength(childKeys.length);
     const next = sidebar.querySelector<HTMLElement>(`[data-session-key="${nextKey}"]`)!;
     const lastChild = children.at(-1)!;
-    // Enlarged rows exceed the 32px estimate, so losing their measurements overlaps the next root.
     expect(lastChild.getBoundingClientRect().height).toBeGreaterThan(32);
     expect(next.getBoundingClientRect().top).toBeGreaterThanOrEqual(
       lastChild.getBoundingClientRect().bottom,
@@ -138,4 +135,38 @@ it("keeps enlarged child groups apart when child loading settles after reopening
     });
     await waitForSolid(separated);
   }
+});
+
+it("remeasures mounted rows when content above an overflowing list resizes", async () => {
+  const keys = Array.from({ length: 40 }, (_, i) => `agent:main:dashboard:task-${i}`);
+  const { sidebar } = await mountSidebar(
+    createGateway(createTestGatewayClient(async () => ({}))),
+    createSessionsHarness("main", keys).sessions,
+  );
+  sidebar.style.cssText = "display:block;width:320px;height:700px";
+  const scroller = sidebar.querySelector<HTMLElement>(".sidebar-shell__body")!;
+  scroller.style.cssText = "height:600px;flex:none;overflow:auto";
+  sidebar.connected = true;
+  const mounted = () => sidebar.querySelectorAll("[data-session-window-key]").length;
+  const settledCount = async () => {
+    let previous = -1;
+    await waitForSolid(async () => {
+      const count = mounted();
+      const stable = count === previous;
+      previous = count;
+      await new Promise<void>((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      });
+      expect(stable && count > 0 && count < keys.length).toBe(true);
+    });
+    return previous;
+  };
+  const initial = await settledCount();
+  const width = scroller.clientWidth;
+  const list = sidebar.querySelector<HTMLElement>(".sidebar-recent-sessions")!;
+  list.style.paddingTop = "300px";
+  await waitForSolid(() => expect(mounted()).toBeLessThan(initial));
+  list.style.paddingTop = "";
+  await waitForSolid(() => expect(mounted()).toBe(initial));
+  expect(scroller.clientWidth).toBe(width);
 });

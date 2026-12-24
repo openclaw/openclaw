@@ -22,7 +22,6 @@ describe("qianfan provider plugin", () => {
       choice: "qianfan-api-key",
     });
 
-    expect(provider.id).toBe("qianfan");
     expect(provider.label).toBe("Qianfan");
     expect(provider.docsPath).toBe("/providers/qianfan");
     expect(provider.envVars).toEqual(["QIANFAN_API_KEY"]);

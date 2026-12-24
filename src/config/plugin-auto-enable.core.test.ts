@@ -43,7 +43,6 @@ vi.mock("../channels/plugins/package-state-probes.js", async (importOriginal) =>
       ...args: Parameters<typeof actual.listBundledChannelIdsForPackageState>
     ) => {
       const channelIds = actual.listBundledChannelIdsForPackageState(...args);
-      // Declare the synthetic checker; discovery still controls its candidacy.
       return args[0] === "configuredState" ? [...channelIds, "cache-channel"] : channelIds;
     },
     hasBundledChannelPackageState: (
@@ -102,10 +101,7 @@ it("prepares the selected setup probes before applying auto-enable policy", asyn
 
 const env = makeIsolatedEnv();
 type ManifestPlugin = Parameters<typeof makeRegistry>[0][number];
-const plugin = (
-  id: string,
-  options: Omit<ManifestPlugin, "id" | "channels"> = {},
-): ManifestPlugin => ({
+const plugin = (id: string, options: Omit<ManifestPlugin, "id" | "channels">): ManifestPlugin => ({
   id,
   channels: [],
   ...options,
@@ -303,6 +299,17 @@ describe("applyPluginAutoEnable core", () => {
       "disabled external channel",
       { channels: { matrix: { enabled: false } } },
       [{ id: "matrix", channels: ["matrix"] }],
+    ],
+    [
+      "disabled channel with saved settings and a different plugin id",
+      { channels: { apn: { enabled: false, someKey: "value" } }, plugins: { allow: ["slack"] } },
+      [{ id: "apn-channel", channels: ["apn"] }],
+    ],
+    [
+      "disabled channel with a padded key and configured package state",
+      { channels: { " cache-channel ": { enabled: false, someKey: "value" } } },
+      [{ id: "cache-channel-plugin", channels: ["cache-channel"] }],
+      { CACHE_CHANNEL_TOKEN: "configured" },
     ],
     [
       "globally disabled plugins",

@@ -3,7 +3,7 @@ import type { SessionParticipantIdentity } from "../config/sessions/session-part
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runOutsideGatewayRootWorkAdmission } from "../process/gateway-work-admission.js";
 import { normalizeAgentId, toAgentStoreSessionKey } from "../routing/session-key.js";
-import { trackAsyncWork } from "../shared/async-work-scope.js";
+import { runOutsideRetiredAsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { normalizeSessionKeyPreservingOpaquePeerIds } from "./session-key-utils.js";
 
@@ -24,7 +24,6 @@ function participantSessionKey(target: ParticipantRecordingTarget): string {
   return JSON.stringify([agentId, sessionKey]);
 }
 
-/** Join accepted input before snapshotting its credit, outside any store/lifecycle hold. */
 export async function waitForSessionParticipantRecording(
   target: ParticipantRecordingTarget,
 ): Promise<void> {
@@ -32,11 +31,9 @@ export async function waitForSessionParticipantRecording(
   if (pending.length === 0) {
     return;
   }
-  // Same-key work in another custom store may also be joined; no writes are redirected.
   await Promise.allSettled(pending);
 }
 
-/** Defers participant history persistence so it can never delay or abort an admitted turn. */
 export function recordSessionParticipantBestEffort(params: {
   identity: SessionParticipantIdentity;
   agentId: string;
@@ -53,26 +50,28 @@ export function recordSessionParticipantBestEffort(params: {
       log.warn(`failed to record session participant: ${String(error)}`);
     }
   };
-  const work = trackAsyncWork(() =>
-    runOutsideGatewayRootWorkAdmission(async () => {
-      await Promise.resolve();
-      try {
-        await recordSessionParticipant(
-          {
-            agentId: params.agentId,
-            sessionKey: params.sessionKey,
-            storePath: params.storePath,
-          },
-          {
-            identity: params.identity,
-            promptedAt,
-            sessionAgentId: params.agentId,
-          },
-        );
-      } catch (error) {
-        reportFailure(error);
-      }
-    }),
+  const work = runOutsideRetiredAsyncWorkScope(() =>
+    trackAsyncWork(() =>
+      runOutsideGatewayRootWorkAdmission(async () => {
+        await Promise.resolve();
+        try {
+          await recordSessionParticipant(
+            {
+              agentId: params.agentId,
+              sessionKey: params.sessionKey,
+              storePath: params.storePath,
+            },
+            {
+              identity: params.identity,
+              promptedAt,
+              sessionAgentId: params.agentId,
+            },
+          );
+        } catch (error) {
+          reportFailure(error);
+        }
+      }),
+    ),
   ).catch(reportFailure);
   const key = participantSessionKey(params);
   const pending = pendingRecordings.get(key) ?? new Set<Promise<void>>();

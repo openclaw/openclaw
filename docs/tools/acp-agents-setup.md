@@ -7,46 +7,153 @@ read_when:
 title: "ACP agents — setup"
 ---
 
-For the overview, operator runbook, and concepts, see [ACP agents](/tools/acp-agents).
+This page covers setup for the ACP/acpx route: installed agents in chat, plugin setup, the MCP bridges, and permissions. For concepts and the operator runbook, see [ACP agents](/tools/acp-agents). For OpenAI API keys or Codex OAuth, see [OpenAI](/providers/openai).
 
-This page covers acpx harness config, plugin setup for the MCP bridges, and permission configuration.
-
-Use this page only when you are setting up the ACP/acpx route. For native Codex
-app-server runtime config, use [Codex harness](/plugins/codex-harness). For
-OpenAI API keys or Codex OAuth model-provider config, use
-[OpenAI](/providers/openai).
-
-Codex has two OpenClaw routes:
+Codex has two routes. Prefer the native one unless you need ACP/acpx behavior:
 
 | Route                      | Config/command                                         | Setup page                              |
 | -------------------------- | ------------------------------------------------------ | --------------------------------------- |
 | Native Codex app-server    | `/codex ...`, `openai/gpt-*` agent refs                | [Codex harness](/plugins/codex-harness) |
 | Explicit Codex ACP adapter | `/acp spawn codex`, `runtime: "acp", agentId: "codex"` | This page                               |
 
-Prefer the native route unless you explicitly need ACP/acpx behavior.
-
 ## Set up a coding app
 
-You can use a coding app’s models in OpenClaw chat without adding a separate
-provider account in OpenClaw.
+You can use a coding app's models in OpenClaw chat without adding a provider account in OpenClaw.
 
-1. On **the computer that runs OpenClaw**, install the command-line version of an
-   app listed in **Settings → Models → Installed agents**. Use the app’s guide:
-   [GitHub Copilot CLI](#github-copilot-cli-in-native-chat),
-   [Google Antigravity](#google-antigravity-in-native-chat), [Grok Build](#grok-build-in-native-chat),
-   [Kilo Code](https://kilo.ai/docs/code-with-ai/platforms/cli), [OpenCode](https://opencode.ai/docs/),
-   [Pi](https://github.com/earendil-works/pi) with its [ACP adapter](https://github.com/svkozak/pi-acp),
-   [Qoder CLI](#qoder-cli-in-native-chat), or [Qwen Code](https://github.com/QwenLM/qwen-code).
-2. Open the app as the OS user that runs OpenClaw and complete its sign-in or
-   model setup. Installing it on the device you use to view the dashboard does
-   not help if OpenClaw runs on a different computer.
-3. Return to **Installed agents** and select **Check again**. If the app is off,
-   enable it and review its [permissions](#permissions-for-native-chat-runtimes).
-   Once its models are available, choose one from the model picker in chat.
+1. On **the computer that runs OpenClaw**, install the command-line version of an app listed in **Settings → Models → Installed agents**. Guides: [GitHub Copilot CLI](#github-copilot-cli-in-native-chat), [Google Antigravity](#google-antigravity-in-native-chat), [Grok Build](#grok-build-in-native-chat), [Kilo Code](https://kilo.ai/docs/code-with-ai/platforms/cli), [Mistral Vibe](#mistral-vibe-in-native-chat), [OpenCode](https://opencode.ai/docs/), [Pi](https://github.com/earendil-works/pi) with its [ACP adapter](https://github.com/svkozak/pi-acp), [Qoder CLI](#qoder-cli-in-native-chat), or [Qwen Code](https://github.com/QwenLM/qwen-code).
+2. Open the app as the OS user that runs OpenClaw, and complete its sign-in or model setup.
+3. Return to **Installed agents** and select **Check again**. If the app is off, enable it and review its [permissions](#permissions-for-native-chat-runtimes).
+4. Choose one of its `acp-<app>/<model-id>` models in the chat model picker. To use it for new chats, choose it under **Models → Defaults**.
+
+These rules apply to every installed agent:
+
+- The app owns its sign-in, model access, credentials, and billing. OpenClaw lists only the models the app advertises, uses their IDs unchanged, and does not forward an OpenClaw API credential.
+- Detecting an installation does not prove sign-in or model access. If `/models` keeps showing **Checking native agent**, check the app on the Gateway host and run `/models` again.
+- To stop new native turns and catalog discovery for one app, set `plugins.entries.acpx.config.nativeAgents.<id>` to `false`. IDs: `antigravity`, `copilot`, `grok-build`, `kilocode`, `opencode`, `pi`, `qoder`, `qwen`, `vibe`. Classic `/acp spawn` sessions and `acp.allowedAgents` are separate.
+- Images are sent directly when the agent advertises image prompts over ACP; otherwise OpenClaw saves the image and sends its path.
+- OpenClaw uses the context window the agent reports for usage and compaction, unless you configured a model context limit.
+- When an agent joins a conversation late, OpenClaw sends the earlier turns as text, shortened to fit. Your new message is always sent whole.
+
+## GitHub Copilot CLI in native chat
+
+This route runs the local `copilot --acp --stdio` process. Install an ACP-capable CLI (1.0.86 supports model discovery and selection) and sign in as the Gateway's OS account:
+
+```bash
+npm install -g @github/copilot
+copilot --version
+copilot login
+```
+
+Then choose an `acp-copilot/<model-id>` entry. Check what pays for it:
+
+- `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, or `GITHUB_TOKEN` in the environment can override a stored login. An authenticated `gh` is a fallback.
+- Usage consumes the account's plan allowance. A listed model is not necessarily free; check your included usage and additional-usage budget.
+- The CLI's own provider settings (`COPILOT_PROVIDER_*`, `COPILOT_PROVIDERS_CONFIG`, or `providers.json`) can route requests to a separately billed provider even when you are signed in to GitHub.
+
+See GitHub's [authentication](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/authenticate-copilot-cli) and [billing](https://docs.github.com/en/copilot/concepts/billing-and-usage/individuals/billing) guides.
+
+## Grok Build in native chat
+
+Install [Grok Build](https://docs.x.ai/build/overview) on the Gateway host and run `grok login` as the Gateway's OS account. OpenClaw launches [`grok agent stdio`](https://docs.x.ai/build/cli/headless-scripting#acp). Choose an `acp-grok-build/<advertised-model-id>` entry; the list differs from the xAI API provider's models.
+
+Grok can reject a switch to an incompatible agent type after a turn has run. Start a new chat for that selection.
+
+## Mistral Vibe in native chat
+
+Install [Mistral Vibe](https://github.com/mistralai/mistral-vibe) on the Gateway host and run `vibe` as the Gateway user to complete setup. `vibe-acp` must be on the Gateway's `PATH`. Choose an `acp-vibe/<model-id>` entry. Configuring the Mistral provider in OpenClaw does not sign you in to Vibe. Review Vibe's local shell, file, web, and subagent permissions before use.
+
+For a standard `mistral/<model-id>` that Vibe also advertises:
+
+| Goal                                    | Setting                                                                      |
+| --------------------------------------- | ---------------------------------------------------------------------------- |
+| Use Vibe by default for that model      | `agents.defaults.models["mistral/<model-id>"].agentRuntime.id`: `"acp-vibe"` |
+| Keep OpenClaw, offer Vibe in the picker | Add `"acp-vibe"` to the model's `pickerRuntimes`                             |
+
+Vibe is offered only for the official Mistral endpoint; a custom endpoint keeps the OpenClaw runtime. An explicit `agents.vibe` command overrides the default launcher.
+
+## Qoder CLI in native chat
+
+Install Qoder CLI (1.1.81 exposes its model catalog over ACP) and sign in as the Gateway's OS account, with `qodercli` on its `PATH`. OpenClaw launches `qodercli --acp`. Choose an `acp-qoder/<model-id>` entry; IDs can contain slashes. Qoder CLI is separate from QoderWork.
+
+Configure custom providers and billing in Qoder. Its native permissions also cover subagents, scheduled tasks, and media tools. See Qoder's [ACP guide](https://docs.qoder.com/cli/acp) and [custom model guide](https://docs.qoder.com/cli/custom-models).
+
+## Google Antigravity in native chat
+
+Install Google's [Antigravity CLI](https://antigravity.google/docs/cli/install/) (`agy`, version 1.5 or later) on the Gateway host and sign in as the Gateway's OS account, with `agy` on its `PATH`. OpenClaw launches `agy acp`. An older CLI has no `acp` command; run `agy update`.
+
+If the row shows **Sign-in required**, use **Sign in to Google Antigravity**. It opens Google's sign-in page and asks for the code or the address of the page you land on, so the browser can be on another computer. You can also run the command the row shows, for example `agy acp --login`, on the Gateway host and choose **Check again**. Signing in needs an administrator connection.
+
+Then choose an `acp-antigravity/<model-id>` entry. Conversations continue after a Gateway restart.
+
+- **Permissions** also cover Antigravity's browser, scheduling, subagent, and image tools.
+- **Fixed-choice questions** that Antigravity asks through ACP permission requests are canceled, with a note that the answer needs an interactive Antigravity client.
+- **Backend failures:** after a temporary failure (HTTP 429, a 5xx status, or a 404 partway through a turn), OpenClaw waits briefly and sends `continue` once. If that fails, or the failure is not temporary, the turn fails with the provider error, and a configured fallback model can answer.
+- **`⚠ Verification Required`** fails the turn with steps to verify the Google account.
+
+### Registry runtime fallback
+
+Without `agy` on `PATH`, OpenClaw uses Antigravity's standalone runtime from the [ACP registry entry](https://github.com/agentclientprotocol/registry/blob/main/antigravity-acp/agent.json).
+
+1. Keep `agy_acp_server.par` (`agy_acp_server.exe` on Windows) and its `localharness_external` helper in one directory on the Gateway account's `PATH`, or set `ANTIGRAVITY_HARNESS_PATH` to the helper's absolute path.
+2. Sign in through this runtime; its Google sign-in is separate from the CLI's.
+3. Select that method in `~/.gemini/antigravity-acp/settings.json` (the directory follows `GEMINI_HOME`):
+
+   ```json validate=false
+   { "auth": { "type": "oauth-personal" } }
+   ```
+
+A command in `plugins.entries.acpx.config.agents.antigravity` replaces both launches.
+
+## Agent sessions in native chat
+
+A chat that uses an `acp-…` model can continue a session the agent saved itself, for example one you started in its terminal app. These commands need an owner or an `operator.admin` connection:
+
+| Command                            | Effect                                                                                                                                                             |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `/acpx threads [filter]`           | Lists up to 10 of the agent's sessions for the chat's working directory. The filter matches titles and session IDs. The reply says when the search did not finish. |
+| `/acpx resume <session-id>`        | Attaches this chat to that session. Later messages use the agent's own history.                                                                                    |
+| `/acpx resume <session-id> --fork` | Forks the session and attaches to the fork. The original stays unchanged.                                                                                          |
+
+- In a chat that has not used an agent yet, add `--agent <id>`, for example `--agent antigravity`.
+- Attaching does not send this chat's earlier messages or startup instructions to the session, or import the agent's history into the transcript.
+- `/acpx resume` refuses while a turn is running. Run it again when the turn finishes.
+- An agent that does not support ACP `session/list` or `session/fork` says so in the reply. Attaching needs `session/resume` or `session/load`.
+- The working directory is the session's own, else the OpenClaw agent's `cwd`, else its workspace. The `agents.entries` key must match the agent id exactly, including letter case; otherwise `agents.defaults.cwd` or the workspace is used.
+- When a chat's tool access is restricted, Antigravity uses a private session store instead of the attached session, and `/acpx` notes this.
+- `/new` and `/reset` start a fresh agent session.
+
+<a id="tool-profiles-for-native-chat-runtimes" />
+
+## Permissions for native chat runtimes
+
+A native agent uses its own permissions on the Gateway host. OpenClaw cannot enforce its optional tool restrictions inside that agent. Tools hosted by OpenClaw keep their policy.
+
+**Consent.** When you enable a runtime from **Models → Installed agents**, OpenClaw asks **Use {runtime}’s native permissions?** Accepting remembers consent for the selected OpenClaw agent. New chats using that runtime then start with **Full access** and optional sandboxing off. Enabling an app does not sign you in to it.
+
+| Situation                                                                          | What happens                                                                                                                                                                                                    |
+| ---------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Runtime without consent, for example enabled automatically because it is on `PATH` | The owner's first chat turn asks once, as an approval. **Always allow** remembers consent and continues. **Deny** or no answer keeps the current mode; that chat is not asked again until the Gateway restarts. |
+| Scheduled runs and other senders                                                   | Never see the question. Remembered consent covers the owner's automations on that agent, unless the automation limits its tools.                                                                                |
+| Runtime configured manually without consent                                        | The Control UI offers an administrator **Continue for this session**. It changes only that chat and clears when the session resets or the runtime changes. Declining keeps the message unsent.                  |
+| Required sandbox, required workspace boundary, or incompatible remote placement    | Cannot be waived. Ask an administrator or choose a compatible runtime.                                                                                                                                          |
+
+**Approvals.** In a **Full access** chat, OpenClaw approves the agent's ACP tool permission requests without a prompt. A request becomes an OpenClaw approval when the chat runs without Full access, or when exec is tightened with `/exec ask=...`, `/exec security=...`, `tools.exec.ask`, or `tools.exec.security`. When tool restrictions keep the agent in a contained workspace, OpenClaw approves only its own `openclaw` MCP tools and denies the agent's native tools. If a request is denied or unanswered and the agent returns no answer, the turn or automation run fails with an error.
+
+**Revoke consent** by removing the runtime ID from `agents.entries.<agentId>.nativeRuntimeConsent`. Disabling and re-enabling the app does not erase it.
+
+## OpenClaw tools in native chat
+
+A native agent that advertises HTTP MCP servers over ACP (`agentCapabilities.mcpCapabilities.http`) also gets that turn's OpenClaw tools, such as `message`, `sessions_spawn`, `cron`, and `show_widget`, as an MCP server named `openclaw`. Google Antigravity (`agy`) gets it too. Other agents do not.
+
+- **Configured MCP servers:** tools of your enabled `mcp.servers` entries appear as `<server>__<tool>`. The Gateway runs those servers, so the agent never receives their commands, environment, or credentials.
+- **Tool Search:** with [Tool Search](/tools/tool-search) on (the default), the server lists `tool_search`, `tool_describe`, `dispatch_action`, and tools that stay direct, such as `message`. The agent reaches the rest through `dispatch_action`. Set `tools.toolSearch: false` to list every tool directly.
+- **Policy:** OpenClaw's tool policy and approvals apply inside these tools, so calling one needs no extra prompt. `sessions_yield` is not offered. A `message` to the current conversation counts as the turn's reply.
+- **Name conflict:** servers in `plugins.entries.acpx.config.mcpServers` stay available, but one named `openclaw` makes the turn fail until you rename it.
+- **Restricted Antigravity turns** get none of your configured servers, only `openclaw` when offered. Calls to its built-in tools are denied.
 
 ## acpx harness support (current)
 
-Built-in acpx harness aliases (from the pinned `acpx` dependency):
+Built-in acpx harness aliases for `agentId`:
 
 | Alias         | Wraps                                                                                                                      |
 | ------------- | -------------------------------------------------------------------------------------------------------------------------- |
@@ -74,236 +181,11 @@ Built-in acpx harness aliases (from the pinned `acpx` dependency):
 | `trae`        | [Trae CLI](https://docs.trae.cn/cli)                                                                                       |
 | `zeroclaw`    | ZeroClaw (`zeroclaw acp`)                                                                                                  |
 
-`factory-droid` and `factorydroid` also resolve to the built-in `droid` adapter.
-
-When OpenClaw uses the acpx backend, prefer these values for `agentId` unless your acpx config defines custom agent aliases.
-`grok-build` is an ACPX agent target, not the xAI model id `xai/grok-build-0.1`. Use `agentId: "grok-build"` to launch the Grok Build CLI through ACP; use `xai/grok-build-0.1` only when selecting that model on OpenClaw's xAI provider route.
-If your local Cursor install still exposes ACP as `agent acp`, override the `cursor` agent command in your acpx config instead of changing the built-in default.
-
-Direct acpx CLI usage can also target arbitrary adapters via `--agent <command>`, but that raw escape hatch is an acpx CLI feature (not the normal OpenClaw `agentId` path).
-
-Model control is adapter-capability dependent. Codex ACP model refs are
-normalized by OpenClaw before startup. Other harnesses need an advertised model
-config option with `session/set_config_option`, or legacy ACP `models` with
-`session/set_model`. Without supported ACP model control or an adapter-specific
-startup model flag, OpenClaw/acpx cannot force a model selection.
-
-## GitHub Copilot CLI in native chat
-
-GitHub Copilot CLI can serve ordinary OpenClaw chat through the installed-agent
-model picker, including web chat and channels. This route uses the local
-`copilot --acp --stdio` process, not an OpenClaw API-provider credential.
-
-Install an ACP-capable CLI and sign in under the same OS account that runs the
-Gateway. Copilot CLI 1.0.86 supports model discovery and selection over ACP:
-
-```bash
-npm install -g @github/copilot
-copilot --version
-copilot login
-```
-
-Refresh the model catalog, then choose an `acp-copilot/<model-id>` entry. OpenClaw
-uses only the models advertised by that CLI; it does not supply a static model
-list. Installation detection alone does not prove authentication or model access.
-To prevent new native Copilot turns and catalog discovery, set
-`plugins.entries.acpx.config.nativeAgents.copilot` to `false`. Classic
-`/acp spawn copilot` sessions and `acp.allowedAgents` are separate.
-
-Copilot owns authentication and billing:
-
-- Native GitHub authentication uses the CLI's OAuth login or its supported GitHub
-  token routes, including an authenticated `gh` fallback. Environment tokens
-  (`COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`) can override a stored login.
-- Copilot model usage consumes the account's plan allowance. Do not assume a
-  model is free because its catalog entry is available; check the account's
-  included usage and additional-usage budget.
-- Explicit CLI BYOK configuration (`COPILOT_PROVIDER_*`,
-  `COPILOT_PROVIDERS_CONFIG`, or the CLI's `providers.json`) can route model
-  requests to a separately billed provider even when GitHub login is available.
-  Configure that route deliberately. OpenClaw does not choose it or copy an
-  OpenClaw API credential into the native harness.
-
-See GitHub's [CLI authentication guide](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/authenticate-copilot-cli)
-and [Copilot billing guide](https://docs.github.com/en/copilot/concepts/billing-and-usage/individuals/billing)
-for account and plan requirements. Native chat permission and sandbox boundaries
-below still apply.
-
-## Grok Build in native chat
-
-Install [Grok Build](https://docs.x.ai/build/overview) on the Gateway host and run
-`grok login` under the Gateway's OS account. The native picker launches
-`grok agent stdio`, the vendor's [ACP command](https://docs.x.ai/build/cli/headless-scripting#acp).
-Grok owns authentication, model access, and billing; OpenClaw does not forward an
-OpenClaw xAI provider credential to it.
-
-Refresh the model catalog, then choose an `acp-grok-build/<advertised-model-id>`
-entry. OpenClaw preserves the model IDs advertised by the installed CLI. The
-`grok-build` agent target is not a model ID, and the native picker does not use
-the OpenClaw xAI API provider's model list.
-
-Grok's [model-switch implementation](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-shell/src/agent/handlers/model_switch.rs)
-can reject a switch to an incompatible agent type after a turn has run. Start a
-new chat for that selection; OpenClaw does not discard the existing conversation
-to retry it. Native chat permission and sandbox boundaries below still apply.
-
-To prevent new native Grok turns and catalog discovery, set
-`plugins.entries.acpx.config.nativeAgents.grok-build` to `false`. Classic
-`/acp spawn grok-build` sessions and `acp.allowedAgents` remain separate.
-
-## Qoder CLI in native chat
-
-Install Qoder CLI and sign in under the OS account that runs the Gateway, then
-refresh the model catalog and choose an `acp-qoder/<model-id>` entry. Qoder CLI
-1.1.81 exposes its account model catalog and model selection over ACP. OpenClaw
-uses each advertised ID unchanged, including any slashes;
-it does not supply a static model list or an OpenClaw API credential.
-
-The pinned acpx launcher is `qodercli --acp`. Make `qodercli` available on `PATH`
-for the OS account that runs the Gateway. Configure custom providers and billing
-choices in Qoder itself. Qoder CLI is separate from QoderWork.
-
-Set `plugins.entries.acpx.config.nativeAgents.qoder` to `false` to disable new
-native Qoder turns and catalog discovery. Classic `/acp spawn qoder` sessions
-and `acp.allowedAgents` keep their existing behavior. Installation detection does
-not prove sign-in, model entitlement, or successful execution.
-
-See Qoder's [ACP guide](https://docs.qoder.com/cli/acp) and
-[custom model guide](https://docs.qoder.com/cli/custom-models).
-The native permission and sandbox boundaries below still apply, including
-Qoder's subagents, scheduled tasks, and media tools.
-
-## Google Antigravity in native chat
-
-Install Google's [Antigravity CLI](https://antigravity.google/docs/cli/install/)
-(`agy`, version 1.5 or later) on the Gateway host and sign in to it as the OS
-account that runs the Gateway. The CLI serves ACP itself through `agy acp` and
-uses the CLI's own sign-in, so there is nothing else to download or configure.
-OpenClaw uses `agy acp` whenever `agy` is on that account's `PATH`. A CLI older
-than 1.5 has no `acp` command: the row then asks you to run `agy update`.
-
-If the CLI is installed but not signed in, **Models → Installed agents** shows
-**Sign-in required** and a **Sign in to Google Antigravity** button. The button
-opens Google's sign-in page and asks for the code or the address of the page you
-land on, so the browser can be on another computer. The CLI saves the sign-in
-itself, and the models load when the dialog finishes. You can also run the
-command the row shows, for example `agy acp --login`, in a terminal on the
-Gateway host, then choose **Check again**. Signing in needs an administrator
-connection.
-
-Choose an `acp-antigravity/<model-id>` entry. The CLI advertises the models of
-the signed-in account; OpenClaw uses each advertised ID unchanged and does not
-supply an OpenClaw API credential. OpenClaw stores no Antigravity credential:
-the CLI keeps its own sign-in. Antigravity loads and resumes its own sessions,
-so a conversation continues after a Gateway restart.
-
-Set `plugins.entries.acpx.config.nativeAgents.antigravity` to `false` to
-disable new native Antigravity turns and catalog discovery. Classic
-`/acp spawn antigravity` sessions and `acp.allowedAgents` keep their existing
-behavior; those sessions also launch `agy acp` when `agy` is on `PATH`. Installation detection does not prove sign-in.
-
-Antigravity asks some fixed-choice questions through ACP permission requests.
-acpx cancels those questions and reports that the answer needs an interactive
-Antigravity client. Ordinary tool permissions follow the chat's access: see
-[Permissions for native chat runtimes](#permissions-for-native-chat-runtimes).
-The native permission and sandbox boundaries below apply, including
-Antigravity's browser, scheduling, subagent and image tools.
-
-To use an installed agent for new chats, choose one of its `acp-…` models under
-**Models → Defaults**. You do not need to select the runtime again in each chat.
-
-An installed agent's models accept image attachments when the agent advertises
-image prompts over ACP; otherwise OpenClaw saves the image and sends its path.
-OpenClaw uses the context window the agent reports during a turn for that chat's
-usage and compaction; a configured model context limit still takes precedence.
-
-Installed native agents keep their own sign-in. During discovery, `/models` can
-report **Checking native agent** without requiring an OpenClaw API key. If
-availability is unconfirmed, check the native app on the Gateway host and run
-`/models` again.
-
-### Registry runtime fallback
-
-Without `agy` on the Gateway account's `PATH`, OpenClaw uses Antigravity's
-standalone ACP runtime from the
-[ACP registry entry](https://github.com/agentclientprotocol/registry/blob/main/antigravity-acp/agent.json).
-Keep `agy_acp_server.par` (`agy_acp_server.exe` on Windows) and its
-`localharness_external` helper in one directory on `PATH` for the OS account
-that runs the Gateway, or set `ANTIGRAVITY_HARNESS_PATH` to the helper's
-absolute path. This runtime has its own Google sign-in, separate from the CLI;
-after signing in through it, select that method in
-`~/.gemini/antigravity-acp/settings.json` (the directory follows `GEMINI_HOME`):
-
-```json validate=false
-{ "auth": { "type": "oauth-personal" } }
-```
-
-A command configured in `plugins.entries.acpx.config.agents.antigravity`
-replaces both launches.
-
-<a id="tool-profiles-for-native-chat-runtimes" />
-
-## Permissions for native chat runtimes
-
-Enable an installed agent from **Models → Installed agents**. For a runtime that
-uses its own native permissions, OpenClaw asks **Use {runtime}’s native permissions?**
-before enabling it. Accepting remembers consent for the selected OpenClaw agent
-in the same config update as enablement. New chats using that runtime then start
-with **Full access** and optional sandboxing off, without repeating the prompt.
-Enabling a native app does not sign you in to that app.
-
-In a **Full access** chat, including a chat that runs with Full access through
-remembered consent, OpenClaw approves the agent's ACP tool permission requests
-without an approval prompt. Remembered consent also covers the owner's
-scheduled automations on that agent, unless the automation limits its tools.
-A request still becomes an OpenClaw approval when
-the chat runs without Full access, or when the turn tightens exec with
-`/exec ask=...` or `/exec security=...` or the agent's own `tools.exec.ask` or
-`tools.exec.security`. If a request is denied, or nobody answers it, and the
-agent returns no answer, the turn fails with an error, and an automation run
-reports the failure.
-
-The native agent uses its own permissions on the Gateway host. OpenClaw does not
-claim to enforce its optional tool restrictions inside that agent. Other agents
-and their chats stay unchanged, and tools hosted by OpenClaw retain their policy.
-Remove the runtime ID from `agents.entries.<agentId>.nativeRuntimeConsent` to
-revoke remembered consent. Disabling and re-enabling the app does not erase it.
-
-For a runtime configured manually without remembered consent, the Control UI
-still offers **Continue for this session** to an administrator when selecting the
-runtime or sending a message with that selection. This fallback changes only
-that chat's permissions.
-
-Declining leaves permissions unchanged and keeps the message unsent. A first send
-can create an empty chat so confirmation is bound to that chat, but no message is
-saved or run before you confirm. Confirmation saves the permissions and retries
-that message once, including a chat's first message, without pinning its default model.
-Selection-only confirmation does not send the draft. This per-chat consent is
-not inherited by another chat and is cleared when the session resets or the
-selected runtime changes.
-
-Required sandboxes, required workspace boundaries, and incompatible remote
-execution placement cannot be waived by this confirmation. A restricted user
-must ask an administrator or choose a compatible runtime.
-
-## OpenClaw tools in native chat
-
-When a native agent advertises HTTP MCP servers in its ACP `initialize`
-response (`agentCapabilities.mcpCapabilities.http`), each chat turn also gives it
-that turn's OpenClaw tools, such as `message`, `sessions_spawn` and `cron`, as an
-MCP server named `openclaw`. OpenClaw serves the tools from the Gateway's local
-tool server with a fresh credential for each turn. Before each prompt, OpenClaw
-restarts the agent process and reattaches the conversation (`session/resume`, or
-`session/load`), so the agent never keeps an earlier turn's credential.
-
-OpenClaw's own tool policy and approvals apply inside these tools. When the agent
-asks for permission to call an `openclaw` tool, OpenClaw allows it without a
-prompt. `sessions_yield` is not offered. A message sent to the current
-conversation with `message` counts as the turn's reply.
-
-Agents that do not advertise HTTP MCP servers get no `openclaw` server. Your
-configured `plugins.entries.acpx.config.mcpServers` stay available next to it;
-a configured server named `openclaw` makes the turn fail until you rename it.
+- `factory-droid` and `factorydroid` also resolve to `droid`.
+- `grok-build` is an ACP agent target. The model `xai/grok-build-0.1` belongs to OpenClaw's xAI provider route.
+- If your Cursor install exposes ACP as `agent acp`, override the `cursor` command in your acpx config.
+- `--agent <command>` for arbitrary adapters is a feature of the acpx CLI, not of OpenClaw's `agentId`.
+- Choosing a model needs adapter support: an advertised model option with `session/set_config_option`, legacy ACP `models` with `session/set_model`, or an adapter-specific startup flag. Otherwise the selection cannot be forced.
 
 ## Required config
 
@@ -341,7 +223,7 @@ Core ACP baseline:
 }
 ```
 
-Thread binding config is shared across supported channel adapters:
+Thread bindings, shared across supported channel adapters:
 
 ```json5
 {
@@ -356,97 +238,66 @@ Thread binding config is shared across supported channel adapters:
 }
 ```
 
-If thread-bound ACP spawn does not work, verify the adapter feature flag first:
-
-- Discord: `session.threadBindings.spawnSessions=true`
-
-Current-conversation binds do not require child-thread creation. They require an active conversation context and a channel adapter that exposes ACP conversation bindings.
+If a thread-bound spawn does not work on Discord, check `session.threadBindings.spawnSessions=true` first. Current-conversation binds do not create child threads; they need an active conversation and a channel adapter that exposes ACP conversation bindings.
 
 See [Configuration Reference](/gateway/configuration-reference).
 
-## Repair existing bare-session histories
-
-ACPX isolates bare session names by OpenClaw owner. If a session reports
-`SESSION_OWNER_MIGRATION_REQUIRED`, stop the Gateway and run
-`openclaw doctor --fix`, then restart. Doctor uses the same service workspace
-as the Gateway; ACPX's default state directory is `<service workspace>/state`.
-
-The repair requires one current, unambiguous stored owner claim with matching
-backend identifiers. It preserves the raw history, event-log references, upstream
-session IDs, timestamps, options, and usage. Persistent record names move to an
-owner-qualified resource; existing oneshot physical IDs and histories remain intact.
-Ambiguous, stale, conflicting, unreadable, or live records remain in place with a
-diagnostic. Resolve the reported evidence problem before retrying; resetting the
-session does not bypass this repair.
-
-This is an offline, crash-recoverable migration with atomic destination-file
-publication. Files and SQLite are not one atomic transaction. Interrupted repairs
-can be rerun: Doctor checks the existing destination and stored owner claim before
-finishing the metadata update and archiving the old persistent record.
-
 ## Plugin setup for acpx backend
 
-Packaged installs use the official `@openclaw/acpx` runtime plugin for ACP.
-Install and enable it before using ACP harness sessions:
+Packaged installs use the official `@openclaw/acpx` plugin. Install and enable it, or run this again to return to the packaged plugin after disabling or replacing it:
 
 ```bash
 openclaw plugins install @openclaw/acpx
 openclaw config set plugins.entries.acpx.enabled true
 ```
 
-Source checkouts can also use the local workspace plugin after `pnpm install`.
+Then check backend health in chat with `/acp doctor`. If the plugin stays unavailable, check `plugins.allow` and `plugins.deny`.
 
-Start with:
+In a source checkout, run `pnpm install` and use the workspace plugin, or install a local path with `openclaw plugins install ./path/to/local/acpx-plugin`. See [Plugins](/tools/plugin).
 
-```text
-/acp doctor
-```
+### Plugin settings
 
-If you disabled `acpx`, denied it via `plugins.allow` / `plugins.deny`, or want
-to switch back to the packaged plugin, use the explicit package path:
+Keys under `plugins.entries.acpx.config`. With the default hybrid reload mode, changes reload the plugin automatically; see [Config hot reload](/gateway/configuration/hot-reload).
 
-```bash
-openclaw plugins install @openclaw/acpx
-openclaw config set plugins.entries.acpx.enabled true
-```
-
-Local workspace install during development:
-
-```bash
-openclaw plugins install ./path/to/local/acpx-plugin
-```
-
-Then verify backend health:
-
-```text
-/acp doctor
-```
+| Key                         | Default                                       | Effect                                                                           |
+| --------------------------- | --------------------------------------------- | -------------------------------------------------------------------------------- |
+| `cwd`                       | Service workspace                             | Working directory when a session does not set one.                               |
+| `stateDir`                  | `<state>/acpx`                                | Directory for ACP session state.                                                 |
+| `agents.<id>`               | Built-in command                              | [Command override](#custom-agent-commands).                                      |
+| `nativeAgents.<id>`         | On when installed                             | Allows an [installed agent](#set-up-a-coding-app) in chat.                       |
+| `timeoutSeconds`            | `120`                                         | [Startup and control operation](#runtime-operation-timeout-configuration) limit. |
+| `probeAgent`                | First `acp.allowedAgents` entry, else `codex` | [Health check](#health-check-agent-configuration) agent.                         |
+| `pluginToolsMcpBridge`      | `false`                                       | [Plugin tools](#plugin-tools-mcp-bridge) for ACP agents.                         |
+| `openClawToolsMcpBridge`    | `false`                                       | [Built-in OpenClaw tools](#openclaw-tools-mcp-bridge) for ACP agents.            |
+| `mcpServers.<name>`         | None                                          | Extra MCP servers: `command` (required), `args`, `env`.                          |
+| `agentProcessEnvAllow`      | Unset                                         | [Environment](#agent-process-environment) allowlist.                             |
+| `agentProcessEnvBlock`      | Unset                                         | [Environment](#agent-process-environment) blocklist.                             |
+| `permissionMode`            | `approve-reads`                               | [Harness permissions](#permissionmode).                                          |
+| `nonInteractivePermissions` | `fail`                                        | [No approval route](#noninteractivepermissions).                                 |
 
 <a id="acpx-runtime-startup-probe" />
 
 ### acpx runtime startup check
 
-The `acpx` plugin embeds the ACP runtime directly (no separate `acpx` binary or
-version to configure). By default it registers the embedded backend during
-Gateway startup and waits for one health check before the gateway `ready`
-signal. That check also supplies failure diagnostics and is bounded by
-`plugins.entries.acpx.config.timeoutSeconds`; an unhealthy result does not
-launch a second check. Set `OPENCLAW_ACPX_RUNTIME_STARTUP_PROBE=0` or
-`OPENCLAW_SKIP_ACPX_RUNTIME_PROBE=1` only for scripts or environments that
-intentionally keep the startup check disabled.
+There is no separate `acpx` binary to install. Gateway startup waits for one health check, up to `timeoutSeconds`. Set `OPENCLAW_ACPX_RUNTIME_STARTUP_PROBE=0` or `OPENCLAW_SKIP_ACPX_RUNTIME_PROBE=1` only where you intentionally want the check disabled.
 
-Health checks run from the plugin-owned `<state>/acpx` directory, which the
-service creates before probing. They do not require the default agent workspace
-to exist. Sessions still launch in their requested `cwd`, falling back to the
-configured plugin or service workspace when no session directory is supplied.
+If the check fails, ACP spawns stay unavailable. Fix the cause and run `/acp doctor`; no restart is needed.
 
-A failed check makes the backend unavailable for ACP spawns across the Gateway.
-After correcting the cause, run `/acp doctor` to check again; a successful check
-restores availability without restarting. Spawn attempts do not automatically
-retry the health check.
+<a id="health-probe-agent-configuration" />
 
-Override an individual ACP agent command with structured arguments when a path
-or flag value should remain one argv token:
+### Health check agent configuration
+
+The check runs one harness agent: the first `acp.allowedAgents` entry, or `codex` when that is unset. To use another:
+
+```bash
+openclaw config set plugins.entries.acpx.config.probeAgent claude
+```
+
+Then run `/acp doctor`.
+
+### Custom agent commands
+
+Override one agent's command with structured arguments:
 
 ```json
 {
@@ -468,142 +319,68 @@ or flag value should remain one argv token:
 }
 ```
 
-- `agents.<id>.command` is the executable or existing command string for that ACP agent. An existing absolute executable path stays one argument even when it contains spaces.
-- `agents.<id>.args` is optional. Each item is passed unchanged, including empty strings, spaces, quotes, and backslashes. Do not add shell quoting inside the array.
-
-On Windows, put the executable path in `command` and its flags in `args`.
-Quote relative executable paths containing spaces when using a command string.
-Generated adapter wrappers also use argv arrays. Reconnecting an unchanged
-session preserves its saved command representation and conversation history.
-
-See [Plugins](/tools/plugin).
+- `command` is an executable or a command string. An absolute path to an existing executable stays one argument even with spaces. Quote a relative path that contains spaces.
+- `args` is optional. Each item is passed unchanged, so do not add shell quoting. On Windows, put the executable in `command` and its flags in `args`.
 
 ### Automatic adapter download
 
-`acpx` auto-downloads ACP adapters (for example the Claude and Codex ACP
-bridges) via `npx` on first use. You do not need to install adapter packages
-manually, and there is no separate postinstall step for OpenClaw itself. If an
-adapter download or spawn fails, `/acp doctor` reports the failure.
+`acpx` downloads ACP adapters, such as the Claude and Codex bridges, through `npx` on first use. `/acp doctor` reports a failed download or spawn. Packages resolve from `<state>/acpx`, where `<state>` is the OpenClaw state directory, so the workspace's `.npmrc` and `node_modules` do not apply; your user `~/.npmrc` and `npm_config_*` variables do. The harness still starts in the session's `cwd`.
 
 ### Plugin tools MCP bridge
 
-By default, ACPX sessions do **not** expose OpenClaw plugin-registered tools to
-the ACP harness.
-
-If you want ACP agents such as Codex or Claude Code to call installed
-OpenClaw plugin tools such as memory recall/store, enable the dedicated bridge:
+By default, ACP sessions do **not** expose OpenClaw plugin tools to the harness. To let agents such as Codex or Claude Code call installed plugin tools, such as memory recall and store:
 
 ```bash
 openclaw config set plugins.entries.acpx.config.pluginToolsMcpBridge true
 ```
 
-What this does:
+Each turn then gets an MCP server named `openclaw-plugin-tools`, with the plugin tools that the agent's tool policy allows.
 
-- Injects a built-in MCP server named `openclaw-plugin-tools` into ACPX session
-  bootstrap.
-- Exposes plugin tools already registered by installed and enabled OpenClaw
-  plugins.
-- Passes the active ACP session identity to plugin tool factories, so
-  agent-scoped tools stay in that agent's namespace.
-- Keeps the feature explicit and default-off.
+- The agent must support `session/load` or `session/resume`. Other agents get no OpenClaw tools.
+- A turn sent with `/acp steer` gets the tools but no memory access.
+- Custom `mcpServers` keep working.
 
-Security and trust notes:
-
-- This expands the ACP harness tool surface.
-- ACP agents get access only to plugin tools already active in the gateway.
-- Treat this as the same trust boundary as letting those plugins execute in
-  OpenClaw itself.
-- Review installed plugins before enabling it.
-
-Custom `mcpServers` still work as before. The built-in plugin-tools bridge is an
-additional opt-in convenience, not a replacement for generic MCP server config.
+<Warning>
+This expands the ACP harness tool surface. Treat it as the same trust boundary as letting those plugins execute in OpenClaw itself, and review installed plugins before enabling it.
+</Warning>
 
 ### OpenClaw tools MCP bridge
 
-By default, ACPX sessions also do **not** expose built-in OpenClaw tools through
-MCP. Enable the separate core-tools bridge when an ACP agent needs selected
-built-in tools such as `cron`:
+Built-in OpenClaw tools are also **not** exposed by default. To offer selected ones, such as `cron`:
 
 ```bash
 openclaw config set plugins.entries.acpx.config.openClawToolsMcpBridge true
 ```
 
-What this does:
+Each turn then gets an MCP server named `openclaw-tools`. With both settings on, the agent gets both servers.
 
-- Injects a built-in MCP server named `openclaw-tools` into ACPX session
-  bootstrap.
-- Exposes selected built-in OpenClaw tools. The initial server exposes `cron`.
-- Keeps core-tool exposure explicit and default-off.
+- The scheduler tool appears as `automations`; `cron` stays an accepted alias in allow and deny lists and in calls.
+- The agent's tool profile and `tools.allow`/`tools.deny` (global and per-agent) apply. A denial added while the session runs blocks the next call.
+- Owner-only tools such as `automations` run only for an owner. That covers a message from a chat bound to the ACP session, or a plain `/acp steer` from it, when that chat has verified owner authority. `/acp steer --session`, and a plain `/acp steer` from an unbound chat, never count as the owner.
 
 ### Runtime operation timeout configuration
 
-The `acpx` plugin gives embedded runtime startup and control operations 120
-seconds by default. This gives slower harnesses such as Gemini CLI enough time
-to complete ACP startup and initialization. Override it if your host needs a
-different operation limit:
+Runtime startup and control operations have 120 seconds by default. For a slower host or harness:
 
 ```bash
 openclaw config set plugins.entries.acpx.config.timeoutSeconds 180
 ```
 
-Runtime turns use OpenClaw agent/run timeouts, including `/acp timeout`.
-An interactive turn can continue beyond the plugin operation limit until its
-turn budget expires, the harness finishes, or you cancel it.
-`sessions_spawn` does not accept per-call timeout overrides; the operator path
-is `agents.defaults.subagents.runTimeoutSeconds`. With the default hybrid reload
-mode, changing `timeoutSeconds` automatically reloads the plugin. See
-[Config hot reload](/gateway/configuration/hot-reload).
+Turns use OpenClaw's agent and run timeouts instead, including `/acp timeout`, and can run longer than this limit. `sessions_spawn` has no per-call timeout; set `agents.defaults.subagents.runTimeoutSeconds`.
 
 ### Idle agent processes
 
-A persistent ACP chat keeps its agent process running between messages. On
-macOS and Linux, after 15 minutes without activity, OpenClaw stops that agent
-process and the helper processes it started, such as
-MCP servers. When more than four chats are idle, OpenClaw stops the oldest idle
-one at once. The chat stays open: the next message starts the agent again and
-reattaches the conversation (`session/resume` or `session/load`). OpenClaw
-stops only agents that advertise one of these, and never during a turn. On
-Windows, agent processes keep running until the Gateway stops.
-
-<a id="health-probe-agent-configuration" />
-
-### Health check agent configuration
-
-When `/acp doctor` or the startup check verifies the backend, the bundled `acpx`
-plugin checks one harness agent. If `acp.allowedAgents` is set, it defaults to
-the first allowed agent; otherwise it defaults to `codex`. If your deployment
-needs a different ACP agent for health checks, set the check agent explicitly:
-
-```bash
-openclaw config set plugins.entries.acpx.config.probeAgent claude
-```
-
-With the default hybrid reload mode, this change automatically reloads the plugin.
-Run `/acp doctor` to check the updated backend.
+On macOS and Linux, OpenClaw stops an ACP chat's agent process and its helpers after 15 minutes without activity. When more than four chats are idle, it stops the oldest immediately. The next message restarts the agent and continues the conversation. This applies only to agents that support `session/resume` or `session/load`. On Windows, agent processes run until the Gateway stops.
 
 ### Agent process environment
 
-By default, ACP agents, their command probes, and the terminals they open
-inherit the whole Gateway environment, including the Gateway's own credentials.
-Two optional plugin settings narrow what they inherit. Both are unset by
-default, which keeps that behavior unchanged.
+By default, ACP agents, their command probes, and their terminals inherit the whole Gateway environment, including the Gateway's own credentials. Two optional settings narrow it, applied in this order:
 
-- `agentProcessEnvAllow`: when set, children inherit only process essentials
-  (`PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LANGUAGE`, `TZ`,
-  `TMPDIR`, `TMP`, `TEMP`, every `LC_*` and `XDG_*`, plus the Windows system
-  and profile variables on Windows) and the listed names. An empty list keeps
-  essentials only.
-- `agentProcessEnvBlock`: names children do not inherit.
+1. `agentProcessEnvAllow`: children inherit only the listed names and process essentials (`PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LANGUAGE`, `TZ`, `TMPDIR`, `TMP`, `TEMP`, every `LC_*` and `XDG_*`, plus system and profile variables on Windows). An empty list keeps essentials only.
+2. `agentProcessEnvBlock`: removes the listed names from the result.
+3. Explicit grants always win: `ACPX_AUTH_*` variables, credentials the runtime injects for an agent, and variables OpenClaw sets itself, such as `TOKIO_WORKER_THREADS`.
 
-They apply in this order: the allowlist first, then the blocklist removes names
-from the result, then explicit grants apply last and always win. Explicit grants
-are `ACPX_AUTH_*` variables, credentials the runtime injects for an agent, and
-variables OpenClaw sets itself (such as the default `TOKIO_WORKER_THREADS`
-cap). Names are case-sensitive except on Windows, and must not contain `=` or
-whitespace.
-
-Example that keeps OpenClaw's own credentials away from ACP agents while they
-still inherit everything else:
+Names are case-sensitive except on Windows, and must not contain `=` or whitespace. Changes apply to agents started after the plugin reloads. This example keeps common credentials away from ACP agents:
 
 ```json
 {
@@ -625,31 +402,20 @@ still inherit everything else:
 }
 ```
 
-Block a provider key only when the ACP agent does not need it: an agent that
-authenticates with that key can no longer start. MCP servers the agent launches,
-including the OpenClaw tool bridges, normally inherit the agent's environment
-too. With an allowlist, also list what they need, such as `OPENCLAW_STATE_DIR`
-or `OPENCLAW_CONFIG_PATH` when the Gateway uses them, and any variable your
-config references. New settings apply to agents started after the plugin
-reloads.
+An agent that authenticates with a blocked provider key can no longer start. MCP servers the agent launches, including the OpenClaw tool bridges, normally inherit the same environment. With an allowlist, also list what they need: `OPENCLAW_STATE_DIR` or `OPENCLAW_CONFIG_PATH` when the Gateway uses them, and any variable your config references.
+
+**Claude reports `Authentication required` but works in your terminal.** ACPX loads Claude Code's project and project-local settings, but not `~/.claude/settings.json`. If `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, or model aliases are defined only under `env` there, do one of these:
+
+- Set them in the Gateway service's environment. Include them in `agentProcessEnvAllow` if you use it, and keep them out of `agentProcessEnvBlock`.
+- Point `plugins.entries.acpx.config.agents.claude.command` and `args` at a local launcher that loads them and starts the Claude ACP adapter. Name the script `claude-agent-acp-wrapper.mjs` and run it with `node`, so it is recognized as Claude.
 
 ## Permission configuration
 
-ACP sessions run without an interactive TTY for file-write and shell-exec
-permission prompts. This does not disable ACP form or URL elicitation during a
-channel-delivered turn: those requests use transient Gateway questions instead.
-The acpx plugin provides two config keys that control harness permissions,
-`permissionMode` and `nonInteractivePermissions`, both described below.
+ACP sessions have no interactive TTY. When an agent asks permission for a write, shell command, or other non-read action, OpenClaw sends the request to the chat's approval route. Form and URL questions use Gateway questions the same way.
 
-These ACPX harness permissions are separate from OpenClaw exec approvals and separate from CLI-backend vendor bypass flags such as Claude CLI `--permission-mode bypassPermissions`. ACPX `approve-all` is the harness-level break-glass switch for ACP sessions.
-
-For the broader comparison between OpenClaw `tools.exec.mode`, Codex Guardian
-approvals, and ACPX harness permissions, see
-[Permission modes](/tools/permission-modes).
+These harness permissions are separate from OpenClaw exec approvals and from CLI-backend flags such as Claude CLI `--permission-mode bypassPermissions`. See [Permission modes](/tools/permission-modes) for the comparison.
 
 ### `permissionMode`
-
-Controls which operations the harness agent can perform without prompting.
 
 | Value           | Behavior                                                  |
 | --------------- | --------------------------------------------------------- |
@@ -657,32 +423,51 @@ Controls which operations the harness agent can perform without prompting.
 | `approve-reads` | Auto-approve reads only; writes and exec require prompts. |
 | `deny-all`      | Deny all permission prompts.                              |
 
+`approve-all` is the break-glass switch for ACP sessions. `approve-all` and `deny-all` never prompt.
+
 ### `nonInteractivePermissions`
 
-Controls what happens when a permission prompt would be shown but no interactive TTY is available (which is always the case for ACP sessions).
+What happens when no approval client or channel can show the prompt:
 
 | Value  | Behavior                                                                 |
 | ------ | ------------------------------------------------------------------------ |
 | `fail` | Abort the session with `PermissionPromptUnavailableError`. **(default)** |
 | `deny` | Silently deny the permission and continue (graceful degradation).        |
 
-### Configuration
+### Approving ACP permission requests
 
-Set via plugin config:
+With `approve-reads`, each request for a non-read action offers up to three choices:
+
+- **Allow once** runs this one action.
+- **Always allow** also skips the prompt for the same kind of action, for example any later shell command, in this ACP chat only. The prompt states which kind. The grant lasts up to 30 minutes and ends when the Gateway restarts or the chat is reset.
+- **Deny** blocks this one action. The next request prompts again.
+
+**Always allow** is not offered for requests that carry an agent security warning, which always prompt, for `/acp steer --session <target>`, or for a plain `/acp steer` into a session this chat is not bound to. Those steered requests also ignore existing grants. If the agent offers no one-time allow option, only **Deny** appears. A request that times out is denied. Stop cancels an open prompt.
+
+### Configuration
 
 ```bash
 openclaw config set plugins.entries.acpx.config.permissionMode approve-all
 openclaw config set plugins.entries.acpx.config.nonInteractivePermissions fail
 ```
 
-With the default hybrid reload mode, these changes automatically reload the plugin.
-See [Config hot reload](/gateway/configuration/hot-reload) for other reload modes.
-
 <Warning>
-OpenClaw defaults to `permissionMode=approve-reads` and `nonInteractivePermissions=fail`. In non-interactive ACP sessions, any write or exec that triggers a permission prompt can fail with `PermissionPromptUnavailableError: Permission prompt unavailable in non-interactive mode`.
-
-If you need to restrict permissions, set `nonInteractivePermissions` to `deny` so sessions deny restricted actions instead of crashing.
+With the defaults and no approval route, a write or exec that needs permission can fail with `PermissionPromptUnavailableError: Permission prompt unavailable in non-interactive mode`. To deny restricted actions instead of aborting the session, set `nonInteractivePermissions` to `deny`.
 </Warning>
+
+## Closed session records
+
+When `session.maintenance.mode` is `enforce` (the default), the first ACP use after a Gateway start deletes records of closed ACPX sessions that were closed or last used more than `session.maintenance.pruneAfter` ago (default `30d`), and logs `pruned N closed ACPX session records`. Open sessions and event-stream files are never pruned. Set `mode: "warn"` to keep every record.
+
+## Repair existing bare-session histories
+
+If a session reports `SESSION_OWNER_MIGRATION_REQUIRED`:
+
+1. Stop the Gateway.
+2. Run `openclaw doctor --fix`.
+3. Restart the Gateway.
+
+The repair keeps session history. If Doctor reports a record it cannot repair, fix the reported problem and rerun it. Resetting the session does not help.
 
 ## Related
 

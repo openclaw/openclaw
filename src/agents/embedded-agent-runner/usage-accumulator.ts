@@ -1,5 +1,12 @@
 import { normalizeUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
-import { hasBillableUsage, hasRecordedUsageCost, USAGE_COST_COMPONENTS } from "../usage.js";
+import {
+  cacheCoverageFields,
+  hasBillableUsage,
+  hasRecordedUsageCost,
+  mergeCacheTelemetry,
+  unmeasuredCacheInput,
+  USAGE_COST_COMPONENTS,
+} from "../usage.js";
 import type { NormalizedUsage } from "../usage.js";
 import type { EmbeddedAgentMeta, ToolSummaryTrace } from "./types.js";
 
@@ -8,21 +15,21 @@ export type UsageAccumulator = {
   output: number;
   cacheRead: number;
   cacheWrite: number;
+  cacheTelemetry?: NormalizedUsage["cacheTelemetry"];
   cacheReadReported?: true;
+  cacheUnmeasuredInput?: number;
   cacheWriteReported?: true;
   cacheWrite1h?: number;
   cacheWrite5m?: number;
   reasoningTokens: number;
   total: number;
   usageReport?: NormalizedUsage["usageReport"];
-  /** Undefined means unobserved; any missing call price makes the complete sum unavailable. */
   cost: NormalizedUsage["cost"] | "unavailable";
   costStatus?: NormalizedUsage["costStatus"];
-  /** Counts every attempt, including retries. */
+  /** At least one call has no known price, so `cost` is only a subtotal. */
+  costMissing?: true;
   assistantTurns: number;
-  /** Omitted until an attempt reports a tool-search/code-mode catalog. */
   bridgeCalls?: EmbeddedAgentMeta["bridgeCalls"];
-  /** Tool terminals observed across retries within the selected model attempt. */
   toolSummary?: { calls: number; tools: string[]; failures: number };
 };
 
@@ -41,11 +48,10 @@ export const mergeUsageIntoAccumulator = (
   target: UsageAccumulator,
   usage: NormalizedUsage | undefined,
 ) => {
-  if (usage?.costStatus) {
+  if (usage?.costStatus === "unavailable") {
+    target.costMissing = true;
+  } else if (usage?.costStatus && target.costStatus !== "partial") {
     target.costStatus = usage.costStatus;
-    if (usage.costStatus === "unavailable") {
-      target.cost = "unavailable";
-    }
   }
   if (usage?.usageReport?.state === "unavailable") {
     target.usageReport = usage.usageReport;
@@ -56,6 +62,8 @@ export const mergeUsageIntoAccumulator = (
     return;
   }
   target.usageReport ??= usage.usageReport;
+  target.cacheTelemetry = mergeCacheTelemetry(target, usage);
+  target.cacheUnmeasuredInput = (target.cacheUnmeasuredInput ?? 0) + unmeasuredCacheInput(usage);
   const callTotal =
     usage.total ??
     (usage.input ?? 0) + (usage.output ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0);
@@ -74,6 +82,9 @@ export const mergeUsageIntoAccumulator = (
   }
   target.reasoningTokens += usage.reasoningTokens ?? 0;
   target.total += callTotal;
+  if (usage.costStatus === "unavailable") {
+    return;
+  }
   if (target.cost === "unavailable" || !usage.cost) {
     target.cost = "unavailable";
     return;
@@ -102,7 +113,6 @@ export const mergeUsageIntoAccumulator = (
   target.cost = cost;
 };
 
-/** Retains bridge counts before attempt cleanup clears its tool-search catalog. */
 export const mergeAttemptRunStatsIntoAccumulator = (
   target: UsageAccumulator,
   attempt: Pick<EmbeddedAgentMeta, "assistantTurns" | "bridgeCalls">,
@@ -133,7 +143,6 @@ export const mergeAttemptToolSummaryIntoAccumulator = (
   };
 };
 
-/** Run totals retain only the terminal attempt's unresolved error. */
 export const buildRunToolSummary = (
   target: UsageAccumulator,
   terminal: ToolSummaryTrace | undefined,
@@ -158,7 +167,17 @@ export const toNormalizedUsage = (usage: UsageAccumulator): NormalizedUsage | un
     USAGE_COST_COMPONENTS.some((key) => usage[key] > 0) ||
     usage.reasoningTokens > 0 ||
     usage.total > 0;
-  const cost = usage.cost === "unavailable" ? undefined : usage.cost;
+  // A subtotal of zero says nothing about what the run cost.
+  const cost =
+    usage.cost === "unavailable" || (usage.costMissing && !usage.cost?.total)
+      ? undefined
+      : usage.cost;
+  const costStatus =
+    usage.costMissing || (usage.costStatus && !cost)
+      ? cost
+        ? "partial"
+        : "unavailable"
+      : usage.costStatus;
   if (!usage.usageReport && !hasUsage && !cost) {
     return undefined;
   }
@@ -167,6 +186,8 @@ export const toNormalizedUsage = (usage: UsageAccumulator): NormalizedUsage | un
     ...(usage.usageReport ? { usageReport: usage.usageReport } : {}),
     input: usage.usageReport ? usage.input : usage.input || undefined,
     output: usage.usageReport ? usage.output : usage.output || undefined,
+    ...(usage.cacheTelemetry ? { cacheTelemetry: usage.cacheTelemetry } : {}),
+    ...(usage.cacheReadReported ? cacheCoverageFields(usage, usage.cacheUnmeasuredInput ?? 0) : {}),
     cacheRead: usage.cacheReadReported ? usage.cacheRead : usage.cacheRead || undefined,
     cacheWrite: usage.cacheWriteReported ? usage.cacheWrite : usage.cacheWrite || undefined,
     ...(usage.cacheWrite1h !== undefined ? { cacheWrite1h: usage.cacheWrite1h } : {}),
@@ -174,8 +195,6 @@ export const toNormalizedUsage = (usage: UsageAccumulator): NormalizedUsage | un
     ...(usage.reasoningTokens > 0 ? { reasoningTokens: usage.reasoningTokens } : {}),
     total: usage.usageReport ? usage.total : usage.total || derivedTotal || undefined,
     ...(cost ? { cost: { ...cost } } : {}),
-    ...(usage.costStatus
-      ? { costStatus: usage.cost === "unavailable" ? "unavailable" : "complete" }
-      : {}),
+    ...(costStatus ? { costStatus } : {}),
   };
 };

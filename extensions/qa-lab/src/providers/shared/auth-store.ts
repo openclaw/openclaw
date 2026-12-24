@@ -12,8 +12,6 @@ export async function writeQaAuthProfiles(params: {
   stateDir: string;
 }): Promise<void> {
   const agentDir = path.join(params.stateDir, "agents", params.agentId ?? "main", "agent");
-  // Surface pending legacy-source errors before the locked updater, whose
-  // public failure contract is intentionally nullable.
   await readQaAuthProfiles(agentDir);
   const updated = await updateAuthProfileStoreWithLock({
     agentDir,

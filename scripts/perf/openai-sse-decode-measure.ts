@@ -1,21 +1,3 @@
-/**
- * Replay a recorded synthetic long response through the real Responses HTTP owner.
- * node --import ./scripts/tsx.mjs scripts/perf/openai-sse-decode-measure.ts
- *   --mode timing --turns 20 --output .local/sse-base.json
- *   [--fixture .local/recorded.sse] [--owner /absolute/path/to/replay-owner.ts]
- * Use --large-frame to record a 1 MiB output-item snapshot instead of 3,000 deltas.
- * Use --mixed for alternating text/tool-argument deltas and mixed CR/LF framing.
- * The first run records <output>.sse. Reuse those exact bytes for both revisions.
- * Team-shaped replay: --mixed --events 10000 --snapshot-every 2500 (64 KiB snapshots).
- * --frames-only measures the public framing adapter, including one-read-per-event
- * behavior with --chunk-size 128. Its --owner must name transport-stream-shared.ts.
- * Run timing/allocation separately in alternating order; hashes are outside measurement.
- * Allocation mode writes <output>.heapprofile with collected objects and deep stacks.
- * --attribution profiles named parse/slice/join/decode probes in temporary owner copies
- * beside --output, without modifying native prototypes or production source files.
- * Start Node with --no-turbo-inlining for attribution so the named probe frames survive.
- * --counters counts promises in a separate diagnostic pass. Do not compare instrumented timings.
- */
 import assert from "node:assert/strict";
 import { createHook } from "node:async_hooks";
 import { createHash } from "node:crypto";
