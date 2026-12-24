@@ -13,6 +13,7 @@ import {
   persistSessionTranscriptTurn,
 } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { runWithMemoryHistoryImportAdmission } from "../gateway/server-methods/memory-provider.js";
 import {
   createMemoryOperatorClient,
   withMemoryOperatorRequest,
@@ -45,6 +46,7 @@ import {
   sessionPathForSessionIdentity,
 } from "./memory-core-host-engine-sessions.js";
 import {
+  admitMemoryHistoryImport,
   openMemoryHistoryReader,
   openMemoryHistoryRecovery,
   type MemoryHistoryOpenParams,
@@ -528,12 +530,16 @@ it("preserves scope, configured-agent, role and shared-Gateway gates for global 
       ).rejects.toThrow("unknown agentId");
       const roleConfig: OpenClawConfig = {
         ...cfg,
-        agents: { entries: { main: {}, ops: {} } },
+        agents: { entries: { main: {}, ops: {}, idle: {} } },
         gateway: {
           roles: {
             default: "member",
             definitions: {
-              member: { agents: ["ops"], scopes: ["operator.admin"], sessions: { others: "none" } },
+              member: {
+                agents: ["ops", "idle"],
+                scopes: ["operator.admin"],
+                sessions: { others: "none" },
+              },
             },
           },
         },
@@ -544,11 +550,57 @@ it("preserves scope, configured-agent, role and shared-Gateway gates for global 
           createOperatorClient({ profileName: "history-role-member", scopes: ["operator.admin"] }),
         ),
       ).rejects.toThrow("does not include this agent");
+      const client = createOperatorClient({
+        profileName: "history-retry-member",
+        scopes: ["operator.admin"],
+      });
+      const requestId = randomUUID();
+      const agentIds = ["ops", "main", "idle"];
+      await expect(
+        withMemoryOperatorRequest(
+          roleConfig,
+          () =>
+            admitMemoryHistoryImport({
+              requestId: randomUUID(),
+              agentIds,
+              initialAgentIds: agentIds,
+            }),
+          client,
+        ),
+      ).rejects.toThrow("does not include this agent");
+      const refused = await withMemoryOperatorRequest(
+        roleConfig,
+        () => admitMemoryHistoryImport({ requestId, agentIds }),
+        client,
+      );
+      expect(refused).toEqual(
+        new Map([["main", expect.stringContaining("does not include this agent")]]),
+      );
+      for (const agentId of ["ops", "idle"]) {
+        await expect(
+          withMemoryOperatorRequest(
+            roleConfig,
+            () => runWithMemoryHistoryImportAdmission({ requestId, agentId }, async () => agentId),
+            client,
+          ),
+        ).resolves.toBe(agentId);
+      }
+      await expect(
+        withMemoryOperatorRequest(
+          roleConfig,
+          () =>
+            runWithMemoryHistoryImportAdmission(
+              { requestId, agentId: "main" },
+              async () => "not allowed",
+            ),
+          client,
+        ),
+      ).rejects.toThrow("needs permission again");
       f.api.runtime.config.current = () => cfg;
-      const client = createMemoryOperatorClient(["operator.read"]);
+      const reader = createMemoryOperatorClient(["operator.read"]);
       ensureProfileForEmail("history-first@example.test");
       ensureProfileForEmail("history-second@example.test");
-      await expect(f.run(client)).rejects.toThrow("requires an administrator");
+      await expect(f.run(reader)).rejects.toThrow("requires an administrator");
       expect(f.complete).not.toHaveBeenCalled();
       expect((await f.claims()).total).toBe(0);
     } finally {
