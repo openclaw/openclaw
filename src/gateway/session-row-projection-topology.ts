@@ -1,6 +1,10 @@
+import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
+import { ErrorCodes } from "../../packages/gateway-protocol/src/gateway-error-codes.js";
+import { gatewayStartupUnavailableDetails } from "../../packages/gateway-protocol/src/startup-unavailable.js";
 import { createSubagentSessionListReadView } from "../agents/subagents/registry/subagent-registry-state.js";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import { resolveStateDir } from "../config/state-dir.js";
+import { AgentDatabaseExecutionAdmissionClosedError } from "../state/agent-database-admission-error.js";
 import { prepareAgentDatabaseDeletionSnapshotRead } from "../state/agent-deletion-journal.read.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import * as profiles from "../state/user-profile-list.js";
@@ -8,6 +12,16 @@ import type { createSessionRowEntryReadAccess } from "./session-row-membership-r
 import { SessionRowFactsPending } from "./session-row-prepared-read.js";
 import * as records from "./session-row-projection-record.js";
 import { prepareSessionRowScopes } from "./session-row-scope.js";
+
+function sessionProjectionNotReady() {
+  return new GatewayClientRequestError({
+    code: ErrorCodes.UNAVAILABLE,
+    message: "Sessions are still loading; retry shortly",
+    retryable: true,
+    retryAfterMs: 1_000,
+    details: gatewayStartupUnavailableDetails(),
+  });
+}
 
 export async function prepareSessionRowTopologySources() {
   const env = cloneEnvWithPlatformSemantics(process.env);
@@ -115,6 +129,9 @@ export function createSessionRowTopology(owner: {
           } catch (error) {
             if (!isCurrent()) {
               break;
+            }
+            if (error instanceof AgentDatabaseExecutionAdmissionClosedError) {
+              throw sessionProjectionNotReady();
             }
             if (!(error instanceof SessionRowFactsPending)) {
               throw error;
