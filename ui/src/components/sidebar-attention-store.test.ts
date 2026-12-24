@@ -596,7 +596,8 @@ describe("sidebar attention source publication", () => {
       harness.emitEvent("chat.metadata.changed", { authChanged: true });
       await settleRefresh();
     };
-    await waitLabels("OpenAI");
+    await vi.dynamicImportSettled();
+    expectLabels("OpenAI");
     attention.dismiss(attention.entries[0]!.dismissal!);
     await select({ profileId: "second" });
     await select(failed);

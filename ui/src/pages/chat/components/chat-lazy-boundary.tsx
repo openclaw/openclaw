@@ -6,13 +6,14 @@ import {
 } from "../../../app/stale-chunk-reload.ts";
 import { LazyViewError } from "../../../components/solid/lazy-view-error.tsx";
 
-export function ChatLazyBoundary(props: {
+type ChatErrorBoundaryProps = {
   children: Element;
-  fallback?: Element;
   errorContent?: Element;
   hideError?: boolean;
   onClose?: () => void;
-}) {
+};
+
+export function ChatErrorBoundary(props: ChatErrorBoundaryProps) {
   return (
     <Errored
       fallback={(error, reset) => {
@@ -43,7 +44,19 @@ export function ChatLazyBoundary(props: {
         );
       }}
     >
-      <Loading fallback={props.fallback}>{props.children}</Loading>
+      {props.children}
     </Errored>
+  );
+}
+
+export function ChatLazyBoundary(props: ChatErrorBoundaryProps & { fallback?: Element }) {
+  return (
+    <ChatErrorBoundary
+      errorContent={props.errorContent}
+      hideError={props.hideError}
+      onClose={props.onClose}
+    >
+      <Loading fallback={props.fallback}>{props.children}</Loading>
+    </ChatErrorBoundary>
   );
 }

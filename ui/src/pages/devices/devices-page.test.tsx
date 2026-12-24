@@ -407,6 +407,48 @@ describe("DevicesPage gateway lifecycle", () => {
     });
   });
 
+  it("retires each inventory warning only when that list recovers in the background", async () => {
+    vi.useFakeTimers();
+    let devicesReady = false;
+    let nodesReady = false;
+    const { client, request } = clientFor(
+      vi.fn(async (method: string) => {
+        if (method === "device.pair.list") {
+          if (!devicesReady) {
+            throw new Error("Could not load paired devices");
+          }
+          return { pending: [], paired: [{ deviceId: "tablet", displayName: "Kitchen iPad" }] };
+        }
+        if (method === "node.list") {
+          if (!nodesReady) {
+            throw new Error("Could not load nodes");
+          }
+          return { nodes: [{ nodeId: "mac", displayName: "Studio Mac" }] };
+        }
+        return responseFor(method);
+      }),
+    );
+    const { container } = mountPage(gatewayFixture(gatewaySnapshot(client)));
+    const alerts = () =>
+      Array.from(container.querySelectorAll('[role="alert"]'), (alert) => alert.textContent);
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
+    expect(alerts()).toEqual(["Could not load paired devices", "Could not load nodes"]);
+    devicesReady = true;
+    await vi.advanceTimersByTimeAsync(30_000);
+    flush();
+    expect(container.textContent).toContain("Kitchen iPad");
+    expect(alerts()).toEqual(["Could not load nodes"]);
+    nodesReady = true;
+    await vi.advanceTimersByTimeAsync(30_000);
+    flush();
+    expect(container.textContent).toContain("Studio Mac");
+    expect(alerts()).toEqual([]);
+    for (const name of ["device.pair.list", "node.list"]) {
+      expect(request.mock.calls.filter(([method]) => method === name)).toHaveLength(3);
+    }
+  });
+
   it("refreshes host details with quiet inventory polling and stops after disposal", async () => {
     vi.useFakeTimers();
     const { client, request } = clientFor();
@@ -570,18 +612,26 @@ describe("DevicesPage gateway lifecycle", () => {
       ),
     );
     const fixture = gatewayFixture(gatewaySnapshot(client));
-    const page = mountPage(fixture, { devicesList: { paired: [], pending: [] } });
+    const page = mountPage(fixture, {
+      devicesList: { paired: [], pending: [] },
+      devicesError: "Earlier alias change failed",
+      devicesLoadError: "Device list unavailable",
+    });
     const empty = t("devices.inventory.empty");
     await waitForSolid(() => expect(page.container.textContent).toContain(empty));
     fixture.emitEvent("device.pair.resolved", {});
     expect(request).toHaveBeenCalledWith("device.pair.list", {});
     expect(page.container.textContent).toContain(empty);
+    expect(page.container.textContent).toContain("Earlier alias change failed");
+    expect(page.container.textContent).toContain("Device list unavailable");
     completion.resolve({
       paired: [{ deviceId: "studio", displayName: "Studio Mac" }],
       pending: [],
     });
     await waitForSolid(() => expect(page.container.textContent).toContain("Studio Mac"));
     expect(page.container.textContent).not.toContain(empty);
+    expect(page.container.textContent).not.toContain("Device list unavailable");
+    expect(page.container.textContent).toContain("Earlier alias change failed");
   });
 
   it.each([true, false, undefined])(

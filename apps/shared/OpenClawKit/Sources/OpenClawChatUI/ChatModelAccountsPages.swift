@@ -4,12 +4,9 @@ import OpenClawKit
 import OpenClawProtocol
 import SwiftUI
 
-/// Where the model sheet can go: a provider's models, the accounts page, or one provider's account.
 enum ChatModelPickerRoute: Hashable {
-    case provider(String)
     case accounts
     case account(String)
-    case effort
 }
 
 /// The sign-in flow of one model sheet. It takes the connection the first time the accounts page opens and

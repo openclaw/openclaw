@@ -298,10 +298,11 @@ export function resolveModelEntries(params: {
   });
   const preferred = config?.preferredModel?.trim();
   if (preferred) {
+    const pinned = Boolean(params.modelOverride);
     entries.sort(
       (left, right) =>
-        preferredMediaModelRank(right.entry, preferred) -
-        preferredMediaModelRank(left.entry, preferred),
+        preferredMediaModelRank(right.entry, preferred, pinned) -
+        preferredMediaModelRank(left.entry, preferred, pinned),
     );
   }
   if (params.modelOverride) {

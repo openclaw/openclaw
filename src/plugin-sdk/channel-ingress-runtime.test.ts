@@ -283,6 +283,30 @@ describe("plugin-sdk/channel-ingress-runtime", () => {
     });
   });
 
+  it("rethrows failed approval reads only when they would request pairing", async () => {
+    const error = new Error("approval list unavailable");
+    const input = {
+      policy: { dmPolicy: "pairing", groupPolicy: "disabled" },
+      readStoreAllowFrom: async () => {
+        throw error;
+      },
+    } satisfies Partial<ResolveChannelMessageIngressParams>;
+
+    await expect(resolve(input)).resolves.toMatchObject({
+      ingress: { admission: "dispatch", decision: "allow" },
+    });
+    await expect(
+      resolve({
+        ...input,
+        allowFrom: [],
+        event: { kind: "reaction", authMode: "inbound", mayPair: false },
+      }),
+    ).resolves.toMatchObject({
+      ingress: { decision: "block", reasonCode: "event_pairing_not_allowed" },
+    });
+    await expect(resolve({ ...input, allowFrom: [] })).rejects.toBe(error);
+  });
+
   it("keeps normalized compatibility entries scoped to the intended identifier kind", async () => {
     const prefixedIdentity = {
       primary: {

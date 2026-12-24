@@ -33,7 +33,10 @@ openclaw sandbox explain --json
 | ------------ | ----------------------------------------------------------------------------- |
 | `"off"`      | None, unless the creator's role requires a sandbox                            |
 | `"non-main"` | Everything except the agent's main session. Groups and channels are included. |
-| `"all"`      | All                                                                           |
+| `"all"`      | The tool sandbox applies to every session by default.                         |
+
+When you use [Claude Code locally](/gateway/cli-backends), it runs on the host.
+The sandbox limits OpenClaw's file and command tools.
 
 `agents.defaults.sandbox.workspaceAccess` (`"none"`, `"ro"`, or `"rw"`) decides how much of
 the agent workspace the sandbox can use.

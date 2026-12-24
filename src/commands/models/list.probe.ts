@@ -23,7 +23,11 @@ import {
 } from "../../agents/auth-profiles.js";
 import { resolveAuthProfileOrderWithMetadata } from "../../agents/auth-profiles/order.js";
 import { getScopedAuthProfileEnv } from "../../agents/auth-profiles/store.js";
-import { prepareAuthProfileModelProbe } from "../../agents/auth-profiles/usage.js";
+import { hasRejectedSetupSignIn } from "../../agents/auth-profiles/usage-state.js";
+import {
+  prepareAuthProfileModelProbe,
+  recordSetupKeyCheck,
+} from "../../agents/auth-profiles/usage.js";
 import { CONNECTION_CHECK_PROMPT } from "../../agents/connection-check.js";
 import { describeFailoverError } from "../../agents/failover-error.js";
 import { FAILOVER_PROBE_STATUS as PROBE_STATUS_BY_FAILOVER_REASON } from "../../agents/failover/probe-status.js";
@@ -105,6 +109,7 @@ type AuthProbeTarget = Pick<
 > & {
   model?: { provider: string; model: string } | null;
   recovery?: RunIsolatedCompletionParams["accountProbe"];
+  onVerified?: () => Promise<boolean>;
   boundValue?: string;
   useRuntimeAuth?: boolean;
 };
@@ -427,7 +432,12 @@ export async function buildProbeTargets(params: {
         });
         continue;
       }
+      const rejectedSetupModel =
+        !profile?.setup?.replacement && hasRejectedSetupSignIn(store, profileId)
+          ? profile?.setup?.modelRef
+          : undefined;
       const profileModel = selectProbeModel({
+        rejectedSetupModel,
         provider: providerKey,
         candidates,
         catalog,
@@ -500,6 +510,17 @@ export async function buildProbeTargets(params: {
       if (issue) {
         results.push(buildProbeResult(target, { status: "unknown", ...issue }));
         continue;
+      }
+      if (profileModel && rejectedSetupModel) {
+        target.onVerified = () =>
+          recordSetupKeyCheck({
+            store,
+            profileId,
+            agentDir,
+            config: cfg,
+            model: profileModel,
+            rejected: false,
+          });
       }
       if (selectedProfileApi && profileModel) {
         if (
@@ -680,6 +701,7 @@ export async function withAuthProbeStateOwnership<T>(
 export async function runAuthProbes(
   params: Parameters<typeof buildProbeTargets>[0] & {
     onProgress?: (update: { completed: number; total: number; label?: string }) => void;
+    onSetupKeyRecovered?: () => void;
     stateOwnership?: AuthProbeStateOwnership;
   },
 ) {
@@ -811,6 +833,12 @@ export async function runAuthProbes(
               );
               if (!completionResult.text.trim()) {
                 return buildResult("format", "The provider returned no visible text.");
+              }
+              if (target.onVerified) {
+                if (!(await target.onVerified())) {
+                  return buildResult("unknown");
+                }
+                params.onSetupKeyRecovered?.();
               }
               return buildResult("ok");
             } catch (err) {

@@ -46,9 +46,7 @@ export async function backupCreateCommand(
   const releaseExitGate = registerSignalExitGate(finished.promise, () => stopArchive?.());
   let failure: unknown;
   let namespace = opts.namespace;
-  const progressLogger = createBackupProgressLogger((message) =>
-    opts.json ? runtime.error(message) : runtime.log(message),
-  );
+  const progressLogger = createBackupProgressLogger((message) => runtime.log(message));
   const onProgress = opts.onProgress ?? progressLogger;
   try {
     if (opts.to !== undefined) {

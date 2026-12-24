@@ -12,7 +12,11 @@ import { selectSessionEntryRows } from "./session-accessor.sqlite-status.js";
 import { canonicalSessionValidationQuery } from "./session-canonical-key.js";
 import type { CanonicalSessionValidationRow } from "./session-canonical-row.js";
 import type { SessionEntryProjection } from "./session-entry-snapshot-values.js";
-import { sessionEntrySnapshotColumnsForKeys } from "./session-entry-snapshots.js";
+import {
+  selectFullSessionEntrySnapshots,
+  sessionEntrySnapshotColumns,
+  sessionEntrySnapshotColumnsForKeys,
+} from "./session-entry-snapshots.js";
 import type { ResolvedSessionEntryRow } from "./session-entry-storage.types.js";
 import { createTranscriptQueryCache, getTranscriptKysely } from "./transcript-v2-reads.js";
 import type { SessionEntry } from "./types.js";
@@ -70,7 +74,7 @@ export const getExactSessionEntryQueries = createTranscriptQueryCache(
             prepareSqliteQueryTakeFirstSync<string, ResolvedSessionEntryRow["row"]>(
               database,
               (parameter) =>
-                selectReadableSessionEntryRows({ db: database }, projection).where(
+                selectReadableSessionEntryRows({ db: database }, projection, "exact").where(
                   "session_key",
                   "=",
                   parameter((value) => value),
@@ -130,14 +134,21 @@ function selectSessionEntryFieldRows(
 export function selectReadableSessionEntryRows(
   database: Pick<OpenClawAgentDatabase, "db">,
   projection: SessionEntryProjection | "delivery",
+  selection: "exact" | "batch" = "batch",
 ) {
   if (projection === "delivery") {
     return selectSessionEntryFieldRows(database, ["sessionId", "updatedAt", "delivery", "groupId"]);
   }
-  return projection !== "full"
-    ? selectSessionEntryRows(database, projection).select(["current_session_id", "updated_at"])
-    : getTranscriptKysely<OpenClawAgentKyselyDatabase>(database.db)
-        .selectFrom("session_nodes")
-        .selectAll("session_nodes")
-        .select(sessionEntrySnapshotColumnsForKeys(undefined, projection));
+  if (projection !== "full") {
+    return selectSessionEntryRows(database, projection).select([
+      "current_session_id",
+      "updated_at",
+    ]);
+  }
+  const nodes = getTranscriptKysely<OpenClawAgentKyselyDatabase>(database.db)
+    .selectFrom("session_nodes")
+    .selectAll("session_nodes");
+  return selection === "exact"
+    ? nodes.select(sessionEntrySnapshotColumns)
+    : selectFullSessionEntrySnapshots(database.db, nodes);
 }

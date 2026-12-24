@@ -364,21 +364,26 @@ a request. Its returned payload is what OpenClaw sends.
 | ------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------- |
 | Embedded turns                                                                 | Once per provider request, including each call in a tool loop and each transport retry, after `onPayload` transforms |
 | Embedded compaction                                                            | Once per summary or server-side compaction request over older history                                                |
+| Background completions OpenClaw sends itself                                   | Once per provider request, such as spoken-reply summaries, exec auto-review, PDF text and plugin `llm.complete`      |
 | Side questions (`/btw`) and session forks (`api.runtime.subagent.forkSession`) | Once per provider request, on embedded and CLI runtimes. A thrown error fails the side question                      |
 | CLI-backed runtimes such as `claude-cli`                                       | Once per CLI turn dispatch (including recovery retries) and once per steered input, before image paths are attached  |
 
-Not intercepted: external harnesses such as Codex (including their side questions),
-cloud-worker turns, compaction a CLI runs itself, isolated completions, other control
-operations, tool results a CLI reads inside its own loop, custom provider transports
-that bypass both `onPayload` and host encoding, and provider-hosted tool results that
-never return to the client.
+The hook skips these routes. If a masked request fails, a fallback on one of
+these routes can receive the original text.
+
+- External harnesses (including Codex), cloud-worker turns, and other control operations
+- Background tasks, compaction, and tool results handled inside a CLI
+- Provider-hosted tool results the client never sees
+- Media understanding, native PDF uploads, speech synthesis, image and video generation,
+  embeddings, and decision model evaluations
+- Direct plugin calls to providers and transports bypassing both `onPayload` and host encoding
 
 The event is `{ runtime, requestKind, payload, provider, model, messages, contextSpans? }`:
 
 | Field          | Meaning                                                                                                                                                                                                                            |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `runtime`      | `"embedded"` or `"cli"`.                                                                                                                                                                                                           |
-| `requestKind`  | `"turn"` (including steered CLI input), `"compaction"`, or `"side_question"` (side question or session fork). Treat an unknown kind like `"turn"`.                                                                                 |
+| `requestKind`  | `"turn"` (including steered CLI input), `"compaction"`, `"side_question"` (side question or session fork), or `"background"`. Treat an unknown kind like `"turn"`.                                                                 |
 | `payload`      | Embedded: the provider-specific request body. CLI: `{ prompt, prependContext?, appendContext? }`, plus `images` (image content blocks with optional `displayName`) on native harnesses that accept inline images.                  |
 | `messages`     | Detached copy of the model-facing history with host metadata such as `__openclaw.senderIsOwner` and input `provenance`. On CLI runs the current user message is last. Use this metadata, not message text, to decide sender trust. |
 | `contextSpans` | Optional ranges of quoted conversation data in embedded system updates and serialized compaction history. Each has `containerText` and UTF-16 `start` (inclusive) and `end` (exclusive) offsets.                                   |
@@ -399,13 +404,20 @@ edits are sent too. Handlers run in priority order and see the previous replacem
   sender. A CLI `"side_question"` carries history in `payload.prompt`; use `messages` to
   locate it.
 
-The context carries the usual agent fields (`agentId`, `sessionKey`, `sessionId`,
-`runId`, channel and sender fields when known) plus `modelProviderId` and `modelId`.
+Context includes `modelProviderId`, `modelId`, and, when known, `agentId`.
+Except for `"background"`, it can also include `sessionKey`, `sessionId`, `runId`,
+channel, and sender fields.
 
-A thrown error or a timeout (10 seconds by default) fails the model request, and the
-original payload is never sent. On CLI runs the turn does not start, or the steered
-input is refused. A scanner that should pass traffic through during an outage must catch
-its own failures and return nothing.
+Initialize handlers in `register`. Some background calls use separate plugin
+instances without services. Returning nothing allows the request.
+Background calls such as `llm.complete` from handlers skip screening.
+Avoid starting agent runs inside handlers. They invoke the hook again.
+
+Throwing or timing out (default 10 seconds) blocks the request.
+For chat and background requests, OpenClaw stops without trying a
+[fallback model](/concepts/model-failover).
+For CLI requests, it stops dispatch or refuses steered input.
+To allow requests during outages, catch errors and return nothing.
 
 The hook is off by default, including for bundled plugins. Without
 `plugins.entries.<id>.hooks.allowModelRequest: true` the registration is ignored, and
@@ -432,9 +444,10 @@ The hook also needs conversation access and prompt modification, like
 `llm_output` observations stay suppressed.
 
 <Warning>
-This hook changes only the outgoing request. A value redacted in `payload` stays in the
-transcript and reaches every later request that is not gated. To keep it out of history,
-redact it on write with `tool_result_persist` or `before_message_write`.
+Blocking or masking a request doesn't remove the original text from chat history.
+If your scanner blocks follow-ups, start a new session.
+Unscreened requests can still include that text. To redact it on write,
+use `tool_result_persist` or `before_message_write`.
 </Warning>
 
 ### Session extensions and next-turn injections

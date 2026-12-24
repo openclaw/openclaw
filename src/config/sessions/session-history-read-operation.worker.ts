@@ -366,18 +366,23 @@ async function prepareHistoryRead(
         });
     }
     case "model-context": {
-      const { readSessionTranscriptModelContext } =
+      const { readSessionTranscriptModelContext, readSessionForkTurnEntries } =
         await import("./session-accessor.sqlite-model-context.js");
-      const forkRead = request.forkRead;
+      const { findSessionForkTurn } = await import("../../agents/session-fork-requester.js");
+      const { target, through, limits, forkRead } = request;
+      const kind = forkRead && !limits ? "fork" : "model";
       const prepare = forkRead
         ? (await import("../../agents/sessions/session-fork-context.js")).prepareSessionForkContext
         : undefined;
       return () => {
         const context = runWithSessionTranscriptReadFence(request.admission, () =>
-          readSessionTranscriptModelContext(request.target, request.through, request.limits),
+          readSessionTranscriptModelContext(target, through, limits, kind),
         );
         if (prepare && forkRead) {
           context.forkFacts = prepare(context.events, forkRead);
+          if (forkRead === "turn" && through) {
+            context.forkFacts.turn ??= findSessionForkTurn(readSessionForkTurnEntries(through));
+          }
           if (
             forkRead === "turn" ||
             forkRead === "latest-message" ||

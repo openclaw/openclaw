@@ -16,7 +16,10 @@ import {
 import { TRANSCRIPT_INSERT_BATCH_SIZE } from "../../config/sessions/transcript-payload.js";
 import { logicalTranscriptRowsSql } from "../../config/sessions/transcript-v2-reads.js";
 import { SESSION_USAGE_TABLES } from "../../state/openclaw-agent-session-usage-schema.js";
+import { runSqliteImmediateTransactionSync } from "../sqlite-transaction.js";
 import type { PortEndpoint, PortRow } from "./port-types.js";
+
+const PORT_FTS_BATCH_MAX_BYTES = 256 * 1024;
 
 const POSTGRES_TRANSCRIPT_NAVIGATION_SQL = [
   "CASE",
@@ -54,8 +57,9 @@ async function readPortRows(
   if (target.engine === "postgres") {
     return (await target.db.query<PortRow>(query, [...values])).rows;
   }
-  // sqlite-allow-raw -- Offline port reads; the caller supplies only fixed SQL.
-  return target.db.prepare(query.replaceAll(/\$\d+/g, "?")).all(...values);
+  return /* sqlite-allow-raw: offline port reads; the caller supplies only fixed SQL. */ target.db
+    .prepare(query.replaceAll(/\$\d+/g, "?"))
+    .all(...values);
 }
 
 async function readForkSessions(target: PortEndpoint): Promise<ReadonlySet<string> | undefined> {
@@ -81,8 +85,7 @@ export async function rebuildAgentPortProjections(target: PortEndpoint): Promise
     : "transcript_events";
   const sessions =
     target.engine === "sqlite"
-      ? // sqlite-allow-raw -- Offline port enumeration; the transcript owner prepares each projection.
-        target.db
+      ? target.db /* sqlite-allow-raw -- Offline port enumeration; the transcript owner prepares each projection. */
           .prepare(`SELECT session_id FROM session_windows AS session
           WHERE NOT EXISTS (SELECT 1 FROM session_transcript_cold_archives AS archive
             WHERE archive.session_id = session.session_id) ORDER BY session_id`)
@@ -166,12 +169,35 @@ export async function rebuildAgentPortProjections(target: PortEndpoint): Promise
         )
       : undefined;
     if (target.engine === "sqlite") {
-      const insertFts = createSessionTranscriptFtsInserter(target.db, sessionId);
+      const db = target.db;
+      const insertFts = createSessionTranscriptFtsInserter(db, sessionId);
+      const batch: TranscriptIndexEntry[] = [];
+      let bytes = 0;
+      const flush = () => {
+        if (!batch.length) {
+          return;
+        }
+        runSqliteImmediateTransactionSync(db, () => insertFts(batch), {
+          operationLabel: "agent-port.rebuild-transcript-fts",
+        });
+        batch.length = 0;
+        bytes = 0;
+      };
       for (const row of plan.ftsRows) {
-        if (!stored || stored.has(row.messageId)) {
-          insertFts([row]);
+        if (stored && !stored.has(row.messageId)) {
+          continue;
+        }
+        const size = Buffer.byteLength(row.text);
+        if (bytes + size > PORT_FTS_BATCH_MAX_BYTES) {
+          flush();
+        }
+        batch.push(row);
+        bytes += size;
+        if (batch.length === TRANSCRIPT_INSERT_BATCH_SIZE || bytes >= PORT_FTS_BATCH_MAX_BYTES) {
+          flush();
         }
       }
+      flush();
     } else {
       let batch: TranscriptIndexEntry[] = [];
       const flush = async () => {

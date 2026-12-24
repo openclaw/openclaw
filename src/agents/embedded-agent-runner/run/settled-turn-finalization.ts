@@ -16,7 +16,11 @@ import {
 } from "../../agent-run-terminal-outcome.js";
 import { runAgentHarnessSettledTurnFinalization } from "../../harness/selection.js";
 import type { AgentHarnessImplementation } from "../../harness/types.js";
-import { observeReplyDelivery, resolveReplyExpectation } from "../../reply-completion.js";
+import {
+  CUT_OFF_SUMMARY_NOTICE_TEXT,
+  observeReplyDelivery,
+  resolveReplyExpectation,
+} from "../../reply-completion.js";
 import { prepareSessionPlacementSandbox } from "../../session-placement-admission.js";
 import { withSessionManagerWriteAssertion } from "../../sessions/session-manager-write-admission.js";
 import { resolveAgentTimeoutMs } from "../../timeout.js";
@@ -33,12 +37,12 @@ import { resolveUncheckedFileChanges } from "./attempt-completion-check.js";
 import { copyAttemptDeliveryState } from "./attempt-delivery-state.js";
 import type { EmbeddedRunAttemptWithReceiptEvidence } from "./attempt-result.js";
 import { resolveRuntimeModelAttempt } from "./backend.js";
+import { normalizeAssistantUsageForContext, resolveLatestCallUsage } from "./helpers.js";
 import {
   isSettledTurnCutOffByLengthLimit,
   resolveSettledTurnFinalizationRequest,
   shouldTreatEmptyAssistantReplyAsSilent,
 } from "./incomplete-turn-recovery.js";
-import { CUT_OFF_SUMMARY_NOTICE_TEXT } from "./incomplete-turn-resolution.js";
 import type { createEmbeddedRunLaneController } from "./lane-controller.js";
 import { preparePlacementReplyMedia } from "./placement-reply-media.js";
 import { createCutOffSummaryNotice } from "./terminal-notices.js";
@@ -80,7 +84,7 @@ async function prepareSettledTurnFinalization(
   let pricing: ReturnType<typeof captureModelCostPricing> | undefined;
   const priceTerminalUsage = async (prepared: ReturnType<typeof prepareEmbeddedRunTerminal>) => {
     const meta = prepared.agentMeta;
-    if (meta.costUsd !== undefined) {
+    if (meta.costUsd !== undefined || meta.usage?.costStatus === "partial") {
       return;
     }
     const costUsd = await estimateAggregateUsageCostAsync({
@@ -263,7 +267,14 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
       attempt = finalization.attempt;
       mergeUsageIntoAccumulator(input.terminalBase.usageAccumulator, attempt.attemptUsage);
       mergeAttemptRunStatsIntoAccumulator(input.terminalBase.usageAccumulator, attempt);
-      lastRunPromptUsage = attempt.attemptUsage ?? lastRunPromptUsage;
+      lastRunPromptUsage = resolveLatestCallUsage({
+        currentAttemptCandidates: [
+          attempt.attemptUsage?.contextUsage ? attempt.attemptUsage : undefined,
+          normalizeAssistantUsageForContext(attempt.currentAttemptCompletedAssistant),
+        ],
+        carriedUsage: lastRunPromptUsage,
+        transcriptFallback: undefined,
+      }).latest;
       if (
         finalization.outcome === "empty" &&
         shouldTreatEmptyAssistantReplyAsSilent({

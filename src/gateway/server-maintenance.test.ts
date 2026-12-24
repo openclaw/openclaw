@@ -847,12 +847,20 @@ describe("startGatewayMaintenanceTimers", () => {
     }
   });
 
-  it("records partial managed worktree cleanup in health logs", async () => {
-    vi.useFakeTimers();
+  it("reports partial cleanup, a stall and retired backlog growth separately", async () => {
+    // Maintenance rounds recurring jobs to ten-second slots. Start on a slot for a full hour.
+    vi.useFakeTimers({ now: Date.UTC(2026, 0, 1) });
     const deps = createMaintenanceTimerDeps();
-    deps.worktreeGc.mockResolvedValue({
+    let directories = 0;
+    deps.worktreeGc.mockImplementation(async () => ({
       ...deps.worktreeGcResult,
       outcome: "partial",
+      retiredCheckoutBacklog: {
+        directories: ++directories,
+        directoriesComplete: true,
+        bytes: 0,
+        bytesComplete: true,
+      },
       issues: [
         {
           id: "retained",
@@ -865,13 +873,19 @@ describe("startGatewayMaintenanceTimers", () => {
       eligibleCount: 1,
       failedCount: 1,
       limitsSatisfied: false,
-    });
+    }));
     const maintenance = prepareGatewayWorktreeMaintenance(deps);
     try {
       maintenance.startBackground();
-      await vi.advanceTimersByTimeAsync(60 * 60_000 + 1);
+      await vi.advanceTimersByTimeAsync(WORKTREE_GC_INTERVAL_MS + 1);
       expect(deps.logHealth.error).toHaveBeenCalledWith(
         expect.stringContaining("retained: cleanup-failed"),
+      );
+      expect(deps.logHealth.error).toHaveBeenCalledWith(
+        expect.stringContaining("reclamation stalled for 2 passes"),
+      );
+      expect(deps.logHealth.error).toHaveBeenCalledWith(
+        expect.stringMatching(/^Managed worktree retired backlog grew for 60 min to 2 directories/),
       );
     } finally {
       await maintenance.stop();

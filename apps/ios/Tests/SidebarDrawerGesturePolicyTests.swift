@@ -141,6 +141,22 @@ struct SidebarDrawerGesturePolicyTests {
             startFirstGatewaySetup: {}))
     }
 
+    @Test(arguments: [false, true])
+    func `the sidebar control beside an open drawer offers to hide it`(staysShown: Bool) {
+        let presentation = RootSidebarPresentation(isPresented: false)
+        let action = OpenClawSidebarHeaderAction(
+            systemName: "line.3.horizontal",
+            accessibilityLabel: .localized("Show Sidebar"),
+            drawerPresentation: presentation,
+            staysShownBesideDrawer: staysShown,
+            action: {})
+        #expect(action.isShown)
+        #expect(action.currentAccessibilityLabel.text == Text("Show Sidebar"))
+        presentation.isPresented = true
+        #expect(action.isShown == staysShown)
+        #expect(action.currentAccessibilityLabel.text == RootTabs.sidebarHideLabel.text)
+    }
+
     @Test func `changing the window toolbar axis updates the chat header`() {
         let horizontal = ChatProTab(
             hasVerticalToolbar: false,

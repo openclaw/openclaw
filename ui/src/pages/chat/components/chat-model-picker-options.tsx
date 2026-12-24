@@ -4,7 +4,6 @@ import { providerDisplayLabel as defaultProviderLabel } from "../../../component
 import type { ProviderPresentation } from "../../../components/provider-icon-data.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { ProviderBrandIcon } from "../../../components/solid/provider-icon.tsx";
-import { Tooltip } from "../../../components/solid/tooltip.tsx";
 import { registerModelFavoritesEnglish } from "../../../i18n/locales/en-model-favorites.ts";
 import { formatDurationHuman } from "../../../lib/format-duration.ts";
 import { formatContextTokenCapacity } from "../../../lib/format.ts";
@@ -15,11 +14,8 @@ import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
 import { ChatContextWindowControl } from "./chat-context-window-control.tsx";
 import { ChatModelCatalogState } from "./chat-model-catalog-state.tsx";
 import {
-  FAVORITES_GROUP,
   hasModelPickerOptions,
   isModelPickerOptionSelected,
-  modelPickerOptionKey,
-  modelRowKey,
   type ChatModelPickerOption as ModelPickerOption,
   type ChatModelPickerOptionProps,
   type ChatModelPickerTargetOptionProps,
@@ -29,6 +25,15 @@ import {
 import { ChatModelSearchContext, type ChatModelSearchRow } from "./chat-model-picker-search.ts";
 import type { createModelPickerWindow } from "./chat-model-picker-window.tsx";
 import type { ChatModelPickerParams } from "./chat-model-picker.tsx";
+
+export const FAVORITES_GROUP = "$favorites";
+
+export function modelPickerOptionKey(option: ModelPickerOption): string {
+  return JSON.stringify([option.value, option.agentRuntime ?? null]);
+}
+
+export const modelRowKey = (option: ModelPickerOption, provider: string) =>
+  `${provider === FAVORITES_GROUP ? "favorite:" : ""}${modelPickerOptionKey(option)}`;
 
 function formatModelContextMeta(option: ModelPickerOption): string {
   const active = option.contextTokens;
@@ -499,14 +504,14 @@ export function ChatModelPickerOption(props: ChatModelPickerOptionProps) {
         { "chat-controls__model-option-wrap--context": Boolean(presentation().context) },
       ]}
     >
-      <Tooltip
+      <openclaw-tooltip
         class="chat-controls__model-tooltip"
-        content={[presentation().modelLabel, presentation().detail].filter(Boolean).join(". ")}
-        delay={800}
-        describe={Boolean(presentation().detail)}
+        prop:content={[presentation().modelLabel, presentation().detail].filter(Boolean).join(". ")}
+        prop:delay={800}
+        prop:describe={Boolean(presentation().detail)}
       >
         <ModelOptionButton {...props} presentation={presentation()} />
-      </Tooltip>
+      </openclaw-tooltip>
       <Show when={presentation().context}>
         {(context) => (
           <ChatContextWindowControl contextWindow={context()} sessionKey={props.sessionKey!} />

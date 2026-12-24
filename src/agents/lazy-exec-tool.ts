@@ -1,3 +1,4 @@
+import { holdUserInterruption } from "../../packages/agent-core/src/tool-interruption.js";
 import { resolveExecCommandHighlighting } from "../config/exec-command-highlighting.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ExecMode } from "../infra/exec-approvals-core.js";
@@ -95,13 +96,20 @@ export function createLazyExecTool(
         (await loadTool()).prepareBeforeToolCallParams?.(...args) ?? args[0],
       finalizeBeforeToolCallParams: (params, preparedParams) =>
         loadedTool?.finalizeBeforeToolCallParams?.(params, preparedParams) ?? params,
-      execute: async (toolCallId, params, signal, onUpdate) =>
-        (await loadTool()).execute(
-          toolCallId,
-          params as Parameters<LoadedExecTool["execute"]>[1],
-          signal,
-          onUpdate,
-        ),
+      execute: async (toolCallId, params, signal, onUpdate) => {
+        const releaseUserInterruption = holdUserInterruption();
+        try {
+          const tool = await loadTool();
+          return tool.execute(
+            toolCallId,
+            params as Parameters<LoadedExecTool["execute"]>[1],
+            signal,
+            onUpdate,
+          );
+        } finally {
+          releaseUserInterruption();
+        }
+      },
     } as AnyAgentTool,
     {
       prepareBeforeNormalization: true,

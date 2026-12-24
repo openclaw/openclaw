@@ -99,7 +99,7 @@ These keys go under `agents.defaults.compaction` in `openclaw.json`. Compaction 
 | `keepRecentTokens`                      | `20000`   | How much recent conversation stays word for word.                                                                                                                                                                                                                              |
 | `timeoutSeconds`                        | `180`     | How long a compaction request may go without progress. The whole compaction stops after ten times this.                                                                                                                                                                        |
 | `postIndexSync`                         | `"async"` | Session memory reindex after compaction: `"off"`, `"async"`, or `"await"`.                                                                                                                                                                                                     |
-| `notifyUser`                            | `false`   | Send a notice when compaction starts and finishes, when a checkpoint is degraded, and when a memory flush fails.                                                                                                                                                               |
+| `notifyUser`                            | `false`   | Send a notice when compaction starts and finishes, when a checkpoint is degraded, when older messages are omitted from a reply, and when a memory flush fails.                                                                                                                 |
 | `maxActiveTranscriptBytes`              | unset     | Limits the history sent when a runtime such as [Codex](/plugins/codex-harness/compaction#compaction-and-transcript-mirror) starts a fresh thread, or after a [model switch or fallback](/concepts/model-failover). Bytes or a string like `"20mb"`; `0` or unset turns it off. |
 | `memoryFlush.enabled`                   | `true`    | Run the memory flush before compaction.                                                                                                                                                                                                                                        |
 | `memoryFlush.softThresholdTokens`       | `4000`    | Run the flush when the context is this many tokens from the compaction limit.                                                                                                                                                                                                  |
@@ -107,7 +107,9 @@ These keys go under `agents.defaults.compaction` in `openclaw.json`. Compaction 
 
 ### Compaction notices
 
-Automatic compaction is silent by default. To see when it starts and finishes, and when a checkpoint is degraded:
+By default, OpenClaw doesn’t send a separate chat message when only recent history fits. The Control UI still shows **Only recent messages were available**. Expand it for details. Your full history remains saved.
+
+To receive chat notices about omitted history, compaction progress, and degraded checkpoints:
 
 ```json5
 {

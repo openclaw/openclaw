@@ -47,7 +47,7 @@ read_when:
   </Accordion>
 
   <Accordion title="How do I enable web search (and web fetch)?">
-    `web_fetch` works without setup. For `web_search`, run `openclaw configure --section web` and pick a provider. DuckDuckGo, Parallel Search (Free), and a self-hosted SearXNG need no API key. Most others do, for example Brave:
+    `web_fetch` works without setup. For `web_search`, run `openclaw configure --section web` and pick a provider. DuckDuckGo, Parallel Search (Free), and a self-hosted SearXNG need no API key. Most others do. For example, to set up Brave by hand, [install its plugin](/tools/brave-search#install-plugin), then add this config:
 
     ```json5
     {
@@ -72,8 +72,8 @@ read_when:
     Recover:
 
     1. Check `openclaw logs --follow` for `Invalid config at`, `Config write rejected:`, or `config reload skipped (invalid config)`.
-    2. Look for the newest `openclaw.json.bak`, `openclaw.json.clobbered.*`, or `openclaw.json.rejected.*` beside the config.
-    3. Run `openclaw config validate`, then `openclaw doctor --fix`. Doctor can restore the last working config.
+    2. Look for `openclaw.json.last-good` and the newest `openclaw.json.bak`, `openclaw.json.clobbered.*`, or `openclaw.json.rejected.*` beside the config.
+    3. If one has the settings you want, save a copy of the current file, then copy the backup over it. Run `openclaw config validate` to check the result. `openclaw doctor --fix` restores a copy by itself only when `gateway.mode` is missing or the file has invalid values it cannot repair. It saves the replaced file as `.clobbered.*`.
     4. Put back missing settings with `openclaw config set`.
 
     To avoid it, use `openclaw config set`, `openclaw configure`, or the `config.patch` RPC method. See [Gateway rejected invalid config](/gateway/troubleshooting#gateway-rejected-invalid-config).

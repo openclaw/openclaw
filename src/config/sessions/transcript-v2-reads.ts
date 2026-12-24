@@ -12,6 +12,7 @@ import {
   SelectAllNode,
   SelectModifierNode,
   SelectQueryNode,
+  sql,
   TableNode,
   WhereNode,
   type DeleteQueryNode,
@@ -21,6 +22,7 @@ import {
   type KyselyPlugin,
   type OperationNode,
   type QueryId,
+  type RawBuilder,
   type UpdateQueryNode,
 } from "kysely";
 import { createSqliteQueryCache, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
@@ -693,4 +695,15 @@ export function createTranscriptQueryCache<Queries extends object>(
   const physical = createSqliteQueryCache<Queries>(create);
   const shared = createSqliteQueryCache<Queries>(create);
   return (database) => (hasTranscriptV2Storage(database) ? shared : physical)(database);
+}
+
+export function transcriptRowOwnerSql(
+  connection: EngineConnection,
+  sessionId: string,
+  seq: RawBuilder<unknown>,
+): RawBuilder<string> {
+  if (!hasTranscriptV2Storage(connection)) {
+    return /* kysely-allow-raw: a bound session ID needs no lookup. */ sql<string>`${sessionId}`;
+  }
+  return /* kysely-allow-raw: a keyed scalar lookup resolves one position to the session that stores it. */ sql<string>`coalesce((select r.owner_id from transcript_v2_ranges as r where r.session_id = ${sessionId} and r.first_seq <= ${seq} and r.end_seq > ${seq} limit 1), ${sessionId})`;
 }

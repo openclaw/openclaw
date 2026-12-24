@@ -19,6 +19,7 @@ import type {
   PluginMetadataSnapshot,
   PluginMetadataSnapshotPluginIdScope,
 } from "../../plugins/plugin-metadata-snapshot.types.js";
+import { normalizePluginPolicyId } from "../../plugins/plugin-policy-id.js";
 import { resolveProviderConfigApiOwnerHint } from "../../plugins/provider-config-owner.js";
 import {
   resolveActivatableProviderOwnerPluginIds,
@@ -120,7 +121,8 @@ function resolveAgentRuntimeMetadataPluginIds(params: {
   for (const plugin of params.index.plugins) {
     if (
       plugin.startup.agentHarnesses.length ||
-      plugin.contributions?.contracts.agentToolResultMiddleware?.length
+      plugin.contributions?.contracts.agentToolResultMiddleware?.length ||
+      pluginsConfig.entries[normalizePluginPolicyId(plugin.pluginId)]?.hooks?.allowModelRequest
     ) {
       pluginIds.add(plugin.pluginId);
     }
@@ -406,13 +408,17 @@ export function resolveAgentRuntimePluginLoadPlan(params: {
         })),
       )
     : undefined;
-  const middlewarePluginIds: string[] = [];
-  if (includeAgentOwners) {
+  const interceptorPluginIds: string[] = [];
+  if (params.purpose !== "model-catalog") {
     const activationSource = createPluginActivationSource({
       config: params.activationSourceConfig ?? config,
     });
     for (const manifest of params.metadataSnapshot.manifestRegistry.plugins) {
-      if (!manifest.contracts?.agentToolResultMiddleware?.length) {
+      const intercepts = includeAgentOwners
+        ? manifest.contracts?.agentToolResultMiddleware?.length
+        : activationSource.plugins.entries[normalizePluginPolicyId(manifest.id)]?.hooks
+            ?.allowModelRequest;
+      if (!intercepts) {
         continue;
       }
       const activation = resolveEffectivePluginActivationState({
@@ -423,8 +429,11 @@ export function resolveAgentRuntimePluginLoadPlan(params: {
         enabledByDefault: isPluginEnabledByDefaultForPlatform(manifest),
         activationSource,
       });
-      if (activation.enabled && (manifest.origin === "bundled" || activation.explicitlyEnabled)) {
-        middlewarePluginIds.push(manifest.id);
+      if (
+        activation.enabled &&
+        (!includeAgentOwners || manifest.origin === "bundled" || activation.explicitlyEnabled)
+      ) {
+        interceptorPluginIds.push(manifest.id);
       }
     }
   }
@@ -434,7 +443,7 @@ export function resolveAgentRuntimePluginLoadPlan(params: {
   );
   const pluginIds = [
     ...basePluginIds,
-    ...middlewarePluginIds,
+    ...interceptorPluginIds,
     ...memoryPluginIds,
     ...contextEnginePluginIds,
   ];
@@ -449,7 +458,7 @@ export function resolveAgentRuntimePluginLoadPlan(params: {
   );
   config = withRuntimePluginIdsAllowed(
     config,
-    [...basePluginIds, ...middlewarePluginIds, ...forceActivatedPluginIds],
+    [...basePluginIds, ...interceptorPluginIds, ...forceActivatedPluginIds],
     params.basePluginIds !== undefined,
   );
   const activatedConfig =

@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createFixtureLifetime } from "../../test/helpers/fixture-lifetime.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
 import { MAX_SESSION_ROW_FACTS_KEYS } from "../config/sessions/session-transcript-worker.types.js";
 import { DEFAULT_WORKER_PENDING_TASKS } from "../infra/worker-task-capacity.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
+import { runOpenClawAgentWriteTransaction } from "../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { SessionRowFactsPending, withReadySessionRows } from "./session-row-prepared-read.js";
 import { writeRow } from "./session-row-projection-read-fixtures.test-support.js";
@@ -49,13 +51,25 @@ it.for(["search", "full", "overflow", "metadata"] as const)(
         key: `agent:main:cold-category-${index}`,
       }));
       const oldest = queries[0]!;
-      for (const query of queries) {
-        writeRow(query.key, {
-          archivedAt: 1,
-          category: "Work",
-          ...(!overflow && query === oldest ? { label: "Cold category target" } : {}),
-        });
-      }
+      runOpenClawAgentWriteTransaction(
+        (database) => {
+          for (const query of queries) {
+            writeSessionEntry(
+              database,
+              query.key,
+              {
+                sessionId: query.key,
+                updatedAt: 1,
+                archivedAt: 1,
+                category: "Work",
+                ...(!overflow && query === oldest ? { label: "Cold category target" } : {}),
+              },
+              { canonicalPreviousEntry: null, previousEntry: null },
+            );
+          }
+        },
+        { agentId: "main" },
+      );
       using _ = holdForeground();
       using projection = await createTestProjection({ cfg, modelCatalog: [] });
       let sql: ReturnType<typeof observeHostDataSql> | undefined;

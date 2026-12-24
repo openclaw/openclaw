@@ -5,6 +5,8 @@ import { captureOwedRequesterTarget, wakeOwedExec } from "../agents/bash-tools.e
 import type { ScriptWakeOrigin } from "../auto-reply/reply/session-event-contract.js";
 import { readMessageClientSources } from "../chat/message-client-source.js";
 import { readTranscriptSenderIdentity } from "../chat/sender-identity.js";
+import { resolveAgentMainSessionKey } from "../config/sessions/main-session.js";
+import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.js";
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
 import { readSessionQueuedInputPage } from "../config/sessions/session-pending-input-history.js";
 import { retireLegacyOwedOutput } from "../config/sessions/session-pending-input-legacy-output.js";
@@ -18,6 +20,7 @@ import {
 import type { SessionPendingInputRow } from "../config/sessions/session-pending-input.types.js";
 import { preparePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
 import { matchesSessionTranscriptRef } from "../config/sessions/transcript-store-identity.js";
+import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
 import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
 import { resolveCronStoredDeliveryContext } from "../cron/delivery-context.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
@@ -29,6 +32,7 @@ import { isRecordedAudioFact, readPersistedMediaFacts } from "../media/media-fac
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
 import { chatRef } from "../sessions/chat-ref.js";
+import type { InputProvenance } from "../sessions/input-provenance.js";
 import { MEDIA_ONLY_USER_TEXT } from "../sessions/user-turn-media.js";
 import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
@@ -36,21 +40,122 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { withAgentInputRecovery } from "../state/agent-database-preparation-context.js";
 import { getResidentUserProfileDisplay } from "../state/user-profile-list.js";
 import { isBrowserCopilotClient } from "../utils/message-channel.js";
+import { UNDELIVERED_SEND_NOTICE_SOURCE } from "./chat-display-projection.sanitize.js";
 import { decodeQueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import { restoreGatewayQueuedOperatorRecovery } from "./operator-run-recovery.js";
 import { queuedChatInputAdmission } from "./queued-chat-input-admission.js";
 import { dispatchGatewayRequestInProcess } from "./server-in-process-dispatch.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
+import { resolveGatewaySessionStoreTargetInWorker } from "./session-utils-store-worker.js";
 
 type Target = { agentId: string; storePath: string; sessionKey: string; sessionId: string };
 
+/** Tells the agent that sent a queued `sessions_send` message that the restart dropped it. */
+export async function noticeUndeliveredSend(
+  context: GatewayRequestContext,
+  target: Pick<Target, "sessionKey" | "agentId">,
+  send: {
+    provenance?: InputProvenance;
+    sourceAgentId?: string;
+    inputId: string;
+    runId: string;
+    acceptedAt: number;
+  },
+  assertCurrent?: () => void,
+) {
+  const { provenance } = send;
+  const sourceSessionKey = provenance?.sourceSessionKey;
+  // An owner's request relayed through sessions_send is external_user and is not this chat's send.
+  if (
+    provenance?.kind !== "inter_session" ||
+    provenance.sourceTool !== "sessions_send" ||
+    !sourceSessionKey
+  ) {
+    return;
+  }
+  const cfg = context.getRuntimeConfig();
+  const recipientKey =
+    target.sessionKey === "global" && cfg.session?.scope === "global"
+      ? resolveAgentMainSessionKey({ cfg, agentId: target.agentId })
+      : target.sessionKey;
+  const sender = await resolveGatewaySessionStoreTargetInWorker({
+    cfg,
+    key: sourceSessionKey,
+    agentId: send.sourceAgentId,
+    assertActive: assertCurrent,
+    projection: "full",
+  });
+  const entry = sender.store[sender.canonicalKey];
+  // A reset or /new keeps sessionId and createdAt but restarts sessionStartedAt; a missing value is not a new chat.
+  if (
+    !entry ||
+    (entry.sessionStartedAt !== undefined && entry.sessionStartedAt > send.acceptedAt)
+  ) {
+    context.logGateway.warn(
+      `Queued message ${send.runId} from ${sourceSessionKey} to ${target.sessionKey} was dropped at restart, and its sending chat no longer exists or was reset.`,
+    );
+    return;
+  }
+  const result = await runWithoutOwnedSessionTranscriptWrites(() =>
+    appendSessionTranscriptReport(
+      {
+        agentId: sender.agentId,
+        sessionKey: sender.canonicalKey,
+        storePath: sender.readSource?.path ?? sender.storePath,
+        sessionId: entry.sessionId,
+      },
+      {
+        kind: "custom",
+        customTypes: ["openclaw.system-note"],
+        customRunId: send.inputId,
+        selectReport: (earlier) =>
+          earlier
+            ? undefined
+            : {
+                customType: "openclaw.system-note",
+                content: `OpenClaw did not deliver a message this chat sent to ${recipientKey} (runId ${send.runId}), because the Gateway restarted before it ran. Send it again if it is still needed.`,
+                display: false,
+                details: {
+                  source: UNDELIVERED_SEND_NOTICE_SOURCE,
+                  inputId: send.inputId,
+                  runId: send.inputId,
+                },
+              },
+      },
+    ),
+  );
+  if (!result.ok) {
+    throw new Error(`Undelivered message notice could not be appended: ${result.error.code}`);
+  }
+}
+
 async function failQueuedInput(
+  context: GatewayRequestContext,
   target: Target,
   row: SessionPendingInputRow,
   assertCurrent: () => void,
   endCause: SessionPendingInputEndCause,
 ) {
+  // Other causes can follow a started dispatch or a stop, where "not delivered" may be untrue.
+  if (endCause === "restart-unrecoverable") {
+    await noticeUndeliveredSend(
+      context,
+      target,
+      {
+        provenance: parseSessionPendingInputMessage(row.message_json).provenance,
+        inputId: row.input_id,
+        runId: row.run_id,
+        acceptedAt: row.accepted_at,
+      },
+      assertCurrent,
+    ).catch((error: unknown) => {
+      assertCurrent();
+      context.logGateway.warn(
+        `Could not tell the sender that queued message ${row.run_id} was dropped: ${String(error)}`,
+      );
+    });
+  }
   const store = await preparePendingInputStore(target, assertCurrent);
   try {
     await store.mutate(
@@ -277,11 +382,12 @@ export async function continueSessionQueuedInputs(
       return undefined;
     }
     if (options.endCause) {
-      await failQueuedInput(target, row, assertCurrent, options.endCause);
+      await failQueuedInput(context, target, row, assertCurrent, options.endCause);
       return undefined;
     }
     let admitted: Awaited<ReturnType<typeof restoreGatewayQueuedOperatorRecovery>> | undefined;
     let dispatchAttempted = false;
+    let awaitingAdmission = true;
     let recoveringScriptWake = false;
     try {
       if (owedKind && typeof owedText === "string") {
@@ -299,7 +405,10 @@ export async function continueSessionQueuedInputs(
           to: chatRef(target),
           kind: owedKind,
           text: owedText,
-          originFacts: { sourceRunId: normalizeOptionalString(originFacts?.sourceRunId) },
+          originFacts: {
+            sourceRunId: normalizeOptionalString(originFacts?.sourceRunId),
+            mcpTask: originFacts?.mcpTask === true || undefined,
+          },
         };
         await withPluginRuntimeGatewayContextResolver(context.resolveGatewayContext, async () => {
           const requester = await captureOwedRequesterTarget(
@@ -336,7 +445,7 @@ export async function continueSessionQueuedInputs(
         (!message["__openclaw"]?.chatSendRuntime?.recordingRevision &&
           readPersistedMediaFacts(message)?.some(isRecordedAudioFact))
       ) {
-        await failQueuedInput(target, row, assertCurrent, "restart-unrecoverable");
+        await failQueuedInput(context, target, row, assertCurrent, "restart-unrecoverable");
         return undefined;
       }
       const sender = readTranscriptSenderIdentity(message["__openclaw"]?.senderIdentity);
@@ -400,6 +509,9 @@ export async function continueSessionQueuedInputs(
               message,
               requestHash: row.request_hash,
             },
+            onAdmitted: () => {
+              awaitingAdmission = false;
+            },
             requestFingerprint: row.request_hash.startsWith("request:")
               ? row.request_hash.slice(8)
               : row.request_hash,
@@ -460,6 +572,7 @@ export async function continueSessionQueuedInputs(
         undefined,
         error,
         dispatchAttempted ? "failed" : "restart-unrecoverable",
+        awaitingAdmission && !recoveringScriptWake && !owedKind,
       );
       if (endCause === undefined) {
         context.logGateway.warn(
@@ -473,7 +586,7 @@ export async function continueSessionQueuedInputs(
       context.logGateway.warn(
         `Queued input ${row.run_id} was not sent after restart: ${String(error)}`,
       );
-      await failQueuedInput(target, row, assertCurrent, endCause);
+      await failQueuedInput(context, target, row, assertCurrent, endCause);
     } finally {
       admitted?.release();
     }

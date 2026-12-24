@@ -285,7 +285,13 @@ async function runForkEvidence(
                 ),
               ]
             : flatDispatch
-              ? [userInput(parentPrompt), userInput(wrappedTask("openclaw", parentKey))]
+              ? [
+                  userInput(parentPrompt),
+                  userInput(wrappedTask("openclaw", parentKey)),
+                  userInput(
+                    "OpenClaw runtime context:\nSystem prompt update. The sections below replace earlier sections.\nEnd OpenClaw runtime context.",
+                  ),
+                ]
               : projectedHistory !== undefined
                 ? [projectedInput(projectedHistory)]
                 : evidence === "instructions-only"
