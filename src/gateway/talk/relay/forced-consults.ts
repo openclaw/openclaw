@@ -318,6 +318,12 @@ export function submitRealtimeAgentConsultWorkingResponse(
   return trackToolResultCompletion(session.pendingWorkingToolResults, callId, completion);
 }
 
+/** False if a sent text can get lost without notice, or if the provider takes no text at all. */
+export function confirmsRelaySpeech(session: RelaySession): boolean {
+  const bridge: InternalRealtimeVoiceBridge = session.bridge.bridge;
+  return bridge.submitUserMessage !== undefined;
+}
+
 /** Settles once the provider sent the text; aborting takes back a text it still holds. */
 function submitRelaySpeech(
   session: RelaySession,

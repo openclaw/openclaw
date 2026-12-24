@@ -219,6 +219,8 @@ export class TalkRealtimeRelayOutputOwnership {
   bind(
     provider: RealtimeVoiceProviderPlugin,
     runAgentConsult: RealtimeVoiceAgentConsultRunner | undefined,
+    /** Also runs for responses that were cancelled or that belong to no turn. */
+    onResponseEnded?: () => void,
   ): RealtimeVoiceProviderPlugin {
     return {
       ...provider,
@@ -247,6 +249,7 @@ export class TalkRealtimeRelayOutputOwnership {
             request.onEvent?.(event);
           },
           onResponseDone: (outcome) => {
+            onResponseEnded?.();
             if (this.suppressingOutput) {
               if (this.finish(outcome.responseId) !== "ignore") {
                 this.cancelledTerminal = { responseId: outcome.responseId };

@@ -663,8 +663,15 @@ async function openRelay() {
   const sendUserMessage = vi.fn<(text: string) => void>();
   const provider = createIdleRelayProvider();
   const createBridge = provider.createBridge;
-  provider.createBridge = (request) =>
-    Object.assign(createBridge(request), { submitToolResult, sendUserMessage });
+  let endResponse = () => {};
+  provider.createBridge = (request) => {
+    endResponse = () => request.onResponseDone?.({ status: "completed" });
+    return Object.assign(createBridge(request), {
+      submitToolResult,
+      sendUserMessage,
+      submitUserMessage: async (text: string) => sendUserMessage(text),
+    });
+  };
   const sessionTarget = await prepareTalkSessionTarget(getRuntimeConfig(), sessionKey);
   const { relaySessionId } = createTalkRealtimeRelaySession({
     context,
@@ -701,6 +708,7 @@ async function openRelay() {
     session: expectDefined(relaySessions.get(relaySessionId), "relay session"),
     submitToolResult,
     sendUserMessage,
+    endResponse: () => endResponse(),
     calls,
   };
 }
@@ -820,6 +828,7 @@ it.each([
     say("m1", lookup);
     lookUp();
     await vi.waitFor(() => expect(chatEvents(steered)).toEqual([EMPTY_FINAL]));
+    relay.endResponse();
     say("m2", networkName);
     lookUp();
     const spokenPrompts = forced ? [lookup, networkName] : [networkName];
@@ -831,6 +840,7 @@ it.each([
     expect(providerResults(steered)).toEqual(forced ? [] : [{ result: lookup }]);
     expect(chatEvents(steered)).toHaveLength(1);
 
+    relay.endResponse();
     await submitTalkRealtimeRelayToolResult({
       relaySessionId: relay.session.id,
       connId: connectionId,

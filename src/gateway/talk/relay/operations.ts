@@ -33,6 +33,7 @@ import { scheduleRelayCancellationDeadline } from "./cancellation-deadline.js";
 import {
   FORCED_CONSULT_RESULT_MAX_CHARS,
   buildAlreadyDeliveredToolResult,
+  confirmsRelaySpeech,
   speakRelayLaterText,
   submitForcedTalkRealtimeRelayToolResult,
   submitRelayAgentControlProviderResults,
@@ -340,7 +341,8 @@ export function submitTalkRealtimeRelayToolResult(
     return;
   }
   const waits =
-    pendingRepliesBefore(session, callId) !== undefined || !session.bridge.bridge.isConnected();
+    pendingRepliesBefore(session, callId, params.signal) !== undefined ||
+    !session.bridge.bridge.isConnected();
   const submission = submitRelayRunToolResult(params);
   if (!submission || !waits) {
     return submission;
@@ -358,18 +360,27 @@ export function submitTalkRealtimeRelayToolResult(
     .finally(() => accepted.delete(callId));
 }
 
-/** The steered replies that have to reach the provider before the final of this call. */
-function pendingRepliesBefore(session: RelaySession, callId: string): Promise<unknown> | undefined {
+/** The steered replies that have to go out before the final of this call. */
+function pendingRepliesBefore(
+  session: RelaySession,
+  callId: string,
+  signal?: AbortSignal,
+): Promise<unknown> | undefined {
   const runId = session.activeAgentToolCalls.get(callId)?.run.runId;
-  return runId && !session.toolCalls.hasCancelled(callId)
-    ? session.pendingSteeredReplies?.get(runId)
-    : undefined;
+  if (!runId || session.toolCalls.hasCancelled(callId)) {
+    return undefined;
+  }
+  // The final of a forced consult is a prompt, which would cut off a reply without audio yet.
+  return (
+    session.pendingSteeredReplies?.get(runId) ??
+    (isForcedConsultCall(session, callId) ? session.playback.waitForResponse(signal) : undefined)
+  );
 }
 
 /** Settles with the provider, so internal callers can rely on the order. */
 function submitRelayRunToolResult(params: RelayToolResultParams): void | Promise<void> {
   const session = getAgentRelaySession(params.relaySessionId, params.connId);
-  const pendingReplies = pendingRepliesBefore(session, params.callId);
+  const pendingReplies = pendingRepliesBefore(session, params.callId, params.signal);
   if (pendingReplies) {
     return pendingReplies.then(() =>
       relaySessions.get(session.id) === session ? submitRelayRunToolResult(params) : undefined,
@@ -475,6 +486,7 @@ export async function submitTalkRealtimeRelayRunResult(params: {
       return early;
     }
     const superseded = isSuperseded();
+    const responding = session.outputOwnership.phase === "owned";
     try {
       await submitRelayRunToolResult({
         relaySessionId: session.id,
@@ -493,14 +505,15 @@ export async function submitTalkRealtimeRelayRunResult(params: {
       return signal.aborted;
     }
     if (
-      spoken &&
-      !cut &&
       !superseded &&
       !signal.aborted &&
       session.toolResultEpoch === epoch &&
       session.toolCalls.isAgentCompleted(callId)
     ) {
-      rememberSpokenSteeredReply(session, spoken.activeRunId, spoken.text);
+      session.playback.responseRequested(responding);
+      if (spoken && !cut) {
+        rememberSpokenSteeredReply(session, spoken.activeRunId, spoken.text);
+      }
     }
     return true;
   };
@@ -512,7 +525,8 @@ export async function submitTalkRealtimeRelayRunResult(params: {
 
 /**
  * Speaks text that the active run added after the reply. The call is answered by then, so this
- * takes the same way as the answer to a forced consult. Never rejects.
+ * takes the same way as the answer to a forced consult. Never rejects. A provider that cannot
+ * confirm a text gets it only if no final repeats it.
  */
 export async function speakTalkRealtimeRelayLaterText(params: {
   calls: readonly RelayRunCall[];
@@ -529,12 +543,19 @@ export async function speakTalkRealtimeRelayLaterText(params: {
       relaySessions.get(session.id) === session &&
       session.toolResultEpoch === epoch;
     await params.after;
+    if (activeRunId && !confirmsRelaySpeech(session)) {
+      return;
+    }
+    if (isCurrent()) {
+      await session.playback.waitForResponse(signal, session.outputOwnership.phase === "owned");
+    }
     if (isCurrent()) {
       await waitForRelayOutput(session, signal);
     }
     if (!isCurrent()) {
       return;
     }
+    const responding = session.outputOwnership.phase === "owned";
     try {
       await speakRelayLaterText(session, text, signal);
     } catch (error) {
@@ -546,7 +567,11 @@ export async function speakTalkRealtimeRelayLaterText(params: {
       }
       return;
     }
-    if (activeRunId && isCurrent() && text.length <= FORCED_CONSULT_RESULT_MAX_CHARS) {
+    if (!isCurrent()) {
+      return;
+    }
+    session.playback.responseRequested(responding);
+    if (activeRunId && text.length <= FORCED_CONSULT_RESULT_MAX_CHARS) {
       rememberSpokenSteeredReply(session, activeRunId, text);
     }
   };

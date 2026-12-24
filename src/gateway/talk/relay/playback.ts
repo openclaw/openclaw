@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { createDeferredCore } from "../../../shared/deferred.js";
 import {
   REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ,
   realtimeVoiceAudioDurationMs,
@@ -6,9 +7,18 @@ import {
 
 const PLAYBACK_ACK_GRACE_MS = 10_000;
 
-/** Lets the relay wait until its client has played the audio sent so far. */
+type OpenResponse = {
+  /** Responses that the provider still has to end. */
+  count: number;
+  requestedAtMs: number;
+  ended: Promise<void>;
+  end: () => void;
+};
+
+/** Lets the relay wait until the provider answered and its client has played the audio so far. */
 export class RelayPlaybackBoundary {
   private estimatedEndMs = 0;
+  private response?: OpenResponse;
   private readonly waiting = new Map<string, () => void>();
 
   constructor(private readonly sendMark: (markName: string) => void) {}
@@ -43,6 +53,64 @@ export class RelayPlaybackBoundary {
     });
   }
 
+  /** A new prompt interrupts a response, even one that has no audio yet. */
+  responseRequested(alreadyResponding: boolean): void {
+    if (this.response) {
+      this.response.count += 1;
+      this.response.requestedAtMs = Date.now();
+    } else {
+      this.openResponse(alreadyResponding ? 2 : 1);
+    }
+  }
+
+  responseEnded(): void {
+    if (this.response && --this.response.count <= 0) {
+      this.closeResponse();
+    }
+  }
+
+  /** Undefined if no response is open. A provider that never ends one only delays the caller. */
+  waitForResponse(signal?: AbortSignal, responding = false): Promise<void> | undefined {
+    if (signal?.aborted || (!this.response && !responding)) {
+      return undefined;
+    }
+    const response = this.response ?? this.openResponse(1);
+    return new Promise<void>((resolve) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const settle = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", settle);
+        resolve();
+      };
+      const check = () => {
+        const waitUntilMs = Math.max(this.estimatedEndMs, response.requestedAtMs);
+        const timeoutMs = waitUntilMs + PLAYBACK_ACK_GRACE_MS - Date.now();
+        if (timeoutMs > 0) {
+          timer = setTimeout(check, timeoutMs);
+          timer.unref?.();
+          return;
+        }
+        if (this.response === response) {
+          this.closeResponse();
+        }
+        settle();
+      };
+      signal?.addEventListener("abort", settle, { once: true });
+      void response.ended.then(settle);
+      check();
+    });
+  }
+
+  private openResponse(count: number): OpenResponse {
+    const { promise: ended, resolve: end } = createDeferredCore();
+    return (this.response = { count, requestedAtMs: Date.now(), ended, end });
+  }
+
+  private closeResponse(): void {
+    this.response?.end();
+    this.response = undefined;
+  }
+
   acknowledge(markName: string): boolean {
     const settle = this.waiting.get(markName);
     settle?.();
@@ -52,6 +120,7 @@ export class RelayPlaybackBoundary {
   /** Playback was cleared or the session ended. */
   release(): void {
     this.estimatedEndMs = 0;
+    this.closeResponse();
     for (const settle of this.waiting.values()) {
       settle();
     }
