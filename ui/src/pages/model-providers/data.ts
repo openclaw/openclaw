@@ -1,3 +1,4 @@
+import { collectConfiguredModelRefs } from "@openclaw/model-catalog-core/configured-model-refs";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import {
@@ -33,6 +34,7 @@ import {
 import { createAgentConfigEntryLookup } from "../../lib/config/config-state-model.ts";
 import {
   canonicalModelAuthProviderId,
+  hasRoutineOAuthExpiry,
   isMonitoredAuthProvider,
   listEffectiveModelAuthProviders,
 } from "../../lib/model-auth.ts";
@@ -95,6 +97,9 @@ export type ModelProviderCard = ProviderPresentation & {
   unknownModelCount: number;
   catalogStatus?: ModelCatalogProviderOutcome["status"];
   checkingModels?: boolean;
+  directCatalog?: true;
+  nativeOnly?: true;
+  unusedLoginExpired?: true;
   usage?: ProviderUsageSnapshot;
 };
 
@@ -110,6 +115,10 @@ type ModelProviderCardsInput = {
   models: ModelCatalogEntry[] | null;
   providerOutcomes?: ModelCatalogProviderOutcome[];
   pendingProviders?: readonly string[];
+  catalogRequestFailed?: boolean;
+  refreshFailures?: ModelCatalogPresentation["refreshFailures"];
+  /** Missing when the config is not available, so nothing is known about its models. */
+  unlistedModelRefs?: readonly string[];
   configProviders?: ConfiguredModelProvider[];
   providerPresentations?: Record<string, ProviderPresentation>;
   providerUsage: UsageSummary | null;
@@ -120,6 +129,7 @@ type CardDraft = {
   card: ModelProviderCard;
   fallbackPresentation?: ProviderPresentation;
   hasModelAuth: boolean;
+  nativeModelCount: number;
   catalogOutcome?: ModelCatalogProviderOutcome;
 };
 
@@ -157,6 +167,7 @@ function ensureDraft(drafts: CardDraft[], id: string, displayName: string): Card
       unknownModelCount: 0,
     },
     hasModelAuth: false,
+    nativeModelCount: 0,
   };
   drafts.push(draft);
   return draft;
@@ -252,6 +263,9 @@ export function buildModelProviderCards(input: ModelProviderCardsInput): ModelPr
     if (!draft) {
       continue;
     }
+    if (normalizeProviderId(outcome.provider) === draft.card.id) {
+      draft.card.directCatalog = true;
+    }
     const current = draft.catalogOutcome;
     const providerWide = outcome.profileId === undefined;
     const priority = CATALOG_OUTCOME_PRIORITY[providerWide ? "provider" : "profile"];
@@ -276,8 +290,18 @@ export function buildModelProviderCards(input: ModelProviderCardsInput): ModelPr
     draft.card.modelCount += 1;
     if (entry.available === true) {
       draft.card.availableModelCount += 1;
+      const runtime = entry.agentRuntime?.id;
+      if (runtime !== "openclaw" && !isDefaultAgentRuntimeId(runtime)) {
+        draft.nativeModelCount += 1;
+      }
     } else if (entry.available === undefined) {
       draft.card.unknownModelCount += 1;
+    }
+  }
+
+  for (const { card, nativeModelCount } of drafts) {
+    if (card.modelCount > 0 && nativeModelCount === card.modelCount) {
+      card.nativeOnly = true;
     }
   }
 
@@ -363,7 +387,31 @@ export function buildModelProviderCards(input: ModelProviderCardsInput): ModelPr
     }
   }
 
-  for (const provider of listEffectiveModelAuthProviders(input.authStatus?.providers ?? [])) {
+  const listIncomplete = (id: string) =>
+    input.catalogRequestFailed === true ||
+    !input.unlistedModelRefs ||
+    input.unlistedModelRefs.some(
+      (ref) => !ref.includes("/") || normalizeProviderId(ref.split("/", 1)[0]!) === id,
+    ) ||
+    input.refreshFailures?.some(
+      ({ provider }) => !provider || canonicalModelAuthProviderId(provider) === id,
+    ) === true;
+  const routeAuthProviders: ModelAuthStatusProvider[] = [];
+  for (const provider of input.authStatus?.providers ?? []) {
+    const draft = findDraft(drafts, [canonicalModelAuthProviderId(provider.provider)]);
+    if (
+      provider.status === "expired" &&
+      draft?.card.nativeOnly &&
+      draft.catalogOutcome?.status === "ready" &&
+      !listIncomplete(draft.card.id) &&
+      !hasRoutineOAuthExpiry("expired", draft.card.profiles)
+    ) {
+      draft.card.unusedLoginExpired = true;
+    } else {
+      routeAuthProviders.push(provider);
+    }
+  }
+  for (const provider of listEffectiveModelAuthProviders(routeAuthProviders)) {
     const draft = findDraft(drafts, [canonicalModelAuthProviderId(provider.provider)]);
     if (draft) {
       draft.card.auth = {
@@ -637,11 +685,45 @@ export function listAgentUtilityOverrides(
   });
 }
 
+/** The Gateway always lists the models of these settings; `models` only describes models. */
+const LISTED_MODEL_SETTING =
+  /^agents\.(?:defaults|entries\.[^.]+)\.(?:model|utilityModel|imageModel|pdfModel|models)(?:\.|$)/u;
+
+/** Configured models that the list does not cover, so its availability says nothing about them. */
+function findUnlistedModelRefs(
+  config: Record<string, unknown> | null,
+  agentId: string,
+  models: ModelCatalogEntry[],
+): string[] | undefined {
+  if (!config) {
+    return undefined;
+  }
+  const { entry, defaults } = resolveAgentConfig(config, agentId);
+  const aliases = new Map<unknown, string>(
+    Object.entries({ ...defaults?.models, ...entry?.models }).map(([ref, model]) => [
+      asRecord(model)?.alias,
+      ref,
+    ]),
+  );
+  const listed = new Set(models.flatMap((model) => [modelCatalogRef(model), model.id]));
+  return collectConfiguredModelRefs({
+    ...config,
+    agents: { defaults, entries: { [agentId]: entry } },
+  }).flatMap(({ path, value }) => {
+    const { model, profile } = splitTrailingAuthProfile(value);
+    const ref = aliases.get(model) ?? model;
+    return !profile && (LISTED_MODEL_SETTING.test(path) || listed.has(ref)) ? [] : [ref];
+  });
+}
+
 export function buildModelProviderPresentation(params: {
   configObject: Record<string, unknown> | null;
   behavior: ModelBehaviorConfig;
   catalog: ModelCatalogPresentation;
-  data: Omit<ModelProviderCardsInput, "models" | "configProviders" | "pendingProviders">;
+  data: Omit<
+    ModelProviderCardsInput,
+    "models" | "configProviders" | "pendingProviders" | "refreshFailures" | "unlistedModelRefs"
+  >;
   agentsState: { agentsList: AgentsListResult | null; agentsError: string | null };
   agentId: string;
   defaultsDraft: DefaultsDraft | null;
@@ -667,6 +749,8 @@ export function buildModelProviderPresentation(params: {
       ? (catalog.providerOutcomes ?? [])
       : data.providerOutcomes,
     pendingProviders: catalog.pendingProviders,
+    refreshFailures: catalog.refreshFailures,
+    unlistedModelRefs: findUnlistedModelRefs(params.configObject, agentId, catalog.models),
     providerUsage: data.providerUsage,
     configProviders: config.providers,
   });

@@ -1,8 +1,14 @@
 /* @vitest-environment jsdom */
 
 import { createRouter } from "@openclaw/uirouter";
-import { expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import type { ProviderUsageSnapshot } from "../../../../src/infra/provider-usage.types.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import type {
+  ModelAuthStatusProfile,
+  ModelCatalogResult,
+  ModelsProbeResult,
+} from "../../api/types.ts";
 import { currentConfigObject } from "../../lib/config/config-state-model.ts";
 import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -11,6 +17,7 @@ import * as loginData from "./login-providers.ts";
 import {
   appendPage,
   createApiKeyProviderData,
+  createAuthStatus,
   createHarness,
   createPage,
   mountPage,
@@ -21,6 +28,7 @@ import {
   openApiKeyProvider,
   publishCatalog,
   publishRouteData,
+  requestCount,
   waitForProviders,
 } from "./model-providers-page.test-support.tsx";
 import { page as modelsRoute, type ModelProvidersRouteData } from "./route.ts";
@@ -281,5 +289,386 @@ it.each(["settle", "retire"] as const)(
       await navigation;
       router.stop();
     }
+  },
+);
+
+type NativeRouteCase = {
+  name: string;
+  header: string;
+  badge?: string;
+  logins?: Partial<ModelAuthStatusProfile>[];
+  status?: "missing" | "expired" | "expiring" | "static";
+  cli?: "expired" | "expiring";
+  models?: Record<string, unknown>;
+  catalog?: Partial<ModelCatalogResult>;
+  usage?: Partial<ProviderUsageSnapshot> | "request failed";
+  probe?: Partial<ModelsProbeResult>;
+  defaults?: Record<string, unknown> | null;
+};
+
+const token = { type: "token", status: "expired" } as const;
+const oauth = {
+  type: "oauth",
+  status: "expired",
+  reasonCode: "refresh_failed",
+  accountUsage: true,
+} as const;
+const cliList = { provider: "claude-cli", status: "ready" } as const;
+const week = (usedPercent: number) => ({ windows: [{ label: "Week", usedPercent }] });
+const nativeRouteCases: NativeRouteCase[] = [
+  { name: "no direct login", header: "Ready" },
+  {
+    name: "a direct login the page cannot list",
+    header: "Ready",
+    catalog: { providerOutcomes: [cliList, { provider: "anthropic", status: "ready" }] },
+  },
+  { name: "a missing login", header: "A credential needs attention", status: "missing" },
+  {
+    name: "a saved API key",
+    header: "Ready",
+    status: "static",
+    logins: [{ type: "api_key", status: "static" }],
+    usage: {},
+  },
+  {
+    name: "an expiring token",
+    header: "Expiring",
+    status: "expiring",
+    logins: [{ type: "token", status: "expiring" }],
+  },
+  { name: "an expired token", header: "Ready", badge: "Expired", logins: [token] },
+  {
+    name: "an expired sign-in",
+    header: "Ready",
+    badge: "Access unconfirmed",
+    logins: [oauth],
+  },
+  {
+    name: "a sign-in that is being renewed",
+    header: "Ready",
+    logins: [{ type: "oauth", status: "expired", reasonCode: "expired" }],
+    usage: week(10),
+  },
+  { name: "two expired logins", header: "Ready", badge: "Expired", logins: [token, token] },
+  { name: "an expired saved CLI login", header: "Ready", badge: "Expired", cli: "expired" },
+  {
+    name: "an expired token and an expiring CLI login",
+    header: "Expiring",
+    badge: "Expired",
+    logins: [token],
+    cli: "expiring",
+  },
+  {
+    name: "a model list being refreshed",
+    header: "Ready",
+    badge: "Expired",
+    logins: [token],
+    catalog: { pendingProviders: ["anthropic"] },
+  },
+  {
+    name: "another provider's failed model list",
+    header: "Ready",
+    badge: "Expired",
+    logins: [token],
+    catalog: {
+      refreshFailed: true,
+      refreshFailures: [{ acquisition: "provider", provider: "ollama" }],
+    },
+  },
+  {
+    name: "a kept model list whose refresh failed",
+    header: "Expired",
+    logins: [token],
+    catalog: {
+      refreshFailed: true,
+      refreshFailures: [{ acquisition: "provider", provider: "claude-cli" }],
+    },
+  },
+  {
+    name: "a failed refresh of unknown scope",
+    header: "Expired",
+    logins: [token],
+    catalog: { refreshFailed: true, refreshFailures: [{ acquisition: "native" }] },
+  },
+  {
+    name: "an unavailable model list",
+    header: "Expired",
+    logins: [token],
+    catalog: { providerOutcomes: [{ ...cliList, status: "unavailable" }] },
+  },
+  {
+    name: "an unconfirmed model list",
+    header: "Expired",
+    logins: [token],
+    catalog: { providerOutcomes: [] },
+  },
+  {
+    name: "a rejected model list",
+    header: "Can’t access the provider’s model list",
+    logins: [token],
+    catalog: { providerOutcomes: [{ ...cliList, status: "auth-rejected" }] },
+  },
+  {
+    name: "a model on the direct route",
+    header: "Expired",
+    logins: [token],
+    models: { available: true, agentRuntime: { id: "openclaw" } },
+  },
+  {
+    name: "a config that cannot be read",
+    header: "Expired",
+    logins: [token],
+    defaults: null,
+  },
+  {
+    name: "a subagent model on the direct route that is not in the list",
+    header: "Expired",
+    logins: [token],
+    defaults: { subagents: { model: "anthropic/unlisted" } },
+  },
+  {
+    name: "a heartbeat model on the direct route that is named by its alias",
+    header: "Expired",
+    logins: [token],
+    defaults: {
+      heartbeat: { model: "small" },
+      models: { "anthropic/unlisted": { alias: "small" } },
+    },
+  },
+  {
+    name: "a subagent model pinned to the expired login",
+    header: "Expired",
+    logins: [token],
+    defaults: { subagents: { model: "anthropic/native@anthropic:0" } },
+  },
+  {
+    name: "a default model pinned to the expired login",
+    header: "Expired",
+    logins: [token],
+    defaults: { model: { primary: "anthropic/native@anthropic:0" } },
+  },
+  {
+    name: "a heartbeat model without a provider that is not in the list",
+    header: "Expired",
+    logins: [token],
+    defaults: { heartbeat: { model: "unlisted" } },
+  },
+  {
+    name: "a subagent model of another provider",
+    header: "Ready",
+    badge: "Expired",
+    logins: [token],
+    defaults: { subagents: { model: "claude-cli/unlisted" } },
+  },
+  {
+    name: "a subagent model that runs through the CLI",
+    header: "Ready",
+    badge: "Expired",
+    logins: [token],
+    defaults: { subagents: { model: "anthropic/native" } },
+  },
+  {
+    name: "an unavailable CLI model",
+    header: "Expired",
+    logins: [token],
+    models: { available: false, agentRuntime: { id: "claude-cli" } },
+  },
+  {
+    name: "a CLI model of unknown availability",
+    header: "Expired",
+    logins: [token],
+    models: { agentRuntime: { id: "claude-cli" } },
+  },
+  ...[
+    { kind: "token", login: token, badge: "Expired" },
+    { kind: "sign-in", login: oauth, badge: "Access unconfirmed" },
+  ].flatMap(({ kind, login, badge }): NativeRouteCase[] => [
+    {
+      name: `an expired ${kind} and little CLI usage left`,
+      header: "Week 5% left",
+      badge,
+      logins: [login],
+      usage: { ...week(95), usageSource: "provider" },
+    },
+    {
+      name: `an expired ${kind} and a failed CLI usage check`,
+      header: "Couldn’t check usage",
+      badge,
+      logins: [login],
+      usage: { error: "HTTP 503" },
+    },
+    {
+      name: `an old reading of the expired ${kind}`,
+      header: "Ready",
+      badge,
+      logins: [login],
+      usage: { ...week(95), usageSource: "profile" },
+    },
+  ]),
+  {
+    name: "a failed usage request",
+    header: "Ready",
+    badge: "Expired",
+    logins: [token],
+    usage: "request failed",
+  },
+  {
+    name: "a failed direct check",
+    header: "Ready",
+    badge: "Expired",
+    logins: [token],
+    probe: { status: "auth" },
+  },
+  {
+    name: "a partly failed direct check",
+    header: "Ready",
+    badge: "Expired",
+    logins: [token],
+    probe: { status: "ok" },
+  },
+];
+
+function createNativeRoutePage(state: NativeRouteCase, scope = "operator.admin") {
+  const { context, request, snapshot, setUsageStatus, failUsageStatus } = createHarness("main");
+  snapshot.hello!.auth = { role: "operator", scopes: [scope] };
+  const status = state.status ?? (state.logins ? "expired" : undefined);
+  const usage = state.usage ?? { error: "sign-in expired", usageSource: "profile" };
+  if (usage === "request failed") {
+    failUsageStatus();
+  } else if (state.logins || state.usage) {
+    setUsageStatus({
+      updatedAt: 1,
+      providers: [{ provider: "anthropic", displayName: "Anthropic", windows: [], ...usage }],
+    });
+  }
+  const model = { provider: "anthropic", name: "Model" };
+  const catalog = {
+    models: [
+      { ...model, id: "native", available: true, agentRuntime: { id: "claude-cli" } },
+      ...(state.models ? [{ ...model, id: "second", ...state.models }] : []),
+    ],
+    providerOutcomes: [cliList],
+    ...state.catalog,
+  };
+  const original = request.getMockImplementation()!;
+  request.mockImplementation(async (method) => {
+    switch (method) {
+      case "models.list":
+        return catalog;
+      case "models.authStatus":
+        return createAuthStatus([
+          ...(status
+            ? [
+                {
+                  provider: "anthropic",
+                  status,
+                  profiles: (state.logins ?? []).map((login, index) =>
+                    Object.assign({ profileId: `anthropic:${index}` }, token, login, {
+                      accountUsage: scope === "operator.admin" ? login.accountUsage : undefined,
+                    }),
+                  ),
+                },
+              ]
+            : []),
+          {
+            provider: "claude-cli",
+            status: state.cli ?? "ok",
+            profiles: state.cli
+              ? [{ profileId: "claude-cli:saved", type: "token", status: state.cli }]
+              : [],
+          },
+        ]);
+      case "models.probe":
+        return {
+          provider: "anthropic",
+          results: [{ label: "Saved login", status: "auth" }],
+          ...state.probe,
+        };
+      case "usage.account":
+        throw new Error("Account usage unavailable");
+      case "config.get":
+        if (state.defaults === null) {
+          throw new Error("Config unavailable");
+        }
+        return { config: { agents: { defaults: state.defaults ?? {} } }, hash: "h", valid: true };
+      default:
+        return original(method);
+    }
+  });
+  const page = appendPage(context);
+  const row = () => page.querySelector<HTMLElement>('[data-provider-id="anthropic"]');
+  const text = (selector: string) =>
+    [...(row()?.querySelectorAll(selector) ?? [])]
+      .map((node) => node.textContent?.trim())
+      .join(",");
+  return { page, request, catalog, row, header: () => text(".provider-row__status"), text };
+}
+
+describe.each(["operator.admin", "operator.read"])("native route status for %s", (scope) => {
+  const reader = scope === "operator.read";
+  it.each(nativeRouteCases.filter(({ probe }) => !reader || !probe))(
+    "shows $header with $name",
+    async (state) => {
+      const { page, header, row, text } = createNativeRoutePage(state, scope);
+      await waitForProviders(page);
+      await waitForSolid(() => expect(header()).toBe(state.header));
+      const summary = row()!.querySelector(".provider-row__summary")!;
+      const opens = Boolean(state.badge) || !["Ready", "Expiring"].includes(state.header);
+      expect(summary.getAttribute("aria-expanded")).toBe(String(opens));
+      await expandProvider(page, "anthropic");
+      if (state.probe) {
+        row()!.querySelector<HTMLButtonElement>('button[aria-label^="Test access"]')!.click();
+        await waitForSolid(() =>
+          expect(text(".model-providers__probe")).toContain("Authentication not verified"),
+        );
+      }
+      expect(header()).toBe(state.header);
+      if (reader) {
+        const warning = text(".model-providers__credentials .settings-status");
+        expect(warning).toBe(state.badge ? "Expired" : "");
+        expect(row()!.textContent).not.toContain("anthropic:0");
+      } else if (state.badge) {
+        expect(text(".model-providers__profile-status")).toContain(state.badge);
+      }
+      const nothingToTest = !state.logins && !state.cli && !state.catalog;
+      expect(text(".provider-row__footer").includes("Test access")).toBe(!nothingToTest);
+    },
+  );
+});
+
+it.each(["refresh", "retry"] as const)(
+  "shows an expired login again after a failed %s until a model list arrives",
+  async (action) => {
+    const { page, request, catalog, header } = createNativeRoutePage({
+      name: "an expired token",
+      header: "Ready",
+      logins: [token],
+    });
+    await waitForProviders(page);
+    await waitForSolid(() => expect(header()).toBe("Ready"));
+    const answer = request.getMockImplementation()!;
+    let list = createDeferred<unknown>();
+    request.mockImplementation(async (method) =>
+      method === "models.list" ? await list.promise : await answer(method),
+    );
+    const start = () =>
+      action === "refresh" ? page.view.props.onRefresh() : page.view.props.onCatalogRetry();
+    const reads = () => requestCount(request, "models.list");
+    let before = reads();
+    start();
+    await waitForSolid(() => expect(reads()).toBeGreaterThan(before));
+    await drainPageUpdates(page);
+    expect(header()).toBe("Ready");
+    list.reject(new Error("Synthetic outage"));
+    await waitForSolid(() => expect(header()).toBe("Expired"));
+
+    list = createDeferred<unknown>();
+    before = reads();
+    start();
+    await waitForSolid(() => expect(reads()).toBeGreaterThan(before));
+    await drainPageUpdates(page);
+    expect(header()).toBe("Expired");
+    list.resolve(catalog);
+    await waitForSolid(() => expect(header()).toBe("Ready"));
   },
 );

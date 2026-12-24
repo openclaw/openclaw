@@ -107,7 +107,13 @@ export function createModelProviders(
         state.accountUsageRevision += 1;
       }
     },
-    onComplete: ({ client, data }) => supplemental.adoptCoreData(client, data),
+    onComplete: ({ client, data }) =>
+      supplemental.adoptCoreData(
+        client,
+        core.catalogLoading && state.data?.catalogRequestFailed
+          ? { ...data, catalogRequestFailed: true }
+          : data,
+      ),
     onCatalogComplete: (result) => {
       state.data &&= {
         ...state.data,

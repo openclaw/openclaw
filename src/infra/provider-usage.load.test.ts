@@ -62,6 +62,32 @@ describe("provider-usage.load", () => {
     },
   );
 
+  it("attributes a check it skips to the expired login, not a check that fails", async () => {
+    const authStore = {
+      version: 1,
+      profiles: {
+        "anthropic:saved": {
+          type: "token" as const,
+          provider: "anthropic",
+          token: "fixture-token",
+          expires: 1,
+        },
+      },
+    };
+    const skipped = await load({ providers: ["anthropic"], authStore });
+    expect(resolveProviderUsageSnapshotWithPluginMock).not.toHaveBeenCalled();
+    expect(skipped.providers).toEqual([
+      { ...claude, error: "sign-in expired", usageSource: "profile" },
+    ]);
+
+    resolveProviderUsageSnapshotWithPluginMock.mockResolvedValue({ ...claude, error: "HTTP 503" });
+    const failed = await load({
+      auth: [{ provider: "anthropic", token: "native-token" }],
+      authStore,
+    });
+    expect(failed.providers).toEqual([{ ...claude, error: "HTTP 503" }]);
+  });
+
   it("does not dispatch auth or fetch for an exhausted budget", async () => {
     const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("{}"));
     vi.spyOn(Date, "now").mockReturnValue(usageNow);
