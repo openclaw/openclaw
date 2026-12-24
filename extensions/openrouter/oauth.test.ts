@@ -246,8 +246,11 @@ it("completes local sign-in from paste when the loopback receives no request", a
 
 it("starts free on the router that picks a serving free model", async () => {
   fetchImpl.mockResolvedValueOnce(Response.json({ key: "fixture-key" }));
-  const result = await createOpenRouterFreeAuthMethod().run(context().ctx);
+  const method = createOpenRouterFreeAuthMethod();
+  const result = await method.run(context().ctx);
   expect(result.defaultModel).toBe("openrouter/free");
+  // A later setup checks the saved account with this model.
+  expect(method.starterModel).toBe("openrouter/free");
   expect(result.configPatch?.agents?.defaults?.model).toEqual({ primary: "openrouter/free" });
   expect(result.profiles).toMatchObject([{ credential: { key: "fixture-key" } }]);
 });

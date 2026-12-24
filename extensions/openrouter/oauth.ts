@@ -261,6 +261,7 @@ export function createOpenRouterFreeAuthMethod(): ProviderAuthMethod {
     label: "OpenRouter free models",
     hint: "Browser sign-in, daily limit, messages may be used for training",
     kind: "oauth",
+    starterModel: OPENROUTER_FREE_MODEL_REF,
     wizard: {
       choiceId: "openrouter-free",
       choiceLabel: "OpenRouter free models",

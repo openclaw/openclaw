@@ -29,6 +29,7 @@ import type { ProviderAuthResult, ProviderPlugin } from "../plugins/types.js";
 import { WizardCancelledError, WizardNavigationError } from "../wizard/prompts.js";
 import { createQuickstartNotePrompter } from "./setup-apply.js";
 import {
+  FREE_SETUP_CHOICE_KEY,
   findSetupCredentialChoice,
   supportsSetupManualSecret,
   supportsSetupTextInference,
@@ -233,6 +234,16 @@ async function stagePreparedCandidate(
       error: `${params.provider?.label ?? ref.provider} did not return credentials for "${modelRef}".`,
     };
   }
+  if (params.choice?.onboardingFree && profile?.credential.type === "api_key") {
+    const { metadata } = profile.credential;
+    profile = {
+      ...profile,
+      credential: {
+        ...profile.credential,
+        metadata: { ...metadata, [FREE_SETUP_CHOICE_KEY]: params.choice.choiceId },
+      },
+    };
+  }
   const pluginId = params.pluginId ?? params.choice?.pluginId ?? params.provider?.pluginId;
   const codex = params.config.plugins?.entries?.codex;
   const appServer = codex?.config?.appServer;
@@ -311,6 +322,7 @@ async function stagePreparedCandidate(
     credential: profile?.credential,
     pluginId,
     agentRuntimeId,
+    keepProviderKey: params.choice?.onboardingFree,
   });
   return {
     modelRef,
@@ -347,17 +359,6 @@ export async function stageSavedAuthCandidate(
       error: "The saved sign-in's provider is no longer available. Review installed providers.",
     };
   }
-  const requested = ctx.params.modelRef?.trim();
-  if (
-    choice?.onboardingFree &&
-    saved &&
-    requested &&
-    normalizeAgentModelRefForConfig(requested) !== normalizeAgentModelRefForConfig(saved.modelRef)
-  ) {
-    return {
-      error: `This free sign-in only checks ${saved.modelRef}. To use another model, finish setup, then run openclaw models set.`,
-    };
-  }
   const roleError = validateSetupModelTarget(choice?.modelTarget, ctx.params.modelTarget);
   if (roleError) {
     return roleError;
@@ -373,6 +374,17 @@ export async function stageSavedAuthCandidate(
       };
     }
     const modelRef = saved?.modelRef ?? loaded?.method.starterModel;
+    const requested = ctx.params.modelRef?.trim();
+    if (
+      choice?.onboardingFree &&
+      modelRef &&
+      requested &&
+      normalizeAgentModelRefForConfig(requested) !== normalizeAgentModelRefForConfig(modelRef)
+    ) {
+      return {
+        error: `This free sign-in only checks ${modelRef}. To use another model, finish setup, then run openclaw models set.`,
+      };
+    }
     const { validateConfigObjectRaw } = await import("../config/validation-core.js");
     const storedConfig = saved
       ? validateConfigObjectRaw(
