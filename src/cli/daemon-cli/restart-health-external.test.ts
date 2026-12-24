@@ -66,6 +66,27 @@ it("clears a prior probe failure after the next external-listener poll succeeds"
   expect(sleep).toHaveBeenCalledTimes(1);
 });
 
+it("follows the new lock port when a foreground Gateway restarts in place", async () => {
+  const replacementPort = 19773;
+  const previousLockIdentity = mockGatewayLockReplacement({ port: replacementPort });
+  inspectPortUsage.mockImplementation(async (port) =>
+    portUsage(
+      port === replacementPort
+        ? [{ pid: previousLockIdentity.pid, commandLine: "openclaw-gateway" }]
+        : [],
+      { port },
+    ),
+  );
+
+  const snapshot = await waitForListener({ previousLockIdentity });
+
+  expect(snapshot.healthy).toBe(true);
+  expect(snapshot.portUsage.port).toBe(replacementPort);
+  expect(callGateway).toHaveBeenCalledWith(
+    expect.objectContaining({ localPortOverride: replacementPort }),
+  );
+});
+
 it("checks replacement ownership and health in the selected Gateway state directory", async () => {
   const env = { OPENCLAW_STATE_DIR: "/tmp/openclaw-selected-gateway" };
   const previousLockIdentity = mockGatewayLockReplacement();

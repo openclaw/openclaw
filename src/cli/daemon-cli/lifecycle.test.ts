@@ -683,7 +683,7 @@ describe("runDaemonRestart health checks", () => {
     expectListenerHealth(10_860, createGatewayLockIdentity({ ownerId: undefined }), process.env);
   });
 
-  it("restarts and verifies the active unmanaged port despite a config edit", async () => {
+  it("targets the active unmanaged port for the restart request despite a config edit", async () => {
     loadConfig.mockReturnValue({ gateway: { port: 19_001 } });
     callGatewayCli.mockResolvedValueOnce({ ok: true, status: "emitted", pid: 4200 });
     readActiveGatewayLockPort.mockResolvedValue(18_789);
@@ -706,6 +706,21 @@ describe("runDaemonRestart health checks", () => {
     });
     expect(signalVerifiedGatewayPidSync).not.toHaveBeenCalled();
     expectPartialCall(waitForGatewayHealthyListener, { port: 18_789 });
+  });
+
+  it("reports the replacement listener port when an unmanaged restart times out", async () => {
+    const { defaultRuntime } = await import("../../runtime.js");
+    const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+    callGatewayCli.mockResolvedValueOnce({ ok: true, status: "emitted", pid: 4200 });
+    findVerifiedGatewayListenerPidsOnPortSync.mockReturnValue([4200]);
+    mockUnmanagedRestart({ runPostRestartCheck: true });
+    waitForGatewayHealthyListener.mockResolvedValueOnce({
+      healthy: false,
+      portUsage: { port: 19773, status: "free", listeners: [], hints: [] },
+    });
+
+    await expect(runDaemonRestart({})).rejects.toThrow("Gateway restart timed out");
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("waiting for gateway port 19773"));
   });
 
   it("prefers launchd repair over unmanaged restart when an installed LaunchAgent is unloaded", async () => {
