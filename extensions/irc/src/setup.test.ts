@@ -210,6 +210,28 @@ describe("irc setup", () => {
     channels: ["#ops"],
   };
 
+  async function addAccountAgain(cfg: CoreConfig, accountId: string, input: object) {
+    const prepared = await ircSetupContract.prepareAccountConfigInput?.({
+      cfg,
+      accountId,
+      input,
+      runtime: {} as never,
+    });
+    const next: CoreConfig = ircSetupContract.applyAccountConfig({
+      cfg:
+        accountId === "default"
+          ? cfg
+          : moveSingleAccountChannelSectionToDefaultAccount({
+              cfg,
+              channelKey: "irc",
+              setupSurface: ircSetupContract,
+            }),
+      accountId,
+      input: prepared ?? input,
+    });
+    return next;
+  }
+
   it.each([
     {
       name: "keeps omitted settings on the same host",
@@ -258,43 +280,22 @@ describe("irc setup", () => {
       input: { useEnv: true, host: "irc.example.com" },
       expected: { enabled: true, host: "irc.example.com" },
     },
-  ])("$name when an account is added again", ({ saved, input, expected }) => {
+  ])("$name when an account is added again", async ({ saved, input, expected }) => {
     vi.stubEnv("IRC_HOST", savedConnection.host);
-    expect(
-      ircSetupAdapter.applyAccountConfig({
-        cfg: ircConfig({ ...savedConnection, ...saved }),
-        accountId: "default",
-        input,
-      }),
-    ).toEqual(ircConfig(expected));
+    const cfg = ircConfig({ ...savedConnection, ...saved });
+    expect(await addAccountAgain(cfg, "default", input)).toEqual(ircConfig(expected));
   });
 
-  it.each([
-    [{ enabled: false }, "secret"],
-    [{ host: savedConnection.host }, "secret"],
+  it.each<[Pick<IrcAccountConfig, "enabled" | "host" | "password">, string | undefined]>([
+    [{ enabled: false }, undefined],
     [{ host: "irc.example.org" }, undefined],
-    [{ port: 7000 }, undefined],
-    [{ tls: true }, undefined],
+    [{ password: "work-secret" }, "work-secret"],
     [{ host: "irc.example.org", password: "work-secret" }, "work-secret"],
-  ])("adds named account %j again with password %j", async (account, password) => {
-    const work: IrcAccountConfig = { nick: "work", channels: ["#work"], ...account };
+  ])("adds named account %j again with password %j", async (saved, password) => {
+    const work = { nick: "work", channels: ["#work"], ...saved };
     const cfg = ircConfig({ ...savedConnection, accounts: { work } });
     const input = { host: work.host ?? savedConnection.host, nick: "renamed" };
-    const prepared = await ircSetupContract.prepareAccountConfigInput?.({
-      cfg,
-      accountId: "work",
-      input,
-      runtime: {} as never,
-    });
-    const next: CoreConfig = ircSetupContract.applyAccountConfig({
-      cfg: moveSingleAccountChannelSectionToDefaultAccount({
-        cfg,
-        channelKey: "irc",
-        setupSurface: ircSetupContract,
-      }),
-      accountId: "work",
-      input: prepared,
-    });
+    const next = await addAccountAgain(cfg, "work", input);
     expect(next.channels?.irc?.accounts?.work).toEqual({
       ...work,
       ...input,

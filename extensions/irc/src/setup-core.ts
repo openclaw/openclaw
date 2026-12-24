@@ -100,12 +100,10 @@ export const ircSetupAdapter: ChannelSetupAdapter = {
   singleAccountKeysToMove: ["password"],
   resolveAccountId: ({ accountId }) => normalizeAccountId(accountId),
   prepareAccountConfigInput: ({ cfg, accountId, input }) => {
-    const shared = (cfg as CoreConfig).channels?.irc;
-    const account = resolveAccountEntry(shared?.accounts, accountId);
-    const hasOwnConnection = (["host", "port", "tls"] as const).some(
-      (key) => account?.[key] !== undefined && account[key] !== shared?.[key],
-    );
-    return hasOwnConnection && !account?.password ? { password: "", ...input } : input;
+    const accounts = (cfg as CoreConfig).channels?.irc?.accounts;
+    return accountId === DEFAULT_ACCOUNT_ID || resolveAccountEntry(accounts, accountId)?.password
+      ? input
+      : { password: "", ...input };
   },
   applyAccountName: ({ cfg, accountId, name }) =>
     applyAccountNameToChannelSection({
