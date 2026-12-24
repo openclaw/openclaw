@@ -88,6 +88,20 @@ describe("Codex app-server attempt context", () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
+  it("sends a shared AGENTS.md that Codex cannot discover and leaves the workspace one native", async () => {
+    const workspaceDir = tempDirs.make("codex-shared-agents-workspace-");
+    const sharedAgentsDir = tempDirs.make("codex-shared-agents-");
+    await fs.writeFile(path.join(workspaceDir, "AGENTS.md"), "Workspace rules.");
+    await fs.writeFile(path.join(sharedAgentsDir, "AGENTS.md"), "Shared rules.");
+    const context = await workspaceContext(
+      workspaceDir,
+      {},
+      { config: { agents: { entries: { main: { workspace: workspaceDir, sharedAgentsDir } } } } },
+    );
+    expect(context.promptContext).toContain("Shared rules.");
+    expect(context.promptContext).not.toContain("Workspace rules.");
+  });
+
   it("reports native AGENTS.md status without reading deferred Codex tool schemas", () => {
     let deferredSchemaReads = 0;
     const tools = [

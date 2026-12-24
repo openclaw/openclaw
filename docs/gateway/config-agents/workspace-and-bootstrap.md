@@ -152,6 +152,28 @@ Maximum total characters across all bootstrap files. Default: `60000`.
 
 Per-agent override: `agents.entries.*.bootstrapTotalMaxChars`.
 
+## `agents.entries.*.sharedAgentsDir`
+
+Directory with an `AGENTS.md` to load before the agent's workspace `AGENTS.md`. Use
+it to share one set of instructions between agents, or with coding tools that read
+`~/.agents/AGENTS.md`. Off by default.
+
+```json5
+{
+  agents: {
+    entries: {
+      main: { sharedAgentsDir: "~/.agents" },
+    },
+  },
+}
+```
+
+- Every session of that agent gets the file, including group chats, scheduled runs, and
+  subagents. Leave it off for agents that must not see personal instructions.
+- `AGENTS.md` can be a symlink to another file named `AGENTS.md`.
+- Both files count toward `agents.defaults.bootstrapTotalMaxChars`.
+- If the file is missing, the agent runs without it and logs a warning.
+
 ## `agents.entries.*.sharedUserDir`
 
 Directory with a `USER.md` that several agents share. The agent loads that file

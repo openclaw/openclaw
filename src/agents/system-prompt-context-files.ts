@@ -61,7 +61,8 @@ export function prepareContextFilesForPrompt<T extends EmbeddedContextFile>(
       if (a.basename !== b.basename) {
         return a.basename.localeCompare(b.basename);
       }
-      if (a.basename === "user.md") {
+      // The loader already orders these from general to specific.
+      if (a.basename === "user.md" || a.basename === "agents.md") {
         return 0;
       }
       return options.caseInsensitivePathOrder
