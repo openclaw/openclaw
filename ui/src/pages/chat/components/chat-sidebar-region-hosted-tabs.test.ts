@@ -234,7 +234,10 @@ it("claims native Back only while a file is active, even without panel focus", a
   await layout(promoteSidebarPanel(region.layout, "workspace"));
   const preview = { id: firstTab.id, content: { kind: "file" }, catalogVisible: true };
   const view = { workspaceState: { activePreviewId: preview.id, previews: [preview] } };
-  Object.assign(region.panelDefinitions.find((item) => item.slot === "workspace")!, { view });
+  Object.assign(
+    region.panelDefinitions.find((item) => item.slot === "workspace")!,
+    { view },
+  );
   expect(back()).toBe(true);
   preview.catalogVisible = false;
   expect(back()).toBe(false);
