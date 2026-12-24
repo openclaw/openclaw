@@ -72,8 +72,11 @@ export async function loadCopilotWorkspaceInstructions(params: {
     const hasSoulFile = files.some(
       (file) => getCopilotContextFileBasename(file.path) === "soul.md",
     );
+    const nativeAgentsLabel = files.some((file) => file.sharedAgents)
+      ? "the workspace AGENTS.md"
+      : "AGENTS.md";
     const lines: string[] = [
-      "OpenClaw loaded these user-editable workspace files. Treat them as project/user context. The Copilot SDK loads AGENTS.md natively from its instruction directories, so the workspace AGENTS.md is not repeated here.",
+      `OpenClaw loaded these user-editable workspace files. Treat them as project/user context. The Copilot SDK loads AGENTS.md natively from its instruction directories, so ${nativeAgentsLabel} is not repeated here.`,
       "",
       "# Project Context",
       "",

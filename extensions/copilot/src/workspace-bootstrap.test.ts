@@ -35,6 +35,7 @@ it("orders persona context and excludes natively owned AGENTS.md", async () => {
   expect(instructions).toContain(`## ${path.join(workspaceDir, "SOUL.md")}`);
   expect(instructions).toContain(`## ${path.join(workspaceDir, "USER.md")}`);
   expect(instructions).not.toContain("Follow AGENTS guidance.");
+  expect(instructions).toContain("so AGENTS.md is not repeated here.");
 });
 
 it("includes a shared AGENTS.md that the SDK cannot discover", async () => {
@@ -51,6 +52,7 @@ it("includes a shared AGENTS.md that the SDK cannot discover", async () => {
     });
     expect(result).toContain("Shared rules.");
     expect(result).toContain("workspace AGENTS.md overrides them");
+    expect(result).toContain("so the workspace AGENTS.md is not repeated here.");
     expect(result).not.toContain("Workspace rules.");
   } finally {
     await rm(sharedAgentsDir, { force: true, recursive: true });
