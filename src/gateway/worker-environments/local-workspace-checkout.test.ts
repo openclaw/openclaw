@@ -430,6 +430,7 @@ it("installs a pre-indexed pack directly without running git index-pack on fresh
   const checkouts = gitSpy.mock.calls.filter(([, args]) => args.includes("checkout"));
   expect(checkouts).toHaveLength(1);
   expect(checkouts[0]![1]).toContain("checkout.workers=0");
+  expect(checkouts[0]![2]).toMatchObject({ killProcessTree: true });
   expect(await worktreeGit.requireGit(destination, ["rev-parse", "HEAD"])).toBe(baseCommit);
   expect(await fs.readFile(path.join(destination, "file.txt"), "utf8")).toBe("hello direct pack\n");
   await worktreeGit.requireGit(destination, ["fsck", "--full"]);

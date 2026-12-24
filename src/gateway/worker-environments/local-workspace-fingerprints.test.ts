@@ -255,11 +255,11 @@ it("hashes a same-size edit with a recent identical ctime after restart", async 
 });
 
 it.each([
-  { scanMs: 3_000, rehashed: 0 },
-  { scanMs: 1_000, rehashed: 2 },
+  { scanMs: 3_000, content: "AAAA", rehashed: 0 },
+  { scanMs: 1_000, content: "CCCC", rehashed: 2 },
 ])(
   "rehashes $rehashed files after a $scanMs ms scan of a new private checkout",
-  async ({ scanMs, rehashed }) => {
+  async ({ scanMs, content, rehashed }) => {
     const checkedOutAtMs = Date.now();
     let now = checkedOutAtMs;
     vi.spyOn(Date, "now").mockImplementation(() => now);
@@ -285,9 +285,10 @@ it.each([
     const blob = value.projectionFingerprints ? Buffer.from(value.projectionFingerprints) : null;
 
     now += 60_000;
-    const reused = await capture(root, { records, treeRoot, blob });
-    expect(reused.metrics.contentHashCount).toBe(rehashed);
-    expect(reused.treeRoot).toBe(treeRoot);
+    await fs.writeFile(path.join(root, "a/file.txt"), content);
+    const next = await capture(root, { records, treeRoot, blob });
+    expect(next.metrics.contentHashCount).toBe(rehashed);
+    expect(next.records.get("a/file.txt")!.node).toMatchObject({ sha256: hash(content) });
   },
 );
 

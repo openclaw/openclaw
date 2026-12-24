@@ -172,6 +172,7 @@ export async function prepareLocalWorkspaceCheckout(
         env: cleanEnv,
         input,
         signal,
+        killProcessTree: true,
         beforeRun: current,
         stateOwnerPath: params.workerAuthority?.stateOwnerPath,
       });
