@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { RetrySupervisor } from "../../packages/retry/src/index.js";
 import { isChannelAccountExplicitlyDisabled } from "../channels/account-config-enabled.js";
 import { describeChannelAccount, resolveChannelAccount } from "../channels/account-resolution.js";
@@ -148,6 +150,36 @@ export type ChannelManager = ChannelAccountLifecycle & {
   isAutoRestartScheduled: (channelId: ChannelId, accountId: string) => boolean;
   isHealthMonitorEnabled: (channelId: ChannelId, accountId: string) => boolean;
 };
+
+function channelSectionStoresAccount(
+  cfg: OpenClawConfig,
+  plugin: ChannelPlugin,
+  accountId: string,
+): boolean {
+  const section = asOptionalRecord(cfg.channels?.[plugin.id]);
+  if (!section || !plugin.config.deleteAccount) {
+    return false;
+  }
+  // Without a sibling, deleting the default account drops shared settings such as dmPolicy too.
+  const accounts = { ...asOptionalRecord(section.accounts), "stop-probe": {} };
+  const keepsAll = (before: Record<string, unknown>, after: unknown) => {
+    const kept = asOptionalRecord(after);
+    return Object.entries(before).every(([key, value]) => isDeepStrictEqual(value, kept?.[key]));
+  };
+  try {
+    const next = plugin.config.deleteAccount({
+      cfg: structuredClone({
+        ...cfg,
+        channels: { ...cfg.channels, [plugin.id]: { ...section, accounts } },
+      }),
+      accountId: normalizeAccountId(accountId),
+    }).channels?.[plugin.id];
+    const { accounts: _accounts, ...settings } = section;
+    return !keepsAll(settings, next) || !keepsAll(accounts, next?.accounts);
+  } catch {
+    return false;
+  }
+}
 
 export function createChannelManager(opts: ChannelManagerOptions): ChannelManager & {
   pruneInactiveChannelAccountState: (activeChannelIds: ReadonlySet<ChannelId>) => void;
@@ -437,12 +469,18 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
         if (explicitlyDisabled) {
           releaseRouteHandoff(store, id);
         }
-        const channelConfigured = getRuntimeConfig().channels?.[channelId] !== undefined;
-        if (!channelConfigured && manuallyStopped.get(rKey) === "configured") {
+        const channelConfigured = cfg.channels?.[channelId] !== undefined;
+        const manualStop = manuallyStopped.get(rKey);
+        if (!channelConfigured && manualStop === "configured") {
           manuallyStopped.set(rKey, "removed");
         }
-        const channelReadded = channelConfigured && manuallyStopped.get(rKey) === "removed";
-        if ((!preserveManualStop || channelReadded) && !store.stops.has(id)) {
+        if (
+          !store.stops.has(id) &&
+          (!preserveManualStop ||
+            (manualStop === "removed" &&
+              channelConfigured &&
+              channelSectionStoresAccount(cfg, plugin, id)))
+        ) {
           manuallyStopped.delete(rKey);
         }
         for (;;) {

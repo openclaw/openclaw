@@ -7,6 +7,7 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { ChannelIngressUnavailableError } from "../channels/message/ingress-unavailable.js";
+import { deleteAccountFromConfigSection } from "../channels/plugins/config-helpers.js";
 import type {
   ChannelAccountLinkState,
   ChannelGatewayContext,
@@ -181,22 +182,45 @@ function stayRunning({ abortSignal }: ChannelGatewayContext<TestAccount>) {
   return waitForAbort(abortSignal);
 }
 
-function setupManualStopReload(initialConfig: OpenClawConfig, alwaysConfigured = false) {
+function setupManualStopReload(
+  initialConfig: OpenClawConfig,
+  alwaysConfigured = false,
+  deleteLeavesDisabledDefault = false,
+) {
   let config = initialConfig;
   const startAccount = vi.fn(stayRunning);
-  const manager = setupChannel(
-    {
-      startAccount,
-      resolveAccount: (cfg) => {
-        const discord = cfg.channels?.discord;
-        return {
-          configured: Boolean(discord?.token || discord?.accounts?.[DEFAULT_ACCOUNT_ID]?.token),
-        };
-      },
-      isConfigured: (account) => alwaysConfigured || account.configured === true,
+  const plugin = createTestPlugin({
+    startAccount,
+    listAccountIds: (cfg) => [
+      ...new Set([DEFAULT_ACCOUNT_ID, ...Object.keys(cfg.channels?.discord?.accounts ?? {})]),
+    ],
+    resolveAccount: (cfg, accountId) => {
+      const discord = cfg.channels?.discord;
+      const id = accountId ?? DEFAULT_ACCOUNT_ID;
+      return {
+        configured: Boolean(
+          discord?.accounts?.[id]?.token || (id === DEFAULT_ACCOUNT_ID && discord?.token),
+        ),
+      };
     },
-    { getRuntimeConfig: () => config },
-  );
+    isConfigured: (account) => alwaysConfigured || account.configured === true,
+  });
+  plugin.config.deleteAccount = ({ cfg, accountId }) => {
+    const next = deleteAccountFromConfigSection({
+      cfg,
+      sectionKey: "discord",
+      accountId,
+      clearBaseFields: ["token", "name"],
+    });
+    if (!deleteLeavesDisabledDefault) {
+      return next;
+    }
+    const discord = next.channels?.discord;
+    const accounts = { ...discord?.accounts, [DEFAULT_ACCOUNT_ID]: { enabled: false } };
+    return { ...next, channels: { ...next.channels, discord: { ...discord, accounts } } };
+  };
+  installTestRegistry(plugin);
+  const manager = createManager({ getRuntimeConfig: () => config });
 
   async function reload(nextConfig: OpenClawConfig) {
     config = nextConfig;
@@ -2303,6 +2327,54 @@ describe("server-channels auto restart", () => {
 
       await reload(configWithChannelToken);
       expect(startAccount).toHaveBeenCalledTimes(2);
+      expect(manager.isManuallyStopped("discord", DEFAULT_ACCOUNT_ID)).toBe(false);
+    },
+  );
+
+  it.each([
+    {
+      settings: "shared settings",
+      config: { channels: { discord: { dmPolicy: "pairing" } } } satisfies OpenClawConfig,
+    },
+    {
+      settings: "shared settings of a plugin that disables deleted defaults",
+      config: { channels: { discord: { dmPolicy: "pairing" } } } satisfies OpenClawConfig,
+      deleteLeavesDisabledDefault: true,
+    },
+    {
+      settings: "a sibling account's settings",
+      config: { channels: { discord: { accounts: { work: { token: "work-token" } } } } },
+    },
+  ])(
+    "keeps default stopped when only $settings return",
+    async ({ config, deleteLeavesDisabledDefault }) => {
+      const { manager, startAccount, reload } = setupManualStopReload(
+        configWithChannelToken,
+        true,
+        deleteLeavesDisabledDefault,
+      );
+      const defaultStartCount = () =>
+        startAccount.mock.calls.filter(([ctx]) => ctx.accountId === DEFAULT_ACCOUNT_ID).length;
+
+      await manager.startChannel("discord");
+      await flushMicrotasks();
+      expect(defaultStartCount()).toBe(1);
+      expect(manager.isManuallyStopped("discord", DEFAULT_ACCOUNT_ID)).toBe(false);
+
+      await manager.stopChannel("discord", DEFAULT_ACCOUNT_ID);
+      expect(defaultStartCount()).toBe(1);
+      expect(manager.isManuallyStopped("discord", DEFAULT_ACCOUNT_ID)).toBe(true);
+
+      expect(await reload({})).toStrictEqual({ status: "skipped", reason: "manual-stop" });
+      expect(defaultStartCount()).toBe(1);
+      expect(manager.isManuallyStopped("discord", DEFAULT_ACCOUNT_ID)).toBe(true);
+
+      expect(await reload(config)).toStrictEqual({ status: "skipped", reason: "manual-stop" });
+      expect(defaultStartCount()).toBe(1);
+      expect(manager.isManuallyStopped("discord", DEFAULT_ACCOUNT_ID)).toBe(true);
+
+      await reload(configWithChannelToken);
+      expect(defaultStartCount()).toBe(2);
       expect(manager.isManuallyStopped("discord", DEFAULT_ACCOUNT_ID)).toBe(false);
     },
   );
