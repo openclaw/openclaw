@@ -21,6 +21,7 @@ import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contra
 import { resolveSandboxConfigForAgent } from "./config.js";
 import {
   getSandboxHostIdentityKey,
+  getSandboxHostPathPolicyKey,
   isSandboxHostPathInside,
   normalizeSandboxHostPath,
   readSandboxHostPathIdentity,
@@ -389,12 +390,9 @@ export async function migrateSharedWorkspaceFiles(params: {
         | Awaited<ReturnType<ReturnType<typeof captureSharedWorkspaceProgress>["begin"]>>
         | undefined;
       let failure: unknown;
-      const start = async () => {
-        if (finish) {
-          return;
-        }
-        assertCurrent();
-        await writeSharedWorkspaceFilesMigration(
+      let destinationWasEmpty = prior?.destinationWasEmpty;
+      const recordPending = () =>
+        writeSharedWorkspaceFilesMigration(
           {
             key,
             phase: "pending",
@@ -402,9 +400,16 @@ export async function migrateSharedWorkspaceFiles(params: {
             workspaceDir,
             protectedPaths,
             skipped: [],
+            ...(destinationWasEmpty === undefined ? {} : { destinationWasEmpty }),
           },
           params.guard,
         );
+      const start = async () => {
+        if (finish) {
+          return;
+        }
+        assertCurrent();
+        await recordPending();
         finish = await captureSharedWorkspaceProgress().begin(
           sourceRoot,
           "Preparing workspace files",
@@ -453,6 +458,19 @@ export async function migrateSharedWorkspaceFiles(params: {
           log.warn(recovery);
           return { recovery };
         }
+        if (destinationWasEmpty === undefined) {
+          destinationWasEmpty = true;
+          for await (const _entry of source.entries(destinationRelative, {
+            signal: params.signal,
+          })) {
+            destinationWasEmpty = false;
+            break;
+          }
+          if (finish) {
+            await recordPending();
+          }
+        }
+        const movedFiles = destinationWasEmpty ? undefined : new Set<string>();
         for await (const entry of source.walk(".", {
           symlinkPolicy: "include",
           signal: params.signal,
@@ -524,6 +542,7 @@ export async function migrateSharedWorkspaceFiles(params: {
                 overwrite: false,
                 mutationSymlinks: "reject",
               });
+              movedFiles?.add(getSandboxHostPathPolicyKey(path.join(workspaceDir, relative)));
             } else {
               const target = await fs.readlink(path.join(source.rootReal, relative));
               const relativeTarget = sharedWorkspaceLinkTarget(relative, target);
@@ -551,6 +570,19 @@ export async function migrateSharedWorkspaceFiles(params: {
           assertCurrent();
           await start();
           try {
+            if (
+              movedFiles &&
+              !movedFiles.has(
+                getSandboxHostPathPolicyKey(
+                  resolveSandboxHostPathViaExistingAncestor(
+                    path.join(workspaceDir, relativeTarget),
+                  ),
+                ),
+              )
+            ) {
+              skipped.push(relative);
+              continue;
+            }
             const moved = await migrateSharedWorkspaceLink({
               source,
               workspaceDir,

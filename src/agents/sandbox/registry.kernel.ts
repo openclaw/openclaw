@@ -533,6 +533,9 @@ export function writeSharedWorkspaceFilesMigrationInDatabase(
     return;
   }
   const recorded = {
+    ...(prior?.destinationWasEmpty === undefined
+      ? {}
+      : { destinationWasEmpty: prior.destinationWasEmpty }),
     ...migration,
     protectedPaths: [
       ...new Set([...(prior?.protectedPaths ?? []), ...(migration.protectedPaths ?? [])]),
@@ -586,6 +589,7 @@ function parseSharedWorkspaceFilesMigration(
     value.key !== key ||
     typeof value.rootDir !== "string" ||
     typeof value.workspaceDir !== "string" ||
+    (value.destinationWasEmpty !== undefined && typeof value.destinationWasEmpty !== "boolean") ||
     !Array.isArray(value.skipped) ||
     !value.skipped.every((item: unknown) => typeof item === "string") ||
     (value.phase !== "pending" && value.phase !== "completed") ||
@@ -599,6 +603,9 @@ function parseSharedWorkspaceFilesMigration(
     key,
     rootDir: value.rootDir,
     workspaceDir: value.workspaceDir,
+    ...(typeof value.destinationWasEmpty === "boolean"
+      ? { destinationWasEmpty: value.destinationWasEmpty }
+      : {}),
     skipped: value.skipped,
     phase: value.phase,
     ...(Array.isArray(value.protectedPaths) ? { protectedPaths: value.protectedPaths } : {}),
