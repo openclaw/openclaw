@@ -380,8 +380,8 @@ limits how long the receiver runs. See
 [`gateway call --timeout`](/cli/gateway/query#gateway-call-%3Cmethod%3E).
 
 A person who writes in the target's web chat while it works on your message can
-[join that turn](/concepts/queue-steering#automations-and-subagents). You both get the same
-final reply.
+[join that turn](/concepts/queue-steering#automations-and-subagents). The final reply then
+answers them too. You get that same reply only if you are still waiting for it.
 
 A steered message is withdrawn if the run it joined is canceled, fails, or is cut off by a
 restart. After a restart, the Gateway delivers other unread messages again when both
