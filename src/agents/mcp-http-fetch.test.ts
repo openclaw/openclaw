@@ -269,7 +269,7 @@ describe("MCP HTTP fetch helpers", () => {
       onTestFinished(
         registerDiagnosticTracePropagationBridge({
           prepareEvent() {},
-          resolveTraceContext: (active) => active,
+          resolveTraceContext: (active) => ({ ...active, recording: true }),
         }),
       );
     }

@@ -5,10 +5,12 @@ import {
   type DiagnosticTraceContext,
 } from "./diagnostic-trace-context.js";
 
+type PropagatedTraceContext = DiagnosticTraceContext & { readonly recording?: boolean };
+
 export type DiagnosticTracePropagationBridge<TEvent, TMetadata> = Readonly<{
   shouldPrepareEvent?: (event: TEvent) => boolean;
   prepareEvent?: (event: TEvent, metadata: TMetadata) => void;
-  resolveTraceContext: (traceContext: DiagnosticTraceContext) => DiagnosticTraceContext | undefined;
+  resolveTraceContext: (traceContext: DiagnosticTraceContext) => PropagatedTraceContext | undefined;
 }>;
 
 type RegisteredDiagnosticTracePropagationBridge = DiagnosticTracePropagationBridge<
@@ -103,7 +105,7 @@ export function formatPropagatedDiagnosticTraceparent(
   if (!bridge) {
     return options?.requireSampledExport ? undefined : formatDiagnosticTraceparent(traceContext);
   }
-  let propagated: DiagnosticTraceContext | undefined;
+  let propagated: PropagatedTraceContext | undefined;
   try {
     propagated = bridge.resolveTraceContext(traceContext);
   } catch (error) {
@@ -112,7 +114,11 @@ export function formatPropagatedDiagnosticTraceparent(
   }
   if (options?.requireSampledExport) {
     const flags = propagated?.traceFlags;
-    if (!isValidDiagnosticTraceFlags(flags) || (Number.parseInt(flags, 16) & 1) === 0) {
+    if (
+      propagated?.recording !== true ||
+      !isValidDiagnosticTraceFlags(flags) ||
+      (Number.parseInt(flags, 16) & 1) === 0
+    ) {
       return undefined;
     }
   }

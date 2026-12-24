@@ -50,6 +50,43 @@ async function propagate(incoming: Record<string, string>, baggage?: string) {
   return { extracted, outgoing };
 }
 
+test("a preloaded non-recording tracer cannot supply a sampled export parent", async () => {
+  process.env.OPENCLAW_OTEL_PRELOADED = "1";
+  expect(context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable())).toBe(
+    true,
+  );
+  const { service, ctx } = await startOtelService({
+    traces: true,
+    configure(serviceContext) {
+      vi.spyOn(serviceContext.internalDiagnostics!, "registerTracePropagationBridge");
+    },
+  });
+  try {
+    const register = vi.mocked(ctx.internalDiagnostics!.registerTracePropagationBridge!);
+    const bridge = register.mock.calls[0]![0];
+    const diagnostic = { traceId: TRACE_ID, spanId: "3333333333333333", traceFlags: "01" };
+    const upstream = trace.setSpanContext(ROOT_CONTEXT, PROPAGATED_SPAN_CONTEXT);
+    context.with(upstream, () => {
+      emitTrustedDiagnosticEventWithPrivateData(
+        {
+          type: "tool.execution.started",
+          toolSource: "mcp",
+          toolName: "probe",
+          trace: diagnostic,
+        },
+        {},
+      );
+    });
+    expect(bridge.resolveTraceContext(diagnostic)).toMatchObject({
+      spanId: SPAN_ID,
+      traceFlags: "01",
+      recording: false,
+    });
+  } finally {
+    await service.stop?.(ctx);
+  }
+});
+
 test.each([false, true])(
   "disables exports while preserving external W3C ownership=%s",
   async (external) => {
