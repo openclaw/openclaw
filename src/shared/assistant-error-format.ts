@@ -4,6 +4,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { inspectTlsCertificateError } from "../infra/tls-certificate-errors.js";
 import { extractHttpResponseBody } from "./http-error-response.js";
+import { CLAUDE_FIVE_HOUR_LIMIT_CODE } from "./provider-run-failure-shape.js";
 const ERROR_PAYLOAD_PREFIX_RE =
   /^(?:error|(?:[a-z][\w-]*\s+)?api\s*error|apierror|openai\s*error|anthropic\s*error|gateway\s*error|codex\s*error)(?:\s+\d{3})?[:\s-]+/i;
 const HTTP_STATUS_DELIMITER_RE = /(?:\s*:\s*|\s+)/;
@@ -104,6 +105,7 @@ export const PROVIDER_CYBER_POLICY_ERROR_CODE = "cyber_policy";
 export function isPublicProviderFailureCode(code: unknown) {
   return (
     code === PROVIDER_CYBER_POLICY_ERROR_CODE ||
+    code === CLAUDE_FIVE_HOUR_LIMIT_CODE ||
     code === "item_conflict" ||
     code === "persistent_chain_lost"
   );
@@ -258,6 +260,12 @@ export function isGenericProviderInternalError(raw: string): boolean {
   );
 }
 
+// The transport appends timing after a complete body. Leave the original
+// diagnostic intact for retry scheduling and parse just the JSON here.
+function stripRetryTiming(candidate: string): string {
+  return candidate.replace(/; Retry-After: (?:\d+(?:\.\d+)?(?:e[+-]?\d+)?|Infinity) seconds$/i, "");
+}
+
 export function readPrimaryApiErrorCode(raw?: string): string | undefined {
   if (!raw) {
     return undefined;
@@ -266,11 +274,7 @@ export function readPrimaryApiErrorCode(raw?: string): string | undefined {
   if (response && response.code !== 400) {
     return undefined;
   }
-  const candidate = response?.rest ?? raw.trim();
-  const body = candidate.replace(
-    /; Retry-After: (?:\d+(?:\.\d+)?(?:e[+-]?\d+)?|Infinity) seconds$/i,
-    "",
-  );
+  const body = stripRetryTiming(response?.rest ?? raw.trim());
   if (!body.startsWith("{") || !body.endsWith("}")) {
     return undefined;
   }
@@ -289,7 +293,7 @@ export function parseApiErrorInfo(raw?: string) {
   }
 
   const httpPrefix = extractLeadingHttpStatus(trimmed);
-  const payload = parseApiErrorPayload(httpPrefix?.rest ?? trimmed);
+  const payload = parseApiErrorPayload(stripRetryTiming(httpPrefix?.rest ?? trimmed));
   return payload ? apiErrorInfo(payload, httpPrefix?.code) : null;
 }
 
@@ -317,14 +321,16 @@ function apiErrorInfo(initialPayload: ErrorPayload, status?: number) {
       ? readStringField(payload, "error")
       : undefined;
   const code = errorCode ?? readStringField(payload, "code");
+  // A proxy can reject different parameters on successive attempts. Keep
+  // the parameter on the same object as the selected message.
+  const message = readStringField(error, "message");
+  const param = readStringField(message === undefined ? payload : error, "param");
   return {
     httpCode,
     type: type ?? readStringField(payload, "type"),
     ...(code === undefined ? {} : { code }),
-    message:
-      readStringField(error, "message") ??
-      readStringField(payload, "message") ??
-      readStringField(payload, "error"),
+    ...(param === undefined ? {} : { param }),
+    message: message ?? readStringField(payload, "message") ?? readStringField(payload, "error"),
     requestId: readStringField(payload, "request_id") ?? readStringField(payload, "requestId"),
   };
 }

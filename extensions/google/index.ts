@@ -10,6 +10,7 @@ import {
   createGoogleImageGenerationProviderMetadata,
   createGoogleMediaUnderstandingProviderMetadata,
   createGoogleMusicGenerationProviderMetadata,
+  createGoogleVertexMediaUnderstandingProviderMetadata,
   createGoogleVideoGenerationProviderMetadata,
 } from "./generation-provider-metadata.js";
 import { geminiMemoryEmbeddingProviderAdapter } from "./memory-embedding-adapter.js";
@@ -29,6 +30,11 @@ const loadGoogleImageGenerationProvider = createLazyRuntimeSurface(
 const loadGoogleMediaUnderstandingProvider = createLazyRuntimeSurface(
   () => import("./media-understanding-provider.js"),
   (mod) => mod.googleMediaUnderstandingProvider,
+);
+
+const loadGoogleVertexMediaUnderstandingProvider = createLazyRuntimeSurface(
+  () => import("./media-understanding-provider.js"),
+  (mod) => mod.googleVertexMediaUnderstandingProvider,
 );
 
 const loadGoogleMusicGenerationProvider = createLazyRuntimeSurface(
@@ -74,6 +80,11 @@ export default definePluginEntry({
         (await loadGoogleMediaUnderstandingProvider()).transcribeAudio(...args),
       describeVideo: async (...args) =>
         (await loadGoogleMediaUnderstandingProvider()).describeVideo(...args),
+    });
+    api.registerMediaUnderstandingProvider({
+      ...createGoogleVertexMediaUnderstandingProviderMetadata(),
+      transcribeAudio: async (...args) =>
+        (await loadGoogleVertexMediaUnderstandingProvider()).transcribeAudio(...args),
     });
     api.registerMusicGenerationProvider({
       ...createGoogleMusicGenerationProviderMetadata(),

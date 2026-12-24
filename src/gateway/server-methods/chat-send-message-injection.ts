@@ -138,18 +138,18 @@ export function createChatSendMessageInjectionStarter(params: {
     !activeSteer &&
     !isInternalTextSlashCommandTurn &&
     (!ctx.InputProvenance || ctx.InputProvenance.kind === "external_user");
+  const inputChannel = ctx.OriginatingChannel ?? ctx.Provider ?? INTERNAL_MESSAGE_CHANNEL;
   const waitsForAutomation = (target: ReplyMessageInjectionTarget | undefined) =>
     !activeSteer &&
-    shouldWaitForAutomation(
-      target?.runId,
-      ctx.OriginatingChannel ?? ctx.Provider ?? INTERNAL_MESSAGE_CHANNEL,
-    );
+    shouldWaitForAutomation(target?.runId, inputChannel, input.mailbox.owner.active);
   input.steer = {
     timing: chatInput ? "after-tool" : undefined,
+    waitsForAutomation: () => waitsForAutomation(undefined),
     requestedAtSequence:
       chatInput &&
       input.policy.mode === "steer" &&
       p.queueMode === "steer" &&
+      !(inputChannel === INTERNAL_MESSAGE_CHANNEL && input.scheduledAtAdmission) &&
       !waitsForAutomation(params.target)
         ? input.sequence
         : undefined,
@@ -404,7 +404,6 @@ export function createChatSendMessageInjectionStarter(params: {
               },
             }),
           ),
-          orchestratorProfileId: params.sourceRef.adapter.createSessionsAsUser?.profileId,
           inboundAudio: hasInboundAudio(ctx),
           steeringMode: "all",
           steeringTiming: input.steer?.timing,

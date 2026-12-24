@@ -139,8 +139,6 @@ it("recycles an oversized completed WAL during admitted periodic maintenance wit
   const reader = open(databasePath, { readOnly: true });
   reader.exec("BEGIN");
   expect(reader.prepare("SELECT length(value) AS bytes FROM payload").get()?.bytes).toBe(1048576);
-  const realNow = performance.now.bind(performance);
-  vi.spyOn(globalThis.performance, "now").mockImplementation(clock.clock.monotonicNow);
   admitted = true;
   const started = realNow();
   await clock.advanceBy(100);

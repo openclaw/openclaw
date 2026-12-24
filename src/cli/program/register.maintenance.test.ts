@@ -8,6 +8,7 @@ import { withTempHome } from "../../config/home-env.test-harness.js";
 import { parseReleasedDoctorLintReport } from "../../infra/test-fixtures/update-doctor-lint.v2026-9-5.js";
 import { ExitError } from "../../runtime.js";
 import { UpdateSchemaRefusalError } from "../../state/openclaw-update-schema-refusal.js";
+import { withEnvAsync } from "../../test-utils/env.js";
 import { restoreMocksAndGlobals } from "../../test-utils/mock-cleanup.js";
 import { withCliTty } from "../run-main.bare-root.test-support.js";
 import { expectNoCalls } from "./program.test-helpers.js";
@@ -227,36 +228,49 @@ describe("registered maintenance commands", () => {
   });
 
   it.each([
-    ["--state-sqlite compact", doctorCommand, "maintenance failed"],
-    ["--lint", runDoctorLintCli, "lint failed"],
+    ["--state-sqlite compact", doctorCommand, "maintenance failed", undefined],
+    ["--lint", runDoctorLintCli, "lint failed", "work"],
+    ["--lint", runDoctorLintCli, "lint failed", "default"],
     [
       "--client-credentials --repair --non-interactive",
       mocks.prepareStartupClientCredentials,
       "credential preparation failed",
+      undefined,
     ],
-  ] as const)("redacts credentials in %s JSON failures", async (args, handler, message) => {
-    const token = "sk-abcdefghijklmnopqrstuv";
-    handler.mockRejectedValueOnce(new Error(`${message}: Authorization: Bearer ${token}`));
-    await runCli(`doctor ${args} --json`);
-    const expected = jsonFailure(expect.stringContaining(`${message}: Authorization: Bearer`));
-    expect(runtime.writeJson).toHaveBeenCalledWith(
-      args === "--lint" ? expect.objectContaining(expected) : expected,
-    );
-    if (args === "--lint") {
+  ] as const)(
+    "redacts credentials in %s JSON failures",
+    async (args, handler, message, profile) => {
+      const token = "sk-abcdefghijklmnopqrstuv";
+      handler.mockRejectedValueOnce(new Error(`${message}: Authorization: Bearer ${token}`));
+      await withEnvAsync({ OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: undefined }, () =>
+        runCli(`doctor ${args} --json`),
+      );
+      const expected = jsonFailure(expect.stringContaining(`${message}: Authorization: Bearer`));
+      expect(runtime.writeJson).toHaveBeenCalledWith(
+        args === "--lint" ? expect.objectContaining(expected) : expected,
+      );
+      if (args === "--lint") {
+        expect(
+          parseReleasedDoctorLintReport(JSON.stringify(runtime.writeJson.mock.calls.at(-1)?.[0])),
+        ).toMatchObject({
+          ok: false,
+          checksRun: 0,
+          findings: [
+            {
+              severity: "error",
+              message: expect.stringContaining(message),
+              fixHint: expect.stringContaining(`openclaw --profile ${profile} doctor --lint`),
+            },
+          ],
+        });
+      }
       expect(
-        parseReleasedDoctorLintReport(JSON.stringify(runtime.writeJson.mock.calls.at(-1)?.[0])),
-      ).toMatchObject({
-        ok: false,
-        checksRun: 0,
-        findings: [{ severity: "error", message: expect.stringContaining(message) }],
-      });
-    }
-    expect(
-      JSON.stringify([...runtime.writeJson.mock.calls, ...runtime.error.mock.calls]),
-    ).not.toContain(token);
-    expect(runtime.error.mock.calls).toHaveLength(args === "--state-sqlite compact" ? 1 : 0);
-    expect(runtime.exit).toHaveBeenCalledWith(2);
-  });
+        JSON.stringify([...runtime.writeJson.mock.calls, ...runtime.error.mock.calls]),
+      ).not.toContain(token);
+      expect(runtime.error.mock.calls).toHaveLength(args === "--state-sqlite compact" ? 1 : 0);
+      expect(runtime.exit).toHaveBeenCalledWith(2);
+    },
+  );
 
   it("preserves structured recovery fields in Doctor JSON failures", async () => {
     doctorCommand.mockRejectedValueOnce(

@@ -196,6 +196,25 @@ function sameTranscriptRewrite(previous: TranscriptRewrite, current: TranscriptR
   );
 }
 
+export function sameUsageCostSqliteRewrite(
+  checkpoint: { kind: string; generation?: string | null; rewriteUpdatedAtMs?: number } | undefined,
+  file: { kind: string; generation?: string | null; rewriteUpdatedAtMs?: number },
+): boolean {
+  if (!checkpoint || checkpoint.kind !== "sqlite" || file.kind !== "sqlite") {
+    return true;
+  }
+  return sameTranscriptRewrite(
+    {
+      generation: checkpoint.generation ?? null,
+      rewriteUpdatedAtMs: checkpoint.rewriteUpdatedAtMs,
+    },
+    {
+      generation: file.generation ?? null,
+      rewriteUpdatedAtMs: file.rewriteUpdatedAtMs,
+    },
+  );
+}
+
 export function createUsageCostCollectionAccess(params: {
   input: UsageCostWorkerInput;
   target: (agentId: string, storePath: string) => UsageCostWorkerDatabase;
@@ -265,30 +284,28 @@ export function createUsageCostCollectionAccess(params: {
         (candidate.appliedSeq ?? candidate.maxSeq) <= currentHeader.maxSeq &&
         candidate.maxSeq < currentHeader.maxSeq,
       );
+    // When a persisted checkpoint already exists for a live (non-cold) transcript, skip
+    // pageSummary recounting: freshness and append-vs-replay are decided from header facts,
+    // and scanSqliteUsageRollup computes exact eventCount and sizeBytes from the rows it reads.
+    if (header.coldCount === null && checkpoint !== undefined) {
+      const empty = header.maxSeq === null;
+      return {
+        eventCount: empty ? 0 : Math.max(1, checkpoint.eventCount),
+        sizeBytes: empty ? 0 : checkpoint.size,
+        maxSeq: header.maxSeq ?? 0,
+        lastMutationAtMs: header.mtimeMs ?? 0,
+        generation: header.generation,
+        rewriteUpdatedAtMs: header.rewriteUpdatedAtMs ?? undefined,
+        cold: false,
+      };
+    }
     // A rewrite or archival can invalidate pages between reads. Restart only this transcript once.
     for (let attempt = 0; attempt < 2; attempt++) {
       const currentHeader = header;
       const cold = currentHeader.coldCount !== null;
       let prefix: AppendPrefixCandidate | undefined;
-      if (attempt === 0 && !cold) {
-        const checkpointCandidate = checkpoint
-          ? {
-              eventCount: checkpoint.eventCount,
-              maxSeq: checkpoint.maxSeq,
-              sizeBytes: checkpoint.size,
-              generation: checkpoint.generation ?? null,
-              rewriteUpdatedAtMs: checkpoint.rewriteUpdatedAtMs,
-              appliedSeq: checkpoint.appliedSeq,
-            }
-          : undefined;
-        for (const candidate of [checkpointCandidate, cached]) {
-          if (
-            isValidAppendPrefix(currentHeader, candidate) &&
-            (!prefix || candidate.maxSeq > prefix.maxSeq)
-          ) {
-            prefix = candidate;
-          }
-        }
+      if (attempt === 0 && !cold && isValidAppendPrefix(currentHeader, cached)) {
+        prefix = cached;
       }
       let eventCount = cold ? header.coldCount! : (prefix?.eventCount ?? 0);
       let sizeBytes = cold ? header.coldBytes! : (prefix?.sizeBytes ?? 0);
@@ -476,7 +493,7 @@ export function createUsageCostCollectionAccess(params: {
           }
           scanned.set(key, facts);
           transcriptFacts.set(key, facts);
-          if (facts.lastMutationAtMs > 0) {
+          if (facts.lastMutationAtMs > 0 && (facts.cold || checkpoint === undefined)) {
             transcriptStatsCache.set(key, {
               eventCount: facts.eventCount,
               maxSeq: facts.maxSeq,

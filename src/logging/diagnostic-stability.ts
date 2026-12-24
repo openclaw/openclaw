@@ -1,6 +1,6 @@
 import {
   onInternalDiagnosticEvent,
-  type DiagnosticEventPayload,
+  type PublicDiagnosticEventPayload,
   type DiagnosticMemoryUsage,
 } from "../infra/diagnostic-events.js";
 import {
@@ -26,7 +26,7 @@ const SAFE_EXPORTER_CODE = /^[A-Za-z0-9_-]{1,120}$/u;
 export type DiagnosticStabilityEventRecord = DiagnosticMemoryPressureMetrics & {
   seq: number;
   ts: number;
-  type: DiagnosticEventPayload["type"];
+  type: PublicDiagnosticEventPayload["type"];
   channel?: string;
   pluginId?: string;
   source?: string;
@@ -215,7 +215,7 @@ function assignReasonCode(
 }
 
 function resolveDiagnosticLivenessRecordLevel(
-  event: Extract<DiagnosticEventPayload, { type: "diagnostic.liveness.warning" }>,
+  event: Extract<PublicDiagnosticEventPayload, { type: "diagnostic.liveness.warning" }>,
 ): "warning" | "info" {
   const hasBlockingWork = event.waiting > 0 || event.queued > 0;
   const hasSustainedEventLoopDelay =
@@ -227,7 +227,9 @@ function resolveDiagnosticLivenessRecordLevel(
     : "info";
 }
 
-function sanitizeDiagnosticEvent(event: DiagnosticEventPayload): DiagnosticStabilityEventRecord {
+function sanitizeDiagnosticEvent(
+  event: PublicDiagnosticEventPayload,
+): DiagnosticStabilityEventRecord {
   const record: DiagnosticStabilityEventRecord = {
     seq: event.seq,
     ts: event.ts,

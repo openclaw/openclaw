@@ -145,7 +145,6 @@ describe("session persistence hooks", () => {
       unavailable: false,
       error: "upstream unavailable",
       spill,
-      approvalNote: { decision: "allow-once", text: "Report the total." },
       aggregated: "x".repeat(120_000),
       tail: "tail ".repeat(800),
       sessions: Array.from({ length: 10 }, (_, i) => ({
@@ -164,7 +163,6 @@ describe("session persistence hooks", () => {
     expect(details.error).toBe("upstream unavailable");
     expect(details.status).toMatchObject({ token: tokenValue });
     expect(details.spill).toEqual(spill);
-    expect(details.approvalNote).toEqual({ decision: "allow-once", text: "Report the total." });
     expect(serialized).toContain(tokenValue);
   });
 

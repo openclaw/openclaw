@@ -40,9 +40,9 @@ const refusalCauses = {
     nextStep: "Ask the Gateway owner to do it.",
   },
   "session-owner-required": {
-    why: "This worker request needs the chat owner’s authorization.",
+    why: "This request is not from the owner's trusted agent to one of its independent workers.",
     nextStep:
-      "Ask the owner to send the request directly in their top-level chat with the trusted agent. Omit the user field.",
+      "Send to a worker this agent started, with mode followup or steer. Omit the user field.",
   },
   "channel-unverified": {
     why: "This channel cannot confirm who you are.",
@@ -274,6 +274,9 @@ export class AutomationEditError extends TypeError {
 export function accessLossStopText(runs: number, name: string): string {
   return `Stopped ${runs} ${runs === 1 ? "run" : "runs"} started by ${name}: their access to this session changed.`;
 }
+
+export const AUTOMATION_ROLE_LOWERED_TEXT =
+  "Stopped because the role of the person this automation runs as was lowered. A repeating automation runs again on its schedule. Start a one-time automation again yourself.";
 
 export class OperatorRefusalError extends Error {
   constructor(

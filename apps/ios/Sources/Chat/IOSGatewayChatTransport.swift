@@ -6,7 +6,7 @@ import OpenClawProtocol
 import OSLog
 
 struct IOSGatewayChatTransport: OpenClawChatGatewayTransport, OpenClawChatGoalTransport, OpenClawChildStopTransport,
-OpenClawWorktreeRestoreTransport, ChatPRReaderTransport {
+OpenClawComposerReplacementTransport, ChatPRReaderTransport {
     func prepareChildStop(_ target: OpenClawChildStopTarget) async -> OpenClawChildStopAction? {
         guard let route = await self.currentSessionMutationRoute(),
               let scopes = await self.gateway.currentOperatorScopes(ifCurrentRoute: route),
@@ -19,24 +19,13 @@ OpenClawWorktreeRestoreTransport, ChatPRReaderTransport {
     }
 
     func prepareComposerReplacement(_ row: OpenClawChatSessionEntry) async -> OpenClawComposerReplacementAccess {
-        let none = OpenClawComposerReplacementAccess(canUnarchive: false, restore: nil)
         guard let route = await self.currentSessionMutationRoute(),
               let scopes = await self.gateway.currentOperatorScopes(ifCurrentRoute: route)
-        else { return none }
+        else { return OpenClawComposerReplacementAccess(canUnarchive: false) }
         let patchAdvertised = await self.gateway.supportsServerMethod("sessions.patch", ifCurrentRoute: route) == true
-        let canUnarchive = row.isArchived && patchAdvertised &&
-            OpenClawComposerReplacementAccess.allowsUnarchive(row, scopes: scopes)
-        guard let target = OpenClawWorktreeRestoreTarget(row),
-              target.allows(scopes: scopes),
-              await self.gateway.supportsServerMethod(
-                  OpenClawWorktreeRestoreTarget.method,
-                  ifCurrentRoute: route) == true
-        else { return OpenClawComposerReplacementAccess(canUnarchive: canUnarchive, restore: nil) }
         return OpenClawComposerReplacementAccess(
-            canUnarchive: canUnarchive,
-            restore: OpenClawWorktreeRestoreAction(target: target) {
-                try await self.requestSessionMutation(target.request, ifCurrentRoute: route)
-            })
+            canUnarchive: row.isArchived && patchAdvertised &&
+                OpenClawComposerReplacementAccess.allowsUnarchive(row, scopes: scopes))
     }
 
     func canReadPullRequest(url: String) async -> Bool {
@@ -453,6 +442,29 @@ OpenClawWorktreeRestoreTransport, ChatPRReaderTransport {
     func listModels(agentID: String?) async throws -> [OpenClawChatModelChoice] {
         let response = try await gateway.request(OpenClawChatGatewayRequests.modelsList(agentID: agentID))
         return try OpenClawChatGatewayPayloadCodec.decodeModelChoices(response)
+    }
+
+    func loadModelFavorites(agentID: String?) async throws -> [String]? {
+        guard let (agentID, request) = try await self.modelFavoritesRequest(agentID: agentID) else { return nil }
+        return try await ChatModelFavorites.read(agentID: agentID, using: request)
+    }
+
+    func updateModelFavorites(
+        agentID: String?,
+        change: @escaping ChatModelFavorites.Change) async throws -> [String]?
+    {
+        guard let (agentID, request) = try await self.modelFavoritesRequest(agentID: agentID) else { return nil }
+        return try await ChatModelFavorites.update(agentID: agentID, using: request, change: change)
+    }
+
+    private func modelFavoritesRequest(agentID: String?) async throws
+        -> (agentID: String, request: ChatModelFavorites.Request)?
+    {
+        guard let route = await self.currentSessionMutationRoute(), let agentID = agentID ?? self.globalAgentId
+        else { throw CancellationError() }
+        let gateway = self.gateway
+        guard await gateway.supportsServerMethod("users.prefs.set", ifCurrentRoute: route) == true else { return nil }
+        return (agentID, { try await gateway.request($0, ifCurrentRoute: route) })
     }
 
     func acquireModelSignInContext(agentID: String?) async -> OpenClawChatModelSignInContext? {

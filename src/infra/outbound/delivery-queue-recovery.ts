@@ -13,8 +13,8 @@ import {
   createEmptyDeliveryRecoverySummary,
   getErrnoCode,
   isAmbiguousDeliveryTransportError,
+  isDeliveryDeferred,
   isDeliveryRecoveryRetryEligible,
-  isDeliveryWaitingForConnection,
   isProvenDeliveryNotSentError,
   resolveDeliveryRecoveryDeadlineMs,
   type DeliveryRecoveryDrainDecision,
@@ -107,7 +107,7 @@ import {
 } from "./prepared-batch.js";
 import { normalizeTargetForProvider } from "./target-normalization.js";
 
-const CONNECTION_RETRY_DELAY_MS = 30_000;
+const CHANNEL_RETRY_DELAY_MS = 30_000;
 
 export const withActiveDeliveryClaim = recoveryCoordinator.withClaim;
 
@@ -909,15 +909,32 @@ async function drainQueuedEntry(
       postSendState !== undefined ||
       (isOutboundDeliveryError(err) && err.sentBeforeError);
     const stopped = isOutboundDeliveryAdmissionClosedError(err);
-    if (
-      stopped ||
-      (entry.completionRetention !== "permanent" &&
-        !hasSendEvidence &&
-        owner.custody === "held" &&
-        isProvenBatchNotSent(err, payloadOutcomes, isDeliveryWaitingForConnection))
-    ) {
+    const canDefer =
+      !stopped &&
+      entry.completionRetention !== "permanent" &&
+      !hasSendEvidence &&
+      owner.custody === "held";
+    const reviewing =
+      canDefer &&
+      entry.preparedMessageId &&
+      isProvenBatchNotSent(err, payloadOutcomes, (cause) =>
+        isDeliveryDeferred(cause, "retryAfterReview"),
+      );
+    const reconnecting =
+      canDefer &&
+      !reviewing &&
+      isProvenBatchNotSent(err, payloadOutcomes, (cause) =>
+        isDeliveryDeferred(cause, "retryWhenConnected"),
+      );
+    if (stopped || reviewing || reconnecting) {
+      const retryAt = Date.now() + CHANNEL_RETRY_DELAY_MS;
+      const retry = { ...entry, [reviewing ? "availableAt" : "connectionRetryAt"]: retryAt };
+      if (reviewing && retry.recoveryState === "producer_claimed") {
+        delete retry.producerClaimId;
+        delete retry.recoveryState;
+      }
       await restoreDeliveryAttemptBeforeDispatch(
-        stopped ? entry : { ...entry, connectionRetryAt: Date.now() + CONNECTION_RETRY_DELAY_MS },
+        stopped ? entry : retry,
         reservation.attemptCount,
         opts.stateDir,
         producerClaimId,
@@ -926,7 +943,12 @@ async function drainQueuedEntry(
       if (stopped) {
         return "stopped";
       }
-      opts.log.info(`Delivery entry ${entry.id} deferred until the channel connects`);
+      if (reconnecting) {
+        opts.order?.defer(entry);
+      }
+      opts.log.info(
+        `Delivery entry ${entry.id} deferred until ${reviewing ? "review completes" : "the channel connects"}`,
+      );
       return "deferred";
     }
     const errMsg = formatErrorMessage(err);
@@ -1135,9 +1157,17 @@ async function processQueuedRecovery(
     }
     return "continue";
   }
-  const eligibility = isDeliveryRecoveryRetryEligible(entry, Date.now());
+  const now = Date.now();
+  const eligibility = isDeliveryRecoveryRetryEligible(entry, now);
   if (!decision.bypassBackoff && !eligibility.eligible) {
-    opts.order?.defer(entry);
+    const waitingForReview =
+      entry.preparedMessageId &&
+      !entry.recoveryState &&
+      (entry.availableAt ?? 0) > now &&
+      (entry.connectionRetryAt ?? 0) <= now;
+    if (!waitingForReview) {
+      opts.order?.defer(entry);
+    }
     if (context.kind === "startup") {
       context.summary.deferredBackoff += 1;
     }
@@ -1188,7 +1218,7 @@ async function processQueuedRecovery(
     stateContext,
     internalDeliver,
   );
-  if (result === "deferred" || result === "retry") {
+  if (result === "retry") {
     opts.order?.defer(entry);
   }
   if (result === "deferred" && context.kind === "startup") {

@@ -94,6 +94,24 @@ describe("CORE_HEALTH_CHECKS", () => {
     tmp = undefined;
   });
 
+  it.each(["work", "default"])(
+    "keeps the checked profile in Gateway mode repairs (%s)",
+    async (profile) => {
+      const check = getCheck(CORE_HEALTH_CHECKS, "core/doctor/gateway-config");
+      const findings = await withEnvAsync(
+        { OPENCLAW_PROFILE: "other", OPENCLAW_CONTAINER_HINT: "other-container" },
+        () => check.detect({ ...context({}), env: { OPENCLAW_PROFILE: profile } }),
+      );
+      const commands = [...(findings[0]?.fixHint?.matchAll(/`([^`]+)`/g) ?? [])].map(
+        (match) => match[1],
+      );
+      expect(commands).toEqual([
+        `openclaw --profile ${profile} configure`,
+        `openclaw --profile ${profile} config set gateway.mode local`,
+      ]);
+    },
+  );
+
   it.each(["work", "default"])("keeps --profile %s in the Windows owner hint", async (profile) => {
     const check = getCheck(CORE_HEALTH_CHECKS, "core/doctor/command-owner");
     const findings = await withEnvAsync(

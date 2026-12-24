@@ -8,8 +8,7 @@ read_when:
 
 ## Prove behavior at the owning boundary
 
-For a fix, see [which regression to keep](../../../.agents/skills/openclaw-testing/SKILL.md#what-to-keep)
-before adding a test.
+Start with [the tests for the behavior you change](../../../.agents/skills/openclaw-testing/SKILL.md#what-to-keep).
 
 Use fixed external inputs and independent expectations at the public interface.
 Prefer a focused integration test. Test a unit alone for its own contract.

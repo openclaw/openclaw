@@ -26,4 +26,17 @@ export function mapThinkingLevel(providerLevel?: ProviderThinkLevel): ThinkingLe
   return providerLevel === "adaptive" ? "high" : providerLevel || "off";
 }
 
+export function prepareEmbeddedThinking(
+  level: ThinkLevel | undefined,
+  target: ThinkingCatalogEntry | Model | ((level?: ThinkLevel) => ProviderThinkLevel | undefined),
+) {
+  const providerThinkingLevel =
+    typeof target === "function" ? target(level) : mapThinkingLevelForProvider(level, target);
+  return {
+    providerThinkingLevel,
+    agentCoreThinkingLevel: mapThinkingLevel(providerThinkingLevel),
+    proactiveSubagentOrchestration: level === "ultra",
+  };
+}
+
 export type { ThinkLevel };

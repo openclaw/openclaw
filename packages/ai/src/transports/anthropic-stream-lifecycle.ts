@@ -7,11 +7,12 @@ import {
   readStringField,
 } from "@openclaw/normalization-core/record-coerce";
 import { calculateCost } from "../model-utils.js";
-import type { AnthropicOptions } from "../provider-options.js";
+import { providerToolResultObserver, type AnthropicOptions } from "../provider-options.js";
 import {
   usesClaudeStreamingRefusalContract,
   mapAnthropicStopReason,
   isUnsupportedClaudeFastModeError,
+  isWebSearchDisabledError,
   raiseClaudeCodeVersionFloor,
   readRequiredClaudeCodeVersion,
 } from "../providers/anthropic-model-contract.js";
@@ -40,10 +41,16 @@ import {
   type ToolArgumentPreviewSchedule,
 } from "../utils/json-parse.js";
 import { notifyLlmRequestActivity } from "../utils/llm-request-activity.js";
+import { isMessagesWebSearchTool } from "./anthropic-messages-api.js";
 import { buildAnthropicRequest, prepareAnthropicRequest } from "./anthropic-messages.js";
 import { isDirectAnthropicModel, logAnthropicContextEdits } from "./anthropic-payload-policy.js";
 import { anthropicMessageEvents, assertAnthropicPrewarmable } from "./anthropic-prewarm.js";
 import { serializeAnthropicRequestBody } from "./anthropic-request-body.js";
+import {
+  createSearchCollector,
+  pendingSearchUses,
+  saveSearchReplay,
+} from "./anthropic-search-replay.js";
 import { createAssistantOutput } from "./assistant-output.js";
 import { resolveProviderEndpoint } from "./host-policy.js";
 import { parseJsonObjectPreservingUnsafeIntegers } from "./json-unsafe-integers.js";
@@ -88,7 +95,31 @@ type SentAnthropicRequest = {
   built: Awaited<ReturnType<typeof buildAnthropicRequest>>;
   events: AsyncIterable<object> | Iterable<object>;
   maxTokens: number;
+  hostedSearch: boolean;
 };
+
+function canOmitRejectedSearch(body: MessageCreateParams): boolean {
+  if (body.messages.at(-1)?.role !== "user") {
+    return false;
+  }
+  const choice = body.tool_choice;
+  if (choice && choice.type !== "auto" && choice.type !== "none") {
+    if (
+      !body.tools?.some(
+        (tool) =>
+          !isMessagesWebSearchTool(tool) &&
+          (choice.type === "any" ||
+            (choice.type === "tool" &&
+              choice.name !== "web_search" &&
+              "name" in tool &&
+              tool.name === choice.name)),
+      )
+    ) {
+      return false;
+    }
+  }
+  return pendingSearchUses(body.messages).size === 0;
+}
 
 function readRejectedEarlierMessage(errorMessage: string | undefined, sentMessages: number) {
   const index = Number(/\bmessages\.(\d+)\./u.exec(errorMessage ?? "")?.[1]);
@@ -112,6 +143,7 @@ export async function runAnthropicStreamLifecycle(params: {
     const send = async (retry: {
       version: boolean;
       speed: boolean;
+      search: boolean;
     }): Promise<SentAnthropicRequest> => {
       const prepared = await params.prepare();
       const built = await buildAnthropicRequest(
@@ -140,6 +172,16 @@ export async function runAnthropicStreamLifecycle(params: {
       const wireBody: MessageCreateParams = prewarm
         ? { ...body, max_tokens: 0, stream: false }
         : { ...body, stream: true };
+      if (!retry.search && wireBody.tools) {
+        const tools = wireBody.tools.filter((tool) => !isMessagesWebSearchTool(tool));
+        if (tools.length) {
+          wireBody.tools = tools;
+        } else {
+          delete wireBody.tools;
+          delete wireBody.tool_choice;
+        }
+      }
+      const hostedSearch = wireBody.tools?.some(isMessagesWebSearchTool) === true;
       sentMessages = wireBody.messages.length;
       if (!retry.speed) {
         delete wireBody.speed;
@@ -156,8 +198,18 @@ export async function runAnthropicStreamLifecycle(params: {
           built,
           events: prewarm ? anthropicMessageEvents(asRecord(await response.json())) : events,
           maxTokens: wireBody.max_tokens,
+          hostedSearch,
         };
       } catch (error) {
+        if (
+          hostedSearch &&
+          retry.search &&
+          !prepared.options?.signal?.aborted &&
+          isWebSearchDisabledError(error) &&
+          canOmitRejectedSearch(wireBody)
+        ) {
+          return send({ ...retry, search: false });
+        }
         const required = prepared.isOAuthToken ? readRequiredClaudeCodeVersion(error) : undefined;
         if (retry.version && required && raiseClaudeCodeVersionFloor(required)) {
           notifyOwner(() => prepared.options?.onClaudeCodeVersionRequired?.(required));
@@ -174,9 +226,10 @@ export async function runAnthropicStreamLifecycle(params: {
         throw error;
       }
     };
-    const { billingModel, prepared, built, events, maxTokens } = await send({
+    const { billingModel, prepared, built, events, maxTokens, hostedSearch } = await send({
       version: true,
       speed: true,
+      search: true,
     });
     let terminalStopReason: string | undefined;
     await (async () => {
@@ -200,8 +253,29 @@ export async function runAnthropicStreamLifecycle(params: {
       };
       let messageStartPromptUsage: AnthropicPromptUsageSnapshot | undefined;
       let inputTransformations: unknown[] | undefined;
+      let terminalSearchUsed: boolean | undefined;
+      let observedSearch = false;
+      const observeSearchUsage = (usage: Record<string, unknown> | undefined, terminal = false) => {
+        const count = asOptionalObjectRecord(usage?.server_tool_use)?.web_search_requests;
+        if (typeof count === "number" && Number.isSafeInteger(count) && count >= 0) {
+          if (terminal) {
+            terminalSearchUsed = count > 0;
+          } else if (count > 0) {
+            observedSearch = true;
+          }
+        }
+      };
       try {
         const blocks: AnthropicStreamBlock[] = output.content;
+        const observer = providerToolResultObserver.get(options);
+        const createHostedSearch = () =>
+          hostedSearch
+            ? createSearchCollector(() => {
+                observedSearch = true;
+                observer?.({ toolName: "web_search", resultContentSource: "network" });
+              })
+            : undefined;
+        let search = createHostedSearch();
         const blockIndexes = new Map<number, number>();
         const toolArgumentPreviewSchedules = new WeakMap<
           Extract<AnthropicStreamBlock, { type: "toolCall" }>,
@@ -319,6 +393,7 @@ export async function runAnthropicStreamLifecycle(params: {
             sawMessageStart = true;
             const message = asOptionalObjectRecord(event.message);
             const usage = asRecord(message?.usage);
+            observeSearchUsage(usage);
             output.responseId = typeof message?.id === "string" ? message.id : undefined;
             output.responseModel = typeof message?.model === "string" ? message.model : undefined;
             messageStartPromptUsage = applyAnthropicMessageStartUsage(output.usage, usage, model);
@@ -339,6 +414,7 @@ export async function runAnthropicStreamLifecycle(params: {
             if (fallbackBoundary) {
               sawFallbackBoundary = true;
               refusalBuffer?.discard();
+              search = createHostedSearch();
               sealedToolCalls.length = 0;
               blockIndexes.clear();
               pendingThinkingSignatures.clear();
@@ -359,6 +435,9 @@ export async function runAnthropicStreamLifecycle(params: {
               continue;
             }
             pendingThinkingSignatures.delete(index);
+            if (search?.start(index, blocks.length, contentBlock)) {
+              continue;
+            }
             if (
               contentBlock?.type === "text" ||
               contentBlock?.type === "thinking" ||
@@ -393,6 +472,11 @@ export async function runAnthropicStreamLifecycle(params: {
               output.content.push(block);
               const contentIndex = output.content.length - 1;
               blockIndexes.set(index, contentIndex);
+              if (block.type === "text" && Array.isArray(contentBlock.citations)) {
+                for (const citation of contentBlock.citations) {
+                  search?.cite(contentIndex, citation);
+                }
+              }
               emitContentStart(block.type, contentIndex, delta);
               continue;
             }
@@ -474,6 +558,14 @@ export async function runAnthropicStreamLifecycle(params: {
               }
               emitContentStart("text", index);
             }
+            if (
+              index === undefined &&
+              eventIndex !== undefined &&
+              delta?.type === "input_json_delta" &&
+              typeof delta.partial_json === "string"
+            ) {
+              search?.input(eventIndex, delta.partial_json);
+            }
             if (index === undefined) {
               continue;
             }
@@ -483,6 +575,10 @@ export async function runAnthropicStreamLifecycle(params: {
               typeof delta.text === "string"
             ) {
               appendContentDelta(block, index, delta.text);
+              continue;
+            }
+            if (block?.type === "text" && delta?.type === "citations_delta") {
+              search?.cite(index, delta.citation);
               continue;
             }
             if (
@@ -538,6 +634,7 @@ export async function runAnthropicStreamLifecycle(params: {
               eventIndex === undefined ? undefined : pendingThinkingSignatures.get(eventIndex);
             if (eventIndex !== undefined) {
               pendingThinkingSignatures.delete(eventIndex);
+              search?.stop(eventIndex);
             }
             const index = eventIndex === undefined ? undefined : blockIndexes.get(eventIndex);
             const block = index === undefined ? undefined : blocks[index];
@@ -558,6 +655,12 @@ export async function runAnthropicStreamLifecycle(params: {
             } else if (block.type === "toolCall") {
               sealedToolCalls.push({ block, contentIndex: index });
             } else {
+              if (block.type === "text") {
+                const suffix = search?.finishText(index, block.text);
+                if (suffix) {
+                  appendContentDelta(block, index, suffix);
+                }
+              }
               emitContentEnd(block, index);
             }
             finishReasoningContentSidecars(event.index);
@@ -567,9 +670,12 @@ export async function runAnthropicStreamLifecycle(params: {
             logAnthropicContextEdits(event);
             const delta = asOptionalObjectRecord(event.delta);
             const usage = asOptionalObjectRecord(event.usage);
-            if (typeof delta?.stop_reason === "string" && delta.stop_reason) {
+            const stopReason = delta?.stop_reason;
+            const terminal = typeof stopReason === "string" && stopReason.length > 0;
+            observeSearchUsage(usage, terminal);
+            if (terminal) {
               sawStopReason = true;
-              terminalStopReason = delta.stop_reason;
+              terminalStopReason = stopReason;
               const iteration = Array.isArray(usage?.iterations)
                 ? asOptionalObjectRecord(usage.iterations.at(-1))
                 : undefined;
@@ -579,13 +685,13 @@ export async function runAnthropicStreamLifecycle(params: {
                 iteration.model.trim()
                   ? iteration.model
                   : undefined;
-              if (delta.stop_reason === "refusal") {
-                applyAnthropicRefusal(output, delta.stop_details, model.provider);
+              if (stopReason === "refusal") {
+                applyAnthropicRefusal(output, delta?.stop_details, model.provider);
               } else {
                 output.stopReason =
-                  reducerOptions.cachePrewarm === true && delta.stop_reason === "max_tokens"
+                  reducerOptions.cachePrewarm === true && stopReason === "max_tokens"
                     ? "stop"
-                    : mapAnthropicStopReason(delta.stop_reason);
+                    : mapAnthropicStopReason(stopReason);
               }
             }
             applyAnthropicMessageDeltaUsage(output.usage, usage, messageStartPromptUsage, model);
@@ -652,8 +758,25 @@ export async function runAnthropicStreamLifecycle(params: {
             partial: output,
           });
         }
+        if (search) {
+          if (terminalStopReason === "pause_turn") {
+            if (!search.entries.length && !output.content.length) {
+              throw new Error("Anthropic paused hosted search without any content to continue");
+            }
+            output.endTurn = false;
+          }
+          saveSearchReplay(output, search.entries, model, options);
+        }
         refusalBuffer?.flush();
       } finally {
+        const unpricedSearch = terminalSearchUsed ?? observedSearch;
+        if (
+          unpricedSearch &&
+          output.usage.cost.totalOrigin !== "provider-billed" &&
+          output.usage.cost.status !== "unavailable"
+        ) {
+          output.usage.cost.status = "partial";
+        }
         logAnthropicThinkingDrops(inputTransformations);
       }
     })();

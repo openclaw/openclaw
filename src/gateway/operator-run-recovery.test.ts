@@ -51,7 +51,10 @@ import {
   decodeQueuedOperatorRecoverySource,
   normalizeGatewayOperatorRecoverySnapshot,
 } from "./operator-run-recovery-source.codec.js";
-import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
+import {
+  captureChatRunRecoveryStart,
+  captureQueuedOperatorRecoverySource,
+} from "./operator-run-recovery-source.js";
 import {
   captureGatewayOperatorContinuation,
   restoreGatewayOperatorSource,
@@ -986,6 +989,34 @@ describe("scheduled authenticated operator source", () => {
       }
     }));
 });
+
+it.each([
+  ["agent:other:task-fix-login-s1a2b3c4d", true],
+  ["agent:other:task:fix-login", true],
+  ["agent:other:dashboard:fix-login", true],
+  ["agent:other:notes-fix-login", false],
+  ["agent:other:tasks-list", false],
+  ["agent:other:dashboard-fix-login", false],
+] as const)("saves the requester at chat start for %s: %s", (sessionKey, saved) =>
+  withRecovery(async (fixture) => {
+    using source = await restoreFixture(fixture);
+    const start = captureChatRunRecoveryStart({
+      runId: "chat-start",
+      sessionKey,
+      entry: undefined,
+      authority: source.authority,
+      originatingChannel: "webchat",
+    });
+    if (saved) {
+      expect(start?.resumeAfterRestart).toMatchObject({
+        sourceRunId: "chat-start",
+        admittedSource: { kind: "gateway", snapshot: { profileId: source.authority.profileId } },
+      });
+    } else {
+      expect(start).toBeUndefined();
+    }
+  }),
+);
 
 it.each(["connection", "stop", "revocation"] as const)(
   "checks queued recovery start after original socket closure (%s)",

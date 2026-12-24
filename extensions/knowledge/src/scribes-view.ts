@@ -1,7 +1,7 @@
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { t } from "./i18n/index.js";
 import type { Page } from "./page-context.js";
-import { button, chip, el } from "./page-dom.js";
+import { button, chip, el, newRequestId } from "./page-dom.js";
 import {
   openConfirmDialog,
   openStartDialog,
@@ -266,7 +266,7 @@ function pageNames(ui: Page) {
 function start(ui: Page, snapshot: ScribeSnapshot, detection: ScribeDetection) {
   const { agentId, agentName } = pageNames(ui);
   const host = ui.s.context.host;
-  const attempt = crypto.randomUUID();
+  const attempt = newRequestId();
   openStartDialog({
     scribe: snapshot.scribe,
     memorySources: snapshot.memorySources,
