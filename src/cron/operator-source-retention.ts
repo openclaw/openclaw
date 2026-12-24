@@ -38,19 +38,27 @@ export function cronOperatorSourcesHaveSameRequester(
   );
 }
 
-export function cronOperatorSourceMatchesOwner(
-  source: RestartRecoveryOperatorSource | undefined,
+export function cronOperatorSnapshotMatchesOwner(
+  snapshot: OperatorRunRecoverySnapshot | undefined,
   ownerProfileId: string | undefined,
+  resolveProfileId?: (profileId: string) => string | undefined,
 ): boolean {
-  const snapshot = source?.snapshot;
-  const principal = snapshot?.openclawIdPrincipal;
-  return Boolean(
-    ownerProfileId &&
-    snapshot?.profileId === ownerProfileId &&
-    (ownerProfileId !== GATEWAY_OWNER_PROFILE_ID ||
-      (principal?.kind === "owner" &&
-        principal.authority &&
-        operatorScopeSatisfied("operator.admin", snapshot.scopes))),
+  if (!snapshot?.profileId || !ownerProfileId) {
+    return false;
+  }
+  if (ownerProfileId === GATEWAY_OWNER_PROFILE_ID) {
+    const principal = snapshot.openclawIdPrincipal;
+    return Boolean(
+      snapshot.profileId === ownerProfileId &&
+      principal?.kind === "owner" &&
+      principal.authority &&
+      operatorScopeSatisfied("operator.admin", snapshot.scopes),
+    );
+  }
+  return (
+    snapshot.profileId !== GATEWAY_OWNER_PROFILE_ID &&
+    (snapshot.profileId === ownerProfileId ||
+      resolveProfileId?.(ownerProfileId) === snapshot.profileId)
   );
 }
 
@@ -81,6 +89,7 @@ export function retainCronOperatorSource(params: {
   currentExecutionRevision: string;
   executionChanged: boolean;
   fresh?: RestartRecoveryOperatorSource;
+  resolveProfileId?: (profileId: string) => string | undefined;
   ownerDeviceAction?: "control" | "replace";
   renewSignIn?: boolean;
 }): {
@@ -97,7 +106,11 @@ export function retainCronOperatorSource(params: {
     if (
       fresh &&
       params.job.ownerProfileId &&
-      !cronOperatorSourceMatchesOwner(fresh, params.job.ownerProfileId)
+      !cronOperatorSnapshotMatchesOwner(
+        fresh.snapshot,
+        params.job.ownerProfileId,
+        params.resolveProfileId,
+      )
     ) {
       if (!controlOnly) {
         throw new AutomationEditError("requester");

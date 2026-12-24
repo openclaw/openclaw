@@ -14,6 +14,7 @@ import { isAbortError } from "../infra/abort-signal.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
+import { readResidentUserProfileId } from "../state/user-profile-list.js";
 import { assertProfileSignInRemains } from "./operator-admission.js";
 import {
   GatewaySecretChangedRefusal,
@@ -252,6 +253,7 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
     currentExecutionRevision: resolveCronOperatorExecutionRevision(params.job),
     executionChanged: params.executionChanged,
     fresh: params.capture.operatorSource,
+    resolveProfileId: readResidentUserProfileId,
     ownerDeviceAction: params.ownerDeviceAction,
     renewSignIn: params.renewSignIn,
   });

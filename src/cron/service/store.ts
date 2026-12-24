@@ -5,7 +5,11 @@ import { withPluginStatePublication } from "../../plugin-state/plugin-state-publ
 import { getPluginRegistryForContext } from "../../plugins/runtime/gateway-request-scope.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
-import { readResidentUserProfileId } from "../../state/user-profile-list.js";
+import {
+  isUserProfileCatalogReady,
+  prepareUserProfileCatalog,
+  readResidentUserProfileId,
+} from "../../state/user-profile-list.js";
 import { describeUnavailableCronAgent } from "../agent-availability.js";
 import { captureCronMutationCommit } from "../mutation-completion.js";
 import { normalizeCronJobInput } from "../normalize.js";
@@ -380,6 +384,12 @@ export async function prepareCronJobMutation(
   runtimeAuthorityPending = false,
 ): Promise<CronJobMutationPlan> {
   await ensureLoaded(state, { deferQuarantinePersist: !state.deps.cronEnabled });
+  using _profiles =
+    (mutation.kind === "add" || mutation.kind === "update") &&
+    mutation.options.operatorSource &&
+    !isUserProfileCatalogReady()
+      ? { [Symbol.dispose]: (await prepareUserProfileCatalog()).release }
+      : undefined;
   source.assertCurrent();
   const plan = planCronJobMutation(
     state.store!,

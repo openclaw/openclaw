@@ -31,6 +31,7 @@ import {
 } from "../../cron/human-owner.js";
 import { resolveCronRunSessionKeys } from "../../cron/isolated-agent/session-key.js";
 import { cronJobReadView } from "../../cron/job-read-view.js";
+import { cronOperatorSnapshotMatchesOwner } from "../../cron/operator-source-retention.js";
 import {
   canRetainCronRecipientSource,
   clearCronInferenceBinding,
@@ -53,6 +54,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
 import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
+import { readResidentUserProfileId } from "../../state/user-profile-list.js";
 import {
   getCronManagementAuthority,
   withCronManagementGrant,
@@ -534,6 +536,11 @@ export const cronHandlers: GatewayRequestHandlers = {
         if (
           nextJob.ownerProfileId &&
           source.profileId !== nextJob.ownerProfileId &&
+          !cronOperatorSnapshotMatchesOwner(
+            source,
+            nextJob.ownerProfileId,
+            readResidentUserProfileId,
+          ) &&
           (takingOwnership ||
             nextJob.enabled ||
             jobToUpdate.ownerProfileId === nextJob.ownerProfileId)
@@ -862,8 +869,11 @@ export const cronHandlers: GatewayRequestHandlers = {
           executionChanged &&
           callerScope?.manageAll &&
           !creatorScope &&
-          currentJob.ownerProfileId &&
-          inheritedSignIn?.profileId === currentJob.ownerProfileId
+          cronOperatorSnapshotMatchesOwner(
+            inheritedSignIn,
+            currentJob.ownerProfileId,
+            readResidentUserProfileId,
+          )
             ? resolveScheduledPrincipal(currentJob, {
                 trigger: "cron",
                 agentId: callerScope.agentId,

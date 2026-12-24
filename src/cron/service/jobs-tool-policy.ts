@@ -14,7 +14,7 @@ import {
   isCronScriptClonerSource,
 } from "../human-owner.js";
 import {
-  cronOperatorSourceMatchesOwner,
+  cronOperatorSnapshotMatchesOwner,
   cronOperatorSourcesHaveSameRequester,
   retainCronOperatorSource,
 } from "../operator-source-retention.js";
@@ -199,7 +199,7 @@ export function isCronReceivingOwnerSource(
 ): boolean {
   return (
     source?.kind === "gateway" &&
-    cronOperatorSourceMatchesOwner(source, recipient) &&
+    cronOperatorSnapshotMatchesOwner(source.snapshot, recipient) &&
     operatorScopeSatisfied("operator.write", source.snapshot.scopes) &&
     (!cronJobRequiresHostAdmin(job, patch) ||
       operatorScopeSatisfied("operator.admin", source.snapshot.scopes))
@@ -337,6 +337,7 @@ export function reconcileCronOperatorSource(params: {
   directGatewayCapture?: boolean;
   ownerDeviceAction?: "replace";
   renewSignIn?: true;
+  resolveProfileId?: (profileId: string) => string | undefined;
   defaultAgentId?: string;
 }): void {
   const { job, previousJob } = params;
@@ -387,6 +388,7 @@ export function reconcileCronOperatorSource(params: {
       currentExecutionRevision: resolveCronOperatorExecutionRevision(previousJob),
       executionChanged,
       fresh: captured,
+      resolveProfileId: params.resolveProfileId,
       ownerDeviceAction: params.ownerDeviceAction,
       renewSignIn: params.capturedFresh && params.renewSignIn,
     });

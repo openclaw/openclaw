@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { operatorRecoverySnapshotFixture } from "../../gateway/server/client-fixtures.test-support.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
+import { mergeCanonicalUserProfiles } from "../../state/user-profile-writes.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { toPublicCronJob } from "../public-job.js";
 import { readCronJobScratchState } from "../scratch-store.js";
 import { setupCronServiceSuite, writeCronStoreSnapshot } from "../service.test-harness.js";
@@ -73,7 +75,7 @@ describe("scheduled tool policy provenance", () => {
   );
 
   it.each(["update", "declarative"] as const)(
-    "only accepts the first operator sign-in from a recorded owner through %s",
+    "only accepts the first operator sign-in from a recorded owner’s current profile through %s",
     async (mode) => {
       const { storePath } = await makeStorePath();
       const state = createOkIsolatedCronState({ storePath, now: Date.now() });
@@ -91,9 +93,12 @@ describe("scheduled tool policy provenance", () => {
         agentId: "main",
         ...(mode === "declarative" ? { declarationKey: "fixture:first-operator-sign-in" } : {}),
       };
+      const recorded = ensureProfileForEmail(`first-sign-in-${mode}-old@example.test`).id;
+      const owner = ensureProfileForEmail(`first-sign-in-${mode}-owner@example.test`).id;
       const created = await add(state, input, {
-        createdActor: { type: "human", source: "profile", id: "owner" },
+        createdActor: { type: "human", source: "profile", id: recorded },
       });
+      await mergeCanonicalUserProfiles(recorded, owner);
       const mutate = async (profileId: string | undefined, message?: string) => {
         const patch = {
           displayName: "Updated label",
@@ -119,9 +124,11 @@ describe("scheduled tool policy provenance", () => {
         "original requester",
       );
       expect(await loadCronStore(storePath)).toEqual(before);
-      await mutate("owner", "Reviewed instructions");
+      await mutate(owner, "Reviewed instructions");
       const saved = (await loadCronStore(storePath)).jobs[0];
-      expect(saved?.operatorSource?.source.snapshot.profileId).toBe("owner");
+      expect(saved?.ownerProfileId).toBe(recorded);
+      expect(saved?.operatorSource?.source.snapshot.profileId).toBe(owner);
+      expect(saved?.useTransferredOwnerAccount).toBeUndefined();
       expect(saved?.payload).toMatchObject({ message: "Reviewed instructions" });
     },
   );

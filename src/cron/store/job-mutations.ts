@@ -680,6 +680,7 @@ export function planCronJobMutation(
         requestedExecutionRevision,
         ownerDeviceAction: options.ownerDeviceAction,
         renewSignIn: options.renewSignIn,
+        resolveProfileId: snapshot.resolveProfileId,
         capturedExecutionRevision:
           mutation.kind === "add"
             ? resolveCronOperatorExecutionRevision(nextJob)

@@ -14,6 +14,7 @@ import { operatorRecoverySnapshotFixture } from "../../../src/gateway/server/cli
 import { closeOpenClawStateDatabaseForTest } from "../../../src/state/openclaw-state-db.ts";
 import { connectUserModelAccount } from "../../../src/state/user-model-accounts.ts";
 import {
+  mergeProfiles,
   setDisplayName,
   setUserProfileRole,
 } from "../../../src/state/user-profile-writes.worker.ts";
@@ -68,6 +69,7 @@ const legacyModels: unknown[] = [];
 const chatEditJobId = "legacy-chat-edit";
 const memberRecoveryJobId = "member-account-recovery";
 const endedMemberSignInJobId = "ended-member-sign-in";
+const mergedOwnerJobId = "merged-owner-first-sign-in";
 const chatEditRequest = "Change the morning garden reminder to check the soil first.";
 const chatEditPrompt = "Check the soil before watering.";
 const chatEditOriginalPrompt = "Check the water level in the garden.";
@@ -420,6 +422,21 @@ const suite = createControlUiE2eSuite({
             executionRevision: resolveCronOperatorExecutionRevision(endedMemberSignIn),
           };
           jobs.push(endedMemberSignIn);
+          const former = ensureProfileForEmail("former-alice@example.test", { env: instance.env });
+          mergeProfiles(former.id, profiles[1]!, { env: instance.env });
+          jobs.push({
+            ...memberRecovery,
+            id: mergedOwnerJobId,
+            name: "Reminder from an earlier profile",
+            ownerProfileId: former.id,
+            operatorSource: undefined,
+            payload: {
+              kind: "agentTurn",
+              message: handoffPrompt,
+              model: "handoff/echo@" + handoffAccounts[1],
+              toolsAllow: [],
+            },
+          });
           await saveCronStore(instance.state.statePath("cron", "jobs.json"), { version: 1, jobs });
         } finally {
           closeOpenClawStateDatabaseForTest();
@@ -867,6 +884,37 @@ suite.define(() => {
       payload: before.payload,
     });
     expect(handoffRequests).toHaveLength(requestsBefore);
+  });
+
+  it("saves a merged owner’s first sign-in through ordinary Save changes", async () => {
+    const context = await suite.newBrowserContext(createControlUiE2eContextOptions());
+    const member = await context.newPage();
+    await member.goto(
+      new URL("automations?job=" + mergedOwnerJobId + "&tab=settings", urls[1]).toString(),
+    );
+    await waitForControlUiGatewayReady(member);
+    const prompt = member.locator("#cron-payload-text");
+    await prompt.waitFor();
+    const before = await rpc<CronJob>(member, "cron.get", { id: mergedOwnerJobId });
+    expect(before.ownerProfileId).not.toBe(profiles[1]);
+    const requestsBefore = handoffRequests.length;
+    const revised = handoffPrompt + " Include the merged owner’s update.";
+    await prompt.fill(revised);
+    await member.locator('[data-test-id="cron-submit"]').click();
+    await expect
+      .poll(async () => (await rpc<CronJob>(member, "cron.get", { id: mergedOwnerJobId })).payload)
+      .toMatchObject({ message: revised });
+    const saved = await rpc<CronJob>(member, "cron.get", { id: mergedOwnerJobId });
+    expect(saved).toMatchObject({
+      ownerProfileId: before.ownerProfileId,
+      enabled: false,
+      schedule: before.schedule,
+    });
+    expect(handoffRequests).toHaveLength(requestsBefore);
+    const runNow = member.locator('[data-test-id="cron-run-now"]');
+    await runNow.waitFor();
+    await runNow.click();
+    await expect.poll(() => handoffRequests.slice(requestsBefore)).toEqual(["Alice Owner"]);
   });
 
   it("explains and recovers a paused host command assigned to a member", async () => {

@@ -1591,6 +1591,42 @@ it("requires the verified Shared owner to supply the first sign-in for a Shared 
   });
 });
 
+it("accepts an ordinary first sign-in from a merged personal owner", async () => {
+  await withSharedOwner(async ({ cron, rpc, admin, context, stateDir, readJobs }) => {
+    const recorded = expectDefined(
+      profileWriter("first-merged").authenticatedUserProfile,
+      "old owner",
+    );
+    const current = expectDefined(profileWriter("first-owner").authenticatedUserProfile, "owner");
+    const { id } = await cron.add(jobInput, { createdActor: profileActor(recorded.profileId) });
+    await mergeCanonicalUserProfiles(recorded.profileId, current.profileId);
+    const { client } = await recoveryFixture(stateDir, current.profileId, {
+      context,
+      config: context.getRuntimeConfig(),
+      scopes: ["operator.read", "operator.write"],
+      sessionKey: "agent:main:first-merged-owner",
+    });
+    client.internal = {
+      ...client.internal,
+      authenticatedControlUi: true,
+      operatorAccessAuthority: null,
+    };
+    const patch = { payload: { kind: "agentTurn", message: "Owner-reviewed instructions" } };
+    await expect(rpc(admin, { id, patch })).rejects.toThrow("original requester");
+    await rpc(client, { id, patch });
+    const saved = expectDefined(
+      (await readJobs()).jobs.find((job) => job.id === id),
+      "automation",
+    );
+    expect(saved).toMatchObject({
+      ownerProfileId: recorded.profileId,
+      payload: patch.payload,
+      operatorSource: { source: { snapshot: { profileId: current.profileId } } },
+    });
+    expect(saved.useTransferredOwnerAccount).toBeUndefined();
+  });
+});
+
 it.each(["current", "merged"] as const)(
   "lets a signed-in personal owner replace a foreign sign-in on their %s profile",
   async (profile) => {
