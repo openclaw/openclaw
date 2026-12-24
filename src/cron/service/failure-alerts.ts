@@ -397,23 +397,20 @@ function resolveReportDefaults(
 
 type AlertRoute = Pick<ResolvedFailureAlert, "channel" | "to">;
 
-/** Reads a numeric chat ID or a Telegram username, each with an optional topic. */
-function readChatAddress({ to = "" }: AlertRoute) {
-  const [, id, name, topic] =
-    /^(?:(-?\d+)|(?:@|(?:https?:\/\/)?t\.me\/)?(\w+))(?::(?:(?:direct-)?topic:)?(\d+))?$/i.exec(
-      stripPrefixes(to, ["telegram", "tg", "group"]),
-    ) ?? [];
-  return { id, name: name?.toLowerCase(), topic };
+const ADDRESS_TOPIC = /:(?:(?:direct-)?topic:)?\d+$/i;
+
+function readNumericChat({ to = "" }: AlertRoute) {
+  const chat = stripPrefixes(to, ["telegram", "tg", "group"]).replace(ADDRESS_TOPIC, "");
+  return /^-?\d+$/.test(chat) ? chat : undefined;
 }
 
-/** A name and an ID can be the same chat, so only like addresses prove that the chat changed. */
+/** One chat can have several names, so only channels and numeric IDs prove that it changed. */
 function isAnotherChat(before: AlertRoute, after: AlertRoute) {
-  const channels = [before.channel, after.channel].filter((channel) => channel !== "last");
-  const [from, to] = [readChatAddress(before), readChatAddress(after)];
+  const from = readNumericChat(before);
+  const to = readNumericChat(after);
   return (
-    (channels.length === 2 && channels[0] !== channels[1]) ||
-    (from.id && to.id && from.id !== to.id) ||
-    (channels.includes("telegram") && from.name && to.name && from.name !== to.name)
+    (before.channel !== after.channel && before.channel !== "last" && after.channel !== "last") ||
+    (from !== undefined && to !== undefined && from !== to)
   );
 }
 
@@ -453,14 +450,21 @@ export function prepareDeclaredFailureAlert(
     const { threadId: _, ...failureAlert } = original;
     const defaults = resolveReportDefaults(state, announcement);
     const report = resolveCronDeliveryPlan(announcement, defaults);
-    const ownTopic = resolveFailureAlert(state, { ...announcement, failureAlert })?.threadId;
+    // Retargeting below drops an account of another channel, so look up the topic without it.
+    const settled = { ...failureAlert };
+    clearRetargetedCronDeliveryAccount(settled, {}, oldAlert, newAlert, true);
+    const ownTopic = resolveFailureAlert(state, {
+      ...announcement,
+      failureAlert: settled,
+    })?.threadId;
     const destination = delivery?.failureDestination;
     if (
       ((destination && "threadId" in destination) ||
         (resolveCronFailureAlertDefaults(defaults)?.to &&
           ownTopic != null &&
           String(ownTopic) !== String(report.threadId)) ||
-        (newAlert.channel === "telegram" && readChatAddress(newAlert).topic) ||
+        (newAlert.channel === "telegram" &&
+          ADDRESS_TOPIC.test(stripPrefixes(newAlert.to ?? "", ["telegram", "tg", "group"]))) ||
         !sameFailureAlertRecipient(report, newAlert)) &&
       // Without any route of its own, an owned alert would become an owner repair.
       (!hasFailureRepairOwner(next) ||

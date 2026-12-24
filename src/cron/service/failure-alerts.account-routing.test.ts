@@ -525,14 +525,13 @@ it.each([
   ],
   ["keeps its topic when an address loses it", "last", b, "fixturechat:41", "fixturechat", 41],
   [
-    "uses the topic in a username address",
+    "keeps its topic when its chat may have two usernames",
     tg,
-    "fixturechat",
+    b,
+    "@FixtureNews",
     "@FixtureOps",
-    "fixturechat:topic:88",
-    undefined,
+    41,
   ],
-  ["drops the old topic for another username", tg, b, "@FixtureNews", "@FixtureOps", undefined],
   ["uses the configured alert topic", tg, b, c, undefined, undefined],
   ["uses the configured topic of a repeated address", tg, b, c, b, undefined],
 ] as const)(
@@ -566,6 +565,32 @@ it.each([
     });
   },
 );
+
+it.each([
+  ["the configured topic", b, undefined],
+  ["the topic in its address", "fixturechat", "fixturechat:topic:88"],
+] as const)("an alert that leaves another channel uses %s", async (_name, reportTo, nextTo) => {
+  await withCronGatewayState(async (fixture) => {
+    fixture.state.deps.cronConfig = {
+      failureAlert: { enabled: true, channel: tg, to: b, threadId: 88, accountId: "tg-alerts" },
+    };
+    const report = { mode: "announce" as const, channel: tg, to: reportTo, threadId: 77 };
+    const alertTo = (channel: string, to: string) => ({
+      ...report,
+      failureDestination: { mode: "announce" as const, channel, to },
+    });
+    const input = makeCronJob({
+      id: crypto.randomUUID(),
+      declarationKey: crypto.randomUUID(),
+      delivery: alertTo("slack", "channel:C123"),
+      failureAlert: { after: 1, accountId: "slack-alerts", threadId: 41 },
+    });
+    const job = await fixture.cron.add(input);
+    const delivery = nextTo ? alertTo(tg, nextTo) : report;
+    await fixture.cron.add({ ...input, delivery, failureAlert: undefined });
+    expect((await readJob(fixture, job.id))?.failureAlert).toEqual({ after: 1 });
+  });
+});
 
 it("keeps a re-declared owned alert out of owner repair", async () => {
   await withCronGatewayState(async (fixture) => {
