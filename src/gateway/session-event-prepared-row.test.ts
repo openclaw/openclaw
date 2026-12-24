@@ -1,5 +1,4 @@
 import { performance } from "node:perf_hooks";
-import { setImmediate as nextTurn } from "node:timers/promises";
 import { expect, it, onTestFinished, vi } from "vitest";
 import {
   createSubagentStoreRunFixture,
@@ -581,6 +580,9 @@ it.each(["agent.input.settled", "background-processes", "run-capacity", "subagen
 );
 
 it("delivers a burst of workspace changes without exhausting row preparation", async () => {
+  vi.useFakeTimers({ toFake: ["setImmediate", "clearImmediate"] });
+  let now = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
   const cfg = { agents: { entries: { main: {} } } };
   setRuntimeConfigSnapshot(cfg);
   const availableRows = 2 * MAX_SESSION_ROW_FACTS_KEYS;
@@ -606,6 +608,7 @@ it("delivers a burst of workspace changes without exhausting row preparation", a
         throw new Error("no remaining row preparation capacity");
       }
       inFlight++;
+      now += 7;
       entered.resolve();
       try {
         await release.promise;
@@ -629,14 +632,18 @@ it("delivers a burst of workspace changes without exhausting row preparation", a
   );
   onTestFinished(async () => {
     release.resolve();
+    await vi.runAllTimersAsync();
     await publications;
     await drainSessionEventPublications(projection);
     projection.dispose();
+    clock.mockRestore();
+    vi.useRealTimers();
   });
+  const burstTurns = vi.runAllTimersAsync();
   await entered.promise;
   const ready = vi.fn();
   const unrelated = withPreparedSessionEventRow(projection, readyKey, "main", ready);
-  await nextTurn();
+  await burstTurns;
   expect(ready).toHaveBeenCalledOnce();
   await unrelated;
   projection.setEntry(replacedKey, { sessionId: "replacement", updatedAt: 2 });
@@ -644,6 +651,7 @@ it("delivers a burst of workspace changes without exhausting row preparation", a
     () => broadcastToConnIds.mock.calls.length,
   );
   release.resolve();
+  await vi.runAllTimersAsync();
   const results = await publications;
   expect(results).toEqual(
     keys.map((key) =>
