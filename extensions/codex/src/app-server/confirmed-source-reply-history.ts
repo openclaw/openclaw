@@ -19,6 +19,16 @@ function callAuthoredText({ arguments: args }: ToolCall, text: string): boolean 
   return fields.some((value) => typeof value === "string" && value.trim() === text);
 }
 
+export function isModelAuthoredAssistant(
+  message: AgentMessage,
+): message is Extract<AgentMessage, { role: "assistant" }> {
+  return (
+    message.role === "assistant" &&
+    message.provider !== "openclaw" &&
+    !isTranscriptOnlyOpenClawAssistantMessage(message)
+  );
+}
+
 export function confirmedSourceReplyTexts(messages: readonly AgentMessage[]): Map<object, string> {
   const turns = new Map<string, Turn>();
   const confirmed = new Map<object, string>();
@@ -52,12 +62,7 @@ export function confirmedSourceReplyTexts(messages: readonly AgentMessage[]): Ma
     if (message.role === "user") {
       const key = readStringValue(Reflect.get(message, "idempotencyKey"));
       turn = key ? turns.get(key) : undefined;
-    } else if (
-      turn &&
-      message.role === "assistant" &&
-      message.provider !== "openclaw" &&
-      !isTranscriptOnlyOpenClawAssistantMessage(message)
-    ) {
+    } else if (turn && isModelAuthoredAssistant(message)) {
       for (const part of message.content) {
         if (part.type === "text") {
           turn.rendered.add(part.text.trim());

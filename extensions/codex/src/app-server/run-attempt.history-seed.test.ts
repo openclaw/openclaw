@@ -761,6 +761,10 @@ it("resumes after a created goal when an answer contains both commentary and fin
 });
 
 it.each([
+  [
+    "only a scheduled result",
+    { answerFields: { provider: "openclaw", model: "automation-result" } },
+  ],
   ["no visible answer after the result", { answer: false }],
   [
     "a silent unphased answer",
@@ -880,6 +884,19 @@ it("omits tool details only from exchanges that completed with a visible answer"
   });
   const question = userMessage("QUESTION", 1);
   const answer = assistantMessage("ANSWER", 9);
+  const scheduled = {
+    ...assistantMessage("Scheduled report", 4),
+    provider: "openclaw",
+    model: "automation-result",
+  };
+  const literal = assistantMessage("NO_REPLY\nNO_REPLY", 5);
+  expect(
+    omitCompletedCodexToolExchanges([question, call("a", 2), result("a", 3), literal])?.messages,
+  ).toEqual([question, literal]);
+  expect(
+    omitCompletedCodexToolExchanges([question, call("a", 2), result("a", 3), scheduled, answer])
+      ?.messages,
+  ).toEqual([question, scheduled, answer]);
   const omitted = omitCompletedCodexToolExchanges([
     question,
     call("a", 2, "CHECKING"),

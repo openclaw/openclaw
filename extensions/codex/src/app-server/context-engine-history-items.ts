@@ -10,6 +10,7 @@ import {
   stripInlineDirectiveTagsForDelivery,
 } from "openclaw/plugin-sdk/text-chunking";
 import { projectCodexModelHistory } from "./codex-model-history.js";
+import { isModelAuthoredAssistant } from "./confirmed-source-reply-history.js";
 import {
   CodexContextAttachmentError,
   formatCodexContextSenderSuffix,
@@ -119,7 +120,7 @@ function readTextSignaturePhase(part: object): unknown {
 
 function isTerminalAssistantAnswer(message: AgentMessage) {
   if (
-    message.role !== "assistant" ||
+    !isModelAuthoredAssistant(message) ||
     message.stopReason !== "stop" ||
     Reflect.get(message, "endTurn") === false ||
     message.errorMessage ||
@@ -148,8 +149,7 @@ function isTerminalAssistantAnswer(message: AgentMessage) {
     }
   }
   const rawText = (hasExplicitPhase ? finals : unphased).join("");
-  const { text } = prepareAgentRunTerminalReply({ rawText });
-  const visible = stripInlineDirectiveTagsForDelivery(sanitizeAssistantVisibleText(text)).text;
+  const visible = stripInlineDirectiveTagsForDelivery(sanitizeAssistantVisibleText(rawText)).text;
   return prepareAgentRunTerminalReply({ rawText: visible }).terminalReply.disposition === "visible";
 }
 
