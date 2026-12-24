@@ -452,6 +452,7 @@ async function setupWithGatewayOwner(
     workspaceDir: plan.workspaceDir,
     sessionsDir: await ensureSessionsDir(plan.selectedAgentId),
     starterFiles: plan.starterFiles,
+    workspaceReady: false,
   });
 }
 
@@ -471,15 +472,21 @@ function finishSetup(
     workspaceDir: string;
     sessionsDir: string;
     starterFiles: StarterFiles;
+    workspaceReady?: boolean;
   },
 ): void {
   if (opts?.json) {
-    writeRuntimeJson(runtime, { ok: true, ...result });
+    const { workspaceReady: _ready, ...payload } = result;
+    writeRuntimeJson(runtime, { ok: true, ...payload });
     return;
   }
   runtime.log(`Sessions OK: ${displayPath(result.sessionsDir)}`);
   runtime.log("");
-  runtime.log("Setup complete: config, workspace, and session directories are ready.");
+  runtime.log(
+    result.workspaceReady === false
+      ? "Setup complete: config and session directories are ready. The running Gateway prepares the workspace on the first agent run."
+      : "Setup complete: config, workspace, and session directories are ready.",
+  );
   runtime.log(`Next guided path: ${formatCliCommand("openclaw onboard")}.`);
   runtime.log(
     `Next targeted changes: ${formatCliCommand("openclaw configure")} for models, channels, Gateway, plugins, skills, and health checks.`,
