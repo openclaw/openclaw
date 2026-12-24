@@ -240,6 +240,7 @@ describe("irc setup", () => {
     },
     {
       name: "keeps omitted settings when the port and TLS setting are repeated",
+      saved: { host: " IRC.example.com " },
       input: { host: "irc.example.com", port: "6667", tls: false, nick: "openclaw" },
       expected: savedConnection,
     },
