@@ -1008,6 +1008,20 @@ it.each(["chunking upgrade", "content change", "orphan cache"] as const)(
   },
 );
 
+it("publishes keyword-only notes when media settings remain enabled with provider none", async () => {
+  provider.forceNoProvider = true;
+  const cfg = fixture.createConfig({
+    provider: "none",
+    multimodal: { enabled: true, modalities: ["image"], allowPartial: false },
+  });
+  const manager = await fixture.getFreshManager(cfg, "cli");
+  await manager.sync({ reason: "cli" });
+  await closeManager(manager);
+  const reopened = await fixture.getFreshManager(cfg);
+  expect(await reopened.search("alpha")).toEqual(alphaResult);
+  expect(provider.embedBatchCalls).toBe(0);
+});
+
 it("fails strict media indexing on an empty index when local preparation refuses", async () => {
   registerEmbeddingProvider({
     id: "local",

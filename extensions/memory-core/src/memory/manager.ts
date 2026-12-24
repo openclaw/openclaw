@@ -456,6 +456,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
           this.cliSignal?.throwIfAborted();
           const { multimodal, allowPartialMedia } = this.settings;
           if (
+            this.providerRequirement.mode !== "fts-only" &&
             (keywordOnly || !this.provider) &&
             multimodal.enabled &&
             multimodal.modalities.length &&
