@@ -57,7 +57,6 @@ function buildPaths(buildRoot: string | undefined) {
   return { assetsDir: path.join(buildRoot, "assets"), html: path.join(buildRoot, "index.html") };
 }
 
-// Each isolated test file serves one immutable preview at a time. Keep only its source names.
 let sourceMaps: { assetsDir: string; entries: { file: string; sources: string[] }[] } | undefined;
 
 function readModuleSources(assetsDir: string) {
