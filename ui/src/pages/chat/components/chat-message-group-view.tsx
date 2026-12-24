@@ -25,7 +25,7 @@ import { ChatHandoffResume } from "./chat-handoff-sessions.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { ActivityGroupContent } from "./chat-message-activity-view.tsx";
 import type { GroupedMessageOptions } from "./chat-message-bubble-options.ts";
-import { GroupedMessage } from "./chat-message-bubble-view.tsx";
+import { GroupedMessage, SpokenResponse } from "./chat-message-bubble-view.tsx";
 import { RewindButton } from "./chat-message-confirmation-view.tsx";
 import {
   type GroupMessage,
@@ -166,6 +166,7 @@ function PreparedMessage(props: {
         when={messageSubagentCompletions(props.item.message).length > 0}
         fallback={
           <GroupedMessage
+            spokenInFooter={props.options.frameActionOwner?.key === props.item.key}
             preparation={prepared().source}
             messageKey={props.item.key}
             options={options()}
@@ -396,6 +397,10 @@ function FramedMessage(props: { frame: MessageGroupFrame; item: GroupMessage; in
   const avatar = () => <GroupAvatar frame={props.frame} />;
   const options = createMemo(() => ({
     ...frame().options,
+    frameActionOwner:
+      !frame().isTurnBlock && !frame().group.isStreaming && frame().options.frameFooter !== false
+        ? frame().preparedMessages.at(-1)?.item
+        : undefined,
     isForwarded: frame().forwardedSource,
     replyLine: frame().isPeerGroup ? undefined : line(),
     avatar:
@@ -581,6 +586,10 @@ function FramedMessageGroup(props: {
               },
             ]}
           >
+            <SpokenResponse
+              message={frame().preparedMessages.at(-1)?.item.message}
+              open={options().searchResult}
+            />
             <ChatSteerNow
               steering={frame().steering}
               input={frame().pendingSteer}

@@ -1,5 +1,5 @@
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import "../../styles.css";
 import "../../styles/chat.ts";
 import { createComposerContainer } from "./chat-composer.test-support.ts";
@@ -139,8 +139,8 @@ it("shows a consult delivery caption until its own saved reply appears", async (
   await expect.poll(caption).toBeUndefined();
 });
 
-it("keeps a spoken response collapsed inside its saved consult answer", async () => {
-  await page.viewport(1280, 820);
+it.each([320, 390, 1280])("keeps a spoken response stable at %i px", async (width) => {
+  await page.viewport(width, 820);
   fixture = createComposerContainer();
   fixture.style.cssText = "display:block;height:820px;width:100%";
   document.body.append(fixture);
@@ -159,27 +159,51 @@ it("keeps a spoken response collapsed inside its saved consult answer", async ()
     stopReason: "stop",
     __openclaw: { id: "reply", runId: "consult" },
   };
+  const history = [
+    question,
+    {
+      role: "assistant",
+      content: [
+        { type: "toolCall", id: "find", name: "web_search", arguments: { query: "local news" } },
+      ],
+      __openclaw: { id: "search", runId: "consult" },
+    },
+    {
+      role: "toolResult",
+      toolCallId: "find",
+      toolName: "web_search",
+      content: "Local results",
+      __openclaw: { id: "found", runId: "consult" },
+    },
+  ];
+  const paneId = `talk-spoken-response-${width}`;
   const props = createChatProps({
-    paneId: "talk-spoken-response",
-    transcript: createChatTranscript(() => "talk-spoken-response", { canFollowEnd: () => true }),
+    paneId,
+    onReact: () => undefined,
+    onSetReply: () => undefined,
+    transcript: createChatTranscript(() => paneId, { canFollowEnd: () => true }),
     chatBubbleMode: true,
-    messages: [question, answer],
+    showToolCalls: true,
+    messages: [...history, answer],
   });
   const summary = 'summary[aria-label="Spoken response"]';
   renderChatPropsInto(fixture, props);
   await expect.poll(() => fixture!.querySelectorAll(".chat-text a").length).toBe(2);
   expect(fixture.querySelector(summary)).toBeNull();
+  const group = () => fixture!.querySelector<HTMLElement>(".chat-group.assistant")!;
+  const height = group().getBoundingClientRect().height;
   props.messages = [
-    question,
+    ...history,
     { ...answer, __openclaw: { ...answer["__openclaw"], spokenResponse } },
   ];
   renderChatPropsInto(fixture, props);
   await expect.poll(() => fixture!.querySelectorAll(summary).length).toBe(1);
-  const bubble = fixture.querySelector<HTMLElement>(".chat-group.assistant .chat-bubble")!;
-  const toggle = bubble.querySelector<HTMLElement>(summary)!;
+  const bubble = fixture.querySelector<HTMLElement>('.chat-bubble[data-entry-id="reply"]')!;
+  const toggle = group().querySelector<HTMLElement>(summary)!;
+  expect(group().getBoundingClientRect().height).toBe(height);
   const details = toggle.closest("details")!;
   expect(details.open).toBe(false);
-  toggle.click();
+  await userEvent.click(toggle);
   expect(details.open).toBe(true);
   expect(details.textContent).toContain(spokenResponse);
   expect(fixture.querySelectorAll(".chat-group.assistant")).toHaveLength(1);
@@ -196,7 +220,9 @@ it("keeps a spoken response collapsed inside its saved consult answer", async ()
     .click();
   await expect.poll(() => write.mock.calls[0]?.[0]).toBe(content);
 
-  toggle.click();
+  toggle.focus();
+  await userEvent.keyboard("{Enter}");
+  expect(details.open).toBe(false);
   const search = getTranscriptState(props.paneId).search;
   search.toggle();
   search.setQuery(compileTranscriptSearch("visit the library café"));
