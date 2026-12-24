@@ -85,6 +85,7 @@ export type CliBackendPreparedExecution = {
   beforeExecution?: () => Promise<void>;
   cleanup?: () => Promise<void>;
   toolAvailabilityEnforced?: true;
+  isolatedCompletionSystemPromptFileArg?: string;
   /** @deprecated Use executeV2 to receive host-owned native worktree admission. */
   execute?: CliBackendExecute;
   executeV2?: CliBackendExecuteV2;

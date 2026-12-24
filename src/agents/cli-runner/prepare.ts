@@ -205,7 +205,6 @@ const CALLER_SURFACE_TOOL_NAMES = new Set([
 
 type PrivateCliBackendPreparedExecution = CliBackendPreparedExecution & {
   isolatedCompletionEnforced?: true;
-  isolatedCompletionSystemPromptFileArg?: string;
   secretInput?: CliSecretInput;
 };
 
