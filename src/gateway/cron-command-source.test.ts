@@ -379,7 +379,9 @@ it("the role writer settles the selected direct Cron process tree and preserves 
         expect(fs.readFileSync(otherFiles.effect, "utf8")).toBe("done");
         expect(cron.getJob(selectedJob.id)?.state).toMatchObject({
           lastRunStatus: "error",
-          lastError: "Stopped because the role of the person this automation runs as was lowered.",
+          lastError: expect.stringContaining(
+            "the role of the person this automation runs as was lowered",
+          ),
         });
         expect(cron.getJob(otherJob.id)?.state.lastRunStatus).toBe("ok");
         await cron.run(selectedJob.id, "force");

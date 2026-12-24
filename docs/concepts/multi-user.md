@@ -188,7 +188,7 @@ These keep running:
 - Everything, when the new role only changes other limits, such as requiring a sandbox or allowing different models. That applies from the next message or run.
 - Everything, when you change the configuration or a role definition instead. That applies from the next message or run.
 
-Messages and automations that are still waiting are checked against the new role when they start.
+Messages still waiting for their turn, and automations still waiting for a free slot or a busy chat, are checked against the new role when they start.
 
 <a id="temporary-mentions-inbox" />
 

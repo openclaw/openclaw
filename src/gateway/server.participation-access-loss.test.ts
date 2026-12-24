@@ -916,8 +916,8 @@ it("stops a worker, a woken turn and an automation running with a lowered person
         const expectStopReason = (name: string) =>
           vi.waitFor(
             async () =>
-              expect((await lastRun(name))?.error).toBe(
-                "Stopped because the role of the person this automation runs as was lowered.",
+              expect((await lastRun(name))?.error).toContain(
+                "the role of the person this automation runs as was lowered",
               ),
             { timeout: 10_000 },
           );

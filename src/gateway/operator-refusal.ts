@@ -276,7 +276,7 @@ export function accessLossStopText(runs: number, name: string): string {
 }
 
 export const AUTOMATION_ROLE_LOWERED_TEXT =
-  "Stopped because the role of the person this automation runs as was lowered.";
+  "Stopped because the role of the person this automation runs as was lowered. A repeating automation runs again on its schedule. Start a one-time automation again yourself.";
 
 export class OperatorRefusalError extends Error {
   constructor(
