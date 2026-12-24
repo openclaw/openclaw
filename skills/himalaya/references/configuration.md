@@ -3,9 +3,9 @@
 Configuration file location: `~/.config/himalaya/config.toml`
 
 These examples use the Himalaya 2.1+ schema. Check `himalaya --version` before
-reusing configuration written for an older release. Himalaya can generate a
-discovered account with `himalaya configure`; providers that are not discovered
-can be configured manually as shown below.
+reusing configuration written for an older release. Current Himalaya has no
+setup wizard: write the account by hand as shown below (upstream's
+`config.sample.toml` documents every field), then run `himalaya account check`.
 
 ## Minimal IMAP + SMTP Setup
 
