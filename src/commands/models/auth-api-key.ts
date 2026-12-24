@@ -156,6 +156,7 @@ export async function saveModelProviderApiKey(params: {
   }
   const entryId = agentOnly ? undefined : configuredId;
   const entryBinding = entryId === undefined ? undefined : configuredBinding(config, entryId);
+  const store = await ensureAuthProfileStoreWithoutExternalProfilesAsync(params.agentDir);
   const agentStores = entryId
     ? (await listCandidateAuthProfileStores({ cfg: config })).filter(
         (candidate) =>
@@ -166,7 +167,6 @@ export async function saveModelProviderApiKey(params: {
   const otherAgentStores = agentStores.filter(
     (candidate) => candidate.agentId !== normalizeAgentId(params.agentId),
   );
-  const store = await ensureAuthProfileStoreWithoutExternalProfilesAsync(params.agentDir);
   const { profileIds: profileOrder, hasExplicitOrder } = resolveAuthProfileOrderWithMetadata({
     cfg: config,
     store,
