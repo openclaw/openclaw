@@ -7,6 +7,11 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { AgentRunDelegatedAuthority } from "../../infra/agent-run-authority.types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
+  parseComputerDesktopSnapshot,
+  type ComputerDesktopSession,
+} from "../../plugins/computer-desktop.js";
+import {
+  parseComputerActResult,
   parseComputerUseCapabilityDescriptor,
   type ComputerUseCapabilityDescriptor,
 } from "../../plugins/computer-use-contract.js";
@@ -49,6 +54,7 @@ type HostRuntime = {
   process?: ComputerHostProcess;
   desktop?: DesktopComputerLease;
   closed: boolean;
+  desktopConsumers: number;
   closing?: Promise<void>;
   idleTimer?: ReturnType<typeof setTimeout>;
   execution?: {
@@ -157,7 +163,7 @@ export function createGatewayComputerService(options: {
   };
   const scheduleIdle = (runtime: HostRuntime) => {
     clearTimeout(runtime.idleTimer);
-    if (runtime.closed || runtime.execution?.requests.size) {
+    if (runtime.closed || runtime.execution?.requests.size || runtime.desktopConsumers > 0) {
       return;
     }
     runtime.idleTimer = setTimeout(
@@ -199,6 +205,7 @@ export function createGatewayComputerService(options: {
       provider,
       desktopTarget: configuredDesktopTarget(),
       closed: false,
+      desktopConsumers: 0,
       prepared: prepared.promise,
     };
     current = runtime;
@@ -237,6 +244,92 @@ export function createGatewayComputerService(options: {
   };
 
   return {
+    async openDesktop(request: {
+      signal: AbortSignal;
+      assertCurrent(): void;
+    }): Promise<ComputerDesktopSession> {
+      request.assertCurrent();
+      request.signal.throwIfAborted();
+      const runtime = await prepare();
+      if (!runtime?.process || runtime.desktopTarget !== "native") {
+        throw new Error(
+          "COMPUTER_DRIVER_UNAVAILABLE: native Gateway desktop provider is unavailable",
+        );
+      }
+      const child = runtime.process;
+      const desktopId = randomUUID();
+      let closed = false;
+      const assertCurrent = () => {
+        request.assertCurrent();
+        request.signal.throwIfAborted();
+        assertRuntime(runtime);
+        if (closed) {
+          throw new Error("Gateway desktop consumer closed");
+        }
+      };
+      const release = async (reason: string) => {
+        if (closed) {
+          return;
+        }
+        closed = true;
+        try {
+          if (!runtime.closed && child.isCurrent()) {
+            await child.invoke({
+              command: "desktop.close",
+              params: { desktopId, reason: reason.slice(0, 64) },
+              assertCurrent: () => assertRuntime(runtime),
+            });
+          }
+        } catch (error) {
+          // A failed provider close blocks all further acquisitions in this helper.
+          await retireForShutdown(runtime);
+          throw error;
+        } finally {
+          runtime.desktopConsumers--;
+          scheduleIdle(runtime);
+        }
+      };
+      assertCurrent();
+      runtime.desktopConsumers++;
+      clearTimeout(runtime.idleTimer);
+      try {
+        await child.invoke({
+          command: "desktop.open",
+          params: { desktopId },
+          signal: request.signal,
+          assertCurrent,
+        });
+      } catch (error) {
+        await release("open-cancelled").catch(() => {
+          log.warn("Gateway desktop open cleanup failed; retiring the helper");
+        });
+        throw error;
+      }
+      return {
+        snapshot: async (signal) => {
+          assertCurrent();
+          const result = await child.invoke({
+            command: "desktop.snapshot",
+            params: { desktopId },
+            signal,
+            assertCurrent,
+          });
+          assertCurrent();
+          return parseComputerDesktopSnapshot(result);
+        },
+        act: async (params, signal) => {
+          assertCurrent();
+          const result = await child.invoke({
+            command: "desktop.act",
+            params: { desktopId, params },
+            signal,
+            assertCurrent,
+          });
+          return parseComputerActResult(result);
+        },
+        close: release,
+      };
+    },
     async reconcileRuntimePolicy() {
       const runtime = current;
       if (runtime && runtime.desktopTarget !== configuredDesktopTarget()) {
@@ -265,7 +358,13 @@ export function createGatewayComputerService(options: {
         },
       };
     },
-    async status({ probe = true }: { probe?: boolean } = {}): Promise<GatewayComputerStatus> {
+    async status({
+      probe = true,
+      viewer = false,
+    }: { probe?: boolean; viewer?: boolean } = {}): Promise<GatewayComputerStatus> {
+      if (viewer && !configuredProvider()?.command.openDesktop) {
+        return { configured: false, available: false };
+      }
       const result: GatewayComputerStatus = { configured: false, available: false };
       try {
         assertAvailable();

@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
+import { GatewayClientRequestError } from "../../../packages/gateway-client/src/request-error.js";
 import { rawDataToString } from "../../../packages/gateway-client/src/websocket-data.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { NODE_WORKER_DESKTOP_STREAM_COMMAND } from "../../infra/node-commands.js";
@@ -32,6 +33,7 @@ import {
   RFB_VERSION as VERSION,
   startObserveGateway,
 } from "./observe.test-support.js";
+import * as rfbProbe from "./rfb-probe.js";
 import { createDesktopSessionRegistry } from "./session-registry.js";
 import { SocketReader } from "./socket-reader.test-support.js";
 
@@ -127,6 +129,88 @@ async function observeEnvironmentDesktop(
   expect([ok, error]).toEqual([true, undefined]);
   return result as { transport: "rfb"; wsPath: string; control: boolean };
 }
+
+it.each([
+  [
+    "SCREEN_RECORDING_REQUIRED",
+    "Grant OpenClaw Screen Recording on the paired Mac. If already granted, restart OpenClaw and reconnect.",
+  ],
+  [
+    "ACCESSIBILITY_REQUIRED",
+    "Enable OpenClaw in Accessibility on the paired Mac. If already enabled, remove and re-add it, then reconnect.",
+  ],
+  [
+    "EVENT_POSTING_REQUIRED",
+    "Allow OpenClaw keyboard and pointer input in Accessibility on the paired Mac. Restart OpenClaw and reconnect.",
+  ],
+  [
+    "COMPUTER_CONTROL_REQUIRED",
+    "Enable Computer Control in OpenClaw on the paired Mac, then reconnect.",
+  ],
+  ["PERMISSION_MISSING", "Check OpenClaw permissions on the paired Mac, then reconnect."],
+])("shows safe Mac permission guidance for %s", async (code, reason) => {
+  const probe = vi.spyOn(rfbProbe, "connectRfbServer").mockResolvedValue({
+    kind: "unreachable",
+    connectionRefused: true,
+  });
+  const desktopRegistry = createDesktopSessionRegistry();
+  const streamBroker = createNodeDesktopStreamBroker();
+  const session = {
+    nodeId: "paired-mac",
+    connId: "conn-mac",
+    pairingGeneration: "paired",
+    platform: "macos",
+    deviceFamily: "Mac",
+    commands: [NODE_DESKTOP_STREAM_COMMAND],
+  };
+  const close = vi.fn(async () => {});
+  let gatewayUrl = "";
+  const nodeRegistry = {
+    get: () => session,
+    getForPairingGeneration: () => session,
+    isConnectionCurrentPairingState: async () => true,
+    invoke: (request: { params: unknown; signal: AbortSignal }) =>
+      trackInvocation([], async () => {
+        await invokeNodeDesktopStream({
+          paramsJSON: JSON.stringify(request.params),
+          gatewayUrl,
+          config: { enabled: true, native: true },
+          signal: request.signal,
+          openComputer: async () => ({
+            snapshot: async () => {
+              throw new GatewayClientRequestError({
+                code,
+                message: "private native diagnostic",
+              });
+            },
+            act: vi.fn(),
+            close,
+          }),
+        });
+        return { ok: true };
+      }),
+  } as unknown as NodeRegistry;
+  cleanups.push(async () => {
+    probe.mockRestore();
+    await desktopRegistry.stopAll();
+  });
+  gatewayUrl = await startObserveGateway(cleanups, desktopRegistry, (req, socket, head) =>
+    streamBroker.handleUpgrade(req, socket, head, nodeRegistry),
+  );
+  const service = createNodeDesktopService({
+    getConfig: () => ({}),
+    nodeRegistry,
+    desktopRegistry,
+    streamBroker,
+  });
+  const observed = await service.observe({ nodeId: session.nodeId, control: false });
+  const observer = await connectRfbObserver(cleanups, gatewayUrl + observed.wsPath);
+  await expect(observer.closed).resolves.toEqual({
+    code: 1011,
+    reason,
+  });
+  expect(close).toHaveBeenCalledOnce();
+});
 
 describe.each(["node", "worker"] as const)("%s desktop observe integration", (kind) => {
   if (kind === "worker") {

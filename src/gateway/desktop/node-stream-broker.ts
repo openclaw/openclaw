@@ -11,6 +11,8 @@ import { registerSecretValueForRedaction } from "../../logging/secret-redaction-
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
+  NATIVE_DESKTOP_PERMISSIONS,
+  NATIVE_DESKTOP_PERMISSION_EVENT,
   NODE_DESKTOP_ATTACH_PATH,
   NODE_PORTAL_ATTACH_PATH,
   NODE_STREAM_MAX_FRAME_BYTES,
@@ -27,10 +29,12 @@ type WebSocket = import("ws").WebSocket;
 const DEFAULT_TICKET_TTL_MS = 60_000;
 const streamLog = createSubsystemLogger("gateway/node-stream");
 
-type NodeDesktopStreamMetadata = {
-  auth: "vnc-password" | "ard-account";
-  vncPassword?: string;
-};
+type NodeDesktopStreamMetadata =
+  | { auth: "paired-native" }
+  | {
+      auth: "vnc-password" | "ard-account";
+      vncPassword?: string;
+    };
 
 type AttachedNodeDesktopStream = NodeDesktopStreamMetadata & { stream: Duplex };
 type AttachedNodePortalStream = { stream: Duplex };
@@ -81,6 +85,9 @@ function parseStreamMetadata(
     }
     return undefined;
   }
+  if (isRecord(value) && value.auth === "paired-native" && hasExactOwnKeys(value, ["auth"])) {
+    return { auth: "paired-native" };
+  }
   if (
     !isRecord(value) ||
     (value.auth !== "vnc-password" && value.auth !== "ard-account") ||
@@ -114,6 +121,16 @@ function readAttachedStream(
       try {
         const metadata = parseStreamMetadata(data, isBinary, kind);
         const stream = createWebSocketStream(ws, { allowHalfOpen: false });
+        if (metadata?.auth === "paired-native") {
+          // Invocation settlement may already have destroyed the duplex. Notify the
+          // observer before ws finishes teardown and emits a generic stream close.
+          ws.prependOnceListener("close", (code) => {
+            const permission = NATIVE_DESKTOP_PERMISSIONS.find((item) => item.closeCode === code);
+            if (permission) {
+              stream.emit(NATIVE_DESKTOP_PERMISSION_EVENT, permission.guidance);
+            }
+          });
+        }
         stream.on("error", onStreamError);
         resolve({
           metadata,

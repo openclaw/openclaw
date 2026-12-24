@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, assert, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createSocketServer, listenLoopback } from "./desktop.test-support.js";
 import { createHostDesktopService } from "./host-source.js";
@@ -82,7 +82,7 @@ it.each(["connected", "access denied", "invalid security"] as const)(
       control: false,
       credentials: { username: "operator", password: "account-password" },
     });
-    expect(observed.auth).toBe("ard-account");
+    assert(observed.auth === "ard-account");
     expect(observed.vncPassword).toBeUndefined();
 
     const gateway = await startObserveGateway(cleanups, registry);

@@ -57,13 +57,17 @@ describe("worker environment protocol schemas", () => {
     listing.accepts({ includeDesktopSetup: true }, { includeDesktopSetup: false });
     listing.rejects({ includeDesktopSetup: "true" });
     const desktop = nodeWith("desktopSetup");
-    listed.accepts({ environments: [desktop({ state: "ready" })] });
+    listed.accepts(
+      { environments: [desktop({ state: "ready" })] },
+      { environments: [desktop({ state: "ready", transport: "native" })] },
+    );
     summary.accepts(desktop({ state: "unsupported", detail: "VNC authentication is required" }));
     summary.rejects(
       ...[
         {},
         { state: "unknown" },
         { state: "ready", password: "hidden" },
+        { state: "ready", transport: "unknown" },
         { state: "unsupported", detail: "" },
       ].map(desktop),
     );

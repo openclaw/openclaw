@@ -193,6 +193,13 @@ it("shows supported remediation for an enabled automation without a route", () =
   expect(heartbeat).toContain("edit the automation delivery channel and recipient");
 });
 
+it("shows native sharing without a VNC endpoint", () => {
+  params.summary.hostDesktop = { enabled: true, state: "unprobed", security: "paired-native" };
+  expect(value("Host desktop")).toBe("native · not checked");
+  params.summary.hostDesktop = { enabled: true, state: "attached", security: "paired-native" };
+  expect(value("Host desktop")).toBe("native · attached");
+});
+
 it("shows managed host desktop coordinates", () => {
   params.summary.hostDesktop = {
     enabled: true,

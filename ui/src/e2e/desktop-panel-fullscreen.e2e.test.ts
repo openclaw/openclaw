@@ -7,6 +7,7 @@ import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-rea
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { chatSessionListResponse } from "./chat-flow.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { observe } from "./desktop-panel.test-support.ts";
 import { installScriptedRfbServer } from "./desktop-rfb-test-support.ts";
 import { workerDesktop } from "./panel-fixtures.test-support.ts";
 
@@ -373,12 +374,19 @@ suite.define(() => {
         featureMethods: ["desktop.observe", "environments.list"],
         methodResponses: {
           "sessions.list": sessionsList(),
-          "environments.list": { environments: [] },
+          "environments.list": {
+            environments: [{ id: "gateway", type: "local", status: "available", desktop: true }],
+          },
+          "desktop.observe": observe("paste", true, { auth: "none", preauthenticated: true }),
         },
       });
       const panel = await openDesktopPanel(page);
       const button = panel.locator(".desktop-fullscreen-button");
+      const peer = await installScriptedRfbServer(page);
       if (mode === "denied") {
+        await page.context().grantPermissions(["clipboard-write"]);
+        await panel.getByRole("button", { name: "Connect", exact: true }).click();
+        await expect.poll(peer.events).toEqual(["authenticated:1"]);
         await panel.locator("section.bp").evaluate((element) => {
           element.requestFullscreen = () =>
             Promise.reject(new DOMException("Fullscreen permission denied", "NotAllowedError"));
@@ -401,6 +409,22 @@ suite.define(() => {
               : "Fullscreen is unavailable in this browser",
         })
         .waitFor();
+      if (mode !== "denied") {
+        return;
+      }
+      await panel.locator(".desktop-surface canvas").click();
+      const paste = async (text: string) => {
+        await page.evaluate((value) => navigator.clipboard.writeText(value), text);
+        await page.keyboard.press(process.platform === "darwin" ? "Meta+V" : "Control+V");
+      };
+      const warning = panel.getByRole("status").filter({ hasText: "Try a smaller selection" });
+      await paste("é".repeat(8193));
+      await warning.waitFor();
+      expect(await peer.events()).toEqual(["authenticated:1"]);
+      await paste("ok");
+      await warning.waitFor({ state: "hidden" });
+      expect(await peer.events()).toEqual(["authenticated:1", "cut-text:6,0,0,0,0,0,0,2,111,107"]);
+      expect(await panel.getByRole("alert").isVisible()).toBe(true);
     });
   });
 

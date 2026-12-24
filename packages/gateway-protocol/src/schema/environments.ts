@@ -221,6 +221,7 @@ export const EnvironmentSummarySchema = closedObject({
         Type.Literal("unsupported"),
         Type.Literal("managed"),
       ]),
+      transport: Type.Optional(Type.Literal("native")),
       detail: Type.Optional(NonEmptyString),
     }),
   ),

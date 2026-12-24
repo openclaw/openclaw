@@ -509,6 +509,7 @@ export function createDesktopPanel(
         credentials,
         viewOnly: !pending.observed.control,
         canResize: pending.observed.canResize,
+        nativeInput: pending.observed.auth === "none" && pending.observed.preauthenticated === true,
         platform: environments.find((e) => e.id === pending.environmentId)?.platform,
         onClipboardChange: notify,
         sizingMode,
@@ -641,11 +642,13 @@ export function createDesktopPanel(
       apps: desktopApps,
     }),
     get view() {
+      const keyboard = keyboardTarget();
+      const pasteLimit = keyboard?.rejectedPasteLimitKiB;
       return projectDesktopPanelView(
         {
           host,
           surfaceRef: lifecycle.surfaceRef,
-          clipboardText: keyboardTarget()?.clipboardText,
+          clipboardText: keyboard?.clipboardText,
           environments,
           currentId,
           phase,
@@ -655,6 +658,9 @@ export function createDesktopPanel(
           controlling,
           errorText,
           noticeText,
+          pasteNotice: pasteLimit
+            ? t("desktop.pasteTooLarge", { limit: String(pasteLimit) })
+            : null,
           disconnectedReason,
           connectionTransition,
           connectionFailure,

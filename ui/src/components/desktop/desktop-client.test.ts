@@ -124,6 +124,54 @@ afterEach(() => {
 });
 
 describe("DesktopClient", () => {
+  it.each([false, true])(
+    "normalizes only the native Apple command alias (nativeInput=%s)",
+    async (nativeInput) => {
+      const { Rfb, instances } = createFakeRfb();
+      let originalSendKey: ReturnType<typeof vi.fn> | undefined;
+      class CapturingRfb extends Rfb {
+        constructor(...args: ConstructorParameters<typeof Rfb>) {
+          super(...args);
+          originalSendKey = this.sendKey;
+        }
+      }
+      const client = mockDesktopClient(CapturingRfb);
+      const target = document.createElement("div");
+      const handle = await client.connect({
+        target,
+        wsUrl: "ws://desktop.test/observe",
+        viewOnly: false,
+        isCurrent: () => true,
+        nativeInput,
+      });
+      const rfb = instances[0]!;
+      rfb.dispatchEvent(new Event("connect"));
+      for (const [symbol, code] of [
+        [0xffe9, "MetaLeft"],
+        [0xffe9, "AltLeft"],
+        [0xffeb, "MetaLeft"],
+        [0xff7e, "AltLeft"],
+        [0xfe03, "AltRight"],
+      ] as const) {
+        rfb.sendKey(symbol, code, true);
+        rfb.sendKey(symbol, code, false);
+      }
+      expect(originalSendKey?.mock.calls).toEqual([
+        [nativeInput ? 0xffeb : 0xffe9, "MetaLeft", true],
+        [nativeInput ? 0xffeb : 0xffe9, "MetaLeft", false],
+        [0xffe9, "AltLeft", true],
+        [0xffe9, "AltLeft", false],
+        [0xffeb, "MetaLeft", true],
+        [0xffeb, "MetaLeft", false],
+        [0xff7e, "AltLeft", true],
+        [0xff7e, "AltLeft", false],
+        [0xfe03, "AltRight", true],
+        [0xfe03, "AltRight", false],
+      ]);
+      handle.disconnect();
+    },
+  );
+
   it("receives clipboard text only after primary paint and never while hidden", async () => {
     const { connect, instances } = setupClient();
     const onClipboardChange = vi.fn();

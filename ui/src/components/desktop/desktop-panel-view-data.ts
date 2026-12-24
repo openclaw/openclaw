@@ -19,6 +19,7 @@ type DesktopViewFacts = {
   controlling: boolean;
   errorText: string | null;
   noticeText: string | null;
+  pasteNotice: string | null;
   disconnectedReason: string | null;
   connectionTransition: "connecting" | "taking-control" | "switching-to-viewing";
   connectionFailure: "error" | "lost" | "closed" | null;
@@ -101,6 +102,7 @@ export function projectDesktopPanelView(facts: DesktopViewFacts, actions: Deskto
       hasTarget: host.sessionKey !== null || host.requestedSource !== null,
       errorText: checkingSource ? null : errorText,
       noticeText: unresolvedSource ? null : noticeText,
+      pasteNotice: facts.pasteNotice,
       takeoverText:
         controlTakeoverRecoveryUsed && (phase === "connecting" || phase === "connected")
           ? noticeText

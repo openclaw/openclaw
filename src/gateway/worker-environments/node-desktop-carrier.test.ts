@@ -40,6 +40,7 @@ function deferred<T>() {
 
 function fakeBroker() {
   type AttachedStream = Awaited<ReturnType<NodeDesktopStreamBroker["mint"]>["attached"]>;
+  type LegacyAttachedStream = Extract<AttachedStream, { auth: "vnc-password" | "ard-account" }>;
   const attachments: Array<ReturnType<typeof deferred<AttachedStream>>> = [];
   const streams: PassThrough[] = [];
   const broker = {
@@ -59,7 +60,7 @@ function fakeBroker() {
   return {
     broker,
     attachNext(
-      metadata: Omit<AttachedStream, "stream"> = {
+      metadata: Omit<LegacyAttachedStream, "stream"> = {
         auth: "vnc-password",
         vncPassword: "worker-password",
       },

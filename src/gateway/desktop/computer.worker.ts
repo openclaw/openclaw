@@ -10,9 +10,11 @@ import {
   invokeRegisteredNodeHostCommand,
   listRegisteredNodeHostCapsAndCommands,
   notifyRegisteredNodeHostCommandDisconnect,
+  openRegisteredNodeHostComputerDesktop,
   watchRegisteredNodeHostCommandAvailability,
 } from "../../node-host/plugin-node-host.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { createComputerHostDesktopSessions } from "./computer-desktop-worker.js";
 import {
   parseComputerHostInput,
   type ComputerHostExecutionClose,
@@ -21,9 +23,10 @@ import {
 
 async function runComputerHost(): Promise<void> {
   const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
-  const requests = new Map<string, AbortController>();
+  const requests = new Map<string, { controller: AbortController; viewer: boolean }>();
   const operations = new Set<Promise<void>>();
   const completion = createDeferredCore();
+  const desktops = createComputerHostDesktopSessions(openRegisteredNodeHostComputerDesktop);
   const write = (message: ComputerHostOutput) =>
     process.stdout.write(`${JSON.stringify(message)}\n`);
   const log = (message: string) => process.stderr.write(`${message}\n`);
@@ -36,28 +39,28 @@ async function runComputerHost(): Promise<void> {
       return stopping;
     }
     stopping = completion.promise;
-    if (!execution) {
-      for (const request of requests.values()) {
-        request.abort(new Error("Computer host is stopping"));
+    for (const { controller, viewer } of requests.values()) {
+      if (!execution || viewer) {
+        controller.abort(new Error("Computer host is stopping"));
       }
     }
     void (async () => {
       await startup?.catch(() => {});
       await Promise.allSettled(operations);
       try {
-        const results = await Promise.allSettled([
-          (async () => {
-            if (execution) {
-              await invokeRegisteredNodeHostCommand(
-                "computer.act",
-                JSON.stringify({ action: "__close_execution", ...execution }),
-              );
-            }
-            await notifyRegisteredNodeHostCommandDisconnect();
-          })(),
+        const owners = await Promise.allSettled([
+          desktops.close(),
+          execution &&
+            invokeRegisteredNodeHostCommand(
+              "computer.act",
+              JSON.stringify({ action: "__close_execution", ...execution }),
+            ),
+        ]);
+        const providers = await Promise.allSettled([
+          notifyRegisteredNodeHostCommandDisconnect(),
           Promise.resolve().then(() => stopWatching?.()),
         ]);
-        throwIfSettledRejected(results, "Computer host cleanup failed");
+        throwIfSettledRejected([...owners, ...providers], "Computer host cleanup failed");
       } finally {
         input.close();
         requestExitAfterOneShotOutput();
@@ -86,7 +89,7 @@ async function runComputerHost(): Promise<void> {
       return;
     }
     if (message.type === "cancel") {
-      requests.get(message.id)?.abort(new Error("Computer invocation cancelled"));
+      requests.get(message.id)?.controller.abort(new Error("Computer invocation cancelled"));
       return;
     }
     if (message.type === "start") {
@@ -117,6 +120,9 @@ async function runComputerHost(): Promise<void> {
           );
         }
         stopWatching = watchRegisteredNodeHostCommandAvailability(context, () => {
+          if (stopping) {
+            return;
+          }
           const next = listRegisteredNodeHostCapsAndCommands(context);
           if (!next.computerUse || !next.commands.includes("screen.snapshot")) {
             stopAfterError(new Error("COMPUTER_DRIVER_UNAVAILABLE: the desktop provider closed"));
@@ -133,7 +139,8 @@ async function runComputerHost(): Promise<void> {
       return;
     }
     const controller = new AbortController();
-    requests.set(request.id, controller);
+    const viewer = request.command.startsWith("desktop.");
+    requests.set(request.id, { controller, viewer });
     const operation = (async () => {
       try {
         await startup;
@@ -141,18 +148,15 @@ async function runComputerHost(): Promise<void> {
         if (stopping) {
           throw new Error("Computer host is stopping");
         }
-        const payload = await invokeRegisteredNodeHostCommand(
-          request.command,
-          request.paramsJSON,
-          undefined,
-          {
-            signal: controller.signal,
-            sessionKey: request.sessionKey,
-            sendNodeEvent: async () => {
-              throw new Error("Computer host does not publish node events");
-            },
-          },
-        );
+        const payload = viewer
+          ? await desktops.invoke(request.command, request.paramsJSON, controller.signal)
+          : await invokeRegisteredNodeHostCommand(request.command, request.paramsJSON, undefined, {
+              signal: controller.signal,
+              sessionKey: request.sessionKey,
+              sendNodeEvent: async () => {
+                throw new Error("Computer host does not publish node events");
+              },
+            });
         if (payload === null) {
           throw new Error("COMPUTER_DRIVER_UNAVAILABLE: computer command is unavailable");
         }

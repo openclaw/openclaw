@@ -47,6 +47,174 @@ private actor StubMacNodeHostWorker: MacNodeHostWorking {
 
 @Suite(.serialized, .testWaitLimit)
 struct MacNodeHostWorkerTests {
+    @Test(arguments: ["unfinished", "input-denied", "close-failed", "rejected", "permission"])
+    func `native desktop children require the pending stream and release its execution`(
+        disposition: String) async throws
+    {
+        let gateway = GatewayNodeSession()
+        let socketSession = GatewayTestWebSocketSession()
+        let worker = MacNodeHostWorker(session: gateway)
+        let (requests, continuation) = AsyncStream<BridgeInvokeRequest>.makeStream()
+        worker.setNativeDesktopHandler { parent, request in
+            if request.paramsJSON?.contains("__close_execution") == true {
+                #expect(parent.admissionSettled)
+            }
+            continuation.yield(request)
+            if request.id == "click" ||
+                (request.id == "capture" && ["rejected", "permission"].contains(disposition)) ||
+                (request.id == "explicit-close" && disposition == "close-failed")
+            {
+                let capability = request.id == "capture" ? "screenRecording" : "accessibility"
+                return BridgeInvokeResponse(
+                    id: request.id,
+                    ok: false,
+                    payloadJSON: #"{"private":"synthetic"}"#,
+                    error: OpenClawNodeError(
+                        code: disposition == "rejected" ? .unavailable : .permissionMissing,
+                        message: "PERMISSION_MISSING: private synthetic detail",
+                        details: .init(capabilities: [capability], state: .denied)))
+            }
+            return BridgeInvokeResponse(id: request.id, ok: true, payloadJSON: #"{"format":"jpeg","base64":"eA=="}"#)
+        }
+        let script = #"""
+        printf '%s%s\n' '{"type":"ready","version":"test",' \
+          '"manifest":{"caps":[],"commands":["desktop.stream"],"pathEnv":"/bin"}}'
+        while IFS= read -r line; do
+          generation=$(printf '%s' "$line" | sed -n 's/.*"generation":\([0-9][0-9]*\).*/\1/p')
+          case "$line" in
+            *'"type":"invoke"'*)
+              printf '{"type":"native-desktop","generation":%s,%s%s\n' "$generation" \
+                '"id":"orphan","parentInvokeId":"missing",' \
+                '"executionId":"00000000-0000-4000-8000-000000000001","command":"screen.snapshot","params":{}}'
+              ;;
+            *'"id":"orphan"'*)
+              printf '{"type":"native-desktop","generation":%s,%s%s\n' "$generation" \
+                '"id":"capture","parentInvokeId":"stream",' \
+                '"executionId":"00000000-0000-4000-8000-000000000001","command":"screen.snapshot","params":{}}'
+              ;;
+            *'"id":"capture"'*)
+              if [ '\#(disposition)' = input-denied ]; then
+                printf '{"type":"native-desktop","generation":%s,%s%s%s\n' "$generation" \
+                  '"id":"click","parentInvokeId":"stream",' \
+                  '"executionId":"00000000-0000-4000-8000-000000000001","command":"computer.act",' \
+                  '"params":{"action":"left_click","x":1,"y":2,"refWidth":10}}'
+                IFS= read -r line || exit 1
+              fi
+              reply=$line
+              if [ '\#(disposition)' != unfinished ]; then
+                printf '{"type":"native-desktop","generation":%s,%s%s\n' "$generation" \
+                  '"id":"explicit-close","parentInvokeId":"stream",' \
+                  '"executionId":"00000000-0000-4000-8000-000000000001","command":"close","params":{}}'
+              else
+                printf '{"type":"invoke-result","generation":%s,"result":{"id":"stream","ok":true}}\n' "$generation"
+              fi
+              ;;
+            *'"id":"explicit-close"'*)
+              if [ '\#(disposition)' = close-failed ]; then reply=$line; fi
+              printf '{"type":"native-desktop","generation":%s,%s%s\n' "$generation" \
+                '"id":"replacement","parentInvokeId":"stream",' \
+                '"executionId":"00000000-0000-4000-8000-000000000002","command":"screen.snapshot","params":{}}'
+              ;;
+            *'"id":"replacement"'*)
+              printf '{"type":"invoke-result","generation":%s,"result":{"id":"stream","ok":true,"payload":%s}}\n' \
+                "$generation" "$reply"
+              ;;
+          esac
+        done
+        """#
+        _ = try await worker.start(launch: MacNodeHostWorkerLaunch(command: ["/bin/sh", "-c", script]))
+        do {
+            try await gateway.connect(
+                url: #require(URL(string: "ws://native-desktop.example.invalid")),
+                credentials: GatewayNodeSessionCredentials(),
+                connectOptions: GatewayConnectOptions(
+                    role: "node",
+                    scopes: [],
+                    caps: [],
+                    commands: ["desktop.stream"],
+                    permissions: [:],
+                    clientId: "openclaw-macos",
+                    clientMode: "node",
+                    clientDisplayName: "Test",
+                    includeDeviceIdentity: false),
+                sessionBox: WebSocketSessionBox(session: socketSession),
+                onConnected: {},
+                onDisconnected: { _ in },
+                onInvoke: { await worker.invoke($0) })
+            let route = try #require(await gateway.currentRoute())
+            #expect(await worker.setRoute(route, authorityGeneration: 1))
+            await worker.gatewayConnected(ifCurrentRoute: route)
+            let response = await worker.invoke(BridgeInvokeRequest(
+                id: "stream", command: "desktop.stream", nodeId: "test-node", sessionKey: "test-session"))
+            #expect(response.ok)
+            if disposition != "unfinished" {
+                let reply = try #require(response.payload?.value as? [String: Any])
+                let error = try #require(reply["error"] as? [String: String])
+                #expect(reply["ok"] as? Bool == false)
+                let expected = switch disposition {
+                case "permission": "SCREEN_RECORDING_REQUIRED"
+                case "input-denied": "ACCESSIBILITY_REQUIRED"
+                default: "UNAVAILABLE"
+                }
+                #expect(error["code"] == expected)
+                #expect(error["message"]?.contains("private synthetic detail") == false)
+                #expect((reply["result"] as? [String: Any])?.isEmpty == true)
+            }
+            var iterator = requests.makeAsyncIterator()
+            let capture = try #require(await iterator.next())
+            #expect(capture.command == "screen.snapshot")
+            #expect(capture.nodeId == "test-node")
+            #expect(capture.sessionKey == "test-session")
+            var closingExecutionID = "00000000-0000-4000-8000-000000000001"
+            if disposition == "input-denied" {
+                let click = try #require(await iterator.next())
+                #expect(click.command == "computer.act")
+                #expect(click.paramsJSON?.contains("left_click") == true)
+            }
+            if disposition != "unfinished" {
+                let explicitClose = try #require(await iterator.next())
+                #expect(explicitClose.id == "explicit-close")
+                #expect(explicitClose.command == "computer.act")
+                #expect(explicitClose.paramsJSON?.contains("__close_execution") == true)
+                if disposition != "close-failed" {
+                    let replacement = try #require(await iterator.next())
+                    try #require(replacement.command == "screen.snapshot")
+                    #expect(replacement.id == "replacement")
+                    closingExecutionID = "00000000-0000-4000-8000-000000000002"
+                }
+            }
+            let close = try #require(await iterator.next())
+            #expect(close.command == "computer.act")
+            #expect(close.paramsJSON?.contains("__close_execution") == true)
+            #expect(close.paramsJSON?.contains(closingExecutionID) == true)
+        } catch {
+            await worker.stop()
+            await gateway.disconnect()
+            continuation.finish()
+            throw error
+        }
+        await worker.stop()
+        await gateway.disconnect()
+        continuation.finish()
+    }
+
+    @Test func `native desktop children disclose only actionable permissions`() {
+        func code(_ details: OpenClawPermissionDetails?) -> String? {
+            let error = OpenClawNodeError(code: .permissionMissing, message: "Private diagnostic", details: details)
+            return MacNodeHostWorker.nativeDesktopError(error)["code"]
+        }
+        #expect(code(nil) == "PERMISSION_MISSING")
+        #expect(code(.init(capabilities: ["unknown"], state: .denied)) == "PERMISSION_MISSING")
+        #expect(code(.init(capabilities: ["accessibility"], state: .denied)) == "ACCESSIBILITY_REQUIRED")
+        #expect(code(.init(capabilities: ["eventPosting"], state: .restartRequired)) == "EVENT_POSTING_REQUIRED")
+        let combined = PermissionManager.missingPermission([
+            (.screenRecording, .denied), (.computerControl, .disabledInOpenClaw),
+        ])
+        #expect(code(combined?.details) == "COMPUTER_CONTROL_REQUIRED")
+        let ambiguous = OpenClawPermissionDetails(capabilities: ["screenRecording", "accessibility"], state: .denied)
+        #expect(code(ambiguous) == "PERMISSION_MISSING")
+    }
+
     @Test func `worker crash retry budget is bounded and exponentially delayed`() throws {
         let input = MacNodeHostWorkerLaunch(
             command: ["/usr/local/bin/openclaw", "node", "worker"],

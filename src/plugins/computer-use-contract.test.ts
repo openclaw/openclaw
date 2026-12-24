@@ -348,3 +348,215 @@ describe("Computer Use provider registration", () => {
     expect(closes).toEqual(["completion", "gateway-disconnect"]);
   });
 });
+
+describe("paired desktop provider ownership", () => {
+  const frame = {
+    format: "png",
+    base64: "aGk=",
+    width: 100,
+    height: 50,
+    displayFrameId: "frame-1",
+  };
+  const fixture = () => {
+    const close = vi.fn(async () => {});
+    const snapshot = vi.fn<Awaited<ReturnType<ComputerUseProvider["openExecution"]>>["snapshot"]>(
+      async () => JSON.stringify(frame),
+    );
+    const act = vi.fn<Awaited<ReturnType<ComputerUseProvider["openExecution"]>>["act"]>(async () =>
+      JSON.stringify({ ok: true }),
+    );
+    const open = vi.fn<ComputerUseProvider["openExecution"]>(async () => ({
+      snapshot,
+      act,
+      close,
+    }));
+    const registered = registerProvider(open, { supportsRevocableDesktop: true });
+    const signal = new AbortController().signal;
+    const assertCurrent = vi.fn();
+    const desktop = () => registered.computer.openDesktop!({ signal, assertCurrent });
+    return {
+      ...registered,
+      open,
+      close,
+      snapshotCall: snapshot,
+      actCall: act,
+      signal,
+      assertCurrent,
+      desktop,
+    };
+  };
+
+  it("keeps providers without revocation support agent-only and isolates one-shot snapshots", async () => {
+    const close = vi.fn(async () => {});
+    const open = openMock(close);
+    const f = registerProvider(open);
+    expect(f.computer.openDesktop).toBeUndefined();
+    await f.read(firstId);
+    await expect(f.snapshot.handle("{}")).resolves.toBe("snapshot");
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(close).toHaveBeenCalledWith("snapshot-complete");
+    await expect(f.act(firstId, "key")).resolves.toBe("act");
+    await f.retire(firstId);
+  });
+
+  it.each(["opening", "capturing"] as const)(
+    "joins standalone cleanup and discards a cancelled snapshot while %s",
+    async (phase) => {
+      const entered = createDeferredCore();
+      const release = createDeferredCore();
+      const events: string[] = [];
+      const close = async () => {
+        events.push("closed");
+      };
+      const snapshot = vi.fn(async () => {
+        entered.resolve();
+        await release.promise;
+        return "late pixels";
+      });
+      const f = registerProvider(async () => {
+        if (phase === "opening") {
+          entered.resolve();
+          await release.promise;
+        }
+        return { snapshot, act: async () => "act", close };
+      });
+      const controller = new AbortController();
+      const capture = f.snapshot.handle("{}", undefined, {
+        signal: controller.signal,
+        sendNodeEvent: vi.fn(),
+      });
+      await entered.promise;
+      const active = f.active();
+      controller.abort(new Error("cancelled"));
+      const stopping = Promise.resolve(f.snapshot.onDisconnect?.()).then(() =>
+        events.push("disconnected"),
+      );
+      release.resolve();
+      await expect(capture).rejects.toThrow("cancelled");
+      await stopping;
+      expect(active).toEqual([true, true]);
+      expect(events).toEqual(["closed", "disconnected"]);
+      expect(snapshot).toHaveBeenCalledTimes(phase === "opening" ? 0 : 1);
+      expect(f.active()).toEqual([false, false]);
+    },
+  );
+
+  it.each(["retire", "disconnect snapshot", "disconnect action"] as const)(
+    "preserves queued %s behind standalone shutdown",
+    async (operation) => {
+      const closing = createDeferredCore();
+      const release = createDeferredCore();
+      const close = vi
+        .fn(async () => {})
+        .mockImplementationOnce(async () => {
+          closing.resolve();
+          await release.promise;
+        });
+      const open = openMock(close);
+      const f = registerProvider(open);
+      const standalone = f.snapshot.handle("{}");
+      await closing.promise;
+      const controller = new AbortController();
+      const command = operation === "disconnect action" ? f.computer : f.snapshot;
+      const queued = command.handle(
+        envelope(firstId, command === f.computer ? "key" : undefined),
+        undefined,
+        {
+          sendNodeEvent: vi.fn(),
+          signal: controller.signal,
+        },
+      );
+      if (operation !== "retire") {
+        controller.abort(new Error("disconnected"));
+      }
+      const stopping = operation === "retire" ? f.retire(firstId) : f.snapshot.onDisconnect?.();
+      release.resolve();
+      await Promise.all([
+        standalone,
+        stopping,
+        operation === "retire"
+          ? expect(queued).resolves.toBe("snapshot")
+          : expect(queued).rejects.toThrow("disconnected"),
+      ]);
+      expect(open).toHaveBeenCalledTimes(operation === "retire" ? 2 : 1);
+      expect(close).toHaveBeenCalledTimes(open.mock.calls.length);
+      expect(f.active()).toEqual([false, false]);
+    },
+  );
+
+  it("retains a failed standalone close until host shutdown retries it", async () => {
+    const close = vi.fn(async () => {}).mockRejectedValueOnce(new Error("close failed"));
+    const open = openMock(close);
+    const f = registerProvider(open);
+    await expect(f.snapshot.handle("{}")).rejects.toThrow("close failed");
+    expect(f.active()).toEqual([true, true]);
+    await expect(f.read(firstId)).rejects.toThrow("close failed");
+    await expect(f.snapshot.handle("{}")).rejects.toThrow("close failed");
+    expect(open).toHaveBeenCalledOnce();
+    const stop = f.snapshot.watchAvailability?.({ config: {}, env: {} }, vi.fn());
+    await stop?.();
+    expect(close).toHaveBeenCalledTimes(2);
+    expect(f.active()).toEqual([false, false]);
+  });
+
+  it("borrows the agent execution and leaves it open when viewers close", async () => {
+    const f = fixture();
+    await f.read(firstId);
+    const desktop = await f.desktop();
+    expect(await desktop.snapshot(f.signal)).toEqual({ ...frame, referenceWidth: 1600 });
+    expect(await desktop.act({ action: "key", keys: "Return" }, f.signal)).toEqual({ ok: true });
+    expect(JSON.parse(f.actCall.mock.calls[0]![0]!)).toMatchObject({ executionId: firstId });
+    await desktop.close("viewer-hidden");
+    expect(f.close).not.toHaveBeenCalled();
+    expect(f.open).toHaveBeenCalledTimes(1);
+    await f.retire(firstId);
+  });
+
+  it("closes viewer-only execution after its final consumer, including a command snapshot", async () => {
+    const f = fixture();
+    const first = await f.desktop();
+    const second = await f.desktop();
+    await f.snapshot.handle("{}");
+    expect(f.open).toHaveBeenCalledTimes(1);
+    await first.close("viewer-hidden");
+    expect(f.close).not.toHaveBeenCalled();
+    await second.close("viewer-hidden");
+    expect(f.close).toHaveBeenCalledOnce();
+    expect(f.active()).toEqual([false, false]);
+  });
+
+  it("joins viewer shutdown before agent acquisition and refuses stale viewer input", async () => {
+    const f = fixture();
+    const retiring = createDeferredCore();
+    f.close.mockImplementationOnce(() => retiring.promise);
+    const desktop = await f.desktop();
+    const acquiring = f.read(firstId);
+    await expect(desktop.snapshot(f.signal)).rejects.toThrow("desktop execution changed");
+    expect(f.open).toHaveBeenCalledTimes(1);
+    retiring.resolve();
+    await acquiring;
+    expect(f.open).toHaveBeenCalledTimes(2);
+    await expect(desktop.act({ action: "key", keys: "Return" }, f.signal)).rejects.toThrow(
+      "desktop execution changed",
+    );
+    expect(f.actCall).not.toHaveBeenCalled();
+    await desktop.close("viewer-hidden");
+    expect(f.close).toHaveBeenCalledTimes(1);
+    await f.retire(firstId);
+  });
+
+  it("checks current authority on every capture and input", async () => {
+    const f = fixture();
+    const desktop = await f.desktop();
+    f.assertCurrent.mockImplementation(() => {
+      throw new Error("permission retired");
+    });
+    await expect(desktop.snapshot(f.signal)).rejects.toThrow("permission retired");
+    await expect(desktop.act({ action: "key", keys: "Return" }, f.signal)).rejects.toThrow(
+      "permission retired",
+    );
+    expect(f.snapshotCall).not.toHaveBeenCalled();
+    expect(f.actCall).not.toHaveBeenCalled();
+    await desktop.close("permission-retired");
+  });
+});

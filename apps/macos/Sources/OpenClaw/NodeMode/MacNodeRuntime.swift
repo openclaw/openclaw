@@ -149,9 +149,12 @@ actor MacNodeRuntime {
 
     private static func desktopCapabilities(
         provider: ComputerControlProvider,
-        action: OpenClawComputerActParams?) -> [Capability]
+        action: OpenClawComputerActParams?,
+        viewer: Bool) -> [Capability]
     {
-        if provider == .peekaboo, action == nil { return [.screenRecording] }
+        if provider == .peekaboo, action == nil {
+            return viewer ? [.screenRecording, .computerControl] : [.screenRecording]
+        }
         if let action, provider.supportsPerAppControl {
             let scoped = switch action.action {
             case .listWindows: true
@@ -167,7 +170,23 @@ actor MacNodeRuntime {
         return [.accessibility, .eventPosting, .screenRecording, .computerControl]
     }
 
-    private func handleDesktopInvoke(_ req: BridgeInvokeRequest) async -> BridgeInvokeResponse {
+    func handleDesktopConsumerInvoke(
+        _ req: BridgeInvokeRequest,
+        parent: MacNodeDesktopParent) async -> BridgeInvokeResponse
+    {
+        guard Self.cuaOwnedCommands.contains(req.command) else {
+            return Self.errorResponse(
+                req,
+                code: .invalidRequest,
+                message: "INVALID_REQUEST: invalid desktop consumer operation")
+        }
+        return await self.handleDesktopInvoke(req, desktopParent: parent)
+    }
+
+    private func handleDesktopInvoke(
+        _ req: BridgeInvokeRequest,
+        desktopParent: MacNodeDesktopParent? = nil) async -> BridgeInvokeResponse
+    {
         let envelope: DesktopExecutionEnvelope
         do {
             envelope = try Self.decodeParams(DesktopExecutionEnvelope.self, from: req.paramsJSON ?? "{}")
@@ -186,23 +205,8 @@ actor MacNodeRuntime {
                 await MacDesktopAvailabilityCoordinator.shared
             }
             if closing {
-                guard let id = envelope.executionId else {
-                    return Self.errorResponse(
-                        req,
-                        code: .invalidRequest,
-                        message: "INVALID_REQUEST: executionId required")
-                }
-                guard let permit = await desktop.beginClose(executionId: id) else {
-                    return BridgeInvokeResponse(id: req.id, ok: true, payloadJSON: #"{"ok":true}"#)
-                }
-                await self.cancelDesktopInvokes(permits: [permit])
-                let response: BridgeInvokeResponse = if self.computerControlProvider() == .cua, let nodeHostWorker {
-                    await nodeHostWorker.invoke(req)
-                } else {
-                    BridgeInvokeResponse(id: req.id, ok: true, payloadJSON: #"{"ok":true}"#)
-                }
-                await desktop.finishClose(permit, succeeded: response.ok)
-                return response
+                return await self.closeDesktopExecution(
+                    req, executionId: envelope.executionId, desktop: desktop, desktopParent: desktopParent)
             }
             let provider = self.computerControlProvider()
             let action: OpenClawComputerActParams?
@@ -216,11 +220,14 @@ actor MacNodeRuntime {
             self.activeDesktopInvokes[req.id] = permit
             defer { self.activeDesktopInvokes.removeValue(forKey: req.id) }
             let services = await self.mainActorServices()
-            let capabilities = Self.desktopCapabilities(provider: provider, action: action)
-            let controlsComputer = capabilities.contains(.computerControl)
+            let capabilities = Self.desktopCapabilities(
+                provider: provider,
+                action: action,
+                viewer: desktopParent != nil)
+            let requiresControl = capabilities.contains(.computerControl)
             if let error = await services.missingPermissions(
                 capabilities,
-                disabled: controlsComputer && !self.computerControlEnabled() ? [.computerControl] : [])
+                disabled: requiresControl && !self.computerControlEnabled() ? [.computerControl] : [])
             {
                 await desktop.finishInvocation(permit)
                 throw error
@@ -231,21 +238,14 @@ actor MacNodeRuntime {
                 return Self.errorResponse(
                     req, code: .unavailable, message: "UNAVAILABLE: computer control lifecycle changed")
             }
-            if controlsComputer, !self.computerControlEnabled() {
-                await desktop.invalidate(permit, reason: "computer-disabled")
-                await desktop.finishInvocation(permit)
-                return BridgeInvokeResponse(
-                    id: req.id,
-                    ok: false,
-                    error:
-                    PermissionManager.missingPermission([(.computerControl, .disabledInOpenClaw)]))
+            let checkControl: @Sendable () throws -> Void = { [computerControlEnabled] in
+                if requiresControl, !computerControlEnabled() {
+                    throw PermissionManager.missingPermission([(.computerControl, .disabledInOpenClaw)])!
+                }
             }
             let response: BridgeInvokeResponse
             do {
-                guard generation == self.computerInputReleaseGeneration else {
-                    await desktop.invalidate(permit, reason: "admission-retired")
-                    throw MacDesktopAvailabilityCoordinator.AvailabilityError.executionClosed
-                }
+                try checkControl()
                 try Task.checkCancellation()
                 if provider == .cua {
                     guard let nodeHostWorker, await nodeHostWorker.supports(req.command) else {
@@ -259,7 +259,12 @@ actor MacNodeRuntime {
                         throw MacDesktopAvailabilityCoordinator.AvailabilityError.executionClosed
                     }
                     try Task.checkCancellation()
-                    response = await nodeHostWorker.invoke(req)
+                    try checkControl()
+                    if let desktopParent {
+                        response = await nodeHostWorker.invokeDesktopConsumer(req, parent: desktopParent)
+                    } else {
+                        response = await nodeHostWorker.invoke(req)
+                    }
                 } else {
                     try await desktop.validate(permit)
                     guard generation == self.computerInputReleaseGeneration else {
@@ -270,21 +275,64 @@ actor MacNodeRuntime {
                     if let action {
                         response = try await self.handleComputerActInvoke(req, params: action, desktopPermit: permit)
                     } else {
-                        response = try await self.handleScreenSnapshotInvoke(req, desktopPermit: permit)
+                        response = try await self.handleScreenSnapshotInvoke(req, services: services) {
+                            try desktop.validate(permit)
+                            try checkControl()
+                            try Task.checkCancellation()
+                        }
                     }
                 }
                 try await desktop.validate(permit)
             } catch {
+                if requiresControl, !self.computerControlEnabled() {
+                    await desktop.invalidate(permit, reason: "computer-disabled")
+                }
                 await desktop.finishInvocation(permit)
                 throw error
             }
             await desktop.finishInvocation(permit)
+            // Withhold pixels after revocation, but never report an acknowledged click as undelivered.
+            if desktopParent != nil, req.command == OpenClawScreenCommand.snapshot.rawValue {
+                try checkControl()
+            }
             return response
         } catch let error as OpenClawNodeError {
             return BridgeInvokeResponse(id: req.id, ok: false, error: error)
         } catch {
             return Self.errorResponse(req, code: .unavailable, message: error.localizedDescription)
         }
+    }
+
+    /// Closing must remain available after Computer Control is revoked.
+    private func closeDesktopExecution(
+        _ req: BridgeInvokeRequest,
+        executionId: String?,
+        desktop: MacDesktopAvailabilityCoordinator,
+        desktopParent: MacNodeDesktopParent?) async -> BridgeInvokeResponse
+    {
+        guard let id = executionId else {
+            return Self.errorResponse(
+                req,
+                code: .invalidRequest,
+                message: "INVALID_REQUEST: executionId required")
+        }
+        guard let permit = await desktop.beginClose(
+            executionId: id, reserveIfUnknown: desktopParent?.admissionSettled != true)
+        else {
+            return BridgeInvokeResponse(id: req.id, ok: true, payloadJSON: #"{"ok":true}"#)
+        }
+        await self.cancelDesktopInvokes(permits: [permit])
+        let response: BridgeInvokeResponse = if self.computerControlProvider() == .cua, let nodeHostWorker {
+            if let desktopParent {
+                await nodeHostWorker.invokeDesktopConsumer(req, parent: desktopParent)
+            } else {
+                await nodeHostWorker.invoke(req)
+            }
+        } else {
+            BridgeInvokeResponse(id: req.id, ok: true, payloadJSON: #"{"ok":true}"#)
+        }
+        await desktop.finishClose(permit, succeeded: response.ok)
+        return response
     }
 
     private func cancelDesktopInvokes(permits: [MacDesktopAvailabilityCoordinator.Permit]) async {
@@ -715,7 +763,8 @@ extension MacNodeRuntime {
 
     private func handleScreenSnapshotInvoke(
         _ req: BridgeInvokeRequest,
-        desktopPermit: MacDesktopAvailabilityCoordinator.Permit) async throws -> BridgeInvokeResponse
+        services: any MacNodeRuntimeMainActorServices,
+        checkScopeAllowed: @MainActor @Sendable () throws -> Void) async throws -> BridgeInvokeResponse
     {
         let params: MacNodeScreenSnapshotParams
         if let paramsJSON = req.paramsJSON {
@@ -727,7 +776,6 @@ extension MacNodeRuntime {
         } else {
             params = MacNodeScreenSnapshotParams()
         }
-        let services = await mainActorServices()
         let capturedAtMs = Int64(Date().timeIntervalSince1970 * 1000)
         let res: ScreenSnapshotResult
         do {
@@ -736,7 +784,7 @@ extension MacNodeRuntime {
                 maxWidth: params.maxWidth,
                 quality: params.quality,
                 format: params.format,
-                desktopPermit: desktopPermit)
+                checkScopeAllowed: checkScopeAllowed)
         } catch let error as OpenClawNodeError {
             throw error
         } catch ScreenSnapshotService.ScreenSnapshotError.noDisplays {

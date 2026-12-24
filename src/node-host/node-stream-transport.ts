@@ -6,6 +6,7 @@ import {
   buildCloudflareAccessHeaders,
   type CloudflareAccessCredentials,
 } from "../../packages/gateway-client/src/cloudflare-access.js";
+import { GatewayProtocolRequestError } from "../../packages/gateway-client/src/protocol-request.js";
 import {
   formatUnixGatewayUrl,
   parseUnixGatewayUrl,
@@ -16,7 +17,10 @@ import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { createLoopbackConnectOptions } from "../infra/loopback-connect.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { createLazyRuntimeNamedExport } from "../shared/lazy-runtime.js";
-import { NODE_STREAM_MAX_FRAME_BYTES } from "../shared/node-desktop-stream.js";
+import {
+  NATIVE_DESKTOP_PERMISSIONS,
+  NODE_STREAM_MAX_FRAME_BYTES,
+} from "../shared/node-desktop-stream.js";
 
 const loadWebSocketConstructor = createLazyRuntimeNamedExport(
   () => import("../../packages/gateway-client/src/websocket.js"),
@@ -61,6 +65,12 @@ export async function runNodeStreamTransport(params: {
   const socket = "stream" in params.target ? params.target.stream : new net.Socket();
   socket.pause();
   const diagnostics: NodeStreamDiagnostics = {};
+  // A supplied target can fail during the WebSocket handshake. Its error is
+  // available on socket.errored before attach and owned by the splice afterward.
+  const onStartupError = () => {
+    diagnostics.trigger ??= "target-error";
+  };
+  socket.once("error", onStartupError);
   let ws: WebSocket | undefined;
   const onAbort = () => {
     diagnostics.trigger ??= "owner-abort";
@@ -205,15 +215,24 @@ export async function runNodeStreamTransport(params: {
         }, RESUME_CHECK_MS);
         resumeTimer.unref?.();
       });
-      streamWs.once("close", () => finish("websocket-close"));
+      let permissionCloseCode: number | undefined;
+      const finishClose = () =>
+        finish(
+          "websocket-close",
+          permissionCloseCode ? new Error("Native desktop capture permission missing") : undefined,
+        );
+      streamWs.once("close", finishClose);
       streamWs.once("error", (error) => finish("websocket-error", error));
       socket.once("close", () => {
         diagnostics.trigger ??= "target-close";
         stopInbound();
-        if (socket.readableEnded && streamWs.readyState === WEBSOCKET_OPEN) {
+        if (
+          (socket.readableEnded || permissionCloseCode) &&
+          streamWs.readyState === WEBSOCKET_OPEN
+        ) {
           const retireUnacknowledged = () => {
             cancelCloseAck = undefined;
-            finish("websocket-close");
+            finishClose();
             if (
               streamWs.readyState === WEBSOCKET_OPEN ||
               streamWs.readyState === WEBSOCKET_CLOSING
@@ -221,8 +240,8 @@ export async function runNodeStreamTransport(params: {
               streamWs.terminate();
             }
           };
-          if (forwardedBytes === 0) {
-            streamWs.close();
+          if (permissionCloseCode || forwardedBytes === 0) {
+            streamWs.close(permissionCloseCode);
             const timer = setTimeout(retireUnacknowledged, STREAM_CLOSE_ACK_MS);
             cancelCloseAck = () => clearTimeout(timer);
             return;
@@ -257,7 +276,23 @@ export async function runNodeStreamTransport(params: {
           finish("target-close");
         }
       });
-      socket.once("error", (error) => finish("target-error", error));
+      socket.off("error", onStartupError);
+      socket.once("error", (error) => {
+        if (
+          params.metadata.auth === "paired-native" &&
+          error instanceof GatewayProtocolRequestError
+        ) {
+          permissionCloseCode = NATIVE_DESKTOP_PERMISSIONS.find(
+            (item) => item.code === error.code,
+          )?.closeCode;
+          if (permissionCloseCode) {
+            // Let the carrier acknowledge the refusal before invocation settlement retires it.
+            diagnostics.trigger = "target-error";
+            return;
+          }
+        }
+        finish("target-error", error);
+      });
     });
     void done.catch(() => undefined);
     const splice = {

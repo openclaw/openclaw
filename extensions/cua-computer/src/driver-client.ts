@@ -43,8 +43,9 @@ export const ScrollDirection = {
 } as const;
 export type ScrollDirection = (typeof ScrollDirection)[keyof typeof ScrollDirection];
 
-export type CuaDriverSession = Pick<DirectCuaDriverSession, keyof DirectCuaDriverSession> & {
+export type CuaDriverSession = Omit<DirectCuaDriverSession, "shutdownFailure" | "dispose"> & {
   readonly generation: string;
+  dispose(): Promise<void>;
   prepareAvailability?(): Promise<void>;
   prepareExecution?(signal?: AbortSignal, assertAuthority?: () => void): Promise<void>;
   resetAvailabilityCache(): void;
@@ -81,6 +82,7 @@ class DirectCuaDriverSession {
   private startPromise: Promise<void> | undefined;
   private started = false;
   private disposed = false;
+  shutdownFailure?: Error;
 
   constructor(private readonly sdk: CuaDriverSdk) {
     const unrestricted = sdk.SessionPermissionMode.Unrestricted;
@@ -123,8 +125,10 @@ class DirectCuaDriverSession {
   private async invoke<T>(
     signal: AbortSignal | undefined,
     operation: () => Promise<T>,
+    assertAuthority?: () => void,
   ): Promise<T> {
     await this.ensureSessionStarted(signal);
+    assertAuthority?.();
     return await operation();
   }
 
@@ -150,84 +154,121 @@ class DirectCuaDriverSession {
       this.session.getSessionState({ session: this.publicSession }, asyncOptions(signal)),
     );
   }
-  async getDesktopState(signal?: AbortSignal) {
-    return await this.invoke(signal, () => this.session.getDesktopState({}, asyncOptions(signal)));
+  async getDesktopState(signal?: AbortSignal, assertAuthority?: () => void) {
+    return await this.invoke(
+      signal,
+      () => this.session.getDesktopState({}, asyncOptions(signal)),
+      assertAuthority,
+    );
   }
-  async getScreenSize(signal?: AbortSignal) {
-    return await this.invoke(signal, () => this.session.getScreenSize({}, asyncOptions(signal)));
+  async getScreenSize(signal?: AbortSignal, assertAuthority?: () => void) {
+    return await this.invoke(
+      signal,
+      () => this.session.getScreenSize({}, asyncOptions(signal)),
+      assertAuthority,
+    );
   }
   async click(
     input: { x: number; y: number; button: ClickButton; count: number },
     signal?: AbortSignal,
+    assertAuthority?: () => void,
   ): Promise<CuaToolResult> {
-    return await this.invoke(signal, async () => {
-      try {
-        const action = await this.session.click(
-          {
-            position: this.sdk.ClickPosition.Coordinates.new({ x: input.x, y: input.y }),
-            deliveryMode: this.sdk.InputDeliveryMode.Foreground,
-            button: input.button,
-            count: input.count,
-            target: this.desktopTarget,
-          },
-          asyncOptions(signal),
-        );
-        return { text: "", images: [], isError: false, degraded: false, rawJson: "{}", action };
-      } catch (error) {
-        if (!this.sdk.DriverError.Tool.instanceOf(error)) {
-          throw error;
+    return await this.invoke(
+      signal,
+      async () => {
+        try {
+          const action = await this.session.click(
+            {
+              position: this.sdk.ClickPosition.Coordinates.new({ x: input.x, y: input.y }),
+              deliveryMode: this.sdk.InputDeliveryMode.Foreground,
+              button: input.button,
+              count: input.count,
+              target: this.desktopTarget,
+            },
+            asyncOptions(signal),
+          );
+          return { text: "", images: [], isError: false, degraded: false, rawJson: "{}", action };
+        } catch (error) {
+          if (!this.sdk.DriverError.Tool.instanceOf(error)) {
+            throw error;
+          }
+          return {
+            text: error.inner.message,
+            images: [],
+            isError: true,
+            degraded: false,
+            rawJson: "{}",
+            errorCode: error.inner.errorCode,
+          };
         }
-        return {
-          text: error.inner.message,
-          images: [],
-          isError: true,
-          degraded: false,
-          rawJson: "{}",
-          errorCode: error.inner.errorCode,
-        };
-      }
-    });
+      },
+      assertAuthority,
+    );
   }
   async drag(
     input: { fromX: number; fromY: number; toX: number; toY: number; durationMs?: bigint },
     signal?: AbortSignal,
+    assertAuthority?: () => void,
   ) {
-    return await this.invoke(signal, () =>
-      this.session.drag({ ...input, target: this.desktopTarget }, asyncOptions(signal)),
+    return await this.invoke(
+      signal,
+      () => this.session.drag({ ...input, target: this.desktopTarget }, asyncOptions(signal)),
+      assertAuthority,
     );
   }
-  async moveCursor(input: { x: number; y: number }, signal?: AbortSignal) {
-    return await this.invoke(signal, () =>
-      this.session.moveCursor({ ...input, target: this.desktopTarget }, asyncOptions(signal)),
+  async moveCursor(
+    input: { x: number; y: number },
+    signal?: AbortSignal,
+    assertAuthority?: () => void,
+  ) {
+    return await this.invoke(
+      signal,
+      () => this.session.moveCursor({ ...input, target: this.desktopTarget }, asyncOptions(signal)),
+      assertAuthority,
     );
   }
   async scroll(
     input: { x: number; y: number; direction: ScrollDirection; amount: bigint },
     signal?: AbortSignal,
+    assertAuthority?: () => void,
   ) {
-    return await this.invoke(signal, () =>
-      this.session.scroll(
-        {
-          ...input,
-          target: this.desktopTarget,
-          by: this.sdk.ScrollBy.Line,
-        },
-        asyncOptions(signal),
-      ),
+    return await this.invoke(
+      signal,
+      () =>
+        this.session.scroll(
+          {
+            ...input,
+            target: this.desktopTarget,
+            by: this.sdk.ScrollBy.Line,
+          },
+          asyncOptions(signal),
+        ),
+      assertAuthority,
     );
   }
-  async typeText(text: string, signal?: AbortSignal) {
-    return await this.invoke(signal, () =>
-      this.session.typeText({ text, target: this.desktopTarget }, asyncOptions(signal)),
+  async typeText(text: string, signal?: AbortSignal, assertAuthority?: () => void) {
+    return await this.invoke(
+      signal,
+      () => this.session.typeText({ text, target: this.desktopTarget }, asyncOptions(signal)),
+      assertAuthority,
     );
   }
-  async pressKey(input: { key: string; modifiers: string[] }, signal?: AbortSignal) {
-    return await this.invoke(signal, () =>
-      this.session.pressKey({ ...input, target: this.desktopTarget }, asyncOptions(signal)),
+  async pressKey(
+    input: { key: string; modifiers: string[] },
+    signal?: AbortSignal,
+    assertAuthority?: () => void,
+  ) {
+    return await this.invoke(
+      signal,
+      () => this.session.pressKey({ ...input, target: this.desktopTarget }, asyncOptions(signal)),
+      assertAuthority,
     );
   }
 
-  async dispose(): Promise<void> {
+  async dispose(mode: "terminal" | "expired" = "terminal"): Promise<void> {
+    if (this.shutdownFailure) {
+      throw this.shutdownFailure;
+    }
     if (this.disposed) {
       return;
     }
@@ -251,9 +292,19 @@ class DirectCuaDriverSession {
       failure ??= error;
     }
     try {
-      await this.runtime.shutdown();
+      // The direct SDK guarantees idempotent shutdown and drains admitted work.
+      // Retry only that drain, never session operations or desktop input.
+      await this.runtime.shutdown().catch(() => this.runtime.shutdown());
+      if (failure && mode === "terminal") {
+        process.emitWarning("CUA session cleanup failed, but the native runtime shut down.");
+        failure = undefined;
+      }
     } catch (error) {
-      failure ??= error;
+      this.shutdownFailure = new Error(
+        "COMPUTER_DRIVER_UNAVAILABLE: Native desktop shutdown failed. Restart the node host before reopening the desktop.",
+        { cause: error },
+      );
+      failure = this.shutdownFailure;
     }
     try {
       (this.runtime as CuaDriverLike & { uniffiDestroy?: () => void }).uniffiDestroy?.();
@@ -327,6 +378,9 @@ class LazyCuaDriverSession implements CuaDriverSession {
 
   private async requireRuntime(): Promise<DirectCuaDriverSession> {
     const runtime = this.resolveRuntime();
+    if (runtime?.shutdownFailure) {
+      throw runtime.shutdownFailure;
+    }
     if (runtime) {
       return runtime;
     }
@@ -379,10 +433,14 @@ class LazyCuaDriverSession implements CuaDriverSession {
         }
         assertActive();
         try {
-          await runtime.dispose();
+          await runtime.dispose("expired");
         } finally {
-          this.runtime = undefined;
-          this.generation = randomUUID();
+          // Keep a failed drain attached so both subsequent input and final close
+          // see the same refusal. Session errors after a confirmed drain can recover.
+          if (!runtime.shutdownFailure) {
+            this.runtime = undefined;
+            this.generation = randomUUID();
+          }
         }
         assertActive();
         this.runtime = new DirectCuaDriverSession(sdk);

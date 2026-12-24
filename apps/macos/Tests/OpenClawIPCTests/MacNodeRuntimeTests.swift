@@ -3,6 +3,7 @@ import Dispatch
 import Foundation
 import OpenClawIPC
 import OpenClawKit
+import Synchronization
 import Testing
 @testable import OpenClaw
 
@@ -19,6 +20,15 @@ struct MacNodeRuntimeTests {
         private(set) var invokedCommands: [String] = []
         private(set) var invokedRequests: [BridgeInvokeRequest] = []
         private(set) var cancelledRequests: [String] = []
+        private(set) var consumerRequests: [BridgeInvokeRequest] = []
+
+        func invokeDesktopConsumer(
+            _ request: BridgeInvokeRequest,
+            parent _: MacNodeDesktopParent) async -> BridgeInvokeResponse
+        {
+            self.consumerRequests.append(request)
+            return BridgeInvokeResponse(id: request.id, ok: true, payloadJSON: self.payloadJSON)
+        }
 
         init(
             commands: Set<String>,
@@ -170,9 +180,11 @@ struct MacNodeRuntimeTests {
         }()
 
         var permissionStates: [Capability: OpenClawPermissionState] = [:]
+        var afterPermissionCheck: (() -> Void)?
 
         func missingPermissions(_ capabilities: [Capability], disabled: [Capability]) async -> OpenClawNodeError? {
-            PermissionManager.missingPermission(capabilities.compactMap { capability in
+            defer { self.afterPermissionCheck?() }
+            return PermissionManager.missingPermission(capabilities.compactMap { capability in
                 if disabled.contains(capability) { return (capability, .disabledInOpenClaw) }
                 return self.permissionStates[capability].map { (capability, $0) }
             })
@@ -180,6 +192,7 @@ struct MacNodeRuntimeTests {
 
         var recordingBytes = 2
         var recordingPaths: [String] = []
+        var discoverDisplay: (() async -> Void)?
         var snapshotCallCount = 0
         var receivedSnapshotParams: MacNodeScreenSnapshotParams?
         var snapshotResult: ScreenSnapshotResult
@@ -230,9 +243,10 @@ struct MacNodeRuntimeTests {
             maxWidth: Int?,
             quality: Double?,
             format: OpenClawScreenSnapshotFormat?,
-            desktopPermit: MacDesktopAvailabilityCoordinator.Permit) async throws -> ScreenSnapshotResult
+            checkScopeAllowed: @MainActor @Sendable () throws -> Void) async throws -> ScreenSnapshotResult
         {
-            try self.desktopAvailability.validate(desktopPermit)
+            await self.discoverDisplay?()
+            try checkScopeAllowed()
             self.snapshotCallCount += 1
             self.snapshotCalledAtMs = Int64(Date().timeIntervalSince1970 * 1000)
             self.receivedSnapshotParams = MacNodeScreenSnapshotParams(
@@ -833,6 +847,169 @@ struct MacNodeRuntimeTests {
         #expect(result.ok == true)
         let object = try #require(JSONSerialization.jsonObject(with: Data(payloadJSON.utf8)) as? [String: Any])
         #expect(object.keys.sorted() == ["ok"])
+    }
+
+    @MainActor
+    @Test func `viewer cancellation during display discovery prevents capture`() async {
+        let services = MainActorServicesProbe()
+        let entered = AsyncTestGate()
+        let release = AsyncTestGate()
+        defer { release.open() }
+        services.discoverDisplay = {
+            entered.open()
+            await release.wait()
+        }
+        let runtime = MacNodeRuntime(
+            desktopAvailability: services.desktopAvailability,
+            makeMainActorServices: { services },
+            computerControlEnabled: { true },
+            computerControlProvider: { .peekaboo })
+        let parent = MacNodeDesktopParent(id: "viewer", processGeneration: UUID(), gatewayGeneration: 1)
+        let capture = Task {
+            await runtime.handleDesktopConsumerInvoke(
+                BridgeInvokeRequest(id: "capture", command: "screen.snapshot"), parent: parent)
+        }
+        await entered.wait()
+        capture.cancel()
+        release.open()
+        #expect(await !capture.value.ok)
+        #expect(services.snapshotCallCount == 0)
+    }
+
+    @MainActor
+    @Test func `rejected viewer captures do not exhaust desktop execution slots after unlock`() async {
+        let services = MainActorServicesProbe()
+        let runtime = MacNodeRuntime(
+            desktopAvailability: services.desktopAvailability,
+            makeMainActorServices: { services },
+            computerControlEnabled: { true },
+            computerControlProvider: { .peekaboo })
+        services.desktopPlatform.state = .locked
+        let generation = UUID()
+        for index in 0..<128 {
+            var parent = MacNodeDesktopParent(
+                id: "viewer-\(index)",
+                processGeneration: generation,
+                gatewayGeneration: 1)
+            let id = UUID().uuidString
+            let capture = BridgeInvokeRequest(
+                id: "capture", command: "screen.snapshot", paramsJSON: "{\"executionId\":\"\(id)\"}")
+            let rejected = await runtime.handleDesktopConsumerInvoke(capture, parent: parent)
+            #expect(rejected.error?.message.contains("COMPUTER_DESKTOP_LOCKED") == true)
+            parent.admissionSettled = true
+            let close = BridgeInvokeRequest(
+                id: "close",
+                command: "computer.act",
+                paramsJSON: "{\"executionId\":\"\(id)\",\"action\":\"__close_execution\"}")
+            #expect(await runtime.handleDesktopConsumerInvoke(close, parent: parent).ok)
+        }
+        services.desktopPlatform.state = .unlocked
+        #expect(await self.invoke(runtime, "after-unlock", "screen.snapshot").ok)
+        #expect(services.snapshotCallCount == 1)
+    }
+
+    @MainActor
+    @Test func `Peekaboo viewer input keeps its acknowledgement when Computer Control is disabled`() async {
+        let enabled = Mutex(true)
+        let entered = AsyncTestGate()
+        let release = AsyncTestGate()
+        defer { release.open() }
+        let services = MainActorServicesProbe(performEnteredGate: entered, allowPerformGate: release)
+        let runtime = MacNodeRuntime(
+            desktopAvailability: services.desktopAvailability,
+            makeMainActorServices: { services },
+            computerControlEnabled: { enabled.withLock { $0 } },
+            computerControlProvider: { .peekaboo })
+        let parent = MacNodeDesktopParent(id: "viewer", processGeneration: UUID(), gatewayGeneration: 1)
+        let request = BridgeInvokeRequest(
+            id: "viewer-click", command: "computer.act",
+            paramsJSON: #"{"action":"left_click","x":2,"y":3,"refWidth":10}"#)
+        let pending = Task { await runtime.handleDesktopConsumerInvoke(request, parent: parent) }
+        await entered.wait()
+        enabled.withLock { $0 = false }
+        release.open()
+
+        let response = await pending.value
+        #expect(response.ok)
+        #expect(response.payloadJSON == #"{"ok":true}"#)
+        let denied = await runtime.handleDesktopConsumerInvoke(request, parent: parent)
+        #expect(denied.error?.code == .permissionMissing)
+        #expect(services.performCallCount == 1)
+    }
+
+    @MainActor
+    @Test func `Peekaboo viewer snapshots require live Computer Control without changing standalone screenshots`() async {
+        let enabled = Mutex(false)
+        var revokeDuringCapture = false
+        let services = MainActorServicesProbe(snapshotInspection: { _, _, _, _ in
+            if revokeDuringCapture { enabled.withLock { $0 = false } }
+        })
+        let runtime = MacNodeRuntime(
+            desktopAvailability: services.desktopAvailability,
+            makeMainActorServices: { services },
+            computerControlEnabled: { enabled.withLock { $0 } },
+            computerControlProvider: { .peekaboo })
+        let parent = MacNodeDesktopParent(id: "viewer", processGeneration: UUID(), gatewayGeneration: 1)
+        let request = BridgeInvokeRequest(id: "viewer-capture", command: "screen.snapshot")
+
+        let denied = await runtime.handleDesktopConsumerInvoke(request, parent: parent)
+        #expect(denied.error?.details?.capabilities.contains("computerControl") == true)
+        #expect(services.snapshotCallCount == 0)
+        #expect(await self.invoke(runtime, "standalone", "screen.snapshot").ok)
+        #expect(services.snapshotCallCount == 1)
+
+        enabled.withLock { $0 = true }
+        services.afterPermissionCheck = { enabled.withLock { $0 = false } }
+        let retired = await runtime.handleDesktopConsumerInvoke(request, parent: parent)
+        #expect(retired.error?.code == .permissionMissing)
+        #expect(services.snapshotCallCount == 1)
+
+        services.afterPermissionCheck = nil
+        enabled.withLock { $0 = true }
+        #expect(await runtime.handleDesktopConsumerInvoke(request, parent: parent).ok)
+        revokeDuringCapture = true
+        let revoked = await runtime.handleDesktopConsumerInvoke(request, parent: parent)
+        #expect(revoked.error?.code == .permissionMissing)
+        #expect(revoked.payloadJSON == nil)
+        #expect(services.snapshotCallCount == 3)
+    }
+
+    @MainActor
+    @Test func `private CUA desktop uses the guarded consumer while agent commands retain their owner`() async {
+        let worker = ComputerProviderWorkerProbe(commands: ["screen.snapshot", "computer.act"])
+        let services = MainActorServicesProbe()
+        let runtime = MacNodeRuntime(
+            nodeHostWorker: worker,
+            desktopAvailability: services.desktopAvailability,
+            makeMainActorServices: { services },
+            computerControlEnabled: { true }, computerControlProvider: { .cua })
+        let parent = MacNodeDesktopParent(id: "viewer", processGeneration: UUID(), gatewayGeneration: 1)
+        let request = BridgeInvokeRequest(
+            id: "viewer-capture",
+            command: "screen.snapshot",
+            paramsJSON: #"{"executionId":"11111111-1111-4111-8111-111111111111"}"#)
+        #expect(await self.invoke(runtime, "agent-capture", "screen.snapshot").ok)
+        #expect(await runtime.handleDesktopConsumerInvoke(request, parent: parent).ok)
+        #expect(await worker.consumerRequests.map(\.command) == ["screen.snapshot"])
+        #expect(await worker.invokedCommands == ["screen.snapshot"])
+        #expect(services.snapshotCallCount == 0)
+        let close = BridgeInvokeRequest(
+            id: "viewer-close",
+            command: "computer.act",
+            paramsJSON: #"{"executionId":"11111111-1111-4111-8111-111111111111","action":"__close_execution"}"#)
+        #expect(await runtime.handleDesktopConsumerInvoke(close, parent: parent).ok)
+        #expect(await worker.consumerRequests.map(\.command) == ["screen.snapshot", "computer.act"])
+        #expect(await self.invoke(runtime, "agent-still-active", "screen.snapshot").ok)
+        #expect(await worker.invokedCommands == ["screen.snapshot", "screen.snapshot"])
+
+        services.permissionStates = [.screenRecording: .denied]
+        let denied = BridgeInvokeRequest(id: "denied", command: "screen.snapshot")
+        #expect(await !(runtime.handleDesktopConsumerInvoke(denied, parent: parent)).ok)
+        #expect(await worker.consumerRequests.count == 2)
+        services.permissionStates = [:]
+        services.desktopPlatform.state = .locked
+        #expect(await !(runtime.handleDesktopConsumerInvoke(denied, parent: parent)).ok)
+        #expect(await worker.consumerRequests.count == 2)
     }
 
     @Test func `provider selection owns both snapshot and action without cross-provider fallback`() async throws {

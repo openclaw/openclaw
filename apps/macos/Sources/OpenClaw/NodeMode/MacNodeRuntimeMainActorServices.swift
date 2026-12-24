@@ -12,7 +12,7 @@ protocol MacNodeRuntimeMainActorServices: Sendable {
         maxWidth: Int?,
         quality: Double?,
         format: OpenClawScreenSnapshotFormat?,
-        desktopPermit: MacDesktopAvailabilityCoordinator.Permit) async throws
+        checkScopeAllowed: @MainActor @Sendable () throws -> Void) async throws
         -> ScreenSnapshotResult
 
     func recordScreen(
@@ -53,16 +53,17 @@ final class LiveMacNodeRuntimeMainActorServices: MacNodeRuntimeMainActorServices
         maxWidth: Int?,
         quality: Double?,
         format: OpenClawScreenSnapshotFormat?,
-        desktopPermit: MacDesktopAvailabilityCoordinator.Permit) async throws
+        checkScopeAllowed: @MainActor @Sendable () throws -> Void) async throws
         -> ScreenSnapshotResult
     {
-        try self.desktopAvailability.validate(desktopPermit)
+        try checkScopeAllowed()
         let result = try await self.screenSnapshotter.snapshot(
             screenIndex: screenIndex,
             maxWidth: maxWidth,
             quality: quality,
-            format: format)
-        try self.desktopAvailability.validate(desktopPermit)
+            format: format,
+            checkScopeAllowed: checkScopeAllowed)
+        try checkScopeAllowed()
         return result
     }
 

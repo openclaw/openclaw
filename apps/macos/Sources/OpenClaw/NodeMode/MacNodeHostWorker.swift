@@ -2,6 +2,7 @@ import ConcurrencyExtras
 import CoreFoundation
 import Darwin
 import Foundation
+import OpenClawIPC
 import OpenClawKit
 import OpenClawProtocol
 import OSLog
@@ -56,16 +57,39 @@ struct MacNodeHostWorkerLaunch: Equatable, Sendable {
     }
 }
 
+struct MacNodeDesktopParent: Sendable {
+    let id: String
+    let processGeneration: UUID
+    let gatewayGeneration: UInt64
+    var admissionSettled = false
+}
+
 protocol MacNodeHostWorking: Sendable {
     func start(launch: MacNodeHostWorkerLaunch) async throws -> MacNodeHostManifest
     func supports(_ command: String) async -> Bool
     func invoke(_ request: BridgeInvokeRequest) async -> BridgeInvokeResponse
+    func invokeDesktopConsumer(_ request: BridgeInvokeRequest, parent: MacNodeDesktopParent) async
+        -> BridgeInvokeResponse
     func handleInput(invokeId: String, seq: Int, payloadJSON: String) async
     func cancel(invokeId: String) async
     func setRoute(_ route: GatewayNodeSessionRoute?, authorityGeneration: UInt64) async -> Bool
     func gatewayConnected(ifCurrentRoute route: GatewayNodeSessionRoute) async
 
     func stop() async
+}
+
+extension MacNodeHostWorking {
+    func invokeDesktopConsumer(
+        _ request: BridgeInvokeRequest,
+        parent _: MacNodeDesktopParent) async -> BridgeInvokeResponse
+    {
+        BridgeInvokeResponse(
+            id: request.id,
+            ok: false,
+            error: OpenClawNodeError(
+                code: .unavailable,
+                message: "UNAVAILABLE: native desktop consumer unavailable"))
+    }
 }
 
 /// Runs the canonical TypeScript node-host runtime as an app-owned JSONL worker.
@@ -81,7 +105,8 @@ final class MacNodeHostWorker: MacNodeHostWorking, @unchecked Sendable {
         case cancel
     }
 
-    private struct PendingInvoke {
+    private struct PendingInvoke: Sendable {
+        let request: BridgeInvokeRequest
         let cancellationState: LockIsolated<Bool>
         let processGeneration: UUID
         let gatewayGeneration: UInt64
@@ -124,6 +149,17 @@ final class MacNodeHostWorker: MacNodeHostWorking, @unchecked Sendable {
     private var routeAuthorityGeneration: UInt64 = 0
     private var startContinuation: CheckedContinuation<MacNodeHostManifest, Error>?
     private var pendingInvokes: [String: PendingInvoke] = [:]
+    private var nativeDesktopHandler: (@Sendable (MacNodeDesktopParent, BridgeInvokeRequest) async
+        -> BridgeInvokeResponse)?
+    private var nativeDesktopExecutions: [String: (id: String, parent: MacNodeDesktopParent)] = [:]
+    private var nativeDesktopTasks: [String: [String: Task<Void, Never>]] = [:]
+
+    func setNativeDesktopHandler(
+        _ handler: @escaping @Sendable (MacNodeDesktopParent, BridgeInvokeRequest) async -> BridgeInvokeResponse)
+    {
+        self.queue.sync { self.nativeDesktopHandler = handler }
+    }
+
     private var pendingInvokeControls: [String: [PendingInvokeControl]] = [:]
     private var pendingInvokeControlOrder: [String] = []
     private var startTimer: DispatchSourceTimer?
@@ -183,6 +219,20 @@ final class MacNodeHostWorker: MacNodeHostWorking, @unchecked Sendable {
     }
 
     func invoke(_ request: BridgeInvokeRequest) async -> BridgeInvokeResponse {
+        await self.invoke(request, desktopParent: nil)
+    }
+
+    func invokeDesktopConsumer(
+        _ request: BridgeInvokeRequest,
+        parent: MacNodeDesktopParent) async -> BridgeInvokeResponse
+    {
+        await self.invoke(request, desktopParent: parent)
+    }
+
+    private func invoke(
+        _ request: BridgeInvokeRequest,
+        desktopParent: MacNodeDesktopParent?) async -> BridgeInvokeResponse
+    {
         let cancellationState = LockIsolated(false)
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
@@ -202,6 +252,15 @@ final class MacNodeHostWorker: MacNodeHostWorking, @unchecked Sendable {
                             "UNAVAILABLE: node-host worker is not running"))
                         return
                     }
+                    if let desktopParent,
+                       desktopParent.processGeneration != processGeneration || desktopParent.gatewayGeneration != self
+                           .gatewayGeneration
+                    {
+                        continuation.resume(returning: Self.unavailableResponse(
+                            request.id,
+                            "UNAVAILABLE: desktop parent route changed"))
+                        return
+                    }
                     guard self.pendingInvokes[request.id] == nil else {
                         continuation.resume(returning: Self.unavailableResponse(
                             request.id,
@@ -209,6 +268,7 @@ final class MacNodeHostWorker: MacNodeHostWorking, @unchecked Sendable {
                         return
                     }
                     self.pendingInvokes[request.id] = PendingInvoke(
+                        request: request,
                         cancellationState: cancellationState,
                         processGeneration: processGeneration,
                         gatewayGeneration: self.gatewayGeneration,
@@ -223,11 +283,13 @@ final class MacNodeHostWorker: MacNodeHostWorking, @unchecked Sendable {
                             "timeoutMs": request.timeoutMs ?? NSNull(),
                             "idempotencyKey": request.idempotencyKey ?? NSNull(),
                         ]
-                        try self.enqueueWriteLocked([
-                            "type": "invoke",
+                        var frame: [String: Any] = [
+                            "type": desktopParent == nil ? "invoke" : "desktop-consumer",
                             "generation": self.gatewayGeneration,
                             "request": workerRequest,
-                        ])
+                        ]
+                        if let desktopParent { frame["parentInvokeId"] = desktopParent.id }
+                        try self.enqueueWriteLocked(frame)
                         for control in self.takePendingInvokeControlsLocked(invokeId: request.id) {
                             try self.enqueueInvokeControlLocked(control, invokeId: request.id)
                             if case .cancel = control {
@@ -327,6 +389,7 @@ final class MacNodeHostWorker: MacNodeHostWorking, @unchecked Sendable {
     }
 
     private func finishCancelledInvokeLocked(invokeId: String) {
+        self.closeNativeDesktopLocked(parentInvokeId: invokeId)
         self.pendingInvokes.removeValue(forKey: invokeId)?.continuation.resume(returning:
             Self.unavailableResponse(invokeId, "UNAVAILABLE: node-host worker invocation cancelled"))
     }
@@ -562,8 +625,14 @@ final class MacNodeHostWorker: MacNodeHostWorking, @unchecked Sendable {
 
     private func handleMessageLocked(_ message: [String: Any]) {
         let type = message["type"] as? String
-        if type == "invoke-result" || type == "node-event" || type == "gateway-request" {
+        if type == "invoke-result" || type == "node-event" || type == "gateway-request" || type == "native-desktop" ||
+            type == "native-desktop-cancel"
+        {
             guard (message["generation"] as? NSNumber)?.uint64Value == self.gatewayGeneration else { return }
+        }
+        if type == "native-desktop" || type == "native-desktop-cancel" {
+            self.handleNativeDesktopLocked(message)
+            return
         }
         switch type {
         case "ready", "manifest":
@@ -612,6 +681,7 @@ final class MacNodeHostWorker: MacNodeHostWorking, @unchecked Sendable {
                   let id = result["id"] as? String,
                   let pending = self.pendingInvokes.removeValue(forKey: id)
             else { return }
+            self.closeNativeDesktopLocked(parentInvokeId: id)
             pending.continuation.resume(returning: Self.decodeInvokeResponse(result, id: id))
         case "node-event":
             guard let event = message["event"] as? [String: Any],
@@ -659,6 +729,135 @@ final class MacNodeHostWorker: MacNodeHostWorking, @unchecked Sendable {
             self.logger.error("node-host worker rejected a protocol frame")
         default:
             break
+        }
+    }
+
+    private func handleNativeDesktopLocked(_ message: [String: Any]) {
+        guard let id = message["id"] as? String else { return }
+        if message["type"] as? String == "native-desktop-cancel" {
+            guard let parentID = message["parentInvokeId"] as? String,
+                  let parent = self.pendingInvokes[parentID],
+                  parent.processGeneration == self.processGeneration,
+                  parent.gatewayGeneration == self.gatewayGeneration else { return }
+            self.nativeDesktopTasks[parentID]?[id]?.cancel()
+            return
+        }
+        var admitted = false
+        defer {
+            if !admitted {
+                try? self.enqueueWriteLocked([
+                    "type": "native-desktop-response", "generation": self.gatewayGeneration,
+                    "id": id, "ok": false,
+                    "error": ["code": "UNAVAILABLE", "message": "Native desktop parent is unavailable"],
+                ])
+            }
+        }
+        guard let parentID = message["parentInvokeId"] as? String,
+              let executionID = message["executionId"] as? String,
+              UUID(uuidString: executionID) != nil,
+              let command = message["command"] as? String,
+              ["screen.snapshot", "computer.act", "close"].contains(command),
+              let parent = self.pendingInvokes[parentID],
+              parent.request.command == "desktop.stream",
+              !parent.cancellationState.value,
+              parent.processGeneration == self.processGeneration,
+              parent.gatewayGeneration == self.gatewayGeneration,
+              self.route != nil,
+              let handler = self.nativeDesktopHandler,
+              var params = message["params"] as? [String: Any]
+        else { return }
+        let current = self.nativeDesktopExecutions[parentID]
+        if let current, current.id != executionID { return }
+        let desktopParent = MacNodeDesktopParent(
+            id: parentID,
+            processGeneration: parent.processGeneration,
+            gatewayGeneration: parent.gatewayGeneration,
+            admissionSettled: command == "close" && current?.parent.admissionSettled == true)
+        self.nativeDesktopExecutions[parentID] = (executionID, desktopParent)
+        params["executionId"] = executionID
+        if command == "close" { params["action"] = "__close_execution" }
+        guard let data = try? JSONSerialization.data(withJSONObject: params),
+              let paramsJSON = String(data: data, encoding: .utf8) else { return }
+        let request = BridgeInvokeRequest(
+            id: id,
+            command: command == "close" ? "computer.act" : command,
+            paramsJSON: paramsJSON,
+            nodeId: parent.request.nodeId,
+            sessionKey: parent.request.sessionKey,
+            timeoutMs: 30000)
+        let closesExecution = request.command == "computer.act" &&
+            params["action"] as? String == "__close_execution"
+        let task = Task { [weak self] in
+            guard let self else { return }
+            let current = await self.onQueue {
+                self.pendingInvokes[parentID]?.cancellationState === parent.cancellationState &&
+                    self.processGeneration == parent.processGeneration &&
+                    self.gatewayGeneration == parent.gatewayGeneration
+            }
+            guard current, !Task.isCancelled else { return }
+            let result = await handler(desktopParent, request)
+            await self.onQueue {
+                self.nativeDesktopTasks[parentID]?.removeValue(forKey: id)
+                guard self.pendingInvokes[parentID]?.cancellationState === parent.cancellationState,
+                      self.processGeneration == parent.processGeneration,
+                      self.gatewayGeneration == parent.gatewayGeneration else { return }
+                if self.nativeDesktopExecutions[parentID]?.id == executionID {
+                    if closesExecution, result.ok {
+                        self.nativeDesktopExecutions.removeValue(forKey: parentID)
+                    } else if !closesExecution, self.nativeDesktopTasks[parentID]?.isEmpty == true {
+                        self.nativeDesktopExecutions[parentID]?.parent.admissionSettled = true
+                    }
+                }
+                let payload = result.payloadJSON.flatMap { text in
+                    text.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) }
+                } ?? result.payload.flatMap { value in
+                    (try? JSONEncoder().encode(value)).flatMap {
+                        try? JSONSerialization.jsonObject(with: $0)
+                    }
+                } ?? [:]
+                let error = Self.nativeDesktopError(closesExecution ? nil : result.error)
+                try? self.enqueueWriteLocked([
+                    "type": "native-desktop-response", "generation": parent.gatewayGeneration,
+                    "id": id, "ok": result.ok, "result": result.ok ? payload : [:], "error": error,
+                ])
+            }
+        }
+        self.nativeDesktopTasks[parentID, default: [:]][id] = task
+        admitted = true
+    }
+
+    static func nativeDesktopError(_ error: OpenClawNodeError?) -> [String: String] {
+        guard error?.code == .permissionMissing else {
+            return ["code": "UNAVAILABLE", "message": "Native desktop unavailable"]
+        }
+        let capabilities = error?.details?.capabilities ?? []
+        // Only the highest-priority state is known for a group of missing capabilities.
+        if capabilities.contains(Capability.computerControl.rawValue),
+           capabilities.count == 1 || error?.details?.state == .disabledInOpenClaw
+        {
+            return ["code": "COMPUTER_CONTROL_REQUIRED", "message": "Check Computer Control in OpenClaw"]
+        }
+        switch capabilities {
+        case [Capability.screenRecording.rawValue]:
+            return ["code": "SCREEN_RECORDING_REQUIRED", "message": "Check Screen Recording for OpenClaw"]
+        case [Capability.accessibility.rawValue]:
+            return ["code": "ACCESSIBILITY_REQUIRED", "message": "Check Accessibility for OpenClaw"]
+        case [Capability.eventPosting.rawValue]:
+            return ["code": "EVENT_POSTING_REQUIRED", "message": "Check Event Posting for OpenClaw"]
+        default:
+            return ["code": "PERMISSION_MISSING", "message": "Check desktop permissions in OpenClaw"]
+        }
+    }
+
+    private func closeNativeDesktopLocked(parentInvokeId: String) {
+        self.nativeDesktopTasks.removeValue(forKey: parentInvokeId)?.values.forEach { $0.cancel() }
+        guard let execution = self.nativeDesktopExecutions.removeValue(forKey: parentInvokeId),
+              let handler = self.nativeDesktopHandler else { return }
+        // Native close releases held input even after the worker or route has gone.
+        let params = "{\"executionId\":\"\(execution.id)\",\"action\":\"__close_execution\"}"
+        Task {
+            _ = await handler(execution.parent, BridgeInvokeRequest(
+                id: UUID().uuidString, command: "computer.act", paramsJSON: params))
         }
     }
 
@@ -850,6 +1049,7 @@ final class MacNodeHostWorker: MacNodeHostWorking, @unchecked Sendable {
         self.pendingInvokeControls.removeAll()
         self.pendingInvokeControlOrder.removeAll()
         for (id, invocation) in pending {
+            self.closeNativeDesktopLocked(parentInvokeId: id)
             invocation.continuation.resume(returning: Self.unavailableResponse(id, message))
         }
     }

@@ -7,6 +7,9 @@ import type { DesktopSizingMode } from "./desktop-panel-state.ts";
 import { openDesktopSocket } from "./desktop-socket.ts";
 import { observeNoVncFirstImage, type NoVncFirstImageHost } from "./novnc-first-image.ts";
 
+// Matches MAX_TEXT_BYTES in the native desktop-computer-rfb adapter.
+const MAX_NATIVE_CLIPBOARD_BYTES = 16 * 1024;
+
 export type DesktopDisconnectDetail = {
   clean: boolean;
   code?: number;
@@ -98,6 +101,7 @@ function createDesktopViewport(host: HTMLElement) {
 
 export type DesktopConnectionHandle = {
   readonly clipboardText?: string;
+  readonly rejectedPasteLimitKiB?: number;
   disconnect(): void;
   disableInput(): void;
   setPresented(presented: boolean): boolean;
@@ -140,6 +144,7 @@ export class DesktopClient {
     onConnect?: () => void;
     onClipboardChange?: () => void;
     platform?: string;
+    nativeInput?: boolean;
     onDisconnect?: (detail: DesktopDisconnectDetail) => void;
     onSecurityFailure?: (detail: DesktopSecurityFailureDetail) => void;
     canResize?: boolean;
@@ -170,6 +175,12 @@ export class DesktopClient {
     } catch (error) {
       viewport.dispose();
       throw error;
+    }
+    if (options.nativeInput) {
+      // noVNC encodes physical MetaLeft as Alt_L on Apple viewers; native input needs Meta.
+      const sendKey = rfb.sendKey.bind(rfb);
+      rfb.sendKey = (keysym, code, down) =>
+        sendKey(code === "MetaLeft" && keysym === 0xffe9 ? 0xffeb : keysym, code, down);
     }
     rfb.background = options.background ?? getComputedStyle(options.target).backgroundColor;
     // Authentication is not proof of a usable image; noVNC must not grab input yet.
@@ -210,6 +221,7 @@ export class DesktopClient {
     const heldKeys = new Map<string, KeyboardEvent>();
     const activePointers = new Set<number>();
     let clipboardText: string | undefined;
+    let pasteTooLarge = false;
     let copyRequested = false;
     const cancelCopy = () => {
       copyRequested = false;
@@ -280,7 +292,21 @@ export class DesktopClient {
       if (!event.clipboardData?.types.includes("text/plain")) {
         return;
       }
-      rfb.clipboardPasteFrom(event.clipboardData.getData("text/plain"));
+      let text = event.clipboardData.getData("text/plain");
+      if (options.nativeInput) {
+        // The native adapter reads UTF-8 bytes from noVNC's Latin-1 ClientCutText carrier.
+        const bytes = new TextEncoder().encode(text);
+        const rejected = bytes.length > MAX_NATIVE_CLIPBOARD_BYTES;
+        if (pasteTooLarge !== rejected) {
+          pasteTooLarge = rejected;
+          options.onClipboardChange?.();
+        }
+        if (rejected) {
+          return;
+        }
+        text = String.fromCharCode(...bytes);
+      }
+      rfb.clipboardPasteFrom(text);
       clipboardPress("v");
     };
     const trackPointerDown = (event: PointerEvent) => {
@@ -419,6 +445,9 @@ export class DesktopClient {
       get clipboardText() {
         return rfb.viewOnly ? undefined : clipboardText;
       },
+      get rejectedPasteLimitKiB() {
+        return !rfb.viewOnly && pasteTooLarge ? MAX_NATIVE_CLIPBOARD_BYTES / 1024 : undefined;
+      },
       disconnect,
       disableInput,
       setPresented: (value) => {
@@ -432,6 +461,7 @@ export class DesktopClient {
         if (!presented) {
           cancelCopy();
           clipboardText = undefined;
+          pasteTooLarge = false;
           releaseHeldKeys();
         }
         rfb.resizeSession = false;

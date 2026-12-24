@@ -146,14 +146,18 @@ final class MacNodeModeCoordinator: NSObject {
         let nodeHostWorker = MacNodeHostWorker(session: session) { generation in
             NotificationCenter.default.post(name: .openclawNodeHostWorkerFailed, object: NSNumber(value: generation))
         }
+        let runtime = MacNodeRuntime(
+            nodeHostWorker: nodeHostWorker,
+            canvasSurfaceUrl: { await session.currentCanvasHostUrl() },
+            refreshCanvasSurfaceUrl: { observedURL in
+                await session.refreshCanvasHostUrl(replacing: observedURL)
+            })
+        nodeHostWorker.setNativeDesktopHandler { parent, request in
+            await runtime.handleDesktopConsumerInvoke(request, parent: parent)
+        }
         self.init(
             session: session,
-            runtime: MacNodeRuntime(
-                nodeHostWorker: nodeHostWorker,
-                canvasSurfaceUrl: { await session.currentCanvasHostUrl() },
-                refreshCanvasSurfaceUrl: { observedURL in
-                    await session.refreshCanvasHostUrl(replacing: observedURL)
-                }),
+            runtime: runtime,
             selectionStore: .shared,
             nodeHostWorker: nodeHostWorker,
             presenceReporter: MacNodePresenceReporter(),

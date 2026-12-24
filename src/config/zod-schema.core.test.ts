@@ -32,6 +32,8 @@ describe("config schema regressions", () => {
   it("round-trips desktop host config and rejects unsafe or unknown fields", () => {
     const host = { enabled: true, managed: true, port: 5901, passwordFile: "/run/vnc/passwd" };
     expect(OpenClawSchema.parse({ desktop: { host } }).desktop).toStrictEqual({ host });
+    const native = { enabled: true, native: true };
+    expect(OpenClawSchema.parse({ desktop: { host: native } }).desktop?.host).toStrictEqual(native);
     expect(
       OpenClawSchema.safeParse({ desktop: { host: { enabled: true, port: 0 } } }).success,
     ).toBe(false);

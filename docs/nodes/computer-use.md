@@ -25,7 +25,15 @@ On an iOS or Android app that supports it, ask the agent to show the desktop. It
 
 Agents use the `screen` tool with `action: "desktop_show"` and an `environmentId`: `gateway`, `node:<nodeId>`, or the cloud environment ID.
 
-- Set up the screen sharing service first: macOS Screen Sharing, Windows TightVNC, or Linux TigerVNC. It must show the **same desktop** that the agent controls.
+For a Gateway or paired node, choose how to share the desktop:
+
+- **Native:** for a [paired node](/gateway/config-browser-ui-desktop#paired-node-desktops), upgrade the Gateway to a version that supports native sharing first. Enable [desktop sharing](/gateway/config-browser-ui-desktop#desktop) and set `desktop.host.native: true` on that computer. Use the signed OpenClaw app with Computer Control on macOS, or enable `cua-computer` in the interactive session on Windows or Linux (X11). Pairing does not grant OS permissions. Once authorized, you can view and control the desktop without a separate VNC password or macOS sign-in.
+- **VNC:** set up macOS Screen Sharing, Windows TightVNC, or Linux TigerVNC. Check that it shows the **same desktop** the agent controls. An existing server on port `5900` keeps priority and its usual authentication.
+
+Native sharing is off by default. It starts only when the default loopback port refuses the connection and you have not configured an external or managed server. The viewer requests fresh images and supports clicks, completed drags, scrolling, text, and shortcuts with letters or named keys. It cannot resize the desktop, hold arbitrary keys, or use digit or punctuation shortcuts.
+
+Keep these limits in mind:
+
 - A Gateway that runs as a service outside the graphical session may have no desktop to show.
 - Windows UAC screens and locked sessions may not be visible.
 - An Android connection saved with a TLS fingerprint cannot show the desktop.
@@ -155,6 +163,8 @@ For direct `node.invoke` calls:
 
 - Include an `executionId` UUID in the action parameters.
 - For CUA, use the same `executionId` in the preceding `screen.snapshot` call. Copy its `displayFrameId` into the action and its `width` into `refWidth`. A snapshot without an `executionId` cannot authorize later input.
+
+Providers registered with `registerComputerUseProvider` can set `supportsRevocableDesktop: true` if `snapshot` and `act` check `assertAuthority` immediately before the driver operation, including after queueing. A snapshot without an execution scope must never authorize input.
 
 For node implementers: descriptors declare `contractVersion: 2`. Invalid descriptors or results, including unknown fields, are rejected with `COMPUTER_CONTRACT_MISMATCH`. Results may include optional numeric `cursorX` and `cursorY`.
 

@@ -136,8 +136,8 @@ Agent names, emoji, and avatars are set in each agent's `identity`. See [Agent c
 ## Desktop
 
 Host Desktop shows the Gateway machine's screen in the Control UI. It is a Labs
-feature and is off by default. It can attach to a screen-sharing server on the
-Gateway, or start its own headless Linux desktop.
+feature and is off by default. It can use a native computer provider, attach to a
+screen-sharing server on the Gateway, or start a headless Linux desktop.
 
 To turn it on, open **Systems**, select the **Gateway host**, and choose **Enable
 desktop access in OpenClaw**. You need Gateway administrator access. You can also
@@ -160,11 +160,23 @@ use **Settings → Labs → Host Desktop**.
 | --------------------------- | ---------------- | --------------------------------------------------------------------------------------------------------- |
 | `desktop.host.enabled`      | off on a Gateway | Show **This machine** as a desktop source. `false` closes open viewers.                                   |
 | `desktop.host.managed`      | `false`          | Linux only. Start a private TigerVNC/XFCE desktop when someone opens it, and stop it when unused.         |
+| `desktop.host.native`       | `false`          | Allow the computer provider to share the desktop when the default VNC port refuses the connection.        |
 | `desktop.host.port`         | `5900`           | Port of an existing VNC server on `127.0.0.1`. Setting it turns off managed mode.                         |
 | `desktop.host.passwordFile` | unset            | UTF-8 file with the VNC password. Without it, the Control UI asks. Managed mode creates its own password. |
 
 Changes apply without a Gateway restart and close open viewers. OpenClaw never
 stops a VNC server it did not start.
+
+**Native sharing:** on the computer you want to share, enable desktop sharing
+and set `desktop.host.native: true`. The provider needs access to the graphical
+session and permission to capture the screen and send input. See
+[Computer use](/nodes/computer-use#show-the-desktop-on-a-phone).
+
+An existing VNC server on the default loopback port `5900` keeps priority.
+OpenClaw uses the native provider only if that port refuses the connection.
+Setting `port`, `passwordFile`, or enabling managed mode keeps the existing
+VNC route. A timeout, rejected password, or capture failure never switches
+the viewer to another desktop.
 
 **Managed Linux desktop:** install the packages first. On Debian or Ubuntu:
 
@@ -178,7 +190,7 @@ A VNC server already listening on port `5900` takes precedence over managed mode
 authentication. On Linux, use TigerVNC or `x11vnc`. GNOME Remote Desktop's VeNCrypt
 mode is not supported.
 
-**macOS:** enable **System Settings → General → Sharing → Screen Sharing**. If you
+**macOS Screen Sharing:** enable **System Settings → General → Sharing → Screen Sharing**. If you
 use Remote Management instead, give the account **Observe** and **Control**
 rights. Without them, a correct password is still rejected. `openclaw doctor` can
 offer to turn on Screen Sharing. macOS may then expose it on other network
@@ -215,8 +227,13 @@ workers, macOS, and Windows. Microphone forwarding is not supported.
 ### Paired node desktops
 
 A paired macOS, Windows, or Linux node can share its own desktop in the same
-panel. Sharing is on by default for nodes and uses a VNC server on the node's own
-loopback address. OpenClaw does not start one there.
+panel. Node sharing is on by default. Native capture requires a separate
+opt-in on the node. Otherwise, start a VNC server on the node's loopback
+address. OpenClaw only starts managed desktops on the Gateway.
+
+Before you enable native sharing on a paired node, upgrade the Gateway to a
+version that supports native desktop sharing. Older Gateways cannot open a
+native stream from an upgraded node. Keep using VNC until you upgrade.
 
 | Node                                                | Where to turn sharing on or off                          |
 | --------------------------------------------------- | -------------------------------------------------------- |
@@ -224,13 +241,15 @@ loopback address. OpenClaw does not start one there.
 | [Tauri companion](/platforms/linux#desktop-sharing) | **Settings → This computer → Capabilities**              |
 | CLI node                                            | `desktop.host.enabled` in the node's local config        |
 
-On macOS, also turn on **System Settings → General → Sharing → Screen Sharing**.
-**Computer Control** is separate. It controls agent screenshots and input.
+For native sharing on macOS, enable **Computer Control** and grant the signed
+OpenClaw app Screen Recording and Accessibility access. For VNC, turn on
+**System Settings → General → Sharing → Screen Sharing**.
 
 A choice made in a desktop app wins over that computer's local config.
 
-To use another port or a password file on a CLI node, edit its config and restart
-the node host:
+For native sharing on a CLI node, set `desktop.host.enabled` and
+`desktop.host.native` to `true` and restart the node host. To require VNC,
+set a port explicitly and restart the node host:
 
 ```json5
 {
@@ -244,7 +263,7 @@ the node host:
 }
 ```
 
-Without a password file, the Control UI asks for the password. macOS asks for an
+For VNC without a password file, the Control UI asks for the password. macOS asks for an
 account name and password. The panel keeps them in memory until you close it,
 select another desktop, or lose the Gateway connection.
 
@@ -262,5 +281,5 @@ If a node is missing from the picker, check that:
 - its pairing update is approved;
 - the Gateway does not deny `desktop.stream`.
 
-If the viewer cannot connect, check that the node's VNC server is listening on
-loopback.
+If the viewer cannot connect, check the native provider and its OS permissions.
+For VNC, check that the node's server is listening on loopback.

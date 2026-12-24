@@ -25,6 +25,11 @@ const enSystems = {
     noHostDesktopHint: "Refresh devices to check screen-sharing availability on this computer.",
     screenSharingDetected: "Screen Sharing is available",
     desktopDetected: "A desktop is available",
+    nativeDesktopSharing: "Native desktop sharing",
+    nativeDesktopMacHint:
+      "Enabling access lets Gateway administrators view and control this Mac without a separate sign-in. Turn on Computer Control and grant OpenClaw Screen Recording and Accessibility access on the Mac.",
+    nativeDesktopHint:
+      "Enabling access lets Gateway administrators view and control this desktop without a separate sign-in. The computer provider needs permission to capture the screen and send input in the active desktop session.",
     managedDesktopConfigured: "A managed desktop is configured",
     screenSharingNeeded: "Turn on Screen Sharing",
     desktopServerNeeded: "Set up a desktop server",

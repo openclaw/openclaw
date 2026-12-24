@@ -125,7 +125,9 @@ export async function installScriptedRfbServer(
       }
       send(data: Uint8Array): void {
         if (this.authenticated) {
-          if (data[0] === 4) {
+          if (data[0] === 6) {
+            events.push(`cut-text:${data.join(",")}`);
+          } else if (data[0] === 4) {
             const bytes = data.slice();
             if (
               bytes.length !== 8 ||
