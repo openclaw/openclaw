@@ -849,8 +849,14 @@ async function drainQueuedEntry(
         failedOutcomes.length === 0 &&
         !confirmedBatch,
       );
+    const returnedResultsProveClaims =
+      entry.preparedBatch.sourcePayloadCount <= 1 ||
+      resolveConfirmedDeliveryEvidence(
+        { results, payloadCount: entry.preparedBatch.sourcePayloadCount, payloadOutcomes },
+        entry,
+      ) !== undefined;
     let remainingProvenSucceeded =
-      !unprovenBatch && failedOutcomes.length === 0
+      !unprovenBatch && returnedResultsProveClaims && failedOutcomes.length === 0
         ? Math.max(0, results.length - settledViaResultCallback)
         : 0;
     const allFailedOutcomesPreSend =

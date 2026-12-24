@@ -660,6 +660,61 @@ describe("Tier 2 real routes: deliver-channel.ts & session-manager-append.ts", (
     expect(ops5).toEqual([{ effect_outcome: "confirmed_failed", in_flight_active: 0 }]);
   });
 
+  it.each([
+    { proof: "only the second part", indices: [1], outcome: "registered_unknown" },
+    { proof: "both parts", indices: [0, 1], outcome: "confirmed_succeeded" },
+  ])(
+    "queue recovery settles two dispatched parts as $outcome when the returned results prove $proof",
+    async ({ indices, outcome }) => {
+      const stateDir = makeTempDir("oc-qrec-returned-");
+      const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
+      const db = openOpenClawAgentDatabase({ env, agentId: "main" }).db as DatabaseSync;
+      seedAdoption(db, "entry-ret", "root-ret", "T_RET", Date.now());
+      await enqueueDelivery(
+        {
+          channel: "testchan",
+          to: "chat-ret",
+          payloads: [{ text: "part 1" }, { text: "part 2" }],
+        },
+        stateDir,
+      );
+      await runWithContinuationTurnContext(
+        { db, turnRunId: "T_RET", entryIds: ["entry-ret"], rootEntryIds: ["root-ret"] },
+        () =>
+          recoverPendingDeliveries({
+            cfg: {} as never,
+            stateDir,
+            deliver: (async (deliverParams: {
+              onPlatformSendDispatch?: () => Promise<void>;
+              onPayloadDeliveryOutcome?: (outcome: unknown) => void;
+            }) => {
+              await deliverParams.onPlatformSendDispatch?.();
+              await deliverParams.onPlatformSendDispatch?.();
+              return indices.map((index) => {
+                const result = { channel: "testchan", messageId: `msg-ret-${index}` };
+                deliverParams.onPayloadDeliveryOutcome?.({
+                  index,
+                  status: "sent",
+                  results: [result],
+                });
+                return result;
+              });
+            }) as never,
+            log: { info: () => {}, warn: () => {}, error: () => {} },
+          }),
+      );
+      const ops = db
+        .prepare(
+          `SELECT effect_outcome, in_flight_active FROM agent_effect_operations WHERE turn_run_id = 'T_RET' ORDER BY created_at ASC, rowid ASC`,
+        )
+        .all();
+      expect(ops).toEqual([
+        { effect_outcome: outcome, in_flight_active: 0 },
+        { effect_outcome: outcome, in_flight_active: 0 },
+      ]);
+    },
+  );
+
   it("C13_item6_part3_real_drainer_delivers_carried_not_sent_and_reelected_replacement_once", async () => {
     const { runGatewayAgentContinuationCustodyBoot } =
       await import("../../auto-reply/continuation/custody-boot.js");
