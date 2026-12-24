@@ -656,6 +656,16 @@ it("keeps only the public Claude usage address in billing details", () => {
   );
 });
 
+it("keeps only OpenRouter's public settings pages in provider details", () => {
+  const detail = (raw: string) =>
+    appendProviderErrorDetail("Failed.", raw, "rate_limit").split("\n\nError details: ")[1];
+  expect(
+    detail("Add 10 credits: https://openrouter.ai/settings/credits?utm_source=api&account=private"),
+  ).toBe("Add 10 credits: https://openrouter.ai/settings/credits");
+  expect(detail("See https://openrouter.ai/settings/keys/private")).toBe("See [url]");
+  expect(detail("See https://openrouter.ai.example/settings/credits")).toBe("See [url]");
+});
+
 it("strips IPv6, bracketed hosts, host ports and single-segment private paths", () => {
   for (const identifier of [
     "::1",

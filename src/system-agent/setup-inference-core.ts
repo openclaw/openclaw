@@ -320,7 +320,12 @@ export function describeSetupInferenceError(
   return connectionError
     ? { status: "unavailable", error: `${connectionError} No default model was changed.` }
     : {
-        status: described.reason ? SETUP_STATUS_BY_FAILOVER_REASON[described.reason] : "unknown",
+        status:
+          described.reason === "route_unavailable"
+            ? "unavailable"
+            : described.reason
+              ? SETUP_STATUS_BY_FAILOVER_REASON[described.reason]
+              : "unknown",
         error: described.message,
       };
 }

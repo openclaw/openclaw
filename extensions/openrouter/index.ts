@@ -494,6 +494,10 @@ export default defineSingleProviderPluginEntry({
         ) {
           return "billing";
         }
+        // The model exists; the account's privacy settings exclude every endpoint that serves it.
+        if (/\bno endpoints\b[^]*\bdata policy\b/i.test(errorMessage)) {
+          return "route_unavailable";
+        }
         return /provider returned error/i.test(errorMessage) ? "timeout" : undefined;
       },
       buildReplayPolicy: ({ modelId }) => ({

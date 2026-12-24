@@ -410,7 +410,9 @@ export function appendProviderErrorDetail(
   return appendSanitizedErrorDetail(copy, message, shared);
 }
 
-const CLAUDE_USAGE_ADDRESS = " claude.ai/settings/usage ";
+/** Public pages a provider sends people to. A query string can identify the account, so it goes. */
+const PUBLIC_SETTINGS_ADDRESS =
+  /( claude\.ai\/settings\/usage |https:\/\/openrouter\.ai\/settings\/(?:credits|privacy)\b)(?:\?\S*)?/u;
 
 function appendSanitizedErrorDetail(
   copy: string,
@@ -423,9 +425,9 @@ function appendSanitizedErrorDetail(
       : shared
         ? sanitizeSharedErrorMessage(message)
         : sanitizeProviderErrorMessage(message)
-            .split(CLAUDE_USAGE_ADDRESS)
-            .map(stripIdentifiers)
-            .join(CLAUDE_USAGE_ADDRESS);
+            .split(PUBLIC_SETTINGS_ADDRESS)
+            .map((part, index) => (index % 2 ? part : stripIdentifiers(part)))
+            .join("");
   return !detail ||
     copy.includes(ERROR_DETAILS_SEPARATOR) ||
     copy.includes(detail) ||
