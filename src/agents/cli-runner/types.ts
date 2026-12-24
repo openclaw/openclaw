@@ -153,6 +153,7 @@ export type CliSecretInput = SpawnSecretInput & {
 
 type CliPreparedBackend = Awaited<ReturnType<typeof prepareCliBundleMcpConfig>> & {
   resetEnv?: readonly string[];
+  skillEnv?: import("../../skills/runtime/env-overrides.js").SkillEnv;
   backendPreparedEnv?: Record<string, string>;
   closeLiveSession?: (
     reason: import("../../plugins/cli-backend.types.js").CliBackendLiveSessionCloseReason,

@@ -1,83 +1,75 @@
-import { expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { resolvePreparedExecEnvironment } from "../../agents/bash-tools.exec-request-preparation.js";
 import { resolveCliChildEnv } from "../../agents/cli-runner/execution-env.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { withEnv } from "../../test-utils/env.js";
-import { applySkillEnvOverridesFromSnapshot, getActiveSkillEnvOverlay } from "./env-overrides.js";
+import type { SkillSnapshot } from "../types.js";
+import { resolveSkillEnvFromSnapshot, type SkillEnv } from "./env-overrides.js";
 
 const TOKEN_KEY = "OPENCLAW_OVERLAY_FIXTURE_TOKEN";
 const URL_KEY = "OPENCLAW_OVERLAY_FIXTURE_URL";
 
-function childEnvs() {
+afterEach(() => vi.restoreAllMocks());
+
+function resolveEnv(
+  skills: SkillSnapshot["skills"],
+  entries: NonNullable<NonNullable<OpenClawConfig["skills"]>["entries"]>,
+) {
+  return resolveSkillEnvFromSnapshot({
+    snapshot: { prompt: "", skills },
+    config: { skills: { entries } },
+  });
+}
+
+function childEnvs(skillEnv: SkillEnv | undefined) {
   return [
-    resolveCliChildEnv({ backend: { command: "fixture-cli" } }).env,
+    resolveCliChildEnv({ backend: { command: "fixture-cli" }, skillEnv }).env,
     resolvePreparedExecEnvironment({
       execParams: { command: "true" },
       host: "gateway",
       defaultPathPrepend: [],
+      skillEnv,
       warnings: [],
     }).env,
   ];
 }
 
-it("keeps skill env out of process.env and hands it to CLI and exec children until restore", () => {
+it("hands skill env only to the CLI and exec children it was resolved for", () => {
   withEnv({ [TOKEN_KEY]: undefined, [URL_KEY]: undefined }, () => {
-    const restore = applySkillEnvOverridesFromSnapshot({
-      snapshot: {
-        prompt: "",
-        skills: [{ name: "overlay-fixture", primaryEnv: TOKEN_KEY, requiredEnv: [TOKEN_KEY] }],
-      },
-      config: {
-        skills: {
-          entries: {
-            "overlay-fixture": {
-              apiKey: "fixture-token", // pragma: allowlist secret
-              env: { [URL_KEY]: "https://overlay.example.test" },
-            },
-          },
+    const skillEnv = resolveEnv(
+      [{ name: "overlay-fixture", primaryEnv: TOKEN_KEY, requiredEnv: [TOKEN_KEY] }],
+      {
+        "overlay-fixture": {
+          apiKey: "fixture-token", // pragma: allowlist secret
+          env: { [URL_KEY]: "https://overlay.example.test" },
         },
       },
-    });
-    try {
-      expect(process.env[TOKEN_KEY]).toBeUndefined();
-      expect(process.env[URL_KEY]).toBeUndefined();
-      for (const env of childEnvs()) {
-        expect(env[TOKEN_KEY]).toBe("fixture-token");
-        expect(env[URL_KEY]).toBe("https://overlay.example.test");
-      }
-    } finally {
-      restore();
+    );
+    for (const env of childEnvs(skillEnv)) {
+      expect(env[TOKEN_KEY]).toBe("fixture-token");
+      expect(env[URL_KEY]).toBe("https://overlay.example.test");
     }
-    for (const env of childEnvs()) {
+    for (const env of [process.env, ...childEnvs(undefined)]) {
       expect(env[TOKEN_KEY]).toBeUndefined();
       expect(env[URL_KEY]).toBeUndefined();
     }
   });
 });
 
-it("lets a host value set during the run win over the active skill value", () => {
-  withEnv({ [TOKEN_KEY]: undefined, [URL_KEY]: undefined }, () => {
-    const restore = applySkillEnvOverridesFromSnapshot({
-      snapshot: { prompt: "", skills: [{ name: "overlay-fixture" }] },
-      config: {
-        skills: {
-          entries: { "overlay-fixture": { env: { [URL_KEY]: "https://skill.example.test" } } },
-        },
-      },
+it("lets a host value set during the run win over the skill value", () => {
+  withEnv({ [URL_KEY]: undefined }, () => {
+    const skillEnv = resolveEnv([{ name: "overlay-fixture" }], {
+      "overlay-fixture": { env: { [URL_KEY]: "https://skill.example.test" } },
     });
-    try {
-      process.env[URL_KEY] = "https://host.example.test";
-      for (const env of childEnvs()) {
-        expect(env[URL_KEY]).toBe("https://host.example.test");
-      }
-    } finally {
-      restore();
+    process.env[URL_KEY] = "https://host.example.test";
+    for (const env of childEnvs(skillEnv)) {
+      expect(env[URL_KEY]).toBe("https://host.example.test");
     }
-    expect(process.env[URL_KEY]).toBe("https://host.example.test");
   });
 });
 
-it("rejects malformed skill env names before publishing the overlay", () => {
-  const malformedEnv = Object.assign(Object.create(null) as Record<string, string>, {
+it("rejects malformed skill env names", () => {
+  const env = Object.assign(Object.create(null) as Record<string, string>, {
     "BAD=KEY": "1",
     "BAD KEY": "1",
     "BAD\0KEY": "1",
@@ -86,193 +78,81 @@ it("rejects malformed skill env names before publishing the overlay", () => {
     [URL_KEY]: "https://valid.example.test",
   });
   withEnv({ [URL_KEY]: undefined }, () => {
-    const restore = applySkillEnvOverridesFromSnapshot({
-      snapshot: {
-        prompt: "",
-        skills: [
-          { name: "malformed-fixture", primaryEnv: "BAD=PRIMARY", requiredEnv: ["BAD=REQ"] },
-        ],
-      },
-      config: {
-        skills: {
-          entries: {
-            "malformed-fixture": {
-              apiKey: "ignored-token", // pragma: allowlist secret
-              env: malformedEnv,
-            },
-          },
+    const skillEnv = resolveEnv(
+      [{ name: "malformed-fixture", primaryEnv: "BAD=PRIMARY", requiredEnv: ["BAD=REQ"] }],
+      {
+        "malformed-fixture": {
+          apiKey: "ignored-token", // pragma: allowlist secret
+          env,
         },
       },
-    });
-    try {
-      const overlay = getActiveSkillEnvOverlay();
-      expect(overlay[URL_KEY]).toBe("https://valid.example.test");
-      expect(Object.keys(overlay)).toEqual([URL_KEY]);
-      for (const env of childEnvs()) {
-        expect(env[URL_KEY]).toBe("https://valid.example.test");
-        expect(Object.hasOwn(env, "BAD=KEY")).toBe(false);
-        expect(Object.hasOwn(env, "BAD KEY")).toBe(false);
-        expect(Object.hasOwn(env, "BAD\0KEY")).toBe(false);
-        expect(Object.hasOwn(env, "123_BAD")).toBe(false);
-        expect(Object.hasOwn(env, "BAD=PRIMARY")).toBe(false);
-      }
-    } finally {
-      restore();
-    }
+    );
+    expect(Object.entries(skillEnv)).toEqual([[URL_KEY, "https://valid.example.test"]]);
   });
 });
 
-it("preserves the first acquired skill value and host precedence for Windows case aliases", () => {
+it("keeps the run's first skill value and host precedence for Windows case aliases", () => {
   const lowerKey = "openclaw_win_alias_fixture";
   const upperKey = "OPENCLAW_WIN_ALIAS_FIXTURE";
-  const originalDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
-  Object.defineProperty(process, "platform", { value: "win32", configurable: true });
-  try {
-    withEnv({ [lowerKey]: undefined, [upperKey]: undefined }, () => {
-      const restoreFirst = applySkillEnvOverridesFromSnapshot({
-        snapshot: { prompt: "", skills: [{ name: "first-win-skill" }] },
-        config: {
-          skills: {
-            entries: { "first-win-skill": { env: { [lowerKey]: "first" } } },
-          },
-        },
-      });
-      const restoreSecond = applySkillEnvOverridesFromSnapshot({
-        snapshot: { prompt: "", skills: [{ name: "second-win-skill" }] },
-        config: {
-          skills: {
-            entries: { "second-win-skill": { env: { [upperKey]: "second" } } },
-          },
-        },
-      });
-      let releasedFirst = false;
-      try {
-        expect(getActiveSkillEnvOverlay()).toEqual({ [lowerKey]: "first" });
-        for (const env of childEnvs()) {
-          expect(env[lowerKey]).toBe("first");
-          expect(Object.hasOwn(env, upperKey)).toBe(false);
-        }
-
-        restoreFirst();
-        releasedFirst = true;
-        expect(getActiveSkillEnvOverlay()).toEqual({ [lowerKey]: "first" });
-
-        process.env[upperKey] = "host";
-        for (const env of childEnvs()) {
-          expect(env[upperKey]).toBe("host");
-          expect(Object.hasOwn(env, lowerKey)).toBe(false);
-        }
-      } finally {
-        if (!releasedFirst) {
-          restoreFirst();
-        }
-        restoreSecond();
-      }
-      expect(Object.keys(getActiveSkillEnvOverlay())).not.toContain(lowerKey);
-      expect(Object.keys(getActiveSkillEnvOverlay())).not.toContain(upperKey);
+  vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+  withEnv({ [lowerKey]: undefined, [upperKey]: undefined }, () => {
+    const skillEnv = resolveEnv([{ name: "first-win-skill" }, { name: "second-win-skill" }], {
+      "first-win-skill": { env: { [lowerKey]: "first" } },
+      "second-win-skill": { env: { [upperKey]: "second" } },
     });
-  } finally {
-    if (originalDescriptor) {
-      Object.defineProperty(process, "platform", originalDescriptor);
+    expect(skillEnv).toEqual({ [lowerKey]: "first" });
+
+    process.env[upperKey] = "host";
+    for (const env of childEnvs(skillEnv)) {
+      expect(env[upperKey]).toBe("host");
+      expect(Object.hasOwn(env, lowerKey)).toBe(false);
     }
-  }
+  });
 });
 
 it("uses Windows case equivalence when admitting declared skill secrets", () => {
   const upperSecretKey = "OPENCLAW_WIN_SERVICE_API_KEY";
   const lowerSecretKey = "openclaw_win_service_api_key";
-  const originalDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
-  Object.defineProperty(process, "platform", { value: "win32", configurable: true });
-  try {
-    withEnv({ [upperSecretKey]: undefined, [lowerSecretKey]: undefined }, () => {
-      const restore = applySkillEnvOverridesFromSnapshot({
-        snapshot: {
-          prompt: "",
-          skills: [
-            {
-              name: "win-secret-skill",
-              primaryEnv: upperSecretKey,
-              requiredEnv: [upperSecretKey],
-            },
-          ],
+  vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+  withEnv({ [upperSecretKey]: undefined, [lowerSecretKey]: undefined }, () => {
+    const skillEnv = resolveEnv(
+      [{ name: "win-secret-skill", primaryEnv: upperSecretKey, requiredEnv: [upperSecretKey] }],
+      {
+        "win-secret-skill": {
+          apiKey: "fallback-key", // pragma: allowlist secret
+          env: { [lowerSecretKey]: "override-key" }, // pragma: allowlist secret
         },
-        config: {
-          skills: {
-            entries: {
-              "win-secret-skill": {
-                apiKey: "fallback-key", // pragma: allowlist secret
-                env: { [lowerSecretKey]: "override-key" }, // pragma: allowlist secret
-              },
-            },
-          },
-        },
-      });
-      try {
-        expect(getActiveSkillEnvOverlay()).toEqual({ [lowerSecretKey]: "override-key" });
-        for (const env of childEnvs()) {
-          expect(env[lowerSecretKey]).toBe("override-key");
-        }
-      } finally {
-        restore();
-      }
-    });
-  } finally {
-    if (originalDescriptor) {
-      Object.defineProperty(process, "platform", originalDescriptor);
+      },
+    );
+    expect(skillEnv).toEqual({ [lowerSecretKey]: "override-key" });
+    for (const env of childEnvs(skillEnv)) {
+      expect(env[lowerSecretKey]).toBe("override-key");
     }
-  }
+  });
 });
 
 it("clears Windows skill-secret aliases in resolveCliChildEnv while preserving preserve/selected-auth rules", () => {
   const upperKey = "ANTHROPIC_API_KEY";
   const lowerKey = "anthropic_api_key";
   const preserveVar = "OPENCLAW_LIVE_CLI_BACKEND_PRESERVE_ENV";
-  const originalDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
-  Object.defineProperty(process, "platform", { value: "win32", configurable: true });
-  try {
-    withEnv({ [upperKey]: undefined, [lowerKey]: undefined, [preserveVar]: undefined }, () => {
-      const restore = applySkillEnvOverridesFromSnapshot({
-        snapshot: {
-          prompt: "",
-          skills: [{ name: "claude-skill", primaryEnv: upperKey, requiredEnv: [upperKey] }],
-        },
-        config: {
-          skills: {
-            entries: {
-              "claude-skill": {
-                apiKey: "fallback-key", // pragma: allowlist secret
-                env: { [lowerKey]: "skill-key" }, // pragma: allowlist secret
-              },
-            },
-          },
-        },
-      });
-      try {
-        const cleared = resolveCliChildEnv({
-          backend: { command: "claude", clearEnv: [upperKey] },
-        }).env;
-        expect(Object.hasOwn(cleared, lowerKey)).toBe(false);
-        expect(Object.hasOwn(cleared, upperKey)).toBe(false);
+  vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+  withEnv({ [upperKey]: undefined, [lowerKey]: undefined, [preserveVar]: undefined }, () => {
+    const claude = {
+      backend: { command: "claude", clearEnv: [upperKey] },
+      skillEnv: { [lowerKey]: "skill-key" }, // pragma: allowlist secret
+    };
+    const cleared = resolveCliChildEnv(claude).env;
+    expect(Object.hasOwn(cleared, lowerKey)).toBe(false);
+    expect(Object.hasOwn(cleared, upperKey)).toBe(false);
 
-        process.env[preserveVar] = JSON.stringify([upperKey]);
-        const preserved = resolveCliChildEnv({
-          backend: { command: "claude", clearEnv: [upperKey] },
-        }).env;
-        expect(preserved[lowerKey]).toBe("skill-key");
+    process.env[preserveVar] = JSON.stringify([upperKey]);
+    expect(resolveCliChildEnv(claude).env[lowerKey]).toBe("skill-key");
 
-        const selected = resolveCliChildEnv({
-          backend: { command: "claude", clearEnv: [upperKey] },
-          env: { [upperKey]: "selected-key" }, // pragma: allowlist secret
-        }).env;
-        expect(Object.hasOwn(selected, lowerKey)).toBe(false);
-        expect(selected[upperKey]).toBe("selected-key");
-      } finally {
-        restore();
-      }
-    });
-  } finally {
-    if (originalDescriptor) {
-      Object.defineProperty(process, "platform", originalDescriptor);
-    }
-  }
+    const selected = resolveCliChildEnv({
+      ...claude,
+      env: { [upperKey]: "selected-key" }, // pragma: allowlist secret
+    }).env;
+    expect(Object.hasOwn(selected, lowerKey)).toBe(false);
+    expect(selected[upperKey]).toBe("selected-key");
+  });
 });

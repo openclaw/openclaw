@@ -3409,7 +3409,12 @@ describe("prepareCliRunContext", () => {
       cliSessionBinding,
       cliSessionId: testCase.sessionId,
       controlOperation: testCase.controlOperation,
+      config: { skills: { entries: { fixture: { env: { SKILL_FIXTURE_URL: "own" } } } } },
+      skillsSnapshot: { prompt: "", skills: [{ name: "fixture" }] },
     });
+    expect(context.preparedBackend.skillEnv).toEqual(
+      testCase.controlOperation ? undefined : { SKILL_FIXTURE_URL: "own" },
+    );
 
     const transcriptArgs = { sessionId: testCase.sessionId, workspaceDir: dir };
     if (testCase.checksTranscript) {
@@ -3507,6 +3512,60 @@ describe("prepareCliRunContext", () => {
     });
 
     expect(context.reusableCliSession).toEqual(expected);
+  });
+
+  it("keeps overlapping runs on their own skill settings", async () => {
+    vi.stubEnv("SHARED_FIXTURE_API_KEY", undefined);
+    vi.stubEnv("FIRST_FIXTURE_URL", undefined);
+    const childEnvs: Record<string, string | undefined>[] = [];
+    let duringFirst: (() => Promise<unknown>) | undefined;
+    setCliBackendForPrepareTest({
+      command: process.execPath,
+      prepareExecution: async () => ({
+        async *executeV2({ env }) {
+          childEnvs.push({ key: env.SHARED_FIXTURE_API_KEY, url: env.FIRST_FIXTURE_URL });
+          const nested = duringFirst;
+          duringFirst = undefined;
+          await nested?.();
+          yield { type: "result", subtype: "success", result: "done", session_id: randomUUID() };
+        },
+      }),
+    });
+    const { runPreparedCliAgent } = await import("../cli-runner.js");
+    const run = async (session: string, skill: string, apiKey: string) =>
+      await runPreparedCliAgent(
+        await fixture.prepare({
+          provider: "claude-cli",
+          model: "opus",
+          runId: session,
+          sessionId: session,
+          sessionKey: `agent:main:${session}`,
+          timeoutMs: 30_000,
+          config: {
+            skills: {
+              entries: {
+                first: { apiKey, env: { FIRST_FIXTURE_URL: "first-only" } },
+                second: { apiKey },
+              },
+            },
+          },
+          skillsSnapshot: {
+            prompt: "",
+            skills: [{ name: skill, primaryEnv: "SHARED_FIXTURE_API_KEY" }],
+          },
+        }),
+      );
+    duringFirst = async () => {
+      await run("other-agent", "second", "second-account");
+      await run("key-replaced", "first", "replaced-key");
+    };
+    await run("long-running", "first", "original-key");
+
+    expect(childEnvs).toEqual([
+      { key: "original-key", url: "first-only" },
+      { key: "second-account", url: undefined },
+      { key: "replaced-key", url: "first-only" },
+    ]);
   });
 
   it("keeps old-account history private after replacement and native-session clear", async () => {
