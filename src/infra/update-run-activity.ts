@@ -106,8 +106,7 @@ function previousReleaseSelected(prefix: string, previous: string) {
   }
 }
 
-function migrationTrial(canWait: boolean) {
-  const prefix = servingTrialPrefix();
+function migrationTrial(prefix: string, scope: "database" | "process" | "launcher") {
   let trial: Trial | GitReleaseTrial;
   try {
     trial = readJsonSync<Trial | GitReleaseTrial>(releaseTrialPath(prefix));
@@ -124,7 +123,7 @@ function migrationTrial(canWait: boolean) {
   if (pending && previousReleaseSelected(prefix, trial.previous)) {
     return undefined;
   }
-  if (trial.config) {
+  if (scope !== "database" && trial.config) {
     const selection = resolveLauncherConfig();
     if (
       selection &&
@@ -134,7 +133,7 @@ function migrationTrial(canWait: boolean) {
       return undefined;
     }
   }
-  if (canWait && "phase" in trial && trial.phase === "trial") {
+  if (scope === "launcher" && "phase" in trial && trial.phase === "trial") {
     return { prefix, runId: trial.runId };
   }
   throw new Error(
@@ -142,14 +141,20 @@ function migrationTrial(canWait: boolean) {
   );
 }
 
-export function assertReleaseTrialSettledForMigration(): void {
-  migrationTrial(false);
+export function assertReleaseTrialSettledForMigration(stateDir?: string): void {
+  const owner = stateDir && resolveGitReleasePrefix({ OPENCLAW_STATE_DIR: stateDir });
+  if (owner) {
+    migrationTrial(owner, "database");
+  }
+  const serving = servingTrialPrefix();
+  if (serving !== owner) {
+    migrationTrial(serving, "process");
+  }
 }
 
 export function pendingReleaseTrial(signal: AbortSignal) {
-  const active = migrationTrial(
-    process.env.OPENCLAW_LAUNCHER_IPC === "1" && typeof process.send === "function",
-  );
+  const managed = process.env.OPENCLAW_LAUNCHER_IPC === "1" && typeof process.send === "function";
+  const active = migrationTrial(servingTrialPrefix(), managed ? "launcher" : "process");
   if (!active) {
     return undefined;
   }

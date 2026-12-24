@@ -638,7 +638,13 @@ describe("Workboard SQLite schema admission", () => {
     fs.mkdirSync(previous, { recursive: true });
     fs.mkdirSync(target, { recursive: true });
     fs.symlinkSync(previous, slot, "junction");
-    const receipt = { v: 2, runId: "test-run", target, previous };
+    const receipt = {
+      v: 2,
+      runId: "test-run",
+      target,
+      previous,
+      config: path.join(state, "owner.json"),
+    };
     fs.writeFileSync(trialFile, JSON.stringify({ target, previous, pending: true }));
     await reopen(path.join(state, "legacy-pending.sqlite"));
     fs.writeFileSync(trialFile, JSON.stringify({ ...receipt, phase: "pending" }));
@@ -655,6 +661,10 @@ describe("Workboard SQLite schema admission", () => {
       fs.writeFileSync(trialFile, JSON.stringify({ ...receipt, phase }));
       await expectBlocked();
     }
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(state, "other"));
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(state, "other.json"));
+    fs.writeFileSync(trialFile, JSON.stringify({ ...receipt, phase: "trial" }));
+    await expectBlocked();
     fs.writeFileSync(trialFile, JSON.stringify({ ...receipt, phase: "committed" }));
     await reopen(dbPath);
     using upgraded = new DatabaseSync(dbPath, { readOnly: true });

@@ -121,7 +121,12 @@ export function createWorkboardDatabase(
   db: WorkboardSqlConnection;
   close: () => void;
 } {
-  assertReleaseTrialSettledForMigration();
+  const stateDir = path.resolve(dbPath, "../../..");
+  assertReleaseTrialSettledForMigration(
+    path.resolve(dbPath) === path.join(stateDir, "plugins/workboard/workboard.sqlite")
+      ? stateDir
+      : undefined,
+  );
   prepareWorkboardDatabasePath(dbPath);
   const db = openNodeSqliteDatabase(dbPath);
   let selected: EngineConnection | undefined;
