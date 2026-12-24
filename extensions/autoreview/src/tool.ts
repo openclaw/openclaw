@@ -64,15 +64,19 @@ type PreparedPass = {
 const PYTHON = "/usr/bin/python3";
 const MAX_RESULT_BYTES = 2_000_000;
 const MAX_REPORT_BYTES = 8 * 1024 * 1024;
-// The runtime supplies a protected, read-only skill mount in the guest.
-// A receipt opts into native protocol verification. Without one, the
-// existing isolated Python wrapper owns path validation and script loading.
 const selectGuest = `set -eu
 if [ -e "$1/skill.json" ] || [ -L "$1/skill.json" ]; then
   [ ! -L "$1/skill.json" ] && [ ! -L "$1/scripts" ] && [ ! -L "$2" ] && [ -x "$2" ] || exit 1
   [ "$("$2" guest verify "$1")" = "autoreview-exec-v1" ] || exit 1
   printf native
 elif [ -f "$2" ]; then
+  [ -x "$3" ] && "$3" -I -S -c '
+import os,sys
+root,script=map(os.path.realpath,sys.argv[1:])
+if os.path.commonpath([root,script])!=root: sys.exit(1)
+header=b"#!/usr/bin/env python3\\n"
+with open(script,"rb") as f: sys.exit(f.read(len(header))!=header)
+' "$1" "$2" || exit 2
   printf python
 else
   exit 1
@@ -352,10 +356,15 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
         try {
           context.assertInvocationCurrent();
           const selected = await sandbox.run({
-            argv: ["/bin/sh", "-c", selectGuest, "autoreview", skillRoot, helper],
+            argv: ["/bin/sh", "-c", selectGuest, "autoreview", skillRoot, helper, PYTHON],
             signal: callerSignal,
             maxOutputBytes: 4_096,
           });
+          if (selected.code === 2) {
+            throw new Error(
+              "Auto Review is missing skill.json and could not verify the released Python helper. Reinstall the complete native skill for the sandbox OS and architecture, or install the released Python skill with /usr/bin/python3.",
+            );
+          }
           if (selected.code !== 0 || !["native", "python"].includes(selected.stdout)) {
             throw new Error(
               "Auto Review could not verify its installed guest helper. Install the skill for the sandbox OS and architecture.",
@@ -385,8 +394,6 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
                 `${directory}/status.json`,
                 ...settings,
               ];
-          // Writable Docker workspaces put TMPDIR inside the reviewed checkout.
-          // The producer creates its own 0700 operation directory before capture.
           helperRun = sandbox.run({
             argv: [
               "/bin/sh",

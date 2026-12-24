@@ -1,10 +1,13 @@
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
 import { runCommandWithTimeout } from "openclaw/plugin-sdk/process-runtime";
-import { assert, beforeEach, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
+import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import { commandResult } from "../../test-support/command-result.test-support.js";
 import { createAutoReviewTool } from "./tool.js";
 
@@ -13,6 +16,7 @@ vi.mock("openclaw/plugin-sdk/process-runtime", () => ({ runCommandWithTimeout: v
 type CommandOptions = Exclude<Parameters<typeof runCommandWithTimeout>[1], number>;
 type Tool = NonNullable<ReturnType<typeof createAutoReviewTool>>;
 const command = vi.mocked(runCommandWithTimeout);
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const admitted = vi.fn<(selection: { model: string | null; explicit: boolean }) => void>();
 const params = { mode: "local" as const };
 const prompt = "Review the frozen shipping change.";
@@ -195,6 +199,45 @@ it("reports an incompatible guest before attempting model admission", async () =
   expect(admitted).not.toHaveBeenCalled();
   expect(command).not.toHaveBeenCalled();
 });
+
+it.skipIf(process.platform === "win32").each([
+  { format: "native", python: false },
+  ...(existsSync("/usr/bin/python3")
+    ? [
+        { format: "native", python: true },
+        { format: "python", python: true },
+      ]
+    : []),
+])(
+  "selects a receipt-less $format helper with Python installed: $python",
+  async ({ format, python }) => {
+    const root = tempDirs.make("autoreview-guest-");
+    await fs.mkdir(path.join(root, "scripts"));
+    const helper = path.join(root, "scripts/autoreview");
+    const bytes =
+      format === "python" ? "#!/usr/bin/env python3\n" : Buffer.from([0x7f, 0x45, 0x4c, 0x46]);
+    await fs.writeFile(helper, bytes, { mode: 0o755 });
+    const sandbox = context.sandbox!;
+    const run = vi.spyOn(sandbox, "run").mockImplementationOnce(async ({ argv }) => {
+      const [shell, ...selector] = argv.slice(0, 4);
+      const interpreter = python ? argv[6]! : path.join(root, "no-python");
+      const probe = spawnSync(shell!, [...selector, root, helper, interpreter], {
+        encoding: "utf8",
+        env: { PATH: "" },
+      });
+      return { code: probe.status ?? 1, stdout: probe.stdout, stderr: probe.stderr };
+    });
+    if (format === "python") {
+      await execute();
+      expect(admitted).toHaveBeenCalledTimes(1);
+      return;
+    }
+    await expect(execute()).rejects.toThrow("missing skill.json");
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(admitted).not.toHaveBeenCalled();
+    expect(command).not.toHaveBeenCalled();
+  },
+);
 
 it("preserves settings, isolation, and complete output", async () => {
   const output = "x".repeat(100000);
