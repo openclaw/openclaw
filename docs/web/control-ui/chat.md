@@ -157,7 +157,7 @@ Start existing device folder chats without attachments. Later, attach only suppo
 
 Provider and upload limits apply. Above 16 MiB of recognized WAV and MP3 audio per message, Chat rejects messages containing microphone clips. Uploads alone use [ordinary file handling](/nodes/audio) above that limit, for other formats or without direct audio.
 
-Enable **Settings → Labs → Audio recordings** (default off). Choose **Record audio** and allow microphone access. **Send** while recording, stop to preview or press **Escape** to discard.
+Administrators control **Settings → Labs → Audio recordings** Gateway-wide (default off). Choose **Record audio** and allow microphone access. **Send** while recording, stop to preview or press **Escape** to discard.
 
 Models receive direct audio and optional text, not captions. Choose a captioner under **Settings → Talk → Voice notes**. **Automatic** can transcribe locally.
 
@@ -165,9 +165,9 @@ Later requests may omit older clips. Unconfirmed clips remain playable but won�
 
 ### Voice dictation
 
-For text instead of clips, disable **Audio recordings**. Dictation requires browser support, microphone permission and Gateway transcription. Choose **Set up dictation** if prompted. Select input beside the microphone (mobile: **+ → Microphone options**). Tap the microphone to start, again for editable text. **Escape** cancels. Backgrounding may interrupt capture.
+When recording is off or unsupported, dictation needs browser support, microphone permission and Gateway transcription. Choose **Set up dictation** if prompted. Select input beside the microphone (mobile: **+ → Microphone options**). Tap once to start, again for editable text. **Escape** cancels. Backgrounding may interrupt capture.
 
-For possible recovery, reopen an eligible existing non-Incognito chat within 30 minutes using the same browser and account. Gateway restarts erase recoverable dictation.
+For possible recovery, reopen an eligible existing non-Incognito chat within 30 minutes using the same browser and account. Gateway restarts erase it.
 
 <a id="talk-mode-browser-realtime" />
 
