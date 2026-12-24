@@ -41,7 +41,7 @@ If you have not configured models and `tools.media.audio.enabled` is not `false`
    - `parakeet-mlx` on Apple Silicon (MLX-capable; device use remains unobserved)
    - `whisper` (Python CLI; downloads models automatically)
 
-Gemini CLI and Antigravity are not auto-detected for media understanding.
+[Google Vertex AI](/providers/google-vertex#audio-transcription) is never picked automatically; it needs an entry in `tools.media.models` with `capabilities: ["audio"]`. Gemini CLI and Antigravity are not auto-detected for media understanding.
 
 To disable auto-detection, set `tools.media.audio.enabled: false`. To customize, add capability-tagged entries to `tools.media.models`.
 
@@ -65,6 +65,7 @@ Run `openclaw infer audio providers` to see providers on this host.
 | `deepinfra`  | [deepinfra](/plugins/reference/deepinfra)   | [Install separately](/plugins/reference/deepinfra#distribution) | `openai/whisper-large-v3-turbo` |
 | `elevenlabs` | [elevenlabs](/plugins/reference/elevenlabs) | Included in OpenClaw                                            | `scribe_v2`                     |
 | `google`     | [google](/plugins/reference/google)         | Included in OpenClaw                                            | `gemini-3-flash-preview`        |
+| `google-vertex`     | [google](/plugins/reference/google)         | Included in OpenClaw                                            | `gemini-2.5-flash`        |
 | `groq`       | [groq](/plugins/reference/groq)             | [Install separately](/plugins/reference/groq#distribution)      | `whisper-large-v3-turbo`        |
 | `mistral`    | [mistral](/plugins/reference/mistral)       | [Install separately](/plugins/reference/mistral#distribution)   | `voxtral-mini-latest`           |
 | `openai`     | [openai](/plugins/reference/openai)         | Included in OpenClaw                                            | `gpt-transcribe`                |
