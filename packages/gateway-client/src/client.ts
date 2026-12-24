@@ -449,10 +449,16 @@ export class GatewayClient {
         let stored: MaybePromise<void> = undefined;
         if (authInfo?.deviceToken && this.opts.deviceIdentity) {
           const tokenRole = authInfo.role ?? role;
-          const scopes =
+          const connectionScopes = authInfo.scopes ?? [];
+          const storedScopes =
             tokenRole === role && authInfo.deviceToken === assembled.storedToken
-              ? (assembled.storedScopes ?? authInfo.scopes ?? [])
-              : (authInfo.scopes ?? []);
+              ? assembled.storedScopes
+              : undefined;
+          const usedSharedAuth = authInfo.method === "token" || authInfo.method === "password";
+          const scopes =
+            storedScopes && usedSharedAuth
+              ? [...new Set([...storedScopes, ...connectionScopes])]
+              : (storedScopes ?? connectionScopes);
           if (tokenRole === role && observation) {
             observation.receiptToken = authInfo.deviceToken;
           }

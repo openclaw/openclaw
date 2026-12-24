@@ -1672,20 +1672,40 @@ describe("GatewayClient connect auth payload", () => {
 
   it.each([
     {
-      label: "existing token",
+      label: "existing token on a narrower connection",
       stored: { token: "stored-origin-token", scopes: ["operator.admin", "operator.read"] },
       token: "stored-origin-token",
+      method: "token",
+      connectionScopes: ["operator.read"],
       scopes: ["operator.admin", "operator.read"],
     },
     {
-      label: "new token",
-      stored: undefined,
+      label: "existing token on a broader shared-token connection",
+      stored: { token: "stored-origin-token", scopes: ["operator.read"] },
+      token: "stored-origin-token",
+      method: "token",
+      connectionScopes: ["operator.admin"],
+      scopes: ["operator.read", "operator.admin"],
+    },
+    {
+      label: "existing token on a connection that may carry identity scopes",
+      stored: { token: "stored-origin-token", scopes: ["operator.read"] },
+      token: "stored-origin-token",
+      method: "trusted-proxy",
+      connectionScopes: ["operator.read", "operator.admin"],
+      scopes: ["operator.read"],
+    },
+    {
+      label: "replaced token",
+      stored: { token: "stored-origin-token", scopes: ["operator.admin"] },
       token: "issued-origin-token",
+      method: "token",
+      connectionScopes: ["operator.read"],
       scopes: ["operator.read"],
     },
   ])(
     "stores hello authorization in the bound origin for $label",
-    async ({ stored, token, scopes }) => {
+    async ({ stored, token, method, connectionScopes, scopes }) => {
       loadOriginDeviceTokenMock.mockReturnValue(stored);
       const client = createClientWithIdentity("device-1", () => {}, {
         deviceAuthScope: "wss://one.example/rpc",
@@ -1697,7 +1717,7 @@ describe("GatewayClient connect auth payload", () => {
         ok: true,
         payload: {
           type: "hello-ok",
-          auth: { role: "operator", scopes: ["operator.read"], deviceToken: token },
+          auth: { method, role: "operator", scopes: connectionScopes, deviceToken: token },
         },
       });
       await waitForFast(() => {
