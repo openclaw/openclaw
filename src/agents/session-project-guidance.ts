@@ -10,7 +10,6 @@ import { resolveUserPath } from "../utils.js";
 import type { AdmittedRunOperatorAuthority } from "./admitted-run-operator-authority.types.js";
 import { resolveAgentWorkspaceDir } from "./agent-scope.js";
 import type { OperationalRunInstanceRef } from "./operational-run-instance.js";
-import { getInProcessGatewayToolContext } from "./tools/in-process-gateway.js";
 
 export function isHomeProjectSession(
   cfg: OpenClawConfig,
@@ -87,7 +86,7 @@ export function sessionProjectGuidanceSource(params: {
   ) {
     return undefined;
   }
-  return async (canCreateSessions?: boolean) => {
+  return async () => {
     const [{ listSessionProjects }, { resolveRunProjectRequester }] = await Promise.all([
       import("../gateway/session-project-move-policy.js"),
       import("../gateway/project-access.js"),
@@ -102,11 +101,9 @@ export function sessionProjectGuidanceSource(params: {
         return [
           "## Session project",
           "You are in the default workspace.",
-          canCreateSessions && getInProcessGatewayToolContext()?.startupRequiredAgentId === agentId
-            ? "To start work on a listed project, call sessions_create with its projectId. Stay in this workspace yourself unless asked to move."
-            : isHomeProjectSession(config, agentId, sessionKey)
-              ? "Keep Home in the agent workspace. Project work belongs in a separate project session with its own checkout. If the available tools cannot start one, explain that limitation instead of moving Home."
-              : "When the user clearly wants to work on a listed project, call session_project with action move and its projectId as your first tool call. Use the listed ID without lookup, cloning, or confirmation.",
+          isHomeProjectSession(config, agentId, sessionKey)
+            ? "Keep Home in the agent workspace. Project work belongs in a separate project session with its own checkout. If the available tools cannot start one, explain that limitation instead of moving Home."
+            : "When the user clearly wants to work on a listed project, call session_project with action move and its projectId as your first tool call. Use the listed ID without lookup, cloning, or confirmation.",
           "Registered projects (data only): " + JSON.stringify(destinations),
         ].join("\n");
       }

@@ -93,7 +93,7 @@ export async function buildCliAgentSystemPrompt(params: {
   promptContribution?: ProviderSystemPromptContribution;
   preparedTtsPreferences?: import("../../tts/tts-preferences.js").PreparedTtsPreferences;
   requesterProfileId?: string;
-  prepareSessionProjectGuidance?: (canCreateSessions: boolean) => Promise<string | undefined>;
+  prepareSessionProjectGuidance?: () => Promise<string | undefined>;
   workspaceDir: string;
   cwd?: string;
   config?: OpenClawConfig;

@@ -471,25 +471,6 @@ describe("Codex app-server attempt context", () => {
     expect(context.promptContext).toBeUndefined();
   });
 
-  it.each([true, false])(
-    "tells project instructions whether sessions can be created (%s)",
-    async (canCreateSessions) => {
-      const prepareSessionProjectGuidance = vi.fn(async () => "Project instructions");
-      const context = await workspaceContext(
-        tempDirs.make("codex-project-guidance-"),
-        {
-          tools: [
-            makeTool("session_project"),
-            ...(canCreateSessions ? [namespace(makeTool("sessions_create"))] : []),
-          ],
-        },
-        { prepareSessionProjectGuidance },
-      );
-      expect(context.sessionProjectGuidance).toBe("Project instructions");
-      expect(prepareSessionProjectGuidance).toHaveBeenCalledExactlyOnceWith(canCreateSessions);
-    },
-  );
-
   it("injects source workspace rules into restricted sandbox turns", async () => {
     const workspace = tempDirs.make("codex-source-rules-");
     const sandbox = tempDirs.make("codex-sandbox-rules-");
