@@ -26,6 +26,7 @@ export type ChatModelPickerOption = {
   unavailableReason?: ModelCatalogEntry["unavailableReason"];
   unavailableUntil?: number;
   isDefault: boolean;
+  resetsHiddenModel?: boolean;
   label: string;
   provider: string;
   /** Hosted-catalog recommendation; the rest of its provider collapses under "All models". */

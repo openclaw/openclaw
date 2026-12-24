@@ -374,6 +374,14 @@ function createChatModelControls(props: ChatModelControlsProps): Accessor<{
     const activeModelOption = modelOptions.find((option) =>
       isModelPickerOptionSelected(option, pickerValue, selectedAgentRuntime),
     );
+    if (
+      activeModelOption?.isDefault &&
+      policy?.restricted &&
+      rawCurrentOverride &&
+      !currentOverride
+    ) {
+      activeModelOption.resetsHiddenModel = true;
+    }
     const activeSessionModel = sessionModel
       ? catalog.entry(
           resolvePreferredServerChatModelValue(sessionModel, sessionProvider, modelCatalog),

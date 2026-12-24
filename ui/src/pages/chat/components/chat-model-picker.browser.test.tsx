@@ -950,3 +950,33 @@ it("switches an inherited Default model to an available runtime with one click",
   await userEvent.click(runtime);
   expect(params.onModelSelect).toHaveBeenCalledExactlyOnceWith("openai/sample", "main", "codex");
 });
+
+it("does not write the active runtime or switch to an unavailable runtime", async () => {
+  const { params, update, open, picker } = mountPicker();
+  params.modelOptions = ["openclaw", "codex"].map((runtime) =>
+    modelOption("openai", "sample", {
+      agentRuntime: runtime,
+      agentRuntimeId: runtime,
+      runtimeOverride: runtime,
+      disabled: runtime === "codex",
+    }),
+  );
+  params.selectedModelValue = "openai/sample";
+  params.selectedAgentRuntime = "openclaw";
+  params.onModelSelect = vi.fn();
+  update();
+  await open();
+  for (const runtime of ["codex", "openclaw"]) {
+    const button = picker.querySelector<HTMLButtonElement>(
+      `.chat-controls__runtime-option[data-chat-model-runtime="${runtime}"]`,
+    )!;
+    expect(button.getAttribute("aria-disabled")).toBe(String(runtime === "codex"));
+    button.click();
+    expect(params.onModelSelect).not.toHaveBeenCalled();
+  }
+  await userEvent.click(
+    picker.querySelector<HTMLElement>('[data-chat-model-option][aria-selected="true"]')!,
+  );
+  expect(params.onModelSelect).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(picker.open).toBe(false));
+});
